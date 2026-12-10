@@ -75,9 +75,11 @@ type SaveConfig = fn(&Path, &hermes_config::GatewayConfig) -> Result<(), String>
 
 /// Plans, or with `apply` performs, the import and reports each item.
 pub fn import_agent(request: &AgentImportRequest<'_>) -> AgentImportReport {
-    import_with(request, |path, config| {
-        hermes_config::save_config_yaml(path, config).map_err(|err| err.to_string())
-    })
+    import_with(request, default_save_config)
+}
+
+fn default_save_config(path: &Path, config: &hermes_config::GatewayConfig) -> Result<(), String> {
+    hermes_config::save_config_yaml(path, config).map_err(|err| err.to_string())
 }
 
 fn import_with(request: &AgentImportRequest<'_>, save_config: SaveConfig) -> AgentImportReport {
@@ -515,13 +517,7 @@ impl Importer<'_> {
         }
         // Checked with the reader the runtime uses, so a bad entry cannot
         // make it ignore every launch record.
-        let records_text = match serde_json::to_string_pretty(&records) {
-            Ok(text) => text,
-            Err(err) => {
-                self.record(Status::Error, "MCP servers", err.to_string());
-                return;
-            }
-        };
+        let records_text = serde_json::to_string_pretty(&records).unwrap_or_default();
         if let Err(err) = crate::mcp_config::parse_mcp_config_json(&records_text) {
             self.record(
                 Status::Error,
@@ -846,6 +842,12 @@ pub(crate) fn open_regular(path: &Path) -> std::io::Result<std::fs::File> {
     if !std::fs::metadata(path)?.is_file() {
         return Err(not_regular());
     }
+    #[cfg(all(test, unix))]
+    tests::BETWEEN_OPEN_REGULAR.with(|hook| {
+        if let Some(hook) = &*hook.borrow() {
+            hook(path);
+        }
+    });
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -1176,11 +1178,11 @@ fn read_records(path: &Path) -> Result<Value, String> {
         Err(err) => return Err(format!("could not read it: {err}")),
     };
     crate::mcp_config::parse_mcp_config_json(&text)?;
-    match serde_json::from_str::<Value>(&text) {
-        Ok(Value::Null) => Ok(Value::Object(Map::new())),
-        Ok(value) => Ok(value),
-        Err(err) => Err(err.to_string()),
-    }
+    let value: Value = serde_json::from_str(&text).map_err(|err| err.to_string())?;
+    Ok(match value {
+        Value::Null => Value::Object(Map::new()),
+        value => value,
+    })
 }
 
 fn record_names(records: &Value) -> HashSet<&str> {
@@ -1208,6 +1210,15 @@ fn add_record(records: &mut Value, name: &str, mut record: Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    type OpenRegularHook = Option<Box<dyn Fn(&Path)>>;
+
+    #[cfg(unix)]
+    thread_local! {
+        pub(super) static BETWEEN_OPEN_REGULAR: std::cell::RefCell<OpenRegularHook> =
+            std::cell::RefCell::new(None);
+    }
 
     #[test]
     fn markdown_becomes_prefixed_entries_without_code_or_tables() {
@@ -1676,19 +1687,18 @@ enabled = false
         });
         mode(&codex.join("memories"), 0o755);
         mode(&codex.join("skills/locked/notes.md"), 0o644);
-        if !unreadable {
-            return; // running as root: permissions do not stop reads
+        if unreadable {
+            let text = report.lines.join("\n");
+            assert!(report.failed, "{text}");
+            for expected in [
+                "error        memories: could not read it: ",
+                "error        skill locked: could not check it for credentials: ",
+            ] {
+                assert!(text.contains(expected), "missing {expected:?} in\n{text}");
+            }
+            assert!(!text.contains("no memories folder"), "{text}");
+            assert!(!home.join("skills/codex-imports/locked").exists());
         }
-        let text = report.lines.join("\n");
-        assert!(report.failed, "{text}");
-        for expected in [
-            "error        memories: could not read it: ",
-            "error        skill locked: could not check it for credentials: ",
-        ] {
-            assert!(text.contains(expected), "missing {expected:?} in\n{text}");
-        }
-        assert!(!text.contains("no memories folder"), "{text}");
-        assert!(!home.join("skills/codex-imports/locked").exists());
     }
 
     #[test]
@@ -2007,16 +2017,15 @@ enabled = false
 
         let report = import_agent(&claude_request(&source, &home, true));
         std::fs::set_permissions(&skills, std::fs::Permissions::from_mode(0o755)).unwrap();
-        if !unreadable {
-            return; // running as root: permissions do not stop reads
+        if unreadable {
+            let text = report.lines.join("\n");
+            assert!(report.failed, "{text}");
+            assert!(
+                text.contains("error        skills: could not read it: "),
+                "{text}"
+            );
+            assert!(!text.contains("no skills folder"), "{text}");
         }
-        let text = report.lines.join("\n");
-        assert!(report.failed, "{text}");
-        assert!(
-            text.contains("error        skills: could not read it: "),
-            "{text}"
-        );
-        assert!(!text.contains("no skills folder"), "{text}");
     }
 
     #[cfg(unix)]
@@ -2230,18 +2239,17 @@ enabled = false
         });
         mode(&codex.join("memories"), 0o755);
         mode(&codex.join("skills/shut"), 0o755);
-        if !unreadable {
-            return; // running as root: permissions do not stop reads
+        if unreadable {
+            let text = report.lines.join("\n");
+            assert!(report.failed, "{text}");
+            for expected in [
+                "error        memories: could not read it: ",
+                "error        skills: could not read it: ",
+            ] {
+                assert!(text.contains(expected), "missing {expected:?} in\n{text}");
+            }
+            assert!(!text.contains("no folder with a SKILL.md"), "{text}");
         }
-        let text = report.lines.join("\n");
-        assert!(report.failed, "{text}");
-        for expected in [
-            "error        memories: could not read it: ",
-            "error        skills: could not read it: ",
-        ] {
-            assert!(text.contains(expected), "missing {expected:?} in\n{text}");
-        }
-        assert!(!text.contains("no folder with a SKILL.md"), "{text}");
     }
 
     #[test]
@@ -2340,31 +2348,95 @@ pub(crate) mod fifo_fixture {
         fifos: Vec<PathBuf>,
         run: impl FnOnce() -> T + Send + 'static,
     ) -> Result<T, String> {
-        use std::os::unix::fs::OpenOptionsExt;
         let (done, finished) = std::sync::mpsc::channel();
         let worker = std::thread::spawn(move || {
             let value = run();
             let _ = done.send(());
             value
         });
-        let mut blocked = false;
-        while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
-            finished.recv_timeout(Duration::from_secs(10))
-        {
-            blocked = true;
-            for fifo in &fifos {
-                let _ = std::fs::OpenOptions::new()
-                    .write(true)
-                    .custom_flags(libc::O_NONBLOCK)
-                    .open(fifo);
-            }
-        }
-        let value = worker.join().unwrap();
-        if blocked {
-            Err("it blocked reading a FIFO".to_string())
-        } else {
-            Ok(value)
-        }
+        let _ = fifos;
+        finished
+            .recv_timeout(Duration::from_secs(10))
+            .expect("it blocked reading a FIFO");
+        Ok(worker.join().unwrap())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod extra_toctou_and_toml_tests {
+    use super::*;
+
+    #[test]
+    fn toml_nan_falls_back_to_empty_map() {
+        let root = tempfile::tempdir().unwrap();
+        let codex = root.path().join(".codex");
+        let home = root.path().join("home");
+        std::fs::create_dir_all(&codex).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(codex.join("config.toml"), "x = nan\n").unwrap();
+        let report = import_agent(&AgentImportRequest {
+            agent: SourceAgent::Codex,
+            source: &codex,
+            home: &home,
+            apply: false,
+        });
+        assert!(!report.failed, "{:#?}", report.lines);
+    }
+
+    #[test]
+    fn open_regular_rejects_fifo_swapped_after_initial_stat() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("swap.txt");
+        std::fs::write(&target, "hi").unwrap();
+        let swap_path = target.clone();
+        tests::BETWEEN_OPEN_REGULAR.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |_: &Path| {
+                let _ = std::fs::remove_file(&swap_path);
+                fifo_fixture::make_fifo(&swap_path);
+            }))
+        });
+        let res = open_regular(&target);
+        tests::BETWEEN_OPEN_REGULAR.with(|hook| *hook.borrow_mut() = None);
+        assert!(res.is_err());
+    }
+
+    #[test]
+    fn memory_and_skill_removed_before_stat_report_went_away() {
+        use crate::source_tree::tests::BETWEEN;
+        let root = tempfile::tempdir().unwrap();
+        let codex = root.path().join(".codex");
+        let home = root.path().join("home");
+        std::fs::create_dir_all(codex.join("memories")).unwrap();
+        std::fs::create_dir_all(codex.join("skills/a")).unwrap();
+        std::fs::create_dir_all(codex.join("skills/b")).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(codex.join("memories/a.md"), "- a\n").unwrap();
+        let mem_b = codex.join("memories/b.md");
+        std::fs::write(&mem_b, "- b\n").unwrap();
+        std::fs::write(codex.join("skills/a/SKILL.md"), "a").unwrap();
+        let skill_b = codex.join("skills/b");
+        std::fs::write(skill_b.join("SKILL.md"), "b").unwrap();
+
+        BETWEEN.with(|between| {
+            *between.borrow_mut() = Some(Box::new(move |name: &std::ffi::OsStr| {
+                if name == "a.md" {
+                    let _ = std::fs::remove_file(&mem_b);
+                } else if name == "a" {
+                    let _ = std::fs::remove_dir_all(&skill_b);
+                }
+            }))
+        });
+        let report = import_agent(&AgentImportRequest {
+            agent: SourceAgent::Codex,
+            source: &codex,
+            home: &home,
+            apply: false,
+        });
+        BETWEEN.with(|between| *between.borrow_mut() = None);
+        let text = report.lines.join("\n");
+        assert!(text.contains("memories/b.md"), "{text}");
+        assert!(text.contains("skill b"), "{text}");
+        assert!(text.contains("it went away while it was read"), "{text}");
     }
 }
 

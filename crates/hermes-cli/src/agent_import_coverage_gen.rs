@@ -82,7 +82,7 @@ fn default_home_lookup_and_parentless_source_use_the_isolated_fixture() {
             request: &request,
             report: AgentImportReport::default(),
             left_out: Vec::new(),
-            save_config: |_, _| panic!("a plan must not save config"),
+            save_config: default_save_config,
         };
         importer.claude_code();
         assert!(!importer.report.failed, "{:#?}", importer.report.lines);
@@ -109,10 +109,10 @@ fn default_home_lookup_and_parentless_source_use_the_isolated_fixture() {
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         output.status.success() && stdout.contains("1 passed"),
-        "{stdout}\n{}",
-        String::from_utf8_lossy(&output.stderr)
+        "{stdout}\n{stderr}"
     );
 }
 

@@ -1,6 +1,7 @@
 use super::*;
 use serde_json::json;
 use std::fs;
+use std::process::Command;
 
 #[test]
 fn whitespace_only_auth_store_has_no_saved_credentials() {
@@ -452,10 +453,16 @@ async fn auth_discovery_and_resolution_use_only_isolated_fixtures() {
 
     let output = command.output().unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         output.status.success() && stdout.contains("running 1 test"),
-        "isolated test exited with {}:\n{stdout}\n{}",
-        output.status,
-        String::from_utf8_lossy(&output.stderr)
+        "isolated test exited with {}:\n{stdout}\n{stderr}",
+        output.status
     );
+}
+
+#[test]
+fn config_error_to_io_maps_non_parse_variants() {
+    let err = config_error_to_io(hermes_core::ConfigError::ValidationError("api_key".into()));
+    assert!(err.to_string().contains("api_key"), "{err}");
 }

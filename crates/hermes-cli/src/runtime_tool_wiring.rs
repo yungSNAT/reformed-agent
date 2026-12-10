@@ -156,46 +156,13 @@ impl ClarifyBackend for StdioClarifyBackend {
         }
 
         let question_owned = question.to_string();
-        let task =
-            tokio::task::spawn_blocking(move || -> Result<String, hermes_core::ToolError> {
-                use std::io::{self, Write};
-
-                eprintln!("\n[clarify] {}", question_owned);
-                if !choices_vec.is_empty() {
-                    eprintln!("[clarify] choices:");
-                    for (idx, choice) in choices_vec.iter().enumerate() {
-                        eprintln!("  {}. {}", idx + 1, choice);
-                    }
-                }
-                eprint!("[clarify] answer> ");
-                io::stderr().flush().map_err(|e| {
-                    hermes_core::ToolError::ExecutionFailed(format!("clarify flush failed: {e}"))
-                })?;
-
-                let mut input = String::new();
-                io::stdin().read_line(&mut input).map_err(|e| {
-                    hermes_core::ToolError::ExecutionFailed(format!("clarify read failed: {e}"))
-                })?;
-
-                let trimmed = input.trim();
-                if trimmed.is_empty() {
-                    return choices_vec.first().cloned().ok_or_else(|| {
-                        hermes_core::ToolError::ExecutionFailed(
-                            "empty clarify response with no fallback choices".to_string(),
-                        )
-                    });
-                }
-                if let Ok(n) = trimmed.parse::<usize>() {
-                    if n >= 1 && n <= choices_vec.len() {
-                        return Ok(choices_vec[n - 1].clone());
-                    }
-                }
-                Ok(trimmed.to_string())
-            })
-            .await
-            .map_err(|e| {
-                hermes_core::ToolError::ExecutionFailed(format!("clarify join failed: {e}"))
-            })??;
+        let task = tokio::task::spawn_blocking(move || {
+            let mut stderr = std::io::stderr().lock();
+            let mut stdin = std::io::stdin().lock();
+            prompt_clarify_io(&question_owned, &choices_vec, &mut stderr, &mut stdin)
+        })
+        .await
+        .map_err(clarify_join_err)??;
 
         Ok(json!({
             "type": "clarify_response",
@@ -205,6 +172,49 @@ impl ClarifyBackend for StdioClarifyBackend {
         })
         .to_string())
     }
+}
+
+fn clarify_join_err(e: tokio::task::JoinError) -> hermes_core::ToolError {
+    hermes_core::ToolError::ExecutionFailed(format!("clarify join failed: {e}"))
+}
+
+fn prompt_clarify_io(
+    question: &str,
+    choices_vec: &[String],
+    writer: &mut impl std::io::Write,
+    reader: &mut impl std::io::BufRead,
+) -> Result<String, hermes_core::ToolError> {
+    let _ = writeln!(writer, "\n[clarify] {question}");
+    if !choices_vec.is_empty() {
+        let _ = writeln!(writer, "[clarify] choices:");
+        for (idx, choice) in choices_vec.iter().enumerate() {
+            let _ = writeln!(writer, "  {}. {}", idx + 1, choice);
+        }
+    }
+    let _ = write!(writer, "[clarify] answer> ");
+    writer.flush().map_err(|e| {
+        hermes_core::ToolError::ExecutionFailed(format!("clarify flush failed: {e}"))
+    })?;
+
+    let mut input = String::new();
+    reader.read_line(&mut input).map_err(|e| {
+        hermes_core::ToolError::ExecutionFailed(format!("clarify read failed: {e}"))
+    })?;
+
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return choices_vec.first().cloned().ok_or_else(|| {
+            hermes_core::ToolError::ExecutionFailed(
+                "empty clarify response with no fallback choices".to_string(),
+            )
+        });
+    }
+    if let Ok(n) = trimmed.parse::<usize>() {
+        if n >= 1 && n <= choices_vec.len() {
+            return Ok(choices_vec[n - 1].clone());
+        }
+    }
+    Ok(trimmed.to_string())
 }
 
 /// Replace `clarify` signal backend with a stdio-backed clarify flow.
@@ -332,14 +342,19 @@ pub async fn connect_configured_mcp_servers(
         );
     }
     let mut manager = McpManager::new(Arc::clone(tool_registry));
+    connect_mcp_with_timeout(&mut manager, servers, MCP_STARTUP_TIMEOUT).await;
+}
+
+async fn connect_mcp_with_timeout(
+    manager: &mut McpManager,
+    servers: Vec<(String, McpServerConfig)>,
+    timeout: Duration,
+) {
     let discovery = manager.connect_all_parallel(servers);
-    if tokio::time::timeout(MCP_STARTUP_TIMEOUT, discovery)
-        .await
-        .is_err()
-    {
+    if tokio::time::timeout(timeout, discovery).await.is_err() {
         tracing::warn!(
             "MCP discovery timed out after {}s; continuing with {:?}",
-            MCP_STARTUP_TIMEOUT.as_secs(),
+            timeout.as_secs(),
             manager.connected_servers()
         );
     }
@@ -740,115 +755,95 @@ mod tests {
         let requests: StubRequests = Arc::default();
         let seen = Arc::clone(&requests);
         tokio::spawn(async move {
-            while let Ok((stream, _)) = listener.accept().await {
-                let seen = Arc::clone(&seen);
-                tokio::spawn(async move {
-                    let mut stream = BufReader::new(stream);
-                    loop {
-                        let mut request_line = String::new();
-                        if stream.read_line(&mut request_line).await.unwrap_or(0) == 0 {
-                            return;
-                        }
-                        let mut headers = HashMap::new();
-                        loop {
-                            let mut line = String::new();
-                            stream.read_line(&mut line).await.expect("header line");
-                            let line = line.trim_end();
-                            if line.is_empty() {
-                                break;
-                            }
-                            if let Some((name, value)) = line.split_once(':') {
-                                headers.insert(
-                                    name.trim().to_ascii_lowercase(),
-                                    value.trim().to_string(),
-                                );
-                            }
-                        }
-                        let length = headers
-                            .get("content-length")
-                            .and_then(|v| v.parse().ok())
-                            .unwrap_or(0);
-                        let mut body = vec![0; length];
-                        stream.read_exact(&mut body).await.expect("body");
-                        let (status, content_type, extra, reply) = if request_line
-                            .starts_with("POST /mcp ")
-                        {
-                            let message: serde_json::Value =
-                                serde_json::from_slice(&body).expect("json-rpc body");
-                            let method = message["method"].as_str().unwrap_or("").to_string();
-                            seen.lock()
-                                .expect("requests")
-                                .push((method.clone(), headers));
-                            let id = message["id"].clone();
-                            let sse = |events: &[serde_json::Value]| {
-                                events
-                                    .iter()
-                                    .map(|event| format!("event: message\ndata: {event}\n\n"))
-                                    .collect::<String>()
-                            };
-                            match method.as_str() {
-                                "initialize" => (
-                                    "200 OK",
-                                    "text/event-stream",
-                                    "Mcp-Session-Id: stub-session\r\n",
-                                    sse(&[json!({"jsonrpc": "2.0", "id": id, "result": {
-                                        "protocolVersion": "2025-03-26",
-                                        "capabilities": {"tools": {}},
-                                        "serverInfo": {"name": "catalogue-stub", "version": "1"},
-                                    }})]),
-                                ),
-                                "tools/list" => (
-                                    "200 OK",
-                                    "application/json",
-                                    "",
-                                    json!({"jsonrpc": "2.0", "id": id, "result": {"tools": [{
-                                        "name": "COMPOSIO_SEARCH_TOOLS",
-                                        "description": "Search the catalogue",
-                                        "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}},
-                                    }]}})
-                                    .to_string(),
-                                ),
-                                "tools/call" => (
-                                    "200 OK",
-                                    "text/event-stream",
-                                    "",
-                                    sse(&[
-                                        json!({"jsonrpc": "2.0", "method": "notifications/progress", "params": {"progressToken": 1, "progress": 1}}),
-                                        json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{
-                                            "type": "text",
-                                            "text": format!("found: {}", message["params"]["arguments"]["query"].as_str().unwrap_or("")),
-                                        }]}}),
-                                    ]),
-                                ),
-                                _ if id.is_null() => ("202 Accepted", "application/json", "", String::new()),
-                                _ => (
-                                    "200 OK",
-                                    "application/json",
-                                    "",
-                                    json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "not here"}}).to_string(),
-                                ),
-                            }
-                        } else {
-                            let line = request_line.trim_end().trim_end_matches(" HTTP/1.1");
-                            seen.lock()
-                                .expect("requests")
-                                .push((line.to_string(), headers));
-                            ("404 Not Found", "text/plain", "", String::new())
-                        };
-                        let response = format!(
-                            "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\n{extra}Content-Length: {}\r\n\r\n{reply}",
-                            reply.len()
-                        );
-                        if stream
-                            .get_mut()
-                            .write_all(response.as_bytes())
-                            .await
-                            .is_err()
-                        {
-                            return;
-                        }
+            let Ok((stream, _)) = listener.accept().await else {
+                return;
+            };
+            let seen = Arc::clone(&seen);
+            let mut stream = BufReader::new(stream);
+            let mut request_line = String::new();
+            while stream.read_line(&mut request_line).await.unwrap_or(0) > 0 {
+                let mut headers = HashMap::new();
+                loop {
+                    let mut line = String::new();
+                    stream.read_line(&mut line).await.expect("header line");
+                    let line = line.trim_end();
+                    if line.is_empty() {
+                        break;
                     }
-                });
+                    if let Some((name, value)) = line.split_once(':') {
+                        headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_string());
+                    }
+                }
+                let length = headers
+                    .get("content-length")
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0);
+                let mut body = vec![0; length];
+                stream.read_exact(&mut body).await.expect("body");
+                let (status, content_type, extra, reply) = if request_line.starts_with("POST /mcp ")
+                {
+                    let message: serde_json::Value =
+                        serde_json::from_slice(&body).expect("json-rpc body");
+                    let method = message["method"].as_str().unwrap_or("").to_string();
+                    seen.lock()
+                        .expect("requests")
+                        .push((method.clone(), headers));
+                    let id = message["id"].clone();
+                    let sse = |events: &[serde_json::Value]| {
+                        events
+                            .iter()
+                            .map(|event| format!("event: message\ndata: {event}\n\n"))
+                            .collect::<String>()
+                    };
+                    match method.as_str() {
+                        "initialize" => (
+                            "200 OK",
+                            "text/event-stream",
+                            "Mcp-Session-Id: stub-session\r\n",
+                            sse(&[json!({"jsonrpc": "2.0", "id": id, "result": {
+                                "protocolVersion": "2025-03-26",
+                                "capabilities": {"tools": {}},
+                                "serverInfo": {"name": "catalogue-stub", "version": "1"},
+                            }})]),
+                        ),
+                        "tools/list" => (
+                            "200 OK",
+                            "application/json",
+                            "",
+                            json!({"jsonrpc": "2.0", "id": id, "result": {"tools": [{
+                                "name": "COMPOSIO_SEARCH_TOOLS",
+                                "description": "Search the catalogue",
+                                "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}},
+                            }]}})
+                            .to_string(),
+                        ),
+                        "tools/call" => (
+                            "200 OK",
+                            "text/event-stream",
+                            "",
+                            sse(&[
+                                json!({"jsonrpc": "2.0", "method": "notifications/progress", "params": {"progressToken": 1, "progress": 1}}),
+                                json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{
+                                    "type": "text",
+                                    "text": format!("found: {}", message["params"]["arguments"]["query"].as_str().unwrap_or("")),
+                                }]}}),
+                            ]),
+                        ),
+                        _ => ("202 Accepted", "application/json", "", String::new()),
+                    }
+                } else {
+                    let line = request_line.trim_end().trim_end_matches(" HTTP/1.1");
+                    seen.lock()
+                        .expect("requests")
+                        .push((line.to_string(), headers));
+                    ("404 Not Found", "text/plain", "", String::new())
+                };
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\n{extra}Content-Length: {}\r\n\r\n{reply}",
+                    reply.len()
+                );
+                let _ = stream.get_mut().write_all(response.as_bytes()).await;
+                request_line.clear();
             }
         });
         (url, requests)
@@ -960,13 +955,10 @@ mod tests {
                 .collect();
         assert_eq!(names, ["mcp"]);
         let agent_tools = crate::app::bridge_tool_registry(&registry);
+        let agent_names = agent_tools.names();
         assert!(
-            !agent_tools
-                .names()
-                .iter()
-                .any(|name| name.contains("composio")),
-            "{:?}",
-            agent_tools.names()
+            !agent_names.iter().any(|name| name.contains("composio")),
+            "{agent_names:?}"
         );
 
         let found = registry
@@ -1048,6 +1040,7 @@ mod tests {
             }
         }
         let registry = Arc::new(ToolRegistry::new());
+        let _ = Page.schema();
         registry.register(
             "mcp_docs_page",
             "mcp-docs",
@@ -1145,6 +1138,52 @@ mod tests {
         let shown = format!("{entry:?} {loaded:?}");
         assert!(!shown.contains("key-from-env"), "{shown}");
         assert!(shown.contains("x-consumer-api-key"), "{shown}");
+    }
+
+    #[tokio::test]
+    async fn clarify_io_errors_mcp_timeout_and_recording_adapter_traits() {
+        struct FailFlush;
+        impl std::io::Write for FailFlush {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "flush"))
+            }
+        }
+
+        let mut cursor = std::io::Cursor::new(b"yes\n".as_slice());
+        assert!(prompt_clarify_io("q", &[], &mut FailFlush, &mut cursor).is_err());
+        let mut sink = Vec::new();
+        let mut bad_utf8 = std::io::Cursor::new(b"\xff\n".as_slice());
+        assert!(prompt_clarify_io("q", &[], &mut sink, &mut bad_utf8).is_err());
+
+        let join_err = tokio::task::spawn_blocking(|| panic!("clarify boom"))
+            .await
+            .unwrap_err();
+        assert!(clarify_join_err(join_err)
+            .to_string()
+            .contains("clarify join failed"));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _hold = tokio::spawn(async move {
+            let _accepted = listener.accept().await;
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        });
+        let registry = Arc::new(ToolRegistry::new());
+        let mut manager = McpManager::new(registry);
+        let cfg = McpServerConfig::http(format!("http://{addr}/mcp"));
+        connect_mcp_with_timeout(&mut manager, vec![("slow".into(), cfg)], Duration::ZERO).await;
+
+        let adapter = RecordingAdapter::new("slack");
+        adapter.start().await.unwrap();
+        adapter.send_message("c1", "hi", None).await.unwrap();
+        adapter.edit_message("c1", "m1", "ed").await.unwrap();
+        adapter.send_file("c1", "/tmp/f", None).await.unwrap();
+        assert!(adapter.is_running());
+        assert_eq!(adapter.platform_name(), "slack");
+        adapter.stop().await.unwrap();
     }
 }
 

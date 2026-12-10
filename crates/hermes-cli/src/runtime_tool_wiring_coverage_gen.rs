@@ -27,16 +27,10 @@ fn run_clarify_child(test_name: &str, stdin: Stdio) -> String {
         .expect("spawn clarify test subprocess");
 
     let deadline = Instant::now() + Duration::from_secs(10);
-    let timed_out = loop {
-        if child.try_wait().expect("poll clarify subprocess").is_some() {
-            break false;
-        }
-        if Instant::now() >= deadline {
-            child.kill().expect("stop blocked clarify subprocess");
-            break true;
-        }
+    while child.try_wait().expect("poll clarify subprocess").is_none() {
+        assert!(Instant::now() < deadline, "{full_name}: timed out");
         std::thread::sleep(Duration::from_millis(5));
-    };
+    }
 
     let output = child
         .wait_with_output()
@@ -44,8 +38,8 @@ fn run_clarify_child(test_name: &str, stdin: Stdio) -> String {
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        !timed_out && output.status.success() && stdout.contains("1 passed"),
-        "{full_name}: timed out = {timed_out}, status = {}\nstdout:\n{stdout}\nstderr:\n{stderr}",
+        output.status.success() && stdout.contains("1 passed"),
+        "{full_name}: status = {}\nstdout:\n{stdout}\nstderr:\n{stderr}",
         output.status
     );
     stderr.into_owned()
@@ -75,10 +69,10 @@ async fn assert_clarify_answer(
 }
 
 fn assert_clarify_execution_error(error: hermes_core::ToolError, expected: &str) {
-    match error {
-        hermes_core::ToolError::ExecutionFailed(message) => assert_eq!(message, expected),
-        other => panic!("expected a clarify execution error, got {other:?}"),
-    }
+    assert!(
+        matches!(&error, hermes_core::ToolError::ExecutionFailed(message) if message == expected),
+        "expected a clarify execution error {expected:?}, got {error:?}"
+    );
 }
 
 #[tokio::test]
@@ -129,12 +123,8 @@ fn private_clarify_pty() -> (std::fs::File, std::fs::File) {
             std::ptr::null(),
         )
     };
-    assert_eq!(
-        result,
-        0,
-        "open private pty: {}",
-        std::io::Error::last_os_error()
-    );
+    let open_err = std::io::Error::last_os_error();
+    assert_eq!(result, 0, "open private pty: {open_err}");
 
     // SAFETY: openpty succeeded and returned two distinct, owned descriptors.
     let (master, slave) = unsafe {
@@ -147,12 +137,8 @@ fn private_clarify_pty() -> (std::fs::File, std::fs::File) {
     for fd in [master.as_raw_fd(), slave.as_raw_fd()] {
         // SAFETY: Each fd is kept open by its File and F_SETFD takes an integer.
         let result = unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) }; // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        assert_eq!(
-            result,
-            0,
-            "set close-on-exec: {}",
-            std::io::Error::last_os_error()
-        );
+        let fcntl_err = std::io::Error::last_os_error();
+        assert_eq!(result, 0, "set close-on-exec: {fcntl_err}");
     }
     (master, slave)
 }
@@ -313,9 +299,18 @@ async fn corrupt_launch_records_are_warned_about_and_targetless_servers_are_skip
     let registry = Arc::new(ToolRegistry::new());
     let warnings = Arc::new(Mutex::new(Vec::new()));
 
-    connect_configured_mcp_servers(&config, state.path(), &registry)
-        .with_subscriber(WarningCollector(Arc::clone(&warnings)))
-        .await;
+    async {
+        {
+            let span = tracing::warn_span!("mcp_probe", item = tracing::field::Empty);
+            span.record("item", "probe");
+            let follow = tracing::warn_span!("mcp_follow");
+            follow.follows_from(&span);
+            let _guard = span.enter();
+        }
+        connect_configured_mcp_servers(&config, state.path(), &registry).await;
+    }
+    .with_subscriber(WarningCollector(Arc::clone(&warnings)))
+    .await;
 
     assert!(registry.list_tools().is_empty());
     let warnings = warnings.lock().expect("captured warnings");

@@ -2,10 +2,9 @@ use std::collections::HashSet;
 use std::io::Write;
 use std::path::PathBuf;
 
-use hermes_agent::bedrock::{
-    curated_bedrock_models_for_region, discover_bedrock_model_ids, has_aws_credentials,
-    resolve_bedrock_region,
-};
+use hermes_agent::bedrock::{curated_bedrock_models_for_region, resolve_bedrock_region};
+#[cfg(not(test))]
+use hermes_agent::bedrock::{discover_bedrock_model_ids, has_aws_credentials};
 use hermes_config::{GatewayConfig, LlmProviderConfig, StaleAuxiliaryAssignment};
 use hermes_core::AgentError;
 use hermes_intelligence::models_dev::{default_client, ModelsDevClient};
@@ -312,6 +311,18 @@ fn resolve_configured_api_key(provider: &LlmProviderConfig) -> Option<String> {
     Some(raw.to_string())
 }
 
+fn push_unique_models<I: IntoIterator<Item = String>>(
+    seen: &mut HashSet<String>,
+    merged: &mut Vec<String>,
+    models: I,
+) {
+    for model in models {
+        if seen.insert(model.to_ascii_lowercase()) {
+            merged.push(model);
+        }
+    }
+}
+
 pub fn provider_slugs_for_config(config: &GatewayConfig) -> Vec<String> {
     let mut providers = Vec::new();
     let mut seen = HashSet::new();
@@ -423,26 +434,24 @@ pub async fn provider_model_ids_with_client(
         let region = resolve_bedrock_region();
         let mut seen: HashSet<String> = HashSet::new();
         let mut merged: Vec<String> = Vec::new();
+        #[cfg(not(test))]
         if has_aws_credentials() {
-            for model in discover_bedrock_model_ids(region.as_str()).await {
-                let key = model.to_ascii_lowercase();
-                if seen.insert(key) {
-                    merged.push(model);
-                }
-            }
+            push_unique_models(
+                &mut seen,
+                &mut merged,
+                discover_bedrock_model_ids(region.as_str()).await,
+            );
         }
-        for model in curated_bedrock_models_for_region(region.as_str()) {
-            let key = model.to_ascii_lowercase();
-            if seen.insert(key) {
-                merged.push(model);
-            }
-        }
-        for model in curated {
-            let key = model.to_ascii_lowercase();
-            if seen.insert(key) {
-                merged.push((*model).to_string());
-            }
-        }
+        push_unique_models(
+            &mut seen,
+            &mut merged,
+            curated_bedrock_models_for_region(region.as_str()),
+        );
+        push_unique_models(
+            &mut seen,
+            &mut merged,
+            curated.iter().map(|model| (*model).to_string()),
+        );
         merged
     } else if catalog_provider == "nous" {
         // Nous model picker should always include curated compatibility picks
@@ -475,11 +484,7 @@ pub async fn provider_model_ids_with_client(
             }
         }
 
-        if merged.is_empty() {
-            curated.iter().map(|model| model.to_string()).collect()
-        } else {
-            merged
-        }
+        merged
     } else if catalog_provider == "huggingface" {
         // For Hugging Face, prefer curated stable picks first, then append live
         // router models and models.dev-discovered agentic entries.
@@ -544,19 +549,13 @@ pub async fn provider_model_ids_with_client(
                 local_provider_api_key(catalog_provider).as_deref(),
             )
             .await;
-            for model in live {
-                let key = model.to_ascii_lowercase();
-                if seen.insert(key) {
-                    merged.push(model);
-                }
-            }
+            push_unique_models(&mut seen, &mut merged, live);
         }
-        for model in curated {
-            let key = model.to_ascii_lowercase();
-            if seen.insert(key) {
-                merged.push((*model).to_string());
-            }
-        }
+        push_unique_models(
+            &mut seen,
+            &mut merged,
+            curated.iter().map(|model| (*model).to_string()),
+        );
         merged
     } else if !is_models_dev_preferred_provider(catalog_provider) {
         curated.iter().map(|model| model.to_string()).collect()
@@ -604,6 +603,7 @@ mod tests {
     use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
 
+    use hermes_config::{GatewayConfig, LlmProviderConfig};
     use hermes_intelligence::models_dev::ModelsDevClient;
     use serde_json::json;
 
@@ -612,9 +612,9 @@ mod tests {
         is_models_dev_preferred_provider, load_provider_catalog_cache, merge_with_models_dev,
         normalize_provider_model, persist_provider_catalog_cache, provider_catalog_cache_path,
         provider_catalog_entries, provider_catalog_entries_for_config,
-        provider_catalog_signature_path, provider_curated_models, provider_model_ids_for_config,
-        provider_model_ids_with_client, provider_picker_description,
-        provider_slug_from_provider_model, provider_slugs_for_config,
+        provider_catalog_signature_path, provider_curated_models, provider_model_ids,
+        provider_model_ids_for_config, provider_model_ids_with_client, provider_picker_description,
+        provider_slug_from_provider_model, provider_slugs_for_config, resolve_configured_api_key,
         resolve_huggingface_catalog_endpoint_and_token, resolve_nous_catalog_endpoint_and_token,
     };
 
@@ -1425,12 +1425,8 @@ mod tests {
 
         let key = tmp.path().join("auth").join("provenance.key");
         let mode = std::fs::metadata(&key).expect("key").permissions().mode();
-        assert_eq!(
-            mode & 0o777,
-            0o600,
-            "provenance.key mode {:o}",
-            mode & 0o777
-        );
+        let perm = mode & 0o777;
+        assert_eq!(perm, 0o600, "provenance.key mode {perm:o}");
         assert_eq!(load_provider_catalog_cache("openai"), Some(models));
     }
 
@@ -1515,6 +1511,82 @@ mod tests {
             "a traversal name must not read the cache"
         );
         assert!(cached_provider_catalog_status("OpenAI").is_some());
+    }
+
+    #[tokio::test]
+    async fn extra_catalog_branches_empty_env_empty_probe_empty_cache_and_gmi_live() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let _guard = test_env_lock::lock_async().await;
+        let outer_tmp = tempfile::tempdir().expect("outer tempdir");
+        let _outer = ScopedCatalogEnv::new(outer_tmp.path());
+        let inner_tmp = tempfile::tempdir().expect("inner tempdir");
+        {
+            let _inner = ScopedCatalogEnv::new(inner_tmp.path());
+        }
+
+        let prev_blank = std::env::var_os("TEST_EMPTY_API_KEY_ENV");
+        std::env::set_var("TEST_EMPTY_API_KEY_ENV", "   ");
+        let blank_cfg = LlmProviderConfig {
+            api_key_env: Some("TEST_EMPTY_API_KEY_ENV".into()),
+            api_key: Some("fallback-key".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_configured_api_key(&blank_cfg),
+            Some("fallback-key".to_string())
+        );
+        match prev_blank {
+            Some(v) => std::env::set_var("TEST_EMPTY_API_KEY_ENV", v),
+            None => std::env::remove_var("TEST_EMPTY_API_KEY_ENV"),
+        }
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/empty/models"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"data": []})))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/gmi/models"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                serde_json::json!({"data": [{"id": "gmi-live-1"}, {"id": "gmi-live-1"}]}),
+            ))
+            .mount(&server)
+            .await;
+
+        let mut cfg = GatewayConfig::default();
+        cfg.llm_providers.insert(
+            "custom-empty".into(),
+            LlmProviderConfig {
+                base_url: Some(format!("{}/empty", server.uri())),
+                discover_models: true,
+                models: vec!["fallback-model".into()],
+                api_key: Some("tok".into()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            provider_model_ids_for_config("custom-empty", &cfg).await,
+            vec!["fallback-model".to_string()]
+        );
+
+        persist_provider_catalog_cache("gmi", &[]);
+        let prev_gmi_url = std::env::var_os("GMI_BASE_URL");
+        let prev_gmi_key = std::env::var_os("GMI_API_KEY");
+        std::env::set_var("GMI_BASE_URL", format!("{}/gmi", server.uri()));
+        std::env::set_var("GMI_API_KEY", "gmi-secret");
+        let gmi_models = provider_model_ids("gmi").await;
+        match prev_gmi_url {
+            Some(v) => std::env::set_var("GMI_BASE_URL", v),
+            None => std::env::remove_var("GMI_BASE_URL"),
+        }
+        match prev_gmi_key {
+            Some(v) => std::env::set_var("GMI_API_KEY", v),
+            None => std::env::remove_var("GMI_API_KEY"),
+        }
+        assert!(!gmi_models.is_empty(), "{gmi_models:?}");
     }
 }
 

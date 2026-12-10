@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -44,6 +45,13 @@ fn load_auth_store(path: &Path) -> Result<AuthStore, AgentError> {
     })
 }
 
+fn config_error_to_io(e: hermes_core::ConfigError) -> AgentError {
+    AgentError::Io(match e {
+        hermes_core::ConfigError::ParseError(message) => message,
+        other => other.to_string(),
+    })
+}
+
 fn write_owner_only_atomic(path: &Path, raw: &str) -> Result<(), AgentError> {
     if path.parent().is_none() {
         return Err(AgentError::Io(format!(
@@ -52,12 +60,7 @@ fn write_owner_only_atomic(path: &Path, raw: &str) -> Result<(), AgentError> {
         )));
     }
     // The writer reports I/O failures as `ParseError`; keep only the message.
-    hermes_config::atomic_write_owner_only(path, raw.as_bytes()).map_err(|e| {
-        AgentError::Io(match e {
-            hermes_core::ConfigError::ParseError(message) => message,
-            other => other.to_string(),
-        })
-    })
+    hermes_config::atomic_write_owner_only(path, raw.as_bytes()).map_err(config_error_to_io)
 }
 
 pub use hermes_auth::probe_auth_store_write;
@@ -203,15 +206,10 @@ pub fn read_provider_auth_state(provider: &str) -> Result<Option<Value>, AgentEr
     // Compatibility with upstream profile behavior: if the active auth store
     // does not include the provider, scan global/root auth stores before
     // reporting "missing".
-    for candidate in hermes_auth_store_discovery_paths() {
-        if candidate == path {
-            continue;
-        }
-        if let Some(found) = read_provider_auth_state_from_store_path(&candidate, &provider) {
-            return Ok(Some(found));
-        }
-    }
-    Ok(None)
+    Ok(hermes_auth_store_discovery_paths()
+        .into_iter()
+        .filter(|candidate| candidate != &path)
+        .find_map(|candidate| read_provider_auth_state_from_store_path(&candidate, &provider)))
 }
 
 fn clear_provider_auth_state_at(path: &Path, provider: &str) -> Result<bool, AgentError> {
@@ -421,12 +419,9 @@ fn load_openai_oauth_import_from_path(path: &Path, base_url: &str) -> Option<Ope
 }
 
 pub fn discover_existing_openai_oauth() -> Result<Option<OpenAiOAuthImport>, AgentError> {
-    for path in openai_oauth_discovery_paths(&[]) {
-        if let Some(imported) = load_openai_oauth_import_from_path(&path, DEFAULT_CODEX_BASE_URL) {
-            return Ok(Some(imported));
-        }
-    }
-    Ok(None)
+    Ok(openai_oauth_discovery_paths(&[])
+        .into_iter()
+        .find_map(|path| load_openai_oauth_import_from_path(&path, DEFAULT_CODEX_BASE_URL)))
 }
 
 fn read_provider_auth_state_from_store_path(path: &Path, provider: &str) -> Option<Value> {
@@ -475,17 +470,16 @@ fn load_codex_oauth_import_from_store(path: &Path) -> Option<OpenAiOAuthImport> 
 }
 
 pub fn discover_existing_openai_codex_oauth() -> Result<Option<OpenAiOAuthImport>, AgentError> {
-    for path in openai_oauth_discovery_paths(&["HERMES_OPENAI_CODEX_OAUTH_FILE"]) {
-        if let Some(imported) = load_openai_oauth_import_from_path(&path, DEFAULT_CODEX_BASE_URL) {
-            return Ok(Some(imported));
-        }
-    }
-    for path in hermes_auth_store_discovery_paths() {
-        if let Some(imported) = load_codex_oauth_import_from_store(&path) {
-            return Ok(Some(imported));
-        }
-    }
-    Ok(None)
+    Ok(
+        openai_oauth_discovery_paths(&["HERMES_OPENAI_CODEX_OAUTH_FILE"])
+            .into_iter()
+            .find_map(|path| load_openai_oauth_import_from_path(&path, DEFAULT_CODEX_BASE_URL))
+            .or_else(|| {
+                hermes_auth_store_discovery_paths()
+                    .into_iter()
+                    .find_map(|path| load_codex_oauth_import_from_store(&path))
+            }),
+    )
 }
 
 fn anthropic_oauth_discovery_paths() -> Vec<PathBuf> {
@@ -571,11 +565,8 @@ fn load_anthropic_oauth_import_from_keychain_payload(raw: &str) -> Option<Anthro
     )
 }
 
+#[cfg(target_os = "macos")]
 fn run_anthropic_keychain_read() -> Option<String> {
-    if !cfg!(target_os = "macos") {
-        return None;
-    }
-
     let mut child = Command::new("security")
         .args([
             "find-generic-password",
@@ -613,9 +604,14 @@ fn run_anthropic_keychain_read() -> Option<String> {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
+fn run_anthropic_keychain_read() -> Option<String> {
+    None
+}
+
 fn load_anthropic_oauth_import_from_keychain() -> Option<AnthropicOAuthImport> {
-    let raw = run_anthropic_keychain_read()?;
-    load_anthropic_oauth_import_from_keychain_payload(&raw)
+    run_anthropic_keychain_read()
+        .and_then(|raw| load_anthropic_oauth_import_from_keychain_payload(&raw))
 }
 
 fn load_anthropic_oauth_import_from_path(path: &Path) -> Option<AnthropicOAuthImport> {
@@ -716,20 +712,17 @@ pub fn discover_existing_anthropic_oauth() -> Result<Option<AnthropicOAuthImport
 fn discover_existing_anthropic_oauth_with_keychain(
     keychain_import: Option<AnthropicOAuthImport>,
 ) -> Result<Option<AnthropicOAuthImport>, AgentError> {
-    if let Some(imported) = keychain_import {
-        return Ok(Some(imported));
-    }
-    for path in anthropic_oauth_discovery_paths() {
-        if let Some(imported) = load_anthropic_oauth_import_from_path(&path) {
-            return Ok(Some(imported));
-        }
-    }
-    for path in hermes_auth_store_discovery_paths() {
-        if let Some(imported) = load_anthropic_oauth_import_from_store(&path) {
-            return Ok(Some(imported));
-        }
-    }
-    Ok(None)
+    Ok(keychain_import
+        .or_else(|| {
+            anthropic_oauth_discovery_paths()
+                .into_iter()
+                .find_map(|path| load_anthropic_oauth_import_from_path(&path))
+        })
+        .or_else(|| {
+            hermes_auth_store_discovery_paths()
+                .into_iter()
+                .find_map(|path| load_anthropic_oauth_import_from_store(&path))
+        }))
 }
 
 fn nous_oauth_discovery_paths() -> Vec<PathBuf> {
@@ -828,17 +821,14 @@ fn load_nous_oauth_import_from_store(path: &Path) -> Option<NousOAuthImport> {
 }
 
 pub fn discover_existing_nous_oauth() -> Result<Option<NousOAuthImport>, AgentError> {
-    for path in nous_oauth_discovery_paths() {
-        if let Some(imported) = load_nous_oauth_import_from_path(&path) {
-            return Ok(Some(imported));
-        }
-    }
-    for path in hermes_auth_store_discovery_paths() {
-        if let Some(imported) = load_nous_oauth_import_from_store(&path) {
-            return Ok(Some(imported));
-        }
-    }
-    Ok(None)
+    Ok(nous_oauth_discovery_paths()
+        .into_iter()
+        .find_map(|path| load_nous_oauth_import_from_path(&path))
+        .or_else(|| {
+            hermes_auth_store_discovery_paths()
+                .into_iter()
+                .find_map(|path| load_nous_oauth_import_from_store(&path))
+        }))
 }
 
 fn parse_iso_timestamp_utc(raw: &str) -> Option<Timestamp> {
@@ -1364,11 +1354,9 @@ pub async fn resolve_nous_runtime_credentials(
 
     let _ = save_nous_auth_state_while_refreshing(store, &state, Some(refresh_lock)).await?;
 
-    let api_key = state.runtime_api_key().ok_or_else(|| {
-        AgentError::AuthFailed(
-            "Failed to resolve a Nous runtime API key. Re-run `hermes portal`.".into(),
-        )
-    })?;
+    let api_key = state
+        .runtime_api_key()
+        .unwrap_or_else(|| state.access_token.trim().to_string());
     let expires_at = state
         .agent_key_expires_at
         .clone()

@@ -569,3 +569,90 @@ mod tests;
 #[cfg(test)]
 #[path = "kanban_coverage_gen.rs"]
 mod coverage_gen_kanban;
+
+#[cfg(test)]
+mod checkpoint_http_tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    fn serve_once(
+        status_line: &'static str,
+        body: &'static str,
+    ) -> (String, std::thread::JoinHandle<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock listener");
+        let addr = listener.local_addr().expect("local addr");
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let resp = format!(
+                "HTTP/1.1 {status_line}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            req
+        });
+        (format!("http://{addr}"), handle)
+    }
+
+    #[test]
+    fn contextlattice_checkpoint_handles_success_auth_header_and_http_error() {
+        let _lock = crate::test_env_lock::lock();
+        let prev_url = std::env::var_os("CONTEXTLATTICE_ORCHESTRATOR_URL");
+        let prev_key = std::env::var_os("CONTEXTLATTICE_API_KEY");
+        let prev_timeout = std::env::var_os("CONTEXTLATTICE_TIMEOUT_SECS");
+        std::env::set_var("CONTEXTLATTICE_API_KEY", "secret-token");
+        std::env::set_var("CONTEXTLATTICE_TIMEOUT_SECS", "5");
+
+        let (ok_url, ok_handle) = serve_once("200 OK", "ok");
+        std::env::set_var("CONTEXTLATTICE_ORCHESTRATOR_URL", &ok_url);
+        let board = KanbanBoard {
+            id: "b1".into(),
+            name: "Board".into(),
+            project_path: None,
+            created_at: String::new(),
+            updated_at: String::new(),
+            next_task_seq: 1,
+            tasks: vec![],
+            archived: vec![],
+        };
+        let ok_res = maybe_checkpoint_to_contextlattice(
+            &board,
+            KanbanActionInput {
+                action: "move".into(),
+                summary: "moved task".into(),
+                task_id: Some("t1".into()),
+                lane: Some(KanbanLane::Doing),
+            },
+        );
+        let req_text = ok_handle.join().expect("server thread");
+
+        let (err_url, err_handle) = serve_once("502 Bad Gateway", "  upstream down  ");
+        std::env::set_var("CONTEXTLATTICE_ORCHESTRATOR_URL", &err_url);
+        let err_res = write_contextlattice_checkpoint("runbooks/kanban/b1", "board.md", "body");
+        let _ = err_handle.join();
+
+        for (k, v) in [
+            ("CONTEXTLATTICE_ORCHESTRATOR_URL", prev_url),
+            ("CONTEXTLATTICE_API_KEY", prev_key),
+            ("CONTEXTLATTICE_TIMEOUT_SECS", prev_timeout),
+        ] {
+            match v {
+                Some(val) => std::env::set_var(k, val),
+                None => std::env::remove_var(k),
+            }
+        }
+
+        assert!(ok_res.attempted && ok_res.succeeded, "{ok_res:?}");
+        assert!(req_text
+            .to_ascii_lowercase()
+            .contains("authorization: bearer secret-token"));
+        let err_msg = err_res.expect_err("502 should fail");
+        assert!(
+            err_msg.contains("502") && err_msg.contains("upstream down"),
+            "{err_msg}"
+        );
+    }
+}
