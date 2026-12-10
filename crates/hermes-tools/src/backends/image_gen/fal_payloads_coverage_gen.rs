@@ -299,17 +299,22 @@ mod backends {
                     .unwrap();
                     assert_eq!(resolve_krea_model(None).id, krea_id);
 
-                    std::env::set_var("KREA_IMAGE_BASE_URL", "https://krea.example.test/");
+                    let set_or_remove = |k: &str, v: Option<String>| match v {
+                        Some(val) => std::env::set_var(k, val),
+                        None => std::env::remove_var(k),
+                    };
+
+                    set_or_remove(
+                        "KREA_IMAGE_BASE_URL",
+                        Some("https://krea.example.test/".into()),
+                    );
                     assert_eq!(resolve_krea_base_url(), "https://krea.example.test");
 
-                    std::env::set_var("KREA_USE_GATEWAY", "true");
+                    set_or_remove("KREA_USE_GATEWAY", Some("true".into()));
                     assert!(krea_prefers_gateway());
 
                     for (k, v) in prev {
-                        match v {
-                            Some(val) => std::env::set_var(k, val),
-                            None => std::env::remove_var(k),
-                        }
+                        set_or_remove(k, v);
                     }
                 }
             }

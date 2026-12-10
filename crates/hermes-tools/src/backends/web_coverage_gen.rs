@@ -712,12 +712,12 @@ async fn read_extract_response_handles_content_type_timeout_and_body_read_error(
     let server_timeout = std::time::Duration::from_secs(5);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let mut server = tokio::spawn(async move {
+    let server = tokio::spawn(async move {
         // 1. Stalled body with Content-Type header (triggers timeout).
-        let Ok(Ok((mut sock1, _))) = tokio::time::timeout(server_timeout, listener.accept()).await
-        else {
-            return;
-        };
+        let (mut sock1, _) = tokio::time::timeout(server_timeout, listener.accept())
+            .await
+            .expect("listener accept 1 timed out")
+            .unwrap();
         let mut buf = [0u8; 1024];
         let _ = tokio::time::timeout(server_timeout, sock1.read(&mut buf)).await;
         let _ = tokio::time::timeout(
@@ -731,10 +731,10 @@ async fn read_extract_response_handles_content_type_timeout_and_body_read_error(
         drop(sock1);
 
         // 2. Truncated body (triggers read error).
-        let Ok(Ok((mut sock2, _))) = tokio::time::timeout(server_timeout, listener.accept()).await
-        else {
-            return;
-        };
+        let (mut sock2, _) = tokio::time::timeout(server_timeout, listener.accept())
+            .await
+            .expect("listener accept 2 timed out")
+            .unwrap();
         let _ = tokio::time::timeout(server_timeout, sock2.read(&mut buf)).await;
         let _ = tokio::time::timeout(
             server_timeout,
@@ -766,11 +766,57 @@ async fn read_extract_response_handles_content_type_timeout_and_body_read_error(
     .await
     .unwrap_err();
     assert!(err2.to_string().contains("Failed to read response body"));
-    match tokio::time::timeout(server_timeout, &mut server).await {
-        Ok(res) => res.unwrap(),
-        Err(_) => {
-            server.abort();
-            panic!("test server timed out");
-        }
-    }
+    tokio::time::timeout(server_timeout, server)
+        .await
+        .expect("test server timed out")
+        .unwrap();
+}
+
+#[tokio::test]
+async fn read_extract_response_handles_http_error_html_and_truncation() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/err"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/ok"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/html")
+                .set_body_string("<html><body><p>Hello</p></body></html>"),
+        )
+        .mount(&server)
+        .await;
+    let oversized = "a".repeat(MAX_EXTRACT_BYTES + 16);
+    Mock::given(method("GET"))
+        .and(path("/big"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/plain")
+                .set_body_string(oversized),
+        )
+        .mount(&server)
+        .await;
+
+    let client = reqwest::Client::new();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+
+    let err_url = format!("{}/err", server.uri());
+    let err_resp = client.get(&err_url).send().await.unwrap();
+    let err = execution_message(read_extract_response(err_resp, &err_url, deadline).await);
+    assert!(err.contains("HTTP 500"), "{err}");
+
+    let ok_url = format!("{}/ok", server.uri());
+    let ok_resp = client.get(&ok_url).send().await.unwrap();
+    let ok_json = parse_output(read_extract_response(ok_resp, &ok_url, deadline).await);
+    assert_eq!(ok_json["truncated"], false);
+    assert_eq!(ok_json["content"], "Hello");
+
+    let big_url = format!("{}/big", server.uri());
+    let big_resp = client.get(&big_url).send().await.unwrap();
+    let big_json = parse_output(read_extract_response(big_resp, &big_url, deadline).await);
+    assert_eq!(big_json["truncated"], true);
+    assert_eq!(big_json["original_size"], MAX_EXTRACT_BYTES + 16);
 }

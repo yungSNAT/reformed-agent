@@ -323,6 +323,17 @@ mod tests {
 
         let err = runtime
             .block_on(backend.execute_in(
+                "console.log(1)",
+                Some("typescript"),
+                Some(1),
+                real.path(),
+                Some("/nonexistent/hermes-missing-interpreter"),
+            ))
+            .expect_err("missing typescript interpreter should fail to spawn");
+        assert!(err.to_string().contains("Failed to spawn"));
+
+        let err = runtime
+            .block_on(backend.execute_in(
                 "echo hi",
                 Some("bash"),
                 Some(1),

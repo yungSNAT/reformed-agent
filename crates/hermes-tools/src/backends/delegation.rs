@@ -218,12 +218,11 @@ mod tests {
         let server_timeout = std::time::Duration::from_secs(5);
         let ok_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let ok_addr = ok_listener.local_addr().unwrap();
-        let mut ok_task = tokio::spawn(async move {
-            let Ok(Ok((mut sock, _))) =
-                tokio::time::timeout(server_timeout, ok_listener.accept()).await
-            else {
-                return;
-            };
+        let ok_task = tokio::spawn(async move {
+            let (mut sock, _) = tokio::time::timeout(server_timeout, ok_listener.accept())
+                .await
+                .expect("ok_listener accept timed out")
+                .unwrap();
             let mut buf = [0u8; 1024];
             let _ = tokio::time::timeout(server_timeout, sock.read(&mut buf)).await;
             let body = r#"{"status":"delegated"}"#;
@@ -240,22 +239,18 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(out, r#"{"status":"delegated"}"#);
-        match tokio::time::timeout(server_timeout, &mut ok_task).await {
-            Ok(res) => res.unwrap(),
-            Err(_) => {
-                ok_task.abort();
-                panic!("ok_task timed out");
-            }
-        }
+        tokio::time::timeout(server_timeout, ok_task)
+            .await
+            .expect("ok_task timed out")
+            .unwrap();
 
         let trunc_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let trunc_addr = trunc_listener.local_addr().unwrap();
-        let mut trunc_task = tokio::spawn(async move {
-            let Ok(Ok((mut sock, _))) =
-                tokio::time::timeout(server_timeout, trunc_listener.accept()).await
-            else {
-                return;
-            };
+        let trunc_task = tokio::spawn(async move {
+            let (mut sock, _) = tokio::time::timeout(server_timeout, trunc_listener.accept())
+                .await
+                .expect("trunc_listener accept timed out")
+                .unwrap();
             let mut buf = [0u8; 1024];
             let _ = tokio::time::timeout(server_timeout, sock.read(&mut buf)).await;
             let _ = tokio::time::timeout(
@@ -271,13 +266,10 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("Failed reading RPC response"));
-        match tokio::time::timeout(server_timeout, &mut trunc_task).await {
-            Ok(res) => res.unwrap(),
-            Err(_) => {
-                trunc_task.abort();
-                panic!("trunc_task timed out");
-            }
-        }
+        tokio::time::timeout(server_timeout, trunc_task)
+            .await
+            .expect("trunc_task timed out")
+            .unwrap();
 
         let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let closed_addr = closed.local_addr().unwrap();

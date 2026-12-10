@@ -812,11 +812,11 @@ mod tests {
         let server_timeout = std::time::Duration::from_secs(5);
         let trunc = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let trunc_addr = trunc.local_addr().unwrap();
-        let mut task = tokio::spawn(async move {
-            let Ok(Ok((mut sock, _))) = tokio::time::timeout(server_timeout, trunc.accept()).await
-            else {
-                return;
-            };
+        let task = tokio::spawn(async move {
+            let (mut sock, _) = tokio::time::timeout(server_timeout, trunc.accept())
+                .await
+                .expect("trunc accept timed out")
+                .unwrap();
             let mut buf = [0u8; 2048];
             let _ = tokio::time::timeout(server_timeout, sock.read(&mut buf)).await;
             let _ = tokio::time::timeout(
@@ -833,13 +833,10 @@ mod tests {
                 .await
                 .unwrap_err();
         assert!(err.to_string().contains("Failed to read vision response"));
-        match tokio::time::timeout(server_timeout, &mut task).await {
-            Ok(res) => res.unwrap(),
-            Err(_) => {
-                task.abort();
-                panic!("test server task timed out");
-            }
-        }
+        tokio::time::timeout(server_timeout, task)
+            .await
+            .expect("test server task timed out")
+            .unwrap();
 
         let _lock = hermes_config::managed_gateway::test_lock::lock();
         std::env::set_var("HERMES_VISION_TEST_RESTORE", "orig");

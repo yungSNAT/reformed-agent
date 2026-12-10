@@ -868,11 +868,10 @@ async fn cdp_client_and_browser_edge_paths() {
     let trunc_addr = trunc_listener.local_addr().unwrap();
     let mut trunc_task = tokio::spawn(async move {
         for _ in 0..3 {
-            let Ok(Ok((mut sock, _))) =
-                tokio::time::timeout(server_timeout, trunc_listener.accept()).await
-            else {
-                break;
-            };
+            let (mut sock, _) = tokio::time::timeout(server_timeout, trunc_listener.accept())
+                .await
+                .expect("trunc_listener accept timed out")
+                .unwrap();
             let mut buf = [0u8; 1024];
             let _ = tokio::time::timeout(server_timeout, sock.read(&mut buf)).await;
             let _ = tokio::time::timeout(

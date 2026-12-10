@@ -1360,9 +1360,14 @@ mod tests {
                 std::env::set_var("PIPER_MODEL", &model);
                 let big = "a".repeat(512 * 1024);
                 let out = tmp.path().join("p.wav");
-                let _ = MultiTtsBackend::new()
-                    .synthesize(&big, None, Some("piper"), Some(out.to_str().unwrap()), None)
-                    .await;
+                let err = MultiTtsBackend::new()
+                    .piper_tts(&big, None, Some(out.to_str().unwrap()))
+                    .await
+                    .unwrap_err();
+                assert!(
+                    err.to_string().contains("Failed writing to piper stdin"),
+                    "{err}"
+                );
             }
         });
     }

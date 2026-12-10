@@ -399,21 +399,19 @@ mod tests {
     #[test]
     fn from_env_requires_url_and_token() {
         let _guard = hermes_config::managed_gateway::test_lock::lock();
+        let set_or_remove = |key: &str, value: Option<String>| match value {
+            Some(v) => std::env::set_var(key, v),
+            None => std::env::remove_var(key),
+        };
         let prev_url = std::env::var("HASS_URL").ok();
         let prev_token = std::env::var("HASS_TOKEN").ok();
-        std::env::set_var("HASS_URL", "http://127.0.0.1:8123/");
-        std::env::remove_var("HASS_TOKEN");
+        set_or_remove("HASS_URL", Some("http://127.0.0.1:8123/".into()));
+        set_or_remove("HASS_TOKEN", None);
         let missing_token = HaRestBackend::from_env();
-        std::env::set_var("HASS_TOKEN", "ha-token");
+        set_or_remove("HASS_TOKEN", Some("ha-token".into()));
         let ok = HaRestBackend::from_env();
-        match prev_url {
-            Some(v) => std::env::set_var("HASS_URL", v),
-            None => std::env::remove_var("HASS_URL"),
-        }
-        match prev_token {
-            Some(v) => std::env::set_var("HASS_TOKEN", v),
-            None => std::env::remove_var("HASS_TOKEN"),
-        }
+        set_or_remove("HASS_URL", prev_url);
+        set_or_remove("HASS_TOKEN", prev_token);
         assert!(missing_token.is_err());
         assert!(ok.is_ok());
     }
@@ -427,11 +425,10 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let mut task = tokio::spawn(async move {
-            let Ok(Ok((mut sock, _))) =
-                tokio::time::timeout(server_timeout, listener.accept()).await
-            else {
-                return;
-            };
+            let (mut sock, _) = tokio::time::timeout(server_timeout, listener.accept())
+                .await
+                .expect("listener accept timed out")
+                .unwrap();
             let mut buf = [0u8; 1024];
             let _ = tokio::time::timeout(server_timeout, sock.read(&mut buf)).await;
             let _ = tokio::time::timeout(
