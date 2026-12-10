@@ -721,8 +721,8 @@ fn resume_threads(pid: u32) -> io::Result<()> {
     while more {
         if entry.th32OwnerProcessID == pid {
             // SAFETY: OpenThread takes no pointers; handle is newly owned.
-            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
             let thread =
+                // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
                 unsafe { win32_handle(OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID)) }?;
             // SAFETY: `thread` is open with THREAD_SUSPEND_RESUME access.
             // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
