@@ -336,51 +336,34 @@ fn preserves_authority_endpoint_prompt_budget_and_execution_boundary() {
     ));
     assert_eq!(active_sess, active_before);
 
+    let assert_boundary_unchanged = |mut s: SessionInvariants| {
+        let before = s.clone();
+        assert!(matches!(
+            out.apply_to_session(&mut s, None),
+            Err(HandoffSwitchError::ExecutionBoundaryChanged { .. })
+        ));
+        assert_eq!(s, before);
+    };
     let mut drifted_gen = base_session();
     drifted_gen.session_generation = 4;
-    let drifted_gen_before = drifted_gen.clone();
-    assert!(matches!(
-        out.apply_to_session(&mut drifted_gen, None),
-        Err(HandoffSwitchError::ExecutionBoundaryChanged { .. })
-    ));
-    assert_eq!(drifted_gen, drifted_gen_before);
+    assert_boundary_unchanged(drifted_gen);
 
     let mut drifted_spend = base_session();
     drifted_spend.spent_usd = 2.0;
-    let drifted_spend_before = drifted_spend.clone();
-    assert!(matches!(
-        out.apply_to_session(&mut drifted_spend, None),
-        Err(HandoffSwitchError::ExecutionBoundaryChanged { .. })
-    ));
-    assert_eq!(drifted_spend, drifted_spend_before);
+    assert_boundary_unchanged(drifted_spend);
 
     // Mismatched session identity, source recipient, authority or max_spend_usd all fail with zero mutation.
     let mut wrong_id = base_session();
     wrong_id.session_id = "other-session".into();
-    let wrong_id_before = wrong_id.clone();
-    assert!(matches!(
-        out.apply_to_session(&mut wrong_id, None),
-        Err(HandoffSwitchError::ExecutionBoundaryChanged { .. })
-    ));
-    assert_eq!(wrong_id, wrong_id_before);
+    assert_boundary_unchanged(wrong_id);
 
     let mut wrong_src = base_session();
     wrong_src.source_provider = "openai".into();
-    let wrong_src_before = wrong_src.clone();
-    assert!(matches!(
-        out.apply_to_session(&mut wrong_src, None),
-        Err(HandoffSwitchError::ExecutionBoundaryChanged { .. })
-    ));
-    assert_eq!(wrong_src, wrong_src_before);
+    assert_boundary_unchanged(wrong_src);
 
     let mut wrong_src_url = base_session();
     wrong_src_url.source_base_url = Some("https://other.example.test/v1".into());
-    let wrong_src_url_before = wrong_src_url.clone();
-    assert!(matches!(
-        out.apply_to_session(&mut wrong_src_url, None),
-        Err(HandoffSwitchError::ExecutionBoundaryChanged { .. })
-    ));
-    assert_eq!(wrong_src_url, wrong_src_url_before);
+    assert_boundary_unchanged(wrong_src_url);
 
     let mut wrong_auth = base_session();
     wrong_auth.authority = ExecutionAuthority::try_new_with_permissions(
@@ -393,21 +376,11 @@ fn preserves_authority_endpoint_prompt_budget_and_execution_boundary() {
         PermissionEnvelope::from_mode(PermissionMode::Supervised),
     )
     .expect("other authority");
-    let wrong_auth_before = wrong_auth.clone();
-    assert!(matches!(
-        out.apply_to_session(&mut wrong_auth, None),
-        Err(HandoffSwitchError::ExecutionBoundaryChanged { .. })
-    ));
-    assert_eq!(wrong_auth, wrong_auth_before);
+    assert_boundary_unchanged(wrong_auth);
 
     let mut wrong_budget = base_session();
     wrong_budget.max_spend_usd = Some(999.0);
-    let wrong_budget_before = wrong_budget.clone();
-    assert!(matches!(
-        out.apply_to_session(&mut wrong_budget, None),
-        Err(HandoffSwitchError::ExecutionBoundaryChanged { .. })
-    ));
-    assert_eq!(wrong_budget, wrong_budget_before);
+    assert_boundary_unchanged(wrong_budget);
 
     // Generation overflow at u64::MAX fails closed with zero mutation (including retry counter).
     let mut max_gen_sess = base_session();
