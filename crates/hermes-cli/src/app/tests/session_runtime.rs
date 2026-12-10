@@ -87,6 +87,7 @@
             interrupted: false,
             session_cost_usd: Some(0.002),
             session_started_hooks_fired: false,
+            native_memory: None,
             compressed_transcripts: Vec::new(),
         };
         app.count_run_cost(&first_run);
@@ -100,6 +101,7 @@
             interrupted: false,
             session_cost_usd: None,
             session_started_hooks_fired: false,
+            native_memory: None,
             compressed_transcripts: Vec::new(),
         };
         app.count_run_cost(&second_run);
@@ -490,6 +492,31 @@
     /// A one-shot session id, as `save_oneshot_session` assigns.
     fn oneshot_id(n: u32) -> String {
         format!("oneshot-00000000-0000-4000-8000-{n:012}")
+    }
+
+    #[test]
+    fn reliquary_oneshot_save_keeps_the_runtime_session_id() {
+        let _guard = env_test_lock();
+        let _env = EnvSnapshot::capture(&SNAPSHOT_LIMIT_KEYS);
+        set_snapshot_limits(0, 0, 0);
+        let home = tempfile::tempdir().unwrap();
+        let id = oneshot_id(1);
+        let messages = [
+            hermes_core::Message::user("fixture question"),
+            hermes_core::Message::assistant("fixture answer"),
+        ];
+        assert!(
+            save_oneshot_result(home.path(), &id, "fixture", None, &messages, &[], None)
+                .expect("save the runtime's one-shot session")
+        );
+        let snapshots = home.path().join("sessions");
+        let entries: Vec<_> = std::fs::read_dir(&snapshots).unwrap().collect();
+        assert_eq!(entries.len(), 1);
+        assert!(snapshots.join(format!("{id}.json")).is_file());
+        let saved = SessionPersistence::new(home.path())
+            .load_session(&id)
+            .unwrap();
+        assert_eq!(saved[1].content.as_deref(), Some("fixture answer"));
     }
 
     /// Write a snapshot for `stem`, a one-shot when it is a one-shot id.
