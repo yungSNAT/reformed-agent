@@ -32,32 +32,57 @@ pub(crate) fn with_env<T>(
 
 pub(crate) const ISOLATED_TEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
-fn spawn_pipe_reader(
-    mut reader: impl std::io::Read + Send + 'static,
-) -> std::thread::JoinHandle<std::io::Result<Vec<u8>>> {
-    std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        reader.read_to_end(&mut buf)?;
-        Ok(buf)
-    })
+struct PipeReader {
+    done: std::sync::mpsc::Receiver<()>,
+    handle: std::thread::JoinHandle<std::io::Result<Vec<u8>>>,
 }
 
-fn kill_process_tree(child: &mut std::process::Child) {
+impl PipeReader {
+    fn spawn(mut reader: impl std::io::Read + Send + 'static) -> Self {
+        let (done_tx, done) = std::sync::mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let res = reader.read_to_end(&mut buf).map(|_| buf);
+            let _ = done_tx.send(());
+            res
+        });
+        Self { done, handle }
+    }
+
+    fn wait_until(&self, deadline: std::time::Instant) -> bool {
+        self.done
+            .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+            .is_ok()
+    }
+
+    fn join(self, label: &str) -> std::io::Result<Vec<u8>> {
+        self.handle.join().expect(label)
+    }
+}
+
+fn kill_process_tree(child: &mut std::process::Child) -> bool {
     let pid = child.id();
     #[cfg(unix)]
-    {
-        let _ = std::process::Command::new("kill")
-            .args(["-KILL", &format!("-{pid}")])
-            .status();
-    }
+    let killed = std::process::Command::new("kill")
+        .args(["-s", "KILL", "--", &format!("-{pid}")])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
     #[cfg(windows)]
-    {
-        let _ = std::process::Command::new("taskkill")
-            .args(["/F", "/T", "/PID", &pid.to_string()])
-            .status();
-    }
+    let killed = std::process::Command::new("taskkill")
+        .args(["/F", "/T", "/PID", &pid.to_string()])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    #[cfg(not(any(unix, windows)))]
+    let killed = false;
     let _ = child.kill();
     let _ = child.wait();
+    killed
 }
 
 /// Runs `cmd` with piped stdout/stderr read concurrently and kills its process
@@ -75,23 +100,33 @@ pub(crate) fn run_command_bounded(
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()?;
-    let stdout_handle = spawn_pipe_reader(child.stdout.take().expect("piped stdout"));
-    let stderr_handle = spawn_pipe_reader(child.stderr.take().expect("piped stderr"));
+    let stdout_reader = PipeReader::spawn(child.stdout.take().expect("piped stdout"));
+    let stderr_reader = PipeReader::spawn(child.stderr.take().expect("piped stderr"));
 
     let deadline = std::time::Instant::now() + timeout;
-    let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break Some(status);
+    let wait_res = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Ok(Some(status)),
+            Ok(None) if std::time::Instant::now() >= deadline => break Ok(None),
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(20)),
+            Err(err) => break Err(err),
         }
-        if std::time::Instant::now() >= deadline {
-            kill_process_tree(&mut child);
-            break None;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
     };
+    if !matches!(wait_res, Ok(Some(_))) {
+        kill_process_tree(&mut child);
+    }
 
-    let stdout = stdout_handle.join().expect("stdout reader thread")?;
-    let stderr = stderr_handle.join().expect("stderr reader thread")?;
+    let timed_out_draining = matches!(wait_res, Ok(Some(_)))
+        && !(stdout_reader.wait_until(deadline) && stderr_reader.wait_until(deadline));
+    if timed_out_draining {
+        kill_process_tree(&mut child);
+    }
+
+    let stdout_res = stdout_reader.join("stdout reader thread");
+    let stderr_res = stderr_reader.join("stderr reader thread");
+    let status = if timed_out_draining { None } else { wait_res? };
+    let stdout = stdout_res?;
+    let stderr = stderr_res?;
 
     match status {
         Some(status) => Ok(std::process::Output {
@@ -168,5 +203,23 @@ mod tests {
             msg.contains("bounded-err"),
             "missing stderr in error: {msg}"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_command_bounded_kills_post_exit_descendant_holding_pipes() {
+        let mut cmd = std::process::Command::new("sh");
+        cmd.args(["-c", "sleep 5 &"]);
+        let started = std::time::Instant::now();
+        let err = run_command_bounded(&mut cmd, std::time::Duration::from_millis(250))
+            .expect_err("descendant holding pipes must time out");
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < std::time::Duration::from_secs(3));
+
+        use std::os::unix::process::CommandExt;
+        let mut live = std::process::Command::new("sleep");
+        live.arg("30").process_group(0);
+        let mut live_child = live.spawn().expect("spawn live group");
+        assert!(kill_process_tree(&mut live_child));
     }
 }
