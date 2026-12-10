@@ -32,12 +32,7 @@ mod recovery_tests;
 mod tests;
 
 pub use journal::TurnCheckpointError;
-use journal::{
-    compute_revert_paths, finish_terminal_recovery, is_guaranteed_pre_mutation_error,
-    load_existing_index_if_present, remove_journal_durable, short_id_hash,
-    validate_journal_against_persisted_index, validate_journal_ownership, write_index_atomic,
-    write_journal_atomic, PersistedCheckpointIndex, PersistedRevertBinding, SessionLockGuard,
-};
+use journal::*;
 
 const BACKUP_TURN_PREFIX: &str = "sys-backup-";
 
@@ -369,16 +364,15 @@ impl TurnCheckpointCoordinator {
                 tracked_captured.insert(p.clone());
             }
         }
-        let dedup_custom = |custom: &[PathBuf]| -> Vec<PathBuf> {
-            let mut seen = BTreeSet::new();
-            custom
-                .iter()
-                .filter(|p| seen.insert((*p).clone()))
-                .cloned()
-                .collect()
-        };
         let backup_explicit: Vec<PathBuf> = match restore_paths {
-            Some(custom) => dedup_custom(custom),
+            Some(custom) => {
+                let mut seen = BTreeSet::new();
+                custom
+                    .iter()
+                    .filter(|p| seen.insert((*p).clone()))
+                    .cloned()
+                    .collect()
+            }
             None => tracked_captured.iter().map(PathBuf::from).collect(),
         };
         let preserve_refs: Vec<&str> = self
@@ -395,7 +389,7 @@ impl TurnCheckpointCoordinator {
             &preserve_refs,
         )?;
         let effective_paths = match restore_paths {
-            Some(custom) => dedup_custom(custom),
+            Some(_) => backup_explicit,
             None => compute_revert_paths(
                 &self.worktree_root,
                 &target.record,
