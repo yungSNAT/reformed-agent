@@ -115,10 +115,9 @@ impl EventBridge {
                 }
             }
 
-            let remaining = deadline.checked_duration_since(Instant::now())?;
-            if remaining.is_zero() {
-                return None;
-            }
+            let remaining = deadline
+                .checked_duration_since(Instant::now())
+                .filter(|d| !d.is_zero())?;
 
             tokio::select! {
                 _ = self.notify.notified() => {},
@@ -839,5 +838,16 @@ mod tests {
         let text = result["content"][0]["text"].as_str().unwrap_or("");
         let payload: Value = serde_json::from_str(text).expect("tool result json");
         assert_eq!(payload["events"].as_array().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_handle_tool_call_unknown_tool_returns_method_not_found() {
+        let store = Arc::new(InMemorySessionStore::new());
+        let serve = HermesMcpServe::new(store);
+        let err = serve
+            .handle_tool_call("unknown_tool", json!({}))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, McpError::MethodNotFound(name) if name == "unknown_tool"));
     }
 }

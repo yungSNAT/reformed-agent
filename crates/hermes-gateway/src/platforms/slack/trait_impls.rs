@@ -121,3 +121,76 @@ impl PlatformAdapter for SlackAdapter {
         "slack"
     }
 }
+
+#[cfg(test)]
+mod trait_impls_cov_tests {
+    use super::*;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    fn test_adapter(api_base: String, reactions: bool) -> SlackAdapter {
+        let mut adapter = SlackAdapter::new(SlackConfig {
+            token: "xoxb-test".into(),
+            app_token: None,
+            socket_mode: false,
+            reactions,
+            require_mention: false,
+            bot_user_id: None,
+            mention_patterns: Vec::new(),
+            proxy: AdapterProxyConfig::default(),
+        })
+        .expect("adapter");
+        adapter.api_base = api_base;
+        adapter
+    }
+
+    #[tokio::test]
+    async fn platform_adapter_media_and_reactions_cover_trait_methods() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat.postMessage"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "ok": true, "ts": "123.456" })),
+            )
+            .mount(&server)
+            .await;
+        for endpoint in ["/reactions.add", "/reactions.remove"] {
+            Mock::given(method("POST"))
+                .and(path(endpoint))
+                .respond_with(
+                    ResponseTemplate::new(200).set_body_json(serde_json::json!({ "ok": true })),
+                )
+                .mount(&server)
+                .await;
+        }
+
+        let adapter = test_adapter(server.uri(), true);
+        let missing = PlatformAdapter::send_file(
+            &adapter,
+            "C123",
+            "/nonexistent/slack-trait-cov-file.txt",
+            Some("cap"),
+        )
+        .await;
+        assert!(missing.is_err());
+
+        PlatformAdapter::send_image_url(&adapter, "C123", "https://example.com/img.png", Some("c"))
+            .await
+            .expect("send_image_url");
+        PlatformAdapter::add_reaction(&adapter, "C123", "123.456", "thumbsup")
+            .await
+            .expect("add_reaction");
+        PlatformAdapter::remove_reaction(&adapter, "C123", "123.456", "thumbsup")
+            .await
+            .expect("remove_reaction");
+
+        let disabled = test_adapter(server.uri(), false);
+        PlatformAdapter::add_reaction(&disabled, "C123", "123.456", "thumbsup")
+            .await
+            .expect("disabled add_reaction");
+        PlatformAdapter::remove_reaction(&disabled, "C123", "123.456", "thumbsup")
+            .await
+            .expect("disabled remove_reaction");
+    }
+}

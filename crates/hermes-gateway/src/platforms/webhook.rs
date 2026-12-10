@@ -2167,4 +2167,38 @@ mod tests {
         assert!(reply.starts_with("HTTP/1.1 200 "), "{reply}");
         assert_eq!(received.try_recv().unwrap().text, "split-head");
     }
+
+    #[tokio::test]
+    async fn webhook_accessors_bind_error_delivery_id_and_reason_phrases() {
+        let adapter = make_adapter(config_with_route_secret("127.0.0.1", "route-secret"));
+        assert_eq!(adapter.config().host, "127.0.0.1");
+        assert_eq!(PlatformAdapter::platform_name(&adapter), "webhook");
+
+        // spawn_listener bind failure branch
+        let task = adapter
+            .spawn_listener(|_| async { Err(std::io::Error::other("simulated bind failure")) })
+            .await
+            .expect("spawn_listener");
+        task.await.expect("bind error task exits cleanly");
+
+        // handle_simple_payload with inbound_tx == None
+        let body = r#"{"chat_id":"c1","text":"no-sender"}"#;
+        let req = signed_post_at("/webhook", "global-secret", TEST_NOW, body, "");
+        let reply = request_reply(&adapter, &req).await;
+        assert!(reply.starts_with("HTTP/1.1 200 "), "{reply}");
+
+        // delivery_id with custom idempotency_header
+        let (_, _, headers) =
+            ParsedHeaders::parse_strict(b"POST / HTTP/1.1\r\nX-Custom-Id: custom-99")
+                .expect("headers");
+        let route = WebhookRouteConfig {
+            idempotency_header: Some("X-Custom-Id".into()),
+            ..Default::default()
+        };
+        assert_eq!(delivery_id(&headers, &route).as_deref(), Some("custom-99"));
+
+        // reason_phrase 403 and fallback arm
+        assert_eq!(reason_phrase(403), "Forbidden");
+        assert_eq!(reason_phrase(418), "OK");
+    }
 }
