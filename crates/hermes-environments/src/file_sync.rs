@@ -540,9 +540,11 @@ mod tests {
         assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
         for op in ["create", "write", "sync"] {
             let err = temp_sync_error(op, Path::new("sync.tmp"), std::io::Error::other("io"));
-            assert!(err
-                .to_string()
-                .starts_with(&format!("Failed to {op} temporary sync file 'sync.tmp':")));
+            assert!(matches!(
+                err,
+                AgentError::Io(msg)
+                    if msg.starts_with(&format!("Failed to {op} temporary sync file 'sync.tmp':"))
+            ));
         }
     }
 
