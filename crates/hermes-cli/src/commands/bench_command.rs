@@ -18,6 +18,7 @@ pub struct OfflineBenchReport {
     pub os: String,
     pub arch: String,
     pub iterations: u32,
+    pub skill_guard_mode: String,
     pub binary_bytes: Option<u64>,
     pub config_parse_avg_us: f64,
     pub skill_guard_avg_us: f64,
@@ -49,7 +50,7 @@ pub fn run_offline_bench(iterations: u32) -> Result<OfflineBenchReport, String> 
     }
     let config_parse_avg_us = t_cfg.elapsed().as_secs_f64() * 1_000_000.0 / f64::from(iterations);
 
-    let guard = SkillGuard::for_loaded_skills();
+    let guard = SkillGuard::strict();
     let skill = Skill {
         name: "bench-skill".to_owned(),
         content: SAMPLE_SKILL_CONTENT.to_owned(),
@@ -76,6 +77,7 @@ pub fn run_offline_bench(iterations: u32) -> Result<OfflineBenchReport, String> 
         os: std::env::consts::OS.to_owned(),
         arch: std::env::consts::ARCH.to_owned(),
         iterations,
+        skill_guard_mode: "strict".to_owned(),
         binary_bytes,
         config_parse_avg_us,
         skill_guard_avg_us,
@@ -93,11 +95,12 @@ pub fn format_bench_report(report: &OfflineBenchReport, as_json: bool) -> Result
             .map(|b| format!("{b} bytes"))
             .unwrap_or_else(|| "unavailable".to_owned());
         Ok(format!(
-            "Reformed Agent Offline Benchmark (v{}, {}/{}, {} iterations)\n  binary_size:      {}\n  config_parse_avg: {:.1} us\n  skill_guard_avg:  {:.1} us\n  redaction_avg:    {:.1} us\n  total:            {:.2} ms",
+            "Reformed Agent Offline Benchmark (v{}, {}/{}, {} iterations, guard={})\n  binary_size:      {}\n  config_parse_avg: {:.1} us\n  skill_guard_avg:  {:.1} us\n  redaction_avg:    {:.1} us\n  total:            {:.2} ms",
             report.version,
             report.os,
             report.arch,
             report.iterations,
+            report.skill_guard_mode,
             bin,
             report.config_parse_avg_us,
             report.skill_guard_avg_us,
@@ -117,8 +120,12 @@ pub fn format_governance_diagnostics(
         Ok(Some(policy)) => serde_json::json!({
             "managed_policy": "active",
             "organization": policy.organization,
+            "allowed_providers": policy.limits.allowed_providers,
             "require_zero_data_retention": policy.limits.require_zero_data_retention,
-            "max_permission_mode": policy.limits.max_permission_mode.map(|m| format!("{m:?}")),
+            "max_permission_mode": policy
+                .limits
+                .max_permission_mode
+                .and_then(|m| serde_json::to_value(m).ok()),
             "allow_remote_access": policy.limits.allow_remote_access,
             "telemetry": policy.limits.telemetry,
         }),
@@ -132,6 +139,20 @@ pub fn format_governance_diagnostics(
     }
 }
 
+pub fn format_governance_doctor_line(gov: &serde_json::Value) -> String {
+    match gov["managed_policy"].as_str() {
+        Some("active") => format!(
+            "active (org={})",
+            gov["organization"].as_str().unwrap_or("unknown")
+        ),
+        Some("error") => format!(
+            "error ({})",
+            gov["detail"].as_str().unwrap_or("invalid policy")
+        ),
+        _ => "absent".to_owned(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -140,6 +161,7 @@ mod tests {
     fn formats_governance_diagnostics_for_active_absent_and_error() {
         let absent = format_governance_diagnostics(Ok(None));
         assert_eq!(absent["managed_policy"], "absent");
+        assert_eq!(format_governance_doctor_line(&absent), "absent");
 
         let active =
             format_governance_diagnostics(Ok(Some(hermes_config::managed_policy::ManagedPolicy {
@@ -147,7 +169,9 @@ mod tests {
                 organization: "Acme Corp".to_owned(),
                 support_url: None,
                 limits: hermes_config::managed_policy::ManagedPolicyLimits {
+                    allowed_providers: Some(vec!["anthropic".to_owned(), "openai".to_owned()]),
                     require_zero_data_retention: Some(true),
+                    max_permission_mode: Some(hermes_core::authority::PermissionMode::FullAccess),
                     allow_remote_access: Some(false),
                     telemetry: Some(false),
                     ..Default::default()
@@ -155,7 +179,16 @@ mod tests {
             })));
         assert_eq!(active["managed_policy"], "active");
         assert_eq!(active["organization"], "Acme Corp");
+        assert_eq!(
+            active["allowed_providers"],
+            serde_json::json!(["anthropic", "openai"])
+        );
+        assert_eq!(active["max_permission_mode"], "full_access");
         assert_eq!(active["require_zero_data_retention"], true);
+        assert_eq!(
+            format_governance_doctor_line(&active),
+            "active (org=Acme Corp)"
+        );
 
         let err = format_governance_diagnostics(Err(
             hermes_config::managed_policy::ManagedPolicyError::InvalidJson("bad json".into()),
@@ -165,6 +198,7 @@ mod tests {
             .as_str()
             .unwrap_or_default()
             .contains("bad json"));
+        assert!(format_governance_doctor_line(&err).contains("bad json"));
     }
 
     #[test]
@@ -173,13 +207,16 @@ mod tests {
         assert!(run_offline_bench(MAX_BENCH_ITERATIONS + 1).is_err());
         let report = run_offline_bench(3).expect("offline bench");
         assert_eq!(report.iterations, 3);
+        assert_eq!(report.skill_guard_mode, "strict");
         assert!(report.config_parse_avg_us >= 0.0);
         assert!(report.skill_guard_avg_us >= 0.0);
         assert!(report.redaction_avg_us >= 0.0);
         let text = format_bench_report(&report, false).expect("text");
         assert!(text.contains("Reformed Agent Offline Benchmark"));
+        assert!(text.contains("guard=strict"));
         let json = format_bench_report(&report, true).expect("json");
         let parsed: serde_json::Value = serde_json::from_str(&json).expect("valid json");
         assert_eq!(parsed["iterations"], 3);
+        assert_eq!(parsed["skill_guard_mode"], "strict");
     }
 }

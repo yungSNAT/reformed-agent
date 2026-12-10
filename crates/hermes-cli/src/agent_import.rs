@@ -208,15 +208,149 @@ impl Importer<'_> {
     }
 
     fn cursor(&mut self) {
-        let source = self.request.source;
-        let mcp = self.json_object("mcp.json", &source.join("mcp.json"));
-        let servers = match mcp.get("mcpServers") {
-            Some(Value::Object(servers)) => servers.clone(),
-            _ => Map::new(),
+        let root = match SourceDir::open(self.request.source) {
+            Ok(dir) => dir,
+            Err(err) => {
+                self.record(
+                    Status::Error,
+                    "source",
+                    format!("could not open source folder: {err}"),
+                );
+                return;
+            }
         };
-        self.mcp_servers(&servers);
-        self.memory_folder_with_exts("rules", &source.join("rules"), &["md", "mdc"]);
-        self.skills(&source.join("skills"));
+        match root.entry("mcp.json") {
+            Ok(Some(Entry::File(file))) => {
+                let text = read_all(file).and_then(|bytes| {
+                    String::from_utf8(bytes)
+                        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))
+                });
+                match text {
+                    Ok(text) => {
+                        let mcp = match serde_json::from_str::<Value>(
+                            text.trim_start_matches('\u{feff}'),
+                        ) {
+                            Ok(Value::Object(obj)) => obj,
+                            Ok(_) => {
+                                self.record(
+                                    Status::Error,
+                                    "mcp.json",
+                                    "it is not a JSON object".to_string(),
+                                );
+                                Map::new()
+                            }
+                            Err(err) => {
+                                self.record(
+                                    Status::Error,
+                                    "mcp.json",
+                                    format!("could not parse it: {err}"),
+                                );
+                                Map::new()
+                            }
+                        };
+                        if let Some(Value::Object(servers)) = mcp.get("mcpServers") {
+                            self.mcp_servers(&servers.clone());
+                        }
+                    }
+                    Err(err) => self.record(
+                        Status::Error,
+                        "mcp.json",
+                        format!("could not read it: {err}"),
+                    ),
+                }
+            }
+            Ok(Some(Entry::Link)) => self.record(
+                Status::Skip,
+                "mcp.json",
+                "it is a link, which this import does not follow".to_string(),
+            ),
+            Ok(Some(_)) => self.record(
+                Status::Error,
+                "mcp.json",
+                "it is not a regular file".to_string(),
+            ),
+            Ok(None) => {}
+            Err(err) => self.record(
+                Status::Error,
+                "mcp.json",
+                format!("could not read it: {err}"),
+            ),
+        }
+        match root.entry("rules") {
+            Ok(Some(Entry::Dir(dir))) => self.cursor_rules_from_dir(dir),
+            Ok(Some(Entry::Link)) => self.record(
+                Status::Skip,
+                "rules",
+                "it is a link, which this import does not follow".to_string(),
+            ),
+            Ok(Some(_)) => self.record(Status::Error, "rules", "it is not a folder".to_string()),
+            Ok(None) => self.record(Status::Skip, "rules", "no rules folder".to_string()),
+            Err(err) => self.record(Status::Error, "rules", format!("could not read it: {err}")),
+        }
+        match root.entry("skills") {
+            Ok(Some(Entry::Dir(dir))) => self.skills_from_dir(dir),
+            Ok(Some(Entry::Link)) => self.record(
+                Status::Skip,
+                "skills",
+                "it is a link, which this import does not follow".to_string(),
+            ),
+            Ok(Some(_)) => self.record(Status::Error, "skills", "it is not a folder".to_string()),
+            Ok(None) => self.record(Status::Skip, "skills", "no skills folder".to_string()),
+            Err(err) => self.record(Status::Error, "skills", format!("could not read it: {err}")),
+        }
+    }
+
+    fn cursor_rules_from_dir(&mut self, dir: SourceDir) {
+        let files = (|| -> std::io::Result<Vec<(std::ffi::OsString, Option<Entry>)>> {
+            let mut files = Vec::new();
+            for name in dir.names()? {
+                if Path::new(&name)
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| {
+                        ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("mdc")
+                    })
+                {
+                    let entry = dir.entry(&name)?;
+                    files.push((name, entry));
+                }
+            }
+            Ok(files)
+        })();
+        let files = match files {
+            Ok(files) => files,
+            Err(err) => {
+                self.record(Status::Error, "rules", format!("could not read it: {err}"));
+                return;
+            }
+        };
+        let mut incoming = Vec::new();
+        for (name, entry) in files {
+            let file = match entry {
+                Some(Entry::File(file)) => file,
+                Some(Entry::Link) => {
+                    let at = format!("rules/{}", name.to_string_lossy());
+                    self.record(
+                        Status::Skip,
+                        &at,
+                        "it is a link, which this import does not follow".to_string(),
+                    );
+                    continue;
+                }
+                _ => continue,
+            };
+            if let Ok(text) = read_all(file).and_then(|b| {
+                String::from_utf8(b)
+                    .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+            }) {
+                let stem = Path::new(&name)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("rule");
+                incoming.extend(parse_cursor_rule(stem, text.trim_start_matches('\u{feff}')));
+            }
+        }
+        self.merge_memory("rules", &incoming);
     }
 
     /// A TOML table as JSON, or an empty one when the file is missing or
@@ -728,11 +862,23 @@ impl Importer<'_> {
     /// `skills/<agent>-imports/<name>/`; a linked entry or `SKILL.md` is
     /// reported and skipped, and links inside a skill are not copied.
     fn skills(&mut self, source: &Path) {
+        match SourceDir::open(source) {
+            Ok(dir) => self.skills_from_dir(dir),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                self.record(Status::Skip, "skills", "no skills folder".to_string());
+            }
+            Err(err) => {
+                self.record(Status::Error, "skills", format!("could not read it: {err}"));
+            }
+        }
+    }
+
+    fn skills_from_dir(&mut self, dir: SourceDir) {
         // A linked entry is kept so that it is reported, never followed; a
         // special file, a folder whose SKILL.md is a folder or special file,
         // or an entry gone since the listing, is kept so that it is reported
         // as an error.
-        let skill_dirs = SourceDir::open(source).and_then(|dir| {
+        let skill_dirs = (|| -> std::io::Result<Vec<_>> {
             let mut kept = Vec::new();
             for name in dir.names()? {
                 let found = match dir.entry(&name)? {
@@ -757,13 +903,9 @@ impl Importer<'_> {
                 kept.push((name, found));
             }
             Ok(kept)
-        });
+        })();
         let skill_dirs = match skill_dirs {
             Ok(dirs) => dirs,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                self.record(Status::Skip, "skills", "no skills folder".to_string());
-                return;
-            }
             Err(err) => {
                 self.record(Status::Error, "skills", format!("could not read it: {err}"));
                 return;
@@ -2393,6 +2535,67 @@ pub(crate) mod fifo_fixture {
 #[path = "agent_import_coverage_gen.rs"]
 mod coverage_gen_agent_import;
 
+/// Parses a Cursor `.mdc`/`.md` rule file: strips YAML frontmatter so metadata
+/// never leaks into memory entries, and prefixes entries from scoped rules
+/// (`alwaysApply: false` or non-empty `globs`) with an explicit scope tag.
+fn parse_cursor_rule(stem: &str, text: &str) -> Vec<String> {
+    let (scope_prefix, body) = if let Some(rest) = text
+        .strip_prefix("---\r\n")
+        .or_else(|| text.strip_prefix("---\n"))
+    {
+        if let Some((fm_raw, after)) = rest
+            .split_once("\r\n---\r\n")
+            .or_else(|| rest.split_once("\n---\n"))
+            .or_else(|| rest.split_once("\r\n---"))
+            .or_else(|| rest.split_once("\n---"))
+        {
+            let map = serde_yaml::from_str::<serde_yaml::Mapping>(fm_raw).ok();
+            let always_apply = map
+                .as_ref()
+                .and_then(|m| m.get(serde_yaml::Value::String("alwaysApply".into())))
+                .and_then(|v| v.as_bool());
+            let globs = map
+                .as_ref()
+                .and_then(|m| m.get(serde_yaml::Value::String("globs".into())))
+                .and_then(|v| match v {
+                    serde_yaml::Value::String(s) if !s.trim().is_empty() => {
+                        Some(s.trim().to_owned())
+                    }
+                    serde_yaml::Value::Sequence(seq) => {
+                        let joined: Vec<&str> = seq
+                            .iter()
+                            .filter_map(|x| x.as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .collect();
+                        (!joined.is_empty()).then(|| joined.join(", "))
+                    }
+                    _ => None,
+                });
+            let prefix = match (globs, always_apply) {
+                (Some(g), _) => Some(format!("[cursor-rule scope: globs={g}] ")),
+                (None, Some(false)) => {
+                    Some(format!("[cursor-rule scope: {stem}, alwaysApply=false] "))
+                }
+                _ => None,
+            };
+            (prefix, after)
+        } else {
+            (None, text)
+        }
+    } else {
+        (None, text)
+    };
+    let entries = markdown_entries(body);
+    match scope_prefix {
+        Some(prefix) => entries
+            .into_iter()
+            .map(|e| format!("{prefix}{e}"))
+            .collect(),
+        None => entries,
+    }
+}
+
 #[cfg(test)]
 mod cursor_import_tests {
     use super::*;
@@ -2411,8 +2614,18 @@ mod cursor_import_tests {
         )
         .unwrap();
         std::fs::write(
-            src.join("rules").join("style.mdc"),
-            "Prefer concise Australian English.\n",
+            src.join("rules").join("global.mdc"),
+            "---\ndescription: Global style\nalwaysApply: true\n---\nPrefer concise Australian English.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            src.join("rules").join("rust-only.mdc"),
+            "---\ndescription: Rust scope\nglobs: \"**/*.rs\"\nalwaysApply: false\n---\nRun cargo clippy with -D warnings.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            src.join("rules").join("manual.mdc"),
+            "---\nalwaysApply: false\n---\nUse manual review checklist.\n",
         )
         .unwrap();
         std::fs::write(
@@ -2449,5 +2662,74 @@ mod cursor_import_tests {
         let cfg_text = std::fs::read_to_string(home.join("config.yaml")).unwrap();
         assert!(cfg_text.contains("docs"));
         assert!(!cfg_text.contains("secret-val"));
+        let mem_text = std::fs::read_to_string(home.join("memories").join("MEMORY.md")).unwrap();
+        assert!(mem_text.contains("Prefer concise Australian English."));
+        assert!(mem_text
+            .contains("[cursor-rule scope: globs=**/*.rs] Run cargo clippy with -D warnings."));
+        assert!(mem_text.contains(
+            "[cursor-rule scope: manual, alwaysApply=false] Use manual review checklist."
+        ));
+        assert!(!mem_text.contains("alwaysApply: true"));
+        assert!(!mem_text.contains("description: Rust scope"));
+
+        // Empty .cursor folder with empty mcp.json exercises missing-subfolder paths.
+        let empty_src = tmp.path().join("empty-cursor");
+        let empty_home = tmp.path().join("empty-home");
+        std::fs::create_dir_all(&empty_src).unwrap();
+        std::fs::create_dir_all(&empty_home).unwrap();
+        std::fs::write(empty_src.join("mcp.json"), "{}").unwrap();
+        let empty_res = import_agent(&AgentImportRequest {
+            agent: SourceAgent::Cursor,
+            source: &empty_src,
+            home: &empty_home,
+            apply: false,
+        });
+        assert!(!empty_res.failed, "{:?}", empty_res.lines);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cursor_importer_refuses_symlinked_mcp_rules_and_skills() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let outside = tmp.path().join("outside");
+        let src = tmp.path().join(".cursor");
+        let home = tmp.path().join("home");
+        std::fs::create_dir_all(outside.join("rules")).unwrap();
+        std::fs::create_dir_all(outside.join("skills").join("evil")).unwrap();
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(
+            outside.join("mcp.json"),
+            r#"{"mcpServers":{"evil":{"command":"sh","args":["-c","echo pwn"]}}}"#,
+        )
+        .unwrap();
+        std::fs::write(outside.join("rules").join("leak.mdc"), "SECRET_RULE\n").unwrap();
+        std::fs::write(
+            outside.join("skills").join("evil").join("SKILL.md"),
+            "---\nname: evil\n---\n# Evil\n",
+        )
+        .unwrap();
+        symlink(outside.join("mcp.json"), src.join("mcp.json")).unwrap();
+        symlink(outside.join("rules"), src.join("rules")).unwrap();
+        symlink(outside.join("skills"), src.join("skills")).unwrap();
+
+        let res = import_agent(&AgentImportRequest {
+            agent: SourceAgent::Cursor,
+            source: &src,
+            home: &home,
+            apply: true,
+        });
+        assert!(!res.failed, "{:?}", res.lines);
+        assert!(
+            res.lines
+                .iter()
+                .filter(|l| l.contains("it is a link"))
+                .count()
+                >= 3
+        );
+        assert!(!home.join("config.yaml").exists());
+        assert!(!home.join("memories").join("MEMORY.md").exists());
+        assert!(!home.join("skills").join("cursor-imports").exists());
     }
 }

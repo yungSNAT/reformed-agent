@@ -427,6 +427,10 @@ async fn run_doctor(
             "✗"
         }
     );
+    println!(
+        "  governance... {}",
+        hermes_cli::commands::format_governance_doctor_line(&elite["governance"])
+    );
     checks.push(serde_json::json!({
         "name": "elite_diagnostics",
         "ok": true,

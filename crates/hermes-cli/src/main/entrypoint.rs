@@ -911,8 +911,9 @@ async fn run_main() {
         }
         CliCommand::ImportHermesSessions(_) => unreachable!("offline import already handled"),
         CliCommand::Migrate(_) => unreachable!("migration already handled"),
-        CliCommand::ImportAgent(_) => unreachable!("agent import already handled"),
-        CliCommand::Bench(_) => unreachable!("offline bench already handled"),
+        CliCommand::ImportAgent(_) | CliCommand::Bench(_) => {
+            unreachable!("offline command already handled")
+        }
         CliCommand::SloRollback(_)
         | CliCommand::SessionEval(_)
         | CliCommand::Audit(_)
