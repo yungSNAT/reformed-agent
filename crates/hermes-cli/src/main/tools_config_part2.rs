@@ -437,30 +437,41 @@ mod tools_config_cov_tests {
             ("optional-cancel", "q\n"),
             ("optional-gateway", "1\n\nq\n"),
         ] {
+            let home = tempfile::tempdir().unwrap();
+            let hermes_dir = home.path().join(".hermes");
+            std::fs::create_dir_all(&hermes_dir).unwrap();
             let mut cmd = std::process::Command::new(std::env::current_exe().unwrap()); // nosemgrep: rust.lang.security.current-exe.current-exe
             cmd.arg("--exact")
                 .arg(format!(
                     "{module}::tools_wizard_cancel_and_optional_sections_subprocess"
                 ))
                 .arg("--nocapture")
+                .env_clear()
+                .current_dir(home.path())
                 .env(MODE, mode)
-                .stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped());
+                .env("HOME", home.path())
+                .env("HERMES_HOME", &hermes_dir)
+                .env("USERPROFILE", home.path())
+                .env("XDG_CONFIG_HOME", home.path().join("config"))
+                .env("XDG_DATA_HOME", home.path().join("data"))
+                .env("XDG_CACHE_HOME", home.path().join("cache"));
+            for key in ["PATH", "SYSTEMROOT", "COMSPEC", "TEMP", "TMP"] {
+                if let Some(val) = std::env::var_os(key) {
+                    cmd.env(key, val);
+                }
+            }
             if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
                 cmd.env("LLVM_PROFILE_FILE", std::path::absolute(profile).unwrap());
             }
-            let mut child = cmd.spawn().unwrap();
-            if let Some(mut stdin) = child.stdin.take() {
-                use std::io::Write;
-                let _ = stdin.write_all(stdin_bytes.as_bytes());
-            }
-            let output = child.wait_with_output().unwrap();
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let stderr = String::from_utf8_lossy(&output.stderr);
+            let (status, stdout, stderr) = crate::test_subprocess_helpers::run_bounded(
+                &mut cmd,
+                Some(stdin_bytes.as_bytes()),
+                std::time::Duration::from_secs(15),
+                &format!("mode={mode}"),
+            );
             assert!(
-                output.status.success() && stdout.contains(PASS),
-                "mode={mode} failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+                status.success() && stdout.contains(PASS),
+                "mode={mode} failed ({status}):\nstdout:\n{stdout}\nstderr:\n{stderr}"
             );
         }
     }

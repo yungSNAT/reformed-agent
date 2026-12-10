@@ -1542,27 +1542,22 @@ mod setup_flow_cov_tests {
                 .env("XDG_CACHE_HOME", home.path().join("cache"))
                 .env("HTTPS_PROXY", "http://127.0.0.1:9")
                 .env("ALL_PROXY", "http://127.0.0.1:9")
-                .env("HERMES_ANTHROPIC_OAUTH_AUTHORIZE_URL", "not a valid url")
-                .stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped());
+                .env("HERMES_ANTHROPIC_OAUTH_AUTHORIZE_URL", "not a valid url");
             for (k, v) in extra_env {
                 cmd.env(k, v);
             }
             if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
                 cmd.env("LLVM_PROFILE_FILE", std::path::absolute(profile).unwrap());
             }
-            let mut child = cmd.spawn().unwrap();
-            if let Some(mut stdin) = child.stdin.take() {
-                use std::io::Write;
-                let _ = stdin.write_all(stdin_bytes.as_bytes());
-            }
-            let output = child.wait_with_output().unwrap();
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let stderr = String::from_utf8_lossy(&output.stderr);
+            let (status, stdout, stderr) = crate::test_subprocess_helpers::run_bounded(
+                &mut cmd,
+                Some(stdin_bytes.as_bytes()),
+                std::time::Duration::from_secs(15),
+                &format!("mode={mode}"),
+            );
             assert!(
-                output.status.success() && stdout.contains(PASS),
-                "mode={mode} failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+                status.success() && stdout.contains(PASS),
+                "mode={mode} failed ({status}):\nstdout:\n{stdout}\nstderr:\n{stderr}"
             );
         };
 
@@ -1620,31 +1615,44 @@ mod setup_flow_cov_tests {
         let mut child = cmd.spawn().unwrap();
         let mut stdin = child.stdin.take().unwrap();
         let stdout_pipe = child.stdout.take().unwrap();
-        {
+        let mut stderr_pipe = child.stderr.take().unwrap();
+        let stdout_thread = std::thread::spawn(move || {
             use std::io::{BufRead, Write};
-            writeln!(stdin, "1\n{openrouter_idx}\n").unwrap();
-            stdin.flush().unwrap();
+            let _ = writeln!(stdin, "1\n{openrouter_idx}\n");
+            let _ = stdin.flush();
             let mut reader = std::io::BufReader::new(stdout_pipe);
             let mut line = String::new();
             let mut captured = String::new();
             let mut sent_custom = false;
-            while reader.read_line(&mut line).unwrap() > 0 {
+            while reader.read_line(&mut line).unwrap_or(0) > 0 {
                 captured.push_str(&line);
                 if !sent_custom && line.contains("Custom model ID") {
                     if let Some(num) = line.trim().split(')').next() {
-                        writeln!(stdin, "{num}\nopenrouter:custom-1").unwrap();
-                        stdin.flush().unwrap();
+                        let _ = writeln!(stdin, "{num}\nopenrouter:custom-1");
+                        let _ = stdin.flush();
                         sent_custom = true;
                     }
                 }
                 line.clear();
             }
             drop(stdin);
-            let status = child.wait().unwrap();
-            assert!(
-                status.success() && captured.contains(PASS),
-                "mode=run-ok failed ({status}):\n{captured}"
-            );
-        }
+            captured
+        });
+        let stderr_thread = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut stderr_pipe, &mut buf);
+            String::from_utf8_lossy(&buf).into_owned()
+        });
+        let (status, stdout, stderr) = crate::test_subprocess_helpers::wait_bounded(
+            child,
+            std::time::Duration::from_secs(15),
+            "mode=run-ok",
+            stdout_thread,
+            stderr_thread,
+        );
+        assert!(
+            status.success() && stdout.contains(PASS),
+            "mode=run-ok failed ({status}):\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
     }
 }

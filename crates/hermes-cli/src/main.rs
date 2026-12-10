@@ -183,4 +183,75 @@ include!("main/desktop_gateway.rs");
 #[cfg(test)]
 mod isolated_test_profile;
 
+#[cfg(test)]
+mod test_subprocess_helpers {
+    use std::io::{Read, Write};
+    use std::process::{Child, Command, ExitStatus, Stdio};
+    use std::thread::{self, JoinHandle};
+    use std::time::{Duration, Instant};
+
+    pub(crate) fn wait_bounded(
+        mut child: Child,
+        timeout: Duration,
+        label: &str,
+        stdout_thread: JoinHandle<String>,
+        stderr_thread: JoinHandle<String>,
+    ) -> (ExitStatus, String, String) {
+        let deadline = Instant::now() + timeout;
+        let status = loop {
+            match child.try_wait().expect("poll test subprocess") {
+                Some(status) => break status,
+                None if Instant::now() >= deadline => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let stdout = stdout_thread.join().unwrap_or_default();
+                    let stderr = stderr_thread.join().unwrap_or_default();
+                    panic!(
+                        "{label} timed out after {}s\nstdout:\n{stdout}\nstderr:\n{stderr}",
+                        timeout.as_secs()
+                    );
+                }
+                None => thread::sleep(Duration::from_millis(25)),
+            }
+        };
+        let stdout = stdout_thread.join().unwrap_or_default();
+        let stderr = stderr_thread.join().unwrap_or_default();
+        (status, stdout, stderr)
+    }
+
+    pub(crate) fn run_bounded(
+        cmd: &mut Command,
+        stdin_bytes: Option<&[u8]>,
+        timeout: Duration,
+        label: &str,
+    ) -> (ExitStatus, String, String) {
+        cmd.stdin(if stdin_bytes.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+        let mut child = cmd.spawn().expect("spawn test subprocess");
+        let mut stdout_pipe = child.stdout.take().expect("piped stdout");
+        let mut stderr_pipe = child.stderr.take().expect("piped stderr");
+        let stdout_thread = thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stdout_pipe.read_to_end(&mut buf);
+            String::from_utf8_lossy(&buf).into_owned()
+        });
+        let stderr_thread = thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stderr_pipe.read_to_end(&mut buf);
+            String::from_utf8_lossy(&buf).into_owned()
+        });
+        if let Some(bytes) = stdin_bytes {
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(bytes);
+            }
+        }
+        wait_bounded(child, timeout, label, stdout_thread, stderr_thread)
+    }
+}
+
 include!("main/tests.rs");

@@ -904,9 +904,16 @@ mod interactive_resume_cov_tests {
             let ro = dir.path().join("ro");
             std::fs::create_dir_all(&ro).unwrap();
             std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
-            let res = InteractiveSessionLockGuard::acquire(&cli_with_dir(&ro));
+            let enforced = std::fs::File::create(ro.join(".probe")).is_err();
+            let res = if enforced {
+                Some(InteractiveSessionLockGuard::acquire(&cli_with_dir(&ro)))
+            } else {
+                None
+            };
             std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755)).unwrap();
-            assert!(res.is_err());
+            if let Some(res) = res {
+                assert!(res.is_err());
+            }
         }
 
         let ok_dir = dir.path().join("ok");
@@ -988,12 +995,15 @@ mod interactive_resume_cov_tests {
             if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
                 cmd.env("LLVM_PROFILE_FILE", std::path::absolute(profile).unwrap());
             }
-            let output = cmd.output().unwrap();
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let stderr = String::from_utf8_lossy(&output.stderr);
+            let (status, stdout, stderr) = crate::test_subprocess_helpers::run_bounded(
+                &mut cmd,
+                None,
+                std::time::Duration::from_secs(15),
+                &format!("mode={mode}"),
+            );
             assert!(
-                output.status.success() && stdout.contains(PASS),
-                "mode={mode} failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+                status.success() && stdout.contains(PASS),
+                "mode={mode} failed ({status}):\nstdout:\n{stdout}\nstderr:\n{stderr}"
             );
         };
 

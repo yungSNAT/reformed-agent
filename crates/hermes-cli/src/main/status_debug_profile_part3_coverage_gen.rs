@@ -582,12 +582,15 @@ async fn dashboard_auto_open_and_logs_follow_ctrl_c_subprocess() {
         if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
             cmd.env("LLVM_PROFILE_FILE", std::path::absolute(profile).unwrap());
         }
-        let output = cmd.output().unwrap();
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
+        let (status, stdout, stderr) = crate::test_subprocess_helpers::run_bounded(
+            &mut cmd,
+            None,
+            std::time::Duration::from_secs(15),
+            &format!("mode={mode}"),
+        );
         assert!(
-            output.status.success() && stdout.contains(PASS),
-            "mode={mode} failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+            status.success() && stdout.contains(PASS),
+            "mode={mode} failed ({status}):\nstdout:\n{stdout}\nstderr:\n{stderr}"
         );
     }
 }
