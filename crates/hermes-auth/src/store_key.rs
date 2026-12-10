@@ -176,13 +176,6 @@ pub(crate) async fn load(
             }
         }
     }
-    let parent = store
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    tokio::fs::create_dir_all(parent)
-        .await
-        .map_err(|e| AgentError::Io(e.to_string()))?;
     let lock = lock_store_file(store).await?;
     let store = store.to_path_buf();
     // The lock goes with the lookup: if this future is dropped, the lookup still runs to its end,

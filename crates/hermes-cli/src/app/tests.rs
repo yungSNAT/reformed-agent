@@ -827,6 +827,14 @@ mod tests {
             assert_eq!(app.current_model, model);
         }
 
+        app.current_model = "qwen-cli:fixture".into();
+        app.refresh_runtime_provider_credentials_if_needed(false)
+            .await;
+        let warning = runtime_auth_notice(&mut events);
+        assert!(warning.contains("Qwen OAuth refresh skipped"));
+        assert!(warning.contains("Qwen CLI credentials not found"));
+        assert!(std::env::var_os("HERMES_QWEN_OAUTH_API_KEY").is_none());
+
         app.current_model = "openai:fixture".into();
         assert!(!app.force_auth_refresh_after_error().await);
         assert!(events.try_recv().is_err());
@@ -1131,6 +1139,21 @@ mod tests {
     }
 
     #[cfg(unix)]
+    fn nous_fixture_jwt(subject: &str, lifetime: i64) -> String {
+        use base64::{engine::general_purpose, Engine as _};
+
+        let claims = json!({
+            "sub": subject,
+            "exp": jiff::Timestamp::now().as_second() + lifetime,
+            "scope": "inference:invoke",
+        });
+        format!(
+            "e30.{}.fixture",
+            general_purpose::URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).unwrap())
+        )
+    }
+
+    #[cfg(unix)]
     #[tokio::test]
     async fn runtime_auth_refresh_nous_reuses_saved_credential_during_contention() {
         use base64::{engine::general_purpose, Engine as _};
@@ -1147,18 +1170,7 @@ mod tests {
         let server = MockServer::start().await;
         let origin = server.uri();
         let inference_url = format!("{origin}/inference/v1");
-        let fixture_jwt = |subject| {
-            let claims = json!({
-                "sub": subject,
-                "exp": jiff::Timestamp::now().as_second() + 3600,
-                "scope": "inference:invoke",
-            });
-            format!(
-                "e30.{}.fixture",
-                general_purpose::URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).unwrap())
-            )
-        };
-        let refreshed = fixture_jwt("refreshed");
+        let refreshed = nous_fixture_jwt("refreshed", 3600);
         let legacy = home.join("nous-fixture.json");
         std::fs::write(
             &legacy,
@@ -1168,7 +1180,7 @@ mod tests {
                 "client_id": "fixture-client",
                 "scope": "inference:invoke",
                 "token_type": "Bearer",
-                "access_token": fixture_jwt("original"),
+                "access_token": nous_fixture_jwt("original", 3600),
                 "refresh_token": "fixture-renewal",
                 "obtained_at": hermes_core::time::now_rfc3339(),
             })
@@ -2144,70 +2156,10 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    include!("tests/provider_sign_in.rs");
     include!("tests/composer_draft_recovery.rs");
     include!("tests/quorum_contract.rs");
     include!("tests/session_runtime.rs");
     include!("tests/tool_scope.rs");
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn attempt_interactive_nous_login_saves_device_code_tokens() {
-        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-        use base64::Engine as _;
-
-        let _guard = test_env_lock::lock_async().await;
-        let _env = EnvSnapshot::capture(&[
-            "HERMES_PORTAL_BASE_URL",
-            "HERMES_AUTH_FILE",
-            "HERMES_AUTO_NOUS_REAUTH",
-            "PATH",
-        ]);
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let auth_path = tmp.path().join("auth.json");
-        let header = serde_json::json!({ "alg": "none", "typ": "JWT" });
-        let claims = serde_json::json!({
-            "exp": jiff::Timestamp::now().as_second() + 900,
-            "scope": "inference:invoke",
-        });
-        let jwt = format!(
-            "{}.{}.sig",
-            URL_SAFE_NO_PAD.encode(serde_json::to_vec(&header).expect("header")),
-            URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).expect("claims"))
-        );
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/api/oauth/device/code"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "device_code": "dc-app",
-                "user_code": "UC-APP",
-                "verification_uri": "https://portal.nousresearch.com/verify",
-                "expires_in": 60,
-                "interval": 1,
-            })))
-            .mount(&server)
-            .await;
-        Mock::given(method("POST"))
-            .and(path("/api/oauth/token"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "access_token": jwt,
-                "refresh_token": "rt-app",
-                "token_type": "Bearer",
-                "scope": "inference:invoke",
-                "expires_in": 900,
-            })))
-            .mount(&server)
-            .await;
-        std::env::set_var("HERMES_PORTAL_BASE_URL", server.uri());
-        std::env::set_var("HERMES_AUTH_FILE", &auth_path);
-        std::env::remove_var("HERMES_AUTO_NOUS_REAUTH");
-        // Keep `xdg-open`/`open` from spawning a browser under `xvfb-run` or macOS CI whilst
-        // `test_env_lock` is held.
-        std::env::set_var("PATH", tmp.path());
-
-        let mut app = build_minimal_test_app();
-        assert!(app.attempt_interactive_nous_login("expired").await);
-        assert!(crate::auth::read_provider_auth_state("nous")
-            .expect("read auth store")
-            .is_some());
-    }
 }
