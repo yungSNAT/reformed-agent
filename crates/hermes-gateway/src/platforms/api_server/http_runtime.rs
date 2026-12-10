@@ -1,3 +1,14 @@
+async fn write_json(
+    writer: &mut tokio::net::tcp::OwnedWriteHalf,
+    status: HttpStatus,
+    body: &serde_json::Value,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    use tokio::io::AsyncWriteExt;
+    let resp = json_http_response(status, body)?;
+    writer.write_all(resp.as_bytes()).await?;
+    Ok(())
+}
+
 async fn handle_connection(
     stream: tokio::net::TcpStream,
     _peer: SocketAddr,
@@ -22,11 +33,12 @@ async fn handle_connection(
     }
 
     let Some(header_end) = find_bytes(&raw, b"\r\n\r\n") else {
-        let resp = json_http_response(
+        write_json(
+            &mut writer,
             HTTP_BAD_REQUEST,
             &api_error("Invalid HTTP request", "invalid_request_error", 400),
-        )?;
-        writer.write_all(resp.as_bytes()).await?;
+        )
+        .await?;
         return Ok(());
     };
 
@@ -57,11 +69,12 @@ async fn handle_connection(
             .map(|t| t == expected)
             .unwrap_or(false);
         if !valid {
-            let resp = json_http_response(
+            write_json(
+                &mut writer,
                 HTTP_UNAUTHORIZED,
                 &api_error("Unauthorized", "auth_error", 401),
-            )?;
-            writer.write_all(resp.as_bytes()).await?;
+            )
+            .await?;
             return Ok(());
         }
     }
@@ -98,11 +111,12 @@ async fn handle_connection(
                 let resp = json_http_response(HTTP_OK, &body)?;
                 writer.write_all(resp.as_bytes()).await?;
             } else {
-                let resp = json_http_response(
+                write_json(
+                    &mut writer,
                     HTTP_NOT_FOUND,
                     &api_error("Run not found", "not_found", 404),
-                )?;
-                writer.write_all(resp.as_bytes()).await?;
+                )
+                .await?;
             }
             return Ok(());
         }
@@ -148,11 +162,12 @@ async fn handle_connection(
                 let resp = json_http_response(HTTP_OK, &stored.response)?;
                 writer.write_all(resp.as_bytes()).await?;
             } else {
-                let resp = json_http_response(
+                write_json(
+                    &mut writer,
                     HTTP_NOT_FOUND,
                     &api_error("Response not found", "not_found", 404),
-                )?;
-                writer.write_all(resp.as_bytes()).await?;
+                )
+                .await?;
             }
         }
         ("DELETE", _) if path.starts_with("/v1/responses/") => {
@@ -167,11 +182,12 @@ async fn handle_connection(
                 let resp = json_http_response(HTTP_OK, &body)?;
                 writer.write_all(resp.as_bytes()).await?;
             } else {
-                let resp = json_http_response(
+                write_json(
+                    &mut writer,
                     HTTP_NOT_FOUND,
                     &api_error("Response not found", "not_found", 404),
-                )?;
-                writer.write_all(resp.as_bytes()).await?;
+                )
+                .await?;
             }
         }
         ("GET", "/api/jobs") => {
@@ -265,33 +281,22 @@ async fn handle_connection(
                     let run_id = make_run_id();
                     let mut input_messages = response_input_messages(req.input);
                     if !input_messages_have_non_empty_user_content(&input_messages) {
-                        let resp = json_http_response(
+                        write_json(
+                            &mut writer,
                             HTTP_BAD_REQUEST,
                             &api_error(
                                 "Request must include non-empty input",
                                 "invalid_request_error",
                                 400,
                             ),
-                        )?;
-                        writer.write_all(resp.as_bytes()).await?;
+                        )
+                        .await?;
                         return Ok(());
                     }
 
                     let mut messages = req.conversation_history.unwrap_or_default();
                     messages.append(&mut input_messages);
                     let prompt = build_prompt_from_messages(&messages).unwrap_or_default();
-                    if prompt.trim().is_empty() {
-                        let resp = json_http_response(
-                            HTTP_BAD_REQUEST,
-                            &api_error(
-                                "Request must include at least one user message",
-                                "invalid_request_error",
-                                400,
-                            ),
-                        )?;
-                        writer.write_all(resp.as_bytes()).await?;
-                        return Ok(());
-                    }
 
                     let session_id = req.session_id.clone().unwrap_or_else(|| run_id.clone());
                     let user_id = req
@@ -335,25 +340,19 @@ async fn handle_connection(
                         "status": "started",
                         "session_id": session_id,
                     });
-                    let resp = json_http_response(
-                        HttpStatus {
-                            code: 202,
-                            reason: "Accepted",
-                        },
-                        &body,
-                    )?;
-                    writer.write_all(resp.as_bytes()).await?;
+                    write_json(&mut writer, HTTP_ACCEPTED, &body).await?;
                 }
                 Err(e) => {
-                    let resp = json_http_response(
+                    write_json(
+                        &mut writer,
                         HTTP_BAD_REQUEST,
                         &api_error(
                             format!("Invalid request: {e}"),
                             "invalid_request_error",
                             400,
                         ),
-                    )?;
-                    writer.write_all(resp.as_bytes()).await?;
+                    )
+                    .await?;
                 }
             }
         }
@@ -366,11 +365,12 @@ async fn handle_connection(
                 let data = run_events_sse_body(&record);
                 writer.write_all(data.as_bytes()).await?;
             } else {
-                let resp = json_http_response(
+                write_json(
+                    &mut writer,
                     HTTP_NOT_FOUND,
                     &api_error("Run not found", "not_found", 404),
-                )?;
-                writer.write_all(resp.as_bytes()).await?;
+                )
+                .await?;
             }
         }
         ("GET", _) if parse_get_run_path(path).is_some() => {
@@ -380,21 +380,23 @@ async fn handle_connection(
                 let resp = json_http_response(HTTP_OK, &run_response_body(&record))?;
                 writer.write_all(resp.as_bytes()).await?;
             } else {
-                let resp = json_http_response(
+                write_json(
+                    &mut writer,
                     HTTP_NOT_FOUND,
                     &api_error("Run not found", "not_found", 404),
-                )?;
-                writer.write_all(resp.as_bytes()).await?;
+                )
+                .await?;
             }
         }
         ("POST", _) if parse_run_approval_path(path).is_some() => {
             let run_id = parse_run_approval_path(path).expect("guard checked path");
             if run_store.read().await.get(run_id).is_none() {
-                let resp = json_http_response(
+                write_json(
+                    &mut writer,
                     HTTP_NOT_FOUND,
                     &api_error("Run not found", "not_found", 404),
-                )?;
-                writer.write_all(resp.as_bytes()).await?;
+                )
+                .await?;
                 return Ok(());
             }
             let body_str = String::from_utf8_lossy(body_bytes);
@@ -403,22 +405,24 @@ async fn handle_connection(
                 Ok(req) => {
                     let _choice = req.choice;
                     let _all = req.all;
-                    let resp = json_http_response(
+                    write_json(
+                        &mut writer,
                         HTTP_CONFLICT,
                         &api_error("Run has no pending approval", "approval_not_pending", 409),
-                    )?;
-                    writer.write_all(resp.as_bytes()).await?;
+                    )
+                    .await?;
                 }
                 Err(e) => {
-                    let resp = json_http_response(
+                    write_json(
+                        &mut writer,
                         HTTP_BAD_REQUEST,
                         &api_error(
                             format!("Invalid request: {e}"),
                             "invalid_request_error",
                             400,
                         ),
-                    )?;
-                    writer.write_all(resp.as_bytes()).await?;
+                    )
+                    .await?;
                 }
             }
         }
@@ -432,15 +436,16 @@ async fn handle_connection(
                     let model = req.model.as_deref().unwrap_or("hermes").to_string();
                     let prompt = build_prompt_from_messages(&req.messages).unwrap_or_default();
                     if prompt.trim().is_empty() {
-                        let resp = json_http_response(
+                        write_json(
+                            &mut writer,
                             HTTP_BAD_REQUEST,
                             &api_error(
                                 "Request must include at least one user message",
                                 "invalid_request_error",
                                 400,
                             ),
-                        )?;
-                        writer.write_all(resp.as_bytes()).await?;
+                        )
+                        .await?;
                         return Ok(());
                     }
 
@@ -525,15 +530,16 @@ async fn handle_connection(
                     }
                 }
                 Err(e) => {
-                    let resp = json_http_response(
+                    write_json(
+                        &mut writer,
                         HTTP_BAD_REQUEST,
                         &api_error(
                             format!("Invalid request: {e}"),
                             "invalid_request_error",
                             400,
                         ),
-                    )?;
-                    writer.write_all(resp.as_bytes()).await?;
+                    )
+                    .await?;
                 }
             }
         }
@@ -551,11 +557,12 @@ async fn handle_connection(
                     let previous_response_id = if let Some(id) = req.previous_response_id.clone() {
                         let exists = response_store.write().await.get(&id).is_some();
                         if !exists {
-                            let resp = json_http_response(
+                            write_json(
+                                &mut writer,
                                 HTTP_NOT_FOUND,
                                 &api_error("Previous response not found", "not_found", 404),
-                            )?;
-                            writer.write_all(resp.as_bytes()).await?;
+                            )
+                            .await?;
                             return Ok(());
                         }
                         Some(id)
@@ -575,15 +582,16 @@ async fn handle_connection(
 
                     let prompt = build_prompt_from_messages(&messages).unwrap_or_default();
                     if prompt.trim().is_empty() {
-                        let resp = json_http_response(
+                        write_json(
+                            &mut writer,
                             HTTP_BAD_REQUEST,
                             &api_error(
                                 "Request must include non-empty input",
                                 "invalid_request_error",
                                 400,
                             ),
-                        )?;
-                        writer.write_all(resp.as_bytes()).await?;
+                        )
+                        .await?;
                         return Ok(());
                     }
 
@@ -661,15 +669,16 @@ async fn handle_connection(
                     }
                 }
                 Err(e) => {
-                    let resp = json_http_response(
+                    write_json(
+                        &mut writer,
                         HTTP_BAD_REQUEST,
                         &api_error(
                             format!("Invalid request: {e}"),
                             "invalid_request_error",
                             400,
                         ),
-                    )?;
-                    writer.write_all(resp.as_bytes()).await?;
+                    )
+                    .await?;
                 }
             }
         }
@@ -696,10 +705,7 @@ fn build_prompt_from_messages(messages: &[ChatMessage]) -> Option<String> {
     }
 
     if messages.len() == 1 {
-        let only = &messages[0];
-        if only.role.trim().eq_ignore_ascii_case("user") {
-            return Some(only.content.clone());
-        }
+        return Some(messages[0].content.clone());
     }
 
     let mut prompt = String::new();
@@ -719,11 +725,7 @@ fn build_prompt_from_messages(messages: &[ChatMessage]) -> Option<String> {
         prompt.push_str(&msg.content);
     }
 
-    if prompt.trim().is_empty() {
-        None
-    } else {
-        Some(prompt)
-    }
+    Some(prompt)
 }
 
 fn parse_stop_run_path(path: &str) -> Option<&str> {
