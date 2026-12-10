@@ -37,10 +37,18 @@ pub(super) fn classify_macos_acl_step(
     )))
 }
 
-/// Classifies a macOS extended ACL entry tag fail-closed: only explicit deny
-/// entries are tolerated; allow or unknown tags are rejected.
+/// Accept only a successfully read, explicit deny entry.
 #[cfg(any(target_os = "macos", test))]
-pub(super) fn check_macos_acl_tag(tag: u32, label: &str) -> Result<(), ManagedPolicyError> {
+pub(super) fn check_macos_acl_tag(
+    rc: i32,
+    tag: u32,
+    label: &str,
+) -> Result<(), ManagedPolicyError> {
+    if rc != 0 {
+        return Err(ManagedPolicyError::UntrustedLocation(format!(
+            "unable to inspect macOS extended ACL entry on {label}"
+        )));
+    }
     if tag == MACOS_ACL_EXTENDED_DENY {
         return Ok(());
     }
@@ -223,41 +231,30 @@ pub(super) fn check_platform_acl_fd(
         )));
     }
 
-    let mut entry: *mut libc::c_void = std::ptr::null_mut();
-    let mut next_id = ACL_FIRST_ENTRY;
-    let mut verdict = Ok(());
-    loop {
-        // SAFETY: `acl` is a kernel-returned non-null `acl_t` from `acl_get_fd_np` and
-        // `next_id` is strictly `ACL_FIRST_ENTRY` or `ACL_NEXT_ENTRY`.
-        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        let rc = unsafe {
-            *libc::__error() = 0;
-            acl_get_entry(acl, next_id, &mut entry)
-        };
-        let code = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
-        match classify_macos_acl_step(rc, code, label) {
-            Ok(true) => {}
-            Ok(false) => break,
-            Err(e) => {
-                verdict = Err(e);
-                break;
+    // Keep early returns inside the inspection so every result goes through acl_free.
+    let inspect = || {
+        let mut next_id = ACL_FIRST_ENTRY;
+        loop {
+            let mut entry = std::ptr::null_mut();
+            // SAFETY: `acl` is live and next_id is ACL_FIRST_ENTRY or ACL_NEXT_ENTRY.
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+            let rc = unsafe {
+                *libc::__error() = 0;
+                acl_get_entry(acl, next_id, &mut entry)
+            };
+            let code = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+            if !classify_macos_acl_step(rc, code, label)? {
+                return Ok(());
             }
+            next_id = ACL_NEXT_ENTRY;
+            let mut tag = 0;
+            // SAFETY: `entry` was populated by acl_get_entry returning 0.
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+            let rc = unsafe { acl_get_tag_type(entry, &mut tag) };
+            check_macos_acl_tag(rc, tag, label)?;
         }
-        next_id = ACL_NEXT_ENTRY;
-        let mut tag: u32 = 0;
-        // SAFETY: `entry` was populated by `acl_get_entry` returning 0.
-        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        if unsafe { acl_get_tag_type(entry, &mut tag) } != 0 {
-            verdict = Err(ManagedPolicyError::UntrustedLocation(format!(
-                "unable to inspect macOS extended ACL entry on {label}"
-            )));
-            break;
-        }
-        if let Err(e) = check_macos_acl_tag(tag, label) {
-            verdict = Err(e);
-            break;
-        }
-    }
+    };
+    let verdict = inspect();
     // SAFETY: `acl` was allocated by `acl_get_fd_np`.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     unsafe { acl_free(acl) };

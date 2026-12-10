@@ -346,14 +346,19 @@ fn system_fs_unix_openat_and_schema_expecting_paths() {
             Err(ManagedPolicyError::UntrustedLocation(_))
         ));
         assert!(
-            super::unix::check_macos_acl_tag(super::unix::MACOS_ACL_EXTENDED_DENY, "dir").is_ok()
+            super::unix::check_macos_acl_tag(0, super::unix::MACOS_ACL_EXTENDED_DENY, "dir")
+                .is_ok()
         );
         assert!(matches!(
-            super::unix::check_macos_acl_tag(super::unix::MACOS_ACL_EXTENDED_ALLOW, "dir"),
+            super::unix::check_macos_acl_tag(-1, super::unix::MACOS_ACL_EXTENDED_DENY, "dir"),
             Err(ManagedPolicyError::UntrustedLocation(_))
         ));
         assert!(matches!(
-            super::unix::check_macos_acl_tag(99, "dir"),
+            super::unix::check_macos_acl_tag(0, super::unix::MACOS_ACL_EXTENDED_ALLOW, "dir"),
+            Err(ManagedPolicyError::UntrustedLocation(_))
+        ));
+        assert!(matches!(
+            super::unix::check_macos_acl_tag(0, 99, "dir"),
             Err(ManagedPolicyError::UntrustedLocation(_))
         ));
 
@@ -361,6 +366,10 @@ fn system_fs_unix_openat_and_schema_expecting_paths() {
         {
             use std::os::fd::AsRawFd;
 
+            assert!(matches!(
+                super::unix::check_platform_acl_fd(-1, "invalid descriptor"),
+                Err(ManagedPolicyError::UntrustedLocation(_))
+            ));
             assert!(matches!(
                 SystemPolicyFs.verify_and_read(Path::new("/etc/hosts"), MAX_POLICY_BYTES),
                 Err(ManagedPolicyError::UnsafeFileType(_))
