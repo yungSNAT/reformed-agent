@@ -482,21 +482,27 @@ mod coverage_agent_loop_part2 {
 
                 // Background review: below threshold (no-op) + due with fresh failing provider
                 agent.evolution_counters.lock().unwrap().iters_since_skill = 0;
-                agent.spawn_background_review(1, &ctx, false);
+                assert!(agent.spawn_background_review(1, &ctx, false).is_none());
 
                 let mut rev_cfg = base_cfg(home.path());
                 rev_cfg.background_review_enabled = true;
                 rev_cfg.skill_creation_nudge_interval = 1;
                 let rev_provider =
                     QueueProvider::from_responses(vec![Err(AgentError::LlmApi("fail".into()))]);
-                let rev_agent = AgentLoop::new(rev_cfg, reg.clone(), rev_provider);
+                let rev_agent = AgentLoop::new(rev_cfg, reg.clone(), rev_provider.clone());
                 rev_agent
                     .evolution_counters
                     .lock()
                     .unwrap()
                     .iters_since_skill = 1;
-                rev_agent.spawn_background_review(1, &ctx, false);
-                tokio::time::sleep(Duration::from_millis(80)).await;
+                let review_handle = rev_agent
+                    .spawn_background_review(1, &ctx, false)
+                    .expect("background review task should be spawned");
+                tokio::time::timeout(Duration::from_secs(2), review_handle)
+                    .await
+                    .expect("background review task should finish within timeout")
+                    .expect("background review task should not panic");
+                assert_eq!(rev_provider.remaining_responses(), 0);
             });
         });
     }

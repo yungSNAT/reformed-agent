@@ -1144,10 +1144,15 @@ impl AgentLoop {
         cfg
     }
 
-    fn spawn_background_review(&self, turn: u32, ctx: &ContextManager, review_memory_at_end: bool) {
+    fn spawn_background_review(
+        &self,
+        turn: u32,
+        ctx: &ContextManager,
+        review_memory_at_end: bool,
+    ) -> Option<tokio::task::JoinHandle<()>> {
         self.emit_background_review_metrics(turn, ctx);
         if !self.config.background_review_enabled {
-            return;
+            return None;
         }
         let mut review_skills = false;
         if self.config.skill_creation_nudge_interval > 0
@@ -1169,7 +1174,7 @@ impl AgentLoop {
             (true, true) => COMBINED_REVIEW_PROMPT,
             (true, false) => MEMORY_REVIEW_PROMPT,
             (false, true) => SKILL_REVIEW_PROMPT,
-            (false, false) => return,
+            (false, false) => return None,
         };
         let mut hist = ctx.get_messages().to_vec();
         hist.push(Message::user(prompt));
@@ -1177,7 +1182,7 @@ impl AgentLoop {
         let tools = self.tool_registry.clone();
         let provider = self.llm_provider.clone();
         let review_cb = self.callbacks.background_review_callback.clone();
-        tokio::spawn(async move {
+        Some(tokio::spawn(async move {
             let agent = AgentLoop::new(cfg, tools, provider);
             match agent.run(hist, None).await {
                 Ok(result) => {
@@ -1192,7 +1197,7 @@ impl AgentLoop {
                     tracing::debug!(error = %e, "background memory/skill review failed");
                 }
             }
-        });
+        }))
     }
 
     /// Recover todo-state hints from historical messages at loop start.

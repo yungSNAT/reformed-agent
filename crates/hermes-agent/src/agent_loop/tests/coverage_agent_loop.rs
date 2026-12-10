@@ -99,6 +99,10 @@ mod coverage_agent_loop {
                 streams: Mutex::new(items.into()),
             })
         }
+
+        pub(super) fn remaining_responses(&self) -> usize {
+            self.responses.lock().unwrap().len()
+        }
     }
 
     #[async_trait::async_trait]
