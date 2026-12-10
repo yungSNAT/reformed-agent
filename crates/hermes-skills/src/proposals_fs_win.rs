@@ -35,14 +35,19 @@ use super::{next_temp_name, parent_dir_for_sync, SkillMutationLock, LOCKS_SUBDIR
 use crate::proposals::ProposalError;
 
 const FILE_SHARE_ALL: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+const DIR_ACCESS: u32 = FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
 const DIR_INFO_HEADER_BYTES: usize = 68;
 
-fn open_root_dir_handle(path: &Path) -> Result<File, ProposalError> {
-    let file = OpenOptions::new()
-        .access_mode(FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE)
+fn open_dir_sync_handle(path: &Path) -> Result<File, std::io::Error> {
+    OpenOptions::new()
+        .access_mode(DIR_ACCESS)
         .share_mode(FILE_SHARE_ALL)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
-        .open(path)?;
+        .open(path)
+}
+
+fn open_root_dir_handle(path: &Path) -> Result<File, ProposalError> {
+    let file = open_dir_sync_handle(path)?;
     let meta = file.metadata()?;
     if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 || !meta.file_type().is_dir() {
         return Err(ProposalError::UnsafeFile(format!(
@@ -51,6 +56,14 @@ fn open_root_dir_handle(path: &Path) -> Result<File, ProposalError> {
         )));
     }
     Ok(file)
+}
+
+fn last_io_err() -> ProposalError {
+    ProposalError::Io(std::io::Error::last_os_error().to_string())
+}
+
+fn nt_status_err(op: &str, status: i32) -> ProposalError {
+    ProposalError::Io(format!("{op} failed (NTSTATUS 0x{:08x})", status as u32))
 }
 
 fn flush_dir_handle(dir: &File) -> Result<(), ProposalError> {
@@ -69,9 +82,7 @@ fn final_path_from_handle(handle: &File) -> Result<PathBuf, ProposalError> {
         )
     };
     if needed == 0 {
-        return Err(ProposalError::Io(
-            std::io::Error::last_os_error().to_string(),
-        ));
+        return Err(last_io_err());
     }
     let mut buf = vec![0u16; needed as usize + 1];
     // SAFETY: handle is valid; buf has room for `buf.len()` UTF-16 code units.
@@ -85,9 +96,7 @@ fn final_path_from_handle(handle: &File) -> Result<PathBuf, ProposalError> {
         )
     };
     if written == 0 || written as usize >= buf.len() {
-        return Err(ProposalError::Io(
-            std::io::Error::last_os_error().to_string(),
-        ));
+        return Err(last_io_err());
     }
     Ok(PathBuf::from(std::ffi::OsString::from_wide(
         &buf[..written as usize],
@@ -256,14 +265,16 @@ fn nt_set_relative_target(
 }
 
 fn open_or_create_subdir(root_dir: &File, sub: &str) -> Result<File, ProposalError> {
-    nt_create_relative(
-        root_dir,
-        sub,
-        FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
-        FILE_OPEN_IF,
-        true,
-    )?
-    .ok_or_else(|| ProposalError::Io("failed to open target subdir".into()))
+    let dir = nt_create_relative(root_dir, sub, DIR_ACCESS, FILE_OPEN_IF, true)?
+        .ok_or_else(|| ProposalError::Io("failed to open target subdir".into()))?;
+    flush_dir_handle(root_dir)?;
+    Ok(dir)
+}
+
+fn open_opt_subdir(root_dir: &File, rel_dir: Option<&str>) -> Result<Option<File>, ProposalError> {
+    rel_dir
+        .map(|sub| open_or_create_subdir(root_dir, sub))
+        .transpose()
 }
 
 fn create_and_sync_temp(target_dir: &File, bytes: &[u8]) -> Result<File, ProposalError> {
@@ -289,13 +300,7 @@ pub(super) fn open_subdir_at(
     create: bool,
 ) -> Result<Option<File>, ProposalError> {
     let disp = if create { FILE_OPEN_IF } else { FILE_OPEN };
-    let res = nt_create_relative(
-        parent,
-        sub,
-        FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
-        disp,
-        true,
-    )?;
+    let res = nt_create_relative(parent, sub, DIR_ACCESS, disp, true)?;
     if create && res.is_some() {
         flush_dir_handle(parent)?;
     }
@@ -314,7 +319,6 @@ pub(super) fn acquire_skill_mutation_lock_at(
     skill_id: &str,
 ) -> Result<SkillMutationLock, ProposalError> {
     let locks_dir = open_or_create_subdir(skills_dir, LOCKS_SUBDIR)?;
-    flush_dir_handle(skills_dir)?;
     let lock_name = format!("{skill_id}.lock");
     let file = nt_create_relative(
         &locks_dir,
@@ -448,9 +452,7 @@ pub(super) fn write_atomic_no_replace_at(
     already_exists_id: &str,
     bytes: &[u8],
 ) -> Result<(), ProposalError> {
-    let owned_sub = rel_dir
-        .map(|sub| open_or_create_subdir(root_dir, sub))
-        .transpose()?;
+    let owned_sub = open_opt_subdir(root_dir, rel_dir)?;
     let target_dir = owned_sub.as_ref().unwrap_or(root_dir);
     let tmp = create_and_sync_temp(target_dir, bytes)?;
     let res = nt_set_relative_target(&tmp, target_dir, file_name, false);
@@ -469,10 +471,10 @@ pub(super) fn write_atomic_no_replace_at(
         Err(STATUS_OBJECT_NAME_COLLISION) => {
             Err(ProposalError::AlreadyExists(already_exists_id.to_owned()))
         }
-        Err(status) => Err(ProposalError::Io(format!(
-            "NtSetInformationFile(FileLinkInformation) failed (NTSTATUS 0x{:08x})",
-            status as u32
-        ))),
+        Err(status) => Err(nt_status_err(
+            "NtSetInformationFile(FileLinkInformation)",
+            status,
+        )),
     }
 }
 
@@ -483,9 +485,7 @@ pub(super) fn write_atomic_replace_contained_at(
     file_name: &str,
     bytes: &[u8],
 ) -> Result<PathBuf, ProposalError> {
-    let owned_sub = rel_dir
-        .map(|sub| open_or_create_subdir(root_dir, sub))
-        .transpose()?;
+    let owned_sub = open_opt_subdir(root_dir, rel_dir)?;
     let target_dir = owned_sub.as_ref().unwrap_or(root_dir);
     drop(nt_create_relative(
         target_dir,
@@ -511,35 +511,31 @@ pub(super) fn write_atomic_replace_contained_at(
             }
             Err(status) => {
                 mark_handle_for_delete(&tmp);
-                return Err(ProposalError::Io(format!(
-                    "NtSetInformationFile(FileRenameInformation) failed (NTSTATUS 0x{:08x})",
-                    status as u32
-                )));
+                return Err(nt_status_err(
+                    "NtSetInformationFile(FileRenameInformation)",
+                    status,
+                ));
             }
         }
     }
     if let Some(status) = last_status {
         mark_handle_for_delete(&tmp);
-        return Err(ProposalError::Io(format!(
-            "NtSetInformationFile(FileRenameInformation) failed (NTSTATUS 0x{:08x})",
-            status as u32
-        )));
+        return Err(nt_status_err(
+            "NtSetInformationFile(FileRenameInformation)",
+            status,
+        ));
     }
     tmp.sync_all()?;
     flush_dir_handle(target_dir)?;
-    let dest = match rel_dir {
-        Some(sub) => root_display.join(sub).join(file_name),
-        None => root_display.join(file_name),
-    };
-    Ok(dest)
+    Ok(rel_dir
+        .map_or_else(|| root_display.to_path_buf(), |s| root_display.join(s))
+        .join(file_name))
+}
+
+pub(super) fn create_dir_private(path: &Path) -> Result<(), std::io::Error> {
+    std::fs::create_dir(path)
 }
 
 pub(super) fn sync_parent_dir(path: &Path) -> Result<(), std::io::Error> {
-    let parent = parent_dir_for_sync(path);
-    OpenOptions::new()
-        .access_mode(FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE)
-        .share_mode(FILE_SHARE_ALL)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
-        .open(parent)?
-        .sync_all()
+    open_dir_sync_handle(parent_dir_for_sync(path))?.sync_all()
 }

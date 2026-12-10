@@ -12,6 +12,13 @@
 //! shared single-use consumption marker under `<skills_root>/.skill-locks/` before touching
 //! the live skill, scans exact bytes with `SkillGuard`, atomically replaces the live
 //! `SKILL.md` with handle-relative containment, and marks `Applied`.
+//!
+//! Trust-boundary assumption: `skills_root` and `staging_root` are owner-only directories
+//! (on Unix, enforced as `uid == geteuid()` with no group/world write bits `mode & 0o022 == 0`)
+//! operated within a single owner's mount/PID namespace without untrusted same-UID writers.
+//! If a crash occurs after the consumption marker is published but before the `applied` marker
+//! is written, recovery transitions the proposal to [`ProposalStatus::Indeterminate`] rather
+//! than guessing whether live `SKILL.md` was published.
 
 use std::fs::File;
 use std::path::PathBuf;
@@ -322,17 +329,10 @@ impl SkillProposalStore {
         verify_proposal_integrity(&proposal, &proposal_id)?;
         self.reject_if_categorised_skill_exists(&target_skill_id)?;
 
-        // Open the target skill directory handle ONCE under the lock (creating it only when
-        // creating a new skill) so validation and publication operate on the exact same handle.
-        let target_skill_dir = match open_subdir_at(&self.skills_root_dir, &target_skill_id, false)?
-        {
-            Some(dir) => Some(dir),
-            None if proposal.original_sha256.is_none() => {
-                open_subdir_at(&self.skills_root_dir, &target_skill_id, true)?
-            }
-            None => None,
-        };
-        let current_live = match target_skill_dir.as_ref() {
+        // Open an existing target skill directory handle ONCE under the lock so validation and
+        // publication operate on the exact same handle; create it only after StaleRevision passes.
+        let existing_dir = open_subdir_at(&self.skills_root_dir, &target_skill_id, false)?;
+        let current_live = match existing_dir.as_ref() {
             Some(dir) => {
                 read_optional_bounded_utf8_at(dir, &["SKILL.md"], MAX_SINGLE_SKILL_FILE_BYTES)?
             }
@@ -345,9 +345,16 @@ impl SkillProposalStore {
                 actual: current_sha,
             });
         }
-        let target_skill_dir = target_skill_dir.ok_or_else(|| {
-            ProposalError::Io("target skill directory handle unavailable for publish".into())
-        })?;
+        let target_skill_dir =
+            match existing_dir {
+                Some(dir) => {
+                    self.skills_root_dir.sync_all()?;
+                    dir
+                }
+                None => open_subdir_at(&self.skills_root_dir, &target_skill_id, true)?.ok_or_else(
+                    || ProposalError::Io("failed to create target skill directory".into()),
+                )?,
+            };
 
         let candidate = Skill {
             name: target_skill_id.clone(),
@@ -369,7 +376,12 @@ impl SkillProposalStore {
         let marker_name = format!("consumed-{key}.used");
         let applied_name = format!("applied-{key}.done");
         if regular_file_exists_contained_at(lock.locks_dir(), &[&marker_name])? {
-            return Err(ProposalError::NotPending(ProposalStatus::Applied));
+            let status = if regular_file_exists_contained_at(lock.locks_dir(), &[&applied_name])? {
+                ProposalStatus::Applied
+            } else {
+                ProposalStatus::Indeterminate
+            };
+            return Err(ProposalError::NotPending(status));
         }
 
         // Persist Applying BEFORE publishing the global consumption marker so a crash never leaves
@@ -386,9 +398,15 @@ impl SkillProposalStore {
         ) {
             Ok(()) => {}
             Err(ProposalError::AlreadyExists(_)) => {
-                proposal.status = ProposalStatus::Rejected;
+                let status =
+                    if regular_file_exists_contained_at(lock.locks_dir(), &[&applied_name])? {
+                        ProposalStatus::Applied
+                    } else {
+                        ProposalStatus::Indeterminate
+                    };
+                proposal.status = status;
                 let _ = self.persist_proposal_update(&proposal_id, &proposal);
-                return Err(ProposalError::NotPending(ProposalStatus::Applied));
+                return Err(ProposalError::NotPending(status));
             }
             Err(err) => return Err(err),
         }
@@ -465,6 +483,8 @@ impl SkillProposalStore {
         }
         proposal.status = if marker_exists && applied_exists {
             ProposalStatus::Applied
+        } else if marker_exists {
+            ProposalStatus::Indeterminate
         } else {
             ProposalStatus::Rejected
         };

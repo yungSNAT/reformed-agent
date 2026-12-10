@@ -4,7 +4,7 @@ use std::ffi::{CStr, CString};
 use std::fs::{self, File};
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::os::unix::io::{AsRawFd, FromRawFd};
 use std::path::{Path, PathBuf};
 
@@ -39,6 +39,34 @@ fn reset_errno() {
     // SAFETY: __error returns the thread-local errno pointer.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     unsafe { *libc::__error() = 0 };
+}
+
+fn last_io_err() -> ProposalError {
+    ProposalError::Io(std::io::Error::last_os_error().to_string())
+}
+
+fn verify_owner_only_dir(dir: &File, label: &str) -> Result<(), ProposalError> {
+    let meta = dir.metadata()?;
+    // SAFETY: geteuid has no safety preconditions.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let euid = unsafe { libc::geteuid() };
+    if meta.uid() != euid || (meta.mode() & 0o022) != 0 {
+        return Err(ProposalError::UnsafeFile(format!(
+            "directory '{label}' is not owner-only (uid={}, mode={:o})",
+            meta.uid(),
+            meta.mode() & 0o7777
+        )));
+    }
+    Ok(())
+}
+
+fn open_opt_subdir(root_dir: &File, rel_dir: Option<&str>) -> Result<Option<File>, ProposalError> {
+    rel_dir
+        .map(|sub| {
+            openat_dir_nofollow(root_dir, sub, true)?
+                .ok_or_else(|| ProposalError::Io("failed to open target subdir".into()))
+        })
+        .transpose()
 }
 
 fn to_cstring(s: &str) -> Result<CString, ProposalError> {
@@ -83,15 +111,10 @@ fn openat_dir_nofollow(
         // SAFETY: parent is an open directory fd; c_comp is NUL-terminated.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let mk = unsafe { libc::mkdirat(parent.as_raw_fd(), c_comp.as_ptr(), 0o700) };
-        if mk == 0 {
+        if mk == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EEXIST) {
             parent.sync_all()?;
         } else {
-            let err = std::io::Error::last_os_error();
-            if err.raw_os_error() == Some(libc::EEXIST) {
-                parent.sync_all()?;
-            } else {
-                return Err(ProposalError::Io(err.to_string()));
-            }
+            return Err(last_io_err());
         }
     }
     // SAFETY: parent is an open directory fd; O_DIRECTORY | O_NOFOLLOW rejects symlinks.
@@ -115,7 +138,9 @@ fn openat_dir_nofollow(
     }
     // SAFETY: fd is a freshly opened valid directory descriptor.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    Ok(Some(unsafe { File::from_raw_fd(fd) }))
+    let file = unsafe { File::from_raw_fd(fd) };
+    verify_owner_only_dir(&file, comp)?;
+    Ok(Some(file))
 }
 
 pub(super) fn open_subdir_at(
@@ -140,9 +165,7 @@ fn canonical_path_from_handle(handle: &File, fallback: &Path) -> Result<PathBuf,
         // SAFETY: handle is an open fd; buf has PATH_MAX writable bytes for F_GETPATH.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         if unsafe { libc::fcntl(handle.as_raw_fd(), libc::F_GETPATH, buf.as_mut_ptr()) } != 0 {
-            return Err(ProposalError::Io(
-                std::io::Error::last_os_error().to_string(),
-            ));
+            return Err(last_io_err());
         }
         let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
         let path_str = String::from_utf8(buf[..end].to_vec())
@@ -158,6 +181,7 @@ fn canonical_path_from_handle(handle: &File, fallback: &Path) -> Result<PathBuf,
 
 pub(super) fn open_verified_dir_handle(dir: &Path) -> Result<(File, PathBuf), ProposalError> {
     let handle = open_dir_nofollow(dir)?;
+    verify_owner_only_dir(&handle, &dir.display().to_string())?;
     let canon = canonical_path_from_handle(&handle, dir)?;
     Ok((handle, canon))
 }
@@ -219,9 +243,7 @@ pub(super) fn list_dir_entries_at(dir: &File) -> Result<Vec<(String, bool)>, Pro
         )
     };
     if scan_fd < 0 {
-        return Err(ProposalError::Io(
-            std::io::Error::last_os_error().to_string(),
-        ));
+        return Err(last_io_err());
     }
     // SAFETY: scan_fd is valid; fdopendir takes ownership on success.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
@@ -337,9 +359,7 @@ fn write_temp_in_dir(dir: &File, bytes: &[u8]) -> Result<(CString, File), Propos
         )
     };
     if fd < 0 {
-        return Err(ProposalError::Io(
-            std::io::Error::last_os_error().to_string(),
-        ));
+        return Err(last_io_err());
     }
     // SAFETY: fd is a freshly opened valid descriptor.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
@@ -443,12 +463,7 @@ pub(super) fn write_atomic_no_replace_at(
     already_exists_id: &str,
     bytes: &[u8],
 ) -> Result<(), ProposalError> {
-    let owned_sub = rel_dir
-        .map(|sub| {
-            openat_dir_nofollow(root_dir, sub, true)?
-                .ok_or_else(|| ProposalError::Io("failed to open target subdir".into()))
-        })
-        .transpose()?;
+    let owned_sub = open_opt_subdir(root_dir, rel_dir)?;
     let target_dir = owned_sub.as_ref().unwrap_or(root_dir);
     let c_dest = to_cstring(file_name)?;
     #[cfg(target_os = "linux")]
@@ -485,9 +500,15 @@ pub(super) fn write_atomic_no_replace_linkat(
     // SAFETY: target_dir and c_tmp are valid.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     unsafe { libc::unlinkat(target_dir.as_raw_fd(), c_tmp.as_ptr(), 0) };
+    let post_check = if link_err.is_none() {
+        verify_temp_identity(target_dir, c_dest, &tmp_file)
+    } else {
+        Ok(())
+    };
     drop(tmp_file);
     match link_err {
         None => {
+            post_check?;
             target_dir.sync_all()?;
             Ok(())
         }
@@ -505,12 +526,7 @@ pub(super) fn write_atomic_replace_contained_at(
     file_name: &str,
     bytes: &[u8],
 ) -> Result<PathBuf, ProposalError> {
-    let owned_sub = rel_dir
-        .map(|sub| {
-            openat_dir_nofollow(root_dir, sub, true)?
-                .ok_or_else(|| ProposalError::Io("failed to open target subdir".into()))
-        })
-        .transpose()?;
+    let owned_sub = open_opt_subdir(root_dir, rel_dir)?;
     let target_dir = owned_sub.as_ref().unwrap_or(root_dir);
     let c_dest = to_cstring(file_name)?;
     // SAFETY: zeroed stat populated by fstatat before inspection.
@@ -518,16 +534,15 @@ pub(super) fn write_atomic_replace_contained_at(
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
     // SAFETY: target_dir is an open directory fd; AT_SYMLINK_NOFOLLOW rejects symlinks.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    if unsafe {
+    let rc = unsafe {
         libc::fstatat(
             target_dir.as_raw_fd(),
             c_dest.as_ptr(),
             &mut st,
             libc::AT_SYMLINK_NOFOLLOW,
         )
-    } == 0
-        && (st.st_mode & libc::S_IFMT) != libc::S_IFREG
-    {
+    };
+    if rc == 0 && (st.st_mode & libc::S_IFMT) != libc::S_IFREG {
         return Err(ProposalError::UnsafeFile(format!(
             "destination is not a regular file: {file_name}"
         )));
@@ -555,11 +570,13 @@ pub(super) fn write_atomic_replace_contained_at(
     verify_temp_identity(target_dir, &c_dest, &tmp_file)?;
     drop(tmp_file);
     target_dir.sync_all()?;
-    let dest = match rel_dir {
-        Some(sub) => root_display.join(sub).join(file_name),
-        None => root_display.join(file_name),
-    };
-    Ok(dest)
+    Ok(rel_dir
+        .map_or_else(|| root_display.to_path_buf(), |s| root_display.join(s))
+        .join(file_name))
+}
+
+pub(super) fn create_dir_private(path: &Path) -> Result<(), std::io::Error> {
+    fs::DirBuilder::new().mode(0o700).create(path)
 }
 
 pub(super) fn sync_parent_dir(path: &Path) -> Result<(), std::io::Error> {

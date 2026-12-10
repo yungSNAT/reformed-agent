@@ -18,7 +18,7 @@ fn covers_unix_proposal_fs_error_paths() {
     ));
 
     let root = base.path().join("root");
-    fs::create_dir(&root).unwrap();
+    create_dir_private(&root).unwrap();
     let (root_dir, canon) = open_verified_dir_handle(&root).unwrap();
     assert!(matches!(
         open_regular_nofollow_contained_at(&root_dir, &[]),
@@ -32,7 +32,7 @@ fn covers_unix_proposal_fs_error_paths() {
     ));
 
     let locks = root.join(LOCKS_SUBDIR);
-    fs::create_dir(&locks).unwrap();
+    create_dir_private(&locks).unwrap();
     symlink(&reg, locks.join("symlock.lock")).unwrap();
     assert!(matches!(
         acquire_skill_mutation_lock_at(&root_dir, &canon, "symlock"),
@@ -60,6 +60,27 @@ fn covers_unix_proposal_fs_error_paths() {
         acquire_skill_mutation_lock_at(&root_dir, &canon, "fifolock"),
         Err(ProposalError::UnsafeFile(_))
     ));
+
+    // Group/world-writable directories must be rejected as non-owner-only trust boundaries.
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let world_dir = base.path().join("world");
+        create_dir_private(&world_dir).unwrap();
+        fs::set_permissions(&world_dir, fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(matches!(
+            open_verified_dir_handle(&world_dir),
+            Err(ProposalError::UnsafeFile(_))
+        ));
+        let world_sub = root.join("world-sub");
+        create_dir_private(&world_sub).unwrap();
+        fs::set_permissions(&world_sub, fs::Permissions::from_mode(0o775)).unwrap();
+        assert!(matches!(
+            open_subdir_at(&root_dir, "world-sub", false),
+            Err(ProposalError::UnsafeFile(_))
+        ));
+        fs::set_permissions(&world_dir, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::set_permissions(&world_sub, fs::Permissions::from_mode(0o700)).unwrap();
+    }
 
     // Privilege-aware read-only directory tests (root/CAP_DAC_OVERRIDE bypasses 0o500).
     // SAFETY: geteuid has no safety preconditions.

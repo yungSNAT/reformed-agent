@@ -17,6 +17,9 @@ pub enum ProposalStatus {
     Pending,
     Applying,
     Applied,
+    /// Interrupted after claiming single-use consumption marker but before recording `applied`.
+    /// Live `SKILL.md` may or may not have been published; requires operator inspection.
+    Indeterminate,
     Rejected,
 }
 

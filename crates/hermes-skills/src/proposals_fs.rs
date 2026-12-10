@@ -16,7 +16,7 @@
 //!   publish and both the published file handle and target directory handle (`FlushFileBuffers`)
 //!   are flushed after publish to enforce crash-ordering barriers.
 
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -158,8 +158,11 @@ pub(super) fn ensure_dir_durable(dir: Option<&Path>) -> Result<(), std::io::Erro
     let Some(dir) = dir else {
         return Ok(());
     };
-    if dir.as_os_str().is_empty() || dir.exists() {
+    if dir.as_os_str().is_empty() {
         return Ok(());
+    }
+    if dir.exists() {
+        return platform::sync_parent_dir(dir);
     }
     let mut missing = Vec::new();
     let mut cursor = Some(dir);
@@ -172,7 +175,7 @@ pub(super) fn ensure_dir_durable(dir: Option<&Path>) -> Result<(), std::io::Erro
     }
     missing.reverse();
     for level in missing {
-        match fs::create_dir(&level) {
+        match platform::create_dir_private(&level) {
             Ok(()) => platform::sync_parent_dir(&level)?,
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
                 platform::sync_parent_dir(&level)?;

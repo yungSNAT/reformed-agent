@@ -178,8 +178,8 @@ fn crash_recovery_applying_state_prevents_replay_even_if_original_restored() {
         Err(ProposalError::NotPending(ProposalStatus::Applied))
     ));
 
-    // Case 3: Crash after consumption marker WITHOUT applied marker MUST recover as Rejected even
-    // if live SKILL.md happens to contain matching bytes from another writer.
+    // Case 3: Crash after consumption marker WITHOUT applied marker MUST recover as Indeterminate
+    // (never misleadingly Rejected) because live SKILL.md publication state is unknown.
     let mut p3 = store
         .stage_proposal("crash-consumed-unapplied", "demo-skill", VALID_SKILL_V2)
         .unwrap();
@@ -196,6 +196,16 @@ fn crash_recovery_applying_state_prevents_replay_even_if_original_restored() {
         p3.proposed_sha256.as_bytes(),
     )
     .unwrap();
+    // Replaying the same approval from another staging root MUST fail closed with Indeterminate.
+    let replay_store =
+        SkillProposalStore::new(skills.clone(), base.path().join("staging-indet")).unwrap();
+    let p3_replay = replay_store
+        .stage_proposal("crash-consumed-unapplied", "demo-skill", VALID_SKILL_V2)
+        .unwrap();
+    assert_eq!(
+        replay_store.approve_and_promote(&approval_for(&p3_replay)),
+        Err(ProposalError::NotPending(ProposalStatus::Indeterminate))
+    );
     p3.status = ProposalStatus::Applying;
     fs::write(
         staging.join("crash-consumed-unapplied.json"),
@@ -205,7 +215,7 @@ fn crash_recovery_applying_state_prevents_replay_even_if_original_restored() {
     let recovered3 = store
         .recover_interrupted_promotion("crash-consumed-unapplied")
         .expect("recover consumed without applied");
-    assert_eq!(recovered3.status, ProposalStatus::Rejected);
+    assert_eq!(recovered3.status, ProposalStatus::Indeterminate);
 
     // Unicode bidi/zero-width formatting controls are escaped in reviewable diffs.
     let bidi = store
@@ -215,7 +225,11 @@ fn crash_recovery_applying_state_prevents_replay_even_if_original_restored() {
             "---\nname: bidi-skill\n---\n# Hi \u{202e}evil\u{200b}\u{2066}\n",
         )
         .unwrap();
-    assert!(bidi.unified_diff.contains("\\u{202e}") && bidi.unified_diff.contains("\\u{200b}"));
+    assert!(
+        bidi.unified_diff.contains("\\u{202e}")
+            && bidi.unified_diff.contains("\\u{200b}")
+            && bidi.unified_diff.contains("\\u{2066}")
+    );
 }
 
 #[test]
