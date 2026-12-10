@@ -115,8 +115,7 @@ impl ToolHandler for UltraAutonomyHandler {
                 )))
             }
         };
-        serde_json::to_string_pretty(&payload)
-            .map_err(|err| ToolError::ExecutionFailed(format!("render autonomy payload: {err}")))
+        Ok(serde_json::to_string_pretty(&payload).expect("Value serialization is infallible"))
     }
 
     fn schema(&self) -> ToolSchema {
@@ -1487,6 +1486,54 @@ mod tests {
         assert!(state.board_path("obj").is_file());
         let plan = board_plan_action(&state, &json!({"board_id":"obj"})).expect("plan");
         assert_eq!(plan["plan"]["ready"].as_array().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn handler_covers_diamond_deps_priority_update_and_eval_actions() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let handler = UltraAutonomyHandler::new(tmp.path().join("autonomy"));
+        handler
+            .execute(json!({"action": "board_create", "board_id": "b1", "title": "B1"}))
+            .await
+            .unwrap();
+        for (id, deps) in [
+            ("c1", json!([])),
+            ("c2", json!([])),
+            ("c3", json!(["c1", "c2"])),
+        ] {
+            handler
+                .execute(json!({
+                    "action": "board_add_card",
+                    "board_id": "b1",
+                    "card_id": id,
+                    "title": id,
+                    "dependencies": deps
+                }))
+                .await
+                .unwrap();
+        }
+        let updated = handler
+            .execute(json!({
+                "action": "board_update",
+                "board_id": "b1",
+                "card_id": "c1",
+                "priority": "high"
+            }))
+            .await
+            .unwrap();
+        assert!(updated.contains("card.updated"));
+
+        let rehearsal = handler
+            .execute(json!({"action": "outcome_rehearsal", "objective": "ship"}))
+            .await
+            .unwrap();
+        assert!(rehearsal.contains("report"));
+
+        let recall = handler
+            .execute(json!({"action": "recall_quality", "query": "ship"}))
+            .await
+            .unwrap();
+        assert!(recall.contains("report"));
     }
 }
 

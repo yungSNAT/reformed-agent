@@ -3068,6 +3068,7 @@ dependencies = [
  "hermes-core",
  "jiff",
  "jsonwebtoken",
+ "libc",
  "md5",
  "minijinja",
  "regex",
@@ -3079,6 +3080,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "url",
  "uuid",
  "yaml_serde",
 ]
