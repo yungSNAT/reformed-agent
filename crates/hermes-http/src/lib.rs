@@ -205,39 +205,7 @@ impl HttpServerState {
                     let ui_state_cb = ui_state.clone();
                     let stream_cb: Box<dyn Fn(StreamChunk) + Send + Sync> =
                         Box::new(move |chunk: StreamChunk| {
-                            if let Some(delta) = chunk.delta {
-                                if let Some(extra) = delta.extra.as_ref() {
-                                    if let Some(control) =
-                                        extra.get("control").and_then(|v| v.as_str())
-                                    {
-                                        if control == "mute_post_response" {
-                                            let enabled = extra
-                                                .get("enabled")
-                                                .and_then(|v| v.as_bool())
-                                                .unwrap_or(false);
-                                            if let Ok(mut st) = ui_state_cb.lock() {
-                                                st.0 = enabled;
-                                            }
-                                        } else if control == "stream_break" {
-                                            if let Ok(mut st) = ui_state_cb.lock() {
-                                                st.1 = true;
-                                            }
-                                        }
-                                    }
-                                }
-                                if let Some(text) = delta.content {
-                                    if let Ok(mut st) = ui_state_cb.lock() {
-                                        if st.0 {
-                                            return;
-                                        }
-                                        if st.1 {
-                                            emit("\n\n".to_string());
-                                            st.1 = false;
-                                        }
-                                    }
-                                    emit(text);
-                                }
-                            }
+                            handle_stream_chunk(chunk, &ui_state_cb, emit.as_ref());
                         });
 
                     let result = agent
@@ -268,6 +236,50 @@ impl HttpServerState {
             gateway,
             outbound,
         })
+    }
+}
+
+fn handle_stream_chunk(
+    chunk: StreamChunk,
+    ui_state: &Mutex<(bool, bool)>,
+    emit: &(impl Fn(String) + ?Sized),
+) {
+    let Some(delta) = chunk.delta else {
+        return;
+    };
+    if let Some(extra) = delta.extra.as_ref() {
+        if let Some(control) = extra.get("control").and_then(|v| v.as_str()) {
+            let mut st = ui_state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match control {
+                "mute_post_response" => {
+                    st.0 = extra
+                        .get("enabled")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                }
+                "stream_break" => {
+                    st.1 = true;
+                }
+                _ => {}
+            }
+        }
+    }
+    if let Some(text) = delta.content {
+        {
+            let mut st = ui_state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if st.0 {
+                return;
+            }
+            if st.1 {
+                emit("\n\n".to_string());
+                st.1 = false;
+            }
+        }
+        emit(text);
     }
 }
 
@@ -405,23 +417,38 @@ pub fn router(state: HttpServerState) -> Router {
 }
 
 pub async fn run_server(addr: SocketAddr, config: GatewayConfig) -> Result<(), AgentError> {
-    let state = HttpServerState::build(config).await?;
-    let app = router(state);
-    let listener = tokio::net::TcpListener::bind(addr)
-        .await
-        .map_err(|e| AgentError::Io(e.to_string()))?;
-    tracing::info!("hermes-http listening on {}", addr);
     let shutdown = async {
         let _ = tokio::signal::ctrl_c().await;
         tracing::info!("hermes-http graceful shutdown");
     };
+    run_server_with_shutdown(addr, config, shutdown).await
+}
+
+fn io_agent_error(err: std::io::Error) -> AgentError {
+    AgentError::Io(err.to_string())
+}
+
+async fn run_server_with_shutdown<F>(
+    addr: SocketAddr,
+    config: GatewayConfig,
+    shutdown: F,
+) -> Result<(), AgentError>
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
+    let state = HttpServerState::build(config).await?;
+    let app = router(state);
+    let listener = tokio::net::TcpListener::bind(addr)
+        .await
+        .map_err(io_agent_error)?;
+    tracing::info!("hermes-http listening on {}", addr);
     axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
     .with_graceful_shutdown(shutdown)
     .await
-    .map_err(|e| AgentError::Io(e.to_string()))
+    .map_err(io_agent_error)
 }
 
 async fn health() -> impl IntoResponse {
@@ -654,12 +681,13 @@ fn rpc_param_variables(params: &Value) -> Map<String, Value> {
         .unwrap_or_default()
 }
 
-fn rpc_harness_autonomy_payload(params: &Value) -> Result<Value, String> {
+fn rpc_harness_autonomy_payload(params: &Value) -> Value {
     let cwd = rpc_param_str(params, "cwd").map(PathBuf::from);
     hermes_tools::tools::harness_cockpit::harness_cockpit_action_snapshot(
         "autonomy",
         cwd.as_deref(),
     )
+    .expect("autonomy is a built-in cockpit action")
 }
 
 fn main_runtime_from_model(model: Option<String>) -> Option<AuxiliaryMainRuntime> {
@@ -713,10 +741,10 @@ async fn exec_rpc(
             );
             rpc_ok(id, serde_json::json!({ "verification": verification }))
         }
-        "harness.autonomy" => match rpc_harness_autonomy_payload(&params) {
-            Ok(payload) => rpc_ok(id, serde_json::json!({ "autonomy": payload })),
-            Err(err) => rpc_err(id, 4220, err),
-        },
+        "harness.autonomy" => {
+            let payload = rpc_harness_autonomy_payload(&params);
+            rpc_ok(id, serde_json::json!({ "autonomy": payload }))
+        }
         "llm.oneshot" => {
             let template = rpc_param_str(&params, "template");
             let instructions = rpc_param_str(&params, "instructions").unwrap_or_default();
@@ -765,11 +793,6 @@ async fn exec_rpc(
                 Err(OneShotError::UnknownTemplate(template)) => {
                     rpc_err(id, 4031, format!("unknown one-shot template: {template}"))
                 }
-                Err(OneShotError::EmptyPrompt) => rpc_err(
-                    id,
-                    4032,
-                    "llm.oneshot requires a template or instructions/input",
-                ),
                 Err(err) => rpc_err(id, 5030, format!("one-shot generation failed: {err}")),
             }
         }
@@ -1011,10 +1034,8 @@ fn resolve_model_for_gateway(default_model: &str, ctx: &GatewayRuntimeContext) -
     }
 
     if let Some(provider) = &ctx.provider {
-        if default_model.contains(':') {
-            if let Some((_, model_part)) = default_model.split_once(':') {
-                return format!("{}:{}", provider, model_part);
-            }
+        if let Some((_, model_part)) = default_model.split_once(':') {
+            return format!("{}:{}", provider, model_part);
         }
         return format!("{}:{}", provider, default_model);
     }
@@ -1226,7 +1247,7 @@ mod tests {
 
     #[test]
     fn rpc_harness_autonomy_exposes_dashboard_surface() {
-        let payload = rpc_harness_autonomy_payload(&serde_json::json!({})).expect("autonomy");
+        let payload = rpc_harness_autonomy_payload(&serde_json::json!({}));
         let rendered = serde_json::to_string(&payload).expect("render");
         assert!(rendered.contains("ultra_autonomy"));
         assert!(rendered.contains("contextlattice"));

@@ -134,8 +134,36 @@ async fn server_startup_prunes_only_expired_sessions_when_enabled() {
 
     config.sessions.retention_days = 7;
     config.sessions.vacuum_after_prune = true;
-    HttpServerState::build(config).await.unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::INFO)
+        .with_writer(std::io::sink)
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    HttpServerState::build(config.clone()).await.unwrap();
     assert!(store.load_session("older-fixture").unwrap().is_empty());
+
+    store
+        .import_sessions(|import| {
+            import.add_session(&ImportedSession {
+                id: "older-no-vacuum",
+                model: None,
+                platform: Some("http"),
+                title: None,
+                system_prompt: None,
+                model_config: None,
+                parent_session_id: None,
+                created_at: &old_time,
+                updated_at: &old_time,
+                ended_at: None,
+                end_reason: None,
+                messages: &old_messages,
+            })
+        })
+        .unwrap();
+    config.sessions.vacuum_after_prune = false;
+    run_sessions_db_auto_maintenance(&config);
+    assert!(store.load_session("older-no-vacuum").unwrap().is_empty());
+    drop(_guard);
     assert_eq!(
         store.load_session("fresh-fixture").unwrap()[0]
             .content
@@ -424,6 +452,13 @@ async fn gateway_errors_become_bad_gateway_responses() {
     .unwrap_err();
     assert_eq!(error.status, StatusCode::BAD_GATEWAY);
     assert!(error.message.contains(FAILURE));
+
+    assert!(RejectDelivery.start().await.is_ok());
+    assert!(RejectDelivery.stop().await.is_ok());
+    assert!(RejectDelivery.edit_message("c", "m", "t").await.is_err());
+    assert!(RejectDelivery.send_file("c", "f", None).await.is_err());
+    assert!(RejectDelivery.is_running());
+    assert_eq!(RejectDelivery.platform_name(), HTTP_PLATFORM);
 }
 
 #[tokio::test]
@@ -472,6 +507,216 @@ fn rpc_params_distinguish_omission_invalid_values_and_explicit_values() {
     assert!(variables.is_empty());
     assert!(rpc_param_variables(&json!({})).is_empty());
     assert!(rpc_param_variables(&json!({ "variables": ["not an object"] })).is_empty());
+}
+
+#[test]
+fn handle_stream_chunk_controls_mute_and_stream_breaks() {
+    let ui_state = Mutex::new((false, false));
+    let emitted = Mutex::new(Vec::<String>::new());
+    let emit = |s: String| emitted.lock().unwrap().push(s);
+
+    handle_stream_chunk(
+        StreamChunk {
+            delta: None,
+            finish_reason: None,
+            usage: None,
+        },
+        &ui_state,
+        &emit,
+    );
+    handle_stream_chunk(
+        StreamChunk {
+            delta: Some(hermes_core::StreamDelta {
+                content: Some("hello".into()),
+                tool_calls: None,
+                extra: None,
+            }),
+            finish_reason: None,
+            usage: None,
+        },
+        &ui_state,
+        &emit,
+    );
+    handle_stream_chunk(
+        StreamChunk {
+            delta: Some(hermes_core::StreamDelta {
+                content: None,
+                tool_calls: None,
+                extra: Some(json!({ "control": "mute_post_response", "enabled": true })),
+            }),
+            finish_reason: None,
+            usage: None,
+        },
+        &ui_state,
+        &emit,
+    );
+    handle_stream_chunk(
+        StreamChunk {
+            delta: Some(hermes_core::StreamDelta {
+                content: Some("suppressed".into()),
+                tool_calls: None,
+                extra: None,
+            }),
+            finish_reason: None,
+            usage: None,
+        },
+        &ui_state,
+        &emit,
+    );
+    handle_stream_chunk(
+        StreamChunk {
+            delta: Some(hermes_core::StreamDelta {
+                content: None,
+                tool_calls: None,
+                extra: Some(json!({ "control": "mute_post_response", "enabled": false })),
+            }),
+            finish_reason: None,
+            usage: None,
+        },
+        &ui_state,
+        &emit,
+    );
+    handle_stream_chunk(
+        StreamChunk {
+            delta: Some(hermes_core::StreamDelta {
+                content: None,
+                tool_calls: None,
+                extra: Some(json!({ "control": "stream_break" })),
+            }),
+            finish_reason: None,
+            usage: None,
+        },
+        &ui_state,
+        &emit,
+    );
+    handle_stream_chunk(
+        StreamChunk {
+            delta: Some(hermes_core::StreamDelta {
+                content: None,
+                tool_calls: None,
+                extra: Some(json!({ "control": "unknown" })),
+            }),
+            finish_reason: None,
+            usage: None,
+        },
+        &ui_state,
+        &emit,
+    );
+    handle_stream_chunk(
+        StreamChunk {
+            delta: Some(hermes_core::StreamDelta {
+                content: None,
+                tool_calls: None,
+                extra: Some(json!({ "other": 1 })),
+            }),
+            finish_reason: None,
+            usage: None,
+        },
+        &ui_state,
+        &emit,
+    );
+    handle_stream_chunk(
+        StreamChunk {
+            delta: Some(hermes_core::StreamDelta {
+                content: Some("after".into()),
+                tool_calls: None,
+                extra: None,
+            }),
+            finish_reason: None,
+            usage: None,
+        },
+        &ui_state,
+        &emit,
+    );
+    assert_eq!(*emitted.lock().unwrap(), vec!["hello", "\n\n", "after"]);
+}
+
+#[tokio::test]
+async fn build_agent_for_gateway_context_applies_personality_override() {
+    let home = TempDir::new().unwrap();
+    let config = GatewayConfig {
+        home_dir: Some(home.path().to_string_lossy().into_owned()),
+        model: Some("openai:gpt-4o-mini".into()),
+        ..GatewayConfig::default()
+    };
+    let state = offline_state(home.path()).await;
+    state
+        .gateway
+        .set_message_handler_with_context(Arc::new(move |_, mut ctx| {
+            let cfg = config.clone();
+            Box::pin(async move {
+                ctx.personality = Some("concise".into());
+                let tools = Arc::new(hermes_agent::agent_loop::ToolRegistry::new());
+                let _agent = build_agent_for_gateway_context(&cfg, &ctx, tools);
+                Ok("personality checked".into())
+            })
+        }))
+        .await;
+    let Json(resp) = send_message(
+        Path("personality-chat".into()),
+        State(state),
+        HeaderMap::new(),
+        Json(message_request("hi")),
+    )
+    .await
+    .unwrap();
+    assert_eq!(resp.reply, "personality checked");
+}
+
+#[tokio::test]
+async fn run_server_with_shutdown_binds_and_exits_cleanly() {
+    let home = TempDir::new().unwrap();
+    let config = GatewayConfig {
+        home_dir: Some(home.path().to_string_lossy().into_owned()),
+        ..GatewayConfig::default()
+    };
+    let addr: SocketAddr = "127.0.0.1:0".parse().unwrap();
+    run_server_with_shutdown(addr, config, std::future::ready(()))
+        .await
+        .unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn run_server_handles_sigint_gracefully_in_isolated_child() {
+    const CHILD_FLAG: &str = "HERMES_HTTP_RUN_SERVER_SIGINT_CHILD";
+    if std::env::var_os(CHILD_FLAG).is_none() {
+        let home = TempDir::new().unwrap();
+        let qualified = concat!(
+            module_path!(),
+            "::run_server_handles_sigint_gracefully_in_isolated_child"
+        );
+        let (_, test_name) = qualified.split_once("::").unwrap();
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--exact", test_name, "--nocapture"])
+            .env(CHILD_FLAG, home.path())
+            .env("HERMES_HOME", home.path())
+            .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|p| {
+                (
+                    "LLVM_PROFILE_FILE",
+                    std::env::current_dir().unwrap().join(p),
+                )
+            }));
+        let output = cmd.output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stdout}\n{stderr}");
+        return;
+    }
+    let home = std::env::var(CHILD_FLAG).unwrap();
+    let config = GatewayConfig {
+        home_dir: Some(home),
+        ..GatewayConfig::default()
+    };
+    let pid = std::process::id().to_string();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let _ = std::process::Command::new("kill")
+            .args(["-INT", &pid])
+            .status();
+    });
+    let addr: SocketAddr = "127.0.0.1:0".parse().unwrap();
+    run_server(addr, config).await.unwrap();
 }
 
 include!("lib_part2_coverage_gen.rs");

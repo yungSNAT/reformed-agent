@@ -98,7 +98,14 @@ async fn loopback_exchange(
 #[tokio::test]
 async fn loopback_oidc_login_discovers_provider_and_creates_a_dashboard_session() {
     if let Ok(issuer) = std::env::var(LOOPBACK_OIDC_ISSUER) {
-        confirm_dashboard_session(&issuer).await;
+        let case = std::env::var("HERMES_HTTP_DASHBOARD_OIDC_COVERAGE_CASE").unwrap_or_default();
+        if case == "disallowed" {
+            confirm_disallowed_email().await;
+        } else if case == "bad_nonce" {
+            confirm_bad_nonce().await;
+        } else {
+            confirm_dashboard_session(&issuer).await;
+        }
         return;
     }
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -141,7 +148,14 @@ async fn loopback_oidc_login_discovers_provider_and_creates_a_dashboard_session(
         assert!(isolated_env_case(
             "loopback_oidc_login_discovers_provider_and_creates_a_dashboard_session",
             &common,
-            &[("loopback", &[])],
+            &[
+                ("loopback", &[]),
+                ("bad_nonce", &[]),
+                (
+                    "disallowed",
+                    &[("HERMES_DASHBOARD_OIDC_ALLOWED_EMAILS", "other@example.test")],
+                ),
+            ],
         )
         .is_none());
     })
@@ -222,4 +236,60 @@ async fn confirm_dashboard_session(issuer: &str) {
     assert_eq!(status["identity"]["sub"], "fixture-user");
     assert_eq!(status["identity"]["email"], "reader@example.test");
     assert_eq!(status["identity"]["issuer"], issuer);
+}
+
+async fn run_login_and_authorize() -> (String, String) {
+    let login = oidc_login(Query(OidcLoginParams { return_to: None })).await;
+    assert_eq!(login.status(), StatusCode::FOUND);
+    let authorise = Url::parse(login.headers()[LOCATION].to_str().unwrap()).unwrap();
+    let state = authorise
+        .query_pairs()
+        .find(|(k, _)| k == "state")
+        .unwrap()
+        .1
+        .into_owned();
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(5))
+        .build()
+        .unwrap();
+    assert_eq!(
+        client.get(authorise).send().await.unwrap().status(),
+        StatusCode::NO_CONTENT
+    );
+    let login_cookie = login.headers()[SET_COOKIE].to_str().unwrap();
+    let signed = login_cookie
+        .split(';')
+        .next()
+        .unwrap()
+        .strip_prefix(&format!("{LOGIN_COOKIE}="))
+        .unwrap()
+        .to_string();
+    (state, signed)
+}
+
+async fn confirm_disallowed_email() {
+    let (state, signed) = run_login_and_authorize().await;
+    let response = oidc_callback(
+        callback_params(Some("fixture-authorization"), Some(&state)),
+        cookie_headers(LOGIN_COOKIE, &signed),
+    )
+    .await;
+    let body = response_json(response, StatusCode::FORBIDDEN).await;
+    assert_eq!(body["error"], "OIDC identity is not allowlisted");
+}
+
+async fn confirm_bad_nonce() {
+    let (state, signed) = run_login_and_authorize().await;
+    let mut login: LoginCookie = verify_signed_json(&signed, SECRET.as_bytes()).unwrap();
+    login.nonce = "tampered-nonce".into();
+    let tampered = sign_json(&login, SECRET.as_bytes());
+    let response = oidc_callback(
+        callback_params(Some("fixture-authorization"), Some(&state)),
+        cookie_headers(LOGIN_COOKIE, &tampered),
+    )
+    .await;
+    let body = response_json(response, StatusCode::UNAUTHORIZED).await;
+    assert_eq!(body["error"], "OIDC token nonce mismatch");
 }
