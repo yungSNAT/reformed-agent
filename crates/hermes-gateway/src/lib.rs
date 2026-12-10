@@ -285,6 +285,11 @@ pub(crate) mod test_child {
 
         let timed_out_draining = status.is_some()
             && !(stdout_reader.wait_until(deadline) && stderr_reader.wait_until(deadline));
+        // Post-exit descendant-tree termination is guaranteed on Unix via `process_group(0)`
+        // + `kill -s KILL -- -{pid}`; on Windows, `taskkill /PID` cannot reliably locate
+        // descendants after the direct child exits, so Windows falls back to bounded
+        // `PIPE_DRAIN_GRACE` snapshotting and returns an error without blocking.
+        #[cfg(unix)]
         if timed_out_draining {
             let _ = kill_process_tree(pid);
         }
@@ -466,11 +471,32 @@ pub(crate) mod test_child {
     #[cfg(unix)]
     #[test]
     fn try_run_command_bounded_kills_post_exit_descendant_holding_pipes() {
+        struct KillOnDrop(String);
+        impl Drop for KillOnDrop {
+            fn drop(&mut self) {
+                let _ = Command::new("kill")
+                    .args(["-s", "KILL", "--", &self.0])
+                    .status();
+            }
+        }
+
         let mut command = Command::new("sh");
-        command.args(["-c", "printf partial; sleep 30 &"]);
+        command.args(["-c", "sleep 30 & pid=$!; printf 'partial:%s\\n' \"$pid\""]);
         let err = try_run_command_bounded(&mut command, "leaked-pipe", Duration::from_millis(120))
             .unwrap_err();
         assert!(err.contains("leaked-pipe timed out after"), "{err}");
-        assert!(err.contains("partial"), "{err}");
+        let descendant_pid = err
+            .split("partial:")
+            .nth(1)
+            .and_then(|rest| rest.lines().next())
+            .expect("stdout should contain descendant pid")
+            .trim()
+            .to_string();
+        let _cleanup = KillOnDrop(descendant_pid.clone());
+        let alive = Command::new("kill")
+            .args(["-0", &descendant_pid])
+            .status()
+            .is_ok_and(|s| s.success());
+        assert!(!alive, "descendant pid {descendant_pid} survived cleanup");
     }
 }
