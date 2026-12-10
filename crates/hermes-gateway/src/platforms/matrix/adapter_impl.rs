@@ -202,10 +202,13 @@ mod matrix_plat_b_tests {
             vec!["[not-json"]
         );
         assert!(MatrixNativeDecryptConfig::from_lookup(|_| None).is_none());
-        let cfg = MatrixNativeDecryptConfig::from_lookup(|k| match k {
-            NATIVE_DECRYPT_ENABLED_ENV => Some("true".into()),
-            NATIVE_DEVICE_ID_ENV => Some(" DEV1 ".into()),
-            _ => None,
+        let cfg = MatrixNativeDecryptConfig::from_lookup(|k| {
+            [
+                (NATIVE_DECRYPT_ENABLED_ENV, "true"),
+                (NATIVE_DEVICE_ID_ENV, " DEV1 "),
+            ]
+            .into_iter()
+            .find_map(|(key, val)| (key == k).then(|| val.into()))
         })
         .unwrap();
         assert_eq!(cfg.device_id_override.as_deref(), Some("DEV1"));

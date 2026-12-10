@@ -269,10 +269,8 @@ impl MatrixAdapter {
         }
         impl DecryptChildGuard {
             fn join_workers(&mut self) {
-                if let Some(workers) = self.workers.take() {
-                    for handle in workers {
-                        let _ = handle.join();
-                    }
+                for handle in self.workers.take().into_iter().flatten() {
+                    let _ = handle.join();
                 }
             }
             fn terminate_and_join(&mut self) {

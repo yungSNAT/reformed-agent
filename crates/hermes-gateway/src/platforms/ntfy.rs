@@ -743,9 +743,13 @@ mod tests {
         closed_adapter.start().await.unwrap();
         closed_adapter.inner.base.mark_stopped();
         closed_adapter.inner.stop.notify_waiters();
-        if let Some(handle) = closed_adapter.run_task.write().await.take() {
-            let _ = tokio::time::timeout(Duration::from_secs(5), handle).await;
-        }
+        let handle = closed_adapter
+            .run_task
+            .write()
+            .await
+            .take()
+            .expect("start spawns run_task");
+        let _ = tokio::time::timeout(Duration::from_secs(5), handle).await;
 
         // Dedup pruning when seen exceeds DEDUP_MAX, and process_event with unset inbound_tx.
         {

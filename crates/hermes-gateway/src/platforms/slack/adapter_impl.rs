@@ -813,6 +813,12 @@ mod slack_plat_b_tests {
             panic!("poison user_token_warned");
         }));
         assert!(!adapter.warn_if_user_token(Some("U1"), None, Some("ws")));
+
+        let err =
+            SlackAdapter::build_file_upload_client(Client::builder().user_agent("\n")).unwrap_err();
+        assert!(err
+            .to_string()
+            .contains("Failed to build Slack file upload client:"));
     }
 
     #[tokio::test]
@@ -851,10 +857,39 @@ mod slack_plat_b_tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("a.txt");
         tokio::fs::write(&file, b"hi").await.unwrap();
+        assert!(closed
+            .upload_file("C1", file.to_str().unwrap(), None, None)
+            .await
+            .is_err());
         assert!(adapter
             .upload_file("C1", file.to_str().unwrap(), None, None)
             .await
             .is_err());
+
+        let closed_upload_base = closed_local_base();
+        let upload_server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/files.getUploadURLExternal"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "ok": true,
+                "file_id": "F1",
+                "upload_url": format!("{closed_upload_base}/upload"),
+            })))
+            .expect(1)
+            .mount(&upload_server)
+            .await;
+        let mut upload_err_adapter = test_adapter(upload_server.uri());
+        upload_err_adapter.file_upload_origin = reqwest::Url::parse(&closed_upload_base).unwrap();
+        upload_err_adapter.file_upload_client = Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let upload_err = upload_err_adapter
+            .upload_file("C1", file.to_str().unwrap(), None, None)
+            .await
+            .unwrap_err();
+        assert!(upload_err.to_string().contains("Slack file upload failed:"));
         assert!(adapter.get_socket_mode_url().await.is_err());
         assert!(adapter
             .warn_if_slack_auth_test_health_issues(&server.uri())

@@ -925,5 +925,98 @@ mod tests {
             .send_file("+1", file.to_str().unwrap(), Some("cap"))
             .await
             .unwrap();
+
+        let rl_server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v2/send"))
+            .respond_with(
+                ResponseTemplate::new(429)
+                    .set_body_string("[429] RateLimitException: Retry after 5 seconds"),
+            )
+            .expect(1)
+            .mount(&rl_server)
+            .await;
+        let rl_adapter = SignalAdapter::new(SignalConfig {
+            phone_number: "+15551234567".into(),
+            api_url: rl_server.uri(),
+            proxy: AdapterProxyConfig::default(),
+        })
+        .unwrap();
+        let rl_scheduler =
+            tokio::sync::Mutex::new(signal_rate_limit::SignalAttachmentScheduler::default());
+        let rl_err = rl_adapter
+            .send_file_bytes_with_scheduler("+1", b"x", None, &rl_scheduler)
+            .await
+            .unwrap_err();
+        assert!(rl_err.to_string().contains("Signal attachment error:"));
+        assert_eq!(rl_scheduler.lock().await.tokens, 0.0);
+
+        let err_server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v2/send"))
+            .respond_with(ResponseTemplate::new(500).set_body_string("server error"))
+            .expect(1)
+            .mount(&err_server)
+            .await;
+        let err_adapter = SignalAdapter::new(SignalConfig {
+            phone_number: "+15551234567".into(),
+            api_url: err_server.uri(),
+            proxy: AdapterProxyConfig::default(),
+        })
+        .unwrap();
+        let err_scheduler =
+            tokio::sync::Mutex::new(signal_rate_limit::SignalAttachmentScheduler::default());
+        let srv_err = err_adapter
+            .send_file_bytes_with_scheduler("+1", b"x", None, &err_scheduler)
+            .await
+            .unwrap_err();
+        assert!(srv_err
+            .to_string()
+            .contains("Signal attachment error: server error"));
+    }
+
+    #[tokio::test]
+    async fn signal_send_file_paces_and_logs_long_scheduler_wait() {
+        struct AlwaysEnabledSubscriber;
+        impl tracing::Subscriber for AlwaysEnabledSubscriber {
+            fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+                true
+            }
+            fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+                tracing::span::Id::from_u64(1)
+            }
+            fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+            fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+            fn event(&self, _: &tracing::Event<'_>) {}
+            fn enter(&self, _: &tracing::span::Id) {}
+            fn exit(&self, _: &tracing::span::Id) {}
+        }
+
+        let _guard = tracing::subscriber::set_default(AlwaysEnabledSubscriber);
+        let span = tracing::debug_span!("pace", k = tracing::field::Empty);
+        span.record("k", 1);
+        span.follows_from(tracing::span::Id::from_u64(1));
+        let _enter = span.enter();
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let closed = SignalAdapter::new(SignalConfig {
+            phone_number: "+15551234567".into(),
+            api_url: format!("http://127.0.0.1:{port}"),
+            proxy: AdapterProxyConfig::default(),
+        })
+        .unwrap();
+
+        let paced = tokio::sync::Mutex::new(signal_rate_limit::SignalAttachmentScheduler {
+            capacity: 1.0,
+            tokens: 0.0,
+            refill_rate: 0.099,
+            last_refill: Instant::now(),
+        });
+        assert!(closed
+            .send_file_bytes_with_scheduler("+1", b"x", None, &paced)
+            .await
+            .is_err());
     }
 }
