@@ -737,42 +737,47 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_fifo_in_the_source_is_an_error_not_a_hang() {
-        use crate::agent_import::fifo_fixture::{make_fifo, run_unblocking};
-        let tmp = tempfile::tempdir().unwrap();
-        let source = tmp.path().join("openclaw");
-        let home = tmp.path().join("home");
-        std::fs::create_dir_all(source.join("skills/piped")).unwrap();
-        std::fs::create_dir_all(source.join("sessions")).unwrap();
-        std::fs::create_dir_all(&home).unwrap();
-        std::fs::write(source.join("skills/piped/SKILL.md"), "piped\n").unwrap();
-        let fifos = [
-            "SOUL.md",
-            ".env",
-            "config.yaml",
-            "sessions/s1.jsonl",
-            "skills/piped/pipe",
-        ]
-        .map(|name| source.join(name));
-        for fifo in &fifos {
-            make_fifo(fifo);
-        }
+        use crate::agent_import::fifo_fixture::{make_fifo, run_in_bounded_subprocess};
+        run_in_bounded_subprocess(
+            module_path!(),
+            "a_fifo_in_the_source_is_an_error_not_a_hang",
+            || {
+                let tmp = tempfile::tempdir().unwrap();
+                let source = tmp.path().join("openclaw");
+                let home = tmp.path().join("home");
+                std::fs::create_dir_all(source.join("skills/piped")).unwrap();
+                std::fs::create_dir_all(source.join("sessions")).unwrap();
+                std::fs::create_dir_all(&home).unwrap();
+                std::fs::write(source.join("skills/piped/SKILL.md"), "piped\n").unwrap();
+                let fifos = [
+                    "SOUL.md",
+                    ".env",
+                    "config.yaml",
+                    "sessions/s1.jsonl",
+                    "skills/piped/pipe",
+                ]
+                .map(|name| source.join(name));
+                for fifo in &fifos {
+                    make_fifo(fifo);
+                }
 
-        let (from, to) = (source.clone(), home.clone());
-        let result = run_unblocking(fifos.to_vec(), move || migrate_into(&from, &to)).unwrap();
-        let report = items(&result);
-        assert!(result.migrated.is_empty(), "{report}");
-        for kind in [
-            "personality:SOUL.md",
-            "api-keys",
-            "config:config.yaml",
-            "session:s1.jsonl",
-            "skill:piped",
-        ] {
-            assert!(
-                result.errors.iter().any(|item| item.kind == kind),
-                "no error for {kind}: {report}"
-            );
-        }
+                let result = migrate_into(&source, &home);
+                let report = items(&result);
+                assert!(result.migrated.is_empty(), "{report}");
+                for kind in [
+                    "personality:SOUL.md",
+                    "api-keys",
+                    "config:config.yaml",
+                    "session:s1.jsonl",
+                    "skill:piped",
+                ] {
+                    assert!(
+                        result.errors.iter().any(|item| item.kind == kind),
+                        "no error for {kind}: {report}"
+                    );
+                }
+            },
+        );
     }
 
     #[cfg(unix)]
@@ -1031,17 +1036,33 @@ mod tests {
             })
         };
 
-        for run in 0..300 {
+        struct StopOnDrop {
+            stop: Arc<AtomicBool>,
+            handle: Option<std::thread::JoinHandle<()>>,
+        }
+        impl Drop for StopOnDrop {
+            fn drop(&mut self) {
+                self.stop.store(true, Ordering::Relaxed);
+                if let Some(handle) = self.handle.take() {
+                    let _ = handle.join();
+                }
+            }
+        }
+        let flipper_guard = StopOnDrop {
+            stop,
+            handle: Some(flipper),
+        };
+        let followed = (0..300).find(|&run| {
             let home = tmp.path().join(format!("home-{run}"));
             std::fs::create_dir_all(&home).unwrap();
             migrate_into(&source, &home);
-            assert!(
-                !all_text(&home).contains("OUTSIDE"),
-                "a link was followed in run {run}"
-            );
-        }
-        stop.store(true, Ordering::Relaxed);
-        flipper.join().unwrap();
+            all_text(&home).contains("OUTSIDE")
+        });
+        drop(flipper_guard);
+        assert!(
+            followed.is_none(),
+            "a link was followed in run {followed:?}"
+        );
     }
 
     #[test]

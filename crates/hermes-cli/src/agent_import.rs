@@ -2031,75 +2031,83 @@ enabled = false
     #[cfg(unix)]
     #[test]
     fn a_fifo_in_the_source_is_an_error_not_a_hang() {
-        use super::fifo_fixture::{make_fifo, run_unblocking};
-        let root = tempfile::tempdir().expect("temp root");
-        let codex = root.path().join(".codex");
-        let home = root.path().join("home");
-        std::fs::create_dir_all(codex.join("skills/piped")).unwrap();
-        std::fs::create_dir_all(&home).unwrap();
-        std::fs::write(codex.join("skills/piped/SKILL.md"), "piped\n").unwrap();
-        let fifos = vec![
-            codex.join("config.toml"),
-            codex.join("AGENTS.md"),
-            codex.join("skills/piped/pipe"),
-        ];
-        for fifo in &fifos {
-            make_fifo(fifo);
-        }
+        use super::fifo_fixture::{make_fifo, run_in_bounded_subprocess};
+        run_in_bounded_subprocess(
+            module_path!(),
+            "a_fifo_in_the_source_is_an_error_not_a_hang",
+            || {
+                let root = tempfile::tempdir().expect("temp root");
+                let codex = root.path().join(".codex");
+                let home = root.path().join("home");
+                std::fs::create_dir_all(codex.join("skills/piped")).unwrap();
+                std::fs::create_dir_all(&home).unwrap();
+                std::fs::write(codex.join("skills/piped/SKILL.md"), "piped\n").unwrap();
+                let fifos = [
+                    codex.join("config.toml"),
+                    codex.join("AGENTS.md"),
+                    codex.join("skills/piped/pipe"),
+                ];
+                for fifo in &fifos {
+                    make_fifo(fifo);
+                }
 
-        let (source, target) = (codex.clone(), home.clone());
-        let report = run_unblocking(fifos, move || {
-            import_agent(&AgentImportRequest {
-                agent: SourceAgent::Codex,
-                source: &source,
-                home: &target,
-                apply: true,
-            })
-        })
-        .unwrap();
-        let text = report.lines.join("\n");
-        assert!(report.failed, "{text}");
-        for expected in [
-            "error        config.toml: ",
-            "error        AGENTS.md: ",
-            "error        skill piped: ",
-        ] {
-            assert!(text.contains(expected), "missing {expected:?} in\n{text}");
-        }
-        assert!(!home.join("skills/codex-imports/piped").exists());
+                let report = import_agent(&AgentImportRequest {
+                    agent: SourceAgent::Codex,
+                    source: &codex,
+                    home: &home,
+                    apply: true,
+                });
+                let text = report.lines.join("\n");
+                assert!(report.failed, "{text}");
+                for expected in [
+                    "error        config.toml: ",
+                    "error        AGENTS.md: ",
+                    "error        skill piped: ",
+                ] {
+                    assert!(text.contains(expected), "missing {expected:?} in\n{text}");
+                }
+                assert!(!home.join("skills/codex-imports/piped").exists());
+            },
+        );
     }
 
     #[cfg(unix)]
     #[test]
     fn a_fifo_named_as_a_memory_or_a_skill_marker_is_an_error_not_skipped() {
-        use super::fifo_fixture::make_fifo;
-        let root = tempfile::tempdir().expect("temp root");
-        let codex = root.path().join(".codex");
-        let home = root.path().join("home");
-        std::fs::create_dir_all(codex.join("memories")).unwrap();
-        std::fs::create_dir_all(codex.join("skills/odd")).unwrap();
-        std::fs::create_dir_all(codex.join("skills/nested/SKILL.md")).unwrap();
-        std::fs::create_dir_all(&home).unwrap();
-        make_fifo(&codex.join("memories/notes.md"));
-        make_fifo(&codex.join("skills/odd/SKILL.md"));
-        make_fifo(&codex.join("skills/stray"));
+        use super::fifo_fixture::{make_fifo, run_in_bounded_subprocess};
+        run_in_bounded_subprocess(
+            module_path!(),
+            "a_fifo_named_as_a_memory_or_a_skill_marker_is_an_error_not_skipped",
+            || {
+                let root = tempfile::tempdir().expect("temp root");
+                let codex = root.path().join(".codex");
+                let home = root.path().join("home");
+                std::fs::create_dir_all(codex.join("memories")).unwrap();
+                std::fs::create_dir_all(codex.join("skills/odd")).unwrap();
+                std::fs::create_dir_all(codex.join("skills/nested/SKILL.md")).unwrap();
+                std::fs::create_dir_all(&home).unwrap();
+                make_fifo(&codex.join("memories/notes.md"));
+                make_fifo(&codex.join("skills/odd/SKILL.md"));
+                make_fifo(&codex.join("skills/stray"));
 
-        let report = import_agent(&AgentImportRequest {
-            agent: SourceAgent::Codex,
-            source: &codex,
-            home: &home,
-            apply: true,
-        });
-        let text = report.lines.join("\n");
-        assert!(report.failed, "{text}");
-        for expected in [
-            "error        memories/notes.md: ",
-            "error        skill odd: ",
-            "error        skill nested: ",
-            "error        skill stray: ",
-        ] {
-            assert!(text.contains(expected), "missing {expected:?} in\n{text}");
-        }
+                let report = import_agent(&AgentImportRequest {
+                    agent: SourceAgent::Codex,
+                    source: &codex,
+                    home: &home,
+                    apply: true,
+                });
+                let text = report.lines.join("\n");
+                assert!(report.failed, "{text}");
+                for expected in [
+                    "error        memories/notes.md: ",
+                    "error        skill odd: ",
+                    "error        skill nested: ",
+                    "error        skill stray: ",
+                ] {
+                    assert!(text.contains(expected), "missing {expected:?} in\n{text}");
+                }
+            },
+        );
     }
 
     #[cfg(unix)]
@@ -2329,14 +2337,17 @@ env_http_headers = { ghp_fixtureKey09 = "REGION", X-Team = "ghp_fixtureKey11" }
     }
 }
 
-/// Runs a command whose source holds FIFOs, for tests: when it has not
-/// finished within 10 s, it is blocked on one, so each FIFO is opened for
-/// writing and closed until it ends, and that is reported as an error.
+/// Runs FIFO regression cases inside bounded, independently terminable
+/// subprocesses so a blocking-open regression is killed and reaped instead of
+/// hanging the test suite.
 #[cfg(all(test, unix))]
 pub(crate) mod fifo_fixture {
     use std::os::unix::ffi::OsStrExt;
-    use std::path::{Path, PathBuf};
-    use std::time::Duration;
+    use std::path::Path;
+    use std::process::{Child, Command, Output, Stdio};
+    use std::time::{Duration, Instant};
+
+    const SUBPROCESS_ENV: &str = "HERMES_TEST_FIFO_SUBPROCESS";
 
     pub(crate) fn make_fifo(path: &Path) {
         let name = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
@@ -2344,21 +2355,61 @@ pub(crate) mod fifo_fixture {
         assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0, "mkfifo");
     }
 
-    pub(crate) fn run_unblocking<T: Send + 'static>(
-        fifos: Vec<PathBuf>,
-        run: impl FnOnce() -> T + Send + 'static,
-    ) -> Result<T, String> {
-        let (done, finished) = std::sync::mpsc::channel();
-        let worker = std::thread::spawn(move || {
-            let value = run();
-            let _ = done.send(());
-            value
-        });
-        let _ = fifos;
-        finished
-            .recv_timeout(Duration::from_secs(10))
-            .expect("it blocked reading a FIFO");
-        Ok(worker.join().unwrap())
+    fn wait_bounded(mut child: Child, timeout: Duration) -> (bool, Output) {
+        let deadline = Instant::now() + timeout;
+        let timed_out = loop {
+            if child.try_wait().expect("poll fifo subprocess").is_some() {
+                break false;
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                break true;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let output = child.wait_with_output().expect("reap fifo subprocess");
+        (timed_out, output)
+    }
+
+    pub(crate) fn run_in_bounded_subprocess(module: &str, test_name: &str, body: impl FnOnce()) {
+        let (_, mod_tail) = module.split_once("::").expect("test module path");
+        let full_name = format!("{mod_tail}::{test_name}");
+        if std::env::var_os(SUBPROCESS_ENV).as_deref()
+            == Some(std::ffi::OsStr::new(full_name.as_str()))
+        {
+            body();
+            return;
+        }
+        let exe = std::env::args_os().next().expect("test executable");
+        let child = Command::new(exe)
+            .args(["--exact", full_name.as_str(), "--nocapture"])
+            .env(SUBPROCESS_ENV, &full_name)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn fifo regression subprocess");
+        let (timed_out, out) = wait_bounded(child, Duration::from_secs(10));
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !timed_out && out.status.success() && stdout.contains("1 passed; 0 failed"),
+            "{full_name}: timed out = {timed_out}, status = {}\nstdout:\n{stdout}\nstderr:\n{stderr}",
+            out.status
+        );
+    }
+
+    #[test]
+    fn wait_bounded_kills_and_reaps_timed_out_child() {
+        let child = Command::new("sleep")
+            .arg("30")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn sleep");
+        let (timed_out, out) = wait_bounded(child, Duration::from_millis(20));
+        assert!(timed_out, "expected child to time out");
+        assert!(!out.status.success(), "killed child should not succeed");
     }
 }
 
@@ -2385,19 +2436,25 @@ mod extra_toctou_and_toml_tests {
 
     #[test]
     fn open_regular_rejects_fifo_swapped_after_initial_stat() {
-        let root = tempfile::tempdir().unwrap();
-        let target = root.path().join("swap.txt");
-        std::fs::write(&target, "hi").unwrap();
-        let swap_path = target.clone();
-        tests::BETWEEN_OPEN_REGULAR.with(|hook| {
-            *hook.borrow_mut() = Some(Box::new(move |_: &Path| {
-                let _ = std::fs::remove_file(&swap_path);
-                fifo_fixture::make_fifo(&swap_path);
-            }))
-        });
-        let res = open_regular(&target);
-        tests::BETWEEN_OPEN_REGULAR.with(|hook| *hook.borrow_mut() = None);
-        assert!(res.is_err());
+        fifo_fixture::run_in_bounded_subprocess(
+            module_path!(),
+            "open_regular_rejects_fifo_swapped_after_initial_stat",
+            || {
+                let root = tempfile::tempdir().unwrap();
+                let target = root.path().join("swap.txt");
+                std::fs::write(&target, "hi").unwrap();
+                let swap_path = target.clone();
+                tests::BETWEEN_OPEN_REGULAR.with(|hook| {
+                    *hook.borrow_mut() = Some(Box::new(move |_: &Path| {
+                        let _ = std::fs::remove_file(&swap_path);
+                        fifo_fixture::make_fifo(&swap_path);
+                    }))
+                });
+                let res = open_regular(&target);
+                tests::BETWEEN_OPEN_REGULAR.with(|hook| *hook.borrow_mut() = None);
+                assert!(res.is_err());
+            },
+        );
     }
 
     #[test]

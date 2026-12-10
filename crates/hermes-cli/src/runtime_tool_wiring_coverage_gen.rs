@@ -12,11 +12,33 @@ fn is_clarify_child(test_name: &str) -> bool {
     std::env::var_os(CLARIFY_CHILD_TEST).as_deref() == Some(std::ffi::OsStr::new(test_name))
 }
 
+fn wait_for_child_bounded(
+    mut child: std::process::Child,
+    timeout: Duration,
+) -> (bool, std::process::Output) {
+    let deadline = Instant::now() + timeout;
+    let timed_out = loop {
+        if child.try_wait().expect("poll clarify subprocess").is_some() {
+            break false;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            break true;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let output = child
+        .wait_with_output()
+        .expect("collect clarify test output");
+    (timed_out, output)
+}
+
 fn run_clarify_child(test_name: &str, stdin: Stdio) -> String {
     let (_, module) = module_path!().split_once("::").expect("test module path");
     let full_name = format!("{module}::{test_name}");
     // Isolate stdin and the auto-answer override from the rest of the test suite.
-    let mut child = Command::new(std::env::current_exe().expect("test executable")) // nosemgrep: rust.lang.security.current-exe.current-exe
+    let exe = std::env::args_os().next().expect("test executable");
+    let child = Command::new(exe)
         .args(["--exact", full_name.as_str(), "--nocapture"])
         .env(CLARIFY_CHILD_TEST, test_name)
         .env_remove("HERMES_CLARIFY_AUTO_ANSWER")
@@ -26,23 +48,36 @@ fn run_clarify_child(test_name: &str, stdin: Stdio) -> String {
         .spawn()
         .expect("spawn clarify test subprocess");
 
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while child.try_wait().expect("poll clarify subprocess").is_none() {
-        assert!(Instant::now() < deadline, "{full_name}: timed out");
-        std::thread::sleep(Duration::from_millis(5));
-    }
-
-    let output = child
-        .wait_with_output()
-        .expect("collect clarify test output");
+    let (timed_out, output) = wait_for_child_bounded(child, Duration::from_secs(10));
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        output.status.success() && stdout.contains("1 passed"),
-        "{full_name}: status = {}\nstdout:\n{stdout}\nstderr:\n{stderr}",
+        !timed_out && output.status.success() && stdout.contains("1 passed"),
+        "{full_name}: timed out = {timed_out}, status = {}\nstdout:\n{stdout}\nstderr:\n{stderr}",
         output.status
     );
     stderr.into_owned()
+}
+
+#[test]
+fn wait_for_child_bounded_kills_and_reaps_timed_out_child() {
+    #[cfg(unix)]
+    let child = Command::new("sleep")
+        .arg("30")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn sleep");
+    #[cfg(windows)]
+    let child = Command::new("ping")
+        .args(["-n", "30", "127.0.0.1"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn ping");
+    let (timed_out, output) = wait_for_child_bounded(child, Duration::from_millis(20));
+    assert!(timed_out, "expected child to time out");
+    assert!(!output.status.success(), "killed child should not succeed");
 }
 
 async fn assert_clarify_answer(

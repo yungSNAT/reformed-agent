@@ -157,9 +157,12 @@ impl ClarifyBackend for StdioClarifyBackend {
 
         let question_owned = question.to_string();
         let task = tokio::task::spawn_blocking(move || {
-            let mut stderr = std::io::stderr().lock();
+            {
+                let mut stderr = std::io::stderr().lock();
+                write_clarify_prompt(&question_owned, &choices_vec, &mut stderr)?;
+            }
             let mut stdin = std::io::stdin().lock();
-            prompt_clarify_io(&question_owned, &choices_vec, &mut stderr, &mut stdin)
+            read_clarify_answer(&choices_vec, &mut stdin)
         })
         .await
         .map_err(clarify_join_err)??;
@@ -178,24 +181,30 @@ fn clarify_join_err(e: tokio::task::JoinError) -> hermes_core::ToolError {
     hermes_core::ToolError::ExecutionFailed(format!("clarify join failed: {e}"))
 }
 
-fn prompt_clarify_io(
+fn write_clarify_prompt(
     question: &str,
     choices_vec: &[String],
     writer: &mut impl std::io::Write,
-    reader: &mut impl std::io::BufRead,
-) -> Result<String, hermes_core::ToolError> {
-    let _ = writeln!(writer, "\n[clarify] {question}");
+) -> Result<(), hermes_core::ToolError> {
+    let write_err =
+        |e| hermes_core::ToolError::ExecutionFailed(format!("clarify write failed: {e}"));
+    writeln!(writer, "\n[clarify] {question}").map_err(write_err)?;
     if !choices_vec.is_empty() {
-        let _ = writeln!(writer, "[clarify] choices:");
+        writeln!(writer, "[clarify] choices:").map_err(write_err)?;
         for (idx, choice) in choices_vec.iter().enumerate() {
-            let _ = writeln!(writer, "  {}. {}", idx + 1, choice);
+            writeln!(writer, "  {}. {}", idx + 1, choice).map_err(write_err)?;
         }
     }
-    let _ = write!(writer, "[clarify] answer> ");
-    writer.flush().map_err(|e| {
-        hermes_core::ToolError::ExecutionFailed(format!("clarify flush failed: {e}"))
-    })?;
+    write!(writer, "[clarify] answer> ").map_err(write_err)?;
+    writer
+        .flush()
+        .map_err(|e| hermes_core::ToolError::ExecutionFailed(format!("clarify flush failed: {e}")))
+}
 
+fn read_clarify_answer(
+    choices_vec: &[String],
+    reader: &mut impl std::io::BufRead,
+) -> Result<String, hermes_core::ToolError> {
     let mut input = String::new();
     reader.read_line(&mut input).map_err(|e| {
         hermes_core::ToolError::ExecutionFailed(format!("clarify read failed: {e}"))
@@ -746,7 +755,16 @@ mod tests {
     /// notification with 202, `tools/list` as JSON and `tools/call` as an SSE
     /// stream with a progress notification before the result. Any other request
     /// (a GET, or a POST to another path) gets 404.
-    async fn streamable_mcp_stub() -> (String, StubRequests) {
+    struct StubGuard(Option<tokio::sync::oneshot::Sender<()>>);
+    impl Drop for StubGuard {
+        fn drop(&mut self) {
+            if let Some(tx) = self.0.take() {
+                let _ = tx.send(());
+            }
+        }
+    }
+
+    async fn streamable_mcp_stub() -> (String, StubRequests, StubGuard) {
         use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -755,97 +773,118 @@ mod tests {
         let url = format!("http://{}/mcp", listener.local_addr().expect("addr"));
         let requests: StubRequests = Arc::default();
         let seen = Arc::clone(&requests);
+        let (shutdown_tx, mut shutdown_rx) = tokio::sync::oneshot::channel();
         tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.expect("accept stub");
-            let seen = Arc::clone(&seen);
-            let mut stream = BufReader::new(stream);
-            let mut request_line = String::new();
-            while stream.read_line(&mut request_line).await.unwrap_or(0) > 0 {
-                let mut headers = HashMap::new();
-                loop {
-                    let mut line = String::new();
-                    stream.read_line(&mut line).await.expect("header line");
-                    let line = line.trim_end();
-                    if line.is_empty() {
-                        break;
-                    }
-                    if let Some((name, value)) = line.split_once(':') {
-                        headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_string());
-                    }
-                }
-                let length = headers
-                    .get("content-length")
-                    .and_then(|v| v.parse().ok())
-                    .unwrap_or(0);
-                let mut body = vec![0; length];
-                stream.read_exact(&mut body).await.expect("body");
-                let (status, content_type, extra, reply) = if request_line.starts_with("POST /mcp ")
-                {
-                    let message: serde_json::Value =
-                        serde_json::from_slice(&body).expect("json-rpc body");
-                    let method = message["method"].as_str().unwrap_or("").to_string();
-                    seen.lock()
-                        .expect("requests")
-                        .push((method.clone(), headers));
-                    let id = message["id"].clone();
-                    let sse = |events: &[serde_json::Value]| {
-                        events
-                            .iter()
-                            .map(|event| format!("event: message\ndata: {event}\n\n"))
-                            .collect::<String>()
-                    };
-                    match method.as_str() {
-                        "initialize" => (
-                            "200 OK",
-                            "text/event-stream",
-                            "Mcp-Session-Id: stub-session\r\n",
-                            sse(&[json!({"jsonrpc": "2.0", "id": id, "result": {
-                                "protocolVersion": "2025-03-26",
-                                "capabilities": {"tools": {}},
-                                "serverInfo": {"name": "catalogue-stub", "version": "1"},
-                            }})]),
-                        ),
-                        "tools/list" => (
-                            "200 OK",
-                            "application/json",
-                            "",
-                            json!({"jsonrpc": "2.0", "id": id, "result": {"tools": [{
-                                "name": "COMPOSIO_SEARCH_TOOLS",
-                                "description": "Search the catalogue",
-                                "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}},
-                            }]}})
-                            .to_string(),
-                        ),
-                        "tools/call" => (
-                            "200 OK",
-                            "text/event-stream",
-                            "",
-                            sse(&[
-                                json!({"jsonrpc": "2.0", "method": "notifications/progress", "params": {"progressToken": 1, "progress": 1}}),
-                                json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{
-                                    "type": "text",
-                                    "text": format!("found: {}", message["params"]["arguments"]["query"].as_str().unwrap_or("")),
-                                }]}}),
-                            ]),
-                        ),
-                        _ => ("202 Accepted", "application/json", "", String::new()),
-                    }
-                } else {
-                    let line = request_line.trim_end().trim_end_matches(" HTTP/1.1");
-                    seen.lock()
-                        .expect("requests")
-                        .push((line.to_string(), headers));
-                    ("404 Not Found", "text/plain", "", String::new())
+            loop {
+                let stream = tokio::select! {
+                    _ = &mut shutdown_rx => break,
+                    accepted = listener.accept() => accepted.expect("accept stub").0,
                 };
-                let response = format!(
-                    "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\n{extra}Content-Length: {}\r\n\r\n{reply}",
-                    reply.len()
-                );
-                let _ = stream.get_mut().write_all(response.as_bytes()).await;
-                request_line.clear();
+                let seen = Arc::clone(&seen);
+                tokio::spawn(async move {
+                    let mut stream = BufReader::new(stream);
+                    let mut request_line = String::new();
+                    while stream.read_line(&mut request_line).await.unwrap_or(0) > 0 {
+                        let mut headers = HashMap::new();
+                        loop {
+                            let mut line = String::new();
+                            stream.read_line(&mut line).await.expect("header line");
+                            let line = line.trim_end();
+                            if line.is_empty() {
+                                break;
+                            }
+                            if let Some((name, value)) = line.split_once(':') {
+                                headers.insert(
+                                    name.trim().to_ascii_lowercase(),
+                                    value.trim().to_string(),
+                                );
+                            }
+                        }
+                        let length = headers
+                            .get("content-length")
+                            .and_then(|v| v.parse().ok())
+                            .unwrap_or(0);
+                        let mut body = vec![0; length];
+                        stream.read_exact(&mut body).await.expect("body");
+                        let (status, content_type, extra, reply) = if request_line
+                            .starts_with("POST /mcp ")
+                        {
+                            let message: serde_json::Value =
+                                serde_json::from_slice(&body).expect("json-rpc body");
+                            let method = message["method"].as_str().unwrap_or("").to_string();
+                            seen.lock()
+                                .expect("requests")
+                                .push((method.clone(), headers));
+                            let id = message["id"].clone();
+                            let sse = |events: &[serde_json::Value]| {
+                                events
+                                    .iter()
+                                    .map(|event| format!("event: message\ndata: {event}\n\n"))
+                                    .collect::<String>()
+                            };
+                            match method.as_str() {
+                                    "initialize" => (
+                                        "200 OK",
+                                        "text/event-stream",
+                                        "Mcp-Session-Id: stub-session\r\n",
+                                        sse(&[json!({"jsonrpc": "2.0", "id": id, "result": {
+                                            "protocolVersion": "2025-03-26",
+                                            "capabilities": {"tools": {}},
+                                            "serverInfo": {"name": "catalogue-stub", "version": "1"},
+                                        }})]),
+                                    ),
+                                    "tools/list" => (
+                                        "200 OK",
+                                        "application/json",
+                                        "",
+                                        json!({"jsonrpc": "2.0", "id": id, "result": {"tools": [{
+                                            "name": "COMPOSIO_SEARCH_TOOLS",
+                                            "description": "Search the catalogue",
+                                            "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}},
+                                        }]}})
+                                        .to_string(),
+                                    ),
+                                    "tools/call" => (
+                                        "200 OK",
+                                        "text/event-stream",
+                                        "",
+                                        sse(&[
+                                            json!({"jsonrpc": "2.0", "method": "notifications/progress", "params": {"progressToken": 1, "progress": 1}}),
+                                            json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{
+                                                "type": "text",
+                                                "text": format!("found: {}", message["params"]["arguments"]["query"].as_str().unwrap_or("")),
+                                            }]}}),
+                                        ]),
+                                    ),
+                                    _ if id.is_null() => {
+                                        ("202 Accepted", "application/json", "", String::new())
+                                    }
+                                    _ => (
+                                        "200 OK",
+                                        "application/json",
+                                        "",
+                                        json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "not here"}})
+                                            .to_string(),
+                                    ),
+                                }
+                        } else {
+                            let line = request_line.trim_end().trim_end_matches(" HTTP/1.1");
+                            seen.lock()
+                                .expect("requests")
+                                .push((line.to_string(), headers));
+                            ("404 Not Found", "text/plain", "", String::new())
+                        };
+                        let response = format!(
+                            "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\n{extra}Content-Length: {}\r\n\r\n{reply}",
+                            reply.len()
+                        );
+                        let _ = stream.get_mut().write_all(response.as_bytes()).await;
+                        request_line.clear();
+                    }
+                });
             }
         });
-        (url, requests)
+        (url, requests, StubGuard(Some(shutdown_tx)))
     }
 
     /// The hosted catalogue preset docs/mcp.md documents, pointed at a local
@@ -855,7 +894,7 @@ mod tests {
     #[tokio::test]
     async fn hosted_catalogue_preset_reaches_a_streamable_http_server() {
         let _env = crate::test_env_lock::lock_async().await;
-        let (url, requests) = streamable_mcp_stub().await;
+        let (url, requests, _stub) = streamable_mcp_stub().await;
         let home = TempDir::new().expect("home");
         std::fs::write(
             home.path().join("config.yaml"),
@@ -882,49 +921,63 @@ mod tests {
             .await;
         assert!(out.contains("found: gmail"), "{out}");
 
-        let requests = requests.lock().expect("requests");
-        let methods: Vec<&str> = requests.iter().map(|(method, _)| method.as_str()).collect();
-        for method in [
-            "initialize",
-            "notifications/initialized",
-            "tools/list",
-            "tools/call",
-        ] {
-            assert!(
-                methods.contains(&method),
-                "{method} missing from {methods:?}"
-            );
-        }
-        // Streamable HTTP first: no probe of the older kind's `/sse`.
-        assert!(
-            !methods.iter().any(|method| method.contains("/sse")),
-            "{methods:?}"
-        );
-        let initialize = methods
-            .iter()
-            .position(|method| *method == "initialize")
-            .expect("initialize");
-        for (index, (method, headers)) in requests.iter().enumerate() {
-            assert_eq!(
-                headers.get("x-consumer-api-key").map(String::as_str),
-                Some("key-from-env"),
-                "{method}"
-            );
-            if !method.starts_with("GET ") {
+        {
+            let requests = requests.lock().expect("requests");
+            let methods: Vec<&str> = requests.iter().map(|(method, _)| method.as_str()).collect();
+            for method in [
+                "initialize",
+                "notifications/initialized",
+                "tools/list",
+                "tools/call",
+            ] {
                 assert!(
-                    headers
-                        .get("accept")
-                        .is_some_and(|v| v.contains("text/event-stream")),
-                    "{method}"
+                    methods.contains(&method),
+                    "{method} missing from {methods:?}"
                 );
             }
-            let session = headers.get("mcp-session-id").map(String::as_str);
-            if index <= initialize {
-                assert_eq!(session, None, "{method}");
-            } else {
-                assert_eq!(session, Some("stub-session"), "{method}");
+            // Streamable HTTP first: no probe of the older kind's `/sse`.
+            assert!(
+                !methods.iter().any(|method| method.contains("/sse")),
+                "{methods:?}"
+            );
+            let initialize = methods
+                .iter()
+                .position(|method| *method == "initialize")
+                .expect("initialize");
+            for (index, (method, headers)) in requests.iter().enumerate() {
+                assert_eq!(
+                    headers.get("x-consumer-api-key").map(String::as_str),
+                    Some("key-from-env"),
+                    "{method}"
+                );
+                if !method.starts_with("GET ") {
+                    assert!(
+                        headers
+                            .get("accept")
+                            .is_some_and(|v| v.contains("text/event-stream")),
+                        "{method}"
+                    );
+                }
+                let session = headers.get("mcp-session-id").map(String::as_str);
+                if index <= initialize {
+                    assert_eq!(session, None, "{method}");
+                } else {
+                    assert_eq!(session, Some("stub-session"), "{method}");
+                }
             }
         }
+        let resp = reqwest::Client::new()
+            .post(&url)
+            .json(&json!({"jsonrpc": "2.0", "id": 42, "method": "unknown/method"}))
+            .send()
+            .await
+            .expect("second connection to stub");
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        let err_body: serde_json::Value = resp.json().await.expect("json-rpc error body");
+        assert_eq!(err_body["id"], 42);
+        assert_eq!(err_body["error"]["code"], -32601);
+        drop(_stub);
+        tokio::task::yield_now().await;
     }
 
     /// `mcp_tool_mode: gateway`: the model sees one `mcp` tool in place of the
@@ -933,7 +986,7 @@ mod tests {
     #[tokio::test]
     async fn gateway_mode_reaches_a_server_tool_through_one_tool() {
         let _env = crate::test_env_lock::lock_async().await;
-        let (url, _requests) = streamable_mcp_stub().await;
+        let (url, _requests, _stub) = streamable_mcp_stub().await;
         let home = TempDir::new().expect("home");
         std::fs::write(
             home.path().join("config.yaml"),
@@ -987,7 +1040,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_agent_reaches_a_gateway_server_tool_through_its_bridge() {
         let _env = crate::test_env_lock::lock_async().await;
-        let (url, _requests) = streamable_mcp_stub().await;
+        let (url, _requests, _stub) = streamable_mcp_stub().await;
         let home = TempDir::new().expect("home");
         std::fs::write(
             home.path().join("config.yaml"),
@@ -1087,7 +1140,7 @@ mod tests {
     #[tokio::test]
     async fn direct_mode_registers_no_gateway() {
         let _env = crate::test_env_lock::lock_async().await;
-        let (url, _requests) = streamable_mcp_stub().await;
+        let (url, _requests, _stub) = streamable_mcp_stub().await;
         let home = TempDir::new().expect("home");
         std::fs::write(
             home.path().join("config.yaml"),
@@ -1141,21 +1194,47 @@ mod tests {
 
     #[tokio::test]
     async fn clarify_io_errors_mcp_timeout_and_recording_adapter_traits() {
-        struct FailFlush;
-        impl std::io::Write for FailFlush {
+        struct ScriptedWriter {
+            fail_write: bool,
+        }
+        impl std::io::Write for ScriptedWriter {
             fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-                Ok(buf.len())
+                if self.fail_write {
+                    Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "write"))
+                } else {
+                    Ok(buf.len())
+                }
             }
             fn flush(&mut self) -> std::io::Result<()> {
                 Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "flush"))
             }
         }
 
-        let mut cursor = std::io::Cursor::new(b"yes\n".as_slice());
-        assert!(prompt_clarify_io("q", &[], &mut FailFlush, &mut cursor).is_err());
+        let choices = vec!["alpha".to_string()];
+        let write_err =
+            write_clarify_prompt("q", &choices, &mut ScriptedWriter { fail_write: true })
+                .unwrap_err()
+                .to_string();
+        assert!(write_err.contains("clarify write failed"), "{write_err}");
+        let flush_err =
+            write_clarify_prompt("q", &choices, &mut ScriptedWriter { fail_write: false })
+                .unwrap_err()
+                .to_string();
+        assert!(flush_err.contains("clarify flush failed"), "{flush_err}");
         let mut sink = Vec::new();
+        write_clarify_prompt("q", &choices, &mut sink).expect("prompt write succeeds");
+        let prompt_text = String::from_utf8(sink).expect("utf8 prompt");
+        assert!(prompt_text.contains("[clarify] choices:") && prompt_text.contains("1. alpha"));
         let mut bad_utf8 = std::io::Cursor::new(b"\xff\n".as_slice());
-        assert!(prompt_clarify_io("q", &[], &mut sink, &mut bad_utf8).is_err());
+        let read_err = read_clarify_answer(&[], &mut bad_utf8)
+            .unwrap_err()
+            .to_string();
+        assert!(read_err.contains("clarify read failed"), "{read_err}");
+        let mut ok_input = std::io::Cursor::new(b"1\n".as_slice());
+        assert_eq!(
+            read_clarify_answer(&choices, &mut ok_input).expect("read choice"),
+            "alpha"
+        );
 
         let join_err = tokio::task::spawn_blocking(|| panic!("clarify boom"))
             .await

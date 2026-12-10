@@ -679,7 +679,7 @@ mod tests {
     #[tokio::test]
     async fn login_error_paths_and_callback_branches() {
         let _lock = crate::test_env_lock::lock_async().await;
-        let prev_no_browser = std::env::var_os("HERMES_NO_BROWSER");
+        let _env = crate::test_env_lock::EnvGuard::capture(&["HERMES_NO_BROWSER"]);
         std::env::set_var("HERMES_NO_BROWSER", "1");
 
         let bind_err = login_with_options(false, "256.256.256.256:0", 1).await;
@@ -690,7 +690,7 @@ mod tests {
         assert!(!timed_out.success);
         assert!(timed_out.error.unwrap().contains("timed out"));
 
-        crate::test_env_lock::restore_var("HERMES_NO_BROWSER", prev_no_browser);
+        drop(_env);
 
         let (_tx_hold, rx) = oneshot::channel::<LoginResult>();
         let handle = tokio::spawn(std::future::pending());

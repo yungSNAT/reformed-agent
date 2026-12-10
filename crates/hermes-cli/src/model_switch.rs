@@ -522,24 +522,14 @@ pub async fn provider_model_ids_with_client(
         catalog_provider,
         "gmi" | "arcee" | "xiaomi" | "tencent-tokenhub" | "deepinfra" | "upstage"
     ) {
-        let mut seen: HashSet<String> = HashSet::new();
-        let mut merged: Vec<String> = Vec::new();
-        if let Some((base_url, token)) = openai_compatible_catalog_credentials(catalog_provider) {
-            let live = fetch_openai_compatible_live_models(base_url.as_str(), Some(&token)).await;
-            for model in live {
-                let key = model.to_ascii_lowercase();
-                if seen.insert(key) {
-                    merged.push(model);
-                }
-            }
-        }
-        for model in curated {
-            let key = model.to_ascii_lowercase();
-            if seen.insert(key) {
-                merged.push((*model).to_string());
-            }
-        }
-        merged
+        let live = if let Some((base_url, token)) =
+            openai_compatible_catalog_credentials(catalog_provider)
+        {
+            fetch_openai_compatible_live_models(base_url.as_str(), Some(&token)).await
+        } else {
+            Vec::new()
+        };
+        merge_live_and_curated_models(live, curated)
     } else if is_local_openai_compatible_provider(catalog_provider) {
         let mut seen: HashSet<String> = HashSet::new();
         let mut merged: Vec<String> = Vec::new();
@@ -595,6 +585,24 @@ pub async fn provider_catalog_entries(providers: &[&str]) -> Vec<ProviderCatalog
     }
 
     entries
+}
+
+fn merge_live_and_curated_models(live: Vec<String>, curated: &[&str]) -> Vec<String> {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut merged: Vec<String> = Vec::new();
+    for model in live {
+        let key = model.to_ascii_lowercase();
+        if seen.insert(key) {
+            merged.push(model);
+        }
+    }
+    for model in curated {
+        let key = model.to_ascii_lowercase();
+        if seen.insert(key) {
+            merged.push((*model).to_string());
+        }
+    }
+    merged
 }
 
 #[cfg(test)]
@@ -1577,13 +1585,6 @@ mod tests {
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"data": []})))
             .mount(&server)
             .await;
-        Mock::given(method("GET"))
-            .and(path("/gmi/models"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(
-                serde_json::json!({"data": [{"id": "gmi-live-1"}, {"id": "gmi-live-1"}]}),
-            ))
-            .mount(&server)
-            .await;
 
         let mut cfg = GatewayConfig::default();
         cfg.llm_providers.insert(
@@ -1602,20 +1603,22 @@ mod tests {
         );
 
         persist_provider_catalog_cache("gmi", &[]);
-        let prev_gmi_url = std::env::var_os("GMI_BASE_URL");
-        let prev_gmi_key = std::env::var_os("GMI_API_KEY");
+        let _gmi_env = test_env_lock::EnvGuard::capture(&["GMI_BASE_URL", "GMI_API_KEY"]);
         std::env::set_var("GMI_BASE_URL", format!("{}/gmi", server.uri()));
         std::env::set_var("GMI_API_KEY", "gmi-secret");
         let gmi_models = provider_model_ids("gmi").await;
-        match prev_gmi_url {
-            Some(v) => std::env::set_var("GMI_BASE_URL", v),
-            None => std::env::remove_var("GMI_BASE_URL"),
-        }
-        match prev_gmi_key {
-            Some(v) => std::env::set_var("GMI_API_KEY", v),
-            None => std::env::remove_var("GMI_API_KEY"),
-        }
-        assert!(!gmi_models.is_empty(), "{gmi_models:?}");
+        drop(_gmi_env);
+        assert!(gmi_models.contains(&"zai-org/GLM-5.1-FP8".to_string()));
+        let merged = super::merge_live_and_curated_models(
+            vec!["gmi-live-1".to_string(), "GMI-LIVE-1".to_string()],
+            provider_curated_models("gmi"),
+        );
+        let live_hits = merged
+            .iter()
+            .filter(|id| id.eq_ignore_ascii_case("gmi-live-1"))
+            .count();
+        assert_eq!(live_hits, 1, "expected gmi-live-1 once in {merged:?}");
+        assert_eq!(merged.first().map(String::as_str), Some("gmi-live-1"));
     }
 }
 

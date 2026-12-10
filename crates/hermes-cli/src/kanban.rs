@@ -573,41 +573,29 @@ mod coverage_gen_kanban;
 #[cfg(test)]
 mod checkpoint_http_tests {
     use super::*;
-    use std::io::{Read, Write};
-    use std::net::TcpListener;
+    use wiremock::matchers::{header, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    fn serve_once(
-        status_line: &'static str,
-        body: &'static str,
-    ) -> (String, std::thread::JoinHandle<String>) {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock listener");
-        let addr = listener.local_addr().expect("local addr");
-        let handle = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().expect("accept");
-            let mut buf = [0u8; 4096];
-            let n = stream.read(&mut buf).unwrap_or(0);
-            let req = String::from_utf8_lossy(&buf[..n]).into_owned();
-            let resp = format!(
-                "HTTP/1.1 {status_line}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            let _ = stream.write_all(resp.as_bytes());
-            req
-        });
-        (format!("http://{addr}"), handle)
-    }
-
-    #[test]
-    fn contextlattice_checkpoint_handles_success_auth_header_and_http_error() {
-        let _lock = crate::test_env_lock::lock();
-        let prev_url = std::env::var_os("CONTEXTLATTICE_ORCHESTRATOR_URL");
-        let prev_key = std::env::var_os("CONTEXTLATTICE_API_KEY");
-        let prev_timeout = std::env::var_os("CONTEXTLATTICE_TIMEOUT_SECS");
+    #[tokio::test]
+    async fn contextlattice_checkpoint_handles_success_auth_header_and_http_error() {
+        let _lock = crate::test_env_lock::lock_async().await;
+        let _env = crate::test_env_lock::EnvGuard::capture(&[
+            "CONTEXTLATTICE_ORCHESTRATOR_URL",
+            "CONTEXTLATTICE_API_KEY",
+            "CONTEXTLATTICE_TIMEOUT_SECS",
+        ]);
         std::env::set_var("CONTEXTLATTICE_API_KEY", "secret-token");
         std::env::set_var("CONTEXTLATTICE_TIMEOUT_SECS", "5");
 
-        let (ok_url, ok_handle) = serve_once("200 OK", "ok");
-        std::env::set_var("CONTEXTLATTICE_ORCHESTRATOR_URL", &ok_url);
+        let ok_server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/memory/write"))
+            .and(header("authorization", "Bearer secret-token"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("ok"))
+            .expect(1)
+            .mount(&ok_server)
+            .await;
+        std::env::set_var("CONTEXTLATTICE_ORCHESTRATOR_URL", ok_server.uri());
         let board = KanbanBoard {
             id: "b1".into(),
             name: "Board".into(),
@@ -618,34 +606,35 @@ mod checkpoint_http_tests {
             tasks: vec![],
             archived: vec![],
         };
-        let ok_res = maybe_checkpoint_to_contextlattice(
-            &board,
-            KanbanActionInput {
-                action: "move".into(),
-                summary: "moved task".into(),
-                task_id: Some("t1".into()),
-                lane: Some(KanbanLane::Doing),
-            },
-        );
-        let req_text = ok_handle.join().expect("server thread");
-
-        let (err_url, err_handle) = serve_once("502 Bad Gateway", "  upstream down  ");
-        std::env::set_var("CONTEXTLATTICE_ORCHESTRATOR_URL", &err_url);
-        let err_res = write_contextlattice_checkpoint("runbooks/kanban/b1", "board.md", "body");
-        let _ = err_handle.join();
-
-        for (k, v) in [
-            ("CONTEXTLATTICE_ORCHESTRATOR_URL", prev_url),
-            ("CONTEXTLATTICE_API_KEY", prev_key),
-            ("CONTEXTLATTICE_TIMEOUT_SECS", prev_timeout),
-        ] {
-            crate::test_env_lock::restore_var(k, v);
-        }
-
+        let ok_res = tokio::task::spawn_blocking(move || {
+            maybe_checkpoint_to_contextlattice(
+                &board,
+                KanbanActionInput {
+                    action: "move".into(),
+                    summary: "moved task".into(),
+                    task_id: Some("t1".into()),
+                    lane: Some(KanbanLane::Doing),
+                },
+            )
+        })
+        .await
+        .expect("checkpoint task");
         assert!(ok_res.attempted && ok_res.succeeded, "{ok_res:?}");
-        assert!(req_text
-            .to_ascii_lowercase()
-            .contains("authorization: bearer secret-token"));
+
+        let err_server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/memory/write"))
+            .and(header("authorization", "Bearer secret-token"))
+            .respond_with(ResponseTemplate::new(502).set_body_string("  upstream down  "))
+            .expect(1)
+            .mount(&err_server)
+            .await;
+        std::env::set_var("CONTEXTLATTICE_ORCHESTRATOR_URL", err_server.uri());
+        let err_res = tokio::task::spawn_blocking(|| {
+            write_contextlattice_checkpoint("runbooks/kanban/b1", "board.md", "body")
+        })
+        .await
+        .expect("checkpoint error task");
         let err_msg = err_res.expect_err("502 should fail");
         assert!(
             err_msg.contains("502") && err_msg.contains("upstream down"),

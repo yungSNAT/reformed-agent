@@ -247,14 +247,16 @@ fn write_servers_reports_an_unreadable_original_before_saving() {
     let config = fixture.home.join("config.yaml");
     fs::create_dir(&records).unwrap();
 
+    let _ = take_recorded_saves();
     let error = write_servers(
         &records,
         "{}",
         &config,
         &hermes_config::GatewayConfig::default(),
-        default_save_config,
+        record_save,
     )
     .unwrap_err();
+    assert_eq!(take_recorded_saves(), 0);
     assert!(
         error.starts_with("could not read mcp_servers.json:"),
         "{error}"

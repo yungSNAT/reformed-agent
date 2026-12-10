@@ -1288,6 +1288,14 @@ async fn refresh_nous_access_token_in(
     Ok(())
 }
 
+fn require_nous_runtime_api_key(state: &NousAuthState) -> Result<String, AgentError> {
+    state.runtime_api_key().ok_or_else(|| {
+        AgentError::AuthFailed(
+            "Failed to resolve a Nous runtime API key. Re-run `hermes portal`.".into(),
+        )
+    })
+}
+
 pub async fn resolve_nous_runtime_credentials(
     force_refresh: bool,
     refresh_if_expiring: bool,
@@ -1354,9 +1362,7 @@ pub async fn resolve_nous_runtime_credentials(
 
     let _ = save_nous_auth_state_while_refreshing(store, &state, Some(refresh_lock)).await?;
 
-    let api_key = state
-        .runtime_api_key()
-        .unwrap_or_else(|| state.access_token.trim().to_string());
+    let api_key = require_nous_runtime_api_key(&state)?;
     let expires_at = state
         .agent_key_expires_at
         .clone()

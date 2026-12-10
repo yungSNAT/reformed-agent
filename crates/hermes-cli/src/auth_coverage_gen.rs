@@ -15,6 +15,36 @@ fn whitespace_only_auth_store_has_no_saved_credentials() {
     assert!(store.updated_at.is_none());
 }
 
+#[test]
+fn require_nous_runtime_api_key_rejects_missing_key_and_returns_present_key() {
+    let mut state = NousAuthState {
+        portal_base_url: "https://portal.example".to_string(),
+        inference_base_url: "https://inference.example/v1".to_string(),
+        client_id: "client".to_string(),
+        scope: None,
+        token_type: "Bearer".to_string(),
+        access_token: "   ".to_string(),
+        refresh_token: None,
+        obtained_at: String::new(),
+        obtained_at_trusted: false,
+        expires_at: None,
+        expires_in: None,
+        agent_key: None,
+        agent_key_id: None,
+        agent_key_expires_at: None,
+        agent_key_expires_in: None,
+        agent_key_reused: None,
+        agent_key_obtained_at: None,
+    };
+    let err = require_nous_runtime_api_key(&state).unwrap_err();
+    assert!(
+        matches!(err, AgentError::AuthFailed(ref msg) if msg.contains("Failed to resolve a Nous runtime API key")),
+        "unexpected error: {err:?}"
+    );
+    state.agent_key = Some("nk-live-key".to_string());
+    assert_eq!(require_nous_runtime_api_key(&state).unwrap(), "nk-live-key");
+}
+
 #[cfg(unix)]
 #[test]
 fn atomic_write_rejects_a_path_without_a_parent() {

@@ -21,6 +21,23 @@ pub(crate) fn restore_var(key: &str, prev: Option<std::ffi::OsString>) {
     }
 }
 
+/// Panic-safe RAII guard that restores captured environment variables on drop.
+pub(crate) struct EnvGuard(Vec<(&'static str, Option<std::ffi::OsString>)>);
+
+impl EnvGuard {
+    pub(crate) fn capture(keys: &[&'static str]) -> Self {
+        Self(keys.iter().map(|&k| (k, std::env::var_os(k))).collect())
+    }
+}
+
+impl Drop for EnvGuard {
+    fn drop(&mut self) {
+        for (k, v) in self.0.drain(..) {
+            restore_var(k, v);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
