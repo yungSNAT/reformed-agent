@@ -681,12 +681,10 @@ async fn run_logs(cli: Cli, lines: u32, follow: bool) -> Result<(), AgentError> 
 
         tokio::select! {
             status = child.wait() => {
-                if let Err(e) = status.and_then(|s| {
-                    s.success()
-                        .then_some(())
-                        .ok_or_else(|| std::io::Error::other(format!("tail exited with status: {s}")))
-                }) {
-                    eprintln!("Error waiting for tail: {}", e);
+                match status {
+                    Ok(s) if !s.success() => eprintln!("tail exited with status: {s}"),
+                    Err(e) => eprintln!("Error waiting for tail: {e}"),
+                    Ok(_) => {}
                 }
             }
             _ = tokio::signal::ctrl_c() => {

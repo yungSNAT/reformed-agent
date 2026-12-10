@@ -1615,40 +1615,40 @@ mod setup_flow_cov_tests {
         let mut child = cmd.spawn().unwrap();
         let mut stdin = child.stdin.take().unwrap();
         let stdout_pipe = child.stdout.take().unwrap();
-        let mut stderr_pipe = child.stderr.take().unwrap();
-        let stdout_thread = std::thread::spawn(move || {
-            use std::io::{BufRead, Write};
-            let _ = writeln!(stdin, "1\n{openrouter_idx}\n");
-            let _ = stdin.flush();
-            let mut reader = std::io::BufReader::new(stdout_pipe);
-            let mut line = String::new();
-            let mut captured = String::new();
-            let mut sent_custom = false;
-            while reader.read_line(&mut line).unwrap_or(0) > 0 {
-                captured.push_str(&line);
-                if !sent_custom && line.contains("Custom model ID") {
-                    if let Some(num) = line.trim().split(')').next() {
-                        let _ = writeln!(stdin, "{num}\nopenrouter:custom-1");
-                        let _ = stdin.flush();
-                        sent_custom = true;
+        let stderr_pipe = child.stderr.take().unwrap();
+        let (stdout_tx, stdout_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let res: std::io::Result<Vec<u8>> = (|| {
+                use std::io::{BufRead, Write};
+                writeln!(stdin, "1\n{openrouter_idx}\n")?;
+                stdin.flush()?;
+                let mut reader = std::io::BufReader::new(stdout_pipe);
+                let mut line = String::new();
+                let mut captured = String::new();
+                let mut sent_custom = false;
+                while reader.read_line(&mut line)? > 0 {
+                    captured.push_str(&line);
+                    if !sent_custom && line.contains("Custom model ID") {
+                        if let Some(num) = line.trim().split(')').next() {
+                            writeln!(stdin, "{num}\nopenrouter:custom-1")?;
+                            stdin.flush()?;
+                            sent_custom = true;
+                        }
                     }
+                    line.clear();
                 }
-                line.clear();
-            }
-            drop(stdin);
-            captured
+                drop(stdin);
+                Ok(captured.into_bytes())
+            })();
+            let _ = stdout_tx.send(res);
         });
-        let stderr_thread = std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = std::io::Read::read_to_end(&mut stderr_pipe, &mut buf);
-            String::from_utf8_lossy(&buf).into_owned()
-        });
+        let stderr_rx = crate::test_subprocess_helpers::spawn_pipe_reader(stderr_pipe);
         let (status, stdout, stderr) = crate::test_subprocess_helpers::wait_bounded(
             child,
             std::time::Duration::from_secs(15),
             "mode=run-ok",
-            stdout_thread,
-            stderr_thread,
+            stdout_rx,
+            stderr_rx,
         );
         assert!(
             status.success() && stdout.contains(PASS),

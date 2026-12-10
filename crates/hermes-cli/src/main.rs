@@ -185,17 +185,46 @@ mod isolated_test_profile;
 
 #[cfg(test)]
 mod test_subprocess_helpers {
-    use std::io::{Read, Write};
+    use std::io::{self, Read, Write};
     use std::process::{Child, Command, ExitStatus, Stdio};
-    use std::thread::{self, JoinHandle};
+    use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+    use std::thread;
     use std::time::{Duration, Instant};
+
+    const DRAIN_TIMEOUT: Duration = Duration::from_millis(200);
+
+    pub(crate) fn spawn_pipe_reader<R: Read + Send + 'static>(
+        mut reader: R,
+    ) -> Receiver<io::Result<Vec<u8>>> {
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let mut buf = Vec::new();
+            let res = reader.read_to_end(&mut buf).map(|_| buf);
+            let _ = tx.send(res);
+        });
+        rx
+    }
+
+    fn drain_pipe(rx: Receiver<io::Result<Vec<u8>>>, stream: &str) -> io::Result<String> {
+        match rx.recv_timeout(DRAIN_TIMEOUT) {
+            Ok(res) => res.map(|buf| String::from_utf8_lossy(&buf).into_owned()),
+            Err(RecvTimeoutError::Timeout) => Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("timed out draining {stream}"),
+            )),
+            Err(RecvTimeoutError::Disconnected) => Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                format!("{stream} reader disconnected"),
+            )),
+        }
+    }
 
     pub(crate) fn wait_bounded(
         mut child: Child,
         timeout: Duration,
         label: &str,
-        stdout_thread: JoinHandle<String>,
-        stderr_thread: JoinHandle<String>,
+        stdout_rx: Receiver<io::Result<Vec<u8>>>,
+        stderr_rx: Receiver<io::Result<Vec<u8>>>,
     ) -> (ExitStatus, String, String) {
         let deadline = Instant::now() + timeout;
         let status = loop {
@@ -204,8 +233,10 @@ mod test_subprocess_helpers {
                 None if Instant::now() >= deadline => {
                     let _ = child.kill();
                     let _ = child.wait();
-                    let stdout = stdout_thread.join().unwrap_or_default();
-                    let stderr = stderr_thread.join().unwrap_or_default();
+                    let stdout =
+                        drain_pipe(stdout_rx, "stdout").unwrap_or_else(|e| format!("<{e}>"));
+                    let stderr =
+                        drain_pipe(stderr_rx, "stderr").unwrap_or_else(|e| format!("<{e}>"));
                     panic!(
                         "{label} timed out after {}s\nstdout:\n{stdout}\nstderr:\n{stderr}",
                         timeout.as_secs()
@@ -214,8 +245,10 @@ mod test_subprocess_helpers {
                 None => thread::sleep(Duration::from_millis(25)),
             }
         };
-        let stdout = stdout_thread.join().unwrap_or_default();
-        let stderr = stderr_thread.join().unwrap_or_default();
+        let stdout = drain_pipe(stdout_rx, "stdout")
+            .unwrap_or_else(|e| panic!("{label}: stdout drain failed: {e}"));
+        let stderr = drain_pipe(stderr_rx, "stderr")
+            .unwrap_or_else(|e| panic!("{label}: stderr drain failed: {e}"));
         (status, stdout, stderr)
     }
 
@@ -233,24 +266,14 @@ mod test_subprocess_helpers {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
         let mut child = cmd.spawn().expect("spawn test subprocess");
-        let mut stdout_pipe = child.stdout.take().expect("piped stdout");
-        let mut stderr_pipe = child.stderr.take().expect("piped stderr");
-        let stdout_thread = thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = stdout_pipe.read_to_end(&mut buf);
-            String::from_utf8_lossy(&buf).into_owned()
-        });
-        let stderr_thread = thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = stderr_pipe.read_to_end(&mut buf);
-            String::from_utf8_lossy(&buf).into_owned()
-        });
+        let stdout_rx = spawn_pipe_reader(child.stdout.take().expect("piped stdout"));
+        let stderr_rx = spawn_pipe_reader(child.stderr.take().expect("piped stderr"));
         if let Some(bytes) = stdin_bytes {
             if let Some(mut stdin) = child.stdin.take() {
                 let _ = stdin.write_all(bytes);
             }
         }
-        wait_bounded(child, timeout, label, stdout_thread, stderr_thread)
+        wait_bounded(child, timeout, label, stdout_rx, stderr_rx)
     }
 }
 

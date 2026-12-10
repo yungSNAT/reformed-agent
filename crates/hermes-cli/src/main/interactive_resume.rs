@@ -944,6 +944,9 @@ mod interactive_resume_cov_tests {
                 assert_eq!(reap_interactive_orphans_except(std::process::id()), 1);
                 let mut child = std::process::Command::new("sh")
                     .args(["-c", "trap '' TERM; sleep 30"])
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
                     .spawn()
                     .unwrap();
                 let pid = child.id();
@@ -955,6 +958,9 @@ mod interactive_resume_cov_tests {
             } else if mode == "reap-holder" {
                 let mut child = std::process::Command::new("/bin/sh")
                     .args(["-c", "sleep 30"])
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
                     .spawn()
                     .unwrap();
                 let pid = child.id();
