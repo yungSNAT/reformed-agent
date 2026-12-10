@@ -43,6 +43,11 @@ fn rejects_unknown_nested_and_conflicting_provider_prefixes() {
         "openai"
     ));
     assert!(is_model_available_on_provider("openai/gpt-5.4", "openai"));
+    assert!(is_model_available_on_provider(
+        "claude-opus-4.6",
+        "anthropic"
+    ));
+    assert!(!is_model_available_on_provider("unknown-model", "openai"));
 
     assert!(matches!(
         validate_reasoning_effort("invalid/gpt-5.4", "openai", "high", true),
