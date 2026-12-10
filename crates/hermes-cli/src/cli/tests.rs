@@ -579,6 +579,61 @@ fn cli_parse_systems_mcp_conformance() {
 }
 
 #[test]
+fn test_parse_policy_subcommands() {
+    let cli = Cli::try_parse_from([
+        "hermes",
+        "policy",
+        "validate",
+        "--file",
+        "/tmp/policy.json",
+        "--json",
+    ])
+    .unwrap();
+    match cli.command {
+        Some(CliCommand::Policy(PolicyArgs {
+            action,
+            file,
+            mode,
+            provider,
+            json,
+        })) => {
+            assert_eq!(action.as_deref(), Some("validate"));
+            assert_eq!(file.as_deref(), Some("/tmp/policy.json"));
+            assert!(mode.is_none());
+            assert!(provider.is_none());
+            assert!(json);
+        }
+        _ => panic!("Expected Policy command"),
+    }
+
+    let eff = Cli::try_parse_from([
+        "hermes",
+        "policy",
+        "effective",
+        "--mode",
+        "full_access",
+        "--provider",
+        "anthropic",
+    ])
+    .unwrap();
+    match eff.command {
+        Some(CliCommand::Policy(PolicyArgs {
+            action,
+            mode,
+            provider,
+            json,
+            ..
+        })) => {
+            assert_eq!(action.as_deref(), Some("effective"));
+            assert_eq!(mode.as_deref(), Some("full_access"));
+            assert_eq!(provider.as_deref(), Some("anthropic"));
+            assert!(!json);
+        }
+        _ => panic!("Expected Policy effective command"),
+    }
+}
+
+#[test]
 fn cli_parse_mcp_add_command_does_not_clobber_top_level_command() {
     let cli = Cli::try_parse_from(vec![
         "hermes",

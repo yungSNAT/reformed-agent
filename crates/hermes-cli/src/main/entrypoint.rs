@@ -603,6 +603,19 @@ async fn run_main() {
             })
             .await
         }
+        CliCommand::Policy(PolicyArgs {
+            action,
+            file,
+            mode,
+            provider,
+            json,
+        }) => hermes_cli::policy_cli::handle_cli_policy(hermes_cli::policy_cli::PolicyCliOptions {
+            action,
+            file,
+            mode,
+            provider,
+            json,
+        }),
         CliCommand::VerifyProvenance(VerifyProvenanceArgs {
             path,
             signature,
