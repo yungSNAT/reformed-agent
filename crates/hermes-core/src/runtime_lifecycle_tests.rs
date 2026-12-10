@@ -174,6 +174,14 @@ fn untrusted_osc_stripping_handles_seven_bit_c1_nested_and_unterminated() {
 }
 
 #[test]
+fn the_last_osc_pass_keeps_text_when_no_marker_remains() {
+    let depth = 1 + MAX_OSC_STRIP_PASSES;
+    let nested = format!("{}{}", "\x1b]".repeat(depth), "7501;x\x07".repeat(depth));
+    let input = format!("before{nested}\u{009c}after");
+    assert_eq!(strip_untrusted_osc_sequences(&input), "beforeafter");
+}
+
+#[test]
 fn cron_policy_isolates_fresh_runs_and_update_policy_keeps_unconditional_invariants() {
     let auth = cron_authority();
     let fresh = CronRunPolicy {
