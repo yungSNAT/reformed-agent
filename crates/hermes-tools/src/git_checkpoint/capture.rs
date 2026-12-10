@@ -142,12 +142,12 @@ fn collect_tracked_dirty_paths(
     }
     for (path, (mode, oid)) in &index_entries {
         check_deadline(deadline)?;
+        if mode == "120000" {
+            return Err(CheckpointError::SymlinkOrSpecialFile(path.clone()));
+        }
         if head_entries.get(path) != Some(&(mode.clone(), oid.clone())) {
             dirty.insert(path.clone());
             continue;
-        }
-        if mode == "120000" {
-            return Err(CheckpointError::SymlinkOrSpecialFile(path.clone()));
         }
         if mode == "160000" {
             continue;

@@ -318,6 +318,20 @@ fn tracked_symlink_in_index_is_explicitly_rejected() {
             "link-file",
         ],
     );
+    // Staged uncommitted symlink entry is rejected immediately.
+    let staged_err = capture_checkpoint(
+        repo.path(),
+        "s-sym",
+        "t-staged",
+        &[],
+        &CheckpointLimits::default(),
+    )
+    .expect_err("staged symlink must fail closed");
+    assert!(matches!(
+        staged_err,
+        CheckpointError::SymlinkOrSpecialFile(_)
+    ));
+
     git_cmd(repo.path(), &["commit", "-m", "track symlink"]);
     let err = capture_checkpoint(
         repo.path(),
