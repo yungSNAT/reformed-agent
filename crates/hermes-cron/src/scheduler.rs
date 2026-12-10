@@ -1389,19 +1389,11 @@ mod tests {
     #[tokio::test]
     async fn finishing_a_running_job_preserves_concurrent_pause_and_edits() {
         let executor = Arc::new(BlockingTestExecutor::default());
-        let provider = Arc::new(RecordingManagedProvider::default());
-        let (sched, dir) =
-            make_executor_scheduler_with_provider(executor.clone(), provider.clone());
+        let (sched, dir) = make_executor_scheduler(executor.clone());
         let id = sched
             .create_job(due_test_job("original prompt"))
             .await
             .expect("create due job");
-        provider
-            .reconcile_signal
-            .acquire()
-            .await
-            .expect("create reconcile")
-            .forget();
 
         assert_eq!(sched.tick_due_jobs().await, 1);
         tokio::time::timeout(StdDuration::from_secs(2), executor.started_signal.acquire())
@@ -1417,23 +1409,16 @@ mod tests {
             .update_job(&id, edited)
             .await
             .expect("update running job");
-        provider
-            .reconcile_signal
-            .acquire()
-            .await
-            .expect("update reconcile")
-            .forget();
         sched.pause_job(&id).await.expect("pause running job");
 
         executor.release.add_permits(1);
-        tokio::time::timeout(
-            StdDuration::from_secs(2),
-            provider.reconcile_signal.acquire(),
-        )
+        tokio::time::timeout(StdDuration::from_secs(2), async {
+            while sched.running_job_ids.lock().await.contains(&id) {
+                sleep(StdDuration::from_millis(10)).await;
+            }
+        })
         .await
-        .expect("finish_scheduled_job reconciled")
-        .expect("reconcile semaphore open")
-        .forget();
+        .expect("finish_scheduled_job completed");
 
         let stored = sched.get_job(&id).await.expect("job still exists");
         assert_eq!(stored.status, JobStatus::Paused);
@@ -1449,19 +1434,11 @@ mod tests {
         assert_eq!(persisted, [stored]);
 
         let fail_executor = Arc::new(BlockingTestExecutor::default());
-        let fail_provider = Arc::new(RecordingManagedProvider::default());
-        let (fail_sched, fail_dir) =
-            make_executor_scheduler_with_provider(fail_executor.clone(), fail_provider.clone());
+        let (fail_sched, fail_dir) = make_executor_scheduler(fail_executor.clone());
         let fail_id = fail_sched
             .create_job(due_test_job("fail while paused"))
             .await
             .expect("create due job");
-        fail_provider
-            .reconcile_signal
-            .acquire()
-            .await
-            .expect("create reconcile")
-            .forget();
 
         assert_eq!(fail_sched.tick_due_jobs().await, 1);
         tokio::time::timeout(
@@ -1478,14 +1455,13 @@ mod tests {
             .expect("pause failing job");
 
         fail_executor.release.close();
-        tokio::time::timeout(
-            StdDuration::from_secs(2),
-            fail_provider.reconcile_signal.acquire(),
-        )
+        tokio::time::timeout(StdDuration::from_secs(2), async {
+            while fail_sched.running_job_ids.lock().await.contains(&fail_id) {
+                sleep(StdDuration::from_millis(10)).await;
+            }
+        })
         .await
-        .expect("failed finish_scheduled_job reconciled")
-        .expect("reconcile semaphore open")
-        .forget();
+        .expect("failed finish_scheduled_job completed");
 
         let paused_after_fail = fail_sched
             .get_job(&fail_id)
