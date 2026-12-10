@@ -4,6 +4,7 @@
 //! Provides skill management, local file storage, hub client, security
 //! validation, and versioning.
 
+pub mod admission;
 mod guard;
 mod hub;
 pub mod index_desc;
@@ -14,6 +15,14 @@ mod sync;
 mod usage;
 mod version;
 
+pub use admission::{
+    canonicalize_commit_sha, canonicalize_repo_url, canonicalize_sha256, canonicalize_skill_id,
+    canonicalize_subdir, default_skill_admission_policy_path, evaluate_admission,
+    load_skill_admission_policy, load_skill_admission_policy_with, parse_skill_admission_policy,
+    read_and_fingerprint_skill_dir, AdmissionCache, AdmissionDecision, AdmissionError,
+    SkillAdmissionPolicy, SkillProvenancePin, SkillRevocation, SkillSourceProvenance,
+    VerifiedSkillBundle, SKILL_ADMISSION_SCHEMA_VERSION,
+};
 pub use guard::{
     check_skill_structure, content_hash, determine_verdict, resolve_trust_level, scan_skill_dir,
     scan_skill_file, should_allow_install, validate_skill, validate_skill_url, SkillGuard,
