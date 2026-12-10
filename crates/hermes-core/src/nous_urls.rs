@@ -147,4 +147,36 @@ mod tests {
             assert_eq!(trusted_nous_portal_url(url).as_deref(), expected, "{url}");
         }
     }
+
+    #[test]
+    fn inference_url_warnings_evaluate_fields_with_active_subscriber() {
+        struct AllEnabled;
+        impl tracing::Subscriber for AllEnabled {
+            fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+                true
+            }
+            fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+                tracing::span::Id::from_u64(1)
+            }
+            fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+            fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+            fn event(&self, _: &tracing::Event<'_>) {}
+            fn enter(&self, _: &tracing::span::Id) {}
+            fn exit(&self, _: &tracing::span::Id) {}
+        }
+        tracing::subscriber::with_default(AllEnabled, || {
+            let span = tracing::warn_span!("nous_url_test", k = tracing::field::Empty);
+            span.record("k", 1_u8);
+            span.follows_from(span.id());
+            let _enter = span.enter();
+            assert_eq!(
+                inference_url_allowed("http://inference-api.nousresearch.com/v1", None),
+                None
+            );
+            assert_eq!(
+                inference_url_allowed("https://unlisted.example.com/v1", None),
+                None
+            );
+        });
+    }
 }

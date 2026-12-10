@@ -644,6 +644,50 @@ mod tests {
         assert!(!env.contains_key("HERMES_SUBPROCESS_ENV_PASSTHROUGH"));
     }
 
+    #[test]
+    fn passthrough_always_skips_kanban_env_keys() {
+        let mut passthrough = BTreeSet::new();
+        passthrough.insert("KANBAN_API_TOKEN".to_string());
+        let env = hermes_subprocess_env_with_passthrough(&passthrough);
+        assert!(!env.contains_key("KANBAN_API_TOKEN"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn passthrough_skips_non_utf8_environment_entries() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+
+        const CHILD_FLAG: &str = "HERMES_SUBPROCESS_ENV_NON_UTF8_CHILD";
+        if std::env::var_os(CHILD_FLAG).is_none() {
+            let qualified = concat!(
+                module_path!(),
+                "::passthrough_skips_non_utf8_environment_entries"
+            );
+            let (_, test_name) = qualified.split_once("::").unwrap();
+            let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+            cmd.args(["--exact", test_name, "--nocapture"])
+                .env(CHILD_FLAG, "1")
+                .env(
+                    "_HERMES_FORCE_CUSTOM_VAR",
+                    OsString::from_vec(vec![0xff, 0xfe]),
+                );
+            if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
+                cmd.env(
+                    "LLVM_PROFILE_FILE",
+                    std::env::current_dir().unwrap().join(profile),
+                );
+            }
+            let output = cmd.output().unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(output.status.success(), "{stdout}\n{stderr}");
+            return;
+        }
+        let env = hermes_subprocess_env_with_passthrough(&BTreeSet::new());
+        assert!(!env.contains_key("CUSTOM_VAR"));
+    }
+
     #[cfg(unix)]
     #[test]
     fn path_keeps_its_entries_and_gains_the_sane_ones() {
