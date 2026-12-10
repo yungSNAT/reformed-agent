@@ -76,6 +76,34 @@ async fn zdr_wire_level_openrouter_body_stream_and_command_code_header() {
         .collect()
         .await;
     assert!(chunks.iter().any(Result::is_ok));
+    let sse_reqs = sse_server.received_requests().await.expect("sse requests");
+    assert!(!sse_reqs[0].headers.contains_key("x-openrouter-cache"));
+
+    // Verify HERMES_OPENROUTER_RESPONSE_CACHE=1 cannot bypass ZDR cache prohibition.
+    let prev_cache_env = std::env::var_os("HERMES_OPENROUTER_RESPONSE_CACHE");
+    std::env::set_var("HERMES_OPENROUTER_RESPONSE_CACHE", "1");
+    let env_server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(ok_reply.clone()))
+        .expect(1)
+        .mount(&env_server)
+        .await;
+    let env_or = OpenRouterProvider::new("synthetic-key")
+        .with_base_url(env_server.uri())
+        .with_transport_policy(HttpTransportPolicy::NoRedirectNoProxy)
+        .expect("strict transport");
+    let env_zdr = ZdrEnforcingProvider::new(Arc::new(env_or), ZdrAdapter::OpenRouter);
+    let _ = env_zdr
+        .chat_completion(&[Message::user("hello")], &[], None, None, None, None)
+        .await
+        .expect("zdr overrides cache env");
+    match prev_cache_env {
+        Some(v) => std::env::set_var("HERMES_OPENROUTER_RESPONSE_CACHE", v),
+        None => std::env::remove_var("HERMES_OPENROUTER_RESPONSE_CACHE"),
+    }
+    let env_reqs = env_server.received_requests().await.expect("env requests");
+    assert!(!env_reqs[0].headers.contains_key("x-openrouter-cache"));
 
     let cc_server = MockServer::start().await;
     Mock::given(method("POST"))

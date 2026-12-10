@@ -843,7 +843,7 @@ pub(crate) fn build_provider_with_managed_policy_result(
     )
 }
 
-pub fn build_provider_with_managed_policy(
+pub(crate) fn build_provider_with_managed_policy(
     config: &GatewayConfig,
     model: &str,
     oauth_token_resolver: Option<&OAuthTokenResolver<'_>>,
