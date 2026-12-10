@@ -606,7 +606,19 @@ async fn run_server_with_shutdown_binds_and_exits_cleanly() {
 async fn run_server_handles_sigint_gracefully_in_isolated_child() {
     const CHILD_FLAG: &str = "HERMES_HTTP_RUN_SERVER_SIGINT_CHILD";
     if std::env::var_os(CHILD_FLAG).is_none() {
+        struct ChildGuard(std::process::Child);
+        impl Drop for ChildGuard {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
         let home = TempDir::new().unwrap();
+        let logs = TempDir::new().unwrap();
+        let stdout_path = logs.path().join("stdout.log");
+        let stderr_path = logs.path().join("stderr.log");
+        let stdout_file = std::fs::File::create(&stdout_path).unwrap();
+        let stderr_file = std::fs::File::create(&stderr_path).unwrap();
         let qualified = concat!(
             module_path!(),
             "::run_server_handles_sigint_gracefully_in_isolated_child"
@@ -622,21 +634,23 @@ async fn run_server_handles_sigint_gracefully_in_isolated_child() {
                     std::env::current_dir().unwrap().join(p),
                 )
             }))
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped());
-        let mut child = cmd.spawn().unwrap();
+            .stdout(std::process::Stdio::from(stdout_file))
+            .stderr(std::process::Stdio::from(stderr_file));
+        let mut child = ChildGuard(cmd.spawn().unwrap());
         let deadline = std::time::Instant::now() + Duration::from_secs(15);
         let status = loop {
-            if let Some(status) = child.try_wait().unwrap() {
+            if let Some(status) = child.0.try_wait().unwrap() {
                 break status;
             }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "SIGINT child test timed out"
-            );
+            let within_deadline = std::time::Instant::now() < deadline;
+            assert!(within_deadline, "SIGINT child test timed out");
             std::thread::sleep(Duration::from_millis(25));
         };
-        assert!(status.success(), "SIGINT child exited with {status}");
+        let stdout = std::fs::read_to_string(&stdout_path).unwrap();
+        let stderr = std::fs::read_to_string(&stderr_path).unwrap();
+        let exit_msg =
+            format!("SIGINT child exited with {status}\nstdout:\n{stdout}\nstderr:\n{stderr}");
+        assert!(status.success(), "{exit_msg}");
         return;
     }
     let home = std::env::var(CHILD_FLAG).unwrap();
@@ -644,24 +658,45 @@ async fn run_server_handles_sigint_gracefully_in_isolated_child() {
         home_dir: Some(home),
         ..GatewayConfig::default()
     };
+    let _sigint_guard =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()).unwrap();
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = probe.local_addr().unwrap();
+    drop(probe);
     let pid = std::process::id().to_string();
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop_signaler = Arc::clone(&stop);
     let signaler = tokio::spawn(async move {
-        // Retry SIGINT briefly in case the server has not registered its ctrl_c handler yet.
-        loop {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            let status = std::process::Command::new("kill")
-                .args(["-INT", &pid])
-                .status()
-                .expect("send SIGINT to test child");
-            assert!(status.success(), "kill -INT failed: {status}");
+        let mut ready = false;
+        while !stop_signaler.load(std::sync::atomic::Ordering::Acquire) {
+            if !ready {
+                if let Ok(mut stream) = tokio::net::TcpStream::connect(addr).await {
+                    let req =
+                        b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+                    ready = stream.write_all(req).await.is_ok()
+                        && stream.read(&mut [0u8; 32]).await.unwrap_or(0) > 0;
+                }
+            }
+            if ready {
+                let status = std::process::Command::new("kill")
+                    .args(["-INT", &pid])
+                    .status()
+                    .expect("send SIGINT to test child");
+                assert!(status.success(), "kill -INT failed: {status}");
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
         }
     });
-    let addr: SocketAddr = "127.0.0.1:0".parse().unwrap();
-    let result = tokio::time::timeout(Duration::from_secs(10), run_server(addr, config))
-        .await
-        .expect("run_server did not exit on SIGINT");
-    signaler.abort();
-    result.unwrap();
+    let server_result =
+        tokio::time::timeout(Duration::from_secs(10), run_server(addr, config)).await;
+    stop.store(true, std::sync::atomic::Ordering::Release);
+    let signaler_result = tokio::time::timeout(Duration::from_secs(5), signaler).await;
+    signaler_result
+        .expect("signaler task did not exit")
+        .expect("signaler task failed");
+    server_result
+        .expect("run_server did not exit on SIGINT")
+        .unwrap();
 }
 
 include!("lib_part2_coverage_gen.rs");
