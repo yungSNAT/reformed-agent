@@ -122,10 +122,8 @@ impl FileSync {
             }
 
             if !changed.is_empty() {
-                tracing::info!(
-                    "watch_and_sync: {} files changed, syncing...",
-                    changed.len()
-                );
+                let count = changed.len();
+                tracing::info!("watch_and_sync: {count} files changed, syncing...");
                 self.sync_to_remote(&changed).await?;
             }
 
@@ -189,13 +187,20 @@ fn atomic_temp_path(path: &Path) -> Result<PathBuf, AgentError> {
     )))
 }
 
+async fn write_and_sync_temp(tmp_path: &Path, content: &[u8]) -> std::io::Result<()> {
+    let mut file = tokio::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(tmp_path)
+        .await?;
+    file.write_all(content).await?;
+    file.sync_all().await
+}
+
 async fn atomic_write_text(path: &Path, content: &str) -> Result<(), AgentError> {
     let tmp_path = atomic_temp_path(path)?;
     let result = async {
-        let mut file = tokio::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp_path)
+        write_and_sync_temp(&tmp_path, content.as_bytes())
             .await
             .map_err(|e| {
                 AgentError::Io(format!(
@@ -204,22 +209,6 @@ async fn atomic_write_text(path: &Path, content: &str) -> Result<(), AgentError>
                     e
                 ))
             })?;
-
-        file.write_all(content.as_bytes()).await.map_err(|e| {
-            AgentError::Io(format!(
-                "Failed to write temporary sync file '{}': {}",
-                tmp_path.display(),
-                e
-            ))
-        })?;
-        file.sync_all().await.map_err(|e| {
-            AgentError::Io(format!(
-                "Failed to sync temporary sync file '{}': {}",
-                tmp_path.display(),
-                e
-            ))
-        })?;
-        drop(file);
 
         tokio::fs::rename(&tmp_path, path).await.map_err(|e| {
             AgentError::Io(format!(
@@ -343,22 +332,42 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut files = HashMap::new();
         files.insert("subdir/file.txt".to_string(), "remote contents".to_string());
-        let sync = FileSync::new(
-            dir.path().to_path_buf(),
-            Arc::new(MockBackend {
-                files,
-                writes: None,
-            }),
+        let backend = Arc::new(MockBackend {
+            files,
+            writes: None,
+        });
+        assert_eq!(
+            backend
+                .execute_command("noop", None, None, false, false)
+                .await
+                .unwrap()
+                .exit_code,
+            0
         );
+        assert!(backend.file_exists("subdir/file.txt").await.unwrap());
+        let sync = FileSync::new(dir.path().to_path_buf(), backend);
 
         sync.sync_from_remote(&[PathBuf::from("subdir/file.txt")])
             .await
             .expect("sync");
+        assert!(sync
+            .sync_from_remote(&[PathBuf::from("missing.txt")])
+            .await
+            .is_err());
 
         let actual = tokio::fs::read_to_string(dir.path().join("subdir/file.txt"))
             .await
             .expect("read synced file");
         assert_eq!(actual, "remote contents");
+
+        let no_parent = FileSync::new(
+            PathBuf::new(),
+            Arc::new(MockBackend {
+                files: HashMap::from([(String::new(), "x".to_string())]),
+                writes: None,
+            }),
+        );
+        assert!(no_parent.sync_from_remote(&[PathBuf::new()]).await.is_err());
     }
 
     #[tokio::test]
@@ -528,5 +537,35 @@ mod tests {
             "existing notes"
         );
         assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+    }
+
+    #[tokio::test]
+    async fn file_watcher_handles_idle_dir_and_stat_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let sync = FileSync::new(
+            dir.path().to_path_buf(),
+            Arc::new(MockBackend {
+                files: HashMap::new(),
+                writes: None,
+            }),
+        );
+        let watcher = tokio::spawn(async move { sync.watch_and_sync().await });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        watcher.abort();
+        assert!(watcher.await.unwrap_err().is_cancelled());
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("missing-target", dir.path().join("dangling")).unwrap();
+            let sync = FileSync::new(
+                dir.path().to_path_buf(),
+                Arc::new(MockBackend {
+                    files: HashMap::new(),
+                    writes: None,
+                }),
+            );
+            let err = sync.watch_and_sync().await.unwrap_err();
+            assert!(err.to_string().contains("Failed to stat"));
+        }
     }
 }

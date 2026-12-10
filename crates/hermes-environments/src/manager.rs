@@ -292,6 +292,9 @@ mod tests {
             manager.configured_backend_type(),
             TerminalBackendType::Local
         );
+        assert!(UnavailableBackend::new(TerminalBackendType::Local)
+            .reason
+            .contains("`local`"));
     }
 
     /// Backends this build lacks, with their Cargo feature names.

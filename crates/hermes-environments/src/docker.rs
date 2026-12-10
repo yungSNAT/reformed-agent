@@ -539,6 +539,7 @@ mod quote_tests {
 
     #[test]
     fn build_run_args_include_terminal_config_env_and_resource_flags() {
+        let _prev = EnvGuard::set("HERMES_DOCKER_FORWARD_TEST", "prev");
         let _forward = EnvGuard::set("HERMES_DOCKER_FORWARD_TEST", "forwarded");
         let backend = DockerBackend::new(
             None,
@@ -657,5 +658,14 @@ mod tests {
             1024,
         );
         assert!(!ephemeral.should_recreate_after_exec_output(&gone));
+        assert!(ephemeral
+            .build_run_args("ubuntu:22.04")
+            .iter()
+            .any(|arg| arg == "--rm"));
+    }
+
+    #[tokio::test]
+    async fn container_is_gone_returns_false_on_zero_timeout_or_spawn_error() {
+        assert!(!DockerBackend::container_is_gone("missing-container", 0).await);
     }
 }

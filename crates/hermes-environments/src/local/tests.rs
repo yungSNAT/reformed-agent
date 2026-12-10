@@ -22,6 +22,7 @@ pub(super) fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
 #[cfg(windows)]
 #[test]
 fn a_long_windows_command_goes_to_an_owner_only_script() {
+    let _guard = lock_env();
     let script = format!("echo {}", "x".repeat(WINDOWS_INLINE_SCRIPT_MAX_UTF16));
 
     let (_cmd, file) = shell_command(&script).unwrap();
@@ -29,6 +30,21 @@ fn a_long_windows_command_goes_to_an_owner_only_script() {
     let file = file.expect("a script file");
     assert_eq!(std::fs::read_to_string(&*file).unwrap(), script);
     hermes_config::owner_only::assert_owner_only(&file);
+
+    let dir = tempdir().unwrap();
+    let missing = dir
+        .path()
+        .join("missing-temp")
+        .to_string_lossy()
+        .into_owned();
+    let _tmp = EnvGuard::set("TMP", &missing);
+    let _temp = EnvGuard::set("TEMP", &missing);
+    let err = shell_command(&script).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("Failed to write the command to a script file:"),
+        "{err}"
+    );
 }
 
 #[cfg(unix)]
@@ -2829,4 +2845,99 @@ async fn non_unix_pty_request_falls_back_to_standard_shell() {
         .unwrap();
     assert_eq!(out.exit_code, 0, "{out:?}");
     assert!(out.stdout.contains("pty-fallback"), "{out:?}");
+}
+
+#[tokio::test]
+async fn local_helper_edge_cases_and_process_list_sorting() {
+    assert!(write_resolved_file("", Path::new(""), "").await.is_err());
+
+    let status = Mutex::new(ProcessStatus::default());
+    let output = Mutex::new(String::new());
+    record_background_exit(
+        Err(std::io::Error::other("wait failed")),
+        &status,
+        &output,
+        1024,
+    );
+    assert_eq!(status.lock().unwrap().exit_code, Some(-1));
+    assert!(output.lock().unwrap().contains("[wait error: wait failed]"));
+
+    let missing_rel = missing_workdir_error(Path::new("hermes_missing_rel_dir_xyz"))
+        .await
+        .unwrap();
+    assert!(missing_rel.contains("is missing"));
+    let missing_root = missing_workdir_error(Path::new("/hermes_missing_top_level_xyz"))
+        .await
+        .unwrap();
+    assert!(!missing_root.contains("Retry with an explicit workdir"));
+
+    let backend = clean_test_backend();
+    let s1 = started_session_id(
+        &backend
+            .execute_command("sleep 30", Some(10), None, true, false)
+            .await
+            .unwrap(),
+    );
+    let s2 = started_session_id(
+        &backend
+            .execute_command("sleep 30", Some(10), None, true, false)
+            .await
+            .unwrap(),
+    );
+    let list = backend.list_processes().await.unwrap();
+    assert_eq!(list["count"], 2);
+
+    // Exercise kill_process seeing status.exited become true while waiting on signal_lock.
+    let session = backend.get_session(&s1).unwrap();
+    let held = session.signal_lock.lock().await;
+    let kill_fut = tokio::spawn({
+        let backend_sessions = backend.background_processes.clone();
+        let s1 = s1.clone();
+        async move {
+            let b = LocalBackend {
+                background_processes: backend_sessions,
+                ..LocalBackend::new(10, 1024)
+            };
+            b.kill_process(&s1).await
+        }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    session.status.lock().unwrap().exited = true;
+    drop(held);
+    let raced = kill_fut.await.unwrap().unwrap();
+    assert_eq!(raced["status"], "already_exited");
+    let _ = session.tree.kill();
+    let _ = backend.kill_process(&s2).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn unix_env_shell_and_reap_fallback_edge_cases() {
+    assert!(lookup_home_for_username("hermes_no_such_user_xyz").is_none());
+
+    let dir = tempdir().unwrap();
+    let real_dir = dir.path().join("real");
+    std::fs::create_dir(&real_dir).unwrap();
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(&real_dir, &link).unwrap();
+    let symlink_err = missing_workdir_error(&link.join("missing")).await.unwrap();
+    assert!(!symlink_err.contains("Retry with an explicit workdir"));
+
+    use std::os::unix::process::ExitStatusExt;
+    let lock = Arc::new(AsyncMutex::new(()));
+    let guard = wait_for_reap_lock(None, &lock, || {
+        Ok(Some(std::process::ExitStatus::from_raw(0)))
+    })
+    .await;
+    assert!(guard.is_some());
+
+    let _env_guard = lock_env();
+    let _home = EnvGuard::remove("HOME");
+    let _userprofile = EnvGuard::remove("USERPROFILE");
+    assert_eq!(expand_shell_init_path("~", None), PathBuf::from("~"));
+    assert_eq!(
+        expand_shell_init_path("~/.bashrc", None),
+        PathBuf::from("~/.bashrc")
+    );
+    assert!(auto_shell_init_candidates("bash", None).is_empty());
 }
