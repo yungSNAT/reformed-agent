@@ -157,11 +157,11 @@ where
         .expect("run isolated child");
 
     let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         output.status.success() && stdout.contains(COMPLETED),
-        "child status: {}\nstdout:\n{stdout}\nstderr:\n{}",
-        output.status,
-        String::from_utf8_lossy(&output.stderr)
+        "child status: {}\nstdout:\n{stdout}\nstderr:\n{stderr}",
+        output.status
     );
 }
 
