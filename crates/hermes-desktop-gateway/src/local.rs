@@ -1597,10 +1597,11 @@ mod tests {
         .expect("oversized local-socket test did not finish within 5 s");
         use std::io::ErrorKind;
         let kind = write_res.err().map(|e| e.kind());
-        assert!(matches!(
+        let ok = matches!(
             kind,
             None | Some(ErrorKind::BrokenPipe | ErrorKind::ConnectionReset)
-        ));
+        );
+        assert!(ok, "unexpected write error kind: {kind:?}");
 
         // log_tail on missing file and discovery_from_reply error arms.
         assert_eq!(log_tail(&dir.path().join("absent.log"), 0), "");

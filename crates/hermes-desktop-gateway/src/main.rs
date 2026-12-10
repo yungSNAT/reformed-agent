@@ -148,17 +148,17 @@ fn child_gateways(
         .map(ChildGateways::new)
 }
 
-async fn serve_gateway(
+fn serve_gateway(
     listener: tokio::net::TcpListener,
     token: String,
     chat: Chat,
     children: Option<ChildGateways>,
     is_child: bool,
-) -> std::io::Result<()> {
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = std::io::Result<()>> + Send>> {
     match children {
-        Some(children) => serve_with_profiles(listener, token, chat, children).await,
-        None if is_child => serve_child(listener, token, chat).await,
-        None => serve(listener, token, chat).await,
+        Some(children) => Box::pin(serve_with_profiles(listener, token, chat, children)),
+        None if is_child => Box::pin(serve_child(listener, token, chat)),
+        None => Box::pin(serve(listener, token, chat)),
     }
 }
 
