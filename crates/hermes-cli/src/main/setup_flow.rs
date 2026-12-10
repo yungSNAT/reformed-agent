@@ -19,10 +19,11 @@ fn discover_setup_env_sources() -> Vec<PathBuf> {
     if let Ok(Some(claw_dir)) = hermes_cli::claw_migrate::find_openclaw_dir(None) {
         candidates.push(claw_dir.join(".env"));
     }
-    if let Ok(cwd) = std::env::current_dir() {
-        if let Some(parent) = cwd.parent() {
-            candidates.push(parent.join("hermes-agent/.env"));
-        }
+    if let Some(parent) = std::env::current_dir()
+        .ok()
+        .and_then(|cwd| cwd.parent().map(Path::to_path_buf))
+    {
+        candidates.push(parent.join("hermes-agent/.env"));
     }
 
     let mut seen = std::collections::HashSet::new();
@@ -765,9 +766,7 @@ fn merge_missing_env_keys(src: &Path, dst: &Path, label: &str) -> Result<usize, 
     if !out.is_empty() && !out.ends_with('\n') {
         out.push('\n');
     }
-    out.push_str(&format!(
-        "# Imported by `reformed setup` from {label}\n"
-    ));
+    out.push_str(&format!("# Imported by `reformed setup` from {label}\n"));
     for line in &to_import {
         out.push_str(line);
         out.push('\n');
@@ -973,187 +972,174 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
         if use_oauth {
             let store = FileTokenStore::new(config_dir.join("auth").join("tokens.json")).await?;
             let manager = AuthManager::new(store);
-            match selected_provider.as_str() {
-                "nous" => {
-                    let (resolved, auth_path, _imported_existing, state) =
-                        resolve_or_fresh_login_nous(&manager, true).await?;
-                    println!("  ✓ Saved Nous OAuth state: {}", auth_path.display());
-                    selected_base_url_override = Some(resolved.base_url);
-                    selected_oauth_token_url = Some(format!(
-                        "{}/api/oauth/token",
-                        if state.portal_base_url.trim().is_empty() {
-                            DEFAULT_NOUS_PORTAL_URL
-                        } else {
-                            state.portal_base_url.trim_end_matches('/')
-                        }
-                    ));
-                    selected_oauth_client_id = Some(if state.client_id.trim().is_empty() {
-                        DEFAULT_NOUS_CLIENT_ID.to_string()
-                    } else {
-                        state.client_id.clone()
-                    });
-                    stored_provider_secret_in_vault = true;
-                    selected_nous_oauth_authenticated = true;
-                }
-                "openai-codex" => {
-                    let imported = discover_existing_openai_codex_oauth()?;
-                    let state = if let Some(imported) = imported {
-                        println!(
-                            "  ✓ Detected existing OpenAI Codex OAuth session: {}",
-                            imported.source_path.display()
-                        );
-                        imported.state
-                    } else {
-                        login_openai_codex_device_code(CodexDeviceCodeOptions::default()).await?
-                    };
-                    let auth_path = save_codex_auth_state(&state)?;
+            if selected_provider == "nous" {
+                let (resolved, auth_path, _imported_existing, state) =
+                    resolve_or_fresh_login_nous(&manager, true).await?;
+                println!("  ✓ Saved Nous OAuth state: {}", auth_path.display());
+                selected_base_url_override = Some(resolved.base_url);
+                let portal = Some(state.portal_base_url.trim().trim_end_matches('/'))
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(DEFAULT_NOUS_PORTAL_URL);
+                selected_oauth_token_url = Some(format!("{portal}/api/oauth/token"));
+                let client_id = Some(state.client_id.trim())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(DEFAULT_NOUS_CLIENT_ID);
+                selected_oauth_client_id = Some(client_id.to_string());
+                stored_provider_secret_in_vault = true;
+                selected_nous_oauth_authenticated = true;
+            } else if selected_provider == "openai-codex" {
+                let imported = discover_existing_openai_codex_oauth()?;
+                let state = if let Some(imported) = imported {
                     println!(
-                        "  ✓ Saved OpenAI Codex OAuth state: {}",
-                        auth_path.display()
+                        "  ✓ Detected existing OpenAI Codex OAuth session: {}",
+                        imported.source_path.display()
                     );
-                    manager
-                        .save_credential(OAuthCredential {
-                            provider: "openai-codex".to_string(),
-                            access_token: state.tokens.access_token.clone(),
-                            refresh_token: state.tokens.refresh_token.clone(),
-                            token_type: "bearer".to_string(),
-                            scope: None,
-                            expires_at: state
-                                .tokens
-                                .expires_in
-                                .filter(|secs| *secs > 0)
-                                .map(hermes_core::time::now_plus_secs),
-                        })
-                        .await?;
-                    selected_oauth_token_url = Some(CODEX_OAUTH_TOKEN_URL.to_string());
-                    selected_oauth_client_id = Some(CODEX_OAUTH_CLIENT_ID.to_string());
-                    selected_base_url_override = Some(DEFAULT_CODEX_BASE_URL.to_string());
-                    stored_provider_secret_in_vault = true;
-                }
-                "openai" => {
-                    let imported = discover_existing_openai_oauth()?;
-                    let state = if let Some(imported) = imported {
-                        println!(
-                            "  ✓ Detected existing OpenAI OAuth session: {}",
-                            imported.source_path.display()
-                        );
-                        imported.state
-                    } else {
-                        login_openai_device_code(CodexDeviceCodeOptions::default()).await?
-                    };
-                    let auth_path = save_openai_auth_state(&state)?;
-                    println!("  ✓ Saved OpenAI OAuth state: {}", auth_path.display());
-                    manager
-                        .save_credential(OAuthCredential {
-                            provider: "openai".to_string(),
-                            access_token: state.tokens.access_token.clone(),
-                            refresh_token: state.tokens.refresh_token.clone(),
-                            token_type: "bearer".to_string(),
-                            scope: None,
-                            expires_at: state
-                                .tokens
-                                .expires_in
-                                .filter(|secs| *secs > 0)
-                                .map(hermes_core::time::now_plus_secs),
-                        })
-                        .await?;
-                    selected_oauth_token_url = Some(CODEX_OAUTH_TOKEN_URL.to_string());
-                    selected_oauth_client_id = Some(CODEX_OAUTH_CLIENT_ID.to_string());
-                    selected_base_url_override = Some(DEFAULT_CODEX_BASE_URL.to_string());
-                    stored_provider_secret_in_vault = true;
-                }
-                "anthropic" => {
-                    let imported = discover_existing_anthropic_oauth()?;
-                    let (state, source_label) = if let Some(imported) = imported {
-                        println!(
-                            "  ✓ Detected existing Anthropic OAuth session: {}",
-                            imported.source_path.display()
-                        );
-                        (imported.state, imported.source)
-                    } else {
-                        (
-                            login_anthropic_oauth(AnthropicOAuthLoginOptions::default()).await?,
-                            "hermes_pkce".to_string(),
-                        )
-                    };
-                    let auth_state = serde_json::json!({
-                        "access_token": state.access_token.clone(),
-                        "refresh_token": state.refresh_token.clone(),
-                        "expires_at_ms": state.expires_at_ms,
-                        "source": source_label,
-                    });
-                    let auth_path = save_provider_auth_state("anthropic", auth_state)?;
-                    println!("  ✓ Saved Anthropic OAuth state: {}", auth_path.display());
-                    manager
-                        .save_credential(OAuthCredential {
-                            provider: "anthropic".to_string(),
-                            access_token: state.access_token.clone(),
-                            refresh_token: state.refresh_token.clone(),
-                            token_type: "bearer".to_string(),
-                            scope: None,
-                            expires_at: parse_unix_millis_utc(state.expires_at_ms),
-                        })
-                        .await?;
-                    selected_oauth_token_url = Some(ANTHROPIC_OAUTH_TOKEN_URL.to_string());
-                    selected_oauth_client_id = Some(ANTHROPIC_OAUTH_CLIENT_ID.to_string());
-                    stored_provider_secret_in_vault = true;
-                }
-                "qwen-oauth" => {
-                    let creds = resolve_qwen_runtime_credentials(
-                        false,
-                        true,
-                        QWEN_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
-                    )
+                    imported.state
+                } else {
+                    login_openai_codex_device_code(CodexDeviceCodeOptions::default()).await?
+                };
+                let auth_path = save_codex_auth_state(&state)?;
+                println!(
+                    "  ✓ Saved OpenAI Codex OAuth state: {}",
+                    auth_path.display()
+                );
+                manager
+                    .save_credential(OAuthCredential {
+                        provider: "openai-codex".to_string(),
+                        access_token: state.tokens.access_token.clone(),
+                        refresh_token: state.tokens.refresh_token.clone(),
+                        token_type: "bearer".to_string(),
+                        scope: None,
+                        expires_at: state
+                            .tokens
+                            .expires_in
+                            .filter(|secs| *secs > 0)
+                            .map(hermes_core::time::now_plus_secs),
+                    })
                     .await?;
-                    let auth_state = serde_json::to_value(&creds.tokens)
-                        .map_err(|e| AgentError::Config(format!("encode state: {}", e)))?;
-                    let auth_path = save_provider_auth_state("qwen-oauth", auth_state)?;
-                    println!("  ✓ Saved Qwen OAuth state: {}", auth_path.display());
-                    manager
-                        .save_credential(OAuthCredential {
-                            provider: "qwen-oauth".to_string(),
-                            access_token: creds.api_key.clone(),
-                            refresh_token: creds.refresh_token.clone(),
-                            token_type: creds.token_type.clone(),
-                            scope: None,
-                            expires_at: parse_unix_millis_utc(creds.expires_at_ms),
-                        })
-                        .await?;
-                    selected_base_url_override = Some(creds.base_url.clone());
-                    selected_oauth_token_url = Some(QWEN_OAUTH_TOKEN_URL.to_string());
-                    selected_oauth_client_id = Some(QWEN_OAUTH_CLIENT_ID.to_string());
-                    stored_provider_secret_in_vault = true;
-                }
-                "google-gemini-cli" => {
-                    let creds =
-                        login_google_gemini_cli_oauth(GeminiOAuthLoginOptions::default()).await?;
-                    let auth_state = serde_json::json!({
-                        "access_token": creds.api_key.clone(),
-                        "refresh_token": creds.refresh_token.clone(),
-                        "expires_at_ms": creds.expires_at_ms,
-                        "email": creds.email.clone(),
-                        "project_id": creds.project_id.clone(),
-                        "source": creds.source.clone(),
-                    });
-                    let auth_path = save_provider_auth_state("google-gemini-cli", auth_state)?;
+                selected_oauth_token_url = Some(CODEX_OAUTH_TOKEN_URL.to_string());
+                selected_oauth_client_id = Some(CODEX_OAUTH_CLIENT_ID.to_string());
+                selected_base_url_override = Some(DEFAULT_CODEX_BASE_URL.to_string());
+                stored_provider_secret_in_vault = true;
+            } else if selected_provider == "openai" {
+                let imported = discover_existing_openai_oauth()?;
+                let state = if let Some(imported) = imported {
                     println!(
-                        "  ✓ Saved Google Gemini OAuth state: {}",
-                        auth_path.display()
+                        "  ✓ Detected existing OpenAI OAuth session: {}",
+                        imported.source_path.display()
                     );
-                    manager
-                        .save_credential(OAuthCredential {
-                            provider: "google-gemini-cli".to_string(),
-                            access_token: creds.api_key.clone(),
-                            refresh_token: creds.refresh_token.clone(),
-                            token_type: "bearer".to_string(),
-                            scope: None,
-                            expires_at: parse_unix_millis_utc(creds.expires_at_ms),
-                        })
-                        .await?;
-                    selected_base_url_override = Some(creds.base_url.clone());
-                    stored_provider_secret_in_vault = true;
-                }
-                _ => {}
+                    imported.state
+                } else {
+                    login_openai_device_code(CodexDeviceCodeOptions::default()).await?
+                };
+                let auth_path = save_openai_auth_state(&state)?;
+                println!("  ✓ Saved OpenAI OAuth state: {}", auth_path.display());
+                manager
+                    .save_credential(OAuthCredential {
+                        provider: "openai".to_string(),
+                        access_token: state.tokens.access_token.clone(),
+                        refresh_token: state.tokens.refresh_token.clone(),
+                        token_type: "bearer".to_string(),
+                        scope: None,
+                        expires_at: state
+                            .tokens
+                            .expires_in
+                            .filter(|secs| *secs > 0)
+                            .map(hermes_core::time::now_plus_secs),
+                    })
+                    .await?;
+                selected_oauth_token_url = Some(CODEX_OAUTH_TOKEN_URL.to_string());
+                selected_oauth_client_id = Some(CODEX_OAUTH_CLIENT_ID.to_string());
+                selected_base_url_override = Some(DEFAULT_CODEX_BASE_URL.to_string());
+                stored_provider_secret_in_vault = true;
+            } else if selected_provider == "anthropic" {
+                let imported = discover_existing_anthropic_oauth()?;
+                let (state, source_label) = if let Some(imported) = imported {
+                    println!(
+                        "  ✓ Detected existing Anthropic OAuth session: {}",
+                        imported.source_path.display()
+                    );
+                    (imported.state, imported.source)
+                } else {
+                    (
+                        login_anthropic_oauth(AnthropicOAuthLoginOptions::default()).await?,
+                        "hermes_pkce".to_string(),
+                    )
+                };
+                let auth_state = serde_json::json!({
+                    "access_token": state.access_token.clone(),
+                    "refresh_token": state.refresh_token.clone(),
+                    "expires_at_ms": state.expires_at_ms,
+                    "source": source_label,
+                });
+                let auth_path = save_provider_auth_state("anthropic", auth_state)?;
+                println!("  ✓ Saved Anthropic OAuth state: {}", auth_path.display());
+                manager
+                    .save_credential(OAuthCredential {
+                        provider: "anthropic".to_string(),
+                        access_token: state.access_token.clone(),
+                        refresh_token: state.refresh_token.clone(),
+                        token_type: "bearer".to_string(),
+                        scope: None,
+                        expires_at: parse_unix_millis_utc(state.expires_at_ms),
+                    })
+                    .await?;
+                selected_oauth_token_url = Some(ANTHROPIC_OAUTH_TOKEN_URL.to_string());
+                selected_oauth_client_id = Some(ANTHROPIC_OAUTH_CLIENT_ID.to_string());
+                stored_provider_secret_in_vault = true;
+            } else if selected_provider == "qwen-oauth" {
+                let creds = resolve_qwen_runtime_credentials(
+                    false,
+                    true,
+                    QWEN_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
+                )
+                .await?;
+                let auth_state = serde_json::to_value(&creds.tokens)
+                    .map_err(|e| AgentError::Config(format!("encode state: {}", e)))?;
+                let auth_path = save_provider_auth_state("qwen-oauth", auth_state)?;
+                println!("  ✓ Saved Qwen OAuth state: {}", auth_path.display());
+                manager
+                    .save_credential(OAuthCredential {
+                        provider: "qwen-oauth".to_string(),
+                        access_token: creds.api_key.clone(),
+                        refresh_token: creds.refresh_token.clone(),
+                        token_type: creds.token_type.clone(),
+                        scope: None,
+                        expires_at: parse_unix_millis_utc(creds.expires_at_ms),
+                    })
+                    .await?;
+                selected_base_url_override = Some(creds.base_url.clone());
+                selected_oauth_token_url = Some(QWEN_OAUTH_TOKEN_URL.to_string());
+                selected_oauth_client_id = Some(QWEN_OAUTH_CLIENT_ID.to_string());
+                stored_provider_secret_in_vault = true;
+            } else if selected_provider == "google-gemini-cli" {
+                let creds =
+                    login_google_gemini_cli_oauth(GeminiOAuthLoginOptions::default()).await?;
+                let auth_state = serde_json::json!({
+                    "access_token": creds.api_key.clone(),
+                    "refresh_token": creds.refresh_token.clone(),
+                    "expires_at_ms": creds.expires_at_ms,
+                    "email": creds.email.clone(),
+                    "project_id": creds.project_id.clone(),
+                    "source": creds.source.clone(),
+                });
+                let auth_path = save_provider_auth_state("google-gemini-cli", auth_state)?;
+                println!(
+                    "  ✓ Saved Google Gemini OAuth state: {}",
+                    auth_path.display()
+                );
+                manager
+                    .save_credential(OAuthCredential {
+                        provider: "google-gemini-cli".to_string(),
+                        access_token: creds.api_key.clone(),
+                        refresh_token: creds.refresh_token.clone(),
+                        token_type: "bearer".to_string(),
+                        scope: None,
+                        expires_at: parse_unix_millis_utc(creds.expires_at_ms),
+                    })
+                    .await?;
+                selected_base_url_override = Some(creds.base_url.clone());
+                stored_provider_secret_in_vault = true;
             }
         }
     }
@@ -1258,6 +1244,13 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
         .into_iter()
         .take(suggested_limit)
         .collect();
+    let qualify_model = |candidate: &str| {
+        if candidate.contains(':') {
+            candidate.to_string()
+        } else {
+            format!("{selected_provider}:{candidate}")
+        }
+    };
     if displayed_suggested_models.is_empty() {
         print!("Model ID for {} [{}]: ", selected_provider_label, model);
         io::stdout().flush().ok();
@@ -1265,23 +1258,12 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
         stdin.read_line(&mut model_override).ok();
         let model_override = model_override.trim();
         if !model_override.is_empty() {
-            let candidate = if model_override.contains(':') {
-                model_override.to_string()
-            } else {
-                format!("{}:{}", selected_provider, model_override)
-            };
-            model = normalize_provider_model(&candidate)?;
+            model = normalize_provider_model(&qualify_model(model_override))?;
         }
     } else {
         let mut suggested_labels: Vec<String> = displayed_suggested_models
             .iter()
-            .map(|candidate| {
-                if candidate.contains(':') {
-                    candidate.to_string()
-                } else {
-                    format!("{}:{}", selected_provider, candidate)
-                }
-            })
+            .map(|candidate| qualify_model(candidate))
             .collect();
         suggested_labels.push("Custom model ID…".to_string());
         let model_title = if matches!(selected_provider.as_str(), "nous" | "nous-api") {
@@ -1298,12 +1280,7 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
         let suggested_pick =
             hermes_cli::curses_select(&model_title, &suggested_labels, default_model_index);
         if suggested_pick.confirmed && suggested_pick.index < displayed_suggested_models.len() {
-            let candidate = &displayed_suggested_models[suggested_pick.index];
-            model = if candidate.contains(':') {
-                candidate.to_string()
-            } else {
-                format!("{}:{}", selected_provider, candidate)
-            };
+            model = qualify_model(&displayed_suggested_models[suggested_pick.index]);
         } else if suggested_pick.confirmed {
             print!(
                 "Custom model ID for {} (provider prefix optional) [{}]: ",
@@ -1314,12 +1291,7 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
             stdin.read_line(&mut model_override).ok();
             let model_override = model_override.trim();
             if !model_override.is_empty() {
-                let candidate = if model_override.contains(':') {
-                    model_override.to_string()
-                } else {
-                    format!("{}:{}", selected_provider, model_override)
-                };
-                model = normalize_provider_model(&candidate)?;
+                model = normalize_provider_model(&qualify_model(model_override))?;
             }
         }
     }
@@ -1471,15 +1443,208 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
         println!("Skipped optional setup sections (quick setup mode).");
     }
 
-    println!(
-        "\nSetup complete! Run `reformed` to start an interactive session."
-    );
-    println!(
-        "Run `reformed doctor` to check system requirements."
-    );
+    println!("\nSetup complete! Run `reformed` to start an interactive session.");
+    println!("Run `reformed doctor` to check system requirements.");
     Ok(())
 }
 
 #[cfg(test)]
 #[path = "setup_flow_coverage_gen.rs"]
 mod coverage_gen_main_setup_flow;
+
+#[cfg(test)]
+mod setup_flow_cov_tests {
+    use super::*;
+
+    #[test]
+    fn env_helpers_and_nous_default_pick_cover_edge_cases() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src.env");
+        let dst = dir.path().join("dst.env");
+        std::fs::write(&src, "# comment\nOTHER=1\nTARGET=val\n").unwrap();
+        assert_eq!(read_env_key(&src, "TARGET").as_deref(), Some("val"));
+        assert_eq!(merge_missing_env_keys(&src, &dst, "src.env").unwrap(), 2);
+        upsert_env_key(&dst, "TARGET", "updated").unwrap();
+        assert_eq!(read_env_key(&dst, "TARGET").as_deref(), Some("updated"));
+        assert_eq!(
+            setup_default_model_pick_index(
+                "nous",
+                "nous:other",
+                &["first".to_string(), "moonshotai/kimi-k2.6".to_string()],
+            ),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn run_setup_fails_when_config_dir_is_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let blocker = dir.path().join("not-a-dir");
+        std::fs::write(&blocker, "x").unwrap();
+        let mut cli = <Cli as clap::Parser>::try_parse_from(["reformed"]).unwrap();
+        cli.config_dir = Some(blocker.to_str().unwrap().to_string());
+        assert!(run_setup(cli).await.is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn run_setup_oauth_fallbacks_env_key_custom_model_and_legacy_soul() {
+        const MODE: &str = "HERMES_SETUP_FLOW_COV_MODE";
+        const PASS: &str = "setup_flow_cov_pass";
+        if let Ok(mode) = std::env::var(MODE) {
+            let cli = <Cli as clap::Parser>::try_parse_from(["reformed"]).unwrap();
+            if mode == "legacy-import-err" {
+                let dir = hermes_state_root(&cli).join("env-dir");
+                std::fs::create_dir_all(&dir).unwrap();
+                let mut reader = std::io::Cursor::new(b"y\n");
+                assert!(maybe_import_legacy_env(&mut reader, &dir).is_err());
+            } else if mode == "run-err" {
+                assert!(run_setup(cli).await.is_err());
+            } else {
+                run_setup(cli).await.expect("setup should succeed");
+            }
+            println!("{PASS}");
+            return;
+        }
+
+        let (_, module) = module_path!().split_once("::").unwrap();
+        let provider_idx = |name: &str| {
+            setup_provider_defaults()
+                .iter()
+                .position(|o| o.provider == name)
+                .unwrap()
+                + 1
+        };
+        let run_child = |mode: &str,
+                         stdin_bytes: &str,
+                         extra_env: &[(&str, &str)],
+                         pre_setup: Option<&dyn Fn(&Path)>| {
+            let home = tempfile::tempdir().unwrap();
+            let config_dir = home.path().join(".hermes");
+            std::fs::create_dir_all(&config_dir).unwrap();
+            if let Some(f) = pre_setup {
+                f(&config_dir);
+            }
+            let mut cmd = std::process::Command::new(std::env::current_exe().unwrap()); // nosemgrep: rust.lang.security.current-exe.current-exe
+            cmd.arg("--exact")
+                .arg(format!(
+                    "{module}::run_setup_oauth_fallbacks_env_key_custom_model_and_legacy_soul"
+                ))
+                .arg("--nocapture")
+                .env_clear()
+                .current_dir(home.path())
+                .env(MODE, mode)
+                .env("HOME", home.path())
+                .env("HERMES_HOME", &config_dir)
+                .env("XDG_CONFIG_HOME", home.path().join("config"))
+                .env("XDG_DATA_HOME", home.path().join("data"))
+                .env("XDG_STATE_HOME", home.path().join("state"))
+                .env("XDG_CACHE_HOME", home.path().join("cache"))
+                .env("HTTPS_PROXY", "http://127.0.0.1:9")
+                .env("ALL_PROXY", "http://127.0.0.1:9")
+                .env("HERMES_ANTHROPIC_OAUTH_AUTHORIZE_URL", "not a valid url")
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped());
+            for (k, v) in extra_env {
+                cmd.env(k, v);
+            }
+            if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
+                cmd.env("LLVM_PROFILE_FILE", std::path::absolute(profile).unwrap());
+            }
+            let mut child = cmd.spawn().unwrap();
+            if let Some(mut stdin) = child.stdin.take() {
+                use std::io::Write;
+                let _ = stdin.write_all(stdin_bytes.as_bytes());
+            }
+            let output = child.wait_with_output().unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                output.status.success() && stdout.contains(PASS),
+                "mode={mode} failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+            );
+        };
+
+        let legacy_src = tempfile::tempdir().unwrap();
+        let legacy_file = legacy_src.path().join("legacy.env");
+        std::fs::write(&legacy_file, "FOO=bar\n").unwrap();
+        run_child(
+            "legacy-import-err",
+            "",
+            &[(
+                "HERMES_SETUP_IMPORT_ENV_PATH",
+                legacy_file.to_str().unwrap(),
+            )],
+            None,
+        );
+
+        for provider in ["openai-codex", "openai", "anthropic"] {
+            let input = format!("1\n{}\ny\n", provider_idx(provider));
+            run_child("run-err", &input, &[], None);
+        }
+
+        let openrouter_idx = provider_idx("openrouter");
+        let home = tempfile::tempdir().unwrap();
+        let config_dir = home.path().join(".hermes");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        std::fs::write(
+            config_dir.join("SOUL.md"),
+            "# Hermes Agent Persona\n\n<!--\nCustomize this file to control how Hermes communicates.\nThis file is loaded every message; no restart needed.\nDelete this file (or leave it empty) to use the default personality.\n-->",
+        )
+        .unwrap();
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap()); // nosemgrep: rust.lang.security.current-exe.current-exe
+        cmd.arg("--exact")
+            .arg(format!(
+                "{module}::run_setup_oauth_fallbacks_env_key_custom_model_and_legacy_soul"
+            ))
+            .arg("--nocapture")
+            .env_clear()
+            .current_dir(home.path())
+            .env(MODE, "run-ok")
+            .env("HOME", home.path())
+            .env("HERMES_HOME", &config_dir)
+            .env("XDG_CONFIG_HOME", home.path().join("config"))
+            .env("XDG_DATA_HOME", home.path().join("data"))
+            .env("XDG_STATE_HOME", home.path().join("state"))
+            .env("XDG_CACHE_HOME", home.path().join("cache"))
+            .env("HTTPS_PROXY", "http://127.0.0.1:9")
+            .env("ALL_PROXY", "http://127.0.0.1:9")
+            .env("OPENROUTER_API_KEY", "sk-test-env")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
+            cmd.env("LLVM_PROFILE_FILE", std::path::absolute(profile).unwrap());
+        }
+        let mut child = cmd.spawn().unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        let stdout_pipe = child.stdout.take().unwrap();
+        {
+            use std::io::{BufRead, Write};
+            writeln!(stdin, "1\n{openrouter_idx}\n").unwrap();
+            stdin.flush().unwrap();
+            let mut reader = std::io::BufReader::new(stdout_pipe);
+            let mut line = String::new();
+            let mut captured = String::new();
+            let mut sent_custom = false;
+            while reader.read_line(&mut line).unwrap() > 0 {
+                captured.push_str(&line);
+                if !sent_custom && line.contains("Custom model ID") {
+                    if let Some(num) = line.trim().split(')').next() {
+                        writeln!(stdin, "{num}\nopenrouter:custom-1").unwrap();
+                        stdin.flush().unwrap();
+                        sent_custom = true;
+                    }
+                }
+                line.clear();
+            }
+            drop(stdin);
+            let status = child.wait().unwrap();
+            assert!(
+                status.success() && captured.contains(PASS),
+                "mode=run-ok failed ({status}):\n{captured}"
+            );
+        }
+    }
+}

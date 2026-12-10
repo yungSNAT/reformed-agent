@@ -147,11 +147,8 @@ fn prune_old_debug_reports(path: &Path, expire_days: u32) -> Result<usize, Agent
     let mut removed = 0usize;
     for entry in std::fs::read_dir(path)
         .map_err(|e| AgentError::Io(format!("read {}: {}", path.display(), e)))?
+        .flatten()
     {
-        let entry = match entry {
-            Ok(v) => v,
-            Err(_) => continue,
-        };
         let p = entry.path();
         if !p.is_file() {
             continue;
@@ -380,6 +377,7 @@ fn collect_debug_report(cli: &Cli, lines: u32) -> Result<String, AgentError> {
     report.push_str(&format!("- state_root: {}\n", root.display()));
     report.push_str(&format!("- config_path: {}\n", cfg_path.display()));
     report.push_str(&format!("- log_path: {}\n", log_file.display()));
+    #[cfg(target_os = "macos")]
     if let Some(svc) = gateway_service_status()? {
         report.push_str(&format!(
             "- gateway_service: {}\n",
@@ -596,8 +594,14 @@ async fn run_debug(
     match action.as_deref().unwrap_or("share") {
         "share" => {
             let report = collect_debug_report(&cli, lines)?;
-            share_debug_report(&reports_dir, report, expire, local, debug_paste_upload_request)
-                .await?;
+            share_debug_report(
+                &reports_dir,
+                report,
+                expire,
+                local,
+                debug_paste_upload_request,
+            )
+            .await?;
         }
         "delete" => {
             let target = url.ok_or_else(|| {
@@ -677,14 +681,12 @@ async fn run_logs(cli: Cli, lines: u32, follow: bool) -> Result<(), AgentError> 
 
         tokio::select! {
             status = child.wait() => {
-                match status {
-                    Ok(s) if !s.success() => {
-                        eprintln!("tail exited with status: {}", s);
-                    }
-                    Err(e) => {
-                        eprintln!("Error waiting for tail: {}", e);
-                    }
-                    _ => {}
+                if let Err(e) = status.and_then(|s| {
+                    s.success()
+                        .then_some(())
+                        .ok_or_else(|| std::io::Error::other(format!("tail exited with status: {s}")))
+                }) {
+                    eprintln!("Error waiting for tail: {}", e);
                 }
             }
             _ = tokio::signal::ctrl_c() => {
@@ -1231,7 +1233,10 @@ fn read_active_profile_in_dir(dir: &std::os::fd::OwnedFd) -> Option<String> {
     let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW;
     let fd = openat(dir, ".active_profile", flags, Mode::empty()).ok()?;
     let mut raw = String::new();
-    std::fs::File::from(fd).take(4096).read_to_string(&mut raw).ok()?;
+    std::fs::File::from(fd)
+        .take(4096)
+        .read_to_string(&mut raw)
+        .ok()?;
     Some(raw.trim().to_string()).filter(|s| !s.is_empty())
 }
 
@@ -1279,7 +1284,12 @@ async fn resolve_delete_profile_under_lock(
         Ok(fd) => fd,
         Err(err) => {
             validate_delete_profile_component(requested)?;
-            return Err(profiles_dir_open_error(profiles_dir, requested, requested, err));
+            return Err(profiles_dir_open_error(
+                profiles_dir,
+                requested,
+                requested,
+                err,
+            ));
         }
     };
     let lock = acquire_dir_lock(dir).await?;
@@ -1472,11 +1482,11 @@ async fn run_profile(
             println!("Current profile:");
             println!("  Active:      {}", active);
             if let Some(label) = profile_alias_label(&aliases, &active) {
-                if let Some(alias) = label.strip_prefix("alias: ") {
-                    println!("  Alias:       {alias}");
-                } else if let Some(alias) = label.strip_prefix("aliases: ") {
-                    println!("  Aliases:     {alias}");
-                }
+                let (key, value) = label
+                    .strip_prefix("alias: ")
+                    .map(|v| ("Alias:      ", v))
+                    .unwrap_or_else(|| ("Aliases:    ", label.trim_start_matches("aliases: ")));
+                println!("  {key} {value}");
             }
             println!(
                 "  Model:       {}",
@@ -1654,7 +1664,9 @@ async fn run_profile(
         }
         "use" | "switch" => {
             let requested = name.ok_or_else(|| {
-                AgentError::Config("Missing profile name. Usage: reformed profile use <name>".into())
+                AgentError::Config(
+                    "Missing profile name. Usage: reformed profile use <name>".into(),
+                )
             })?;
             let _lock = lock_profiles_dir_if_exists(&profiles_dir).await?;
             aliases = load_profile_aliases(&aliases_path)?;
@@ -1741,10 +1753,14 @@ async fn run_profile(
         }
         "rename" => {
             let old_requested = name.ok_or_else(|| {
-                AgentError::Config("profile rename usage: reformed profile rename <old> <new>".into())
+                AgentError::Config(
+                    "profile rename usage: reformed profile rename <old> <new>".into(),
+                )
             })?;
             let new_name = secondary.ok_or_else(|| {
-                AgentError::Config("profile rename usage: reformed profile rename <old> <new>".into())
+                AgentError::Config(
+                    "profile rename usage: reformed profile rename <old> <new>".into(),
+                )
             })?;
             let new_name = validate_profile_name(&new_name)?;
             let _lock = lock_profiles_dir_if_exists(&profiles_dir).await?;
@@ -1848,9 +1864,7 @@ async fn run_profile(
             aliases = load_profile_aliases(&aliases_path)?;
             let target_path = profiles_dir.join(format!("{}.yaml", target_name));
             if target_path.exists() {
-                let metadata = tokio::fs::metadata(&target_path).await.map_err(|e| {
-                    AgentError::Io(format!("stat {}: {}", target_path.display(), e))
-                })?;
+                let metadata = tokio::fs::metadata(&target_path).await?;
                 if metadata.is_dir() {
                     return Err(AgentError::Config(format!(
                         "Refusing to import profile: target path is a directory ({})",

@@ -1,3 +1,60 @@
+fn format_catalog_cache_badge(verified: bool, age_secs: Option<u64>) -> &'static str {
+    if !verified {
+        "cache-unverified"
+    } else if age_secs.is_some_and(|age| age < 60) {
+        "signed-cache:fresh"
+    } else {
+        "signed-cache"
+    }
+}
+
+fn print_model_provider_catalog(entries: &[hermes_cli::model_switch::ProviderCatalogEntry]) {
+    println!("\nAvailable providers:");
+    if entries.is_empty() {
+        println!("  openai       — OpenAI (gpt-5.5, gpt-5.5-pro, ...)");
+        println!("  anthropic    — Anthropic (claude-3-5-sonnet, claude-3-opus, ...)");
+        println!("  openrouter   — OpenRouter (multi-provider routing)");
+        println!("  stepfun      — Step Plan / StepFun (step-3.5-flash, ...)");
+        return;
+    }
+    for entry in entries {
+        let preview = entry.models.join(", ");
+        let suffix = if entry.total_models > entry.models.len() {
+            format!(" (+{} more)", entry.total_models - entry.models.len())
+        } else {
+            String::new()
+        };
+        let mut caps = Vec::new();
+        if let Some(cap) = provider_capability_for(&entry.provider) {
+            if cap.oauth_supported {
+                caps.push("oauth");
+            }
+            if cap.models_dev_merged {
+                caps.push("models.dev");
+            }
+            if cap.managed_tools_supported {
+                caps.push("managed-tools");
+            }
+        }
+        if let Some(cache_status) = cached_provider_catalog_status(&entry.provider) {
+            caps.push(format_catalog_cache_badge(
+                cache_status.verified,
+                cache_status.age_secs,
+            ));
+        }
+        let cap_suffix = if caps.is_empty() {
+            String::new()
+        } else {
+            format!(" [{}]", caps.join(", "))
+        };
+        let description = provider_picker_description(&entry.provider);
+        println!(
+            "  {:<18} - {} - {}{}{}",
+            entry.provider, description, preview, suffix, cap_suffix
+        );
+    }
+}
+
 /// Handle `reformed model [provider:model]`.
 async fn run_model(cli: Cli, provider_model: Option<String>) -> Result<(), AgentError> {
     let config =
@@ -25,59 +82,7 @@ async fn run_model(cli: Cli, provider_model: Option<String>) -> Result<(), Agent
 
             // List providers with merged models.dev-aware previews.
             let entries = provider_catalog_entries_for_config(&config).await;
-            println!("\nAvailable providers:");
-            if entries.is_empty() {
-                println!("  openai       — OpenAI (gpt-5.5, gpt-5.5-pro, ...)");
-                println!("  anthropic    — Anthropic (claude-3-5-sonnet, claude-3-opus, ...)");
-                println!("  openrouter   — OpenRouter (multi-provider routing)");
-                println!("  stepfun      — Step Plan / StepFun (step-3.5-flash, ...)");
-            } else {
-                for entry in entries {
-                    let preview = entry.models.join(", ");
-                    let suffix = if entry.total_models > entry.models.len() {
-                        format!(" (+{} more)", entry.total_models - entry.models.len())
-                    } else {
-                        String::new()
-                    };
-                    let mut caps = Vec::new();
-                    if let Some(cap) = provider_capability_for(&entry.provider) {
-                        if cap.oauth_supported {
-                            caps.push("oauth");
-                        }
-                        if cap.models_dev_merged {
-                            caps.push("models.dev");
-                        }
-                        if cap.managed_tools_supported {
-                            caps.push("managed-tools");
-                        }
-                    }
-                    if let Some(cache_status) = cached_provider_catalog_status(&entry.provider) {
-                        if cache_status.verified {
-                            if let Some(age) = cache_status.age_secs {
-                                caps.push(if age < 60 {
-                                    "signed-cache:fresh"
-                                } else {
-                                    "signed-cache"
-                                });
-                            } else {
-                                caps.push("signed-cache");
-                            }
-                        } else {
-                            caps.push("cache-unverified");
-                        }
-                    }
-                    let cap_suffix = if caps.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" [{}]", caps.join(", "))
-                    };
-                    let description = provider_picker_description(&entry.provider);
-                    println!(
-                        "  {:<18} - {} - {}{}{}",
-                        entry.provider, description, preview, suffix, cap_suffix
-                    );
-                }
-            }
+            print_model_provider_catalog(&entries);
             println!("\nUsage: reformed model <provider>:<model>");
         }
     }
@@ -159,20 +164,16 @@ async fn run_tools(
                 return Ok(());
             }
 
-            if tools.is_empty() {
-                println!("No tools registered (tools are loaded at runtime).");
-            } else {
-                println!("Registered tools ({}):", tools.len());
-                for tool in &tools {
-                    let state = if disabled.iter().any(|t| t == &tool.name) {
-                        "disabled"
-                    } else {
-                        "enabled"
-                    };
-                    println!("  • {} [{}] — {}", tool.name, state, tool.description);
-                }
-                println!("\nScope: {}", platform.as_deref().unwrap_or("cli"));
+            println!("Registered tools ({}):", tools.len());
+            for tool in &tools {
+                let state = if disabled.iter().any(|t| t == &tool.name) {
+                    "disabled"
+                } else {
+                    "enabled"
+                };
+                println!("  • {} [{}] — {}", tool.name, state, tool.description);
             }
+            println!("\nScope: {}", platform.as_deref().unwrap_or("cli"));
         }
         Some("enable") => {
             let tool_name = name.ok_or_else(|| {
@@ -314,9 +315,12 @@ async fn run_computer_use(
 }
 
 fn computer_use_install_hint() -> &'static str {
-    if cfg!(windows) {
+    #[cfg(windows)]
+    {
         "Install cua-driver with:\n  irm https://raw.githubusercontent.com/trycua/cua/main/libs/cua-driver/scripts/install.ps1 | iex\nThen run:\n  hermes computer-use doctor"
-    } else {
+    }
+    #[cfg(not(windows))]
+    {
         "Install cua-driver with:\n  /bin/bash -c \"$(curl -fsSL https://raw.githubusercontent.com/trycua/cua/main/libs/cua-driver/scripts/install.sh)\"\nThen run:\n  hermes computer-use doctor"
     }
 }
@@ -383,10 +387,6 @@ async fn run_tools_setup_wizard(cli: &Cli) -> Result<(), AgentError> {
         Arc::new(SkillManager::new(skill_store));
     hermes_tools::register_builtin_tools(&registry, terminal_backend, skill_provider);
     let mut tools = registry.list_tools();
-    if tools.is_empty() {
-        println!("No tools registered (tools are loaded at runtime).");
-        return Ok(());
-    }
     tools.sort_by(|a, b| a.name.cmp(&b.name));
 
     let cfg_path = hermes_state_root(cli).join("config.yaml");
@@ -557,37 +557,31 @@ async fn run_optional_setup_sections(
     let mut order: Vec<usize> = selected.selected.iter().copied().collect();
     order.sort_unstable();
     for idx in order {
-        match idx {
-            0 => {
-                println!("\nOpening gateway setup...");
-                run_gateway_setup(cli).await?;
-            }
-            1 => {
-                println!("\nOpening tools setup...");
-                run_tools_setup_wizard(cli).await?;
-            }
-            2 => {
-                println!("\nOpening memory setup...");
-                hermes_cli::commands::handle_cli_memory(
-                    Some("setup".to_string()),
-                    None,
-                    hermes_cli::commands::MemorySetupCliOptions::yes_only(false),
-                )
-                .await?;
-            }
-            3 => {
-                println!("\nOpening sentrux MCP setup...");
-                hermes_cli::commands::handle_cli_mcp(
-                    Some("sentrux-setup".to_string()),
-                    None,
-                    None,
-                    None,
-                    None,
-                    false,
-                )
-                .await?;
-            }
-            _ => {}
+        if idx == 0 {
+            println!("\nOpening gateway setup...");
+            run_gateway_setup(cli).await?;
+        } else if idx == 1 {
+            println!("\nOpening tools setup...");
+            run_tools_setup_wizard(cli).await?;
+        } else if idx == 2 {
+            println!("\nOpening memory setup...");
+            hermes_cli::commands::handle_cli_memory(
+                Some("setup".to_string()),
+                None,
+                hermes_cli::commands::MemorySetupCliOptions::yes_only(false),
+            )
+            .await?;
+        } else if idx == 3 {
+            println!("\nOpening sentrux MCP setup...");
+            hermes_cli::commands::handle_cli_mcp(
+                Some("sentrux-setup".to_string()),
+                None,
+                None,
+                None,
+                None,
+                false,
+            )
+            .await?;
         }
     }
     Ok(())
@@ -696,24 +690,25 @@ fn run_config(
                 .unwrap_or_else(hermes_home);
             let outcome = set_user_config_value(&base, &key, &value)
                 .map_err(|e| AgentError::Config(e.to_string()))?;
-            match (outcome.config_path, outcome.env_path, outcome.env_key) {
-                (Some(cfg_path), Some(env_path), Some(env_key)) => {
-                    println!(
-                        "Saved {} = {} -> {} and {} -> {}",
-                        key,
-                        value,
-                        cfg_path.display(),
-                        env_key,
-                        env_path.display()
-                    );
-                }
-                (Some(cfg_path), _, _) => {
-                    println!("Saved {} = {} -> {}", key, value, cfg_path.display());
-                }
-                (_, Some(env_path), Some(env_key)) => {
-                    println!("Saved {} -> {}", env_key, env_path.display());
-                }
-                _ => {}
+            if let (Some(cfg_path), Some(env_path), Some(env_key)) = (
+                outcome.config_path.as_ref(),
+                outcome.env_path.as_ref(),
+                outcome.env_key.as_ref(),
+            ) {
+                println!(
+                    "Saved {} = {} -> {} and {} -> {}",
+                    key,
+                    value,
+                    cfg_path.display(),
+                    env_key,
+                    env_path.display()
+                );
+            } else if let Some(cfg_path) = outcome.config_path.as_ref() {
+                println!("Saved {} = {} -> {}", key, value, cfg_path.display());
+            } else if let (Some(env_path), Some(env_key)) =
+                (outcome.env_path.as_ref(), outcome.env_key.as_ref())
+            {
+                println!("Saved {} -> {}", env_key, env_path.display());
             }
         }
         Some("show") => {
@@ -788,16 +783,14 @@ fn run_config(
                 println!("Found legacy config.json — converting to config.yaml...");
                 match std::fs::read_to_string(&old_json) {
                     Ok(content) => {
-                        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&content) {
-                            match serde_yaml::to_string(&val) {
-                                Ok(yaml) => {
-                                    std::fs::write(&new_yaml, &yaml)
-                                        .map_err(|e| AgentError::Io(e.to_string()))?;
-                                    println!("Migrated config.json -> config.yaml");
-                                    println!("The old config.json was preserved.");
-                                }
-                                Err(e) => println!("YAML conversion error: {}", e),
-                            }
+                        if let Some(yaml) = serde_json::from_str::<serde_json::Value>(&content)
+                            .ok()
+                            .and_then(|val| serde_yaml::to_string(&val).ok())
+                        {
+                            std::fs::write(&new_yaml, &yaml)
+                                .map_err(|e| AgentError::Io(e.to_string()))?;
+                            println!("Migrated config.json -> config.yaml");
+                            println!("The old config.json was preserved.");
                         } else {
                             println!("Could not parse config.json as JSON.");
                         }
@@ -821,3 +814,113 @@ fn run_config(
 #[cfg(test)]
 #[path = "tools_config_coverage_gen.rs"]
 mod coverage_gen_main_tools_config;
+
+#[cfg(test)]
+mod tools_config_cov_tests {
+    use super::*;
+
+    #[test]
+    fn model_catalog_badges_health_report_and_config_edge_cases() {
+        assert_eq!(
+            format_catalog_cache_badge(false, Some(5)),
+            "cache-unverified"
+        );
+        assert_eq!(
+            format_catalog_cache_badge(true, Some(10)),
+            "signed-cache:fresh"
+        );
+        assert_eq!(format_catalog_cache_badge(true, Some(120)), "signed-cache");
+        assert_eq!(format_catalog_cache_badge(true, None), "signed-cache");
+
+        print_model_provider_catalog(&[]);
+        print_model_provider_catalog(&[hermes_cli::model_switch::ProviderCatalogEntry {
+            provider: "custom-unknown-provider".into(),
+            models: vec!["m1".into()],
+            total_models: 5,
+        }]);
+
+        let rendered = render_computer_use_health_report(&serde_json::json!({
+            "overall": "ok",
+            "platform": "linux",
+            "driver_version": "1.0"
+        }));
+        assert!(rendered.contains("cua-driver 1.0 on linux: ok"));
+
+        let tmp = tempfile::tempdir().unwrap();
+        let make_cli = || {
+            let mut cli = <Cli as clap::Parser>::try_parse_from(["reformed"]).unwrap();
+            cli.config_dir = Some(tmp.path().to_str().unwrap().to_string());
+            cli
+        };
+        run_config(make_cli(), Some("get".into()), Some(".".into()), None).unwrap();
+        run_config(
+            make_cli(),
+            Some("set".into()),
+            Some("OPENAI_API_KEY".into()),
+            Some("sk-test".into()),
+        )
+        .unwrap();
+        run_config(
+            make_cli(),
+            Some("set".into()),
+            Some("terminal.backend".into()),
+            Some("local".into()),
+        )
+        .unwrap();
+        std::fs::write(tmp.path().join("config.yaml"), "max_turns: 0\n").unwrap();
+        assert!(run_config(make_cli(), Some("check".into()), None, None).is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn tools_wizard_cancel_and_optional_sections_subprocess() {
+        const MODE: &str = "HERMES_TOOLS_CONFIG_COV_MODE";
+        const PASS: &str = "tools_config_cov_pass";
+        if let Ok(mode) = std::env::var(MODE) {
+            let tmp = tempfile::tempdir().unwrap();
+            let mut cli = <Cli as clap::Parser>::try_parse_from(["reformed"]).unwrap();
+            cli.config_dir = Some(tmp.path().to_str().unwrap().to_string());
+            let disk = hermes_config::GatewayConfig::default();
+            if mode == "tools-cancel" {
+                run_tools_setup_wizard(&cli).await.unwrap();
+            } else {
+                run_optional_setup_sections(&cli, &disk).await.unwrap();
+            }
+            println!("{PASS}");
+            return;
+        }
+
+        let (_, module) = module_path!().split_once("::").unwrap();
+        for (mode, stdin_bytes) in [
+            ("tools-cancel", "q\n"),
+            ("optional-cancel", "q\n"),
+            ("optional-gateway", "1\n\nq\n"),
+        ] {
+            let mut cmd = std::process::Command::new(std::env::current_exe().unwrap()); // nosemgrep: rust.lang.security.current-exe.current-exe
+            cmd.arg("--exact")
+                .arg(format!(
+                    "{module}::tools_wizard_cancel_and_optional_sections_subprocess"
+                ))
+                .arg("--nocapture")
+                .env(MODE, mode)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped());
+            if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
+                cmd.env("LLVM_PROFILE_FILE", std::path::absolute(profile).unwrap());
+            }
+            let mut child = cmd.spawn().unwrap();
+            if let Some(mut stdin) = child.stdin.take() {
+                use std::io::Write;
+                let _ = stdin.write_all(stdin_bytes.as_bytes());
+            }
+            let output = child.wait_with_output().unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                output.status.success() && stdout.contains(PASS),
+                "mode={mode} failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+            );
+        }
+    }
+}

@@ -288,9 +288,7 @@ async fn debug_actions() {
     let tmp = tempfile::tempdir().unwrap();
     let cli = cli_for(tmp.path());
     let reports = debug_reports_dir_for_cli(&cli);
-    if !reports.starts_with(tmp.path()) {
-        return;
-    }
+    assert!(reports.starts_with(tmp.path()));
 
     run_debug(cli_for(tmp.path()), Some("list".into()), None, 5, 30, true)
         .await
@@ -351,16 +349,13 @@ async fn debug_share_local_prunes_and_writes_report() {
     let tmp = tempfile::tempdir().unwrap();
     let cli = cli_for(tmp.path());
     let reports = debug_reports_dir_for_cli(&cli);
-    if !reports.starts_with(tmp.path()) {
-        return;
-    }
+    assert!(reports.starts_with(tmp.path()));
     let pid_path = gateway_pid_path_for_cli(&cli);
-    if pid_path.starts_with(tmp.path()) {
-        if let Some(parent) = pid_path.parent() {
-            std::fs::create_dir_all(parent).unwrap();
-        }
-        std::fs::write(&pid_path, std::process::id().to_string()).unwrap();
+    assert!(pid_path.starts_with(tmp.path()));
+    if let Some(parent) = pid_path.parent() {
+        std::fs::create_dir_all(parent).unwrap();
     }
+    std::fs::write(&pid_path, std::process::id().to_string()).unwrap();
     std::fs::create_dir_all(&reports).unwrap();
     let old = reports.join("old-debug-report.md");
     std::fs::write(&old, "old").unwrap();
@@ -476,20 +471,123 @@ fn status_runs_with_route_health_variants() {
     let tmp = tempfile::tempdir().unwrap();
     let cli = cli_for(tmp.path());
     let rh = route_health_state_path_for_cli(&cli);
-    if rh.starts_with(tmp.path()) {
-        if let Some(parent) = rh.parent() {
-            std::fs::create_dir_all(parent).unwrap();
-        }
-        std::fs::write(&rh, "{ not json").unwrap();
-        run_status(cli_for(tmp.path())).unwrap();
-        std::fs::write(
-            &rh,
-            r#"{"summary":{"overall":"healthy","entries":3,"average_score":0.75}}"#,
-        )
+    assert!(rh.starts_with(tmp.path()));
+    if let Some(parent) = rh.parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+    std::fs::write(&rh, "{ not json").unwrap();
+    run_status(cli_for(tmp.path())).unwrap();
+    std::fs::write(
+        &rh,
+        r#"{"summary":{"overall":"healthy","entries":3,"average_score":0.75}}"#,
+    )
+    .unwrap();
+    run_status(cli_for(tmp.path())).unwrap();
+    assert!(rh.exists());
+}
+
+#[tokio::test]
+async fn status_debug_log_and_profile_edge_cases() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(tmp.path().join("profiles")).unwrap();
+    run_status(cli_for(tmp.path())).unwrap();
+
+    let long_log = tmp.path().join("no_newline.log");
+    std::fs::write(&long_log, "x".repeat(256)).unwrap();
+    let snap = capture_debug_log_snapshot(&long_log, 5, 64);
+    assert!(snap.full_text.unwrap().contains("truncated"));
+
+    std::fs::write(tmp.path().join("config.yaml"), "model: openai:gpt-5.5\n").unwrap();
+    let report = collect_debug_report(&cli_for(tmp.path()), 5).unwrap();
+    assert!(report.contains("openai:gpt-5.5"));
+
+    let mut aliases = BTreeMap::new();
+    aliases.insert("w".into(), "work".into());
+    save_profile_aliases(&tmp.path().join("profiles").join("aliases.json"), &aliases).unwrap();
+    write_profile(tmp.path(), "work", "name: work\nmodel: openai:gpt-5.5\n");
+    profile(
+        tmp.path(),
+        "use",
+        ProfileArgs {
+            name: s("work"),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    profile(tmp.path(), "list", ProfileArgs::default())
+        .await
         .unwrap();
-        run_status(cli_for(tmp.path())).unwrap();
-        assert!(rh.exists());
-    } else {
-        run_status(cli).unwrap();
+    profile(tmp.path(), "show", ProfileArgs::default())
+        .await
+        .unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn dashboard_auto_open_and_logs_follow_ctrl_c_subprocess() {
+    const MODE: &str = "HERMES_SDP_COV_MODE";
+    const PASS: &str = "sdp_cov_pass";
+    if let Ok(mode) = std::env::var(MODE) {
+        let tmp = tempfile::tempdir().unwrap();
+        let cli = cli_for(tmp.path());
+        if mode == "dashboard" {
+            let port = std::net::TcpListener::bind("127.0.0.1:0")
+                .unwrap()
+                .local_addr()
+                .unwrap()
+                .port();
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_millis(1600),
+                run_dashboard(cli, "0.0.0.0".into(), port, false, true),
+            )
+            .await;
+        } else if mode == "logs-ctrl-c" {
+            let log_dir = tmp.path().join("logs");
+            std::fs::create_dir_all(&log_dir).unwrap();
+            std::fs::write(log_dir.join("hermes.log"), "hello\n").unwrap();
+            let pid = std::process::id() as libc::pid_t;
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+                // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+                unsafe {
+                    libc::kill(pid, libc::SIGINT);
+                }
+            });
+            run_logs(cli, 5, true).await.unwrap();
+        }
+        println!("{PASS}");
+        return;
+    }
+
+    use std::os::unix::fs::PermissionsExt;
+    let (_, module) = module_path!().split_once("::").unwrap();
+    for (mode, bin_name, script) in [
+        ("dashboard", "xdg-open", "#!/bin/sh\nexit 1\n"),
+        ("logs-ctrl-c", "tail", "#!/bin/sh\nsleep 10\n"),
+    ] {
+        let bin_dir = tempfile::tempdir().unwrap();
+        let bin = bin_dir.path().join(bin_name);
+        std::fs::write(&bin, script).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let orig_path = std::env::var("PATH").unwrap_or_default();
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap()); // nosemgrep: rust.lang.security.current-exe.current-exe
+        cmd.arg("--exact")
+            .arg(format!(
+                "{module}::dashboard_auto_open_and_logs_follow_ctrl_c_subprocess"
+            ))
+            .arg("--nocapture")
+            .env(MODE, mode)
+            .env("PATH", format!("{}:{orig_path}", bin_dir.path().display()));
+        if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
+            cmd.env("LLVM_PROFILE_FILE", std::path::absolute(profile).unwrap());
+        }
+        let output = cmd.output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success() && stdout.contains(PASS),
+            "mode={mode} failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
     }
 }
