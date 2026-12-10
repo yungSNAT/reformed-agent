@@ -835,11 +835,38 @@ mod coverage_gen_commands_command_dispatch_model_model_capabilities;
 mod model_capabilities_extra_cov_tests {
     use super::*;
 
+    struct EnvGuard {
+        key: &'static str,
+        prev: Option<std::ffi::OsString>,
+    }
+
+    impl EnvGuard {
+        fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
+            let prev = std::env::var_os(key);
+            std::env::set_var(key, value);
+            Self { key, prev }
+        }
+
+        fn remove(key: &'static str) -> Self {
+            let prev = std::env::var_os(key);
+            std::env::remove_var(key);
+            Self { key, prev }
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            match self.prev.take() {
+                Some(v) => std::env::set_var(self.key, v),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
+
     #[tokio::test]
     async fn model_capabilities_guard_persist_and_empty_catalog_branches() {
         let _lock = crate::test_env_lock::lock_async().await;
         let tmp = tempfile::tempdir().unwrap();
-        let prev_guard = std::env::var("HERMES_MODEL_CATALOG_GUARD").ok();
 
         let caps = ResolvedModelCapabilities {
             supports_tools: true,
@@ -871,7 +898,7 @@ mod model_capabilities_extra_cov_tests {
             },
         );
 
-        std::env::set_var("HERMES_MODEL_CATALOG_GUARD", "0");
+        let _guard_zero = EnvGuard::set("HERMES_MODEL_CATALOG_GUARD", "0");
         assert!(!model_catalog_guard_enabled());
         assert_eq!(
             guard_provider_model_selection_for_config("openai:anything", &config)
@@ -879,7 +906,7 @@ mod model_capabilities_extra_cov_tests {
                 .unwrap(),
             ("openai:anything".to_string(), None)
         );
-        std::env::remove_var("HERMES_MODEL_CATALOG_GUARD");
+        let _guard_unset = EnvGuard::remove("HERMES_MODEL_CATALOG_GUARD");
 
         assert_eq!(
             guard_provider_model_selection_for_config(":gpt-4o", &config)
@@ -931,10 +958,5 @@ mod model_capabilities_extra_cov_tests {
         )
         .await
         .unwrap());
-
-        match prev_guard {
-            Some(v) => std::env::set_var("HERMES_MODEL_CATALOG_GUARD", v),
-            None => std::env::remove_var("HERMES_MODEL_CATALOG_GUARD"),
-        }
     }
 }

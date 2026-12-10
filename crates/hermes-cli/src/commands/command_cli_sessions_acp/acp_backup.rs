@@ -695,6 +695,21 @@ fn collect_memory_provider_external_backup_files(
     collect_external_backup_files_from_paths(declared_paths, hermes_dir, home_dir)
 }
 
+fn resolve_external_backup_entry(
+    file: &Path,
+    home_resolved: &Path,
+    seen: &mut HashSet<PathBuf>,
+) -> Option<(PathBuf, PathBuf)> {
+    let file_resolved = file.canonicalize().ok()?;
+    if !seen.insert(file_resolved.clone()) {
+        return None;
+    }
+    let rel_to_home = file_resolved.strip_prefix(home_resolved).ok()?;
+    let mut archive_path = PathBuf::from(CLI_BACKUP_EXTERNAL_PREFIX);
+    archive_path.push(rel_to_home);
+    Some((file_resolved, archive_path))
+}
+
 fn collect_external_backup_files_from_paths(
     declared_paths: impl IntoIterator<Item = PathBuf>,
     hermes_dir: &Path,
@@ -721,15 +736,9 @@ fn collect_external_backup_files_from_paths(
             continue;
         }
         for file in backup_collect_regular_files(&resolved) {
-            if !seen.insert(file.clone()) {
-                continue;
+            if let Some(entry) = resolve_external_backup_entry(&file, &home_resolved, &mut seen) {
+                out.push(entry);
             }
-            let rel_to_home = file
-                .strip_prefix(&home_resolved)
-                .expect("regular file under resolved path stays under home");
-            let mut archive_path = PathBuf::from(CLI_BACKUP_EXTERNAL_PREFIX);
-            archive_path.push(rel_to_home);
-            out.push((file, archive_path));
         }
     }
 

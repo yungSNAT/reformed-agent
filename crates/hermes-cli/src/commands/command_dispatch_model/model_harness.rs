@@ -244,14 +244,41 @@ fn handle_model_backend_command(app: &mut App, args: &[&str]) -> Result<CommandR
 mod model_harness_extra_cov_tests {
     use super::*;
 
+    struct EnvGuard {
+        key: &'static str,
+        prev: Option<std::ffi::OsString>,
+    }
+
+    impl EnvGuard {
+        fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
+            let prev = std::env::var_os(key);
+            std::env::set_var(key, value);
+            Self { key, prev }
+        }
+
+        fn remove(key: &'static str) -> Self {
+            let prev = std::env::var_os(key);
+            std::env::remove_var(key);
+            Self { key, prev }
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            match self.prev.take() {
+                Some(v) => std::env::set_var(self.key, v),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
+
     #[tokio::test]
     async fn model_harness_covers_openrouter_hint_empty_refresh_and_backend_apply_reswitch() {
         let _lock = crate::test_env_lock::lock_async().await;
         let tmp = tempfile::tempdir().unwrap();
-        let prev_home = std::env::var("HERMES_HOME").ok();
-        let prev_or_key = std::env::var("OPENROUTER_API_KEY").ok();
-        std::env::set_var("HERMES_HOME", tmp.path());
-        std::env::remove_var("OPENROUTER_API_KEY");
+        let _home = EnvGuard::set("HERMES_HOME", tmp.path());
+        let _or_restore = EnvGuard::set("OPENROUTER_API_KEY", "stale-key");
+        let _or_unset = EnvGuard::remove("OPENROUTER_API_KEY");
 
         let cli = <crate::cli::Cli as clap::Parser>::try_parse_from(["hermes"]).unwrap();
         let mut app = App::new(cli).await.unwrap();
@@ -271,14 +298,5 @@ mod model_harness_extra_cov_tests {
         // Backend apply when current_provider matches row.provider -> triggers app.switch_model.
         app.current_model = "vllm:llama3".into();
         handle_model_backend_command(&mut app, &["apply", "vllm", "balanced"]).unwrap();
-
-        match prev_home {
-            Some(v) => std::env::set_var("HERMES_HOME", v),
-            None => std::env::remove_var("HERMES_HOME"),
-        }
-        match prev_or_key {
-            Some(v) => std::env::set_var("OPENROUTER_API_KEY", v),
-            None => std::env::remove_var("OPENROUTER_API_KEY"),
-        }
     }
 }

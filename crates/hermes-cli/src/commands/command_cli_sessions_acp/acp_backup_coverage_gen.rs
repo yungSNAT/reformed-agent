@@ -337,6 +337,56 @@ fn missing_home_prevents_external_backup_discovery() {
         collected[0].1,
         PathBuf::from(CLI_BACKUP_EXTERNAL_PREFIX).join("ext/keep.txt")
     );
+
+    let home_resolved = home.canonicalize().unwrap();
+    let mut seen = HashSet::new();
+    assert!(
+        resolve_external_backup_entry(&home.join("missing"), &home_resolved, &mut seen).is_none()
+    );
+    let keep = external.join("keep.txt");
+    let first = resolve_external_backup_entry(&keep, &home_resolved, &mut seen)
+        .expect("regular file inside home resolves");
+    assert_eq!(first.0, keep.canonicalize().unwrap());
+    assert_eq!(
+        first.1,
+        PathBuf::from(CLI_BACKUP_EXTERNAL_PREFIX).join("ext/keep.txt")
+    );
+    assert!(resolve_external_backup_entry(&keep, &home_resolved, &mut seen).is_none());
+    assert!(
+        resolve_external_backup_entry(&outside.join("out.txt"), &home_resolved, &mut seen)
+            .is_none()
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+
+        let link_outside_file = home.join("escape-file");
+        symlink(outside.join("out.txt"), &link_outside_file).unwrap();
+        let link_outside_dir = home.join("escape-dir");
+        symlink(&outside, &link_outside_dir).unwrap();
+        let link_alias_keep = home.join("keep-alias");
+        symlink(&keep, &link_alias_keep).unwrap();
+
+        assert!(collect_external_backup_files_from_paths(
+            [link_outside_file.clone(), link_outside_dir.clone()],
+            &hermes,
+            &home,
+        )
+        .is_empty());
+        assert!(
+            resolve_external_backup_entry(&link_outside_file, &home_resolved, &mut seen).is_none()
+        );
+        assert!(resolve_external_backup_entry(
+            &link_outside_dir.join("out.txt"),
+            &home_resolved,
+            &mut seen,
+        )
+        .is_none());
+        assert!(
+            resolve_external_backup_entry(&link_alias_keep, &home_resolved, &mut seen).is_none()
+        );
+    }
 }
 
 #[cfg(unix)]
@@ -426,10 +476,13 @@ async fn cli_acp_prompt_executor_handles_steer_cancel_and_local_sse_execution() 
     assert_eq!(output.response_text, "hello from mock");
 
     // Fallback to "dynamic" when both session.model and config.model are None -> error path.
-    let empty_cfg = hermes_config::GatewayConfig {
+    let mut empty_cfg = hermes_config::GatewayConfig {
         model: None,
         ..Default::default()
     };
+    empty_cfg
+        .llm_providers
+        .insert("moa".into(), hermes_config::LlmProviderConfig::default());
     let err_executor = CliAcpPromptExecutor {
         config: Arc::new(empty_cfg),
         tool_registry,
@@ -438,7 +491,14 @@ async fn cli_acp_prompt_executor_handles_steer_cancel_and_local_sse_execution() 
         event_sink,
         session_manager,
     };
-    let _ = err_executor.execute_prompt(&session, "hi", &[]).await;
+    let err = err_executor
+        .execute_prompt(&session, "hi", &[])
+        .await
+        .expect_err("execute_prompt without a runnable backend must fail");
+    assert!(
+        err.contains("NoBackendProvider: no LLM backend configured for streaming."),
+        "unexpected error: {err}"
+    );
 }
 
 fn fixture_archive(

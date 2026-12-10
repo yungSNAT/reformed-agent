@@ -730,5 +730,9 @@ mod quick_dispatch_extra_cov_tests {
         let stdout = String::from_utf8_lossy(&out.stdout);
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(out.status.success(), "{stdout}\n{stderr}");
+        assert!(
+            stdout.contains("running 1 test") && stdout.contains("1 passed; 0 failed"),
+            "{stdout}\n{stderr}"
+        );
     }
 }

@@ -571,6 +571,10 @@ fn scan_plugin_security_handles_missing_root_and_extra_hosts_and_interactive_tog
         let stdout = String::from_utf8_lossy(&out.stdout);
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(out.status.success(), "{case}: {stdout}\n{stderr}");
+        assert!(
+            stdout.contains("running 1 test") && stdout.contains("1 passed; 0 failed"),
+            "{case}: {stdout}\n{stderr}"
+        );
     };
     run_worker("empty", "");
     run_worker("toggle-skip-provider", "1\n\n");

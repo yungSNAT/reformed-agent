@@ -346,10 +346,71 @@ fn check_mem0_validation(home: &Path) {
         .any(|line| line == "MEM0_API_KEY=test-mem0-cloud-key"));
 }
 
+struct BoundedHttpFixture {
+    addr: std::net::SocketAddr,
+    shutdown: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    done_rx: std::sync::mpsc::Receiver<bool>,
+    handle: std::thread::JoinHandle<()>,
+}
+
+impl BoundedHttpFixture {
+    fn spawn(status_line: &'static str) -> Self {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{mpsc, Arc};
+        use std::time::{Duration, Instant};
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let server_shutdown = Arc::clone(&shutdown);
+        let (done_tx, done_rx) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut served = false;
+            while !server_shutdown.load(Ordering::Acquire) && Instant::now() < deadline {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    std::thread::sleep(Duration::from_millis(10));
+                    continue;
+                };
+                let timeout = Some(Duration::from_secs(2));
+                let _ = stream.set_read_timeout(timeout);
+                let _ = stream.set_write_timeout(timeout);
+                let mut buf = [0u8; 512];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(status_line.as_bytes());
+                served = true;
+                break;
+            }
+            let _ = done_tx.send(served);
+        });
+        Self {
+            addr,
+            shutdown,
+            done_rx,
+            handle,
+        }
+    }
+
+    fn finish(self) -> bool {
+        use std::sync::atomic::Ordering;
+        use std::time::Duration;
+
+        self.shutdown.store(true, Ordering::Release);
+        let served = self
+            .done_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("HTTP fixture server did not stop within deadline");
+        self.handle.join().unwrap();
+        served
+    }
+}
+
 #[test]
 fn mem0_reachability_probe_reports_ok_and_server_errors() {
-    use std::io::{Read, Write};
-    use std::net::TcpListener;
+    use std::time::Duration;
 
     for (status_line, expect_ok) in [
         ("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n", true),
@@ -358,19 +419,16 @@ fn mem0_reachability_probe_reports_ok_and_server_errors() {
             false,
         ),
     ] {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        let handle = std::thread::spawn(move || {
-            if let Ok((mut stream, _)) = listener.accept() {
-                let mut buf = [0u8; 512];
-                let _ = stream.read(&mut buf);
-                let _ = stream.write_all(status_line.as_bytes());
-            }
-        });
-        let result = probe_mem0_self_hosted_reachability(&format!("http://{addr}"), "test-key");
-        handle.join().unwrap();
+        let fixture = BoundedHttpFixture::spawn(status_line);
+        let result =
+            probe_mem0_self_hosted_reachability(&format!("http://{}", fixture.addr), "test-key");
+        assert!(fixture.finish());
         assert_eq!(result.is_ok(), expect_ok, "{result:?}");
     }
+
+    let idle = BoundedHttpFixture::spawn("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+    std::thread::sleep(Duration::from_millis(25));
+    assert!(!idle.finish());
 }
 
 #[test]

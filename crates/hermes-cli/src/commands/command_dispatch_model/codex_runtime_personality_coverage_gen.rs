@@ -225,4 +225,8 @@ fn codex_runtime_command_covers_status_errors_and_switching() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stdout}\n{stderr}");
+    assert!(
+        stdout.contains("running 1 test") && stdout.contains("1 passed; 0 failed"),
+        "{stdout}\n{stderr}"
+    );
 }
