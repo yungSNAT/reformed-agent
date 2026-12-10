@@ -490,12 +490,15 @@ impl SessionPersistence {
             .map_err(|e| AgentError::Io(format!("Failed to open rewind transaction: {e}")))?;
 
         let active_user_rows = {
-            let sql = "SELECT id, content FROM messages
-                       WHERE session_id = ?1 AND role = 'user' AND active = 1
-                       ORDER BY id ASC";
-            let mut stmt = tx.prepare(sql).map_err(|e| {
-                AgentError::Io(format!("Failed to prepare rewind target query: {e}"))
-            })?;
+            let mut stmt = tx
+                .prepare(
+                    "SELECT id, content FROM messages
+                     WHERE session_id = ?1 AND role = 'user' AND active = 1
+                     ORDER BY id ASC",
+                )
+                .map_err(|e| {
+                    AgentError::Io(format!("Failed to prepare rewind target query: {e}"))
+                })?;
             let rows = stmt
                 .query_map(rusqlite::params![session_id], |row| {
                     Ok((row.get::<_, i64>(0)?, row.get::<_, Option<String>>(1)?))
