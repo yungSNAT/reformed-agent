@@ -29,9 +29,16 @@ fn assert_child_success(output: &Output) {
 }
 
 fn assert_auth_failure<T>(result: Result<T, AgentError>, expected_prefix: &str) -> String {
-    let AgentError::AuthFailed(message) = result.err().expect("AuthFailed") else {
-        unreachable!()
-    };
+    let err = result.err().expect("AuthFailed");
+    assert!(
+        matches!(err, AgentError::AuthFailed(_)),
+        "expected AuthFailed, got {err:?}"
+    );
+    let message = err
+        .to_string()
+        .strip_prefix("Authentication failed: ")
+        .expect("AuthFailed prefix")
+        .to_string();
     assert!(
         message.starts_with(expected_prefix),
         "expected {expected_prefix:?}, got {message:?}"

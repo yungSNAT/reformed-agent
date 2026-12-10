@@ -65,17 +65,25 @@ fn expect_err<T>(r: Result<T, AgentError>) -> AgentError {
 }
 
 fn auth_failed_msg(err: AgentError) -> String {
-    let AgentError::AuthFailed(m) = err else {
-        unreachable!()
-    };
-    m
+    assert!(
+        matches!(err, AgentError::AuthFailed(_)),
+        "expected AuthFailed, got {err:?}"
+    );
+    err.to_string()
+        .strip_prefix("Authentication failed: ")
+        .expect("AuthFailed prefix")
+        .to_string()
 }
 
 fn config_msg(err: AgentError) -> String {
-    let AgentError::Config(m) = err else {
-        unreachable!()
-    };
-    m
+    assert!(
+        matches!(err, AgentError::Config(_)),
+        "expected Config, got {err:?}"
+    );
+    err.to_string()
+        .strip_prefix("Configuration error: ")
+        .expect("Config prefix")
+        .to_string()
 }
 
 fn sample_tokens(refresh: Option<&str>) -> QwenCliTokens {

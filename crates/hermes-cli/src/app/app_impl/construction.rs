@@ -166,10 +166,7 @@ fn log_session_maintenance_result(error: Option<&str>, skipped: bool, pruned: u6
     if let Some(err) = error {
         tracing::debug!("sessions db auto-maintenance skipped: {}", err);
     } else if !skipped && pruned > 0 {
-        tracing::info!(
-            "sessions db auto-maintenance pruned {} session(s){}",
-            pruned,
-            if vacuumed { " + vacuum" } else { "" }
-        );
+        let suffix = if vacuumed { " + vacuum" } else { "" };
+        tracing::info!("sessions db auto-maintenance pruned {pruned} session(s){suffix}");
     }
 }

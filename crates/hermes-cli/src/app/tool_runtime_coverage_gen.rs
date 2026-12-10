@@ -228,15 +228,14 @@ fn cli_runtime_overrides_and_cron_bridge_cover_remaining_branches() {
     apply_cli_runtime_overrides(&mut cfg, &cli);
     assert_eq!(cfg.personality.as_deref(), Some("concise"));
 
-    // bridge_tool_registry_for_cron with pre-populated MCP_GATEWAY_TOOL override.
+    // bridge_tool_registry_for_cron with empty registry (no MCP gateway registered).
     let tools = ToolRegistry::new();
-    let mut overrides = hermes_tools::ToolOverrides::new();
-    if let Some(h) =
-        hermes_tools::mcp_gateway::scoped_mcp_gateway_handler(&tools, cron_mcp_gateway_scope(&cfg))
-    {
-        overrides.insert(hermes_tools::mcp_gateway::MCP_GATEWAY_TOOL.to_string(), h);
-    }
-    let _ = bridge_tool_registry_for_cron(&cfg, &tools, overrides);
+    assert!(hermes_tools::mcp_gateway::scoped_mcp_gateway_handler(
+        &tools,
+        cron_mcp_gateway_scope(&cfg),
+    )
+    .is_none());
+    let _ = bridge_tool_registry_for_cron(&cfg, &tools, hermes_tools::ToolOverrides::new());
 
     // Weak ToolRegistry dropped before cron run falls back to schemas_for_run.
     let provider = build_provider(&cfg, "openai:gpt-5.5");

@@ -144,6 +144,8 @@ fn contextlattice_topic_override_and_session_maintenance_helpers() {
     let cfg = GatewayConfig::default();
     let _ = resolve_session_maintenance_home(&cfg);
     log_session_maintenance_result(Some("locked"), false, 0, false);
+    log_session_maintenance_result(None, true, 0, false);
+    log_session_maintenance_result(None, false, 0, false);
     log_session_maintenance_result(None, false, 2, true);
     log_session_maintenance_result(None, false, 1, false);
 }

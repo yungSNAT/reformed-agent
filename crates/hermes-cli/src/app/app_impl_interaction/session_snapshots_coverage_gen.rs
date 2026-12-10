@@ -23,10 +23,12 @@ fn write_snapshot_fixture(dir: &Path, stem: &str) -> PathBuf {
 }
 
 fn io_message(error: AgentError) -> String {
-    let AgentError::Io(message) = error else {
-        unreachable!()
-    };
-    message
+    assert!(matches!(error, AgentError::Io(_)), "expected Io, got {error:?}");
+    error
+        .to_string()
+        .strip_prefix("I/O error: ")
+        .expect("Io prefix")
+        .to_string()
 }
 
 #[test]

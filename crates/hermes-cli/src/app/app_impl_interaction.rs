@@ -856,10 +856,7 @@ impl App {
                     }
                     break;
                 }
-                Err(AgentError::Interrupted { message }) => {
-                    self.handle_agent_interrupted_error(run_started_at, message);
-                    break;
-                }
+                Err(e) if self.handle_agent_interrupted_error(run_started_at, &e) => break,
                 Err(e) => {
                     Self::emit_lifecycle_event(
                         &self.stream_handle_shared,
@@ -945,7 +942,14 @@ impl App {
         Ok(())
     }
 
-    fn handle_agent_interrupted_error(&mut self, run_started_at: Instant, message: Option<String>) {
+    fn handle_agent_interrupted_error(
+        &mut self,
+        run_started_at: Instant,
+        err: &AgentError,
+    ) -> bool {
+        let AgentError::Interrupted { message } = err else {
+            return false;
+        };
         self.interrupt_controller.clear_interrupt();
         Self::emit_lifecycle_event(
             &self.stream_handle_shared,
@@ -957,12 +961,13 @@ impl App {
         if let Some(handle) = &self.stream_handle {
             handle.send_done();
         }
-        if let Some(redirect) = message {
+        if let Some(redirect) = message.as_deref() {
             tracing::info!("Agent interrupted with redirect: {}", redirect);
         } else {
             tracing::info!("Agent interrupted by user");
         }
         self.emit_ui_or_stdout("[Agent execution interrupted]");
+        true
     }
 }
 

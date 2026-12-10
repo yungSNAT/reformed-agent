@@ -160,15 +160,15 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
                         }
 
                         let input_before_key = state.input.clone();
-                        let should_quit = state.handle_key(key, &mut app);
+                        let should_quit = maybe_finish_tui_quit(
+                            state.handle_key(key, &mut app),
+                            &mut app,
+                            &mut state,
+                            &mut active_agent_task,
+                            "tui_quit",
+                        )
+                        .await;
                         if should_quit {
-                            finish_tui_quit(
-                                &mut app,
-                                &mut state,
-                                &mut active_agent_task,
-                                "tui_quit",
-                            )
-                            .await;
                             break 'main_loop;
                         }
                         let input_changed_by_key = state.input != input_before_key;
@@ -426,6 +426,19 @@ async fn finish_tui_quit(
         finalize_interrupted_tui_session(app, state, reason);
     }
     app.running = false;
+}
+
+async fn maybe_finish_tui_quit(
+    should_quit: bool,
+    app: &mut App,
+    state: &mut TuiState,
+    active_agent_task: &mut Option<JoinHandle<()>>,
+    reason: &str,
+) -> bool {
+    if should_quit {
+        finish_tui_quit(app, state, active_agent_task, reason).await;
+    }
+    should_quit
 }
 
 async fn dispatch_modal_action(

@@ -239,25 +239,20 @@ async fn specify_kanban_and_promote_cover_remaining_branches() {
     let mutate_path = path.clone();
     let server = std::thread::spawn(move || {
         use std::io::{Read, Write};
-        if let Ok((mut stream, _)) = listener.accept() {
-            let mut buf = [0u8; 2048];
-            let _ = stream.read(&mut buf);
-            if let Ok(lock) = KanbanStoreLock::open(mutate_path) {
-                if let Ok(mut s) = lock.load() {
-                    if let Some(t) = s.boards[0].tasks.first_mut() {
-                        t.title = "mutated mid-flight".to_string();
-                    }
-                    let _ = lock.save(&s);
-                }
-            }
-            let body =
-                r#"{"choices":[{"message":{"content":"{\"title\":\"Spec\",\"body\":\"Body\"}"}}]}"#;
-            let resp = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-                body.len()
-            );
-            let _ = stream.write_all(resp.as_bytes());
-        }
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut buf = [0u8; 2048];
+        let _ = stream.read(&mut buf);
+        let lock = KanbanStoreLock::open(mutate_path).unwrap();
+        let mut s = lock.load().unwrap();
+        s.boards[0].tasks[0].title = "mutated mid-flight".to_string();
+        lock.save(&s).unwrap();
+        let body =
+            r#"{"choices":[{"message":{"content":"{\"title\":\"Spec\",\"body\":\"Body\"}"}}]}"#;
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(resp.as_bytes()).unwrap();
     });
     let race_client = specifier_client(&settings(&format!("http://{addr}/v1"), "sk-test")).unwrap();
     let race_out = specify_board(path, Selection::Task(task.id), &race_client, None)

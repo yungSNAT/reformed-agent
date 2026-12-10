@@ -280,8 +280,9 @@ impl ToolHandler for KanbanTool {
         // Read before leaving this task: the mark does not follow spawn_blocking.
         let depth = hermes_core::traits::tool_call_delegate_depth();
         let (tool, ctx) = (self.tool, Arc::clone(&self.ctx));
-        let out = tokio::task::spawn_blocking(move || run(tool, &ctx, depth, &params)).await;
-        out.map_err(|e| ToolError::ExecutionFailed(format!("{} failed: {e}", tool.name())))?
+        tokio::task::spawn_blocking(move || run(tool, &ctx, depth, &params))
+            .await
+            .map_err(|e| ToolError::ExecutionFailed(format!("{} failed: {e}", tool.name())))?
     }
 
     fn schema(&self) -> ToolSchema {

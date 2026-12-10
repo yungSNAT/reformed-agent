@@ -680,9 +680,9 @@ fn finalize_openai_device_state(mut state: CodexAuthState) -> CodexAuthState {
 pub async fn login_openai_device_code(
     options: CodexDeviceCodeOptions,
 ) -> Result<CodexAuthState, AgentError> {
-    Ok(finalize_openai_device_state(
-        login_openai_codex_device_code(options).await?,
-    ))
+    login_openai_codex_device_code(options)
+        .await
+        .map(finalize_openai_device_state)
 }
 
 /// Human-readable line after a successful non-OAuth LLM login (API key stored in token store).

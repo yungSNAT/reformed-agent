@@ -507,12 +507,14 @@ fn tui_state_and_run_loop_helpers_cover_remaining_branches() {
     state.refresh_sticky_prompt(&app);
     assert!(state.sticky_prompt.is_empty());
 
-    // state.rs:879 — Tab in Command mode cycles completions.
+    // state.rs:879 — Tab in Command mode cycles completions (and no-ops when empty).
     state.mode = InputMode::Command;
     state.completions = vec!["/help".to_string(), "/model".to_string()];
     assert!(!state.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE), &mut app));
     assert_eq!(state.input, "/help");
     assert_eq!(state.cursor_position, 5);
+    state.completions.clear();
+    assert!(!state.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE), &mut app));
 
     // modal_runtime.rs:810 — activity event without message field.
     let no_msg = stream_chunk_event(None, serde_json::json!({"kind": "activity"}), None);
@@ -524,7 +526,9 @@ fn tui_state_and_run_loop_helpers_cover_remaining_branches() {
     rt.block_on(async {
         state.processing = true;
         let mut task = Some(tokio::spawn(std::future::pending::<()>()));
-        finish_tui_quit(&mut app, &mut state, &mut task, "tui_quit").await;
+        assert!(!maybe_finish_tui_quit(false, &mut app, &mut state, &mut task, "tui_quit").await);
+        assert!(app.running);
+        assert!(maybe_finish_tui_quit(true, &mut app, &mut state, &mut task, "tui_quit").await);
         assert!(!app.running);
         assert!(task.is_none());
 
@@ -533,6 +537,7 @@ fn tui_state_and_run_loop_helpers_cover_remaining_branches() {
             .unwrap();
         assert!(try_handle_tui_slash_command(&mut app, &mut state, "/timestamps status").await);
         assert!(!try_handle_tui_slash_command(&mut app, &mut state, "/model unknown-xyz").await);
+        assert!(!try_handle_tui_slash_command(&mut app, &mut state, "/model a b").await);
         assert!(!try_handle_tui_slash_command(&mut app, &mut state, "plain text").await);
     });
 

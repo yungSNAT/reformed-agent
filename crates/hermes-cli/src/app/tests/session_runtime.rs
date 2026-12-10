@@ -62,6 +62,7 @@ fn test_persist_session_snapshot_respects_app_state_root() {
 
 #[test]
 fn app_tracks_actual_usage_from_agent_results_and_resets() {
+    let _guard = env_test_lock();
     let mut app = build_minimal_test_app();
     let first = hermes_core::UsageStats {
         prompt_tokens: 10,
@@ -2587,6 +2588,8 @@ async fn test_app_interaction_remediation_quorum_and_lock_edge_branches() {
     assert!(summary.contains("unknown error"));
     app.force_model_rebuild_failure_for_test("openai:restore-fail");
     app.restore_model_after_quorum("openai:restore-fail");
+    app.current_model = "openai:restore-other".to_string();
+    app.restore_model_after_quorum("openai:gpt-5.5");
 
     // lock_or_warn with poisoned StdMutex.
     let poisoned = Arc::new(StdMutex::new(1u8));
@@ -2598,13 +2601,25 @@ async fn test_app_interaction_remediation_quorum_and_lock_edge_branches() {
     .join();
     assert!(lock_or_warn(&poisoned, "test").is_none());
 
-    // handle_agent_interrupted_error (both redirect + stream_handle, and None + stdout).
+    // handle_agent_interrupted_error (both redirect + stream_handle, None + stdout, and non-interrupted).
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     app.set_stream_handle(Some(StreamHandle::from(tx)));
-    app.handle_agent_interrupted_error(Instant::now(), Some("redirect".to_string()));
+    assert!(app.handle_agent_interrupted_error(
+        Instant::now(),
+        &AgentError::Interrupted {
+            message: Some("redirect".to_string()),
+        },
+    ));
     app.handle_command("/help").await.unwrap();
     app.set_stream_handle(None);
-    app.handle_agent_interrupted_error(Instant::now(), None);
+    assert!(app.handle_agent_interrupted_error(
+        Instant::now(),
+        &AgentError::Interrupted { message: None },
+    ));
+    assert!(!app.handle_agent_interrupted_error(
+        Instant::now(),
+        &AgentError::Config("not interrupted".to_string()),
+    ));
 
     // sessions.db as directory exercises DB error branches across reset/undo/switch/resume/save.
     std::fs::create_dir(tmp.path().join("sessions.db")).unwrap();
