@@ -20,8 +20,8 @@
                 return Ok(());
             }
 
-            let content = std::fs::read_to_string(&skill_md)
-                .map_err(|e| hermes_core::AgentError::Io(format!("Read error: {}", e)))?;
+            let io_err = |e: std::io::Error| hermes_core::AgentError::Io(e.to_string());
+            let content = std::fs::read_to_string(&skill_md).map_err(io_err)?;
             let (frontmatter, _body) =
                 hermes_tools::tools::skill_utils::parse_frontmatter(&content);
 
@@ -73,10 +73,8 @@
                 let mut tar_builder = tar::Builder::new(enc);
                 tar_builder
                     .append_dir_all(&skill_name, &skill_path)
-                    .map_err(|e| hermes_core::AgentError::Io(format!("Tar error: {}", e)))?;
-                tar_builder
-                    .finish()
-                    .map_err(|e| hermes_core::AgentError::Io(format!("Tar finish error: {}", e)))?;
+                    .map_err(io_err)?;
+                tar_builder.finish().map_err(io_err)?;
             }
             println!("  ✓ Packaged {} bytes", tar_buf.len());
 
@@ -88,7 +86,7 @@
                 return Ok(());
             }
             let hub_token = std::fs::read_to_string(&token_path)
-                .map_err(|e| hermes_core::AgentError::Io(format!("Token read error: {}", e)))?
+                .map_err(io_err)?
                 .trim()
                 .to_string();
 

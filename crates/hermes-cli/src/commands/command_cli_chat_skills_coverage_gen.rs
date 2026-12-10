@@ -97,8 +97,14 @@ fn query_file_accepts_the_size_limit_and_refuses_one_byte_more() {
     let stdin = std::path::Path::new("-");
     let at_limit = vec![b'a'; MAX_QUERY_FILE_BYTES];
     std::fs::write(&file, &at_limit).unwrap();
-    assert_eq!(read_chat_query_file(&file, FailingReader).unwrap().len(), MAX_QUERY_FILE_BYTES);
-    assert_eq!(read_chat_query_file(stdin, &at_limit[..]).unwrap().len(), MAX_QUERY_FILE_BYTES);
+    assert_eq!(
+        read_chat_query_file(&file, FailingReader).unwrap().len(),
+        MAX_QUERY_FILE_BYTES
+    );
+    assert_eq!(
+        read_chat_query_file(stdin, &at_limit[..]).unwrap().len(),
+        MAX_QUERY_FILE_BYTES
+    );
     let over = vec![b'a'; MAX_QUERY_FILE_BYTES + 1];
     std::fs::write(&file, &over).unwrap();
     for source in [file.as_path(), stdin] {
@@ -117,8 +123,14 @@ fn stdin_prompt_hint_is_printed_only_for_a_terminal() {
     assert!(out.is_empty());
     announce_stdin_prompt(true, &mut out);
     let line = String::from_utf8(out).unwrap();
-    assert!(line.starts_with("Reading the prompt from standard input"), "{line}");
-    assert!(line.contains(if cfg!(windows) { "Ctrl-Z" } else { "Ctrl-D" }), "{line}");
+    assert!(
+        line.starts_with("Reading the prompt from standard input"),
+        "{line}"
+    );
+    assert!(
+        line.contains(if cfg!(windows) { "Ctrl-Z" } else { "Ctrl-D" }),
+        "{line}"
+    );
     assert_eq!(line.lines().count(), 1);
 }
 
@@ -280,8 +292,12 @@ async fn cli_skill_config_persists_values_and_reports_write_errors() {
     config(Some("fixture"), Some("query")).await.unwrap();
     assert!(!path.exists());
 
-    config(Some("fixture"), Some("source=field-notes")).await.unwrap();
-    config(Some("fixture"), Some("query=bird=heron")).await.unwrap();
+    config(Some("fixture"), Some("source=field-notes"))
+        .await
+        .unwrap();
+    config(Some("fixture"), Some("query=bird=heron"))
+        .await
+        .unwrap();
     let original = std::fs::read(&path).unwrap();
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&original).unwrap(),
@@ -296,7 +312,9 @@ async fn cli_skill_config_persists_values_and_reports_write_errors() {
     std::fs::create_dir_all(&blocked).unwrap();
     let error = config(Some("blocked"), None).await.unwrap_err();
     assert!(matches!(error, hermes_core::AgentError::Io(_)));
-    let error = config(Some("blocked"), Some("query=bird")).await.unwrap_err();
+    let error = config(Some("blocked"), Some("query=bird"))
+        .await
+        .unwrap_err();
     assert!(matches!(error, hermes_core::AgentError::Io(_)));
     assert!(blocked.is_dir());
 }

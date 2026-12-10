@@ -53,10 +53,10 @@ fn isolated_home(
 
     let output = command.output().expect("run isolated session-ops test");
     let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         output.status.success() && stdout.contains("1 passed"),
-        "isolated test {test_name} did not pass:\n{stdout}\n{}",
-        String::from_utf8_lossy(&output.stderr)
+        "isolated test {test_name} did not pass:\n{stdout}\n{stderr}"
     );
 
     let (_, after_start) = stdout
@@ -278,9 +278,7 @@ async fn integrations_usage_and_snapshot_error_need_no_network() {
     handled(handle_integrations_command(&mut app, &["invalid"]).await);
 
     let logs = home.join("logs");
-    if logs.is_dir() {
-        fs::remove_dir_all(&logs).expect("remove isolated logs directory");
-    }
+    let _ = fs::remove_dir_all(&logs);
     fs::write(&logs, "not a directory").expect("block snapshot parent creation");
     let result = handle_integrations_command(&mut app, &["snapshot"]).await;
     assert!(matches!(
@@ -296,6 +294,11 @@ async fn integrations_usage_and_snapshot_error_need_no_network() {
 
 #[tokio::test]
 async fn clear_queue_only_removes_recognized_json_status_files() {
+    if std::env::var_os("HERMES_TEST_HOLD_PID").is_some() {
+        let mut buf = [0u8; 1];
+        let _ = std::io::Read::read(&mut std::io::stdin(), &mut buf);
+        return;
+    }
     if run_isolated("clear_queue_only_removes_recognized_json_status_files") {
         return;
     }
@@ -308,7 +311,7 @@ async fn clear_queue_only_removes_recognized_json_status_files() {
                 output,
                 &[
                     "Cleared 0 queued/background status file(s).",
-                    "Cleared 5 queued/background status file(s).",
+                    "Cleared 6 queued/background status file(s).",
                 ]
             );
         },
@@ -320,14 +323,26 @@ async fn clear_queue_only_removes_recognized_json_status_files() {
 
     let jobs = home.join("background_jobs");
     fs::create_dir_all(&jobs).expect("create jobs directory");
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let test_name = format!("{module}::clear_queue_only_removes_recognized_json_status_files");
+    let mut child = std::process::Command::new(std::env::current_exe().expect("test binary")) // nosemgrep: rust.lang.security.current-exe.current-exe
+        .args([&test_name, "--exact", "--test-threads=1"])
+        .env("HERMES_TEST_HOLD_PID", "1")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn live child process");
+    let live_job = format!(r#"{{"status":"running","pid":{}}}"#, child.id());
     let removable = [
-        ("queued.json", r#"{"status":"queued"}"#),
-        ("running.json", r#"{"status":"running"}"#),
-        ("failed.json", r#"{"status":"failed"}"#),
-        ("completed.json", r#"{"status":"completed"}"#),
+        ("queued.json", r#"{"status":"queued"}"#.to_string()),
+        ("running.json", r#"{"status":"running"}"#.to_string()),
+        ("live.json", live_job),
+        ("failed.json", r#"{"status":"failed"}"#.to_string()),
+        ("completed.json", r#"{"status":"completed"}"#.to_string()),
         (
             "out-of-range.json",
-            r#"{"status":"running","pid":18446744073709551615}"#,
+            r#"{"status":"running","pid":18446744073709551615}"#.to_string(),
         ),
     ];
     let retained = [
@@ -336,12 +351,17 @@ async fn clear_queue_only_removes_recognized_json_status_files() {
         ("malformed.json", "{"),
         ("not-an-object.json", r#"["queued"]"#),
     ];
-    for (name, content) in removable.into_iter().chain(retained) {
+    for (name, content) in &removable {
+        fs::write(jobs.join(name), content).expect("write job fixture");
+    }
+    for (name, content) in retained {
         fs::write(jobs.join(name), content).expect("write job fixture");
     }
 
     handled(handle_clear_queue_command(&mut app));
-    for (name, _) in removable {
+    let _ = child.kill();
+    let _ = child.wait();
+    for (name, _) in &removable {
         assert!(!jobs.join(name).exists(), "{name} was not cleared");
     }
     for (name, content) in retained {

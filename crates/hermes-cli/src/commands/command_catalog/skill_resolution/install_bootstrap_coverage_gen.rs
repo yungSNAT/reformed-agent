@@ -797,11 +797,104 @@ fn run_isolated_with_stdin(test: &str, stdin: std::process::Stdio) -> bool {
         .stdin(stdin)
         .output()
         .expect("run the isolated test");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
-        "isolated test {name} failed:\n{}\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
+        out.status.success() && stdout.contains("1 passed"),
+        "isolated test {name} failed:\n{stdout}\n{stderr}"
     );
     true
+}
+
+#[test]
+fn install_bootstrap_remaining_branches_and_prompt_io_error() {
+    if run_isolated("install_bootstrap_remaining_branches_and_prompt_io_error") {
+        return;
+    }
+
+    // prompt_bootstrap_yes_no_from I/O error returns default
+    struct FailBufRead;
+    impl std::io::Read for FailBufRead {
+        fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("broken stdin"))
+        }
+    }
+    impl std::io::BufRead for FailBufRead {
+        fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+            Err(std::io::Error::other("broken stdin"))
+        }
+        fn consume(&mut self, _amt: usize) {}
+    }
+    assert!(prompt_bootstrap_yes_no_from(&mut FailBufRead, "p", true));
+    assert!(!prompt_bootstrap_yes_no_from(&mut FailBufRead, "p", false));
+
+    // Blank script value in object + non-.sh/.py relative script executable
+    let mut cmds = Vec::new();
+    collect_bootstrap_commands_from_value(&serde_json::json!({"script": "   "}), &mut cmds);
+    assert!(cmds.is_empty());
+    let parsed = parse_bootstrap_command("scripts/run-tool --flag").unwrap();
+    assert_eq!(parsed.executable, "scripts/run-tool");
+
+    // Denied approval policy command + forced confirmation branch
+    let tmp = tempfile::tempdir().unwrap();
+    let _guard = EnvGuard::new();
+    set_env("HERMES_SKILL_BOOTSTRAP_FORCE", Some("1"));
+    let denied_files = vec![(
+        "SKILL.md".to_string(),
+        skill_md("bootstrap: \"bash -c 'rm -rf /'\"\n"),
+    )];
+    block_on(maybe_run_skill_bootstrap("demo", tmp.path(), &denied_files)).unwrap();
+
+    // Command requiring confirmation with force_yes=true (executes and fails cleanly on missing script or succeeds with true)
+    let forced_files = vec![(
+        "SKILL.md".to_string(),
+        skill_md("bootstrap: \"npm --version\"\n"),
+    )];
+    let _ = block_on(maybe_run_skill_bootstrap("demo", tmp.path(), &forced_files));
+
+    // fetch_registry_install_source and github 2-segment fallback against closed local proxy
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy_url = format!("http://{}", listener.local_addr().unwrap());
+    drop(listener);
+    let client = reqwest::Client::builder()
+        .proxy(reqwest::Proxy::all(&proxy_url).unwrap())
+        .build()
+        .unwrap();
+    let two_seg_github: SkillHubInstalledEntry = serde_json::from_value(serde_json::json!({
+        "name": "demo",
+        "source": "github",
+        "identifier": "owner/repo",
+        "trust_level": "builtin",
+        "scan_verdict": "clean",
+        "content_hash": "sha256:fixture",
+        "install_path": "demo",
+        "installed_at": "2025-01-01T00:00:00Z",
+        "updated_at": "2025-01-01T00:00:00Z"
+    }))
+    .unwrap();
+    assert!(block_on(fetch_bundle_for_lock_entry(&client, &two_seg_github, &[])).is_err());
+    assert!(block_on(fetch_registry_install_source(
+        &client,
+        RegistryInstallSource::GitRepo(ResolvedSkillSource {
+            repo: "owner/repo".to_string(),
+            branch: String::new(),
+            skill_dir: "skills/demo".to_string(),
+        }),
+    ))
+    .is_err());
+    assert!(block_on(fetch_registry_install_source(
+        &client,
+        RegistryInstallSource::LobeRegistry {
+            slug: "demo".to_string(),
+        },
+    ))
+    .is_err());
+    assert!(block_on(fetch_registry_install_source(
+        &client,
+        RegistryInstallSource::ClawRegistry {
+            slug: "demo".to_string(),
+            version: Some("1.0.0".to_string()),
+        },
+    ))
+    .is_err());
 }

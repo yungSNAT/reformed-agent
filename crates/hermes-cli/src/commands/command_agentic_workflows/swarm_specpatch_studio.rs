@@ -32,11 +32,7 @@ async fn handle_swarm_command(app: &mut App, args: &[&str]) -> Result<CommandRes
                 "quorum_policy=enabled:{} voters:{} models:{} armed_once:{}",
                 policy.enabled,
                 policy.voters,
-                if policy.models.is_empty() {
-                    "(current model)".to_string()
-                } else {
-                    policy.models.join(", ")
-                },
+                join_or(&policy.models, "(current model)"),
                 app.quorum_armed_once
             );
             let _ = writeln!(out, "latest_artifact={}", artifact_path);
@@ -316,9 +312,7 @@ fn normalize_repo_relative_path(repo_root: &Path, raw: &str) -> Option<String> {
 }
 
 fn extract_marker_paths(text: &str) -> Vec<String> {
-    let Ok(re) = Regex::new(r"(?:path|file)=([^\s\],;]+)") else {
-        return Vec::new();
-    };
+    let re = Regex::new(r"(?:path|file)=([^\s\],;]+)").expect("valid marker path regex");
     re.captures_iter(text)
         .filter_map(|caps| caps.get(1).map(|m| m.as_str().to_string()))
         .collect()
@@ -446,15 +440,12 @@ fn read_replay_export_rows(path: &Path) -> Result<Vec<serde_json::Value>, AgentE
 }
 
 async fn handle_studio_command(app: &mut App, args: &[&str]) -> Result<CommandResult, AgentError> {
-    if args.is_empty() {
-        emit_command_output(
-            app,
-            "Usage: /studio replay [status|verify [path]|diff <export_a.json> <export_b.json>]",
-        );
-        return Ok(CommandResult::Handled);
-    }
-    let section = args[0].trim().to_ascii_lowercase();
-    if section != "replay" {
+    if args
+        .first()
+        .map(|v| v.trim().to_ascii_lowercase())
+        .as_deref()
+        != Some("replay")
+    {
         emit_command_output(
             app,
             "Usage: /studio replay [status|verify [path]|diff <export_a.json> <export_b.json>]",
