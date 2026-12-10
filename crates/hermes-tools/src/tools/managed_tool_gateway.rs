@@ -303,13 +303,12 @@ mod tests {
         let port = listener.local_addr().expect("addr").port();
         let server = tokio::spawn(async move {
             use tokio::io::{AsyncReadExt, AsyncWriteExt};
-            if let Ok((mut sock, _)) = listener.accept().await {
-                let mut buf = [0u8; 512];
-                let _ = sock.read(&mut buf).await;
-                let _ = sock
-                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nhi")
-                    .await;
-            }
+            let (mut sock, _) = listener.accept().await.expect("accept");
+            let mut buf = [0u8; 512];
+            let _ = sock.read(&mut buf).await;
+            let _ = sock
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nhi")
+                .await;
         });
         std::env::set_var(GATEWAY_URL_ENV, format!("http://127.0.0.1:{port}"));
         let body_err = h.execute(json!({"tool": "ping"})).await.unwrap_err();

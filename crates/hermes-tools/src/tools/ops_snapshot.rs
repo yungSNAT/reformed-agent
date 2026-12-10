@@ -474,10 +474,13 @@ mod tests {
         .expect("write learning");
         let qos = qos_snapshot();
         assert_eq!(qos["route_learning"]["entries"], 2);
-        match prev_home {
+        let restore_home = |val: Option<&std::ffi::OsStr>| match val {
             Some(v) => std::env::set_var("HERMES_HOME", v),
             None => std::env::remove_var("HERMES_HOME"),
-        }
+        };
+        restore_home(Some(temp.path().as_os_str()));
+        restore_home(None);
+        restore_home(prev_home.as_deref());
 
         const TRUTHY_KEY: &str = "HERMES_OPS_SNAPSHOT_TEST_TRUTHY";
         std::env::set_var(TRUTHY_KEY, "TRUE");

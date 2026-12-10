@@ -1618,10 +1618,19 @@ mod tests {
                 .to_string();
             assert!(err.contains("blank invalid"), "{err}");
         }
-        // Trigger drop_backend panic handling with a fresh sole Arc.
-        drop_backend(Some(std::sync::Arc::new(PanicDropBackend(
-            MockBrowserBackend::default(),
-        ))))
-        .await;
+        // Trigger drop_backend panic handling with a fresh sole Arc after exercising its trait impl.
+        let panic_backend = std::sync::Arc::new(PanicDropBackend(MockBrowserBackend::default()));
+        let _ = panic_backend.navigate("https://example.com").await;
+        assert!(panic_backend.blank_page().await.is_err());
+        let _ = panic_backend.snapshot().await;
+        let _ = panic_backend.click("a").await;
+        let _ = panic_backend.r#type("a", "b").await;
+        let _ = panic_backend.scroll("down", None).await;
+        let _ = panic_backend.go_back().await;
+        let _ = panic_backend.press("Enter").await;
+        let _ = panic_backend.get_images(None).await;
+        let _ = panic_backend.screenshot().await;
+        let _ = panic_backend.console("read").await;
+        drop_backend(Some(panic_backend)).await;
     }
 }
