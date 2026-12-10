@@ -243,7 +243,9 @@ fn persist_catalog_cache_record<R: serde::Serialize, S: serde::Serialize>(
     if let Some(parent) = cache_path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    write_by_rename(cache_path, &payload_bytes) && write_by_rename(sig_path, &sig_bytes)
+    let payload_ok = write_by_rename(cache_path, &payload_bytes);
+    let sig_ok = write_by_rename(sig_path, &sig_bytes);
+    payload_ok && sig_ok
 }
 
 /// Writes `bytes` to a new, randomly named owner-only file beside `path`,

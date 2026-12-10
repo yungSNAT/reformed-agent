@@ -246,6 +246,7 @@ async fn specify_kanban_and_promote_cover_remaining_branches() {
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let server_stop = std::sync::Arc::clone(&stop);
     let mutate_path = path.clone();
+    let (server_done_tx, server_done_rx) = std::sync::mpsc::channel();
     let server = std::thread::spawn(move || {
         use std::io::{Read, Write};
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -272,6 +273,7 @@ async fn specify_kanban_and_promote_cover_remaining_branches() {
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
+        let _ = server_done_tx.send(());
     });
     let race_client = specifier_client(&settings(&format!("http://{addr}/v1"), "sk-test")).unwrap();
     let race_result = tokio::time::timeout(
@@ -280,6 +282,12 @@ async fn specify_kanban_and_promote_cover_remaining_branches() {
     )
     .await;
     stop.store(true, std::sync::atomic::Ordering::Release);
+    assert!(
+        server_done_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .is_ok(),
+        "specify mock server thread did not exit within 2s"
+    );
     let _ = server.join();
     let race_out = race_result.expect("specify_board timed out").unwrap();
     assert!(
