@@ -1,5 +1,7 @@
 use super::*;
-use crate::client::{extract_mcp_error_message, is_mcp_server_config_suspicious};
+use crate::client::{
+    extract_mcp_error_message, is_mcp_server_config_suspicious, write_mcp_image_cache_file,
+};
 
 fn shell(script: &str) -> McpServerConfig {
     McpServerConfig::stdio("/bin/sh", vec!["-c".to_string(), script.to_string()])
@@ -92,16 +94,13 @@ fn client_helpers_cover_error_type_timeout_hint_and_sampling_fallbacks() {
     assert_eq!(McpClient::sampling_block_text(&json!({"content": 42})), "");
 }
 
-#[cfg(unix)]
 #[test]
-fn cache_mcp_image_block_returns_none_when_directory_is_read_only() {
+fn cache_mcp_image_block_returns_none_when_cache_target_is_unwritable() {
     use base64::Engine as _;
-    use std::os::unix::fs::PermissionsExt;
 
     let dir = TempDir::new().unwrap();
-    let ro = dir.path().join("readonly");
-    std::fs::create_dir(&ro).unwrap();
-    std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let blocker = dir.path().join("not-a-dir");
+    std::fs::write(&blocker, b"file").unwrap();
 
     let png = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0];
     let item = json!({
@@ -109,9 +108,16 @@ fn cache_mcp_image_block_returns_none_when_directory_is_read_only() {
         "mimeType": "image/png",
         "data": base64::engine::general_purpose::STANDARD.encode(png),
     });
-    let cached = cache_mcp_image_block(&item, &ro);
-    std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755)).unwrap();
-    assert!(cached.is_none());
+    assert!(cache_mcp_image_block(&item, &blocker).is_none());
+    assert!(write_mcp_image_cache_file(dir.path(), &png).is_none());
+}
+
+struct TestImageCacheDirGuard;
+
+impl Drop for TestImageCacheDirGuard {
+    fn drop(&mut self) {
+        crate::client::TEST_IMAGE_CACHE_DIR.with(|cell| *cell.borrow_mut() = None);
+    }
 }
 
 #[tokio::test]
@@ -123,6 +129,9 @@ async fn create_transport_rejects_suspicious_stdio_and_call_tool_caches_image() 
         suspicious.create_transport().await,
         Err(McpError::Config(_))
     ));
+
+    assert!(crate::client::mcp_image_cache_dir()
+        .ends_with(std::path::Path::new("cache").join("images")));
 
     let png = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0];
     let mut transport = no_tools_server();
@@ -137,6 +146,10 @@ async fn create_transport_rejects_suspicious_stdio_and_call_tool_caches_image() 
             }]
         }
     }));
+    let cache_dir = TempDir::new().unwrap();
+    crate::client::TEST_IMAGE_CACHE_DIR
+        .with(|cell| *cell.borrow_mut() = Some(cache_dir.path().to_path_buf()));
+    let _cache_guard = TestImageCacheDirGuard;
     let mut client = McpClient::new(McpServerConfig::http("http://127.0.0.1:9/mcp"));
     client
         .finish_connect_with_transport(Box::new(transport))
@@ -145,8 +158,8 @@ async fn create_transport_rejects_suspicious_stdio_and_call_tool_caches_image() 
     let result = client.call_tool("snap", json!({})).await.unwrap();
     let media = result.as_str().expect("media tag");
     let path = media.strip_prefix("MEDIA:").expect("MEDIA prefix");
+    assert!(std::path::Path::new(path).starts_with(cache_dir.path()));
     assert!(std::path::Path::new(path).exists());
-    let _ = std::fs::remove_file(path);
 }
 
 struct CloseFailTransport {
@@ -169,25 +182,30 @@ impl McpTransport for CloseFailTransport {
     }
 }
 
+struct AbortOnDrop(tokio::task::AbortHandle);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 async fn spawn_loopback_http_mcp_stub(
     sessions: usize,
     reconnected: Option<Arc<tokio::sync::Notify>>,
 ) -> (String, tokio::task::JoinHandle<()>) {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::AsyncWriteExt;
     let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/mcp", server.local_addr().unwrap());
     let handle = tokio::spawn(async move {
         for _ in 0..sessions {
             for step in 0..4 {
                 let (mut stream, _) = server.accept().await.unwrap();
-                let mut buf = vec![0u8; 4096];
-                let n = stream.read(&mut buf).await.unwrap();
-                let req = String::from_utf8_lossy(&buf[..n]);
-                let body = req.split_once("\r\n\r\n").map_or("", |(_, b)| b);
+                let (_, body) = crate::transport::tests::read_request(&mut stream).await;
                 let (status, payload) = match step {
                     0 => ("405 Method Not Allowed", String::new()),
                     1 => {
-                        let v: serde_json::Value = serde_json::from_str(body).unwrap();
+                        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
                         (
                             "200 OK",
                             json!({
@@ -204,7 +222,7 @@ async fn spawn_loopback_http_mcp_stub(
                     }
                     2 => ("202 Accepted", String::new()),
                     _ => {
-                        let v: serde_json::Value = serde_json::from_str(body).unwrap();
+                        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
                         (
                             "200 OK",
                             json!({
@@ -283,18 +301,24 @@ async fn manager_connect_deduplicates_tools_replaces_clients_and_wires_sampling(
 
     // Replace the close-failing client (Ok(Err(_)) in close_replaced).
     let (url, stub) = spawn_loopback_http_mcp_stub(1, None).await;
+    let _stub_guard = AbortOnDrop(stub.abort_handle());
     manager
         .connect("dup", McpServerConfig::http(&url))
         .await
         .unwrap();
-    stub.await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), stub)
+        .await
+        .expect("loopback stub exit")
+        .unwrap();
     manager.disconnect("dup").await.unwrap();
 }
 
 #[tokio::test]
 async fn keepalive_reconnect_succeeds_and_shutdown_exits_loop() {
+    let timeout = std::time::Duration::from_secs(5);
     let reconnected = Arc::new(tokio::sync::Notify::new());
     let (url, stub) = spawn_loopback_http_mcp_stub(2, Some(Arc::clone(&reconnected))).await;
+    let _stub_guard = AbortOnDrop(stub.abort_handle());
 
     // Also cover reconnect_after_keepalive_failure when transport is None.
     let mut standalone = McpClient::new(McpServerConfig::http(&url));
@@ -302,7 +326,9 @@ async fn keepalive_reconnect_succeeds_and_shutdown_exits_loop() {
         .reconnect_after_keepalive_failure()
         .await
         .unwrap();
-    reconnected.notified().await;
+    tokio::time::timeout(timeout, reconnected.notified())
+        .await
+        .expect("standalone reconnect notification");
     assert!(standalone.is_connected());
 
     // Now test spawn_keepalive_task with a failing probe that succeeds on reconnect,
@@ -316,17 +342,39 @@ async fn keepalive_reconnect_succeeds_and_shutdown_exits_loop() {
         .connect_with_transport_for_test("ka", config, Box::new(no_tools_server()))
         .await
         .unwrap();
+    let _keepalive_guard = AbortOnDrop(
+        manager.clients["ka"]
+            .keepalive_task
+            .as_ref()
+            .unwrap()
+            .abort_handle(),
+    );
 
+    tokio::task::yield_now().await;
     tokio::time::advance(interval + std::time::Duration::from_millis(1)).await;
     tokio::time::resume();
-    reconnected.notified().await;
+    tokio::time::timeout(timeout, reconnected.notified())
+        .await
+        .expect("keepalive reconnect notification");
 
     let managed = manager.clients.get_mut("ka").unwrap();
     managed.keepalive_shutdown.store(true, Ordering::SeqCst);
+    drop(
+        tokio::time::timeout(timeout, managed.client.lock())
+            .await
+            .expect("keepalive released client lock"),
+    );
     let task = managed.keepalive_task.take().unwrap();
-    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     tokio::time::pause();
+    tokio::task::yield_now().await;
     tokio::time::advance(interval + std::time::Duration::from_millis(1)).await;
-    task.await.unwrap();
-    stub.await.unwrap();
+    tokio::time::resume();
+    tokio::time::timeout(timeout, task)
+        .await
+        .expect("keepalive task exit")
+        .unwrap();
+    tokio::time::timeout(timeout, stub)
+        .await
+        .expect("loopback stub exit")
+        .unwrap();
 }

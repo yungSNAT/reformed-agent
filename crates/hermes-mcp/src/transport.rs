@@ -3122,7 +3122,7 @@ pub(super) mod tests {
 
     /// Reads one HTTP request, body included: its head, lower-cased, and its
     /// body.
-    async fn read_request(stream: &mut tokio::net::TcpStream) -> (String, String) {
+    pub(crate) async fn read_request(stream: &mut tokio::net::TcpStream) -> (String, String) {
         use tokio::io::AsyncReadExt;
         let mut bytes = Vec::new();
         let mut buf = vec![0; 8192];

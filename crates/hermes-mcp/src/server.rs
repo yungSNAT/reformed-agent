@@ -1028,17 +1028,27 @@ mod tests {
             });
         }
 
+        let deadline = std::time::Duration::from_secs(5);
         let http_task = tokio::spawn(async move {
             for response in [
                 "HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\nshort",
                 "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
             ] {
-                let (socket, _) = listener.accept().await.unwrap();
+                let (socket, _) = tokio::time::timeout(deadline, listener.accept())
+                    .await
+                    .expect("http accept timeout")
+                    .unwrap();
                 let mut socket = BufReader::new(socket);
                 let mut line = String::new();
-                while line != "\r\n" {
+                loop {
                     line.clear();
-                    let _ = socket.read_line(&mut line).await.unwrap();
+                    let read = tokio::time::timeout(deadline, socket.read_line(&mut line))
+                        .await
+                        .expect("http header timeout")
+                        .unwrap_or(0);
+                    if read == 0 || line == "\r\n" {
+                        break;
+                    }
                 }
                 socket
                     .get_mut()
@@ -1081,6 +1091,9 @@ mod tests {
         assert_eq!(replies.len(), 2);
         assert_eq!(replies[0]["error"]["code"], 503);
         assert_eq!(replies[1]["error"]["code"], -32603);
-        http_task.await.unwrap();
+        tokio::time::timeout(deadline, http_task)
+            .await
+            .expect("http fixture timeout")
+            .unwrap();
     }
 }

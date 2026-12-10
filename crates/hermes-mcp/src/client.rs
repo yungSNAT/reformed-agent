@@ -637,7 +637,17 @@ fn is_stale_transport_error(err: &McpError) -> bool {
         .any(|marker| lower.contains(marker))
 }
 
+#[cfg(test)]
+thread_local! {
+    static TEST_IMAGE_CACHE_DIR: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 fn mcp_image_cache_dir() -> PathBuf {
+    #[cfg(test)]
+    if let Some(dir) = TEST_IMAGE_CACHE_DIR.with(|cell| cell.borrow().clone()) {
+        return dir;
+    }
     hermes_config::hermes_home().join("cache").join("images")
 }
 
@@ -709,7 +719,11 @@ fn cache_mcp_image_block(item: &Value, cache_dir: &Path) -> Option<String> {
     let ext = mcp_image_extension_for_mime_type(mime_type);
     let file_name = format!("mcp-image-{}-{}{}", std::process::id(), ts, ext);
     let file_path = cache_dir.join(file_name);
-    if let Err(e) = std::fs::write(&file_path, &bytes) {
+    write_mcp_image_cache_file(&file_path, &bytes)
+}
+
+fn write_mcp_image_cache_file(file_path: &Path, bytes: &[u8]) -> Option<String> {
+    if let Err(e) = std::fs::write(file_path, bytes) {
         let path = file_path.display();
         warn!("MCP image cache write failed ({path}): {e}");
         return None;
