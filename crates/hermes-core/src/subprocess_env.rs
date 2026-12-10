@@ -644,6 +644,82 @@ mod tests {
         assert!(!env.contains_key("HERMES_SUBPROCESS_ENV_PASSTHROUGH"));
     }
 
+    fn run_in_child_env(test_name: &str, child_flag: &str, envs: &[(&str, &std::ffi::OsStr)]) {
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--exact", test_name, "--nocapture"])
+            .env(child_flag, "1");
+        for (k, v) in envs {
+            cmd.env(k, v);
+        }
+        if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
+            cmd.env(
+                "LLVM_PROFILE_FILE",
+                std::env::current_dir().unwrap().join(profile),
+            );
+        }
+        let output =
+            crate::git::output_within_timeout(&mut cmd, std::time::Duration::from_secs(15))
+                .expect("child test timed out");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let passed = output.status.success() && stdout.contains("1 passed");
+        assert!(
+            passed,
+            "child test {test_name} failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+    }
+
+    #[test]
+    fn passthrough_always_skips_kanban_env_keys() {
+        const CHILD_FLAG: &str = "HERMES_SUBPROCESS_ENV_KANBAN_CHILD";
+        if std::env::var_os(CHILD_FLAG).is_none() {
+            let qualified = concat!(module_path!(), "::passthrough_always_skips_kanban_env_keys");
+            let (_, test_name) = qualified.split_once("::").unwrap();
+            run_in_child_env(
+                test_name,
+                CHILD_FLAG,
+                &[(
+                    "HERMES_KANBAN_TASK",
+                    std::ffi::OsStr::new("dummy-kanban-secret"),
+                )],
+            );
+            return;
+        }
+        assert_eq!(
+            std::env::var("HERMES_KANBAN_TASK").as_deref(),
+            Ok("dummy-kanban-secret")
+        );
+        let mut passthrough = BTreeSet::new();
+        passthrough.insert("HERMES_KANBAN_TASK".to_string());
+        let env = hermes_subprocess_env_with_passthrough(&passthrough);
+        assert!(!env.contains_key("HERMES_KANBAN_TASK"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn passthrough_skips_non_utf8_environment_entries() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+
+        const CHILD_FLAG: &str = "HERMES_SUBPROCESS_ENV_NON_UTF8_CHILD";
+        if std::env::var_os(CHILD_FLAG).is_none() {
+            let qualified = concat!(
+                module_path!(),
+                "::passthrough_skips_non_utf8_environment_entries"
+            );
+            let (_, test_name) = qualified.split_once("::").unwrap();
+            let raw = OsString::from_vec(vec![0xff, 0xfe]);
+            run_in_child_env(
+                test_name,
+                CHILD_FLAG,
+                &[("_HERMES_FORCE_CUSTOM_VAR", raw.as_os_str())],
+            );
+            return;
+        }
+        let env = hermes_subprocess_env_with_passthrough(&BTreeSet::new());
+        assert!(!env.contains_key("CUSTOM_VAR"));
+    }
+
     #[cfg(unix)]
     #[test]
     fn path_keeps_its_entries_and_gains_the_sane_ones() {
