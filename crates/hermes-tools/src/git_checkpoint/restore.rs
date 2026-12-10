@@ -6,6 +6,7 @@
 //! without running `git reset`, `git checkout`, or `git restore`, leaving the
 //! user's `HEAD` and real staging index completely untouched.
 
+use std::collections::BTreeSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -446,10 +447,40 @@ pub fn rollback_pending_checkpoint(
         deadline,
     )?;
 
-    let mut plan: Vec<(String, Option<TreeBlob>, Option<TreeBlob>)> = Vec::new();
+    if paths.len() > limits.max_files {
+        return Err(CheckpointError::BudgetExceeded {
+            detail: format!(
+                "{} rollback paths exceeds max_files {}",
+                paths.len(),
+                limits.max_files
+            ),
+        });
+    }
+    let mut seen = BTreeSet::new();
+    let mut safe_paths = Vec::with_capacity(paths.len());
     for raw in paths {
-        check_deadline(deadline)?;
         let rel = validate_rel_path_excluding(&info.top, raw, &excluded)?;
+        if seen.insert(rel.clone()) {
+            safe_paths.push(rel);
+        }
+    }
+
+    let mut check_trees: Vec<&str> = vec![backup_tree.as_str(), target_tree.as_str()];
+    if let Some(ref head) = info.head_oid {
+        check_trees.push(head.as_str());
+    }
+    reject_submodules(
+        &info.top,
+        hooks_dir.path(),
+        &check_trees,
+        &safe_paths,
+        deadline,
+    )?;
+
+    let mut plan: Vec<(String, Option<TreeBlob>, Option<TreeBlob>)> = Vec::new();
+    let mut total_bytes: u64 = 0;
+    for rel in safe_paths {
+        check_deadline(deadline)?;
         let abs = info.top.join(&rel);
         let current = read_workspace_snapshot(&abs, &rel, limits.max_file_bytes)?;
         let b_backup = tree_entry_for_path(
@@ -474,6 +505,17 @@ pub fn rollback_pending_checkpoint(
             return Err(CheckpointError::WorkspaceDiverged);
         }
         if !matches_backup {
+            if let Some(ref b) = b_backup {
+                total_bytes = total_bytes.saturating_add(b.bytes.len() as u64);
+                if total_bytes > limits.max_total_bytes {
+                    return Err(CheckpointError::BudgetExceeded {
+                        detail: format!(
+                            "{total_bytes} rollback bytes exceeds max_total_bytes {}",
+                            limits.max_total_bytes
+                        ),
+                    });
+                }
+            }
             plan.push((rel, b_backup, b_target));
         }
     }

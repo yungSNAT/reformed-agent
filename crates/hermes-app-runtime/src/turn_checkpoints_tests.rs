@@ -549,3 +549,158 @@ fn cold_start_recovery_validates_persisted_boundary_and_drift_preserves_external
         Err(TurnCheckpointError::JournalOwnershipMismatch(_))
     ));
 }
+
+#[test]
+fn pending_rollback_deduplicates_paths_and_enforces_budgets_and_submodules() {
+    let repo = tempfile::tempdir().expect("repo tempdir");
+    let journals = tempfile::tempdir().expect("journal tempdir");
+    init_git_repo(repo.path());
+
+    let mut coord = TurnCheckpointCoordinator::new(
+        repo.path(),
+        journals.path(),
+        "sess-rb",
+        CheckpointLimits::default(),
+    )
+    .expect("coordinator");
+    let turn1 = coord
+        .capture_turn_checkpoint("turn-1", 2, &[PathBuf::from("notes.txt")])
+        .expect("turn-1")
+        .clone();
+    fs::write(repo.path().join("notes.txt"), "v2-payload\n").expect("write v2");
+    let turn2 = coord
+        .capture_turn_checkpoint("turn-2", 4, &[PathBuf::from("notes.txt")])
+        .expect("turn-2")
+        .clone();
+
+    // Custom duplicate restore_paths deduplicates cleanly on normal revert.
+    let dup_outcome = coord
+        .revert_to_turn(
+            "turn-1",
+            0,
+            None,
+            Some(&[PathBuf::from("notes.txt"), PathBuf::from("notes.txt")]),
+            |_| Ok(()),
+        )
+        .expect("duplicate restore_paths succeeds");
+    assert_eq!(dup_outcome.restored_paths, vec!["notes.txt".to_string()]);
+    assert_eq!(
+        fs::read_to_string(repo.path().join("notes.txt")).expect("read"),
+        "v1\n"
+    );
+
+    // Pending journal with duplicate paths rolls back cleanly without self-induced WorkspaceDiverged.
+    let dup_pending = RevertJournal {
+        session_id: "sess-rb".into(),
+        target_turn_id: "turn-1".into(),
+        target_message_count: 2,
+        effective_paths: vec![PathBuf::from("notes.txt"), PathBuf::from("notes.txt")],
+        target_record: turn1.record.clone(),
+        pre_revert_backup: turn2.record.clone(),
+        state: RevertJournalState::Pending,
+    };
+    fs::write(
+        coord.journal_path(),
+        serde_json::to_vec(&dup_pending).expect("json"),
+    )
+    .expect("write dup pending");
+    assert_eq!(
+        coord
+            .recover_interrupted_revert(0, |_| Ok(()))
+            .expect("dedup rollback succeeds"),
+        Some(RecoveryAction::RolledBackPending {
+            restored_paths: vec!["notes.txt".into()],
+        })
+    );
+    assert_eq!(
+        fs::read_to_string(repo.path().join("notes.txt")).expect("read"),
+        "v2-payload\n"
+    );
+
+    // Enforces max_files and max_total_bytes before mutating workspace.
+    fs::write(repo.path().join("notes.txt"), "v1\n").expect("simulate partial");
+    fs::write(
+        coord.journal_path(),
+        serde_json::to_vec(&dup_pending).expect("json"),
+    )
+    .expect("write pending");
+    let mut tight_files = TurnCheckpointCoordinator::new(
+        repo.path(),
+        journals.path(),
+        "sess-rb",
+        CheckpointLimits {
+            max_files: 1,
+            ..CheckpointLimits::default()
+        },
+    )
+    .expect("tight files");
+    assert!(matches!(
+        tight_files.recover_interrupted_revert(0, |_| Ok(())),
+        Err(TurnCheckpointError::Checkpoint(_))
+    ));
+    assert_eq!(
+        fs::read_to_string(repo.path().join("notes.txt")).expect("unchanged"),
+        "v1\n"
+    );
+
+    let single_pending = RevertJournal {
+        effective_paths: vec![PathBuf::from("notes.txt")],
+        ..dup_pending.clone()
+    };
+    fs::write(
+        coord.journal_path(),
+        serde_json::to_vec(&single_pending).expect("json"),
+    )
+    .expect("write single pending");
+    let mut tight_bytes = TurnCheckpointCoordinator::new(
+        repo.path(),
+        journals.path(),
+        "sess-rb",
+        CheckpointLimits {
+            max_total_bytes: 3,
+            ..CheckpointLimits::default()
+        },
+    )
+    .expect("tight bytes");
+    assert!(matches!(
+        tight_bytes.recover_interrupted_revert(0, |_| Ok(())),
+        Err(TurnCheckpointError::Checkpoint(_))
+    ));
+    assert_eq!(
+        fs::read_to_string(repo.path().join("notes.txt")).expect("unchanged"),
+        "v1\n"
+    );
+
+    // Enforces submodule boundary across index/HEAD before mutation.
+    let sub_out = Command::new("git")
+        .args([
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            "160000,1111111111111111111111111111111111111111,submod",
+        ])
+        .current_dir(repo.path())
+        .output()
+        .expect("git update-index submodule");
+    assert!(sub_out.status.success(), "{:?}", sub_out);
+    let sub_pending = RevertJournal {
+        effective_paths: vec![
+            PathBuf::from("notes.txt"),
+            PathBuf::from("submod/child.txt"),
+        ],
+        ..single_pending
+    };
+    fs::write(
+        coord.journal_path(),
+        serde_json::to_vec(&sub_pending).expect("json"),
+    )
+    .expect("write sub pending");
+    assert!(matches!(
+        coord.recover_interrupted_revert(0, |_| Ok(())),
+        Err(TurnCheckpointError::Checkpoint(_))
+    ));
+    assert_eq!(
+        fs::read_to_string(repo.path().join("notes.txt")).expect("unchanged"),
+        "v1\n"
+    );
+}

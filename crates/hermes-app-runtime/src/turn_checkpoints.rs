@@ -343,8 +343,16 @@ impl TurnCheckpointCoordinator {
                 tracked_captured.insert(p.clone());
             }
         }
+        let dedup_custom = |custom: &[PathBuf]| -> Vec<PathBuf> {
+            let mut seen = BTreeSet::new();
+            custom
+                .iter()
+                .filter(|p| seen.insert((*p).clone()))
+                .cloned()
+                .collect()
+        };
         let backup_explicit: Vec<PathBuf> = match restore_paths {
-            Some(custom) => custom.to_vec(),
+            Some(custom) => dedup_custom(custom),
             None => tracked_captured.iter().map(PathBuf::from).collect(),
         };
         let backup = capture_checkpoint(
@@ -355,7 +363,7 @@ impl TurnCheckpointCoordinator {
             &self.limits,
         )?;
         let effective_paths = match restore_paths {
-            Some(custom) => custom.to_vec(),
+            Some(custom) => dedup_custom(custom),
             None => compute_revert_paths(
                 &self.worktree_root,
                 &target.record,
