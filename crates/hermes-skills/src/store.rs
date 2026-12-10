@@ -11,8 +11,9 @@ use tracing::{debug, instrument};
 use hermes_core::types::{Skill, SkillMeta};
 
 use crate::admission::{
-    evaluate_admission, load_skill_admission_policy, read_and_fingerprint_skill_dir,
-    AdmissionError, SkillAdmissionPolicy, SkillSourceProvenance,
+    canonicalize_skill_id, evaluate_admission, load_skill_admission_policy,
+    read_and_fingerprint_skill_under_root, AdmissionError, SkillAdmissionPolicy,
+    SkillProvenanceAttestation, VerifiedSkillProvenance,
 };
 use crate::guard::SkillGuard;
 use crate::skill::SkillError;
@@ -95,47 +96,112 @@ impl FileSkillStore {
         result.map_err(|e| SkillError::GuardViolation(e.to_string()))
     }
 
-    /// Loads a skill while enforcing OS-trusted admission policy against caller-supplied verified provenance.
+    /// Loads a skill while enforcing OS-trusted admission policy against cryptographically
+    /// verified provenance and frontmatter/request identity consistency.
     pub async fn load_with_provenance(
         &self,
         name: &str,
-        provenance: Option<&SkillSourceProvenance>,
+        attestation: Option<&SkillProvenanceAttestation>,
     ) -> Result<Option<Skill>, SkillError> {
+        let policy = self.resolve_admission_policy()?;
         let candidates = self.candidate_dirs(name).await?;
         let root = self.canonical_root().await?;
 
         for dir in candidates {
             let path = dir.join("SKILL.md");
-            if fs::try_exists(&path).await.unwrap_or(false) {
-                let Some(real) = Self::contained_skill_file(&dir, &root).await? else {
-                    continue;
-                };
-                let policy = self.resolve_admission_policy()?;
-                let real_dir = real.parent().unwrap_or(&dir);
-                let bundle = read_and_fingerprint_skill_dir(real_dir)
-                    .map_err(|e| SkillError::GuardViolation(e.to_string()))?;
-                evaluate_admission(policy.as_ref(), name, provenance, &bundle)
-                    .map_err(|e| SkillError::GuardViolation(e.to_string()))?;
-                let raw_bytes = bundle.file_bytes("SKILL.md").ok_or_else(|| {
-                    SkillError::Io(format!(
-                        "SKILL.md missing from verified bundle for '{name}'"
-                    ))
-                })?;
-                let raw = std::str::from_utf8(raw_bytes)
-                    .map_err(|e| SkillError::Io(format!("SKILL.md is not valid UTF-8: {e}")))?;
-
-                let (fm, content) = Self::parse_skill_file(raw)?;
-                let skill = Skill {
-                    name: fm.name,
-                    content,
-                    category: fm.category,
-                    description: fm.description,
-                };
-                SkillGuard::for_loaded_skills().scan_security_only(&skill)?;
-                return Ok(Some(skill));
+            if !fs::try_exists(&path).await.unwrap_or(false) {
+                continue;
             }
+            if let Some(ref active_policy) = policy {
+                return self
+                    .load_admitted_skill(&root, &dir, name, active_policy, attestation)
+                    .await
+                    .map(Some);
+            }
+            let Some(real) = Self::contained_skill_file(&dir, &root).await? else {
+                continue;
+            };
+            let raw = fs::read_to_string(&real)
+                .await
+                .map_err(|e| SkillError::Io(e.to_string()))?;
+            let (fm, content) = Self::parse_skill_file(&raw)?;
+            let skill = Skill {
+                name: fm.name,
+                content,
+                category: fm.category,
+                description: fm.description,
+            };
+            SkillGuard::for_loaded_skills().scan_security_only(&skill)?;
+            return Ok(Some(skill));
         }
         Ok(None)
+    }
+
+    async fn load_admitted_skill(
+        &self,
+        root: &Path,
+        dir: &Path,
+        requested_name: &str,
+        policy: &SkillAdmissionPolicy,
+        attestation: Option<&SkillProvenanceAttestation>,
+    ) -> Result<Skill, SkillError> {
+        let rel = dir.strip_prefix(&self.skills_dir).map_err(|_| {
+            SkillError::GuardViolation("skill path is outside configured skills root".into())
+        })?;
+        let segments: Vec<String> = rel
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect();
+        let root_owned = root.to_path_buf();
+        let bundle = tokio::task::spawn_blocking(move || {
+            let seg_refs: Vec<&str> = segments.iter().map(String::as_str).collect();
+            read_and_fingerprint_skill_under_root(&root_owned, &seg_refs)
+        })
+        .await
+        .map_err(|e| SkillError::Io(format!("admission worker failed: {e}")))?
+        .map_err(|e| SkillError::GuardViolation(e.to_string()))?;
+
+        let raw_bytes = bundle.file_bytes("SKILL.md").ok_or_else(|| {
+            SkillError::Io(format!(
+                "SKILL.md missing from verified bundle for '{requested_name}'"
+            ))
+        })?;
+        let raw = std::str::from_utf8(raw_bytes)
+            .map_err(|e| SkillError::Io(format!("SKILL.md is not valid UTF-8: {e}")))?;
+        let (fm, content) = Self::parse_skill_file(raw)?;
+        let requested_id = canonicalize_skill_id(requested_name)
+            .map_err(|e| SkillError::GuardViolation(e.to_string()))?;
+        let frontmatter_id = canonicalize_skill_id(&fm.name)
+            .map_err(|e| SkillError::GuardViolation(e.to_string()))?;
+        if frontmatter_id != requested_id {
+            return Err(SkillError::GuardViolation(format!(
+                "skill frontmatter identity '{frontmatter_id}' does not match requested '{requested_id}'"
+            )));
+        }
+
+        let verified_prov = match attestation {
+            Some(att) => Some(
+                VerifiedSkillProvenance::verify(att, &bundle, policy.trusted_provenance_keys())
+                    .map_err(|e| SkillError::GuardViolation(e.to_string()))?,
+            ),
+            None => None,
+        };
+        evaluate_admission(
+            Some(policy),
+            &frontmatter_id,
+            verified_prov.as_ref(),
+            &bundle,
+        )
+        .map_err(|e| SkillError::GuardViolation(e.to_string()))?;
+
+        let skill = Skill {
+            name: frontmatter_id,
+            content,
+            category: fm.category,
+            description: fm.description,
+        };
+        SkillGuard::for_loaded_skills().scan_security_only(&skill)?;
+        Ok(skill)
     }
 
     /// Return the default skills directory: `~/.hermes/skills/`.

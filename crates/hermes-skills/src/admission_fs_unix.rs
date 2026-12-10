@@ -1,0 +1,230 @@
+//! Unix handle-anchored (`openat` / `fdopendir`) skill bundle traversal with live entry budgets
+//! and explicit `errno` checking on `readdir`.
+
+use std::collections::BTreeMap;
+use std::ffi::{CStr, CString};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::io::FromRawFd;
+use std::path::Path;
+
+use super::{read_bounded, WalkBudget};
+use crate::admission::AdmissionError;
+use crate::guard::MAX_SKILL_FILE_COUNT;
+
+struct DirGuard(*mut libc::DIR);
+
+impl Drop for DirGuard {
+    fn drop(&mut self) {
+        // SAFETY: self.0 is an open DIR* owned exclusively by this guard.
+        unsafe { libc::closedir(self.0) };
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn reset_errno() {
+    // SAFETY: __errno_location returns the thread-local errno pointer.
+    unsafe { *libc::__errno_location() = 0 };
+}
+
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd"
+))]
+fn reset_errno() {
+    // SAFETY: __error returns the thread-local errno pointer.
+    unsafe { *libc::__error() = 0 };
+}
+
+fn open_dir_nofollow(path: &Path) -> Result<libc::c_int, AdmissionError> {
+    let c_path = CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| AdmissionError::UnsafeFile("NUL byte in skill root path".into()))?;
+    // SAFETY: c_path is NUL-terminated; O_DIRECTORY | O_NOFOLLOW rejects symlinks and non-dirs.
+    let fd = unsafe {
+        libc::open(
+            c_path.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        let err = std::io::Error::last_os_error();
+        return if matches!(err.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR)) {
+            Err(AdmissionError::UnsafeFile(
+                "skill root is not a real directory".into(),
+            ))
+        } else {
+            Err(AdmissionError::Io(err.to_string()))
+        };
+    }
+    Ok(fd)
+}
+
+fn openat_dir_nofollow(parent_fd: libc::c_int, name: &str) -> Result<libc::c_int, AdmissionError> {
+    let c_name = CString::new(name.as_bytes())
+        .map_err(|_| AdmissionError::UnsafeFile("invalid directory segment".into()))?;
+    // SAFETY: parent_fd is an open directory descriptor; c_name is NUL-terminated.
+    let child_fd = unsafe {
+        libc::openat(
+            parent_fd,
+            c_name.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if child_fd < 0 {
+        let err = std::io::Error::last_os_error();
+        return if matches!(err.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR)) {
+            Err(AdmissionError::UnsafeFile(format!(
+                "unsafe subdir '{name}'"
+            )))
+        } else {
+            Err(AdmissionError::Io(err.to_string()))
+        };
+    }
+    Ok(child_fd)
+}
+
+pub(super) fn walk_root_anchored(
+    skills_root: &Path,
+    rel_segments: &[&str],
+    budget: &mut WalkBudget,
+    out: &mut BTreeMap<String, Vec<u8>>,
+) -> Result<(), AdmissionError> {
+    let mut cur_fd = open_dir_nofollow(skills_root)?;
+    for seg in rel_segments {
+        let next_fd = match openat_dir_nofollow(cur_fd, seg) {
+            Ok(fd) => fd,
+            Err(err) => {
+                // SAFETY: cur_fd is an open descriptor owned by this function.
+                unsafe { libc::close(cur_fd) };
+                return Err(err);
+            }
+        };
+        // SAFETY: cur_fd is no longer needed once next_fd is opened.
+        unsafe { libc::close(cur_fd) };
+        cur_fd = next_fd;
+    }
+    walk_dir_fd(cur_fd, "", 0, budget, out)
+}
+
+fn read_dir_names_bounded(
+    dirp: *mut libc::DIR,
+    budget: &mut WalkBudget,
+) -> Result<Vec<String>, AdmissionError> {
+    let mut names = Vec::new();
+    loop {
+        reset_errno();
+        // SAFETY: dirp is an open DIR* owned by caller's DirGuard.
+        let entry = unsafe { libc::readdir(dirp) };
+        if entry.is_null() {
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error().unwrap_or(0) != 0 {
+                return Err(AdmissionError::Io(format!("readdir failed: {err}")));
+            }
+            break;
+        }
+        // SAFETY: entry is non-null and d_name is NUL-terminated.
+        let cname = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
+        let Ok(name) = cname.to_str() else {
+            return Err(AdmissionError::UnsafeFile(
+                "non-UTF-8 entry in skill dir".into(),
+            ));
+        };
+        if name == "." || name == ".." {
+            continue;
+        }
+        if name.eq_ignore_ascii_case(".git") {
+            return Err(AdmissionError::UnsafeFile(
+                "skill dir must not contain .git".into(),
+            ));
+        }
+        budget.record_entry()?;
+        names.push(name.to_owned());
+    }
+    names.sort();
+    Ok(names)
+}
+
+fn read_child_regular_file(
+    dir_fd: libc::c_int,
+    c_name: &CString,
+    name: &str,
+) -> Result<Vec<u8>, AdmissionError> {
+    // SAFETY: dir_fd is an open directory fd; O_NOFOLLOW | O_NONBLOCK prevents symlink/FIFO blocks.
+    let file_fd = unsafe {
+        libc::openat(
+            dir_fd,
+            c_name.as_ptr(),
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
+        )
+    };
+    if file_fd < 0 {
+        return Err(AdmissionError::UnsafeFile(format!("unsafe file '{name}'")));
+    }
+    // SAFETY: file_fd is a freshly opened valid descriptor.
+    let file = unsafe { std::fs::File::from_raw_fd(file_fd) };
+    if !file.metadata()?.file_type().is_file() {
+        return Err(AdmissionError::UnsafeFile(format!(
+            "non-regular file '{name}'"
+        )));
+    }
+    read_bounded(file)
+}
+
+fn walk_dir_fd(
+    fd: libc::c_int,
+    prefix: &str,
+    depth: usize,
+    budget: &mut WalkBudget,
+    out: &mut BTreeMap<String, Vec<u8>>,
+) -> Result<(), AdmissionError> {
+    // SAFETY: fd is a valid open directory fd; fdopendir takes ownership on success.
+    let dirp = unsafe { libc::fdopendir(fd) };
+    if dirp.is_null() {
+        let err = std::io::Error::last_os_error();
+        // SAFETY: fdopendir failed so fd is still owned by us.
+        unsafe { libc::close(fd) };
+        return Err(AdmissionError::Io(err.to_string()));
+    }
+    let _guard = DirGuard(dirp);
+    // SAFETY: dirp is valid for the duration of _guard.
+    let dir_fd = unsafe { libc::dirfd(dirp) };
+    let names = read_dir_names_bounded(dirp, budget)?;
+
+    for name in names {
+        let c_name = CString::new(name.as_bytes())
+            .map_err(|_| AdmissionError::UnsafeFile("invalid entry name".into()))?;
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        if unsafe { libc::fstatat(dir_fd, c_name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) }
+            != 0
+        {
+            return Err(AdmissionError::Io(
+                std::io::Error::last_os_error().to_string(),
+            ));
+        }
+        let mode = st.st_mode & libc::S_IFMT;
+        let rel = if prefix.is_empty() {
+            name.clone()
+        } else {
+            format!("{prefix}/{name}")
+        };
+        if mode == libc::S_IFDIR {
+            budget.record_dir(depth + 1)?;
+            let child_fd = openat_dir_nofollow(dir_fd, &name)?;
+            walk_dir_fd(child_fd, &rel, depth + 1, budget, out)?;
+        } else if mode == libc::S_IFREG {
+            if out.len() >= MAX_SKILL_FILE_COUNT {
+                return Err(AdmissionError::BudgetExceeded(
+                    "too many files in skill dir".into(),
+                ));
+            }
+            out.insert(rel, read_child_regular_file(dir_fd, &c_name, &name)?);
+        } else {
+            return Err(AdmissionError::UnsafeFile(format!(
+                "non-regular entry rejected: {name}"
+            )));
+        }
+    }
+    Ok(())
+}

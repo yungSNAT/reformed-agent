@@ -9,30 +9,41 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use ed25519_dalek::VerifyingKey;
 use hermes_config::managed_policy::{
     default_managed_policy_path, ManagedPolicyError, PolicyFs, SystemPolicyFs, MAX_POLICY_BYTES,
 };
 use serde::{Deserialize, Serialize};
 
+#[path = "admission_auth.rs"]
+mod auth;
 #[path = "admission_canon.rs"]
 mod canon;
+#[cfg(test)]
+#[path = "admission_fs_tests.rs"]
+mod fs_tests;
 #[path = "admission_fs.rs"]
 mod fs_verify;
 #[cfg(test)]
 #[path = "admission_tests.rs"]
 mod tests;
 
+pub use auth::{sign_provenance_attestation, SkillProvenanceAttestation, VerifiedSkillProvenance};
 pub use canon::{
     canonicalize_commit_sha, canonicalize_repo_url, canonicalize_sha256, canonicalize_skill_id,
     canonicalize_subdir,
 };
-pub use fs_verify::{read_and_fingerprint_skill_dir, VerifiedSkillBundle};
+pub use fs_verify::{
+    read_and_fingerprint_skill_dir, read_and_fingerprint_skill_under_root, VerifiedSkillBundle,
+    MAX_SKILL_DIR_COUNT, MAX_SKILL_DIR_DEPTH, MAX_SKILL_TOTAL_ENTRIES,
+};
 
-use canon::{sha256_hex, NoDupJson};
+use canon::{decode_fixed_hex, sha256_hex, NoDupJson};
 
 /// Only supported skill admission policy schema version in V1.
 pub const SKILL_ADMISSION_SCHEMA_VERSION: u32 = 1;
 const SKILL_ADMISSION_FILENAME: &str = "skill-admission.json";
+const MAX_ADMISSION_CACHE_ENTRIES: usize = 1024;
 
 /// Fail-closed admission error variants.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,10 +71,7 @@ impl fmt::Display for AdmissionError {
             Self::Io(m) => write!(f, "skill admission I/O error: {m}"),
             Self::Revoked { reason } => write!(f, "skill revoked by admission policy: {reason}"),
             Self::UnverifiableProvenance(m) => {
-                write!(
-                    f,
-                    "skill provenance missing under active revocation policy: {m}"
-                )
+                write!(f, "skill provenance unverifiable under policy: {m}")
             }
             Self::PinMismatch(m) => write!(f, "skill provenance pin mismatch: {m}"),
             Self::UnpinnedSkill(id) => write!(f, "unpinned skill '{id}' denied by policy"),
@@ -83,18 +91,6 @@ impl From<std::io::Error> for AdmissionError {
     fn from(err: std::io::Error) -> Self {
         Self::Io(err.to_string())
     }
-}
-
-/// Optional source provenance metadata for a skill.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SkillSourceProvenance {
-    #[serde(default)]
-    pub repo_url: Option<String>,
-    #[serde(default)]
-    pub commit_sha: Option<String>,
-    #[serde(default)]
-    pub subdir: Option<String>,
 }
 
 /// Pinned provenance and exact full-content SHA-256 requirement for a skill.
@@ -131,6 +127,7 @@ pub struct SkillRevocation {
 pub struct SkillAdmissionPolicy {
     schema_version: u32,
     require_pinned: bool,
+    trusted_provenance_keys: Vec<[u8; 32]>,
     pins: Vec<SkillProvenancePin>,
     revocations: Vec<SkillRevocation>,
     policy_sha256: String,
@@ -145,6 +142,11 @@ impl SkillAdmissionPolicy {
     #[must_use]
     pub fn require_pinned(&self) -> bool {
         self.require_pinned
+    }
+
+    #[must_use]
+    pub fn trusted_provenance_keys(&self) -> &[[u8; 32]] {
+        &self.trusted_provenance_keys
     }
 
     #[must_use]
@@ -169,6 +171,8 @@ struct RawAdmissionPolicy {
     schema_version: u32,
     #[serde(default)]
     require_pinned: bool,
+    #[serde(default)]
+    trusted_provenance_keys: Vec<String>,
     #[serde(default)]
     pins: Vec<SkillProvenancePin>,
     #[serde(default)]
@@ -207,23 +211,26 @@ pub fn load_skill_admission_policy_with(
     parse_skill_admission_policy(&raw).map(Some)
 }
 
-/// Parses and canonicalises a `skill-admission.json` document fail-closed.
-pub fn parse_skill_admission_policy(raw: &str) -> Result<SkillAdmissionPolicy, AdmissionError> {
-    serde_json::from_str::<NoDupJson>(raw)
-        .map_err(|e| AdmissionError::InvalidPolicy(e.to_string()))?;
-    let parsed: RawAdmissionPolicy =
-        serde_json::from_str(raw).map_err(|e| AdmissionError::InvalidPolicy(e.to_string()))?;
-    if parsed.schema_version != SKILL_ADMISSION_SCHEMA_VERSION {
-        return Err(AdmissionError::InvalidPolicy(format!(
-            "unsupported schema_version {}",
-            parsed.schema_version
-        )));
+fn parse_trusted_keys(raw_keys: Vec<String>) -> Result<Vec<[u8; 32]>, AdmissionError> {
+    let mut keys = Vec::with_capacity(raw_keys.len());
+    for raw_key in raw_keys {
+        let bytes = decode_fixed_hex::<32>(&raw_key, "trusted_provenance_key")
+            .map_err(|e| AdmissionError::InvalidPolicy(e.to_string()))?;
+        VerifyingKey::from_bytes(&bytes)
+            .map_err(|_| AdmissionError::InvalidPolicy("invalid Ed25519 verifying key".into()))?;
+        keys.push(bytes);
     }
-    let mut pins = Vec::with_capacity(parsed.pins.len());
-    let mut seen_pins = HashSet::new();
-    for pin in parsed.pins {
+    Ok(keys)
+}
+
+fn canonicalize_pins(
+    raw_pins: Vec<SkillProvenancePin>,
+) -> Result<Vec<SkillProvenancePin>, AdmissionError> {
+    let mut pins = Vec::with_capacity(raw_pins.len());
+    let mut seen = HashSet::new();
+    for pin in raw_pins {
         let skill_id = canonicalize_skill_id(&pin.skill_id)?;
-        if !seen_pins.insert(skill_id.clone()) {
+        if !seen.insert(skill_id.clone()) {
             return Err(AdmissionError::InvalidPolicy(format!(
                 "duplicate pin for '{skill_id}'"
             )));
@@ -244,8 +251,14 @@ pub fn parse_skill_admission_policy(raw: &str) -> Result<SkillAdmissionPolicy, A
             content_sha256: canonicalize_sha256(&pin.content_sha256)?,
         });
     }
-    let mut revocations = Vec::with_capacity(parsed.revocations.len());
-    for rev in parsed.revocations {
+    Ok(pins)
+}
+
+fn canonicalize_revocations(
+    raw_revs: Vec<SkillRevocation>,
+) -> Result<Vec<SkillRevocation>, AdmissionError> {
+    let mut revocations = Vec::with_capacity(raw_revs.len());
+    for rev in raw_revs {
         let reason = rev.reason.trim().to_owned();
         if reason.is_empty() {
             return Err(AdmissionError::InvalidPolicy(
@@ -289,11 +302,27 @@ pub fn parse_skill_admission_policy(raw: &str) -> Result<SkillAdmissionPolicy, A
             reason,
         });
     }
+    Ok(revocations)
+}
+
+/// Parses and canonicalises a `skill-admission.json` document fail-closed.
+pub fn parse_skill_admission_policy(raw: &str) -> Result<SkillAdmissionPolicy, AdmissionError> {
+    serde_json::from_str::<NoDupJson>(raw)
+        .map_err(|e| AdmissionError::InvalidPolicy(e.to_string()))?;
+    let parsed: RawAdmissionPolicy =
+        serde_json::from_str(raw).map_err(|e| AdmissionError::InvalidPolicy(e.to_string()))?;
+    if parsed.schema_version != SKILL_ADMISSION_SCHEMA_VERSION {
+        return Err(AdmissionError::InvalidPolicy(format!(
+            "unsupported schema_version {}",
+            parsed.schema_version
+        )));
+    }
     Ok(SkillAdmissionPolicy {
         schema_version: parsed.schema_version,
         require_pinned: parsed.require_pinned,
-        pins,
-        revocations,
+        trusted_provenance_keys: parse_trusted_keys(parsed.trusted_provenance_keys)?,
+        pins: canonicalize_pins(parsed.pins)?,
+        revocations: canonicalize_revocations(parsed.revocations)?,
         policy_sha256: sha256_hex(raw.as_bytes()),
     })
 }
@@ -302,9 +331,10 @@ fn check_revocations(
     policy: &SkillAdmissionPolicy,
     skill_id: &str,
     content_sha: &str,
-    repo_url: Option<&str>,
-    commit_sha: Option<&str>,
+    provenance: Option<&VerifiedSkillProvenance>,
 ) -> Result<(), AdmissionError> {
+    let repo_url = provenance.and_then(VerifiedSkillProvenance::repo_url);
+    let commit_sha = provenance.and_then(VerifiedSkillProvenance::commit_sha);
     for rev in &policy.revocations {
         if rev.skill_id.as_deref() == Some(skill_id)
             || rev.content_sha256.as_deref() == Some(content_sha)
@@ -315,79 +345,77 @@ fn check_revocations(
                 reason: rev.reason.clone(),
             });
         }
+    }
+    for rev in &policy.revocations {
         if rev.repo_url.is_some() && repo_url.is_none() {
             return Err(AdmissionError::UnverifiableProvenance(
-                "repo_url provenance required to evaluate repository revocations".into(),
+                "authenticated repo_url provenance required for repository revocation".into(),
             ));
         }
         if rev.commit_sha.is_some() && commit_sha.is_none() {
             return Err(AdmissionError::UnverifiableProvenance(
-                "commit_sha provenance required to evaluate commit revocations".into(),
+                "authenticated commit_sha provenance required for commit revocation".into(),
             ));
         }
     }
     Ok(())
 }
 
-/// Evaluates skill admission fail-closed. Revocations ALWAYS override pins and caches.
+fn verify_provenance_binding(
+    canon_id: &str,
+    bundle: &VerifiedSkillBundle,
+    provenance: Option<&VerifiedSkillProvenance>,
+) -> Result<(), AdmissionError> {
+    if let Some(prov) = provenance {
+        if prov.skill_id() != canon_id || prov.content_sha256() != bundle.content_sha256() {
+            return Err(AdmissionError::UnverifiableProvenance(
+                "verified provenance does not match skill_id or bundle digest".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn match_pin(
+    pin: &SkillProvenancePin,
+    content_sha: &str,
+    provenance: Option<&VerifiedSkillProvenance>,
+) -> Result<(), AdmissionError> {
+    let repo_url = provenance.and_then(VerifiedSkillProvenance::repo_url);
+    let commit_sha = provenance.and_then(VerifiedSkillProvenance::commit_sha);
+    let subdir = provenance.and_then(VerifiedSkillProvenance::subdir);
+    if pin.content_sha256 != content_sha
+        || (pin.repo_url.is_some() && pin.repo_url.as_deref() != repo_url)
+        || (pin.commit_sha.is_some() && pin.commit_sha.as_deref() != commit_sha)
+        || (pin.subdir.is_some() && pin.subdir.as_deref() != subdir)
+    {
+        return Err(AdmissionError::PinMismatch(format!(
+            "provenance or content digest mismatch for '{}'",
+            pin.skill_id
+        )));
+    }
+    Ok(())
+}
+
+/// Evaluates skill admission fail-closed using authenticated provenance. Revocations ALWAYS override pins.
 pub fn evaluate_admission(
     policy: Option<&SkillAdmissionPolicy>,
     skill_id: &str,
-    provenance: Option<&SkillSourceProvenance>,
+    provenance: Option<&VerifiedSkillProvenance>,
     bundle: &VerifiedSkillBundle,
 ) -> Result<AdmissionDecision, AdmissionError> {
-    let skill_id = canonicalize_skill_id(skill_id)?;
-    let content_sha = bundle.content_sha256();
-    let repo_url = provenance
-        .and_then(|p| p.repo_url.as_deref())
-        .map(canonicalize_repo_url)
-        .transpose()?;
-    let commit_sha = provenance
-        .and_then(|p| p.commit_sha.as_deref())
-        .map(canonicalize_commit_sha)
-        .transpose()?;
-    let subdir = provenance
-        .and_then(|p| p.subdir.as_deref())
-        .map(canonicalize_subdir)
-        .transpose()?;
-
+    let canon_id = canonicalize_skill_id(skill_id)?;
+    verify_provenance_binding(&canon_id, bundle, provenance)?;
     let Some(policy) = policy else {
         return Ok(AdmissionDecision::AllowedNoPolicy);
     };
-    check_revocations(
-        policy,
-        &skill_id,
-        content_sha,
-        repo_url.as_deref(),
-        commit_sha.as_deref(),
-    )?;
-
-    if let Some(pin) = policy.pins.iter().find(|p| p.skill_id == skill_id) {
-        if pin.content_sha256 != content_sha {
-            return Err(AdmissionError::PinMismatch(format!(
-                "content_sha256 mismatch for '{skill_id}'"
-            )));
-        }
-        if pin.repo_url.is_some() && pin.repo_url != repo_url {
-            return Err(AdmissionError::PinMismatch(format!(
-                "repo_url mismatch for '{skill_id}'"
-            )));
-        }
-        if pin.commit_sha.is_some() && pin.commit_sha != commit_sha {
-            return Err(AdmissionError::PinMismatch(format!(
-                "commit_sha mismatch for '{skill_id}'"
-            )));
-        }
-        if pin.subdir.is_some() && pin.subdir != subdir {
-            return Err(AdmissionError::PinMismatch(format!(
-                "subdir mismatch for '{skill_id}'"
-            )));
-        }
+    check_revocations(policy, &canon_id, bundle.content_sha256(), provenance)?;
+    if let Some(pin) = policy.pins.iter().find(|p| p.skill_id == canon_id) {
+        match_pin(pin, bundle.content_sha256(), provenance)?;
         return Ok(AdmissionDecision::AllowedPinned);
     }
-
     if policy.require_pinned {
-        return Err(AdmissionError::UnpinnedSkill(skill_id));
+        return Err(AdmissionError::UnpinnedSkill(canon_id));
     }
     Ok(AdmissionDecision::AllowedUnpinned)
 }
@@ -401,7 +429,7 @@ struct CacheKey {
     subdir: Option<String>,
 }
 
-/// Policy- and provenance-keyed admission cache that always re-checks revocations before returning hits.
+/// Bounded policy- and provenance-keyed admission cache that always re-checks revocations.
 #[derive(Debug, Default)]
 pub struct AdmissionCache {
     policy_sha256: Option<String>,
@@ -414,12 +442,12 @@ impl AdmissionCache {
         Self::default()
     }
 
-    /// Evaluates admission, keying by full canonical provenance and unconditionally checking revocations.
+    /// Evaluates admission, keying by full authenticated provenance and unconditionally checking revocations.
     pub fn evaluate_cached(
         &mut self,
         policy: Option<&SkillAdmissionPolicy>,
         skill_id: &str,
-        provenance: Option<&SkillSourceProvenance>,
+        provenance: Option<&VerifiedSkillProvenance>,
         bundle: &VerifiedSkillBundle,
     ) -> Result<AdmissionDecision, AdmissionError> {
         let current_fp = policy.map(|p| p.policy_sha256.clone());
@@ -428,38 +456,30 @@ impl AdmissionCache {
             self.policy_sha256 = current_fp;
         }
         let canon_id = canonicalize_skill_id(skill_id)?;
-        let repo_url = provenance
-            .and_then(|p| p.repo_url.as_deref())
-            .map(canonicalize_repo_url)
-            .transpose()?;
-        let commit_sha = provenance
-            .and_then(|p| p.commit_sha.as_deref())
-            .map(canonicalize_commit_sha)
-            .transpose()?;
-        let subdir = provenance
-            .and_then(|p| p.subdir.as_deref())
-            .map(canonicalize_subdir)
-            .transpose()?;
+        verify_provenance_binding(&canon_id, bundle, provenance)?;
         if let Some(pol) = policy {
-            check_revocations(
-                pol,
-                &canon_id,
-                bundle.content_sha256(),
-                repo_url.as_deref(),
-                commit_sha.as_deref(),
-            )?;
+            check_revocations(pol, &canon_id, bundle.content_sha256(), provenance)?;
         }
         let key = CacheKey {
             skill_id: canon_id,
             content_sha256: bundle.content_sha256().to_owned(),
-            repo_url,
-            commit_sha,
-            subdir,
+            repo_url: provenance
+                .and_then(VerifiedSkillProvenance::repo_url)
+                .map(str::to_owned),
+            commit_sha: provenance
+                .and_then(VerifiedSkillProvenance::commit_sha)
+                .map(str::to_owned),
+            subdir: provenance
+                .and_then(VerifiedSkillProvenance::subdir)
+                .map(str::to_owned),
         };
         if let Some(&decision) = self.entries.get(&key) {
             return Ok(decision);
         }
         let decision = evaluate_admission(policy, skill_id, provenance, bundle)?;
+        if self.entries.len() >= MAX_ADMISSION_CACHE_ENTRIES {
+            self.entries.clear();
+        }
         self.entries.insert(key, decision);
         Ok(decision)
     }

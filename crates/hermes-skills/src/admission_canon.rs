@@ -1,4 +1,4 @@
-//! Strict canonicalisation and duplicate-key JSON validation for skill admission.
+//! Strict idempotent canonicalisation, hex key/signature decoding and duplicate-key JSON validation.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -64,6 +64,35 @@ pub(super) fn sha256_hex(bytes: &[u8]) -> String {
     h.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
+pub(super) fn decode_fixed_hex<const N: usize>(
+    raw: &str,
+    label: &str,
+) -> Result<[u8; N], AdmissionError> {
+    let norm = raw.trim();
+    if norm.len() != N * 2 || !norm.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(AdmissionError::InvalidInput(format!(
+            "{label} must be {} hex chars",
+            N * 2
+        )));
+    }
+    let mut out = [0u8; N];
+    let bytes = norm.as_bytes();
+    for i in 0..N {
+        let hi = hex_nibble(bytes[i * 2]);
+        let lo = hex_nibble(bytes[i * 2 + 1]);
+        out[i] = (hi << 4) | lo;
+    }
+    Ok(out)
+}
+
+fn hex_nibble(b: u8) -> u8 {
+    match b {
+        b'0'..=b'9' => b - b'0',
+        b'a'..=b'f' => b - b'a' + 10,
+        _ => b - b'A' + 10,
+    }
+}
+
 /// Canonicalises a skill identifier (`[a-z0-9._-]`, 1..=128 chars, rejecting `.` and `..`).
 pub fn canonicalize_skill_id(raw: &str) -> Result<String, AdmissionError> {
     let norm = raw.trim().to_ascii_lowercase();
@@ -82,11 +111,12 @@ pub fn canonicalize_skill_id(raw: &str) -> Result<String, AdmissionError> {
     Ok(norm)
 }
 
-/// Canonicalises a strict HTTPS repository URL using standards-compliant URL parsing.
+/// Canonicalises a strict HTTPS repository URL with guaranteed idempotence:
+/// `canonicalize_repo_url(&canonicalize_repo_url(s)?)? == canonicalize_repo_url(s)?`.
 ///
-/// Only well-known case-insensitive hosts (`github.com`, `gitlab.com`, `bitbucket.org`,
-/// `codeberg.org`) fold path case and strip optional `.git`; generic Git hosts preserve
-/// exact path case and `.git` suffix so distinct repositories are never conflated.
+/// Well-known case-insensitive Git hosts (`github.com`, `gitlab.com`, `bitbucket.org`,
+/// `codeberg.org`) fold path case before stripping at most one `.git` suffix. Generic
+/// hosts preserve exact path case and `.git` suffix and reject ambiguous trailing slashes.
 pub fn canonicalize_repo_url(raw: &str) -> Result<String, AdmissionError> {
     let trimmed = raw.trim();
     if !trimmed.starts_with("https://")
@@ -126,18 +156,27 @@ pub fn canonicalize_repo_url(raw: &str) -> Result<String, AdmissionError> {
         .filter(|h| !h.is_empty() && !h.ends_with('.'))
         .ok_or_else(|| AdmissionError::InvalidInput("repo_url missing host".into()))?
         .to_ascii_lowercase();
-    let mut path = raw_path.trim_end_matches('/').to_owned();
     let known_case_insensitive_host = matches!(
         host.as_str(),
         "github.com" | "gitlab.com" | "bitbucket.org" | "codeberg.org"
     );
-    if known_case_insensitive_host {
-        path = path
-            .strip_suffix(".git")
-            .unwrap_or(&path)
-            .trim_end_matches('/')
-            .to_ascii_lowercase();
-    }
+    let path = if known_case_insensitive_host {
+        let folded = raw_path.trim_end_matches('/').to_ascii_lowercase();
+        let stripped = folded.strip_suffix(".git").unwrap_or(&folded);
+        if stripped.ends_with(".git") || stripped.ends_with('/') {
+            return Err(AdmissionError::InvalidInput(
+                "repo_url has ambiguous suffix".into(),
+            ));
+        }
+        stripped.to_owned()
+    } else {
+        if raw_path.ends_with('/') {
+            return Err(AdmissionError::InvalidInput(
+                "generic-host repo_url must not end with trailing slash".into(),
+            ));
+        }
+        raw_path.to_owned()
+    };
     if path.is_empty()
         || path
             .split('/')
