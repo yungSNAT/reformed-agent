@@ -155,8 +155,13 @@ impl AgentLoop {
     /// still reports only its own spend. Negative or non-finite values count
     /// as nothing.
     pub fn set_session_spent_usd(&self, usd: f64) {
-        let usd = if usd.is_finite() && usd > 0.0 { usd } else { 0.0 };
-        self.session_spent_usd.store(usd.to_bits(), Ordering::Relaxed);
+        let usd = if usd.is_finite() && usd > 0.0 {
+            usd
+        } else {
+            0.0
+        };
+        self.session_spent_usd
+            .store(usd.to_bits(), Ordering::Relaxed);
     }
 
     pub(crate) fn session_spent_usd(&self) -> f64 {
@@ -171,29 +176,47 @@ impl AgentLoop {
 
     fn session_budget(&self) -> Option<(crate::SessionPersistence, &str)> {
         self.config.max_cost_usd?;
-        let id = self.config.session_id.as_deref().filter(|id| !id.is_empty())?;
-        Some((crate::SessionPersistence::new(self.session_budget_root.as_ref()?), id))
+        let id = self
+            .config
+            .session_id
+            .as_deref()
+            .filter(|id| !id.is_empty())?;
+        Some((
+            crate::SessionPersistence::new(self.session_budget_root.as_ref()?),
+            id,
+        ))
     }
 
-    fn restore_session_budget(&self) -> Result<Option<crate::session_persistence::BudgetLock>, AgentError> {
-        let Some((store, id)) = self.session_budget() else { return Ok(None) };
+    fn restore_session_budget(
+        &self,
+    ) -> Result<Option<crate::session_persistence::BudgetLock>, AgentError> {
+        let Some((store, id)) = self.session_budget() else {
+            return Ok(None);
+        };
         let lock = store.lock_session_budget(id)?;
         self.set_session_spent_usd(store.session_spend_usd(id)?);
         Ok(Some(lock))
     }
 
     fn begin_budget_request(&self) -> Result<(), AgentError> {
-        if let Some((store, id)) = self.session_budget() { store.begin_budget_request(id)?; }
+        if let Some((store, id)) = self.session_budget() {
+            store.begin_budget_request(id)?;
+        }
         Ok(())
     }
 
     fn charge_session_budget(&self, usd: f64) -> Result<f64, AgentError> {
-        if let Some((store, id)) = self.session_budget() { store.charge_session(id, usd)?; }
+        if let Some((store, id)) = self.session_budget() {
+            store.charge_session(id, usd)?;
+        }
         Ok(usd)
     }
 
     fn settle_rejected_budget(&self, err: &AgentError) -> Result<(), AgentError> {
-        if matches!(err, AgentError::AuthFailed(_) | AgentError::RateLimited { .. } | AgentError::ContextTooLong) {
+        if matches!(
+            err,
+            AgentError::AuthFailed(_) | AgentError::RateLimited { .. } | AgentError::ContextTooLong
+        ) {
             self.charge_session_budget(0.0)?;
         }
         Ok(())
@@ -212,7 +235,9 @@ impl AgentLoop {
                 return Err(error);
             }
         };
-        let cost = response.usage.as_ref()
+        let cost = response
+            .usage
+            .as_ref()
             .and_then(|usage| estimate_usage_cost_usd(usage, &response.model, &self.config))
             .unwrap_or(0.0);
         self.charge_session_budget(cost)?;
@@ -253,10 +278,7 @@ impl AgentLoop {
 
     /// Returns the most recent per-turn resource meter snapshot (C2C-1).
     pub fn last_turn_meter(&self) -> Option<crate::resource_meter::TurnResourceMeter> {
-        self.last_turn_meter
-            .lock()
-            .ok()
-            .and_then(|guard| *guard)
+        self.last_turn_meter.lock().ok().and_then(|guard| *guard)
     }
 
     /// Formats the most recent per-turn resource meter when `display.turn_resource_meter` is enabled.
@@ -376,13 +398,8 @@ impl AgentLoop {
             saved_at_unix_ms: now_unix_ms(),
             entries: entries.clone(),
         };
-        let serialized = match serde_json::to_vec_pretty(&body) {
-            Ok(value) => value,
-            Err(err) => {
-                tracing::warn!(error = %err, "failed to serialize route-learning state");
-                return;
-            }
-        };
+        let serialized = serde_json::to_vec_pretty(&body)
+            .expect("RouteLearningState serialization is infallible");
         if let Err(err) = hermes_config::atomic_write_bytes(&path, &serialized) {
             tracing::warn!(
                 path = %path.display(),
@@ -464,7 +481,9 @@ impl AgentLoop {
         tool_schemas: &[ToolSchema],
         from: usize,
     ) {
-        let offered = tool_schemas.iter().any(|t| t.name == RECOVERED_RESULTS_TOOL);
+        let offered = tool_schemas
+            .iter()
+            .any(|t| t.name == RECOVERED_RESULTS_TOOL);
         let at = ctx
             .get_messages()
             .iter()

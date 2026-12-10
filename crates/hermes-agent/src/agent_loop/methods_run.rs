@@ -483,7 +483,11 @@ impl AgentLoop {
                         return Err(e);
                     }
                 };
-                let cost = r.usage.as_ref().and_then(|u| estimate_usage_cost_usd(u, r.model.as_str(), &self.config)).unwrap_or(0.0);
+                let cost = r
+                    .usage
+                    .as_ref()
+                    .and_then(|u| estimate_usage_cost_usd(u, r.model.as_str(), &self.config))
+                    .unwrap_or(0.0);
                 session_cost_usd += cost;
                 if let Some(ref u) = r.usage {
                     llm_span.observe_usage(r.model.as_str(), u);
@@ -491,7 +495,11 @@ impl AgentLoop {
                 }
                 // A reply that reaches the cost cap is the last request: no retry follows it.
                 let spent_usd = spent_before_run_usd + session_cost_usd;
-                if self.config.max_cost_usd.is_some_and(|limit| spent_usd >= limit) {
+                if self
+                    .config
+                    .max_cost_usd
+                    .is_some_and(|limit| spent_usd >= limit)
+                {
                     break r;
                 }
 
@@ -725,11 +733,13 @@ impl AgentLoop {
                         }
                     }
                 }
-                if finalizers_apply && finalizer_web_research_requires_retry(
-                    ctx.get_messages(),
-                    assistant_msg.content.as_deref().unwrap_or_default(),
-                    finalizer_web_research_retries,
-                ) {
+                if finalizers_apply
+                    && finalizer_web_research_requires_retry(
+                        ctx.get_messages(),
+                        assistant_msg.content.as_deref().unwrap_or_default(),
+                        finalizer_web_research_retries,
+                    )
+                {
                     finalizer_web_research_retries =
                         finalizer_web_research_retries.saturating_add(1);
                     self.emit_status(
@@ -742,11 +752,13 @@ impl AgentLoop {
                     ));
                     continue;
                 }
-                if finalizers_apply && finalizer_google_workspace_requires_retry(
-                    ctx.get_messages(),
-                    assistant_msg.content.as_deref().unwrap_or_default(),
-                    finalizer_google_workspace_retries,
-                ) {
+                if finalizers_apply
+                    && finalizer_google_workspace_requires_retry(
+                        ctx.get_messages(),
+                        assistant_msg.content.as_deref().unwrap_or_default(),
+                        finalizer_google_workspace_retries,
+                    )
+                {
                     finalizer_google_workspace_retries =
                         finalizer_google_workspace_retries.saturating_add(1);
                     self.emit_status(
@@ -759,11 +771,13 @@ impl AgentLoop {
                     ));
                     continue;
                 }
-                if finalizers_apply && finalizer_task_focus_requires_retry(
-                    ctx.get_messages(),
-                    assistant_msg.content.as_deref().unwrap_or_default(),
-                    finalizer_task_focus_retries,
-                ) {
+                if finalizers_apply
+                    && finalizer_task_focus_requires_retry(
+                        ctx.get_messages(),
+                        assistant_msg.content.as_deref().unwrap_or_default(),
+                        finalizer_task_focus_retries,
+                    )
+                {
                     finalizer_task_focus_retries = finalizer_task_focus_retries.saturating_add(1);
                     self.emit_status(
                         "lifecycle",
@@ -841,11 +855,13 @@ impl AgentLoop {
                     ));
                     continue;
                 }
-                if finalizers_apply && finalizer_action_execution_requires_retry(
-                    ctx.get_messages(),
-                    assistant_msg.content.as_deref().unwrap_or_default(),
-                    finalizer_action_execution_retries,
-                ) {
+                if finalizers_apply
+                    && finalizer_action_execution_requires_retry(
+                        ctx.get_messages(),
+                        assistant_msg.content.as_deref().unwrap_or_default(),
+                        finalizer_action_execution_retries,
+                    )
+                {
                     finalizer_action_execution_retries =
                         finalizer_action_execution_retries.saturating_add(1);
                     self.emit_status(
@@ -1155,11 +1171,7 @@ impl AgentLoop {
             let tool_elapsed = tool_start.elapsed().as_millis() as u64;
             _total_tool_time_ms += tool_elapsed;
             let turn_tool_error_count = results.iter().filter(|r| r.is_error).count() as u32;
-            let turn_tool_error_rate = if results.is_empty() {
-                0.0
-            } else {
-                turn_tool_error_count as f64 / results.len() as f64
-            };
+            let turn_tool_error_rate = turn_tool_error_count as f64 / results.len().max(1) as f64;
             push_window_f64(
                 &mut governor_tool_error_window,
                 turn_tool_error_rate,
@@ -1220,18 +1232,17 @@ impl AgentLoop {
 
             // --- Post-tool hook ---
             for res in &results {
-                let Some(tc) = tool_calls.iter().find(|tc| tc.id == res.tool_call_id) else {
-                    continue;
-                };
-                let tc_ctx = serde_json::json!({
-                    "tool": &tc.function.name,
-                    "is_error": res.is_error,
-                    "turn": total_turns,
-                });
-                self.invoke_hook(HookType::PostToolCall, &tc_ctx);
+                if let Some(tc) = tool_calls.iter().find(|tc| tc.id == res.tool_call_id) {
+                    let tc_ctx = serde_json::json!({
+                        "tool": &tc.function.name,
+                        "is_error": res.is_error,
+                        "turn": total_turns,
+                    });
+                    self.invoke_hook(HookType::PostToolCall, &tc_ctx);
 
-                if let Some(ref cb) = self.callbacks.on_tool_complete {
-                    cb(&tc.function.name, &res.content);
+                    if let Some(ref cb) = self.callbacks.on_tool_complete {
+                        cb(&tc.function.name, &res.content);
+                    }
                 }
             }
 
@@ -1246,19 +1257,17 @@ impl AgentLoop {
                 self.config.session_id.as_deref(),
             );
 
-            if !results.is_empty() {
-                let w = budget_pressure_text(
-                    total_turns,
-                    self.config.max_turns,
-                    self.config.budget_caution_threshold,
-                    self.config.budget_warning_threshold,
-                    self.config.budget_pressure_enabled,
-                );
-                if let Some(ref text) = w {
-                    tracing::info!("{}", text);
-                }
-                inject_budget_pressure_into_last_tool_result(&mut results, w.as_deref());
+            let w = budget_pressure_text(
+                total_turns,
+                self.config.max_turns,
+                self.config.budget_caution_threshold,
+                self.config.budget_warning_threshold,
+                self.config.budget_pressure_enabled,
+            );
+            if let Some(ref text) = w {
+                tracing::info!("{}", text);
             }
+            inject_budget_pressure_into_last_tool_result(&mut results, w.as_deref());
             let stop_after_tool_results = self.interrupt.take_interrupt_graceful().is_some();
             let lsp_note = self.lsp_context_note(&tool_calls, &results);
 
@@ -1383,7 +1392,6 @@ impl AgentLoop {
             self.auto_compress_if_over_threshold(&mut ctx);
         }
     }
-
 }
 
 #[cfg(test)]

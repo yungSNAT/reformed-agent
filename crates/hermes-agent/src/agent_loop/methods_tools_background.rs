@@ -311,19 +311,6 @@ impl AgentLoop {
 
         let (command, args) = self.resolve_runtime_command_args(Some(&provider_lc));
         if provider_lc == "copilot-acp"
-            && command
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .is_none()
-            && !base_url
-                .as_deref()
-                .map(|u| u.starts_with("acp+tcp://"))
-                .unwrap_or(false)
-        {
-            return Err(());
-        }
-        if provider_lc == "copilot-acp"
             && !base_url
                 .as_deref()
                 .map(|u| u.starts_with("acp+tcp://"))
@@ -907,6 +894,32 @@ impl AgentLoop {
             }
         }
 
+        let record_join =
+            |result: Result<ToolResult, tokio::task::JoinError>,
+             results: &mut Vec<ToolResult>,
+             tool_errors: &mut Vec<hermes_core::ToolErrorRecord>| {
+                match result {
+                    Ok(tool_result) => {
+                        if tool_result.is_error {
+                            if let Some(tc) = tool_calls
+                                .iter()
+                                .find(|tc| tc.id == tool_result.tool_call_id)
+                            {
+                                tool_errors.push(hermes_core::ToolErrorRecord {
+                                    tool_name: tc.function.name.clone(),
+                                    error: tool_result.content.clone(),
+                                    turn,
+                                });
+                            }
+                        }
+                        results.push(tool_result);
+                    }
+                    Err(e) => {
+                        tracing::error!("Task join error: {}", e);
+                    }
+                }
+            };
+
         for tc in tool_calls {
             // Skip `delegate_task` when an orchestrator already handled it.
             if orchestrator.is_some() && tc.function.name == "delegate_task" {
@@ -1004,26 +1017,7 @@ impl AgentLoop {
             ));
             if join_set.len() >= tool_concurrency {
                 if let Some(result) = join_set.join_next().await {
-                    match result {
-                        Ok(tool_result) => {
-                            if tool_result.is_error {
-                                let tc = tool_calls
-                                    .iter()
-                                    .find(|tc| tc.id == tool_result.tool_call_id);
-                                if let Some(tc) = tc {
-                                    tool_errors.push(hermes_core::ToolErrorRecord {
-                                        tool_name: tc.function.name.clone(),
-                                        error: tool_result.content.clone(),
-                                        turn,
-                                    });
-                                }
-                            }
-                            results.push(tool_result);
-                        }
-                        Err(e) => {
-                            tracing::error!("Task join error: {}", e);
-                        }
-                    }
+                    record_join(result, &mut results, tool_errors);
                 }
             }
         }
@@ -1044,27 +1038,7 @@ impl AgentLoop {
             results.push(tool_result);
         }
         while let Some(result) = join_set.join_next().await {
-            match result {
-                Ok(tool_result) => {
-                    if tool_result.is_error {
-                        // Record the error but we still add the result to context
-                        let tc = tool_calls
-                            .iter()
-                            .find(|tc| tc.id == tool_result.tool_call_id);
-                        if let Some(tc) = tc {
-                            tool_errors.push(hermes_core::ToolErrorRecord {
-                                tool_name: tc.function.name.clone(),
-                                error: tool_result.content.clone(),
-                                turn,
-                            });
-                        }
-                    }
-                    results.push(tool_result);
-                }
-                Err(e) => {
-                    tracing::error!("Task join error: {}", e);
-                }
-            }
+            record_join(result, &mut results, tool_errors);
         }
 
         // A tool task that panicked returns nothing, but its call still needs
@@ -1193,14 +1167,11 @@ impl AgentLoop {
             }
         }
         let review_memory = review_memory_at_end;
-        if !review_memory && !review_skills {
-            return;
-        }
         let prompt: &'static str = match (review_memory, review_skills) {
             (true, true) => COMBINED_REVIEW_PROMPT,
             (true, false) => MEMORY_REVIEW_PROMPT,
             (false, true) => SKILL_REVIEW_PROMPT,
-            _ => return,
+            (false, false) => return,
         };
         let mut hist = ctx.get_messages().to_vec();
         hist.push(Message::user(prompt));

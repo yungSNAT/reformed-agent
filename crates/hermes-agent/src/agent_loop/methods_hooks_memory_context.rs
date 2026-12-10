@@ -66,14 +66,7 @@ impl AgentLoop {
             if !result.changed {
                 continue;
             }
-            match serde_json::to_string(&result.args) {
-                Ok(serialized) => tc.function.arguments = serialized,
-                Err(err) => tracing::warn!(
-                    tool = tc.function.name,
-                    error = %err,
-                    "Plugin tool request middleware returned non-serializable arguments"
-                ),
-            }
+            tc.function.arguments = result.args.to_string();
         }
     }
 
@@ -366,9 +359,7 @@ impl AgentLoop {
                 idx.ensure_fresh();
             }
         });
-        if let Err(err) = refresh.await {
-            tracing::warn!(error = %err, "code index refresh task failed");
-        }
+        let _ = refresh.await;
     }
 
     fn code_index_repo_map_block(&self) -> Option<String> {

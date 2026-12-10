@@ -30,15 +30,14 @@ impl AgentLoop {
     /// else the primary runtime with the primary's own model.
     fn attempt_runtime(&self, route: Option<&TurnRuntimeRoute>, model: &str) -> AttemptRuntime {
         let (provider_name, model_name) = self.extract_provider_and_model(model);
-        let primary = |provider_name: String, model_name: &str, primary_fallback: bool| {
-            AttemptRuntime {
+        let primary =
+            |provider_name: String, model_name: &str, primary_fallback: bool| AttemptRuntime {
                 wire_model: Self::runtime_wire_model_for_provider(&provider_name, model_name),
                 provider_name,
                 provider: self.llm_provider.clone(),
                 extra_body: self.extra_body_for_api_mode(&self.config.api_mode),
                 primary_fallback,
-            }
-        };
+            };
         let Some(rt) = route else {
             return primary(provider_name, model_name, false);
         };
@@ -54,7 +53,10 @@ impl AgentLoop {
             self.credential_pool_for_route(rt),
         ) {
             Ok(provider) => AttemptRuntime {
-                wire_model: Self::runtime_wire_model_for_provider(&runtime_provider_name, model_name),
+                wire_model: Self::runtime_wire_model_for_provider(
+                    &runtime_provider_name,
+                    model_name,
+                ),
                 provider_name: runtime_provider_name,
                 provider,
                 extra_body: self.extra_body_for_api_mode(mode),
@@ -633,7 +635,8 @@ impl AgentLoop {
 
         // At most one adoption and one OAuth refresh per call.
         let mut unauthorized_retry = OAuthUnauthorizedRetry::default();
-        for attempt in 0..=effective_max_retries {
+        let mut attempt = 0u32;
+        loop {
             self.interrupt.check_interrupt()?;
             // Always try the requested model first. Some providers only reveal tool
             // schema limitations at request time, so proactive substitution hides
@@ -662,14 +665,16 @@ impl AgentLoop {
             let sent_at = tokio::time::Instant::now();
             let result = loop {
                 let sent = target.provider.active_credential();
-                let result = self.metered_completion(target.provider.chat_completion(
+                let result = self
+                    .metered_completion(target.provider.chat_completion(
                         &api_messages,
                         tool_schemas,
                         effective_max_tokens,
                         self.config.temperature,
                         Some(&target.wire_model),
                         target.extra_body.as_ref(),
-                    )).await;
+                    ))
+                    .await;
                 if let Err(ref e) = result {
                     if unauthorized_retry.can_attempt() && is_unauthorized_error(&e.to_string()) {
                         let action = self
@@ -759,14 +764,17 @@ impl AgentLoop {
                                                 pool,
                                             ) {
                                                 Ok(provider) => {
-                                                    self.metered_completion(provider.chat_completion(
+                                                    self.metered_completion(
+                                                        provider.chat_completion(
                                                             &api_messages,
                                                             tool_schemas,
                                                             effective_max_tokens,
                                                             self.config.temperature,
                                                             Some(&fallback_model_name),
                                                             extra_body_for_call.as_ref(),
-                                                        )).await
+                                                        ),
+                                                    )
+                                                    .await
                                                 }
                                                 Err(build_err) => Err(build_err),
                                             }
@@ -781,14 +789,17 @@ impl AgentLoop {
                                                 self.primary_credential_pool.as_ref(),
                                             ) {
                                                 Ok(provider) => {
-                                                    self.metered_completion(provider.chat_completion(
+                                                    self.metered_completion(
+                                                        provider.chat_completion(
                                                             &api_messages,
                                                             tool_schemas,
                                                             effective_max_tokens,
                                                             self.config.temperature,
                                                             Some(&fallback_model_name),
                                                             default_extra_body.as_ref(),
-                                                        )).await
+                                                        ),
+                                                    )
+                                                    .await
                                                 }
                                                 Err(build_err) => Err(build_err),
                                             }
@@ -817,70 +828,16 @@ impl AgentLoop {
                                 tracing::warn!(
                                     "LLM rejected tool payload; retrying once without tools"
                                 );
-                                let no_tools_result = if let Some(rt) = route {
-                                    let mode =
-                                        rt.api_mode.as_ref().unwrap_or(&self.config.api_mode);
-                                    let extra_body_for_call = self.extra_body_for_api_mode(mode);
-                                    let pool = self.credential_pool_for_route(rt);
-                                    let runtime_provider_name =
-                                        rt.provider.as_deref().unwrap_or(provider_name.as_str());
-                                    let wire_model_name = Self::runtime_wire_model_for_provider(
-                                        runtime_provider_name,
-                                        model_name,
-                                    );
-                                    match self.build_runtime_provider(
-                                        runtime_provider_name,
-                                        model_name,
-                                        rt.base_url.as_deref(),
-                                        rt.api_key_env.as_deref(),
-                                        None,
-                                        Some(mode),
-                                        pool,
-                                    ) {
-                                        Ok(provider) => {
-                                            self.metered_completion(provider.chat_completion(
-                                                    &api_messages,
-                                                    &[],
-                                                    effective_max_tokens,
-                                                    self.config.temperature,
-                                                    Some(&wire_model_name),
-                                                    extra_body_for_call.as_ref(),
-                                                )).await
-                                        }
-                                        Err(_) => {
-                                            let (fallback_provider_name, fallback_model_name) = self
-                                                .extract_provider_and_model(
-                                                    self.config.model.as_str(),
-                                                );
-                                            let fallback_wire_model_name =
-                                                Self::runtime_wire_model_for_provider(
-                                                    fallback_provider_name.as_str(),
-                                                    fallback_model_name,
-                                                );
-                                            self.metered_completion(self.llm_provider.chat_completion(
-                                                    &api_messages,
-                                                    &[],
-                                                    effective_max_tokens,
-                                                    self.config.temperature,
-                                                    Some(&fallback_wire_model_name),
-                                                    default_extra_body.as_ref(),
-                                                )).await
-                                        }
-                                    }
-                                } else {
-                                    let wire_model_name = Self::runtime_wire_model_for_provider(
-                                        provider_name.as_str(),
-                                        model_name,
-                                    );
-                                    self.metered_completion(self.llm_provider.chat_completion(
-                                            &api_messages,
-                                            &[],
-                                            effective_max_tokens,
-                                            self.config.temperature,
-                                            Some(&wire_model_name),
-                                            default_extra_body.as_ref(),
-                                        )).await
-                                };
+                                let no_tools_result = self
+                                    .metered_completion(target.provider.chat_completion(
+                                        &api_messages,
+                                        &[],
+                                        effective_max_tokens,
+                                        self.config.temperature,
+                                        Some(&target.wire_model),
+                                        target.extra_body.as_ref(),
+                                    ))
+                                    .await;
                                 match no_tools_result {
                                     Ok(resp) => {
                                         self.emit_status(
@@ -953,14 +910,16 @@ impl AgentLoop {
                                                 fallback_provider_name.as_str(),
                                                 fallback_model_name,
                                             );
-                                        let fallback_result = self.metered_completion(self.llm_provider.chat_completion(
+                                        let fallback_result = self
+                                            .metered_completion(self.llm_provider.chat_completion(
                                                 &api_messages,
                                                 tool_schemas,
                                                 effective_max_tokens,
                                                 self.config.temperature,
                                                 Some(&fallback_wire_model_name),
                                                 default_extra_body.as_ref(),
-                                            )).await;
+                                            ))
+                                            .await;
                                         match fallback_result {
                                             Ok(resp) => {
                                                 self.emit_status(
@@ -1007,12 +966,12 @@ impl AgentLoop {
                                 ),
                             );
                             sleep(delay).await;
+                            attempt += 1;
                         }
                     }
                 }
             }
         }
-        unreachable!()
     }
 
     fn assemble_stream_assistant_message(
@@ -1070,7 +1029,7 @@ impl AgentLoop {
         let mut stream_attempt = 0;
         // The provider holding a refreshed token, for the replay that follows.
         let mut replay_target: Option<AttemptRuntime> = None;
-        'stream_attempt: while stream_attempt <= max_stream_retries {
+        'stream_attempt: loop {
             let lifetime_deadline = stream_lifetime
                 .map(|cap| {
                     tokio::time::Instant::now()
@@ -1159,7 +1118,9 @@ impl AgentLoop {
                         chunk
                     }
                     Err(err) => {
-                        if !chunk_received { self.settle_rejected_budget(&err)?; }
+                        if !chunk_received {
+                            self.settle_rejected_budget(&err)?;
+                        }
                         if !chunk_received
                             && unauthorized_retry.can_attempt()
                             && is_unauthorized_error(&err.to_string())
@@ -1363,7 +1324,8 @@ impl AgentLoop {
                 last_usage.as_ref(),
                 sent_at,
             );
-            let cost = last_usage.as_ref()
+            let cost = last_usage
+                .as_ref()
                 .and_then(|usage| estimate_usage_cost_usd(usage, streamed_model, &self.config))
                 .unwrap_or(0.0);
             self.charge_session_budget(cost)?;
@@ -1374,12 +1336,7 @@ impl AgentLoop {
                 finish_reason,
             }));
         }
-
-        Err(AgentError::LlmApi(
-            "streaming failed after retry budget exhausted".to_string(),
-        ))
     }
-
 }
 
 #[cfg(test)]

@@ -43,8 +43,9 @@ impl AgentLoop {
     pub(crate) fn runtime_wire_model_for_provider(provider: &str, model: &str) -> String {
         let provider = provider.trim().to_ascii_lowercase();
         let canonical = hermes_core::providers::canonical_provider_id(provider.as_str());
-        let is_openai_codex_provider = matches!(provider.as_str(), "openai" | "codex" | "openai-codex")
-            || matches!(canonical.as_str(), "openai" | "codex" | "openai-codex");
+        let is_openai_codex_provider =
+            matches!(provider.as_str(), "openai" | "codex" | "openai-codex")
+                || matches!(canonical.as_str(), "openai" | "codex" | "openai-codex");
         if is_openai_codex_provider && is_openai_dynamic_model_alias(model) {
             OPENAI_CODEX_DYNAMIC_WIRE_MODEL.to_string()
         } else {
@@ -401,7 +402,8 @@ impl OAuthRefresher {
         if expires_at > Timestamp::now() {
             return;
         }
-        self.refresh_oauth_store_entry(store, provider_key, current).await;
+        self.refresh_oauth_store_entry(store, provider_key, current)
+            .await;
     }
 
     /// After a 401 to a request from `provider` that sent `sent`: when `sent`
@@ -611,56 +613,62 @@ impl AgentLoop {
         let same = |a: &OAuthStoreCredential, b: &OAuthStoreCredential| {
             a.access_token == b.access_token && a.refresh_token == b.refresh_token
         };
-        if let Ok(mut unsaved) = UNSAVED_OAUTH_CREDENTIALS.lock() {
-            unsaved.retain(|(store, key), (replaced, kept)| {
-                store != path
-                    || entries
-                        .get(key)
-                        .is_some_and(|stored| same(stored, replaced) || same(stored, kept))
-            });
-            entries.extend(
-                unsaved
-                    .iter()
-                    .filter(|((store, _), _)| store == path)
-                    .map(|((_, key), (_, kept))| (key.clone(), kept.clone())),
-            );
-        }
+        let mut unsaved = UNSAVED_OAUTH_CREDENTIALS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        unsaved.retain(|(store, key), (replaced, kept)| {
+            store != path
+                || entries
+                    .get(key)
+                    .is_some_and(|stored| same(stored, replaced) || same(stored, kept))
+        });
+        entries.extend(
+            unsaved
+                .iter()
+                .filter(|((store, _), _)| store == path)
+                .map(|((_, key), (_, kept))| (key.clone(), kept.clone())),
+        );
     }
 
     /// Writes the unsaved credentials into `tokens.json`, read afresh so that
     /// another writer's entries survive, and forgets those it wrote.
     async fn store_unsaved_oauth_credentials(store: &LockedOAuthStore) {
         let path = store.path.as_path();
-        let pending: Vec<String> = match UNSAVED_OAUTH_CREDENTIALS.lock() {
-            Ok(unsaved) => unsaved
-                .keys()
-                .filter(|(store, _)| store == path)
-                .map(|(_, key)| key.clone())
-                .collect(),
-            Err(_) => return,
-        };
+        let pending: Vec<String> = UNSAVED_OAUTH_CREDENTIALS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .keys()
+            .filter(|(store, _)| store == path)
+            .map(|(_, key)| key.clone())
+            .collect();
         if pending.is_empty() {
             return;
         }
         let stored = match Self::read_oauth_store(path).await {
-            Some(entries) => match serde_json::to_vec_pretty(&entries) {
-                Ok(content) => write_file_private(path, &content).await.map(|()| entries),
-                Err(e) => Err(AgentError::Config(e.to_string())),
-            },
+            Some(entries) => {
+                let content = serde_json::to_vec_pretty(&entries)
+                    .expect("OAuth store serialization is infallible");
+                write_file_private(path, &content).await.map(|()| entries)
+            }
             None => Err(AgentError::Io(format!("{} is unreadable", path.display()))),
         };
         match stored {
             Ok(entries) => {
-                if let Ok(mut unsaved) = UNSAVED_OAUTH_CREDENTIALS.lock() {
-                    // Keep any exchanged since the read.
-                    for key in pending {
-                        let written = entries.get(&key).map(|c| (&c.access_token, &c.refresh_token));
-                        let slot = (path.to_path_buf(), key);
-                        if unsaved.get(&slot).map(|(_, c)| (&c.access_token, &c.refresh_token))
-                            == written
-                        {
-                            unsaved.remove(&slot);
-                        }
+                let mut unsaved = UNSAVED_OAUTH_CREDENTIALS
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                // Keep any exchanged since the read.
+                for key in pending {
+                    let written = entries
+                        .get(&key)
+                        .map(|c| (&c.access_token, &c.refresh_token));
+                    let slot = (path.to_path_buf(), key);
+                    if unsaved
+                        .get(&slot)
+                        .map(|(_, c)| (&c.access_token, &c.refresh_token))
+                        == written
+                    {
+                        unsaved.remove(&slot);
                     }
                 }
             }
@@ -723,7 +731,10 @@ impl OAuthRefresher {
             register("refresh_token", refresh);
         }
         let access_token = refreshed.access_token.clone();
-        if let Ok(mut unsaved) = UNSAVED_OAUTH_CREDENTIALS.lock() {
+        {
+            let mut unsaved = UNSAVED_OAUTH_CREDENTIALS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             // After an earlier exchange that was not written either, the
             // replaced entry is still the one the store holds.
             match unsaved.entry((store.path.clone(), provider_key.to_string())) {
@@ -924,27 +935,13 @@ impl AgentLoop {
         } else {
             serde_json::json!({"updated_at": hermes_core::time::now_rfc3339(), "samples": []})
         };
-        let Some(samples) = root.get_mut("samples").and_then(|v| v.as_array_mut()) else {
-            root = serde_json::json!({"updated_at": hermes_core::time::now_rfc3339(), "samples": []});
-            let samples = root
-                .get_mut("samples")
-                .and_then(|v| v.as_array_mut())
-                .ok_or_else(|| {
-                    AgentError::Config("objective_eval_trend samples field missing".to_string())
-                })?;
-            samples.push(serde_json::json!({
-                "recorded_at": hermes_core::time::now_rfc3339(),
-                "objective_id": objective_id,
-                "objective_state": objective_state,
-                "score": objective_eval_score(objective_state),
-                "note": note,
-            }));
-            root["updated_at"] = serde_json::json!(hermes_core::time::now_rfc3339());
-            let payload = serde_json::to_string_pretty(&root).unwrap_or_else(|_| "{}".to_string());
-            std::fs::write(&path, payload)
-                .map_err(|e| AgentError::Io(format!("write {} failed: {}", path.display(), e)))?;
-            return Ok(());
-        };
+        if !root.get("samples").is_some_and(Value::is_array) {
+            root =
+                serde_json::json!({"updated_at": hermes_core::time::now_rfc3339(), "samples": []});
+        }
+        let samples = root["samples"]
+            .as_array_mut()
+            .expect("samples array initialized above");
         samples.push(serde_json::json!({
             "recorded_at": hermes_core::time::now_rfc3339(),
             "objective_id": objective_id,
@@ -972,9 +969,6 @@ impl AgentLoop {
         let Some(objective) = extract_session_objective(messages) else {
             return Ok(());
         };
-        if objective.trim().is_empty() {
-            return Ok(());
-        }
         let objective_id = short_sha256_hex(&format!("objective:{}", objective))
             .chars()
             .take(12)
@@ -1114,17 +1108,17 @@ impl AgentLoop {
             api_key_env_override,
             explicit_api_key,
         ) {
-                Some(pair) => pair,
-                None if runtime_provider_allows_no_api_key(provider, base_url.as_deref()) => {
-                    ("local-no-key".to_string(), false)
-                }
-                None => {
-                    return Err(AgentError::Config(format!(
-                        "No API key configured for runtime-routed provider '{}'",
-                        provider
-                    )))
-                }
-            };
+            Some(pair) => pair,
+            None if runtime_provider_allows_no_api_key(provider, base_url.as_deref()) => {
+                ("local-no-key".to_string(), false)
+            }
+            None => {
+                return Err(AgentError::Config(format!(
+                    "No API key configured for runtime-routed provider '{}'",
+                    provider
+                )))
+            }
+        };
         let base_url = self.resolve_kimi_runtime_base_url_for_key(
             provider,
             route_base_url,
@@ -1258,7 +1252,11 @@ impl AgentLoop {
                 )
                 .with_model(model_name)
                 .with_optional_request_timeout_seconds(request_timeout_seconds);
-                Arc::new(if provider == "copilot" { p.with_model_catalog() } else { p })
+                Arc::new(if provider == "copilot" {
+                    p.with_model_catalog()
+                } else {
+                    p
+                })
             }
             _ => {
                 let url = base_url.unwrap_or_else(|| "https://api.openai.com/v1".to_string());
@@ -1297,5 +1295,4 @@ impl AgentLoop {
                 .filter(|_| !Self::is_runtime_override(route_base_url, explicit_api_key)),
         )
     }
-
 }
