@@ -397,6 +397,10 @@ pub struct SkillsSettings {
     pub enabled: Vec<String>,
     #[serde(default)]
     pub disabled: Vec<String>,
+    /// Maximum characters retained per skill description in the generated skills index
+    /// (clamped to `[60, 1024]`, defaulting to `60` when unset).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index_desc_limit: Option<usize>,
 }
 
 /// Tools configuration.

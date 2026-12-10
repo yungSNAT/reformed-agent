@@ -11,6 +11,7 @@ pub mod errors;
 pub mod file_edit;
 pub mod git;
 pub mod mcp;
+pub mod model_capabilities;
 pub mod nous_urls;
 pub mod providers;
 pub mod runtime_lifecycle;
