@@ -12,10 +12,11 @@ use std::ptr::null_mut;
 use windows_sys::core::PWSTR;
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::Storage::FileSystem::{
-    FileIdInfo, GetFileInformationByHandleEx, GetVolumeInformationByHandleW,
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_ID_INFO, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_DELETE, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, FILE_TRAVERSE, READ_CONTROL, SYNCHRONIZE,
+    FileIdInfo, GetDriveTypeW, GetFileInformationByHandleEx, GetFinalPathNameByHandleW,
+    GetVolumeInformationByHandleW, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES,
+    FILE_READ_DATA, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE,
+    READ_CONTROL, SYNCHRONIZE, VOLUME_NAME_GUID,
 };
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::SystemServices::FILE_PERSISTENT_ACLS;
@@ -156,6 +157,7 @@ pub(super) fn verify_and_read_windows(
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(&root_path)
         .map_err(|e| ManagedPolicyError::Unreadable(e.to_string()))?;
+    verify_local_volume_root_handle(&cur_dir)?;
     verify_dir_handle_security(&cur_dir, ROOT_SHARED_MASK)?;
 
     for seg in &parent_segs {
@@ -372,6 +374,53 @@ fn verify_volume_acls(handle: HANDLE) -> Result<(), ManagedPolicyError> {
     };
     let has_acls = vol_ok != 0 && (flags & FILE_PERSISTENT_ACLS) != 0;
     require_trusted(has_acls, "volume lacks persistent ACLs")
+}
+
+/// Returns true iff `guid_path` is an exact Windows volume GUID root (`\\?\Volume{...}\`)
+/// with no trailing subdirectory path (excluding SUBST drives and UNC shares).
+pub(super) fn is_volume_guid_root(guid_path: &str) -> bool {
+    guid_path
+        .strip_prefix(r"\\?\Volume{")
+        .and_then(|rest| rest.split_once(r"}\"))
+        .is_some_and(|(guid, tail)| !guid.is_empty() && tail.is_empty())
+}
+
+/// Proves that `dir` is an actual local fixed-disk volume root (`DRIVE_FIXED` + exact
+/// `\\?\Volume{...}\` canonical path), rejecting SUBST drives and mapped network drives.
+pub(super) fn verify_local_volume_root_handle(dir: &File) -> Result<(), ManagedPolicyError> {
+    const DRIVE_FIXED: u32 = 3;
+    let handle = dir.as_raw_handle() as HANDLE;
+    let flags = FILE_NAME_NORMALIZED | VOLUME_NAME_GUID;
+    // SAFETY: `handle` is open; zero-length call queries required UTF-16 buffer length.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let needed = unsafe { GetFinalPathNameByHandleW(handle, null_mut(), 0, flags) };
+    if needed == 0 {
+        return Err(ManagedPolicyError::UntrustedLocation(
+            "root handle is not a local volume root".into(),
+        ));
+    }
+    let mut wide = vec![0u16; needed as usize];
+    // SAFETY: `wide` has `needed` UTF-16 elements.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let written = unsafe { GetFinalPathNameByHandleW(handle, wide.as_mut_ptr(), needed, flags) };
+    if written == 0 || written >= needed {
+        return Err(ManagedPolicyError::UntrustedLocation(
+            "unable to resolve local volume GUID root".into(),
+        ));
+    }
+    let guid_str = String::from_utf16_lossy(&wide[..written as usize]);
+    require_trusted(
+        is_volume_guid_root(&guid_str),
+        "root handle is not an actual volume root (SUBST or subpath rejected)",
+    )?;
+    wide[written as usize] = 0;
+    // SAFETY: `wide` is NUL-terminated UTF-16 volume GUID root path.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let drive_type = unsafe { GetDriveTypeW(wide.as_ptr()) };
+    require_trusted(
+        drive_type == DRIVE_FIXED,
+        "managed policy volume must be a local fixed disk",
+    )
 }
 
 pub(super) fn verify_dir_handle_security(

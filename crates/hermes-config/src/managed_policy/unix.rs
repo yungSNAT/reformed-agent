@@ -10,34 +10,48 @@ use std::path::{Component, Path};
 
 use super::schema::ManagedPolicyError;
 
-/// Parses the canonical text output of macOS `acl_to_text(acl, &len)` fail-closed:
-/// skips the optional `#!acl` header and empty lines, tolerates explicit `:deny:`
-/// entries, and rejects any `:allow:` or unrecognised entry.
+/// macOS `ACL_EXTENDED_ALLOW` tag constant (`<sys/acl.h>`).
 #[cfg(any(target_os = "macos", test))]
-pub(super) fn check_macos_acl_text(text: &str, label: &str) -> Result<(), ManagedPolicyError> {
-    for raw_line in text.lines() {
-        let line = raw_line.trim();
-        if line.is_empty() || line.starts_with("#!acl") {
-            continue;
-        }
-        let mut fields = line.split(':');
-        // Darwin `acl_to_text` format: `type:uuid:name:id:allow|deny:perms`
-        let action = fields.nth(4);
-        match action {
-            Some("deny") => {}
-            Some("allow") => {
-                return Err(ManagedPolicyError::UntrustedLocation(format!(
-                    "{label} has an extended allow ACL entry"
-                )));
-            }
-            _ => {
-                return Err(ManagedPolicyError::UntrustedLocation(format!(
-                    "{label} has an unrecognised macOS extended ACL entry"
-                )));
-            }
-        }
+pub(super) const MACOS_ACL_EXTENDED_ALLOW: u32 = 1;
+/// macOS `ACL_EXTENDED_DENY` tag constant (`<sys/acl.h>`).
+#[cfg(any(target_os = "macos", test))]
+pub(super) const MACOS_ACL_EXTENDED_DENY: u32 = 2;
+
+/// Classifies a Darwin `acl_get_entry` return code and `errno` on a validated `acl_t`:
+/// `Ok(true)` means an entry is available, `Ok(false)` means Darwin's documented normal
+/// exhaustion (`rc == -1` with `errno == 0` or `EINVAL`), and any other outcome fails closed.
+#[cfg(any(target_os = "macos", test))]
+pub(super) fn classify_macos_acl_step(
+    rc: i32,
+    errno: i32,
+    label: &str,
+) -> Result<bool, ManagedPolicyError> {
+    if rc == 0 {
+        return Ok(true);
     }
-    Ok(())
+    if rc == -1 && (errno == 0 || errno == libc::EINVAL) {
+        return Ok(false);
+    }
+    Err(ManagedPolicyError::UntrustedLocation(format!(
+        "failed to iterate macOS extended ACL entries on {label} (rc={rc}, errno={errno})"
+    )))
+}
+
+/// Classifies a macOS extended ACL entry tag fail-closed: only explicit deny
+/// entries are tolerated; allow or unknown tags are rejected.
+#[cfg(any(target_os = "macos", test))]
+pub(super) fn check_macos_acl_tag(tag: u32, label: &str) -> Result<(), ManagedPolicyError> {
+    if tag == MACOS_ACL_EXTENDED_DENY {
+        return Ok(());
+    }
+    if tag == MACOS_ACL_EXTENDED_ALLOW {
+        return Err(ManagedPolicyError::UntrustedLocation(format!(
+            "{label} has an extended allow ACL entry"
+        )));
+    }
+    Err(ManagedPolicyError::UntrustedLocation(format!(
+        "{label} has an unsupported extended ACL tag ({tag})"
+    )))
 }
 
 /// Traverses every ancestor directory of `path` using descriptor-relative
@@ -193,10 +207,22 @@ fn check_unix_owner_and_mode(uid: u32, mode: u32, label: &str) -> Result<(), Man
 #[cfg(target_os = "macos")]
 fn check_platform_acl_fd(fd: libc::c_int, label: &str) -> Result<(), ManagedPolicyError> {
     const ACL_TYPE_EXTENDED: libc::c_int = 0x0000_0100;
+    const ACL_FIRST_ENTRY: libc::c_int = 0;
+    const ACL_NEXT_ENTRY: libc::c_int = -1;
 
     unsafe extern "C" {
         fn acl_get_fd_np(fd: libc::c_int, acl_type: libc::c_int) -> *mut libc::c_void;
-        fn acl_to_text(acl: *mut libc::c_void, len_p: *mut libc::ssize_t) -> *mut libc::c_char;
+        fn acl_valid_fd_np(
+            fd: libc::c_int,
+            acl_type: libc::c_int,
+            acl: *mut libc::c_void,
+        ) -> libc::c_int;
+        fn acl_get_entry(
+            acl: *mut libc::c_void,
+            entry_id: libc::c_int,
+            entry_p: *mut *mut libc::c_void,
+        ) -> libc::c_int;
+        fn acl_get_tag_type(entry: *mut libc::c_void, tag_type_p: *mut u32) -> libc::c_int;
         fn acl_free(obj: *mut libc::c_void) -> libc::c_int;
     }
 
@@ -216,31 +242,56 @@ fn check_platform_acl_fd(fd: libc::c_int, label: &str) -> Result<(), ManagedPoli
         )));
     }
 
-    let mut text_len: libc::ssize_t = 0;
     // SAFETY: `acl` is a valid non-null ACL returned by `acl_get_fd_np`.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let text_ptr = unsafe { acl_to_text(acl, &mut text_len) };
+    let valid = unsafe { acl_valid_fd_np(fd, ACL_TYPE_EXTENDED, acl) };
+    if valid != 0 {
+        // SAFETY: `acl` was allocated by `acl_get_fd_np`.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        unsafe { acl_free(acl) };
+        return Err(ManagedPolicyError::UntrustedLocation(format!(
+            "macOS extended ACL on {label} failed structural validation"
+        )));
+    }
+
+    let mut entry: *mut libc::c_void = std::ptr::null_mut();
+    let mut next_id = ACL_FIRST_ENTRY;
+    let mut verdict = Ok(());
+    loop {
+        // SAFETY: `acl` passed `acl_valid_fd_np` and `next_id` is `ACL_FIRST_ENTRY`/`ACL_NEXT_ENTRY`.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        let rc = unsafe {
+            *libc::__error() = 0;
+            acl_get_entry(acl, next_id, &mut entry)
+        };
+        let code = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+        match classify_macos_acl_step(rc, code, label) {
+            Ok(true) => {}
+            Ok(false) => break,
+            Err(e) => {
+                verdict = Err(e);
+                break;
+            }
+        }
+        next_id = ACL_NEXT_ENTRY;
+        let mut tag: u32 = 0;
+        // SAFETY: `entry` was populated by `acl_get_entry` returning 0.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        if unsafe { acl_get_tag_type(entry, &mut tag) } != 0 {
+            verdict = Err(ManagedPolicyError::UntrustedLocation(format!(
+                "unable to inspect macOS extended ACL entry on {label}"
+            )));
+            break;
+        }
+        if let Err(e) = check_macos_acl_tag(tag, label) {
+            verdict = Err(e);
+            break;
+        }
+    }
     // SAFETY: `acl` was allocated by `acl_get_fd_np`.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     unsafe { acl_free(acl) };
-    if text_ptr.is_null() || text_len < 0 {
-        return Err(ManagedPolicyError::UntrustedLocation(format!(
-            "unable to serialize macOS extended ACL on {label}"
-        )));
-    }
-    // SAFETY: `acl_to_text` returned a valid buffer of `text_len` bytes; freed immediately below.
-    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let bytes = unsafe { std::slice::from_raw_parts(text_ptr.cast::<u8>(), text_len as usize) };
-    let text = std::str::from_utf8(bytes).map(str::to_owned);
-    // SAFETY: `text_ptr` was allocated by `acl_to_text`.
-    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    unsafe { acl_free(text_ptr.cast()) };
-    let text = text.map_err(|_| {
-        ManagedPolicyError::UntrustedLocation(format!(
-            "macOS extended ACL text on {label} is not valid UTF-8"
-        ))
-    })?;
-    check_macos_acl_text(&text, label)
+    verdict
 }
 
 #[cfg(not(target_os = "macos"))]

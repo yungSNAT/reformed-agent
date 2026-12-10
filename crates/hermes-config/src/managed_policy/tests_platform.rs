@@ -98,6 +98,21 @@ fn windows_discovery_ancestry_and_acl_hardening() {
         ),
         Err(ManagedPolicyError::UnsafeFileType(_))
     ));
+    // Volume GUID root check rejects SUBST subpaths, UNC shares, empty GUIDs and real non-root dirs.
+    assert!(super::windows::is_volume_guid_root(
+        r"\\?\Volume{12345678-1234-1234-1234-123456789abc}\"
+    ));
+    assert!(!super::windows::is_volume_guid_root(
+        r"\\?\Volume{12345678-1234-1234-1234-123456789abc}\Users\me"
+    ));
+    assert!(!super::windows::is_volume_guid_root(
+        r"\\?\UNC\server\share\"
+    ));
+    assert!(!super::windows::is_volume_guid_root(r"\\?\Volume{}\"));
+    assert!(matches!(
+        super::windows::verify_local_volume_root_handle(&tmp_handle),
+        Err(ManagedPolicyError::UntrustedLocation(_))
+    ));
     let _ = std::fs::remove_dir(&junc_link);
 
     // Read-only ACE covering READ_CONTROL | SYNCHRONIZE | FILE_READ_DATA is accepted.
@@ -298,21 +313,33 @@ fn system_fs_unix_openat_and_schema_expecting_paths() {
         #[cfg(not(target_os = "macos"))]
         const TRUSTED_ETC: &str = "/etc";
 
-        // macOS `acl_to_text` parser: deny entries tolerated, allow and malformed entries rejected.
-        assert!(super::unix::check_macos_acl_text(
-            "#!acl 1\ngroup:ABCDEFAB-CDEF-ABCD-EFAB-CDEF0000000C:everyone:12:deny:delete\n",
-            "dir"
-        )
-        .is_ok());
+        // Darwin ACL iteration & tag classifiers: EINVAL/0 end-of-list tolerated, other errors & allow rejected.
+        assert_eq!(super::unix::classify_macos_acl_step(0, 0, "dir"), Ok(true));
+        assert_eq!(
+            super::unix::classify_macos_acl_step(-1, libc::EINVAL, "dir"),
+            Ok(false)
+        );
+        assert_eq!(
+            super::unix::classify_macos_acl_step(-1, 0, "dir"),
+            Ok(false)
+        );
         assert!(matches!(
-            super::unix::check_macos_acl_text(
-                "#!acl 1\nuser:ABCDEFAB-CDEF-ABCD-EFAB-CDEF0000000C:bob:501:allow:write\n",
-                "dir"
-            ),
+            super::unix::classify_macos_acl_step(-1, libc::EACCES, "dir"),
             Err(ManagedPolicyError::UntrustedLocation(_))
         ));
         assert!(matches!(
-            super::unix::check_macos_acl_text("malformed-entry", "dir"),
+            super::unix::classify_macos_acl_step(1, 0, "dir"),
+            Err(ManagedPolicyError::UntrustedLocation(_))
+        ));
+        assert!(
+            super::unix::check_macos_acl_tag(super::unix::MACOS_ACL_EXTENDED_DENY, "dir").is_ok()
+        );
+        assert!(matches!(
+            super::unix::check_macos_acl_tag(super::unix::MACOS_ACL_EXTENDED_ALLOW, "dir"),
+            Err(ManagedPolicyError::UntrustedLocation(_))
+        ));
+        assert!(matches!(
+            super::unix::check_macos_acl_tag(99, "dir"),
             Err(ManagedPolicyError::UntrustedLocation(_))
         ));
 
