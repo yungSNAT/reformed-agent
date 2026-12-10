@@ -35,15 +35,7 @@ impl HaRestBackend {
         Ok(Self::new(base_url, token))
     }
 
-    async fn get(&self, path: &str) -> Result<Value, ToolError> {
-        let resp = self
-            .client
-            .get(format!("{}{}", self.base_url, path))
-            .header("Authorization", format!("Bearer {}", self.token))
-            .send()
-            .await
-            .map_err(|e| ToolError::ExecutionFailed(format!("HA API request failed: {}", e)))?;
-
+    async fn parse_response(resp: reqwest::Response) -> Result<Value, ToolError> {
         let status = resp.status();
         let text = resp.text().await.map_err(|e| {
             ToolError::ExecutionFailed(format!("Failed to read HA response: {}", e))
@@ -60,6 +52,17 @@ impl HaRestBackend {
             .map_err(|e| ToolError::ExecutionFailed(format!("Failed to parse HA response: {}", e)))
     }
 
+    async fn get(&self, path: &str) -> Result<Value, ToolError> {
+        let resp = self
+            .client
+            .get(format!("{}{}", self.base_url, path))
+            .header("Authorization", format!("Bearer {}", self.token))
+            .send()
+            .await
+            .map_err(|e| ToolError::ExecutionFailed(format!("HA API request failed: {}", e)))?;
+        Self::parse_response(resp).await
+    }
+
     async fn post(&self, path: &str, body: &Value) -> Result<Value, ToolError> {
         let resp = self
             .client
@@ -69,21 +72,7 @@ impl HaRestBackend {
             .send()
             .await
             .map_err(|e| ToolError::ExecutionFailed(format!("HA API request failed: {}", e)))?;
-
-        let status = resp.status();
-        let text = resp.text().await.map_err(|e| {
-            ToolError::ExecutionFailed(format!("Failed to read HA response: {}", e))
-        })?;
-
-        if !status.is_success() {
-            return Err(ToolError::ExecutionFailed(format!(
-                "HA API error ({}): {}",
-                status, text
-            )));
-        }
-
-        serde_json::from_str(&text)
-            .map_err(|e| ToolError::ExecutionFailed(format!("Failed to parse HA response: {}", e)))
+        Self::parse_response(resp).await
     }
 }
 
@@ -183,8 +172,7 @@ impl HomeAssistantBackend for HaRestBackend {
     async fn get_state(&self, entity_id: &str) -> Result<String, ToolError> {
         let _ = parse_entity_id(entity_id)?;
         let state: Value = self.get(&format!("/api/states/{}", entity_id)).await?;
-        Ok(serde_json::to_string_pretty(&state)
-            .map_err(|e| ToolError::ExecutionFailed(format!("Failed to serialize state: {}", e)))?)
+        Ok(format!("{state:#}"))
     }
 
     async fn list_services(&self, domain: Option<&str>) -> Result<String, ToolError> {
@@ -406,5 +394,48 @@ mod tests {
         assert!(validate_service_domain("shell_command").is_err());
         assert!(validate_service_domain("python_script").is_err());
         assert!(validate_service_domain("light").is_ok());
+    }
+
+    #[test]
+    fn from_env_requires_url_and_token() {
+        let _guard = hermes_config::managed_gateway::test_lock::lock();
+        let prev_url = std::env::var("HASS_URL").ok();
+        let prev_token = std::env::var("HASS_TOKEN").ok();
+        std::env::set_var("HASS_URL", "http://127.0.0.1:8123/");
+        std::env::remove_var("HASS_TOKEN");
+        let missing_token = HaRestBackend::from_env();
+        std::env::set_var("HASS_TOKEN", "ha-token");
+        let ok = HaRestBackend::from_env();
+        match prev_url {
+            Some(v) => std::env::set_var("HASS_URL", v),
+            None => std::env::remove_var("HASS_URL"),
+        }
+        match prev_token {
+            Some(v) => std::env::set_var("HASS_TOKEN", v),
+            None => std::env::remove_var("HASS_TOKEN"),
+        }
+        assert!(missing_token.is_err());
+        assert!(ok.is_ok());
+    }
+
+    #[tokio::test]
+    async fn parse_response_reports_truncated_body_error() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = sock.read(&mut buf).await;
+            let _ = sock
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\nhi")
+                .await;
+        });
+        let backend = HaRestBackend::new(format!("http://{addr}"), "ha-fixture".into());
+        let err = backend.get("/api/states").await.unwrap_err();
+        assert!(err.to_string().contains("Failed to read HA response"));
+        task.await.unwrap();
     }
 }

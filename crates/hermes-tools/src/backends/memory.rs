@@ -709,10 +709,7 @@ mod tests {
         let result = tokio::runtime::Runtime::new()
             .unwrap()
             .block_on(backend.add("memory", "Planted."));
-        match saved {
-            Some(value) => std::env::set_var("HOME", value),
-            None => std::env::remove_var("HOME"),
-        }
+        restore_env("HOME", saved);
 
         let err = result.expect_err("a memory write followed a link into ~/.ssh");
         assert!(err.to_string().contains("Write denied"), "{err}");
@@ -771,10 +768,7 @@ mod tests {
         let result = tokio::runtime::Runtime::new()
             .unwrap()
             .block_on(backend.add("memory", "Outside the project."));
-        match saved {
-            Some(value) => std::env::set_var("HERMES_WRITE_SAFE_ROOT", value),
-            None => std::env::remove_var("HERMES_WRITE_SAFE_ROOT"),
-        }
+        restore_env("HERMES_WRITE_SAFE_ROOT", saved);
 
         result.expect("the safe root refused a memory write");
     }
@@ -802,6 +796,13 @@ mod tests {
             .contains("Kept in a new folder."));
     }
 
+    fn restore_env(key: &str, saved: Option<std::ffi::OsString>) {
+        match saved {
+            Some(value) => std::env::set_var(key, value),
+            None => std::env::remove_var(key),
+        }
+    }
+
     #[tokio::test]
     async fn add_blocks_memory_prompt_injection() {
         let temp = tempfile::tempdir().unwrap();
@@ -811,6 +812,44 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("prompt_injection"));
+    }
+
+    #[tokio::test]
+    async fn default_invisible_unicode_write_failure_and_backup_failure() {
+        let _default_backend = FileMemoryBackend::default();
+
+        let temp = tempfile::tempdir().unwrap();
+        let backend = FileMemoryBackend::with_dir(temp.path().to_path_buf());
+        let err = backend.add("memory", "bad\u{202e}bidi").await.unwrap_err();
+        assert!(err.to_string().contains("invisible unicode"));
+
+        let dir_target = temp.path().join("MEMORY.md");
+        std::fs::create_dir_all(&dir_target).unwrap();
+        let err = backend
+            .write_file(&dir_target, "content")
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("Failed to write memory file"));
+
+        let drift_dir = tempfile::tempdir().unwrap();
+        let drift_backend = FileMemoryBackend::with_dir(drift_dir.path().to_path_buf());
+        drift_backend.add("memory", "initial").await.unwrap();
+        let mem_path = drift_dir.path().join("MEMORY.md");
+        let over_limit = "x".repeat(FileMemoryBackend::char_limit_for("memory") + 1);
+        std::fs::write(&mem_path, &over_limit).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(drift_dir.path(), std::fs::Permissions::from_mode(0o555))
+                .unwrap();
+            let err = drift_backend
+                .detect_external_drift("memory", &mem_path, &over_limit)
+                .await
+                .unwrap_err();
+            std::fs::set_permissions(drift_dir.path(), std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+            assert!(err.to_string().contains("failed to save backup"), "{err}");
+        }
     }
 
     trait ReadToString {

@@ -313,10 +313,9 @@ pub(crate) fn validate_image_url_for_vision(image_url: &str) -> bool {
     if !matches!(parsed.scheme(), "http" | "https") {
         return false;
     }
-    let Some(host) = parsed.host_str() else {
-        return false;
-    };
-    !is_blocked_image_host(host)
+    parsed
+        .host_str()
+        .is_some_and(|host| !is_blocked_image_host(host))
 }
 
 pub(crate) fn vision_response_content(data: &Value) -> String {
@@ -777,6 +776,68 @@ mod tests {
             Err(ToolError::ExecutionFailed(message)) if message.contains("No vision model configured for provider `huggingface`")
         ));
         assert!(build_vision_http_client("http://localhost:11434/v1").is_ok());
+    }
+
+    #[tokio::test]
+    async fn vision_url_validation_provider_fallbacks_and_transport_errors() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        assert_eq!(default_vision_model("unknown"), None);
+        assert_eq!(provider_vision_api_key("unknown"), None);
+        assert!(!validate_image_url_for_vision("not a url"));
+
+        let backend = OpenAiVisionBackend::new("k".into(), "http://127.0.0.1:1".into(), "m".into());
+        let err = backend
+            .encode_image_if_local("http://127.0.0.1/secret.png")
+            .await
+            .unwrap_err();
+        assert!(err
+            .to_string()
+            .contains("blocked by vision URL safety policy"));
+
+        let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed_addr = closed.local_addr().unwrap();
+        drop(closed);
+        let img_dir = tempfile::tempdir().unwrap();
+        let img = img_dir.path().join("x.png");
+        std::fs::write(&img, [0_u8, 1, 2]).unwrap();
+        let err =
+            OpenAiVisionBackend::new("k".into(), format!("http://{closed_addr}/v1"), "m".into())
+                .analyze(img.to_str().unwrap(), "what?")
+                .await
+                .unwrap_err();
+        assert!(err.to_string().contains("Vision API request failed"));
+
+        let trunc = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let trunc_addr = trunc.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            let (mut sock, _) = trunc.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = sock.read(&mut buf).await;
+            let _ = sock
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\nhi")
+                .await;
+        });
+        let err =
+            OpenAiVisionBackend::new("k".into(), format!("http://{trunc_addr}/v1"), "m".into())
+                .analyze(img.to_str().unwrap(), "what?")
+                .await
+                .unwrap_err();
+        assert!(err.to_string().contains("Failed to read vision response"));
+        task.await.unwrap();
+
+        let _lock = hermes_config::managed_gateway::test_lock::lock();
+        std::env::set_var("HERMES_VISION_TEST_RESTORE", "orig");
+        {
+            let _g = EnvGuard::clear(&["HERMES_VISION_TEST_RESTORE"]);
+            assert!(std::env::var("HERMES_VISION_TEST_RESTORE").is_err());
+        }
+        assert_eq!(
+            std::env::var("HERMES_VISION_TEST_RESTORE").as_deref(),
+            Ok("orig")
+        );
+        std::env::remove_var("HERMES_VISION_TEST_RESTORE");
     }
 }
 

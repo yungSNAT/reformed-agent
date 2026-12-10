@@ -209,4 +209,58 @@ mod tests {
         assert_eq!(value["background"], true);
         assert_eq!(value["status"], "background_pending");
     }
+
+    #[tokio::test]
+    async fn rpc_delegation_backend_handles_success_and_transport_errors() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let ok_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ok_addr = ok_listener.local_addr().unwrap();
+        let ok_task = tokio::spawn(async move {
+            let (mut sock, _) = ok_listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = sock.read(&mut buf).await;
+            let body = r#"{"status":"delegated"}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+        });
+        let backend = RpcDelegationBackend::new(format!("http://{ok_addr}/delegate"));
+        let out = backend
+            .delegate("t", None, None, None, None, None, None, None)
+            .await
+            .unwrap();
+        assert_eq!(out, r#"{"status":"delegated"}"#);
+        ok_task.await.unwrap();
+
+        let trunc_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let trunc_addr = trunc_listener.local_addr().unwrap();
+        let trunc_task = tokio::spawn(async move {
+            let (mut sock, _) = trunc_listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = sock.read(&mut buf).await;
+            let _ = sock
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\nhi")
+                .await;
+        });
+        let err = RpcDelegationBackend::new(format!("http://{trunc_addr}/delegate"))
+            .delegate("t", None, None, None, None, None, None, None)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("Failed reading RPC response"));
+        trunc_task.await.unwrap();
+
+        let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed_addr = closed.local_addr().unwrap();
+        drop(closed);
+        let err = RpcDelegationBackend::new(format!("http://{closed_addr}/delegate"))
+            .delegate("t", None, None, None, None, None, None, None)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("RPC delegation failed"));
+    }
 }
