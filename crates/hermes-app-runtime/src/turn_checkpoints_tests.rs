@@ -461,6 +461,9 @@ fn cold_start_recovery_validates_persisted_boundary_and_drift_preserves_external
     assert_eq!(fresh.entries().len(), 2);
     assert_eq!(fresh.entries()[0].turn_id, "turn-1");
     assert_eq!(fresh.entries()[1].turn_id, "turn-3");
+    let persisted_raw = fs::read_to_string(fresh.manifest_path()).expect("read persisted manifest");
+    assert!(persisted_raw.contains("\"turn-1\"") && persisted_raw.contains("\"turn-3\""));
+    assert!(!persisted_raw.contains("\"turn-2\""));
 
     // External modification between backup capture and restore validation triggers drift
     // protection; journal is cleaned so subsequent recovery preserves the external edit.

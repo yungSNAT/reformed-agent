@@ -395,71 +395,116 @@ fn workspace_file_matches_tree_blob(
     }
 }
 
-/// Verifies that every path in `paths` currently on disk matches EITHER `first`
-/// (e.g. pre-revert backup) OR `second` (e.g. revert target), failing closed with
-/// [`CheckpointError::WorkspaceDiverged`] if an external modification is detected.
-pub fn verify_paths_match_either_checkpoint(
+fn read_workspace_snapshot(
+    abs: &Path,
+    rel: &str,
+    max_file_bytes: u64,
+) -> Result<Option<(bool, Vec<u8>)>, CheckpointError> {
+    match open_regular_nofollow(abs, rel)? {
+        Some(file) => {
+            let meta = file.metadata()?;
+            let is_exec = workspace_mode_matches(&meta, "100755");
+            let mut buf = Vec::new();
+            file.take(max_file_bytes.saturating_add(1))
+                .read_to_end(&mut buf)?;
+            Ok(Some((is_exec, buf)))
+        }
+        None => Ok(None),
+    }
+}
+
+/// Atomically rolls back an interrupted `Pending` revert to `backup` in a single unified
+/// preflight-and-restore pass.
+///
+/// Preflights provenance and verifies every path in `paths` currently matches either `backup`
+/// or `target`, failing closed with [`CheckpointError::WorkspaceDiverged`] if any path matches
+/// neither. Only paths that differ from `backup` are rewritten, and each path is re-verified
+/// immediately before replacement under the single-writer concurrency policy.
+pub fn rollback_pending_checkpoint(
     worktree_root: &Path,
-    first: &CheckpointRecord,
-    second: &CheckpointRecord,
+    backup: &CheckpointRecord,
+    target: &CheckpointRecord,
     paths: &[PathBuf],
     limits: &CheckpointLimits,
-) -> Result<(), CheckpointError> {
+) -> Result<Vec<String>, CheckpointError> {
     let deadline = Instant::now() + limits.command_timeout;
     let hooks_dir = empty_hooks_dir()?;
     let info = resolve_worktree_info(worktree_root, hooks_dir.path(), deadline)?;
     let excluded = [info.git_dir.as_path(), info.common_dir.as_path()];
-    let first_tree = verify_provenance(
+    let backup_tree = verify_provenance(
         &info.top,
         &info.common_dir,
         hooks_dir.path(),
-        first,
+        backup,
         deadline,
     )?;
-    let second_tree = verify_provenance(
+    let target_tree = verify_provenance(
         &info.top,
         &info.common_dir,
         hooks_dir.path(),
-        second,
+        target,
         deadline,
     )?;
 
+    let mut plan: Vec<(String, Option<TreeBlob>, Option<TreeBlob>)> = Vec::new();
     for raw in paths {
         check_deadline(deadline)?;
         let rel = validate_rel_path_excluding(&info.top, raw, &excluded)?;
         let abs = info.top.join(&rel);
-        let current = match open_regular_nofollow(&abs, &rel)? {
-            Some(file) => {
-                let meta = file.metadata()?;
-                let is_exec = workspace_mode_matches(&meta, "100755");
-                let mut buf = Vec::new();
-                file.take(limits.max_file_bytes.saturating_add(1))
-                    .read_to_end(&mut buf)?;
-                Some((is_exec, buf))
-            }
-            None => None,
-        };
-        let b1 = tree_entry_for_path(
+        let current = read_workspace_snapshot(&abs, &rel, limits.max_file_bytes)?;
+        let b_backup = tree_entry_for_path(
             &info.top,
             hooks_dir.path(),
-            &first_tree,
+            &backup_tree,
             &rel,
             limits,
             deadline,
         )?;
-        let b2 = tree_entry_for_path(
+        let b_target = tree_entry_for_path(
             &info.top,
             hooks_dir.path(),
-            &second_tree,
+            &target_tree,
             &rel,
             limits,
             deadline,
         )?;
-        if !workspace_file_matches_tree_blob(b1.as_ref(), current.as_ref())
-            && !workspace_file_matches_tree_blob(b2.as_ref(), current.as_ref())
-        {
+        let matches_backup = workspace_file_matches_tree_blob(b_backup.as_ref(), current.as_ref());
+        let matches_target = workspace_file_matches_tree_blob(b_target.as_ref(), current.as_ref());
+        if !matches_backup && !matches_target {
             return Err(CheckpointError::WorkspaceDiverged);
         }
+        if !matches_backup {
+            plan.push((rel, b_backup, b_target));
+        }
     }
-    Ok(())
+
+    let mut restored = Vec::with_capacity(plan.len());
+    for (rel, b_backup, b_target) in plan {
+        check_deadline(deadline)?;
+        validate_rel_path_excluding(&info.top, Path::new(&rel), &excluded)?;
+        let abs = info.top.join(&rel);
+        let current = read_workspace_snapshot(&abs, &rel, limits.max_file_bytes)?;
+        if !workspace_file_matches_tree_blob(b_target.as_ref(), current.as_ref()) {
+            return Err(CheckpointError::WorkspaceDiverged);
+        }
+        match b_backup {
+            Some(b) => {
+                let parent = ensure_parent_dirs_nofollow(&info.top, &rel, &excluded)?;
+                let _ = require_regular_if_exists(&abs, &rel)?;
+                let tmp = NamedTempFile::new_in(&parent)?;
+                std::fs::write(tmp.path(), &b.bytes)?;
+                apply_file_mode(tmp.path(), &abs, &b.mode)?;
+                tmp.persist(&abs)
+                    .map_err(|e| CheckpointError::Io(e.error))?;
+                restored.push(rel);
+            }
+            None => {
+                if require_regular_if_exists(&abs, &rel)? {
+                    std::fs::remove_file(&abs)?;
+                }
+                restored.push(rel);
+            }
+        }
+    }
+    Ok(restored)
 }

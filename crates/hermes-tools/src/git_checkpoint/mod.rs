@@ -23,4 +23,4 @@ pub use limits::{
     validate_identifier, validate_rel_path, CheckpointError, CheckpointLimits,
     CHECKPOINT_REF_PREFIX,
 };
-pub use restore::{restore_checkpoint, verify_paths_match_either_checkpoint};
+pub use restore::{restore_checkpoint, rollback_pending_checkpoint};

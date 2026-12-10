@@ -313,6 +313,7 @@ pub(super) fn ensure_dir_durable(dir: Option<&Path>) -> Result<(), std::io::Erro
     Ok(())
 }
 
+#[cfg(any(unix, test))]
 pub(super) fn parent_dir_for_sync(path: &Path) -> &Path {
     match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,

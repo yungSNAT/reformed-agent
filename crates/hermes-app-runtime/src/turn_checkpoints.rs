@@ -1,5 +1,14 @@
 //! Per-turn Git checkpoint capture, diff inspection and journalled crash-recoverable
 //! coordinated revert (`T3C-1` / PR 10 & PR 11).
+//!
+//! Concurrency & recovery contract: `SessionLockGuard` serialises coordinator operations
+//! for a session, and workspace revert/recovery operates under the same single-writer
+//! assumption as `hermes_tools::git_checkpoint::restore_checkpoint`. External workspace
+//! edits are detected synchronously before mutation via `expected_current_tree_oid`, and
+//! `Pending` crash recovery fails closed whenever any path matches neither `pre_revert_backup`
+//! nor `target_record`. Uncoordinated external editors writing bytes identical to
+//! `target_record` during a crash window before mutation begins are outside this
+//! single-writer guarantee.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -8,8 +17,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use hermes_tools::git_checkpoint::{
     capture_checkpoint, diff_checkpoints, list_session_checkpoints, restore_checkpoint,
-    validate_identifier, verify_paths_match_either_checkpoint, CheckpointDiffEntry,
-    CheckpointLimits, CheckpointRecord,
+    rollback_pending_checkpoint, validate_identifier, CheckpointDiffEntry, CheckpointLimits,
+    CheckpointRecord,
 };
 use serde::{Deserialize, Serialize};
 
@@ -443,18 +452,11 @@ impl TurnCheckpointCoordinator {
                     &self.worktree_root,
                     &journal,
                 )?;
-                verify_paths_match_either_checkpoint(
+                let restored_paths = rollback_pending_checkpoint(
                     &self.worktree_root,
                     &journal.pre_revert_backup,
                     &journal.target_record,
                     &journal.effective_paths,
-                    &self.limits,
-                )?;
-                let restored_paths = restore_checkpoint(
-                    &self.worktree_root,
-                    &journal.pre_revert_backup,
-                    None,
-                    Some(&journal.effective_paths),
                     &self.limits,
                 )?;
                 self.entries = persisted_index.entries;
