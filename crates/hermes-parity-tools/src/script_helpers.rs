@@ -4,7 +4,7 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
@@ -480,34 +480,66 @@ fn kill_process_group(_pid: u32) -> bool {
     false
 }
 
+const POST_KILL_DRAIN_TIMEOUT: Duration = Duration::from_millis(500);
+
 struct PipeReader {
+    buf: Arc<Mutex<Vec<u8>>>,
     done: mpsc::Receiver<()>,
-    handle: std::thread::JoinHandle<std::io::Result<Vec<u8>>>,
+    handle: std::thread::JoinHandle<std::io::Result<()>>,
 }
 
 impl PipeReader {
     fn spawn(mut pipe: impl Read + Send + 'static) -> Self {
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        let shared = Arc::clone(&buf);
         let (done_tx, done) = mpsc::channel();
         let handle = std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let res = pipe.read_to_end(&mut buf).map(|_| buf);
+            let mut chunk = [0u8; 4096];
+            let res = loop {
+                match pipe.read(&mut chunk) {
+                    Ok(0) => break Ok(()),
+                    Ok(n) => shared
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .extend_from_slice(&chunk[..n]),
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) => break Err(e),
+                }
+            };
             let _ = done_tx.send(());
             res
         });
-        Self { done, handle }
+        Self { buf, done, handle }
     }
 
     fn wait_until(&self, deadline: Instant) -> bool {
-        self.done
-            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .is_ok()
+        !matches!(
+            self.done
+                .recv_timeout(deadline.saturating_duration_since(Instant::now())),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        )
     }
 
-    fn join(self, stream: &str, program: &str) -> Result<Vec<u8>, String> {
-        self.handle
-            .join()
-            .expect("pipe reader thread panicked")
-            .map_err(|e| format!("failed reading {stream} from {program}: {e}"))
+    fn finish_bounded(
+        self,
+        grace: Duration,
+        stream: &str,
+        program: &str,
+    ) -> Result<Vec<u8>, String> {
+        if !matches!(
+            self.done.recv_timeout(grace),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ) {
+            self.handle
+                .join()
+                .map_err(|_| format!("{stream} reader thread panicked for {program}"))?
+                .map_err(|e| format!("failed reading {stream} from {program}: {e}"))?;
+        }
+        Ok(self
+            .buf
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone())
     }
 }
 
@@ -532,7 +564,7 @@ fn run_command_bounded(
 
     let wait_res = poll_child(|| child.try_wait(), deadline, program);
     if !matches!(wait_res, Ok(Some(_))) {
-        kill_process_group(pid);
+        let _killed = kill_process_group(pid);
         let _ = child.kill();
         let _ = child.wait();
     }
@@ -541,11 +573,11 @@ fn run_command_bounded(
         && deadline
             .is_some_and(|limit| !(out_reader.wait_until(limit) && err_reader.wait_until(limit)));
     if timed_out_draining {
-        kill_process_group(pid);
+        let _killed = kill_process_group(pid);
     }
 
-    let out_res = out_reader.join("stdout", program);
-    let err_res = err_reader.join("stderr", program);
+    let out_res = out_reader.finish_bounded(POST_KILL_DRAIN_TIMEOUT, "stdout", program);
+    let err_res = err_reader.finish_bounded(POST_KILL_DRAIN_TIMEOUT, "stderr", program);
     let status = if timed_out_draining { None } else { wait_res? };
     Ok((status, out_res?, err_res?))
 }
@@ -849,7 +881,7 @@ mod tests {
             step: 0,
             fail: false,
         })
-        .join("stdout", "prog")
+        .finish_bounded(super::POST_KILL_DRAIN_TIMEOUT, "stdout", "prog")
         .unwrap();
         assert_eq!(captured, b"ok");
 
@@ -857,9 +889,64 @@ mod tests {
             step: 0,
             fail: true,
         })
-        .join("stdout", "prog")
+        .finish_bounded(super::POST_KILL_DRAIN_TIMEOUT, "stdout", "prog")
         .unwrap_err();
         assert!(err.contains("failed reading stdout from prog:"));
+    }
+
+    #[test]
+    fn pipe_reader_finish_bounded_returns_partial_output_without_blocking() {
+        struct BlockingReader {
+            sent: bool,
+            written: std::sync::mpsc::Sender<()>,
+            release: std::sync::mpsc::Receiver<()>,
+        }
+
+        impl std::io::Read for BlockingReader {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if !self.sent {
+                    self.sent = true;
+                    buf[..7].copy_from_slice(b"partial");
+                    return Ok(7);
+                }
+                let _ = self.written.send(());
+                let _ = self.release.recv();
+                Ok(0)
+            }
+        }
+
+        let (written_tx, written_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let reader = super::PipeReader::spawn(BlockingReader {
+            sent: false,
+            written: written_tx,
+            release: release_rx,
+        });
+        written_rx.recv().unwrap();
+
+        let started = std::time::Instant::now();
+        let captured = reader
+            .finish_bounded(std::time::Duration::from_millis(50), "stdout", "prog")
+            .unwrap();
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        assert_eq!(captured, b"partial");
+        drop(release_tx);
+    }
+
+    #[test]
+    fn pipe_reader_finish_bounded_returns_err_on_thread_panic() {
+        struct PanickingReader;
+
+        impl std::io::Read for PanickingReader {
+            fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+                panic!("boom");
+            }
+        }
+
+        let err = super::PipeReader::spawn(PanickingReader)
+            .finish_bounded(std::time::Duration::from_secs(1), "stdout", "prog")
+            .unwrap_err();
+        assert_eq!(err, "stdout reader thread panicked for prog");
     }
 
     #[cfg(unix)]
