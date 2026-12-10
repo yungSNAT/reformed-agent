@@ -400,17 +400,17 @@ fn format_mission_board_renders_objective_and_oauth_rows() {
         expires_at: "2026-01-03T00:00:00Z".to_string(),
         status: "ok".to_string(),
     }];
-    let rendered = format_mission_board(
-        "fixture-model",
-        Some("ship parity"),
-        &status,
-        &policy,
-        Some(&contract),
-        &subagents,
-        &runtime,
-        &[],
-        &oauth,
-    );
+    let rendered = format_mission_board(&MissionBoardContext {
+        current_model: "fixture-model",
+        session_objective: Some("ship parity"),
+        ctx_status: &status,
+        ctx_policy: &policy,
+        objective: Some(&contract),
+        subagents: &subagents,
+        runtime: &runtime,
+        provider_rows: &[],
+        oauth_rows: &oauth,
+    });
     assert!(rendered.contains("updated_at: 2026-01-02T00:00:00Z"));
     assert!(rendered.contains("provider=openai expires_at=2026-01-03T00:00:00Z status=ok"));
 }

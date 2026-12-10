@@ -534,7 +534,7 @@ async fn try_handle_tui_slash_command(app: &mut App, state: &mut TuiState, input
                 out.push_str("\n\n---\n\n");
             }
         }
-        if let Err(err) = std::fs::write(&export_path, out) {
+        if let Err(err) = tokio::fs::write(&export_path, out).await {
             state.status_message = format!("Export failed: {}", err);
         } else {
             state.status_message = format!("Exported tool cards to {}", export_path.display());
