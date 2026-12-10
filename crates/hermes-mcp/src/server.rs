@@ -966,4 +966,134 @@ mod tests {
         .await
         .expect("registered loopback resource requests complete");
     }
+
+    #[tokio::test]
+    async fn resource_helpers_and_capability_policy_denials() {
+        let mut server = McpServer::new(Arc::new(ToolRegistry::new())).with_capability_policy(
+            McpCapabilityPolicy {
+                allow_tool_invoke: false,
+                allow_resource_read: false,
+                ..Default::default()
+            },
+        );
+        server.add_resource_text(
+            ResourceInfo {
+                uri: "mem://note".into(),
+                name: "note".into(),
+                description: None,
+                mime_type: None,
+            },
+            "initial",
+        );
+        server.set_resource_contents(
+            "mem://note",
+            vec![json!({"uri": "mem://note", "mimeType": "text/plain", "text": "replaced"})],
+        );
+
+        let tool_err = server
+            .handle_request("tools/call", json!({"name": "echo", "arguments": {}}))
+            .await
+            .unwrap_err();
+        assert!(matches!(tool_err, crate::McpError::Forbidden(_)));
+
+        let read_err = server
+            .handle_request("resources/read", json!({"uri": "mem://note"}))
+            .await
+            .unwrap_err();
+        assert!(matches!(read_err, crate::McpError::Forbidden(_)));
+
+        let server = server.with_capability_policy(McpCapabilityPolicy::default());
+        let read = server
+            .handle_request("resources/read", json!({"uri": "mem://note"}))
+            .await
+            .unwrap();
+        assert_eq!(read["contents"][0]["text"], "replaced");
+    }
+
+    #[tokio::test]
+    async fn http_resource_truncated_body_and_transport_error_mapping() {
+        use crate::transport::ServerStdioTransport;
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let mut server = McpServer::new(Arc::new(ToolRegistry::new()));
+        for name in ["truncated", "bad"] {
+            server.add_resource(ResourceInfo {
+                uri: format!("{origin}/{name}"),
+                name: name.into(),
+                description: None,
+                mime_type: None,
+            });
+        }
+
+        let deadline = std::time::Duration::from_secs(5);
+        let http_task = tokio::spawn(async move {
+            for response in [
+                "HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\nshort",
+                "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            ] {
+                let (socket, _) = tokio::time::timeout(deadline, listener.accept())
+                    .await
+                    .expect("http accept timeout")
+                    .unwrap();
+                let mut socket = BufReader::new(socket);
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    let read = tokio::time::timeout(deadline, socket.read_line(&mut line))
+                        .await
+                        .expect("http header timeout")
+                        .unwrap_or(0);
+                    if read == 0 || line == "\r\n" {
+                        break;
+                    }
+                }
+                socket
+                    .get_mut()
+                    .write_all(response.as_bytes())
+                    .await
+                    .unwrap();
+            }
+        });
+
+        let err = server
+            .handle_request(
+                "resources/read",
+                json!({"uri": format!("{origin}/truncated")}),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            crate::McpError::Protocol { code: -32603, .. }
+        ));
+
+        let mut input = Vec::new();
+        for request in [
+            json!({"jsonrpc": "2.0", "method": "resources/read", "id": 1, "params": {"uri": format!("{origin}/bad")}}),
+            json!({"jsonrpc": "2.0", "method": "resources/read", "id": 2, "params": {"uri": "mem://missing"}}),
+        ] {
+            serde_json::to_writer(&mut input, &request).unwrap();
+            input.push(b'\n');
+        }
+        let (mut reader, sender) = tokio::io::duplex(8_192);
+        let transport = ServerStdioTransport::with_io(std::io::Cursor::new(input), sender);
+        server.start(Box::new(transport)).await.unwrap();
+
+        let mut output = String::new();
+        reader.read_to_string(&mut output).await.unwrap();
+        let replies: Vec<Value> = output
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(replies.len(), 2);
+        assert_eq!(replies[0]["error"]["code"], 503);
+        assert_eq!(replies[1]["error"]["code"], -32603);
+        tokio::time::timeout(deadline, http_task)
+            .await
+            .expect("http fixture timeout")
+            .unwrap();
+    }
 }
