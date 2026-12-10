@@ -107,6 +107,19 @@ fn covers_unix_proposal_fs_error_paths() {
             write_atomic_replace_contained_at(&root_dir, &canon, None, "linked-a.md", b"v2"),
             Err(ProposalError::UnsafeFile(_))
         ));
+
+        // Simulate crash immediately after linkat and before unlinkat (nlink == 2 with .prop-<hex>.tmp):
+        // reading the published marker/record MUST reconcile/unlink the orphaned temp alias and succeed.
+        let crash_marker = root.join("consumed-crash.used");
+        let orphan_tmp = root.join(".prop-0123456789abcdef0123456789abcdef.tmp");
+        fs::write(&crash_marker, "digest").unwrap();
+        fs::hard_link(&crash_marker, &orphan_tmp).unwrap();
+        assert_eq!(fs::metadata(&crash_marker).unwrap().nlink(), 2);
+        let recovered = open_regular_nofollow_contained_at(&root_dir, &["consumed-crash.used"])
+            .expect("orphaned temp alias should be reconciled on read")
+            .expect("marker exists");
+        assert_eq!(recovered.metadata().unwrap().nlink(), 1);
+        assert!(!orphan_tmp.exists());
     }
 
     // Privilege-aware read-only directory tests (root/CAP_DAC_OVERRIDE bypasses 0o500).

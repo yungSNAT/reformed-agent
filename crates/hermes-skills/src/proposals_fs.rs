@@ -154,31 +154,61 @@ pub(super) fn write_atomic_replace_contained_at(
     platform::write_atomic_replace_contained_at(root_dir, root_display, rel_dir, file_name, bytes)
 }
 
-fn sync_ancestor_chain(dir: &Path) -> Result<(), std::io::Error> {
-    platform::sync_parent_dir(dir)?;
-    let mut cursor = dir.parent();
-    while let Some(anc) = cursor {
-        let Some(parent) = anc.parent() else {
-            break;
-        };
-        if parent.as_os_str().is_empty() || parent == anc {
+fn resolve_abs_dir(dir: &Path) -> Result<PathBuf, std::io::Error> {
+    let raw = if dir.is_absolute() {
+        dir.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(dir)
+    };
+    let mut norm = PathBuf::new();
+    for comp in raw.components() {
+        if comp != std::path::Component::CurDir {
+            norm.push(comp.as_os_str());
+        }
+    }
+    Ok(norm)
+}
+
+fn sync_ancestor_chain_with<B, S>(
+    abs_dir: &Path,
+    mut same_boundary: B,
+    mut sync_fn: S,
+) -> Result<(), std::io::Error>
+where
+    B: FnMut(&Path, &Path) -> Result<bool, std::io::Error>,
+    S: FnMut(&Path) -> Result<(), std::io::Error>,
+{
+    let Some(first_parent) = abs_dir.parent() else {
+        return Ok(());
+    };
+    if first_parent.as_os_str().is_empty() || first_parent == abs_dir {
+        return Ok(());
+    }
+    if same_boundary(abs_dir, first_parent)? {
+        sync_fn(first_parent)?;
+    } else {
+        return Ok(());
+    }
+    let mut cursor = first_parent;
+    while let Some(parent) = cursor.parent() {
+        if parent.as_os_str().is_empty() || parent == cursor {
             break;
         }
-        match platform::sync_dir_exact(parent) {
-            Ok(()) => {}
-            Err(err)
-                if matches!(
-                    err.kind(),
-                    std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::InvalidInput
-                ) || parent.parent().is_none() =>
-            {
-                break;
-            }
-            Err(err) => return Err(err),
+        if !same_boundary(abs_dir, parent)? {
+            break;
         }
-        cursor = Some(parent);
+        sync_fn(parent)?;
+        cursor = parent;
     }
     Ok(())
+}
+
+fn sync_ancestor_chain(abs_dir: &Path) -> Result<(), std::io::Error> {
+    sync_ancestor_chain_with(
+        abs_dir,
+        platform::same_sync_boundary,
+        platform::sync_dir_exact,
+    )
 }
 
 pub(super) fn ensure_dir_durable(dir: Option<&Path>) -> Result<(), std::io::Error> {
@@ -188,11 +218,12 @@ pub(super) fn ensure_dir_durable(dir: Option<&Path>) -> Result<(), std::io::Erro
     if dir.as_os_str().is_empty() {
         return Ok(());
     }
-    if dir.exists() {
-        return sync_ancestor_chain(dir);
+    let abs = resolve_abs_dir(dir)?;
+    if abs.exists() {
+        return sync_ancestor_chain(&abs);
     }
     let mut missing = Vec::new();
-    let mut cursor = Some(dir);
+    let mut cursor = Some(abs.as_path());
     while let Some(path) = cursor {
         if path.as_os_str().is_empty() || path.exists() {
             break;
@@ -210,12 +241,65 @@ pub(super) fn ensure_dir_durable(dir: Option<&Path>) -> Result<(), std::io::Erro
             Err(err) => return Err(err),
         }
     }
-    sync_ancestor_chain(dir)
+    sync_ancestor_chain(&abs)
 }
 
 pub(super) fn parent_dir_for_sync(path: &Path) -> &Path {
     match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         _ => Path::new("."),
+    }
+}
+
+#[cfg(test)]
+mod ancestor_sync_tests {
+    use super::*;
+
+    #[test]
+    fn sync_ancestor_chain_resolves_relative_paths_and_propagates_errors() {
+        let cwd = std::env::current_dir().unwrap();
+        let rel = Path::new("outer/inner/skills");
+        let abs = resolve_abs_dir(rel).unwrap();
+        assert_eq!(abs, cwd.join("outer").join("inner").join("skills"));
+
+        // Walk stops cleanly at an explicit boundary (here: right after `cwd`) and visits every
+        // required ancestor including `outer/inner`, `outer`, and `cwd`.
+        let mut visited = Vec::new();
+        sync_ancestor_chain_with(
+            &abs,
+            |_, candidate| Ok(candidate.starts_with(&cwd)),
+            |p| {
+                visited.push(p.to_path_buf());
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            visited,
+            vec![
+                cwd.join("outer").join("inner"),
+                cwd.join("outer"),
+                cwd.clone()
+            ]
+        );
+
+        // Injected failure on a higher in-boundary ancestor MUST propagate (never swallowed).
+        let fail_target = cwd.join("outer");
+        let err = sync_ancestor_chain_with(
+            &abs,
+            |_, candidate| Ok(candidate.starts_with(&cwd)),
+            |p| {
+                if p == fail_target {
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "injected sync failure",
+                    ))
+                } else {
+                    Ok(())
+                }
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
     }
 }

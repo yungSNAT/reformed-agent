@@ -11,67 +11,13 @@ use std::path::{Path, PathBuf};
 use super::{next_temp_name, parent_dir_for_sync, SkillMutationLock, LOCKS_SUBDIR};
 use crate::proposals::ProposalError;
 
-struct DirGuard(*mut libc::DIR);
+#[path = "proposals_fs_unix_sys.rs"]
+mod sys;
 
-impl Drop for DirGuard {
-    fn drop(&mut self) {
-        // SAFETY: self.0 is an open DIR* owned exclusively by this guard.
-        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        unsafe { libc::closedir(self.0) };
-    }
-}
-
-#[cfg(any(target_os = "linux", target_os = "android"))]
-fn reset_errno() {
-    // SAFETY: __errno_location returns the thread-local errno pointer.
-    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    unsafe { *libc::__errno_location() = 0 };
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
-fn reset_errno() {
-    // SAFETY: __error returns the thread-local errno pointer.
-    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    unsafe { *libc::__error() = 0 };
-}
-
-fn last_io_err() -> ProposalError {
-    ProposalError::Io(std::io::Error::last_os_error().to_string())
-}
-
-fn unlinkat_quiet(dir: &File, c_name: &CStr) {
-    // SAFETY: dir is an open directory fd; c_name is NUL-terminated.
-    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    unsafe { libc::unlinkat(dir.as_raw_fd(), c_name.as_ptr(), 0) };
-}
-
-fn verify_owner_only(
-    uid: u32,
-    mode: u32,
-    nlink: Option<u64>,
-    label: &str,
-) -> Result<(), ProposalError> {
-    // SAFETY: geteuid has no safety preconditions.
-    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let euid = unsafe { libc::geteuid() };
-    if uid != euid || (mode & 0o022) != 0 {
-        return Err(ProposalError::UnsafeFile(format!(
-            "path '{label}' is not owner-only (uid={uid}, mode={:o})",
-            mode & 0o7777
-        )));
-    }
-    if let Some(n) = nlink.filter(|&n| n > 1) {
-        return Err(ProposalError::UnsafeFile(format!(
-            "regular file '{label}' has multiple hard links (nlink={n})"
-        )));
-    }
-    Ok(())
-}
-
-fn verify_owner_only_regular_file(file: &File, label: &str) -> Result<(), ProposalError> {
-    let meta = file.metadata()?;
-    verify_owner_only(meta.uid(), meta.mode(), Some(meta.nlink()), label)
-}
+use sys::{
+    fstatat_nofollow, last_io_err, reset_errno, to_cstring, unlinkat_quiet,
+    verify_or_reconcile_regular_file, verify_owner_only, verify_owner_only_regular_file, DirGuard,
+};
 
 fn open_opt_subdir(root_dir: &File, rel_dir: Option<&str>) -> Result<Option<File>, ProposalError> {
     rel_dir
@@ -80,28 +26,6 @@ fn open_opt_subdir(root_dir: &File, rel_dir: Option<&str>) -> Result<Option<File
                 .ok_or_else(|| ProposalError::Io("failed to open target subdir".into()))
         })
         .transpose()
-}
-
-fn fstatat_nofollow(dir: &File, c_name: &CStr) -> Option<libc::stat> {
-    // SAFETY: zeroed stat populated by fstatat before inspection.
-    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: dir is an open directory fd; c_name is NUL-terminated.
-    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let rc = unsafe {
-        libc::fstatat(
-            dir.as_raw_fd(),
-            c_name.as_ptr(),
-            &mut st,
-            libc::AT_SYMLINK_NOFOLLOW,
-        )
-    };
-    (rc == 0).then_some(st)
-}
-
-fn to_cstring(s: &str) -> Result<CString, ProposalError> {
-    CString::new(s.as_bytes())
-        .map_err(|_| ProposalError::UnsafeFile("NUL byte in path component".into()))
 }
 
 fn open_dir_nofollow(path: &Path) -> Result<File, ProposalError> {
@@ -355,7 +279,7 @@ pub(super) fn open_regular_nofollow_contained_at(
             "'{leaf}' is not a regular file"
         )));
     }
-    verify_owner_only_regular_file(&file, leaf)?;
+    verify_or_reconcile_regular_file(cur_dir, leaf, &file)?;
     Ok(Some(file))
 }
 
@@ -569,6 +493,10 @@ pub(super) fn write_atomic_replace_contained_at(
 
 pub(super) fn create_dir_private(path: &Path) -> Result<(), std::io::Error> {
     fs::DirBuilder::new().mode(0o700).create(path)
+}
+
+pub(super) fn same_sync_boundary(anchor: &Path, candidate: &Path) -> Result<bool, std::io::Error> {
+    Ok(fs::metadata(anchor)?.dev() == fs::metadata(candidate)?.dev())
 }
 
 pub(super) fn sync_dir_exact(dir: &Path) -> Result<(), std::io::Error> {
