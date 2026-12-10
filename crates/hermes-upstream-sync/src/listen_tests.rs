@@ -578,7 +578,18 @@ async fn a_queue_failure_answers_500_without_detail() {
 
 #[tokio::test]
 async fn a_fifth_concurrent_body_from_one_peer_gets_503_busy() {
-    let addr = start(SECRET, Arc::new(Recorder::default())).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let shared = Shared::new(
+        config(SECRET, "127.0.0.1", false),
+        Arc::new(Recorder::default()),
+    );
+    tokio::spawn(run_with(
+        listener,
+        Arc::clone(&shared),
+        std::future::pending(),
+        Duration::from_secs(1),
+    ));
     let mut held = Vec::new();
     for _ in 0..MAX_PEER_SLOTS {
         let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
@@ -586,7 +597,13 @@ async fn a_fifth_concurrent_body_from_one_peer_gets_503_busy() {
         stream.write_all(head.as_bytes()).await.unwrap();
         held.push(stream);
     }
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while shared.slots.available_permits() > MAX_SLOTS - MAX_PEER_SLOTS {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
     assert_eq!(
         send(addr, push(PUSH, "d-busy", None)).await,
         (503, "busy".into())
@@ -661,8 +678,10 @@ async fn serve_and_run_handle_accept_errors_and_shutdown() {
             failed: false,
             stop,
         },
-        config(SECRET, "127.0.0.1", false),
-        Arc::new(Recorder::default()),
+        Shared::new(
+            config(SECRET, "127.0.0.1", false),
+            Arc::new(Recorder::default()),
+        ),
         async move {
             wait.notified().await;
             Ok(())

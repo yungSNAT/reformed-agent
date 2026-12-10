@@ -1,7 +1,7 @@
 //! Durable local SQLite queue for the webhook listener and worker.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rusqlite::{params, Connection, ErrorCode, OptionalExtension, TransactionBehavior};
 
@@ -83,8 +83,8 @@ impl SqliteQueue {
         let queue = SqliteQueue {
             path: path.to_path_buf(),
         };
-        retry_busy(|| {
-            let mut conn = queue.connect()?;
+        retry_busy(|timeout| {
+            let mut conn = queue.connect(timeout)?;
             conn.execute_batch("PRAGMA journal_mode=WAL;")?;
             // One writer at a time, so a listener and worker opening the same
             // file cannot both add the column.
@@ -102,13 +102,13 @@ impl SqliteQueue {
             }
             tx.execute_batch(BODY_HASH_INDEX)?;
             tx.commit()
-        })?;
-        Ok(queue)
+        })
+        .map(|()| queue)
     }
 
-    fn connect(&self) -> rusqlite::Result<Connection> {
+    fn connect(&self, timeout: Duration) -> rusqlite::Result<Connection> {
         let conn = Connection::open(&self.path)?;
-        conn.busy_timeout(Duration::from_secs(30))?;
+        conn.busy_timeout(timeout)?;
         Ok(conn)
     }
 
@@ -119,8 +119,8 @@ impl SqliteQueue {
             Dead,
             Item(Box<QueueItem>),
         }
-        let claim = retry_busy(|| {
-            let mut conn = self.connect()?;
+        let claim = retry_busy(|timeout| {
+            let mut conn = self.connect(timeout)?;
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let row = tx
                 .query_row(
@@ -229,8 +229,8 @@ impl SqliteQueue {
             "SELECT id, attempts, updated_at, sync_pgid, sync_started, delivery_id, event_name,
                         repository, ref, before_sha, after_sha, compare_url, pushed_at
                  FROM queue_events WHERE status = 'processing' ORDER BY id ASC";
-        retry_busy(|| {
-            let conn = self.connect()?;
+        retry_busy(|timeout| {
+            let conn = self.connect(timeout)?;
             let mut rows = conn.prepare(SQL)?;
             let rows = rows.query_map([], |r| {
                 let [delivery_id, event_name, repository, git_ref, before_sha, after_sha, compare_url, pushed_at] =
@@ -285,8 +285,8 @@ impl SqliteQueue {
 
     /// Runs one UPDATE; whether it changed a row.
     fn write(&self, sql: &str, values: impl rusqlite::Params + Copy) -> Result<bool, String> {
-        retry_busy(|| {
-            self.connect()?
+        retry_busy(|timeout| {
+            self.connect(timeout)?
                 .execute(sql, values)
                 .map(|changed| changed > 0)
         })
@@ -297,8 +297,8 @@ impl Publisher for SqliteQueue {
     fn enqueue(&self, event: &SyncEvent, body_sha256: &str) -> Result<bool, String> {
         let now = hermes_py::utc_isoformat();
         let payload_json = hermes_py::dumps(&event.payload, None, false);
-        retry_busy(|| {
-            let result = self.connect()?.execute(
+        retry_busy(|timeout| {
+            let result = self.connect(timeout)?.execute(
                 "INSERT INTO queue_events(
                    delivery_id, event_name, repository, ref, before_sha, after_sha,
                    compare_url, pushed_at, payload_json, status, attempts, created_at, updated_at,
@@ -333,16 +333,29 @@ impl Publisher for SqliteQueue {
     }
 }
 
-fn retry_busy<T>(mut op: impl FnMut() -> rusqlite::Result<T>) -> Result<T, String> {
+const BUSY_BUDGET: Duration = Duration::from_secs(5);
+
+fn retry_busy<T>(op: impl FnMut(Duration) -> rusqlite::Result<T>) -> Result<T, String> {
+    retry_busy_within(BUSY_BUDGET, op)
+}
+
+fn retry_busy_within<T>(
+    budget: Duration,
+    mut op: impl FnMut(Duration) -> rusqlite::Result<T>,
+) -> Result<T, String> {
+    let deadline = Instant::now() + budget;
     let mut attempt = 0u64;
     loop {
-        match op() {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match op(remaining) {
             Ok(value) => return Ok(value),
-            Err(rusqlite::Error::SqliteFailure(e, _))
-                if e.code == ErrorCode::DatabaseBusy && attempt < 9 =>
-            {
+            Err(rusqlite::Error::SqliteFailure(e, msg)) if e.code == ErrorCode::DatabaseBusy => {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return Err(db_error(rusqlite::Error::SqliteFailure(e, msg)));
+                }
                 attempt += 1;
-                std::thread::sleep(Duration::from_millis(10 * attempt));
+                std::thread::sleep(Duration::from_millis(10 * attempt).min(left));
             }
             Err(e) => return Err(db_error(e)),
         }
@@ -651,7 +664,7 @@ mod tests {
     }
 
     #[test]
-    fn retry_busy_retries_database_busy_and_surfaces_other_errors() {
+    fn retry_busy_retries_database_busy_within_budget_and_surfaces_errors() {
         let mut tries = 0;
         let busy = || {
             rusqlite::Error::SqliteFailure(
@@ -659,7 +672,8 @@ mod tests {
                 None,
             )
         };
-        let value = retry_busy(|| {
+        let value = retry_busy(|timeout| {
+            assert!(!timeout.is_zero());
             tries += 1;
             if tries < 2 {
                 Err(busy())
@@ -669,7 +683,17 @@ mod tests {
         })
         .unwrap();
         assert_eq!((value, tries), (7, 2));
-        let err = retry_busy::<()>(|| Err(rusqlite::Error::QueryReturnedNoRows)).unwrap_err();
+
+        let err = retry_busy::<()>(|_| Err(rusqlite::Error::QueryReturnedNoRows)).unwrap_err();
+        assert!(err.starts_with("queue database error:"));
+
+        let mut exhausted_tries = 0;
+        let err = retry_busy_within::<()>(Duration::from_millis(25), |_| {
+            exhausted_tries += 1;
+            Err(busy())
+        })
+        .unwrap_err();
+        assert!(exhausted_tries >= 1);
         assert!(err.starts_with("queue database error:"));
     }
 }

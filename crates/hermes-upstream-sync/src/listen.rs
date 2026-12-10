@@ -170,6 +170,15 @@ struct Shared {
 }
 
 impl Shared {
+    fn new(config: ListenConfig, queue: Arc<dyn Publisher>) -> Arc<Self> {
+        Arc::new(Shared {
+            config,
+            queue,
+            slots: Arc::new(Semaphore::new(MAX_SLOTS)),
+            peer_slots: PerPeer::new(),
+        })
+    }
+
     /// One of the peer's group's slots, then one of all; `None` after
     /// [`SLOT_WAIT`].
     async fn take_slot(&self, peer: IpAddr) -> Option<[OwnedSemaphorePermit; 2]> {
@@ -224,13 +233,18 @@ pub async fn run<S>(
 where
     S: std::future::Future<Output = std::io::Result<()>> + Send,
 {
-    run_with(listener, config, queue, shutdown, Duration::from_secs(1)).await
+    run_with(
+        listener,
+        Shared::new(config, queue),
+        shutdown,
+        Duration::from_secs(1),
+    )
+    .await
 }
 
 async fn run_with<A, S>(
     mut listener: A,
-    config: ListenConfig,
-    queue: Arc<dyn Publisher>,
+    shared: Arc<Shared>,
     shutdown: S,
     accept_backoff: Duration,
 ) -> Result<(), String>
@@ -238,25 +252,19 @@ where
     A: Accept + Send,
     S: std::future::Future<Output = std::io::Result<()>> + Send,
 {
-    let bound_port = listener.local_port().unwrap_or(config.port);
+    let bound_port = listener.local_port().unwrap_or(shared.config.port);
     log(
         Level::Info,
         &format!(
             "webhook server listening on http://{}:{}{} backend={} expected={} {}",
-            config.host,
+            shared.config.host,
             bound_port,
-            config.path,
-            config.backend_name,
-            config.expected_repo,
-            config.expected_ref
+            shared.config.path,
+            shared.config.backend_name,
+            shared.config.expected_repo,
+            shared.config.expected_ref
         ),
     );
-    let shared = Arc::new(Shared {
-        config,
-        queue,
-        slots: Arc::new(Semaphore::new(MAX_SLOTS)),
-        peer_slots: PerPeer::new(),
-    });
     let connections = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     let peer_connections = PerPeer::<()>::new();
     tokio::pin!(shutdown);
