@@ -220,13 +220,19 @@ impl TtsStreamingPipeline {
     async fn drain_end(&self) -> Result<(), ToolError> {
         // Flush sanitizer remainder (dropped per Python semantics if inside
         // an unclosed `<think>` block).
-        let _ = self.sanitizer.lock().unwrap().flush();
-        // Then flush any remaining buffered text.
-        let leftover = {
-            let mut buf = self.buffer.lock().unwrap();
-            buf.finish()
+        let tail = {
+            let mut guard = self.sanitizer.lock().unwrap();
+            guard.flush()
         };
-        if let Some(sentence) = leftover {
+        let sentences = {
+            let mut buf = self.buffer.lock().unwrap();
+            let mut out = buf.push(&tail);
+            if let Some(leftover) = buf.finish() {
+                out.push(leftover);
+            }
+            out
+        };
+        for sentence in sentences {
             self.emit(&sentence).await?;
         }
         Ok(())
@@ -717,5 +723,27 @@ mod tests {
         pipeline.stop_handle().store(true, Ordering::SeqCst);
         let outcome = pipeline.finish().await.unwrap();
         assert!(outcome.stats.aborted);
+    }
+
+    #[tokio::test]
+    async fn finish_emits_trailing_sanitised_text_without_delimiter() {
+        let sink = Arc::new(VecSentenceSink::new());
+        let pipeline = TtsStreamingPipeline::builder()
+            .with_sentence_sink(sink.clone() as Arc<dyn SentenceSink>)
+            .build()
+            .unwrap();
+
+        pipeline
+            .feed(TextDelta::chunk(
+                "trailing text without delimiter<think>hidden",
+            ))
+            .await
+            .unwrap();
+        assert!(sink.snapshot().is_empty());
+
+        let outcome = pipeline.finish().await.unwrap();
+        assert!(!outcome.stats.aborted);
+        assert_eq!(outcome.stats.sentences_emitted, 1);
+        assert_eq!(sink.snapshot(), ["trailing text without delimiter"]);
     }
 }

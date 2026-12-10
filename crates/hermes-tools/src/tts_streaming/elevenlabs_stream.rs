@@ -291,7 +291,18 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn streaming_client_constructors_and_network_errors() {
+        use std::time::Duration;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::time::timeout;
+
+        const TEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+        struct AbortOnDrop(tokio::task::JoinHandle<()>);
+        impl Drop for AbortOnDrop {
+            fn drop(&mut self) {
+                self.0.abort();
+            }
+        }
 
         let _ = ElevenLabsStreamingClient::default();
 
@@ -299,14 +310,15 @@ pub(crate) mod tests {
         let dead = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let dead_addr = dead.local_addr().unwrap();
         drop(dead);
-        let client = ElevenLabsStreamingClient::with_client(Client::new(), "test-key");
+        let http = Client::builder().timeout(TEST_TIMEOUT).build().unwrap();
+        let client = ElevenLabsStreamingClient::with_client(http, "test-key");
         let cfg = ElevenLabsStreamConfig {
             base_url: format!("http://{dead_addr}"),
             ..ElevenLabsStreamConfig::default()
         };
-        let err = client
-            .stream_sentence("hi", &cfg)
+        let err = timeout(TEST_TIMEOUT, client.stream_sentence("hi", &cfg))
             .await
+            .expect("connection-refused request timed out")
             .err()
             .expect("expected connection error");
         assert!(err.to_string().contains("ElevenLabs request"), "{err}");
@@ -314,29 +326,44 @@ pub(crate) mod tests {
         // Truncated HTTP 200 stream -> stream item error (line 175).
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            let (mut sock, _) = listener.accept().await.unwrap();
+        let mut server = AbortOnDrop(tokio::spawn(async move {
+            let (mut sock, _) = timeout(TEST_TIMEOUT, listener.accept())
+                .await
+                .expect("accept timed out")
+                .unwrap();
             let mut buf = [0u8; 1024];
-            let _ = sock.read(&mut buf).await;
-            let _ = sock
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nabcd")
-                .await;
-            let _ = sock.shutdown().await;
-        });
+            let _ = timeout(TEST_TIMEOUT, sock.read(&mut buf)).await;
+            let _ = timeout(
+                TEST_TIMEOUT,
+                sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nabcd"),
+            )
+            .await;
+            let _ = timeout(TEST_TIMEOUT, sock.shutdown()).await;
+        }));
         let cfg = ElevenLabsStreamConfig {
             base_url: format!("http://{addr}"),
             ..ElevenLabsStreamConfig::default()
         };
-        let mut stream = client.stream_sentence("hi", &cfg).await.unwrap();
+        let mut stream = timeout(TEST_TIMEOUT, client.stream_sentence("hi", &cfg))
+            .await
+            .expect("stream_sentence timed out")
+            .unwrap();
         let mut saw_err = false;
-        while let Some(item) = stream.next().await {
-            if let Err(e) = item {
-                assert!(e.to_string().contains("stream:"), "{e}");
-                saw_err = true;
-                break;
+        timeout(TEST_TIMEOUT, async {
+            while let Some(item) = stream.next().await {
+                if let Err(e) = item {
+                    assert!(e.to_string().contains("stream:"), "{e}");
+                    saw_err = true;
+                    break;
+                }
             }
-        }
+        })
+        .await
+        .expect("stream consumption timed out");
         assert!(saw_err, "expected truncated stream error");
-        server.await.unwrap();
+        timeout(TEST_TIMEOUT, &mut server.0)
+            .await
+            .expect("server join timed out")
+            .unwrap();
     }
 }
