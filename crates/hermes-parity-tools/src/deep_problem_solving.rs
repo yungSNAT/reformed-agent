@@ -505,7 +505,10 @@ fn report(kind: &ProofKind, args: ReportRequest) -> Result<i32, String> {
     let manifest = Path::new(&args.cases)
         .components()
         .collect::<std::path::PathBuf>();
+    #[cfg(windows)]
     let manifest = py::path_str(&manifest).replace('\\', "/");
+    #[cfg(not(windows))]
+    let manifest = py::path_str(&manifest);
     let manifest = Some(manifest.as_str())
         .filter(|path| !path.is_empty())
         .unwrap_or(".");
@@ -598,5 +601,31 @@ mod tests {
         scan_tests(root, root, &mut tests).expect("scan fixture");
         assert!(tests["ordinary.rs"].contains("cited"));
         assert_eq!(tests.contains_key("mixed.Rs"), cfg!(windows));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn report_preserves_literal_backslash_in_unix_manifest_filename() {
+        let fixture = tempfile::tempdir().expect("fixture directory");
+        let root = fixture.path();
+        let manifest_name = r"cases\proof.json";
+        fs::write(root.join(manifest_name), r#"{"cases":[]}"#).expect("write manifest");
+        let exit = report(
+            &DEEP,
+            ReportRequest {
+                repo_root: root.to_string_lossy().into_owned(),
+                cases: manifest_name.into(),
+                out_json: "out.json".into(),
+                out_md: "out.md".into(),
+                min_superiority_cases: 0,
+                min_total_cases: Some(0),
+                check: false,
+            },
+        )
+        .expect("generate report");
+        assert_eq!(exit, 0);
+        let parsed = py::loads(&fs::read_to_string(root.join("out.json")).expect("read json"))
+            .expect("parse json");
+        assert_eq!(parsed.get("manifest"), Some(&Py::Str(manifest_name.into())));
     }
 }

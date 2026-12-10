@@ -296,48 +296,67 @@ mod tests {
 
     #[test]
     fn paths_and_source_ignore_invalid_utf8() {
-        assert_eq!(utf8_ignoring_errors(b"a\xffb\xe2\x82"), "ab");
-        let detectors = DETECTORS.as_ref().unwrap();
-        let mut findings = Vec::new();
-        file_findings(
-            "a.txt",
-            "example_token placeholder",
-            detectors,
-            &mut findings,
-        )
-        .unwrap();
-        assert!(findings.is_empty());
+        const ISOLATED: &str = "HERMES_PARITY_RELEASE_SECRET_SCAN_ISOLATED";
+        if std::env::var_os(ISOLATED).is_some() {
+            assert_eq!(utf8_ignoring_errors(b"a\xffb\xe2\x82"), "ab");
+            let detectors = DETECTORS.as_ref().unwrap();
+            let mut findings = Vec::new();
+            file_findings(
+                "a.txt",
+                "example_token placeholder",
+                detectors,
+                &mut findings,
+            )
+            .unwrap();
+            assert!(findings.is_empty());
 
-        let non_git = tempfile::tempdir().unwrap();
-        assert!(run(ScanArgs {
-            repo_root: non_git.path().to_string_lossy().into_owned(),
-            report: String::new(),
-        })
-        .is_err());
-
-        let repo = tempfile::tempdir().unwrap();
-        let root = repo.path();
-        let git_run = |args: &[&str]| {
-            Command::new("git")
-                .arg("-C")
-                .arg(root)
-                .args(args)
-                .output()
-                .unwrap()
-        };
-        assert!(git_run(&["init", "-q"]).status.success());
-        fs::write(root.join("clean.txt"), "hello\n").unwrap();
-        fs::write(root.join("bin.dat"), b"a\0b").unwrap();
-        fs::write(root.join("deleted.txt"), "gone\n").unwrap();
-        assert!(git_run(&["add", "-A"]).status.success());
-        fs::remove_file(root.join("deleted.txt")).unwrap();
-        assert_eq!(
-            run(ScanArgs {
-                repo_root: root.to_string_lossy().into_owned(),
+            let non_git = tempfile::tempdir().unwrap();
+            assert!(run(ScanArgs {
+                repo_root: non_git.path().to_string_lossy().into_owned(),
                 report: String::new(),
             })
-            .unwrap(),
-            0
+            .is_err());
+
+            let repo = tempfile::tempdir().unwrap();
+            let root = repo.path();
+            let git_run = |args: &[&str]| {
+                Command::new("git")
+                    .arg("-C")
+                    .arg(root)
+                    .args(args)
+                    .output()
+                    .unwrap()
+            };
+            assert!(git_run(&["init", "-q"]).status.success());
+            fs::write(root.join("clean.txt"), "hello\n").unwrap();
+            fs::write(root.join("bin.dat"), b"a\0b").unwrap();
+            fs::write(root.join("deleted.txt"), "gone\n").unwrap();
+            assert!(git_run(&["add", "-A"]).status.success());
+            fs::remove_file(root.join("deleted.txt")).unwrap();
+            assert_eq!(
+                run(ScanArgs {
+                    repo_root: root.to_string_lossy().into_owned(),
+                    report: String::new(),
+                })
+                .unwrap(),
+                0
+            );
+            return;
+        }
+        let home = tempfile::tempdir().unwrap();
+        let output = crate::script_helpers::rerun_test_isolated(
+            module_path!(),
+            "paths_and_source_ignore_invalid_utf8",
+            home.path(),
+            &[
+                (ISOLATED, std::ffi::OsStr::new("1")),
+                ("GIT_ALLOW_PROTOCOL", std::ffi::OsStr::new("file")),
+                ("GIT_TERMINAL_PROMPT", std::ffi::OsStr::new("0")),
+            ],
         );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let ok = output.status.success() && stdout.contains("1 passed");
+        assert!(ok, "stdout:\n{stdout}\nstderr:\n{stderr}");
     }
 }

@@ -8,7 +8,10 @@ const PROBE: &str = "GIT_W6R4_PROBE";
 const TEST: &str = "rerun_test_isolated_removes_inherited_git_variables";
 
 fn assert_child_passed(output: std::process::Output) {
-    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let ok = output.status.success() && stdout.contains("1 passed");
+    assert!(ok, "stdout:\n{stdout}\nstderr:\n{stderr}");
 }
 
 #[test]

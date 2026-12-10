@@ -539,48 +539,67 @@ mod extra_tests {
 
     #[test]
     fn parse_helpers_handle_noise_and_fetch_path() {
-        assert!(parse_cherry("noise").missing.is_empty());
-        assert!(parse_rev_list_counts("bad").is_err());
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        let git_run = |args: &[&str]| {
-            std::process::Command::new("git")
-                .arg("-C")
-                .arg(root)
-                .args(args)
-                .output()
-                .unwrap()
-        };
-        assert!(git_run(&["init", "-q", "-b", "main"]).status.success());
-        fs::write(root.join("a.txt"), "hi\n").unwrap();
-        assert!(git_run(&["add", "-A"]).status.success());
-        assert!(git_run(&[
-            "-c",
-            "commit.gpgsign=false",
-            "-c",
-            "user.name=T",
-            "-c",
-            "user.email=t@e",
-            "commit",
-            "-q",
-            "-m",
-            "init",
-        ])
-        .status
-        .success());
-        let args = ParityMatrixArgs {
-            repo_root: root.to_string_lossy().into_owned(),
-            local_ref: "HEAD".into(),
-            upstream_remote: "origin".into(),
-            upstream_url: root.to_string_lossy().into_owned(),
-            upstream_branch: "main".into(),
-            no_fetch: false,
-            output_json: "out.json".into(),
-            output_md: "out.md".into(),
-            top_n: decimal_limit::parse("5").unwrap(),
-            intentional_divergence: "missing.json".into(),
-        };
-        assert_eq!(run(args).unwrap(), 0);
+        const ISOLATED: &str = "HERMES_PARITY_MATRIX_EXTRA_ISOLATED";
+        if std::env::var_os(ISOLATED).is_some() {
+            assert!(parse_cherry("noise").missing.is_empty());
+            assert!(parse_rev_list_counts("bad").is_err());
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            let git_run = |args: &[&str]| {
+                std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(root)
+                    .args(args)
+                    .output()
+                    .unwrap()
+            };
+            assert!(git_run(&["init", "-q", "-b", "main"]).status.success());
+            fs::write(root.join("a.txt"), "hi\n").unwrap();
+            assert!(git_run(&["add", "-A"]).status.success());
+            assert!(git_run(&[
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "user.name=T",
+                "-c",
+                "user.email=t@e",
+                "commit",
+                "-q",
+                "-m",
+                "init",
+            ])
+            .status
+            .success());
+            let args = ParityMatrixArgs {
+                repo_root: root.to_string_lossy().into_owned(),
+                local_ref: "HEAD".into(),
+                upstream_remote: "origin".into(),
+                upstream_url: root.to_string_lossy().into_owned(),
+                upstream_branch: "main".into(),
+                no_fetch: false,
+                output_json: "out.json".into(),
+                output_md: "out.md".into(),
+                top_n: decimal_limit::parse("5").unwrap(),
+                intentional_divergence: "missing.json".into(),
+            };
+            assert_eq!(run(args).unwrap(), 0);
+            return;
+        }
+        let home = tempfile::tempdir().unwrap();
+        let output = crate::script_helpers::rerun_test_isolated(
+            module_path!(),
+            "parse_helpers_handle_noise_and_fetch_path",
+            home.path(),
+            &[
+                (ISOLATED, std::ffi::OsStr::new("1")),
+                ("GIT_ALLOW_PROTOCOL", std::ffi::OsStr::new("file")),
+                ("GIT_TERMINAL_PROMPT", std::ffi::OsStr::new("0")),
+            ],
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let ok = output.status.success() && stdout.contains("1 passed");
+        assert!(ok, "stdout:\n{stdout}\nstderr:\n{stderr}");
     }
 }
 

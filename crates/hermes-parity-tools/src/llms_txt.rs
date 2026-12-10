@@ -336,8 +336,12 @@ fn thousands(n: usize) -> String {
 
 pub fn run(args: WebsiteArgs) -> Result<i32, String> {
     let root = resolve_argument(Path::new(&args.repo_root))?;
-    let docs = root.join("website/docs");
-    let stat = root.join("website/static");
+    let website = root.join("website");
+    if !website.is_dir() {
+        return Err(format!("{}: missing website directory", website.display()));
+    }
+    let docs = website.join("docs");
+    let stat = website.join("static");
     fs::create_dir_all(&stat).map_err(|error| format!("{}: {error}", stat.display()))?;
     let patterns = Patterns::new();
     let index = emit_llms_index(&docs, &patterns)?;
@@ -354,4 +358,32 @@ pub fn run(args: WebsiteArgs) -> Result<i32, String> {
         );
     }
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn run_requires_existing_website_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let error = run(WebsiteArgs {
+            repo_root: root.to_string_lossy().into_owned(),
+        })
+        .unwrap_err();
+        assert!(error.contains("missing website directory"), "{error}");
+        assert!(!root.join("website").exists());
+
+        fs::create_dir(root.join("website")).unwrap();
+        assert_eq!(
+            run(WebsiteArgs {
+                repo_root: root.to_string_lossy().into_owned(),
+            })
+            .unwrap(),
+            0
+        );
+        assert!(root.join("website/static/llms.txt").is_file());
+        assert!(root.join("website/static/llms-full.txt").is_file());
+    }
 }
