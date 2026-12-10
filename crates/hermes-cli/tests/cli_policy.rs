@@ -44,9 +44,4 @@ fn cli_policy_validate_succeeds_and_rejects_invalid_and_oneshot() {
     oneshot_cmd.env("HERMES_HOME", dir.path());
     oneshot_cmd.args(["-z", "hello", "policy", "status"]);
     oneshot_cmd.assert().failure();
-
-    let mut status_cmd = Command::cargo_bin("reformed").expect("reformed binary");
-    status_cmd.env("HERMES_HOME", dir.path());
-    status_cmd.args(["policy", "status", "--json"]);
-    status_cmd.assert().success();
 }

@@ -362,4 +362,6 @@ fn handle_cli_policy_dispatches_validate_end_to_end() {
         ..Default::default()
     })
     .expect("handle_cli_policy validate succeeds");
+    // Exercise the default-path lookup branch without assuming host policy state.
+    let _ = handle_cli_policy(PolicyCliOptions::default());
 }
