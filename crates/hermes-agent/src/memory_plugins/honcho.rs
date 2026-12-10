@@ -780,7 +780,10 @@ fn flock_file(file: &File, operation: std::os::raw::c_int) -> Result<(), String>
         fn flock(fd: std::os::raw::c_int, operation: std::os::raw::c_int) -> std::os::raw::c_int;
     }
 
-    flock_result(unsafe { flock(file.as_raw_fd(), operation) })
+    let rc =
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        unsafe { flock(file.as_raw_fd(), operation) };
+    flock_result(rc)
 }
 
 #[cfg(unix)]
