@@ -454,27 +454,31 @@ fn configure_process_group(command: &mut Command) {
 fn configure_process_group(_command: &mut Command) {}
 
 #[cfg(unix)]
-fn kill_process_group(pid: u32) {
-    let _ = Command::new("kill")
-        .args(["-KILL", &format!("-{pid}")])
+fn kill_process_group(pid: u32) -> bool {
+    Command::new("kill")
+        .args(["-s", "KILL", "--", &format!("-{pid}")])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status();
+        .status()
+        .is_ok_and(|s| s.success())
 }
 
 #[cfg(windows)]
-fn kill_process_group(pid: u32) {
-    let _ = Command::new("taskkill")
+fn kill_process_group(pid: u32) -> bool {
+    Command::new("taskkill")
         .args(["/F", "/T", "/PID", &pid.to_string()])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status();
+        .status()
+        .is_ok_and(|s| s.success())
 }
 
 #[cfg(not(any(unix, windows)))]
-fn kill_process_group(_pid: u32) {}
+fn kill_process_group(_pid: u32) -> bool {
+    false
+}
 
 struct PipeReader {
     done: mpsc::Receiver<()>,
@@ -533,18 +537,17 @@ fn run_command_bounded(
         let _ = child.wait();
     }
 
-    let mut status = wait_res?;
-    let timed_out_draining = status
-        .and(deadline)
-        .is_some_and(|limit| !(out_reader.wait_until(limit) && err_reader.wait_until(limit)));
+    let timed_out_draining = matches!(wait_res, Ok(Some(_)))
+        && deadline
+            .is_some_and(|limit| !(out_reader.wait_until(limit) && err_reader.wait_until(limit)));
     if timed_out_draining {
         kill_process_group(pid);
-        status = None;
     }
 
-    let out_bytes = out_reader.join("stdout", program)?;
-    let err_bytes = err_reader.join("stderr", program)?;
-    Ok((status, out_bytes, err_bytes))
+    let out_res = out_reader.join("stdout", program);
+    let err_res = err_reader.join("stderr", program);
+    let status = if timed_out_draining { None } else { wait_res? };
+    Ok((status, out_res?, err_res?))
 }
 
 #[cfg(test)]
@@ -857,5 +860,16 @@ mod tests {
         .join("stdout", "prog")
         .unwrap_err();
         assert!(err.contains("failed reading stdout from prog:"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn kill_process_group_succeeds_for_live_group() {
+        let mut cmd = std::process::Command::new("sleep");
+        cmd.arg("30");
+        super::configure_process_group(&mut cmd);
+        let mut child = cmd.spawn().expect("spawn sleep");
+        assert!(super::kill_process_group(child.id()));
+        let _ = child.wait();
     }
 }
