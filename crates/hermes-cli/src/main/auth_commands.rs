@@ -1,4 +1,23 @@
-async fn print_auth_status_matrix(cli: &Cli, token_store: &FileTokenStore) -> Result<(), AgentError> {
+fn credential_source(
+    env_present: bool,
+    store_present: bool,
+    auth_state_present: bool,
+) -> (bool, &'static str) {
+    if env_present {
+        (true, "env")
+    } else if store_present {
+        (true, "token_store")
+    } else if auth_state_present {
+        (true, "auth_json")
+    } else {
+        (false, "none")
+    }
+}
+
+async fn print_auth_status_matrix(
+    cli: &Cli,
+    token_store: &FileTokenStore,
+) -> Result<(), AgentError> {
     let cfg_path = hermes_state_root(cli).join("config.yaml");
     let disk = load_user_config_file(&cfg_path).map_err(|e| AgentError::Config(e.to_string()))?;
 
@@ -21,15 +40,7 @@ async fn print_auth_status_matrix(cli: &Cli, token_store: &FileTokenStore) -> Re
         } else {
             false
         };
-        let (present, source) = if env_present {
-            (true, "env")
-        } else if store_present {
-            (true, "token_store")
-        } else if auth_state_present {
-            (true, "auth_json")
-        } else {
-            (false, "none")
-        };
+        let (present, source) = credential_source(env_present, store_present, auth_state_present);
         println!(
             "  - {:<16} present={} source={} oauth_state_present={}",
             provider, present, source, auth_state_present
@@ -124,64 +135,39 @@ struct AuthVerifyResult {
 }
 
 fn auth_verify_source(env_present: bool, store_present: bool, auth_state_present: bool) -> String {
-    if env_present {
-        "env".to_string()
-    } else if store_present {
-        "token_store".to_string()
-    } else if auth_state_present {
-        "auth_json".to_string()
-    } else {
-        "none".to_string()
-    }
+    credential_source(env_present, store_present, auth_state_present)
+        .1
+        .to_string()
 }
 
 fn oauth_refresh_config_for_provider(provider: &str) -> Option<(String, String)> {
-    let token_url = match provider {
-        "openai" => std::env::var("HERMES_OPENAI_OAUTH_TOKEN_URL")
+    let env_non_empty = |name: &str| {
+        std::env::var(name)
             .ok()
             .map(|v| v.trim().to_string())
             .filter(|v| !v.is_empty())
-            .or_else(|| {
-                std::env::var("HERMES_OPENAI_CODEX_OAUTH_TOKEN_URL")
-                    .ok()
-                    .map(|v| v.trim().to_string())
-                    .filter(|v| !v.is_empty())
-            })
-            .unwrap_or_else(|| CODEX_OAUTH_TOKEN_URL.to_string()),
-        "openai-codex" => std::env::var("HERMES_OPENAI_CODEX_OAUTH_TOKEN_URL")
-            .ok()
-            .map(|v| v.trim().to_string())
-            .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| CODEX_OAUTH_TOKEN_URL.to_string()),
-        "anthropic" => std::env::var("HERMES_ANTHROPIC_OAUTH_TOKEN_URL")
-            .ok()
-            .map(|v| v.trim().to_string())
-            .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| ANTHROPIC_OAUTH_TOKEN_URL.to_string()),
-        _ => return None,
     };
-    let client_id = match provider {
-        "openai" => std::env::var("HERMES_OPENAI_OAUTH_CLIENT_ID")
-            .ok()
-            .map(|v| v.trim().to_string())
-            .filter(|v| !v.is_empty())
-            .or_else(|| {
-                std::env::var("HERMES_OPENAI_CODEX_OAUTH_CLIENT_ID")
-                    .ok()
-                    .map(|v| v.trim().to_string())
-                    .filter(|v| !v.is_empty())
-            })
-            .unwrap_or_else(|| CODEX_OAUTH_CLIENT_ID.to_string()),
-        "openai-codex" => std::env::var("HERMES_OPENAI_CODEX_OAUTH_CLIENT_ID")
-            .ok()
-            .map(|v| v.trim().to_string())
-            .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| CODEX_OAUTH_CLIENT_ID.to_string()),
-        "anthropic" => std::env::var("HERMES_ANTHROPIC_OAUTH_CLIENT_ID")
-            .ok()
-            .map(|v| v.trim().to_string())
-            .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| ANTHROPIC_OAUTH_CLIENT_ID.to_string()),
+    let (token_url, client_id) = match provider {
+        "openai" => (
+            env_non_empty("HERMES_OPENAI_OAUTH_TOKEN_URL")
+                .or_else(|| env_non_empty("HERMES_OPENAI_CODEX_OAUTH_TOKEN_URL"))
+                .unwrap_or_else(|| CODEX_OAUTH_TOKEN_URL.to_string()),
+            env_non_empty("HERMES_OPENAI_OAUTH_CLIENT_ID")
+                .or_else(|| env_non_empty("HERMES_OPENAI_CODEX_OAUTH_CLIENT_ID"))
+                .unwrap_or_else(|| CODEX_OAUTH_CLIENT_ID.to_string()),
+        ),
+        "openai-codex" => (
+            env_non_empty("HERMES_OPENAI_CODEX_OAUTH_TOKEN_URL")
+                .unwrap_or_else(|| CODEX_OAUTH_TOKEN_URL.to_string()),
+            env_non_empty("HERMES_OPENAI_CODEX_OAUTH_CLIENT_ID")
+                .unwrap_or_else(|| CODEX_OAUTH_CLIENT_ID.to_string()),
+        ),
+        "anthropic" => (
+            env_non_empty("HERMES_ANTHROPIC_OAUTH_TOKEN_URL")
+                .unwrap_or_else(|| ANTHROPIC_OAUTH_TOKEN_URL.to_string()),
+            env_non_empty("HERMES_ANTHROPIC_OAUTH_CLIENT_ID")
+                .unwrap_or_else(|| ANTHROPIC_OAUTH_CLIENT_ID.to_string()),
+        ),
         _ => return None,
     };
     Some((token_url, client_id))
@@ -319,6 +305,14 @@ async fn save_nous_runtime_credential(
         .await
 }
 
+fn live_probe_transport_error(is_timeout: bool) -> String {
+    if is_timeout {
+        "live_probe_failed: request timed out".to_string()
+    } else {
+        "live_probe_failed: request could not reach the provider".to_string()
+    }
+}
+
 async fn verify_nous_runtime_credentials_live(
     resolved: &NousRuntimeCredentials,
 ) -> Result<(), String> {
@@ -352,13 +346,7 @@ async fn verify_nous_runtime_credentials_live(
         .json(&payload)
         .send()
         .await
-        .map_err(|err| {
-            if err.is_timeout() {
-                "live_probe_failed: request timed out".to_string()
-            } else {
-                "live_probe_failed: request could not reach the provider".to_string()
-            }
-        })?;
+        .map_err(|err| live_probe_transport_error(err.is_timeout()))?;
     let status = response.status();
     if status.is_success() {
         Ok(())
@@ -494,11 +482,7 @@ async fn verify_single_oauth_provider(
                         expires_at,
                     })
                     .await?;
-                result.outcome = if source == "portal" {
-                    AuthVerifyOutcome::ValidRefreshed
-                } else {
-                    AuthVerifyOutcome::Valid
-                };
+                result.outcome = AuthVerifyOutcome::Valid;
                 result.source = source;
                 result.expires_at = expires_at.map(hermes_core::time::rfc3339);
                 result.credential_present = true;
@@ -582,11 +566,7 @@ async fn verify_single_oauth_provider(
                         expires_at: parse_unix_millis_utc(creds.expires_at_ms),
                     })
                     .await?;
-                result.outcome = if creds.expires_at_ms.is_some() {
-                    AuthVerifyOutcome::ValidRefreshed
-                } else {
-                    AuthVerifyOutcome::Valid
-                };
+                result.outcome = AuthVerifyOutcome::ValidRefreshed;
                 result.source = creds.source;
                 result.expires_at = creds
                     .expires_at_ms
@@ -778,14 +758,10 @@ async fn verify_single_oauth_provider(
         result.detail = Some(
             "Provider uses env credential source; live OAuth verification is unavailable.".into(),
         );
-    } else if stored_present {
-        if let Some(cred) = stored_credential {
-            if cred.is_expired(60) {
-                result.outcome = AuthVerifyOutcome::Expired;
-                result.expires_at = cred.expires_at.map(hermes_core::time::rfc3339);
-            } else {
-                result.outcome = AuthVerifyOutcome::Valid;
-            }
+    } else if let Some(cred) = stored_credential.filter(|c| !c.access_token.trim().is_empty()) {
+        if cred.is_expired(60) {
+            result.outcome = AuthVerifyOutcome::Expired;
+            result.expires_at = cred.expires_at.map(hermes_core::time::rfc3339);
         } else {
             result.outcome = AuthVerifyOutcome::Valid;
         }
@@ -825,7 +801,8 @@ async fn run_auth_verify(
             print_auth_verify_result(&result);
             continue;
         }
-        let result = verify_single_oauth_provider(&target, token_store, manager, store_path).await?;
+        let result =
+            verify_single_oauth_provider(&target, token_store, manager, store_path).await?;
         print_auth_verify_result(&result);
         if !result.outcome.is_success() {
             failed.push(result);
@@ -840,6 +817,181 @@ async fn run_auth_verify(
             "OAuth verification failed for provider(s): {}",
             failed_ids.join(", ")
         )))
+    }
+}
+
+#[cfg(test)]
+mod coverage_close_auth_commands {
+    use super::*;
+
+    fn fixture_nous_jwt() -> String {
+        let header = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(br#"{"alg":"HS256","typ":"JWT"}"#);
+        let payload = serde_json::json!({
+            "exp": jiff::Timestamp::now().as_second() + 900,
+            "scope": ["inference:invoke"],
+        });
+        let claims =
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(payload.to_string().as_bytes());
+        format!("{header}.{claims}.sig")
+    }
+
+    #[test]
+    fn credential_source_error_detail_and_probe_helpers() {
+        assert_eq!(credential_source(true, false, false), (true, "env"));
+        assert_eq!(credential_source(false, true, false), (true, "token_store"));
+        assert_eq!(credential_source(false, false, true), (true, "auth_json"));
+        assert_eq!(credential_source(false, false, false), (false, "none"));
+
+        assert!(auth_verify_error_detail(&AgentError::Timeout("t".into())).contains("timed out"));
+        assert!(auth_verify_error_detail(&AgentError::RateLimited {
+            retry_after_secs: None
+        })
+        .contains("rate limited"));
+
+        assert!(live_probe_transport_error(true).contains("timed out"));
+        assert!(live_probe_transport_error(false).contains("could not reach"));
+    }
+
+    #[tokio::test]
+    async fn live_probe_and_existing_openai_store_paths() {
+        let mut creds = NousRuntimeCredentials {
+            provider: "nous".to_string(),
+            base_url: "   ".to_string(),
+            api_key: "tok".to_string(),
+            key_id: None,
+            expires_at: None,
+            expires_in: None,
+            source: "invoke_jwt".to_string(),
+            refresh_token: None,
+            token_type: "bearer".to_string(),
+            scope: None,
+        };
+        assert!(verify_nous_runtime_credentials_live(&creds)
+            .await
+            .unwrap_err()
+            .contains("missing inference base URL"));
+
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = closed.local_addr().unwrap().port();
+        drop(closed);
+        creds.base_url = format!("http://127.0.0.1:{port}");
+        assert!(verify_nous_runtime_credentials_live(&creds)
+            .await
+            .unwrap_err()
+            .contains("could not reach"));
+
+        let dir = tempfile::tempdir().unwrap();
+        let store_path = dir.path().join("vault.json");
+        let store = FileTokenStore::new(&store_path).await.unwrap();
+        let manager = AuthManager::new(store.clone());
+        manager
+            .save_credential(OAuthCredential {
+                provider: "openai".to_string(),
+                access_token: "existing-openai".to_string(),
+                refresh_token: None,
+                token_type: "bearer".to_string(),
+                scope: None,
+                expires_at: None,
+            })
+            .await
+            .unwrap();
+        let existing = ensure_openai_oauth_credential("openai", &store, &manager)
+            .await
+            .unwrap()
+            .expect("existing credential");
+        assert_eq!(existing.access_token, "existing-openai");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn fresh_nous_login_and_verify_fallbacks() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        if !crate::isolated_test_profile::enter(
+            "coverage_close_auth_commands::fresh_nous_login_and_verify_fallbacks",
+        ) {
+            return;
+        }
+        let home = PathBuf::from(std::env::var_os("HERMES_HOME").unwrap());
+        let store_path = home.join("vault.json");
+        let store = FileTokenStore::new(&store_path).await.unwrap();
+        let manager = AuthManager::new(store.clone());
+
+        let server = MockServer::start().await;
+        let jwt = fixture_nous_jwt();
+        Mock::given(method("POST"))
+            .and(path("/api/oauth/device/code"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "device_code": "dev-1",
+                "user_code": "CODE-1",
+                "verification_uri": format!("{}/verify", server.uri()),
+                "interval": 1
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/oauth/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "access_token": jwt,
+                "refresh_token": "ref-1",
+                "expires_in": 900,
+                "token_type": "Bearer"
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(503))
+            .mount(&server)
+            .await;
+
+        std::env::set_var("HERMES_NO_BROWSER", "1");
+        std::env::set_var("HERMES_PORTAL_BASE_URL", server.uri());
+        std::env::set_var("NOUS_INFERENCE_BASE_URL", format!("{}/v1", server.uri()));
+
+        let (resolved, _auth_path, imported, _state) =
+            resolve_or_fresh_login_nous(&manager, true).await.unwrap();
+        assert!(!imported);
+        assert_eq!(resolved.api_key, jwt);
+
+        // Clear auth.json so verify_single_oauth_provider exercises the vault_invoke_jwt fallback
+        // and hits the live_probe_failed branch when /v1/chat/completions returns 503.
+        let _ = clear_provider_auth_state_async("nous").await.unwrap();
+        let nous_verify = verify_single_oauth_provider("nous", &store, &manager, &store_path)
+            .await
+            .unwrap();
+        assert_eq!(nous_verify.outcome, AuthVerifyOutcome::RefreshFailed);
+        assert_eq!(nous_verify.source, "vault_invoke_jwt");
+
+        // Cover qwen-oauth verify with a valid non-expiring CLI token.
+        let qwen_path = home.join("qwen_oauth.json");
+        let future_expiry_ms = jiff::Timestamp::now().as_millisecond() + 3_600_000;
+        std::fs::write(
+            &qwen_path,
+            serde_json::json!({
+                "access_token": "qwen-tok-valid",
+                "token_type": "Bearer",
+                "expiry_date": future_expiry_ms
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::env::set_var("HERMES_QWEN_CLI_AUTH_FILE", &qwen_path);
+        let qwen_verify = verify_single_oauth_provider("qwen-oauth", &store, &manager, &store_path)
+            .await
+            .unwrap();
+        assert_eq!(qwen_verify.outcome, AuthVerifyOutcome::ValidRefreshed);
+
+        // Cover print_auth_status_matrix with a stored credential.
+        let cli = <Cli as clap::Parser>::try_parse_from([
+            "reformed",
+            "--config-dir",
+            home.to_str().unwrap(),
+        ])
+        .unwrap();
+        print_auth_status_matrix(&cli, &store).await.unwrap();
     }
 }
 
