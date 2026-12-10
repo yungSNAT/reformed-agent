@@ -1020,6 +1020,8 @@ mod tests {
                 "GROQ_BASE_URL",
                 "STT_MISTRAL_BASE_URL",
                 "MISTRAL_BASE_URL",
+                "HERMES_CUSTOM_STT_AUTH_HEADER",
+                "HERMES_CUSTOM_TTS_AUTH_HEADER",
             ];
             let original = keys.iter().map(|k| (*k, std::env::var(k).ok())).collect();
             for key in keys {
@@ -1359,7 +1361,6 @@ mod tests {
                 ..Default::default()
             });
             let transcript = stt_vm.transcribe(&[1, 2, 3, 4], "wav").await.unwrap();
-            std::env::remove_var("HERMES_CUSTOM_STT_AUTH_HEADER");
             assert_eq!(transcript, "ok");
 
             let tts_server = mount_auth_post_mock("Bearer tts-tok", b"audio").await;
@@ -1368,7 +1369,6 @@ mod tests {
                 .handle_voice_output("hello", Some(&TtsProvider::Custom(tts_server.uri())))
                 .await
                 .unwrap();
-            std::env::remove_var("HERMES_CUSTOM_TTS_AUTH_HEADER");
             assert_eq!(audio, b"audio");
         }
 
