@@ -499,12 +499,13 @@ impl CodexProvider {
             }
         }
 
-        if let Some(response) = completed_response {
-            if let Ok(parsed) = Self::parse_response(&response) {
-                if parsed.message.content.is_some() || parsed.message.tool_calls.is_some() {
-                    return Ok(parsed);
-                }
-            }
+        if let Some(parsed) = completed_response
+            .and_then(|response| Self::parse_response(&response).ok())
+            .filter(|parsed| {
+                parsed.message.content.is_some() || parsed.message.tool_calls.is_some()
+            })
+        {
+            return Ok(parsed);
         }
 
         Ok(LlmResponse {
@@ -1131,6 +1132,8 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("<no body>"));
+        // After the 5ms retry-after elapses, check_rate_limit takes the no-wait path.
+        provider.check_rate_limit().await;
 
         let sse_body = concat!(
             "event: response.completed\n",

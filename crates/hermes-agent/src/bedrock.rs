@@ -444,17 +444,9 @@ async fn discover_bedrock_model_ids_from_base(
 }
 
 pub async fn discover_bedrock_model_ids(region: &str) -> Vec<String> {
-    #[cfg(test)]
-    {
-        let _ = region;
-        Vec::new()
-    }
-    #[cfg(not(test))]
-    {
-        let region = normalized_region_or_default(region);
-        let base = bedrock_control_base_url(&region);
-        discover_bedrock_model_ids_from_base(&base, &region, resolve_bedrock_auth().as_ref()).await
-    }
+    let region = normalized_region_or_default(region);
+    let base = bedrock_control_base_url(&region);
+    discover_bedrock_model_ids_from_base(&base, &region, resolve_bedrock_auth().as_ref()).await
 }
 
 async fn fetch_bedrock_catalog_endpoint(
@@ -1036,7 +1028,6 @@ mod coverage_extra {
             bedrock_control_base_url("us-east-1"),
             "https://bedrock.us-east-1.amazonaws.com"
         );
-        assert!(discover_bedrock_model_ids("us-east-1").await.is_empty());
         assert!(
             discover_bedrock_model_ids_from_base("http://127.0.0.1:1", "us-east-1", None)
                 .await
@@ -1099,6 +1090,7 @@ mod coverage_extra {
             "AWS_SHARED_CREDENTIALS_FILE",
             Some("/nonexistent/aws/credentials"),
         );
+        assert!(discover_bedrock_model_ids("us-east-1").await.is_empty());
 
         let no_auth_err = BedrockProvider::new()
             .with_region("us-east-1")
@@ -1145,5 +1137,35 @@ mod coverage_extra {
         for (k, v) in saved {
             apply_env(k, v.as_deref());
         }
+
+        // Cover auth_sigv4 error mapping and URI/query/region/truncation helpers
+        assert!(matches!(
+            map_bedrock_error(401, "denied"),
+            AgentError::AuthFailed(_)
+        ));
+        assert!(matches!(
+            map_bedrock_error(400, "input is too long"),
+            AgentError::ContextTooLong
+        ));
+        assert!(matches!(
+            map_bedrock_error(400, "ThrottlingException"),
+            AgentError::RateLimited { .. }
+        ));
+        assert!(matches!(
+            map_bedrock_error(503, "model overloaded"),
+            AgentError::LlmApi(_)
+        ));
+        assert!(matches!(
+            map_bedrock_error(429, "try later"),
+            AgentError::RateLimited { .. }
+        ));
+        assert_eq!(canonical_uri(&reqwest::Url::parse("data:").unwrap()), "/");
+        assert_eq!(
+            canonical_query_string(&reqwest::Url::parse("https://x.test/?b=2&a=1~").unwrap()),
+            "a=1%7E&b=2"
+        );
+        assert_eq!(normalized_region_or_default("   "), BEDROCK_DEFAULT_REGION);
+        assert_eq!(anthropic_inference_profile_prefix("ap-northeast-1"), "jp");
+        assert!(truncate_json(&json!({"k": "0123456789"}), 5).ends_with("..."));
     }
 }

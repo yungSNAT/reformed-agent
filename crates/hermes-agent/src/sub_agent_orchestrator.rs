@@ -1290,7 +1290,8 @@ mod tests {
                 .expect("read timeout");
             let mut request = Vec::new();
             let mut chunk = [0u8; 4096];
-            loop {
+            let mut done = false;
+            while !done {
                 let n = stream.read(&mut chunk).unwrap_or(0);
                 request.extend_from_slice(&chunk[..n]);
                 let text = String::from_utf8_lossy(&request).to_ascii_lowercase();
@@ -1302,9 +1303,7 @@ mod tests {
                         .unwrap_or(0);
                     request.len() >= header_end + 4 + body_len
                 });
-                if n == 0 || complete {
-                    break;
-                }
+                done = n == 0 || complete;
             }
             let body = r#"{"id":"fixture","object":"chat.completion","created":1,"model":"local-model","choices":[{"index":0,"message":{"role":"assistant","content":"loopback"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#;
             let reply = format!(

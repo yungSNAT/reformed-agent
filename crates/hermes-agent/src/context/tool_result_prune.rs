@@ -206,6 +206,17 @@ fn write_archive(
     call_id: &str,
     body: &str,
 ) -> Option<PathBuf> {
+    write_archive_with_limit(dir, session_id, tool_name, call_id, body, 1_000)
+}
+
+fn write_archive_with_limit(
+    dir: &Path,
+    session_id: &str,
+    tool_name: &str,
+    call_id: &str,
+    body: &str,
+    max_attempts: usize,
+) -> Option<PathBuf> {
     let stamp = jiff::Timestamp::now().strftime("%Y%m%dT%H%M%SZ");
     let digest = Sha256::digest(call_id.as_bytes());
     let short: String = digest.iter().take(4).map(|b| format!("{b:02x}")).collect();
@@ -215,7 +226,7 @@ fn write_archive(
         safe_name_part(tool_name)
     );
     // A resumed history can repeat a call id: take the first free name.
-    for n in 0..1_000 {
+    for n in 0..max_attempts {
         let name = if n == 0 {
             format!("{stem}.txt")
         } else {
@@ -373,10 +384,10 @@ pub(crate) fn record_cache_touch_at(session_id: &str, at: Instant) {
     if session_id.is_empty() {
         return;
     }
-    let Ok(mut clock) = LAST_REQUEST.lock() else {
-        return;
-    };
-    touch_clock(&mut clock, session_id, at);
+    let _ = LAST_REQUEST
+        .lock()
+        .ok()
+        .map(|mut clock| touch_clock(&mut clock, session_id, at));
 }
 
 fn touch_clock(clock: &mut HashMap<String, Instant>, session_id: &str, at: Instant) {
@@ -435,3 +446,15 @@ pub fn cache_expired(session_id: &str, ttl: Duration) -> bool {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod coverage_extra {
+    use super::*;
+
+    #[test]
+    fn archive_dir_root_and_exhausted_attempts_return_none() {
+        assert!(!is_real_archive_dir(Path::new("/")));
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(write_archive_with_limit(tmp.path(), "s", "t", "c", "body", 0).is_none());
+    }
+}

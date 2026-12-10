@@ -1553,17 +1553,25 @@ mod coverage_extra {
         );
         assert!(!SessionPersistence::handle_fts_create_error(fts_err, &sp.db_path).unwrap());
 
-        // repair_malformed_schema on an empty valid SQLite DB (no sessions table -> report.error = Some)
-        let empty_conn = rusqlite::Connection::open(&sp.db_path).unwrap();
-        drop(empty_conn);
+        // repair_malformed_schema on a DB with messages table but no sessions table:
+        // repair_schema_drop_fts_pass succeeds while db_opens_cleanly_path still returns Some(reason).
+        let partial_conn = rusqlite::Connection::open(&sp.db_path).unwrap();
+        partial_conn
+            .execute_batch(
+                "CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, content TEXT);",
+            )
+            .unwrap();
+        drop(partial_conn);
         let report = sp.repair_malformed_schema(false);
         assert!(!report.repaired);
         assert!(report.error.is_some());
+        let _ = std::fs::remove_file(&sp.db_path);
 
         // Initialize normal DB in WAL mode, exercise WAL checkpoint with log frames and with busy reader
         sp.ensure_db().unwrap();
         let conn = SessionPersistence::connect(&sp.db_path).unwrap();
-        conn.execute_batch("PRAGMA journal_mode=WAL;").unwrap();
+        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;")
+            .unwrap();
         conn.execute(
             "INSERT INTO sessions (id, created_at, updated_at) VALUES ('s1', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
             [],
@@ -1605,8 +1613,8 @@ mod coverage_extra {
         SessionPersistence::install_fts_delete_triggers(&conn, &sp.db_path).unwrap();
         worker.join().unwrap();
 
-        // Break messages_fts shadow table so optimize_fts_on_conn fails inside vacuum()
-        conn.execute_batch("DROP TABLE messages_fts; CREATE TABLE messages_fts(x TEXT);")
+        // Corrupt messages_fts_data so optimize_fts_on_conn fails inside vacuum() while VACUUM succeeds
+        conn.execute_batch("DELETE FROM messages_fts_data;")
             .unwrap();
         drop(conn);
         sp.vacuum().unwrap();
@@ -1624,5 +1632,40 @@ mod coverage_extra {
             &mut res,
         );
         assert!(!res.vacuumed);
+
+        // session_io edge cases: blank model update, missing session model, unknown role, and BLOB column errors
+        let io_tmp = tempfile::tempdir().unwrap();
+        let io_sp = SessionPersistence::new(io_tmp.path());
+        io_sp.ensure_db().unwrap();
+        assert!(!io_sp.update_session_model("", "m").unwrap());
+        assert!(io_sp
+            .get_session_model("missing-session")
+            .unwrap()
+            .is_none());
+
+        let io_conn = SessionPersistence::connect(&io_sp.db_path).unwrap();
+        io_conn
+            .execute_batch(
+                "INSERT INTO sessions (id, model, system_prompt, created_at, updated_at)
+                 VALUES ('blob-sess', X'00', X'00', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+                 INSERT INTO messages (session_id, role, content, created_at, active)
+                 VALUES ('blob-sess', 'user', X'00', '2026-01-01T00:00:00Z', 1);
+                 INSERT INTO sessions (id, created_at, updated_at)
+                 VALUES ('role-sess', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+                 INSERT INTO messages (session_id, role, content, created_at, active)
+                 VALUES ('role-sess', 'weird', 'hi', '2026-01-01T00:00:00Z', 1);",
+            )
+            .unwrap();
+        drop(io_conn);
+
+        assert!(io_sp.get_session_model("blob-sess").is_err());
+        assert!(io_sp.get_system_prompt("blob-sess").is_err());
+        assert!(io_sp.list_recent_user_messages("blob-sess", 5).is_err());
+        assert!(io_sp
+            .rewind_active_user_turns_checked_with("blob-sess", None, None, 1, |_, _, _| Ok(()))
+            .is_err());
+        let loaded = io_sp.load_session("role-sess").unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].role, MessageRole::User);
     }
 }

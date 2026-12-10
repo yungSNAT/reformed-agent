@@ -292,5 +292,11 @@ mod tests {
         headers.insert("x-ratelimit-reset-requests", "500ms".parse().unwrap());
         tracker.update_from_headers(&headers);
         assert!(tracker.should_wait().is_some());
+
+        let mut expired = HeaderMap::new();
+        expired.insert("x-ratelimit-remaining", "0".parse().unwrap());
+        expired.insert("x-ratelimit-reset", "0".parse().unwrap());
+        tracker.update_from_headers(&expired);
+        assert!(tracker.should_wait().is_none());
     }
 }

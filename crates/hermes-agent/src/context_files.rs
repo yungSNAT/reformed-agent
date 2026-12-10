@@ -317,8 +317,8 @@ mod tests {
         assert!(loaded.contains("[...truncated 03-big.md"));
 
         let ws_empty = tempfile::tempdir().unwrap();
-        std::fs::write(ws_empty.path().join("AGENTS.md"), "  ").unwrap();
-        std::fs::write(ws_empty.path().join(".hermes.md"), [0xff_u8, 0xfe]).unwrap();
+        std::fs::write(ws_empty.path().join("AGENTS.md"), [0xff_u8, 0xfe]).unwrap();
+        std::fs::write(ws_empty.path().join(".hermes.md"), "  ").unwrap();
         std::fs::write(
             ws_empty.path().join("DESIGN.md"),
             "y".repeat(MAX_CONTEXT_FILE_CHARS + 50),

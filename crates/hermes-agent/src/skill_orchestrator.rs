@@ -318,10 +318,12 @@ impl SkillOrchestrator {
             let path = entry.path();
 
             // Skip hidden directories
-            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                if name.starts_with('.') {
-                    continue;
-                }
+            if path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|name| name.starts_with('.'))
+            {
+                continue;
             }
 
             if path.is_dir() {

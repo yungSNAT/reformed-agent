@@ -300,13 +300,6 @@ fn flatten_multimodal_parts_text(parts: &[Value]) -> String {
         };
         let kind = obj.get("type").and_then(|v| v.as_str()).unwrap_or("");
         match kind {
-            "text" => {
-                if let Some(text) = obj.get("text").and_then(|v| v.as_str()) {
-                    if !text.is_empty() {
-                        lines.push(text.to_string());
-                    }
-                }
-            }
             "image_url" | "input_image" => {
                 let url = obj
                     .get("image_url")
@@ -322,10 +315,12 @@ fn flatten_multimodal_parts_text(parts: &[Value]) -> String {
                 }
             }
             _ => {
-                if let Some(text) = obj.get("text").and_then(|v| v.as_str()) {
-                    if !text.is_empty() {
-                        lines.push(text.to_string());
-                    }
+                if let Some(text) = obj
+                    .get("text")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                {
+                    lines.push(text.to_string());
                 }
             }
         }
@@ -341,13 +336,6 @@ fn anthropic_blocks_from_multimodal_parts(parts: &[Value]) -> Vec<Value> {
         };
         let kind = obj.get("type").and_then(|v| v.as_str()).unwrap_or("");
         match kind {
-            "text" => {
-                if let Some(text) = obj.get("text").and_then(|v| v.as_str()) {
-                    if !text.is_empty() {
-                        blocks.push(serde_json::json!({"type": "text", "text": text}));
-                    }
-                }
-            }
             "image_url" | "input_image" => {
                 let url = obj
                     .get("image_url")
@@ -365,10 +353,12 @@ fn anthropic_blocks_from_multimodal_parts(parts: &[Value]) -> Vec<Value> {
                 }
             }
             _ => {
-                if let Some(text) = obj.get("text").and_then(|v| v.as_str()) {
-                    if !text.is_empty() {
-                        blocks.push(serde_json::json!({"type": "text", "text": text}));
-                    }
+                if let Some(text) = obj
+                    .get("text")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                {
+                    blocks.push(serde_json::json!({"type": "text", "text": text}));
                 }
             }
         }

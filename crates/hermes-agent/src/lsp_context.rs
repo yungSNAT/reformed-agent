@@ -61,15 +61,17 @@ impl LspContextConfig {
     }
 }
 
+fn parse_env_bool(raw: &str) -> bool {
+    !matches!(
+        raw.trim().to_ascii_lowercase().as_str(),
+        "0" | "false" | "off" | "no"
+    )
+}
+
 fn env_bool(key: &str, default: bool) -> bool {
     std::env::var(key)
         .ok()
-        .map(|raw| {
-            !matches!(
-                raw.trim().to_ascii_lowercase().as_str(),
-                "0" | "false" | "off" | "no"
-            )
-        })
+        .map(|raw| parse_env_bool(&raw))
         .unwrap_or(default)
 }
 
@@ -442,6 +444,8 @@ mod tests {
         assert!(build_lsp_context_note(&calls, &results, &mut index, &cfg).is_none());
 
         assert!(env_bool("PATH", false));
+        assert!(!parse_env_bool("off"));
+        assert!(parse_env_bool("1"));
         assert!(!looks_like_identifier(""));
         assert!(!looks_like_identifier("1abc"));
         assert!(build_reference_section(

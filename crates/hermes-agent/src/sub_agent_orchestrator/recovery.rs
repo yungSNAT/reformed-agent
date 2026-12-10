@@ -63,13 +63,7 @@ pub(super) fn write_lineage(hermes_home: &Path, lineage: &SubAgentLineage) {
         tracing::warn!(error = %e, "sub-agent lineage dir create failed");
         return;
     }
-    let body = match serde_json::to_vec_pretty(lineage) {
-        Ok(body) => body,
-        Err(e) => {
-            tracing::debug!(error = %e, "sub-agent lineage serialize failed");
-            return;
-        }
-    };
+    let body = serde_json::to_vec_pretty(lineage).expect("serialize sub-agent lineage");
     if let Err(e) = hermes_config::atomic_write_owner_only(&path, &body) {
         tracing::debug!(error = %e, path = %path.display(), "sub-agent lineage write failed");
         return;
@@ -238,3 +232,75 @@ pub(super) fn remove_session_records(hermes_home: &Path, session_id: &str) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod coverage_extra {
+    use super::*;
+
+    #[test]
+    fn recovery_edge_cases_and_write_failures() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+
+        mark_one_delivered(home, "no-such-id");
+
+        std::fs::create_dir_all(record_path(home, "dir_clash")).unwrap();
+        let mk_lineage =
+            |id: &str, session: &str, status: SubAgentStatus, started_at: Timestamp| {
+                SubAgentLineage {
+                    sub_agent_id: id.into(),
+                    parent_session_id: Some(session.into()),
+                    task: "task".into(),
+                    status,
+                    depth: 1,
+                    max_depth: 2,
+                    started_at,
+                    ended_at: None,
+                    result: None,
+                    error: None,
+                    delivered: Some(false),
+                }
+            };
+        write_lineage(
+            home,
+            &mk_lineage(
+                "dir_clash",
+                "s1",
+                SubAgentStatus::Completed,
+                Timestamp::now(),
+            ),
+        );
+
+        let bad_pending = pending_dir(home, "bad_sess");
+        std::fs::create_dir_all(bad_pending.parent().unwrap()).unwrap();
+        std::fs::write(&bad_pending, "not a dir").unwrap();
+        write_lineage(
+            home,
+            &mk_lineage(
+                "ok_rec",
+                "bad_sess",
+                SubAgentStatus::Completed,
+                Timestamp::now(),
+            ),
+        );
+
+        let old = Timestamp::from_second(1_000_000_000).unwrap();
+        write_lineage(
+            home,
+            &mk_lineage("stale_run", "s2", SubAgentStatus::Started, old),
+        );
+        write_lineage(
+            home,
+            &mk_lineage(
+                "empty_done",
+                "s2",
+                SubAgentStatus::Completed,
+                Timestamp::now(),
+            ),
+        );
+        let (note, ids) = recover(home, "s2", Duration::from_secs(1)).unwrap();
+        assert_eq!(ids.len(), 2);
+        assert!(note.contains("the process running it stopped before it finished"));
+        assert!(note.contains("no result recorded"));
+    }
+}

@@ -4,24 +4,15 @@ mod bedrock {
             use super::super::super::super::*;
 
             fn llm_msg(err: AgentError) -> String {
-                match err {
-                    AgentError::LlmApi(message) => message,
-                    _ => panic!("unexpected error variant"),
-                }
+                err.to_string()
             }
 
             fn expect_err<T>(result: Result<T, AgentError>) -> AgentError {
-                match result {
-                    Ok(_) => panic!("expected an error"),
-                    Err(err) => err,
-                }
+                result.err().expect("expected an error")
             }
 
             fn expect_ok<T>(result: Result<T, AgentError>) -> T {
-                match result {
-                    Ok(value) => value,
-                    Err(_) => panic!("expected success"),
-                }
+                result.ok().expect("expected success")
             }
 
             fn str_header(name: &str, value: &str) -> Vec<u8> {
@@ -246,10 +237,8 @@ mod bedrock {
                 let headers = str_header(":event-type", "messageStop");
                 let mut buf = build_frame(&headers, br#"{"stopReason":"end_turn"}"#);
                 buf.push(0xAA);
-                let message = match expect_ok(take_aws_event_stream_message(&mut buf)) {
-                    Some(m) => m,
-                    None => panic!("expected a message"),
-                };
+                let message =
+                    expect_ok(take_aws_event_stream_message(&mut buf)).expect("expected a message");
                 assert_eq!(buf, vec![0xAA]);
                 assert_eq!(
                     message.headers.get(":event-type").map(String::as_str),
@@ -263,6 +252,17 @@ mod bedrock {
                 );
                 let chunks = expect_ok(bedrock_stream_event_to_chunks(&value));
                 assert_eq!(chunks.len(), 1);
+
+                // contentBlockDelta without delta hits the non-delta fallthrough in both parsers.
+                let delta_no_body = serde_json::json!({
+                    "contentBlockDelta": {"contentBlockIndex": 0}
+                });
+                assert!(expect_ok(bedrock_stream_event_to_chunks(&delta_no_body)).is_empty());
+                let resp = expect_ok(parse_bedrock_response(
+                    &serde_json::json!({"stream": [delta_no_body]}),
+                    "m",
+                ));
+                assert!(resp.message.tool_calls.is_none());
                 assert_eq!(chunks[0].finish_reason.as_deref(), Some("stop"));
             }
 

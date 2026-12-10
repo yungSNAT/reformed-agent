@@ -84,13 +84,14 @@ impl FallbackChain {
         if state.active_index == 0 {
             return true;
         }
-        if let Some(activated_at) = state.fallback_activated_at {
-            if activated_at.elapsed() >= state.cooldown {
-                tracing::info!("Cooldown elapsed, restoring primary provider");
-                state.active_index = 0;
-                state.fallback_activated_at = None;
-                return true;
-            }
+        if state
+            .fallback_activated_at
+            .is_some_and(|activated_at| activated_at.elapsed() >= state.cooldown)
+        {
+            tracing::info!("Cooldown elapsed, restoring primary provider");
+            state.active_index = 0;
+            state.fallback_activated_at = None;
+            return true;
         }
         false
     }

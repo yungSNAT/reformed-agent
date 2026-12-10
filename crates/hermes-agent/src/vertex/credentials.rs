@@ -303,18 +303,26 @@ pub(super) fn has_local_adc(env: &EnvLookup) -> bool {
 fn cloud_sdk_adc_path(env: &EnvLookup) -> Option<PathBuf> {
     let config_dir = match env("CLOUDSDK_CONFIG") {
         Some(dir) => PathBuf::from(dir),
-        None if cfg!(windows) => match env("APPDATA") {
-            Some(appdata) => PathBuf::from(appdata).join("gcloud"),
-            None => {
-                let drive = env("SystemDrive").unwrap_or_else(|| "C:".to_string());
-                PathBuf::from(format!("{drive}\\")).join("gcloud")
+        None => {
+            #[cfg(windows)]
+            {
+                match env("APPDATA") {
+                    Some(appdata) => PathBuf::from(appdata).join("gcloud"),
+                    None => {
+                        let drive = env("SystemDrive").unwrap_or_else(|| "C:".to_string());
+                        PathBuf::from(format!("{drive}\\")).join("gcloud")
+                    }
+                }
             }
-        },
-        None => env("HOME")
-            .map(PathBuf::from)
-            .or_else(dirs::home_dir)?
-            .join(".config")
-            .join("gcloud"),
+            #[cfg(not(windows))]
+            {
+                env("HOME")
+                    .map(PathBuf::from)
+                    .or_else(dirs::home_dir)?
+                    .join(".config")
+                    .join("gcloud")
+            }
+        }
     };
     Some(config_dir.join(ADC_FILENAME))
 }
@@ -322,11 +330,10 @@ fn cloud_sdk_adc_path(env: &EnvLookup) -> Option<PathBuf> {
 /// `_cloud_sdk.get_project_id`: the active gcloud project, or `None` when
 /// gcloud is missing or has no project set.
 async fn gcloud_config_project() -> Option<String> {
-    let program = if cfg!(windows) {
-        "gcloud.cmd"
-    } else {
-        "gcloud"
-    };
+    #[cfg(windows)]
+    let program = "gcloud.cmd";
+    #[cfg(not(windows))]
+    let program = "gcloud";
     let output = tokio::process::Command::new(program)
         .args(["config", "get", "project"])
         .stdin(std::process::Stdio::null())
@@ -504,9 +511,9 @@ async fn post_token_form(
         if !retryable || attempt >= TOKEN_ENDPOINT_ATTEMPTS {
             return Err(token_endpoint_error(status, &body));
         }
+        let status_code = status.as_u16();
         tracing::warn!(
-            "Google token endpoint returned HTTP {} (attempt {attempt} of {TOKEN_ENDPOINT_ATTEMPTS}); retrying",
-            status.as_u16()
+            "Google token endpoint returned HTTP {status_code} (attempt {attempt} of {TOKEN_ENDPOINT_ATTEMPTS}); retrying"
         );
         tokio::time::sleep(backoff_delay(attempt)).await;
         attempt += 1;
@@ -592,4 +599,74 @@ fn string_field(info: &Value, field: &str) -> Option<String> {
         .and_then(Value::as_str)
         .filter(|value| !value.is_empty())
         .map(str::to_string)
+}
+
+#[cfg(test)]
+mod coverage_extra {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn vertex_credentials_metadata_errors_and_parsers() {
+        assert!(authorized_user_from_info(&serde_json::json!({})).is_err());
+
+        let empty_env: EnvLookup = Arc::new(|_| None);
+        let _ = has_local_adc(&empty_env);
+
+        assert_eq!(
+            token_endpoint_error(
+                StatusCode::BAD_REQUEST,
+                &serde_json::json!({"error": "invalid_grant"})
+            ),
+            "token endpoint rejected the request: invalid_grant"
+        );
+        assert_eq!(
+            token_endpoint_error(StatusCode::INTERNAL_SERVER_ERROR, &serde_json::json!({})),
+            "token endpoint returned HTTP 500"
+        );
+        let tok = parse_access_token(&serde_json::json!({"access_token": "abc"})).unwrap();
+        assert!(tok.expires_at.is_none());
+
+        let http = Client::builder().no_proxy().build().unwrap();
+        let dead_port = {
+            let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let ip = format!("127.0.0.1:{dead_port}");
+        let env: EnvLookup = Arc::new(move |key| match key {
+            "GCE_METADATA_IP" => Some(ip.clone()),
+            "GCE_METADATA_DETECT_RETRIES" => Some("2".into()),
+            "GCE_METADATA_TIMEOUT" => Some("1".into()),
+            _ => None,
+        });
+        let _ = metadata_server_available(&env, &http).await.unwrap();
+
+        let err = metadata_get(
+            &http,
+            &format!("http://127.0.0.1:{dead_port}/"),
+            Duration::from_secs(1),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("metadata server is unavailable"));
+
+        // Truncated chunked response with Metadata-Flavor: Google triggers response.text() error
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = socket.read(&mut buf).await;
+            let _ = socket
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nMetadata-Flavor: Google\r\ntransfer-encoding: chunked\r\n\r\n20\r\ntrunc",
+                )
+                .await;
+            let _ = socket.shutdown().await;
+        });
+        let read_err = metadata_get(&http, &format!("http://{addr}/"), Duration::from_secs(2))
+            .await
+            .unwrap_err();
+        assert!(read_err.contains("could not read the Compute Engine metadata response"));
+    }
 }

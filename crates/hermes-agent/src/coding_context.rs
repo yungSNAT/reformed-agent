@@ -1428,9 +1428,8 @@ mod tests {
             .status()
             .unwrap();
         assert!(init_status.success());
-        if git_snapshot_supported() {
-            assert!(git_last_commit(&empty_repo, LazyFetchGuard::NoPromisorRemote).is_none());
-        }
+        assert!(git_snapshot_supported());
+        assert!(git_last_commit(&empty_repo, LazyFetchGuard::NoPromisorRemote).is_none());
 
         // Create a real merge conflict (UU) so append_git_snapshot records conflicts=1
         let conflict_repo = tmp.path().join("conflict_repo");
@@ -1454,10 +1453,8 @@ mod tests {
         std::fs::write(conflict_repo.join("f.txt"), "main\n").unwrap();
         assert!(run_git(&["commit", "-am", "main"]).status.success());
         let _ = run_git(&["merge", "other"]);
-        if git_snapshot_supported() {
-            let mut lines = Vec::new();
-            append_git_snapshot(&conflict_repo, LazyFetchGuard::NoPromisorRemote, &mut lines);
-            assert!(lines.iter().any(|l| l.contains("conflicts=1")), "{lines:?}");
-        }
+        let mut lines = Vec::new();
+        append_git_snapshot(&conflict_repo, LazyFetchGuard::NoPromisorRemote, &mut lines);
+        assert!(lines.iter().any(|l| l.contains("conflicts=1")), "{lines:?}");
     }
 }
