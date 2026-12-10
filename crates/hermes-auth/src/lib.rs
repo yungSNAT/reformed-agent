@@ -161,8 +161,15 @@ fn register_secrets(cache: &TokenCache) {
     }
 }
 
-/// An exclusive lock on `<resolved store>.lock`, released when the file drops.
+/// Creates the store directory and takes an exclusive lock on `<resolved store>.lock`.
 pub async fn lock_store_file(path: &Path) -> Result<std::fs::File, AgentError> {
+    // An explicit sealing key skips key file creation, so the first write may
+    // still need the directory. Never create the target of a dangling link.
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    tokio::fs::create_dir_all(parent).await?;
     let target = tokio::fs::canonicalize(path)
         .await
         .unwrap_or_else(|_| path.to_path_buf());
@@ -785,6 +792,11 @@ mod tests {
         let link = dir.path().join("tokens.json");
         std::os::unix::fs::symlink(missing.join("tokens.json"), &link).unwrap();
 
+        let _lock = lock_store_file(&link).await.unwrap();
+        assert!(
+            !missing.exists(),
+            "locking created the link's target folder"
+        );
         assert!(write_file_private(&link, b"secret").await.is_err());
         assert!(!missing.exists(), "the link's target folder was created");
         assert!(link.is_symlink());
