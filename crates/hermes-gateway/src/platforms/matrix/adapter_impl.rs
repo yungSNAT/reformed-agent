@@ -555,6 +555,7 @@ mod matrix_plat_b_tests {
                 .unwrap_err();
             assert!(err.contains("stderr_msg"), "unexpected err: {err}");
 
+            let drain_started = Instant::now();
             let drain_err = adapter
                 .run_decrypt_ffi(
                     "!r:ex",
@@ -563,7 +564,7 @@ mod matrix_plat_b_tests {
                     &json!({}),
                     &MatrixDecryptFfiConfig {
                         command: "sh".into(),
-                        args: vec!["-c".into(), "sleep 5 &".into()],
+                        args: vec!["-c".into(), "cat >/dev/null; sleep 5 &".into()],
                         timeout: Duration::from_millis(500),
                     },
                 )
@@ -572,6 +573,11 @@ mod matrix_plat_b_tests {
                 drain_err.contains("did not finish"),
                 "unexpected drain err: {drain_err}"
             );
+            assert!(
+                drain_started.elapsed() < Duration::from_secs(3),
+                "drain cleanup took too long: {:?}",
+                drain_started.elapsed()
+            );
 
             use std::os::unix::process::CommandExt;
             let mut live = std::process::Command::new("sleep");
@@ -579,5 +585,31 @@ mod matrix_plat_b_tests {
             let mut live_child = live.spawn().expect("spawn live group");
             assert!(MatrixAdapter::kill_process_tree(&mut live_child));
         }
+    }
+
+    #[test]
+    fn join_worker_bounded_joins_fast_and_detaches_blocked() {
+        let (fast_tx, fast_rx) = std::sync::mpsc::channel();
+        let fast_handle = thread::spawn(move || {
+            let _ = fast_tx.send(());
+        });
+        assert!(MatrixAdapter::join_worker_bounded(
+            &fast_rx,
+            fast_handle,
+            Duration::from_secs(1),
+        ));
+
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let (slow_tx, slow_rx) = std::sync::mpsc::channel();
+        let slow_handle = thread::spawn(move || {
+            let _ = release_rx.recv();
+            let _ = slow_tx.send(());
+        });
+        assert!(!MatrixAdapter::join_worker_bounded(
+            &slow_rx,
+            slow_handle,
+            Duration::from_millis(20),
+        ));
+        let _ = release_tx.send(());
     }
 }

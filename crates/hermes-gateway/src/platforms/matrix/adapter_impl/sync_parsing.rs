@@ -235,6 +235,21 @@ impl MatrixAdapter {
         }
     }
 
+    fn join_worker_bounded<T>(
+        done_rx: &std::sync::mpsc::Receiver<T>,
+        handle: thread::JoinHandle<()>,
+        grace: Duration,
+    ) -> bool {
+        if matches!(
+            done_rx.recv_timeout(grace),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        ) {
+            return false;
+        }
+        let _ = handle.join();
+        true
+    }
+
     fn run_decrypt_ffi(
         &self,
         room_id: &str,
@@ -243,8 +258,13 @@ impl MatrixAdapter {
         event: &serde_json::Value,
         cfg: &MatrixDecryptFfiConfig,
     ) -> Result<MatrixDecryptFfiOutput, String> {
+        const POST_KILL_DRAIN_TIMEOUT: Duration = Duration::from_millis(200);
+
         struct DecryptChildGuard {
             child: std::process::Child,
+            stdin_done: std::sync::mpsc::Receiver<Result<(), String>>,
+            stdout_done: std::sync::mpsc::Receiver<std::io::Result<()>>,
+            stderr_done: std::sync::mpsc::Receiver<std::io::Result<()>>,
             workers: Option<[thread::JoinHandle<()>; 3]>,
         }
         impl DecryptChildGuard {
@@ -257,7 +277,24 @@ impl MatrixAdapter {
             }
             fn terminate_and_join(&mut self) {
                 MatrixAdapter::kill_process_tree(&mut self.child);
-                self.join_workers();
+                if let Some([stdin_h, stdout_h, stderr_h]) = self.workers.take() {
+                    let deadline = Instant::now() + POST_KILL_DRAIN_TIMEOUT;
+                    MatrixAdapter::join_worker_bounded(
+                        &self.stdin_done,
+                        stdin_h,
+                        deadline.saturating_duration_since(Instant::now()),
+                    );
+                    MatrixAdapter::join_worker_bounded(
+                        &self.stdout_done,
+                        stdout_h,
+                        deadline.saturating_duration_since(Instant::now()),
+                    );
+                    MatrixAdapter::join_worker_bounded(
+                        &self.stderr_done,
+                        stderr_h,
+                        deadline.saturating_duration_since(Instant::now()),
+                    );
+                }
             }
         }
         impl Drop for DecryptChildGuard {
@@ -301,6 +338,9 @@ impl MatrixAdapter {
             Self::spawn_stdin_writer(child.stdin.take().expect("piped stdin"), payload_bytes);
         let mut guard = DecryptChildGuard {
             child,
+            stdin_done,
+            stdout_done,
+            stderr_done,
             workers: Some([stdin_handle, stdout_handle, stderr_handle]),
         };
 
@@ -315,7 +355,8 @@ impl MatrixAdapter {
                 .map_err(|e| format!("try_wait failed: {e}"))?
             {
                 let remaining = || cfg.timeout.saturating_sub(started.elapsed());
-                let stderr_res = Self::recv_io_result(&stderr_done, "read stderr", remaining());
+                let stderr_res =
+                    Self::recv_io_result(&guard.stderr_done, "read stderr", remaining());
                 if !status.success() {
                     guard.terminate_and_join();
                     let stderr = String::from_utf8_lossy(&read_buf(&stderr_buf))
@@ -327,8 +368,8 @@ impl MatrixAdapter {
                         format!("process exited with {status}: {stderr}")
                     });
                 }
-                Self::recv_io_result(&stdin_done, "stdin", remaining())?;
-                Self::recv_io_result(&stdout_done, "read stdout", remaining())?;
+                Self::recv_io_result(&guard.stdin_done, "stdin", remaining())?;
+                Self::recv_io_result(&guard.stdout_done, "read stdout", remaining())?;
                 stderr_res?;
                 guard.join_workers();
                 let stdout = String::from_utf8(read_buf(&stdout_buf))
