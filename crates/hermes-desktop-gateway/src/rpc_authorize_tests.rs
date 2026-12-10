@@ -373,3 +373,42 @@ async fn batch_rechecks_expiry_and_revocation_after_awaiting_the_previous_item()
             .contains(reason));
     }
 }
+
+#[test]
+fn profile_wide_caller_still_enforces_required_and_optional_session_id_canonicality() {
+    let wide = caller(
+        &[
+            RpcScope::SessionRead,
+            RpcScope::SessionWrite,
+            RpcScope::ConfigManage,
+        ],
+        None,
+    );
+    assert_eq!(
+        authorize_rpc("session.status", &Map::new(), &wide, 500, 2),
+        Err(RpcAuthError::MissingSessionId("session.status".into()))
+    );
+    for bad in [
+        json!(null),
+        json!(42),
+        json!(""),
+        json!("   "),
+        json!(" s1 "),
+    ] {
+        let mut m = Map::new();
+        m.insert("session_id".into(), bad.clone());
+        assert!(matches!(
+            authorize_rpc("session.status", &m, &wide, 500, 2),
+            Err(RpcAuthError::InvalidSessionId { .. })
+        ));
+        assert!(matches!(
+            authorize_rpc("slash.exec", &m, &wide, 500, 2),
+            Err(RpcAuthError::InvalidSessionId { .. })
+        ));
+    }
+    let mut valid = Map::new();
+    valid.insert("session_id".into(), json!("any-valid-session"));
+    assert!(authorize_rpc("session.status", &valid, &wide, 500, 2).is_ok());
+    assert!(authorize_rpc("slash.exec", &Map::new(), &wide, 500, 2).is_ok());
+    assert!(authorize_rpc("slash.exec", &valid, &wide, 500, 2).is_ok());
+}

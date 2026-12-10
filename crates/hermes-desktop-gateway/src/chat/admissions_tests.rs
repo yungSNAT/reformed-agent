@@ -462,6 +462,7 @@ fn settled_receipts_are_kept_7_days_and_at_most_1024() {
         images: Vec::new(),
         admission: None,
         receipt: format!("a{n}"),
+        turn_config: Box::default(),
     };
     let ids = || -> Vec<String> {
         store
@@ -472,9 +473,10 @@ fn settled_receipts_are_kept_7_days_and_at_most_1024() {
             })
             .unwrap()
     };
-    store.insert("s", &prompt(1), 1, Some(1), None).unwrap();
+    let cfg = super::defaults::TurnModelConfig::default();
+    store.insert("s", &prompt(1), 1, Some(1), &cfg).unwrap();
     store.set("a1", "completed", None).unwrap();
-    store.insert("s", &prompt(2), 2, None, None).unwrap();
+    store.insert("s", &prompt(2), 2, None, &cfg).unwrap();
     advance(admissions::KEEP_SECONDS);
     store.prune().unwrap();
     assert_eq!(ids(), ["a1", "a2"], "kept for exactly 7 days");

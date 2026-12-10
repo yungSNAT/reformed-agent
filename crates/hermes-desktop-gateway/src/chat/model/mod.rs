@@ -38,7 +38,8 @@ use keys::{
     config_keys, env_file_values, env_value, env_write, home_env_names, managed_config_keys,
     PROJECT,
 };
-use options::{key_vars, literal_source, option_rows, parse_switch, reference, row, sets_key};
+pub(super) use options::parse_switch;
+use options::{key_vars, literal_source, option_rows, reference, row, sets_key};
 
 use super::{ready, Chat, Handler, Origin, Reply, Request, RpcError, SESSION_NOT_FOUND};
 
