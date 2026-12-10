@@ -24,9 +24,14 @@ use hermes_provider_runtime::{
 use serde_json::Value;
 
 mod tool_wiring;
+pub mod turn_checkpoints;
 pub use tool_wiring::{
     bind_terminal_approval, bridge_offered_tools_with, bridge_tool_registry_with,
     bridge_tool_schemas,
+};
+pub use turn_checkpoints::{
+    RecoveryAction, RevertJournal, RevertJournalState, RevertOutcome, TurnCheckpointCoordinator,
+    TurnCheckpointEntry, TurnCheckpointError,
 };
 
 pub const QUERY_ALLOW_TOOLS_ENV_KEY: &str = "HERMES_QUERY_ALLOW_TOOLS";
