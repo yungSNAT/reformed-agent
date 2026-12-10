@@ -45,6 +45,11 @@ fn rerun_test_isolated_removes_inherited_git_variables() {
 #[test]
 fn rerun_test_isolated_times_out_with_diagnostics() {
     if std::env::var_os(STAGE).as_deref() == Some(OsStr::new("hang")) {
+        #[cfg(unix)]
+        let _descendant = std::process::Command::new("sleep")
+            .arg("5")
+            .spawn()
+            .expect("spawn descendant holding pipes");
         println!("hanging-stdout");
         eprintln!("hanging-stderr");
         let _ = std::io::stdout().flush();
@@ -53,6 +58,7 @@ fn rerun_test_isolated_times_out_with_diagnostics() {
         return;
     }
     let home = tempfile::tempdir().unwrap();
+    let started = std::time::Instant::now();
     let err = std::panic::catch_unwind(|| {
         rerun_test_isolated_with_timeout(
             module_path!(),
@@ -63,6 +69,11 @@ fn rerun_test_isolated_times_out_with_diagnostics() {
         );
     })
     .expect_err("hanging child must time out");
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(4),
+        "timeout blocked on descendant holding pipes: {elapsed:?}"
+    );
     let msg = err.downcast_ref::<String>().expect("timeout panic message");
     assert!(
         msg.contains("timed out")
