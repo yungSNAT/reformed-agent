@@ -107,6 +107,51 @@ fn windows_discovery_ancestry_and_acl_hardening() {
         super::windows_acl::DIR_WRITE_MASK
     )
     .is_ok());
+    // Relaxed-mask boundaries: ROOT_SHARED_MASK allows FILE_APPEND_DATA but rejects FILE_WRITE_ATTRIBUTES;
+    // PROGRAM_DATA_MASK allows FILE_WRITE_DATA but rejects FILE_DELETE_CHILD; UNC paths are rejected.
+    assert!(super::windows_acl::check_write_ace_trust(
+        windows_sys::Win32::Storage::FileSystem::FILE_APPEND_DATA,
+        "S-1-5-32-545",
+        super::windows_acl::ROOT_SHARED_MASK
+    )
+    .is_ok());
+    assert!(matches!(
+        super::windows_acl::check_write_ace_trust(
+            windows_sys::Win32::Storage::FileSystem::FILE_WRITE_ATTRIBUTES,
+            "S-1-5-32-545",
+            super::windows_acl::ROOT_SHARED_MASK
+        ),
+        Err(ManagedPolicyError::UntrustedLocation(_))
+    ));
+    assert!(super::windows_acl::check_write_ace_trust(
+        windows_sys::Win32::Storage::FileSystem::FILE_WRITE_DATA,
+        "S-1-5-32-545",
+        super::windows_acl::PROGRAM_DATA_MASK
+    )
+    .is_ok());
+    assert!(matches!(
+        super::windows_acl::check_write_ace_trust(
+            FILE_DELETE_CHILD,
+            "S-1-5-32-545",
+            super::windows_acl::PROGRAM_DATA_MASK
+        ),
+        Err(ManagedPolicyError::UntrustedLocation(_))
+    ));
+    assert!(matches!(
+        SystemPolicyFs.verify_and_read(Path::new(r"\\server\share\policy.json"), MAX_POLICY_BYTES),
+        Err(ManagedPolicyError::UntrustedLocation(_))
+    ));
+    // Trusted absence under real authoritative ProgramData exercises 128-bit FileIdInfo matching.
+    let pd_absent = default_managed_policy_path()
+        .expect("default path")
+        .parent()
+        .expect("parent")
+        .with_file_name("ReformedAgentAbsentTestDir")
+        .join("policy.json");
+    assert_eq!(
+        SystemPolicyFs.verify_and_read(&pd_absent, MAX_POLICY_BYTES),
+        Ok(None)
+    );
     assert!(matches!(
         super::windows_acl::check_write_ace_trust(
             FILE_DELETE_CHILD,
@@ -253,25 +298,21 @@ fn system_fs_unix_openat_and_schema_expecting_paths() {
         #[cfg(not(target_os = "macos"))]
         const TRUSTED_ETC: &str = "/etc";
 
-        // macOS ACL iteration and tag classifiers: fail closed on errors and allow entries.
-        assert_eq!(super::unix::classify_macos_acl_step(0, 0, "dir"), Ok(true));
-        assert_eq!(
-            super::unix::classify_macos_acl_step(-1, 0, "dir"),
-            Ok(false)
-        );
+        // macOS `acl_to_text` parser: deny entries tolerated, allow and malformed entries rejected.
+        assert!(super::unix::check_macos_acl_text(
+            "#!acl 1\ngroup:ABCDEFAB-CDEF-ABCD-EFAB-CDEF0000000C:everyone:12:deny:delete\n",
+            "dir"
+        )
+        .is_ok());
         assert!(matches!(
-            super::unix::classify_macos_acl_step(-1, libc::EINVAL, "dir"),
-            Err(ManagedPolicyError::UntrustedLocation(_))
-        ));
-        assert!(
-            super::unix::check_macos_acl_tag(super::unix::MACOS_ACL_EXTENDED_DENY, "dir").is_ok()
-        );
-        assert!(matches!(
-            super::unix::check_macos_acl_tag(super::unix::MACOS_ACL_EXTENDED_ALLOW, "dir"),
+            super::unix::check_macos_acl_text(
+                "#!acl 1\nuser:ABCDEFAB-CDEF-ABCD-EFAB-CDEF0000000C:bob:501:allow:write\n",
+                "dir"
+            ),
             Err(ManagedPolicyError::UntrustedLocation(_))
         ));
         assert!(matches!(
-            super::unix::check_macos_acl_tag(99, "dir"),
+            super::unix::check_macos_acl_text("malformed-entry", "dir"),
             Err(ManagedPolicyError::UntrustedLocation(_))
         ));
 

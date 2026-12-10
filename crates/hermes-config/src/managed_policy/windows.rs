@@ -6,16 +6,16 @@ use std::io::Read;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::ptr::null_mut;
 
 use windows_sys::core::PWSTR;
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::Storage::FileSystem::{
-    GetFileInformationByHandle, GetVolumeInformationByHandleW, BY_HANDLE_FILE_INFORMATION,
+    FileIdInfo, GetFileInformationByHandleEx, GetVolumeInformationByHandleW,
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    FILE_TRAVERSE, READ_CONTROL, SYNCHRONIZE,
+    FILE_ID_INFO, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, FILE_TRAVERSE, READ_CONTROL, SYNCHRONIZE,
 };
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::SystemServices::FILE_PERSISTENT_ACLS;
@@ -202,11 +202,24 @@ fn split_windows_segments(
 ) -> Result<(PathBuf, Vec<OsString>, OsString), ManagedPolicyError> {
     require_trusted(path.is_absolute(), "managed policy path must be absolute")?;
     let mut root = PathBuf::new();
+    let mut saw_disk_prefix = false;
+    let mut saw_root = false;
     let mut normals: Vec<OsString> = Vec::new();
     for comp in path.components() {
         match comp {
-            Component::Prefix(p) => root.push(p.as_os_str()),
-            Component::RootDir => root.push(comp.as_os_str()),
+            Component::Prefix(p) => {
+                if !matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)) {
+                    return Err(ManagedPolicyError::UntrustedLocation(
+                        "managed policy path must reside on a local disk volume".into(),
+                    ));
+                }
+                saw_disk_prefix = true;
+                root.push(p.as_os_str());
+            }
+            Component::RootDir => {
+                saw_root = true;
+                root.push(comp.as_os_str());
+            }
             Component::Normal(seg) => normals.push(seg.to_os_string()),
             Component::CurDir | Component::ParentDir => {
                 return Err(ManagedPolicyError::UntrustedLocation(
@@ -215,6 +228,10 @@ fn split_windows_segments(
             }
         }
     }
+    require_trusted(
+        saw_disk_prefix && saw_root,
+        "managed policy path must start at a local disk volume root",
+    )?;
     let Some((leaf, parents)) = normals.split_last() else {
         return Err(ManagedPolicyError::UntrustedLocation(
             "managed policy path has no filename".into(),
@@ -303,26 +320,28 @@ pub(super) fn nt_open_relative(
     Ok(Some(File::from(owned)))
 }
 
-fn handle_file_identity(file: &File) -> Option<(u32, u32, u32)> {
-    let mut info = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
-    // SAFETY: `file` is an open handle and `info` is writable output storage.
+fn handle_file_identity(file: &File) -> Option<(u64, [u8; 16])> {
+    let mut info = std::mem::MaybeUninit::<FILE_ID_INFO>::uninit();
+    // SAFETY: `file` is an open handle and `info` is writable `FILE_ID_INFO` storage.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let ok =
-        unsafe { GetFileInformationByHandle(file.as_raw_handle() as HANDLE, info.as_mut_ptr()) };
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle() as HANDLE,
+            FileIdInfo,
+            info.as_mut_ptr().cast(),
+            size_of::<FILE_ID_INFO>() as u32,
+        )
+    };
     if ok == 0 {
         return None;
     }
-    // SAFETY: `GetFileInformationByHandle` succeeded and initialized `info`.
+    // SAFETY: `GetFileInformationByHandleEx(FileIdInfo)` succeeded and initialized `info`.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let info = unsafe { info.assume_init() };
-    Some((
-        info.dwVolumeSerialNumber,
-        info.nFileIndexHigh,
-        info.nFileIndexLow,
-    ))
+    Some((info.VolumeSerialNumber, info.FileId.Identifier))
 }
 
-fn open_dir_for_identity(path: &Path) -> Option<(u32, u32, u32)> {
+fn open_dir_for_identity(path: &Path) -> Option<(u64, [u8; 16])> {
     let f = OpenOptions::new()
         .read(true)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
