@@ -10,6 +10,10 @@ use tracing::{debug, instrument};
 
 use hermes_core::types::{Skill, SkillMeta};
 
+use crate::admission::{
+    evaluate_admission, load_skill_admission_policy, read_and_fingerprint_skill_dir,
+    AdmissionError, SkillAdmissionPolicy,
+};
 use crate::guard::SkillGuard;
 use crate::skill::SkillError;
 
@@ -62,12 +66,33 @@ struct SkillFrontmatter {
 /// content in Markdown.
 pub struct FileSkillStore {
     skills_dir: PathBuf,
+    admission_policy_override: Option<Result<Option<SkillAdmissionPolicy>, AdmissionError>>,
 }
 
 impl FileSkillStore {
     /// Create a new store rooted at `skills_dir`.
     pub fn new(skills_dir: PathBuf) -> Self {
-        Self { skills_dir }
+        Self {
+            skills_dir,
+            admission_policy_override: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_admission_policy_result(
+        mut self,
+        result: Result<Option<SkillAdmissionPolicy>, AdmissionError>,
+    ) -> Self {
+        self.admission_policy_override = Some(result);
+        self
+    }
+
+    fn resolve_admission_policy(&self) -> Result<Option<SkillAdmissionPolicy>, SkillError> {
+        let result = match &self.admission_policy_override {
+            Some(override_res) => override_res.clone(),
+            None => load_skill_admission_policy(),
+        };
+        result.map_err(|e| SkillError::GuardViolation(e.to_string()))
     }
 
     /// Return the default skills directory: `~/.hermes/skills/`.
@@ -290,11 +315,21 @@ impl SkillStore for FileSkillStore {
                 let Some(real) = Self::contained_skill_file(&dir, &root).await? else {
                     continue;
                 };
-                let raw = fs::read_to_string(&real)
-                    .await
-                    .map_err(|e| SkillError::Io(e.to_string()))?;
+                let policy = self.resolve_admission_policy()?;
+                let real_dir = real.parent().unwrap_or(&dir);
+                let bundle = read_and_fingerprint_skill_dir(real_dir)
+                    .map_err(|e| SkillError::GuardViolation(e.to_string()))?;
+                evaluate_admission(policy.as_ref(), name, None, &bundle)
+                    .map_err(|e| SkillError::GuardViolation(e.to_string()))?;
+                let raw_bytes = bundle.file_bytes("SKILL.md").ok_or_else(|| {
+                    SkillError::Io(format!(
+                        "SKILL.md missing from verified bundle for '{name}'"
+                    ))
+                })?;
+                let raw = std::str::from_utf8(raw_bytes)
+                    .map_err(|e| SkillError::Io(format!("SKILL.md is not valid UTF-8: {e}")))?;
 
-                let (fm, content) = Self::parse_skill_file(&raw)?;
+                let (fm, content) = Self::parse_skill_file(raw)?;
                 let skill = Skill {
                     name: fm.name,
                     content,

@@ -5,10 +5,8 @@
 //! `Ok(None)`; malformed, unreadable or untrusted configured policy fails closed.
 //! Revocations ALWAYS take unconditional precedence over pins, caches and user config.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::fs::{self, File};
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use hermes_config::managed_policy::{
@@ -17,18 +15,21 @@ use hermes_config::managed_policy::{
 use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use url::Url;
 
-use crate::guard::{MAX_SINGLE_SKILL_FILE_BYTES, MAX_SKILL_FILE_COUNT};
 use crate::store::MAX_SKILL_NAME_LENGTH;
 
+#[path = "admission_fs.rs"]
+mod fs_verify;
 #[cfg(test)]
 #[path = "admission_tests.rs"]
 mod tests;
 
+pub use fs_verify::{read_and_fingerprint_skill_dir, VerifiedSkillBundle};
+
 /// Only supported skill admission policy schema version in V1.
 pub const SKILL_ADMISSION_SCHEMA_VERSION: u32 = 1;
 const SKILL_ADMISSION_FILENAME: &str = "skill-admission.json";
-const BUNDLE_HASH_DOMAIN: &[u8] = b"hermes-skill-v1\0";
 
 /// Fail-closed admission error variants.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,6 +41,7 @@ pub enum AdmissionError {
     BudgetExceeded(String),
     Io(String),
     Revoked { reason: String },
+    UnverifiableProvenance(String),
     PinMismatch(String),
     UnpinnedSkill(String),
 }
@@ -54,6 +56,12 @@ impl fmt::Display for AdmissionError {
             Self::BudgetExceeded(m) => write!(f, "skill bundle budget exceeded: {m}"),
             Self::Io(m) => write!(f, "skill admission I/O error: {m}"),
             Self::Revoked { reason } => write!(f, "skill revoked by admission policy: {reason}"),
+            Self::UnverifiableProvenance(m) => {
+                write!(
+                    f,
+                    "skill provenance missing under active revocation policy: {m}"
+                )
+            }
             Self::PinMismatch(m) => write!(f, "skill provenance pin mismatch: {m}"),
             Self::UnpinnedSkill(id) => write!(f, "unpinned skill '{id}' denied by policy"),
         }
@@ -74,7 +82,7 @@ impl From<std::io::Error> for AdmissionError {
     }
 }
 
-/// Optional source provenance metadata claimed for a skill.
+/// Optional source provenance metadata for a skill.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SkillSourceProvenance {
@@ -115,15 +123,41 @@ pub struct SkillRevocation {
     pub reason: String,
 }
 
-/// Validated, canonicalised machine-level skill admission policy.
+/// Validated, immutable machine-level skill admission policy.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkillAdmissionPolicy {
-    pub schema_version: u32,
-    pub require_pinned: bool,
-    pub pins: Vec<SkillProvenancePin>,
-    pub revocations: Vec<SkillRevocation>,
-    /// SHA-256 fingerprint of raw policy JSON bytes for deterministic cache invalidation.
-    pub policy_sha256: String,
+    schema_version: u32,
+    require_pinned: bool,
+    pins: Vec<SkillProvenancePin>,
+    revocations: Vec<SkillRevocation>,
+    policy_sha256: String,
+}
+
+impl SkillAdmissionPolicy {
+    #[must_use]
+    pub fn schema_version(&self) -> u32 {
+        self.schema_version
+    }
+
+    #[must_use]
+    pub fn require_pinned(&self) -> bool {
+        self.require_pinned
+    }
+
+    #[must_use]
+    pub fn pins(&self) -> &[SkillProvenancePin] {
+        &self.pins
+    }
+
+    #[must_use]
+    pub fn revocations(&self) -> &[SkillRevocation] {
+        &self.revocations
+    }
+
+    #[must_use]
+    pub fn policy_sha256(&self) -> &str {
+        &self.policy_sha256
+    }
 }
 
 #[derive(Deserialize)]
@@ -136,14 +170,6 @@ struct RawAdmissionPolicy {
     pins: Vec<SkillProvenancePin>,
     #[serde(default)]
     revocations: Vec<SkillRevocation>,
-}
-
-/// Verified skill content bundle: callers MUST load skill content from `files`
-/// so verified bytes always equal loaded bytes.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VerifiedSkillBundle {
-    pub content_sha256: String,
-    pub files: BTreeMap<String, Vec<u8>>,
 }
 
 /// Positive admission outcome.
@@ -207,12 +233,13 @@ fn sha256_hex(bytes: &[u8]) -> String {
     h.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Canonicalises a skill identifier (`[a-z0-9._-]`, 1..=128 chars, no traversal).
+/// Canonicalises a skill identifier (`[a-z0-9._-]`, 1..=128 chars, rejecting `.` and `..`).
 pub fn canonicalize_skill_id(raw: &str) -> Result<String, AdmissionError> {
     let norm = raw.trim().to_ascii_lowercase();
     if norm.is_empty()
-        || norm.len() > MAX_SKILL_NAME_LENGTH
+        || norm == "."
         || norm.contains("..")
+        || norm.len() > MAX_SKILL_NAME_LENGTH
         || !norm.bytes().all(|b| {
             b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
         })
@@ -224,26 +251,46 @@ pub fn canonicalize_skill_id(raw: &str) -> Result<String, AdmissionError> {
     Ok(norm)
 }
 
-/// Canonicalises a strict HTTPS repository URL (lowercase host, stripped trailing `.git` & `/`).
+/// Canonicalises a strict HTTPS repository URL using standards-compliant URL parsing.
 pub fn canonicalize_repo_url(raw: &str) -> Result<String, AdmissionError> {
     let trimmed = raw.trim();
-    let rest = trimmed
-        .strip_prefix("https://")
-        .ok_or_else(|| AdmissionError::InvalidInput("repo_url must use https://".into()))?;
-    if rest.contains(['@', '?', '#', '\\', ':']) || rest.chars().any(char::is_whitespace) {
+    if !trimmed.starts_with("https://")
+        || trimmed.contains(['%', '\\'])
+        || trimmed
+            .bytes()
+            .any(|b| b < 0x20 || b == 0x7f || b.is_ascii_whitespace())
+    {
         return Err(AdmissionError::InvalidInput(
-            "repo_url contains disallowed authority, port, query or fragment".into(),
+            "invalid or non-HTTPS repo_url".into(),
         ));
     }
-    let Some((host, raw_path)) = rest.split_once('/') else {
+    let parsed = Url::parse(trimmed)
+        .map_err(|_| AdmissionError::InvalidInput("malformed repo_url".into()))?;
+    if parsed.scheme() != "https"
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.port().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return Err(AdmissionError::InvalidInput(
+            "repo_url must not include userinfo, port, query or fragment".into(),
+        ));
+    }
+    let raw_after_scheme = &trimmed["https://".len()..];
+    let Some((raw_host, raw_path)) = raw_after_scheme.split_once('/') else {
         return Err(AdmissionError::InvalidInput("repo_url missing path".into()));
     };
-    let host = host.to_ascii_lowercase();
-    if host.is_empty() || host.contains("..") {
+    if raw_host.contains(':') || raw_host.ends_with('.') || raw_host.is_empty() {
         return Err(AdmissionError::InvalidInput(
             "repo_url has invalid host".into(),
         ));
     }
+    let host = parsed
+        .host_str()
+        .filter(|h| !h.is_empty() && !h.ends_with('.'))
+        .ok_or_else(|| AdmissionError::InvalidInput("repo_url missing host".into()))?
+        .to_ascii_lowercase();
     let path = raw_path.trim_end_matches('/');
     let path = path
         .strip_suffix(".git")
@@ -252,13 +299,13 @@ pub fn canonicalize_repo_url(raw: &str) -> Result<String, AdmissionError> {
     if path.is_empty()
         || path
             .split('/')
-            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+            .any(|s| s.is_empty() || s == "." || s == "..")
     {
         return Err(AdmissionError::InvalidInput(
             "repo_url has invalid path".into(),
         ));
     }
-    Ok(format!("https://{host}/{path}"))
+    Ok(format!("https://{host}/{}", path.to_ascii_lowercase()))
 }
 
 /// Canonicalises a full 40-character lowercase Git commit SHA.
@@ -266,7 +313,7 @@ pub fn canonicalize_commit_sha(raw: &str) -> Result<String, AdmissionError> {
     let norm = raw.trim().to_ascii_lowercase();
     if norm.len() != 40 || !norm.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(AdmissionError::InvalidInput(
-            "commit_sha must be a 40-character hex SHA-1".into(),
+            "commit_sha must be 40 hex chars".into(),
         ));
     }
     Ok(norm)
@@ -277,23 +324,27 @@ pub fn canonicalize_sha256(raw: &str) -> Result<String, AdmissionError> {
     let norm = raw.trim().to_ascii_lowercase();
     if norm.len() != 64 || !norm.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(AdmissionError::InvalidInput(
-            "content_sha256 must be a 64-character hex SHA-256".into(),
+            "content_sha256 must be 64 hex chars".into(),
         ));
     }
     Ok(norm)
 }
 
-/// Canonicalises a relative POSIX subdirectory path without traversal or leading slashes.
+/// Canonicalises a relative POSIX subdirectory path, rejecting traversal, control and reserved chars.
 pub fn canonicalize_subdir(raw: &str) -> Result<String, AdmissionError> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.starts_with('/') || trimmed.contains(['\\', ':']) {
+    if trimmed.is_empty()
+        || trimmed.starts_with('/')
+        || trimmed.bytes().any(|b| b < 0x20 || b == 0x7f)
+        || trimmed.contains(['\\', ':', '<', '>', '"', '|', '?', '*'])
+    {
         return Err(AdmissionError::InvalidInput("invalid subdir path".into()));
     }
     let parts: Vec<&str> = trimmed.trim_end_matches('/').split('/').collect();
     if parts.is_empty()
-        || parts
-            .iter()
-            .any(|p| p.is_empty() || *p == "." || *p == "..")
+        || parts.iter().any(|p| {
+            p.is_empty() || *p == "." || *p == ".." || p.ends_with('.') || p.ends_with(' ')
+        })
     {
         return Err(AdmissionError::InvalidInput(
             "invalid subdir segment".into(),
@@ -304,8 +355,7 @@ pub fn canonicalize_subdir(raw: &str) -> Result<String, AdmissionError> {
 
 /// Returns the default OS-trusted path for `skill-admission.json` alongside managed `policy.json`.
 pub fn default_skill_admission_policy_path() -> Result<PathBuf, AdmissionError> {
-    let policy_path = default_managed_policy_path()?;
-    Ok(policy_path.with_file_name(SKILL_ADMISSION_FILENAME))
+    Ok(default_managed_policy_path()?.with_file_name(SKILL_ADMISSION_FILENAME))
 }
 
 /// Loads the optional OS-trusted `skill-admission.json` policy (absent -> `Ok(None)`).
@@ -345,7 +395,7 @@ pub fn parse_skill_admission_policy(raw: &str) -> Result<SkillAdmissionPolicy, A
         let skill_id = canonicalize_skill_id(&pin.skill_id)?;
         if !seen_pins.insert(skill_id.clone()) {
             return Err(AdmissionError::InvalidPolicy(format!(
-                "duplicate pin for skill '{skill_id}'"
+                "duplicate pin for '{skill_id}'"
             )));
         }
         pins.push(SkillProvenancePin {
@@ -369,7 +419,7 @@ pub fn parse_skill_admission_policy(raw: &str) -> Result<SkillAdmissionPolicy, A
         let reason = rev.reason.trim().to_owned();
         if reason.is_empty() {
             return Err(AdmissionError::InvalidPolicy(
-                "revocation requires non-empty reason".into(),
+                "revocation requires reason".into(),
             ));
         }
         let skill_id = rev
@@ -398,7 +448,7 @@ pub fn parse_skill_admission_policy(raw: &str) -> Result<SkillAdmissionPolicy, A
             && commit_sha.is_none()
         {
             return Err(AdmissionError::InvalidPolicy(
-                "revocation must specify at least one match field".into(),
+                "revocation requires a match field".into(),
             ));
         }
         revocations.push(SkillRevocation {
@@ -418,119 +468,35 @@ pub fn parse_skill_admission_policy(raw: &str) -> Result<SkillAdmissionPolicy, A
     })
 }
 
-/// Reads all regular files in `dir` safely (rejecting symlinks/reparse points and enforcing
-/// file-count and per-file byte limits) and computes a deterministic full-content SHA-256.
-pub fn read_and_fingerprint_skill_dir(dir: &Path) -> Result<VerifiedSkillBundle, AdmissionError> {
-    let root_meta = fs::symlink_metadata(dir)?;
-    if !root_meta.file_type().is_dir() {
-        return Err(AdmissionError::UnsafeFile(
-            "skill root is not a real directory".into(),
-        ));
-    }
-    let mut files = BTreeMap::new();
-    collect_skill_files(dir, "", &mut files)?;
-    if files.is_empty() {
-        return Err(AdmissionError::InvalidInput(
-            "skill directory contains no files".into(),
-        ));
-    }
-    let mut hasher = Sha256::new();
-    hasher.update(BUNDLE_HASH_DOMAIN);
-    for (rel_path, bytes) in &files {
-        hasher.update((rel_path.len() as u64).to_le_bytes());
-        hasher.update(rel_path.as_bytes());
-        hasher.update((bytes.len() as u64).to_le_bytes());
-        hasher.update(bytes);
-    }
-    let content_sha256 = hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    Ok(VerifiedSkillBundle {
-        content_sha256,
-        files,
-    })
-}
-
-fn collect_skill_files(
-    dir: &Path,
-    prefix: &str,
-    out: &mut BTreeMap<String, Vec<u8>>,
+fn check_revocations(
+    policy: &SkillAdmissionPolicy,
+    skill_id: &str,
+    content_sha: &str,
+    repo_url: Option<&str>,
+    commit_sha: Option<&str>,
 ) -> Result<(), AdmissionError> {
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        let name_str = name
-            .to_str()
-            .ok_or_else(|| AdmissionError::UnsafeFile("non-UTF-8 filename in skill dir".into()))?;
-        if name_str == ".git" {
-            return Err(AdmissionError::UnsafeFile(
-                "skill dir must not contain .git".into(),
+    for rev in &policy.revocations {
+        if rev.skill_id.as_deref() == Some(skill_id)
+            || rev.content_sha256.as_deref() == Some(content_sha)
+            || (repo_url.is_some() && rev.repo_url.as_deref() == repo_url)
+            || (commit_sha.is_some() && rev.commit_sha.as_deref() == commit_sha)
+        {
+            return Err(AdmissionError::Revoked {
+                reason: rev.reason.clone(),
+            });
+        }
+        if rev.repo_url.is_some() && repo_url.is_none() {
+            return Err(AdmissionError::UnverifiableProvenance(
+                "repo_url provenance required to evaluate repository revocations".into(),
             ));
         }
-        let path = entry.path();
-        let lmeta = fs::symlink_metadata(&path)?;
-        let ft = lmeta.file_type();
-        if ft.is_symlink() {
-            return Err(AdmissionError::UnsafeFile(format!(
-                "symlink rejected: {name_str}"
-            )));
-        }
-        let rel = if prefix.is_empty() {
-            name_str.to_owned()
-        } else {
-            format!("{prefix}/{name_str}")
-        };
-        if ft.is_dir() {
-            collect_skill_files(&path, &rel, out)?;
-        } else if ft.is_file() {
-            if out.len() >= MAX_SKILL_FILE_COUNT {
-                return Err(AdmissionError::BudgetExceeded(
-                    "too many files in skill dir".into(),
-                ));
-            }
-            let bytes = read_regular_file_checked(&path, &lmeta)?;
-            out.insert(rel, bytes);
-        } else {
-            return Err(AdmissionError::UnsafeFile(format!(
-                "non-regular file rejected: {name_str}"
-            )));
+        if rev.commit_sha.is_some() && commit_sha.is_none() {
+            return Err(AdmissionError::UnverifiableProvenance(
+                "commit_sha provenance required to evaluate commit revocations".into(),
+            ));
         }
     }
     Ok(())
-}
-
-fn read_regular_file_checked(path: &Path, lmeta: &fs::Metadata) -> Result<Vec<u8>, AdmissionError> {
-    let file = File::open(path)?;
-    let fmeta = file.metadata()?;
-    if !same_regular_file(lmeta, &fmeta) {
-        return Err(AdmissionError::UnsafeFile(
-            "file changed during verification".into(),
-        ));
-    }
-    let mut buf = Vec::new();
-    let cap = (MAX_SINGLE_SKILL_FILE_BYTES as u64).saturating_add(1);
-    file.take(cap).read_to_end(&mut buf)?;
-    if buf.len() > MAX_SINGLE_SKILL_FILE_BYTES {
-        return Err(AdmissionError::BudgetExceeded(
-            "skill file exceeds byte limit".into(),
-        ));
-    }
-    Ok(buf)
-}
-
-#[cfg(unix)]
-fn same_regular_file(lmeta: &fs::Metadata, fmeta: &fs::Metadata) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    fmeta.file_type().is_file() && lmeta.dev() == fmeta.dev() && lmeta.ino() == fmeta.ino()
-}
-
-#[cfg(windows)]
-fn same_regular_file(_lmeta: &fs::Metadata, fmeta: &fs::Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
-    fmeta.file_type().is_file() && (fmeta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) == 0
 }
 
 /// Evaluates skill admission fail-closed. Revocations ALWAYS override pins and caches.
@@ -541,7 +507,7 @@ pub fn evaluate_admission(
     bundle: &VerifiedSkillBundle,
 ) -> Result<AdmissionDecision, AdmissionError> {
     let skill_id = canonicalize_skill_id(skill_id)?;
-    let content_sha = canonicalize_sha256(&bundle.content_sha256)?;
+    let content_sha = bundle.content_sha256();
     let repo_url = provenance
         .and_then(|p| p.repo_url.as_deref())
         .map(canonicalize_repo_url)
@@ -558,18 +524,13 @@ pub fn evaluate_admission(
     let Some(policy) = policy else {
         return Ok(AdmissionDecision::AllowedNoPolicy);
     };
-
-    for rev in &policy.revocations {
-        let matched = rev.skill_id.as_deref() == Some(skill_id.as_str())
-            || rev.content_sha256.as_deref() == Some(content_sha.as_str())
-            || (repo_url.is_some() && rev.repo_url == repo_url)
-            || (commit_sha.is_some() && rev.commit_sha == commit_sha);
-        if matched {
-            return Err(AdmissionError::Revoked {
-                reason: rev.reason.clone(),
-            });
-        }
-    }
+    check_revocations(
+        policy,
+        &skill_id,
+        content_sha,
+        repo_url.as_deref(),
+        commit_sha.as_deref(),
+    )?;
 
     if let Some(pin) = policy.pins.iter().find(|p| p.skill_id == skill_id) {
         if pin.content_sha256 != content_sha {
@@ -601,11 +562,20 @@ pub fn evaluate_admission(
     Ok(AdmissionDecision::AllowedUnpinned)
 }
 
-/// Policy-fingerprint-keyed admission cache that automatically invalidates on any policy or content change.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct CacheKey {
+    skill_id: String,
+    content_sha256: String,
+    repo_url: Option<String>,
+    commit_sha: Option<String>,
+    subdir: Option<String>,
+}
+
+/// Policy- and provenance-keyed admission cache that always re-checks revocations before returning hits.
 #[derive(Debug, Default)]
 pub struct AdmissionCache {
     policy_sha256: Option<String>,
-    entries: HashMap<(String, String), AdmissionDecision>,
+    entries: HashMap<CacheKey, AdmissionDecision>,
 }
 
 impl AdmissionCache {
@@ -614,7 +584,7 @@ impl AdmissionCache {
         Self::default()
     }
 
-    /// Evaluates admission, reusing cached results ONLY when both `policy_sha256` and `content_sha256` match.
+    /// Evaluates admission, keying by full canonical provenance and unconditionally checking revocations.
     pub fn evaluate_cached(
         &mut self,
         policy: Option<&SkillAdmissionPolicy>,
@@ -628,7 +598,34 @@ impl AdmissionCache {
             self.policy_sha256 = current_fp;
         }
         let canon_id = canonicalize_skill_id(skill_id)?;
-        let key = (canon_id, bundle.content_sha256.clone());
+        let repo_url = provenance
+            .and_then(|p| p.repo_url.as_deref())
+            .map(canonicalize_repo_url)
+            .transpose()?;
+        let commit_sha = provenance
+            .and_then(|p| p.commit_sha.as_deref())
+            .map(canonicalize_commit_sha)
+            .transpose()?;
+        let subdir = provenance
+            .and_then(|p| p.subdir.as_deref())
+            .map(canonicalize_subdir)
+            .transpose()?;
+        if let Some(pol) = policy {
+            check_revocations(
+                pol,
+                &canon_id,
+                bundle.content_sha256(),
+                repo_url.as_deref(),
+                commit_sha.as_deref(),
+            )?;
+        }
+        let key = CacheKey {
+            skill_id: canon_id,
+            content_sha256: bundle.content_sha256().to_owned(),
+            repo_url,
+            commit_sha,
+            subdir,
+        };
         if let Some(&decision) = self.entries.get(&key) {
             return Ok(decision);
         }
