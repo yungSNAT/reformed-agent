@@ -1304,6 +1304,7 @@ fn map_cron_fire_result(
 }
 
 include!("api_server/http_runtime.rs");
+include!("api_server/http_runtime_handlers.rs");
 
 #[cfg(test)]
 mod tests;
