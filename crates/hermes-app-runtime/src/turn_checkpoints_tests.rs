@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use hermes_tools::git_checkpoint::{CheckpointLimits, DiffStatus};
@@ -52,16 +52,20 @@ fn capture_diff_and_coordinated_revert_restore_workspace_and_history() {
         .capture_turn_checkpoint("turn-1", 2, &[])
         .expect("turn-1");
     fs::write(repo.path().join("notes.txt"), "v2\n").expect("write v2");
+    fs::write(repo.path().join("added.txt"), "new\n").expect("write added");
     coord
-        .capture_turn_checkpoint("turn-2", 4, &[])
+        .capture_turn_checkpoint("turn-2", 4, &[PathBuf::from("added.txt")])
         .expect("turn-2");
     assert_eq!(coord.entries().len(), 2);
     assert!(coord.list_persisted_refs().expect("refs").len() >= 2);
 
     let diff = coord.diff_turns("turn-1", "turn-2").expect("diff");
-    assert_eq!(diff.len(), 1);
-    assert_eq!(diff[0].path, "notes.txt");
-    assert_eq!(diff[0].status, DiffStatus::Modified);
+    assert!(diff
+        .iter()
+        .any(|d| d.path == "notes.txt" && d.status == DiffStatus::Modified));
+    assert!(diff
+        .iter()
+        .any(|d| d.path == "added.txt" && d.status == DiffStatus::Added));
 
     let mut history_len = 4usize;
     let outcome = coord
@@ -77,12 +81,13 @@ fn capture_diff_and_coordinated_revert_restore_workspace_and_history() {
         fs::read_to_string(repo.path().join("notes.txt")).expect("read"),
         "v1\n"
     );
+    assert!(!repo.path().join("added.txt").exists());
     assert!(!coord.journal_path().exists());
     assert_eq!(coord.entries().len(), 1);
 }
 
 #[test]
-fn rejects_invalid_inputs_active_tools_and_recovers_interrupted_journals() {
+fn enforces_guards_locks_ownership_and_crash_recovery() {
     let repo = tempfile::tempdir().expect("repo tempdir");
     let journals = tempfile::tempdir().expect("journal tempdir");
     init_git_repo(repo.path());
@@ -105,12 +110,20 @@ fn rejects_invalid_inputs_active_tools_and_recovers_interrupted_journals() {
     )
     .expect("coordinator");
     assert!(coord
-        .recover_interrupted_revert(|_| Ok(()))
+        .recover_interrupted_revert(0, |_| Ok(()))
         .expect("no journal")
         .is_none());
+    assert!(matches!(
+        coord.recover_interrupted_revert(1, |_| Ok(())),
+        Err(TurnCheckpointError::ActiveToolCalls(1))
+    ));
 
     assert!(matches!(
         coord.capture_turn_checkpoint("../bad", 1, &[]),
+        Err(TurnCheckpointError::InvalidIdentifier(_))
+    ));
+    assert!(matches!(
+        coord.capture_turn_checkpoint("sys-backup-1", 1, &[]),
         Err(TurnCheckpointError::InvalidIdentifier(_))
     ));
     coord
@@ -141,11 +154,21 @@ fn rejects_invalid_inputs_active_tools_and_recovers_interrupted_journals() {
         Err(TurnCheckpointError::UnknownTurn(_))
     ));
 
-    // Simulate failed history truncation leaving a WorkspaceRestored journal.
+    // Exclusive lock prevents concurrent revert/recovery.
+    fs::write(coord.lock_path(), b"held").expect("create lock");
+    assert!(matches!(
+        coord.revert_to_turn("turn-1", 0, None, None, |_| Ok(())),
+        Err(TurnCheckpointError::OperationInProgress(_))
+    ));
+    fs::remove_file(coord.lock_path()).expect("remove lock");
+
+    // Failed history truncation leaves WorkspaceRestored journal; recovery truncates BOTH history and entries.
     fs::write(repo.path().join("notes.txt"), "v2\n").expect("write v2");
     coord
         .capture_turn_checkpoint("turn-2", 6, &[])
         .expect("turn-2");
+    let turn1_rec = coord.entries()[0].record.clone();
+    let turn2_rec = coord.entries()[1].record.clone();
     let err = coord
         .revert_to_turn("turn-1", 0, None, None, |_| Err("db locked".into()))
         .expect_err("truncation failure returns error");
@@ -154,17 +177,14 @@ fn rejects_invalid_inputs_active_tools_and_recovers_interrupted_journals() {
         TurnCheckpointError::HistoryTruncationFailed(_)
     ));
     assert!(coord.journal_path().exists());
-
-    // Subsequent revert refuses while journal is unresolved.
     assert!(matches!(
         coord.revert_to_turn("turn-1", 0, None, None, |_| Ok(())),
         Err(TurnCheckpointError::UnresolvedJournal(_))
     ));
 
-    // Crash recovery completes the remaining history truncation cleanly.
     let mut recovered_len = 6usize;
     let action = coord
-        .recover_interrupted_revert(|n| {
+        .recover_interrupted_revert(0, |n| {
             recovered_len = n;
             Ok(())
         })
@@ -174,17 +194,18 @@ fn rejects_invalid_inputs_active_tools_and_recovers_interrupted_journals() {
         Some(RecoveryAction::CompletedHistoryTruncation { message_count: 4 })
     );
     assert_eq!(recovered_len, 4);
-    assert!(!coord.journal_path().exists());
+    assert_eq!(coord.entries().len(), 1);
+    assert!(coord.diff_turns("turn-1", "turn-2").is_err());
 
-    // Simulate a Pending crash journal and verify rollback to pre-revert backup.
-    let target_rec = coord.entries()[0].record.clone();
-    let backup_rec = coord.entries()[1].record.clone();
+    // Explicit-path Pending journal recovers ONLY its recorded effective_paths (unrelated file untouched).
+    fs::write(repo.path().join("unrelated.txt"), "keep\n").expect("write unrelated");
     let pending_journal = RevertJournal {
         session_id: "sess-2".into(),
         target_turn_id: "turn-1".into(),
         target_message_count: 4,
-        target_record: target_rec.clone(),
-        pre_revert_backup: backup_rec.clone(),
+        effective_paths: vec![PathBuf::from("notes.txt")],
+        target_record: turn1_rec.clone(),
+        pre_revert_backup: turn2_rec.clone(),
         state: RevertJournalState::Pending,
     };
     fs::write(
@@ -192,68 +213,91 @@ fn rejects_invalid_inputs_active_tools_and_recovers_interrupted_journals() {
         serde_json::to_vec(&pending_journal).expect("json"),
     )
     .expect("write pending");
-    let pending_action = coord
-        .recover_interrupted_revert(|_| Ok(()))
-        .expect("pending recovery");
     assert!(matches!(
-        pending_action,
+        coord
+            .recover_interrupted_revert(0, |_| Ok(()))
+            .expect("pending recovery"),
         Some(RecoveryAction::RolledBackPending { .. })
     ));
     assert_eq!(
         fs::read_to_string(repo.path().join("notes.txt")).expect("read"),
         "v2\n"
     );
+    assert_eq!(
+        fs::read_to_string(repo.path().join("unrelated.txt")).expect("read"),
+        "keep\n"
+    );
+
+    // Ownership mismatch rejected without deleting journal.
+    let mut foreign = pending_journal.clone();
+    foreign.session_id = "other-session".into();
+    fs::write(
+        coord.journal_path(),
+        serde_json::to_vec(&foreign).expect("json"),
+    )
+    .expect("write");
+    assert!(matches!(
+        coord.recover_interrupted_revert(0, |_| Ok(())),
+        Err(TurnCheckpointError::JournalOwnershipMismatch(_))
+    ));
+    assert!(coord.journal_path().exists());
+
+    let mut diff_wt = pending_journal.clone();
+    diff_wt.pre_revert_backup.worktree_root = PathBuf::from("/other/worktree");
+    fs::write(
+        coord.journal_path(),
+        serde_json::to_vec(&diff_wt).expect("json"),
+    )
+    .expect("write");
+    assert!(matches!(
+        coord.recover_interrupted_revert(0, |_| Ok(())),
+        Err(TurnCheckpointError::JournalOwnershipMismatch(_))
+    ));
 
     // Stale Completed/Aborted journals are cleaned up.
     for state in [RevertJournalState::Completed, RevertJournalState::Aborted] {
-        let stale = RevertJournal {
-            session_id: "sess-2".into(),
-            target_turn_id: "turn-1".into(),
-            target_message_count: 4,
-            target_record: target_rec.clone(),
-            pre_revert_backup: backup_rec.clone(),
-            state,
-        };
+        let mut stale = pending_journal.clone();
+        stale.state = state;
         fs::write(
             coord.journal_path(),
             serde_json::to_vec(&stale).expect("json"),
         )
-        .expect("write stale");
+        .expect("write");
         assert_eq!(
-            coord.recover_interrupted_revert(|_| Ok(())).expect("clean"),
+            coord
+                .recover_interrupted_revert(0, |_| Ok(()))
+                .expect("clean"),
             Some(RecoveryAction::CleanedStaleJournal)
         );
     }
 
-    // Bad drift OID aborts revert and removes journal cleanly.
+    // Restore failure (bad drift OID) retains Pending journal so crash recovery can roll back cleanly.
     assert!(matches!(
         coord.revert_to_turn(
             "turn-1",
             0,
             Some("0000000000000000000000000000000000000000"),
-            None,
+            Some(&[PathBuf::from("notes.txt")]),
             |_| Ok(())
         ),
         Err(TurnCheckpointError::Checkpoint(_))
     ));
-    assert!(!coord.journal_path().exists());
+    assert!(coord.journal_path().exists());
+    assert!(matches!(
+        coord
+            .recover_interrupted_revert(0, |_| Ok(()))
+            .expect("recover after restore fail"),
+        Some(RecoveryAction::RolledBackPending { .. })
+    ));
 
-    // Malformed journal JSON fails closed with JournalIo; unreadable journal path maps std::io::Error.
+    // Malformed journal JSON & Display formatting coverage.
     fs::write(coord.journal_path(), b"{not-json").expect("write corrupt journal");
     assert!(matches!(
-        coord.recover_interrupted_revert(|_| Ok(())),
+        coord.recover_interrupted_revert(0, |_| Ok(())),
         Err(TurnCheckpointError::JournalIo(_))
     ));
     let _ = fs::remove_file(coord.journal_path());
-    assert!(matches!(
-        TurnCheckpointError::from(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            "denied"
-        )),
-        TurnCheckpointError::JournalIo(_)
-    ));
 
-    // Cover Display formatting across all error variants.
     for e in [
         TurnCheckpointError::InvalidIdentifier("x".into()),
         TurnCheckpointError::DuplicateTurn("t".into()),
@@ -263,8 +307,13 @@ fn rejects_invalid_inputs_active_tools_and_recovers_interrupted_journals() {
         },
         TurnCheckpointError::UnknownTurn("u".into()),
         TurnCheckpointError::ActiveToolCalls(2),
+        TurnCheckpointError::OperationInProgress(coord.lock_path()),
         TurnCheckpointError::UnresolvedJournal(coord.journal_path()),
-        TurnCheckpointError::JournalIo("io".into()),
+        TurnCheckpointError::JournalOwnershipMismatch("m".into()),
+        TurnCheckpointError::from(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "d",
+        )),
         TurnCheckpointError::Checkpoint("cp".into()),
         TurnCheckpointError::HistoryTruncationFailed("tr".into()),
     ] {

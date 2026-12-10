@@ -1,9 +1,9 @@
 //! Per-turn Git checkpoint capture, diff inspection and journalled crash-recoverable
 //! coordinated revert (`T3C-1` / PR 10 & PR 11).
 
+use std::collections::BTreeSet;
 use std::fmt;
-use std::fs::{self, File};
-use std::io::Write;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use hermes_tools::git_checkpoint::{
@@ -12,9 +12,17 @@ use hermes_tools::git_checkpoint::{
 };
 use serde::{Deserialize, Serialize};
 
+#[path = "turn_checkpoints_journal.rs"]
+mod journal;
 #[cfg(test)]
 #[path = "turn_checkpoints_tests.rs"]
 mod tests;
+
+use journal::{
+    remove_journal_durable, validate_journal_ownership, write_journal_atomic, SessionLockGuard,
+};
+
+const BACKUP_TURN_PREFIX: &str = "sys-backup-";
 
 /// A recorded per-turn workspace checkpoint paired with the conversation message boundary.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,6 +48,7 @@ pub struct RevertJournal {
     pub session_id: String,
     pub target_turn_id: String,
     pub target_message_count: usize,
+    pub effective_paths: Vec<PathBuf>,
     pub target_record: CheckpointRecord,
     pub pre_revert_backup: CheckpointRecord,
     pub state: RevertJournalState,
@@ -70,7 +79,9 @@ pub enum TurnCheckpointError {
     NonMonotonicHistory { last: usize, attempted: usize },
     UnknownTurn(String),
     ActiveToolCalls(usize),
+    OperationInProgress(PathBuf),
     UnresolvedJournal(PathBuf),
+    JournalOwnershipMismatch(String),
     JournalIo(String),
     Checkpoint(String),
     HistoryTruncationFailed(String),
@@ -89,11 +100,17 @@ impl fmt::Display for TurnCheckpointError {
             Self::ActiveToolCalls(n) => {
                 write!(f, "cannot revert while {n} tool call(s) are still active")
             }
+            Self::OperationInProgress(p) => {
+                write!(f, "another revert or recovery holds lock {}", p.display())
+            }
             Self::UnresolvedJournal(p) => write!(
                 f,
                 "unresolved revert journal at {}; run crash recovery first",
                 p.display()
             ),
+            Self::JournalOwnershipMismatch(m) => {
+                write!(f, "revert journal ownership mismatch: {m}")
+            }
             Self::JournalIo(m) => write!(f, "revert journal I/O failure: {m}"),
             Self::Checkpoint(m) => write!(f, "git checkpoint failure: {m}"),
             Self::HistoryTruncationFailed(m) => {
@@ -124,6 +141,7 @@ pub struct TurnCheckpointCoordinator {
     session_id: String,
     limits: CheckpointLimits,
     entries: Vec<TurnCheckpointEntry>,
+    revert_seq: u64,
 }
 
 impl TurnCheckpointCoordinator {
@@ -143,6 +161,7 @@ impl TurnCheckpointCoordinator {
             session_id,
             limits,
             entries: Vec::new(),
+            revert_seq: 0,
         })
     }
 
@@ -157,6 +176,12 @@ impl TurnCheckpointCoordinator {
             .join(format!("{}-revert.json", self.session_id))
     }
 
+    #[must_use]
+    pub fn lock_path(&self) -> PathBuf {
+        self.journal_dir
+            .join(format!("{}-revert.lock", self.session_id))
+    }
+
     /// Captures and records a bounded Git checkpoint at the boundary of `turn_id`.
     pub fn capture_turn_checkpoint(
         &mut self,
@@ -166,6 +191,11 @@ impl TurnCheckpointCoordinator {
     ) -> Result<&TurnCheckpointEntry, TurnCheckpointError> {
         validate_identifier(turn_id)
             .map_err(|e| TurnCheckpointError::InvalidIdentifier(e.to_string()))?;
+        if turn_id.starts_with(BACKUP_TURN_PREFIX) {
+            return Err(TurnCheckpointError::InvalidIdentifier(format!(
+                "turn_id '{turn_id}' uses reserved prefix '{BACKUP_TURN_PREFIX}'"
+            )));
+        }
         if self.entries.iter().any(|e| e.turn_id == turn_id) {
             return Err(TurnCheckpointError::DuplicateTurn(turn_id.to_owned()));
         }
@@ -225,7 +255,7 @@ impl TurnCheckpointCoordinator {
         )?)
     }
 
-    /// Performs a journalled, crash-recoverable revert of workspace files and conversation history.
+    /// Performs a locked, journalled, crash-recoverable revert of workspace files and history.
     pub fn revert_to_turn<F>(
         &mut self,
         target_turn_id: &str,
@@ -240,6 +270,7 @@ impl TurnCheckpointCoordinator {
         if active_tool_calls > 0 {
             return Err(TurnCheckpointError::ActiveToolCalls(active_tool_calls));
         }
+        let _lock = SessionLockGuard::acquire(self.lock_path())?;
         let journal_path = self.journal_path();
         if journal_path.exists() {
             return Err(TurnCheckpointError::UnresolvedJournal(journal_path));
@@ -251,47 +282,55 @@ impl TurnCheckpointCoordinator {
             .ok_or_else(|| TurnCheckpointError::UnknownTurn(target_turn_id.to_owned()))?;
         let target = self.entries[target_idx].clone();
 
-        let backup_turn_id = format!("pre-revert-{target_turn_id}");
+        self.revert_seq = self.revert_seq.saturating_add(1);
+        let backup_turn_id = format!("{BACKUP_TURN_PREFIX}{}-{}", self.revert_seq, target.turn_id);
+        let mut subsequent_captured = BTreeSet::new();
+        for entry in &self.entries[target_idx + 1..] {
+            for p in &entry.record.captured_paths {
+                subsequent_captured.insert(p.clone());
+            }
+        }
+        let backup_explicit: Vec<PathBuf> = match restore_paths {
+            Some(custom) => custom.to_vec(),
+            None => subsequent_captured.iter().map(PathBuf::from).collect(),
+        };
         let backup = capture_checkpoint(
             &self.worktree_root,
             &self.session_id,
             &backup_turn_id,
-            &[],
+            &backup_explicit,
             &self.limits,
         )?;
+        let effective_paths = match restore_paths {
+            Some(custom) => custom.to_vec(),
+            None => compute_revert_paths(
+                &self.worktree_root,
+                &target.record,
+                &backup,
+                &subsequent_captured,
+                &self.limits,
+            )?,
+        };
 
         let mut journal = RevertJournal {
             session_id: self.session_id.clone(),
             target_turn_id: target.turn_id.clone(),
             target_message_count: target.message_count,
+            effective_paths: effective_paths.clone(),
             target_record: target.record.clone(),
             pre_revert_backup: backup.clone(),
             state: RevertJournalState::Pending,
         };
         write_journal_atomic(&journal_path, &journal)?;
 
-        let computed_paths: Option<Vec<PathBuf>> = match restore_paths {
-            Some(custom) => Some(custom.to_vec()),
-            None => Some(compute_revert_paths(
-                &self.worktree_root,
-                &target.record,
-                &backup,
-                &self.limits,
-            )?),
-        };
-        let restored_paths = match restore_checkpoint(
+        // On failure, retain the Pending journal on disk so crash recovery can verify and roll back.
+        let restored_paths = restore_checkpoint(
             &self.worktree_root,
             &target.record,
             expected_current_tree_oid,
-            computed_paths.as_deref(),
+            Some(&effective_paths),
             &self.limits,
-        ) {
-            Ok(paths) => paths,
-            Err(err) => {
-                let _ = fs::remove_file(&journal_path);
-                return Err(TurnCheckpointError::from(err));
-            }
-        };
+        )?;
 
         journal.state = RevertJournalState::WorkspaceRestored;
         write_journal_atomic(&journal_path, &journal)?;
@@ -303,7 +342,7 @@ impl TurnCheckpointCoordinator {
         self.entries.truncate(target_idx + 1);
         journal.state = RevertJournalState::Completed;
         write_journal_atomic(&journal_path, &journal)?;
-        let _ = fs::remove_file(&journal_path);
+        remove_journal_durable(&journal_path)?;
 
         Ok(RevertOutcome {
             target_turn_id: target.turn_id,
@@ -313,14 +352,19 @@ impl TurnCheckpointCoordinator {
         })
     }
 
-    /// Recovers from an interrupted revert journal left behind by a crash or failed truncation.
+    /// Recovers from an interrupted revert journal after validating lock, active tools and ownership.
     pub fn recover_interrupted_revert<F>(
         &mut self,
+        active_tool_calls: usize,
         mut truncate_history: F,
     ) -> Result<Option<RecoveryAction>, TurnCheckpointError>
     where
         F: FnMut(usize) -> Result<(), String>,
     {
+        if active_tool_calls > 0 {
+            return Err(TurnCheckpointError::ActiveToolCalls(active_tool_calls));
+        }
+        let _lock = SessionLockGuard::acquire(self.lock_path())?;
         let journal_path = self.journal_path();
         if !journal_path.exists() {
             return Ok(None);
@@ -328,35 +372,37 @@ impl TurnCheckpointCoordinator {
         let raw = fs::read_to_string(&journal_path)?;
         let journal: RevertJournal = serde_json::from_str(&raw)
             .map_err(|e| TurnCheckpointError::JournalIo(e.to_string()))?;
+        validate_journal_ownership(&self.session_id, &journal)?;
 
         match journal.state {
             RevertJournalState::Pending => {
-                let rollback_paths = compute_revert_paths(
-                    &self.worktree_root,
-                    &journal.pre_revert_backup,
-                    &journal.target_record,
-                    &self.limits,
-                )?;
                 let restored_paths = restore_checkpoint(
                     &self.worktree_root,
                     &journal.pre_revert_backup,
                     None,
-                    Some(&rollback_paths),
+                    Some(&journal.effective_paths),
                     &self.limits,
                 )?;
-                let _ = fs::remove_file(&journal_path);
+                remove_journal_durable(&journal_path)?;
                 Ok(Some(RecoveryAction::RolledBackPending { restored_paths }))
             }
             RevertJournalState::WorkspaceRestored => {
                 truncate_history(journal.target_message_count)
                     .map_err(TurnCheckpointError::HistoryTruncationFailed)?;
-                let _ = fs::remove_file(&journal_path);
+                if let Some(pos) = self
+                    .entries
+                    .iter()
+                    .position(|e| e.turn_id == journal.target_turn_id)
+                {
+                    self.entries.truncate(pos + 1);
+                }
+                remove_journal_durable(&journal_path)?;
                 Ok(Some(RecoveryAction::CompletedHistoryTruncation {
                     message_count: journal.target_message_count,
                 }))
             }
             RevertJournalState::Completed | RevertJournalState::Aborted => {
-                let _ = fs::remove_file(&journal_path);
+                remove_journal_durable(&journal_path)?;
                 Ok(Some(RecoveryAction::CleanedStaleJournal))
             }
         }
@@ -367,29 +413,18 @@ fn compute_revert_paths(
     worktree_root: &Path,
     target: &CheckpointRecord,
     current: &CheckpointRecord,
+    extra_paths: &BTreeSet<String>,
     limits: &CheckpointLimits,
 ) -> Result<Vec<PathBuf>, TurnCheckpointError> {
-    let mut paths = std::collections::BTreeSet::new();
+    let mut paths = BTreeSet::new();
     for p in &target.captured_paths {
+        paths.insert(p.clone());
+    }
+    for p in extra_paths {
         paths.insert(p.clone());
     }
     for entry in diff_checkpoints(worktree_root, &target.ref_name, &current.ref_name, limits)? {
         paths.insert(entry.path);
     }
     Ok(paths.into_iter().map(PathBuf::from).collect())
-}
-
-fn write_journal_atomic(path: &Path, journal: &RevertJournal) -> Result<(), std::io::Error> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let tmp_path = path.with_extension("json.tmp");
-    let bytes =
-        serde_json::to_vec_pretty(journal).expect("RevertJournal JSON serialisation is infallible");
-    let mut file = File::create(&tmp_path)?;
-    file.write_all(&bytes)?;
-    file.sync_all()?;
-    drop(file);
-    fs::rename(&tmp_path, path)?;
-    Ok(())
 }
