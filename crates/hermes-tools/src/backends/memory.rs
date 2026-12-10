@@ -8,6 +8,11 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use super::memory_scope::WorkspaceBinding;
+use super::memory_store::{
+    scoped_add, scoped_remove, scoped_replace, scoped_trace, MemoryContext, MemoryScope,
+    MemorySelector,
+};
 use crate::tools::memory::MemoryBackend;
 use hermes_core::ToolError;
 
@@ -59,17 +64,29 @@ static MEMORY_THREAT_PATTERNS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::
 /// `USER.md` under the home directory.
 pub struct FileMemoryBackend {
     hermes_dir: std::path::PathBuf,
+    workspace: Option<WorkspaceBinding>,
 }
 
 impl FileMemoryBackend {
     pub fn new() -> Self {
         Self {
             hermes_dir: hermes_config::hermes_home().join("memories"),
+            workspace: None,
         }
     }
 
     pub fn with_dir(dir: std::path::PathBuf) -> Self {
-        Self { hermes_dir: dir }
+        Self {
+            hermes_dir: dir,
+            workspace: None,
+        }
+    }
+
+    pub fn with_workspace(dir: std::path::PathBuf, workspace: Option<WorkspaceBinding>) -> Self {
+        Self {
+            hermes_dir: dir,
+            workspace,
+        }
     }
 
     fn path_for(&self, target: &str) -> Result<std::path::PathBuf, ToolError> {
@@ -475,6 +492,74 @@ impl MemoryBackend for FileMemoryBackend {
             .await?;
 
         Ok(Self::success_response(target, &entries, "Entry removed."))
+    }
+
+    async fn add_scoped(
+        &self,
+        scope: MemoryScope,
+        target: &str,
+        content: &str,
+        ctx: Option<&MemoryContext>,
+    ) -> Result<String, ToolError> {
+        Self::scan_memory_content(content.trim())?;
+        scoped_add(
+            &self.hermes_dir,
+            self.workspace.as_ref(),
+            scope,
+            target,
+            content,
+            ctx,
+        )
+    }
+
+    async fn replace_scoped(
+        &self,
+        scope: MemoryScope,
+        target: &str,
+        selector: &MemorySelector<'_>,
+        new_content: &str,
+        ctx: Option<&MemoryContext>,
+    ) -> Result<String, ToolError> {
+        Self::scan_memory_content(new_content.trim())?;
+        scoped_replace(
+            &self.hermes_dir,
+            self.workspace.as_ref(),
+            scope,
+            target,
+            selector,
+            new_content,
+            ctx,
+        )
+    }
+
+    async fn remove_scoped(
+        &self,
+        scope: MemoryScope,
+        target: &str,
+        selector: &MemorySelector<'_>,
+    ) -> Result<String, ToolError> {
+        scoped_remove(
+            &self.hermes_dir,
+            self.workspace.as_ref(),
+            scope,
+            target,
+            selector,
+        )
+    }
+
+    async fn trace(
+        &self,
+        scope: MemoryScope,
+        target: &str,
+        memory_id: &str,
+    ) -> Result<String, ToolError> {
+        scoped_trace(
+            &self.hermes_dir,
+            self.workspace.as_ref(),
+            scope,
+            target,
+            memory_id,
+        )
     }
 }
 

@@ -706,6 +706,22 @@ mod tests {
     }
 
     #[test]
+    fn test_load_project_memory_snapshot_is_workspace_isolated() {
+        let ws_a = tempfile::tempdir().unwrap();
+        let ws_b = tempfile::tempdir().unwrap();
+        assert!(load_project_memory_snapshot(None).is_none());
+        assert!(load_project_memory_snapshot(Some(ws_b.path())).is_none());
+
+        let pm = ws_a.path().join(".hermes").join("project-memory");
+        std::fs::create_dir_all(&pm).unwrap();
+        std::fs::write(pm.join("MEMORY.md"), "Workspace A invariant").unwrap();
+
+        let snap_a = load_project_memory_snapshot(Some(ws_a.path())).unwrap();
+        assert!(snap_a.contains("Workspace A invariant"));
+        assert!(load_project_memory_snapshot(Some(ws_b.path())).is_none());
+    }
+
+    #[test]
     fn test_persona_snapshot_coder() {
         let p = builtin_persona("coder").unwrap();
         assert!(p.contains("`coder` persona"));
