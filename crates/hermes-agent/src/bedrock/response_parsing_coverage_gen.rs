@@ -12,7 +12,7 @@ mod bedrock {
             }
 
             fn expect_ok<T>(result: Result<T, AgentError>) -> T {
-                result.ok().expect("expected success")
+                result.expect("expected success")
             }
 
             fn str_header(name: &str, value: &str) -> Vec<u8> {
