@@ -20,6 +20,7 @@ pub mod loader;
 pub mod managed_config;
 pub mod managed_gateway;
 pub mod managed_node;
+pub mod managed_policy;
 pub mod merge;
 pub mod owner_only;
 pub mod paths;

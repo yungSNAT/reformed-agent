@@ -584,13 +584,37 @@ impl AgentLoop {
                 hidden_categories.join(",")
             ));
         }
-        for (cmd, info) in rows.into_iter().take(80) {
-            body.push_str(&format!(
-                "- {}: {} ({})\n",
-                cmd,
-                info.name,
-                info.description.trim()
-            ));
+        let desc_limit =
+            hermes_skills::effective_index_desc_limit(self.config.skills_index_desc_limit);
+        let top_rows: Vec<_> = rows.into_iter().take(80).collect();
+        let mut fingerprint = String::new();
+        let mut entries: Vec<(&str, &str)> = Vec::with_capacity(top_rows.len());
+        for (cmd, info) in &top_rows {
+            fingerprint.push_str(cmd);
+            fingerprint.push('\x1f');
+            fingerprint.push_str(&info.name);
+            fingerprint.push('\x1f');
+            fingerprint.push_str(&info.description);
+            fingerprint.push('\x1e');
+            entries.push((&info.name, &info.description));
+        }
+        let cached_rows = if let Ok(mut cache) = self.skill_index_cache.lock() {
+            cache
+                .get_or_build(&fingerprint, desc_limit, &entries)
+                .to_vec()
+        } else {
+            top_rows
+                .iter()
+                .map(|(_, info)| {
+                    (
+                        info.name.clone(),
+                        hermes_skills::truncate_skill_description(&info.description, desc_limit),
+                    )
+                })
+                .collect()
+        };
+        for ((cmd, _), (name, desc)) in top_rows.iter().zip(cached_rows.iter()) {
+            body.push_str(&format!("- {}: {} ({})\n", cmd, name, desc));
         }
         body.push_str("</available_skills>");
         Some(body)
