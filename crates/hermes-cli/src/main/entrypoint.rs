@@ -34,6 +34,7 @@ async fn run_main() {
             | CliCommand::ImportAgent(_)
             | CliCommand::SloRollback(_)
             | CliCommand::SessionEval(_)
+            | CliCommand::Policy(_)
     );
     if (cli.oneshot.is_none() || runs_before_oneshot)
         && !matches!(
@@ -51,6 +52,10 @@ async fn run_main() {
             "Error: `resume` cannot be combined with -z/--oneshot, which starts a fresh session \
              without the saved history. Run `reformed resume <id>` in a terminal instead."
         );
+        std::process::exit(1);
+    }
+    if cli.oneshot.is_some() && matches!(effective_command, CliCommand::Policy(_)) {
+        eprintln!("Error: `policy` cannot be combined with -z/--oneshot.");
         std::process::exit(1);
     }
     if let CliCommand::Audit(AuditArgs {
@@ -607,13 +612,12 @@ async fn run_main() {
             action,
             file,
             mode,
-            provider,
             json,
         }) => hermes_cli::policy_cli::handle_cli_policy(hermes_cli::policy_cli::PolicyCliOptions {
             action,
             file,
             mode,
-            provider,
+            provider: cli.provider.clone(),
             json,
         }),
         CliCommand::VerifyProvenance(VerifyProvenanceArgs {

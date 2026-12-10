@@ -589,47 +589,51 @@ fn test_parse_policy_subcommands() {
         "--json",
     ])
     .unwrap();
-    match cli.command {
-        Some(CliCommand::Policy(PolicyArgs {
-            action,
-            file,
-            mode,
-            provider,
-            json,
-        })) => {
-            assert_eq!(action.as_deref(), Some("validate"));
-            assert_eq!(file.as_deref(), Some("/tmp/policy.json"));
-            assert!(mode.is_none());
-            assert!(provider.is_none());
-            assert!(json);
-        }
-        _ => panic!("Expected Policy command"),
+    let args = match cli.command {
+        Some(CliCommand::Policy(args)) => Some(args),
+        _ => None,
     }
+    .expect("Expected Policy command");
+    assert_eq!(args.action.as_deref(), Some("validate"));
+    assert_eq!(
+        args.file.as_deref(),
+        Some(std::path::Path::new("/tmp/policy.json"))
+    );
+    assert!(args.mode.is_none());
+    assert!(cli.provider.is_none());
+    assert!(args.json);
 
-    let eff = Cli::try_parse_from([
-        "hermes",
-        "policy",
-        "effective",
-        "--mode",
-        "full_access",
-        "--provider",
-        "anthropic",
-    ])
-    .unwrap();
-    match eff.command {
-        Some(CliCommand::Policy(PolicyArgs {
-            action,
-            mode,
-            provider,
-            json,
-            ..
-        })) => {
-            assert_eq!(action.as_deref(), Some("effective"));
-            assert_eq!(mode.as_deref(), Some("full_access"));
-            assert_eq!(provider.as_deref(), Some("anthropic"));
-            assert!(!json);
+    // Global --provider works both after and before the `policy` subcommand.
+    for argv in [
+        [
+            "hermes",
+            "policy",
+            "effective",
+            "--mode",
+            "full_access",
+            "--provider",
+            "anthropic",
+        ],
+        [
+            "hermes",
+            "--provider",
+            "anthropic",
+            "policy",
+            "effective",
+            "--mode",
+            "full_access",
+        ],
+    ] {
+        let eff = Cli::try_parse_from(argv).unwrap();
+        let args = match eff.command {
+            Some(CliCommand::Policy(args)) => Some(args),
+            _ => None,
         }
-        _ => panic!("Expected Policy effective command"),
+        .expect("Expected Policy effective command");
+        assert_eq!(args.action.as_deref(), Some("effective"));
+        assert_eq!(args.mode.as_deref(), Some("full_access"));
+        assert_eq!(eff.provider.as_deref(), Some("anthropic"));
+        assert!(!args.json);
     }
 }
 

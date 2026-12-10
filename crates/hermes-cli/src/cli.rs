@@ -481,13 +481,10 @@ pub struct PolicyArgs {
     pub action: Option<String>,
     /// Policy JSON file path for `policy validate --file <path>`.
     #[arg(long)]
-    pub file: Option<String>,
+    pub file: Option<std::path::PathBuf>,
     /// Requested permission mode for `policy effective --mode <mode>`.
     #[arg(long)]
     pub mode: Option<String>,
-    /// Provider name to check against `allowed_providers` in `policy effective`.
-    #[arg(long)]
-    pub provider: Option<String>,
     /// Print machine-readable JSON.
     #[arg(long)]
     pub json: bool,
