@@ -51,4 +51,101 @@ impl AgentLoop {
             self.emit_status("lifecycle", &message);
         }
     }
+
+    pub(super) fn maybe_retry_web_or_workspace_finalizer(
+        &self,
+        ctx: &mut ContextManager,
+        assistant_content: &str,
+        finalizers_apply: bool,
+        web_research_retries: &mut u32,
+        google_workspace_retries: &mut u32,
+    ) -> bool {
+        if finalizers_apply
+            && finalizer_web_research_requires_retry(
+                ctx.get_messages(),
+                assistant_content,
+                *web_research_retries,
+            )
+        {
+            *web_research_retries = web_research_retries.saturating_add(1);
+            self.emit_status(
+                "lifecycle",
+                "Detected missing web research evidence; forcing web tool pass.",
+            );
+            ctx.add_message(Message::system(web_research_retry_prompt()));
+            ctx.add_message(Message::user(
+                "Run the required web research now and re-issue the answer with URLs.",
+            ));
+            return true;
+        }
+        if finalizers_apply
+            && finalizer_google_workspace_requires_retry(
+                ctx.get_messages(),
+                assistant_content,
+                *google_workspace_retries,
+            )
+        {
+            *google_workspace_retries = google_workspace_retries.saturating_add(1);
+            self.emit_status(
+                "lifecycle",
+                "Detected ungrounded Google Workspace conclusion; forcing skill setup probe.",
+            );
+            ctx.add_message(Message::system(self.google_workspace_retry_prompt()));
+            ctx.add_message(Message::user(
+                "Run the Google Workspace setup/token probe now and re-issue the answer with exact blockers or email evidence.",
+            ));
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn maybe_retry_focus_or_repo_finalizer(
+        &self,
+        ctx: &mut ContextManager,
+        assistant_content: &str,
+        finalizers_apply: bool,
+        task_focus_retries: &mut u32,
+        repo_research_plan_retries: &mut u32,
+    ) -> bool {
+        if finalizers_apply
+            && finalizer_task_focus_requires_retry(
+                ctx.get_messages(),
+                assistant_content,
+                *task_focus_retries,
+            )
+        {
+            *task_focus_retries = task_focus_retries.saturating_add(1);
+            self.emit_status(
+                "lifecycle",
+                "Detected final answer drift from explicit user anchors; forcing focused rewrite.",
+            );
+            ctx.add_message(Message::system(
+                "[SYSTEM] Task-focus contract: the final answer must stay anchored to the user's explicit task nouns, paths, accounts, URLs, or identifiers. If an anchor is unverified, mark it UNPROVEN or BLOCKED instead of switching topics.",
+            ));
+            ctx.add_message(Message::user(
+                "Re-issue the final response now, anchored to the explicit user task and verified evidence.",
+            ));
+            return true;
+        }
+        if !self.config.isolated
+            && finalizers_apply
+            && finalizer_repo_research_plan_requires_retry(
+                ctx.get_messages(),
+                assistant_content,
+                *repo_research_plan_retries,
+            )
+        {
+            *repo_research_plan_retries = repo_research_plan_retries.saturating_add(1);
+            self.emit_status(
+                "lifecycle",
+                "Detected shallow repo research synthesis; forcing workstream evidence map.",
+            );
+            ctx.add_message(Message::system(repo_research_retry_prompt()));
+            ctx.add_message(Message::user(
+                "Re-issue the final response with grounded repo research workstreams now.",
+            ));
+            return true;
+        }
+        false
+    }
 }
