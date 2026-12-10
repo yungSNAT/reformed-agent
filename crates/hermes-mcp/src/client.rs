@@ -734,15 +734,14 @@ fn extract_mcp_error_message(result: &Value) -> String {
             return trimmed.to_string();
         }
     }
-    if let Some(kind) = result
+    if let Some(trimmed) = result
         .get("errorType")
         .or_else(|| result.get("error_type"))
         .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
     {
-        let trimmed = kind.trim();
-        if !trimmed.is_empty() {
-            return format!("{trimmed} (empty error message)");
-        }
+        return format!("{trimmed} (empty error message)");
     }
     "tool call returned error".to_string()
 }

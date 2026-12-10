@@ -785,16 +785,17 @@ async fn read_content_length_message(
                 message: format!("more than {MAX_HEADER_LINES} MCP header lines"),
             });
         }
-        if let Some((name, value)) = trimmed.split_once(':') {
-            if name.trim().eq_ignore_ascii_case("Content-Length") {
-                content_length = value
-                    .trim()
-                    .parse::<usize>()
-                    .map_err(|e| McpError::Protocol {
-                        code: -32700,
-                        message: format!("Invalid Content-Length: {}", e),
-                    })?;
-            }
+        if let Some((_, value)) = trimmed
+            .split_once(':')
+            .filter(|(name, _)| name.trim().eq_ignore_ascii_case("Content-Length"))
+        {
+            content_length = value
+                .trim()
+                .parse::<usize>()
+                .map_err(|e| McpError::Protocol {
+                    code: -32700,
+                    message: format!("Invalid Content-Length: {}", e),
+                })?;
         }
     }
 
@@ -1359,10 +1360,12 @@ impl HttpSseTransport {
             if self.message_endpoint.is_none() {
                 let deadline = tokio::time::Instant::now() + self.connect_timeout;
                 if let Some((name, data)) = self.next_legacy_event(deadline).await? {
-                    if name == "endpoint" {
-                        self.message_endpoint = Some(self.same_origin_endpoint(data.trim())?);
-                    } else if name == "message" {
-                        self.queue_legacy_message(&data)?;
+                    match name.as_str() {
+                        "endpoint" => {
+                            self.message_endpoint = Some(self.same_origin_endpoint(data.trim())?);
+                        }
+                        "message" => self.queue_legacy_message(&data)?,
+                        _ => {}
                     }
                 }
             }
@@ -3544,6 +3547,10 @@ pub(super) mod tests {
             program_for("hermes-mcp-explicit.cmd", &configured).unwrap(),
             shim
         );
+        assert_eq!(
+            program_for(shim.to_str().unwrap(), &configured).unwrap(),
+            shim
+        );
     }
 
     #[tokio::test]
@@ -3600,8 +3607,10 @@ pub(super) mod tests {
         let addr = server.local_addr().unwrap();
         let client = tokio::spawn(async move {
             let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+            stream.write_all(b"POST /mcp ").await.unwrap();
+            tokio::time::sleep(Duration::from_millis(15)).await;
             stream
-                .write_all(b"POST /mcp HTTP/1.1\r\nContent-Length: 4\r\n\r\n")
+                .write_all(b"HTTP/1.1\r\nContent-Length: 4\r\n\r\n")
                 .await
                 .unwrap();
             tokio::time::sleep(Duration::from_millis(15)).await;
@@ -3639,7 +3648,9 @@ pub(super) mod tests {
                 "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 100\r\nConnection: close\r\n\r\n",
                 // 7. switch_to_legacy with first event = message
                 "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\nevent: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":42,\"result\":{}}\n\n",
-                // 8. switch_to_legacy with truncated SSE body
+                // 8. switch_to_legacy with unrecognized first event name
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\nevent: custom\ndata: ignored\n\n",
+                // 9. switch_to_legacy with truncated SSE body
                 "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 100\r\nConnection: close\r\n\r\n",
             ];
             for response in responses {
@@ -3684,6 +3695,9 @@ pub(super) mod tests {
             .await
             .unwrap()
             .is_none());
+
+        let mut legacy_custom = HttpSseTransport::new(&url, None);
+        assert!(legacy_custom.switch_to_legacy().await.unwrap());
 
         let mut legacy_err = HttpSseTransport::new(&url, None);
         assert!(legacy_err.switch_to_legacy().await.is_err());
