@@ -2,6 +2,8 @@
 
 use std::collections::BTreeSet;
 use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 use serde_json::{Map, Value};
 
@@ -18,6 +20,49 @@ pub struct RpcCallerPolicy {
     pub expires_at_ms: u64,
 }
 
+/// Live authorization gate attached to a gateway connection.
+///
+/// Re-evaluates expiry and revocation generation on every individual RPC call
+/// (including each sequential item inside a JSON-RPC batch).
+pub struct RpcAuthGate {
+    caller: RpcCallerPolicy,
+    active_revocation_gen: Arc<AtomicU64>,
+    now_ms: Arc<dyn Fn() -> u64 + Send + Sync>,
+}
+
+impl RpcAuthGate {
+    /// Creates a live authorization gate bound to `caller`, a shared revocation counter
+    /// and a monotonic millisecond clock source.
+    #[must_use]
+    pub fn new(
+        caller: RpcCallerPolicy,
+        active_revocation_gen: Arc<AtomicU64>,
+        now_ms: Arc<dyn Fn() -> u64 + Send + Sync>,
+    ) -> Self {
+        Self {
+            caller,
+            active_revocation_gen,
+            now_ms,
+        }
+    }
+
+    #[must_use]
+    pub fn caller(&self) -> &RpcCallerPolicy {
+        &self.caller
+    }
+
+    /// Evaluates live authorization for one RPC call immediately before handler dispatch.
+    pub fn authorize(
+        &self,
+        method: &str,
+        params: &Map<String, Value>,
+    ) -> Result<&'static MethodPolicy, RpcAuthError> {
+        let now = (self.now_ms)();
+        let active_gen = self.active_revocation_gen.load(Ordering::Acquire);
+        authorize_rpc(method, params, &self.caller, now, active_gen)
+    }
+}
+
 /// Typed denial reasons returned before handler execution.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RpcAuthError {
@@ -26,6 +71,7 @@ pub enum RpcAuthError {
     Revoked { caller_gen: u64, active_gen: u64 },
     MissingScope { method: String, required: RpcScope },
     MissingSessionId(String),
+    InvalidSessionId { method: String, reason: String },
     UnauthorizedSession { method: String, session_id: String },
 }
 
@@ -47,6 +93,9 @@ impl fmt::Display for RpcAuthError {
             Self::MissingSessionId(m) => {
                 write!(f, "session-scoped caller must specify session_id for '{m}'")
             }
+            Self::InvalidSessionId { method, reason } => {
+                write!(f, "invalid session_id for '{method}': {reason}")
+            }
             Self::UnauthorizedSession { method, session_id } => {
                 write!(
                     f,
@@ -59,8 +108,29 @@ impl fmt::Display for RpcAuthError {
 
 impl std::error::Error for RpcAuthError {}
 
+/// Extracts a canonical (non-empty, no leading/trailing whitespace) string session ID.
+/// Rejects null, non-string, empty and non-canonical values fail-closed.
+fn extract_canonical_session_id<'a>(
+    method: &str,
+    value: &'a Value,
+) -> Result<&'a str, RpcAuthError> {
+    let Some(raw) = value.as_str() else {
+        return Err(RpcAuthError::InvalidSessionId {
+            method: method.to_owned(),
+            reason: "session_id must be a non-empty string".into(),
+        });
+    };
+    if raw.is_empty() || raw != raw.trim() {
+        return Err(RpcAuthError::InvalidSessionId {
+            method: method.to_owned(),
+            reason: "session_id must be non-empty and canonical (no surrounding whitespace)".into(),
+        });
+    }
+    Ok(raw)
+}
+
 /// Authorizes a single JSON-RPC call before handler execution, enforcing live
-/// revocation, expiry boundary, explicit method scope and session ownership.
+/// revocation, expiry boundary, explicit method scope and canonical session ownership.
 pub fn authorize_rpc(
     method: &str,
     params: &Map<String, Value>,
@@ -89,12 +159,10 @@ pub fn authorize_rpc(
         match policy.session_binding {
             SessionBinding::None => {}
             SessionBinding::RequiredParam(key) => {
-                let sid = params
+                let value = params
                     .get(key)
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
                     .ok_or_else(|| RpcAuthError::MissingSessionId(method.to_owned()))?;
+                let sid = extract_canonical_session_id(method, value)?;
                 if !allowed.contains(sid) {
                     return Err(RpcAuthError::UnauthorizedSession {
                         method: method.to_owned(),
@@ -103,12 +171,8 @@ pub fn authorize_rpc(
                 }
             }
             SessionBinding::OptionalParam(key) => {
-                if let Some(sid) = params
-                    .get(key)
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
+                if let Some(value) = params.get(key) {
+                    let sid = extract_canonical_session_id(method, value)?;
                     if !allowed.contains(sid) {
                         return Err(RpcAuthError::UnauthorizedSession {
                             method: method.to_owned(),
@@ -122,165 +186,23 @@ pub fn authorize_rpc(
     Ok(policy)
 }
 
-/// Evaluates authorization independently for every request in a JSON-RPC batch.
+/// Evaluates authorization independently for every request in a JSON-RPC batch,
+/// querying live `(now_ms, active_revocation_gen)` before each item executes.
 #[must_use]
 pub fn authorize_batch(
     requests: &[(&str, &Map<String, Value>)],
     caller: &RpcCallerPolicy,
-    now_ms: u64,
-    active_revocation_gen: u64,
+    mut live_state: impl FnMut() -> (u64, u64),
 ) -> Vec<Result<&'static MethodPolicy, RpcAuthError>> {
     requests
         .iter()
         .map(|(method, params)| {
+            let (now_ms, active_revocation_gen) = live_state();
             authorize_rpc(method, params, caller, now_ms, active_revocation_gen)
         })
         .collect()
 }
 
 #[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-    use crate::rpc_scope::METHOD_POLICIES;
-
-    fn caller(scopes: &[RpcScope], sessions: Option<&[&str]>) -> RpcCallerPolicy {
-        RpcCallerPolicy {
-            scopes: scopes.iter().copied().collect(),
-            allowed_sessions: sessions.map(|s| s.iter().map(|x| (*x).to_owned()).collect()),
-            revocation_generation: 2,
-            expires_at_ms: 1000,
-        }
-    }
-
-    #[test]
-    fn every_registered_gateway_method_has_an_explicit_scope_declaration() {
-        let mut seen = BTreeSet::new();
-        for entry in METHOD_POLICIES {
-            assert!(
-                seen.insert(entry.method),
-                "duplicate METHOD_POLICIES entry: {}",
-                entry.method
-            );
-        }
-        for registered in crate::chat::all_registered_method_names() {
-            assert!(
-                policy_for_method(registered).is_some(),
-                "registered RPC method '{registered}' is missing from rpc_scope::METHOD_POLICIES"
-            );
-        }
-    }
-
-    #[test]
-    fn enforces_unknown_method_expiry_revocation_scope_and_session_ownership() {
-        let c = caller(
-            &[
-                RpcScope::SessionRead,
-                RpcScope::SessionWrite,
-                RpcScope::DiagnosticsRead,
-            ],
-            Some(&["sess-1"]),
-        );
-        let empty = Map::new();
-        let s1 = json!({"session_id": "sess-1"}).as_object().unwrap().clone();
-        let s2 = json!({"session_id": "sess-2"}).as_object().unwrap().clone();
-
-        // Authorized reads and writes on sess-1 succeed.
-        assert!(authorize_rpc("setup.status", &empty, &c, 500, 2).is_ok());
-        assert!(authorize_rpc("session.status", &s1, &c, 999, 2).is_ok());
-        assert!(authorize_rpc("slash.exec", &empty, &c, 500, 2).is_ok());
-        assert!(authorize_rpc("slash.exec", &s1, &c, 500, 2).is_ok());
-
-        // Unknown method denied fail-closed.
-        assert_eq!(
-            authorize_rpc("evil.unregistered", &empty, &c, 500, 2),
-            Err(RpcAuthError::UnknownMethod("evil.unregistered".into()))
-        );
-
-        // Expiry boundary & revocation generation enforced on live connections.
-        assert_eq!(
-            authorize_rpc("setup.status", &empty, &c, 1000, 2),
-            Err(RpcAuthError::Expired)
-        );
-        assert_eq!(
-            authorize_rpc("setup.status", &empty, &c, 500, 3),
-            Err(RpcAuthError::Revoked {
-                caller_gen: 2,
-                active_gen: 3,
-            })
-        );
-
-        // Missing scope denied.
-        assert_eq!(
-            authorize_rpc("shell.exec", &empty, &c, 500, 2),
-            Err(RpcAuthError::MissingScope {
-                method: "shell.exec".into(),
-                required: RpcScope::HostExec,
-            })
-        );
-
-        // Session-bound caller denied when session_id is absent or belongs to another session.
-        assert_eq!(
-            authorize_rpc("session.status", &empty, &c, 500, 2),
-            Err(RpcAuthError::MissingSessionId("session.status".into()))
-        );
-        assert_eq!(
-            authorize_rpc("session.status", &s2, &c, 500, 2),
-            Err(RpcAuthError::UnauthorizedSession {
-                method: "session.status".into(),
-                session_id: "sess-2".into(),
-            })
-        );
-        assert_eq!(
-            authorize_rpc("slash.exec", &s2, &c, 500, 2),
-            Err(RpcAuthError::UnauthorizedSession {
-                method: "slash.exec".into(),
-                session_id: "sess-2".into(),
-            })
-        );
-
-        // Mixed-scope batch evaluates every item independently.
-        let batch = authorize_batch(
-            &[
-                ("session.status", &s1),
-                ("session.status", &s2),
-                ("model.save_key", &empty),
-            ],
-            &c,
-            500,
-            2,
-        );
-        assert!(batch[0].is_ok());
-        assert!(matches!(
-            batch[1],
-            Err(RpcAuthError::UnauthorizedSession { .. })
-        ));
-        assert!(matches!(batch[2], Err(RpcAuthError::MissingScope { .. })));
-
-        // Unrestricted-session caller passes session-bound method.
-        let admin = caller(&[RpcScope::SessionRead], None);
-        assert!(authorize_rpc("session.status", &s2, &admin, 500, 2).is_ok());
-
-        // Display coverage for every RpcAuthError variant.
-        for e in [
-            RpcAuthError::UnknownMethod("x".into()),
-            RpcAuthError::Expired,
-            RpcAuthError::Revoked {
-                caller_gen: 1,
-                active_gen: 2,
-            },
-            RpcAuthError::MissingScope {
-                method: "m".into(),
-                required: RpcScope::HostExec,
-            },
-            RpcAuthError::MissingSessionId("m".into()),
-            RpcAuthError::UnauthorizedSession {
-                method: "m".into(),
-                session_id: "s".into(),
-            },
-        ] {
-            assert!(!e.to_string().is_empty());
-        }
-    }
-}
+#[path = "rpc_authorize_tests.rs"]
+mod tests;

@@ -81,8 +81,7 @@ pub const METHOD_POLICIES: &[MethodPolicy] = &[
     p!("paste.collapse", S::SessionWrite, OPT_SID),
     p!("llm.oneshot", S::SessionWrite, NO_SID),
     p!("session.interrupt", S::SessionInterrupt, REQ_SID),
-    // Approvals & host command execution
-    p!("approval.respond", S::ApprovalRespond, OPT_SID),
+    // Host command execution
     p!("shell.exec", S::HostExec, NO_SID),
     p!("cli.exec", S::HostExec, NO_SID),
     // Configuration & provider management

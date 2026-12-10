@@ -59,10 +59,16 @@ async fn list(req: Request) -> Result<Value, RpcError> {
     // A request answered busy is dropped after this first poll, and a task spawned before it
     // would outlive it (`Handler`): start nothing until the handler has yielded.
     tokio::task::yield_now().await;
-    let Request { chat, params, .. } = req;
+    let Request {
+        chat, conn, params, ..
+    } = req;
+    let allowed = conn
+        .auth_gate
+        .as_ref()
+        .and_then(|g| g.caller().allowed_sessions.clone());
     let limit = count(&params, "limit", DEFAULT_LIMIT, 1, "a positive integer")?.min(MAX_LIMIT);
     let offset = count(&params, "offset", 0, 0, "a non-negative integer")?;
-    tokio::task::spawn_blocking(move || page(chat.home(), limit, offset))
+    tokio::task::spawn_blocking(move || page(chat.home(), limit, offset, allowed.as_ref()))
         .await
         .unwrap_or_else(|_| Err((READ_FAILED, "session.list stopped unexpectedly".into())))
 }
@@ -86,14 +92,24 @@ fn count(
     }
 }
 
-fn page(home: &Path, limit: usize, offset: usize) -> Result<Value, RpcError> {
+fn page(
+    home: &Path,
+    limit: usize,
+    offset: usize,
+    allowed_sessions: Option<&std::collections::BTreeSet<String>>,
+) -> Result<Value, RpcError> {
     let page = SessionPersistence::new(home)
         .list_session_page(limit, offset)
         .map_err(|error| {
             tracing::warn!("the sessions database was not listed: {error}");
             (READ_FAILED, "the sessions database cannot be read".into())
         })?;
-    let sessions: Vec<Value> = page.sessions.into_iter().filter_map(entry).collect();
+    let sessions: Vec<Value> = page
+        .sessions
+        .into_iter()
+        .filter(|s| allowed_sessions.is_none_or(|set| set.contains(&s.id)))
+        .filter_map(entry)
+        .collect();
     Ok(json!({"sessions": sessions, "next_offset": page.next_offset}))
 }
 

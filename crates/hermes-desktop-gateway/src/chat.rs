@@ -146,6 +146,8 @@ pub(crate) struct Conn {
     /// (lib.rs), for a connection with `host_input`, or a local token connection to a gateway
     /// its client launched privately ([`Chat::with_private_launch`]). Off by default.
     pub(crate) host_read: bool,
+    /// Optional live RPC scope/session authorization gate enforced before every handler runs.
+    pub(crate) auth_gate: Option<Arc<crate::rpc_authorize::RpcAuthGate>>,
 }
 
 impl Conn {
@@ -158,6 +160,7 @@ impl Conn {
             origin: Origin::default(),
             host_input: false,
             host_read: false,
+            auth_gate: None,
         }
     }
 }
@@ -569,6 +572,11 @@ impl Chat {
             };
             if let Some(refused) = refused {
                 return ready(Err(refused));
+            }
+        }
+        if let (Ok(map), Some(gate)) = (&params, conn.auth_gate.as_ref()) {
+            if let Err(err) = gate.authorize(method, map) {
+                return ready(Err((-32001, err.to_string())));
             }
         }
         let canonical = conn.canonical.then_some(canonical::METHODS);
