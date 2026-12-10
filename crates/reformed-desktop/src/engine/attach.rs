@@ -400,3 +400,34 @@ impl SharedProvider for LocalSocketProvider {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::token::Token;
+    use std::net::{IpAddr, Ipv4Addr};
+
+    struct StaticLoopback;
+    impl SharedProvider for StaticLoopback {
+        fn resolve(&self) -> Result<SharedTarget, String> {
+            Ok(SharedTarget {
+                addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 9119),
+                token: Token::ticket("a".repeat(40)).expect("ticket"),
+                instance_id: Some("inst-stale".to_owned()),
+            })
+        }
+    }
+
+    #[test]
+    fn stale_connection_lost_event_is_ignored_while_ready() {
+        let handle = AttachLoop::start(Arc::new(StaticLoopback), Arc::new(|_, _| {}));
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !matches!(handle.state(), AttachState::Ready { .. }) {
+            assert!(std::time::Instant::now() < deadline, "never became ready");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        handle.lost_notifier()(999);
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(matches!(handle.state(), AttachState::Ready { run: 1, .. }));
+    }
+}
