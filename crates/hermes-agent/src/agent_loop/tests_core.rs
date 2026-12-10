@@ -749,6 +749,8 @@ fn tool_result_status_distinguishes_failed_and_absent_output() {
 
 #[test]
 fn preferred_tool_payload_fallback_model_defaults_and_override() {
+    let _lock = env_test_lock();
+    let _unset = EnvVarGuard::remove("HERMES_TOOL_PAYLOAD_FALLBACK_MODEL");
     assert_eq!(
         preferred_tool_payload_fallback_model("nous", "openai/gpt-5.5"),
         Some("nousresearch/hermes-4-70b".to_string())
@@ -761,7 +763,7 @@ fn preferred_tool_payload_fallback_model_defaults_and_override() {
         preferred_tool_payload_fallback_model("openrouter", "openai/gpt-5.5"),
         None
     );
-    std::env::set_var(
+    let _override = EnvVarGuard::set(
         "HERMES_TOOL_PAYLOAD_FALLBACK_MODEL",
         "nousresearch/hermes-4-405b",
     );
@@ -769,7 +771,6 @@ fn preferred_tool_payload_fallback_model_defaults_and_override() {
         preferred_tool_payload_fallback_model("nous-portal-api", "openai/gpt-5.5"),
         Some("nousresearch/hermes-4-405b".to_string())
     );
-    std::env::remove_var("HERMES_TOOL_PAYLOAD_FALLBACK_MODEL");
 }
 
 #[test]
@@ -863,8 +864,8 @@ fn exploratory_hint_disabled_for_non_exploratory_repo_intent() {
 
 #[test]
 fn hook_context_spill_writes_file_for_oversized_payload() {
-    let prev = std::env::var("HERMES_HOOK_CONTEXT_SPILL_CHARS").ok();
-    std::env::set_var("HERMES_HOOK_CONTEXT_SPILL_CHARS", "1024");
+    let _lock = env_test_lock();
+    let _spill = EnvVarGuard::set("HERMES_HOOK_CONTEXT_SPILL_CHARS", "1024");
     let tmp = tempfile::tempdir().expect("tempdir");
     let cfg = AgentConfig {
         hermes_home: Some(tmp.path().display().to_string()),
@@ -884,11 +885,6 @@ fn hook_context_spill_writes_file_for_oversized_payload() {
             .is_none(),
         "small payload must not spill"
     );
-    if let Some(v) = prev {
-        std::env::set_var("HERMES_HOOK_CONTEXT_SPILL_CHARS", v);
-    } else {
-        std::env::remove_var("HERMES_HOOK_CONTEXT_SPILL_CHARS");
-    }
 }
 
 #[test]

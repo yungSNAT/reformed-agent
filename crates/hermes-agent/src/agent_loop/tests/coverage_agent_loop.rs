@@ -116,14 +116,7 @@ mod coverage_agent_loop {
                 .lock()
                 .unwrap()
                 .pop_front()
-                .unwrap_or_else(|| {
-                    Ok(LlmResponse {
-                        message: Message::assistant("done"),
-                        usage: None,
-                        model: "test-model".into(),
-                        finish_reason: Some("stop".into()),
-                    })
-                })
+                .expect("QueueProvider queue exhausted unexpectedly")
         }
 
         fn chat_completion_stream(
@@ -135,17 +128,12 @@ mod coverage_agent_loop {
             _model: Option<&str>,
             _extra_body: Option<&Value>,
         ) -> BoxStream<'static, Result<StreamChunk, AgentError>> {
-            let chunks = self.streams.lock().unwrap().pop_front().unwrap_or_else(|| {
-                vec![Ok(StreamChunk {
-                    delta: Some(StreamDelta {
-                        content: Some("done".into()),
-                        tool_calls: None,
-                        extra: None,
-                    }),
-                    finish_reason: Some("stop".into()),
-                    usage: None,
-                })]
-            });
+            let chunks = self
+                .streams
+                .lock()
+                .unwrap()
+                .pop_front()
+                .expect("QueueProvider queue exhausted unexpectedly");
             futures::stream::iter(chunks).boxed()
         }
     }

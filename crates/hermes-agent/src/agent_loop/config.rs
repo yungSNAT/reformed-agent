@@ -145,6 +145,7 @@ const FINALIZER_TASK_FOCUS_MAX_RETRIES: u32 = 2;
 const FINALIZER_REPO_RESEARCH_PLAN_MAX_RETRIES: u32 = 2;
 const REPO_RESEARCH_MIN_WORKSTREAMS: usize = 3;
 const REPO_RESEARCH_MIN_UNIQUE_FILES: usize = 2;
+const REPO_RESEARCH_MIN_COMMANDS: usize = 2;
 
 // Python `AIAgent._MEMORY_REVIEW_PROMPT` / `_SKILL_REVIEW_PROMPT` / `_COMBINED_REVIEW_PROMPT` (v2026.4.13)
 const MEMORY_REVIEW_PROMPT: &str = "Review the conversation above and consider saving to memory if appropriate.\n\n\

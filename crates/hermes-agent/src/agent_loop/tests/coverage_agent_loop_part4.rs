@@ -220,6 +220,8 @@ mod coverage_agent_loop_part4 {
                     )),
                     // Empty response with stop -> falls back to last_content_with_tools
                     Ok(resp(Some(""), None, Some("stop"))),
+                    Ok(resp(Some("done"), None, Some("stop"))),
+                    Ok(resp(Some("done"), None, Some("stop"))),
                 ]);
                 let agent = AgentLoop::new(cfg, reg.clone(), provider).with_memory(mm.clone());
                 let msgs = vec![Message::user("connect contextlattice and verify health")];
@@ -269,6 +271,7 @@ mod coverage_agent_loop_part4 {
                 });
                 let provider = QueueProvider::from_responses(vec![
                     Ok(r1),
+                    Ok(resp(Some(pass_early), None, Some("stop"))),
                     Ok(resp(Some(pass_early), None, Some("stop"))),
                     Ok(resp(Some(pass_early), None, Some("stop"))),
                     Ok(resp(Some(pass_early), None, Some("stop"))),

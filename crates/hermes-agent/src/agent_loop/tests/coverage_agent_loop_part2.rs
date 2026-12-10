@@ -30,7 +30,8 @@ mod coverage_agent_loop_part2 {
         }
         assert!(!detect_research_evidence_intent(&[Message::user("hi")]));
         assert_eq!(normalize_evidence_path_token("https://example.com"), None);
-        let missing_abs = std::env::temp_dir().join("hermes_cov_nonexistent_abs_file.rs");
+        let missing_dir = tempfile::tempdir().unwrap();
+        let missing_abs = missing_dir.path().join("nonexistent.rs");
         assert!(assistant_references_missing_evidence_paths_from_base(
             &format!("file={}", missing_abs.display()),
             Path::new(".")
@@ -196,6 +197,9 @@ mod coverage_agent_loop_part2 {
         ));
 
         // repo_research.rs
+        assert_eq!(repo_research_command_count("no commands here"), 0);
+        assert_eq!(repo_research_command_count("cmd=rg"), 1);
+        assert_eq!(repo_research_command_count("cmd=rg\ncommand=git status"), 2);
         let repo_msgs = vec![Message::user(
             "research and investigate src/lib.rs root cause",
         )];
@@ -207,9 +211,16 @@ mod coverage_agent_loop_part2 {
             "REPO_RESEARCH_PLAN: blocked\nblocker: missing\npath=src/lib.rs",
             0
         ));
+        // < 2 commands triggers retry
         assert!(finalizer_repo_research_plan_requires_retry(
             &repo_msgs,
-            "REPO_RESEARCH_PLAN: complete\nconfidence=high",
+            "REPO_RESEARCH_PLAN: complete\nconfidence=high\ncmd=rg",
+            0
+        ));
+        // >= 2 commands passes command check, fails < 3 workstreams check
+        assert!(finalizer_repo_research_plan_requires_retry(
+            &repo_msgs,
+            "REPO_RESEARCH_PLAN: complete\nconfidence=high\ncmd=rg\ncommand=git status",
             0
         ));
         assert!(finalizer_repo_research_plan_requires_retry(
@@ -218,6 +229,24 @@ mod coverage_agent_loop_part2 {
              workstream=a status=complete file=Cargo.toml cmd=c1\n\
              workstream=b status=complete file=Cargo.toml cmd=c2\n\
              workstream=c status=complete file=Cargo.toml cmd=c3",
+            0
+        ));
+        // >= 2 commands, >= 3 workstreams, >= 2 unique existing files passes
+        let f1 = home.path().join("evidence_a.rs");
+        let f2 = home.path().join("evidence_b.rs");
+        std::fs::write(&f1, "// a").unwrap();
+        std::fs::write(&f2, "// b").unwrap();
+        assert!(!finalizer_repo_research_plan_requires_retry(
+            &repo_msgs,
+            &format!(
+                "REPO_RESEARCH_PLAN: complete\nconfidence=high\n\
+                 workstream=a status=complete file={} cmd=c1\n\
+                 workstream=b status=complete file={} command=c2\n\
+                 workstream=c status=complete file={} cmd=c3",
+                f1.display(),
+                f2.display(),
+                f1.display()
+            ),
             0
         ));
 
@@ -419,6 +448,37 @@ mod coverage_agent_loop_part2 {
                     )
                     .await;
                 assert_eq!(res.len(), 2);
+
+                // Unmatched middleware ToolResult skips post-tool hook/callback without panicking
+                let seen_tools = Arc::new(Mutex::new(Vec::<String>::new()));
+                let seen_ref = seen_tools.clone();
+                let post_agent =
+                    AgentLoop::new(base_cfg(home.path()), reg.clone(), Arc::new(DummyProvider))
+                        .with_callbacks(AgentCallbacks {
+                            on_tool_complete: Some(Box::new(move |name, _| {
+                                seen_ref.lock().unwrap().push(name.to_string());
+                            })),
+                            ..Default::default()
+                        });
+                post_agent.notify_post_tool_results(
+                    &[make_tc("m1", "skill_manage", "{}")],
+                    &[
+                        ToolResult::ok("unmatched-middleware-id", "ignored"),
+                        ToolResult::ok("m1", "ok"),
+                    ],
+                    1,
+                );
+                assert_eq!(
+                    *seen_tools.lock().unwrap(),
+                    vec!["skill_manage".to_string()]
+                );
+
+                // Code index refresh JoinError logs warning cleanly
+                AgentLoop::log_code_index_refresh_result(Ok(()));
+                let join_err =
+                    tokio::task::spawn_blocking(|| panic!("simulated refresh panic")).await;
+                assert!(join_err.is_err());
+                AgentLoop::log_code_index_refresh_result(join_err);
 
                 // Background review: below threshold (no-op) + due with fresh failing provider
                 agent.evolution_counters.lock().unwrap().iters_since_skill = 0;

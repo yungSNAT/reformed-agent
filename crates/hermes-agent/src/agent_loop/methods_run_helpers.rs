@@ -1,4 +1,26 @@
 impl AgentLoop {
+    pub(super) fn notify_post_tool_results(
+        &self,
+        tool_calls: &[ToolCall],
+        results: &[ToolResult],
+        total_turns: u32,
+    ) {
+        for res in results {
+            let Some(tc) = tool_calls.iter().find(|tc| tc.id == res.tool_call_id) else {
+                continue;
+            };
+            let tc_ctx = serde_json::json!({
+                "tool": &tc.function.name,
+                "is_error": res.is_error,
+                "turn": total_turns,
+            });
+            self.invoke_hook(HookType::PostToolCall, &tc_ctx);
+            if let Some(ref cb) = self.callbacks.on_tool_complete {
+                cb(&tc.function.name, &res.content);
+            }
+        }
+    }
+
     pub(super) fn apply_budget_pressure_to_tool_results(
         &self,
         total_turns: u32,

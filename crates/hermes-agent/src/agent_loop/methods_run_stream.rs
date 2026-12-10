@@ -1289,17 +1289,7 @@ impl AgentLoop {
             }
 
             // Post-tool hooks + callbacks
-            for res in &results {
-                let tc = tool_calls
-                    .iter()
-                    .find(|tc| tc.id == res.tool_call_id)
-                    .expect("tool result matches call");
-                let tc_ctx = serde_json::json!({"tool": &tc.function.name, "is_error": res.is_error, "turn": total_turns});
-                self.invoke_hook(HookType::PostToolCall, &tc_ctx);
-                if let Some(ref cb) = self.callbacks.on_tool_complete {
-                    cb(&tc.function.name, &res.content);
-                }
-            }
+            self.notify_post_tool_results(&tool_calls, &results, total_turns);
 
             self.notify_memory_writes(&tool_calls, &results);
             self.notify_delegations(&tool_calls, &results);

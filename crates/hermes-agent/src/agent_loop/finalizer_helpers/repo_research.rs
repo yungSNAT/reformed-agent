@@ -95,6 +95,16 @@ fn repo_research_workstream_evidence_lines(assistant_text: &str) -> usize {
         .count()
 }
 
+fn repo_research_command_count(assistant_text: &str) -> usize {
+    assistant_text
+        .lines()
+        .filter(|line| {
+            let lower = line.to_ascii_lowercase();
+            lower.contains("cmd=") || lower.contains("command=")
+        })
+        .count()
+}
+
 fn finalizer_repo_research_plan_requires_retry(
     messages: &[Message],
     assistant_text: &str,
@@ -132,6 +142,9 @@ fn finalizer_repo_research_plan_requires_retry(
         return true;
     }
 
+    if repo_research_command_count(assistant_text) < REPO_RESEARCH_MIN_COMMANDS {
+        return true;
+    }
     if repo_research_workstream_evidence_lines(assistant_text) < REPO_RESEARCH_MIN_WORKSTREAMS {
         return true;
     }

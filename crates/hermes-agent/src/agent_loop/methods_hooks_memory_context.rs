@@ -350,6 +350,12 @@ impl AgentLoop {
     /// shortcut: the scan holds the index lock, so a sibling sharing this
     /// index that locks it on a worker (repo map, LSP note) waits for the scan.
     /// Scanning outside the lock and swapping the result in would remove that.
+    fn log_code_index_refresh_result(result: Result<(), tokio::task::JoinError>) {
+        if let Err(err) = result {
+            tracing::warn!(error = %err, "code index refresh task failed");
+        }
+    }
+
     async fn refresh_code_index(&self) {
         let Some(idx) = self.code_index.clone() else {
             return;
@@ -359,7 +365,7 @@ impl AgentLoop {
                 idx.ensure_fresh();
             }
         });
-        let _ = refresh.await;
+        Self::log_code_index_refresh_result(refresh.await);
     }
 
     fn code_index_repo_map_block(&self) -> Option<String> {
