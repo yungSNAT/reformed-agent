@@ -13,6 +13,8 @@ pub mod schema;
 mod unix;
 #[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+mod windows_acl;
 
 #[cfg(test)]
 mod tests;

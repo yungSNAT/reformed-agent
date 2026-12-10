@@ -278,8 +278,13 @@ fn loader_handles_absent_oversized_non_utf8_errors_and_system_fs() {
     let _ = load_managed_policy();
 
     let tmp = tempfile::tempdir().expect("tempdir");
+    // Canonicalize so macOS `/var -> /private/var` does not short-circuit with UnsafeFileType.
+    let tmp_real = tmp
+        .path()
+        .canonicalize()
+        .unwrap_or_else(|_| tmp.path().to_path_buf());
     // Missing policy inside an untrusted user temp dir must fail closed, never Ok(None).
-    let absent_untrusted = tmp.path().join("absent_policy.json");
+    let absent_untrusted = tmp_real.join("absent_policy.json");
     assert!(matches!(
         SystemPolicyFs.verify_and_read(&absent_untrusted, MAX_POLICY_BYTES),
         Err(ManagedPolicyError::UntrustedLocation(_))

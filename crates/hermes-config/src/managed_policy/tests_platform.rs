@@ -5,6 +5,7 @@ use super::*;
 #[cfg(windows)]
 #[test]
 fn windows_discovery_ancestry_and_acl_hardening() {
+    use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_ATTRIBUTE_REPARSE_POINT, FILE_DELETE_CHILD, FILE_READ_DATA, READ_CONTROL, SYNCHRONIZE,
     };
@@ -50,6 +51,13 @@ fn windows_discovery_ancestry_and_acl_hardening() {
         SystemPolicyFs.verify_and_read(Path::new(r"C:\"), MAX_POLICY_BYTES),
         Err(ManagedPolicyError::UntrustedLocation(_))
     ));
+    assert!(matches!(
+        SystemPolicyFs.verify_and_read(
+            Path::new(r"C:\Windows\System32\drivers\etc\services\policy.json"),
+            MAX_POLICY_BYTES
+        ),
+        Err(ManagedPolicyError::UnsafeFileType(_))
+    ));
 
     let services = Path::new(r"C:\Windows\System32\drivers\etc\services");
     if services.exists() {
@@ -63,19 +71,47 @@ fn windows_discovery_ancestry_and_acl_hardening() {
         ));
     }
 
+    // Real NTFS directory junction must be opened with FILE_OPEN_REPARSE_POINT and rejected.
+    let junc_target = tmp.path().join("target_dir");
+    std::fs::create_dir_all(&junc_target).expect("create target_dir");
+    let junc_link = tmp.path().join("junc_dir");
+    let mk = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&junc_link)
+        .arg(&junc_target)
+        .output()
+        .expect("run mklink /J");
+    assert!(mk.status.success(), "mklink /J failed: {:?}", mk);
+    let tmp_handle = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS)
+        .open(tmp.path())
+        .expect("open tmp dir");
+    let junc_handle =
+        super::windows::nt_open_relative(&tmp_handle, std::ffi::OsStr::new("junc_dir"), true)
+            .expect("nt_open_relative junction")
+            .expect("junction handle");
+    assert!(matches!(
+        super::windows::verify_dir_handle_security(
+            &junc_handle,
+            super::windows_acl::DIR_WRITE_MASK
+        ),
+        Err(ManagedPolicyError::UnsafeFileType(_))
+    ));
+    let _ = std::fs::remove_dir(&junc_link);
+
     // Read-only ACE covering READ_CONTROL | SYNCHRONIZE | FILE_READ_DATA is accepted.
-    assert!(super::windows::check_write_ace_trust(
+    assert!(super::windows_acl::check_write_ace_trust(
         READ_CONTROL | SYNCHRONIZE | FILE_READ_DATA,
         "S-1-5-32-545",
-        super::windows::DIR_WRITE_MASK
+        super::windows_acl::DIR_WRITE_MASK
     )
     .is_ok());
-    // FILE_DELETE_CHILD on a directory is rejected for untrusted SIDs.
     assert!(matches!(
-        super::windows::check_write_ace_trust(
+        super::windows_acl::check_write_ace_trust(
             FILE_DELETE_CHILD,
             "S-1-5-32-545",
-            super::windows::DIR_WRITE_MASK
+            super::windows_acl::DIR_WRITE_MASK
         ),
         Err(ManagedPolicyError::UntrustedLocation(_))
     ));
@@ -88,96 +124,121 @@ fn windows_discovery_ancestry_and_acl_hardening() {
         Err(ManagedPolicyError::UnsafeFileType(_))
     ));
     assert!(matches!(
-        super::windows::check_owner_sid(None),
+        super::windows_acl::check_owner_sid(None),
         Err(ManagedPolicyError::UntrustedLocation(_))
     ));
     assert!(matches!(
-        super::windows::check_owner_sid(Some("S-1-5-32-545")),
+        super::windows_acl::check_owner_sid(Some("S-1-5-32-545")),
         Err(ManagedPolicyError::UntrustedLocation(_))
     ));
-    assert!(super::windows::check_owner_sid(Some(
+    assert!(super::windows_acl::check_owner_sid(Some(
         "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
     ))
     .is_ok());
-    assert!(super::windows::sid_to_string(std::ptr::null_mut()).is_none());
+    assert!(super::windows_acl::sid_to_string(std::ptr::null_mut()).is_none());
     let mut bogus_sid = [0u8; 8];
-    assert!(super::windows::sid_to_string(bogus_sid.as_mut_ptr().cast()).is_none());
+    assert!(super::windows_acl::sid_to_string(bogus_sid.as_mut_ptr().cast()).is_none());
     assert!(matches!(
-        super::windows::verify_owner_and_dacl(
+        super::windows_acl::verify_owner_and_dacl(
             std::ptr::null_mut(),
-            super::windows::FILE_WRITE_MASK
+            super::windows_acl::FILE_WRITE_MASK
         ),
         Err(ManagedPolicyError::Unreadable(_))
     ));
 
-    // ACE type and size enforcement: deny allowed, undersized/malformed/callback allow rejected.
-    let mut deny_ace = [ACCESS_DENIED_ACE_TYPE as u8, 0, 4, 0];
-    assert!(super::windows::check_ace_ptr(
-        deny_ace.as_mut_ptr().cast(),
-        super::windows::FILE_WRITE_MASK
+    // Real 12-byte SID for Everyone (S-1-1-0): Revision=1, SubAuthCount=1, Auth=1, SubAuth=0.
+    let sid_everyone: [u8; 12] = [1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0];
+    let build_ace = |ace_type: u8, flags: u8, mask: u32, sid: &[u8]| -> Vec<u8> {
+        let size = (8 + sid.len()) as u16;
+        let mut buf = Vec::with_capacity(size as usize);
+        buf.extend_from_slice(&[ace_type, flags]);
+        buf.extend_from_slice(&size.to_le_bytes());
+        buf.extend_from_slice(&mask.to_le_bytes());
+        buf.extend_from_slice(sid);
+        buf
+    };
+
+    // Valid 20-byte ACCESS_DENIED_ACE is accepted; header-only 4-byte deny ACE is rejected.
+    let mut valid_deny = build_ace(
+        ACCESS_DENIED_ACE_TYPE as u8,
+        0,
+        FILE_DELETE_CHILD,
+        &sid_everyone,
+    );
+    assert!(super::windows_acl::check_ace_ptr(
+        valid_deny.as_mut_ptr().cast(),
+        super::windows_acl::FILE_WRITE_MASK
     )
     .is_ok());
+    let mut header_only_deny = [ACCESS_DENIED_ACE_TYPE as u8, 0, 4, 0];
+    assert!(matches!(
+        super::windows_acl::check_ace_ptr(
+            header_only_deny.as_mut_ptr().cast(),
+            super::windows_acl::FILE_WRITE_MASK
+        ),
+        Err(ManagedPolicyError::UntrustedLocation(_))
+    ));
     let mut malformed_hdr = [ACCESS_DENIED_ACE_TYPE as u8, 0, 2, 0];
     assert!(matches!(
-        super::windows::check_ace_ptr(
+        super::windows_acl::check_ace_ptr(
             malformed_hdr.as_mut_ptr().cast(),
-            super::windows::FILE_WRITE_MASK
+            super::windows_acl::FILE_WRITE_MASK
         ),
         Err(ManagedPolicyError::UntrustedLocation(_))
     ));
-    let mut undersized_allow = [ACCESS_ALLOWED_ACE_TYPE as u8, 0, 4, 0];
+
+    // Truncated variable-length SID (claims SubAuthorityCount=2 -> 16 bytes, but buffer only has 12) rejected.
+    let mut truncated_sid_ace = build_ace(
+        ACCESS_ALLOWED_ACE_TYPE as u8,
+        0,
+        FILE_READ_DATA,
+        &[1, 2, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0],
+    );
     assert!(matches!(
-        super::windows::check_ace_ptr(
-            undersized_allow.as_mut_ptr().cast(),
-            super::windows::FILE_WRITE_MASK
+        super::windows_acl::check_ace_ptr(
+            truncated_sid_ace.as_mut_ptr().cast(),
+            super::windows_acl::FILE_WRITE_MASK
         ),
         Err(ManagedPolicyError::UntrustedLocation(_))
     ));
-    let mut callback_allow = [
+
+    // Unsupported callback allow ACE rejected.
+    let mut callback_allow = build_ace(
         ACCESS_ALLOWED_CALLBACK_ACE_TYPE as u8,
         0,
-        12,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-    ];
+        FILE_READ_DATA,
+        &sid_everyone,
+    );
     assert!(matches!(
-        super::windows::check_ace_ptr(
+        super::windows_acl::check_ace_ptr(
             callback_allow.as_mut_ptr().cast(),
-            super::windows::FILE_WRITE_MASK
+            super::windows_acl::FILE_WRITE_MASK
         ),
         Err(ManagedPolicyError::UntrustedLocation(_))
     ));
-    let mut inherit_only_allow = [
+
+    // Inherit-only allow ACE requires a valid bounded SID; malformed SID on inherit-only is rejected.
+    let mut inherit_only_valid = build_ace(
         ACCESS_ALLOWED_ACE_TYPE as u8,
         0x08,
-        12,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-    ];
-    assert!(super::windows::check_ace_ptr(
-        inherit_only_allow.as_mut_ptr().cast(),
-        super::windows::DIR_WRITE_MASK
+        FILE_DELETE_CHILD,
+        &sid_everyone,
+    );
+    assert!(super::windows_acl::check_ace_ptr(
+        inherit_only_valid.as_mut_ptr().cast(),
+        super::windows_acl::DIR_WRITE_MASK
     )
     .is_ok());
-    let mut undersized_inherit_only = [ACCESS_ALLOWED_ACE_TYPE as u8, 0x08, 4, 0];
+    let mut inherit_only_bad_sid = build_ace(
+        ACCESS_ALLOWED_ACE_TYPE as u8,
+        0x08,
+        FILE_READ_DATA,
+        &[9, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0],
+    );
     assert!(matches!(
-        super::windows::check_ace_ptr(
-            undersized_inherit_only.as_mut_ptr().cast(),
-            super::windows::DIR_WRITE_MASK
+        super::windows_acl::check_ace_ptr(
+            inherit_only_bad_sid.as_mut_ptr().cast(),
+            super::windows_acl::DIR_WRITE_MASK
         ),
         Err(ManagedPolicyError::UntrustedLocation(_))
     ));
@@ -192,7 +253,16 @@ fn system_fs_unix_openat_and_schema_expecting_paths() {
         #[cfg(not(target_os = "macos"))]
         const TRUSTED_ETC: &str = "/etc";
 
-        // macOS ACL tag classifier: deny tolerated, allow and unknown rejected.
+        // macOS ACL iteration and tag classifiers: fail closed on errors and allow entries.
+        assert_eq!(super::unix::classify_macos_acl_step(0, 0, "dir"), Ok(true));
+        assert_eq!(
+            super::unix::classify_macos_acl_step(-1, 0, "dir"),
+            Ok(false)
+        );
+        assert!(matches!(
+            super::unix::classify_macos_acl_step(-1, libc::EINVAL, "dir"),
+            Err(ManagedPolicyError::UntrustedLocation(_))
+        ));
         assert!(
             super::unix::check_macos_acl_tag(super::unix::MACOS_ACL_EXTENDED_DENY, "dir").is_ok()
         );
@@ -206,10 +276,19 @@ fn system_fs_unix_openat_and_schema_expecting_paths() {
         ));
 
         #[cfg(target_os = "macos")]
-        assert!(matches!(
-            SystemPolicyFs.verify_and_read(Path::new("/etc/hosts"), MAX_POLICY_BYTES),
-            Err(ManagedPolicyError::UnsafeFileType(_))
-        ));
+        {
+            assert!(matches!(
+                SystemPolicyFs.verify_and_read(Path::new("/etc/hosts"), MAX_POLICY_BYTES),
+                Err(ManagedPolicyError::UnsafeFileType(_))
+            ));
+            assert_eq!(
+                SystemPolicyFs.verify_and_read(
+                    Path::new("/Library/Application Support/ReformedAgent/nonexistent-policy.json"),
+                    MAX_POLICY_BYTES
+                ),
+                Ok(None)
+            );
+        }
 
         assert!(matches!(
             SystemPolicyFs.verify_and_read(Path::new("/"), MAX_POLICY_BYTES),

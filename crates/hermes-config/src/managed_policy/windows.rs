@@ -1,70 +1,80 @@
-//! Windows handle-bound managed policy trust verification using `windows-sys`.
+//! Windows handle-relative (`NtCreateFile`) managed policy trust verification.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::{File, OpenOptions};
-use std::io::{ErrorKind, Read};
-use std::os::windows::ffi::OsStringExt;
+use std::io::Read;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-use std::os::windows::io::AsRawHandle;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Component, Path, PathBuf};
 use std::ptr::null_mut;
 
 use windows_sys::core::PWSTR;
-use windows_sys::Win32::Foundation::{
-    LocalFree, ERROR_SUCCESS, GENERIC_ALL, GENERIC_WRITE, HANDLE,
-};
-use windows_sys::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, GetSecurityInfo, SE_FILE_OBJECT,
-};
-use windows_sys::Win32::Security::{
-    AclSizeInformation, GetAce, GetAclInformation, ACCESS_ALLOWED_ACE, ACE_HEADER, ACL,
-    ACL_SIZE_INFORMATION, DACL_SECURITY_INFORMATION, INHERIT_ONLY_ACE, OWNER_SECURITY_INFORMATION,
-    PSECURITY_DESCRIPTOR, PSID,
-};
+use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::Storage::FileSystem::{
-    GetFinalPathNameByHandleW, GetVolumeInformationByHandleW, DELETE, FILE_APPEND_DATA,
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_DELETE_CHILD, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_NAME_NORMALIZED, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA,
-    FILE_WRITE_EA, WRITE_DAC, WRITE_OWNER,
+    GetFileInformationByHandle, GetVolumeInformationByHandleW, BY_HANDLE_FILE_INFORMATION,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FILE_TRAVERSE, READ_CONTROL, SYNCHRONIZE,
 };
 use windows_sys::Win32::System::Com::CoTaskMemFree;
-use windows_sys::Win32::System::SystemServices::{
-    ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE, ACCESS_DENIED_CALLBACK_ACE_TYPE,
-    ACCESS_DENIED_CALLBACK_OBJECT_ACE_TYPE, ACCESS_DENIED_OBJECT_ACE_TYPE, FILE_PERSISTENT_ACLS,
-};
+use windows_sys::Win32::System::SystemServices::FILE_PERSISTENT_ACLS;
 use windows_sys::Win32::UI::Shell::{FOLDERID_ProgramData, SHGetKnownFolderPath};
 
 use super::schema::ManagedPolicyError;
+use super::windows_acl::{
+    verify_owner_and_dacl, DIR_WRITE_MASK, FILE_WRITE_MASK, PROGRAM_DATA_MASK, ROOT_SHARED_MASK,
+};
 
-/// Trusted Windows machine-policy owner/writer SIDs: SYSTEM, Built-in Administrators,
-/// and TrustedInstaller (built-in OS owner of `C:\`, `C:\Windows`, `System32`).
-const TRUSTED_SIDS: [&str; 3] = [
-    "S-1-5-18",
-    "S-1-5-32-544",
-    "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464",
-];
+const OBJ_CASE_INSENSITIVE: u32 = 0x0000_0040;
+const FILE_OPEN: u32 = 0x0000_0001;
+const FILE_DIRECTORY_FILE: u32 = 0x0000_0001;
+const FILE_SYNCHRONOUS_IO_NONALERT: u32 = 0x0000_0020;
+const FILE_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 
-/// File/ACL mutation bits (deliberately excludes `FILE_GENERIC_WRITE`, which
-/// includes `READ_CONTROL` and `SYNCHRONIZE` and would false-positive on read-only ACEs).
-pub(super) const FILE_WRITE_MASK: u32 = FILE_WRITE_DATA
-    | FILE_APPEND_DATA
-    | FILE_WRITE_EA
-    | FILE_WRITE_ATTRIBUTES
-    | DELETE
-    | WRITE_DAC
-    | WRITE_OWNER
-    | GENERIC_WRITE
-    | GENERIC_ALL;
+const STATUS_OBJECT_NAME_NOT_FOUND: i32 = 0xC000_0034_u32 as i32;
+const STATUS_OBJECT_PATH_NOT_FOUND: i32 = 0xC000_003A_u32 as i32;
+const STATUS_NOT_A_DIRECTORY: i32 = 0xC000_0103_u32 as i32;
 
-/// Directory mutation bits for the leaf's immediate parent directory: file mutation bits
-/// plus `FILE_DELETE_CHILD`.
-pub(super) const DIR_WRITE_MASK: u32 = FILE_WRITE_MASK | FILE_DELETE_CHILD;
+#[repr(C)]
+struct UnicodeString {
+    length: u16,
+    maximum_length: u16,
+    buffer: *mut u16,
+}
 
-/// Tamper/deletion bits forbidden on non-immediate system ancestor directories
-/// (e.g. `C:\` and `C:\ProgramData`, where Windows grants standard users non-destructive
-/// folder-creation rights while preventing deletion or replacement of existing admin directories).
-pub(super) const ANCESTOR_TAMPER_MASK: u32 =
-    DELETE | FILE_DELETE_CHILD | WRITE_DAC | WRITE_OWNER | GENERIC_WRITE | GENERIC_ALL;
+#[repr(C)]
+struct ObjectAttributes {
+    length: u32,
+    root_directory: HANDLE,
+    object_name: *mut UnicodeString,
+    attributes: u32,
+    security_descriptor: *mut core::ffi::c_void,
+    security_quality_of_service: *mut core::ffi::c_void,
+}
+
+#[repr(C)]
+struct IoStatusBlock {
+    status_or_ptr: usize,
+    information: usize,
+}
+
+#[link(name = "ntdll")]
+unsafe extern "system" {
+    fn NtCreateFile(
+        file_handle: *mut HANDLE,
+        desired_access: u32,
+        object_attributes: *mut ObjectAttributes,
+        io_status_block: *mut IoStatusBlock,
+        allocation_size: *mut i64,
+        file_attributes: u32,
+        share_access: u32,
+        create_disposition: u32,
+        create_options: u32,
+        ea_buffer: *mut core::ffi::c_void,
+        ea_length: u32,
+    ) -> i32;
+}
 
 /// Resolves the authoritative machine `ProgramData` directory via the Windows
 /// Known Folder API (`SHGetKnownFolderPath`), ignoring process environment variables.
@@ -127,79 +137,52 @@ pub(super) fn check_dir_non_reparse(attrs: u32, is_dir: bool) -> Result<(), Mana
     Ok(())
 }
 
-pub(super) fn check_owner_sid(owner_sid: Option<&str>) -> Result<(), ManagedPolicyError> {
-    let sid = owner_sid.ok_or_else(|| {
-        ManagedPolicyError::UntrustedLocation("unable to resolve owner SID".into())
-    })?;
-    if !TRUSTED_SIDS.contains(&sid) {
-        return Err(ManagedPolicyError::UntrustedLocation(format!(
-            "owner SID {sid} is not SYSTEM or Built-in Administrators"
-        )));
-    }
-    Ok(())
-}
-
-pub(super) fn check_write_ace_trust(
-    mask: u32,
-    sid: &str,
-    write_mask: u32,
-) -> Result<(), ManagedPolicyError> {
-    if (mask & write_mask) != 0 && !TRUSTED_SIDS.contains(&sid) {
-        return Err(ManagedPolicyError::UntrustedLocation(format!(
-            "DACL grants write access to untrusted SID {sid}"
-        )));
-    }
-    Ok(())
-}
-
-/// Verifies every ancestor directory handle (root down to parent) for non-reparse
-/// directory status, persistent ACLs, trusted owner and non-writable DACL
-/// (including `FILE_DELETE_CHILD`), then opens `path` without following reparse
-/// points, binds its final handle path to the verified parent handle, verifies
-/// file handle security, and reads up to `max_bytes`.
-///
-/// Returns `Ok(None)` only when every existing ancestor above the missing path
-/// component has been verified trusted.
+/// Traverses every ancestor directory of `path` using handle-relative `NtCreateFile`
+/// (`RootDirectory = parent_handle`, `FILE_OPEN_REPARSE_POINT`), verifying each opened
+/// handle for non-reparse directory status, persistent ACLs, trusted owner and
+/// non-writable DACL before stepping to the next component. Opens the leaf relative
+/// to its verified parent handle and reads bounded to `max_bytes`.
 pub(super) fn verify_and_read_windows(
     path: &Path,
     max_bytes: u64,
 ) -> Result<Option<Vec<u8>>, ManagedPolicyError> {
-    let (ancestors, leaf) = split_windows_ancestors(path)?;
-    let mut held_dirs: Vec<File> = Vec::with_capacity(ancestors.len());
+    let (root_path, parent_segs, leaf) = split_windows_segments(path)?;
+    let program_data_id = resolve_program_data_dir()
+        .ok()
+        .and_then(|p| open_dir_for_identity(&p));
 
-    for (idx, dir_path) in ancestors.iter().enumerate() {
-        let dir = match OpenOptions::new()
-            .read(true)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(dir_path)
-        {
-            Ok(d) => d,
-            Err(e) if e.kind() == ErrorKind::NotFound && !held_dirs.is_empty() => return Ok(None),
-            Err(e) => return Err(ManagedPolicyError::Unreadable(e.to_string())),
+    let mut cur_dir = OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(&root_path)
+        .map_err(|e| ManagedPolicyError::Unreadable(e.to_string()))?;
+    verify_dir_handle_security(&cur_dir, ROOT_SHARED_MASK)?;
+
+    for seg in &parent_segs {
+        let Some(next_dir) = nt_open_relative(&cur_dir, seg, true)? else {
+            return Ok(None);
         };
-        let write_mask = if idx + 1 == ancestors.len() {
-            DIR_WRITE_MASK
+        let is_program_data =
+            program_data_id.is_some_and(|pd_id| handle_file_identity(&next_dir) == Some(pd_id));
+        let mask = if is_program_data {
+            PROGRAM_DATA_MASK
         } else {
-            ANCESTOR_TAMPER_MASK
+            DIR_WRITE_MASK
         };
-        verify_dir_handle_security(&dir, write_mask)?;
-        held_dirs.push(dir);
+        verify_dir_handle_security(&next_dir, mask)?;
+        cur_dir = next_dir;
     }
 
-    let parent_handle = held_dirs.last().ok_or_else(|| {
-        ManagedPolicyError::UntrustedLocation("managed policy path has no parent directory".into())
-    })?;
-
-    let file = match OpenOptions::new()
-        .read(true)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)
-    {
-        Ok(f) => f,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(ManagedPolicyError::Unreadable(e.to_string())),
+    let Some(file) = nt_open_relative(&cur_dir, &leaf, false)? else {
+        return Ok(None);
     };
-    verify_file_handle_security(&file, parent_handle, &leaf)?;
+    let meta = file
+        .metadata()
+        .map_err(|e| ManagedPolicyError::Unreadable(e.to_string()))?;
+    check_regular_non_reparse(meta.file_attributes(), meta.file_type().is_file())?;
+    let handle = file.as_raw_handle() as HANDLE;
+    verify_volume_acls(handle)?;
+    verify_owner_and_dacl(handle, FILE_WRITE_MASK)?;
 
     let mut buf = Vec::new();
     file.take(max_bytes.saturating_add(1))
@@ -214,7 +197,9 @@ pub(super) fn verify_and_read_windows(
     Ok(Some(buf))
 }
 
-fn split_windows_ancestors(path: &Path) -> Result<(Vec<PathBuf>, OsString), ManagedPolicyError> {
+fn split_windows_segments(
+    path: &Path,
+) -> Result<(PathBuf, Vec<OsString>, OsString), ManagedPolicyError> {
     require_trusted(path.is_absolute(), "managed policy path must be absolute")?;
     let mut root = PathBuf::new();
     let mut normals: Vec<OsString> = Vec::new();
@@ -230,19 +215,124 @@ fn split_windows_ancestors(path: &Path) -> Result<(Vec<PathBuf>, OsString), Mana
             }
         }
     }
-    let Some((leaf, parent_segs)) = normals.split_last() else {
+    let Some((leaf, parents)) = normals.split_last() else {
         return Err(ManagedPolicyError::UntrustedLocation(
             "managed policy path has no filename".into(),
         ));
     };
-    let mut ancestors = Vec::with_capacity(parent_segs.len() + 1);
-    let mut cursor = root;
-    ancestors.push(cursor.clone());
-    for seg in parent_segs {
-        cursor.push(seg);
-        ancestors.push(cursor.clone());
+    Ok((root, parents.to_vec(), leaf.clone()))
+}
+
+pub(super) fn nt_open_relative(
+    parent: &File,
+    segment: &OsStr,
+    is_dir: bool,
+) -> Result<Option<File>, ManagedPolicyError> {
+    let mut wide: Vec<u16> = segment.encode_wide().collect();
+    if wide.is_empty() || wide.contains(&0) {
+        return Err(ManagedPolicyError::Unreadable(
+            "invalid path segment for handle-relative open".into(),
+        ));
     }
-    Ok((ancestors, leaf.clone()))
+    let byte_len = u16::try_from(wide.len().saturating_mul(2)).map_err(|_| {
+        ManagedPolicyError::Unreadable("path segment exceeds UNICODE_STRING".into())
+    })?;
+    let mut uname = UnicodeString {
+        length: byte_len,
+        maximum_length: byte_len,
+        buffer: wide.as_mut_ptr(),
+    };
+    let mut oa = ObjectAttributes {
+        length: size_of::<ObjectAttributes>() as u32,
+        root_directory: parent.as_raw_handle() as HANDLE,
+        object_name: &mut uname,
+        attributes: OBJ_CASE_INSENSITIVE,
+        security_descriptor: null_mut(),
+        security_quality_of_service: null_mut(),
+    };
+    let mut iosb = IoStatusBlock {
+        status_or_ptr: 0,
+        information: 0,
+    };
+    let desired_access = if is_dir {
+        FILE_READ_ATTRIBUTES | FILE_TRAVERSE | READ_CONTROL | SYNCHRONIZE
+    } else {
+        FILE_READ_DATA | FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE
+    };
+    let options = if is_dir {
+        FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT
+    } else {
+        FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT
+    };
+    let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    let mut out_handle: HANDLE = null_mut();
+    // SAFETY: `oa` points to valid `uname` backed by `wide` and an open `parent` handle.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let status = unsafe {
+        NtCreateFile(
+            &mut out_handle,
+            desired_access,
+            &mut oa,
+            &mut iosb,
+            null_mut(),
+            0,
+            share,
+            FILE_OPEN,
+            options,
+            null_mut(),
+            0,
+        )
+    };
+    if status == STATUS_OBJECT_NAME_NOT_FOUND || status == STATUS_OBJECT_PATH_NOT_FOUND {
+        return Ok(None);
+    }
+    if status == STATUS_NOT_A_DIRECTORY {
+        return Err(ManagedPolicyError::UnsafeFileType(
+            "managed policy ancestor is not a directory".into(),
+        ));
+    }
+    if status < 0 || out_handle.is_null() {
+        return Err(ManagedPolicyError::Unreadable(format!(
+            "NtCreateFile failed (NTSTATUS=0x{:08x})",
+            status as u32
+        )));
+    }
+    // SAFETY: `NtCreateFile` returned success (`status >= 0`) with a valid owned handle.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let owned = unsafe { OwnedHandle::from_raw_handle(out_handle.cast()) };
+    Ok(Some(File::from(owned)))
+}
+
+fn handle_file_identity(file: &File) -> Option<(u32, u32, u32)> {
+    let mut info = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
+    // SAFETY: `file` is an open handle and `info` is writable output storage.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let ok =
+        unsafe { GetFileInformationByHandle(file.as_raw_handle() as HANDLE, info.as_mut_ptr()) };
+    if ok == 0 {
+        return None;
+    }
+    // SAFETY: `GetFileInformationByHandle` succeeded and initialized `info`.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let info = unsafe { info.assume_init() };
+    Some((
+        info.dwVolumeSerialNumber,
+        info.nFileIndexHigh,
+        info.nFileIndexLow,
+    ))
+}
+
+fn open_dir_for_identity(path: &Path) -> Option<(u32, u32, u32)> {
+    let f = OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .ok()?;
+    let meta = f.metadata().ok()?;
+    if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 || !meta.file_type().is_dir() {
+        return None;
+    }
+    handle_file_identity(&f)
 }
 
 fn verify_volume_acls(handle: HANDLE) -> Result<(), ManagedPolicyError> {
@@ -265,7 +355,10 @@ fn verify_volume_acls(handle: HANDLE) -> Result<(), ManagedPolicyError> {
     require_trusted(has_acls, "volume lacks persistent ACLs")
 }
 
-fn verify_dir_handle_security(dir: &File, write_mask: u32) -> Result<(), ManagedPolicyError> {
+pub(super) fn verify_dir_handle_security(
+    dir: &File,
+    write_mask: u32,
+) -> Result<(), ManagedPolicyError> {
     let meta = dir
         .metadata()
         .map_err(|e| ManagedPolicyError::Unreadable(e.to_string()))?;
@@ -273,197 +366,4 @@ fn verify_dir_handle_security(dir: &File, write_mask: u32) -> Result<(), Managed
     let handle = dir.as_raw_handle() as HANDLE;
     verify_volume_acls(handle)?;
     verify_owner_and_dacl(handle, write_mask)
-}
-
-fn verify_file_handle_security(
-    file: &File,
-    parent: &File,
-    expected_leaf: &OsString,
-) -> Result<(), ManagedPolicyError> {
-    let meta = file
-        .metadata()
-        .map_err(|e| ManagedPolicyError::Unreadable(e.to_string()))?;
-    check_regular_non_reparse(meta.file_attributes(), meta.file_type().is_file())?;
-    let file_final = final_handle_path(file.as_raw_handle() as HANDLE)?;
-    let parent_final = final_handle_path(parent.as_raw_handle() as HANDLE)?;
-    let expected = parent_final.join(expected_leaf);
-    let matches_parent = file_final
-        .to_string_lossy()
-        .eq_ignore_ascii_case(&expected.to_string_lossy());
-    require_trusted(
-        matches_parent,
-        "opened policy handle does not reside inside verified parent directory",
-    )?;
-    let handle = file.as_raw_handle() as HANDLE;
-    verify_volume_acls(handle)?;
-    verify_owner_and_dacl(handle, FILE_WRITE_MASK)
-}
-
-fn final_handle_path(handle: HANDLE) -> Result<PathBuf, ManagedPolicyError> {
-    // SAFETY: `handle` is open; zero-length call returns required UTF-16 buffer length.
-    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let needed = unsafe { GetFinalPathNameByHandleW(handle, null_mut(), 0, FILE_NAME_NORMALIZED) };
-    if needed == 0 {
-        return Err(ManagedPolicyError::Unreadable(
-            std::io::Error::last_os_error().to_string(),
-        ));
-    }
-    let mut buf = vec![0u16; needed as usize];
-    // SAFETY: `buf` has length `needed` elements.
-    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let written = unsafe {
-        GetFinalPathNameByHandleW(handle, buf.as_mut_ptr(), needed, FILE_NAME_NORMALIZED)
-    };
-    if written == 0 || written >= needed {
-        return Err(ManagedPolicyError::Unreadable(
-            "GetFinalPathNameByHandleW failed".into(),
-        ));
-    }
-    Ok(PathBuf::from(OsString::from_wide(&buf[..written as usize])))
-}
-
-pub(super) fn sid_to_string(sid: PSID) -> Option<String> {
-    if sid.is_null() {
-        return None;
-    }
-    let mut wide: PWSTR = null_mut();
-    // SAFETY: `sid` is a valid SID pointer owned by the security descriptor; `wide` is freed below.
-    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let ok = unsafe { ConvertSidToStringSidW(sid, &mut wide) };
-    if ok == 0 || wide.is_null() {
-        return None;
-    }
-    let mut len = 0usize;
-    // SAFETY: `ConvertSidToStringSidW` returns a NUL-terminated UTF-16 string.
-    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    unsafe {
-        while *wide.add(len) != 0 {
-            len += 1;
-        }
-        let out = String::from_utf16_lossy(std::slice::from_raw_parts(wide, len));
-        LocalFree(wide as _);
-        Some(out)
-    }
-}
-
-pub(super) fn verify_owner_and_dacl(
-    handle: HANDLE,
-    write_mask: u32,
-) -> Result<(), ManagedPolicyError> {
-    let mut owner: PSID = null_mut();
-    let mut dacl: *mut ACL = null_mut();
-    let mut sd: PSECURITY_DESCRIPTOR = null_mut();
-    // SAFETY: `handle` is an open handle; `sd` is freed with `LocalFree` before return.
-    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let status = unsafe {
-        GetSecurityInfo(
-            handle,
-            SE_FILE_OBJECT,
-            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
-            &mut owner,
-            null_mut(),
-            &mut dacl,
-            null_mut(),
-            &mut sd,
-        )
-    };
-    if status != ERROR_SUCCESS {
-        return Err(ManagedPolicyError::Unreadable(format!(
-            "GetSecurityInfo failed with code {status}"
-        )));
-    }
-    let result = check_owner_and_aces(owner, dacl, write_mask);
-    // SAFETY: `sd` was allocated by `GetSecurityInfo`.
-    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    unsafe { LocalFree(sd) };
-    result
-}
-
-fn check_owner_and_aces(
-    owner: PSID,
-    dacl: *mut ACL,
-    write_mask: u32,
-) -> Result<(), ManagedPolicyError> {
-    let owner_sid = sid_to_string(owner);
-    check_owner_sid(owner_sid.as_deref())?;
-    require_trusted(!dacl.is_null(), "object has a null DACL")?;
-    let mut info = ACL_SIZE_INFORMATION::default();
-    // SAFETY: `dacl` is a valid non-null ACL pointer from `GetSecurityInfo`.
-    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let ok = unsafe {
-        GetAclInformation(
-            dacl,
-            (&mut info as *mut ACL_SIZE_INFORMATION).cast(),
-            size_of::<ACL_SIZE_INFORMATION>() as u32,
-            AclSizeInformation,
-        )
-    };
-    require_trusted(ok != 0, "unable to inspect DACL")?;
-    for idx in 0..info.AceCount {
-        check_ace_entry(dacl, idx, write_mask)?;
-    }
-    Ok(())
-}
-
-fn check_ace_entry(dacl: *mut ACL, idx: u32, write_mask: u32) -> Result<(), ManagedPolicyError> {
-    let mut ace_slot = std::mem::MaybeUninit::<*mut core::ffi::c_void>::uninit();
-    // SAFETY: `idx < info.AceCount` within `dacl`; `GetAce` initializes `ace_slot` on non-zero return.
-    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let got_ace = unsafe { GetAce(dacl, idx, ace_slot.as_mut_ptr()) } != 0;
-    require_trusted(got_ace, "failed to inspect DACL ACE")?;
-    // SAFETY: `GetAce` succeeded and initialized `ace_slot`.
-    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let ace_ptr = unsafe { ace_slot.assume_init() };
-    require_trusted(!ace_ptr.is_null(), "failed to inspect DACL ACE")?;
-    check_ace_ptr(ace_ptr, write_mask)
-}
-
-pub(super) fn check_ace_ptr(
-    ace_ptr: *mut core::ffi::c_void,
-    write_mask: u32,
-) -> Result<(), ManagedPolicyError> {
-    // SAFETY: `ace_ptr` points to a valid `ACE_HEADER`.
-    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let header = unsafe { std::ptr::read_unaligned(ace_ptr.cast::<ACE_HEADER>()) };
-    if usize::from(header.AceSize) < size_of::<ACE_HEADER>() {
-        return Err(ManagedPolicyError::UntrustedLocation(
-            "malformed DACL ACE header".into(),
-        ));
-    }
-    match u32::from(header.AceType) {
-        ACCESS_ALLOWED_ACE_TYPE => {
-            if usize::from(header.AceSize) < size_of::<ACCESS_ALLOWED_ACE>() {
-                return Err(ManagedPolicyError::UntrustedLocation(
-                    "undersized ACCESS_ALLOWED_ACE in DACL".into(),
-                ));
-            }
-            if (header.AceFlags & INHERIT_ONLY_ACE as u8) != 0 {
-                return Ok(());
-            }
-            // SAFETY: `ACCESS_ALLOWED_ACE_TYPE` and `AceSize` guarantee `ACCESS_ALLOWED_ACE` layout.
-            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-            let allow = unsafe { std::ptr::read_unaligned(ace_ptr.cast::<ACCESS_ALLOWED_ACE>()) };
-            // SAFETY: `SidStart` lies within `ACCESS_ALLOWED_ACE` inside `dacl`.
-            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-            let trustee = unsafe {
-                ace_ptr
-                    .cast::<u8>()
-                    .add(std::mem::offset_of!(ACCESS_ALLOWED_ACE, SidStart))
-                    .cast::<core::ffi::c_void>()
-            };
-            let sid = sid_to_string(trustee).ok_or_else(|| {
-                ManagedPolicyError::UntrustedLocation(
-                    "unresolvable trustee SID in ACCESS_ALLOWED_ACE".into(),
-                )
-            })?;
-            check_write_ace_trust(allow.Mask, &sid, write_mask)
-        }
-        ACCESS_DENIED_ACE_TYPE
-        | ACCESS_DENIED_OBJECT_ACE_TYPE
-        | ACCESS_DENIED_CALLBACK_ACE_TYPE
-        | ACCESS_DENIED_CALLBACK_OBJECT_ACE_TYPE => Ok(()),
-        other => Err(ManagedPolicyError::UntrustedLocation(format!(
-            "unsupported DACL ACE type {other}"
-        ))),
-    }
 }

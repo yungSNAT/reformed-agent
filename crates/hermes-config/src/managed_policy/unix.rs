@@ -17,6 +17,26 @@ pub(super) const MACOS_ACL_EXTENDED_ALLOW: u32 = 1;
 #[cfg(any(target_os = "macos", test))]
 pub(super) const MACOS_ACL_EXTENDED_DENY: u32 = 2;
 
+/// Classifies a macOS `acl_get_entry` return code and `errno` fail-closed:
+/// `Ok(true)` means an entry is available, `Ok(false)` means normal exhaustion
+/// (`rc == -1 && errno == 0`), and any other outcome is treated as an error.
+#[cfg(any(target_os = "macos", test))]
+pub(super) fn classify_macos_acl_step(
+    rc: i32,
+    errno: i32,
+    label: &str,
+) -> Result<bool, ManagedPolicyError> {
+    if rc == 0 {
+        return Ok(true);
+    }
+    if rc == -1 && errno == 0 {
+        return Ok(false);
+    }
+    Err(ManagedPolicyError::UntrustedLocation(format!(
+        "failed to iterate macOS extended ACL entries on {label} (rc={rc}, errno={errno})"
+    )))
+}
+
 /// Classifies a macOS extended ACL entry tag fail-closed: only explicit deny
 /// entries are tolerated; allow or unknown tags are rejected.
 #[cfg(any(target_os = "macos", test))]
@@ -221,11 +241,21 @@ fn check_platform_acl_fd(fd: libc::c_int, label: &str) -> Result<(), ManagedPoli
     let mut next_id = ACL_FIRST_ENTRY;
     let mut verdict = Ok(());
     loop {
-        // SAFETY: `acl` is a valid non-null ACL returned by `acl_get_fd_np`.
+        // SAFETY: `acl` is a valid non-null ACL returned by `acl_get_fd_np`; reset errno to
+        // distinguish normal exhaustion (`rc == -1, errno == 0`) from inspection errors.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        let rc = unsafe { acl_get_entry(acl, next_id, &mut entry) };
-        if rc != 0 {
-            break;
+        let rc = unsafe {
+            *libc::__error() = 0;
+            acl_get_entry(acl, next_id, &mut entry)
+        };
+        let code = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+        match classify_macos_acl_step(rc, code, label) {
+            Ok(true) => {}
+            Ok(false) => break,
+            Err(e) => {
+                verdict = Err(e);
+                break;
+            }
         }
         next_id = ACL_NEXT_ENTRY;
         let mut tag: u32 = 0;
