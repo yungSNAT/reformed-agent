@@ -179,12 +179,14 @@ fn walk_error_and_race_paths_refuse_or_skip_cleanly() {
     assert!(windows::narrow_within_with(
         &folder,
         dir.path(),
-        &user,
-        (&ours_file, &ours_dir),
         1,
-        windows::WALK,
         &mut left,
-        &|_, _, _| Err(io::Error::other("io")),
+        &windows::NarrowContext {
+            user: &user,
+            ours: (&ours_file, &ours_dir),
+            walk: windows::WALK,
+            open_entry: &|_, _, _| Err(io::Error::other("io")),
+        },
     )
     .is_err());
 
@@ -194,12 +196,14 @@ fn walk_error_and_race_paths_refuse_or_skip_cleanly() {
     assert!(windows::narrow_within_with(
         &folder,
         dir.path(),
-        &user,
-        (&ours_file, &ours_dir),
         1,
-        windows::WALK,
         &mut left,
-        &|_, _, access| windows::open(&b_path, access),
+        &windows::NarrowContext {
+            user: &user,
+            ours: (&ours_file, &ours_dir),
+            walk: windows::WALK,
+            open_entry: &|_, _, access| windows::open(&b_path, access),
+        },
     )
     .is_err());
 
@@ -212,14 +216,16 @@ fn walk_error_and_race_paths_refuse_or_skip_cleanly() {
     windows::narrow_within_with(
         &v_folder,
         vanish_dir.path(),
-        &user,
-        (&ours_file, &ours_dir),
         1,
-        windows::WALK,
         &mut left,
-        &|d, id, access| {
-            let _ = std::fs::remove_file(&doomed);
-            windows::open_by_id(d, id, access)
+        &windows::NarrowContext {
+            user: &user,
+            ours: (&ours_file, &ours_dir),
+            walk: windows::WALK,
+            open_entry: &|d, id, access| {
+                let _ = std::fs::remove_file(&doomed);
+                windows::open_by_id(d, id, access)
+            },
         },
     )
     .unwrap();

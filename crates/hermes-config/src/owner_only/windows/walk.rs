@@ -334,6 +334,13 @@ pub(in crate::owner_only) fn count_with(
     Ok(())
 }
 
+pub(in crate::owner_only) struct NarrowContext<'a> {
+    pub(in crate::owner_only) user: &'a str,
+    pub(in crate::owner_only) ours: (&'a Descriptor, &'a Descriptor),
+    pub(in crate::owner_only) walk: Walk,
+    pub(in crate::owner_only) open_entry: &'a dyn Fn(&File, i64, u32) -> io::Result<File>,
+}
+
 /// Narrows what the folder `dir` is open on holds, deepest first, each
 /// entry opened by its id through `dir`; `shown` names `dir` in errors
 /// and `depth` is how deep its entries lie below the walk's start.
@@ -346,29 +353,31 @@ fn narrow_within(
     walk: Walk,
     left: &mut usize,
 ) -> io::Result<()> {
-    narrow_within_with(dir, shown, user, ours, depth, walk, left, &open_by_id)
+    let ctx = NarrowContext {
+        user,
+        ours,
+        walk,
+        open_entry: &open_by_id,
+    };
+    narrow_within_with(dir, shown, depth, left, &ctx)
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(in crate::owner_only) fn narrow_within_with(
     dir: &File,
     shown: &Path,
-    user: &str,
-    ours: (&Descriptor, &Descriptor),
     depth: usize,
-    walk: Walk,
     left: &mut usize,
-    open_entry: &impl Fn(&File, i64, u32) -> io::Result<File>,
+    ctx: &NarrowContext<'_>,
 ) -> io::Result<()> {
     for entry in list(dir, *left).map_err(|err| at(shown, err))? {
         // Every entry listed is counted, as `count` counts it, so a listing
         // cut short at the bound always ends in an error.
-        take_one(shown, entry.folder, depth, walk, left)?;
+        take_one(shown, entry.folder, depth, ctx.walk, left)?;
         let path = shown.join(&entry.name);
-        let opened = match open_entry(dir, entry.id, READ_CONTROL | FILE_READ_ATTRIBUTES) {
+        let opened = match (ctx.open_entry)(dir, entry.id, READ_CONTROL | FILE_READ_ATTRIBUTES) {
             Ok(opened) => opened,
             Err(err)
-                if vanished(dir, entry.id, &err, walk.entries).map_err(|e| at(shown, e))? =>
+                if vanished(dir, entry.id, &err, ctx.walk.entries).map_err(|e| at(shown, e))? =>
             {
                 continue
             }
@@ -399,22 +408,17 @@ pub(in crate::owner_only) fn narrow_within_with(
             ));
         }
         let list_too = if folder { FILE_LIST_DIRECTORY } else { 0 };
-        let narrowing = Narrowing::start(&path, &opened, user, |access| {
-            open_entry(dir, entry.id, access | list_too)
+        let narrowing = Narrowing::start(&path, &opened, ctx.user, |access| {
+            (ctx.open_entry)(dir, entry.id, access | list_too)
         })?;
         if folder {
-            narrow_within_with(
-                &narrowing.file,
-                &path,
-                user,
-                ours,
-                depth + 1,
-                walk,
-                left,
-                open_entry,
-            )?;
+            narrow_within_with(&narrowing.file, &path, depth + 1, left, ctx)?;
         }
-        narrowing.finish(if meta.is_dir() { ours.1 } else { ours.0 })?;
+        narrowing.finish(if meta.is_dir() {
+            ctx.ours.1
+        } else {
+            ctx.ours.0
+        })?;
     }
     Ok(())
 }

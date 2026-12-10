@@ -460,7 +460,9 @@ mod windows {
 
     mod walk;
     #[cfg(test)]
-    pub(super) use walk::{count_with, list, narrow_within_with, open_by_id, records, vanished};
+    pub(super) use walk::{
+        count_with, list, narrow_within_with, open_by_id, records, vanished, NarrowContext,
+    };
     pub(super) use walk::{narrow_held, Narrowing};
 
     pub(super) fn dir_as(dir: &Path, user: &str, walk: Walk) -> io::Result<()> {
