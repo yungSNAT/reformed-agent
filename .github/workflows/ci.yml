@@ -662,10 +662,29 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Native tests with line coverage
         id: windows_coverage
-        run: >-
-          cargo llvm-cov --locked --no-fail-fast --remap-path-prefix --lcov --output-path coverage-rust-windows.lcov
-          -p hermes-config -p hermes-core -p hermes-environments -p hermes-mcp -p hermes-parity-tools -p hermes-py
-          -p reformed-desktop
+        shell: pwsh
+        run: |
+          cargo llvm-cov --locked --no-fail-fast --no-report `
+            -p hermes-config -p hermes-core -p hermes-environments -p hermes-mcp -p hermes-parity-tools -p hermes-py `
+            -p reformed-desktop
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $profdata = Get-ChildItem (Join-Path (rustc --print sysroot) "lib\rustlib") -Recurse -Filter "llvm-profdata.exe" -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
+          if ($profdata -and (Test-Path "target\llvm-cov-target")) {
+            foreach ($raw in Get-ChildItem "target\llvm-cov-target" -Filter "*.profraw" -File) {
+              if ($raw.Length -eq 0) {
+                Write-Warning "Dropping empty LLVM raw profile $($raw.Name)"
+                Remove-Item -Force $raw.FullName
+                continue
+              }
+              & $profdata show $raw.FullName 2>&1 | Out-Null
+              if ($LASTEXITCODE -ne 0) {
+                Write-Warning "Dropping corrupt LLVM raw profile $($raw.Name) ($($raw.Length) bytes)"
+                Remove-Item -Force $raw.FullName
+              }
+            }
+          }
+          cargo llvm-cov report --remap-path-prefix --lcov --output-path coverage-rust-windows.lcov
+          exit $LASTEXITCODE
       - name: Native documentation tests
         if: ${{ !cancelled() && (steps.windows_coverage.outcome == 'success' || steps.windows_coverage.outcome == 'failure') }}
         run: >-

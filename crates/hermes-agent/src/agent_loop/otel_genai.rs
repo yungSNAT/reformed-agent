@@ -229,6 +229,21 @@ mod tests {
     impl<S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>>
         tracing_subscriber::Layer<S> for Capture
     {
+        fn register_callsite(
+            &self,
+            _metadata: &'static tracing::Metadata<'static>,
+        ) -> tracing::subscriber::Interest {
+            tracing::subscriber::Interest::always()
+        }
+
+        fn enabled(
+            &self,
+            _metadata: &tracing::Metadata<'_>,
+            _ctx: tracing_subscriber::layer::Context<'_, S>,
+        ) -> bool {
+            true
+        }
+
         fn on_new_span(
             &self,
             attrs: &tracing::span::Attributes<'_>,
@@ -258,13 +273,16 @@ mod tests {
 
         fn on_close(&self, id: tracing::span::Id, ctx: tracing_subscriber::layer::Context<'_, S>) {
             if let Some(span) = ctx.span(&id) {
-                let name = span.name().to_owned();
+                let name = span.name();
+                if name != "hermes.llm" && name != "hermes.tool" {
+                    return;
+                }
                 let fields = span
                     .extensions()
                     .get::<BTreeMap<String, String>>()
                     .cloned()
                     .unwrap_or_default();
-                self.0.lock().expect("lock").push((name, fields));
+                self.0.lock().expect("lock").push((name.to_owned(), fields));
             }
         }
     }
@@ -287,6 +305,9 @@ mod tests {
         let recorded = Arc::new(Mutex::new(Vec::new()));
         let sub = tracing_subscriber::registry().with(Capture(Arc::clone(&recorded)));
         tracing::subscriber::with_default(sub, || {
+            // Rebuild callsite interest after SCOPED_COUNT > 0 so concurrent with_default tests
+            // cannot leave hermes.llm / hermes.tool cached as Interest::never().
+            tracing::callsite::rebuild_interest_cache();
             // 1. Exact equality boundary: cache_read + cache_write == prompt_tokens.
             let eq = UsageStats {
                 prompt_tokens: 700,
@@ -460,6 +481,7 @@ mod tests {
             .with_writer(make_writer)
             .finish();
         tracing::subscriber::with_default(sub, || {
+            tracing::callsite::rebuild_interest_cache();
             let mut llm = start_llm_span(1, "claude-opus-5-5", "sess-json", false);
             llm.observe_usage(
                 "claude-opus-5-5",
