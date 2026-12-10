@@ -79,11 +79,13 @@ async fn manual_completion_finishes_saving_before_job_removal() {
         "removal must wait for the completion save"
     );
     persistence.release_save.notify_one();
-    completion
+    join_with_timeout(completion, "join completion")
         .await
-        .expect("join completion")
         .expect("complete job");
-    remove.await.expect("remove job");
+    tokio::time::timeout(StdDuration::from_secs(2), remove)
+        .await
+        .expect("timed out waiting for remove job")
+        .expect("remove job");
     assert!(scheduler.get_job(&id).await.is_none());
     assert!(persistence.load_jobs().await.expect("read jobs").is_empty());
     persistence.save_jobs(&[]).await.expect("save empty jobs");
