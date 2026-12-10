@@ -17,6 +17,7 @@ pub mod dispatch;
 mod file_state;
 pub mod gateway_approval;
 pub mod git_checkpoint;
+pub mod git_hook_approval;
 pub mod hashline;
 pub mod mcp_gateway;
 pub mod register_builtins;
