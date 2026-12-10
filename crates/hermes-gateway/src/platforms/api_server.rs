@@ -1327,17 +1327,38 @@ mod cov_tests {
     }
 
     async fn roundtrip_http(runtime: ApiServerRuntime, request: &[u8]) -> String {
+        let timeout_dur = Duration::from_secs(5);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            let (stream, peer) = listener.accept().await.unwrap();
+        let mut server = tokio::spawn(async move {
+            let (stream, peer) = tokio::time::timeout(timeout_dur, listener.accept())
+                .await
+                .expect("roundtrip_http accept timed out")
+                .unwrap();
             handle_connection(stream, peer, runtime).await.unwrap();
         });
-        let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
-        client.write_all(request).await.unwrap();
-        let mut resp = Vec::new();
-        client.read_to_end(&mut resp).await.unwrap();
-        server.await.unwrap();
+        let resp = match tokio::time::timeout(timeout_dur, async {
+            let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+            client.write_all(request).await.unwrap();
+            let mut resp = Vec::new();
+            client.read_to_end(&mut resp).await.unwrap();
+            resp
+        })
+        .await
+        {
+            Ok(resp) => resp,
+            Err(elapsed) => {
+                server.abort();
+                panic!("roundtrip_http client I/O timed out: {elapsed}");
+            }
+        };
+        match tokio::time::timeout(timeout_dur, &mut server).await {
+            Ok(res) => res.unwrap(),
+            Err(elapsed) => {
+                server.abort();
+                panic!("roundtrip_http server task timed out: {elapsed}");
+            }
+        }
         String::from_utf8_lossy(&resp).into_owned()
     }
 
@@ -1361,7 +1382,8 @@ mod cov_tests {
         assert_eq!(rec.events.len(), 2);
 
         // http_catalog missing dir & missing file
-        let missing = std::env::temp_dir().join("hermes-cov-missing-dir-xyz");
+        let tmp = tempfile::tempdir().unwrap();
+        let missing = tmp.path().join("nonexistent");
         let mut seen = HashSet::new();
         let mut out = Vec::new();
         collect_skill_entries(&missing, &missing, &mut seen, &mut out);
@@ -1446,8 +1468,13 @@ mod cov_tests {
             auth_token: None,
         });
         conflict_adapter.start().await.unwrap();
-        for _ in 0..8 {
-            tokio::task::yield_now().await;
+        {
+            let mut tx_guard = conflict_adapter.shutdown_tx.write().await;
+            let tx = tx_guard.as_mut().expect("shutdown_tx installed by start()");
+            tokio::time::timeout(Duration::from_secs(5), tx.closed())
+                .await
+                .expect("bind-failure task did not exit in time");
+            assert!(tx.is_closed());
         }
         conflict_adapter.stop().await.unwrap();
         drop(blocker);
