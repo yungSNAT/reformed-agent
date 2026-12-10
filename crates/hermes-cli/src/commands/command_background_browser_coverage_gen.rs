@@ -405,22 +405,44 @@ async fn background_mission_sessions_and_browser_launch_cover_edges() {
     assert!(handle_sessions_command(&mut app, &["doctor"]).is_ok());
     assert!(handle_sessions_command(&mut app, &["clean-session"]).is_ok());
 
-    // try_launch_chrome_debug false + /browser launch both launched and fallback paths
-    std::env::set_var("PATH", "");
-    std::env::remove_var("ProgramFiles");
-    std::env::remove_var("ProgramFiles(x86)");
-    std::env::remove_var("LOCALAPPDATA");
-    assert!(!try_launch_chrome_debug(9229, "Windows"));
-    assert!(
-        handle_browser_launch_with(&mut app, &["launch", "9229"], "Linux", |_, _| true).is_ok()
-    );
-    assert!(
-        handle_browser_launch_with(&mut app, &["launch", "9229"], "Linux", |_, _| false).is_ok()
-    );
-    assert!(
-        handle_browser_launch_with(&mut app, &["launch", "9229"], "Windows", |_, _| false).is_ok()
-    );
-    assert!(handle_browser_command(&mut app, &["launch", "9229"])
-        .await
-        .is_ok());
+    // try_launch_chrome_debug_with_candidates false + /browser launch both launched and fallback paths
+    assert!(!try_launch_chrome_debug_with_candidates(9229, &[]));
+    assert!(!try_launch_chrome_debug_with_candidates(
+        9229,
+        &["/nonexistent-hermes-browser-binary".to_string()],
+    ));
+    assert!(handle_browser_launch_with(
+        &mut app,
+        &["launch", "9229"],
+        "Linux",
+        |_, _| true,
+        |_, _| None,
+    )
+    .is_ok());
+    assert!(handle_browser_launch_with(
+        &mut app,
+        &["launch", "9229"],
+        "Linux",
+        |_, _| false,
+        |_, _| Some("chrome --remote-debugging-port=9229".to_string()),
+    )
+    .is_ok());
+    assert!(handle_browser_launch_with(
+        &mut app,
+        &["launch", "9229"],
+        "Windows",
+        |_, _| false,
+        |_, _| None,
+    )
+    .is_ok());
+    assert!(handle_browser_command_with(
+        &mut app,
+        &["launch", "9229"],
+        "Linux",
+        |_, _| false,
+        |_, _| None,
+    )
+    .await
+    .is_ok());
+    assert!(handle_browser_command(&mut app, &["help"]).await.is_ok());
 }

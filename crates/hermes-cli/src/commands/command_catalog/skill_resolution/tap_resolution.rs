@@ -339,6 +339,13 @@ fn detect_archive_format(bytes: &[u8]) -> &'static str {
     "unknown"
 }
 
+fn decode_zip_entry_name(
+    name: zip::result::ZipResult<std::borrow::Cow<'_, str>>,
+) -> Result<String, AgentError> {
+    name.map(std::borrow::Cow::into_owned)
+        .map_err(|e| AgentError::Config(format!("Invalid ClawHub zip entry name: {}", e)))
+}
+
 fn extract_clawhub_archive(bytes: &[u8]) -> Result<Vec<(String, Bytes)>, AgentError> {
     match detect_archive_format(bytes) {
         "zip" => {
@@ -354,10 +361,7 @@ fn extract_clawhub_archive(bytes: &[u8]) -> Result<Vec<(String, Bytes)>, AgentEr
                 if file.is_dir() {
                     continue;
                 }
-                let name = file
-                    .name()
-                    .expect("zip entry names decode as UTF-8 or CP437")
-                    .into_owned();
+                let name = decode_zip_entry_name(file.name())?;
                 let raw_name = name.replace('\\', "/");
                 let segments: Vec<&str> = raw_name.split('/').filter(|s| !s.is_empty()).collect();
                 let normalized = if segments.is_empty() {

@@ -767,7 +767,7 @@ async fn tap_resolution_covers_branch_tree_zip_names_and_clawhub_retries() {
         "{dl_err}"
     );
 
-    // zip non-UTF8 filename (decoded as CP437 by zip 9) + empty filename
+    // zip non-UTF8 filename (decoded as CP437 by zip 9), empty filename, traversal, and decode error
     let non_utf8_zip = stored_zip(&[(b"\xff\xfe", b"abc", 0x3524_41c2)]);
     assert_eq!(
         extract_clawhub_archive(&non_utf8_zip).unwrap(),
@@ -777,6 +777,15 @@ async fn tap_resolution_covers_branch_tree_zip_names_and_clawhub_retries() {
     assert_eq!(
         config_error(extract_clawhub_archive(&empty_name_zip)),
         "Empty path in skill bundle."
+    );
+    let traversal_zip = stored_zip(&[(b"pkg/../../evil.sh", b"abc", 0x3524_41c2)]);
+    assert!(config_error(extract_clawhub_archive(&traversal_zip)).contains("Unsafe path"));
+    let invalid_name_err = config_error(decode_zip_entry_name(Err(
+        zip::result::ZipError::InvalidArchive(std::borrow::Cow::Borrowed("invalid UTF-8")),
+    )));
+    assert!(
+        invalid_name_err.starts_with("Invalid ClawHub zip entry name: "),
+        "{invalid_name_err}"
     );
 
     // ClawHub detail non-2xx + 429 retry exhaustion

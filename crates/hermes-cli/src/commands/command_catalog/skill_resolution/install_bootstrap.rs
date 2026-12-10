@@ -81,7 +81,18 @@ async fn resolve_lock_entry_source_with_bases(
             )
             .await
             {
-                Ok(hit) => Ok(hit.install_source),
+                Ok(hit) => match hit.install_source {
+                    RegistryInstallSource::GitRepo(source) => {
+                        let branch =
+                            github_default_branch_with_base(client, github_api_base, &source.repo)
+                                .await?;
+                        Ok(RegistryInstallSource::GitRepo(ResolvedSkillSource {
+                            branch,
+                            ..source
+                        }))
+                    }
+                    other_source => Ok(other_source),
+                },
                 Err(_) => Err(AgentError::Config(format!(
                     "Unknown hub source '{}' for installed skill '{}'",
                     entry.source, entry.name
@@ -95,24 +106,8 @@ async fn fetch_registry_install_source(
     client: &reqwest::Client,
     source: RegistryInstallSource,
 ) -> Result<Vec<(String, Bytes)>, AgentError> {
-    fetch_registry_install_source_with_base(client, source, GITHUB_API_BASE).await
-}
-
-async fn fetch_registry_install_source_with_base(
-    client: &reqwest::Client,
-    source: RegistryInstallSource,
-    github_api_base: &str,
-) -> Result<Vec<(String, Bytes)>, AgentError> {
     match source {
         RegistryInstallSource::GitRepo(resolved) => {
-            let resolved = if resolved.branch.is_empty() {
-                let branch =
-                    github_default_branch_with_base(client, github_api_base, &resolved.repo)
-                        .await?;
-                ResolvedSkillSource { branch, ..resolved }
-            } else {
-                resolved
-            };
             fetch_skill_files_from_github(client, &resolved).await
         }
         RegistryInstallSource::LobeRegistry { slug } => {

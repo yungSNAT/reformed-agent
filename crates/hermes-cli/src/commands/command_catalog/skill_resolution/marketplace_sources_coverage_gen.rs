@@ -189,6 +189,9 @@ impl SkillTapSource for SkillsShTapFixture {
         &self,
         repo: &str,
     ) -> Result<(String, Vec<GitHubTreeEntry>), AgentError> {
+        if repo == "org/tree-fails" {
+            return Err(AgentError::Config("tree unavailable".into()));
+        }
         let entries = match repo {
             "org/repo" => vec![
                 GitHubTreeEntry {
@@ -216,9 +219,35 @@ async fn skills_sh_and_fallback_router_cover_all_resolution_paths() {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     let server = MockServer::start().await;
+    let api_base = server.uri();
     let index_url = format!("{}/index", server.uri());
     let search_url = format!("{}/search", server.uri());
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+    Mock::given(method("GET"))
+        .and(path("/repos/org/repo"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({"default_branch": "main"})),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/repos/org/tree-fails"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({"default_branch": "develop"})),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/repos/other/empty"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({"default_branch": "main"})),
+        )
+        .mount(&server)
+        .await;
 
     Mock::given(method("GET"))
         .and(path("/index"))
@@ -248,7 +277,17 @@ async fn skills_sh_and_fallback_router_cover_all_resolution_paths() {
                 {"id": "org/repo/explicit-dir", "skillId": "", "name": "not-found", "source": "org/repo"}
             ]
         })))
-        .up_to_n_times(2)
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/search"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "skills": [
+                {"id": "org/tree-fails/explicit-dir", "skillId": "", "name": "not-found", "source": "org/tree-fails"}
+            ]
+        })))
+        .up_to_n_times(1)
         .mount(&server)
         .await;
     Mock::given(method("GET"))
@@ -266,6 +305,7 @@ async fn skills_sh_and_fallback_router_cover_all_resolution_paths() {
         "org/repo/skills/alpha",
         &SkillsShTapFixture,
         &client,
+        &api_base,
         &index_url,
         &search_url,
     )
@@ -279,6 +319,7 @@ async fn skills_sh_and_fallback_router_cover_all_resolution_paths() {
         "indexed",
         &SkillsShTapFixture,
         &client,
+        &api_base,
         &index_url,
         &search_url,
     )
@@ -291,6 +332,7 @@ async fn skills_sh_and_fallback_router_cover_all_resolution_paths() {
         "anything",
         &SkillsShTapFixture,
         &client,
+        &api_base,
         &index_url,
         &search_url,
     )
@@ -303,6 +345,7 @@ async fn skills_sh_and_fallback_router_cover_all_resolution_paths() {
         "beta",
         &SkillsShTapFixture,
         &client,
+        &api_base,
         &index_url,
         &search_url,
     )
@@ -310,16 +353,18 @@ async fn skills_sh_and_fallback_router_cover_all_resolution_paths() {
     .unwrap();
     assert_eq!(by_req.skill_dir, "skills/beta");
 
-    // 5. Search hit via parse_explicit_github_skill(&hit.id)
+    // 5. Search hit via parse_explicit_github_skill(&hit.id) even when tree retrieval fails
     let by_hit_id = resolve_skills_sh_source_with(
         "nomatch",
         &SkillsShTapFixture,
         &client,
+        &api_base,
         &index_url,
         &search_url,
     )
     .await
     .unwrap();
+    assert_eq!(by_hit_id.branch, "develop");
     assert_eq!(by_hit_id.skill_dir, "explicit-dir");
 
     // 6. Search misses completely -> Unable to resolve
@@ -327,6 +372,7 @@ async fn skills_sh_and_fallback_router_cover_all_resolution_paths() {
         "missing-skill",
         &SkillsShTapFixture,
         &client,
+        &api_base,
         &index_url,
         &search_url,
     )
@@ -340,6 +386,7 @@ async fn skills_sh_and_fallback_router_cover_all_resolution_paths() {
         &[],
         &SkillsShTapFixture,
         &client,
+        &api_base,
         &index_url,
         &search_url,
     )
@@ -352,6 +399,7 @@ async fn skills_sh_and_fallback_router_cover_all_resolution_paths() {
         &["tap/repo".to_string()],
         &SkillsShTapFixture,
         &client,
+        &api_base,
         &index_url,
         &search_url,
     )

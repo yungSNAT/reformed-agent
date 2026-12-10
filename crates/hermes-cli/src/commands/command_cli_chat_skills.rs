@@ -903,6 +903,21 @@ pub async fn handle_cli_skills(
     Ok(())
 }
 
+fn package_skill_tarball_into<W: std::io::Write>(
+    writer: W,
+    skill_name: &str,
+    skill_path: &std::path::Path,
+) -> Result<(), hermes_core::AgentError> {
+    let mut tar_builder = tar::Builder::new(writer);
+    tar_builder
+        .append_dir_all(skill_name, skill_path)
+        .map_err(|e| hermes_core::AgentError::Io(format!("Tar error: {}", e)))?;
+    tar_builder
+        .finish()
+        .map_err(|e| hermes_core::AgentError::Io(format!("Tar finish error: {}", e)))?;
+    Ok(())
+}
+
 #[path = "command_cli_chat_skills/search.rs"]
 mod skill_search;
 
@@ -1119,7 +1134,7 @@ mod cli_chat_skills_extra_tests {
         );
         let pub_dir = skills_dir.join("pub-skill");
         std::fs::create_dir_all(pub_dir.join("SKILL.md")).unwrap();
-        assert!(handle_cli_skills(
+        let read_err = handle_cli_skills(
             Some("publish".into()),
             Some("pub-skill".into()),
             None,
@@ -1128,7 +1143,8 @@ mod cli_chat_skills_extra_tests {
             false,
         )
         .await
-        .is_err());
+        .unwrap_err();
+        assert!(read_err.to_string().contains("Read error:"));
         std::fs::remove_dir_all(pub_dir.join("SKILL.md")).unwrap();
         std::fs::write(
             pub_dir.join("SKILL.md"),
@@ -1145,6 +1161,44 @@ mod cli_chat_skills_extra_tests {
         )
         .await
         .unwrap();
+
+        let token_path = home.join("hub_token");
+        std::fs::create_dir_all(&token_path).unwrap();
+        let token_err = handle_cli_skills(
+            Some("publish".into()),
+            Some("pub-skill".into()),
+            None,
+            false,
+            false,
+            false,
+        )
+        .await
+        .unwrap_err();
+        assert!(token_err.to_string().contains("Token read error:"));
+        std::fs::remove_dir_all(&token_path).unwrap();
+
+        struct FailOnTrailerWriter;
+        impl std::io::Write for FailOnTrailerWriter {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                if buf.len() == 1024 && buf.iter().all(|&b| b == 0) {
+                    return Err(std::io::Error::other("finish boom"));
+                }
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut trailer_writer = FailOnTrailerWriter;
+        assert!(std::io::Write::flush(&mut trailer_writer).is_ok());
+        let tar_err = package_skill_tarball_into(Vec::new(), "missing", &home.join("no-such-dir"))
+            .unwrap_err();
+        assert!(tar_err.to_string().contains("Tar error:"));
+        let empty_skill = home.join("empty-skill");
+        std::fs::create_dir_all(&empty_skill).unwrap();
+        let finish_err =
+            package_skill_tarball_into(trailer_writer, "empty-skill", &empty_skill).unwrap_err();
+        assert!(finish_err.to_string().contains("Tar finish error:"));
 
         std::fs::write(skills_dir.join("not-a-dir"), "file").unwrap();
         assert!(handle_cli_skills(

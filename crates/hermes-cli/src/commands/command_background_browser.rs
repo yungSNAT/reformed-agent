@@ -1305,12 +1305,16 @@ fn manual_chrome_debug_command(port: u16, system: &str) -> Option<String> {
 
 fn try_launch_chrome_debug(port: u16, system: &str) -> bool {
     let candidates = get_chrome_debug_candidates(system);
+    try_launch_chrome_debug_with_candidates(port, &candidates)
+}
+
+fn try_launch_chrome_debug_with_candidates(port: u16, candidates: &[String]) -> bool {
     if candidates.is_empty() {
         return false;
     }
     let _ = std::fs::create_dir_all(chrome_debug_data_dir());
     for candidate in candidates {
-        let mut command = Command::new(&candidate);
+        let mut command = Command::new(candidate);
         command.args(chrome_debug_args(port));
         command
             .stdin(Stdio::null())
@@ -1398,6 +1402,7 @@ fn handle_browser_launch_with(
     args: &[&str],
     system: &str,
     launch: impl FnOnce(u16, &str) -> bool,
+    manual_command: impl FnOnce(u16, &str) -> Option<String>,
 ) -> Result<CommandResult, AgentError> {
     let port = args
         .get(1)
@@ -1415,7 +1420,7 @@ fn handle_browser_launch_with(
             ),
         );
     } else {
-        let manual = manual_chrome_debug_command(port, system).unwrap_or_else(|| {
+        let manual = manual_command(port, system).unwrap_or_else(|| {
             "Install Chrome/Chromium/Brave/Edge and rerun `/browser launch`.".to_string()
         });
         emit_command_output(
@@ -1427,6 +1432,23 @@ fn handle_browser_launch_with(
 }
 
 async fn handle_browser_command(app: &mut App, args: &[&str]) -> Result<CommandResult, AgentError> {
+    handle_browser_command_with(
+        app,
+        args,
+        browser_launch_system(),
+        try_launch_chrome_debug,
+        manual_chrome_debug_command,
+    )
+    .await
+}
+
+async fn handle_browser_command_with(
+    app: &mut App,
+    args: &[&str],
+    system: &str,
+    launch: impl FnOnce(u16, &str) -> bool,
+    manual_command: impl FnOnce(u16, &str) -> Option<String>,
+) -> Result<CommandResult, AgentError> {
     let action = args
         .first()
         .copied()
@@ -1472,7 +1494,7 @@ async fn handle_browser_command(app: &mut App, args: &[&str]) -> Result<CommandR
             Ok(CommandResult::Handled)
         }
         "launch" | "start" => {
-            handle_browser_launch_with(app, args, browser_launch_system(), try_launch_chrome_debug)
+            handle_browser_launch_with(app, args, system, launch, manual_command)
         }
         "disconnect" => {
             std::env::remove_var("CHROME_CDP_URL");

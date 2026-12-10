@@ -914,20 +914,27 @@ fn install_bootstrap_remaining_branches_and_prompt_io_error() {
             .and(path("/repos/owner/repo"))
             .respond_with(
                 ResponseTemplate::new(200)
-                    .set_body_json(serde_json::json!({"default_branch": "main"})),
+                    .set_body_json(serde_json::json!({"default_branch": "develop"})),
             )
             .mount(&server)
             .await;
         Mock::given(method("GET"))
             .and(path("/index.json"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "skills": [{
-                    "name": "demo",
-                    "identifier": "demo",
-                    "source": "custom",
-                    "repo": "owner/repo",
-                    "path": "skills/demo"
-                }]
+                "skills": [
+                    {
+                        "name": "demo",
+                        "identifier": "demo",
+                        "source": "custom",
+                        "repo": "owner/repo",
+                        "path": "skills/demo"
+                    },
+                    {
+                        "name": "lobe-demo",
+                        "identifier": "lobe-demo",
+                        "source": "lobehub"
+                    }
+                ]
             })))
             .mount(&server)
             .await;
@@ -950,32 +957,43 @@ fn install_bootstrap_remaining_branches_and_prompt_io_error() {
                 repo,
                 branch,
                 skill_dir,
-            }) if repo == "owner/repo" && branch == "main" && skill_dir == "skills/demo"
+            }) if repo == "owner/repo" && branch == "develop" && skill_dir == "skills/demo"
         ));
 
         let mut custom_entry = two_seg_github.clone();
         custom_entry.source = "custom".to_string();
         custom_entry.identifier = "demo".to_string();
-        assert!(resolve_lock_entry_source_with_bases(
-            &https_blocked_client,
-            &custom_entry,
-            &[],
-            &server.uri(),
-            &index_url,
-        )
-        .await
-        .is_ok());
-
-        assert!(fetch_registry_install_source_with_base(
-            &https_blocked_client,
+        assert!(matches!(
+            resolve_lock_entry_source_with_bases(
+                &https_blocked_client,
+                &custom_entry,
+                &[],
+                &server.uri(),
+                &index_url,
+            )
+            .await
+            .unwrap(),
             RegistryInstallSource::GitRepo(ResolvedSkillSource {
-                repo: "owner/repo".to_string(),
-                branch: String::new(),
-                skill_dir: "skills/demo".to_string(),
-            }),
-            &server.uri(),
-        )
-        .await
-        .is_err());
+                repo,
+                branch,
+                skill_dir,
+            }) if repo == "owner/repo" && branch == "develop" && skill_dir == "skills/demo"
+        ));
+
+        let mut custom_lobe_entry = two_seg_github.clone();
+        custom_lobe_entry.source = "LobeHub".to_string();
+        custom_lobe_entry.identifier = "lobe-demo".to_string();
+        assert!(matches!(
+            resolve_lock_entry_source_with_bases(
+                &https_blocked_client,
+                &custom_lobe_entry,
+                &[],
+                &server.uri(),
+                &index_url,
+            )
+            .await
+            .unwrap(),
+            RegistryInstallSource::LobeRegistry { slug } if slug == "lobe-demo"
+        ));
     });
 }

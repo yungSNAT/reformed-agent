@@ -637,13 +637,27 @@ fn handle_redraw_command(app: &mut App) -> Result<CommandResult, AgentError> {
 }
 
 fn handle_paste_command(app: &mut App, args: &[&str]) -> Result<CommandResult, AgentError> {
-    let text = if let Ok(mock) = std::env::var("HERMES_TEST_CLIPBOARD_TEXT") {
-        mock
-    } else {
-        arboard::Clipboard::new()
-            .and_then(|mut cb| cb.get_text())
-            .map_err(|e| AgentError::Config(format!("Clipboard unavailable: {}", e)))?
-    };
+    handle_paste_command_with(app, args, || {
+        if let Some(mock) = std::env::var("HERMES_TEST_CLIPBOARD_TEXT")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+        {
+            Ok(mock)
+        } else {
+            arboard::Clipboard::new()
+                .and_then(|mut cb| cb.get_text())
+                .map_err(|e| AgentError::Config(format!("Clipboard unavailable: {}", e)))
+        }
+    })
+}
+
+fn handle_paste_command_with(
+    app: &mut App,
+    args: &[&str],
+    read_clipboard: impl FnOnce() -> Result<String, AgentError>,
+) -> Result<CommandResult, AgentError> {
+    let text = read_clipboard()?;
     let trimmed = text.trim();
     if trimmed.is_empty() {
         emit_command_output(app, "Clipboard is empty.");

@@ -233,8 +233,13 @@ async fn copy_and_paste_report_clipboard_outcomes() {
         Err(arboard::Error::ClipboardNotSupported)
     }));
     handled(handle_paste_command(&mut app, &["SHOW"]));
-    std::env::set_var("HERMES_TEST_CLIPBOARD_TEXT", "   ");
-    handled(handle_paste_command(&mut app, &[]));
+    handled(handle_paste_command_with(&mut app, &[], || {
+        Ok("   ".to_string())
+    }));
+    assert!(handle_paste_command_with(&mut app, &[], || {
+        Err(AgentError::Config("unavailable".to_string()))
+    })
+    .is_err());
 }
 
 #[tokio::test]
@@ -463,6 +468,8 @@ async fn integrations_probe_and_update_command_cover_remaining_branches() {
     std::env::set_var("HTTPS_PROXY", &proxy);
     std::env::remove_var("NO_PROXY");
     assert!(handle_update_command(&mut app, &[]).await.is_err());
+    std::env::set_var("HERMES_TEST_CLIPBOARD_TEXT", "   ");
+    let _ = handle_paste_command(&mut app, &[]);
     std::env::remove_var("HERMES_TEST_CLIPBOARD_TEXT");
     let _ = handle_paste_command(&mut app, &[]);
 }
