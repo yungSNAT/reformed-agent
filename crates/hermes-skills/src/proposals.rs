@@ -13,7 +13,7 @@
 //! the live skill, scans exact bytes with `SkillGuard`, atomically replaces the live
 //! `SKILL.md` with handle-relative containment, and marks `Applied`.
 
-use std::fs;
+use std::fs::File;
 use std::path::PathBuf;
 
 use hermes_core::types::Skill;
@@ -33,8 +33,9 @@ mod types;
 
 pub(crate) use fs_ops::acquire_skill_mutation_lock;
 use fs_ops::{
-    ensure_dir_durable, read_optional_bounded_utf8, regular_file_exists_contained,
-    verify_dir_no_symlink, write_atomic_no_replace, write_atomic_replace_contained, LOCKS_SUBDIR,
+    acquire_skill_mutation_lock_at, ensure_dir_durable, list_dir_entries_at,
+    open_verified_dir_handle, read_optional_bounded_utf8_at, regular_file_exists_contained_at,
+    write_atomic_no_replace_at, write_atomic_replace_contained_at, LOCKS_SUBDIR,
     MAX_PROPOSAL_RECORD_BYTES, MAX_STAGED_PROPOSAL_RECORD_BYTES,
 };
 pub(crate) use types::validate_id;
@@ -102,16 +103,18 @@ fn verify_proposal_integrity(
 /// Manages staged skill proposals outside live skill discovery and atomic exact-revision promotion.
 pub struct SkillProposalStore {
     skills_root: PathBuf,
-    staging_root: PathBuf,
+    skills_root_dir: File,
+    staging_root_dir: File,
 }
 
 impl SkillProposalStore {
-    /// Creates a store after verifying `staging_root` is completely outside `skills_root`.
+    /// Creates a store after verifying `staging_root` is completely outside `skills_root`
+    /// and retaining verified open directory handles for the lifetime of the store.
     pub fn new(skills_root: PathBuf, staging_root: PathBuf) -> Result<Self, ProposalError> {
         ensure_dir_durable(Some(&skills_root))?;
         ensure_dir_durable(Some(&staging_root))?;
-        let skills_real = verify_dir_no_symlink(&skills_root)?;
-        let staging_real = verify_dir_no_symlink(&staging_root)?;
+        let (skills_root_dir, skills_real) = open_verified_dir_handle(&skills_root)?;
+        let (staging_root_dir, staging_real) = open_verified_dir_handle(&staging_root)?;
         if staging_real.starts_with(&skills_real) || skills_real.starts_with(&staging_real) {
             return Err(ProposalError::UnsafeStagingRoot(
                 "staging_root must not overlap skills_root".into(),
@@ -119,7 +122,8 @@ impl SkillProposalStore {
         }
         Ok(Self {
             skills_root: skills_real,
-            staging_root: staging_real,
+            skills_root_dir,
+            staging_root_dir,
         })
     }
 
@@ -129,8 +133,8 @@ impl SkillProposalStore {
 
     fn load_proposal(&self, proposal_id: &str) -> Result<SkillProposal, ProposalError> {
         let file_name = Self::proposal_file_name(proposal_id);
-        let Some(raw) = read_optional_bounded_utf8(
-            &self.staging_root,
+        let Some(raw) = read_optional_bounded_utf8_at(
+            &self.staging_root_dir,
             &[&file_name],
             MAX_PROPOSAL_RECORD_BYTES,
         )?
@@ -152,7 +156,13 @@ impl SkillProposalStore {
             ));
         }
         let file_name = Self::proposal_file_name(expected_proposal_id);
-        write_atomic_replace_contained(&self.staging_root, None, &file_name, &bytes)?;
+        write_atomic_replace_contained_at(
+            &self.staging_root_dir,
+            &self.skills_root,
+            None,
+            &file_name,
+            &bytes,
+        )?;
         Ok(())
     }
 
@@ -160,20 +170,12 @@ impl SkillProposalStore {
         &self,
         target_skill_id: &str,
     ) -> Result<(), ProposalError> {
-        let root = verify_dir_no_symlink(&self.skills_root)?;
-        for entry in fs::read_dir(&root)? {
-            let entry = entry?;
-            if !entry.file_type()?.is_dir() {
+        for (cat, is_dir) in list_dir_entries_at(&self.skills_root_dir)? {
+            if !is_dir || cat == LOCKS_SUBDIR || cat.starts_with('.') {
                 continue;
             }
-            let Some(cat) = entry.file_name().to_str().map(str::to_owned) else {
-                continue;
-            };
-            if cat == LOCKS_SUBDIR || cat == target_skill_id || cat.starts_with('.') {
-                continue;
-            }
-            if regular_file_exists_contained(
-                &self.skills_root,
+            if regular_file_exists_contained_at(
+                &self.skills_root_dir,
                 &[&cat, target_skill_id, "SKILL.md"],
             )? {
                 return Err(ProposalError::UnsafeFile(format!(
@@ -200,8 +202,8 @@ impl SkillProposalStore {
         }
         self.reject_if_categorised_skill_exists(&target_skill_id)?;
 
-        let original = read_optional_bounded_utf8(
-            &self.skills_root,
+        let original = read_optional_bounded_utf8_at(
+            &self.skills_root_dir,
             &[&target_skill_id, "SKILL.md"],
             MAX_SINGLE_SKILL_FILE_BYTES,
         )?;
@@ -227,21 +229,24 @@ impl SkillProposalStore {
             ));
         }
         let file_name = Self::proposal_file_name(&proposal_id);
-        write_atomic_no_replace(&self.staging_root, None, &file_name, &proposal_id, &bytes)?;
+        write_atomic_no_replace_at(
+            &self.staging_root_dir,
+            None,
+            &file_name,
+            &proposal_id,
+            &bytes,
+        )?;
         Ok(proposal)
     }
 
     /// Lists all currently pending proposals after verifying complete byte-faithful diff integrity.
     pub fn list_pending(&self) -> Result<Vec<SkillProposal>, ProposalError> {
-        let staging = verify_dir_no_symlink(&self.staging_root)?;
         let mut out = Vec::new();
-        for entry in fs::read_dir(&staging)? {
-            let entry = entry?;
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+        for (name, is_dir) in list_dir_entries_at(&self.staging_root_dir)? {
+            if is_dir {
                 continue;
             }
-            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            let Some(stem) = name.strip_suffix(".json") else {
                 continue;
             };
             let expected_id = validate_id(stem)?;
@@ -265,7 +270,11 @@ impl SkillProposalStore {
                 "persisted proposal identity is not canonical or mismatches filename".into(),
             ));
         }
-        let _lock = acquire_skill_mutation_lock(&self.skills_root, &target_skill_id)?;
+        let _lock = acquire_skill_mutation_lock_at(
+            &self.skills_root_dir,
+            &self.skills_root,
+            &target_skill_id,
+        )?;
 
         let mut proposal = self.load_proposal(&proposal_id)?;
         if proposal.proposal_id != proposal_id || proposal.target_skill_id != target_skill_id {
@@ -291,7 +300,11 @@ impl SkillProposalStore {
     ) -> Result<PromotionResult, ProposalError> {
         let proposal_id = validate_id(&approval.proposal_id)?;
         let target_skill_id = validate_id(&approval.target_skill_id)?;
-        let _lock = acquire_skill_mutation_lock(&self.skills_root, &target_skill_id)?;
+        let _lock = acquire_skill_mutation_lock_at(
+            &self.skills_root_dir,
+            &self.skills_root,
+            &target_skill_id,
+        )?;
 
         let mut proposal = self.load_proposal(&proposal_id)?;
         if proposal.status != ProposalStatus::Pending {
@@ -309,8 +322,8 @@ impl SkillProposalStore {
         verify_proposal_integrity(&proposal, &proposal_id)?;
         self.reject_if_categorised_skill_exists(&target_skill_id)?;
 
-        let current_live = read_optional_bounded_utf8(
-            &self.skills_root,
+        let current_live = read_optional_bounded_utf8_at(
+            &self.skills_root_dir,
             &[&target_skill_id, "SKILL.md"],
             MAX_SINGLE_SKILL_FILE_BYTES,
         )?;
@@ -340,7 +353,7 @@ impl SkillProposalStore {
             &proposal.proposed_sha256,
         );
         let marker_name = format!("consumed-{key}.used");
-        if regular_file_exists_contained(&self.skills_root, &[LOCKS_SUBDIR, &marker_name])? {
+        if regular_file_exists_contained_at(&self.skills_root_dir, &[LOCKS_SUBDIR, &marker_name])? {
             return Err(ProposalError::NotPending(ProposalStatus::Applied));
         }
 
@@ -349,8 +362,8 @@ impl SkillProposalStore {
         proposal.status = ProposalStatus::Applying;
         self.persist_proposal_update(&proposal_id, &proposal)?;
 
-        match write_atomic_no_replace(
-            &self.skills_root,
+        match write_atomic_no_replace_at(
+            &self.skills_root_dir,
             Some(LOCKS_SUBDIR),
             &marker_name,
             &proposal_id,
@@ -365,7 +378,8 @@ impl SkillProposalStore {
             Err(err) => return Err(err),
         }
 
-        let promoted_path = write_atomic_replace_contained(
+        let promoted_path = write_atomic_replace_contained_at(
+            &self.skills_root_dir,
             &self.skills_root,
             Some(&target_skill_id),
             "SKILL.md",
@@ -383,7 +397,8 @@ impl SkillProposalStore {
         })
     }
 
-    /// Reconciles a proposal left in [`ProposalStatus::Applying`] after a crash.
+    /// Reconciles an interrupted promotion after a crash, distinguishing pre-consumption
+    /// (`Applying` without a consumption marker -> always `Rejected`) from post-consumption.
     pub fn recover_interrupted_promotion(
         &self,
         proposal_id: &str,
@@ -396,7 +411,11 @@ impl SkillProposalStore {
                 "persisted proposal identity is not canonical or mismatches filename".into(),
             ));
         }
-        let _lock = acquire_skill_mutation_lock(&self.skills_root, &target_skill_id)?;
+        let _lock = acquire_skill_mutation_lock_at(
+            &self.skills_root_dir,
+            &self.skills_root,
+            &target_skill_id,
+        )?;
 
         let mut proposal = self.load_proposal(&proposal_id)?;
         verify_proposal_integrity(&proposal, &proposal_id)?;
@@ -405,22 +424,29 @@ impl SkillProposalStore {
                 "persisted target_skill_id changed during recovery".into(),
             ));
         }
-        if proposal.status != ProposalStatus::Applying {
-            let key = approval_consumption_key(
-                &proposal_id,
-                &target_skill_id,
-                proposal.original_sha256.as_deref(),
-                &proposal.proposed_sha256,
-            );
-            let marker_name = format!("consumed-{key}.used");
-            let marker_exists = proposal.status == ProposalStatus::Pending
-                && regular_file_exists_contained(&self.skills_root, &[LOCKS_SUBDIR, &marker_name])?;
-            if !marker_exists {
-                return Err(ProposalError::NotPending(proposal.status));
+        let key = approval_consumption_key(
+            &proposal_id,
+            &target_skill_id,
+            proposal.original_sha256.as_deref(),
+            &proposal.proposed_sha256,
+        );
+        let marker_name = format!("consumed-{key}.used");
+        let marker_exists =
+            regular_file_exists_contained_at(&self.skills_root_dir, &[LOCKS_SUBDIR, &marker_name])?;
+        match proposal.status {
+            ProposalStatus::Applying => {
+                if !marker_exists {
+                    // Pre-consumption crash: approval was never claimed globally and live skill was untouched.
+                    proposal.status = ProposalStatus::Rejected;
+                    self.persist_proposal_update(&proposal_id, &proposal)?;
+                    return Ok(proposal);
+                }
             }
+            ProposalStatus::Pending if marker_exists => {}
+            other => return Err(ProposalError::NotPending(other)),
         }
-        let current_live = read_optional_bounded_utf8(
-            &self.skills_root,
+        let current_live = read_optional_bounded_utf8_at(
+            &self.skills_root_dir,
             &[&target_skill_id, "SKILL.md"],
             MAX_SINGLE_SKILL_FILE_BYTES,
         )?;

@@ -67,7 +67,8 @@ fn rejects_categorised_skills_and_covers_integrity_and_list_edges() {
     // Top-level regular files in skills_root do not break staging/promotion.
     fs::write(skills.join("README.md"), "# catalog\n").unwrap();
 
-    // Categorised skill (<skills_root>/<cat>/<skill_id>/SKILL.md) fails closed on stage & approve.
+    // Categorised skill (<skills_root>/<cat>/<skill_id>/SKILL.md) fails closed on stage & approve,
+    // including when category == target_skill_id (e.g. skills/same/same/SKILL.md).
     fs::create_dir_all(skills.join("ops").join("cat-skill")).unwrap();
     fs::write(
         skills.join("ops").join("cat-skill").join("SKILL.md"),
@@ -76,6 +77,16 @@ fn rejects_categorised_skills_and_covers_integrity_and_list_edges() {
     .unwrap();
     assert!(matches!(
         store.stage_proposal("p-cat", "cat-skill", VALID_SKILL_V2),
+        Err(ProposalError::UnsafeFile(_))
+    ));
+    fs::create_dir_all(skills.join("same").join("same")).unwrap();
+    fs::write(
+        skills.join("same").join("same").join("SKILL.md"),
+        VALID_SKILL_V1,
+    )
+    .unwrap();
+    assert!(matches!(
+        store.stage_proposal("p-same-cat", "same", VALID_SKILL_V2),
         Err(ProposalError::UnsafeFile(_))
     ));
 

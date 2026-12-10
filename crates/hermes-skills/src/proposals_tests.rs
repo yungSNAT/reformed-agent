@@ -135,12 +135,26 @@ fn crash_recovery_applying_state_prevents_replay_even_if_original_restored() {
         .expect("recover interrupted");
     assert_eq!(recovered.status, ProposalStatus::Rejected);
 
-    // Case 2: Crash after Applying AND live SKILL.md written, BEFORE Applied persisted.
+    // Case 2: Crash after Applying AND consumption marker AND live SKILL.md written, BEFORE Applied persisted.
     let mut p2 = store
         .stage_proposal("crash-after", "demo-skill", VALID_SKILL_V1)
         .unwrap();
     fs::create_dir_all(skills.join("demo-skill")).unwrap();
     fs::write(skills.join("demo-skill").join("SKILL.md"), VALID_SKILL_V1).unwrap();
+    let key2 = super::approval_consumption_key(
+        &p2.proposal_id,
+        &p2.target_skill_id,
+        p2.original_sha256.as_deref(),
+        &p2.proposed_sha256,
+    );
+    fs::create_dir_all(skills.join(".skill-locks")).unwrap();
+    fs::write(
+        skills
+            .join(".skill-locks")
+            .join(format!("consumed-{key2}.used")),
+        p2.proposed_sha256.as_bytes(),
+    )
+    .unwrap();
     p2.status = ProposalStatus::Applying;
     fs::write(
         staging.join("crash-after.json"),
@@ -155,6 +169,21 @@ fn crash_recovery_applying_state_prevents_replay_even_if_original_restored() {
         store.recover_interrupted_promotion("crash-after"),
         Err(ProposalError::NotPending(ProposalStatus::Applied))
     ));
+
+    // Case 3: No-op proposal left in Applying WITHOUT a consumption marker MUST recover as Rejected.
+    let mut p3 = store
+        .stage_proposal("crash-noop-pre", "demo-skill", VALID_SKILL_V1)
+        .unwrap();
+    p3.status = ProposalStatus::Applying;
+    fs::write(
+        staging.join("crash-noop-pre.json"),
+        serde_json::to_vec(&p3).unwrap(),
+    )
+    .unwrap();
+    let recovered3 = store
+        .recover_interrupted_promotion("crash-noop-pre")
+        .expect("recover pre-consumption noop");
+    assert_eq!(recovered3.status, ProposalStatus::Rejected);
 }
 
 #[test]
@@ -244,15 +273,24 @@ fn guard_bounds_persisted_identity_and_byte_faithful_diff_fidelity() {
     let d_cr_no_nl = build_unified_diff("s", None, "line1\r");
     let d_mid_cr_lf = build_unified_diff("s", None, "line1\rline2\n");
     let d_mid_cr_crlf = build_unified_diff("s", None, "line1\rline2\r\n");
+    let d_lit_cr = build_unified_diff("s", None, "line1<CR>line2\n");
+    let d_lit_esc = build_unified_diff("s", None, "line1\\rline2\n");
+    let d_nul = build_unified_diff("s", None, "line1\x00line2\n");
     let d_empty = build_unified_diff("s", Some(""), "");
     assert_ne!(d_lf, d_crlf);
     assert_ne!(d_lf, d_no_nl);
     assert_ne!(d_crlf, d_no_nl);
     assert_ne!(d_no_nl, d_cr_no_nl);
+    assert_ne!(d_mid_cr_lf, d_lit_cr);
+    assert_ne!(d_mid_cr_lf, d_lit_esc);
+    assert_ne!(d_lit_cr, d_lit_esc);
     assert!(d_crlf.contains("<CRLF>"));
-    assert!(d_cr_no_nl.contains("<CR>"));
-    assert!(d_mid_cr_lf.contains("+line1<CR>line2<LF>"));
-    assert!(d_mid_cr_crlf.contains("+line1<CR>line2<CRLF>"));
+    assert!(d_cr_no_nl.contains("\\r"));
+    assert!(d_mid_cr_lf.contains("+line1\\rline2<LF>"));
+    assert!(d_mid_cr_crlf.contains("+line1\\rline2<CRLF>"));
+    assert!(d_lit_cr.contains("+line1\\<CR>line2<LF>"));
+    assert!(d_lit_esc.contains("+line1\\\\rline2<LF>"));
+    assert!(d_nul.contains("\\u{0000}"));
     assert!(d_empty.contains("@@ -1,0 +1,0 @@"));
     assert!(d_no_nl.contains("@@ -1,0 +1,1 @@"));
     assert!(d_no_nl.contains("\\ No newline at end of file"));

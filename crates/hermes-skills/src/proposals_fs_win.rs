@@ -1,4 +1,4 @@
-//! Windows kernel handle-anchored (`NtCreateFile` + `NtSetInformationFile` + `SetFileInformationByHandle`) primitives.
+//! Windows kernel handle-anchored (`NtCreateFile` + `NtSetInformationFile` + `GetFileInformationByHandleEx` + `FlushFileBuffers`) primitives.
 
 use std::ffi::c_void;
 use std::fs::{self, File, OpenOptions};
@@ -17,16 +17,18 @@ use windows_sys::Wdk::Storage::FileSystem::{
     FILE_OPEN_REPARSE_POINT, FILE_RENAME_INFORMATION, FILE_SYNCHRONOUS_IO_NONALERT,
 };
 use windows_sys::Win32::Foundation::{
-    HANDLE, OBJ_CASE_INSENSITIVE, STATUS_ACCESS_DENIED, STATUS_OBJECT_NAME_COLLISION,
+    GetLastError, ERROR_ACCESS_DENIED, ERROR_INVALID_FUNCTION, ERROR_NO_MORE_FILES, HANDLE,
+    OBJ_CASE_INSENSITIVE, STATUS_ACCESS_DENIED, STATUS_OBJECT_NAME_COLLISION,
     STATUS_OBJECT_NAME_NOT_FOUND, STATUS_OBJECT_PATH_NOT_FOUND, STATUS_SHARING_VIOLATION,
     UNICODE_STRING,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    FileDispositionInfo, SetFileInformationByHandle, DELETE, FILE_ATTRIBUTE_NORMAL,
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_READ_ATTRIBUTES,
-    FILE_READ_DATA, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_DATA,
-    SYNCHRONIZE,
+    FileDispositionInfo, FileFullDirectoryInfo, FileFullDirectoryRestartInfo, FlushFileBuffers,
+    GetFileInformationByHandleEx, SetFileInformationByHandle, DELETE, FILE_ATTRIBUTE_DIRECTORY,
+    FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
+    FILE_GENERIC_WRITE, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, FILE_WRITE_DATA, SYNCHRONIZE,
 };
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
@@ -34,10 +36,12 @@ use super::{next_temp_name, SkillMutationLock, LOCKS_SUBDIR};
 use crate::proposals::ProposalError;
 
 const FILE_SHARE_ALL: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+const DIR_INFO_HEADER_BYTES: usize = 68;
 
 fn open_root_dir_handle(path: &Path) -> Result<File, ProposalError> {
     let file = OpenOptions::new()
-        .read(true)
+        .access_mode(FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE)
+        .share_mode(FILE_SHARE_ALL)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
         .open(path)?;
     let meta = file.metadata()?;
@@ -48,6 +52,24 @@ fn open_root_dir_handle(path: &Path) -> Result<File, ProposalError> {
         )));
     }
     Ok(file)
+}
+
+fn flush_dir_handle(dir: &File) -> Result<(), ProposalError> {
+    // SAFETY: dir is a valid open directory handle.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let ok = unsafe { FlushFileBuffers(dir.as_raw_handle() as HANDLE) };
+    if ok != 0 {
+        return Ok(());
+    }
+    // SAFETY: GetLastError has no safety preconditions.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let code = unsafe { GetLastError() };
+    if matches!(code, ERROR_ACCESS_DENIED | ERROR_INVALID_FUNCTION) {
+        return Ok(());
+    }
+    Err(ProposalError::Io(
+        std::io::Error::from_raw_os_error(code as i32).to_string(),
+    ))
 }
 
 fn nt_create_relative(
@@ -211,19 +233,15 @@ fn nt_set_relative_target(
     }
 }
 
-fn open_or_create_target_dir(root: &Path, rel_dir: Option<&str>) -> Result<File, ProposalError> {
-    let root_handle = open_root_dir_handle(root)?;
-    match rel_dir {
-        Some(sub) => nt_create_relative(
-            &root_handle,
-            sub,
-            FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
-            FILE_OPEN_IF,
-            true,
-        )?
-        .ok_or_else(|| ProposalError::Io("failed to open target subdir".into())),
-        None => Ok(root_handle),
-    }
+fn open_or_create_subdir(root_dir: &File, sub: &str) -> Result<File, ProposalError> {
+    nt_create_relative(
+        root_dir,
+        sub,
+        FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+        FILE_OPEN_IF,
+        true,
+    )?
+    .ok_or_else(|| ProposalError::Io("failed to open target subdir".into()))
 }
 
 fn create_and_sync_temp(target_dir: &File, bytes: &[u8]) -> Result<File, ProposalError> {
@@ -243,16 +261,18 @@ fn create_and_sync_temp(target_dir: &File, bytes: &[u8]) -> Result<File, Proposa
     Ok(tmp)
 }
 
-pub(super) fn verify_dir_no_symlink(dir: &Path) -> Result<PathBuf, ProposalError> {
-    let _handle = open_root_dir_handle(dir)?;
-    fs::canonicalize(dir).map_err(|e| ProposalError::Io(e.to_string()))
+pub(super) fn open_verified_dir_handle(dir: &Path) -> Result<(File, PathBuf), ProposalError> {
+    let handle = open_root_dir_handle(dir)?;
+    let canon = fs::canonicalize(dir).map_err(|e| ProposalError::Io(e.to_string()))?;
+    Ok((handle, canon))
 }
 
-pub(super) fn acquire_skill_mutation_lock(
-    skills_root: &Path,
+pub(super) fn acquire_skill_mutation_lock_at(
+    skills_dir: &File,
+    skills_root_display: &Path,
     skill_id: &str,
 ) -> Result<SkillMutationLock, ProposalError> {
-    let locks_dir = open_or_create_target_dir(skills_root, Some(LOCKS_SUBDIR))?;
+    let locks_dir = open_or_create_subdir(skills_dir, LOCKS_SUBDIR)?;
     let lock_name = format!("{skill_id}.lock");
     let file = nt_create_relative(
         &locks_dir,
@@ -262,7 +282,7 @@ pub(super) fn acquire_skill_mutation_lock(
         false,
     )?
     .ok_or_else(|| ProposalError::Io("failed to open lock file".into()))?;
-    let lock_path = skills_root.join(LOCKS_SUBDIR).join(lock_name);
+    let lock_path = skills_root_display.join(LOCKS_SUBDIR).join(lock_name);
     file.try_lock().map_err(|err| match err {
         std::fs::TryLockError::WouldBlock => ProposalError::LockBusy(lock_path),
         std::fs::TryLockError::Error(io) => ProposalError::Io(io.to_string()),
@@ -270,23 +290,100 @@ pub(super) fn acquire_skill_mutation_lock(
     Ok(SkillMutationLock::from_locked_file(file))
 }
 
-pub(super) fn open_regular_nofollow_contained(
-    root: &Path,
+pub(super) fn list_dir_entries_at(dir: &File) -> Result<Vec<(String, bool)>, ProposalError> {
+    let mut entries = Vec::new();
+    let mut words = vec![0u64; 2048];
+    let buf_bytes = words.len() * 8;
+    let mut first = true;
+    loop {
+        let info_class = if first {
+            FileFullDirectoryRestartInfo
+        } else {
+            FileFullDirectoryInfo
+        };
+        first = false;
+        // SAFETY: dir is an open directory handle; words is 8-byte aligned and buf_bytes long.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        let ok = unsafe {
+            GetFileInformationByHandleEx(
+                dir.as_raw_handle() as HANDLE,
+                info_class,
+                words.as_mut_ptr().cast::<c_void>(),
+                buf_bytes as u32,
+            )
+        };
+        if ok == 0 {
+            // SAFETY: GetLastError has no safety preconditions.
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+            let code = unsafe { GetLastError() };
+            if code == ERROR_NO_MORE_FILES {
+                break;
+            }
+            return Err(ProposalError::Io(
+                std::io::Error::from_raw_os_error(code as i32).to_string(),
+            ));
+        }
+        let ptr = words.as_ptr().cast::<u8>();
+        // SAFETY: words has buf_bytes readable bytes populated by GetFileInformationByHandleEx.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        let buf = unsafe { std::slice::from_raw_parts(ptr, buf_bytes) };
+        let mut offset = 0usize;
+        loop {
+            if offset + DIR_INFO_HEADER_BYTES > buf.len() {
+                break;
+            }
+            let next = u32::from_le_bytes(buf[offset..offset + 4].try_into().unwrap()) as usize;
+            let attrs = u32::from_le_bytes(buf[offset + 56..offset + 60].try_into().unwrap());
+            let name_len =
+                u32::from_le_bytes(buf[offset + 60..offset + 64].try_into().unwrap()) as usize;
+            let start = offset + DIR_INFO_HEADER_BYTES;
+            let end = start.saturating_add(name_len);
+            if end > buf.len() || !name_len.is_multiple_of(2) {
+                return Err(ProposalError::UnsafeFile(
+                    "malformed directory entry".into(),
+                ));
+            }
+            let units: Vec<u16> = buf[start..end]
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&c| u16::from_le_bytes(c))
+                .collect();
+            if let Ok(name) = String::from_utf16(&units) {
+                if name != "." && name != ".." {
+                    let is_dir = (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0
+                        && (attrs & FILE_ATTRIBUTE_REPARSE_POINT) == 0;
+                    entries.push((name, is_dir));
+                }
+            }
+            if next == 0 {
+                break;
+            }
+            offset = offset.saturating_add(next);
+        }
+    }
+    Ok(entries)
+}
+
+pub(super) fn open_regular_nofollow_contained_at(
+    root_dir: &File,
     rel_components: &[&str],
 ) -> Result<Option<File>, ProposalError> {
     if rel_components.is_empty() {
         return Err(ProposalError::UnsafeFile("empty relative path".into()));
     }
-    let mut cur = open_root_dir_handle(root)?;
     let access = FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+    let mut owned_cur: Option<File> = None;
     for comp in &rel_components[..rel_components.len() - 1] {
-        let Some(next) = nt_create_relative(&cur, comp, access, FILE_OPEN, true)? else {
+        let parent = owned_cur.as_ref().unwrap_or(root_dir);
+        let Some(next) = nt_create_relative(parent, comp, access, FILE_OPEN, true)? else {
             return Ok(None);
         };
-        cur = next;
+        owned_cur = Some(next);
     }
+    let parent = owned_cur.as_ref().unwrap_or(root_dir);
     nt_create_relative(
-        &cur,
+        parent,
         rel_components[rel_components.len() - 1],
         access,
         FILE_OPEN,
@@ -294,19 +391,28 @@ pub(super) fn open_regular_nofollow_contained(
     )
 }
 
-pub(super) fn write_atomic_no_replace(
-    root: &Path,
+pub(super) fn write_atomic_no_replace_at(
+    root_dir: &File,
     rel_dir: Option<&str>,
     file_name: &str,
     already_exists_id: &str,
     bytes: &[u8],
 ) -> Result<(), ProposalError> {
-    let target_dir = open_or_create_target_dir(root, rel_dir)?;
-    let tmp = create_and_sync_temp(&target_dir, bytes)?;
-    let res = nt_set_relative_target(&tmp, &target_dir, file_name, false);
+    let owned_sub = rel_dir
+        .map(|sub| open_or_create_subdir(root_dir, sub))
+        .transpose()?;
+    let target_dir = owned_sub.as_ref().unwrap_or(root_dir);
+    let tmp = create_and_sync_temp(target_dir, bytes)?;
+    let res = nt_set_relative_target(&tmp, target_dir, file_name, false);
+    if res.is_ok() {
+        let _ = tmp.sync_all();
+    }
     mark_handle_for_delete(&tmp);
     match res {
-        Ok(()) => Ok(()),
+        Ok(()) => {
+            flush_dir_handle(target_dir)?;
+            Ok(())
+        }
         Err(STATUS_OBJECT_NAME_COLLISION) => {
             Err(ProposalError::AlreadyExists(already_exists_id.to_owned()))
         }
@@ -317,24 +423,28 @@ pub(super) fn write_atomic_no_replace(
     }
 }
 
-pub(super) fn write_atomic_replace_contained(
-    root: &Path,
+pub(super) fn write_atomic_replace_contained_at(
+    root_dir: &File,
+    root_display: &Path,
     rel_dir: Option<&str>,
     file_name: &str,
     bytes: &[u8],
 ) -> Result<PathBuf, ProposalError> {
-    let target_dir = open_or_create_target_dir(root, rel_dir)?;
+    let owned_sub = rel_dir
+        .map(|sub| open_or_create_subdir(root_dir, sub))
+        .transpose()?;
+    let target_dir = owned_sub.as_ref().unwrap_or(root_dir);
     drop(nt_create_relative(
-        &target_dir,
+        target_dir,
         file_name,
         FILE_READ_ATTRIBUTES | SYNCHRONIZE,
         FILE_OPEN,
         false,
     )?);
-    let tmp = create_and_sync_temp(&target_dir, bytes)?;
+    let tmp = create_and_sync_temp(target_dir, bytes)?;
     let mut last_status = None;
     for attempt in 0..8 {
-        match nt_set_relative_target(&tmp, &target_dir, file_name, true) {
+        match nt_set_relative_target(&tmp, target_dir, file_name, true) {
             Ok(()) => {
                 last_status = None;
                 break;
@@ -362,10 +472,11 @@ pub(super) fn write_atomic_replace_contained(
             status as u32
         )));
     }
-    let canon_root = verify_dir_no_symlink(root)?;
+    tmp.sync_all()?;
+    flush_dir_handle(target_dir)?;
     let dest = match rel_dir {
-        Some(sub) => canon_root.join(sub).join(file_name),
-        None => canon_root.join(file_name),
+        Some(sub) => root_display.join(sub).join(file_name),
+        None => root_display.join(file_name),
     };
     Ok(dest)
 }

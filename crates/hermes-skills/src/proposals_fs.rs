@@ -2,21 +2,23 @@
 //! OS-kernel per-skill mutation locks for skill proposals.
 //!
 //! Platform security & durability semantics:
-//! - On Unix, reads use `open`/`openat` with `O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC`
-//!   (rejecting symlinks and preventing FIFO/named-pipe blocking), and all mutations use
-//!   directory-fd-relative `mkdirat`, `openat(O_CREAT|O_EXCL|O_NOFOLLOW)`, `linkat`, `renameat`,
-//!   `unlinkat` and `fsync` on the directory descriptor.
-//! - On Windows, all reads and mutations use kernel handle-anchored
-//!   `NtCreateFile(RootDirectory, FILE_OPEN_REPARSE_POINT)` and `SetFileInformationByHandle`
-//!   (`FileLinkInfo` no-replace, `FileRenameInfo` replace, `FileDispositionInfo` unlink),
-//!   rejecting `FILE_ATTRIBUTE_REPARSE_POINT` (symlinks, junctions, mount points) on every
-//!   directory and file handle, with temp files synced (`sync_all`) before atomic publish
-//!   (Windows directory handle sync is a kernel no-op).
+//! - Both platforms retain verified open root directory handles (`File`) on `SkillProposalStore`
+//!   for the lifetime of the store so ancestor symlink/junction swaps cannot redirect operations.
+//! - On Unix, reads and directory scans use `openat`/`fdopendir`/`fstatat` with
+//!   `O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC`, temp files use 128-bit unpredictable
+//!   UUIDv4 names with open-fd `(st_dev, st_ino)` identity verification before `linkat`/`renameat`,
+//!   and containing directory descriptors are `fsync`'d after every publish.
+//! - On Windows, reads, directory scans and mutations use kernel handle-anchored
+//!   `NtCreateFile(RootDirectory, OBJ_CASE_INSENSITIVE, FILE_OPEN_REPARSE_POINT)`,
+//!   `GetFileInformationByHandleEx(FileFullDirectoryInfo)`, `NtSetInformationFile`
+//!   (`FileLinkInformation` no-replace, `FileRenameInformation` replace) and
+//!   `SetFileInformationByHandle(FileDispositionInfo)` unlink; temp files are synced before
+//!   publish and both the published file handle and target directory handle (`FlushFileBuffers`)
+//!   are flushed after publish to enforce crash-ordering barriers.
 
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::guard::MAX_SINGLE_SKILL_FILE_BYTES;
 
@@ -28,8 +30,6 @@ mod platform;
 #[cfg(windows)]
 #[path = "proposals_fs_win.rs"]
 mod platform;
-
-static TEMP_NONCE: AtomicU64 = AtomicU64::new(1);
 
 /// Upper bound on persisted proposal JSON records (original + proposed + diff + metadata).
 pub(crate) const MAX_PROPOSAL_RECORD_BYTES: usize = MAX_SINGLE_SKILL_FILE_BYTES * 8 + 131_072;
@@ -56,8 +56,21 @@ impl SkillMutationLock {
 }
 
 pub(super) fn next_temp_name() -> String {
-    let nonce = TEMP_NONCE.fetch_add(1, Ordering::Relaxed);
-    format!(".prop-{}-{nonce}.tmp", std::process::id())
+    format!(".prop-{}.tmp", uuid::Uuid::new_v4().simple())
+}
+
+/// Opens a verified non-symlink/non-reparse directory handle alongside its canonical path.
+pub(super) fn open_verified_dir_handle(dir: &Path) -> Result<(File, PathBuf), ProposalError> {
+    platform::open_verified_dir_handle(dir)
+}
+
+/// Acquires the globally exclusive OS-kernel mutation lock for `skill_id` using a retained root handle.
+pub(super) fn acquire_skill_mutation_lock_at(
+    skills_dir: &File,
+    skills_root_display: &Path,
+    skill_id: &str,
+) -> Result<SkillMutationLock, ProposalError> {
+    platform::acquire_skill_mutation_lock_at(skills_dir, skills_root_display, skill_id)
 }
 
 /// Acquires the globally exclusive OS-kernel mutation lock for `skill_id` under `skills_root`.
@@ -65,26 +78,28 @@ pub(crate) fn acquire_skill_mutation_lock(
     skills_root: &Path,
     skill_id: &str,
 ) -> Result<SkillMutationLock, ProposalError> {
-    platform::acquire_skill_mutation_lock(skills_root, skill_id)
+    let (root_dir, canon) = open_verified_dir_handle(skills_root)?;
+    acquire_skill_mutation_lock_at(&root_dir, &canon, skill_id)
 }
 
-pub(super) fn verify_dir_no_symlink(dir: &Path) -> Result<PathBuf, ProposalError> {
-    platform::verify_dir_no_symlink(dir)
+/// Lists `(name, is_real_dir)` entries directly from a retained open directory handle.
+pub(super) fn list_dir_entries_at(dir: &File) -> Result<Vec<(String, bool)>, ProposalError> {
+    platform::list_dir_entries_at(dir)
 }
 
-pub(super) fn regular_file_exists_contained(
-    root: &Path,
+pub(super) fn regular_file_exists_contained_at(
+    root_dir: &File,
     rel_components: &[&str],
 ) -> Result<bool, ProposalError> {
-    Ok(platform::open_regular_nofollow_contained(root, rel_components)?.is_some())
+    Ok(platform::open_regular_nofollow_contained_at(root_dir, rel_components)?.is_some())
 }
 
-pub(super) fn read_optional_bounded_utf8(
-    root: &Path,
+pub(super) fn read_optional_bounded_utf8_at(
+    root_dir: &File,
     rel_components: &[&str],
     max_bytes: usize,
 ) -> Result<Option<String>, ProposalError> {
-    let Some(file) = platform::open_regular_nofollow_contained(root, rel_components)? else {
+    let Some(file) = platform::open_regular_nofollow_contained_at(root_dir, rel_components)? else {
         return Ok(None);
     };
     let mut buf = Vec::new();
@@ -100,25 +115,26 @@ pub(super) fn read_optional_bounded_utf8(
         .map_err(|_| ProposalError::UnsafeFile("file is not valid UTF-8".into()))
 }
 
-/// Atomically publishes a brand-new file inside `root` (or `rel_dir`) without ever replacing an existing file.
-pub(super) fn write_atomic_no_replace(
-    root: &Path,
+/// Atomically publishes a brand-new file anchored to `root_dir` without replacing an existing file.
+pub(super) fn write_atomic_no_replace_at(
+    root_dir: &File,
     rel_dir: Option<&str>,
     file_name: &str,
     already_exists_id: &str,
     bytes: &[u8],
 ) -> Result<(), ProposalError> {
-    platform::write_atomic_no_replace(root, rel_dir, file_name, already_exists_id, bytes)
+    platform::write_atomic_no_replace_at(root_dir, rel_dir, file_name, already_exists_id, bytes)
 }
 
-/// Atomically replaces a regular file contained inside `root` (optionally in `rel_dir`).
-pub(super) fn write_atomic_replace_contained(
-    root: &Path,
+/// Atomically replaces a regular file anchored to `root_dir` (optionally in `rel_dir`).
+pub(super) fn write_atomic_replace_contained_at(
+    root_dir: &File,
+    root_display: &Path,
     rel_dir: Option<&str>,
     file_name: &str,
     bytes: &[u8],
 ) -> Result<PathBuf, ProposalError> {
-    platform::write_atomic_replace_contained(root, rel_dir, file_name, bytes)
+    platform::write_atomic_replace_contained_at(root_dir, root_display, rel_dir, file_name, bytes)
 }
 
 pub(super) fn ensure_dir_durable(dir: Option<&Path>) -> Result<(), std::io::Error> {

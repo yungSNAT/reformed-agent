@@ -150,6 +150,20 @@ pub(crate) fn validate_id(raw: &str) -> Result<String, ProposalError> {
     Ok(norm)
 }
 
+fn escape_diff_body(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '<' => out.push_str("\\<"),
+            '\r' => out.push_str("\\r"),
+            c if c.is_control() => out.push_str(&format!("\\u{{{:04x}}}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 fn format_diff_lines(prefix: char, text: &str) -> (usize, Vec<String>) {
     if text.is_empty() {
         return (0, Vec::new());
@@ -159,13 +173,13 @@ fn format_diff_lines(prefix: char, text: &str) -> (usize, Vec<String>) {
     for segment in text.split_inclusive('\n') {
         content_count += 1;
         if let Some(body) = segment.strip_suffix("\r\n") {
-            let escaped = body.replace('\r', "<CR>");
+            let escaped = escape_diff_body(body);
             lines.push(format!("{prefix}{escaped}<CRLF>"));
         } else if let Some(body) = segment.strip_suffix('\n') {
-            let escaped = body.replace('\r', "<CR>");
+            let escaped = escape_diff_body(body);
             lines.push(format!("{prefix}{escaped}<LF>"));
         } else {
-            let escaped = segment.replace('\r', "<CR>");
+            let escaped = escape_diff_body(segment);
             lines.push(format!("{prefix}{escaped}"));
             lines.push("\\ No newline at end of file".to_owned());
         }
