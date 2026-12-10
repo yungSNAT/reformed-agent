@@ -136,12 +136,13 @@ impl DesktopApp {
         provider: Arc<dyn crate::engine::SharedProvider>,
         exit_after_first_frame: bool,
     ) -> Self {
-        let app = Self::new(ui::setup(ctx, fonts), exit_after_first_frame);
+        let wake_ctx = ctx.clone();
+        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || wake_ctx.request_repaint());
+        let mut app = Self::new(ui::setup(ctx, fonts), exit_after_first_frame);
+        app.wake = Some(Arc::clone(&wake));
         if exit_after_first_frame {
             return app;
         }
-        let wake_ctx = ctx.clone();
-        let wake = Arc::new(move || wake_ctx.request_repaint());
         app.with_bridge(bridge::Bridge::attach_shared(provider, wake))
             .with_onboarding(crate::onboarding::detect_initial_onboarding(home))
     }

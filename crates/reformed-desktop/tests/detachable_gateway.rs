@@ -282,9 +282,28 @@ fn shared_bridge_detaches_without_stopping_gateway_and_reattaches_with_fresh_tic
     let _mode_attached = DesktopApp::build_for_mode(&ctx, None, home.path(), true, true);
     let _mode_owned = DesktopApp::build_for_mode(&ctx, None, home.path(), false, true);
 
-    // Non-Unix LocalSocketProvider returns clear unsupported error; Unix rejects missing socket.
-    let local_err = LocalSocketProvider::new(home.path().to_path_buf()).resolve();
-    assert!(local_err.is_err());
+    // Non-Unix LocalSocketProvider returns permanent unsupported error (stops immediately without backoff);
+    // Unix rejects missing socket.
+    let local_err = LocalSocketProvider::new(home.path().to_path_buf())
+        .resolve()
+        .err()
+        .expect("expected error");
+    #[cfg(not(unix))]
+    {
+        assert!(local_err.starts_with("permanent: "));
+        let perm_clock = Arc::new(FakeClock::new(None));
+        let perm_loop = AttachLoop::start_with_clock(
+            Arc::new(LocalSocketProvider::new(home.path().to_path_buf())),
+            Arc::clone(&perm_clock) as Arc<dyn Clock>,
+            Arc::new(|_, _| {}),
+        );
+        wait_until(Duration::from_secs(5), || {
+            matches!(perm_loop.state(), AttachState::Stopped { .. })
+        });
+        assert!(perm_clock.waits.lock().unwrap().is_empty());
+    }
+    #[cfg(unix)]
+    assert!(!local_err.is_empty());
 
     server.abort();
 }
@@ -429,6 +448,15 @@ fn local_socket_provider_validates_home_and_exchanges_status_and_ticket() {
     std::fs::remove_file(&sock_path).unwrap();
 
     let listener = UnixListener::bind(&sock_path).unwrap();
+    // Overly permissive socket mode (0o666) must be refused before connecting.
+    std::fs::set_permissions(&sock_path, std::fs::Permissions::from_mode(0o666)).unwrap();
+    assert!(LocalSocketProvider::new(home.clone())
+        .resolve()
+        .err()
+        .expect("expected error")
+        .contains("not owned exclusively by current user"));
+    std::fs::set_permissions(&sock_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+
     let srv = std::thread::spawn(move || {
         for _ in 0..2 {
             let (mut stream, _) = listener.accept().unwrap();
@@ -436,8 +464,10 @@ fn local_socket_provider_validates_home_and_exchanges_status_and_ticket() {
             BufReader::new(&stream).read_line(&mut line).unwrap();
             let req: serde_json::Value = serde_json::from_str(&line).unwrap();
             let reply = match req["verb"].as_str() {
-                Some("status") => json!({
+                Some("identify") => json!({
                     "ok": true,
+                    "protocol": 1,
+                    "id": 1,
                     "result": {
                         "state": "ready",
                         "api_origin": "http://127.0.0.1:9123",

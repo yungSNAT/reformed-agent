@@ -176,7 +176,18 @@ fn run_loop(
                     }
                 }
             }
-            Err(err) => err,
+            Err(err) => {
+                if let Some(perm) = err.strip_prefix("permanent: ") {
+                    shared.set(
+                        AttachState::Stopped {
+                            reason: perm.to_owned(),
+                        },
+                        None,
+                    );
+                    return;
+                }
+                err
+            }
         };
         match policy.after_exit(clock.now().saturating_sub(began)) {
             Decision::GiveUp { failures } => {
@@ -316,13 +327,21 @@ impl SharedProvider for LocalSocketProvider {
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let uid = unsafe { libc::getuid() };
         if home_meta.uid() != uid || (home_meta.mode() & 0o022) != 0 {
-            return Err("refusing shared gateway in a home writable by other users".to_owned());
+            return Err(
+                "permanent: refusing shared gateway in a home writable by other users".to_owned(),
+            );
         }
         let sock_path = self.home.join("gateway.sock");
         let sock_meta = std::fs::symlink_metadata(&sock_path)
             .map_err(|_| "no running local gateway control socket found".to_owned())?;
         if sock_meta.file_type().is_symlink() || !sock_meta.file_type().is_socket() {
-            return Err("gateway.sock is not a local Unix socket".to_owned());
+            return Err("permanent: gateway.sock is not a local Unix socket".to_owned());
+        }
+        if sock_meta.uid() != uid || (sock_meta.mode() & 0o077) != 0 {
+            return Err(
+                "permanent: refusing shared gateway socket not owned exclusively by current user"
+                    .to_owned(),
+            );
         }
 
         let query = |payload: &Value| -> Result<Value, String> {
@@ -344,7 +363,8 @@ impl SharedProvider for LocalSocketProvider {
 
         let status = query(&serde_json::json!({
             "protocol": 1,
-            "verb": "status",
+            "id": 1,
+            "verb": "identify",
             "params": {}
         }))?;
         let (addr, instance_id, profile_id) = parse_status_reply(&status)?;
@@ -370,7 +390,7 @@ impl SharedProvider for LocalSocketProvider {
     fn resolve(&self) -> Result<SharedTarget, String> {
         let _ = &self.home;
         Err(
-            "Local control-socket discovery requires Unix; start reformed gateway run on Unix or pass a programmatic SharedProvider."
+            "permanent: Local control-socket discovery requires Unix; start reformed gateway run on Unix or pass a programmatic SharedProvider."
                 .to_owned(),
         )
     }
