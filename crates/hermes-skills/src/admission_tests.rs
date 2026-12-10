@@ -91,6 +91,7 @@ fn canonicalisation_is_idempotent_and_rejects_ambiguous_or_whitespace_inputs() {
         "https://github.com/org/repo#frag",
         "https://github.com/org/../repo",
         "https://github.com/org/repo.git.git",
+        "https://github.com/org/repo\u{00A0}.git",
         "https://git.example.com/Org/Repo/",
         "https://github.com/org/repo%2fbad",
     ] {
@@ -113,9 +114,19 @@ fn canonicalisation_is_idempotent_and_rejects_ambiguous_or_whitespace_inputs() {
     );
     assert!(canonicalize_sha256("short").is_err());
 
-    // Leading/trailing whitespace in subdir is rejected without silent trimming.
-    assert_eq!(canonicalize_subdir("skills/demo/").unwrap(), "skills/demo");
-    for bad_sub in ["", " skills/demo", "skills/demo ", "/abs", "../up", "a\\b"] {
+    // Leading/trailing and Unicode whitespace in subdir is rejected without silent trimming.
+    let sub_ok = canonicalize_subdir("skills/demo/").unwrap();
+    assert_eq!(sub_ok, "skills/demo");
+    assert_eq!(canonicalize_subdir(&sub_ok).unwrap(), sub_ok);
+    for bad_sub in [
+        "",
+        " skills/demo",
+        "skills/demo ",
+        "skills/demo\u{00A0}/",
+        "/abs",
+        "../up",
+        "a\\b",
+    ] {
         assert!(
             canonicalize_subdir(bad_sub).is_err(),
             "must reject {bad_sub:?}"
@@ -166,9 +177,7 @@ fn authenticated_provenance_enforces_signature_pins_revocations_and_cache_separa
         &sha,
     )
     .expect("sign");
-    let verified =
-        VerifiedSkillProvenance::verify(&valid_att, &bundle, policy.trusted_provenance_keys())
-            .expect("verify");
+    let verified = VerifiedSkillProvenance::verify(&valid_att, &bundle, &policy).expect("verify");
     assert_eq!(
         evaluate_admission(Some(&policy), "demo", Some(&verified), &bundle).unwrap(),
         AdmissionDecision::AllowedPinned
@@ -185,18 +194,52 @@ fn authenticated_provenance_enforces_signature_pins_revocations_and_cache_separa
     )
     .expect("sign");
     assert!(matches!(
-        VerifiedSkillProvenance::verify(&forged_att, &bundle, policy.trusted_provenance_keys()),
+        VerifiedSkillProvenance::verify(&forged_att, &bundle, &policy),
         Err(AdmissionError::UnverifiableProvenance(_))
     ));
     let mut tampered_att = valid_att.clone();
     tampered_att.subdir = Some("skills/other".into());
     assert!(matches!(
-        VerifiedSkillProvenance::verify(&tampered_att, &bundle, policy.trusted_provenance_keys()),
+        VerifiedSkillProvenance::verify(&tampered_att, &bundle, &policy),
         Err(AdmissionError::UnverifiableProvenance(_))
     ));
 
     // Cache separation: positive cache hit CANNOT be reused with different subdir/commit/repo under same policy!
     let mut cache = AdmissionCache::new();
+    assert_eq!(
+        cache
+            .evaluate_cached(Some(&policy), "demo", Some(&verified), &bundle)
+            .unwrap(),
+        AdmissionDecision::AllowedPinned
+    );
+
+    // Cross-policy provenance reuse & trusted-key removal MUST fail closed even with a populated cache!
+    let (_, other_vk_hex) = test_signing_key(9);
+    let policy_b = parse_skill_admission_policy(&format!(
+        r#"{{
+          "schema_version": 1,
+          "require_pinned": true,
+          "trusted_provenance_keys": ["{other_vk_hex}"],
+          "pins": [{{
+            "skill_id": "demo",
+            "repo_url": "https://github.com/org/repo",
+            "commit_sha": "{commit}",
+            "subdir": "skills/demo",
+            "content_sha256": "{sha}"
+          }}]
+        }}"#
+    ))
+    .unwrap();
+    assert!(matches!(
+        evaluate_admission(Some(&policy_b), "demo", Some(&verified), &bundle),
+        Err(AdmissionError::UnverifiableProvenance(_))
+    ));
+    assert!(matches!(
+        cache.evaluate_cached(Some(&policy_b), "demo", Some(&verified), &bundle),
+        Err(AdmissionError::UnverifiableProvenance(_))
+    ));
+
+    // Re-populate cache under original policy, then check subdir mismatch & revoked commit.
     assert_eq!(
         cache
             .evaluate_cached(Some(&policy), "demo", Some(&verified), &bundle)
@@ -212,9 +255,7 @@ fn authenticated_provenance_enforces_signature_pins_revocations_and_cache_separa
         &sha,
     )
     .unwrap();
-    let diff_sub_prov =
-        VerifiedSkillProvenance::verify(&diff_sub_att, &bundle, policy.trusted_provenance_keys())
-            .unwrap();
+    let diff_sub_prov = VerifiedSkillProvenance::verify(&diff_sub_att, &bundle, &policy).unwrap();
     assert!(matches!(
         cache.evaluate_cached(Some(&policy), "demo", Some(&diff_sub_prov), &bundle),
         Err(AdmissionError::PinMismatch(_))
@@ -230,9 +271,7 @@ fn authenticated_provenance_enforces_signature_pins_revocations_and_cache_separa
         &sha,
     )
     .unwrap();
-    let rev_prov =
-        VerifiedSkillProvenance::verify(&rev_att, &bundle, policy.trusted_provenance_keys())
-            .unwrap();
+    let rev_prov = VerifiedSkillProvenance::verify(&rev_att, &bundle, &policy).unwrap();
     assert!(matches!(
         cache.evaluate_cached(Some(&policy), "demo", Some(&rev_prov), &bundle),
         Err(AdmissionError::Revoked { .. })

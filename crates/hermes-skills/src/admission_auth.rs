@@ -31,7 +31,8 @@ pub struct SkillProvenanceAttestation {
     pub signature_hex: String,
 }
 
-/// Authenticated, immutable provenance cryptographically bound to a [`VerifiedSkillBundle`].
+/// Authenticated, immutable provenance cryptographically bound to a [`VerifiedSkillBundle`]
+/// and the exact OS-trusted verifying key that authenticated it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedSkillProvenance {
     skill_id: String,
@@ -39,6 +40,7 @@ pub struct VerifiedSkillProvenance {
     commit_sha: Option<String>,
     subdir: Option<String>,
     content_sha256: String,
+    verified_by_key: [u8; 32],
 }
 
 impl VerifiedSkillProvenance {
@@ -67,12 +69,18 @@ impl VerifiedSkillProvenance {
         &self.content_sha256
     }
 
-    /// Verifies `attestation` against `bundle` and the OS-trusted Ed25519 verifying keys.
+    #[must_use]
+    pub fn verified_by_key(&self) -> &[u8; 32] {
+        &self.verified_by_key
+    }
+
+    /// Verifies `attestation` against `bundle` and the active OS-trusted [`SkillAdmissionPolicy`].
     pub fn verify(
         attestation: &SkillProvenanceAttestation,
         bundle: &VerifiedSkillBundle,
-        trusted_verifying_keys: &[[u8; 32]],
+        policy: &super::SkillAdmissionPolicy,
     ) -> Result<Self, AdmissionError> {
+        let trusted_verifying_keys = policy.trusted_provenance_keys();
         if trusted_verifying_keys.is_empty() {
             return Err(AdmissionError::UnverifiableProvenance(
                 "no trusted_provenance_keys configured in admission policy".into(),
@@ -111,22 +119,27 @@ impl VerifiedSkillProvenance {
             &content_sha256,
         );
 
-        let verified = trusted_verifying_keys.iter().any(|key_bytes| {
-            VerifyingKey::from_bytes(key_bytes)
-                .map(|vk| vk.verify_strict(&payload, &signature).is_ok())
-                .unwrap_or(false)
-        });
-        if !verified {
-            return Err(AdmissionError::UnverifiableProvenance(
-                "provenance attestation signature failed verification against trusted keys".into(),
-            ));
-        }
+        let matched_key = trusted_verifying_keys
+            .iter()
+            .find(|key_bytes| {
+                VerifyingKey::from_bytes(key_bytes)
+                    .map(|vk| vk.verify_strict(&payload, &signature).is_ok())
+                    .unwrap_or(false)
+            })
+            .copied()
+            .ok_or_else(|| {
+                AdmissionError::UnverifiableProvenance(
+                    "provenance attestation signature failed verification against trusted keys"
+                        .into(),
+                )
+            })?;
         Ok(Self {
             skill_id,
             repo_url,
             commit_sha,
             subdir,
             content_sha256,
+            verified_by_key: matched_key,
         })
     }
 }

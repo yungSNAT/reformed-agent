@@ -362,6 +362,7 @@ fn check_revocations(
 }
 
 fn verify_provenance_binding(
+    policy: Option<&SkillAdmissionPolicy>,
     canon_id: &str,
     bundle: &VerifiedSkillBundle,
     provenance: Option<&VerifiedSkillProvenance>,
@@ -371,6 +372,16 @@ fn verify_provenance_binding(
             return Err(AdmissionError::UnverifiableProvenance(
                 "verified provenance does not match skill_id or bundle digest".into(),
             ));
+        }
+        if let Some(pol) = policy {
+            if !pol
+                .trusted_provenance_keys()
+                .contains(prov.verified_by_key())
+            {
+                return Err(AdmissionError::UnverifiableProvenance(
+                    "provenance verifying key is not trusted by active policy".into(),
+                ));
+            }
         }
     }
     Ok(())
@@ -405,7 +416,7 @@ pub fn evaluate_admission(
     bundle: &VerifiedSkillBundle,
 ) -> Result<AdmissionDecision, AdmissionError> {
     let canon_id = canonicalize_skill_id(skill_id)?;
-    verify_provenance_binding(&canon_id, bundle, provenance)?;
+    verify_provenance_binding(policy, &canon_id, bundle, provenance)?;
     let Some(policy) = policy else {
         return Ok(AdmissionDecision::AllowedNoPolicy);
     };
@@ -427,6 +438,7 @@ struct CacheKey {
     repo_url: Option<String>,
     commit_sha: Option<String>,
     subdir: Option<String>,
+    verified_by_key: Option<[u8; 32]>,
 }
 
 /// Bounded policy- and provenance-keyed admission cache that always re-checks revocations.
@@ -456,7 +468,7 @@ impl AdmissionCache {
             self.policy_sha256 = current_fp;
         }
         let canon_id = canonicalize_skill_id(skill_id)?;
-        verify_provenance_binding(&canon_id, bundle, provenance)?;
+        verify_provenance_binding(policy, &canon_id, bundle, provenance)?;
         if let Some(pol) = policy {
             check_revocations(pol, &canon_id, bundle.content_sha256(), provenance)?;
         }
@@ -472,6 +484,7 @@ impl AdmissionCache {
             subdir: provenance
                 .and_then(VerifiedSkillProvenance::subdir)
                 .map(str::to_owned),
+            verified_by_key: provenance.map(|p| *p.verified_by_key()),
         };
         if let Some(&decision) = self.entries.get(&key) {
             return Ok(decision);

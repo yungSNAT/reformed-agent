@@ -16,13 +16,15 @@ struct DirGuard(*mut libc::DIR);
 impl Drop for DirGuard {
     fn drop(&mut self) {
         // SAFETY: self.0 is an open DIR* owned exclusively by this guard.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         unsafe { libc::closedir(self.0) };
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn reset_errno() {
     // SAFETY: __errno_location returns the thread-local errno pointer.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     unsafe { *libc::__errno_location() = 0 };
 }
 
@@ -35,6 +37,7 @@ fn reset_errno() {
 ))]
 fn reset_errno() {
     // SAFETY: __error returns the thread-local errno pointer.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     unsafe { *libc::__error() = 0 };
 }
 
@@ -42,6 +45,7 @@ fn open_dir_nofollow(path: &Path) -> Result<libc::c_int, AdmissionError> {
     let c_path = CString::new(path.as_os_str().as_bytes())
         .map_err(|_| AdmissionError::UnsafeFile("NUL byte in skill root path".into()))?;
     // SAFETY: c_path is NUL-terminated; O_DIRECTORY | O_NOFOLLOW rejects symlinks and non-dirs.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let fd = unsafe {
         libc::open(
             c_path.as_ptr(),
@@ -65,6 +69,7 @@ fn openat_dir_nofollow(parent_fd: libc::c_int, name: &str) -> Result<libc::c_int
     let c_name = CString::new(name.as_bytes())
         .map_err(|_| AdmissionError::UnsafeFile("invalid directory segment".into()))?;
     // SAFETY: parent_fd is an open directory descriptor; c_name is NUL-terminated.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let child_fd = unsafe {
         libc::openat(
             parent_fd,
@@ -97,11 +102,13 @@ pub(super) fn walk_root_anchored(
             Ok(fd) => fd,
             Err(err) => {
                 // SAFETY: cur_fd is an open descriptor owned by this function.
+                // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
                 unsafe { libc::close(cur_fd) };
                 return Err(err);
             }
         };
         // SAFETY: cur_fd is no longer needed once next_fd is opened.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         unsafe { libc::close(cur_fd) };
         cur_fd = next_fd;
     }
@@ -116,6 +123,7 @@ fn read_dir_names_bounded(
     loop {
         reset_errno();
         // SAFETY: dirp is an open DIR* owned by caller's DirGuard.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let entry = unsafe { libc::readdir(dirp) };
         if entry.is_null() {
             let err = std::io::Error::last_os_error();
@@ -125,6 +133,7 @@ fn read_dir_names_bounded(
             break;
         }
         // SAFETY: entry is non-null and d_name is NUL-terminated.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let cname = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
         let Ok(name) = cname.to_str() else {
             return Err(AdmissionError::UnsafeFile(
@@ -152,6 +161,7 @@ fn read_child_regular_file(
     name: &str,
 ) -> Result<Vec<u8>, AdmissionError> {
     // SAFETY: dir_fd is an open directory fd; O_NOFOLLOW | O_NONBLOCK prevents symlink/FIFO blocks.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let file_fd = unsafe {
         libc::openat(
             dir_fd,
@@ -163,6 +173,7 @@ fn read_child_regular_file(
         return Err(AdmissionError::UnsafeFile(format!("unsafe file '{name}'")));
     }
     // SAFETY: file_fd is a freshly opened valid descriptor.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let file = unsafe { std::fs::File::from_raw_fd(file_fd) };
     if !file.metadata()?.file_type().is_file() {
         return Err(AdmissionError::UnsafeFile(format!(
@@ -170,6 +181,20 @@ fn read_child_regular_file(
         )));
     }
     read_bounded(file)
+}
+
+fn fstatat_nofollow(dir_fd: libc::c_int, c_name: &CString) -> Result<libc::stat, AdmissionError> {
+    // SAFETY: zeroed libc::stat is populated by fstatat before reading.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: dir_fd is an open directory fd; c_name is NUL-terminated.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    if unsafe { libc::fstatat(dir_fd, c_name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) } != 0 {
+        return Err(AdmissionError::Io(
+            std::io::Error::last_os_error().to_string(),
+        ));
+    }
+    Ok(st)
 }
 
 fn walk_dir_fd(
@@ -180,29 +205,25 @@ fn walk_dir_fd(
     out: &mut BTreeMap<String, Vec<u8>>,
 ) -> Result<(), AdmissionError> {
     // SAFETY: fd is a valid open directory fd; fdopendir takes ownership on success.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let dirp = unsafe { libc::fdopendir(fd) };
     if dirp.is_null() {
         let err = std::io::Error::last_os_error();
         // SAFETY: fdopendir failed so fd is still owned by us.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         unsafe { libc::close(fd) };
         return Err(AdmissionError::Io(err.to_string()));
     }
     let _guard = DirGuard(dirp);
     // SAFETY: dirp is valid for the duration of _guard.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let dir_fd = unsafe { libc::dirfd(dirp) };
     let names = read_dir_names_bounded(dirp, budget)?;
 
     for name in names {
         let c_name = CString::new(name.as_bytes())
             .map_err(|_| AdmissionError::UnsafeFile("invalid entry name".into()))?;
-        let mut st: libc::stat = unsafe { std::mem::zeroed() };
-        if unsafe { libc::fstatat(dir_fd, c_name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) }
-            != 0
-        {
-            return Err(AdmissionError::Io(
-                std::io::Error::last_os_error().to_string(),
-            ));
-        }
+        let st = fstatat_nofollow(dir_fd, &c_name)?;
         let mode = st.st_mode & libc::S_IFMT;
         let rel = if prefix.is_empty() {
             name.clone()

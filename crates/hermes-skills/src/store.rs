@@ -181,7 +181,7 @@ impl FileSkillStore {
 
         let verified_prov = match attestation {
             Some(att) => Some(
-                VerifiedSkillProvenance::verify(att, &bundle, policy.trusted_provenance_keys())
+                VerifiedSkillProvenance::verify(att, &bundle, policy)
                     .map_err(|e| SkillError::GuardViolation(e.to_string()))?,
             ),
             None => None,

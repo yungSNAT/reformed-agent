@@ -123,12 +123,45 @@ pub fn read_and_fingerprint_skill_dir(dir: &Path) -> Result<VerifiedSkillBundle,
     read_and_fingerprint_skill_under_root(dir, &[])
 }
 
+fn validate_rel_segment(seg: &str) -> Result<(), AdmissionError> {
+    if seg.is_empty()
+        || seg == "."
+        || seg == ".."
+        || seg.eq_ignore_ascii_case(".git")
+        || seg.ends_with('.')
+        || seg.contains(['/', '\\', ':', '\0'])
+        || seg.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err(AdmissionError::UnsafeFile(format!(
+            "invalid relative segment '{seg}'"
+        )));
+    }
+    let base = seg
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let is_reserved = matches!(base.as_str(), "con" | "prn" | "aux" | "nul")
+        || (base.len() == 4
+            && (base.starts_with("com") || base.starts_with("lpt"))
+            && base.as_bytes()[3].is_ascii_digit());
+    if is_reserved {
+        return Err(AdmissionError::UnsafeFile(format!(
+            "reserved device segment '{seg}'"
+        )));
+    }
+    Ok(())
+}
+
 /// Anchors traversal to a trusted `skills_root` handle and traverses `rel_segments`
 /// strictly via handle-relative kernel operations (`openat` on Unix, `NtCreateFile` on Windows).
 pub fn read_and_fingerprint_skill_under_root(
     skills_root: &Path,
     rel_segments: &[&str],
 ) -> Result<VerifiedSkillBundle, AdmissionError> {
+    for seg in rel_segments {
+        validate_rel_segment(seg)?;
+    }
     let mut files = BTreeMap::new();
     let mut budget = WalkBudget::default();
     platform::walk_root_anchored(skills_root, rel_segments, &mut budget, &mut files)?;

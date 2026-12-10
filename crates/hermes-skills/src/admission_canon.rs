@@ -121,9 +121,7 @@ pub fn canonicalize_repo_url(raw: &str) -> Result<String, AdmissionError> {
     let trimmed = raw.trim();
     if !trimmed.starts_with("https://")
         || trimmed.contains(['%', '\\'])
-        || trimmed
-            .bytes()
-            .any(|b| b < 0x20 || b == 0x7f || b.is_ascii_whitespace())
+        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
     {
         return Err(AdmissionError::InvalidInput(
             "invalid or non-HTTPS repo_url".into(),
@@ -178,6 +176,7 @@ pub fn canonicalize_repo_url(raw: &str) -> Result<String, AdmissionError> {
         raw_path.to_owned()
     };
     if path.is_empty()
+        || path.chars().any(|c| c.is_control() || c.is_whitespace())
         || path
             .split('/')
             .any(|s| s.is_empty() || s == "." || s == "..")
@@ -216,9 +215,7 @@ pub fn canonicalize_sha256(raw: &str) -> Result<String, AdmissionError> {
 pub fn canonicalize_subdir(raw: &str) -> Result<String, AdmissionError> {
     if raw.is_empty()
         || raw.starts_with('/')
-        || raw.starts_with(char::is_whitespace)
-        || raw.ends_with(char::is_whitespace)
-        || raw.bytes().any(|b| b < 0x20 || b == 0x7f)
+        || raw.chars().any(|c| c.is_control() || c.is_whitespace())
         || raw.contains(['\\', ':', '<', '>', '"', '|', '?', '*'])
     {
         return Err(AdmissionError::InvalidInput("invalid subdir path".into()));
@@ -226,7 +223,12 @@ pub fn canonicalize_subdir(raw: &str) -> Result<String, AdmissionError> {
     let parts: Vec<&str> = raw.trim_end_matches('/').split('/').collect();
     if parts.is_empty()
         || parts.iter().any(|p| {
-            p.is_empty() || *p == "." || *p == ".." || p.ends_with('.') || p.ends_with(' ')
+            p.is_empty()
+                || *p == "."
+                || *p == ".."
+                || p.ends_with('.')
+                || p.starts_with(char::is_whitespace)
+                || p.ends_with(char::is_whitespace)
         })
     {
         return Err(AdmissionError::InvalidInput(

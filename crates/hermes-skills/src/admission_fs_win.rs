@@ -31,6 +31,7 @@ const FILE_OPEN_REPARSE_POINT_NT: u32 = 0x0020_0000;
 const FILE_FULL_DIRECTORY_INFO: i32 = 14;
 const FILE_FULL_DIRECTORY_RESTART_INFO: i32 = 15;
 const ERROR_NO_MORE_FILES: i32 = 18;
+const DIR_INFO_HEADER_BYTES: usize = 68;
 
 #[repr(C)]
 struct UnicodeString {
@@ -141,6 +142,7 @@ fn open_relative_handle(parent: &File, name: &str, want_dir: bool) -> Result<Fil
     };
     let options = FILE_OPEN_REPARSE_POINT_NT | FILE_SYNCHRONOUS_IO_NONALERT | kind_flag;
     // SAFETY: all pointers reference valid stack values for the duration of NtCreateFile.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let status = unsafe {
         NtCreateFile(
             &mut handle,
@@ -163,6 +165,7 @@ fn open_relative_handle(parent: &File, name: &str, want_dir: bool) -> Result<Fil
         )));
     }
     // SAFETY: handle is a valid kernel handle newly opened by NtCreateFile.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let file = unsafe { File::from_raw_handle(handle as RawHandle) };
     let meta = file.metadata()?;
     let is_reparse = (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
@@ -183,7 +186,7 @@ fn enumerate_handle_entries_bounded(
     dir: &File,
     budget: &mut WalkBudget,
 ) -> Result<Vec<(String, u32)>, AdmissionError> {
-    let mut buf = vec![0u8; 16 * 1024];
+    let mut buf = vec![0u64; 2048];
     let mut out = Vec::new();
     let mut first = true;
     loop {
@@ -193,13 +196,15 @@ fn enumerate_handle_entries_bounded(
         } else {
             FILE_FULL_DIRECTORY_INFO
         };
-        // SAFETY: dir is a valid open directory handle; buf is writable for buf.len() bytes.
+        let byte_cap = (buf.len() * std::mem::size_of::<u64>()) as u32;
+        // SAFETY: dir is a valid open directory handle; buf is 8-byte aligned and writable.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let ok = unsafe {
             GetFileInformationByHandleEx(
                 dir.as_raw_handle(),
                 info_class,
                 buf.as_mut_ptr().cast::<c_void>(),
-                buf.len() as u32,
+                byte_cap,
             )
         };
         if ok == 0 {
@@ -211,7 +216,11 @@ fn enumerate_handle_entries_bounded(
                 "directory enumeration failed: {err}"
             )));
         }
-        parse_dir_info_buffer(&buf, budget, &mut out)?;
+        // SAFETY: buf is valid memory of byte_cap bytes.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        let raw_bytes =
+            unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), byte_cap as usize) };
+        parse_dir_info_buffer(raw_bytes, budget, &mut out)?;
     }
     out.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(out)
@@ -224,31 +233,50 @@ fn parse_dir_info_buffer(
 ) -> Result<(), AdmissionError> {
     let mut offset = 0usize;
     loop {
-        if offset + std::mem::size_of::<FileFullDirInfo>() > buf.len() {
-            return Err(AdmissionError::Io("truncated directory info buffer".into()));
+        if !offset.is_multiple_of(std::mem::align_of::<FileFullDirInfo>())
+            || offset.saturating_add(DIR_INFO_HEADER_BYTES) > buf.len()
+        {
+            return Err(AdmissionError::Io("invalid directory info offset".into()));
         }
-        // SAFETY: offset is within bounds and FileFullDirInfo is returned aligned by Win32.
+        // SAFETY: offset is verified aligned and within bounds for FileFullDirInfo header.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let info = unsafe { &*(buf.as_ptr().add(offset).cast::<FileFullDirInfo>()) };
         let name_bytes = info.file_name_length as usize;
-        let name_units = name_bytes / 2;
+        if name_bytes == 0
+            || !name_bytes.is_multiple_of(2)
+            || offset
+                .saturating_add(DIR_INFO_HEADER_BYTES)
+                .saturating_add(name_bytes)
+                > buf.len()
+        {
+            return Err(AdmissionError::Io(
+                "invalid directory entry name length".into(),
+            ));
+        }
         let name_ptr = std::ptr::addr_of!(info.file_name).cast::<u16>();
-        // SAFETY: Win32 guarantees file_name_length bytes lie inside the returned record.
-        let slice = unsafe { std::slice::from_raw_parts(name_ptr, name_units) };
-        let name = String::from_utf16(slice)
-            .map_err(|_| AdmissionError::UnsafeFile("non-UTF-16 entry in skill dir".into()))?;
-        if name != "." && name != ".." {
+        // SAFETY: name_bytes is even and verified within buf bounds.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        let slice = unsafe { std::slice::from_raw_parts(name_ptr, name_bytes / 2) };
+        let is_dot = slice == [b'.' as u16] || slice == [b'.' as u16, b'.' as u16];
+        if !is_dot {
+            budget.record_entry()?;
+            let name = String::from_utf16(slice)
+                .map_err(|_| AdmissionError::UnsafeFile("non-UTF-16 entry in skill dir".into()))?;
             if name.eq_ignore_ascii_case(".git") {
                 return Err(AdmissionError::UnsafeFile(
                     "skill dir must not contain .git".into(),
                 ));
             }
-            budget.record_entry()?;
             out.push((name, info.file_attributes));
         }
         if info.next_entry_offset == 0 {
             break;
         }
-        offset = offset.saturating_add(info.next_entry_offset as usize);
+        let step = info.next_entry_offset as usize;
+        if step < DIR_INFO_HEADER_BYTES || offset.checked_add(step).is_none_or(|n| n >= buf.len()) {
+            return Err(AdmissionError::Io("invalid next_entry_offset".into()));
+        }
+        offset += step;
     }
     Ok(())
 }
