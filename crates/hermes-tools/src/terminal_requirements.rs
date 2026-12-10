@@ -249,11 +249,9 @@ fn find_executable(names: &[&str]) -> Option<PathBuf> {
             return Some(candidate.to_path_buf());
         }
 
-        if let Some(found) = find_on_path(name) {
-            return Some(found);
-        }
-
-        if let Some(found) = first_executable(common_executable_locations(name)) {
+        if let Some(found) =
+            find_on_path(name).or_else(|| first_executable(common_executable_locations(name)))
+        {
             return Some(found);
         }
     }

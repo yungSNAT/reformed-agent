@@ -521,7 +521,11 @@ mod tests {
         let sessions = SessionBrowsers::new(|| {
             crate::backends::browser::unavailable_browser_backend("fixture")
         });
-        let lease = BrowserLease(sessions.tool_overrides("s1"));
+        let overrides = sessions.tool_overrides("s1");
+        let _ = overrides[0]
+            .execute(serde_json::json!({"url": "https://example.com"}))
+            .await;
+        let lease = BrowserLease(overrides);
         assert!(format!("{lease:?}").contains("BrowserLease"));
         sessions.close("s1").await;
         sessions.close("missing").await;

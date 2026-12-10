@@ -304,10 +304,11 @@ pub(crate) mod tests {
             base_url: format!("http://{dead_addr}"),
             ..ElevenLabsStreamConfig::default()
         };
-        let err = match client.stream_sentence("hi", &cfg).await {
-            Err(e) => e,
-            Ok(_) => panic!("expected connection error"),
-        };
+        let err = client
+            .stream_sentence("hi", &cfg)
+            .await
+            .err()
+            .expect("expected connection error");
         assert!(err.to_string().contains("ElevenLabs request"), "{err}");
 
         // Truncated HTTP 200 stream -> stream item error (line 175).
