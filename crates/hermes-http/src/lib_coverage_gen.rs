@@ -675,8 +675,9 @@ async fn run_server_handles_sigint_gracefully_in_isolated_child() {
             tokio::time::sleep(Duration::from_millis(15)).await;
             if let Ok(mut stream) = tokio::net::TcpStream::connect(addr).await {
                 let req = b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
-                ready = stream.write_all(req).await.is_ok()
-                    && stream.read(&mut [0u8; 32]).await.unwrap_or(0) > 0;
+                let wrote = stream.write_all(req).await.is_ok();
+                let read = stream.read(&mut [0u8; 32]).await.unwrap_or(0);
+                ready = wrote && read > 0;
             }
         }
         assert!(ready, "server never answered /health");
