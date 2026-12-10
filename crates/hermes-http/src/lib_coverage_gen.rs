@@ -650,7 +650,10 @@ async fn run_server_handles_sigint_gracefully_in_isolated_child() {
         let stderr = std::fs::read_to_string(&stderr_path).unwrap();
         let exit_msg =
             format!("SIGINT child exited with {status}\nstdout:\n{stdout}\nstderr:\n{stderr}");
-        assert!(status.success(), "{exit_msg}");
+        let child_passed = status.success()
+            && stdout.contains("1 passed")
+            && stdout.contains("run_server_handles_sigint_gracefully_in_isolated_child");
+        assert!(child_passed, "{exit_msg}");
         return;
     }
     let home = std::env::var(CHILD_FLAG).unwrap();
