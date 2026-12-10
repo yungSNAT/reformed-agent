@@ -151,4 +151,11 @@ fn windows_handle_anchored_traversal_rejects_junction_reparse_point() {
         read_and_fingerprint_skill_under_root(&root, &["linked"]),
         Err(AdmissionError::UnsafeFile(_))
     ));
+
+    // Case-insensitive lookup matches normal Windows filesystem semantics and canonicalize_skill_id.
+    fs::create_dir_all(root.join("MixedCase")).unwrap();
+    fs::write(root.join("MixedCase").join("SKILL.md"), "# ok\n").unwrap();
+    let ci_bundle =
+        read_and_fingerprint_skill_under_root(&root, &["mixedcase"]).expect("case-insensitive");
+    assert_eq!(ci_bundle.file_bytes("SKILL.md"), Some(&b"# ok\n"[..]));
 }

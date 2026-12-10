@@ -1239,4 +1239,28 @@ mod tests {
             "Workshop notes"
         );
     }
+
+    #[tokio::test]
+    async fn load_admitted_skill_rejects_outside_root_and_missing_skill_md() {
+        let root = tempdir().unwrap();
+        let store = FileSkillStore::new(root.path().to_path_buf());
+        let pol = crate::admission::parse_skill_admission_policy(r#"{"schema_version":1}"#)
+            .expect("policy");
+        let outside = tempdir().unwrap();
+        assert!(matches!(
+            store
+                .load_admitted_skill(root.path(), outside.path(), "demo", &pol, None)
+                .await,
+            Err(SkillError::GuardViolation(_))
+        ));
+        let no_skill = root.path().join("no-skill");
+        fs::create_dir_all(&no_skill).await.unwrap();
+        fs::write(no_skill.join("notes.txt"), "hi").await.unwrap();
+        assert!(matches!(
+            store
+                .load_admitted_skill(root.path(), &no_skill, "no-skill", &pol, None)
+                .await,
+            Err(SkillError::Io(_))
+        ));
+    }
 }

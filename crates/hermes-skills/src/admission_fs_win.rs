@@ -23,6 +23,7 @@ const FILE_READ_ATTRIBUTES: u32 = 0x0000_0080;
 const SYNCHRONIZE: u32 = 0x0010_0000;
 const FILE_SHARE_ALL: u32 = 0x0000_0007;
 const FILE_OPEN: u32 = 1;
+const OBJ_CASE_INSENSITIVE: u32 = 0x0000_0040;
 const FILE_DIRECTORY_FILE: u32 = 0x0000_0001;
 const FILE_NON_DIRECTORY_FILE: u32 = 0x0000_0040;
 const FILE_SYNCHRONOUS_IO_NONALERT: u32 = 0x0000_0020;
@@ -126,7 +127,7 @@ fn open_relative_handle(parent: &File, name: &str, want_dir: bool) -> Result<Fil
         length: std::mem::size_of::<ObjectAttributes>() as u32,
         root_directory: parent.as_raw_handle(),
         object_name: &ustr,
-        attributes: 0,
+        attributes: OBJ_CASE_INSENSITIVE,
         security_descriptor: std::ptr::null_mut(),
         security_quality_of_service: std::ptr::null_mut(),
     };

@@ -433,7 +433,13 @@ fn covers_error_display_policy_validation_cache_eviction_and_json_visitor_paths(
         assert!(!err.to_string().is_empty());
     }
 
-    // Policy load UTF-8 error and ManagedPolicyError propagation.
+    // Policy load valid JSON, UTF-8 error and ManagedPolicyError propagation.
+    assert!(load_skill_admission_policy_with(
+        Path::new("x"),
+        &MemPolicyFs(Ok(Some(br#"{"schema_version":1}"#.to_vec())))
+    )
+    .unwrap()
+    .is_some());
     assert!(matches!(
         load_skill_admission_policy_with(Path::new("x"), &MemPolicyFs(Ok(Some(vec![0xff])))),
         Err(AdmissionError::InvalidPolicy(_))
