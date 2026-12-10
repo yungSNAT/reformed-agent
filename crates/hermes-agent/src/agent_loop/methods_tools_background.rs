@@ -371,13 +371,10 @@ impl AgentLoop {
         let now_ms = now_unix_ms();
         let mut persist_snapshot: Option<HashMap<String, RouteLearningStats>> = None;
         let stats = if let Ok(mut map) = self.route_learning.lock() {
-            let mut changed = Self::prune_route_learning_locked(&mut map, now_ms);
+            let changed = Self::prune_route_learning_locked(&mut map, now_ms);
             let out = map
                 .get(key)
                 .and_then(|stats| Self::route_learning_effective_stats(stats, now_ms));
-            if out.is_none() && map.remove(key).is_some() {
-                changed = true;
-            }
             if changed {
                 persist_snapshot = Some(map.clone());
             }
@@ -1116,10 +1113,11 @@ impl AgentLoop {
                 .iter()
                 .filter(|m| matches!(m.role, hermes_core::MessageRole::Tool))
                 .count();
+            let total_messages = snapshot.len();
             tracing::debug!(
                 turn,
                 tool_messages = tool_msg_count,
-                total_messages = snapshot.len(),
+                total_messages,
                 "Background review snapshot captured"
             );
         });

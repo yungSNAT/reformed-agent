@@ -263,6 +263,13 @@ mod coverage_agent_loop {
                 Some("custom/model")
             );
         }
+        {
+            let _g = EnvVarGuard::set("HERMES_TOOL_PAYLOAD_FALLBACK_MODEL", "   ");
+            assert_eq!(
+                preferred_tool_payload_fallback_model("nous", "openai/gpt-4").as_deref(),
+                Some("nousresearch/hermes-4-70b")
+            );
+        }
         assert_eq!(rand_u64_range(7, 7), 7);
         ReplayRecorder {
             path: Some(PathBuf::from("unused.jsonl")),

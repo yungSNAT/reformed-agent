@@ -24,6 +24,12 @@ mod coverage_agent_loop_part3 {
         ctx.add_message(Message::system("sys"));
         let persisted = agent.messages_for_persisted_result(&ctx, Some(0), None);
         assert_eq!(persisted[0].content.as_deref(), Some("sys"));
+        assert_eq!(
+            agent
+                .messages_for_persisted_result(&ctx, Some(99), None)
+                .len(),
+            1
+        );
 
         {
             let mut idx_cfg = base_cfg(home.path());
@@ -35,7 +41,7 @@ mod coverage_agent_loop_part3 {
             assert!(AgentLoop::init_code_index(&idx_cfg).is_none());
         }
         {
-            let _off = EnvVarGuard::set("HERMES_SMART_ROUTING_LEARNING", "0");
+            let _off = EnvVarGuard::set("HERMES_SMART_ROUTING_LEARNING_ENABLED", "0");
             assert!(AgentLoop::load_route_learning_state(&cfg).is_empty());
         }
         with_trace(|| {
@@ -108,6 +114,13 @@ mod coverage_agent_loop_part3 {
             p_agent.effective_provider_for_prompt("gpt-4o").as_deref(),
             Some("anthropic")
         );
+        p_agent.config.provider = Some("   ".into());
+        assert_eq!(
+            p_agent
+                .effective_provider_for_prompt("openai:gpt-4o")
+                .as_deref(),
+            Some("openai")
+        );
 
         // Non-poisoned middleware with invalid JSON and unchanged args
         let ok_agent = AgentLoop::new(
@@ -147,6 +160,16 @@ mod coverage_agent_loop_part3 {
             m_agent.memory_on_session_end(&[]);
             Err(AgentError::Config("test".into()))
         }));
+        let empty_mm_agent = AgentLoop::new(
+            AgentConfig {
+                skip_memory: false,
+                ..base_cfg(home.path())
+            },
+            Arc::new(ToolRegistry::new()),
+            Arc::new(DummyProvider),
+        )
+        .with_memory(Arc::new(Mutex::new(MemoryManager::new())));
+        empty_mm_agent.memory_on_session_end(&[]);
 
         // flush_ending_memory error branch
         with_trace(|| {
@@ -193,6 +216,10 @@ mod coverage_agent_loop_part3 {
                 .skills_system_prompt(&tool_names, &["other"])
                 .unwrap();
             assert!(prompt.contains("danger"));
+            let pruned = ok_agent
+                .skills_system_prompt(&tool_names, &["risky"])
+                .unwrap();
+            assert!(pruned.contains("filtered all candidates"));
         }
 
         // spill_hook_context_if_oversized write failure when dir is read-only (best-effort on Unix)
@@ -222,6 +249,10 @@ mod coverage_agent_loop_part3 {
             AgentLoop::provider_and_model(None, "anthropic:claude-3"),
             ("anthropic".into(), "claude-3")
         );
+        assert_eq!(
+            AgentLoop::provider_and_model(None, ":only"),
+            ("openai".into(), ":only")
+        );
         {
             let _k = EnvVarGuard::set("HERMES_COV_OVERRIDE_KEY", "sk-cov-123");
             let (k, _) = agent
@@ -232,6 +263,12 @@ mod coverage_agent_loop_part3 {
                 )
                 .unwrap();
             assert_eq!(k, "sk-cov-123");
+            let _empty = EnvVarGuard::set("HERMES_COV_EMPTY_KEY", "   ");
+            let _ = agent.resolve_runtime_api_key_with_source(
+                "nonexistent_cov_prov",
+                Some("HERMES_COV_EMPTY_KEY"),
+                None,
+            );
         }
         assert!(agent.resolve_runtime_base_url("qwen-oauth", None).is_some());
         assert!(agent.resolve_runtime_base_url("bedrock", None).is_some());
@@ -336,16 +373,24 @@ mod coverage_agent_loop_part3 {
             .append_objective_runtime_ledger(&obj_msgs, "ok", 1)
             .is_err());
 
-        // resolve_runtime_command_args with an existing executable via current_exe
+        // resolve_runtime_command_args with existing and missing executables
         {
             let exe = std::env::current_exe().unwrap();
             let _cmd = EnvVarGuard::set("HERMES_COPILOT_ACP_COMMAND", exe.to_str().unwrap());
             let (cmd, _) = agent.resolve_runtime_command_args(Some("copilot-acp"));
             assert!(cmd.is_some());
         }
+        {
+            let _cmd = EnvVarGuard::set("HERMES_COPILOT_ACP_COMMAND", "definitely_missing_xyz");
+            let (cmd, _) = agent.resolve_runtime_command_args(Some("copilot-acp"));
+            assert_eq!(cmd.as_deref(), Some("definitely_missing_xyz"));
+        }
 
-        // build_runtime_provider with credential_pool for codex/anthropic/openrouter
+        // build_runtime_provider with credential_pool for codex/anthropic/openrouter + copilot catalog
         let pool = Arc::new(CredentialPool::single("sk-pool-key"));
+        assert!(agent
+            .build_runtime_provider("copilot", "gpt-4o", None, None, Some("sk-cop"), None, None)
+            .is_ok());
         assert!(agent
             .build_runtime_provider(
                 "openai",

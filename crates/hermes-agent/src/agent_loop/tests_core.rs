@@ -2450,6 +2450,7 @@ include!("tests/coverage_agent_loop.rs");
 include!("tests/coverage_agent_loop_part2.rs");
 include!("tests/coverage_agent_loop_part3.rs");
 include!("tests/coverage_agent_loop_part4.rs");
+include!("tests/coverage_agent_loop_part5.rs");
 
 #[cfg(test)]
 #[path = "tests_core_coverage_gen.rs"]

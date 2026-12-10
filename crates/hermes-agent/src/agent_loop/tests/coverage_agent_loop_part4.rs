@@ -224,7 +224,8 @@ mod coverage_agent_loop_part4 {
                 let agent = AgentLoop::new(cfg, reg.clone(), provider).with_memory(mm.clone());
                 let msgs = vec![Message::user("connect contextlattice and verify health")];
                 let res = if streaming {
-                    rt.block_on(agent.run_stream(msgs, None, None)).unwrap()
+                    rt.block_on(agent.run_stream(msgs, None, Some(Box::new(|_| {}))))
+                        .unwrap()
                 } else {
                     rt.block_on(agent.run(msgs, None)).unwrap()
                 };
@@ -239,7 +240,8 @@ mod coverage_agent_loop_part4 {
                 let agent = AgentLoop::new(cfg, Arc::new(ToolRegistry::new()), provider);
                 let msgs = vec![Message::user("hi")];
                 let res = if streaming {
-                    rt.block_on(agent.run_stream(msgs, None, None)).unwrap()
+                    rt.block_on(agent.run_stream(msgs, None, Some(Box::new(|_| {}))))
+                        .unwrap()
                 } else {
                     rt.block_on(agent.run(msgs, None)).unwrap()
                 };
@@ -249,13 +251,15 @@ mod coverage_agent_loop_part4 {
             // 3) Cost guard warning (non-openai -> no degrade model) + deep audit retry + ledger append failure
             let file_home = home.path().join("ledger_file");
             std::fs::write(&file_home, "x").unwrap();
+            let pass_early = "REPO_RESEARCH_PLAN: blocked\nblocker: none\nfile=Cargo.toml cmd=rg confidence=high";
             for streaming in [false, true] {
                 let mut cfg = base_cfg(&file_home);
+                cfg.max_turns = 8;
                 cfg.model = "anthropic:claude-sonnet-4".into();
                 cfg.provider = Some("anthropic".into());
                 cfg.max_cost_usd = Some(10.0);
                 cfg.cost_guard_degrade_at_ratio = 0.0001;
-                let mut r1 = resp(Some("incomplete"), None, Some("stop"));
+                let mut r1 = resp(Some(pass_early), None, Some("stop"));
                 r1.usage = Some(UsageStats {
                     prompt_tokens: 1000,
                     completion_tokens: 100,
@@ -265,7 +269,9 @@ mod coverage_agent_loop_part4 {
                 });
                 let provider = QueueProvider::from_responses(vec![
                     Ok(r1),
-                    Ok(resp(Some("still incomplete"), None, Some("stop"))),
+                    Ok(resp(Some(pass_early), None, Some("stop"))),
+                    Ok(resp(Some(pass_early), None, Some("stop"))),
+                    Ok(resp(Some(pass_early), None, Some("stop"))),
                 ]);
                 let agent = AgentLoop::new(cfg, Arc::new(ToolRegistry::new()), provider);
                 let msgs = vec![
@@ -273,7 +279,8 @@ mod coverage_agent_loop_part4 {
                     Message::user("deep audit src/lib.rs"),
                 ];
                 let _ = if streaming {
-                    rt.block_on(agent.run_stream(msgs, None, None)).unwrap()
+                    rt.block_on(agent.run_stream(msgs, None, Some(Box::new(|_| {}))))
+                        .unwrap()
                 } else {
                     rt.block_on(agent.run(msgs, None)).unwrap()
                 };
@@ -312,7 +319,8 @@ mod coverage_agent_loop_part4 {
                 let agent = AgentLoop::new(cfg, filter_reg.clone(), provider);
                 let msgs = vec![Message::user("review src/lib.rs")];
                 let res = if streaming {
-                    rt.block_on(agent.run_stream(msgs, None, None)).unwrap()
+                    rt.block_on(agent.run_stream(msgs, None, Some(Box::new(|_| {}))))
+                        .unwrap()
                 } else {
                     rt.block_on(agent.run(msgs, None)).unwrap()
                 };
@@ -337,7 +345,11 @@ mod coverage_agent_loop_part4 {
             ))]);
             let del_agent = AgentLoop::new(del_cfg, del_reg, del_provider);
             let del_res = rt
-                .block_on(del_agent.run_stream(vec![Message::user("delegate")], None, None))
+                .block_on(del_agent.run_stream(
+                    vec![Message::user("delegate")],
+                    None,
+                    Some(Box::new(|_| {})),
+                ))
                 .unwrap();
             assert!(!del_res.finished_naturally);
 

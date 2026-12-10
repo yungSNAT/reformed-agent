@@ -367,8 +367,9 @@ impl AgentLoop {
         let parsed: RouteLearningState = match serde_json::from_str(&raw) {
             Ok(state) => state,
             Err(err) => {
+                let path_display = path.display();
                 tracing::warn!(
-                    path = %path.display(),
+                    path = %path_display,
                     error = %err,
                     "failed to parse route-learning state; starting empty"
                 );
@@ -383,15 +384,15 @@ impl AgentLoop {
 
     fn save_route_learning_state(&self, entries: &HashMap<String, RouteLearningStats>) {
         let path = route_learning_state_path(&self.config);
-        if let Some(parent) = path.parent() {
-            if let Err(err) = std::fs::create_dir_all(parent) {
-                tracing::warn!(
-                    path = %parent.display(),
-                    error = %err,
-                    "failed to create route-learning state directory"
-                );
-                return;
-            }
+        let parent = path.parent().expect("route learning path has parent");
+        if let Err(err) = std::fs::create_dir_all(parent) {
+            let parent_display = parent.display();
+            tracing::warn!(
+                path = %parent_display,
+                error = %err,
+                "failed to create route-learning state directory"
+            );
+            return;
         }
         let body = RouteLearningState {
             schema_version: 1,
@@ -401,8 +402,9 @@ impl AgentLoop {
         let serialized = serde_json::to_vec_pretty(&body)
             .expect("RouteLearningState serialization is infallible");
         if let Err(err) = hermes_config::atomic_write_bytes(&path, &serialized) {
+            let path_display = path.display();
             tracing::warn!(
-                path = %path.display(),
+                path = %path_display,
                 error = %err,
                 "failed to write route-learning state"
             );

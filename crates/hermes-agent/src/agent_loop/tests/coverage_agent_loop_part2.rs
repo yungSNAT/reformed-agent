@@ -70,6 +70,7 @@ mod coverage_agent_loop_part2 {
                 "5",
                 r#"{"success":true,"message":"entry added","target":""}"#,
             ),
+            Message::tool_result("6", r#"{"success":true,"message":"checked"}"#),
         ];
         let summary = summarize_background_review_result(&review_msgs).unwrap();
         assert!(summary.contains("User profile updated"));
@@ -86,6 +87,10 @@ mod coverage_agent_loop_part2 {
         assert_eq!(
             extract_objective_state_marker("objective_state: flat"),
             "flat"
+        );
+        assert_eq!(
+            extract_objective_state_marker("objective_state=   \nobjective_state:   "),
+            "unspecified"
         );
         assert_eq!(
             extract_marker_values("path=\npath=a\npath=b\npath=c", "path=", 2),
@@ -135,6 +140,20 @@ mod coverage_agent_loop_part2 {
         assert_eq!(RepoReviewToolProfileMode::Off.as_str(), "off");
         assert!(history_includes_google_workspace_skill(&gmail_msgs));
         assert!(history_includes_google_workspace_setup_probe(&gmail_msgs));
+        let setup_err_msgs = vec![
+            Message::assistant_with_tool_calls(
+                None,
+                vec![make_tc(
+                    "c2",
+                    "terminal",
+                    r#"{"command":"python google-workspace/setup.py"}"#,
+                )],
+            ),
+            Message::tool_result_with_name("c2", "terminal", "unexpected error"),
+        ];
+        assert!(history_includes_google_workspace_setup_probe(
+            &setup_err_msgs
+        ));
         let gmail_api_msgs = vec![
             Message::assistant_with_tool_calls(
                 None,
@@ -290,6 +309,13 @@ mod coverage_agent_loop_part2 {
                 .try_build_cheap_runtime(&cheap_cfg(Some("copilot-acp"), Some("gpt-4o")), None)
                 .is_err());
         }
+        {
+            let exe = std::env::current_exe().unwrap();
+            let _c = EnvVarGuard::set("HERMES_COPILOT_ACP_COMMAND", exe.to_str().unwrap());
+            assert!(agent
+                .try_build_cheap_runtime(&cheap_cfg(Some("copilot-acp"), Some("gpt-4o")), None)
+                .is_ok());
+        }
 
         // Route learning expired removal + disabled + poisoned
         agent.route_learning.lock().unwrap().insert(
@@ -304,7 +330,7 @@ mod coverage_agent_loop_part2 {
         );
         assert!(agent.route_learning_stats_for_key("openai:stale").is_none());
         {
-            let _off = EnvVarGuard::set("HERMES_SMART_ROUTING_LEARNING", "0");
+            let _off = EnvVarGuard::set("HERMES_SMART_ROUTING_LEARNING_ENABLED", "0");
             agent.update_route_learning(None, Some("gpt-4o"), 10, true);
         }
         agent.route_learning = poisoned_mutex(HashMap::new());
@@ -321,6 +347,12 @@ mod coverage_agent_loop_part2 {
                 .as_deref(),
             Some("openai:gpt-4o-mini")
         );
+        assert_eq!(
+            agent.resolve_reliability_degrade_model("openai:gpt-4o-mini", None),
+            None
+        );
+        agent.config.retry.fallback_model = Some("   ".into());
+        assert!(agent.resolve_cost_degrade_model().is_some());
         assert_eq!(agent.background_review_config().max_turns, 16);
 
         let term_res = AgentLoop::execute_tool_call_terminal(
@@ -333,12 +365,25 @@ mod coverage_agent_loop_part2 {
             Some(1.5),
         );
         assert!(term_res.content.contains("parent_budget_remaining_usd"));
+        let non_obj = AgentLoop::execute_tool_call_terminal(
+            &reg,
+            "d2",
+            "delegate_task",
+            json!(123),
+            2,
+            0,
+            None,
+        );
+        assert_eq!(non_obj.content, "123");
 
         {
             let _paused = EnvVarGuard::set("HERMES_DELEGATION_PAUSED", "1");
             let mut calls = vec![make_tc("d1", "delegate_task", "{}")];
             agent.cap_delegates(&mut calls);
             assert!(calls.is_empty());
+            let mut other = vec![make_tc("o1", "echo", "{}")];
+            agent.cap_delegates(&mut other);
+            assert_eq!(other.len(), 1);
         }
 
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -375,10 +420,23 @@ mod coverage_agent_loop_part2 {
                     .await;
                 assert_eq!(res.len(), 2);
 
-                // Background review with skill_manage due + failing provider
-                agent.evolution_counters.lock().unwrap().iters_since_skill = 1;
+                // Background review: below threshold (no-op) + due with fresh failing provider
+                agent.evolution_counters.lock().unwrap().iters_since_skill = 0;
                 agent.spawn_background_review(1, &ctx, false);
-                tokio::time::sleep(Duration::from_millis(50)).await;
+
+                let mut rev_cfg = base_cfg(home.path());
+                rev_cfg.background_review_enabled = true;
+                rev_cfg.skill_creation_nudge_interval = 1;
+                let rev_provider =
+                    QueueProvider::from_responses(vec![Err(AgentError::LlmApi("fail".into()))]);
+                let rev_agent = AgentLoop::new(rev_cfg, reg.clone(), rev_provider);
+                rev_agent
+                    .evolution_counters
+                    .lock()
+                    .unwrap()
+                    .iters_since_skill = 1;
+                rev_agent.spawn_background_review(1, &ctx, false);
+                tokio::time::sleep(Duration::from_millis(80)).await;
             });
         });
     }

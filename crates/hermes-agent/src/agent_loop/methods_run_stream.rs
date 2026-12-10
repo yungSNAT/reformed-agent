@@ -637,6 +637,7 @@ impl AgentLoop {
                 response.finish_reason.as_deref(),
                 response_tool_call_count,
             );
+            let finish_reason = response.finish_reason.as_deref().unwrap_or("");
             llm_span.span().in_scope(|| {
                 tracing::info!(
                     target: "hermes.langfuse",
@@ -644,7 +645,7 @@ impl AgentLoop {
                     model = %response.model,
                     api_time_ms = _api_elapsed_ms,
                     tool_call_count = response_tool_call_count,
-                    finish_reason = response.finish_reason.as_deref().unwrap_or(""),
+                    finish_reason,
                     streaming = true,
                     "llm response"
                 );
@@ -813,11 +814,11 @@ impl AgentLoop {
                 }
                 if !Self::assistant_visible_text_after_think_blocks(&assistant_msg) {
                     if let Some(fallback) = last_content_with_tools.take() {
-                        if let Some(last) = ctx.get_messages_mut().last_mut() {
-                            if last.role == MessageRole::Assistant {
-                                last.content = Some(fallback);
-                            }
-                        }
+                        let last = ctx
+                            .get_messages_mut()
+                            .last_mut()
+                            .expect("assistant message just pushed");
+                        last.content = Some(fallback);
                     }
                 }
                 if finalizers_apply
@@ -1302,11 +1303,12 @@ impl AgentLoop {
             tool_span.record("tool_time_ms", tool_elapsed);
             tool_span.record("errors", turn_tool_error_count);
             tool_span.record("error_rate", turn_tool_error_rate);
+            let tool_count = tool_calls.len();
             tool_span.in_scope(|| {
                 tracing::info!(
                     target: "hermes.langfuse",
                     turn = total_turns,
-                    tool_count = tool_calls.len(),
+                    tool_count,
                     tool_concurrency,
                     tool_time_ms = tool_elapsed,
                     errors = turn_tool_error_count,
@@ -1348,12 +1350,14 @@ impl AgentLoop {
 
             // Post-tool hooks + callbacks
             for res in &results {
-                if let Some(tc) = tool_calls.iter().find(|tc| tc.id == res.tool_call_id) {
-                    let tc_ctx = serde_json::json!({"tool": &tc.function.name, "is_error": res.is_error, "turn": total_turns});
-                    self.invoke_hook(HookType::PostToolCall, &tc_ctx);
-                    if let Some(ref cb) = self.callbacks.on_tool_complete {
-                        cb(&tc.function.name, &res.content);
-                    }
+                let tc = tool_calls
+                    .iter()
+                    .find(|tc| tc.id == res.tool_call_id)
+                    .expect("tool result matches call");
+                let tc_ctx = serde_json::json!({"tool": &tc.function.name, "is_error": res.is_error, "turn": total_turns});
+                self.invoke_hook(HookType::PostToolCall, &tc_ctx);
+                if let Some(ref cb) = self.callbacks.on_tool_complete {
+                    cb(&tc.function.name, &res.content);
                 }
             }
 
@@ -1494,32 +1498,30 @@ impl AgentLoop {
             self.emit_background_review_metrics(total_turns, &ctx);
 
             let total_chars = ctx.total_chars();
-            let threshold = ((ctx.max_context_chars().max(1) as f64) * 0.8) as usize;
-            if threshold > 0 {
-                let progress = total_chars as f64 / threshold as f64;
-                let tier = if progress >= 0.95 {
-                    0.95
-                } else if progress >= 0.85 {
-                    0.85
-                } else {
-                    0.0
-                };
-                if Self::should_emit_context_pressure_warning(
-                    progress,
-                    tier,
-                    &mut context_pressure_warned_at,
-                    &mut context_pressure_last_warn_at,
-                    &mut context_pressure_last_warn_percent,
-                ) {
-                    let message = format!(
-                        "Context pressure {:.0}% of compaction threshold ({} / {})",
-                        progress * 100.0,
-                        total_chars,
-                        threshold
-                    );
-                    tracing::warn!("{}", message);
-                    self.emit_status("lifecycle", &message);
-                }
+            let threshold = ((ctx.max_context_chars().max(1) as f64) * 0.8).max(1.0) as usize;
+            let progress = total_chars as f64 / threshold as f64;
+            let tier = if progress >= 0.95 {
+                0.95
+            } else if progress >= 0.85 {
+                0.85
+            } else {
+                0.0
+            };
+            if Self::should_emit_context_pressure_warning(
+                progress,
+                tier,
+                &mut context_pressure_warned_at,
+                &mut context_pressure_last_warn_at,
+                &mut context_pressure_last_warn_percent,
+            ) {
+                let message = format!(
+                    "Context pressure {:.0}% of compaction threshold ({} / {})",
+                    progress * 100.0,
+                    total_chars,
+                    threshold
+                );
+                tracing::warn!("{}", message);
+                self.emit_status("lifecycle", &message);
             }
 
             self.auto_compress_if_over_threshold(&mut ctx);

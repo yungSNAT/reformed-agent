@@ -706,11 +706,12 @@ impl AgentLoop {
                 Err(e) => {
                     let err_str = e.to_string();
                     let class = classify_error(&err_str);
+                    let err_preview = &err_str[..err_str.floor_char_boundary(200)];
                     tracing::warn!(
                         attempt,
                         error_class = ?class,
                         "LLM API error: {}",
-                        &err_str[..err_str.floor_char_boundary(200)]
+                        err_preview
                     );
 
                     match class {
@@ -744,7 +745,7 @@ impl AgentLoop {
                                             model_name,
                                             fallback_model_name
                                         );
-                                        let fallback_with_tools = if let Some(rt) = route {
+                                        let built = if let Some(rt) = route {
                                             let mode = rt
                                                 .api_mode
                                                 .as_ref()
@@ -752,7 +753,7 @@ impl AgentLoop {
                                             let extra_body_for_call =
                                                 self.extra_body_for_api_mode(mode);
                                             let pool = self.credential_pool_for_route(rt);
-                                            match self.build_runtime_provider(
+                                            self.build_runtime_provider(
                                                 rt.provider
                                                     .as_deref()
                                                     .unwrap_or(provider_name.as_str()),
@@ -762,24 +763,10 @@ impl AgentLoop {
                                                 None,
                                                 Some(mode),
                                                 pool,
-                                            ) {
-                                                Ok(provider) => {
-                                                    self.metered_completion(
-                                                        provider.chat_completion(
-                                                            &api_messages,
-                                                            tool_schemas,
-                                                            effective_max_tokens,
-                                                            self.config.temperature,
-                                                            Some(&fallback_model_name),
-                                                            extra_body_for_call.as_ref(),
-                                                        ),
-                                                    )
-                                                    .await
-                                                }
-                                                Err(build_err) => Err(build_err),
-                                            }
+                                            )
+                                            .map(|provider| (provider, extra_body_for_call))
                                         } else {
-                                            match self.build_runtime_provider(
+                                            self.build_runtime_provider(
                                                 provider_name.as_str(),
                                                 &fallback_model_name,
                                                 None,
@@ -787,22 +774,22 @@ impl AgentLoop {
                                                 None,
                                                 None,
                                                 self.primary_credential_pool.as_ref(),
-                                            ) {
-                                                Ok(provider) => {
-                                                    self.metered_completion(
-                                                        provider.chat_completion(
-                                                            &api_messages,
-                                                            tool_schemas,
-                                                            effective_max_tokens,
-                                                            self.config.temperature,
-                                                            Some(&fallback_model_name),
-                                                            default_extra_body.as_ref(),
-                                                        ),
-                                                    )
-                                                    .await
-                                                }
-                                                Err(build_err) => Err(build_err),
+                                            )
+                                            .map(|provider| (provider, default_extra_body.clone()))
+                                        };
+                                        let fallback_with_tools = match built {
+                                            Ok((provider, extra_body_for_call)) => {
+                                                self.metered_completion(provider.chat_completion(
+                                                    &api_messages,
+                                                    tool_schemas,
+                                                    effective_max_tokens,
+                                                    self.config.temperature,
+                                                    Some(&fallback_model_name),
+                                                    extra_body_for_call.as_ref(),
+                                                ))
+                                                .await
                                             }
+                                            Err(build_err) => Err(build_err),
                                         };
                                         match fallback_with_tools {
                                             Ok(resp) => {
@@ -950,19 +937,19 @@ impl AgentLoop {
                                 effective_base_delay_ms,
                                 retry.max_delay_ms,
                             );
+                            let delay_ms = delay.as_millis();
+                            let next_attempt = attempt + 1;
                             tracing::info!(
                                 "Retrying in {}ms (attempt {}/{})",
-                                delay.as_millis(),
-                                attempt + 1,
+                                delay_ms,
+                                next_attempt,
                                 effective_max_retries
                             );
                             self.emit_status(
                                 "lifecycle",
                                 &format!(
                                     "LLM API retry in {}ms (attempt {}/{})",
-                                    delay.as_millis(),
-                                    attempt + 1,
-                                    effective_max_retries
+                                    delay_ms, next_attempt, effective_max_retries
                                 ),
                             );
                             sleep(delay).await;
@@ -1153,6 +1140,7 @@ impl AgentLoop {
                         if should_retry_for_partial_tool || should_retry_before_deltas {
                             let next_attempt = stream_attempt + 2;
                             let total_attempts = max_stream_retries + 1;
+                            let failed_attempt = stream_attempt + 1;
                             if should_retry_for_partial_tool {
                                 on_chunk(StreamChunk {
                                     delta: Some(hermes_core::StreamDelta {
@@ -1175,14 +1163,14 @@ impl AgentLoop {
                                 );
                                 tracing::warn!(
                                     "Streaming attempt {}/{} failed after partial tool-call data; retrying: {}",
-                                    stream_attempt + 1,
+                                    failed_attempt,
                                     total_attempts,
                                     err
                                 );
                             } else {
                                 tracing::warn!(
                                     "Streaming attempt {}/{} failed before deltas; retrying: {}",
-                                    stream_attempt + 1,
+                                    failed_attempt,
                                     total_attempts,
                                     err
                                 );
@@ -1198,13 +1186,12 @@ impl AgentLoop {
                 if let Some(ref delta) = chunk.delta {
                     if let Some(ref text) = delta.content {
                         let scrubbed = stream_scrubber.feed(text);
-                        if let Some(ref mut emit_delta) = emit_chunk.delta {
-                            emit_delta.content = if scrubbed.is_empty() {
-                                None
-                            } else {
-                                Some(scrubbed.clone())
-                            };
-                        }
+                        let emit_delta = emit_chunk.delta.as_mut().expect("cloned from Some");
+                        emit_delta.content = if scrubbed.is_empty() {
+                            None
+                        } else {
+                            Some(scrubbed.clone())
+                        };
                         if !scrubbed.is_empty() {
                             deltas_were_sent = true;
                             content.push_str(&scrubbed);

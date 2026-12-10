@@ -920,11 +920,9 @@ impl AgentLoop {
         note: &str,
     ) -> Result<(), AgentError> {
         let path = self.objective_eval_trend_path();
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| {
-                AgentError::Io(format!("create {} failed: {}", parent.display(), e))
-            })?;
-        }
+        let parent = path.parent().expect("objective eval trend path has parent");
+        std::fs::create_dir_all(parent)
+            .map_err(|e| AgentError::Io(format!("create {} failed: {}", parent.display(), e)))?;
         let mut root: serde_json::Value = if path.exists() {
             std::fs::read_to_string(&path)
                 .ok()
@@ -995,11 +993,11 @@ impl AgentLoop {
             "evidence_commands": evidence_commands,
         });
         let path = self.objective_runtime_ledger_path();
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| {
-                AgentError::Io(format!("create {} failed: {}", parent.display(), e))
-            })?;
-        }
+        let parent = path
+            .parent()
+            .expect("objective runtime ledger path has parent");
+        std::fs::create_dir_all(parent)
+            .map_err(|e| AgentError::Io(format!("create {} failed: {}", parent.display(), e)))?;
         let mut file = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
