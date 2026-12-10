@@ -85,7 +85,14 @@ fn canonicalisation_is_idempotent_and_rejects_ambiguous_or_whitespace_inputs() {
 
     for bad_url in [
         "http://github.com/org/repo",
+        " https://github.com/org/repo",
+        "https://github.com/org/repo ",
+        "\thttps://github.com/org/repo\n",
+        "\u{00A0}https://github.com/org/repo",
+        "https://github.com/org/repo\u{00A0}",
+        "https://github.com",
         "https://user@github.com/org/repo",
+        "https://@github.com/org/repo",
         "https://github.com:443/org/repo",
         "https://github.com/org/repo?x=1",
         "https://github.com/org/repo#frag",
@@ -384,6 +391,157 @@ async fn load_boundary_enforces_frontmatter_identity_authenticated_provenance_an
     .unwrap();
     let permissive = parse_skill_admission_policy(r#"{"schema_version":1}"#).unwrap();
     let enforced_mismatch = FileSkillStore::new(dir.path().to_path_buf())
-        .with_admission_policy_result(Ok(Some(permissive)));
+        .with_admission_policy_result(Ok(Some(permissive.clone())));
     assert!(enforced_mismatch.load("demo").await.is_err());
+
+    // Permissive policy with matching frontmatter and no attestation succeeds (covers None branch).
+    std::fs::write(
+        dir.path().join("demo").join("SKILL.md"),
+        "---\nname: demo\n---\n# Clean\n",
+    )
+    .unwrap();
+    assert!(enforced_mismatch.load("demo").await.unwrap().is_some());
+    assert!(!FileSkillStore::default_dir().as_os_str().is_empty());
+}
+
+#[test]
+fn covers_error_display_policy_validation_cache_eviction_and_json_visitor_paths() {
+    use serde::Deserialize;
+
+    // NoDupJson visitor coverage (negatives, floats, null, bool, arrays, expecting).
+    let _: super::canon::NoDupJson =
+        serde_json::from_str(r#"{"a":true,"b":-1,"c":1.5,"d":null,"e":[1,"x"]}"#).unwrap();
+    let _ = super::canon::NoDupJson::deserialize(serde::de::value::BytesDeserializer::<
+        serde::de::value::Error,
+    >::new(b"x"));
+
+    // AdmissionError Display and From conversions.
+    for err in [
+        AdmissionError::PolicyLoad("a".into()),
+        AdmissionError::InvalidPolicy("b".into()),
+        AdmissionError::InvalidInput("c".into()),
+        AdmissionError::UnsafeFile("d".into()),
+        AdmissionError::BudgetExceeded("e".into()),
+        AdmissionError::Io("f".into()),
+        AdmissionError::Revoked { reason: "g".into() },
+        AdmissionError::UnverifiableProvenance("h".into()),
+        AdmissionError::PinMismatch("i".into()),
+        AdmissionError::UnpinnedSkill("j".into()),
+        AdmissionError::from(ManagedPolicyError::Unreadable("k".into())),
+        AdmissionError::from(std::io::Error::other("l")),
+    ] {
+        assert!(!err.to_string().is_empty());
+    }
+
+    // Policy load UTF-8 error and ManagedPolicyError propagation.
+    assert!(matches!(
+        load_skill_admission_policy_with(Path::new("x"), &MemPolicyFs(Ok(Some(vec![0xff])))),
+        Err(AdmissionError::InvalidPolicy(_))
+    ));
+    assert!(matches!(
+        load_skill_admission_policy_with(
+            Path::new("x"),
+            &MemPolicyFs(Err(ManagedPolicyError::Unreadable("fail".into())))
+        ),
+        Err(AdmissionError::PolicyLoad(_))
+    ));
+
+    // Policy validation errors: unsupported schema, bad key hex, duplicate pin, empty reason, empty revocation.
+    assert!(matches!(
+        parse_skill_admission_policy(r#"{"schema_version":2}"#),
+        Err(AdmissionError::InvalidPolicy(_))
+    ));
+    assert!(matches!(
+        parse_skill_admission_policy(r#"{"schema_version":1,"trusted_provenance_keys":["short"]}"#),
+        Err(AdmissionError::InvalidPolicy(_))
+    ));
+    let sha = "a".repeat(64);
+    assert!(matches!(
+        parse_skill_admission_policy(&format!(
+            r#"{{"schema_version":1,"pins":[{{"skill_id":"x","content_sha256":"{sha}"}},{{"skill_id":"X","content_sha256":"{sha}"}}]}}"#
+        )),
+        Err(AdmissionError::InvalidPolicy(_))
+    ));
+    assert!(matches!(
+        parse_skill_admission_policy(
+            r#"{"schema_version":1,"revocations":[{"skill_id":"x","reason":"  "}]}"#
+        ),
+        Err(AdmissionError::InvalidPolicy(_))
+    ));
+    assert!(matches!(
+        parse_skill_admission_policy(r#"{"schema_version":1,"revocations":[{"reason":"bad"}]}"#),
+        Err(AdmissionError::InvalidPolicy(_))
+    ));
+
+    // Auth edge cases: empty trusted keys, bundle digest mismatch, uppercase hex key.
+    let (sk, vk_hex) = test_signing_key(11);
+    let vk_upper = vk_hex.to_ascii_uppercase();
+    let bundle = sample_bundle(b"# Body\n");
+    let other_bundle = sample_bundle(b"# Other\n");
+    let att = sign_provenance_attestation(
+        &sk,
+        "demo",
+        Some("https://github.com/org/repo"),
+        None,
+        None,
+        bundle.content_sha256(),
+    )
+    .unwrap();
+    let empty_keys_pol = parse_skill_admission_policy(r#"{"schema_version":1}"#).unwrap();
+    assert!(!empty_keys_pol.policy_sha256().is_empty());
+    assert!(matches!(
+        VerifiedSkillProvenance::verify(&att, &bundle, &empty_keys_pol),
+        Err(AdmissionError::UnverifiableProvenance(_))
+    ));
+
+    let pol_upper = parse_skill_admission_policy(&format!(
+        r#"{{"schema_version":1,"require_pinned":true,"trusted_provenance_keys":["{vk_upper}"],"revocations":[{{"repo_url":"https://github.com/bad/repo","reason":"evil"}}]}}"#
+    ))
+    .unwrap();
+    assert!(matches!(
+        VerifiedSkillProvenance::verify(&att, &other_bundle, &pol_upper),
+        Err(AdmissionError::UnverifiableProvenance(_))
+    ));
+    let verified = VerifiedSkillProvenance::verify(&att, &bundle, &pol_upper).unwrap();
+
+    // Missing repo provenance under repo revocation, provenance binding mismatches, unpinned/require_pinned.
+    assert!(matches!(
+        evaluate_admission(Some(&pol_upper), "demo", None, &bundle),
+        Err(AdmissionError::UnverifiableProvenance(_))
+    ));
+    assert!(matches!(
+        evaluate_admission(Some(&pol_upper), "other-skill", Some(&verified), &bundle),
+        Err(AdmissionError::UnverifiableProvenance(_))
+    ));
+    assert!(matches!(
+        evaluate_admission(Some(&pol_upper), "demo", Some(&verified), &bundle),
+        Err(AdmissionError::UnpinnedSkill(_))
+    ));
+    assert_eq!(
+        evaluate_admission(None, "demo", Some(&verified), &bundle).unwrap(),
+        AdmissionDecision::AllowedNoPolicy
+    );
+    assert_eq!(
+        evaluate_admission(Some(&empty_keys_pol), "demo", None, &bundle).unwrap(),
+        AdmissionDecision::AllowedUnpinned
+    );
+
+    // Cache hit + policy=None + eviction at MAX_ADMISSION_CACHE_ENTRIES.
+    let mut cache = AdmissionCache::new();
+    assert_eq!(
+        cache.evaluate_cached(None, "demo", None, &bundle).unwrap(),
+        AdmissionDecision::AllowedNoPolicy
+    );
+    assert_eq!(
+        cache.evaluate_cached(None, "demo", None, &bundle).unwrap(),
+        AdmissionDecision::AllowedNoPolicy
+    );
+    for i in 0..=1024 {
+        assert_eq!(
+            cache
+                .evaluate_cached(None, &format!("s{i}"), None, &bundle)
+                .unwrap(),
+            AdmissionDecision::AllowedNoPolicy
+        );
+    }
 }

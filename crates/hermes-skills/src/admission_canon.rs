@@ -118,17 +118,16 @@ pub fn canonicalize_skill_id(raw: &str) -> Result<String, AdmissionError> {
 /// `codeberg.org`) fold path case before stripping at most one `.git` suffix. Generic
 /// hosts preserve exact path case and `.git` suffix and reject ambiguous trailing slashes.
 pub fn canonicalize_repo_url(raw: &str) -> Result<String, AdmissionError> {
-    let trimmed = raw.trim();
-    if !trimmed.starts_with("https://")
-        || trimmed.contains(['%', '\\'])
-        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+    if !raw.starts_with("https://")
+        || raw.contains(['%', '\\'])
+        || raw.chars().any(|c| c.is_control() || c.is_whitespace())
     {
         return Err(AdmissionError::InvalidInput(
             "invalid or non-HTTPS repo_url".into(),
         ));
     }
-    let parsed = Url::parse(trimmed)
-        .map_err(|_| AdmissionError::InvalidInput("malformed repo_url".into()))?;
+    let parsed =
+        Url::parse(raw).map_err(|_| AdmissionError::InvalidInput("malformed repo_url".into()))?;
     if parsed.scheme() != "https"
         || !parsed.username().is_empty()
         || parsed.password().is_some()
@@ -140,11 +139,11 @@ pub fn canonicalize_repo_url(raw: &str) -> Result<String, AdmissionError> {
             "repo_url must not include userinfo, port, query or fragment".into(),
         ));
     }
-    let raw_after_scheme = &trimmed["https://".len()..];
+    let raw_after_scheme = &raw["https://".len()..];
     let Some((raw_host, raw_path)) = raw_after_scheme.split_once('/') else {
         return Err(AdmissionError::InvalidInput("repo_url missing path".into()));
     };
-    if raw_host.contains(':') || raw_host.ends_with('.') || raw_host.is_empty() {
+    if raw_host.contains([':', '@']) || raw_host.ends_with('.') || raw_host.is_empty() {
         return Err(AdmissionError::InvalidInput(
             "repo_url has invalid host".into(),
         ));

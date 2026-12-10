@@ -80,10 +80,18 @@ fn enforces_exact_depth_dir_count_total_entries_and_case_insensitive_git_rejecti
     let anchored =
         read_and_fingerprint_skill_under_root(root.path(), &["cat", "demo"]).expect("anchored");
     assert_eq!(anchored.file_bytes("SKILL.md"), Some(&b"# ok\n"[..]));
+    assert_eq!(anchored.files().len(), 1);
+
+    // Empty skill directory rejected.
+    let empty_dir = tempfile::tempdir().unwrap();
+    assert!(matches!(
+        read_and_fingerprint_skill_dir(empty_dir.path()),
+        Err(AdmissionError::InvalidInput(_))
+    ));
 
     // Unsafe relative segments are rejected before any platform traversal.
     for bad_seg in [
-        "", ".", "..", "/etc", "a/b", "a\\b", "C:foo", "x\0y", ".GIT", "con",
+        "", ".", "..", "/etc", "a/b", "a\\b", "C:foo", "x\0y", ".GIT", "con", "com1", "lpt1",
     ] {
         assert!(
             matches!(
