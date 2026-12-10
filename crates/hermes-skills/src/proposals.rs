@@ -1,15 +1,17 @@
 //! Exact-revision reviewable skill proposals staged outside live discovery.
 //!
-//! Pending proposals live in a separate staging directory (never inside the live
-//! skills root), carry a byte-faithful unified diff regenerated and verified against
+//! V1 targets root-level skills (`<skills_root>/<skill_id>/SKILL.md`) and fails closed
+//! if a categorised skill with the same ID (`<skills_root>/<category>/<skill_id>/SKILL.md`)
+//! already exists. Pending proposals live in a separate staging directory (never inside the
+//! live skills root), carry a byte-faithful unified diff regenerated and verified against
 //! exact original and proposed bytes, and require a single-use [`ProposalApproval`]
 //! bound to `(proposal_id, target_skill_id, original_sha256, proposed_sha256)`.
 //! Promotion holds a globally exclusive OS-kernel mutation lock under
 //! `<skills_root>/.skill-locks/<target_skill_id>.lock` (shared with `FileSkillStore`
-//! `save`/`delete`), claims a globally shared single-use consumption marker under
-//! `<skills_root>/.skill-locks/` before touching the live skill, transitions the
-//! proposal durably to `Applying`, scans exact bytes with `SkillGuard`, atomically
-//! replaces the live `SKILL.md` with handle-relative containment, and marks `Applied`.
+//! `save`/`delete`), transitions the proposal durably to `Applying`, claims a globally
+//! shared single-use consumption marker under `<skills_root>/.skill-locks/` before touching
+//! the live skill, scans exact bytes with `SkillGuard`, atomically replaces the live
+//! `SKILL.md` with handle-relative containment, and marks `Applied`.
 
 use std::fmt;
 use std::fs;
@@ -30,9 +32,9 @@ mod tests;
 
 pub(crate) use fs_ops::acquire_skill_mutation_lock;
 use fs_ops::{
-    ensure_dir_durable, read_optional_bounded_utf8, verify_dir_no_symlink, write_atomic_no_replace,
-    write_atomic_replace_contained, LOCKS_SUBDIR, MAX_PROPOSAL_RECORD_BYTES,
-    MAX_STAGED_PROPOSAL_RECORD_BYTES,
+    ensure_dir_durable, read_optional_bounded_utf8, regular_file_exists_contained,
+    verify_dir_no_symlink, write_atomic_no_replace, write_atomic_replace_contained, LOCKS_SUBDIR,
+    MAX_PROPOSAL_RECORD_BYTES, MAX_STAGED_PROPOSAL_RECORD_BYTES,
 };
 
 const APPROVAL_CONSUMPTION_DOMAIN: &[u8] = b"hermes-proposal-approval-v1\0";
@@ -186,9 +188,11 @@ fn format_diff_lines(prefix: char, text: &str) -> (usize, Vec<String>) {
     for segment in text.split_inclusive('\n') {
         content_count += 1;
         if let Some(body) = segment.strip_suffix("\r\n") {
-            lines.push(format!("{prefix}{body}<CRLF>"));
+            let escaped = body.replace('\r', "<CR>");
+            lines.push(format!("{prefix}{escaped}<CRLF>"));
         } else if let Some(body) = segment.strip_suffix('\n') {
-            lines.push(format!("{prefix}{body}<LF>"));
+            let escaped = body.replace('\r', "<CR>");
+            lines.push(format!("{prefix}{escaped}<LF>"));
         } else {
             let escaped = segment.replace('\r', "<CR>");
             lines.push(format!("{prefix}{escaped}"));
@@ -332,6 +336,34 @@ impl SkillProposalStore {
         Ok(())
     }
 
+    fn reject_if_categorised_skill_exists(
+        &self,
+        target_skill_id: &str,
+    ) -> Result<(), ProposalError> {
+        let root = verify_dir_no_symlink(&self.skills_root)?;
+        for entry in fs::read_dir(&root)? {
+            let entry = entry?;
+            if !entry.file_type()?.is_dir() {
+                continue;
+            }
+            let Some(cat) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if cat == LOCKS_SUBDIR || cat == target_skill_id || cat.starts_with('.') {
+                continue;
+            }
+            if regular_file_exists_contained(
+                &self.skills_root,
+                &[&cat, target_skill_id, "SKILL.md"],
+            )? {
+                return Err(ProposalError::UnsafeFile(format!(
+                    "categorised skill '{cat}/{target_skill_id}' is unsupported in V1 proposals"
+                )));
+            }
+        }
+        Ok(())
+    }
+
     /// Stages a new reviewable proposal targeting `target_skill_id` outside live discovery.
     pub fn stage_proposal(
         &self,
@@ -346,6 +378,7 @@ impl SkillProposalStore {
                 "proposed SKILL.md exceeds maximum byte size".into(),
             ));
         }
+        self.reject_if_categorised_skill_exists(&target_skill_id)?;
 
         let original = read_optional_bounded_utf8(
             &self.skills_root,
@@ -454,6 +487,7 @@ impl SkillProposalStore {
             ));
         }
         verify_proposal_integrity(&proposal, &proposal_id)?;
+        self.reject_if_categorised_skill_exists(&target_skill_id)?;
 
         let current_live = read_optional_bounded_utf8(
             &self.skills_root,
@@ -478,7 +512,7 @@ impl SkillProposalStore {
             .scan_security_only(&candidate)
             .map_err(|e| ProposalError::GuardRejected(e.to_string()))?;
 
-        // Globally consume the single-use approval across ALL staging roots targeting this skills_root.
+        // Fail closed immediately if this 4-field approval was already consumed in another staging root.
         let key = approval_consumption_key(
             &proposal_id,
             &target_skill_id,
@@ -486,6 +520,15 @@ impl SkillProposalStore {
             &proposal.proposed_sha256,
         );
         let marker_name = format!("consumed-{key}.used");
+        if regular_file_exists_contained(&self.skills_root, &[LOCKS_SUBDIR, &marker_name])? {
+            return Err(ProposalError::NotPending(ProposalStatus::Applied));
+        }
+
+        // Persist Applying BEFORE publishing the global consumption marker so a crash never leaves
+        // a Pending proposal with an orphaned consumption marker.
+        proposal.status = ProposalStatus::Applying;
+        self.persist_proposal_update(&proposal_id, &proposal)?;
+
         match write_atomic_no_replace(
             &self.skills_root,
             Some(LOCKS_SUBDIR),
@@ -495,13 +538,12 @@ impl SkillProposalStore {
         ) {
             Ok(()) => {}
             Err(ProposalError::AlreadyExists(_)) => {
+                proposal.status = ProposalStatus::Rejected;
+                let _ = self.persist_proposal_update(&proposal_id, &proposal);
                 return Err(ProposalError::NotPending(ProposalStatus::Applied));
             }
             Err(err) => return Err(err),
         }
-
-        proposal.status = ProposalStatus::Applying;
-        self.persist_proposal_update(&proposal_id, &proposal)?;
 
         let promoted_path = write_atomic_replace_contained(
             &self.skills_root,
@@ -544,7 +586,18 @@ impl SkillProposalStore {
             ));
         }
         if proposal.status != ProposalStatus::Applying {
-            return Err(ProposalError::NotPending(proposal.status));
+            let key = approval_consumption_key(
+                &proposal_id,
+                &target_skill_id,
+                proposal.original_sha256.as_deref(),
+                &proposal.proposed_sha256,
+            );
+            let marker_name = format!("consumed-{key}.used");
+            let marker_exists = proposal.status == ProposalStatus::Pending
+                && regular_file_exists_contained(&self.skills_root, &[LOCKS_SUBDIR, &marker_name])?;
+            if !marker_exists {
+                return Err(ProposalError::NotPending(proposal.status));
+            }
         }
         let current_live = read_optional_bounded_utf8(
             &self.skills_root,

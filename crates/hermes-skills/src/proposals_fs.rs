@@ -6,9 +6,11 @@
 //!   (rejecting symlinks and preventing FIFO/named-pipe blocking), and all mutations use
 //!   directory-fd-relative `mkdirat`, `openat(O_CREAT|O_EXCL|O_NOFOLLOW)`, `linkat`, `renameat`,
 //!   `unlinkat` and `fsync` on the directory descriptor.
-//! - On Windows, reads use kernel handle-anchored `NtCreateFile(RootDirectory, FILE_OPEN_REPARSE_POINT)`,
-//!   every root/directory/file handle rejects `FILE_ATTRIBUTE_REPARSE_POINT` (symlinks, junctions,
-//!   mount points), and temp files are synced (`sync_all`) before atomic hard-link or rename
+//! - On Windows, all reads and mutations use kernel handle-anchored
+//!   `NtCreateFile(RootDirectory, FILE_OPEN_REPARSE_POINT)` and `SetFileInformationByHandle`
+//!   (`FileLinkInfo` no-replace, `FileRenameInfo` replace, `FileDispositionInfo` unlink),
+//!   rejecting `FILE_ATTRIBUTE_REPARSE_POINT` (symlinks, junctions, mount points) on every
+//!   directory and file handle, with temp files synced (`sync_all`) before atomic publish
 //!   (Windows directory handle sync is a kernel no-op).
 
 use std::fs::{self, File};
@@ -62,6 +64,13 @@ pub(crate) fn acquire_skill_mutation_lock(
 
 pub(super) fn verify_dir_no_symlink(dir: &Path) -> Result<PathBuf, ProposalError> {
     platform::verify_dir_no_symlink(dir)
+}
+
+pub(super) fn regular_file_exists_contained(
+    root: &Path,
+    rel_components: &[&str],
+) -> Result<bool, ProposalError> {
+    Ok(platform::open_regular_nofollow_contained(root, rel_components)?.is_some())
 }
 
 pub(super) fn read_optional_bounded_utf8(

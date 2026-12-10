@@ -242,12 +242,18 @@ fn guard_bounds_persisted_identity_and_byte_faithful_diff_fidelity() {
     let d_crlf = build_unified_diff("s", None, "line1\r\n");
     let d_no_nl = build_unified_diff("s", None, "line1");
     let d_cr_no_nl = build_unified_diff("s", None, "line1\r");
+    let d_mid_cr_lf = build_unified_diff("s", None, "line1\rline2\n");
+    let d_mid_cr_crlf = build_unified_diff("s", None, "line1\rline2\r\n");
+    let d_empty = build_unified_diff("s", Some(""), "");
     assert_ne!(d_lf, d_crlf);
     assert_ne!(d_lf, d_no_nl);
     assert_ne!(d_crlf, d_no_nl);
     assert_ne!(d_no_nl, d_cr_no_nl);
     assert!(d_crlf.contains("<CRLF>"));
     assert!(d_cr_no_nl.contains("<CR>"));
+    assert!(d_mid_cr_lf.contains("+line1<CR>line2<LF>"));
+    assert!(d_mid_cr_crlf.contains("+line1<CR>line2<CRLF>"));
+    assert!(d_empty.contains("@@ -1,0 +1,0 @@"));
     assert!(d_no_nl.contains("@@ -1,0 +1,1 @@"));
     assert!(d_no_nl.contains("\\ No newline at end of file"));
 
@@ -447,6 +453,92 @@ fn single_use_approval_cannot_replay_across_separate_staging_roots() {
         fs::read_to_string(skills.join("demo-skill").join("SKILL.md")).unwrap(),
         VALID_SKILL_V1
     );
+
+    // Pending proposal whose consumption marker already exists can be reconciled by recovery.
+    let reconciled = store_b
+        .recover_interrupted_promotion("shared-prop")
+        .expect("reconcile pending with existing marker");
+    assert_eq!(reconciled.status, ProposalStatus::Rejected);
+}
+
+#[test]
+fn rejects_categorised_skills_and_covers_integrity_and_list_edges() {
+    let base = tempfile::tempdir().unwrap();
+    let skills = base.path().join("skills");
+    let staging = base.path().join("staging");
+    let store = SkillProposalStore::new(skills.clone(), staging.clone()).unwrap();
+
+    // Top-level regular files in skills_root do not break staging/promotion.
+    fs::write(skills.join("README.md"), "# catalog\n").unwrap();
+
+    // Categorised skill (<skills_root>/<cat>/<skill_id>/SKILL.md) fails closed on stage & approve.
+    fs::create_dir_all(skills.join("ops").join("cat-skill")).unwrap();
+    fs::write(
+        skills.join("ops").join("cat-skill").join("SKILL.md"),
+        VALID_SKILL_V1,
+    )
+    .unwrap();
+    assert!(matches!(
+        store.stage_proposal("p-cat", "cat-skill", VALID_SKILL_V2),
+        Err(ProposalError::UnsafeFile(_))
+    ));
+
+    let p_race = store
+        .stage_proposal("p-race-cat", "race-skill", VALID_SKILL_V1)
+        .unwrap();
+    fs::create_dir_all(skills.join("ops").join("race-skill")).unwrap();
+    fs::write(
+        skills.join("ops").join("race-skill").join("SKILL.md"),
+        VALID_SKILL_V1,
+    )
+    .unwrap();
+    assert!(matches!(
+        store.approve_and_promote(&approval_for(&p_race)),
+        Err(ProposalError::UnsafeFile(_))
+    ));
+
+    // list_pending ignores non-JSON files and ensure_dir_durable(None) succeeds.
+    fs::write(staging.join("README.txt"), "ignore").unwrap();
+    assert_eq!(store.list_pending().unwrap().len(), 1);
+    super::fs_ops::ensure_dir_durable(None).unwrap();
+
+    // Integrity checks: non-canonical target_skill_id, tampered digests, and bad persisted ID in recovery.
+    let mut p = store
+        .stage_proposal("p-int", "int-skill", VALID_SKILL_V1)
+        .unwrap();
+    p.target_skill_id = "Int-Skill".into();
+    fs::write(staging.join("p-int.json"), serde_json::to_vec(&p).unwrap()).unwrap();
+    assert!(matches!(
+        store.list_pending(),
+        Err(ProposalError::ApprovalMismatch(_))
+    ));
+    assert!(matches!(
+        store.recover_interrupted_promotion("p-int"),
+        Err(ProposalError::ApprovalMismatch(_))
+    ));
+
+    p.target_skill_id = "int-skill".into();
+    p.original_sha256 = Some("0".repeat(64));
+    fs::write(staging.join("p-int.json"), serde_json::to_vec(&p).unwrap()).unwrap();
+    assert!(matches!(
+        store.list_pending(),
+        Err(ProposalError::ApprovalMismatch(_))
+    ));
+
+    p.original_sha256 = None;
+    p.proposed_sha256 = "0".repeat(64);
+    fs::write(staging.join("p-int.json"), serde_json::to_vec(&p).unwrap()).unwrap();
+    assert!(matches!(
+        store.list_pending(),
+        Err(ProposalError::ApprovalMismatch(_))
+    ));
+
+    p.proposed_content = "x".repeat(MAX_SINGLE_SKILL_FILE_BYTES + 1);
+    fs::write(staging.join("p-int.json"), serde_json::to_vec(&p).unwrap()).unwrap();
+    assert!(matches!(
+        store.list_pending(),
+        Err(ProposalError::BudgetExceeded(_))
+    ));
 }
 
 #[cfg(unix)]

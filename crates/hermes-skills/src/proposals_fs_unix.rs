@@ -319,3 +319,63 @@ pub(super) fn write_atomic_replace_contained(
 pub(super) fn sync_parent_dir(path: &Path) -> Result<(), std::io::Error> {
     File::open(parent_dir_for_sync(path))?.sync_all()
 }
+
+#[cfg(test)]
+mod unix_error_path_tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn covers_unix_proposal_fs_error_paths() {
+        let base = tempfile::tempdir().unwrap();
+        let missing = base.path().join("nope");
+        assert!(matches!(
+            open_dir_nofollow(&missing),
+            Err(ProposalError::Io(_))
+        ));
+
+        let reg = base.path().join("reg.txt");
+        fs::write(&reg, "x").unwrap();
+        assert!(matches!(
+            open_dir_nofollow(&reg),
+            Err(ProposalError::UnsafeFile(_))
+        ));
+
+        let root = base.path().join("root");
+        fs::create_dir(&root).unwrap();
+        assert!(matches!(
+            open_regular_nofollow_contained(&root, &[]),
+            Err(ProposalError::UnsafeFile(_))
+        ));
+
+        // Symlinked leaf file rejected by open_regular_nofollow_contained.
+        symlink(&reg, root.join("sym.md")).unwrap();
+        assert!(matches!(
+            open_regular_nofollow_contained(&root, &["sym.md"]),
+            Err(ProposalError::UnsafeFile(_))
+        ));
+
+        // Symlinked lock file rejected by acquire_skill_mutation_lock.
+        let locks = root.join(LOCKS_SUBDIR);
+        fs::create_dir(&locks).unwrap();
+        symlink(&reg, locks.join("symlock.lock")).unwrap();
+        assert!(matches!(
+            acquire_skill_mutation_lock(&root, "symlock"),
+            Err(ProposalError::UnsafeFile(_))
+        ));
+
+        // Directory at lock path rejected as non-regular.
+        fs::create_dir(locks.join("dirlock.lock")).unwrap();
+        assert!(matches!(
+            acquire_skill_mutation_lock(&root, "dirlock"),
+            Err(ProposalError::Io(_))
+        ));
+
+        // Non-regular destination (directory) rejected by write_atomic_replace_contained.
+        fs::create_dir(root.join("dest-dir")).unwrap();
+        assert!(matches!(
+            write_atomic_replace_contained(&root, None, "dest-dir", b"hi"),
+            Err(ProposalError::UnsafeFile(_))
+        ));
+    }
+}
