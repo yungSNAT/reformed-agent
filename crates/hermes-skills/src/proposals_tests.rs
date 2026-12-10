@@ -236,15 +236,74 @@ fn guard_bounds_persisted_identity_and_byte_faithful_diff_fidelity() {
     let staging = base.path().join("staging");
     let store = SkillProposalStore::new(skills.clone(), staging.clone()).unwrap();
 
-    // Byte-faithful diff distinguishes CRLF vs LF and trailing newline vs no trailing newline.
+    // Byte-faithful diff distinguishes CRLF vs LF, bare CR, and missing final newline;
+    // hunk header counts exclude the "\ No newline at end of file" marker.
     let d_lf = build_unified_diff("s", None, "line1\n");
     let d_crlf = build_unified_diff("s", None, "line1\r\n");
     let d_no_nl = build_unified_diff("s", None, "line1");
+    let d_cr_no_nl = build_unified_diff("s", None, "line1\r");
     assert_ne!(d_lf, d_crlf);
     assert_ne!(d_lf, d_no_nl);
     assert_ne!(d_crlf, d_no_nl);
+    assert_ne!(d_no_nl, d_cr_no_nl);
     assert!(d_crlf.contains("<CRLF>"));
+    assert!(d_cr_no_nl.contains("<CR>"));
+    assert!(d_no_nl.contains("@@ -1,0 +1,1 @@"));
     assert!(d_no_nl.contains("\\ No newline at end of file"));
+
+    // Corrupted deletion section in persisted unified_diff rejected by list_pending and approve.
+    let mut bad_diff = store
+        .stage_proposal("bad-diff", "demo-skill", VALID_SKILL_V1)
+        .unwrap();
+    let bad_diff_ap = approval_for(&bad_diff);
+    bad_diff.unified_diff = bad_diff.unified_diff.replace("@@ -1,0", "@@ -1,99");
+    fs::write(
+        staging.join("bad-diff.json"),
+        serde_json::to_vec(&bad_diff).unwrap(),
+    )
+    .unwrap();
+    assert!(matches!(
+        store.list_pending(),
+        Err(ProposalError::ApprovalMismatch(_))
+    ));
+    assert!(matches!(
+        store.approve_and_promote(&bad_diff_ap),
+        Err(ProposalError::ApprovalMismatch(_))
+    ));
+    fs::remove_file(staging.join("bad-diff.json")).unwrap();
+
+    // Non-canonical persisted proposal_id ("PROP-A" in prop-a.json) rejected without writing PROP-A.json.
+    let mut non_canon = store
+        .stage_proposal("prop-a", "demo-skill", VALID_SKILL_V1)
+        .unwrap();
+    let non_canon_ap = approval_for(&non_canon);
+    non_canon.proposal_id = "PROP-A".into();
+    fs::write(
+        staging.join("prop-a.json"),
+        serde_json::to_vec(&non_canon).unwrap(),
+    )
+    .unwrap();
+    assert!(matches!(
+        store.reject_proposal("prop-a"),
+        Err(ProposalError::ApprovalMismatch(_))
+    ));
+    assert!(matches!(
+        store.approve_and_promote(&non_canon_ap),
+        Err(ProposalError::ApprovalMismatch(_))
+    ));
+    assert_eq!(
+        fs::read_dir(&staging)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e
+                .file_name()
+                .to_string_lossy()
+                .eq_ignore_ascii_case("prop-a.json"))
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect::<Vec<_>>(),
+        vec!["prop-a.json".to_owned()]
+    );
+    fs::remove_file(staging.join("prop-a.json")).unwrap();
 
     // Invalid IDs & oversized proposed content rejected.
     for bad_id in ["", ".", "..", "../escape", "bad/id", ".hidden", "-dash"] {
@@ -355,9 +414,46 @@ fn guard_bounds_persisted_identity_and_byte_faithful_diff_fidelity() {
     }
 }
 
+#[test]
+fn single_use_approval_cannot_replay_across_separate_staging_roots() {
+    let base = tempfile::tempdir().unwrap();
+    let skills = base.path().join("skills");
+    let store_a = SkillProposalStore::new(skills.clone(), base.path().join("staging-a")).unwrap();
+    let store_b = SkillProposalStore::new(skills.clone(), base.path().join("staging-b")).unwrap();
+
+    fs::create_dir_all(skills.join("demo-skill")).unwrap();
+    fs::write(skills.join("demo-skill").join("SKILL.md"), VALID_SKILL_V1).unwrap();
+
+    let pa = store_a
+        .stage_proposal("shared-prop", "demo-skill", VALID_SKILL_V2)
+        .unwrap();
+    let _pb = store_b
+        .stage_proposal("shared-prop", "demo-skill", VALID_SKILL_V2)
+        .unwrap();
+    let approval = approval_for(&pa);
+
+    // Promote in store_a, then restore the original live revision on disk.
+    store_a
+        .approve_and_promote(&approval)
+        .expect("promote via A");
+    fs::write(skills.join("demo-skill").join("SKILL.md"), VALID_SKILL_V1).unwrap();
+
+    // Replaying the same 4-field approval in store_b MUST fail closed via shared consumption registry!
+    assert!(matches!(
+        store_b.approve_and_promote(&approval),
+        Err(ProposalError::NotPending(ProposalStatus::Applied))
+    ));
+    assert_eq!(
+        fs::read_to_string(skills.join("demo-skill").join("SKILL.md")).unwrap(),
+        VALID_SKILL_V1
+    );
+}
+
 #[cfg(unix)]
 #[test]
-fn rejects_symlinked_skill_directory_and_root_replacement() {
+fn rejects_symlinked_skill_directory_and_named_pipes_without_blocking() {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::symlink;
 
     let base = tempfile::tempdir().unwrap();
@@ -367,10 +463,65 @@ fn rejects_symlinked_skill_directory_and_root_replacement() {
     fs::create_dir_all(&outside).unwrap();
     fs::write(outside.join("SKILL.md"), VALID_SKILL_V1).unwrap();
 
-    let store = SkillProposalStore::new(skills.clone(), staging).unwrap();
+    let store = SkillProposalStore::new(skills.clone(), staging.clone()).unwrap();
     symlink(&outside, skills.join("linked-skill")).unwrap();
     assert!(matches!(
         store.stage_proposal("p-sym", "linked-skill", VALID_SKILL_V2),
+        Err(ProposalError::UnsafeFile(_))
+    ));
+
+    // Named pipe (FIFO) substituted for SKILL.md and proposal JSON fails immediately without blocking.
+    let fifo_skill_dir = skills.join("fifo-skill");
+    fs::create_dir_all(&fifo_skill_dir).unwrap();
+    let fifo_skill = fifo_skill_dir.join("SKILL.md");
+    let c_fifo_skill = CString::new(fifo_skill.as_os_str().as_bytes()).unwrap();
+    // SAFETY: valid NUL-terminated path passed to mkfifo in tempdir.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    assert_eq!(unsafe { libc::mkfifo(c_fifo_skill.as_ptr(), 0o600) }, 0);
+    assert!(matches!(
+        store.stage_proposal("p-fifo-skill", "fifo-skill", VALID_SKILL_V1),
+        Err(ProposalError::UnsafeFile(_))
+    ));
+
+    let fifo_prop = staging.join("fifo-prop.json");
+    let c_fifo_prop = CString::new(fifo_prop.as_os_str().as_bytes()).unwrap();
+    // SAFETY: valid NUL-terminated path passed to mkfifo in tempdir.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    assert_eq!(unsafe { libc::mkfifo(c_fifo_prop.as_ptr(), 0o600) }, 0);
+    assert!(matches!(
+        store.reject_proposal("fifo-prop"),
+        Err(ProposalError::UnsafeFile(_))
+    ));
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_rejects_junction_skill_directory() {
+    use std::process::Command;
+
+    let base = tempfile::tempdir().unwrap();
+    let skills = base.path().join("skills");
+    let staging = base.path().join("staging");
+    let outside = base.path().join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("SKILL.md"), VALID_SKILL_V1).unwrap();
+
+    let store = SkillProposalStore::new(skills.clone(), staging).unwrap();
+    let junction = skills.join("linked-skill");
+    let status = Command::new("cmd")
+        .args([
+            "/C",
+            "mklink",
+            "/J",
+            &junction.to_string_lossy(),
+            &outside.to_string_lossy(),
+        ])
+        .status()
+        .expect("mklink /J");
+    assert!(status.success(), "mklink /J failed");
+
+    assert!(matches!(
+        store.stage_proposal("p-junc", "linked-skill", VALID_SKILL_V2),
         Err(ProposalError::UnsafeFile(_))
     ));
 }
