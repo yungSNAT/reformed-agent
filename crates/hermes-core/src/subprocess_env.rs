@@ -661,8 +661,12 @@ mod tests {
             crate::git::output_within_timeout(&mut cmd, std::time::Duration::from_secs(15))
                 .expect("child test timed out");
         let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
         let passed = output.status.success() && stdout.contains("1 passed");
-        assert!(passed, "child test {test_name} failed:\n{stdout}");
+        assert!(
+            passed,
+            "child test {test_name} failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
     }
 
     #[test]
@@ -675,20 +679,20 @@ mod tests {
                 test_name,
                 CHILD_FLAG,
                 &[(
-                    "HERMES_KANBAN_TOKEN",
+                    "HERMES_KANBAN_TASK",
                     std::ffi::OsStr::new("dummy-kanban-secret"),
                 )],
             );
             return;
         }
         assert_eq!(
-            std::env::var("HERMES_KANBAN_TOKEN").as_deref(),
+            std::env::var("HERMES_KANBAN_TASK").as_deref(),
             Ok("dummy-kanban-secret")
         );
         let mut passthrough = BTreeSet::new();
-        passthrough.insert("HERMES_KANBAN_TOKEN".to_string());
+        passthrough.insert("HERMES_KANBAN_TASK".to_string());
         let env = hermes_subprocess_env_with_passthrough(&passthrough);
-        assert!(!env.contains_key("HERMES_KANBAN_TOKEN"));
+        assert!(!env.contains_key("HERMES_KANBAN_TASK"));
     }
 
     #[cfg(unix)]
