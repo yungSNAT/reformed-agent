@@ -759,6 +759,20 @@ mod ha_plat_b_tests {
     use tokio::io::AsyncWriteExt;
     use tokio::net::TcpListener;
 
+    struct AbortOnDrop(tokio::task::JoinHandle<()>);
+    impl AbortOnDrop {
+        async fn finish(mut self) {
+            let _ = tokio::time::timeout(Duration::from_secs(5), &mut self.0)
+                .await
+                .expect("mock server timed out");
+        }
+    }
+    impl Drop for AbortOnDrop {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+
     #[test]
     fn ha_config_helpers_and_scalar_edge_cases() {
         let cfg: HomeAssistantConfig =
@@ -813,10 +827,14 @@ mod ha_plat_b_tests {
         // Handshake timeout.
         let timeout_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let timeout_addr = timeout_listener.local_addr().unwrap();
-        let timeout_server = tokio::spawn(async move {
-            let (_stream, _) = timeout_listener.accept().await.unwrap();
+        let timeout_server = AbortOnDrop(tokio::spawn(async move {
+            let (_stream, _) =
+                tokio::time::timeout(Duration::from_secs(5), timeout_listener.accept())
+                    .await
+                    .expect("accept timed out")
+                    .unwrap();
             tokio::time::sleep(Duration::from_millis(200)).await;
-        });
+        }));
         let timeout_inner = Arc::new(HaInner {
             base: BasePlatformAdapter::new("tok"),
             config: HomeAssistantConfig {
@@ -842,18 +860,28 @@ mod ha_plat_b_tests {
             handshake_timeout: Duration::from_millis(30),
         });
         assert!(timeout_inner.connect().await.is_err());
-        let _ = timeout_server.await;
+        timeout_server.finish().await;
 
         // recv_json WS frame error.
         let bad_ws_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let bad_ws_addr = bad_ws_listener.local_addr().unwrap();
-        let bad_ws_server = tokio::spawn(async move {
-            let (stream, _) = bad_ws_listener.accept().await.unwrap();
-            let ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+        let bad_ws_server = AbortOnDrop(tokio::spawn(async move {
+            let (stream, _) =
+                tokio::time::timeout(Duration::from_secs(5), bad_ws_listener.accept())
+                    .await
+                    .expect("accept timed out")
+                    .unwrap();
+            let ws = tokio::time::timeout(
+                Duration::from_secs(5),
+                tokio_tungstenite::accept_async(stream),
+            )
+            .await
+            .expect("ws accept timed out")
+            .unwrap();
             let mut raw = ws.into_inner();
             let _ = raw.write_all(&[0x81, 0x02, 0xFF, 0xFE]).await;
             let _ = raw.shutdown().await;
-        });
+        }));
         let mut bad_inner = timeout_inner.config.clone();
         bad_inner.base_url = format!("http://{bad_ws_addr}");
         let bad_ha = Arc::new(HaInner {
@@ -871,7 +899,7 @@ mod ha_plat_b_tests {
             handshake_timeout: Duration::from_secs(5),
         });
         assert!(bad_ha.connect().await.is_err());
-        let _ = bad_ws_server.await;
+        bad_ws_server.finish().await;
 
         // listen() with closed inbound channel + Close frame, and run() hitting listen Err, connect Err, and clean exit.
         let run_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -905,18 +933,25 @@ mod ha_plat_b_tests {
         *run_ha.inbound_tx.write().await = Some(tx);
 
         let run_ha_stop = run_ha.clone();
-        let run_server = tokio::spawn(async move {
+        let run_server = AbortOnDrop(tokio::spawn(async move {
             // Conn 1: auth + subscribe + state_changed event (fails dispatch -> warns) + Close frame (Ok).
-            let (s1, _) = run_listener.accept().await.unwrap();
-            let mut ws1 = tokio_tungstenite::accept_async(s1).await.unwrap();
+            let (s1, _) = tokio::time::timeout(Duration::from_secs(5), run_listener.accept())
+                .await
+                .expect("accept 1 timed out")
+                .unwrap();
+            let mut ws1 =
+                tokio::time::timeout(Duration::from_secs(5), tokio_tungstenite::accept_async(s1))
+                    .await
+                    .expect("ws accept 1 timed out")
+                    .unwrap();
             ws1.send(Message::Text(r#"{"type":"auth_required"}"#.into()))
                 .await
                 .unwrap();
-            let _ = ws1.next().await;
+            let _ = tokio::time::timeout(Duration::from_secs(5), ws1.next()).await;
             ws1.send(Message::Text(r#"{"type":"auth_ok"}"#.into()))
                 .await
                 .unwrap();
-            let _ = ws1.next().await;
+            let _ = tokio::time::timeout(Duration::from_secs(5), ws1.next()).await;
             ws1.send(Message::Text(
                 r#"{"id":1,"type":"result","success":true}"#.into(),
             ))
@@ -928,16 +963,23 @@ mod ha_plat_b_tests {
             let _ = ws1.close(None).await;
 
             // Conn 2: auth + subscribe + corrupt WS frame (listen Err -> warns).
-            let (s2, _) = run_listener.accept().await.unwrap();
-            let mut ws2 = tokio_tungstenite::accept_async(s2).await.unwrap();
+            let (s2, _) = tokio::time::timeout(Duration::from_secs(5), run_listener.accept())
+                .await
+                .expect("accept 2 timed out")
+                .unwrap();
+            let mut ws2 =
+                tokio::time::timeout(Duration::from_secs(5), tokio_tungstenite::accept_async(s2))
+                    .await
+                    .expect("ws accept 2 timed out")
+                    .unwrap();
             ws2.send(Message::Text(r#"{"type":"auth_required"}"#.into()))
                 .await
                 .unwrap();
-            let _ = ws2.next().await;
+            let _ = tokio::time::timeout(Duration::from_secs(5), ws2.next()).await;
             ws2.send(Message::Text(r#"{"type":"auth_ok"}"#.into()))
                 .await
                 .unwrap();
-            let _ = ws2.next().await;
+            let _ = tokio::time::timeout(Duration::from_secs(5), ws2.next()).await;
             ws2.send(Message::Text(
                 r#"{"id":2,"type":"result","success":true}"#.into(),
             ))
@@ -948,15 +990,18 @@ mod ha_plat_b_tests {
             let _ = raw2.shutdown().await;
 
             // Conn 3: close immediately during handshake (connect Err -> warns), then stop loop.
-            let (s3, _) = run_listener.accept().await.unwrap();
+            let (s3, _) = tokio::time::timeout(Duration::from_secs(5), run_listener.accept())
+                .await
+                .expect("accept 3 timed out")
+                .unwrap();
             drop(s3);
             run_ha_stop.base.mark_stopped();
-        });
+        }));
 
         run_ha.base.mark_running();
         tokio::time::timeout(Duration::from_secs(5), run_ha.clone().run())
             .await
             .expect("run exited");
-        let _ = run_server.await;
+        run_server.finish().await;
     }
 }

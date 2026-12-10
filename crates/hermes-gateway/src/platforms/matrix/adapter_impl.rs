@@ -120,8 +120,11 @@ mod matrix_plat_b_tests {
     use serde_json::json;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+    use tokio::time::timeout;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    const IO_TIMEOUT: Duration = Duration::from_secs(5);
 
     fn test_config(homeserver_url: String) -> MatrixConfig {
         MatrixConfig {
@@ -147,22 +150,47 @@ mod matrix_plat_b_tests {
         )
     }
 
-    async fn serve_raw_sequence(
-        responses: Vec<Option<String>>,
-    ) -> (String, tokio::task::JoinHandle<()>) {
+    struct AbortOnDrop(tokio::task::JoinHandle<()>);
+    impl AbortOnDrop {
+        async fn finish(mut self) {
+            let _ = timeout(IO_TIMEOUT, &mut self.0)
+                .await
+                .expect("server timeout");
+        }
+    }
+    impl Drop for AbortOnDrop {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+
+    async fn mount_all(server: &MockServer, routes: &[(&str, &str, u16, &str)]) {
+        for &(m, p, status, body) in routes {
+            Mock::given(method(m))
+                .and(path(p))
+                .respond_with(ResponseTemplate::new(status).set_body_raw(body, "application/json"))
+                .mount(server)
+                .await;
+        }
+    }
+
+    async fn serve_raw_sequence(responses: Vec<Option<String>>) -> (String, AbortOnDrop) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let handle = tokio::spawn(async move {
+        let handle = AbortOnDrop(tokio::spawn(async move {
             for response in responses {
-                let (mut sock, _) = listener.accept().await.unwrap();
+                let (mut sock, _) = timeout(IO_TIMEOUT, listener.accept())
+                    .await
+                    .expect("accept timeout")
+                    .unwrap();
                 let mut buf = [0u8; 2048];
-                let _ = sock.read(&mut buf).await;
+                let _ = timeout(IO_TIMEOUT, sock.read(&mut buf)).await;
                 if let Some(raw) = response {
                     let _ = sock.write_all(raw.as_bytes()).await;
                     let _ = sock.shutdown().await;
                 }
             }
-        });
+        }));
         (format!("http://{addr}"), handle)
     }
 
@@ -261,14 +289,14 @@ mod matrix_plat_b_tests {
         let (url1, h1) = serve_raw_sequence(vec![Some(members_ok.clone()), None]).await;
         let a1 = MatrixAdapter::new(test_config(url1)).unwrap();
         assert!(a1.e2ee.share_room_keys("!r:ex").await.is_err());
-        let _ = h1.await;
+        h1.finish().await;
 
         // share_room_keys: /members ok, /keys/query ok, /keys/claim drops connection.
         let keys_ok = http_json_response(r#"{"device_keys":{"@bob:ex":{"DEV1":{}}}}"#);
         let (url2, h2) = serve_raw_sequence(vec![Some(members_ok), Some(keys_ok), None]).await;
         let a2 = MatrixAdapter::new(test_config(url2)).unwrap();
         assert!(a2.e2ee.share_room_keys("!r:ex").await.is_err());
-        let _ = h2.await;
+        h2.finish().await;
 
         // record_dm_room_with_client: GET 404, PUT drops connection.
         let not_found =
@@ -280,43 +308,39 @@ mod matrix_plat_b_tests {
         )
         .await
         .is_err());
-        let _ = h3.await;
+        h3.finish().await;
 
         // Mock server: verify_device_keys 500, share_room_keys empty device_keys, join_room bad json, get_room_members {}.
         let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/_matrix/client/v3/keys/query"))
-            .respond_with(ResponseTemplate::new(500).set_body_string("err"))
-            .mount(&server)
-            .await;
-        Mock::given(method("POST"))
-            .and(path("/_matrix/client/v3/join/!bad:ex"))
-            .respond_with(ResponseTemplate::new(200).set_body_string("not-json"))
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path("/_matrix/client/v3/rooms/!empty:ex/members"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
-            .mount(&server)
-            .await;
+        mount_all(
+            &server,
+            &[
+                ("POST", "/_matrix/client/v3/keys/query", 500, "err"),
+                ("POST", "/_matrix/client/v3/join/!bad:ex", 200, "not-json"),
+                (
+                    "GET",
+                    "/_matrix/client/v3/rooms/!empty:ex/members",
+                    200,
+                    "{}",
+                ),
+            ],
+        )
+        .await;
         let m = MatrixAdapter::new(test_config(server.uri())).unwrap();
         assert!(m.e2ee.verify_device_keys("@bob:ex").await.is_err());
         assert!(m.join_room("!bad:ex").await.is_err());
         assert!(m.get_room_members("!empty:ex").await.unwrap().is_empty());
 
         let server2 = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path("/_matrix/client/v3/rooms/!r:ex/members"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "chunk": [{"state_key": "@bob:ex", "content": {"membership": "join"}}]
-            })))
-            .mount(&server2)
-            .await;
-        Mock::given(method("POST"))
-            .and(path("/_matrix/client/v3/keys/query"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
-            .mount(&server2)
-            .await;
+        let joined = r#"{"chunk":[{"state_key":"@bob:ex","content":{"membership":"join"}}]}"#;
+        mount_all(
+            &server2,
+            &[
+                ("GET", "/_matrix/client/v3/rooms/!r:ex/members", 200, joined),
+                ("POST", "/_matrix/client/v3/keys/query", 200, "{}"),
+            ],
+        )
+        .await;
         let m2 = MatrixAdapter::new(test_config(server2.uri())).unwrap();
         assert_eq!(m2.e2ee.share_room_keys("!r:ex").await.unwrap(), 0);
     }
@@ -324,20 +348,13 @@ mod matrix_plat_b_tests {
     #[tokio::test]
     async fn matrix_send_image_url_fallback_mime_and_invite_join_paths() {
         // send_image_url with non-image content-type hits mime_from_extension fallback (lines 93, 96).
-        let proxy_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let proxy_addr = proxy_listener.local_addr().unwrap();
-        let proxy_task = tokio::spawn(async move {
-            let (mut sock, _) = proxy_listener.accept().await.unwrap();
-            let mut buf = [0u8; 1024];
-            let _ = sock.read(&mut buf).await;
-            let _ = sock
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 4\r\nConnection: close\r\n\r\nPNG!")
-                .await;
-            let _ = sock.shutdown().await;
-        });
+        let (proxy_url, proxy_task) = serve_raw_sequence(vec![Some(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 4\r\nConnection: close\r\n\r\nPNG!".into(),
+        )])
+        .await;
         let mut cfg = test_config(closed_local_url());
         cfg.proxy = AdapterProxyConfig {
-            http_proxy: Some(format!("http://{proxy_addr}")),
+            http_proxy: Some(proxy_url),
             socks_proxy: None,
         };
         let mut adapter = MatrixAdapter::new(cfg).unwrap();
@@ -345,51 +362,48 @@ mod matrix_plat_b_tests {
         let _ = adapter
             .send_image_url("!r:ex", "http://93.184.216.34/pic.png", None)
             .await;
-        let _ = proxy_task.await;
+        proxy_task.finish().await;
 
         // schedule_invite_join: empty room_id, direct invite m.direct error, join error, and timeout.
         let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/_matrix/client/v3/join/!dm:ex"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"room_id": "!dm:ex"})))
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path(
-                "/_matrix/client/v3/user/%40bot%3Aexample.org/account_data/m.direct",
-            ))
-            .respond_with(ResponseTemplate::new(500).set_body_string("fail"))
-            .mount(&server)
-            .await;
-        Mock::given(method("POST"))
-            .and(path("/_matrix/client/v3/join/!err:ex"))
-            .respond_with(ResponseTemplate::new(500).set_body_string("denied"))
-            .mount(&server)
-            .await;
+        let dm_path = "/_matrix/client/v3/user/%40bot%3Aexample.org/account_data/m.direct";
+        mount_all(
+            &server,
+            &[
+                (
+                    "POST",
+                    "/_matrix/client/v3/join/!dm:ex",
+                    200,
+                    r#"{"room_id":"!dm:ex"}"#,
+                ),
+                ("GET", dm_path, 500, "fail"),
+                ("POST", "/_matrix/client/v3/join/!err:ex", 500, "denied"),
+            ],
+        )
+        .await;
 
         let inv_adapter = MatrixAdapter::new(test_config(server.uri())).unwrap();
-        inv_adapter.schedule_invite_join(MatrixInviteJoinRequest {
-            room_id: "   ".into(),
-            is_direct: false,
-            inviter: None,
-        });
-        inv_adapter.schedule_invite_join(MatrixInviteJoinRequest {
-            room_id: "!dm:ex".into(),
-            is_direct: true,
-            inviter: Some("@alice:ex".into()),
-        });
-        inv_adapter.schedule_invite_join(MatrixInviteJoinRequest {
-            room_id: "!err:ex".into(),
-            is_direct: false,
-            inviter: None,
-        });
+        for (room_id, is_direct, inviter) in [
+            ("   ", false, None),
+            ("!dm:ex", true, Some("@alice:ex")),
+            ("!err:ex", false, None),
+        ] {
+            inv_adapter.schedule_invite_join(MatrixInviteJoinRequest {
+                room_id: room_id.into(),
+                is_direct,
+                inviter: inviter.map(str::to_string),
+            });
+        }
 
         let slow_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let slow_addr = slow_listener.local_addr().unwrap();
-        let slow_task = tokio::spawn(async move {
-            let (_s, _) = slow_listener.accept().await.unwrap();
+        let slow_task = AbortOnDrop(tokio::spawn(async move {
+            let (_s, _) = timeout(IO_TIMEOUT, slow_listener.accept())
+                .await
+                .expect("accept timeout")
+                .unwrap();
             tokio::time::sleep(Duration::from_millis(120)).await;
-        });
+        }));
         let slow_adapter = MatrixAdapter::new(test_config(format!("http://{slow_addr}"))).unwrap();
         slow_adapter.schedule_invite_join_with_timeout(
             MatrixInviteJoinRequest {
@@ -409,49 +423,33 @@ mod matrix_plat_b_tests {
         }
         assert_eq!(inv_adapter.pending_invite_join_count(), 0);
         assert_eq!(slow_adapter.pending_invite_join_count(), 0);
-        let _ = slow_task.await;
+        slow_task.finish().await;
     }
 
     #[tokio::test]
     async fn matrix_native_sync_loop_and_parse_sync_paths() {
         let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path("/_matrix/client/v3/account/whoami"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"device_id": "DEV1"})))
-            .mount(&server)
-            .await;
-        Mock::given(method("POST"))
-            .and(path("/_matrix/client/v3/keys/upload"))
-            .respond_with(ResponseTemplate::new(500).set_body_string("upload fail"))
-            .mount(&server)
-            .await;
-        Mock::given(method("PUT"))
-            .and(path("/_matrix/client/v3/sendToDevice/m.dummy/txn-b"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path("/_matrix/client/v3/sync"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "next_batch": "b2",
-                "to_device": {"events": "bad"},
-                "rooms": {
-                    "join": {
-                        "!r:ex": {
-                            "timeline": {
-                                "events": [{
-                                    "type": "m.room.message",
-                                    "event_id": "$e1",
-                                    "sender": "@u:ex",
-                                    "content": {"body": "hello"}
-                                }]
-                            }
-                        }
-                    }
-                }
-            })))
-            .mount(&server)
-            .await;
+        let sync_body = r#"{"next_batch":"b2","to_device":{"events":"bad"},"rooms":{"join":{"!r:ex":{"timeline":{"events":[{"type":"m.room.message","event_id":"$e1","sender":"@u:ex","content":{"body":"hello"}}]}}}}} "#;
+        mount_all(
+            &server,
+            &[
+                (
+                    "GET",
+                    "/_matrix/client/v3/account/whoami",
+                    200,
+                    r#"{"device_id":"DEV1"}"#,
+                ),
+                ("POST", "/_matrix/client/v3/keys/upload", 500, "upload fail"),
+                (
+                    "PUT",
+                    "/_matrix/client/v3/sendToDevice/m.dummy/txn-b",
+                    200,
+                    "{}",
+                ),
+                ("GET", "/_matrix/client/v3/sync", 200, sync_body),
+            ],
+        )
+        .await;
 
         let adapter = MatrixAdapter::new_with_decrypt(
             test_config(server.uri()),

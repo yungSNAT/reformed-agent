@@ -613,8 +613,23 @@ mod tests {
 
     #[tokio::test]
     async fn test_download_media_url_with_limit_status_cap_and_empty_body() {
+        use std::time::Duration;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::TcpListener;
+
+        struct AbortOnDrop(tokio::task::JoinHandle<()>);
+        impl AbortOnDrop {
+            async fn finish(mut self) {
+                let _ = tokio::time::timeout(Duration::from_secs(5), &mut self.0)
+                    .await
+                    .expect("mock server timed out");
+            }
+        }
+        impl Drop for AbortOnDrop {
+            fn drop(&mut self) {
+                self.0.abort();
+            }
+        }
 
         let cases: &[(&str, u64, &str)] = &[
             (
@@ -637,13 +652,16 @@ mod tests {
         for &(raw_response, max_bytes, expected) in cases {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
-            let server = tokio::spawn(async move {
-                let (mut sock, _) = listener.accept().await.unwrap();
+            let server = AbortOnDrop(tokio::spawn(async move {
+                let (mut sock, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+                    .await
+                    .expect("accept timed out")
+                    .unwrap();
                 let mut buf = [0u8; 1024];
-                let _ = sock.read(&mut buf).await;
+                let _ = tokio::time::timeout(Duration::from_secs(5), sock.read(&mut buf)).await;
                 let _ = sock.write_all(raw_response.as_bytes()).await;
                 let _ = sock.shutdown().await;
-            });
+            }));
             let adapter =
                 BasePlatformAdapter::new("token").with_proxy(crate::adapter::AdapterProxyConfig {
                     http_proxy: Some(format!("http://{addr}")),
@@ -654,7 +672,7 @@ mod tests {
                     .await
                     .unwrap_err();
             assert!(err.contains(expected), "expected {expected:?} in {err:?}");
-            let _ = server.await;
+            server.finish().await;
         }
     }
 }

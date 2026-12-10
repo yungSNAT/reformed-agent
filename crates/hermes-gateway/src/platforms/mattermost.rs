@@ -1587,15 +1587,39 @@ mod tests {
         assert!(bad_adapter.send_text("ch1", "hello").await.is_err());
 
         // WS error frame in ws_connect_and_listen.
+        struct AbortOnDrop(tokio::task::JoinHandle<()>);
+        impl AbortOnDrop {
+            async fn finish(mut self) {
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(5), &mut self.0)
+                    .await
+                    .expect("mock server timed out");
+            }
+        }
+        impl Drop for AbortOnDrop {
+            fn drop(&mut self) {
+                self.0.abort();
+            }
+        }
+
         let err_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let err_addr = err_listener.local_addr().unwrap();
-        let err_task = tokio::spawn(async move {
-            let (stream, _) = err_listener.accept().await.unwrap();
-            let ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+        let err_task = AbortOnDrop(tokio::spawn(async move {
+            let (stream, _) =
+                tokio::time::timeout(std::time::Duration::from_secs(5), err_listener.accept())
+                    .await
+                    .expect("accept timed out")
+                    .unwrap();
+            let ws = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                tokio_tungstenite::accept_async(stream),
+            )
+            .await
+            .expect("ws accept timed out")
+            .unwrap();
             let mut raw = ws.into_inner();
             let _ = raw.write_all(&[0x81, 0x02, 0xFF, 0xFE]).await;
             let _ = raw.shutdown().await;
-        });
+        }));
         let err_ws_adapter = MattermostAdapter::new(MattermostConfig {
             server_url: format!("http://{err_addr}"),
             token: "tok".into(),
@@ -1608,24 +1632,38 @@ mod tests {
             .ws_connect_and_listen(&mut |_| {})
             .await
             .is_err());
-        let _ = err_task.await;
+        err_task.finish().await;
 
         // ws_loop: first connection closes cleanly (reconnects), second rejects with 401 (Auth).
         let loop_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let loop_addr = loop_listener.local_addr().unwrap();
-        let loop_task = tokio::spawn(async move {
-            let (stream1, _) = loop_listener.accept().await.unwrap();
-            let mut ws1 = tokio_tungstenite::accept_async(stream1).await.unwrap();
+        let loop_task = AbortOnDrop(tokio::spawn(async move {
+            let (stream1, _) =
+                tokio::time::timeout(std::time::Duration::from_secs(5), loop_listener.accept())
+                    .await
+                    .expect("accept 1 timed out")
+                    .unwrap();
+            let mut ws1 = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                tokio_tungstenite::accept_async(stream1),
+            )
+            .await
+            .expect("ws accept 1 timed out")
+            .unwrap();
             let _ = ws1.close(None).await;
 
-            let (mut stream2, _) = loop_listener.accept().await.unwrap();
+            let (mut stream2, _) =
+                tokio::time::timeout(std::time::Duration::from_secs(5), loop_listener.accept())
+                    .await
+                    .expect("accept 2 timed out")
+                    .unwrap();
             let _ = stream2
                 .write_all(
                     b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
                 )
                 .await;
             let _ = stream2.shutdown().await;
-        });
+        }));
         let loop_adapter = MattermostAdapter::new(MattermostConfig {
             server_url: format!("http://{loop_addr}"),
             token: "tok".into(),
@@ -1638,7 +1676,7 @@ mod tests {
         let err = loop_adapter.ws_loop(|_| {}).await.unwrap_err();
         assert!(matches!(err, GatewayError::Auth(_)));
         assert!(!loop_adapter.is_running());
-        let _ = loop_task.await;
+        loop_task.finish().await;
     }
 }
 
