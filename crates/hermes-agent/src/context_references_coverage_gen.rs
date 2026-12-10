@@ -122,19 +122,66 @@ async fn folder_reference_success_and_errors() {
         .any(|w| w.starts_with("@folder:../:") && w.contains("outside the allowed workspace")));
 }
 
+async fn in_isolated_env<F, Fut>(test_name: &str, exercise: F)
+where
+    F: FnOnce(PathBuf) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    const CHILD_HOME: &str = "HERMES_CONTEXT_REFS_COVERAGE_CHILD_HOME";
+    const COMPLETED: &str = "context_references coverage child completed";
+
+    if let Some(home) = std::env::var_os(CHILD_HOME) {
+        exercise(PathBuf::from(home)).await;
+        println!("{COMPLETED}");
+        return;
+    }
+
+    let home = tempdir().unwrap();
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let exe = std::env::current_exe().unwrap(); // nosemgrep: rust.lang.security.current-exe.current-exe
+    let mut cmd = tokio::process::Command::new(exe);
+    cmd.arg(format!("{module}::{test_name}"))
+        .args(["--exact", "--nocapture"])
+        .kill_on_drop(true)
+        .env(CHILD_HOME, home.path())
+        .env("HOME", home.path())
+        .env("USERPROFILE", home.path())
+        .env("HERMES_HOME", home.path().join(".hermes"))
+        .env("USER", "cov_test_user")
+        .env_remove("LOGNAME")
+        .env_remove("USERNAME");
+
+    let output = tokio::time::timeout(Duration::from_secs(30), cmd.output())
+        .await
+        .expect("isolated child timed out")
+        .expect("run isolated child");
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains(COMPLETED),
+        "child status: {}\nstdout:\n{stdout}\nstderr:\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 #[tokio::test]
 async fn folder_reference_blocks_sensitive_home_dir() {
-    let _lock = super::tests::ENV_LOCK.lock().await;
-    let home = home_dir().expect("home_dir");
-    let home_c = canonicalize_or_normalize(&home);
-    let reference = mk_ref("folder", ".ssh/zz_coverage_missing_dir");
-    let (warning, block) = expand_folder_reference(&reference, &home_c, &home_c).await;
-    assert!(block.is_none());
-    let warning = warning.expect("warning expected");
-    assert!(
-        warning.contains("sensitive credential or internal Hermes path"),
-        "{warning}"
-    );
+    in_isolated_env(
+        "folder_reference_blocks_sensitive_home_dir",
+        |home| async move {
+            let home_c = canonicalize_or_normalize(&home);
+            let reference = mk_ref("folder", ".ssh/zz_coverage_missing_dir");
+            let (warning, block) = expand_folder_reference(&reference, &home_c, &home_c).await;
+            assert!(block.is_none());
+            let warning = warning.expect("warning expected");
+            assert!(
+                warning.contains("sensitive credential or internal Hermes path"),
+                "{warning}"
+            );
+        },
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -269,16 +316,15 @@ fn resolve_path_without_allowed_root() {
 
 #[test]
 fn expand_user_path_handles_home_forms() {
-    let _lock = super::tests::ENV_LOCK.blocking_lock();
     let td = tempdir().unwrap();
     let home = td.path().to_path_buf();
-    let _home = super::tests::EnvGuard::set("HOME", home.to_string_lossy().as_ref());
-    assert_eq!(expand_user_path("~"), home);
-    assert_eq!(expand_user_path("~/"), home);
+    assert_eq!(expand_user_path_with_home("~", Some(home.clone())), home);
+    assert_eq!(expand_user_path_with_home("~/", Some(home.clone())), home);
     assert_eq!(
-        expand_user_path("~/docs/notes.txt"),
+        expand_user_path_with_home("~/docs/notes.txt", Some(home.clone())),
         home.join("docs/notes.txt")
     );
+    assert_eq!(expand_user_path_with_home("~", None), PathBuf::from("~"));
 }
 
 #[test]
@@ -298,18 +344,17 @@ fn expand_user_path_rejects_invalid_and_unknown_users() {
     assert_eq!(expand_user_path("plain/path"), PathBuf::from("plain/path"));
 }
 
-#[test]
-fn expand_user_path_for_current_user() {
-    let _lock = super::tests::ENV_LOCK.blocking_lock();
-    let td = tempdir().unwrap();
-    let home = td.path().to_path_buf();
-    let _home = super::tests::EnvGuard::set("HOME", home.to_string_lossy().as_ref());
-    let _user = super::tests::EnvGuard::set("USER", "cov_test_user");
-    let user = current_username().expect("current_username");
-    assert_eq!(user, "cov_test_user");
-    assert!(is_valid_username(&user));
-    assert_eq!(expand_user_path(&format!("~{user}/sub")), home.join("sub"));
-    assert_eq!(expand_user_path(&format!("~{user}")), home);
+#[tokio::test]
+async fn expand_user_path_for_current_user() {
+    in_isolated_env("expand_user_path_for_current_user", |home| async move {
+        let user = current_username().expect("current_username");
+        assert_eq!(user, "cov_test_user");
+        assert!(is_valid_username(&user));
+        assert_eq!(expand_user_path(&format!("~{user}/sub")), home.join("sub"));
+        assert_eq!(expand_user_path(&format!("~{user}")), home);
+        assert_eq!(lookup_home_for_username(&user), Some(home));
+    })
+    .await;
 }
 
 #[cfg(unix)]
@@ -331,14 +376,6 @@ bob:x:1001:1001:Bob:/home/bob:/bin/zsh
     );
     assert_eq!(lookup_home_in_passwd(fixture, "charlie"), None);
     assert_eq!(lookup_home_in_passwd("malformed:line", "alice"), None);
-
-    let _lock = super::tests::ENV_LOCK.blocking_lock();
-    if let Some(user) = current_username().filter(|u| is_valid_username(u)) {
-        if let Some(home) = home_dir() {
-            assert_eq!(expand_user_path(&format!("~{user}/abc")), home.join("abc"));
-            assert_eq!(lookup_home_for_username(&user), Some(home));
-        }
-    }
 }
 
 #[test]
