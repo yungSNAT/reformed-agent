@@ -1176,12 +1176,10 @@ mod tests {
 
     #[tokio::test]
     async fn command_hook_runs_true_successfully() {
-        // Some systems have /bin/true, others /usr/bin/true. Try both.
-        let alt = if std::path::Path::new("/usr/bin/true").exists() {
-            "/usr/bin/true"
-        } else {
-            "/bin/true"
-        };
+        let alt = ["/usr/bin/true", "/bin/true"]
+            .into_iter()
+            .find(|p| std::path::Path::new(p).exists())
+            .expect("true binary");
         let h = CommandHookHandler::new("true-hook", vec![alt.into()], std::env::temp_dir(), 5);
         let result = h
             .handle(&HookEvent::new("agent:start", json!({"k": "v"})))
@@ -1191,11 +1189,10 @@ mod tests {
 
     #[tokio::test]
     async fn command_hook_nonzero_exit_returns_err() {
-        let alt = if std::path::Path::new("/usr/bin/false").exists() {
-            "/usr/bin/false"
-        } else {
-            "/bin/false"
-        };
+        let alt = ["/usr/bin/false", "/bin/false"]
+            .into_iter()
+            .find(|p| std::path::Path::new(p).exists())
+            .expect("false binary");
         let h = CommandHookHandler::new("false-hook", vec![alt.into()], std::env::temp_dir(), 5);
         let err = h
             .handle(&HookEvent::new("agent:start", json!({})))
@@ -1351,5 +1348,65 @@ mod tests {
         reg.register_in_process("agent:end", Arc::new(Inc(counter.clone(), "c")));
         reg.emit(&HookEvent::new("agent:end", json!({}))).await;
         assert_eq!(counter.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn hook_registry_edge_cases_and_default_collect() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file_as_dir = tmp.path().join("not-a-dir");
+        std::fs::write(&file_as_dir, "x").unwrap();
+        let mut reg = HookRegistry::default();
+        reg.discover_and_load(&file_as_dir);
+
+        let bad_manifest_dir = tmp.path().join("hooks").join("h1").join("HOOK.yaml");
+        std::fs::create_dir_all(&bad_manifest_dir).unwrap();
+        reg.discover_and_load(&tmp.path().join("hooks"));
+
+        let counter = Arc::new(AtomicUsize::new(0));
+        struct Plain(Arc<AtomicUsize>);
+        #[async_trait]
+        impl HookHandler for Plain {
+            async fn handle(&self, _e: &HookEvent) -> Result<(), String> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+            fn name(&self) -> &str {
+                "plain"
+            }
+        }
+        reg.register_in_process("agent:*", Arc::new(Plain(counter.clone())));
+        let collected = reg
+            .emit_collect(&HookEvent::new("agent:*", json!({})))
+            .await;
+        assert!(collected.is_empty());
+        assert_eq!(counter.load(Ordering::SeqCst), 1);
+
+        let decision_ok = DecisionHook {
+            name: "ok".into(),
+            value: None,
+            error: None,
+        };
+        decision_ok
+            .handle(&HookEvent::new("agent:end", json!({})))
+            .await
+            .unwrap();
+        let decision_err = DecisionHook {
+            name: "err".into(),
+            value: None,
+            error: Some("nope".into()),
+        };
+        assert!(decision_err
+            .handle(&HookEvent::new("agent:end", json!({})))
+            .await
+            .is_err());
+
+        const KEY: &str = "HERMES_HOOKS_TEST_RESTORE";
+        std::env::set_var(KEY, "before");
+        {
+            let _g = EnvVarGuard::set(&[(KEY, "during")]);
+            assert_eq!(std::env::var(KEY).as_deref(), Ok("during"));
+        }
+        assert_eq!(std::env::var(KEY).as_deref(), Ok("before"));
+        std::env::remove_var(KEY);
     }
 }
