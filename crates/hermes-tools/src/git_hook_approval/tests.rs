@@ -1,19 +1,46 @@
 use super::*;
 use hermes_core::authority::PermissionMode;
+use std::fs;
 use std::process::Command;
 use tempfile::TempDir;
 
+fn context(repo: &Path) -> GitContext<'_> {
+    static GIT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    let git = GIT.get_or_init(|| {
+        std::env::split_paths(&std::env::var_os("PATH").unwrap())
+            .filter(|p| p.is_absolute())
+            .map(|p| p.join(if cfg!(windows) { "git.exe" } else { "git" }))
+            .find(|p| p.is_file())
+            .expect("Git on PATH")
+    });
+    GitContext {
+        session_id: "first",
+        git,
+        repo,
+    }
+}
+
+// Apply to discovery as well as setup. Neither may depend on the user's Git configuration.
+pub(super) fn isolate_git(cmd: &mut Command) {
+    cmd.env("GIT_CONFIG_NOSYSTEM", "1")
+        .env(
+            "GIT_CONFIG_GLOBAL",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        )
+        .env("GIT_TEMPLATE_DIR", "")
+        .args(["-c", "commit.gpgSign=false"]);
+}
+
 fn init_repo() -> TempDir {
     let dir = TempDir::new().expect("tempdir");
-    let status = Command::new("git")
+    let status = git_command(context(dir.path()))
         .args(["init", "-q"])
-        .current_dir(dir.path())
         .status()
         .expect("git init");
     assert!(status.success());
-    let cfg = Command::new("git")
+    fs::create_dir_all(dir.path().join(".git/hooks")).unwrap();
+    let cfg = git_command(context(dir.path()))
         .args(["config", "core.hooksPath", ".git/hooks"])
-        .current_dir(dir.path())
         .status()
         .expect("git config hooksPath");
     assert!(cfg.success());
@@ -35,34 +62,34 @@ fn write_hook(path: &Path, body: &str) {
 }
 
 #[test]
-fn api_only_and_clean_repo_allow_without_prompt() {
+fn api_only_and_clean_repo_do_not_grant_execution() {
     let repo = init_repo();
     let supervised = PermissionEnvelope::from_mode(PermissionMode::Supervised);
 
     assert_eq!(
         evaluate_hook_approval(
             &supervised,
-            repo.path(),
+            context(repo.path()),
             1,
             GitHookOperation::ApiOnly,
             vec![],
             vec![],
             None
         ),
-        HookApprovalDecision::Allow
+        HookApprovalDecision::NoGitRequested
     );
 
     assert_eq!(
         evaluate_hook_approval(
             &supervised,
-            repo.path(),
+            context(repo.path()),
             1,
             GitHookOperation::Push,
             vec!["refs/heads/main".into()],
             vec!["origin".into()],
             None
         ),
-        HookApprovalDecision::Allow
+        HookApprovalDecision::NoHooksObserved
     );
 }
 
@@ -80,7 +107,7 @@ fn detects_hook_requires_one_shot_approval_and_invalidates_on_change_or_reuse() 
     // Supervised, AutoAcceptEdits and Auto all require approval; FullAccess allows.
     let req = match evaluate_hook_approval(
         &supervised,
-        repo.path(),
+        context(repo.path()),
         7,
         GitHookOperation::Push,
         vec!["refs/heads/feature".into()],
@@ -97,7 +124,7 @@ fn detects_hook_requires_one_shot_approval_and_invalidates_on_change_or_reuse() 
     assert!(matches!(
         evaluate_hook_approval(
             &auto_edits,
-            repo.path(),
+            context(repo.path()),
             7,
             GitHookOperation::Push,
             vec!["refs/heads/feature".into()],
@@ -109,7 +136,7 @@ fn detects_hook_requires_one_shot_approval_and_invalidates_on_change_or_reuse() 
     assert!(matches!(
         evaluate_hook_approval(
             &auto_mode,
-            repo.path(),
+            context(repo.path()),
             7,
             GitHookOperation::Push,
             vec!["refs/heads/feature".into()],
@@ -121,77 +148,90 @@ fn detects_hook_requires_one_shot_approval_and_invalidates_on_change_or_reuse() 
     assert_eq!(
         evaluate_hook_approval(
             &full,
-            repo.path(),
+            context(repo.path()),
             7,
             GitHookOperation::Push,
             vec!["refs/heads/feature".into()],
             vec!["origin".into()],
             None,
         ),
-        HookApprovalDecision::Allow
+        HookApprovalDecision::FullAccess
     );
 
-    // Mint one-shot token and verify it fails on modified ref, arg, generation or hook content.
-    let mut tok = req.approve_once();
-    assert!(!tok.is_consumed());
-    assert_eq!(tok.binding_sha256(), req.binding_sha256());
-
+    let check = |generation, reference: &str, arg: &str, token| {
+        evaluate_hook_approval(
+            &supervised,
+            context(repo.path()),
+            generation,
+            GitHookOperation::Push,
+            vec![reference.into()],
+            vec![arg.into()],
+            Some(token),
+        )
+    };
+    let reference = "refs/heads/feature";
+    let current = || match evaluate_hook_approval(
+        &supervised,
+        context(repo.path()),
+        7,
+        GitHookOperation::Push,
+        vec![reference.into()],
+        vec!["origin".into()],
+        None,
+    ) {
+        HookApprovalDecision::RequireApproval(request) => request.approve_once(),
+        other => panic!("expected a request, got {other:?}"),
+    };
     assert!(matches!(
         evaluate_hook_approval(
             &supervised,
-            repo.path(),
-            8, // changed session generation
+            GitContext {
+                session_id: "other",
+                ..context(repo.path())
+            },
+            7,
             GitHookOperation::Push,
-            vec!["refs/heads/feature".into()],
+            vec![reference.into()],
             vec!["origin".into()],
-            Some(&mut tok),
+            Some(current()),
         ),
         HookApprovalDecision::StaleApproval(_)
     ));
-    assert!(!tok.is_consumed());
-
-    // Exact match consumes the token once.
+    for option in [
+        "-Celsewhere",
+        "-ccore.hooksPath=other",
+        "--config-env=key=VAR",
+        "--git-dir=other",
+    ] {
+        assert!(matches!(
+            check(7, reference, option, current()),
+            HookApprovalDecision::DenyAmbiguous(_)
+        ));
+    }
     assert_eq!(
-        evaluate_hook_approval(
-            &supervised,
-            repo.path(),
-            7,
-            GitHookOperation::Push,
-            vec!["refs/heads/feature".into()],
-            vec!["origin".into()],
-            Some(&mut tok),
-        ),
-        HookApprovalDecision::Allow
+        check(7, reference, "origin", req.approve_once()),
+        HookApprovalDecision::MatchedSnapshot
     );
-    assert!(tok.is_consumed());
-
-    // Replay of consumed token is rejected as stale.
+    for (generation, name, arg) in [
+        (8, reference, "origin"),
+        (7, "other", "origin"),
+        (7, reference, "other"),
+    ] {
+        assert!(matches!(
+            check(generation, name, arg, current()),
+            HookApprovalDecision::StaleApproval(_)
+        ));
+    }
+    let token = current();
+    write_hook(&hook_path, "#!/bin/sh\nexit 1\n");
     assert!(matches!(
-        evaluate_hook_approval(
-            &supervised,
-            repo.path(),
-            7,
-            GitHookOperation::Push,
-            vec!["refs/heads/feature".into()],
-            vec!["origin".into()],
-            Some(&mut tok),
-        ),
+        check(7, reference, "origin", token),
         HookApprovalDecision::StaleApproval(_)
     ));
-
-    // Fresh token invalidated when hook file changes on disk.
-    let mut tok2 = req.approve_once();
-    write_hook(&hook_path, "#!/bin/sh\necho changed\n");
+    let token = current();
+    fs::remove_file(&hook_path).unwrap();
     assert!(matches!(
-        evaluate_hook_approval(
-            &supervised,
-            repo.path(),
-            7,
-            GitHookOperation::Push,
-            vec!["refs/heads/feature".into()],
-            vec!["origin".into()],
-            Some(&mut tok2),
-        ),
+        check(7, reference, "origin", token),
         HookApprovalDecision::StaleApproval(_)
     ));
 }
@@ -202,9 +242,8 @@ fn respects_relative_and_absolute_core_hooks_path_and_operations() {
     let custom_rel = repo.path().join("custom-hooks");
     write_hook(&custom_rel.join("pre-commit"), "#!/bin/sh\nexit 0\n");
 
-    let status = Command::new("git")
+    let status = git_command(context(repo.path()))
         .args(["config", "core.hooksPath", "custom-hooks"])
-        .current_dir(repo.path())
         .status()
         .expect("git config");
     assert!(status.success());
@@ -212,7 +251,7 @@ fn respects_relative_and_absolute_core_hooks_path_and_operations() {
     let supervised = PermissionEnvelope::from_mode(PermissionMode::Supervised);
     let decision = evaluate_hook_approval(
         &supervised,
-        repo.path(),
+        context(repo.path()),
         1,
         GitHookOperation::Commit,
         vec![],
@@ -230,13 +269,12 @@ fn respects_relative_and_absolute_core_hooks_path_and_operations() {
     // Absolute core.hooksPath
     let abs_dir = TempDir::new().expect("abs hooks");
     write_hook(&abs_dir.path().join("post-checkout"), "#!/bin/sh\nexit 0\n");
-    let status = Command::new("git")
+    let status = git_command(context(repo.path()))
         .args([
             "config",
             "core.hooksPath",
             &abs_dir.path().to_string_lossy(),
         ])
-        .current_dir(repo.path())
         .status()
         .expect("git config abs");
     assert!(status.success());
@@ -244,7 +282,7 @@ fn respects_relative_and_absolute_core_hooks_path_and_operations() {
     assert!(matches!(
         evaluate_hook_approval(
             &supervised,
-            repo.path(),
+            context(repo.path()),
             1,
             GitHookOperation::Checkout,
             vec![],
@@ -261,10 +299,15 @@ fn respects_relative_and_absolute_core_hooks_path_and_operations() {
     assert!(GitHookOperation::Rebase
         .candidate_hooks()
         .contains(&"pre-rebase"));
-    assert_eq!(
-        GitHookOperation::OtherRefUpdate.candidate_hooks(),
-        &["reference-transaction"]
-    );
+    assert!(GitHookOperation::OtherRefUpdate
+        .candidate_hooks()
+        .contains(&"reference-transaction"));
+    assert!(GitHookOperation::Commit
+        .candidate_hooks()
+        .contains(&"post-rewrite"));
+    assert!(GitHookOperation::Rebase
+        .candidate_hooks()
+        .contains(&"post-index-change"));
     for op in [
         GitHookOperation::Commit,
         GitHookOperation::Push,
@@ -287,7 +330,7 @@ fn ambiguous_repo_or_oversized_hook_denies_below_full_access() {
     assert!(matches!(
         evaluate_hook_approval(
             &supervised,
-            not_a_repo.path(),
+            context(not_a_repo.path()),
             1,
             GitHookOperation::Push,
             vec![],
@@ -299,14 +342,14 @@ fn ambiguous_repo_or_oversized_hook_denies_below_full_access() {
     assert_eq!(
         evaluate_hook_approval(
             &full,
-            not_a_repo.path(),
+            context(not_a_repo.path()),
             1,
             GitHookOperation::Push,
             vec![],
             vec![],
             None,
         ),
-        HookApprovalDecision::Allow
+        HookApprovalDecision::FullAccess
     );
 
     // Oversized hook rejected as ambiguous.
@@ -325,7 +368,7 @@ fn ambiguous_repo_or_oversized_hook_denies_below_full_access() {
     assert!(matches!(
         evaluate_hook_approval(
             &supervised,
-            repo.path(),
+            context(repo.path()),
             1,
             GitHookOperation::Push,
             vec![],
@@ -339,15 +382,13 @@ fn ambiguous_repo_or_oversized_hook_denies_below_full_access() {
 #[test]
 fn bare_repo_and_empty_or_directory_hooks_handled_safely() {
     let bare = TempDir::new().expect("bare");
-    let status = Command::new("git")
+    let status = git_command(context(bare.path()))
         .args(["init", "--bare", "-q"])
-        .current_dir(bare.path())
         .status()
         .expect("git init bare");
     assert!(status.success());
-    let cfg = Command::new("git")
+    let cfg = git_command(context(bare.path()))
         .args(["config", "core.hooksPath", "hooks"])
-        .current_dir(bare.path())
         .status()
         .expect("git config bare hooksPath");
     assert!(cfg.success());
@@ -355,31 +396,30 @@ fn bare_repo_and_empty_or_directory_hooks_handled_safely() {
     let hooks_dir = bare.path().join("hooks");
     fs::create_dir_all(hooks_dir.join("pre-push")).expect("dir named pre-push");
     let supervised = PermissionEnvelope::from_mode(PermissionMode::Supervised);
-    // Directory named like a hook is ignored, not treated as an executable hook.
-    assert_eq!(
+    // A directory is ambiguous, even if Git would skip it on this platform.
+    assert!(matches!(
         evaluate_hook_approval(
             &supervised,
-            bare.path(),
+            context(bare.path()),
             1,
             GitHookOperation::Push,
             vec![],
             vec![],
             None,
         ),
-        HookApprovalDecision::Allow
-    );
+        HookApprovalDecision::DenyAmbiguous(_)
+    ));
 
     // Empty core.hooksPath fails closed as ambiguous.
-    let status = Command::new("git")
+    let status = git_command(context(bare.path()))
         .args(["config", "core.hooksPath", ""])
-        .current_dir(bare.path())
         .status()
         .expect("git config empty");
     assert!(status.success());
     assert!(matches!(
         evaluate_hook_approval(
             &supervised,
-            bare.path(),
+            context(bare.path()),
             1,
             GitHookOperation::Push,
             vec![],
@@ -396,7 +436,7 @@ fn bare_repo_and_empty_or_directory_hooks_handled_safely() {
 
     let repo = init_repo();
     assert!(matches!(
-        discover_hooks(&repo.path().join(".git"), GitHookOperation::Push),
+        discover_hooks(context(&repo.path().join(".git")), GitHookOperation::Push),
         HookDiscoveryOutcome::Ambiguous(_)
     ));
     assert!(inspect_hook_file(Path::new("bad\0hook"), "pre-push").is_err());
@@ -407,20 +447,169 @@ fn bare_repo_and_empty_or_directory_hooks_handled_safely() {
         std::os::unix::fs::symlink(repo.path().join("does-not-exist"), &dangling)
             .expect("dangling symlink");
         assert!(matches!(
-            discover_hooks(repo.path(), GitHookOperation::Push),
+            discover_hooks(context(repo.path()), GitHookOperation::Push),
             HookDiscoveryOutcome::Ambiguous(_)
         ));
         let _ = fs::remove_file(&dangling);
         // Unset local core.hooksPath so default common_dir/hooks fallback runs on clean runners.
-        let _ = Command::new("git")
+        let _ = git_command(context(repo.path()))
             .args(["config", "--unset", "core.hooksPath"])
-            .current_dir(repo.path())
             .status();
-        let _ = discover_hooks(repo.path(), GitHookOperation::Push);
+        let _ = discover_hooks(context(repo.path()), GitHookOperation::Push);
     }
 
     // Corrupt .git/config causes git config core.hooksPath to fail with non-1 exit status.
     let bad_cfg = init_repo();
     fs::write(bad_cfg.path().join(".git").join("config"), "[broken\n").expect("bad cfg");
-    assert!(resolve_hooks_dir(bad_cfg.path(), bad_cfg.path(), bad_cfg.path()).is_err());
+    assert!(resolve_hooks_dir(context(bad_cfg.path()), bad_cfg.path(), bad_cfg.path()).is_err());
+}
+
+#[test]
+fn configured_hooks_in_includes_and_relative_programs_are_refused() {
+    let repo = init_repo();
+    let ctx = context(repo.path());
+    let include = repo.path().join("extra.config");
+    fs::write(
+        &include,
+        "[hook \"local\"]\n event = post-rewrite\n command = false\n",
+    )
+    .unwrap();
+    assert!(git_command(ctx)
+        .args(["config", "include.path"])
+        .arg(&include)
+        .status()
+        .unwrap()
+        .success());
+    assert!(matches!(
+        discover_hooks(ctx, GitHookOperation::Commit),
+        HookDiscoveryOutcome::Ambiguous(_)
+    ));
+    assert!(matches!(
+        discover_hooks(
+            GitContext {
+                session_id: "first",
+                git: Path::new("git"),
+                ..ctx
+            },
+            GitHookOperation::Push
+        ),
+        HookDiscoveryOutcome::Ambiguous(_)
+    ));
+}
+
+#[test]
+fn linked_worktrees_and_trailing_spaces_are_distinct() {
+    let repo = init_repo();
+    let ctx = context(repo.path());
+    assert!(git_command(ctx)
+        .args([
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "fixture"
+        ])
+        .status()
+        .unwrap()
+        .success());
+    let other = TempDir::new().unwrap();
+    let worktree = other.path().join("linked");
+    assert!(git_command(ctx)
+        .args(["worktree", "add", "--detach"])
+        .arg(&worktree)
+        .status()
+        .unwrap()
+        .success());
+    let hooks = repo.path().join("shared hooks");
+    write_hook(&hooks.join("post-rewrite"), "#!/bin/sh\nexit 0\n");
+    assert!(git_command(ctx)
+        .args(["config", "core.hooksPath"])
+        .arg(&hooks)
+        .status()
+        .unwrap()
+        .success());
+    let request = |path: &Path| match evaluate_hook_approval(
+        &PermissionEnvelope::from_mode(PermissionMode::Supervised),
+        context(path),
+        7,
+        GitHookOperation::Commit,
+        vec![],
+        vec!["--amend".into(), "-C".into(), "HEAD".into()],
+        None,
+    ) {
+        HookApprovalDecision::RequireApproval(req) => req,
+        other => panic!("expected the rewrite hook, got {other:?}"),
+    };
+    let primary = request(repo.path());
+    let linked = request(&worktree);
+    assert_eq!(primary.hooks, linked.hooks);
+    assert_eq!(primary.repo_common_dir, linked.repo_common_dir);
+    assert_ne!(primary.git_dir, linked.git_dir);
+    assert_ne!(primary.binding_sha256(), linked.binding_sha256());
+    assert_eq!(
+        single_path(&format!("{} \n", repo.path().display())).unwrap(),
+        PathBuf::from(format!("{} ", repo.path().display()))
+    );
+    let malformed = format!("{0}\n{0}\ninvalid\n", repo.path().display());
+    assert!(parse_rev_parse_dirs(&malformed).is_err());
+    let ambiguous = format!("{0}\r\n{0}\nfalse\n", repo.path().display());
+    assert!(parse_rev_parse_dirs(&ambiguous).is_err());
+}
+
+#[cfg(windows)]
+#[test]
+fn executable_alias_and_network_hooks_directory_are_ambiguous() {
+    let repo = init_repo();
+    let ctx = context(repo.path());
+    let alias = repo.path().join(".git/hooks/pre-commit.exe");
+    write_hook(&alias, "unused");
+    assert!(matches!(
+        discover_hooks(ctx, GitHookOperation::Commit),
+        HookDiscoveryOutcome::Ambiguous(reason) if reason.contains("pre-commit.exe")
+    ));
+    fs::remove_file(alias).unwrap();
+    assert!(git_command(ctx)
+        .args(["config", "core.hooksPath", r"\\invalid.example\share\hooks"])
+        .status()
+        .unwrap()
+        .success());
+    assert!(resolve_hooks_dir(ctx, repo.path(), repo.path()).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn non_utf8_paths_links_and_pipes_are_refused() {
+    use std::os::unix::ffi::OsStrExt;
+    let repo = init_repo();
+    let ctx = context(repo.path());
+    let path = std::ffi::OsStr::from_bytes(b"bad-\xff");
+    assert!(git_command(ctx)
+        .args(["config", "core.hooksPath"])
+        .arg(path)
+        .status()
+        .unwrap()
+        .success());
+    assert!(matches!(
+        discover_hooks(ctx, GitHookOperation::Commit),
+        HookDiscoveryOutcome::Ambiguous(_)
+    ));
+    let ordinary = repo.path().join("ordinary");
+    write_hook(&ordinary, "#!/bin/sh\nexit 0\n");
+    let link = repo.path().join("link");
+    std::os::unix::fs::symlink(&ordinary, &link).unwrap();
+    assert!(inspect_hook_file(&link, "pre-commit").is_err());
+    let redirected = repo.path().join("redirected");
+    std::os::unix::fs::symlink(repo.path().join(".git"), &redirected).unwrap();
+    assert!(check_hooks_dir(&redirected.join("hooks")).is_err());
+    assert!(check_hooks_dir(&repo.path().join("../hooks")).is_err());
+    let fifo = repo.path().join("fifo");
+    assert!(Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap()
+        .success());
+    assert!(inspect_hook_file(&fifo, "pre-commit").is_err());
 }

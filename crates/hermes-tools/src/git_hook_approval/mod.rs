@@ -1,16 +1,22 @@
-//! One-shot Git hook discovery, SHA-256 content pinning and approval binding (`T3C-4`).
+//! Compare Git hook observations across a single approval attempt.
 //!
-//! Operator-requested Git operations may execute local repository hooks with
-//! the privileges of the Git process. Below [`hermes_core::authority::PermissionMode::FullAccess`],
-//! applicable hooks require a one-shot approval bound to the session generation,
-//! repository identity, operation, refs, arguments, effective `core.hooksPath`
-//! and SHA-256 digest of every active hook file. Any change before execution
-//! invalidates the approval.
+//! A comparison cannot authorise execution. Files and configuration can change
+//! between inspection and launch. Below FullAccess a caller must refuse to run
+//! Git unless its own launch boundary enforces the approved inputs, even when
+//! no hooks were observed. No such launcher is provided here.
+//!
+//! Inspect only in a trusted local environment or a sandbox that confines
+//! filesystem and network access. Git itself reads repository indirection,
+//! included configuration and environment settings before it reports paths.
+//! If the caller cannot guarantee that boundary it must refuse inspection.
 
-use std::fs::{self, File};
+use std::fs::OpenOptions;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
+use std::time::Instant;
+
+use crate::git_checkpoint::limits::{run_git_bounded, CheckpointLimits, MAX_META_STDOUT_BYTES};
 
 use hermes_core::authority::PermissionEnvelope;
 use serde::{Deserialize, Serialize};
@@ -23,6 +29,7 @@ mod tests;
 pub const MAX_HOOK_BYTES: u64 = 2 * 1024 * 1024;
 
 const SANITIZED_GIT_ENV_KEYS: &[&str] = &[
+    "GIT_CONFIG",
     "GIT_DIR",
     "GIT_WORK_TREE",
     "GIT_COMMON_DIR",
@@ -36,7 +43,7 @@ const SANITIZED_GIT_ENV_KEYS: &[&str] = &[
     "GIT_CONFIG_NOSYSTEM",
 ];
 
-/// Git operation category determining which repository hooks may fire.
+/// Operation shown to the approver and bound into the observation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GitHookOperation {
@@ -51,33 +58,46 @@ pub enum GitHookOperation {
 }
 
 impl GitHookOperation {
-    /// Returns the ordered list of hook filenames that Git may invoke for this operation.
+    /// Known file hooks to inspect. This list cannot constrain what Git executes.
     #[must_use]
     pub const fn candidate_hooks(self) -> &'static [&'static str] {
+        // Merge, rebase and recursive commands can invoke other Git operations.
+        // Conservatively inspect the union rather than inferring execution from a verb.
         match self {
-            Self::Commit => &[
+            Self::ApiOnly => &[],
+            _ => &[
+                "applypatch-msg",
+                "pre-applypatch",
+                "post-applypatch",
                 "pre-commit",
-                "prepare-commit-msg",
-                "commit-msg",
-                "post-commit",
-                "reference-transaction",
-            ],
-            Self::Push => &["pre-push", "reference-transaction"],
-            Self::Merge => &[
                 "pre-merge-commit",
                 "prepare-commit-msg",
                 "commit-msg",
+                "post-commit",
+                "pre-rebase",
+                "post-checkout",
                 "post-merge",
+                "pre-push",
+                "post-rewrite",
+                "post-index-change",
                 "reference-transaction",
+                "pre-auto-gc",
+                "proc-receive",
+                "pre-receive",
+                "update",
+                "post-receive",
+                "post-update",
+                "push-to-checkout",
+                "sendemail-validate",
+                "fsmonitor-watchman",
+                "p4-changelist",
+                "p4-prepare-changelist",
+                "p4-post-changelist",
+                "p4-pre-submit",
             ],
-            Self::Rebase => &["pre-rebase", "post-rewrite", "reference-transaction"],
-            Self::Checkout => &["post-checkout", "reference-transaction"],
-            Self::OtherRefUpdate => &["reference-transaction"],
-            Self::ApiOnly => &[],
         }
     }
 
-    #[must_use]
     const fn tag(self) -> &'static str {
         match self {
             Self::Commit => "commit",
@@ -103,6 +123,9 @@ pub struct DetectedHook {
 /// Resolved repository identity and hook discovery outcome.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HookDiscovery {
+    pub git: PathBuf,
+    pub cwd: PathBuf,
+    pub git_dir: PathBuf,
     pub repo_common_dir: PathBuf,
     pub hooks_dir: PathBuf,
     pub hooks: Vec<DetectedHook>,
@@ -115,16 +138,21 @@ pub enum HookDiscoveryOutcome {
     Ambiguous(String),
 }
 
-/// Operation-specific approval request bound to exact discovered hooks and arguments.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Display the complete serialized request before recording consent. Only
+/// discovery can construct a request and its fields cannot be edited in place.
+#[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct HookApprovalRequest {
-    pub session_generation: u64,
-    pub repo_common_dir: PathBuf,
-    pub operation: GitHookOperation,
-    pub refs: Vec<String>,
-    pub args: Vec<String>,
-    pub hooks_dir: PathBuf,
-    pub hooks: Vec<DetectedHook>,
+    session_id: String,
+    session_generation: u64,
+    git: PathBuf,
+    cwd: PathBuf,
+    git_dir: PathBuf,
+    repo_common_dir: PathBuf,
+    operation: GitHookOperation,
+    refs: Vec<String>,
+    args: Vec<String>,
+    hooks_dir: PathBuf,
+    hooks: Vec<DetectedHook>,
 }
 
 impl HookApprovalRequest {
@@ -132,95 +160,125 @@ impl HookApprovalRequest {
     #[must_use]
     pub fn binding_sha256(&self) -> String {
         let mut hasher = Sha256::new();
-        hash_field(&mut hasher, b"v1");
+        hash_field(&mut hasher, b"v3");
+        hash_field(&mut hasher, self.session_id.as_bytes());
         hash_field(&mut hasher, &self.session_generation.to_le_bytes());
-        hash_field(
-            &mut hasher,
-            self.repo_common_dir.to_string_lossy().as_bytes(),
-        );
+        for path in [&self.git, &self.cwd, &self.git_dir, &self.repo_common_dir] {
+            hash_field(&mut hasher, path.as_os_str().as_encoded_bytes());
+        }
         hash_field(&mut hasher, self.operation.tag().as_bytes());
         hash_list(&mut hasher, &self.refs);
         hash_list(&mut hasher, &self.args);
-        hash_field(&mut hasher, self.hooks_dir.to_string_lossy().as_bytes());
+        hash_field(&mut hasher, self.hooks_dir.as_os_str().as_encoded_bytes());
 
         let mut sorted: Vec<&DetectedHook> = self.hooks.iter().collect();
         sorted.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.path.cmp(&b.path)));
         hash_field(&mut hasher, &(sorted.len() as u64).to_le_bytes());
         for hook in sorted {
             hash_field(&mut hasher, hook.name.as_bytes());
-            hash_field(&mut hasher, hook.path.to_string_lossy().as_bytes());
+            hash_field(&mut hasher, hook.path.as_os_str().as_encoded_bytes());
             hash_field(&mut hasher, hook.sha256.as_bytes());
             hash_field(&mut hasher, &hook.size_bytes.to_le_bytes());
         }
         hex::encode(hasher.finalize())
     }
 
-    /// Mints a one-shot approval token bound to this exact request snapshot.
+    /// Record the observation displayed to the approver. The trusted caller
+    /// is responsible for obtaining consent. This receipt grants no authority.
     #[must_use]
-    pub fn approve_once(&self) -> HookApprovalToken {
-        HookApprovalToken {
-            binding_sha256: self.binding_sha256(),
-            consumed: false,
-        }
+    pub fn approve_once(self) -> HookApprovalToken {
+        HookApprovalToken(self.binding_sha256())
     }
 }
 
-/// One-shot approval token valid only for a single matching execution.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HookApprovalToken {
-    binding_sha256: String,
-    consumed: bool,
-}
+/// An observation can be compared once, including on a failed attempt.
+///
+/// ```compile_fail
+/// fn duplicate(t: hermes_tools::git_hook_approval::HookApprovalToken) {
+///     let _ = t.clone();
+/// }
+/// ```
+#[derive(Debug)]
+pub struct HookApprovalToken(String);
 
-impl HookApprovalToken {
-    /// Returns the SHA-256 binding digest this token authorizes.
-    #[must_use]
-    pub fn binding_sha256(&self) -> &str {
-        &self.binding_sha256
-    }
-
-    /// Returns whether this one-shot token has already been consumed.
-    #[must_use]
-    pub const fn is_consumed(&self) -> bool {
-        self.consumed
-    }
-}
-
-/// Decision returned when checking whether a Git operation's hooks are authorized.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Only FullAccess waives the prompt. No observation permits launching Git.
+#[derive(Debug, PartialEq, Eq)]
 pub enum HookApprovalDecision {
-    Allow,
+    FullAccess,
+    NoGitRequested,
+    NoHooksObserved,
+    MatchedSnapshot,
     RequireApproval(HookApprovalRequest),
-    /// Approval was previously granted but is now stale or already consumed.
+    /// Approval was previously granted but no longer matches.
     StaleApproval(HookApprovalRequest),
     /// Hook state could not be safely verified below `FullAccess`.
     DenyAmbiguous(String),
 }
 
-/// Discovers active Git hooks for `operation` in `repo_dir`, respecting
-/// `core.hooksPath`, linked worktrees, bare repositories and platform semantics.
-#[must_use]
-pub fn discover_hooks(repo_dir: &Path, operation: GitHookOperation) -> HookDiscoveryOutcome {
-    if operation == GitHookOperation::ApiOnly {
-        return HookDiscoveryOutcome::Verified(HookDiscovery {
-            repo_common_dir: repo_dir.to_path_buf(),
-            hooks_dir: PathBuf::new(),
-            hooks: Vec::new(),
-        });
-    }
+/// The caller must supply its trusted absolute Git executable. Never search
+/// for a program in the repository or accept an executable from a request.
+#[derive(Clone, Copy)]
+pub struct GitContext<'a> {
+    /// Stable, unique identity supplied by the session owner.
+    pub session_id: &'a str,
+    pub git: &'a Path,
+    pub repo: &'a Path,
+}
 
-    match discover_hooks_inner(repo_dir, operation) {
+/// Inspect file hooks only. Refuse an effective configured hook, including
+/// hooks from included config files, even when the hooks directory is empty.
+#[must_use]
+pub fn discover_hooks(ctx: GitContext<'_>, operation: GitHookOperation) -> HookDiscoveryOutcome {
+    match discover_hooks_inner(ctx, operation) {
         Ok(discovery) => HookDiscoveryOutcome::Verified(discovery),
         Err(reason) => HookDiscoveryOutcome::Ambiguous(reason),
     }
 }
 
+fn canonical(path: &Path) -> Result<PathBuf, String> {
+    let path = path
+        .canonicalize()
+        .map_err(|err| format!("cannot resolve {}: {err}", path.display()))?;
+    if path.to_str().is_none_or(|p| p.contains(['\r', '\n'])) {
+        return Err("cannot represent Git path unambiguously".into());
+    }
+    Ok(path)
+}
+
 fn discover_hooks_inner(
-    repo_dir: &Path,
+    ctx: GitContext<'_>,
     operation: GitHookOperation,
 ) -> Result<HookDiscovery, String> {
+    if !ctx.git.is_absolute() || operation == GitHookOperation::ApiOnly {
+        return Err(
+            "hook discovery requires an absolute Git executable and a Git operation".into(),
+        );
+    }
+    let git = canonical(ctx.git)?;
+    let cwd = canonical(ctx.repo)?;
+    let ctx = GitContext {
+        session_id: ctx.session_id,
+        git: &git,
+        repo: &cwd,
+    };
+    let configured = inspect_git(
+        ctx,
+        &[
+            "config",
+            "--includes",
+            "--name-only",
+            "--get-regexp",
+            r"^hook\.",
+        ],
+    )?;
+    if configured.status.code() != Some(1)
+        || !configured.stdout.is_empty()
+        || !configured.stderr.is_empty()
+    {
+        return Err("configured hooks are present or could not be ruled out".into());
+    }
     let rev = run_git(
-        repo_dir,
+        ctx,
         &[
             "rev-parse",
             "--path-format=absolute",
@@ -231,56 +289,99 @@ fn discover_hooks_inner(
     )?;
     let (common_dir, git_dir, is_bare) = parse_rev_parse_dirs(&rev)?;
     let base_dir = if is_bare {
-        git_dir
+        git_dir.clone()
     } else {
-        canonical_or_raw(Path::new(
-            run_git(repo_dir, &["rev-parse", "--show-toplevel"])?.trim(),
-        ))
+        canonical(single_path(&run_git(
+            ctx,
+            &["rev-parse", "--show-toplevel"],
+        )?)?)?
     };
-    let hooks_dir = resolve_hooks_dir(repo_dir, &base_dir, &common_dir)?;
-
+    let hooks_dir = resolve_hooks_dir(ctx, &base_dir, &common_dir)?;
+    check_hooks_dir(&hooks_dir)?;
     let mut hooks = Vec::new();
     for &name in operation.candidate_hooks() {
+        #[cfg(windows)]
+        if hooks_dir
+            .join(format!("{name}.exe"))
+            .try_exists()
+            .map_err(|e| e.to_string())?
+        {
+            return Err(format!("unsupported executable hook alias: {name}.exe"));
+        }
         if let Some(hook) = inspect_hook_file(&hooks_dir.join(name), name)? {
             hooks.push(hook);
         }
     }
     Ok(HookDiscovery {
+        git,
+        cwd,
+        git_dir,
         repo_common_dir: common_dir,
         hooks_dir,
         hooks,
     })
 }
 
-/// Evaluates whether `operation` may proceed under `envelope`, revalidating and
-/// consuming `token` when present.
+/// Compare the current observation with the approved one. Taking the receipt
+/// by value consumes it even if discovery fails or the binding has changed.
+/// Supply only arguments after the subcommand. Global options may change the
+/// inspected context. No arguments supplied here are ever executed.
 #[must_use]
 pub fn evaluate_hook_approval(
     envelope: &PermissionEnvelope,
-    repo_dir: &Path,
+    ctx: GitContext<'_>,
     session_generation: u64,
     operation: GitHookOperation,
     refs: Vec<String>,
     args: Vec<String>,
-    token: Option<&mut HookApprovalToken>,
+    token: Option<HookApprovalToken>,
 ) -> HookApprovalDecision {
-    let discovery = match discover_hooks(repo_dir, operation) {
+    if operation == GitHookOperation::ApiOnly {
+        return HookApprovalDecision::NoGitRequested;
+    }
+    if envelope.allow_git_hooks_without_prompt() {
+        return HookApprovalDecision::FullAccess;
+    }
+    if ctx.session_id.is_empty()
+        || args.iter().any(|arg| {
+            arg.contains('\0')
+                // After the commit subcommand these options reuse a message.
+                || (operation != GitHookOperation::Commit
+                    && (arg.starts_with("-c") || arg.starts_with("-C")))
+                || matches!(
+                    arg.split('=').next(),
+                    Some(
+                        "--git-dir"
+                            | "--work-tree"
+                            | "--namespace"
+                            | "--config-env"
+                            | "--exec-path"
+                            | "--bare"
+                            | "--super-prefix"
+                            | "--attr-source"
+                    )
+                )
+        })
+    {
+        return HookApprovalDecision::DenyAmbiguous(
+            "missing session or unsupported Git arguments".into(),
+        );
+    }
+    let discovery = match discover_hooks(ctx, operation) {
         HookDiscoveryOutcome::Verified(d) => d,
         HookDiscoveryOutcome::Ambiguous(reason) => {
-            return if envelope.allow_git_hooks_without_prompt() {
-                HookApprovalDecision::Allow
-            } else {
-                HookApprovalDecision::DenyAmbiguous(reason)
-            };
+            return HookApprovalDecision::DenyAmbiguous(reason)
         }
     };
-
-    if discovery.hooks.is_empty() || envelope.allow_git_hooks_without_prompt() {
-        return HookApprovalDecision::Allow;
+    if discovery.hooks.is_empty() && token.is_none() {
+        return HookApprovalDecision::NoHooksObserved;
     }
-
     let request = HookApprovalRequest {
+        session_id: ctx.session_id.to_owned(),
         session_generation,
+        git: discovery.git,
+        cwd: discovery.cwd,
+        git_dir: discovery.git_dir,
         repo_common_dir: discovery.repo_common_dir,
         operation,
         refs,
@@ -290,69 +391,121 @@ pub fn evaluate_hook_approval(
     };
 
     match token {
-        Some(tok) if !tok.consumed && tok.binding_sha256 == request.binding_sha256() => {
-            tok.consumed = true;
-            HookApprovalDecision::Allow
-        }
+        Some(tok) if tok.0 == request.binding_sha256() => HookApprovalDecision::MatchedSnapshot,
         Some(_) => HookApprovalDecision::StaleApproval(request),
         None => HookApprovalDecision::RequireApproval(request),
     }
 }
 
 fn resolve_hooks_dir(
-    repo_dir: &Path,
+    ctx: GitContext<'_>,
     base_dir: &Path,
     common_dir: &Path,
 ) -> Result<PathBuf, String> {
-    let mut cmd = git_command(repo_dir);
-    cmd.args(["config", "--get", "--path", "core.hooksPath"]);
-    let output = cmd
-        .output()
-        .map_err(|e| format!("failed to query core.hooksPath: {e}"))?;
+    let output = inspect_git(
+        ctx,
+        &[
+            "config",
+            "--includes",
+            "--null",
+            "--get",
+            "--path",
+            "core.hooksPath",
+        ],
+    )?;
+    if !output.stderr.is_empty() {
+        return Err("cannot resolve core.hooksPath without diagnostics".into());
+    }
     if output.status.success() {
-        let raw = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        if raw.is_empty() {
-            return Err("core.hooksPath resolved to an empty path".to_string());
+        let raw = std::str::from_utf8(&output.stdout).map_err(|_| "non-UTF-8 hooks path")?;
+        let path = raw
+            .strip_suffix('\0')
+            .filter(|p| !p.is_empty() && !p.contains(['\0', '\r', '\n']))
+            .ok_or("empty or malformed core.hooksPath")?;
+        let dir = base_dir.join(path);
+        #[cfg(windows)]
+        if !matches!(dir.components().next(), Some(std::path::Component::Prefix(prefix))
+            if matches!(prefix.kind(), std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)))
+            || !dir.is_absolute()
+        {
+            return Err("unsupported Windows hooks directory".into());
         }
-        let configured = PathBuf::from(raw);
-        let resolved = if configured.is_absolute() {
-            configured
-        } else {
-            base_dir.join(configured)
+        return Ok(dir);
+    }
+    if output.status.code() == Some(1) && output.stdout.is_empty() {
+        return Ok(common_dir.join("hooks"));
+    }
+    Err("git config core.hooksPath failed".into())
+}
+
+// Refuse redirected ancestors before opening a hook. This check can race,
+// so it is only a diagnostic inside the caller's trusted inspection boundary.
+fn check_hooks_dir(dir: &Path) -> Result<(), String> {
+    let mut path = PathBuf::new();
+    for component in dir.components() {
+        if component == std::path::Component::ParentDir {
+            return Err("parent traversal in hooks directory".into());
+        }
+        path.push(component);
+        if !matches!(component, std::path::Component::Normal(_)) {
+            continue;
+        }
+        let meta = match path.symlink_metadata() {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e.to_string()),
         };
-        return Ok(canonical_or_raw(&resolved));
+        if !meta.is_dir() {
+            return Err("hooks directory contains a link or non-directory".into());
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            if meta.file_attributes() & 0x400 != 0 {
+                return Err("hooks directory contains a reparse point".into());
+            }
+        }
     }
-    if output.status.code() == Some(1) {
-        return Ok(canonical_or_raw(&common_dir.join("hooks")));
-    }
-    Err(format!(
-        "git config core.hooksPath failed: {}",
-        String::from_utf8_lossy(&output.stderr).trim()
-    ))
+    Ok(())
 }
 
 fn inspect_hook_file(path: &Path, name: &str) -> Result<Option<DetectedHook>, String> {
-    let sym_meta = match fs::symlink_metadata(path) {
-        Ok(m) => m,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("cannot inspect hook {}: {e}", path.display())),
-    };
-    let meta = if sym_meta.file_type().is_symlink() {
-        fs::metadata(path).map_err(|e| {
-            format!(
-                "dangling or unreadable hook symlink {}: {e}",
-                path.display()
-            )
-        })?
-    } else {
-        sym_meta
-    };
-
-    if !meta.is_file() || !is_hook_executable(&meta) {
-        return Ok(None);
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
-
-    let file = File::open(path).map_err(|e| format!("cannot read hook {}: {e}", path.display()))?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = match options.open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("cannot open hook {}: {e}", path.display())),
+    };
+    let meta = file.metadata().map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err(format!("hook {} is not a regular file", path.display()));
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return Err("hook is a reparse point".into());
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o111 == 0 {
+            return Ok(None);
+        }
+    }
     let mut reader = file.take(MAX_HOOK_BYTES.saturating_add(1));
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 8192];
@@ -377,68 +530,63 @@ fn inspect_hook_file(path: &Path, name: &str) -> Result<Option<DetectedHook>, St
 
     Ok(Some(DetectedHook {
         name: name.to_string(),
-        path: canonical_or_raw(path),
+        path: path.to_path_buf(),
         sha256: hex::encode(hasher.finalize()),
         size_bytes: total,
     }))
 }
 
-#[cfg(unix)]
-fn is_hook_executable(meta: &fs::Metadata) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    meta.permissions().mode() & 0o111 != 0
-}
-
-#[cfg(not(unix))]
-fn is_hook_executable(meta: &fs::Metadata) -> bool {
-    meta.len() > 0
-}
-
-fn git_command(repo_dir: &Path) -> Command {
-    let mut cmd = Command::new("git");
+fn git_command(ctx: GitContext<'_>) -> Command {
+    let mut cmd = Command::new(ctx.git);
+    cmd.current_dir(ctx.repo);
     for key in SANITIZED_GIT_ENV_KEYS {
         cmd.env_remove(key);
     }
-    cmd.args([
-        "-C",
-        &repo_dir.to_string_lossy(),
-        "-c",
-        "protocol.allow=never",
-        "-c",
-        "core.fsmonitor=false",
-    ]);
+    #[cfg(test)]
+    tests::isolate_git(&mut cmd);
+    cmd.args(["-c", "protocol.allow=never", "-c", "core.fsmonitor=false"]);
     cmd
 }
 
-fn run_git(repo_dir: &Path, args: &[&str]) -> Result<String, String> {
-    let output = git_command(repo_dir)
-        .args(args)
-        .output()
-        .map_err(|e| format!("failed to spawn git: {e}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "git {} failed: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
+fn inspect_git(ctx: GitContext<'_>, args: &[&str]) -> Result<Output, String> {
+    let mut cmd = git_command(ctx);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let deadline = Instant::now() + CheckpointLimits::default().command_timeout;
+    run_git_bounded(cmd, None, deadline, MAX_META_STDOUT_BYTES).map_err(|e| e.to_string())
+}
+
+fn run_git(ctx: GitContext<'_>, args: &[&str]) -> Result<String, String> {
+    let output = inspect_git(ctx, args)?;
+    if !output.status.success() || !output.stderr.is_empty() {
+        return Err("unable to establish repository identity".into());
     }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    String::from_utf8(output.stdout).map_err(|_| "non-UTF-8 repository path".into())
+}
+
+fn single_path(raw: &str) -> Result<&Path, String> {
+    if raw.contains('\r') {
+        return Err("ambiguous carriage return in Git path".into());
+    }
+    let mut lines = raw.lines();
+    match (lines.next(), lines.next()) {
+        (Some(path), None) if Path::new(path).is_absolute() => Ok(Path::new(path)),
+        _ => Err("expected one absolute Git path".into()),
+    }
 }
 
 fn parse_rev_parse_dirs(rev: &str) -> Result<(PathBuf, PathBuf, bool), String> {
-    let lines: Vec<&str> = rev.lines().collect();
-    if lines.len() < 3 {
-        return Err("unexpected git rev-parse output while resolving hooks".to_string());
-    }
-    Ok((
-        canonical_or_raw(Path::new(lines[0].trim())),
-        canonical_or_raw(Path::new(lines[1].trim())),
-        lines[2].trim() == "true",
-    ))
-}
-
-fn canonical_or_raw(path: &Path) -> PathBuf {
-    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    let mut lines = rev.split_terminator('\n');
+    let common = single_path(lines.next().unwrap_or_default())?;
+    let git_dir = single_path(lines.next().unwrap_or_default())?;
+    let bare = match (lines.next(), lines.next()) {
+        (Some("true"), None) => true,
+        (Some("false"), None) => false,
+        _ => return Err("unexpected git rev-parse output while resolving hooks".into()),
+    };
+    Ok((canonical(common)?, canonical(git_dir)?, bare))
 }
 
 fn hash_field(hasher: &mut Sha256, bytes: &[u8]) {
