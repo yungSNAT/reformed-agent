@@ -30,6 +30,9 @@ fn trusted_osc_formatting_enforces_metadata_bounds_and_rejects_secrets_and_paths
     );
     let title = TrustedOscEvent::session_title("Session Alpha").expect("title");
     assert!(format_trusted_osc_7501(&title).contains("title;Session Alpha"));
+    // Ordinary colon labels must remain valid while standalone drive prefixes fail closed.
+    assert!(TrustedOscEvent::status("Status: Ready").is_ok());
+    assert!(TrustedOscEvent::status("Build: Complete").is_ok());
 
     assert_eq!(TrustedOscEvent::status("   "), Err(OscError::EmptyPayload));
     assert!(matches!(
@@ -105,7 +108,7 @@ fn untrusted_osc_stripping_handles_seven_bit_c1_nested_and_unterminated() {
     assert_eq!(res, "prepost");
     assert_eq!(strip_untrusted_osc_sequences(&res), "prepost");
 
-    // Deeply nested adversarial splice hits bounded linear-time fail-closed fallback.
+    // Deeply nested adversarial splices (7-bit and C1) hit bounded linear-time fail-closed fallback.
     let mut nested_splice = String::new();
     for _ in 0..16 {
         nested_splice.push_str("\x1b]");
@@ -115,8 +118,28 @@ fn untrusted_osc_stripping_handles_seven_bit_c1_nested_and_unterminated() {
         nested_splice.push_str("7501;b\x07");
     }
     let adv_res = strip_untrusted_osc_sequences(&nested_splice);
-    assert!(!adv_res.contains("\x1b]7501;"));
+    assert!(!adv_res.contains("7501;"));
     assert!(!adv_res.contains('\x1b'));
+    assert!(!adv_res.contains('\x07'));
+    assert!(!adv_res
+        .chars()
+        .any(|c| ('\u{0080}'..='\u{009f}').contains(&c)));
+
+    let mut nested_c1 = String::new();
+    for _ in 0..16 {
+        nested_c1.push('\u{009d}');
+    }
+    nested_c1.push_str("\u{009d}7577;a\u{009c}");
+    for _ in 0..16 {
+        nested_c1.push_str("7577;b\u{009c}");
+    }
+    let adv_c1 = strip_untrusted_osc_sequences(&nested_c1);
+    assert!(!adv_c1.contains("7577;"));
+    assert!(!adv_c1.contains('\x1b'));
+    assert!(!adv_c1.contains('\x07'));
+    assert!(!adv_c1
+        .chars()
+        .any(|c| ('\u{0080}'..='\u{009f}').contains(&c)));
 }
 
 #[test]

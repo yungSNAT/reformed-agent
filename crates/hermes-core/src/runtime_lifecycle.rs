@@ -130,9 +130,11 @@ fn contains_secret_material(s: &str) -> bool {
 
 fn contains_local_path(s: &str) -> bool {
     let bytes = s.as_bytes();
-    let has_drive = bytes
-        .windows(2)
-        .any(|w| w[0].is_ascii_alphabetic() && w[1] == b':');
+    let has_drive = bytes.windows(2).enumerate().any(|(i, w)| {
+        w[0].is_ascii_alphabetic()
+            && w[1] == b':'
+            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
+    });
     has_drive || s.contains("..") || s.contains('\\') || s.contains('/')
 }
 
@@ -231,10 +233,36 @@ fn strip_osc_once(raw: &str) -> String {
 
 const MAX_OSC_STRIP_PASSES: usize = 8;
 
+fn strip_osc_fallback(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut i = 0usize;
+    while i < raw.len() {
+        let rest = &raw[i..];
+        if rest.starts_with("7501;") || rest.starts_with("7577;") {
+            i += 5;
+            while i < raw.len() {
+                let ch = raw[i..].chars().next().expect("non-empty");
+                i += ch.len_utf8();
+                if matches!(ch, '\x07' | '\x1b' | '\u{009c}') {
+                    break;
+                }
+            }
+            continue;
+        }
+        let ch = rest.chars().next().expect("non-empty");
+        i += ch.len_utf8();
+        if ch != '\x07' && ch != '\x1b' && !('\u{0080}'..='\u{009f}').contains(&ch) {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 /// Strips untrusted OSC 7501/7577 sequences (7-bit `ESC ]` and C1 `U+009D` introducers;
 /// BEL, 7-bit ST `ESC \`, C1 ST `U+009C`, or unterminated trailing sequences) in a
 /// bounded linear-time loop. Adversarial deeply nested payloads that still reconstruct
-/// sequences after `MAX_OSC_STRIP_PASSES` fail closed by removing all ESC and C1 controls.
+/// sequences after `MAX_OSC_STRIP_PASSES` fail closed by removing residual `7501;`/`7577;`
+/// payloads and all BEL, ESC and C1 control characters.
 #[must_use]
 pub fn strip_untrusted_osc_sequences(raw: &str) -> String {
     let mut cur = strip_osc_once(raw);
@@ -245,9 +273,7 @@ pub fn strip_untrusted_osc_sequences(raw: &str) -> String {
         }
         cur = next;
     }
-    cur.chars()
-        .filter(|&c| c != '\x1b' && !('\u{0080}'..='\u{009f}').contains(&c))
-        .collect()
+    strip_osc_fallback(&cur)
 }
 
 /// Cron presentation and session-continuity options (`--no-wrap-response`, `cron_fresh_thread_per_run`).
