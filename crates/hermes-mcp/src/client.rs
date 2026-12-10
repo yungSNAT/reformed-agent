@@ -698,11 +698,8 @@ fn cache_mcp_image_block(item: &Value, cache_dir: &Path) -> Option<String> {
         return None;
     }
     if let Err(e) = std::fs::create_dir_all(cache_dir) {
-        warn!(
-            "MCP image cache mkdir failed ({}): {}",
-            cache_dir.display(),
-            e
-        );
+        let dir = cache_dir.display();
+        warn!("MCP image cache mkdir failed ({dir}): {e}");
         return None;
     }
     let ts = SystemTime::now()
@@ -713,11 +710,8 @@ fn cache_mcp_image_block(item: &Value, cache_dir: &Path) -> Option<String> {
     let file_name = format!("mcp-image-{}-{}{}", std::process::id(), ts, ext);
     let file_path = cache_dir.join(file_name);
     if let Err(e) = std::fs::write(&file_path, &bytes) {
-        warn!(
-            "MCP image cache write failed ({}): {}",
-            file_path.display(),
-            e
-        );
+        let path = file_path.display();
+        warn!("MCP image cache write failed ({path}): {e}");
         return None;
     }
     Some(format!("MEDIA:{}", file_path.display()))

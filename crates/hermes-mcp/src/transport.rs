@@ -147,12 +147,7 @@ fn command_allowed_by_profile(
         return true;
     }
 
-    match profile {
-        McpSandboxProfile::Strict => false,
-        // Block direct shell launches in balanced mode unless explicitly allowlisted.
-        McpSandboxProfile::Balanced => !is_direct_shell(name.as_deref()),
-        McpSandboxProfile::Relaxed => true,
-    }
+    matches!(profile, McpSandboxProfile::Balanced) && !is_direct_shell(name.as_deref())
 }
 
 /// Shells, and launchers that start one, the balanced profile refuses to
@@ -352,7 +347,10 @@ fn child_env_with_inherited(configured: &HashMap<String, String>) -> HashMap<Str
 /// an `.exe` from the parent's `PATH` or the folder Hermes runs from.
 fn program_for(command: &str, env: &HashMap<String, String>) -> std::io::Result<PathBuf> {
     #[cfg(windows)]
-    if !command.contains(['/', '\\']) {
+    {
+        if command.contains(['/', '\\']) {
+            return Ok(PathBuf::from(command));
+        }
         const STARTABLE: [&str; 4] = ["com", "exe", "bat", "cmd"];
         let startable = |ext: &str| STARTABLE.iter().any(|s| s.eq_ignore_ascii_case(ext));
         let var = |name: &str| {
@@ -385,14 +383,16 @@ fn program_for(command: &str, env: &HashMap<String, String>) -> std::io::Result<
                 }
             }
         }
-        return Err(std::io::Error::new(
+        Err(std::io::Error::new(
             std::io::ErrorKind::NotFound,
             "not found on the server's PATH with an extension from its PATHEXT",
-        ));
+        ))
     }
     #[cfg(not(windows))]
-    let _ = env;
-    Ok(PathBuf::from(command))
+    {
+        let _ = env;
+        Ok(PathBuf::from(command))
+    }
 }
 
 fn sanitize_child_env(
@@ -432,17 +432,19 @@ fn sanitize_child_env(
     out
 }
 
-fn sandbox_cwd(profile: McpSandboxProfile) -> Option<PathBuf> {
-    if let Ok(v) = std::env::var("HERMES_MCP_SANDBOX_CWD") {
-        let p = PathBuf::from(v.trim());
-        if !p.as_os_str().is_empty() {
-            return Some(p);
-        }
+fn sandbox_cwd_from(profile: McpSandboxProfile, override_cwd: Option<&str>) -> Option<PathBuf> {
+    if let Some(trimmed) = override_cwd.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(PathBuf::from(trimmed));
     }
     if matches!(profile, McpSandboxProfile::Strict) {
         return Some(hermes_config::hermes_home());
     }
     None
+}
+
+fn sandbox_cwd(profile: McpSandboxProfile) -> Option<PathBuf> {
+    let raw = std::env::var("HERMES_MCP_SANDBOX_CWD").ok();
+    sandbox_cwd_from(profile, raw.as_deref())
 }
 
 /// Stderr for a stdio MCP server: `logs/mcp-stderr.log`, opened for append
@@ -451,12 +453,9 @@ fn sandbox_cwd(profile: McpSandboxProfile) -> Option<PathBuf> {
 /// The child writes the log itself. Draining a pipe through tokio instead
 /// parks a read on the blocking pool on Windows, and runtime shutdown waits
 /// for that read until the server exits.
-fn mcp_stderr_log(command: &str) -> Stdio {
+fn mcp_stderr_log_at(path: &std::path::Path, command: &str) -> Stdio {
     use std::io::Write;
 
-    let path = hermes_config::hermes_home()
-        .join("logs")
-        .join("mcp-stderr.log");
     let log = path
         .parent()
         .map_or(Ok(()), std::fs::create_dir_all)
@@ -464,7 +463,7 @@ fn mcp_stderr_log(command: &str) -> Stdio {
             std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
-                .open(&path)
+                .open(path)
         });
     let Ok(mut log) = log else {
         return Stdio::null();
@@ -478,6 +477,13 @@ fn mcp_stderr_log(command: &str) -> Stdio {
         "\n===== [ts={ts}] starting MCP stdio server '{command}' ====="
     );
     Stdio::from(log)
+}
+
+fn mcp_stderr_log(command: &str) -> Stdio {
+    let path = hermes_config::hermes_home()
+        .join("logs")
+        .join("mcp-stderr.log");
+    mcp_stderr_log_at(&path, command)
 }
 
 fn classify_http_status_error(status: reqwest::StatusCode, body: &str) -> McpError {
@@ -681,37 +687,19 @@ impl McpTransport for StdioTransport {
             .as_mut()
             .ok_or(McpError::ConnectionError("stdin not available".to_string()))?;
 
-        let body =
-            serde_json::to_string(&message).map_err(|e| McpError::Serialization(e.to_string()))?;
+        let body = message.to_string();
         let max_message_bytes = max_message_bytes_from_env();
         enforce_message_size(body.len(), max_message_bytes)?;
         trace!("Sending MCP message: {} bytes", body.len());
 
         // A failed write or flush leaves the frame without its final byte, so the server cannot
         // have read the request; the client may then resend it.
-        if !self.standard_framing {
-            let header = format!("Content-Length: {}\r\n\r\n", body.len());
-            stdin
-                .write_all(header.as_bytes())
-                .await
-                .map_err(|e| McpError::ConnectionError(format!("Write header failed: {}", e)))?;
-        }
-        stdin
-            .write_all(body.as_bytes())
-            .await
-            .map_err(|e| McpError::ConnectionError(format!("Write body failed: {}", e)))?;
-        if self.standard_framing {
-            stdin
-                .write_all(b"\n")
-                .await
-                .map_err(|e| McpError::ConnectionError(format!("Write delimiter failed: {}", e)))?;
-        }
-        stdin
-            .flush()
-            .await
-            .map_err(|e| McpError::ConnectionError(format!("Flush failed: {}", e)))?;
-
-        Ok(())
+        let frame = if self.standard_framing {
+            format!("{body}\n")
+        } else {
+            format!("Content-Length: {}\r\n\r\n{body}", body.len())
+        };
+        write_framed_message(stdin, frame.as_bytes()).await
     }
 
     async fn receive(&mut self) -> Result<Value, McpError> {
@@ -951,6 +939,20 @@ async fn sniff_content_length_framing(
     }
 }
 
+async fn write_framed_message(
+    writer: &mut (impl AsyncWriteExt + Unpin),
+    frame: &[u8],
+) -> Result<(), McpError> {
+    writer
+        .write_all(frame)
+        .await
+        .map_err(|e| McpError::ConnectionError(format!("Write message failed: {}", e)))?;
+    writer
+        .flush()
+        .await
+        .map_err(|e| McpError::ConnectionError(format!("Flush failed: {}", e)))
+}
+
 #[async_trait]
 impl McpTransport for ServerStdioTransport {
     async fn start(&mut self) -> Result<(), McpError> {
@@ -964,8 +966,7 @@ impl McpTransport for ServerStdioTransport {
     }
 
     async fn send(&mut self, message: Value) -> Result<(), McpError> {
-        let body =
-            serde_json::to_string(&message).map_err(|e| McpError::Serialization(e.to_string()))?;
+        let body = message.to_string();
         let max_message_bytes = max_message_bytes_from_env();
         enforce_message_size(body.len(), max_message_bytes)?;
         let frame = if self.content_length_framing == Some(true) {
@@ -978,15 +979,7 @@ impl McpTransport for ServerStdioTransport {
             .output
             .get_mut()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        stdout
-            .write_all(frame.as_bytes())
-            .await
-            .map_err(|e| McpError::ConnectionError(format!("Write message failed: {}", e)))?;
-        stdout
-            .flush()
-            .await
-            .map_err(|e| McpError::ConnectionError(format!("Flush failed: {}", e)))?;
-        Ok(())
+        write_framed_message(stdout, frame.as_bytes()).await
     }
 
     async fn receive(&mut self) -> Result<Value, McpError> {
@@ -2096,11 +2089,11 @@ pub(super) mod tests {
         // `>` creates the file before `echo` writes to it, so an empty read
         // means the script has not finished yet.
         for _ in 0..100 {
-            if let Ok(text) = std::fs::read_to_string(&marker) {
-                if !text.is_empty() {
-                    written = Some(text);
-                    break;
-                }
+            written = std::fs::read_to_string(&marker)
+                .ok()
+                .filter(|text| !text.is_empty());
+            if written.is_some() {
+                break;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
@@ -2966,6 +2959,7 @@ pub(super) mod tests {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/mcp", server.local_addr().unwrap());
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
         let held = tokio::spawn(async move {
             let (mut stream, _) = server.accept().await.expect("accept");
             let mut buf = vec![0; 8192];
@@ -2981,8 +2975,8 @@ pub(super) mod tests {
                 )
                 .await
                 .expect("write");
-            // The stream stays open.
-            tokio::time::sleep(Duration::from_secs(30)).await;
+            // The stream stays open until the test finishes.
+            let _ = done_rx.await;
         });
         let mut transport = HttpSseTransport::new(&url, None);
         tokio::time::timeout(
@@ -2997,7 +2991,8 @@ pub(super) mod tests {
             "notifications/progress"
         );
         assert_eq!(transport.receive().await.unwrap()["id"], 7);
-        held.abort();
+        drop(done_tx);
+        held.await.unwrap();
     }
 
     #[test]
@@ -3098,6 +3093,7 @@ pub(super) mod tests {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/mcp", server.local_addr().unwrap());
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
         let held = tokio::spawn(async move {
             let (mut stream, _) = server.accept().await.expect("accept");
             let mut buf = vec![0; 8192];
@@ -3106,7 +3102,7 @@ pub(super) mod tests {
             reply.extend_from_slice(b"data: {\"jsonrpc\":\"2.0\",\"id\":9,\"result\":{}}\r\r");
             reply.extend_from_slice(&"\u{e9}".as_bytes()[..1]);
             stream.write_all(&reply).await.expect("write");
-            tokio::time::sleep(Duration::from_secs(30)).await;
+            let _ = done_rx.await;
         });
         let mut transport = HttpSseTransport::new(&url, None);
         tokio::time::timeout(
@@ -3117,7 +3113,8 @@ pub(super) mod tests {
         .expect("send waited for the stream to close")
         .expect("sse reply");
         assert_eq!(transport.receive().await.unwrap()["id"], 9);
-        held.abort();
+        drop(done_tx);
+        held.await.unwrap();
     }
 
     /// Reads one HTTP request, body included: its head, lower-cased, and its
@@ -3500,6 +3497,198 @@ pub(super) mod tests {
         .expect("the send waited");
         assert!(sent.is_err(), "{sent:?}");
         stub.abort();
+        let _ = stub.await;
+        tokio::task::yield_now().await;
+    }
+
+    #[test]
+    fn max_message_bytes_default_per_sandbox_profile() {
+        assert_eq!(
+            mcp_max_message_bytes(McpSandboxProfile::Strict),
+            DEFAULT_MCP_MAX_MESSAGE_BYTES_STRICT
+        );
+        assert_eq!(
+            mcp_max_message_bytes(McpSandboxProfile::Relaxed),
+            DEFAULT_MCP_MAX_MESSAGE_BYTES_RELAXED
+        );
+    }
+
+    #[test]
+    fn sandbox_cwd_stderr_fallback_and_server_stdio_default() {
+        assert_eq!(
+            sandbox_cwd_from(McpSandboxProfile::Balanced, Some(" /tmp/mcp-cwd ")),
+            Some(PathBuf::from("/tmp/mcp-cwd"))
+        );
+        assert_eq!(
+            sandbox_cwd_from(McpSandboxProfile::Balanced, Some("   ")),
+            None
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let blocking_file = dir.path().join("not-a-dir");
+        std::fs::write(&blocking_file, b"x").unwrap();
+        let _ = mcp_stderr_log_at(&blocking_file.join("mcp-stderr.log"), "demo");
+
+        let _ = ServerStdioTransport::default();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_program_for_accepts_explicit_startable_extension() {
+        let bin = tempfile::tempdir().unwrap();
+        let shim = bin.path().join("hermes-mcp-explicit.cmd");
+        std::fs::write(&shim, "@echo ok\r\n").unwrap();
+        let mut configured = HashMap::new();
+        configured.insert("PATH".to_string(), bin.path().display().to_string());
+        assert_eq!(
+            program_for("hermes-mcp-explicit.cmd", &configured).unwrap(),
+            shim
+        );
+    }
+
+    #[tokio::test]
+    async fn stdio_framing_skips_other_headers_and_surfaces_flush_errors() {
+        use std::pin::Pin;
+        use std::task::{Context, Poll};
+        use tokio::io::{AsyncWrite, AsyncWriteExt};
+
+        struct FailFlushWriter;
+        impl AsyncWrite for FailFlushWriter {
+            fn poll_write(
+                self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+                buf: &[u8],
+            ) -> Poll<std::io::Result<usize>> {
+                Poll::Ready(Ok(buf.len()))
+            }
+            fn poll_flush(
+                self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+            ) -> Poll<std::io::Result<()>> {
+                Poll::Ready(Err(std::io::Error::other("flush boom")))
+            }
+            fn poll_shutdown(
+                self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+            ) -> Poll<std::io::Result<()>> {
+                Poll::Ready(Ok(()))
+            }
+        }
+
+        let mut writer = FailFlushWriter;
+        writer.shutdown().await.unwrap();
+        let mut server =
+            ServerStdioTransport::with_io(std::io::Cursor::new(Vec::<u8>::new()), writer);
+        let err = server
+            .send(serde_json::json!({"jsonrpc": "2.0", "id": 1, "result": {}}))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, McpError::ConnectionError(m) if m.contains("Flush failed")));
+
+        let raw = b"Content-Type: application/vscode-jsonrpc\r\nContent-Length: 2\r\n\r\n{}";
+        let mut reader = BufReader::new(&raw[..]);
+        let msg = read_content_length_message(&mut reader, 1024)
+            .await
+            .unwrap();
+        assert_eq!(msg, serde_json::json!({}));
+    }
+
+    #[tokio::test]
+    async fn read_request_handles_split_tcp_packets() {
+        use tokio::io::AsyncWriteExt;
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = server.local_addr().unwrap();
+        let client = tokio::spawn(async move {
+            let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+            stream
+                .write_all(b"POST /mcp HTTP/1.1\r\nContent-Length: 4\r\n\r\n")
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(15)).await;
+            stream.write_all(b"body").await.unwrap();
+        });
+        let (mut accepted, _) = server.accept().await.unwrap();
+        let (head, body) = read_request(&mut accepted).await;
+        assert!(head.starts_with("post /mcp "));
+        assert_eq!(body, "body");
+        client.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn http_and_sse_transports_handle_truncated_bodies_and_legacy_edge_cases() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/mcp", server.local_addr().unwrap());
+        let stub = tokio::spawn(async move {
+            let responses = [
+                // 1. HttpTransport 500 truncated body
+                "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 100\r\nConnection: close\r\n\r\n",
+                // 2. HttpTransport 200 truncated body
+                "HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\n",
+                // 3. HttpSseTransport POST 500 truncated body
+                "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 100\r\nConnection: close\r\n\r\n",
+                // 4. HttpSseTransport POST 200 truncated body
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\nConnection: close\r\n\r\n",
+                // 5. HttpSseTransport POST 404 -> GET /sse closes immediately
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                "",
+                // 6. HttpSseTransport POST 404 -> GET /sse non-SSE JSON -> fallback POST 500 truncated
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nmcp-message-endpoint: /mcp/msg\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 100\r\nConnection: close\r\n\r\n",
+                // 7. switch_to_legacy with first event = message
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\nevent: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":42,\"result\":{}}\n\n",
+                // 8. switch_to_legacy with truncated SSE body
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 100\r\nConnection: close\r\n\r\n",
+            ];
+            for response in responses {
+                let (mut stream, _) = server.accept().await.unwrap();
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf).await.unwrap();
+                if !response.is_empty() {
+                    stream.write_all(response.as_bytes()).await.unwrap();
+                }
+            }
+        });
+
+        let msg = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "ping"});
+
+        let mut http = HttpTransport::new(&url, None);
+        assert!(http.send(msg.clone()).await.is_err());
+        assert!(http.send(msg.clone()).await.is_err());
+
+        let mut sse = HttpSseTransport::new(&url, None);
+        assert!(sse.send(msg.clone()).await.is_err());
+        assert!(sse.send(msg.clone()).await.is_err());
+        assert!(HttpSseTransport::new(&url, None)
+            .send(msg.clone())
+            .await
+            .is_err());
+        assert!(HttpSseTransport::new(&url, None)
+            .send(msg.clone())
+            .await
+            .is_err());
+
+        let mut legacy_msg = HttpSseTransport::new(&url, None);
+        assert!(legacy_msg.switch_to_legacy().await.unwrap());
+        assert_eq!(legacy_msg.receive().await.unwrap()["id"], 42);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+        assert!(legacy_msg
+            .next_legacy_event(deadline)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(legacy_msg
+            .next_legacy_event(deadline)
+            .await
+            .unwrap()
+            .is_none());
+
+        let mut legacy_err = HttpSseTransport::new(&url, None);
+        assert!(legacy_err.switch_to_legacy().await.is_err());
+
+        stub.await.unwrap();
     }
 }
 
