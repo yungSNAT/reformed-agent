@@ -16,7 +16,12 @@ use sha2::{Digest, Sha256};
 use tokio::sync::RwLock;
 use url::{form_urlencoded, Host, Url};
 
+pub mod credential_view;
+pub mod grants;
 mod store_key;
+
+pub use credential_view::{CredentialView, RedactedSecret};
+pub use grants::{AuthGrant, DelegateRequest, GrantError, GrantScope};
 
 const TOKEN_STORE_ENVELOPE_VERSION: u8 = 1;
 const TOKEN_STORE_KEY_BYTES: usize = 32;

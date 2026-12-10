@@ -761,6 +761,7 @@ mod tests {
     #[derive(Default)]
     struct MockBrowserBackend {
         retired: bool,
+        screenshot_response: Option<String>,
     }
     #[async_trait]
     impl BrowserBackend for MockBrowserBackend {
@@ -795,7 +796,10 @@ mod tests {
             Ok(format!("Images: {:?}", sel))
         }
         async fn screenshot(&self) -> Result<String, ToolError> {
-            Ok(json!({"screenshot_path": "/tmp/page.png"}).to_string())
+            Ok(self
+                .screenshot_response
+                .clone()
+                .unwrap_or_else(|| json!({"screenshot_path": "/tmp/page.png"}).to_string()))
         }
         async fn console(&self, action: &str) -> Result<String, ToolError> {
             Ok(format!("Console: {}", action))
@@ -822,6 +826,30 @@ mod tests {
 
     fn built(counter: &std::sync::atomic::AtomicUsize) -> usize {
         counter.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    #[tokio::test]
+    async fn close_and_idle_release_leave_an_active_browser_in_use() {
+        let (browser, count) = counted();
+        let active = browser.lock().await.expect("initial browser call");
+
+        assert!(!browser.try_close_without_backend());
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            browser.release_if_idle(std::time::Duration::ZERO),
+        )
+        .await
+        .expect("idle release must return whilst a command owns the browser");
+        drop(active);
+
+        assert!(!browser.try_close_without_backend());
+        let next = browser.lock().await.expect("browser remains open");
+        assert_eq!(built(&count), 1);
+        drop(next);
+        browser.release_if_idle(std::time::Duration::ZERO).await;
+        assert!(browser.try_close_without_backend());
+        assert!(browser.lock().await.is_err());
+        assert_eq!(built(&count), 1);
     }
 
     #[tokio::test]
@@ -880,7 +908,10 @@ mod tests {
         let held = std::sync::Arc::new(std::sync::Mutex::new(std::sync::Weak::new()));
         let seen = held.clone();
         let browser = SharedBrowser::lazy(move || {
-            let backend = std::sync::Arc::new(MockBrowserBackend { retired: true });
+            let backend = std::sync::Arc::new(MockBrowserBackend {
+                retired: true,
+                ..MockBrowserBackend::default()
+            });
             *seen.lock().unwrap() = std::sync::Arc::downgrade(&backend);
             backend
         });
@@ -1345,6 +1376,66 @@ mod tests {
         );
     }
 
+    struct FixtureVision(Option<&'static str>);
+
+    #[async_trait]
+    impl VisionBackend for FixtureVision {
+        async fn analyze(&self, image_url: &str, question: &str) -> Result<String, ToolError> {
+            let answer = self
+                .0
+                .expect("invalid screenshots must stop before analysis");
+            assert_eq!(image_url, "/tmp/page.png");
+            assert!(question.contains("What is in the catalogue?"));
+            Ok(answer.to_string())
+        }
+    }
+
+    #[tokio::test]
+    async fn browser_vision_preserves_the_screenshot_and_handles_an_empty_answer() {
+        for (answer, expected) in [
+            ("  A book list.  ", "A book list."),
+            (" \n ", "Vision analysis returned no content."),
+        ] {
+            let handler = BrowserVisionHandler::new(
+                backend(),
+                Ok(std::sync::Arc::new(FixtureVision(Some(answer)))),
+            );
+            let output = handler
+                .execute(json!({"instruction": "What is in the catalogue?"}))
+                .await
+                .unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&output).unwrap(),
+                json!({"screenshot_path": "/tmp/page.png", "success": true, "analysis": expected})
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn browser_vision_rejects_invalid_screenshot_results_before_analysis() {
+        for (response, reason) in [
+            ("invalid JSON", "Invalid browser screenshot result:"),
+            (
+                r#"{"screenshot_path":false}"#,
+                "Browser screenshot result has no screenshot_path",
+            ),
+        ] {
+            let browser = SharedBrowser::new(std::sync::Arc::new(MockBrowserBackend {
+                screenshot_response: Some(response.into()),
+                ..MockBrowserBackend::default()
+            }));
+            let handler =
+                BrowserVisionHandler::new(browser, Ok(std::sync::Arc::new(FixtureVision(None))));
+            assert!(
+                matches!(
+                    handler.execute(json!({"instruction": "What is in the catalogue?"})).await,
+                    Err(ToolError::ExecutionFailed(detail)) if detail.starts_with(reason)
+                ),
+                "{response}"
+            );
+        }
+    }
+
     struct FailingVision;
     #[async_trait]
     impl VisionBackend for FailingVision {
@@ -1375,6 +1466,15 @@ mod tests {
 
     #[tokio::test]
     async fn browser_handlers_reject_missing_required_params() {
+        for handler in [
+            Box::new(BrowserClickHandler::new(backend())) as Box<dyn ToolHandler>,
+            Box::new(BrowserTypeHandler::new(backend())),
+        ] {
+            assert!(matches!(
+                handler.execute(json!({"text": "fixture"})).await,
+                Err(ToolError::InvalidParams(detail)) if detail.contains("Missing 'selector'")
+            ));
+        }
         assert!(BrowserTypeHandler::new(backend())
             .execute(json!({"selector": "#search"}))
             .await
@@ -1400,8 +1500,14 @@ mod tests {
     #[tokio::test]
     async fn browser_console_clear_bool_is_compat_alias_for_action_clear() {
         let handler = BrowserConsoleHandler::new(backend());
-        let result = handler.execute(json!({"clear": true})).await.unwrap();
-        assert_eq!(result, "Console: clear");
+        for (params, expected) in [
+            (json!({"clear": true}), "Console: clear"),
+            (json!({"clear": true, "action": "read"}), "Console: clear"),
+            (json!({"clear": false, "action": "clear"}), "Console: clear"),
+            (json!({}), "Console: read"),
+        ] {
+            assert_eq!(handler.execute(params).await.unwrap(), expected);
+        }
 
         let schema = handler.schema();
         let props = schema
