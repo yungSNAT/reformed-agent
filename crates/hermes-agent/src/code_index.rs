@@ -212,12 +212,13 @@ impl CodeIndex {
 
     pub fn find_references(&self, symbol: &str, limit: usize) -> Vec<ReferenceHit> {
         let sym = symbol.trim();
-        if sym.is_empty() || !looks_like_identifier(sym) {
+        let Some(re) = looks_like_identifier(sym)
+            .then(|| format!(r"\b{}\b", regex::escape(sym)))
+            .and_then(|pat| Regex::new(&pat).ok())
+        else {
             return Vec::new();
-        }
+        };
         let mut out = Vec::new();
-        let pat = format!(r"\b{}\b", regex::escape(sym));
-        let re = Regex::new(&pat).expect("escaped identifier regex");
         let mut paths: Vec<&PathBuf> = self.files.keys().collect();
         paths.sort();
         for path in paths {
@@ -490,7 +491,12 @@ fn truncate(input: &str, max_chars: usize) -> String {
     out
 }
 
+const MAX_IDENTIFIER_LEN: usize = 256;
+
 fn looks_like_identifier(name: &str) -> bool {
+    if name.len() > MAX_IDENTIFIER_LEN {
+        return false;
+    }
     let mut chars = name.chars();
     let Some(first) = chars.next() else {
         return false;
@@ -727,6 +733,8 @@ const VERSION: &str = "1";
         assert_eq!(references[0].path, path);
         assert_eq!(references[0].line, 2);
         assert!(index.find_references("Item::Name", 10).is_empty());
+        let oversized = "a".repeat(MAX_IDENTIFIER_LEN + 1);
+        assert!(index.find_references(&oversized, 10).is_empty());
 
         fs::write(&path, source.repeat(2)).unwrap();
         let relative = PathBuf::from("catalog.go");

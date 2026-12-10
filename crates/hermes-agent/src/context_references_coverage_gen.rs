@@ -124,6 +124,7 @@ async fn folder_reference_success_and_errors() {
 
 #[tokio::test]
 async fn folder_reference_blocks_sensitive_home_dir() {
+    let _lock = super::tests::ENV_LOCK.lock().await;
     let home = home_dir().expect("home_dir");
     let home_c = canonicalize_or_normalize(&home);
     let reference = mk_ref("folder", ".ssh/zz_coverage_missing_dir");
@@ -268,7 +269,10 @@ fn resolve_path_without_allowed_root() {
 
 #[test]
 fn expand_user_path_handles_home_forms() {
-    let home = home_dir().expect("home_dir");
+    let _lock = super::tests::ENV_LOCK.blocking_lock();
+    let td = tempdir().unwrap();
+    let home = td.path().to_path_buf();
+    let _home = super::tests::EnvGuard::set("HOME", home.to_string_lossy().as_ref());
     assert_eq!(expand_user_path("~"), home);
     assert_eq!(expand_user_path("~/"), home);
     assert_eq!(
@@ -296,10 +300,14 @@ fn expand_user_path_rejects_invalid_and_unknown_users() {
 
 #[test]
 fn expand_user_path_for_current_user() {
+    let _lock = super::tests::ENV_LOCK.blocking_lock();
+    let td = tempdir().unwrap();
+    let home = td.path().to_path_buf();
+    let _home = super::tests::EnvGuard::set("HOME", home.to_string_lossy().as_ref());
+    let _user = super::tests::EnvGuard::set("USER", "cov_test_user");
     let user = current_username().expect("current_username");
-    assert!(!user.trim().is_empty());
+    assert_eq!(user, "cov_test_user");
     assert!(is_valid_username(&user));
-    let home = home_dir().expect("home_dir");
     assert_eq!(expand_user_path(&format!("~{user}/sub")), home.join("sub"));
     assert_eq!(expand_user_path(&format!("~{user}")), home);
 }
@@ -324,6 +332,7 @@ bob:x:1001:1001:Bob:/home/bob:/bin/zsh
     assert_eq!(lookup_home_in_passwd(fixture, "charlie"), None);
     assert_eq!(lookup_home_in_passwd("malformed:line", "alice"), None);
 
+    let _lock = super::tests::ENV_LOCK.blocking_lock();
     if let Some(user) = current_username().filter(|u| is_valid_username(u)) {
         if let Some(home) = home_dir() {
             assert_eq!(expand_user_path(&format!("~{user}/abc")), home.join("abc"));

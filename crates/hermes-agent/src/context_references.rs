@@ -796,13 +796,15 @@ mod tests {
     use std::ffi::OsString;
     use tempfile::tempdir;
 
-    struct EnvGuard {
+    pub(super) static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    pub(super) struct EnvGuard {
         key: &'static str,
         original: Option<OsString>,
     }
 
     impl EnvGuard {
-        fn set(key: &'static str, value: &str) -> Self {
+        pub(super) fn set(key: &'static str, value: &str) -> Self {
             let original = std::env::var_os(key);
             std::env::set_var(key, value);
             Self { key, original }
@@ -839,6 +841,7 @@ mod tests {
 
     #[tokio::test]
     async fn blocks_sensitive_home_and_hermes_paths() {
+        let _lock = ENV_LOCK.lock().await;
         let td = tempdir().unwrap();
         let _home_guard = EnvGuard::set("HOME", td.path().to_string_lossy().as_ref());
         let _hermes_guard = EnvGuard::set(
