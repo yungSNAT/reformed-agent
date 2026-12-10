@@ -1,6 +1,9 @@
 use super::*;
 use hermes_config::managed_gateway::test_lock;
 
+#[path = "command_contracts.rs"]
+mod command_contracts;
+
 pub(crate) struct EnvScope {
     original: Vec<(&'static str, Option<String>)>,
     _g: std::sync::MutexGuard<'static, ()>,
@@ -1961,7 +1964,13 @@ async fn cdp_console_read_returns_replayed_messages() {
                 "sessionId": command["sessionId"],
                 "params": {
                     "type": "log",
-                    "args": [{"type": "string", "value": "hello"}, {"type": "number", "value": 2}],
+                    "args": [
+                        {"type": "string", "value": "hello"},
+                        {"type": "number", "value": 2},
+                        {"type": "number", "unserializableValue": "NaN"},
+                        {"type": "object", "description": "FixtureObject"},
+                        {"type": "undefined"},
+                    ],
                 },
             }));
             frames.push(json!({
@@ -1971,6 +1980,13 @@ async fn cdp_console_read_returns_replayed_messages() {
                     "exceptionDetails": {"text": "Uncaught", "exception": {"description": "Error: boom"}},
                 },
             }));
+            for details in [json!({"text": "Uncaught fixture error"}), json!({})] {
+                frames.push(json!({
+                    "method": "Runtime.exceptionThrown",
+                    "sessionId": command["sessionId"],
+                    "params": {"exceptionDetails": details},
+                }));
+            }
         }
         frames.push(cdp_result(command, json!({})));
         Some(frames)
@@ -1985,8 +2001,10 @@ async fn cdp_console_read_returns_replayed_messages() {
     assert_eq!(
         value["messages"],
         json!([
-            {"type": "log", "text": "hello 2"},
+            {"type": "log", "text": "hello 2 NaN FixtureObject undefined"},
             {"type": "exception", "text": "Error: boom"},
+            {"type": "exception", "text": "Uncaught fixture error"},
+            {"type": "exception", "text": "unknown exception"},
         ])
     );
     let methods: Vec<Value> = drain_commands(&mut commands)

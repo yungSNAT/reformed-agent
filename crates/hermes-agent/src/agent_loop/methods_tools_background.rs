@@ -819,7 +819,13 @@ impl AgentLoop {
                 if tc.function.name != "delegate_task" {
                     continue;
                 }
+                let orch_span = otel_genai::start_tool_span(
+                    &tc.function.name,
+                    &tc.id,
+                    self.config.session_id.as_deref().unwrap_or(""),
+                );
                 if current_delegate_depth >= max_delegate_depth {
+                    otel_genai::record_tool_outcome(&orch_span, true);
                     orchestrated.push(ToolResult::err(
                         &tc.id,
                         format!(
@@ -832,6 +838,7 @@ impl AgentLoop {
                 let parsed: Value = match serde_json::from_str(&tc.function.arguments) {
                     Ok(v) => v,
                     Err(e) => {
+                        otel_genai::record_tool_outcome(&orch_span, true);
                         orchestrated.push(ToolResult::err(
                             &tc.id,
                             format!(
@@ -849,6 +856,7 @@ impl AgentLoop {
                     .unwrap_or("")
                     .to_string();
                 if task.trim().is_empty() {
+                    otel_genai::record_tool_outcome(&orch_span, true);
                     orchestrated.push(ToolResult::err(
                         &tc.id,
                         "delegate_task requires non-empty 'task' string.",
@@ -889,7 +897,12 @@ impl AgentLoop {
                 // Orchestrator internally runs the child on its own
                 // `tokio::spawn` task, which erases the child future and breaks
                 // async recursion between parent / child `execute_tool_calls`.
-                let output = orch.execute(req).await;
+                let output =
+                    tracing::Instrument::instrument(orch.execute(req), orch_span.clone()).await;
+                otel_genai::record_tool_outcome(
+                    &orch_span,
+                    otel_genai::is_orchestrated_delegation_error(&output),
+                );
                 orchestrated.push(ToolResult::ok(&tc.id, output));
             }
         }
@@ -903,6 +916,12 @@ impl AgentLoop {
                 && tc.function.name == "terminal"
                 && is_contextlattice_shell_invocation(&tc.function.arguments)
             {
+                let cl_span = otel_genai::start_tool_span(
+                    &tc.function.name,
+                    &tc.id,
+                    self.config.session_id.as_deref().unwrap_or(""),
+                );
+                otel_genai::record_tool_outcome(&cl_span, true);
                 let msg = "ContextLattice integration requests must use `contextlattice_search` / `contextlattice_context_pack`, not shell command `contextlattice`. Retry by calling `contextlattice_search` first with a scoped query.".to_string();
                 tool_errors.push(hermes_core::ToolErrorRecord {
                     tool_name: tc.function.name.clone(),
@@ -919,7 +938,13 @@ impl AgentLoop {
             let plugin_manager = self.plugin_manager.clone();
             let session_id = self.config.session_id.clone();
 
-            join_set.spawn(async move {
+            let tool_span = otel_genai::start_tool_span(
+                &tool_name,
+                &tool_call_id,
+                session_id.as_deref().unwrap_or(""),
+            );
+            let tool_span_done = tool_span.clone();
+            let fut = async move {
                 let params: Value = match serde_json::from_str(&raw_args) {
                     Ok(v) => v,
                     Err(e) => {
@@ -968,7 +993,15 @@ impl AgentLoop {
                 } else {
                     terminal(params)
                 }
-            });
+            };
+            join_set.spawn(tracing::Instrument::instrument(
+                async move {
+                    let res = fut.await;
+                    otel_genai::record_tool_outcome(&tool_span_done, res.is_error);
+                    res
+                },
+                tool_span,
+            ));
             if join_set.len() >= tool_concurrency {
                 if let Some(result) = join_set.join_next().await {
                     match result {
