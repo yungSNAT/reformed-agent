@@ -522,7 +522,10 @@ mod tests {
             crate::backends::browser::unavailable_browser_backend("fixture")
         });
         let overrides = sessions.tool_overrides("s1");
-        let _ = overrides[0]
+        let _ = overrides
+            .values()
+            .next()
+            .unwrap()
             .execute(serde_json::json!({"url": "https://example.com"}))
             .await;
         let lease = BrowserLease(overrides);
