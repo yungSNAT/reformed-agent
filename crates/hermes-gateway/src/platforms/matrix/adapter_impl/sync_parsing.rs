@@ -158,23 +158,57 @@ impl MatrixAdapter {
 
     fn spawn_pipe_reader(
         mut pipe: impl std::io::Read + Send + 'static,
-    ) -> (Arc<Mutex<Vec<u8>>>, std::sync::mpsc::Receiver<()>) {
+    ) -> (
+        Arc<Mutex<Vec<u8>>>,
+        std::sync::mpsc::Receiver<std::io::Result<()>>,
+    ) {
         let buf = Arc::new(Mutex::new(Vec::new()));
         let out = Arc::clone(&buf);
         let (done_tx, done_rx) = std::sync::mpsc::channel();
         thread::spawn(move || {
             let mut chunk = [0u8; 4096];
-            while let Ok(n) = std::io::Read::read(&mut pipe, &mut chunk) {
-                if n == 0 {
-                    break;
+            let result = loop {
+                match std::io::Read::read(&mut pipe, &mut chunk) {
+                    Ok(0) => break Ok(()),
+                    Ok(n) => {
+                        if let Ok(mut guard) = out.lock() {
+                            guard.extend_from_slice(&chunk[..n]);
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) => break Err(e),
                 }
-                if let Ok(mut guard) = out.lock() {
-                    guard.extend_from_slice(&chunk[..n]);
-                }
-            }
-            let _ = done_tx.send(());
+            };
+            let _ = done_tx.send(result);
         });
         (buf, done_rx)
+    }
+
+    fn spawn_stdin_writer(
+        mut pipe: impl std::io::Write + Send + 'static,
+        payload_bytes: Vec<u8>,
+    ) -> std::sync::mpsc::Receiver<Result<(), String>> {
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            let result = pipe
+                .write_all(&payload_bytes)
+                .map_err(|e| format!("write stdin failed: {e}"))
+                .and_then(|()| pipe.flush().map_err(|e| format!("flush stdin failed: {e}")));
+            let _ = done_tx.send(result);
+        });
+        done_rx
+    }
+
+    fn recv_io_result<E: std::fmt::Display>(
+        rx: &std::sync::mpsc::Receiver<Result<(), E>>,
+        label: &str,
+        timeout: Duration,
+    ) -> Result<(), String> {
+        match rx.recv_timeout(timeout) {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(err)) => Err(format!("{label}: {err}")),
+            Err(err) => Err(format!("{label} did not finish: {err}")),
+        }
     }
 
     fn run_decrypt_ffi(
@@ -204,16 +238,12 @@ impl MatrixAdapter {
             .spawn()
             .map_err(|e| format!("spawn failed for '{}': {e}", cfg.command))?;
 
-        let mut stdin = child.stdin.take().expect("piped stdin");
         let (stdout_buf, stdout_done) =
             Self::spawn_pipe_reader(child.stdout.take().expect("piped stdout"));
         let (stderr_buf, stderr_done) =
             Self::spawn_pipe_reader(child.stderr.take().expect("piped stderr"));
-
-        thread::spawn(move || {
-            let _ = stdin.write_all(&payload_bytes);
-            let _ = stdin.flush();
-        });
+        let stdin_done =
+            Self::spawn_stdin_writer(child.stdin.take().expect("piped stdin"), payload_bytes);
 
         let read_buf = |buf: &Arc<Mutex<Vec<u8>>>| -> Vec<u8> {
             buf.lock().map(|g| g.clone()).unwrap_or_default()
@@ -224,9 +254,8 @@ impl MatrixAdapter {
                 .try_wait()
                 .map_err(|e| format!("try_wait failed: {e}"))?
             {
-                let remaining = cfg.timeout.saturating_sub(started.elapsed());
-                let _ = stdout_done.recv_timeout(remaining);
-                let _ = stderr_done.recv_timeout(cfg.timeout.saturating_sub(started.elapsed()));
+                let remaining = || cfg.timeout.saturating_sub(started.elapsed());
+                let stderr_res = Self::recv_io_result(&stderr_done, "read stderr", remaining());
                 if !status.success() {
                     let stderr = String::from_utf8_lossy(&read_buf(&stderr_buf))
                         .trim()
@@ -237,6 +266,9 @@ impl MatrixAdapter {
                         format!("process exited with {status}: {stderr}")
                     });
                 }
+                Self::recv_io_result(&stdin_done, "stdin", remaining())?;
+                Self::recv_io_result(&stdout_done, "read stdout", remaining())?;
+                stderr_res?;
                 let stdout = String::from_utf8(read_buf(&stdout_buf))
                     .map_err(|e| format!("stdout is not valid UTF-8: {e}"))?;
                 return Self::parse_decrypt_ffi_output(stdout.trim());
