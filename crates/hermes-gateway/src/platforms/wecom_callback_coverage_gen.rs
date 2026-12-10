@@ -354,8 +354,11 @@ async fn wecom_callback_token_bind_transport_and_no_sender_branches() {
     // transport error for send_file step 2 (595-600)
     let drop_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let drop_addr = drop_listener.local_addr().unwrap();
-    let srv = tokio::spawn(async move {
-        if let Ok((mut s1, _)) = drop_listener.accept().await {
+    let mut srv = tokio::spawn(async move {
+        let accept_timeout = std::time::Duration::from_secs(5);
+        if let Ok(Ok((mut s1, _))) =
+            tokio::time::timeout(accept_timeout, drop_listener.accept()).await
+        {
             let mut buf = [0u8; 4096];
             let _ = s1.read(&mut buf).await;
             let body = r#"{"media_id":"m1"}"#;
@@ -366,7 +369,8 @@ async fn wecom_callback_token_bind_transport_and_no_sender_branches() {
             );
             let _ = s1.write_all(resp.as_bytes()).await;
         }
-        if let Ok((s2, _)) = drop_listener.accept().await {
+        if let Ok(Ok((s2, _))) = tokio::time::timeout(accept_timeout, drop_listener.accept()).await
+        {
             drop(s2);
         }
     });
@@ -375,7 +379,13 @@ async fn wecom_callback_token_bind_transport_and_no_sender_branches() {
         .send_file("ww_test:u1", tmp.path().to_str().unwrap(), None)
         .await
         .is_err());
-    let _ = srv.await;
+    match tokio::time::timeout(std::time::Duration::from_secs(5), &mut srv).await {
+        Ok(res) => res.expect("drop server task failed"),
+        Err(_) => {
+            srv.abort();
+            panic!("drop server task timed out");
+        }
+    }
 
     // handle_callback_request with inbound_tx == None (line 830)
     let xml = "<xml><MsgType><![CDATA[text]]></MsgType><FromUserName><![CDATA[u1]]></FromUserName><Content><![CDATA[hi]]></Content><MsgId>777</MsgId></xml>";

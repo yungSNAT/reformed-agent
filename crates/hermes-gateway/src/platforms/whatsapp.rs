@@ -1219,8 +1219,11 @@ mod tests {
         // transport error on send_file step 2 (/messages)
         let drop_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let drop_addr = drop_listener.local_addr().unwrap();
-        let srv = tokio::spawn(async move {
-            if let Ok((mut s1, _)) = drop_listener.accept().await {
+        let mut srv = tokio::spawn(async move {
+            let accept_timeout = std::time::Duration::from_secs(5);
+            if let Ok(Ok((mut s1, _))) =
+                tokio::time::timeout(accept_timeout, drop_listener.accept()).await
+            {
                 let mut buf = [0u8; 4096];
                 let _ = s1.read(&mut buf).await;
                 let body = r#"{"id":"m1"}"#;
@@ -1231,7 +1234,9 @@ mod tests {
                 );
                 let _ = s1.write_all(resp.as_bytes()).await;
             }
-            if let Ok((s2, _)) = drop_listener.accept().await {
+            if let Ok(Ok((s2, _))) =
+                tokio::time::timeout(accept_timeout, drop_listener.accept()).await
+            {
                 drop(s2);
             }
         });
@@ -1244,6 +1249,12 @@ mod tests {
             .send_file("15551234567", tmp.path().to_str().unwrap(), None)
             .await
             .is_err());
-        let _ = srv.await;
+        match tokio::time::timeout(std::time::Duration::from_secs(5), &mut srv).await {
+            Ok(res) => res.expect("drop server task failed"),
+            Err(_) => {
+                srv.abort();
+                panic!("drop server task timed out");
+            }
+        }
     }
 }

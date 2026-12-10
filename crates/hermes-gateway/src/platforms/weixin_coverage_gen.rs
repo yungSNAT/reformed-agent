@@ -712,8 +712,18 @@ async fn weixin_persisted_token_invalid_files_poll_exit_and_cdn_put_error() {
         .expect("polled");
     poll_adapter.inner.base.mark_stopped();
     poll_adapter.inner.stop.notify_waiters();
-    if let Some(h) = poll_adapter.poll_task.write().await.take() {
-        let _ = tokio::time::timeout(Duration::from_secs(5), h).await;
+    let mut task = poll_adapter
+        .poll_task
+        .write()
+        .await
+        .take()
+        .expect("poll task");
+    match tokio::time::timeout(Duration::from_secs(5), &mut task).await {
+        Ok(res) => res.expect("poll task exited with error"),
+        Err(_) => {
+            task.abort();
+            panic!("poll task timed out");
+        }
     }
 
     // poll_loop SESSION_EXPIRED branch (1025-1026) aborted after request observed
