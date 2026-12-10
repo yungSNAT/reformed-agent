@@ -522,14 +522,18 @@ impl PipeReader {
 
     fn finish_bounded(
         self,
-        grace: Duration,
+        grace: Option<Duration>,
         stream: &str,
         program: &str,
     ) -> Result<Vec<u8>, String> {
-        if !matches!(
-            self.done.recv_timeout(grace),
-            Err(mpsc::RecvTimeoutError::Timeout)
-        ) {
+        let should_join = match grace {
+            None => true,
+            Some(limit) => !matches!(
+                self.done.recv_timeout(limit),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            ),
+        };
+        if should_join {
             self.handle
                 .join()
                 .map_err(|_| format!("{stream} reader thread panicked for {program}"))?
@@ -576,8 +580,13 @@ fn run_command_bounded(
         let _killed = kill_process_group(pid);
     }
 
-    let out_res = out_reader.finish_bounded(POST_KILL_DRAIN_TIMEOUT, "stdout", program);
-    let err_res = err_reader.finish_bounded(POST_KILL_DRAIN_TIMEOUT, "stderr", program);
+    let drain_grace = if deadline.is_none() && matches!(wait_res, Ok(Some(_))) {
+        None
+    } else {
+        Some(POST_KILL_DRAIN_TIMEOUT)
+    };
+    let out_res = out_reader.finish_bounded(drain_grace, "stdout", program);
+    let err_res = err_reader.finish_bounded(drain_grace, "stderr", program);
     let status = if timed_out_draining { None } else { wait_res? };
     Ok((status, out_res?, err_res?))
 }
@@ -881,7 +890,7 @@ mod tests {
             step: 0,
             fail: false,
         })
-        .finish_bounded(super::POST_KILL_DRAIN_TIMEOUT, "stdout", "prog")
+        .finish_bounded(Some(super::POST_KILL_DRAIN_TIMEOUT), "stdout", "prog")
         .unwrap();
         assert_eq!(captured, b"ok");
 
@@ -889,7 +898,7 @@ mod tests {
             step: 0,
             fail: true,
         })
-        .finish_bounded(super::POST_KILL_DRAIN_TIMEOUT, "stdout", "prog")
+        .finish_bounded(Some(super::POST_KILL_DRAIN_TIMEOUT), "stdout", "prog")
         .unwrap_err();
         assert!(err.contains("failed reading stdout from prog:"));
     }
@@ -910,7 +919,7 @@ mod tests {
                     return Ok(7);
                 }
                 let _ = self.written.send(());
-                let _ = self.release.recv();
+                let _ = self.release.recv_timeout(std::time::Duration::from_secs(2));
                 Ok(0)
             }
         }
@@ -926,7 +935,7 @@ mod tests {
 
         let started = std::time::Instant::now();
         let captured = reader
-            .finish_bounded(std::time::Duration::from_millis(50), "stdout", "prog")
+            .finish_bounded(Some(std::time::Duration::from_millis(50)), "stdout", "prog")
             .unwrap();
         assert!(started.elapsed() < std::time::Duration::from_secs(1));
         assert_eq!(captured, b"partial");
@@ -944,9 +953,20 @@ mod tests {
         }
 
         let err = super::PipeReader::spawn(PanickingReader)
-            .finish_bounded(std::time::Duration::from_secs(1), "stdout", "prog")
+            .finish_bounded(Some(std::time::Duration::from_secs(1)), "stdout", "prog")
             .unwrap_err();
         assert_eq!(err, "stdout reader thread panicked for prog");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_command_bounded_without_deadline_captures_delayed_descendant_output() {
+        let mut cmd = std::process::Command::new("sh");
+        cmd.args(["-c", "(sleep 0.7; printf delayed) &"]);
+        let (status, stdout, _stderr) =
+            super::run_command_bounded(&mut cmd, None, "sh").expect("no-deadline run");
+        assert!(status.is_some_and(|s| s.success()));
+        assert_eq!(stdout, b"delayed");
     }
 
     #[cfg(unix)]
