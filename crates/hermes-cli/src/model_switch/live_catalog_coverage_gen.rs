@@ -60,7 +60,9 @@ async fn model_catalog_filters_ids_and_returns_empty_on_failures() {
         let models = fetch_model_catalog_ids(client.get(format!("{}{route}", server.uri()))).await;
         assert!(models.is_empty(), "{route} returned {models:?}");
     }
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
     let addr = listener.local_addr().unwrap();
     let disconnect = async {
         let (socket, _) = tokio::time::timeout(timeout, listener.accept())
@@ -229,17 +231,142 @@ fn run_isolated(test: &str) -> bool {
         return false;
     }
     let path = format!("{}::{test}", module_path!());
-    let name = path.split_once("::").map_or(path.as_str(), |(_, rest)| rest);
+    let name = path
+        .split_once("::")
+        .map_or(path.as_str(), |(_, rest)| rest);
     let out = std::process::Command::new(std::env::current_exe().expect("test binary")) // nosemgrep: rust.lang.security.current-exe.current-exe
         .args([name, "--exact", "--test-threads=1", "--nocapture"])
         .env("HERMES_COVERAGE_GEN_ISOLATED", "1")
         .output()
         .expect("run the isolated test");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
-        "isolated test {name} failed:\n{}\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
+        out.status.success() && stdout.contains("1 passed"),
+        "isolated test {name} failed:\n{stdout}\n{stderr}"
     );
     true
+}
+
+#[tokio::test]
+async fn catalog_cache_and_nous_fallback_cover_edge_branches() {
+    if run_isolated("catalog_cache_and_nous_fallback_cover_edge_branches") {
+        return;
+    }
+
+    let sandbox = tempfile::tempdir().unwrap();
+    let prev_home = std::env::var("HERMES_HOME").ok();
+    let prev_key = std::env::var("HERMES_PROVENANCE_SIGNING_KEY").ok();
+    let prev_nous_key = std::env::var("NOUS_API_KEY").ok();
+    let prev_nous_url = std::env::var("NOUS_INFERENCE_BASE_URL").ok();
+
+    // Exercise restore_env(Some(...)) explicitly.
+    set_env("HERMES_PROVENANCE_SIGNING_KEY", "not-hex");
+    restore_env(
+        "HERMES_PROVENANCE_SIGNING_KEY",
+        Some("still-not-hex".to_string()),
+    );
+
+    // parse_hex_key edge cases: empty & too short.
+    assert!(parse_hex_key("   ").is_none());
+    assert!(parse_hex_key("deadbeef").is_none());
+
+    // write_by_rename edge cases: no parent & missing dir.
+    assert!(!write_by_rename(std::path::Path::new(""), b"x"));
+    assert!(!write_by_rename(
+        &sandbox.path().join("missing-dir").join("f.json"),
+        b"x"
+    ));
+
+    // When auth dir is blocked by a regular file, ensure_provenance_key and persist fail cleanly.
+    let blocked_home = sandbox.path().join("blocked");
+    std::fs::create_dir_all(&blocked_home).unwrap();
+    std::fs::write(blocked_home.join("auth"), b"not-a-dir").unwrap();
+    set_env("HERMES_HOME", blocked_home.to_str().unwrap());
+    assert!(ensure_provenance_key().is_none());
+    persist_provider_catalog_cache("openai", &["m1".to_string()]);
+
+    // Valid HERMES_HOME with invalid provenance.key on disk falls back to generating a new key.
+    let home = sandbox.path().join("home");
+    std::fs::create_dir_all(home.join("auth")).unwrap();
+    std::fs::write(home.join("auth").join("provenance.key"), "bad-key").unwrap();
+    set_env("HERMES_HOME", home.to_str().unwrap());
+    let key = ensure_provenance_key().expect("generated provenance key");
+    assert_eq!(key.len(), 32);
+
+    // Helper to write a signed cache record with custom fields.
+    let write_signed = |provider: &str, record: &ProviderCatalogCacheRecord| {
+        let cache_path = provider_catalog_cache_path(provider).unwrap();
+        let sig_path = provider_catalog_signature_path(provider).unwrap();
+        std::fs::create_dir_all(cache_path.parent().unwrap()).unwrap();
+        let payload = serde_json::to_vec_pretty(record).unwrap();
+        let sig = sign_cache_payload(&payload).unwrap();
+        std::fs::write(&cache_path, &payload).unwrap();
+        std::fs::write(&sig_path, serde_json::to_vec_pretty(&sig).unwrap()).unwrap();
+    };
+
+    // Expired cache (> TTL) returns None.
+    write_signed(
+        "openai",
+        &ProviderCatalogCacheRecord {
+            version: PROVIDER_CATALOG_CACHE_VERSION,
+            provider: "openai".to_string(),
+            generated_at: "2020-01-01T00:00:00Z".to_string(),
+            models: vec!["old".to_string()],
+        },
+    );
+    assert!(load_provider_catalog_cache("openai").is_none());
+
+    // Wrong version returns None.
+    write_signed(
+        "openai",
+        &ProviderCatalogCacheRecord {
+            version: PROVIDER_CATALOG_CACHE_VERSION + 1,
+            provider: "openai".to_string(),
+            generated_at: hermes_core::time::now_rfc3339(),
+            models: vec!["v2".to_string()],
+        },
+    );
+    assert!(load_provider_catalog_cache("openai").is_none());
+
+    // Mismatched provider returns None.
+    write_signed(
+        "openai",
+        &ProviderCatalogCacheRecord {
+            version: PROVIDER_CATALOG_CACHE_VERSION,
+            provider: "anthropic".to_string(),
+            generated_at: hermes_core::time::now_rfc3339(),
+            models: vec!["other".to_string()],
+        },
+    );
+    assert!(load_provider_catalog_cache("openai").is_none());
+
+    // clear_provider_catalog_cache returns Err(Io) when cache path is a directory.
+    let _ = clear_provider_catalog_cache("openai").unwrap();
+    let cache_dir_as_file = provider_catalog_cache_path("openai").unwrap();
+    std::fs::create_dir_all(&cache_dir_as_file).unwrap();
+    assert!(clear_provider_catalog_cache("openai").is_err());
+    std::fs::remove_dir(&cache_dir_as_file).unwrap();
+
+    // Nous fallback reads access_token from auth.json when NOUS_API_KEY and agent_key are absent.
+    remove_env("NOUS_API_KEY");
+    remove_env("NOUS_INFERENCE_BASE_URL");
+    let auth_json = serde_json::json!({
+        "providers": {
+            "nous": {
+                "access_token": "nous-fallback-token"
+            }
+        }
+    });
+    std::fs::write(home.join("auth.json"), auth_json.to_string()).unwrap();
+    let resolved = resolve_nous_catalog_endpoint_and_token().await;
+    assert_eq!(
+        resolved.as_ref().map(|(_, tok)| tok.as_str()),
+        Some("nous-fallback-token")
+    );
+
+    restore_env("HERMES_HOME", prev_home);
+    restore_env("HERMES_PROVENANCE_SIGNING_KEY", prev_key);
+    restore_env("NOUS_API_KEY", prev_nous_key);
+    restore_env("NOUS_INFERENCE_BASE_URL", prev_nous_url);
 }

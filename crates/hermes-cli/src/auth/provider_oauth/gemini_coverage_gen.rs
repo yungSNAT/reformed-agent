@@ -29,8 +29,8 @@ fn assert_child_success(output: &Output) {
 }
 
 fn assert_auth_failure<T>(result: Result<T, AgentError>, expected_prefix: &str) -> String {
-    let Err(AgentError::AuthFailed(message)) = result else {
-        panic!("expected AuthFailed: {expected_prefix}");
+    let AgentError::AuthFailed(message) = result.err().expect("AuthFailed") else {
+        unreachable!()
     };
     assert!(
         message.starts_with(expected_prefix),
@@ -265,6 +265,114 @@ fn maybe_open_browser_short_circuits_when_hermes_no_browser_set() {
     crate::with_no_browser_env(Some("1"), || {
         maybe_open_browser("https://example.test", true);
     });
+}
+
+#[tokio::test]
+async fn oauth_helpers_and_gemini_fallbacks_cover_remaining_branches() {
+    // 1. check_device_auth_deadline returns Err when already expired.
+    assert!(check_device_auth_deadline(Instant::now() - Duration::from_secs(1)).is_err());
+
+    // 2. finalize_openai_device_state sets auth_mode, source, and default base_url.
+    let state = CodexAuthState {
+        tokens: CodexTokens {
+            access_token: "a".to_string(),
+            refresh_token: None,
+            expires_in: None,
+        },
+        base_url: String::new(),
+        last_refresh: String::new(),
+        auth_mode: None,
+        source: None,
+    };
+    let finalized = finalize_openai_device_state(state);
+    assert_eq!(finalized.auth_mode.as_deref(), Some("chatgpt"));
+    assert_eq!(finalized.source.as_deref(), Some("device_code"));
+
+    // 3. resolve_gemini_oauth_code handles manual fallback (valid & empty).
+    assert_eq!(
+        resolve_gemini_oauth_code(None, |_| Ok("https://localhost/?code=abc123".to_string()))
+            .unwrap(),
+        "abc123"
+    );
+    assert!(resolve_gemini_oauth_code(None, |_| Ok("   ".to_string())).is_err());
+
+    // 4. read_oauth_response_text maps truncated HTTP body read error to AuthFailed.
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        if let Ok((mut s, _)) = listener.accept() {
+            let mut buf = [0u8; 512];
+            let _ = s.read(&mut buf);
+            let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nhi");
+        }
+    });
+    let resp = reqwest::Client::new()
+        .get(format!("http://{addr}/"))
+        .send()
+        .await
+        .unwrap();
+    assert!(read_oauth_response_text(resp, "test").await.is_err());
+    let _ = srv.join();
+
+    // 5. fetch_gemini_user_email_from covers non-2xx and 200 JSON email extraction.
+    let mock = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::method("GET"))
+        .and(wiremock::matchers::path("/fail"))
+        .respond_with(wiremock::ResponseTemplate::new(500))
+        .mount(&mock)
+        .await;
+    wiremock::Mock::given(wiremock::matchers::method("GET"))
+        .and(wiremock::matchers::path("/ok"))
+        .respond_with(
+            wiremock::ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({"email": "  user@example.com  "})),
+        )
+        .mount(&mock)
+        .await;
+    assert_eq!(
+        fetch_gemini_user_email_from(&format!("{}/fail", mock.uri()), "tok", 5.0).await,
+        None
+    );
+    assert_eq!(
+        fetch_gemini_user_email_from(&format!("{}/ok", mock.uri()), "tok", 5.0)
+            .await
+            .as_deref(),
+        Some("user@example.com")
+    );
+}
+
+#[test]
+fn gemini_env_whitespace_and_browser_open_success() {
+    const CHILD: &str = "HERMES_TEST_GEMINI_BROWSER_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        // Whitespace GOOGLE_CLOUD_PROJECT falls through to None (gemini.rs:603).
+        assert_eq!(resolve_gemini_project_id_from_env(), None);
+        // With stub xdg-open on PATH on unix, maybe_open_browser hits Ok(_) (gemini.rs:220).
+        maybe_open_browser("https://example.test", true);
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let stub = dir.path().join("xdg-open");
+        std::fs::write(&stub, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let test = format!("{module}::gemini_env_whitespace_and_browser_open_success");
+    let out = std::process::Command::new(std::env::current_exe().unwrap()) // nosemgrep: rust.lang.security.current-exe.current-exe
+        .args(["--exact", &test])
+        .env(CHILD, "1")
+        .env("PATH", dir.path())
+        .env("GOOGLE_CLOUD_PROJECT", "   ")
+        .env_remove("GOOGLE_CLOUD_PROJECT_ID")
+        .env_remove("HERMES_NO_BROWSER")
+        .env_remove("NO_BROWSER")
+        .output()
+        .unwrap();
+    assert!(out.status.success());
 }
 
 include!("gemini_part2_coverage_gen.rs");

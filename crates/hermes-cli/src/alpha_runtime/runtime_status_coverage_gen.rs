@@ -39,11 +39,11 @@ fn isolated_home(test_name: &str) -> Option<PathBuf> {
         .unwrap();
 
     let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let status = output.status;
     assert!(
-        output.status.success() && stdout.contains("1 passed; 0 failed"),
-        "{full_name} did not pass in its sandbox ({})\n{stdout}\n{}",
-        output.status,
-        String::from_utf8_lossy(&output.stderr)
+        status.success() && stdout.contains("1 passed; 0 failed"),
+        "{full_name} did not pass in its sandbox ({status})\n{stdout}\n{stderr}"
     );
     None
 }
@@ -347,4 +347,110 @@ fn utility_terms_are_empty_without_a_persisted_contract() {
     };
 
     assert!(utility_terms_from_contract().unwrap().is_empty());
+}
+
+#[test]
+fn format_mission_board_renders_objective_and_oauth_rows() {
+    let contract = ObjectiveContract {
+        id: "obj-1".to_string(),
+        created_at: "2026-01-01T00:00:00Z".to_string(),
+        updated_at: "2026-01-02T00:00:00Z".to_string(),
+        objective_text: "ship parity".to_string(),
+        lifecycle_status: "active".to_string(),
+        status_reason: "ready".to_string(),
+        behavior_mode: "balanced".to_string(),
+        behavior_directives: vec![],
+        success_criteria: vec![],
+        utility: UtilityFunctionSpec {
+            objective: "max".to_string(),
+            terms: vec![],
+            hard_constraints: vec![],
+        },
+        horizons: vec![],
+        promotion_gate: EvidencePromotionGate {
+            min_patch_items: 1,
+            min_unique_files: 1,
+            min_unique_commands: 1,
+            require_objective_state: false,
+        },
+        confidence: 0.9,
+        trading_sensitive: false,
+        counterfactual_journal: vec![],
+        waiting_on_pid: None,
+        waiting_on_session: None,
+        waiting_until_unix_ms: 0,
+        waiting_reason: String::new(),
+        waiting_since: String::new(),
+    };
+    let status = ContextLatticeStatus {
+        health_line: "contextlattice: unhealthy (status 503 Service Unavailable)".to_string(),
+        preflight_line: "preflight".to_string(),
+    };
+    let policy = default_contextlattice_policy();
+    let subagents = default_subagent_registry();
+    let runtime = LoopRuntimeState {
+        updated_at: "2026-01-02T00:00:00Z".to_string(),
+        loops: vec![],
+        queue_pending: 0,
+        queue_replayable: 0,
+        orphaned_events: 0,
+    };
+    let oauth = vec![OAuthTokenStatus {
+        provider: "openai".to_string(),
+        expires_at: "2026-01-03T00:00:00Z".to_string(),
+        status: "ok".to_string(),
+    }];
+    let rendered = format_mission_board(
+        "fixture-model",
+        Some("ship parity"),
+        &status,
+        &policy,
+        Some(&contract),
+        &subagents,
+        &runtime,
+        &[],
+        &oauth,
+    );
+    assert!(rendered.contains("updated_at: 2026-01-02T00:00:00Z"));
+    assert!(rendered.contains("provider=openai expires_at=2026-01-03T00:00:00Z status=ok"));
+}
+
+#[tokio::test]
+async fn contextlattice_status_reports_unhealthy_http_response() {
+    const CHILD_URL: &str = "HERMES_CLI_RUNTIME_STATUS_UNHEALTHY_CHILD";
+    if std::env::var_os(CHILD_URL).is_some() {
+        let status = contextlattice_status().await;
+        assert!(status.health_line.contains("unhealthy (status 503"));
+        return;
+    }
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut buf = [0u8; 512];
+            let _ = stream.read(&mut buf);
+            let _ =
+                stream.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n");
+        }
+    });
+
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let full_name = format!("{module}::contextlattice_status_reports_unhealthy_http_response");
+    let output = Command::new(std::env::current_exe().unwrap()) // nosemgrep: rust.lang.security.current-exe.current-exe
+        .arg("--exact")
+        .arg(&full_name)
+        .env(CHILD_URL, "1")
+        .env("CONTEXTLATTICE_ORCHESTRATOR_URL", format!("http://{addr}"))
+        .output()
+        .unwrap();
+    let _ = server.join();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let status = output.status;
+    assert!(
+        status.success() && stdout.contains("1 passed; 0 failed"),
+        "{full_name} failed ({status})\n{stdout}\n{stderr}"
+    );
 }

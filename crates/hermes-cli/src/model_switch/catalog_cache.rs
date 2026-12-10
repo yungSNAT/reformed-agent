@@ -222,15 +222,13 @@ fn persist_provider_catalog_cache(provider: &str, models: &[String]) {
         generated_at: hermes_core::time::now_rfc3339(),
         models: models.to_vec(),
     };
-    let Ok(payload_bytes) = serde_json::to_vec_pretty(&record) else {
-        return;
-    };
+    let payload_bytes =
+        serde_json::to_vec_pretty(&record).expect("catalog cache record is serializable");
     let Some(signature) = sign_cache_payload(&payload_bytes) else {
         return;
     };
-    let Ok(sig_bytes) = serde_json::to_vec_pretty(&signature) else {
-        return;
-    };
+    let sig_bytes =
+        serde_json::to_vec_pretty(&signature).expect("catalog cache signature is serializable");
     if let Some(parent) = cache_path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }

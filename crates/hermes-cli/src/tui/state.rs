@@ -1,4 +1,3 @@
-
 // ---------------------------------------------------------------------------
 // TuiState — holds the mutable state of the TUI between frames
 // ---------------------------------------------------------------------------
@@ -1168,15 +1167,12 @@ impl TuiState {
     }
 
     fn accept_completion(&mut self) {
-        if let Some(idx) = self.completion_index {
-            if idx < self.completions.len() {
-                self.input = self.completions[idx].clone();
-                self.cursor_position = self.input.len();
-                return;
-            }
-        }
-        if let Some(first) = self.completions.first() {
-            self.input = first.clone();
+        let chosen = self
+            .completion_index
+            .and_then(|idx| self.completions.get(idx))
+            .or_else(|| self.completions.first());
+        if let Some(text) = chosen {
+            self.input = text.clone();
             self.cursor_position = self.input.len();
         }
     }

@@ -242,18 +242,17 @@ pub async fn contextlattice_status() -> ContextLatticeStatus {
         .unwrap_or_else(|_| "http://127.0.0.1:8075".to_string())
         .trim_end_matches('/')
         .to_string();
-    let health_line = match reqwest::Client::builder()
+    let health_line = match reqwest::Client::new()
+        .get(format!("{base_url}/health"))
         .timeout(std::time::Duration::from_secs(2))
-        .build()
+        .send()
+        .await
     {
-        Ok(client) => match client.get(format!("{base_url}/health")).send().await {
-            Ok(resp) if resp.status().is_success() => {
-                format!("contextlattice: healthy ({base_url})")
-            }
-            Ok(resp) => format!("contextlattice: unhealthy (status {})", resp.status()),
-            Err(err) => format!("contextlattice: unreachable ({})", err),
-        },
-        Err(err) => format!("contextlattice: client_error ({})", err),
+        Ok(resp) if resp.status().is_success() => {
+            format!("contextlattice: healthy ({base_url})")
+        }
+        Ok(resp) => format!("contextlattice: unhealthy (status {})", resp.status()),
+        Err(err) => format!("contextlattice: unreachable ({})", err),
     };
 
     let preflight_line = format!(
@@ -455,7 +454,31 @@ pub async fn render_mission_board(
     let ctx_status = contextlattice_status().await;
     let provider_rows = provider_router_snapshot(6).await;
     let oauth_rows = oauth_session_sentinel();
+    Ok(format_mission_board(
+        current_model,
+        session_objective,
+        &ctx_status,
+        &ctx_policy,
+        objective.as_ref(),
+        &subagents,
+        &runtime,
+        &provider_rows,
+        &oauth_rows,
+    ))
+}
 
+#[allow(clippy::too_many_arguments)]
+fn format_mission_board(
+    current_model: &str,
+    session_objective: Option<&str>,
+    ctx_status: &ContextLatticeStatus,
+    ctx_policy: &ContextLatticePolicy,
+    objective: Option<&ObjectiveContract>,
+    subagents: &SubagentRegistry,
+    runtime: &LoopRuntimeState,
+    provider_rows: &[ProviderRouteCandidate],
+    oauth_rows: &[OAuthTokenStatus],
+) -> String {
     let mut out = String::new();
     out.push_str("Mission Control\n\n");
     out.push_str(&format!(
@@ -505,7 +528,7 @@ pub async fn render_mission_board(
         out.push_str(&format!("- updated_at: {}\n", contract.updated_at));
         out.push_str(&format!(
             "- {}\n",
-            summarize_objective_contract(&contract).replace('\n', " | ")
+            summarize_objective_contract(contract).replace('\n', " | ")
         ));
     } else {
         out.push_str("- no persisted objective contract yet\n");
@@ -565,7 +588,7 @@ pub async fn render_mission_board(
             ));
         }
     }
-    Ok(out)
+    out
 }
 
 pub fn utility_terms_from_contract() -> Result<HashMap<String, f64>, AgentError> {

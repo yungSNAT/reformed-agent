@@ -1681,3 +1681,54 @@ fn a_long_board_name_still_gives_its_workers_a_scope() {
         );
     }
 }
+
+#[test]
+fn tools_cover_null_args_empty_binding_store_error_and_checkpoint() {
+    // Checkpoint path runs when ctx.checkpoint is true (with sync disabled in isolated child).
+    const CHILD: &str = "HERMES_TEST_KANBAN_TOOLS_CHECKPOINT_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let fx2 = fixture();
+        let mut ctx = fx2.ctx(None);
+        ctx.checkpoint = true;
+        let out = run(Tool::Create, &ctx, None, &json!({"title": "cp task"})).unwrap();
+        let parsed: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(parsed["ok"], true);
+        assert_eq!(parsed["task_id"], "K-0004");
+        assert_eq!(parsed["board"], "main");
+        return;
+    }
+
+    let fx = fixture();
+    // Value::Null params treated as empty object.
+    let listed = call(&fx, None, None, Tool::List, Value::Null).unwrap();
+    assert_eq!(listed["ok"], true);
+
+    // Worker binding with empty task id refuses missing task_id.
+    let empty_binding = Some(KanbanWorkerBinding {
+        board: "main".to_string(),
+        task: String::new(),
+        run: "run-a".to_string(),
+    });
+    let err = call(&fx, empty_binding, Some(0), Tool::Show, json!({})).unwrap_err();
+    assert!(err.contains("task_id is required"), "{err}");
+
+    // Corrupt store triggers store_error mapping.
+    std::fs::write(&fx.path, b"{not-json").unwrap();
+    let err = call(&fx, None, None, Tool::List, json!({})).unwrap_err();
+    assert!(err.contains("corrupt"), "{err}");
+
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let test = format!("{module}::tools_cover_null_args_empty_binding_store_error_and_checkpoint");
+    let out = std::process::Command::new(std::env::current_exe().unwrap()) // nosemgrep: rust.lang.security.current-exe.current-exe
+        .args(["--exact", &test])
+        .env(CHILD, "1")
+        .env("HERMES_KANBAN_CONTEXTLATTICE_SYNC", "0")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "child failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+}

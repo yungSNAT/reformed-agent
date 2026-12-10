@@ -280,9 +280,8 @@ impl ToolHandler for KanbanTool {
         // Read before leaving this task: the mark does not follow spawn_blocking.
         let depth = hermes_core::traits::tool_call_delegate_depth();
         let (tool, ctx) = (self.tool, Arc::clone(&self.ctx));
-        tokio::task::spawn_blocking(move || run(tool, &ctx, depth, &params))
-            .await
-            .map_err(|e| ToolError::ExecutionFailed(format!("{} failed: {e}", tool.name())))?
+        let out = tokio::task::spawn_blocking(move || run(tool, &ctx, depth, &params)).await;
+        out.map_err(|e| ToolError::ExecutionFailed(format!("{} failed: {e}", tool.name())))?
     }
 
     fn schema(&self) -> ToolSchema {
@@ -914,19 +913,20 @@ fn run_is_live(jobs_dir: &Path, run: &str) -> bool {
 }
 
 fn task_json(board: &KanbanBoard, task: &KanbanTask) -> Value {
-    let mut value = serde_json::to_value(task).unwrap_or(Value::Null);
-    if let Some(map) = value.as_object_mut() {
-        map.insert("board".to_string(), json!(board.id));
-        let open: Vec<Value> = unsatisfied_parents(board, task)
-            .into_iter()
-            .map(|(id, lane)| json!({"id": id, "status": lane.as_str()}))
-            .collect();
-        map.insert("unsatisfied_parents".to_string(), json!(open));
-        map.insert(
-            "worker_context".to_string(),
-            json!(build_worker_context(task)),
-        );
-    }
+    let mut value = serde_json::to_value(task).expect("KanbanTask serializes to JSON");
+    let map = value
+        .as_object_mut()
+        .expect("KanbanTask serializes to object");
+    map.insert("board".to_string(), json!(board.id));
+    let open: Vec<Value> = unsatisfied_parents(board, task)
+        .into_iter()
+        .map(|(id, lane)| json!({"id": id, "status": lane.as_str()}))
+        .collect();
+    map.insert("unsatisfied_parents".to_string(), json!(open));
+    map.insert(
+        "worker_context".to_string(),
+        json!(build_worker_context(task)),
+    );
     value
 }
 

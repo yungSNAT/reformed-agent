@@ -36,13 +36,15 @@ pub(crate) fn lock_store() -> Result<KanbanStoreLock, AgentError> {
     KanbanStoreLock::open(kanban_store_path())
 }
 
+fn io_err(op: &str, path: &Path, error: std::io::Error) -> AgentError {
+    AgentError::Io(format!("{op} {} failed: {error}", path.display()))
+}
+
 impl KanbanStoreLock {
     pub(super) fn open(path: PathBuf) -> Result<Self, AgentError> {
         let lock_path = path.with_extension("lock");
         if let Some(parent) = lock_path.parent() {
-            std::fs::create_dir_all(parent).map_err(|error| {
-                AgentError::Io(format!("create {} failed: {error}", parent.display()))
-            })?;
+            std::fs::create_dir_all(parent).map_err(|e| io_err("create", parent, e))?;
         }
         let file = OpenOptions::new()
             .read(true)
@@ -50,12 +52,8 @@ impl KanbanStoreLock {
             .create(true)
             .truncate(false)
             .open(&lock_path)
-            .map_err(|error| {
-                AgentError::Io(format!("open {} failed: {error}", lock_path.display()))
-            })?;
-        file.lock().map_err(|error| {
-            AgentError::Io(format!("lock {} failed: {error}", lock_path.display()))
-        })?;
+            .map_err(|e| io_err("open", &lock_path, e))?;
+        file.lock().map_err(|e| io_err("lock", &lock_path, e))?;
         Ok(Self { path, file })
     }
 
@@ -190,5 +188,30 @@ mod tests {
             .expect("commit must unlock before the duplicate closes");
         contender.unlock().unwrap();
         drop(duplicate);
+    }
+
+    #[test]
+    fn lock_open_and_backup_cover_edge_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        // OpenOptions::open fails when lock_path is a directory.
+        let blocked = dir.path().join("store.json");
+        std::fs::create_dir(blocked.with_extension("lock")).unwrap();
+        assert!(KanbanStoreLock::open(blocked).is_err());
+
+        // Path with no parent fails open cleanly.
+        assert!(KanbanStoreLock::open(PathBuf::from("")).is_err());
+
+        // Backup on a corrupt file twice in the same second exercises idx > 0 & continue.
+        let corrupt = dir.path().join("corrupt.json");
+        std::fs::write(&corrupt, b"{").unwrap();
+        let first = backup_corrupt_store(&corrupt);
+        let second = backup_corrupt_store(&corrupt);
+        assert!(first.is_some() && second.is_some());
+        assert_ne!(first, second);
+
+        // Backup on a directory cannot copy, exhausting all 100 attempts and returning None.
+        let sub = dir.path().join("adir");
+        std::fs::create_dir(&sub).unwrap();
+        assert!(backup_corrupt_store(&sub).is_none());
     }
 }

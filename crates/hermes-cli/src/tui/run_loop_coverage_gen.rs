@@ -18,18 +18,18 @@ fn tui_event_preserves_mouse_kind_position_and_modifiers() {
         modifiers: KeyModifiers::SHIFT,
     };
 
-    let Some(TerminalEvent::Mouse(actual)) = tui_event(CrosstermEvent::Mouse(mouse)) else {
-        panic!("expected a TUI mouse event");
-    };
-    assert_eq!(actual, mouse);
+    assert!(matches!(
+        tui_event(CrosstermEvent::Mouse(mouse)),
+        Some(TerminalEvent::Mouse(actual)) if actual == mouse
+    ));
 }
 
 #[test]
 fn tui_event_preserves_multiline_paste_verbatim() {
     let text = "  first line\r\ncafé\n";
 
-    let Some(TerminalEvent::Paste(actual)) = tui_event(CrosstermEvent::Paste(text.to_owned())) else {
-        panic!("expected a TUI paste event");
-    };
-    assert_eq!(actual, text);
+    assert!(matches!(
+        tui_event(CrosstermEvent::Paste(text.to_owned())),
+        Some(TerminalEvent::Paste(ref actual)) if actual == text
+    ));
 }

@@ -58,25 +58,13 @@ pub fn add_attachment_to_task(
         .and_then(|name| name.to_str())
         .ok_or_else(|| AgentError::Config("attachment filename is required".to_string()))?;
     let safe_name = sanitize_filename(raw_name);
-    if safe_name.is_empty() {
-        return Err(AgentError::Config(
-            "attachment filename is required".to_string(),
-        ));
-    }
 
     let task_id = board.tasks[task_idx].id.clone();
     let dest_dir = task_attachments_dir(board, &task_id);
     std::fs::create_dir_all(&dest_dir)
         .map_err(|e| AgentError::Io(format!("create {} failed: {}", dest_dir.display(), e)))?;
     let dest = unique_attachment_path(&dest_dir, &safe_name);
-    std::fs::copy(&source, &dest).map_err(|e| {
-        AgentError::Io(format!(
-            "copy attachment {} -> {} failed: {}",
-            source.display(),
-            dest.display(),
-            e
-        ))
-    })?;
+    copy_attachment(&source, &dest)?;
     let stored_path = dest.canonicalize().unwrap_or(dest);
     let stored_name = stored_path
         .file_name()
@@ -130,6 +118,17 @@ pub fn remove_attachment_from_task(
     Ok(Some(attachment))
 }
 
+fn copy_attachment(source: &Path, dest: &Path) -> Result<u64, AgentError> {
+    std::fs::copy(source, dest).map_err(|e| {
+        AgentError::Io(format!(
+            "copy attachment {} -> {} failed: {}",
+            source.display(),
+            dest.display(),
+            e
+        ))
+    })
+}
+
 fn expand_tilde_path(raw: &str) -> PathBuf {
     if raw == "~" {
         return std::env::var_os("HOME")
@@ -175,6 +174,10 @@ fn sanitize_filename(raw: &str) -> String {
 }
 
 fn unique_attachment_path(dir: &Path, filename: &str) -> PathBuf {
+    unique_attachment_path_with_limit(dir, filename, 10_000)
+}
+
+fn unique_attachment_path_with_limit(dir: &Path, filename: &str, max_attempts: usize) -> PathBuf {
     let base = Path::new(filename);
     let stem = base
         .file_stem()
@@ -185,7 +188,7 @@ fn unique_attachment_path(dir: &Path, filename: &str) -> PathBuf {
     if !first.exists() {
         return first;
     }
-    for idx in 1..10_000 {
+    for idx in 1..max_attempts {
         let candidate_name = if ext.is_empty() {
             format!("{stem}-{idx}")
         } else {
@@ -259,5 +262,75 @@ mod tests {
             unique_attachment_path(dir.path(), "notes"),
             dir.path().join("notes-2")
         );
+        let fallback = super::unique_attachment_path_with_limit(dir.path(), "notes", 1);
+        assert!(fallback
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("notes-")));
+    }
+
+    #[test]
+    fn attachment_helpers_cover_fallbacks_and_missing_task() {
+        assert_eq!(super::sanitize_path_segment("...___..."), "item");
+        let missing_dir = tempfile::tempdir().unwrap();
+        assert!(super::copy_attachment(
+            &missing_dir.path().join("nope"),
+            &missing_dir.path().join("dest")
+        )
+        .is_err());
+
+        let mut board = crate::kanban::KanbanStore::default().boards.remove(0);
+        assert!(
+            super::remove_attachment_from_task(&mut board, "missing-task", "A-0001")
+                .unwrap()
+                .is_none()
+        );
+
+        let mut task = crate::kanban::add_task(
+            &mut board,
+            crate::kanban::NewKanbanTaskInput {
+                title: "t".to_string(),
+                lane: crate::kanban::KanbanLane::Todo,
+                priority: 3,
+                assignee: None,
+                tenant: None,
+                description: None,
+                depends_on: vec![],
+                goal_mode: false,
+                goal_max_turns: None,
+            },
+        );
+        task.attachments.push(crate::kanban::KanbanAttachment {
+            id: "A-notnum".to_string(),
+            filename: "f.txt".to_string(),
+            stored_path: "/tmp/f.txt".to_string(),
+            content_type: None,
+            size: 1,
+            uploaded_by: None,
+            created_at: String::new(),
+        });
+        assert_eq!(super::next_attachment_id(&task), "A-0001");
+    }
+
+    #[test]
+    fn attachments_root_honors_env_override_with_tilde() {
+        const CHILD: &str = "HERMES_TEST_KANBAN_ATTACHMENTS_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            let board = crate::kanban::KanbanStore::default().boards.remove(0);
+            let root = super::attachments_root(&board);
+            assert!(root.ends_with("custom-att"));
+            return;
+        }
+        let sandbox = tempfile::tempdir().unwrap();
+        let (_, module) = module_path!().split_once("::").unwrap();
+        let test = format!("{module}::attachments_root_honors_env_override_with_tilde");
+        let out = std::process::Command::new(std::env::current_exe().unwrap()) // nosemgrep: rust.lang.security.current-exe.current-exe
+            .args(["--exact", &test])
+            .env(CHILD, "1")
+            .env("HOME", sandbox.path())
+            .env(super::KANBAN_ATTACHMENTS_ENV, "~/custom-att")
+            .output()
+            .unwrap();
+        assert!(out.status.success());
     }
 }
