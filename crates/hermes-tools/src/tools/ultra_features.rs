@@ -3457,14 +3457,24 @@ mod tests {
         assert!(find_recovered_anchor("abc", "").is_none());
 
         // github_resource_at with GITHUB_TOKEN against local loopback server (740-742).
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let listener = rt
+            .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+            .unwrap();
         let addr = listener.local_addr().unwrap();
-        let srv = std::thread::spawn(move || {
-            use std::io::{Read, Write};
-            if let Ok((mut stream, _)) = listener.accept() {
+        let mut srv = rt.spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            if let Ok(Ok((mut stream, _))) =
+                tokio::time::timeout(std::time::Duration::from_secs(5), listener.accept()).await
+            {
                 let mut buf = [0u8; 1024];
-                let _ = stream.read(&mut buf);
-                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}");
+                let _ =
+                    tokio::time::timeout(std::time::Duration::from_secs(5), stream.read(&mut buf))
+                        .await;
+                let _ = tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}"),
+                )
+                .await;
             }
         });
         let gh_res =
@@ -3475,7 +3485,11 @@ mod tests {
                     "o/r/1",
                 ))
             });
-        let _ = srv.join();
+        let _ = rt.block_on(tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            &mut srv,
+        ));
+        srv.abort();
         assert_eq!(gh_res.unwrap(), "{}");
 
         // parse_github_spec single-number form (769-771).

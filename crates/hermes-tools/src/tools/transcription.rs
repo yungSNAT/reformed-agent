@@ -206,16 +206,15 @@ pub(crate) fn resolve_transcription_endpoint(
     requested_provider: Option<&str>,
     requested_model: Option<&str>,
     requested_response_format: Option<&str>,
-) -> Option<TranscriptionEndpoint> {
+) -> Result<Option<TranscriptionEndpoint>, ToolError> {
     let raw_provider = requested_provider
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
         .or_else(requested_provider_from_env);
-    let provider = match raw_provider.as_deref() {
-        Some(provider) => Some(normalize_provider_name(provider)?),
-        None => None,
-    };
+    let provider = raw_provider
+        .as_deref()
+        .map(|provider| normalize_provider_name(provider).unwrap_or(provider));
 
     if provider.is_none() || provider == Some("openai") {
         if let Some(cfg) = managed {
@@ -228,7 +227,7 @@ pub(crate) fn resolve_transcription_endpoint(
                 .unwrap_or_else(|| {
                     transcription_response_format_for_provider_model("openai", &model).to_string()
                 });
-            return Some(TranscriptionEndpoint {
+            return Ok(Some(TranscriptionEndpoint {
                 endpoint: format!("{base}/audio/transcriptions"),
                 bearer: cfg.nous_user_token.clone(),
                 transport: "managed",
@@ -236,7 +235,7 @@ pub(crate) fn resolve_transcription_endpoint(
                 model,
                 response_format,
                 send_response_format: true,
-            });
+            }));
         }
     }
 
@@ -256,7 +255,7 @@ pub(crate) fn resolve_transcription_endpoint(
         "openai" => {
             let key = resolve_openai_audio_api_key();
             if key.is_empty() {
-                return None;
+                return Ok(None);
             }
             let model = normalize_stt_model("openai", requested_model);
             let response_format = requested_response_format
@@ -270,7 +269,7 @@ pub(crate) fn resolve_transcription_endpoint(
                 &["STT_OPENAI_BASE_URL", "OPENAI_BASE_URL"],
                 "https://api.openai.com/v1",
             );
-            Some(TranscriptionEndpoint {
+            Ok(Some(TranscriptionEndpoint {
                 endpoint: endpoint_from_base(base),
                 bearer: key,
                 transport: "direct",
@@ -278,10 +277,9 @@ pub(crate) fn resolve_transcription_endpoint(
                 model,
                 response_format,
                 send_response_format: true,
-            })
+            }))
         }
-        "groq" => {
-            let key = env_trimmed("GROQ_API_KEY")?;
+        "groq" => Ok(env_trimmed("GROQ_API_KEY").map(|key| {
             let model = normalize_stt_model("groq", requested_model);
             let response_format = requested_response_format
                 .map(str::trim)
@@ -294,7 +292,7 @@ pub(crate) fn resolve_transcription_endpoint(
                 &["STT_GROQ_BASE_URL", "GROQ_BASE_URL"],
                 "https://api.groq.com/openai/v1",
             );
-            Some(TranscriptionEndpoint {
+            TranscriptionEndpoint {
                 endpoint: endpoint_from_base(base),
                 bearer: key,
                 transport: "direct",
@@ -302,10 +300,9 @@ pub(crate) fn resolve_transcription_endpoint(
                 model,
                 response_format,
                 send_response_format: true,
-            })
-        }
-        _ => {
-            let key = env_trimmed("MISTRAL_API_KEY")?;
+            }
+        })),
+        "mistral" => Ok(env_trimmed("MISTRAL_API_KEY").map(|key| {
             let model = normalize_stt_model("mistral", requested_model);
             let response_format = requested_response_format
                 .map(str::trim)
@@ -318,7 +315,7 @@ pub(crate) fn resolve_transcription_endpoint(
                 &["STT_MISTRAL_BASE_URL", "MISTRAL_BASE_URL"],
                 "https://api.mistral.ai/v1",
             );
-            Some(TranscriptionEndpoint {
+            TranscriptionEndpoint {
                 endpoint: endpoint_from_base(base),
                 bearer: key,
                 transport: "direct",
@@ -326,8 +323,11 @@ pub(crate) fn resolve_transcription_endpoint(
                 model,
                 response_format,
                 send_response_format: false,
-            })
-        }
+            }
+        })),
+        other => Err(ToolError::InvalidParams(format!(
+            "Unsupported transcription provider '{other}'. Supported providers: openai, groq, mistral."
+        ))),
     }
 }
 
@@ -360,7 +360,7 @@ impl ToolHandler for TranscriptionHandler {
 
         let managed = resolve_managed_tool_gateway("openai-audio", ResolveOptions::default());
         let request =
-            resolve_transcription_endpoint(managed.as_ref(), provider, model, response_format)
+            resolve_transcription_endpoint(managed.as_ref(), provider, model, response_format)?
                 .ok_or_else(|| {
                     ToolError::ExecutionFailed(
                         "Transcription requires a configured STT provider: \
@@ -637,7 +637,9 @@ mod tests {
             nous_user_token: "nous-tok".into(),
             managed_mode: true,
         };
-        let resolved = resolve_transcription_endpoint(Some(&cfg), None, None, None).unwrap();
+        let resolved = resolve_transcription_endpoint(Some(&cfg), None, None, None)
+            .unwrap()
+            .unwrap();
         assert_eq!(
             resolved.endpoint,
             "https://oa.gw.example.com/audio/transcriptions"
@@ -653,7 +655,9 @@ mod tests {
         let _g = EnvScope::new();
         std::env::set_var("VOICE_TOOLS_OPENAI_KEY", "voice-key");
         std::env::set_var("OPENAI_API_KEY", "main-key");
-        let resolved = resolve_transcription_endpoint(None, Some("openai"), None, None).unwrap();
+        let resolved = resolve_transcription_endpoint(None, Some("openai"), None, None)
+            .unwrap()
+            .unwrap();
         assert_eq!(
             resolved.endpoint,
             "https://api.openai.com/v1/audio/transcriptions"
@@ -667,7 +671,9 @@ mod tests {
     fn resolve_endpoint_falls_back_to_main_key() {
         let _g = EnvScope::new();
         std::env::set_var("OPENAI_API_KEY", "main-key");
-        let resolved = resolve_transcription_endpoint(None, None, None, None).unwrap();
+        let resolved = resolve_transcription_endpoint(None, None, None, None)
+            .unwrap()
+            .unwrap();
         assert_eq!(resolved.bearer, "main-key");
         assert_eq!(resolved.provider, "openai");
         assert_eq!(resolved.transport, "direct");
@@ -677,8 +683,9 @@ mod tests {
     fn resolve_endpoint_supports_explicit_groq_provider() {
         let _g = EnvScope::new();
         std::env::set_var("GROQ_API_KEY", "groq-key");
-        let resolved =
-            resolve_transcription_endpoint(None, Some("groq"), Some("whisper-1"), None).unwrap();
+        let resolved = resolve_transcription_endpoint(None, Some("groq"), Some("whisper-1"), None)
+            .unwrap()
+            .unwrap();
         assert_eq!(
             resolved.endpoint,
             "https://api.groq.com/openai/v1/audio/transcriptions"
@@ -695,7 +702,9 @@ mod tests {
         let _g = EnvScope::new();
         std::env::set_var("MISTRAL_API_KEY", "mistral-key");
         let resolved =
-            resolve_transcription_endpoint(None, Some("voxtral"), Some("whisper-1"), None).unwrap();
+            resolve_transcription_endpoint(None, Some("voxtral"), Some("whisper-1"), None)
+                .unwrap()
+                .unwrap();
         assert_eq!(
             resolved.endpoint,
             "https://api.mistral.ai/v1/audio/transcriptions"
@@ -705,13 +714,19 @@ mod tests {
         assert_eq!(resolved.model, "voxtral-mini-latest");
         assert_eq!(resolved.response_format, "json");
         assert!(!resolved.send_response_format);
+        let explicit = resolve_transcription_endpoint(None, Some("mistral"), None, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(explicit.provider, "mistral");
     }
 
     #[test]
     fn resolve_endpoint_auto_falls_back_to_groq_when_openai_unconfigured() {
         let _g = EnvScope::new();
         std::env::set_var("GROQ_API_KEY", "groq-key");
-        let resolved = resolve_transcription_endpoint(None, None, None, None).unwrap();
+        let resolved = resolve_transcription_endpoint(None, None, None, None)
+            .unwrap()
+            .unwrap();
         assert_eq!(resolved.provider, "groq");
         assert_eq!(resolved.bearer, "groq-key");
     }
@@ -720,13 +735,21 @@ mod tests {
     fn resolve_endpoint_rejects_unknown_provider_instead_of_falling_back() {
         let _g = EnvScope::new();
         std::env::set_var("VOICE_TOOLS_OPENAI_KEY", "voice-key");
-        assert!(resolve_transcription_endpoint(None, Some("bogus"), None, None).is_none());
+        std::env::set_var("MISTRAL_API_KEY", "mistral-key");
+        let err = resolve_transcription_endpoint(None, Some("bogus"), None, None).unwrap_err();
+        assert!(matches!(err, ToolError::InvalidParams(_)));
+        assert!(err
+            .to_string()
+            .contains("Unsupported transcription provider"));
+        assert!(err.to_string().contains("bogus"));
     }
 
     #[test]
     fn resolve_endpoint_returns_none_when_unconfigured() {
         let _g = EnvScope::new();
-        assert!(resolve_transcription_endpoint(None, None, None, None).is_none());
+        assert!(resolve_transcription_endpoint(None, None, None, None)
+            .unwrap()
+            .is_none());
     }
 
     #[tokio::test]
@@ -786,11 +809,26 @@ mod tests {
         let scope = EnvScope::new();
         assert_eq!(normalize_stt_model("mistral", None), "voxtral-mini-latest");
         std::env::set_var("MISTRAL_API_KEY", "m-key");
-        let ep = resolve_transcription_endpoint(None, None, None, None).unwrap();
+        let ep = resolve_transcription_endpoint(None, None, None, None)
+            .unwrap()
+            .unwrap();
         assert_eq!(ep.provider, "mistral");
 
-        // Missing audio file with optional params exercised.
+        // Unsupported provider rejected even when MISTRAL_API_KEY is configured.
         let h = TranscriptionHandler;
+        let err = h
+            .execute(json!({
+                "audio_path": scope._tmp.path().join("missing.wav").to_string_lossy(),
+                "provider": "bogus"
+            }))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ToolError::InvalidParams(_)));
+        assert!(err
+            .to_string()
+            .contains("Unsupported transcription provider"));
+
+        // Missing audio file with optional params exercised.
         let err = h
             .execute(json!({
                 "audio_path": scope._tmp.path().join("missing.wav").to_string_lossy(),
@@ -824,14 +862,22 @@ mod tests {
         assert!(err.to_string().contains("Transcription API"));
 
         // Body read error: server advertises Content-Length: 100 and closes early.
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let server = std::thread::spawn(move || {
-            use std::io::{Read, Write};
-            if let Ok((mut stream, _)) = listener.accept() {
+        let mut server = tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            if let Ok(Ok((mut stream, _))) =
+                tokio::time::timeout(std::time::Duration::from_secs(5), listener.accept()).await
+            {
                 let mut buf = [0u8; 1024];
-                let _ = stream.read(&mut buf);
-                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nhi");
+                let _ =
+                    tokio::time::timeout(std::time::Duration::from_secs(5), stream.read(&mut buf))
+                        .await;
+                let _ = tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nhi"),
+                )
+                .await;
             }
         });
         std::env::set_var("STT_OPENAI_BASE_URL", format!("http://{addr}/v1"));
@@ -842,7 +888,8 @@ mod tests {
             }))
             .await
             .unwrap_err();
-        let _ = server.join();
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), &mut server).await;
+        server.abort();
         assert!(err.to_string().contains("Transcription read body"));
 
         // Exercise EnvScope::drop restoring a previously set var.
