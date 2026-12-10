@@ -140,6 +140,22 @@ fn auth_verify_source(env_present: bool, store_present: bool, auth_state_present
         .to_string()
 }
 
+fn nous_verify_outcome(source: &str) -> AuthVerifyOutcome {
+    if source == "portal" {
+        AuthVerifyOutcome::ValidRefreshed
+    } else {
+        AuthVerifyOutcome::Valid
+    }
+}
+
+fn qwen_verify_outcome(expires_at_ms: Option<i64>) -> AuthVerifyOutcome {
+    if expires_at_ms.is_some() {
+        AuthVerifyOutcome::ValidRefreshed
+    } else {
+        AuthVerifyOutcome::Valid
+    }
+}
+
 fn oauth_refresh_config_for_provider(provider: &str) -> Option<(String, String)> {
     let env_non_empty = |name: &str| {
         std::env::var(name)
@@ -482,7 +498,7 @@ async fn verify_single_oauth_provider(
                         expires_at,
                     })
                     .await?;
-                result.outcome = AuthVerifyOutcome::Valid;
+                result.outcome = nous_verify_outcome(&source);
                 result.source = source;
                 result.expires_at = expires_at.map(hermes_core::time::rfc3339);
                 result.credential_present = true;
@@ -566,7 +582,7 @@ async fn verify_single_oauth_provider(
                         expires_at: parse_unix_millis_utc(creds.expires_at_ms),
                     })
                     .await?;
-                result.outcome = AuthVerifyOutcome::ValidRefreshed;
+                result.outcome = qwen_verify_outcome(creds.expires_at_ms);
                 result.source = creds.source;
                 result.expires_at = creds
                     .expires_at_ms
@@ -851,6 +867,18 @@ mod coverage_close_auth_commands {
 
         assert!(live_probe_transport_error(true).contains("timed out"));
         assert!(live_probe_transport_error(false).contains("could not reach"));
+
+        assert_eq!(
+            nous_verify_outcome("portal"),
+            AuthVerifyOutcome::ValidRefreshed
+        );
+        assert_eq!(nous_verify_outcome("invoke_jwt"), AuthVerifyOutcome::Valid);
+
+        assert_eq!(
+            qwen_verify_outcome(Some(1_700_000_000_000)),
+            AuthVerifyOutcome::ValidRefreshed
+        );
+        assert_eq!(qwen_verify_outcome(None), AuthVerifyOutcome::Valid);
     }
 
     #[tokio::test]
