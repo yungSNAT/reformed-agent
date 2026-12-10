@@ -77,25 +77,82 @@ pub struct ProviderHandoffInput<'a> {
 
 /// Verified handoff output preserving session authority, spend state and validated endpoint.
 ///
-/// Integration contract: callers MUST execute retry consumption, boundary
-/// validation and handoff commitment under the exclusive `&mut SessionInvariants`
-/// session lock via [`Self::apply_to_session`] so no concurrent tool call,
-/// generation advance or spend increase can race between validation and commit.
+/// Fields are private so callers cannot tamper with validated destination endpoints,
+/// consent flags, trigger type or session invariants after preparation. Callers MUST
+/// commit via [`Self::apply_to_session`] under the exclusive `&mut SessionInvariants` borrow.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PreparedProviderHandoff {
-    pub plan: HandoffPlan,
-    pub authority: ExecutionAuthority,
-    pub spent_usd: f64,
-    pub max_spend_usd: Option<f64>,
-    pub session_generation: u64,
-    pub target_provider: String,
-    pub target_model: String,
-    /// Validated destination endpoint bound to this handoff (execution must use this endpoint).
-    pub target_base_url: Option<String>,
-    pub cross_provider: bool,
+    plan: HandoffPlan,
+    trigger: HandoffTrigger,
+    session_id: String,
+    source_provider: String,
+    source_base_url: Option<String>,
+    authority: ExecutionAuthority,
+    spent_usd: f64,
+    max_spend_usd: Option<f64>,
+    session_generation: u64,
+    target_provider: String,
+    target_model: String,
+    target_base_url: Option<String>,
+    cross_provider: bool,
 }
 
 impl PreparedProviderHandoff {
+    #[must_use]
+    pub fn plan(&self) -> &HandoffPlan {
+        &self.plan
+    }
+
+    #[must_use]
+    pub fn trigger(&self) -> HandoffTrigger {
+        self.trigger
+    }
+
+    #[must_use]
+    pub fn session_id(&self) -> &str {
+        &self.session_id
+    }
+
+    #[must_use]
+    pub fn authority(&self) -> &ExecutionAuthority {
+        &self.authority
+    }
+
+    #[must_use]
+    pub fn spent_usd(&self) -> f64 {
+        self.spent_usd
+    }
+
+    #[must_use]
+    pub fn max_spend_usd(&self) -> Option<f64> {
+        self.max_spend_usd
+    }
+
+    #[must_use]
+    pub fn session_generation(&self) -> u64 {
+        self.session_generation
+    }
+
+    #[must_use]
+    pub fn target_provider(&self) -> &str {
+        &self.target_provider
+    }
+
+    #[must_use]
+    pub fn target_model(&self) -> &str {
+        &self.target_model
+    }
+
+    #[must_use]
+    pub fn target_base_url(&self) -> Option<&str> {
+        self.target_base_url.as_deref()
+    }
+
+    #[must_use]
+    pub fn cross_provider(&self) -> bool {
+        self.cross_provider
+    }
+
     /// Revalidates that session generation, active tool calls and spend have not
     /// drifted between handoff preparation and execution.
     pub fn validate_execution_boundary(
@@ -128,31 +185,69 @@ impl PreparedProviderHandoff {
         Ok(())
     }
 
-    /// Atomically validates the live session boundary, consumes an exhaustion
-    /// retry slot (if provided), and commits the new provider/endpoint and
-    /// incremented session generation under the exclusive `&mut` session borrow.
+    /// Atomically validates full session identity, source recipient, authority,
+    /// spending limit, execution boundary, generation overflow and trigger-bound
+    /// exhaustion retry allowance, then commits under the exclusive `&mut` borrow.
     /// Guarantees zero partial mutation on any validation or retry-cap failure.
     pub fn apply_to_session(
         &self,
         session: &mut SessionInvariants,
         exhaustion_retries: Option<&mut u8>,
     ) -> Result<(), HandoffSwitchError> {
+        if session.session_id != self.session_id {
+            return Err(HandoffSwitchError::ExecutionBoundaryChanged {
+                reason: "session identity mismatch".into(),
+            });
+        }
+        let live_src_provider = normalize_runtime_provider_name(&session.source_provider);
+        let live_src_url = normalize_endpoint(session.source_base_url.as_deref())?;
+        if live_src_provider != self.source_provider || live_src_url != self.source_base_url {
+            return Err(HandoffSwitchError::ExecutionBoundaryChanged {
+                reason: "session source recipient changed before commit".into(),
+            });
+        }
+        if session.authority != self.authority || session.max_spend_usd != self.max_spend_usd {
+            return Err(HandoffSwitchError::ExecutionBoundaryChanged {
+                reason: "session authority or spending limit changed before commit".into(),
+            });
+        }
         self.validate_execution_boundary(
             session.session_generation,
             session.active_tool_calls,
             session.spent_usd,
         )?;
-        if let Some(retries) = exhaustion_retries {
-            if *retries >= MAX_CONTEXT_EXHAUSTION_RETRIES {
-                return Err(HandoffSwitchError::ExhaustionRetryLimitReached {
-                    prior_attempts: *retries,
+        let next_generation = session.session_generation.checked_add(1).ok_or_else(|| {
+            HandoffSwitchError::ExecutionBoundaryChanged {
+                reason: "session generation overflow".into(),
+            }
+        })?;
+        match (self.trigger, exhaustion_retries) {
+            (HandoffTrigger::ContextExhaustion { .. }, None) => {
+                return Err(HandoffSwitchError::ExecutionBoundaryChanged {
+                    reason: "context-exhaustion handoff requires authoritative retry counter"
+                        .into(),
                 });
             }
-            *retries += 1;
+            (HandoffTrigger::ContextExhaustion { .. }, Some(retries)) => {
+                if *retries >= MAX_CONTEXT_EXHAUSTION_RETRIES {
+                    return Err(HandoffSwitchError::ExhaustionRetryLimitReached {
+                        prior_attempts: *retries,
+                    });
+                }
+                *retries += 1;
+            }
+            (HandoffTrigger::ProviderOrModelSwitch { .. }, Some(retries)) => {
+                if *retries >= MAX_CONTEXT_EXHAUSTION_RETRIES {
+                    return Err(HandoffSwitchError::ExhaustionRetryLimitReached {
+                        prior_attempts: *retries,
+                    });
+                }
+            }
+            (HandoffTrigger::ProviderOrModelSwitch { .. }, None) => {}
         }
         session.source_provider = self.target_provider.clone();
         session.source_base_url = self.target_base_url.clone();
-        session.session_generation = session.session_generation.saturating_add(1);
+        session.session_generation = next_generation;
         Ok(())
     }
 }
@@ -224,9 +319,9 @@ impl From<HandoffError> for HandoffSwitchError {
     }
 }
 
-/// Normalizes only case-insensitive URL scheme and host components, preserving
-/// case-sensitive path, query and trailing-slash semantics verbatim, and rejects
-/// URLs embedding userinfo (`@` in authority).
+/// Parses and normalizes an endpoint URL using structured WHATWG URL parsing,
+/// requiring `http`/`https` with a valid host and rejecting any embedded userinfo
+/// or malformed authority (such as `https:///user@host/v1`).
 fn normalize_endpoint(url: Option<&str>) -> Result<Option<String>, HandoffSwitchError> {
     let Some(raw) = url else {
         return Ok(None);
@@ -235,21 +330,36 @@ fn normalize_endpoint(url: Option<&str>) -> Result<Option<String>, HandoffSwitch
     if trimmed.is_empty() {
         return Ok(None);
     }
-    if let Some(scheme_pos) = trimmed.find("://") {
-        let scheme = trimmed[..scheme_pos].to_ascii_lowercase();
-        let after = &trimmed[scheme_pos + 3..];
-        let split_at = after.find(['/', '?', '#']).unwrap_or(after.len());
-        let authority = &after[..split_at];
-        if authority.contains('@') {
-            return Err(HandoffSwitchError::CloudEscalationBlocked {
-                reason: "endpoint URL must not contain userinfo".into(),
-            });
-        }
-        let host = authority.to_ascii_lowercase();
-        let rest = &after[split_at..];
-        return Ok(Some(format!("{scheme}://{host}{rest}")));
+    let parsed =
+        url::Url::parse(trimmed).map_err(|_| HandoffSwitchError::CloudEscalationBlocked {
+            reason: "endpoint URL is malformed".into(),
+        })?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(HandoffSwitchError::CloudEscalationBlocked {
+            reason: "endpoint URL must use http or https scheme".into(),
+        });
     }
-    Ok(Some(trimmed.to_owned()))
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(HandoffSwitchError::CloudEscalationBlocked {
+            reason: "endpoint URL must not contain userinfo".into(),
+        });
+    }
+    if parsed.host_str().is_none() || parsed.cannot_be_a_base() {
+        return Err(HandoffSwitchError::CloudEscalationBlocked {
+            reason: "endpoint URL must have a valid host authority".into(),
+        });
+    }
+    // Reject extra slashes after scheme (`https:///...`) that WHATWG parsers collapse into an authority.
+    let scheme_prefix = format!("{}://", parsed.scheme());
+    if trimmed.len() <= scheme_prefix.len()
+        || !trimmed[..scheme_prefix.len()].eq_ignore_ascii_case(&scheme_prefix)
+        || trimmed[scheme_prefix.len()..].starts_with('/')
+    {
+        return Err(HandoffSwitchError::CloudEscalationBlocked {
+            reason: "endpoint URL has non-canonical authority prefix".into(),
+        });
+    }
+    Ok(Some(parsed.as_str().to_owned()))
 }
 
 fn recipient_label(provider: &str, endpoint: Option<&str>) -> String {
@@ -351,6 +461,10 @@ pub fn prepare_provider_handoff(
 
     Ok(PreparedProviderHandoff {
         plan,
+        trigger: input.trigger,
+        session_id: input.session.session_id.clone(),
+        source_provider: src_norm,
+        source_base_url: src_endpoint,
         authority: input.session.authority.clone(),
         spent_usd: input.session.spent_usd,
         max_spend_usd: input.session.max_spend_usd,

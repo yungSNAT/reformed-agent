@@ -240,17 +240,25 @@ fn preserves_authority_endpoint_prompt_budget_and_execution_boundary() {
     })
     .expect("consented switch succeeds");
 
-    assert!(out.cross_provider);
-    assert_eq!(out.target_provider, "openai");
+    assert!(out.cross_provider());
+    assert_eq!(out.target_provider(), "openai");
+    assert_eq!(out.target_model(), "test-model");
+    assert_eq!(out.session_id(), "sess-1");
     assert_eq!(
-        out.target_base_url.as_deref(),
+        out.trigger(),
+        HandoffTrigger::ProviderOrModelSwitch {
+            explicit_cross_provider_consent: true
+        }
+    );
+    assert_eq!(
+        out.target_base_url(),
         Some("https://api.example.test/TenantA/")
     );
-    assert_eq!(out.authority, sess.authority);
-    assert_eq!(out.spent_usd, 1.25);
-    assert_eq!(out.max_spend_usd, Some(5.0));
-    assert_eq!(out.session_generation, 3);
-    assert!(!out.plan.selected_messages.is_empty());
+    assert_eq!(out.authority(), &sess.authority);
+    assert_eq!(out.spent_usd(), 1.25);
+    assert_eq!(out.max_spend_usd(), Some(5.0));
+    assert_eq!(out.session_generation(), 3);
+    assert!(!out.plan().selected_messages.is_empty());
 
     // Same-provider exhaustion recovery on attempt 0 succeeds.
     let same = prepare_provider_handoff(&ProviderHandoffInput {
@@ -266,40 +274,115 @@ fn preserves_authority_endpoint_prompt_budget_and_execution_boundary() {
         history: &hist,
     })
     .expect("same-provider exhaustion succeeds");
-    assert!(!same.cross_provider);
+    assert!(!same.cross_provider());
 
-    // Atomic apply_to_session validates live session, consumes retry slot and commits under &mut borrow.
+    // ContextExhaustion cannot bypass retry enforcement by passing None.
+    let mut bypass_sess = base_session();
+    let bypass_before = bypass_sess.clone();
+    assert!(matches!(
+        same.apply_to_session(&mut bypass_sess, None),
+        Err(HandoffSwitchError::ExecutionBoundaryChanged { .. })
+    ));
+    assert_eq!(bypass_sess, bypass_before);
+
+    // ContextExhaustion consumes retry slot and advances generation atomically.
+    let mut exh_sess = base_session();
+    let mut exh_retries = 0u8;
+    same.apply_to_session(&mut exh_sess, Some(&mut exh_retries))
+        .expect("exhaustion apply succeeds");
+    assert_eq!(exh_retries, 1);
+    assert_eq!(exh_sess.session_generation, 4);
+
+    // Exhausted retry slot fails with zero partial mutation.
+    let mut exhausted_sess = base_session();
+    let exhausted_before = exhausted_sess.clone();
+    let mut max_retries = 1u8;
+    assert_eq!(
+        same.apply_to_session(&mut exhausted_sess, Some(&mut max_retries)),
+        Err(HandoffSwitchError::ExhaustionRetryLimitReached { prior_attempts: 1 })
+    );
+    assert_eq!(exhausted_sess, exhausted_before);
+    assert_eq!(max_retries, 1);
+
+    // ProviderOrModelSwitch commits cleanly without touching exhaustion retry counter.
     let mut live_sess = base_session();
-    let mut retries = 0u8;
-    out.apply_to_session(&mut live_sess, Some(&mut retries))
-        .expect("apply succeeds");
-    assert_eq!(retries, 1);
+    out.apply_to_session(&mut live_sess, None)
+        .expect("switch apply succeeds");
     assert_eq!(live_sess.source_provider, "openai");
     assert_eq!(
         live_sess.source_base_url.as_deref(),
         Some("https://api.example.test/TenantA/")
     );
     assert_eq!(live_sess.session_generation, 4);
-
-    // Exhausted retry slot or drifted generation fails with zero partial mutation.
-    let mut exhausted_sess = base_session();
-    let mut max_retries = 1u8;
+    let mut switch_capped = base_session();
+    let mut capped_retries = 1u8;
     assert_eq!(
-        out.apply_to_session(&mut exhausted_sess, Some(&mut max_retries)),
+        out.apply_to_session(&mut switch_capped, Some(&mut capped_retries)),
         Err(HandoffSwitchError::ExhaustionRetryLimitReached { prior_attempts: 1 })
     );
-    assert_eq!(exhausted_sess.source_provider, "anthropic");
-    assert_eq!(exhausted_sess.session_generation, 3);
 
-    // Userinfo in endpoint URL is rejected explicitly.
+    // Mismatched session identity, source recipient, authority or max_spend_usd all fail with zero mutation.
+    let mut wrong_id = base_session();
+    wrong_id.session_id = "other-session".into();
+    let wrong_id_before = wrong_id.clone();
     assert!(matches!(
-        normalize_endpoint(Some("https://TenantA@proxy.example.test/v1")),
-        Err(HandoffSwitchError::CloudEscalationBlocked { .. })
+        out.apply_to_session(&mut wrong_id, None),
+        Err(HandoffSwitchError::ExecutionBoundaryChanged { .. })
     ));
-    assert_eq!(
-        normalize_endpoint(Some("bare-endpoint")),
-        Ok(Some("bare-endpoint".into()))
-    );
+    assert_eq!(wrong_id, wrong_id_before);
+
+    let mut wrong_src = base_session();
+    wrong_src.source_provider = "openai".into();
+    assert!(matches!(
+        out.apply_to_session(&mut wrong_src, None),
+        Err(HandoffSwitchError::ExecutionBoundaryChanged { .. })
+    ));
+
+    let mut wrong_budget = base_session();
+    wrong_budget.max_spend_usd = Some(999.0);
+    assert!(matches!(
+        out.apply_to_session(&mut wrong_budget, None),
+        Err(HandoffSwitchError::ExecutionBoundaryChanged { .. })
+    ));
+
+    // Generation overflow at u64::MAX fails closed with zero mutation.
+    let mut max_gen_sess = base_session();
+    max_gen_sess.session_generation = u64::MAX;
+    let max_gen_handoff = prepare_provider_handoff(&ProviderHandoffInput {
+        trigger: HandoffTrigger::ProviderOrModelSwitch {
+            explicit_cross_provider_consent: true,
+        },
+        session: &max_gen_sess,
+        destination: &base_dest("openai", None),
+        cloud_policy: CloudEscalationPolicy::Allow,
+        handoff_cap_tokens: 16_384,
+        system_overhead_tokens: 1_024,
+        original_objective: "Ship T3C",
+        new_user_prompt: "Continue",
+        attachments: &[],
+        history: &hist,
+    })
+    .expect("prepare at u64::MAX");
+    let max_gen_before = max_gen_sess.clone();
+    assert!(matches!(
+        max_gen_handoff.apply_to_session(&mut max_gen_sess, None),
+        Err(HandoffSwitchError::ExecutionBoundaryChanged { .. })
+    ));
+    assert_eq!(max_gen_sess, max_gen_before);
+
+    // Structured URL validation rejects userinfo, non-canonical triple-slash, bad schemes and bare strings.
+    for bad_url in [
+        "https://TenantA@proxy.example.test/v1",
+        "https:///user@proxy.example.test/v1",
+        "https:///proxy.example.test/v1",
+        "ftp://proxy.example.test/v1",
+        "bare-endpoint",
+    ] {
+        assert!(matches!(
+            normalize_endpoint(Some(bad_url)),
+            Err(HandoffSwitchError::CloudEscalationBlocked { .. })
+        ));
+    }
 
     // Execution-boundary revalidation catches active tools, generation drift and spend drift.
     assert!(out.validate_execution_boundary(3, 0, 1.25).is_ok());
