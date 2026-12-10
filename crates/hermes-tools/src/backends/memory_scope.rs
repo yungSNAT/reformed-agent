@@ -25,27 +25,23 @@ pub struct WorkspaceBinding {
     canonical_root: PathBuf,
 }
 
+fn io_err(action: &str, path: &Path, e: impl std::fmt::Display) -> ToolError {
+    ToolError::ExecutionFailed(format!("{action} '{}': {e}", path.display()))
+}
+
 impl WorkspaceBinding {
     /// Validates `root` as an existing, non-symlink directory and binds its canonical path.
     pub fn bind(root: &Path) -> Result<Self, ToolError> {
-        let meta = std::fs::symlink_metadata(root).map_err(|e| {
-            ToolError::ExecutionFailed(format!(
-                "Workspace root '{}' is not accessible: {e}",
-                root.display()
-            ))
-        })?;
+        let meta = std::fs::symlink_metadata(root)
+            .map_err(|e| io_err("Workspace root inaccessible", root, e))?;
         if meta.file_type().is_symlink() || !meta.is_dir() {
             return Err(ToolError::ExecutionFailed(format!(
                 "Workspace root '{}' must be a real directory (symlinks are refused)",
                 root.display()
             )));
         }
-        let canonical_root = std::fs::canonicalize(root).map_err(|e| {
-            ToolError::ExecutionFailed(format!(
-                "Failed to canonicalize workspace root '{}': {e}",
-                root.display()
-            ))
-        })?;
+        let canonical_root =
+            std::fs::canonicalize(root).map_err(|e| io_err("Failed to canonicalize", root, e))?;
         let digest = Sha256::digest(canonical_root.to_string_lossy().as_bytes());
         let workspace_id = hex_encode(&digest[..8]);
         Ok(Self {
@@ -72,13 +68,14 @@ impl WorkspaceBinding {
             match comp {
                 Component::Normal(seg) => {
                     cur.push(seg);
-                    if let Ok(meta) = std::fs::symlink_metadata(&cur) {
-                        if meta.file_type().is_symlink() {
-                            return Err(ToolError::ExecutionFailed(format!(
-                                "Refusing symlink inside project memory path: {}",
-                                cur.display()
-                            )));
-                        }
+                    if std::fs::symlink_metadata(&cur)
+                        .is_ok_and(|meta| meta.file_type().is_symlink())
+                    {
+                        return Err(io_err(
+                            "Refusing symlink inside project memory",
+                            &cur,
+                            "symlink",
+                        ));
                     }
                 }
                 _ => {
@@ -101,11 +98,10 @@ pub fn ensure_private_project_memory_dir(binding: &WorkspaceBinding) -> Result<P
     let mem_dir = binding
         .resolve_strict_relative(&Path::new(PROJECT_HERMES_DIR).join(PROJECT_MEMORY_SUBDIR))?;
     create_private_dir_checked(&mem_dir)?;
-    let gitignore = binding.resolve_strict_relative(
-        &Path::new(PROJECT_HERMES_DIR)
-            .join(PROJECT_MEMORY_SUBDIR)
-            .join(".gitignore"),
-    )?;
+    let gitignore_rel = Path::new(PROJECT_HERMES_DIR)
+        .join(PROJECT_MEMORY_SUBDIR)
+        .join(".gitignore");
+    let gitignore = binding.resolve_strict_relative(&gitignore_rel)?;
     if !gitignore.exists() {
         write_private_atomic(&gitignore, b"*\n")?;
     }
@@ -122,48 +118,25 @@ pub fn existing_project_memory_file(
         .join("MEMORY.md");
     let path = binding.resolve_strict_relative(&rel)?;
     match std::fs::symlink_metadata(&path) {
-        Ok(meta) if meta.file_type().is_symlink() => Err(ToolError::ExecutionFailed(format!(
-            "Refusing symlinked project memory file: {}",
-            path.display()
-        ))),
         Ok(meta) if meta.is_file() => Ok(Some(path)),
-        Ok(_) => Err(ToolError::ExecutionFailed(format!(
-            "Project memory path is not a regular file: {}",
-            path.display()
-        ))),
+        Ok(_) => Err(io_err(
+            "Project memory path is not a regular file",
+            &path,
+            "invalid type",
+        )),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(ToolError::ExecutionFailed(format!(
-            "Failed to inspect project memory file: {e}"
-        ))),
+        Err(e) => Err(io_err("Failed to inspect project memory file", &path, e)),
     }
 }
 
 fn create_private_dir_checked(dir: &Path) -> Result<(), ToolError> {
     match std::fs::symlink_metadata(dir) {
-        Ok(meta) if meta.file_type().is_symlink() => {
-            return Err(ToolError::ExecutionFailed(format!(
-                "Refusing symlink in project memory directory: {}",
-                dir.display()
-            )));
-        }
         Ok(meta) if meta.is_dir() => return Ok(()),
-        Ok(_) => {
-            return Err(ToolError::ExecutionFailed(format!(
-                "Non-directory obstruction at {}",
-                dir.display()
-            )));
-        }
+        Ok(_) => return Err(io_err("Non-directory obstruction", dir, "not a directory")),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => {
-            return Err(ToolError::ExecutionFailed(format!(
-                "Failed to inspect directory '{}': {e}",
-                dir.display()
-            )));
-        }
+        Err(e) => return Err(io_err("Failed to inspect directory", dir, e)),
     }
-    std::fs::create_dir(dir).map_err(|e| {
-        ToolError::ExecutionFailed(format!("Failed to create '{}': {e}", dir.display()))
-    })?;
+    std::fs::create_dir(dir).map_err(|e| io_err("Failed to create directory", dir, e))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -175,20 +148,12 @@ fn create_private_dir_checked(dir: &Path) -> Result<(), ToolError> {
 /// Atomically writes `bytes` to `target` with owner-only permissions on Unix, refusing any
 /// existing symlink at `target`.
 pub fn write_private_atomic(target: &Path, bytes: &[u8]) -> Result<(), ToolError> {
-    if let Ok(meta) = std::fs::symlink_metadata(target) {
-        if meta.file_type().is_symlink() {
-            return Err(ToolError::ExecutionFailed(format!(
-                "Refusing to overwrite symlink '{}'",
-                target.display()
-            )));
-        }
+    if std::fs::symlink_metadata(target).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return Err(io_err("Refusing to overwrite symlink", target, "symlink"));
     }
-    let parent = target.parent().ok_or_else(|| {
-        ToolError::ExecutionFailed(format!(
-            "Path '{}' has no parent directory",
-            target.display()
-        ))
-    })?;
+    let parent = target
+        .parent()
+        .ok_or_else(|| io_err("Path has no parent directory", target, "missing parent"))?;
     let tmp_name = format!(
         ".{}.{}.tmp",
         target
@@ -205,39 +170,30 @@ pub fn write_private_atomic(target: &Path, bytes: &[u8]) -> Result<(), ToolError
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    let mut file = opts.open(&tmp_path).map_err(|e| {
-        ToolError::ExecutionFailed(format!(
-            "Failed to create temp file '{}': {e}",
-            tmp_path.display()
-        ))
-    })?;
+    let mut file = opts
+        .open(&tmp_path)
+        .map_err(|e| io_err("Failed to create temp file", &tmp_path, e))?;
     if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
         let _ = std::fs::remove_file(&tmp_path);
-        return Err(ToolError::ExecutionFailed(format!(
-            "Failed to write temp file '{}': {e}",
-            tmp_path.display()
-        )));
+        return Err(io_err("Failed to write temp file", &tmp_path, e));
     }
     drop(file);
     std::fs::rename(&tmp_path, target).map_err(|e| {
         let _ = std::fs::remove_file(&tmp_path);
-        ToolError::ExecutionFailed(format!("Failed to publish '{}': {e}", target.display()))
+        io_err("Failed to publish", target, e)
     })
 }
 
 /// Acquires an exclusive cross-process OS lock file inside `dir`.
 pub fn acquire_store_lock(dir: &Path) -> Result<File, ToolError> {
-    std::fs::create_dir_all(dir).map_err(|e| {
-        ToolError::ExecutionFailed(format!("Failed to create '{}': {e}", dir.display()))
-    })?;
+    std::fs::create_dir_all(dir).map_err(|e| io_err("Failed to create", dir, e))?;
     let lock_path = dir.join("memory.lock");
-    if let Ok(meta) = std::fs::symlink_metadata(&lock_path) {
-        if meta.file_type().is_symlink() {
-            return Err(ToolError::ExecutionFailed(format!(
-                "Refusing symlinked lock file '{}'",
-                lock_path.display()
-            )));
-        }
+    if std::fs::symlink_metadata(&lock_path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return Err(io_err(
+            "Refusing symlinked lock file",
+            &lock_path,
+            "symlink",
+        ));
     }
     let mut opts = OpenOptions::new();
     opts.read(true).write(true).create(true);
@@ -246,15 +202,11 @@ pub fn acquire_store_lock(dir: &Path) -> Result<File, ToolError> {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    let file = opts.open(&lock_path).map_err(|e| {
-        ToolError::ExecutionFailed(format!(
-            "Failed to open lock '{}': {e}",
-            lock_path.display()
-        ))
-    })?;
-    file.lock().map_err(|e| {
-        ToolError::ExecutionFailed(format!("Failed to lock '{}': {e}", lock_path.display()))
-    })?;
+    let file = opts
+        .open(&lock_path)
+        .map_err(|e| io_err("Failed to open lock", &lock_path, e))?;
+    file.lock()
+        .map_err(|e| io_err("Failed to lock", &lock_path, e))?;
     Ok(file)
 }
 
@@ -269,9 +221,7 @@ pub struct ProvenanceKey {
 impl ProvenanceKey {
     /// Loads or creates the owner-only provenance key inside `dir`.
     pub fn load_or_create(dir: &Path) -> Result<Self, ToolError> {
-        std::fs::create_dir_all(dir).map_err(|e| {
-            ToolError::ExecutionFailed(format!("Failed to create '{}': {e}", dir.display()))
-        })?;
+        std::fs::create_dir_all(dir).map_err(|e| io_err("Failed to create", dir, e))?;
         let key_path = dir.join(PROVENANCE_KEY_FILE);
         let bytes = match std::fs::read(&key_path) {
             Ok(raw) if raw.len() == 32 => {
