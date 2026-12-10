@@ -842,7 +842,11 @@ fn atomic_write_bytes_with_mode(
                 if !existing.file_type().is_symlink() {
                     // The umask may have cleared bits the target has.
                     let existing_mode = existing.permissions().mode() & 0o777;
-                    let _ = file.set_permissions(std::fs::Permissions::from_mode(existing_mode));
+                    warn_keep_mode_failure(
+                        file.set_permissions(std::fs::Permissions::from_mode(existing_mode)),
+                        existing_mode,
+                        target,
+                    );
                 }
             }
         }
@@ -1053,7 +1057,6 @@ fn dacl_inheritance_flag(
     };
     let (mut control, mut revision) = (0u16, 0u32);
     // SAFETY: `descriptor` is a live security descriptor buffer.
-    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     if unsafe { GetSecurityDescriptorControl(descriptor, &mut control, &mut revision) } == 0 {
         return Err(std::io::Error::last_os_error());
     }
@@ -1094,7 +1097,6 @@ fn copy_dacl_between(from: &std::fs::File, target: &std::fs::File) -> std::io::R
     let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
     // SAFETY: the handle is open for the call; the out pointers are valid and
     // the descriptor is freed below.
-    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let status = unsafe {
         GetSecurityInfo(
             from.as_raw_handle(),
@@ -1117,7 +1119,6 @@ fn copy_dacl_between(from: &std::fs::File, target: &std::fs::File) -> std::io::R
         let inheritance = dacl_inheritance_flag(descriptor)?;
         // SAFETY: the handle is open with WRITE_DAC; `dacl` points into the
         // live descriptor.
-        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let status = unsafe {
             SetSecurityInfo(
                 target.as_raw_handle(),
@@ -1136,7 +1137,6 @@ fn copy_dacl_between(from: &std::fs::File, target: &std::fs::File) -> std::io::R
         }
     })();
     // SAFETY: GetSecurityInfo allocated the descriptor with LocalAlloc.
-    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     unsafe { LocalFree(descriptor.cast()) };
     result
 }
@@ -1757,11 +1757,28 @@ pub fn load_config_keeping_env(home_dir: Option<&str>) -> Result<GatewayConfig, 
 
     // Literal credentials in the config files are secrets the process now
     // holds; redaction and the tool registry match them exactly.
-    if let Ok(value) = serde_json::to_value(&config) {
-        hermes_core::secret_values::register_json("config", &value);
-    }
+    register_config_secrets(serde_json::to_value(&config));
 
     Ok(config)
+}
+
+#[cfg(unix)]
+fn warn_keep_mode_failure(result: std::io::Result<()>, existing_mode: u32, target: &Path) {
+    if let Err(err) = result {
+        tracing::warn!(
+            "could not keep mode {existing_mode:o} for {}: {err}",
+            target.display()
+        );
+    }
+}
+
+fn register_config_secrets(serialized: Result<serde_json::Value, serde_json::Error>) {
+    match serialized {
+        Ok(value) => hermes_core::secret_values::register_json("config", &value),
+        Err(err) => tracing::warn!(
+            "the configuration could not be scanned for secret values ({err}); only their shapes are redacted"
+        ),
+    }
 }
 
 fn apply_managed_config_overlay(

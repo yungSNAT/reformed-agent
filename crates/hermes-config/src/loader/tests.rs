@@ -1885,3 +1885,23 @@ fn loader_windows_handle_and_dacl_error_paths() {
     assert_eq!(status, 0);
     assert!(copy_dacl_between(&null_handle, &ro_target).is_ok());
 }
+
+#[test]
+fn register_config_secrets_warns_on_serialization_error() {
+    register_config_secrets(serde_json::from_str("{"));
+}
+
+#[cfg(unix)]
+#[test]
+fn warn_keep_mode_failure_handles_ok_and_err() {
+    let target = Path::new("/tmp/config.yaml");
+    warn_keep_mode_failure(Ok(()), 0o644, target);
+    warn_keep_mode_failure(
+        Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "denied",
+        )),
+        0o644,
+        target,
+    );
+}

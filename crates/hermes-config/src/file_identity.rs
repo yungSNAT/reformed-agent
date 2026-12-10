@@ -119,9 +119,7 @@ pub(crate) fn file_identity_and_kind_from_file(
     let mut tag = FILE_ATTRIBUTE_TAG_INFO::default();
     // SAFETY: the handle is open for the calls; `info` and `tag` are valid out
     // pointers with matching sizes.
-    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } != 0
-        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         && unsafe {
             GetFileInformationByHandleEx(
                 file.as_raw_handle(),

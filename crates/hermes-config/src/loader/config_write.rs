@@ -288,8 +288,11 @@ fn set_yaml_path(
     parts: &[String],
     new_value: serde_yaml::Value,
 ) -> Result<(), ConfigError> {
-    let head = parts[0].as_str();
-    let tail = &parts[1..];
+    let Some((head, tail)) = parts.split_first() else {
+        return Err(ConfigError::ValidationError(
+            "config key must not be empty".to_string(),
+        ));
+    };
     if let Ok(index) = head.parse::<usize>() {
         if !current.is_sequence() {
             *current = serde_yaml::Value::Sequence(Vec::new());

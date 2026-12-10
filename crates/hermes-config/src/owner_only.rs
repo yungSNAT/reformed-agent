@@ -292,7 +292,6 @@ mod windows {
     /// The SID string of the user this process runs as.
     pub(super) fn current_user() -> io::Result<String> {
         // SAFETY: `GetCurrentProcess` returns a pseudo-handle that needs no closing.
-        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let process = unsafe { GetCurrentProcess() };
         // TOKEN_USER (16 bytes) and its SID (at most 68 bytes), 8-byte aligned
         // for the pointer it holds.
