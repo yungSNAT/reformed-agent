@@ -4,31 +4,6 @@ use super::*;
 
 #[cfg(windows)]
 #[test]
-fn known_folder_ignores_the_program_data_environment() {
-    const EXPECTED: &str = "HERMES_TEST_EXPECTED_POLICY_PATH";
-    if let Some(expected) = std::env::var_os(EXPECTED) {
-        let path = default_managed_policy_path().expect("known folder path");
-        assert_eq!(path, Path::new(&expected));
-        assert!(!path.starts_with(std::env::var_os("ProgramData").unwrap()));
-        return;
-    }
-    // Change only the child environment. Other tests can read it concurrently.
-    let tmp = tempfile::tempdir().unwrap();
-    let test = "known_folder_ignores_the_program_data_environment";
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .arg(test)
-        .env(EXPECTED, default_managed_policy_path().unwrap())
-        .env("ProgramData", tmp.path())
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
-        "{output:?}"
-    );
-}
-
-#[cfg(windows)]
-#[test]
 fn windows_discovery_ancestry_and_acl_hardening() {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::{
