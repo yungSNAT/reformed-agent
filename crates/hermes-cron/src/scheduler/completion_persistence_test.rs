@@ -89,6 +89,50 @@ async fn manual_completion_finishes_saving_before_job_removal() {
     persistence.save_jobs(&[]).await.expect("save empty jobs");
 }
 
+async fn join_with_timeout<T>(mut handle: tokio::task::JoinHandle<T>, label: &str) -> T {
+    let Ok(joined) = tokio::time::timeout(StdDuration::from_secs(2), &mut handle).await else {
+        handle.abort();
+        panic!("timed out waiting for {label}");
+    };
+    joined.expect(label)
+}
+
+struct BlockingManagedProvider {
+    gate_next_reconcile: std::sync::atomic::AtomicBool,
+    reconcile_entered: Notify,
+    release_reconcile: Notify,
+    armed_jobs: StdMutex<HashMap<String, JobStatus>>,
+}
+
+#[async_trait::async_trait]
+impl ManagedCronProvider for BlockingManagedProvider {
+    fn name(&self) -> &'static str {
+        "blocking"
+    }
+
+    fn is_available(&self) -> bool {
+        true
+    }
+
+    async fn reconcile(&self, jobs: Vec<CronJob>) -> Result<(), CronError> {
+        if self.gate_next_reconcile.swap(false, Ordering::SeqCst) {
+            self.reconcile_entered.notify_one();
+            self.release_reconcile.notified().await;
+        }
+        let mut armed = self.armed_jobs.lock().expect("armed jobs");
+        armed.clear();
+        for job in jobs {
+            armed.insert(job.id, job.status);
+        }
+        Ok(())
+    }
+
+    async fn cancel(&self, job_id: &str) -> Result<(), CronError> {
+        self.armed_jobs.lock().expect("armed jobs").remove(job_id);
+        Ok(())
+    }
+}
+
 #[tokio::test]
 async fn pause_and_resume_serialize_persistence_against_removal_and_updates() {
     use std::future::Future;
@@ -134,8 +178,13 @@ async fn pause_and_resume_serialize_persistence_against_removal_and_updates() {
         "remove_job must wait for pause_job persistence"
     );
     persistence.release_save.notify_one();
-    pause_task.await.expect("join pause").expect("pause job");
-    remove_pause.await.expect("remove paused job");
+    join_with_timeout(pause_task, "join pause")
+        .await
+        .expect("pause job");
+    tokio::time::timeout(StdDuration::from_secs(2), remove_pause)
+        .await
+        .expect("remove paused job timed out")
+        .expect("remove paused job");
     assert!(scheduler.get_job(&id_pause).await.is_none());
     assert!(persistence.load_jobs().await.expect("load jobs").is_empty());
     assert!(matches!(
@@ -175,8 +224,13 @@ async fn pause_and_resume_serialize_persistence_against_removal_and_updates() {
         "remove_job must wait for resume_job persistence"
     );
     persistence.release_save.notify_one();
-    resume_task.await.expect("join resume").expect("resume job");
-    remove_resume.await.expect("remove resumed job");
+    join_with_timeout(resume_task, "join resume")
+        .await
+        .expect("resume job");
+    tokio::time::timeout(StdDuration::from_secs(2), remove_resume)
+        .await
+        .expect("remove resumed job timed out")
+        .expect("remove resumed job");
     assert!(scheduler.get_job(&id_resume).await.is_none());
     assert!(persistence.load_jobs().await.expect("load jobs").is_empty());
 
@@ -213,11 +267,13 @@ async fn pause_and_resume_serialize_persistence_against_removal_and_updates() {
     );
     persistence.gate_all_saves.store(false, Ordering::SeqCst);
     persistence.release_save.notify_one();
-    pause_for_update
+    join_with_timeout(pause_for_update, "join pause before update")
         .await
-        .expect("join pause before update")
         .expect("pause before update");
-    update_fut.await.expect("update after pause");
+    tokio::time::timeout(StdDuration::from_secs(2), update_fut)
+        .await
+        .expect("update after pause timed out")
+        .expect("update after pause");
 
     let mem_job = scheduler
         .get_job(&id_update)
@@ -227,6 +283,133 @@ async fn pause_and_resume_serialize_persistence_against_removal_and_updates() {
     assert_eq!(mem_job.status, JobStatus::Active);
     let disk_jobs = persistence.load_jobs().await.expect("load updated jobs");
     assert_eq!(disk_jobs, vec![mem_job]);
+}
+
+#[tokio::test]
+async fn managed_provider_sync_lock_serializes_concurrent_finish_pause_and_resume() {
+    let dir = tempdir().expect("tempdir");
+    let persistence = Arc::new(FileJobPersistence::with_dir(dir.path().to_path_buf()));
+    let executor = Arc::new(BlockingTestExecutor::default());
+    let provider = Arc::new(BlockingManagedProvider {
+        gate_next_reconcile: std::sync::atomic::AtomicBool::new(false),
+        reconcile_entered: Notify::new(),
+        release_reconcile: Notify::new(),
+        armed_jobs: StdMutex::new(HashMap::new()),
+    });
+    assert_eq!(provider.name(), "blocking");
+    let scheduler = Arc::new(CronScheduler::new_with_executor_and_managed_provider(
+        persistence.clone(),
+        executor.clone(),
+        Some(provider.clone()),
+    ));
+
+    let id = scheduler
+        .create_job(due_test_job("provider sync ordering"))
+        .await
+        .expect("create job");
+
+    // 1. Concurrent finish_scheduled_job reconcile vs pause_job cancel:
+    //    pause_job waits for provider_sync_lock so stale reconcile cannot re-arm a paused job.
+    provider.gate_next_reconcile.store(true, Ordering::SeqCst);
+    assert!(scheduler
+        .fire_managed_job(&id, None)
+        .await
+        .expect("fire managed job"));
+    executor.release.add_permits(1);
+    tokio::time::timeout(
+        StdDuration::from_secs(2),
+        provider.reconcile_entered.notified(),
+    )
+    .await
+    .expect("finish_scheduled_job entered provider.reconcile");
+    assert!(
+        scheduler.provider_sync_lock.try_lock().is_err(),
+        "provider_sync_lock must stay locked while finish_scheduled_job reconciles"
+    );
+
+    let pause_task = {
+        let scheduler = scheduler.clone();
+        let id = id.clone();
+        tokio::spawn(async move { scheduler.pause_job(&id).await })
+    };
+    tokio::time::timeout(StdDuration::from_secs(2), async {
+        while scheduler.get_job(&id).await.map(|j| j.status) != Some(JobStatus::Paused) {
+            sleep(StdDuration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("pause_job persisted paused status");
+    assert!(
+        !pause_task.is_finished(),
+        "pause_job must wait for provider_sync_lock before cancelling"
+    );
+
+    provider.release_reconcile.notify_one();
+    join_with_timeout(pause_task, "join pause during finish")
+        .await
+        .expect("pause job");
+    tokio::time::timeout(StdDuration::from_secs(2), async {
+        while scheduler.running_job_ids.lock().await.contains(&id) {
+            sleep(StdDuration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("managed run cleared");
+
+    assert!(
+        !provider.armed_jobs.lock().expect("armed").contains_key(&id),
+        "final provider state must stay cancelled after concurrent finish and pause"
+    );
+    let persisted = persistence.load_jobs().await.expect("load persisted jobs");
+    assert_eq!(persisted.len(), 1);
+    assert_eq!(persisted[0].status, JobStatus::Paused);
+
+    // 2. Concurrent pause_job vs resume_job:
+    //    if pause_job reaches cancel after resume_job marks the job Active, cancel is skipped.
+    scheduler.resume_job(&id).await.expect("resume before race");
+    let hold_sync = scheduler.provider_sync_lock.lock().await;
+    let stale_pause = {
+        let scheduler = scheduler.clone();
+        let id = id.clone();
+        tokio::spawn(async move { scheduler.pause_job(&id).await })
+    };
+    tokio::time::timeout(StdDuration::from_secs(2), async {
+        while scheduler.get_job(&id).await.map(|j| j.status) != Some(JobStatus::Paused) {
+            sleep(StdDuration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("stale pause persisted paused status");
+
+    let resume_after_pause = {
+        let scheduler = scheduler.clone();
+        let id = id.clone();
+        tokio::spawn(async move { scheduler.resume_job(&id).await })
+    };
+    tokio::time::timeout(StdDuration::from_secs(2), async {
+        while scheduler.get_job(&id).await.map(|j| j.status) != Some(JobStatus::Active) {
+            sleep(StdDuration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("resume persisted active status");
+
+    drop(hold_sync);
+    join_with_timeout(stale_pause, "join stale pause")
+        .await
+        .expect("stale pause");
+    join_with_timeout(resume_after_pause, "join resume after pause")
+        .await
+        .expect("resume after pause");
+
+    assert_eq!(
+        provider.armed_jobs.lock().expect("armed").get(&id),
+        Some(&JobStatus::Active),
+        "final provider state must stay Active after pause followed by resume"
+    );
+    let persisted = persistence.load_jobs().await.expect("load resumed jobs");
+    assert_eq!(persisted.len(), 1);
+    assert_eq!(persisted[0].status, JobStatus::Active);
 }
 
 #[derive(Default)]

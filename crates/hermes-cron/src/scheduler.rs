@@ -79,6 +79,7 @@ struct ScheduledJobFinishContext {
     completion_tx: Option<broadcast::Sender<CronCompletionEvent>>,
     runner: Arc<dyn CronJobExecutor>,
     managed_provider: Option<Arc<dyn ManagedCronProvider>>,
+    provider_sync_lock: Arc<Mutex<()>>,
 }
 
 fn truncate_chars(s: &str, max: usize) -> String {
@@ -209,6 +210,9 @@ pub struct CronScheduler {
     sequential_run_lock: Arc<Mutex<()>>,
     /// Optional externally managed one-shot provider for hosted scale-to-zero.
     managed_provider: Option<Arc<dyn ManagedCronProvider>>,
+    /// Serialises managed-provider reconcile and cancel calls so stale
+    /// snapshots cannot overwrite newer scheduler state.
+    provider_sync_lock: Arc<Mutex<()>>,
 }
 
 impl CronScheduler {
@@ -244,6 +248,7 @@ impl CronScheduler {
             running_job_ids: Arc::new(Mutex::new(HashSet::new())),
             sequential_run_lock: Arc::new(Mutex::new(())),
             managed_provider,
+            provider_sync_lock: Arc::new(Mutex::new(())),
         }
     }
 
@@ -267,6 +272,7 @@ impl CronScheduler {
         let Some(provider) = self.managed_provider_if_available() else {
             return;
         };
+        let _provider_guard = self.provider_sync_lock.lock().await;
         let jobs = self.list_jobs().await;
         if let Err(err) = provider.reconcile(jobs).await {
             let provider_name = provider.name();
@@ -282,6 +288,16 @@ impl CronScheduler {
         let Some(provider) = self.managed_provider_if_available() else {
             return;
         };
+        let _provider_guard = self.provider_sync_lock.lock().await;
+        if self
+            .jobs
+            .lock()
+            .await
+            .get(job_id)
+            .is_some_and(|job| job.status == JobStatus::Active)
+        {
+            return;
+        }
         if let Err(err) = provider.cancel(job_id).await {
             let provider_name = provider.name();
             tracing::warn!(
@@ -403,6 +419,7 @@ impl CronScheduler {
             .managed_provider
             .filter(|provider| provider.is_available())
         {
+            let _provider_guard = ctx.provider_sync_lock.lock().await;
             let snapshot = ctx.jobs.lock().await.values().cloned().collect::<Vec<_>>();
             if let Err(err) = provider.reconcile(snapshot).await {
                 let provider_name = provider.name();
@@ -455,7 +472,7 @@ impl CronScheduler {
         completion_tx: Option<broadcast::Sender<CronCompletionEvent>>,
         running_job_ids: Arc<Mutex<HashSet<String>>>,
         sequential_run_lock: Arc<Mutex<()>>,
-        managed_provider: Option<Arc<dyn ManagedCronProvider>>,
+        provider_sync_lock: Arc<Mutex<()>>,
     ) -> usize {
         let now = Timestamp::now();
         let due_jobs = Self::collect_due_runs(jobs.clone(), running_job_ids.clone(), now).await;
@@ -472,7 +489,7 @@ impl CronScheduler {
             let completion_tx = completion_tx.clone();
             let running_job_ids = running_job_ids.clone();
             let sequential_run_lock = sequential_run_lock.clone();
-            let managed_provider = managed_provider.clone();
+            let provider_sync_lock = provider_sync_lock.clone();
 
             tokio::spawn(async move {
                 let job = due_run.job;
@@ -482,7 +499,8 @@ impl CronScheduler {
                     persistence,
                     completion_tx,
                     runner: runner.clone(),
-                    managed_provider,
+                    managed_provider: None,
+                    provider_sync_lock,
                 };
                 let run_result = Self::execute_with_optional_sequential_guard(
                     runner.clone(),
@@ -543,9 +561,11 @@ impl CronScheduler {
         let running_flag = self.running.clone();
         let running_job_ids = self.running_job_ids.clone();
         let sequential_run_lock = self.sequential_run_lock.clone();
+        let provider_sync_lock = self.provider_sync_lock.clone();
 
         if let Some(provider) = self.managed_provider_if_available() {
             let provider_name = provider.name();
+            let _provider_guard = self.provider_sync_lock.lock().await;
             if let Err(err) = provider.reconcile(self.list_jobs().await).await {
                 tracing::warn!(
                     provider = provider_name,
@@ -586,7 +606,7 @@ impl CronScheduler {
                     completion_tx.clone(),
                     running_job_ids.clone(),
                     sequential_run_lock.clone(),
-                    None,
+                    provider_sync_lock.clone(),
                 )
                 .await;
             }
@@ -608,7 +628,7 @@ impl CronScheduler {
             self.completion_tx.clone(),
             self.running_job_ids.clone(),
             self.sequential_run_lock.clone(),
-            None,
+            self.provider_sync_lock.clone(),
         )
         .await
     }
@@ -937,6 +957,7 @@ impl CronScheduler {
         let running_job_ids = self.running_job_ids.clone();
         let sequential_run_lock = self.sequential_run_lock.clone();
         let managed_provider = self.managed_provider.clone();
+        let provider_sync_lock = self.provider_sync_lock.clone();
         let job_id = id.to_string();
 
         tokio::spawn(async move {
@@ -946,6 +967,7 @@ impl CronScheduler {
                 completion_tx,
                 runner: runner.clone(),
                 managed_provider,
+                provider_sync_lock,
             };
             let run_result = Self::execute_with_optional_sequential_guard(
                 runner.clone(),
