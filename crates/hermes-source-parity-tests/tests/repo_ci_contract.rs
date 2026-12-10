@@ -81,7 +81,7 @@ fn readme_names_repo_ci_as_gold_standard() {
 
 #[test]
 fn cross_images_are_pinned_by_digest_for_every_built_target() {
-    let workflow = read(".github/workflows/ci.yml");
+    let workflow = read(".github/workflows/ci-ready.yml");
     let cross = read("Cross.toml");
     let job = &workflow[workflow.find("  cross-build:").expect("cross-build job")..];
     let job = &job[..job.find("\n  macos-build:").unwrap_or(job.len())];
