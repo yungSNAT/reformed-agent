@@ -385,22 +385,35 @@ fn durable_narrowing_spend_validation_identity_binding_and_subsecond_rollback() 
         })
         .is_err());
 
-    // Concurrent resume fails closed with Busy when lock file is held, and
-    // error paths inside revalidate_and_persist_resume release the lock cleanly.
+    // Concurrent resume fails closed with Busy whilst an OS exclusive lock is held;
+    // once the lock handle closes (including after abrupt process exit, leaving the
+    // .lock file on disk), resumption succeeds without permanent lockout.
     let lock_file = continuation_dir(tmp.path()).join("agent-mono.lock");
-    std::fs::write(&lock_file, b"held").expect("seed lock");
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_file)
+        .expect("open lock");
+    held.try_lock().expect("acquire OS lock");
     assert!(matches!(
         revalidate_and_persist_resume(tmp.path(), "agent-mono", &permissive, false, t2),
         Err(SubAgentResumeError::Busy(_))
     ));
-    std::fs::remove_file(&lock_file).expect("clear lock");
+    drop(held);
+    assert!(lock_file.exists());
 
-    // Rollback error through revalidate_and_persist_resume propagates and drops the lock.
+    // Rollback error through revalidate_and_persist_resume propagates and releases lock;
+    // subsequent valid resume succeeds despite leftover .lock file on disk.
     assert!(matches!(
         revalidate_and_persist_resume(tmp.path(), "agent-mono", &permissive, false, t_back),
         Err(SubAgentResumeError::ClockRollback)
     ));
-    assert!(!lock_file.exists());
+    let t3 = Timestamp::from_nanosecond(1_700_000_003_501_000_000).expect("t3");
+    assert!(
+        revalidate_and_persist_resume(tmp.path(), "agent-mono", &permissive, false, t3).is_ok()
+    );
 
     // Invalid spend is rejected through save, load and resume entry points.
     let mut bad_rec = good.clone();
@@ -423,7 +436,10 @@ fn durable_narrowing_spend_validation_identity_binding_and_subsecond_rollback() 
     assert!(matches!(
         map_lock_err(
             "agent-mono",
-            std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied"),
+            std::fs::TryLockError::Error(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "denied",
+            )),
         ),
         SubAgentResumeError::Storage(_)
     ));

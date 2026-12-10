@@ -422,16 +422,15 @@ pub fn revalidate_subagent_resume(
     })
 }
 
-fn map_lock_err(sub_agent_id: &str, err: std::io::Error) -> SubAgentResumeError {
-    if err.kind() == std::io::ErrorKind::AlreadyExists {
-        SubAgentResumeError::Busy(sub_agent_id.to_owned())
-    } else {
-        SubAgentResumeError::Storage(err.to_string())
+fn map_lock_err(sub_agent_id: &str, err: std::fs::TryLockError) -> SubAgentResumeError {
+    match err {
+        std::fs::TryLockError::WouldBlock => SubAgentResumeError::Busy(sub_agent_id.to_owned()),
+        std::fs::TryLockError::Error(io) => SubAgentResumeError::Storage(io.to_string()),
     }
 }
 
 struct ContinuationLock {
-    path: PathBuf,
+    _file: std::fs::File,
 }
 
 impl ContinuationLock {
@@ -441,18 +440,15 @@ impl ContinuationLock {
         hermes_config::create_dir_owner_only(&dir)
             .map_err(|e| SubAgentResumeError::Storage(e.to_string()))?;
         let path = dir.join(format!("{valid}.lock"));
-        std::fs::OpenOptions::new()
+        let file = std::fs::OpenOptions::new()
+            .read(true)
             .write(true)
-            .create_new(true)
+            .create(true)
+            .truncate(false)
             .open(&path)
-            .map_err(|e| map_lock_err(valid, e))?;
-        Ok(Self { path })
-    }
-}
-
-impl Drop for ContinuationLock {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+            .map_err(|e| SubAgentResumeError::Storage(e.to_string()))?;
+        file.try_lock().map_err(|e| map_lock_err(valid, e))?;
+        Ok(Self { _file: file })
     }
 }
 
