@@ -212,6 +212,19 @@ fn model_picker_applies_an_offline_preset_and_preserves_it_on_failure() {
             app.ui_messages.last().unwrap().message.content.as_deref(),
             Some(state.status_message.as_str())
         );
+
+        // A context warning belongs in the UI, never in the next model prompt.
+        app.messages = vec![Message::user("abcd".repeat(140_000))];
+        let history = app.messages.clone();
+        open_provider_model_modal(&mut state, &app, "moa").await;
+        process_modal_confirm(&mut state, &mut app).await.unwrap();
+        assert!(state.status_message.contains("Context warning"));
+        let notice = format!("Model switched to: moa:default\n{}", state.status_message);
+        assert_eq!(
+            app.ui_messages.last().unwrap().message.content.as_deref(),
+            Some(notice.as_str())
+        );
+        assert_eq!(app.messages, history);
     });
 }
 
@@ -352,6 +365,48 @@ fn assert_turn_cleared(state: &TuiState) {
     assert!(!state.stream_muted);
     assert!(!state.stream_needs_break);
     assert!(state.active_tools.is_empty());
+}
+
+#[test]
+fn completed_turn_keeps_the_answer_and_cost_notice_when_autosave_fails() {
+    if !crate::isolated_test_profile::enter(
+        "tui::tests::completed_turn_keeps_the_answer_and_cost_notice_when_autosave_fails",
+    ) {
+        return;
+    }
+    let mut app = build_test_app(&hermes_config::hermes_home());
+    let blocked = app.state_root.join("blocked");
+    std::fs::write(&blocked, "keep").unwrap();
+    app.state_root = blocked.clone();
+    let mut state = pending_test_turn();
+    let messages = vec![
+        Message::user("fixture question"),
+        Message::assistant("completed answer"),
+        Message::system("Cost guard tripped at the fixture limit"),
+    ];
+    assert!(process_stream_lane_event(
+        &mut app,
+        &mut state,
+        Event::AgentRunComplete {
+            result: Ok(AgentResult {
+                messages: messages.clone(),
+                finished_naturally: false,
+                ..AgentResult::default()
+            }),
+            elapsed_secs: 0.25,
+        },
+    ));
+    assert_turn_cleared(&state);
+    assert_eq!(app.messages, messages);
+    assert_eq!(std::fs::read_to_string(blocked).unwrap(), "keep");
+    assert!(state
+        .recent_activity
+        .iter()
+        .any(|line| line.contains("autosave skipped")));
+    assert_eq!(
+        app.ui_messages.last().unwrap().message.content.as_deref(),
+        Some("[Cost guard tripped at the fixture limit]")
+    );
 }
 
 #[test]
