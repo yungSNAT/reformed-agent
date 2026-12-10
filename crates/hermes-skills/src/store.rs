@@ -161,7 +161,7 @@ impl FileSkillStore {
         .map_err(|e| SkillError::Io(format!("admission worker failed: {e}")))?
         .map_err(|e| SkillError::GuardViolation(e.to_string()))?;
 
-        let raw_bytes = Self::find_skill_entrypoint(&bundle).ok_or_else(|| {
+        let raw_bytes = Self::find_skill_entrypoint(&bundle)?.ok_or_else(|| {
             SkillError::Io(format!(
                 "SKILL.md missing from verified bundle for '{requested_name}'"
             ))
@@ -204,20 +204,26 @@ impl FileSkillStore {
         Ok(skill)
     }
 
-    #[cfg(not(windows))]
-    fn find_skill_entrypoint(bundle: &crate::admission::VerifiedSkillBundle) -> Option<&[u8]> {
-        bundle.file_bytes("SKILL.md")
-    }
-
-    #[cfg(windows)]
-    fn find_skill_entrypoint(bundle: &crate::admission::VerifiedSkillBundle) -> Option<&[u8]> {
-        bundle.file_bytes("SKILL.md").or_else(|| {
-            bundle
-                .files()
-                .iter()
-                .find(|(k, _)| k.eq_ignore_ascii_case("SKILL.md"))
-                .map(|(_, v)| v.as_slice())
-        })
+    fn find_skill_entrypoint(
+        bundle: &crate::admission::VerifiedSkillBundle,
+    ) -> Result<Option<&[u8]>, SkillError> {
+        if let Some(exact) = bundle.file_bytes("SKILL.md") {
+            return Ok(Some(exact));
+        }
+        let mut matches = bundle
+            .files()
+            .iter()
+            .filter(|(k, _)| !k.contains('/') && k.eq_ignore_ascii_case("SKILL.md"))
+            .map(|(_, v)| v.as_slice());
+        let Some(first) = matches.next() else {
+            return Ok(None);
+        };
+        if matches.next().is_some() {
+            return Err(SkillError::GuardViolation(
+                "ambiguous SKILL.md case variants in skill bundle".into(),
+            ));
+        }
+        Ok(Some(first))
     }
 
     /// Return the default skills directory: `~/.hermes/skills/`.
@@ -1277,6 +1283,23 @@ mod tests {
                 .load_admitted_skill(root.path(), &no_skill, "no-skill", &pol, None)
                 .await,
             Err(SkillError::Io(_))
+        ));
+
+        // Cross-platform entrypoint case resolution (handles Windows and macOS APFS without ambiguity).
+        let mut single_ci = std::collections::BTreeMap::new();
+        single_ci.insert("skill.md".to_owned(), b"# lower\n".to_vec());
+        let b_single = crate::admission::VerifiedSkillBundle::from_files_for_test(single_ci);
+        assert_eq!(
+            FileSkillStore::find_skill_entrypoint(&b_single).unwrap(),
+            Some(&b"# lower\n"[..])
+        );
+        let mut ambig = std::collections::BTreeMap::new();
+        ambig.insert("skill.md".to_owned(), b"a".to_vec());
+        ambig.insert("Skill.md".to_owned(), b"b".to_vec());
+        let b_ambig = crate::admission::VerifiedSkillBundle::from_files_for_test(ambig);
+        assert!(matches!(
+            FileSkillStore::find_skill_entrypoint(&b_ambig),
+            Err(SkillError::GuardViolation(_))
         ));
 
         #[cfg(windows)]
