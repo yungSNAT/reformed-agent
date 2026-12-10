@@ -173,7 +173,8 @@ pub(crate) mod test_child {
 
     struct PipeReader {
         buf: Arc<Mutex<Vec<u8>>>,
-        done: mpsc::Receiver<()>,
+        done_rx: mpsc::Receiver<()>,
+        finished: bool,
         thread: JoinHandle<()>,
     }
 
@@ -181,7 +182,7 @@ pub(crate) mod test_child {
         fn spawn<R: Read + Send + 'static>(mut reader: R) -> Self {
             let buf = Arc::new(Mutex::new(Vec::new()));
             let buf_clone = Arc::clone(&buf);
-            let (tx, done) = mpsc::channel();
+            let (tx, done_rx) = mpsc::channel();
             let thread = std::thread::spawn(move || {
                 let mut chunk = [0u8; 4096];
                 loop {
@@ -197,17 +198,32 @@ pub(crate) mod test_child {
                 }
                 let _ = tx.send(());
             });
-            Self { buf, done, thread }
+            Self {
+                buf,
+                done_rx,
+                finished: false,
+                thread,
+            }
+        }
+
+        fn wait_until(&mut self, deadline: Instant) -> bool {
+            let rem = deadline.saturating_duration_since(Instant::now());
+            self.finished = !matches!(
+                self.done_rx.recv_timeout(rem),
+                Err(RecvTimeoutError::Timeout)
+            );
+            self.finished
         }
 
         fn finish_bounded(self, grace: Duration) -> (Vec<u8>, bool) {
-            let closed = match self.done.recv_timeout(grace) {
-                Ok(()) | Err(RecvTimeoutError::Disconnected) => {
-                    let _ = self.thread.join();
-                    true
-                }
-                Err(RecvTimeoutError::Timeout) => false,
-            };
+            let closed = self.finished
+                || !matches!(
+                    self.done_rx.recv_timeout(grace),
+                    Err(RecvTimeoutError::Timeout)
+                );
+            if closed {
+                let _ = self.thread.join();
+            }
             let bytes = self.buf.lock().expect("pipe lock").clone();
             (bytes, closed)
         }
@@ -246,8 +262,9 @@ pub(crate) mod test_child {
             .spawn()
             .unwrap_or_else(|e| panic!("spawn {label}: {e}"));
 
-        let stdout_reader = PipeReader::spawn(child.stdout.take().expect("piped stdout"));
-        let stderr_reader = PipeReader::spawn(child.stderr.take().expect("piped stderr"));
+        let pid = child.id();
+        let mut stdout_reader = PipeReader::spawn(child.stdout.take().expect("piped stdout"));
+        let mut stderr_reader = PipeReader::spawn(child.stderr.take().expect("piped stderr"));
 
         let deadline = Instant::now() + timeout;
         let status = loop {
@@ -258,7 +275,7 @@ pub(crate) mod test_child {
                 break Some(status);
             }
             if Instant::now() >= deadline {
-                let _ = kill_process_tree(child.id());
+                let _ = kill_process_tree(pid);
                 let _ = child.kill();
                 let _ = child.wait();
                 break None;
@@ -266,12 +283,17 @@ pub(crate) mod test_child {
             std::thread::sleep(Duration::from_millis(25));
         };
 
+        let timed_out_draining = status.is_some()
+            && !(stdout_reader.wait_until(deadline) && stderr_reader.wait_until(deadline));
+        if timed_out_draining {
+            let _ = kill_process_tree(pid);
+        }
         let (stdout, stdout_closed) = stdout_reader.finish_bounded(PIPE_DRAIN_GRACE);
         let (stderr, stderr_closed) = stderr_reader.finish_bounded(PIPE_DRAIN_GRACE);
         finalize_bounded_output(
             label,
             timeout,
-            status,
+            if timed_out_draining { None } else { status },
             stdout,
             stdout_closed,
             stderr,
@@ -439,5 +461,16 @@ pub(crate) mod test_child {
         assert!(kill_process_tree(child.id()));
         let status = child.wait().expect("wait killed child");
         assert!(!status.success());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn try_run_command_bounded_kills_post_exit_descendant_holding_pipes() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "printf partial; sleep 30 &"]);
+        let err = try_run_command_bounded(&mut command, "leaked-pipe", Duration::from_millis(120))
+            .unwrap_err();
+        assert!(err.contains("leaked-pipe timed out after"), "{err}");
+        assert!(err.contains("partial"), "{err}");
     }
 }
