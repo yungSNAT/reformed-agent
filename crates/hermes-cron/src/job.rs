@@ -485,9 +485,13 @@ fn expand_tilde(raw: &str) -> Result<PathBuf, String> {
 }
 
 fn user_home_dir() -> PathBuf {
-    std::env::var_os("HOME")
+    user_home_dir_from(|k| std::env::var_os(k))
+}
+
+fn user_home_dir_from(lookup: impl Fn(&str) -> Option<std::ffi::OsString>) -> PathBuf {
+    lookup("HOME")
+        .or_else(|| lookup("USERPROFILE"))
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("USERPROFILE").map(PathBuf::from))
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
@@ -622,10 +626,10 @@ mod tests {
         let next = job.next_run.unwrap();
         // next_run should be within the next 2 minutes
         let diff = next.duration_since(Timestamp::now());
+        let secs = diff.as_secs();
         assert!(
-            diff.as_secs() >= 0 && diff.as_secs() <= 120,
-            "next_run should be within the next 2 minutes, got {}s",
-            diff.as_secs()
+            (0..=120).contains(&secs),
+            "next_run should be within the next 2 minutes, got {secs}s"
         );
     }
 
@@ -738,5 +742,21 @@ mod tests {
         std::fs::write(&file, "hi").unwrap();
         let err = normalize_workdir(Some(&file.to_string_lossy())).unwrap_err();
         assert!(err.contains("not a directory"));
+    }
+
+    #[test]
+    fn test_dow_reversed_range_and_tilde_home_expansion() {
+        assert_eq!(standard_weekdays("5-1"), None);
+        assert_eq!(expand_tilde("~").unwrap(), user_home_dir());
+        assert_eq!(expand_tilde("~/sub").unwrap(), user_home_dir().join("sub"));
+        assert_eq!(
+            user_home_dir_from(|k| (k == "HOME").then(|| std::ffi::OsString::from("/home/u"))),
+            PathBuf::from("/home/u")
+        );
+        assert_eq!(
+            user_home_dir_from(|k| (k == "USERPROFILE").then(|| std::ffi::OsString::from("C:\\u"))),
+            PathBuf::from("C:\\u")
+        );
+        assert_eq!(user_home_dir_from(|_| None), PathBuf::from("."));
     }
 }

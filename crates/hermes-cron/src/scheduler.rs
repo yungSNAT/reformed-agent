@@ -269,8 +269,9 @@ impl CronScheduler {
         };
         let jobs = self.list_jobs().await;
         if let Err(err) = provider.reconcile(jobs).await {
+            let provider_name = provider.name();
             tracing::warn!(
-                provider = provider.name(),
+                provider = provider_name,
                 error = %err,
                 "managed cron reconcile failed"
             );
@@ -282,8 +283,9 @@ impl CronScheduler {
             return;
         };
         if let Err(err) = provider.cancel(job_id).await {
+            let provider_name = provider.name();
             tracing::warn!(
-                provider = provider.name(),
+                provider = provider_name,
                 job_id,
                 error = %err,
                 "managed cron cancel failed"
@@ -392,8 +394,9 @@ impl CronScheduler {
         {
             let snapshot = ctx.jobs.lock().await.values().cloned().collect::<Vec<_>>();
             if let Err(err) = provider.reconcile(snapshot).await {
+                let provider_name = provider.name();
                 tracing::warn!(
-                    provider = provider.name(),
+                    provider = provider_name,
                     error = %err,
                     "managed cron re-arm failed after fire"
                 );
@@ -412,9 +415,10 @@ impl CronScheduler {
 
         for (job_id, job) in guard.iter().filter(|(_, job)| job.is_due(now)) {
             if running.contains(job_id) {
+                let job_label = job.name.as_deref().unwrap_or(job_id);
                 tracing::info!(
                     "Cron job '{}' already running; skipping duplicate scheduled dispatch",
-                    job.name.as_deref().unwrap_or(job_id)
+                    job_label
                 );
                 continue;
             }
@@ -448,11 +452,8 @@ impl CronScheduler {
 
         for due_run in due_jobs {
             let job_id = due_run.job.id.clone();
-            tracing::info!(
-                "Dispatching cron job '{}' ({})",
-                due_run.job.name.as_deref().unwrap_or(&due_run.job.id),
-                due_run.job.id
-            );
+            let job_label = due_run.job.name.as_deref().unwrap_or(&due_run.job.id);
+            tracing::info!("Dispatching cron job '{}' ({})", job_label, due_run.job.id);
 
             let jobs = jobs.clone();
             let runner = runner.clone();
@@ -499,11 +500,8 @@ impl CronScheduler {
 
         let mut guard = self.jobs.lock().await;
         for job in jobs {
-            tracing::info!(
-                "Loaded persisted job '{}' ({})",
-                job.name.as_deref().unwrap_or(&job.id),
-                job.id
-            );
+            let job_label = job.name.as_deref().unwrap_or(&job.id);
+            tracing::info!("Loaded persisted job '{}' ({})", job_label, job.id);
             guard.insert(job.id.clone(), job);
         }
 
@@ -536,15 +534,16 @@ impl CronScheduler {
         let sequential_run_lock = self.sequential_run_lock.clone();
 
         if let Some(provider) = self.managed_provider_if_available() {
+            let provider_name = provider.name();
             if let Err(err) = provider.reconcile(self.list_jobs().await).await {
                 tracing::warn!(
-                    provider = provider.name(),
+                    provider = provider_name,
                     error = %err,
                     "managed cron start reconcile failed"
                 );
             } else {
                 tracing::info!(
-                    provider = provider.name(),
+                    provider = provider_name,
                     "managed cron provider active; in-process poll loop is disabled"
                 );
             }
@@ -729,15 +728,14 @@ impl CronScheduler {
         }
 
         job.status = JobStatus::Paused;
+        let updated = job.clone();
         drop(guard);
 
         // Persist the change
-        if let Some(job) = self.get_job(id).await {
-            self.persistence
-                .save_job(&job)
-                .await
-                .map_err(|e| CronError::Persistence(e.to_string()))?;
-        }
+        self.persistence
+            .save_job(&updated)
+            .await
+            .map_err(|e| CronError::Persistence(e.to_string()))?;
 
         tracing::info!("Paused cron job '{}'", id);
         self.cancel_managed_provider_job(id).await;
@@ -760,15 +758,14 @@ impl CronScheduler {
 
         job.status = JobStatus::Active;
         job.next_run = job.compute_next_run(Timestamp::now());
+        let updated = job.clone();
         drop(guard);
 
         // Persist the change
-        if let Some(job) = self.get_job(id).await {
-            self.persistence
-                .save_job(&job)
-                .await
-                .map_err(|e| CronError::Persistence(e.to_string()))?;
-        }
+        self.persistence
+            .save_job(&updated)
+            .await
+            .map_err(|e| CronError::Persistence(e.to_string()))?;
 
         tracing::info!("Resumed cron job '{}'", id);
         self.reconcile_managed_provider().await;
@@ -1839,5 +1836,142 @@ mod tests {
         };
         let jobs = HashMap::new();
         assert!(build_context_prefix_for_job(&target, &jobs).is_none());
+    }
+
+    struct ToggleFailSavePersistence {
+        inner: FileJobPersistence,
+        fail_save: std::sync::atomic::AtomicBool,
+    }
+
+    #[async_trait::async_trait]
+    impl JobPersistence for ToggleFailSavePersistence {
+        async fn save_jobs(
+            &self,
+            jobs: &[CronJob],
+        ) -> Result<(), crate::persistence::CronPersistenceError> {
+            self.inner.save_jobs(jobs).await
+        }
+
+        async fn load_jobs(
+            &self,
+        ) -> Result<Vec<CronJob>, crate::persistence::CronPersistenceError> {
+            self.inner.load_jobs().await
+        }
+
+        async fn save_job(
+            &self,
+            job: &CronJob,
+        ) -> Result<(), crate::persistence::CronPersistenceError> {
+            if self.fail_save.load(Ordering::SeqCst) {
+                return Err(crate::persistence::CronPersistenceError::Corrupted(
+                    "injected save failure".into(),
+                ));
+            }
+            self.inner.save_job(job).await
+        }
+
+        async fn delete_job(
+            &self,
+            id: &str,
+        ) -> Result<(), crate::persistence::CronPersistenceError> {
+            self.inner.delete_job(id).await
+        }
+    }
+
+    #[tokio::test]
+    async fn cron_runner_executor_deliver_error_and_closed_executor_cover_error_paths() {
+        let runner = CronRunner::new(
+            Arc::new(crate::runner::tests::MockLlmProvider::Success),
+            Arc::new(hermes_agent::agent_loop::ToolRegistry::new()),
+        );
+        let delivery = crate::job::DeliverConfig {
+            target: crate::job::DeliverTarget::Local,
+            platform: None,
+        };
+        CronJobExecutor::deliver_error(&runner, "boom", &delivery)
+            .await
+            .expect("deliver error");
+
+        let executor = Arc::new(BlockingTestExecutor::default());
+        executor.release.close();
+        let (mut sched, _dir) = make_executor_scheduler(executor);
+        let (tx, rx) = broadcast::channel(4);
+        drop(rx);
+        sched.set_completion_broadcast(tx);
+
+        let mut job = due_test_job("closed executor job");
+        job.deliver = Some(delivery);
+        let id = sched.create_job(job).await.unwrap();
+
+        let err = sched.run_job(&id).await.expect_err("closed semaphore");
+        assert!(err.to_string().contains("test semaphore closed"), "{err}");
+
+        let dispatched = sched.tick_due_jobs().await;
+        assert_eq!(dispatched, 1);
+        tokio::time::timeout(StdDuration::from_secs(2), async {
+            while sched.running_job_ids.lock().await.contains(&id) {
+                sleep(StdDuration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("scheduled failure cleared");
+    }
+
+    #[tokio::test]
+    async fn start_then_immediate_stop_and_persistence_or_removal_edges() {
+        let dir = tempdir().unwrap();
+        let persistence = Arc::new(ToggleFailSavePersistence {
+            inner: FileJobPersistence::with_dir(dir.path().to_path_buf()),
+            fail_save: std::sync::atomic::AtomicBool::new(false),
+        });
+        persistence.save_jobs(&[]).await.unwrap();
+        assert!(persistence.load_jobs().await.unwrap().is_empty());
+        persistence.delete_job("missing").await.unwrap();
+
+        let executor = Arc::new(BlockingTestExecutor::default());
+        executor.release.add_permits(1);
+        let sched = CronScheduler::new_with_executor(persistence.clone(), executor);
+
+        sched.start().await;
+        sched.stop().await;
+        tokio::task::yield_now().await;
+        assert!(!sched.is_running().await);
+
+        let id = sched
+            .create_job(due_test_job("persist failure"))
+            .await
+            .unwrap();
+        persistence.fail_save.store(true, Ordering::SeqCst);
+        assert_eq!(sched.tick_due_jobs().await, 1);
+        tokio::time::timeout(StdDuration::from_secs(2), async {
+            while sched.running_job_ids.lock().await.contains(&id) {
+                sleep(StdDuration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("scheduled run completed despite save error");
+
+        let executor2 = Arc::new(BlockingTestExecutor::default());
+        let (sched2, _dir2) = make_executor_scheduler(executor2.clone());
+        let sched2 = Arc::new(sched2);
+        let id2 = sched2
+            .create_job(due_test_job("removed while running"))
+            .await
+            .unwrap();
+        let run_handle = {
+            let sched2 = sched2.clone();
+            let id2 = id2.clone();
+            tokio::spawn(async move { sched2.run_job(&id2).await })
+        };
+        tokio::time::timeout(StdDuration::from_secs(2), async {
+            while executor2.started.load(Ordering::SeqCst) == 0 {
+                sleep(StdDuration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("manual run started");
+        sched2.remove_job(&id2).await.unwrap();
+        executor2.release.add_permits(1);
+        run_handle.await.unwrap().expect("manual run completes");
     }
 }

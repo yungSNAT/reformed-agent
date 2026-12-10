@@ -84,6 +84,7 @@ async fn manual_completion_finishes_saving_before_job_removal() {
     remove.await.expect("remove job");
     assert!(scheduler.get_job(&id).await.is_none());
     assert!(persistence.load_jobs().await.expect("read jobs").is_empty());
+    persistence.save_jobs(&[]).await.expect("save empty jobs");
 }
 
 #[derive(Default)]
