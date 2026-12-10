@@ -110,6 +110,12 @@ pub(super) struct SessionLockGuard {
     _file: File,
 }
 
+impl Drop for SessionLockGuard {
+    fn drop(&mut self) {
+        let _ = self._file.unlock();
+    }
+}
+
 impl SessionLockGuard {
     pub(super) fn acquire(path: PathBuf) -> Result<Self, TurnCheckpointError> {
         ensure_dir_durable(path.parent())?;
