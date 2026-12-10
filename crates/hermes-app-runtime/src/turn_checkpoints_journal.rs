@@ -222,25 +222,13 @@ pub(super) fn validate_journal_against_persisted_index(
     expected_worktree: &Path,
     journal: &RevertJournal,
 ) -> Result<(PersistedCheckpointIndex, usize, RevertJournalState), TurnCheckpointError> {
-    let raw = fs::read_to_string(index_path).map_err(|err| {
-        TurnCheckpointError::JournalOwnershipMismatch(format!(
-            "cannot verify history boundary from checkpoint index {}: {err}",
-            index_path.display()
-        ))
-    })?;
-    let index: PersistedCheckpointIndex = serde_json::from_str(&raw).map_err(|err| {
-        TurnCheckpointError::JournalOwnershipMismatch(format!(
-            "malformed persisted checkpoint index {}: {err}",
-            index_path.display()
-        ))
-    })?;
-    if index.session_id != expected_session
-        || canonical_or_raw(&index.worktree_root) != canonical_or_raw(expected_worktree)
-    {
-        return Err(TurnCheckpointError::JournalOwnershipMismatch(
-            "persisted checkpoint index does not belong to this session or worktree".into(),
-        ));
-    }
+    let index = load_existing_index_if_present(index_path, expected_session, expected_worktree)?
+        .ok_or_else(|| {
+            TurnCheckpointError::JournalOwnershipMismatch(format!(
+                "cannot verify history boundary from missing checkpoint index {}",
+                index_path.display()
+            ))
+        })?;
     let Some(pos) = index
         .entries
         .iter()

@@ -5,8 +5,8 @@ use std::process::Command;
 use hermes_tools::git_checkpoint::{CheckpointLimits, DiffStatus};
 
 use super::{
-    RecoveryAction, RevertJournal, RevertJournalState, TurnCheckpointCoordinator,
-    TurnCheckpointError,
+    ensure_dir_durable, load_existing_index_if_present, remove_journal_durable, RecoveryAction,
+    RevertJournal, RevertJournalState, TurnCheckpointCoordinator, TurnCheckpointError,
 };
 
 pub(super) fn bind_pending_journal_for_test(
@@ -393,4 +393,51 @@ fn enforces_guards_locks_ownership_and_crash_recovery() {
     ] {
         assert!(!e.to_string().is_empty());
     }
+
+    // Journal & index validation edge cases (NotFound remove, None ensure_dir, corrupt/mismatched
+    // persisted index, cold-start hydration, diverged in-memory entries, max_retained_turns=0).
+    let edge_dir = tempfile::tempdir().expect("edge_dir");
+    remove_journal_durable(&edge_dir.path().join("missing.json")).expect("missing remove ok");
+    ensure_dir_durable(None).expect("none dir ok");
+
+    let bad_idx = edge_dir.path().join("bad-index.json");
+    fs::write(&bad_idx, b"{bad").expect("write bad idx");
+    assert!(matches!(
+        load_existing_index_if_present(&bad_idx, "s1", repo.path()),
+        Err(TurnCheckpointError::JournalOwnershipMismatch(_))
+    ));
+
+    let zero_repo = tempfile::tempdir().expect("zero_repo");
+    init_git_repo(zero_repo.path());
+    let zero_journals = tempfile::tempdir().expect("zero_journals");
+    let mut c1 = TurnCheckpointCoordinator::new(
+        zero_repo.path(),
+        zero_journals.path(),
+        "sess-edge",
+        CheckpointLimits {
+            max_retained_turns: 0,
+            ..CheckpointLimits::default()
+        },
+    )
+    .expect("c1");
+    c1.capture_turn_checkpoint("t1", 1, &[]).expect("t1");
+    // Cold-start coordinator hydrates entries from persisted index under lock.
+    let mut c2 = TurnCheckpointCoordinator::new(
+        zero_repo.path(),
+        zero_journals.path(),
+        "sess-edge",
+        CheckpointLimits::default(),
+    )
+    .expect("c2");
+    c2.capture_turn_checkpoint("t2", 2, &[]).expect("t2");
+    // c1 now has stale in-memory entries vs persisted index -> fails closed.
+    assert!(matches!(
+        c1.capture_turn_checkpoint("t3", 3, &[]),
+        Err(TurnCheckpointError::JournalOwnershipMismatch(_))
+    ));
+    // Wrong session against persisted index fails closed.
+    assert!(matches!(
+        load_existing_index_if_present(&c2.manifest_path(), "other-sess", zero_repo.path()),
+        Err(TurnCheckpointError::JournalOwnershipMismatch(_))
+    ));
 }

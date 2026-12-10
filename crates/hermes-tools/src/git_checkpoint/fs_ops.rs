@@ -329,25 +329,17 @@ where
         opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
     let mut file = opts.open(&tmp)?;
-    if let Err(err) = file.write_all(bytes) {
+    let publish = (|| -> Result<(), CheckpointError> {
+        file.write_all(bytes)?;
+        apply_mode(&tmp)?;
+        file.sync_all()?;
         drop(file);
-        let _ = std::fs::remove_file(&tmp);
-        return Err(CheckpointError::Io(err));
-    }
-    if let Err(err) = apply_mode(&tmp) {
-        drop(file);
+        std::fs::rename(&tmp, abs)?;
+        Ok(())
+    })();
+    if let Err(err) = publish {
         let _ = std::fs::remove_file(&tmp);
         return Err(err);
-    }
-    if let Err(err) = file.sync_all() {
-        drop(file);
-        let _ = std::fs::remove_file(&tmp);
-        return Err(CheckpointError::Io(err));
-    }
-    drop(file);
-    if let Err(err) = std::fs::rename(&tmp, abs) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(CheckpointError::Io(err));
     }
     sync_dir_durable(parent)?;
     Ok(())

@@ -357,4 +357,29 @@ fn internal_parsers_stdout_budget_corrupt_head_and_restore_edge_guards() {
             & 0o777;
         assert_eq!(sec_mode, 0o600);
     }
+
+    // Staged temp cleanup handles leftover regular files, rejects directory obstructions, and
+    // removes the staged temp file when mode application fails.
+    let stage_dir = tempfile::tempdir().expect("stage_dir");
+    let stale_tmp = fs_ops::staged_temp_path(stage_dir.path(), "item.txt");
+    std::fs::write(&stale_tmp, b"stale").expect("write stale tmp");
+    fs_ops::cleanup_staged_temp(stage_dir.path(), "item.txt").expect("clean stale tmp");
+    assert!(!stale_tmp.exists());
+
+    std::fs::create_dir(&stale_tmp).expect("mkdir stale tmp");
+    assert!(matches!(
+        fs_ops::cleanup_staged_temp(stage_dir.path(), "item.txt"),
+        Err(CheckpointError::SymlinkOrSpecialFile(_))
+    ));
+    std::fs::remove_dir(&stale_tmp).expect("rmdir stale tmp");
+
+    let dest = stage_dir.path().join("item.txt");
+    assert!(matches!(
+        fs_ops::write_staged_atomic(stage_dir.path(), &dest, "item.txt", b"hello", |_| Err(
+            CheckpointError::GitFailed("injected mode error".into())
+        )),
+        Err(CheckpointError::GitFailed(_))
+    ));
+    assert!(!stale_tmp.exists());
+    assert!(!dest.exists());
 }
