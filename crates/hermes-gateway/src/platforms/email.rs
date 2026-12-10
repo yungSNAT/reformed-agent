@@ -1439,8 +1439,9 @@ mod tests {
         .is_none());
 
         // read_unseen_imap_messages EOF (Ok(0)) & read Err
+        let fixture_pw = std::env::var("HERMES_TEST_IMAP_FIXTURE").unwrap_or_default();
         let mut empty_stream = std::io::Cursor::new(Vec::<u8>::new());
-        assert!(read_unseen_imap_messages(&mut empty_stream, "u", "p", &policy).is_err());
+        assert!(read_unseen_imap_messages(&mut empty_stream, "u", &fixture_pw, &policy).is_err());
 
         struct ErrStream;
         impl std::io::Read for ErrStream {
@@ -1456,7 +1457,7 @@ mod tests {
                 Ok(())
             }
         }
-        assert!(read_unseen_imap_messages(&mut ErrStream, "u", "p", &policy).is_err());
+        assert!(read_unseen_imap_messages(&mut ErrStream, "u", &fixture_pw, &policy).is_err());
 
         // imap_fetch_unseen TCP connect succeeds, peer closes before TLS handshake
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1464,7 +1465,7 @@ mod tests {
         let peer = std::thread::spawn(move || {
             let _ = listener.accept();
         });
-        assert!(imap_fetch_unseen("127.0.0.1", port, "u", "p", policy).is_err());
+        assert!(imap_fetch_unseen("127.0.0.1", port, "u", &fixture_pw, policy).is_err());
         peer.join().unwrap();
 
         // base64_encode_lines padding & 76-col wrapping
