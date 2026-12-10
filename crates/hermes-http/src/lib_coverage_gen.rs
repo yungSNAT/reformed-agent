@@ -670,22 +670,19 @@ async fn run_server_handles_sigint_gracefully_in_isolated_child() {
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let stop_signaler = Arc::clone(&stop);
     let signaler = tokio::spawn(async move {
-        let mut ready = false;
         while !stop_signaler.load(std::sync::atomic::Ordering::Acquire) {
-            if !ready {
-                if let Ok(mut stream) = tokio::net::TcpStream::connect(addr).await {
-                    let req =
-                        b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
-                    ready = stream.write_all(req).await.is_ok()
-                        && stream.read(&mut [0u8; 32]).await.unwrap_or(0) > 0;
+            if let Ok(mut stream) = tokio::net::TcpStream::connect(addr).await {
+                let req = b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+                if stream.write_all(req).await.is_ok()
+                    && stream.read(&mut [0u8; 32]).await.unwrap_or(0) > 0
+                {
+                    let status = std::process::Command::new("kill")
+                        .args(["-INT", &pid])
+                        .status()
+                        .expect("send SIGINT to test child");
+                    assert!(status.success(), "kill -INT failed: {status}");
+                    break;
                 }
-            }
-            if ready {
-                let status = std::process::Command::new("kill")
-                    .args(["-INT", &pid])
-                    .status()
-                    .expect("send SIGINT to test child");
-                assert!(status.success(), "kill -INT failed: {status}");
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
