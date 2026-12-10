@@ -380,9 +380,12 @@ fn staging_socket(home: &Path, tag: &str) -> PathBuf {
 /// digits, owned by this user). Only the lock holder binds, so none is in use; a home other users
 /// can write is left alone, as a folder there could be swapped for a link.
 fn sweep_staging(home: &Path) {
-    if check_home(home).is_err() {
-        return;
+    if check_home(home).is_ok() {
+        sweep_staging_dir(home);
     }
+}
+
+fn sweep_staging_dir(home: &Path) {
     let Ok(entries) = std::fs::read_dir(home) else {
         return;
     };
@@ -1544,15 +1547,14 @@ mod tests {
                 .contains("replaced while claiming")
         );
 
-        // sweep_staging: invalid home, unreadable home, and non-directory .gXXXXXX entry.
+        // sweep_staging: invalid home, non-directory read_dir error, and non-directory .gXXXXXX entry.
         sweep_staging(&dir.path().join("missing"));
         let sweep_dir = tempfile::tempdir().unwrap();
         std::fs::set_permissions(sweep_dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        std::fs::write(sweep_dir.path().join(".g012345"), "not-a-dir").unwrap();
+        let non_dir = sweep_dir.path().join(".g012345");
+        std::fs::write(&non_dir, "not-a-dir").unwrap();
         sweep_staging(sweep_dir.path());
-        std::fs::set_permissions(sweep_dir.path(), std::fs::Permissions::from_mode(0o100)).unwrap();
-        sweep_staging(sweep_dir.path());
-        std::fs::set_permissions(sweep_dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        sweep_staging_dir(&non_dir);
 
         // bind_control path too long & target owned by another uid.
         let long_home = PathBuf::from(format!("/{}", "a".repeat(MAX_SOCKET_PATH)));
