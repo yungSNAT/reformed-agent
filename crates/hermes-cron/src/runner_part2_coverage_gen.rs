@@ -435,6 +435,7 @@ async fn deliver_error_handles_all_target_kinds() {
 /// because these tests change process-wide state. Returns true in the parent (which then returns)
 /// once the child passed, and false inside the child, which runs the test body.
 fn run_isolated(test: &str) -> bool {
+    let _env_guard = crate::test_env_lock();
     if std::env::var_os("HERMES_COVERAGE_GEN_ISOLATED").is_some() {
         return false;
     }
@@ -447,6 +448,7 @@ fn run_isolated(test: &str) -> bool {
         .env("HERMES_COVERAGE_GEN_ISOLATED", "1")
         .output()
         .expect("run the isolated test");
+    drop(_env_guard);
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(

@@ -342,11 +342,11 @@ impl CronScheduler {
 
     async fn finish_scheduled_job(
         ctx: ScheduledJobFinishContext,
-        mut job: CronJob,
+        job: CronJob,
         scheduled_at: Timestamp,
         run_result: Result<AgentResult, CronError>,
     ) {
-        match run_result {
+        let execution_output = match run_result {
             Ok(result) => {
                 tracing::info!(
                     "Cron job '{}' completed successfully (turns: {})",
@@ -354,9 +354,10 @@ impl CronScheduler {
                     result.total_turns
                 );
                 Self::emit_completion(&ctx.completion_tx, &job, "schedule", Ok(&result));
-                job.mark_executed(scheduled_at);
-                job.last_output = latest_assistant_output(&result)
-                    .map(|s| truncate_chars(&s, MAX_STORED_OUTPUT_CHARS));
+                Some(
+                    latest_assistant_output(&result)
+                        .map(|s| truncate_chars(&s, MAX_STORED_OUTPUT_CHARS)),
+                )
             }
             Err(e) => {
                 tracing::error!("Cron job '{}' failed: {}", job.id, e);
@@ -372,18 +373,28 @@ impl CronScheduler {
                     }
                 }
                 Self::emit_completion(&ctx.completion_tx, &job, "schedule", Err(e.to_string()));
-                job.mark_failed();
+                None
             }
-        }
+        };
 
         {
             let mut guard = ctx.jobs.lock().await;
             let Some(stored) = guard.get_mut(&job.id) else {
                 return;
             };
-            *stored = job.clone();
+            match execution_output {
+                Some(last_output) => {
+                    stored.mark_executed(scheduled_at);
+                    stored.last_output = last_output;
+                }
+                None => {
+                    if stored.status != JobStatus::Paused {
+                        stored.mark_failed();
+                    }
+                }
+            }
             // Keep removal ordered after this save so it cannot be undone by completion.
-            if let Err(e) = ctx.persistence.save_job(&job).await {
+            if let Err(e) = ctx.persistence.save_job(stored).await {
                 tracing::error!("Failed to persist job '{}': {}", job.id, e);
             }
         }
@@ -979,6 +990,7 @@ mod tests {
 
     struct BlockingTestExecutor {
         started: AtomicUsize,
+        started_signal: Semaphore,
         completed: AtomicUsize,
         release: Semaphore,
         prompts: StdMutex<Vec<String>>,
@@ -988,6 +1000,7 @@ mod tests {
         fn default() -> Self {
             Self {
                 started: AtomicUsize::new(0),
+                started_signal: Semaphore::new(0),
                 completed: AtomicUsize::new(0),
                 release: Semaphore::new(0),
                 prompts: StdMutex::new(Vec::new()),
@@ -1006,11 +1019,22 @@ mod tests {
         }
     }
 
-    #[derive(Default)]
     struct RecordingManagedProvider {
         reconciles: StdMutex<Vec<Vec<String>>>,
+        reconcile_signal: Semaphore,
         cancels: StdMutex<Vec<String>>,
         reject_requests: bool,
+    }
+
+    impl Default for RecordingManagedProvider {
+        fn default() -> Self {
+            Self {
+                reconciles: StdMutex::new(Vec::new()),
+                reconcile_signal: Semaphore::new(0),
+                cancels: StdMutex::new(Vec::new()),
+                reject_requests: false,
+            }
+        }
     }
 
     #[async_trait::async_trait]
@@ -1027,6 +1051,7 @@ mod tests {
             let mut ids = jobs.into_iter().map(|job| job.id).collect::<Vec<_>>();
             ids.sort();
             self.reconciles.lock().expect("reconciles").push(ids);
+            self.reconcile_signal.add_permits(1);
             if self.reject_requests {
                 return Err(CronError::Scheduler(
                     "fixture provider failed to respond".into(),
@@ -1087,6 +1112,7 @@ mod tests {
     impl CronJobExecutor for BlockingTestExecutor {
         async fn run_job(&self, job: &CronJob) -> Result<AgentResult, CronError> {
             self.started.fetch_add(1, Ordering::SeqCst);
+            self.started_signal.add_permits(1);
             self.record_prompt(&job.prompt);
             let permit = self
                 .release
@@ -1358,6 +1384,119 @@ mod tests {
             .expect("read persistence")
             .iter()
             .all(|job| job.id != id));
+    }
+
+    #[tokio::test]
+    async fn finishing_a_running_job_preserves_concurrent_pause_and_edits() {
+        let executor = Arc::new(BlockingTestExecutor::default());
+        let provider = Arc::new(RecordingManagedProvider::default());
+        let (sched, dir) =
+            make_executor_scheduler_with_provider(executor.clone(), provider.clone());
+        let id = sched
+            .create_job(due_test_job("original prompt"))
+            .await
+            .expect("create due job");
+        provider
+            .reconcile_signal
+            .acquire()
+            .await
+            .expect("create reconcile")
+            .forget();
+
+        assert_eq!(sched.tick_due_jobs().await, 1);
+        tokio::time::timeout(StdDuration::from_secs(2), executor.started_signal.acquire())
+            .await
+            .expect("scheduled run started")
+            .expect("started semaphore open")
+            .forget();
+
+        let mut edited = sched.get_job(&id).await.expect("job exists");
+        edited.prompt = "updated while running".to_string();
+        edited.name = Some("renamed while running".to_string());
+        sched
+            .update_job(&id, edited)
+            .await
+            .expect("update running job");
+        provider
+            .reconcile_signal
+            .acquire()
+            .await
+            .expect("update reconcile")
+            .forget();
+        sched.pause_job(&id).await.expect("pause running job");
+
+        executor.release.add_permits(1);
+        tokio::time::timeout(
+            StdDuration::from_secs(2),
+            provider.reconcile_signal.acquire(),
+        )
+        .await
+        .expect("finish_scheduled_job reconciled")
+        .expect("reconcile semaphore open")
+        .forget();
+
+        let stored = sched.get_job(&id).await.expect("job still exists");
+        assert_eq!(stored.status, JobStatus::Paused);
+        assert_eq!(stored.prompt, "updated while running");
+        assert_eq!(stored.name.as_deref(), Some("renamed while running"));
+        assert_eq!(stored.run_count, 1);
+        assert!(stored.last_run.is_some());
+        assert_eq!(stored.last_output, Some(format!("finished {id}")));
+        let persisted = FileJobPersistence::with_dir(dir.path().to_path_buf())
+            .load_jobs()
+            .await
+            .expect("load persisted jobs");
+        assert_eq!(persisted, [stored]);
+
+        let fail_executor = Arc::new(BlockingTestExecutor::default());
+        let fail_provider = Arc::new(RecordingManagedProvider::default());
+        let (fail_sched, fail_dir) =
+            make_executor_scheduler_with_provider(fail_executor.clone(), fail_provider.clone());
+        let fail_id = fail_sched
+            .create_job(due_test_job("fail while paused"))
+            .await
+            .expect("create due job");
+        fail_provider
+            .reconcile_signal
+            .acquire()
+            .await
+            .expect("create reconcile")
+            .forget();
+
+        assert_eq!(fail_sched.tick_due_jobs().await, 1);
+        tokio::time::timeout(
+            StdDuration::from_secs(2),
+            fail_executor.started_signal.acquire(),
+        )
+        .await
+        .expect("failing run started")
+        .expect("started semaphore open")
+        .forget();
+        fail_sched
+            .pause_job(&fail_id)
+            .await
+            .expect("pause failing job");
+
+        fail_executor.release.close();
+        tokio::time::timeout(
+            StdDuration::from_secs(2),
+            fail_provider.reconcile_signal.acquire(),
+        )
+        .await
+        .expect("failed finish_scheduled_job reconciled")
+        .expect("reconcile semaphore open")
+        .forget();
+
+        let paused_after_fail = fail_sched
+            .get_job(&fail_id)
+            .await
+            .expect("job still exists");
+        assert_eq!(paused_after_fail.status, JobStatus::Paused);
+        let persisted_failed = FileJobPersistence::with_dir(fail_dir.path().to_path_buf())
+            .load_jobs()
+            .await
+            .expect("load persisted jobs");
+        assert_eq!(persisted_failed, [paused_after_fail]);
     }
 
     #[tokio::test]

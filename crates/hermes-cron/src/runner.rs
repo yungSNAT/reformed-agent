@@ -1197,6 +1197,7 @@ tools_config:
 
     #[test]
     fn test_build_messages_with_skills() {
+        let _lock = crate::test_env_lock();
         let mut job = CronJob::new("0 9 * * *", "Say hello");
         job.skills = Some(vec!["web_search".to_string(), "terminal".to_string()]);
 
@@ -1385,8 +1386,9 @@ tools_config:
         assert_eq!(control.stripped_output, "all good");
     }
 
-    #[tokio::test]
-    async fn test_no_agent_script_mode_executes_inline_script() {
+    #[test]
+    fn test_no_agent_script_mode_executes_inline_script() {
+        let _lock = crate::test_env_lock();
         let mut registry = ToolRegistry::new();
         register_test_tool(&mut registry, "terminal");
         let runner = CronRunner::new(Arc::new(MockLlmProvider::Success), Arc::new(registry));
@@ -1396,7 +1398,7 @@ tools_config:
         );
         job.no_agent = true;
         job.script = Some("echo watchdog-ok".to_string());
-        let result = runner.run_job(&job).await.expect("script-only result");
+        let result = block_on(runner.run_job(&job)).expect("script-only result");
         let reply = result
             .messages
             .iter()
@@ -1503,8 +1505,9 @@ tools_config:
         assert_eq!(without_verbatim_disk_prefix(unc.clone()), unc);
     }
 
-    #[tokio::test]
-    async fn test_agent_script_mode_injects_output_into_prompt() {
+    #[test]
+    fn test_agent_script_mode_injects_output_into_prompt() {
+        let _lock = crate::test_env_lock();
         let runner = CronRunner::new(
             Arc::new(MockLlmProvider::Success),
             Arc::new(ToolRegistry::new()),
@@ -1514,7 +1517,7 @@ tools_config:
         );
         job.script = Some("echo script-data".to_string());
 
-        let result = runner.run_job(&job).await.expect("agent result");
+        let result = block_on(runner.run_job(&job)).expect("agent result");
         let reply = result
             .messages
             .iter()
