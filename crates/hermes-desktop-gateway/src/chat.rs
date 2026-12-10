@@ -146,11 +146,29 @@ pub(crate) struct Conn {
     /// (lib.rs), for a connection with `host_input`, or a local token connection to a gateway
     /// its client launched privately ([`Chat::with_private_launch`]). Off by default.
     pub(crate) host_read: bool,
+    /// Every connection checks its live grant before dispatch.
+    pub(crate) auth_gate: Arc<crate::rpc_authorize::RpcAuthGate>,
 }
 
 impl Conn {
-    /// A connection with [`Origin::Remote`] until its listener sets `origin`.
+    #[cfg(test)]
     pub(crate) fn new(id: u64, outbox: Outbox, canonical: bool) -> Self {
+        // Handler tests exercise the separate origin and host capability checks.
+        Self::with_gate(
+            id,
+            outbox,
+            canonical,
+            crate::rpc_authorize::RpcAuthGate::for_gateway_connection(true, Arc::default()),
+        )
+    }
+
+    /// A connection with [`Origin::Remote`] until its listener sets `origin`.
+    pub(crate) fn with_gate(
+        id: u64,
+        outbox: Outbox,
+        canonical: bool,
+        gate: crate::rpc_authorize::RpcAuthGate,
+    ) -> Self {
         Self {
             id,
             outbox,
@@ -158,8 +176,39 @@ impl Conn {
             origin: Origin::default(),
             host_input: false,
             host_read: false,
+            auth_gate: Arc::new(gate),
         }
     }
+
+    pub(crate) fn authorize(
+        &self,
+        method: &str,
+        params: &Map<String, Value>,
+    ) -> Result<(), RpcError> {
+        use crate::rpc_authorize::RpcAuthError;
+        use crate::rpc_scope::RpcScope;
+
+        self.auth_gate
+            .authorize(method, params)
+            .map(|_| ())
+            .map_err(|err| match err {
+                RpcAuthError::UnknownMethod(_) => unknown_method(method),
+                // Keep the host methods' existing refusal on the wire.
+                RpcAuthError::MissingScope {
+                    required: RpcScope::HostExec,
+                    ..
+                } => (host::NOT_AVAILABLE, host::NOT_AVAILABLE_TEXT.into()),
+                other => (-32003, other.to_string()),
+            })
+    }
+}
+
+// The desktop matches upstream's text to distinguish an absent method from a failed one.
+fn unknown_method(method: &str) -> RpcError {
+    (
+        METHOD_NOT_FOUND,
+        format!("unknown method: {method} \u{2014} not available on this Hermes backend"),
+    )
 }
 
 /// One request as a handler gets it. Absent params arrive as an empty map.
@@ -210,6 +259,15 @@ const AREAS: &[&[(&str, Handler)]] = &[
     verify_key::METHODS,
     crate::config_get::METHODS,
 ];
+
+#[cfg(test)]
+pub(crate) fn all_registered_method_names() -> Vec<&'static str> {
+    AREAS
+        .iter()
+        .flat_map(|area| area.iter().map(|(name, _)| *name))
+        .chain(canonical::METHODS.iter().map(|(name, _)| *name))
+        .collect()
+}
 
 /// The methods served on both wires.
 const METHODS: &[(&str, Handler)] = &[
@@ -334,6 +392,8 @@ pub struct Chat {
     admissions: OnceLock<Arc<Admissions>>,
     /// The tools turns are offered, built when first needed.
     tools: OnceLock<tools::GatewayTools>,
+    /// Live revocation generation for connection-level RPC authorization gates.
+    revocation_gen: Arc<std::sync::atomic::AtomicU64>,
 }
 
 /// The reply streamed so far and its length in UTF-16 units, the desktop's offsets.
@@ -413,7 +473,20 @@ impl Chat {
             home,
             admissions: OnceLock::new(),
             tools: OnceLock::new(),
+            revocation_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         }
+    }
+
+    /// Returns the shared live revocation generation counter enforced by gateway auth gates.
+    pub(crate) fn revocation_generation(&self) -> Arc<std::sync::atomic::AtomicU64> {
+        Arc::clone(&self.revocation_gen)
+    }
+
+    /// Advances the live revocation generation, immediately invalidating older caller gates.
+    pub fn bump_revocation_generation(&self) -> u64 {
+        self.revocation_gen
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
+            + 1
     }
 
     /// Identifies this process's event numbering (`gateway.ready`'s `replay_epoch`).
@@ -562,6 +635,11 @@ impl Chat {
                 return ready(Err(refused));
             }
         }
+        if let Ok(map) = &params {
+            if let Err(error) = conn.authorize(method, map) {
+                return ready(Err(error));
+            }
+        }
         let canonical = conn.canonical.then_some(canonical::METHODS);
         let handler = canonical
             .into_iter()
@@ -569,12 +647,7 @@ impl Chat {
             .flatten()
             .find(|(name, _)| *name == method);
         let Some((_, handler)) = handler else {
-            return ready(Err((
-                METHOD_NOT_FOUND,
-                // Upstream's text (tui_gateway/contracts/registry.py), which the desktop
-                // matches to tell a method this backend lacks from one that failed.
-                format!("unknown method: {method} \u{2014} not available on this Hermes backend"),
-            )));
+            return ready(Err(unknown_method(method)));
         };
         match params {
             Ok(params) => handler(Request {
