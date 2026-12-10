@@ -133,6 +133,16 @@ fn validate_zdr_provider_rejects_loopback_non_canonical_and_unverified() {
         Some(ZdrAdapter::OpenRouter)
     );
     assert_eq!(
+        validate_zdr_provider(
+            ZdrPolicy::Require,
+            "openrouter",
+            "openrouter",
+            Some(&format!("{OPENROUTER_CANONICAL_ZDR_BASE_URL}/"))
+        )
+        .unwrap(),
+        Some(ZdrAdapter::OpenRouter)
+    );
+    assert_eq!(
         validate_zdr_provider(ZdrPolicy::Require, "command-code", "command-code", None).unwrap(),
         Some(ZdrAdapter::CommandCode)
     );
@@ -142,6 +152,16 @@ fn validate_zdr_provider_rejects_loopback_non_canonical_and_unverified() {
             "command-code",
             "command-code",
             Some(COMMAND_CODE_CANONICAL_ZDR_BASE_URL)
+        )
+        .unwrap(),
+        Some(ZdrAdapter::CommandCode)
+    );
+    assert_eq!(
+        validate_zdr_provider(
+            ZdrPolicy::Require,
+            "command-code",
+            "command-code",
+            Some(&format!("{COMMAND_CODE_CANONICAL_ZDR_BASE_URL}/"))
         )
         .unwrap(),
         Some(ZdrAdapter::CommandCode)
