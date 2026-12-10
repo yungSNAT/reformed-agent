@@ -369,15 +369,9 @@ async fn expand_git_reference(
         output_within_timeout(&mut git, GIT_REFERENCE_TIMEOUT).ok_or("git timed out")
     })
     .await;
-    let output = match run {
-        Ok(Ok(output)) => output,
-        Ok(Err(msg)) => return (Some(format!("{}: {msg}", reference.raw)), None),
-        Err(e) => {
-            return (
-                Some(format!("{}: git command failed ({e})", reference.raw)),
-                None,
-            )
-        }
+    let output = match run.expect("git blocking task") {
+        Ok(output) => output,
+        Err(msg) => return (Some(format!("{}: {msg}", reference.raw)), None),
     };
     if !output.status.success() {
         return (
@@ -507,11 +501,14 @@ fn resolve_path(cwd: &Path, target: &str, allowed_root: Option<&Path>) -> Result
 }
 
 fn expand_user_path(input: &str) -> PathBuf {
+    expand_user_path_with_home(input, home_dir())
+}
+
+fn expand_user_path_with_home(input: &str, home: Option<PathBuf>) -> PathBuf {
     if !input.starts_with('~') {
         return PathBuf::from(input);
     }
     let rest = &input[1..];
-    let home = home_dir();
 
     if rest.is_empty() {
         return home.unwrap_or_else(|| PathBuf::from(input));
@@ -553,19 +550,9 @@ fn home_dir() -> Option<PathBuf> {
 }
 
 fn current_username() -> Option<String> {
-    std::env::var("USER")
-        .ok()
-        .filter(|v| !v.trim().is_empty())
-        .or_else(|| {
-            std::env::var("LOGNAME")
-                .ok()
-                .filter(|v| !v.trim().is_empty())
-        })
-        .or_else(|| {
-            std::env::var("USERNAME")
-                .ok()
-                .filter(|v| !v.trim().is_empty())
-        })
+    ["USER", "LOGNAME", "USERNAME"]
+        .into_iter()
+        .find_map(|key| std::env::var(key).ok().filter(|v| !v.trim().is_empty()))
 }
 
 fn is_valid_username(username: &str) -> bool {
@@ -576,11 +563,7 @@ fn is_valid_username(username: &str) -> bool {
 }
 
 #[cfg(unix)]
-fn lookup_home_for_username(username: &str) -> Option<PathBuf> {
-    if current_username().as_deref() == Some(username) {
-        return home_dir();
-    }
-    let passwd = std::fs::read_to_string("/etc/passwd").ok()?;
+fn lookup_home_in_passwd(passwd: &str, username: &str) -> Option<PathBuf> {
     for line in passwd.lines() {
         if line.is_empty() || line.starts_with('#') {
             continue;
@@ -597,6 +580,15 @@ fn lookup_home_for_username(username: &str) -> Option<PathBuf> {
         }
     }
     None
+}
+
+#[cfg(unix)]
+fn lookup_home_for_username(username: &str) -> Option<PathBuf> {
+    if current_username().as_deref() == Some(username) {
+        return home_dir();
+    }
+    let passwd = std::fs::read_to_string("/etc/passwd").ok()?;
+    lookup_home_in_passwd(&passwd, username)
 }
 
 #[cfg(not(unix))]
@@ -957,6 +949,67 @@ mod tests {
             }
             assert!(result.warnings.is_empty(), "{:?}", result.warnings);
         }
+    }
+
+    #[tokio::test]
+    async fn git_unsafe_repo_url_read_error_and_home_fallbacks() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        // Corrupt .git/config causes read_only_git to return None on every git version.
+        let td = tempfile::tempdir().unwrap();
+        let repo = td.path().join("broken_git");
+        std::fs::create_dir_all(&repo).unwrap();
+        let init_status = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(["init", "-q"])
+            .status()
+            .unwrap();
+        assert!(init_status.success());
+        std::fs::write(repo.join(".git/config"), "[broken\n").unwrap();
+        let res = preprocess_context_references_async("@diff", &repo, 100_000, None).await;
+        assert!(res
+            .warnings
+            .iter()
+            .any(|w| w.contains("could not be run safely")));
+
+        // Truncated chunked response triggers response.text().await error.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = socket.read(&mut buf).await;
+            let _ = socket
+                .write_all(b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n20\r\ntrunc")
+                .await;
+            let _ = socket.shutdown().await;
+        });
+        let url_ref = ContextReference {
+            kind: "url".into(),
+            target: format!("http://{addr}/"),
+            raw: format!("@url:http://{addr}/"),
+            start: 0,
+            end: 0,
+            line_start: None,
+            line_end: None,
+        };
+        let (warn, block) = expand_url_reference(&url_ref).await;
+        assert!(block.is_none());
+        assert!(warn.unwrap().contains("failed to read URL body"));
+
+        assert_eq!(
+            expand_user_path_with_home("~/docs", None),
+            PathBuf::from("~/docs")
+        );
+        #[cfg(unix)]
+        assert_eq!(
+            lookup_home_in_passwd(
+                "# comment\n\nalice:x:1000:1000::/home/alice:/bin/sh\n",
+                "alice"
+            ),
+            Some(PathBuf::from("/home/alice"))
+        );
     }
 }
 

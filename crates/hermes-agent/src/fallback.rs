@@ -100,3 +100,20 @@ impl FallbackChain {
         self.state.lock().unwrap().active_index > 0
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn try_restore_primary_waits_for_cooldown() {
+        let primary = Arc::new(crate::OpenAiProvider::new("primary"));
+        let backup = Arc::new(crate::OpenAiProvider::new("backup"));
+        let chain = FallbackChain::new(primary)
+            .with_fallback(backup)
+            .with_cooldown(Duration::from_secs(3600));
+        assert!(chain.activate_fallback());
+        assert!(!chain.try_restore_primary());
+        assert!(chain.is_on_fallback());
+    }
+}

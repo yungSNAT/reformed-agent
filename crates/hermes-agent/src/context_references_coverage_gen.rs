@@ -124,15 +124,10 @@ async fn folder_reference_success_and_errors() {
 
 #[tokio::test]
 async fn folder_reference_blocks_sensitive_home_dir() {
-    let Some(home) = home_dir() else {
-        return;
-    };
+    let home = home_dir().expect("home_dir");
     let home_c = canonicalize_or_normalize(&home);
     let reference = mk_ref("folder", ".ssh/zz_coverage_missing_dir");
     let (warning, block) = expand_folder_reference(&reference, &home_c, &home_c).await;
-    if home_dir().as_deref() != Some(home.as_path()) {
-        return;
-    }
     assert!(block.is_none());
     let warning = warning.expect("warning expected");
     assert!(
@@ -160,12 +155,7 @@ async fn git_reference_outside_repository_warns() {
     assert_eq!(result.warnings.len(), 1, "{:?}", result.warnings);
     let w = &result.warnings[0];
     assert!(w.starts_with("@staged: "), "{w}");
-    assert!(
-        w.contains("git diff failed")
-            || w.contains("could not be run safely")
-            || w.contains("timed out"),
-        "{w}"
-    );
+    assert!(w.contains("git diff failed"), "{w}");
     assert!(!result.message.contains("Attached Context"));
 }
 
@@ -174,17 +164,14 @@ async fn diff_in_clean_repository_reports_no_output() {
     let td = tempdir().unwrap();
     let repo = td.path().join("repo");
     std::fs::create_dir_all(&repo).unwrap();
-    let Ok(out) = std::process::Command::new("git")
+    let out = std::process::Command::new("git")
         .arg("-C")
         .arg(&repo)
         .args(["init", "-q"])
         .output()
-    else {
-        return;
-    };
-    if !out.status.success() || read_only_git(&repo).is_none() {
-        return;
-    }
+        .expect("git init");
+    assert!(out.status.success());
+    assert!(read_only_git(&repo).is_some());
     let result = preprocess_context_references_async("@diff", &repo, 100_000, None).await;
     assert!(result.warnings.is_empty(), "{:?}", result.warnings);
     assert!(
@@ -276,24 +263,13 @@ fn resolve_path_without_allowed_root() {
 
 #[test]
 fn expand_user_path_handles_home_forms() {
-    let before = home_dir();
-    let tilde = expand_user_path("~");
-    let slash = expand_user_path("~/");
-    let nested = expand_user_path("~/docs/notes.txt");
-    if home_dir() != before {
-        return;
-    }
-    match before {
-        Some(home) => {
-            assert_eq!(tilde, home);
-            assert_eq!(slash, home);
-            assert_eq!(nested, home.join("docs/notes.txt"));
-        }
-        None => {
-            assert_eq!(tilde, PathBuf::from("~"));
-            assert_eq!(slash, PathBuf::from("~/"));
-        }
-    }
+    let home = home_dir().expect("home_dir");
+    assert_eq!(expand_user_path("~"), home);
+    assert_eq!(expand_user_path("~/"), home);
+    assert_eq!(
+        expand_user_path("~/docs/notes.txt"),
+        home.join("docs/notes.txt")
+    );
 }
 
 #[test]
@@ -315,53 +291,36 @@ fn expand_user_path_rejects_invalid_and_unknown_users() {
 
 #[test]
 fn expand_user_path_for_current_user() {
-    let Some(user) = current_username() else {
-        return;
-    };
+    let user = current_username().expect("current_username");
     assert!(!user.trim().is_empty());
-    if !is_valid_username(&user) {
-        return;
-    }
-    let before = home_dir();
-    let got = expand_user_path(&format!("~{user}/sub"));
-    let got_bare = expand_user_path(&format!("~{user}"));
-    if home_dir() != before || current_username().as_deref() != Some(user.as_str()) {
-        return;
-    }
-    if let Some(home) = before {
-        assert_eq!(got, home.join("sub"));
-        assert_eq!(got_bare, home);
-    }
+    assert!(is_valid_username(&user));
+    let home = home_dir().expect("home_dir");
+    assert_eq!(expand_user_path(&format!("~{user}/sub")), home.join("sub"));
+    assert_eq!(expand_user_path(&format!("~{user}")), home);
 }
 
 #[cfg(unix)]
 #[test]
 fn expand_user_path_reads_passwd_entry() {
-    let Ok(passwd) = std::fs::read_to_string("/etc/passwd") else {
-        return;
-    };
-    let Some(line) = passwd
+    let passwd = std::fs::read_to_string("/etc/passwd").expect("/etc/passwd");
+    let current = current_username();
+    let (user, home) = passwd
         .lines()
-        .find(|l| !l.is_empty() && !l.starts_with('#'))
-    else {
-        return;
-    };
-    let fields: Vec<&str> = line.split(':').collect();
-    if fields.len() < 6 {
-        return;
-    }
-    let user = fields[0];
-    if !is_valid_username(user) || current_username().as_deref() == Some(user) {
-        return;
-    }
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .filter_map(|l| {
+            let fields: Vec<&str> = l.split(':').collect();
+            (fields.len() >= 6
+                && is_valid_username(fields[0])
+                && current.as_deref() != Some(fields[0]))
+            .then_some((fields[0], fields[5]))
+        })
+        .next()
+        .expect("non-current user in /etc/passwd");
     assert_eq!(
         expand_user_path(&format!("~{user}/abc")),
-        PathBuf::from(fields[5]).join("abc")
+        PathBuf::from(home).join("abc")
     );
-    assert_eq!(
-        lookup_home_for_username(user),
-        Some(PathBuf::from(fields[5]))
-    );
+    assert_eq!(lookup_home_for_username(user), Some(PathBuf::from(home)));
 }
 
 #[test]

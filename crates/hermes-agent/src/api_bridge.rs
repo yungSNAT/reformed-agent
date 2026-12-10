@@ -1089,6 +1089,69 @@ mod tests {
         let clone = provider.clone();
         assert!(provider.replace_credential("new-token"));
         assert_eq!(clone.effective_api_key(), "new-token");
+
+        let parsed = CodexProvider::parse_response(&serde_json::json!({
+            "model": "codex-mini-latest",
+            "status": "completed"
+        }))
+        .unwrap();
+        assert!(parsed.message.content.is_none());
+    }
+
+    async fn serve_once(raw_response: &'static [u8]) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = socket.read(&mut buf).await;
+            let _ = socket.write_all(raw_response).await;
+            let _ = socket.shutdown().await;
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn codex_rate_limit_truncated_error_and_empty_completed_stream() {
+        let tracker = Arc::new(RateLimitTracker::new());
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert("retry-after", "0.005".parse().unwrap());
+        tracker.update_from_headers(&headers);
+
+        let err_url = serve_once(
+            b"HTTP/1.1 500 Internal Server Error\r\ntransfer-encoding: chunked\r\n\r\n20\r\npart",
+        )
+        .await;
+        let provider = CodexProvider::new("key")
+            .with_base_url(err_url)
+            .with_rate_limiter(tracker);
+        let err = provider
+            .chat_completion(&[Message::user("hi")], &[], None, None, None, None)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("<no body>"));
+
+        let sse_body = concat!(
+            "event: response.completed\n",
+            "data: {\"response\":{\"status\":\"completed\",\"output\":[]}}\n\n"
+        );
+        let sse_raw: &'static [u8] = Box::leak(
+            format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\n\r\n{}",
+                sse_body.len(),
+                sse_body
+            )
+            .into_bytes()
+            .into_boxed_slice(),
+        );
+        let sse_url = serve_once(sse_raw).await;
+        let resp = reqwest::get(&sse_url).await.unwrap();
+        let streamed = provider
+            .collect_streaming_response(resp, "gpt-5")
+            .await
+            .unwrap();
+        assert!(streamed.message.content.is_none());
     }
 }
 

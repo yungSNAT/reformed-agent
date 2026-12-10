@@ -152,10 +152,7 @@ fn provider_http_client_builder(
 fn http_client_with_idle_timeout(request_timeout: Option<Duration>, idle: Duration) -> Client {
     provider_http_client_builder(request_timeout, idle)
         .build()
-        .unwrap_or_else(|err| {
-            tracing::warn!("failed to build provider HTTP client: {}", err);
-            Client::new()
-        })
+        .expect("provider HTTP client")
 }
 
 pub fn codex_cloudflare_headers(access_token: Option<&str>) -> Vec<(String, String)> {
@@ -395,3 +392,27 @@ include!("provider/openrouter.rs");
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod coverage_extra {
+    use super::*;
+
+    #[test]
+    fn multimodal_parts_edge_cases_and_fallback_types() {
+        assert!(parse_acp_multimodal_parts(&format!("{ACP_MULTIMODAL_PREFIX}[]")).is_none());
+        assert!(parse_acp_multimodal_parts(&format!("{ACP_MULTIMODAL_PREFIX}[{{}}]")).is_none());
+
+        let parts = vec![
+            serde_json::json!(42),
+            serde_json::json!({"type": "text", "text": ""}),
+            serde_json::json!({"type": "custom", "text": "fallback"}),
+            serde_json::json!({"type": "custom", "text": ""}),
+        ];
+        assert_eq!(flatten_multimodal_parts_text(&parts), "fallback");
+        let blocks = anthropic_blocks_from_multimodal_parts(&parts);
+        assert_eq!(
+            blocks,
+            vec![serde_json::json!({"type": "text", "text": "fallback"})]
+        );
+    }
+}

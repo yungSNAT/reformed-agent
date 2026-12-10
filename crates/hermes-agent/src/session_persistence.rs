@@ -213,10 +213,10 @@ impl SessionPersistence {
         db_path: &Path,
     ) -> bool {
         let attempts = attempts.get_or_init(|| Mutex::new(HashSet::new()));
-        let Ok(mut attempts) = attempts.lock() else {
-            return false;
-        };
-        attempts.insert(Self::repair_key(db_path))
+        attempts
+            .lock()
+            .ok()
+            .is_some_and(|mut attempts| attempts.insert(Self::repair_key(db_path)))
     }
 
     fn repair_failed_before(
@@ -451,12 +451,26 @@ impl SessionPersistence {
                     "Failed to restore the sessions FTS insert trigger and rebuild the index: {e}"
                 ))
             })?;
+            let db_display = db_path.display();
             tracing::info!(
-                "rebuilt the sessions FTS index after restoring its insert trigger ({})",
-                db_path.display()
+                "rebuilt the sessions FTS index after restoring its insert trigger ({db_display})"
             );
         }
         Self::ensure_fts_tables_and_triggers(conn, db_path)
+    }
+
+    fn handle_fts_create_error(err: rusqlite::Error, db_path: &Path) -> Result<bool, AgentError> {
+        if Self::is_fts5_unavailable_error(&err) {
+            let db_display = db_path.display();
+            tracing::warn!(
+                "SQLite FTS5 unavailable for {db_display}; session persistence will continue without full-text indexing: {err}"
+            );
+            Ok(false)
+        } else {
+            Err(AgentError::Io(format!(
+                "Failed to create FTS schema for sessions db: {err}"
+            )))
+        }
     }
 
     fn ensure_fts_tables_and_triggers(
@@ -479,22 +493,13 @@ impl SessionPersistence {
                 Ok(()) => Ok(true),
                 // A store that keeps both old triggers stays usable; search falls back on damage.
                 Err(err) if matches!(Self::fts_delete_trigger_state(conn), Ok((2, _))) => {
-                    tracing::warn!("{} ({})", err, db_path.display());
+                    let db_display = db_path.display();
+                    tracing::warn!("{err} ({db_display})");
                     Ok(true)
                 }
                 Err(err) => Err(err),
             },
-            Err(err) if Self::is_fts5_unavailable_error(&err) => {
-                tracing::warn!(
-                    "SQLite FTS5 unavailable for {}; session persistence will continue without full-text indexing: {}",
-                    db_path.display(),
-                    err
-                );
-                Ok(false)
-            }
-            Err(err) => Err(AgentError::Io(format!(
-                "Failed to create FTS schema for sessions db: {err}"
-            ))),
+            Err(err) => Self::handle_fts_create_error(err, db_path),
         }
     }
 
@@ -637,11 +642,8 @@ impl SessionPersistence {
             db_path.file_name()?.to_string_lossy()
         ));
         if let Err(err) = std::fs::copy(db_path, &backup_path) {
-            tracing::warn!(
-                "could not back up malformed sessions db {}: {}",
-                db_path.display(),
-                err
-            );
+            let db_display = db_path.display();
+            tracing::warn!("could not back up malformed sessions db {db_display}: {err}");
             return None;
         }
 
@@ -658,56 +660,46 @@ impl SessionPersistence {
                     .to_string_lossy()
             ));
             if let Err(err) = Self::copy_if_exists(&sidecar, &backup_sidecar) {
-                tracing::warn!(
-                    "could not back up sessions db sidecar {}: {}",
-                    sidecar.display(),
-                    err
-                );
+                let sidecar_display = sidecar.display();
+                tracing::warn!("could not back up sessions db sidecar {sidecar_display}: {err}");
             }
         }
 
         Some(backup_path)
     }
 
-    fn db_opens_cleanly_path(db_path: &Path) -> Option<String> {
-        let conn = match Self::connect(db_path) {
-            Ok(conn) => conn,
-            Err(err) => return Some(err.to_string()),
-        };
-
-        if let Err(err) = conn.query_row("PRAGMA journal_mode", [], |row| row.get::<_, String>(0)) {
-            return Some(err.to_string());
-        }
-
-        let mut stmt = match conn.prepare("PRAGMA integrity_check") {
-            Ok(stmt) => stmt,
-            Err(err) => return Some(err.to_string()),
-        };
-        let rows = match stmt.query_map([], |row| row.get::<_, String>(0)) {
-            Ok(rows) => rows,
-            Err(err) => return Some(err.to_string()),
-        };
+    fn check_db_clean(db_path: &Path) -> Result<(), String> {
+        let conn = Self::connect(db_path).map_err(|e| e.to_string())?;
+        conn.query_row("PRAGMA journal_mode", [], |row| row.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare("PRAGMA integrity_check")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
         let mut problems = Vec::new();
         for row in rows {
-            match row {
-                Ok(value) if value.eq_ignore_ascii_case("ok") => {}
-                Ok(value) => problems.push(value),
-                Err(err) => return Some(err.to_string()),
-            }
-            if problems.len() >= 3 {
-                break;
+            let value = row.map_err(|e| e.to_string())?;
+            if !value.eq_ignore_ascii_case("ok") {
+                problems.push(value);
+                if problems.len() >= 3 {
+                    break;
+                }
             }
         }
         if !problems.is_empty() {
-            return Some(problems.join("; "));
+            return Err(problems.join("; "));
         }
-
-        match conn.query_row("SELECT COUNT(*) FROM sessions", [], |row| {
+        conn.query_row("SELECT COUNT(*) FROM sessions", [], |row| {
             row.get::<_, i64>(0)
-        }) {
-            Ok(_) => None,
-            Err(err) => Some(err.to_string()),
-        }
+        })
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+    }
+
+    fn db_opens_cleanly_path(db_path: &Path) -> Option<String> {
+        Self::check_db_clean(db_path).err()
     }
 
     pub fn db_health_error(&self) -> Option<String> {
@@ -879,10 +871,9 @@ impl SessionPersistence {
 
     /// Ensure the SQLite database and tables exist.
     fn ensure_db_inner(&self) -> Result<(), AgentError> {
-        if let Some(parent) = self.db_path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| AgentError::Io(format!("Failed to create db directory: {e}")))?;
-        }
+        let parent = self.db_path.parent().expect("sessions db path has parent");
+        std::fs::create_dir_all(parent)
+            .map_err(|e| AgentError::Io(format!("Failed to create db directory: {e}")))?;
 
         let conn = Self::connect(&self.db_path)
             .map_err(|e| AgentError::Io(format!("Failed to open sessions db: {e}")))?;
@@ -947,20 +938,14 @@ impl SessionPersistence {
         }
         Self::ensure_text_column(&conn, "messages", "reasoning_content")?;
         Self::ensure_text_column(&conn, "messages", "name")?;
-        Self::ensure_numeric_column(
-            &conn,
-            "sessions",
-            "rewind_count",
-            "INTEGER NOT NULL DEFAULT 0",
-        )?;
-        Self::ensure_numeric_column(&conn, "messages", "active", "INTEGER NOT NULL DEFAULT 1")?;
-        Self::ensure_numeric_column(&conn, "sessions", "spent_usd", "REAL NOT NULL DEFAULT 0")?;
-        Self::ensure_numeric_column(
-            &conn,
-            "sessions",
-            "budget_pending",
-            "INTEGER NOT NULL DEFAULT 0",
-        )?;
+        for (table, column, def) in [
+            ("sessions", "rewind_count", "INTEGER NOT NULL DEFAULT 0"),
+            ("messages", "active", "INTEGER NOT NULL DEFAULT 1"),
+            ("sessions", "spent_usd", "REAL NOT NULL DEFAULT 0"),
+            ("sessions", "budget_pending", "INTEGER NOT NULL DEFAULT 0"),
+        ] {
+            Self::ensure_numeric_column(&conn, table, column, def)?;
+        }
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_messages_session_active
                 ON messages(session_id, active, id)",
@@ -1227,13 +1212,12 @@ impl SessionPersistence {
             })
         });
         // Committed batches stay deleted whatever happened later, so their caches go too.
-        if let Some(home) = self.sessions_dir.parent() {
-            let archives = home.join(crate::context::tool_result_prune::PRUNED_SUBDIR);
-            for sid in &deleted {
-                crate::context::cache_keep_alive::forget(sid);
-                crate::sub_agent_orchestrator::forget_session_results(home, sid);
-                crate::context::tool_result_prune::remove_session_archives(&archives, sid);
-            }
+        let home = self.sessions_dir.parent().expect("sessions dir has parent");
+        let archives = home.join(crate::context::tool_result_prune::PRUNED_SUBDIR);
+        for sid in &deleted {
+            crate::context::cache_keep_alive::forget(sid);
+            crate::sub_agent_orchestrator::forget_session_results(home, sid);
+            crate::context::tool_result_prune::remove_session_archives(&archives, sid);
         }
         match outcome {
             Err(e) if deleted.is_empty() || !Self::is_lock_contention(&e) => {
@@ -1442,6 +1426,22 @@ impl SessionPersistence {
     /// Opportunistic startup maintenance with interval gating via `state_meta`.
     ///
     /// Never propagates errors to callers.
+    fn run_maintenance_step(
+        vacuum: Option<Result<(), AgentError>>,
+        checkpoint: Result<(), AgentError>,
+        result: &mut AutoMaintenanceResult,
+    ) {
+        if let Some(res) = vacuum {
+            match res {
+                Ok(()) => result.vacuumed = true,
+                Err(e) => tracing::warn!("sessions.db VACUUM failed: {e}"),
+            }
+        }
+        if let Err(e) = checkpoint {
+            tracing::warn!("sessions.db WAL checkpoint failed: {e}");
+        }
+    }
+
     pub fn maybe_auto_prune_and_vacuum(
         &self,
         retention_days: u32,
@@ -1474,30 +1474,23 @@ impl SessionPersistence {
             }
         }
 
-        match self.prune_sessions(retention_days) {
+        let vacuum_result = match self.prune_sessions(retention_days) {
             Ok(pruned) => {
                 result.pruned = pruned;
-                if vacuum_after_prune && pruned > 0 {
-                    match self.vacuum() {
-                        Ok(()) => result.vacuumed = true,
-                        Err(e) => tracing::warn!("sessions.db VACUUM failed: {}", e),
-                    }
-                }
+                (vacuum_after_prune && pruned > 0).then(|| self.vacuum())
             }
             Err(e) => {
                 result.error = Some(e.to_string());
                 return result;
             }
-        }
+        };
 
         if let Err(e) = self.set_meta("last_auto_prune", &now.to_string()) {
             result.error = Some(e.to_string());
             return result;
         }
 
-        if let Err(e) = self.truncate_wal_checkpoint() {
-            tracing::warn!("sessions.db WAL checkpoint failed: {}", e);
-        }
+        Self::run_maintenance_step(vacuum_result, self.truncate_wal_checkpoint(), &mut result);
 
         result
     }
@@ -1540,3 +1533,96 @@ mod fts_open_tests;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod coverage_extra {
+    use super::*;
+
+    #[test]
+    fn session_persistence_misc_and_maintenance_paths() {
+        persist_gateway_result(None, "s1", &AgentResult::default(), "m", "cli");
+        let _ = SessionPersistence::default_home();
+
+        let tmp = tempfile::tempdir().unwrap();
+        let sp = SessionPersistence::new(tmp.path());
+
+        // handle_fts_create_error: FTS5 unavailable returns Ok(false)
+        let fts_err = rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(1),
+            Some("no such module: fts5".into()),
+        );
+        assert!(!SessionPersistence::handle_fts_create_error(fts_err, &sp.db_path).unwrap());
+
+        // repair_malformed_schema on an empty valid SQLite DB (no sessions table -> report.error = Some)
+        let empty_conn = rusqlite::Connection::open(&sp.db_path).unwrap();
+        drop(empty_conn);
+        let report = sp.repair_malformed_schema(false);
+        assert!(!report.repaired);
+        assert!(report.error.is_some());
+
+        // Initialize normal DB in WAL mode, exercise WAL checkpoint with log frames and with busy reader
+        sp.ensure_db().unwrap();
+        let conn = SessionPersistence::connect(&sp.db_path).unwrap();
+        conn.execute_batch("PRAGMA journal_mode=WAL;").unwrap();
+        conn.execute(
+            "INSERT INTO sessions (id, created_at, updated_at) VALUES ('s1', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        sp.truncate_wal_checkpoint().unwrap();
+
+        // Hold an active reader transaction on a second connection so wal_checkpoint(TRUNCATE) sees busy > 0
+        let reader = SessionPersistence::connect(&sp.db_path).unwrap();
+        reader
+            .execute_batch("BEGIN DEFERRED; SELECT COUNT(*) FROM sessions;")
+            .unwrap();
+        conn.execute(
+            "INSERT INTO sessions (id, created_at, updated_at) VALUES ('s2', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        sp.truncate_wal_checkpoint().unwrap();
+        reader.execute_batch("COMMIT;").unwrap();
+        drop(reader);
+
+        // Concurrent install_fts_delete_triggers race: triggers installed before second tx acquires lock
+        conn.execute_batch(
+            "DROP TRIGGER IF EXISTS messages_ad; DROP TRIGGER IF EXISTS messages_au;",
+        )
+        .unwrap();
+        let (tx_ready, rx_ready) = std::sync::mpsc::channel();
+        let db_path = sp.db_path.clone();
+        let worker = std::thread::spawn(move || {
+            let c1 = SessionPersistence::connect(&db_path).unwrap();
+            c1.execute_batch("BEGIN IMMEDIATE;").unwrap();
+            c1.execute_batch(SessionPersistence::FTS_DELETE_TRIGGERS_SQL)
+                .unwrap();
+            tx_ready.send(()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(40));
+            c1.execute_batch("COMMIT;").unwrap();
+        });
+        rx_ready.recv().unwrap();
+        SessionPersistence::install_fts_delete_triggers(&conn, &sp.db_path).unwrap();
+        worker.join().unwrap();
+
+        // Break messages_fts shadow table so optimize_fts_on_conn fails inside vacuum()
+        conn.execute_batch("DROP TABLE messages_fts; CREATE TABLE messages_fts(x TEXT);")
+            .unwrap();
+        drop(conn);
+        sp.vacuum().unwrap();
+
+        // run_maintenance_step warning paths
+        let mut res = AutoMaintenanceResult {
+            skipped: false,
+            pruned: 1,
+            vacuumed: false,
+            error: None,
+        };
+        SessionPersistence::run_maintenance_step(
+            Some(Err(AgentError::Io("vac fail".into()))),
+            Err(AgentError::Io("wal fail".into())),
+            &mut res,
+        );
+        assert!(!res.vacuumed);
+    }
+}

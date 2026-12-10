@@ -168,11 +168,7 @@ impl CodeIndex {
 
         let mut next_files = HashMap::new();
         for path in candidates {
-            let abs = if path.is_absolute() {
-                path
-            } else {
-                self.workspace_root.join(path)
-            };
+            let abs = absolutize(&self.workspace_root, &path);
             if let Some(indexed) = index_file(&abs, self.config.max_file_bytes) {
                 stats.files_indexed += 1;
                 stats.symbols_indexed += indexed.symbols.len();
@@ -221,23 +217,20 @@ impl CodeIndex {
         }
         let mut out = Vec::new();
         let pat = format!(r"\b{}\b", regex::escape(sym));
-        let Ok(re) = Regex::new(&pat) else {
-            return Vec::new();
-        };
+        let re = Regex::new(&pat).expect("escaped identifier regex");
         let mut paths: Vec<&PathBuf> = self.files.keys().collect();
         paths.sort();
         for path in paths {
-            if let Some(file) = self.files.get(path) {
-                for (idx, line) in file.lines.iter().enumerate() {
-                    if re.is_match(line) {
-                        out.push(ReferenceHit {
-                            path: path.clone(),
-                            line: idx + 1,
-                            snippet: truncate(line.trim(), 180),
-                        });
-                        if out.len() >= limit {
-                            return out;
-                        }
+            let file = &self.files[path];
+            for (idx, line) in file.lines.iter().enumerate() {
+                if re.is_match(line) {
+                    out.push(ReferenceHit {
+                        path: path.clone(),
+                        line: idx + 1,
+                        snippet: truncate(line.trim(), 180),
+                    });
+                    if out.len() >= limit {
+                        return out;
                     }
                 }
             }
@@ -270,9 +263,7 @@ impl CodeIndex {
                 .unwrap_or(&abs)
                 .to_string_lossy()
                 .to_string();
-            let Some(file) = self.files.get(&abs) else {
-                continue;
-            };
+            let file = &self.files[&abs];
             if symbol_budget_left == 0 {
                 break;
             }
@@ -327,11 +318,10 @@ fn collect_source_files(root: &Path, max_files: usize) -> Vec<PathBuf> {
         let Ok(entries) = fs::read_dir(&dir) else {
             continue;
         };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let Ok(ft) = entry.file_type() else {
-                continue;
-            };
+        for (path, ft) in entries
+            .flatten()
+            .filter_map(|entry| entry.file_type().ok().map(|ft| (entry.path(), ft)))
+        {
             if ft.is_dir() {
                 if should_skip_dir(&path) {
                     continue;
@@ -743,5 +733,14 @@ const VERSION: &str = "1";
         index.refresh_paths([relative.clone()]);
         assert!(index.list_file_symbols(&relative, 8).is_empty());
         assert!(index.render_repo_map(None, None).is_empty());
+
+        assert_eq!(symbol_emoji("other"), "sym");
+        assert_eq!(language_for_ext(Path::new("README.md")), "text");
+        assert!(!should_skip_dir(Path::new("/")));
+        assert!(!looks_like_identifier(""));
+        assert!(!looks_like_identifier("1abc"));
+        assert!(collect_source_files(&root.join("missing"), 5).is_empty());
+        fs::write(root.join("extra.rs"), "fn extra() {}").unwrap();
+        assert_eq!(collect_source_files(root, 1).len(), 1);
     }
 }

@@ -1393,6 +1393,8 @@ mod tests {
             Some(&extra)
         )
         .is_empty());
+        assert!(extra_headers_for_profile(Some("openai"), "x-ai/grok-4", Some(&extra)).is_empty());
+        assert!(extra_headers_for_profile(None, "x-ai/grok-4", Some(&extra)).is_empty());
     }
 
     fn minimax_thinking(model: &str, base_url: &str, enabled: bool) -> Option<Value> {
