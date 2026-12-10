@@ -156,16 +156,11 @@ impl MatrixAdapter {
         }
     }
 
-    fn spawn_pipe_reader(
-        mut pipe: impl std::io::Read + Send + 'static,
-    ) -> (
-        Arc<Mutex<Vec<u8>>>,
-        std::sync::mpsc::Receiver<std::io::Result<()>>,
-    ) {
+    fn spawn_pipe_reader(mut pipe: impl std::io::Read + Send + 'static) -> PipeReaderHandle {
         let buf = Arc::new(Mutex::new(Vec::new()));
         let out = Arc::clone(&buf);
         let (done_tx, done_rx) = std::sync::mpsc::channel();
-        thread::spawn(move || {
+        let handle = thread::spawn(move || {
             let mut chunk = [0u8; 4096];
             let result = loop {
                 match std::io::Read::read(&mut pipe, &mut chunk) {
@@ -181,22 +176,50 @@ impl MatrixAdapter {
             };
             let _ = done_tx.send(result);
         });
-        (buf, done_rx)
+        (buf, done_rx, handle)
     }
 
     fn spawn_stdin_writer(
         mut pipe: impl std::io::Write + Send + 'static,
         payload_bytes: Vec<u8>,
-    ) -> std::sync::mpsc::Receiver<Result<(), String>> {
+    ) -> (
+        std::sync::mpsc::Receiver<Result<(), String>>,
+        thread::JoinHandle<()>,
+    ) {
         let (done_tx, done_rx) = std::sync::mpsc::channel();
-        thread::spawn(move || {
+        let handle = thread::spawn(move || {
             let result = pipe
                 .write_all(&payload_bytes)
                 .map_err(|e| format!("write stdin failed: {e}"))
                 .and_then(|()| pipe.flush().map_err(|e| format!("flush stdin failed: {e}")));
             let _ = done_tx.send(result);
         });
-        done_rx
+        (done_rx, handle)
+    }
+
+    fn kill_process_tree(child: &mut std::process::Child) {
+        let pid = child.id();
+        #[cfg(unix)]
+        {
+            let _ = Command::new("kill")
+                .args(["-KILL", &format!("-{pid}")])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+        #[cfg(windows)]
+        {
+            let _ = Command::new("taskkill")
+                .args(["/F", "/T", "/PID", &pid.to_string()])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .suppress_windows_console()
+                .status();
+        }
+        let _ = child.kill();
+        let _ = child.wait();
     }
 
     fn recv_io_result<E: std::fmt::Display>(
@@ -219,6 +242,31 @@ impl MatrixAdapter {
         event: &serde_json::Value,
         cfg: &MatrixDecryptFfiConfig,
     ) -> Result<MatrixDecryptFfiOutput, String> {
+        struct DecryptChildGuard {
+            child: std::process::Child,
+            workers: Option<[thread::JoinHandle<()>; 3]>,
+        }
+        impl DecryptChildGuard {
+            fn join_workers(&mut self) {
+                if let Some(workers) = self.workers.take() {
+                    for handle in workers {
+                        let _ = handle.join();
+                    }
+                }
+            }
+            fn terminate_and_join(&mut self) {
+                MatrixAdapter::kill_process_tree(&mut self.child);
+                self.join_workers();
+            }
+        }
+        impl Drop for DecryptChildGuard {
+            fn drop(&mut self) {
+                if self.workers.is_some() {
+                    self.terminate_and_join();
+                }
+            }
+        }
+
         let payload = serde_json::json!({
             "room_id": room_id,
             "event_id": event_id,
@@ -229,34 +277,46 @@ impl MatrixAdapter {
             serde_json::to_vec(&payload).map_err(|e| format!("serialize payload failed: {e}"))?;
 
         let started = Instant::now();
-        let mut child = Command::new(&cfg.command)
-            .args(&cfg.args)
+        let mut cmd = Command::new(&cfg.command);
+        cmd.args(&cfg.args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .suppress_windows_console()
+            .suppress_windows_console();
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
+        let mut child = cmd
             .spawn()
             .map_err(|e| format!("spawn failed for '{}': {e}", cfg.command))?;
 
-        let (stdout_buf, stdout_done) =
+        let (stdout_buf, stdout_done, stdout_handle) =
             Self::spawn_pipe_reader(child.stdout.take().expect("piped stdout"));
-        let (stderr_buf, stderr_done) =
+        let (stderr_buf, stderr_done, stderr_handle) =
             Self::spawn_pipe_reader(child.stderr.take().expect("piped stderr"));
-        let stdin_done =
+        let (stdin_done, stdin_handle) =
             Self::spawn_stdin_writer(child.stdin.take().expect("piped stdin"), payload_bytes);
+        let mut guard = DecryptChildGuard {
+            child,
+            workers: Some([stdin_handle, stdout_handle, stderr_handle]),
+        };
 
         let read_buf = |buf: &Arc<Mutex<Vec<u8>>>| -> Vec<u8> {
             buf.lock().map(|g| g.clone()).unwrap_or_default()
         };
 
         loop {
-            if let Some(status) = child
+            if let Some(status) = guard
+                .child
                 .try_wait()
                 .map_err(|e| format!("try_wait failed: {e}"))?
             {
                 let remaining = || cfg.timeout.saturating_sub(started.elapsed());
                 let stderr_res = Self::recv_io_result(&stderr_done, "read stderr", remaining());
                 if !status.success() {
+                    guard.terminate_and_join();
                     let stderr = String::from_utf8_lossy(&read_buf(&stderr_buf))
                         .trim()
                         .to_string();
@@ -269,14 +329,13 @@ impl MatrixAdapter {
                 Self::recv_io_result(&stdin_done, "stdin", remaining())?;
                 Self::recv_io_result(&stdout_done, "read stdout", remaining())?;
                 stderr_res?;
+                guard.join_workers();
                 let stdout = String::from_utf8(read_buf(&stdout_buf))
                     .map_err(|e| format!("stdout is not valid UTF-8: {e}"))?;
                 return Self::parse_decrypt_ffi_output(stdout.trim());
             }
             if started.elapsed() >= cfg.timeout {
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = stderr_done.recv_timeout(Duration::from_millis(20));
+                guard.terminate_and_join();
                 let stderr = String::from_utf8_lossy(&read_buf(&stderr_buf))
                     .trim()
                     .to_string();

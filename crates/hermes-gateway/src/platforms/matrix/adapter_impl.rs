@@ -153,9 +153,10 @@ mod matrix_plat_b_tests {
     struct AbortOnDrop(tokio::task::JoinHandle<()>);
     impl AbortOnDrop {
         async fn finish(mut self) {
-            let _ = timeout(IO_TIMEOUT, &mut self.0)
+            timeout(IO_TIMEOUT, &mut self.0)
                 .await
-                .expect("server timeout");
+                .expect("server timeout")
+                .expect("mock server task panicked");
         }
     }
     impl Drop for AbortOnDrop {
@@ -359,9 +360,14 @@ mod matrix_plat_b_tests {
         };
         let mut adapter = MatrixAdapter::new(cfg).unwrap();
         adapter.client = Client::builder().no_proxy().build().unwrap();
-        let _ = adapter
+        let err = adapter
             .send_image_url("!r:ex", "http://93.184.216.34/pic.png", None)
-            .await;
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, GatewayError::SendFailed(ref msg) if msg.contains("Matrix upload failed")),
+            "expected Matrix upload failure after mime fallback, got: {err:?}"
+        );
         proxy_task.finish().await;
 
         // schedule_invite_join: empty room_id, direct invite m.direct error, join error, and timeout.
@@ -548,6 +554,24 @@ mod matrix_plat_b_tests {
                 )
                 .unwrap_err();
             assert!(err.contains("stderr_msg"), "unexpected err: {err}");
+
+            let drain_err = adapter
+                .run_decrypt_ffi(
+                    "!r:ex",
+                    "$e2",
+                    "@u:ex",
+                    &json!({}),
+                    &MatrixDecryptFfiConfig {
+                        command: "sh".into(),
+                        args: vec!["-c".into(), "sleep 5 &".into()],
+                        timeout: Duration::from_millis(50),
+                    },
+                )
+                .unwrap_err();
+            assert!(
+                drain_err.contains("did not finish"),
+                "unexpected drain err: {drain_err}"
+            );
         }
     }
 }

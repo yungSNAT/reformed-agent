@@ -490,7 +490,7 @@ fn decrypt_bridge_pipe_helpers_propagate_io_errors_and_timeouts() {
 
     let timeout = Duration::from_secs(1);
 
-    let (buf, done) =
+    let (buf, done, handle) =
         MatrixAdapter::spawn_pipe_reader(ScriptedReader(std::collections::VecDeque::from([
             Err(std::io::Error::new(
                 std::io::ErrorKind::Interrupted,
@@ -500,16 +500,18 @@ fn decrypt_bridge_pipe_helpers_propagate_io_errors_and_timeouts() {
             Ok(b"world".to_vec()),
         ])));
     MatrixAdapter::recv_io_result(&done, "read stdout", timeout).unwrap();
+    handle.join().unwrap();
     assert_eq!(*buf.lock().unwrap(), b"hello world");
 
-    let (_, err_done) = MatrixAdapter::spawn_pipe_reader(ScriptedReader(
+    let (_, err_done, err_handle) = MatrixAdapter::spawn_pipe_reader(ScriptedReader(
         std::collections::VecDeque::from([Err(std::io::Error::other("pipe broken"))]),
     ));
     let read_err = MatrixAdapter::recv_io_result(&err_done, "read stderr", timeout).unwrap_err();
+    err_handle.join().unwrap();
     assert!(read_err.contains("read stderr: pipe broken"), "{read_err}");
 
     let written = Arc::new(Mutex::new(Vec::new()));
-    let ok_stdin = MatrixAdapter::spawn_stdin_writer(
+    let (ok_stdin, ok_handle) = MatrixAdapter::spawn_stdin_writer(
         ScriptedWriter {
             written: Arc::clone(&written),
             fail_write: false,
@@ -518,9 +520,10 @@ fn decrypt_bridge_pipe_helpers_propagate_io_errors_and_timeouts() {
         b"payload".to_vec(),
     );
     MatrixAdapter::recv_io_result(&ok_stdin, "stdin", timeout).unwrap();
+    ok_handle.join().unwrap();
     assert_eq!(*written.lock().unwrap(), b"payload");
 
-    let write_err_rx = MatrixAdapter::spawn_stdin_writer(
+    let (write_err_rx, write_err_handle) = MatrixAdapter::spawn_stdin_writer(
         ScriptedWriter {
             written: Arc::new(Mutex::new(Vec::new())),
             fail_write: true,
@@ -529,12 +532,13 @@ fn decrypt_bridge_pipe_helpers_propagate_io_errors_and_timeouts() {
         b"payload".to_vec(),
     );
     let write_err = MatrixAdapter::recv_io_result(&write_err_rx, "stdin", timeout).unwrap_err();
+    write_err_handle.join().unwrap();
     assert!(
         write_err.contains("write stdin failed: write boom"),
         "{write_err}"
     );
 
-    let flush_err_rx = MatrixAdapter::spawn_stdin_writer(
+    let (flush_err_rx, flush_err_handle) = MatrixAdapter::spawn_stdin_writer(
         ScriptedWriter {
             written: Arc::new(Mutex::new(Vec::new())),
             fail_write: false,
@@ -543,6 +547,7 @@ fn decrypt_bridge_pipe_helpers_propagate_io_errors_and_timeouts() {
         b"payload".to_vec(),
     );
     let flush_err = MatrixAdapter::recv_io_result(&flush_err_rx, "stdin", timeout).unwrap_err();
+    flush_err_handle.join().unwrap();
     assert!(
         flush_err.contains("flush stdin failed: flush boom"),
         "{flush_err}"

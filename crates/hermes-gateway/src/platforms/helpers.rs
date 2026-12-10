@@ -620,9 +620,10 @@ mod tests {
         struct AbortOnDrop(tokio::task::JoinHandle<()>);
         impl AbortOnDrop {
             async fn finish(mut self) {
-                let _ = tokio::time::timeout(Duration::from_secs(5), &mut self.0)
+                tokio::time::timeout(Duration::from_secs(5), &mut self.0)
                     .await
-                    .expect("mock server timed out");
+                    .expect("mock server timed out")
+                    .expect("mock server task panicked");
             }
         }
         impl Drop for AbortOnDrop {

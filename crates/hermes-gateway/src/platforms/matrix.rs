@@ -9,12 +9,17 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::collections::HashSet;
-use std::io::Write;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
+
+type PipeReaderHandle = (
+    Arc<Mutex<Vec<u8>>>,
+    std::sync::mpsc::Receiver<std::io::Result<()>>,
+    thread::JoinHandle<()>,
+);
 
 use async_trait::async_trait;
 use matrix_sdk_crypto::{
