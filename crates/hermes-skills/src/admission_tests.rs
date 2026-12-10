@@ -53,6 +53,10 @@ fn canonicalisers_reject_traversal_encodings_control_chars_and_non_https() {
         canonicalize_repo_url("https://GitHub.com/Org/Repo.git/").unwrap(),
         "https://github.com/org/repo"
     );
+    assert_eq!(
+        canonicalize_repo_url("https://git.example.org/Org/Repo.git").unwrap(),
+        "https://git.example.org/Org/Repo.git"
+    );
     for bad in [
         "http://github.com/org/repo",
         "https://user@github.com/org/repo",
@@ -276,16 +280,27 @@ async fn file_skill_store_enforces_admission_policy_at_load_boundary() {
 
     let bundle = read_and_fingerprint_skill_dir(&root.path().join("audit-skill")).unwrap();
     let pinned = parse_skill_admission_policy(&format!(
-        r#"{{"schema_version":1,"require_pinned":true,"pins":[{{"skill_id":"audit-skill","content_sha256":"{}"}}]}}"#,
+        r#"{{"schema_version":1,"require_pinned":true,"pins":[{{"skill_id":"audit-skill","repo_url":"https://github.com/org/skills","commit_sha":"{COMMIT_A}","content_sha256":"{}"}}]}}"#,
         bundle.content_sha256()
     ))
     .unwrap();
     let ok_store = FileSkillStore::new(root.path().to_path_buf())
         .with_admission_policy_result(Ok(Some(pinned)));
+    let prov = SkillSourceProvenance {
+        repo_url: Some("https://github.com/org/skills".into()),
+        commit_sha: Some(COMMIT_A.into()),
+        subdir: None,
+    };
     assert_eq!(
-        ok_store.load("audit-skill").await.unwrap().unwrap().name,
+        ok_store
+            .load_with_provenance("audit-skill", Some(&prov))
+            .await
+            .unwrap()
+            .unwrap()
+            .name,
         "audit-skill"
     );
+    assert!(ok_store.load("audit-skill").await.is_err());
 
     let revoked = parse_skill_admission_policy(
         r#"{"schema_version":1,"revocations":[{"skill_id":"audit-skill","reason":"revoked"}]}"#,

@@ -12,7 +12,7 @@ use hermes_core::types::{Skill, SkillMeta};
 
 use crate::admission::{
     evaluate_admission, load_skill_admission_policy, read_and_fingerprint_skill_dir,
-    AdmissionError, SkillAdmissionPolicy,
+    AdmissionError, SkillAdmissionPolicy, SkillSourceProvenance,
 };
 use crate::guard::SkillGuard;
 use crate::skill::SkillError;
@@ -93,6 +93,49 @@ impl FileSkillStore {
             None => load_skill_admission_policy(),
         };
         result.map_err(|e| SkillError::GuardViolation(e.to_string()))
+    }
+
+    /// Loads a skill while enforcing OS-trusted admission policy against caller-supplied verified provenance.
+    pub async fn load_with_provenance(
+        &self,
+        name: &str,
+        provenance: Option<&SkillSourceProvenance>,
+    ) -> Result<Option<Skill>, SkillError> {
+        let candidates = self.candidate_dirs(name).await?;
+        let root = self.canonical_root().await?;
+
+        for dir in candidates {
+            let path = dir.join("SKILL.md");
+            if fs::try_exists(&path).await.unwrap_or(false) {
+                let Some(real) = Self::contained_skill_file(&dir, &root).await? else {
+                    continue;
+                };
+                let policy = self.resolve_admission_policy()?;
+                let real_dir = real.parent().unwrap_or(&dir);
+                let bundle = read_and_fingerprint_skill_dir(real_dir)
+                    .map_err(|e| SkillError::GuardViolation(e.to_string()))?;
+                evaluate_admission(policy.as_ref(), name, provenance, &bundle)
+                    .map_err(|e| SkillError::GuardViolation(e.to_string()))?;
+                let raw_bytes = bundle.file_bytes("SKILL.md").ok_or_else(|| {
+                    SkillError::Io(format!(
+                        "SKILL.md missing from verified bundle for '{name}'"
+                    ))
+                })?;
+                let raw = std::str::from_utf8(raw_bytes)
+                    .map_err(|e| SkillError::Io(format!("SKILL.md is not valid UTF-8: {e}")))?;
+
+                let (fm, content) = Self::parse_skill_file(raw)?;
+                let skill = Skill {
+                    name: fm.name,
+                    content,
+                    category: fm.category,
+                    description: fm.description,
+                };
+                SkillGuard::for_loaded_skills().scan_security_only(&skill)?;
+                return Ok(Some(skill));
+            }
+        }
+        Ok(None)
     }
 
     /// Return the default skills directory: `~/.hermes/skills/`.
@@ -305,45 +348,7 @@ impl SkillStore for FileSkillStore {
 
     #[instrument(skip(self), fields(name = %name))]
     async fn load(&self, name: &str) -> Result<Option<Skill>, SkillError> {
-        // Search in all category subdirectories and the root.
-        let candidates = self.candidate_dirs(name).await?;
-        let root = self.canonical_root().await?;
-
-        for dir in candidates {
-            let path = dir.join("SKILL.md");
-            if fs::try_exists(&path).await.unwrap_or(false) {
-                let Some(real) = Self::contained_skill_file(&dir, &root).await? else {
-                    continue;
-                };
-                let policy = self.resolve_admission_policy()?;
-                let real_dir = real.parent().unwrap_or(&dir);
-                let bundle = read_and_fingerprint_skill_dir(real_dir)
-                    .map_err(|e| SkillError::GuardViolation(e.to_string()))?;
-                evaluate_admission(policy.as_ref(), name, None, &bundle)
-                    .map_err(|e| SkillError::GuardViolation(e.to_string()))?;
-                let raw_bytes = bundle.file_bytes("SKILL.md").ok_or_else(|| {
-                    SkillError::Io(format!(
-                        "SKILL.md missing from verified bundle for '{name}'"
-                    ))
-                })?;
-                let raw = std::str::from_utf8(raw_bytes)
-                    .map_err(|e| SkillError::Io(format!("SKILL.md is not valid UTF-8: {e}")))?;
-
-                let (fm, content) = Self::parse_skill_file(raw)?;
-                let skill = Skill {
-                    name: fm.name,
-                    content,
-                    category: fm.category,
-                    description: fm.description,
-                };
-                // Mandatory pre-use security gate.
-                SkillGuard::for_loaded_skills().scan_security_only(&skill)?;
-
-                return Ok(Some(skill));
-            }
-        }
-
-        Ok(None)
+        self.load_with_provenance(name, None).await
     }
 
     #[instrument(skip(self))]
