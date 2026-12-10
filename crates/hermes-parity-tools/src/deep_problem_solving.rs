@@ -148,10 +148,10 @@ fn scan_tests(root: &Path, directory: &Path, tests: &mut TestsByFile) -> Result<
                 .collect();
             if !names.is_empty() {
                 let relative = path.strip_prefix(root).map_err(|error| error.to_string())?;
-                let mut file = py::path_str(relative);
-                if cfg!(windows) {
-                    file = file.replace('\\', "/");
-                }
+                #[cfg(windows)]
+                let file = py::path_str(relative).replace('\\', "/");
+                #[cfg(not(windows))]
+                let file = py::path_str(relative);
                 tests.insert(file, names);
             }
         }
