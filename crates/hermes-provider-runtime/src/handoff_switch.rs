@@ -349,14 +349,30 @@ fn normalize_endpoint(url: Option<&str>) -> Result<Option<String>, HandoffSwitch
             reason: "endpoint URL must have a valid host authority".into(),
         });
     }
-    // Reject extra slashes after scheme (`https:///...`) that WHATWG parsers collapse into an authority.
+    // Reject non-canonical prefixes (`https:///...`, `https:\\...`, `https:a...`) and
+    // raw `@` in authority (including empty userinfo `https://@host`) using UTF-8-safe byte checks.
     let scheme_prefix = format!("{}://", parsed.scheme());
-    if trimmed.len() <= scheme_prefix.len()
-        || !trimmed[..scheme_prefix.len()].eq_ignore_ascii_case(&scheme_prefix)
-        || trimmed[scheme_prefix.len()..].starts_with('/')
-    {
+    let raw_bytes = trimmed.as_bytes();
+    let Some(prefix_bytes) = raw_bytes.get(..scheme_prefix.len()) else {
         return Err(HandoffSwitchError::CloudEscalationBlocked {
             reason: "endpoint URL has non-canonical authority prefix".into(),
+        });
+    };
+    if !prefix_bytes.eq_ignore_ascii_case(scheme_prefix.as_bytes()) {
+        return Err(HandoffSwitchError::CloudEscalationBlocked {
+            reason: "endpoint URL has non-canonical authority prefix".into(),
+        });
+    }
+    let after = &trimmed[scheme_prefix.len()..];
+    if after.is_empty() || after.starts_with('/') || after.starts_with('\\') {
+        return Err(HandoffSwitchError::CloudEscalationBlocked {
+            reason: "endpoint URL has non-canonical authority prefix".into(),
+        });
+    }
+    let raw_authority = after.split(['/', '\\', '?', '#']).next().unwrap_or(after);
+    if raw_authority.contains('@') {
+        return Err(HandoffSwitchError::CloudEscalationBlocked {
+            reason: "endpoint URL must not contain userinfo".into(),
         });
     }
     Ok(Some(parsed.as_str().to_owned()))

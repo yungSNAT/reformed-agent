@@ -333,27 +333,56 @@ fn preserves_authority_endpoint_prompt_budget_and_execution_boundary() {
 
     let mut wrong_src = base_session();
     wrong_src.source_provider = "openai".into();
+    let wrong_src_before = wrong_src.clone();
     assert!(matches!(
         out.apply_to_session(&mut wrong_src, None),
         Err(HandoffSwitchError::ExecutionBoundaryChanged { .. })
     ));
+    assert_eq!(wrong_src, wrong_src_before);
+
+    let mut wrong_src_url = base_session();
+    wrong_src_url.source_base_url = Some("https://other.example.test/v1".into());
+    let wrong_src_url_before = wrong_src_url.clone();
+    assert!(matches!(
+        out.apply_to_session(&mut wrong_src_url, None),
+        Err(HandoffSwitchError::ExecutionBoundaryChanged { .. })
+    ));
+    assert_eq!(wrong_src_url, wrong_src_url_before);
+
+    let mut wrong_auth = base_session();
+    wrong_auth.authority = ExecutionAuthority::try_new_with_permissions(
+        ExecutionOrigin::Cli,
+        PrincipalId::opaque(PrincipalKind::Cli, "other-op"),
+        ProfileId::default_profile(),
+        ExecutionAttendance::Interactive,
+        ApprovalPolicy::Strict,
+        NetworkPolicy::Full,
+        PermissionEnvelope::from_mode(PermissionMode::Supervised),
+    )
+    .expect("other authority");
+    let wrong_auth_before = wrong_auth.clone();
+    assert!(matches!(
+        out.apply_to_session(&mut wrong_auth, None),
+        Err(HandoffSwitchError::ExecutionBoundaryChanged { .. })
+    ));
+    assert_eq!(wrong_auth, wrong_auth_before);
 
     let mut wrong_budget = base_session();
     wrong_budget.max_spend_usd = Some(999.0);
+    let wrong_budget_before = wrong_budget.clone();
     assert!(matches!(
         out.apply_to_session(&mut wrong_budget, None),
         Err(HandoffSwitchError::ExecutionBoundaryChanged { .. })
     ));
+    assert_eq!(wrong_budget, wrong_budget_before);
 
-    // Generation overflow at u64::MAX fails closed with zero mutation.
+    // Generation overflow at u64::MAX fails closed with zero mutation (including retry counter).
     let mut max_gen_sess = base_session();
     max_gen_sess.session_generation = u64::MAX;
     let max_gen_handoff = prepare_provider_handoff(&ProviderHandoffInput {
-        trigger: HandoffTrigger::ProviderOrModelSwitch {
-            explicit_cross_provider_consent: true,
-        },
+        trigger: HandoffTrigger::ContextExhaustion { prior_attempts: 0 },
         session: &max_gen_sess,
-        destination: &base_dest("openai", None),
+        destination: &base_dest("anthropic", None),
         cloud_policy: CloudEscalationPolicy::Allow,
         handoff_cap_tokens: 16_384,
         system_overhead_tokens: 1_024,
@@ -364,17 +393,23 @@ fn preserves_authority_endpoint_prompt_budget_and_execution_boundary() {
     })
     .expect("prepare at u64::MAX");
     let max_gen_before = max_gen_sess.clone();
+    let mut overflow_retries = 0u8;
     assert!(matches!(
-        max_gen_handoff.apply_to_session(&mut max_gen_sess, None),
+        max_gen_handoff.apply_to_session(&mut max_gen_sess, Some(&mut overflow_retries)),
         Err(HandoffSwitchError::ExecutionBoundaryChanged { .. })
     ));
     assert_eq!(max_gen_sess, max_gen_before);
+    assert_eq!(overflow_retries, 0);
 
-    // Structured URL validation rejects userinfo, non-canonical triple-slash, bad schemes and bare strings.
+    // Structured URL validation rejects userinfo, empty userinfo, non-UTF8-boundary prefixes,
+    // backslash/triple-slash prefixes, bad schemes and bare strings without panicking.
     for bad_url in [
         "https://TenantA@proxy.example.test/v1",
+        "https://@proxy.example.test/v1",
         "https:///user@proxy.example.test/v1",
         "https:///proxy.example.test/v1",
+        "https:\\\\proxy.example.test/v1",
+        "https:a\u{00e9}xample.test",
         "ftp://proxy.example.test/v1",
         "bare-endpoint",
     ] {
