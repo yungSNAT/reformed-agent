@@ -139,12 +139,14 @@ fn kanban_add_reports_invalid_and_missing_arguments() {
         (&["  ", "--goal"], "Usage: /kanban add <title> [flags...]"),
     ];
     for &(args, expected) in cases {
-        match parse_kanban_add(args) {
-            Err(AgentError::Config(message)) => assert_eq!(message, expected, "{args:?}"),
-            Err(error) => panic!("unexpected error for {args:?}: {error}"),
-            Ok(_) => panic!("invalid arguments accepted: {args:?}"),
-        }
+        let err = parse_kanban_add(args).expect_err("invalid arguments must fail");
+        assert!(
+            matches!(err, AgentError::Config(ref message) if message == expected),
+            "{args:?}: {err}"
+        );
     }
+    let trailing_deps = parse_kanban_add(&["Notes", "--depends"]).expect("trailing --depends");
+    assert!(trailing_deps.depends_on.is_empty());
 }
 
 #[test]
@@ -349,7 +351,10 @@ fn kanban_command_validation_leaves_the_board_unchanged() {
             &["block", "missing", "waiting", "for totals"],
             "Task not found: missing",
         ),
-        (&["done"], "Usage: kanban done <task-id|title> [summary] [--force]"),
+        (
+            &["done"],
+            "Usage: kanban done <task-id|title> [summary] [--force]",
+        ),
         (&["done", "missing", "resolved"], "Task not found: missing"),
         (
             &["dispatch"],
@@ -409,7 +414,10 @@ async fn kanban_dispatch_persists_the_bound_job_and_sync_respects_opt_out() {
         let job: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         assert_eq!(job["id"], run);
         assert_eq!(job["status"], "queued");
-        assert_eq!(job["kanban"], serde_json::json!({ "board": board.id, "task": task.id, "run": run }));
+        assert_eq!(
+            job["kanban"],
+            serde_json::json!({ "board": board.id, "task": task.id, "run": run })
+        );
         let message = job["task"].as_str().unwrap();
         if override_text.is_empty() {
             assert!(message.contains(title) && message.contains("Local fixture"));
