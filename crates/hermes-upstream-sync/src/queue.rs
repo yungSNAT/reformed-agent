@@ -225,13 +225,13 @@ impl SqliteQueue {
 
     /// The rows left `processing`, oldest first.
     pub fn processing(&self) -> Result<Vec<Stranded>, String> {
+        const SQL: &str =
+            "SELECT id, attempts, updated_at, sync_pgid, sync_started, delivery_id, event_name,
+                        repository, ref, before_sha, after_sha, compare_url, pushed_at
+                 FROM queue_events WHERE status = 'processing' ORDER BY id ASC";
         retry_busy(|| {
             let conn = self.connect()?;
-            let mut rows = conn.prepare(
-                "SELECT id, attempts, updated_at, sync_pgid, sync_started, delivery_id, event_name,
-                        repository, ref, before_sha, after_sha, compare_url, pushed_at
-                 FROM queue_events WHERE status = 'processing' ORDER BY id ASC",
-            )?;
+            let mut rows = conn.prepare(SQL)?;
             let rows = rows.query_map([], |r| {
                 let [delivery_id, event_name, repository, git_ref, before_sha, after_sha, compare_url, pushed_at] =
                     [5, 6, 7, 8, 9, 10, 11, 12].map(|i| r.get::<_, String>(i));
