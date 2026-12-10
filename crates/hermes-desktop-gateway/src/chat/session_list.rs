@@ -98,19 +98,51 @@ fn page(
     offset: usize,
     allowed_sessions: Option<&std::collections::BTreeSet<String>>,
 ) -> Result<Value, RpcError> {
-    let page = SessionPersistence::new(home)
-        .list_session_page(limit, offset)
-        .map_err(|error| {
+    let store = SessionPersistence::new(home);
+    let Some(allowed) = allowed_sessions else {
+        let page = store.list_session_page(limit, offset).map_err(|error| {
             tracing::warn!("the sessions database was not listed: {error}");
             (READ_FAILED, "the sessions database cannot be read".into())
         })?;
-    let sessions: Vec<Value> = page
-        .sessions
-        .into_iter()
-        .filter(|s| allowed_sessions.is_none_or(|set| set.contains(&s.id)))
-        .filter_map(entry)
-        .collect();
-    Ok(json!({"sessions": sessions, "next_offset": page.next_offset}))
+        let sessions: Vec<Value> = page.sessions.into_iter().filter_map(entry).collect();
+        return Ok(json!({"sessions": sessions, "next_offset": page.next_offset}));
+    };
+
+    // Session-scoped callers paginate strictly over authorized rows so unauthorized
+    // sessions cannot leak through `next_offset` or create misleading empty pages.
+    let target = offset.saturating_add(limit).saturating_add(1);
+    let mut authorized = Vec::new();
+    let mut db_offset = 0usize;
+    let chunk_size = MAX_LIMIT;
+    loop {
+        let chunk = store
+            .list_session_page(chunk_size, db_offset)
+            .map_err(|error| {
+                tracing::warn!("the sessions database was not listed: {error}");
+                (READ_FAILED, "the sessions database cannot be read".into())
+            })?;
+        for s in chunk.sessions {
+            if allowed.contains(&s.id) {
+                if let Some(item) = entry(s) {
+                    authorized.push(item);
+                    if authorized.len() >= target {
+                        break;
+                    }
+                }
+            }
+        }
+        if authorized.len() >= target {
+            break;
+        }
+        match chunk.next_offset {
+            Some(next) if next > db_offset => db_offset = next,
+            _ => break,
+        }
+    }
+    let has_more = authorized.len() > offset.saturating_add(limit);
+    let sessions: Vec<Value> = authorized.into_iter().skip(offset).take(limit).collect();
+    let next_offset = has_more.then_some(offset.saturating_add(sessions.len()));
+    Ok(json!({"sessions": sessions, "next_offset": next_offset}))
 }
 
 /// One session's entry; `None` for a row that is not one a client can open.

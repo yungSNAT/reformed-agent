@@ -346,6 +346,8 @@ pub struct Chat {
     admissions: OnceLock<Arc<Admissions>>,
     /// The tools turns are offered, built when first needed.
     tools: OnceLock<tools::GatewayTools>,
+    /// Live revocation generation for connection-level RPC authorization gates.
+    revocation_gen: Arc<std::sync::atomic::AtomicU64>,
 }
 
 /// The reply streamed so far and its length in UTF-16 units, the desktop's offsets.
@@ -425,7 +427,20 @@ impl Chat {
             home,
             admissions: OnceLock::new(),
             tools: OnceLock::new(),
+            revocation_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         }
+    }
+
+    /// Returns the shared live revocation generation counter enforced by gateway auth gates.
+    pub(crate) fn revocation_generation(&self) -> Arc<std::sync::atomic::AtomicU64> {
+        Arc::clone(&self.revocation_gen)
+    }
+
+    /// Advances the live revocation generation, immediately invalidating older caller gates.
+    pub fn bump_revocation_generation(&self) -> u64 {
+        self.revocation_gen
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
+            + 1
     }
 
     /// Identifies this process's event numbering (`gateway.ready`'s `replay_epoch`).
@@ -576,7 +591,15 @@ impl Chat {
         }
         if let (Ok(map), Some(gate)) = (&params, conn.auth_gate.as_ref()) {
             if let Err(err) = gate.authorize(method, map) {
-                return ready(Err((-32001, err.to_string())));
+                return match err {
+                    crate::rpc_authorize::RpcAuthError::UnknownMethod(_) => ready(Err((
+                        METHOD_NOT_FOUND,
+                        format!(
+                            "unknown method: {method} \u{2014} not available on this Hermes backend"
+                        ),
+                    ))),
+                    other => ready(Err((-32003, other.to_string()))),
+                };
             }
         }
         let canonical = conn.canonical.then_some(canonical::METHODS);

@@ -20,9 +20,37 @@ pub struct RpcCallerPolicy {
     pub expires_at_ms: u64,
 }
 
+impl RpcCallerPolicy {
+    /// Builds the default gateway connection policy: grants standard gateway scopes
+    /// and includes [`RpcScope::HostExec`] only when `allow_host_exec` is true.
+    #[must_use]
+    pub fn for_gateway_connection(allow_host_exec: bool, revocation_generation: u64) -> Self {
+        let mut scopes = BTreeSet::from([
+            RpcScope::DiagnosticsRead,
+            RpcScope::SessionRead,
+            RpcScope::SessionCreate,
+            RpcScope::SessionWrite,
+            RpcScope::SessionInterrupt,
+            RpcScope::ApprovalRespond,
+            RpcScope::ConfigRead,
+            RpcScope::ConfigManage,
+            RpcScope::ProviderManage,
+        ]);
+        if allow_host_exec {
+            scopes.insert(RpcScope::HostExec);
+        }
+        Self {
+            scopes,
+            allowed_sessions: None,
+            revocation_generation,
+            expires_at_ms: u64::MAX,
+        }
+    }
+}
+
 /// Live authorization gate attached to a gateway connection.
 ///
-/// Re-evaluates expiry and revocation generation on every individual RPC call
+/// Re-evaluates expiry and exact revocation generation on every individual RPC call
 /// (including each sequential item inside a JSON-RPC batch).
 pub struct RpcAuthGate {
     caller: RpcCallerPolicy,
@@ -44,6 +72,22 @@ impl RpcAuthGate {
             active_revocation_gen,
             now_ms,
         }
+    }
+
+    /// Creates a production connection gate bound to `active_revocation_gen`'s current generation.
+    #[must_use]
+    pub fn for_gateway_connection(
+        allow_host_exec: bool,
+        active_revocation_gen: Arc<AtomicU64>,
+    ) -> Self {
+        let gen = active_revocation_gen.load(Ordering::Acquire);
+        let caller = RpcCallerPolicy::for_gateway_connection(allow_host_exec, gen);
+        let origin = std::time::Instant::now();
+        Self::new(
+            caller,
+            active_revocation_gen,
+            Arc::new(move || origin.elapsed().as_millis() as u64),
+        )
     }
 
     #[must_use]
@@ -85,7 +129,7 @@ impl fmt::Display for RpcAuthError {
                 active_gen,
             } => write!(
                 f,
-                "caller authorization generation {caller_gen} revoked (active >= {active_gen})"
+                "caller authorization generation {caller_gen} does not match active generation {active_gen}"
             ),
             Self::MissingScope { method, required } => {
                 write!(f, "caller lacks scope {required:?} for method '{method}'")
@@ -129,8 +173,9 @@ fn extract_canonical_session_id<'a>(
     Ok(raw)
 }
 
-/// Authorizes a single JSON-RPC call before handler execution, enforcing live
-/// revocation, expiry boundary, explicit method scope and canonical session ownership.
+/// Authorizes a single JSON-RPC call before handler execution, enforcing exact
+/// revocation-generation equality, expiry boundary, explicit method scope and
+/// canonical session ownership.
 pub fn authorize_rpc(
     method: &str,
     params: &Map<String, Value>,
@@ -138,7 +183,7 @@ pub fn authorize_rpc(
     now_ms: u64,
     active_revocation_gen: u64,
 ) -> Result<&'static MethodPolicy, RpcAuthError> {
-    if caller.revocation_generation < active_revocation_gen {
+    if caller.revocation_generation != active_revocation_gen {
         return Err(RpcAuthError::Revoked {
             caller_gen: caller.revocation_generation,
             active_gen: active_revocation_gen,
@@ -186,21 +231,25 @@ pub fn authorize_rpc(
     Ok(policy)
 }
 
-/// Evaluates authorization independently for every request in a JSON-RPC batch,
-/// querying live `(now_ms, active_revocation_gen)` before each item executes.
-#[must_use]
-pub fn authorize_batch(
+/// Strictly interleaves live per-item authorization and execution for a JSON-RPC batch.
+///
+/// Queries `live_state()` immediately before each item executes so revocation or expiry
+/// triggered by an earlier item denies subsequent items before their handler can run.
+pub fn execute_batch_authorized<T>(
     requests: &[(&str, &Map<String, Value>)],
     caller: &RpcCallerPolicy,
     mut live_state: impl FnMut() -> (u64, u64),
-) -> Vec<Result<&'static MethodPolicy, RpcAuthError>> {
-    requests
-        .iter()
-        .map(|(method, params)| {
-            let (now_ms, active_revocation_gen) = live_state();
-            authorize_rpc(method, params, caller, now_ms, active_revocation_gen)
-        })
-        .collect()
+    mut run: impl FnMut(&str, &Map<String, Value>, &'static MethodPolicy) -> T,
+) -> Vec<Result<T, RpcAuthError>> {
+    let mut out = Vec::with_capacity(requests.len());
+    for (method, params) in requests {
+        let (now_ms, active_revocation_gen) = live_state();
+        match authorize_rpc(method, params, caller, now_ms, active_revocation_gen) {
+            Ok(policy) => out.push(Ok(run(method, params, policy))),
+            Err(err) => out.push(Err(err)),
+        }
+    }
+    out
 }
 
 #[cfg(test)]

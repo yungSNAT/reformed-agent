@@ -758,6 +758,12 @@ async fn session(
     conn.origin = origin;
     conn.host_input = host_input;
     conn.host_read = host_read;
+    conn.auth_gate = Some(Arc::new(
+        crate::rpc_authorize::RpcAuthGate::for_gateway_connection(
+            host_input && origin == Origin::Local,
+            chat.revocation_generation(),
+        ),
+    ));
     let forwards = Forwards::new(Arc::clone(&chat), conn.clone(), scope, children);
     let call = |method: &str, params: Value| forwards.call(method, params);
     serve_socket(
