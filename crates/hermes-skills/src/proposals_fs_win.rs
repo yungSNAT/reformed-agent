@@ -145,59 +145,42 @@ fn mark_handle_for_delete(file: &File) {
     };
 }
 
-fn set_relative_link_no_replace(tmp: &File, target_dir: &File, dest_name: &str) -> Result<(), i32> {
+fn nt_set_relative_target(
+    tmp: &File,
+    target_dir: &File,
+    dest_name: &str,
+    replace: bool,
+) -> Result<(), i32> {
     let utf16: Vec<u16> = std::ffi::OsStr::new(dest_name).encode_wide().collect();
     let name_bytes = utf16.len().saturating_mul(2);
-    let header_offset = offset_of!(FILE_LINK_INFORMATION, FileName);
-    let total_size = header_offset + name_bytes + 2;
-    let mut words = vec![0u64; total_size.div_ceil(8)];
-    // SAFETY: words is 8-byte aligned and sized for FILE_LINK_INFORMATION + trailing UTF-16 name.
-    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let hdr = unsafe { &mut *(words.as_mut_ptr().cast::<FILE_LINK_INFORMATION>()) };
-    hdr.Anonymous.ReplaceIfExists = false;
-    hdr.RootDirectory = target_dir.as_raw_handle() as HANDLE;
-    hdr.FileNameLength = name_bytes as u32;
-    let ptr = words.as_mut_ptr().cast::<u8>();
-    // SAFETY: words has at least header_offset + name_bytes bytes allocated.
-    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let bytes = unsafe { std::slice::from_raw_parts_mut(ptr, total_size) };
-    for (i, unit) in utf16.iter().enumerate() {
-        let pos = header_offset + i * 2;
-        bytes[pos..pos + 2].copy_from_slice(&unit.to_le_bytes());
-    }
-    // SAFETY: zeroed IO_STATUS_BLOCK is populated by NtSetInformationFile.
-    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let mut iosb: IO_STATUS_BLOCK = unsafe { std::mem::zeroed() };
-    // SAFETY: tmp and target_dir are open handles; words is valid for total_size bytes.
-    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let status = unsafe {
-        NtSetInformationFile(
-            tmp.as_raw_handle() as HANDLE,
-            &mut iosb,
-            words.as_ptr().cast::<c_void>(),
-            total_size as u32,
+    let (info_class, header_offset) = if replace {
+        (
+            FileRenameInformation,
+            offset_of!(FILE_RENAME_INFORMATION, FileName),
+        )
+    } else {
+        (
             FileLinkInformation,
+            offset_of!(FILE_LINK_INFORMATION, FileName),
         )
     };
-    if status >= 0 {
-        Ok(())
-    } else {
-        Err(status)
-    }
-}
-
-fn set_relative_rename_replace(tmp: &File, target_dir: &File, dest_name: &str) -> Result<(), i32> {
-    let utf16: Vec<u16> = std::ffi::OsStr::new(dest_name).encode_wide().collect();
-    let name_bytes = utf16.len().saturating_mul(2);
-    let header_offset = offset_of!(FILE_RENAME_INFORMATION, FileName);
     let total_size = header_offset + name_bytes + 2;
     let mut words = vec![0u64; total_size.div_ceil(8)];
-    // SAFETY: words is 8-byte aligned and sized for FILE_RENAME_INFORMATION + trailing UTF-16 name.
-    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let hdr = unsafe { &mut *(words.as_mut_ptr().cast::<FILE_RENAME_INFORMATION>()) };
-    hdr.Anonymous.ReplaceIfExists = true;
-    hdr.RootDirectory = target_dir.as_raw_handle() as HANDLE;
-    hdr.FileNameLength = name_bytes as u32;
+    if replace {
+        // SAFETY: words is 8-byte aligned and sized for FILE_RENAME_INFORMATION + trailing UTF-16 name.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        let hdr = unsafe { &mut *(words.as_mut_ptr().cast::<FILE_RENAME_INFORMATION>()) };
+        hdr.Anonymous.ReplaceIfExists = true;
+        hdr.RootDirectory = target_dir.as_raw_handle() as HANDLE;
+        hdr.FileNameLength = name_bytes as u32;
+    } else {
+        // SAFETY: words is 8-byte aligned and sized for FILE_LINK_INFORMATION + trailing UTF-16 name.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        let hdr = unsafe { &mut *(words.as_mut_ptr().cast::<FILE_LINK_INFORMATION>()) };
+        hdr.Anonymous.ReplaceIfExists = false;
+        hdr.RootDirectory = target_dir.as_raw_handle() as HANDLE;
+        hdr.FileNameLength = name_bytes as u32;
+    }
     let ptr = words.as_mut_ptr().cast::<u8>();
     // SAFETY: words has at least header_offset + name_bytes bytes allocated.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
@@ -217,7 +200,7 @@ fn set_relative_rename_replace(tmp: &File, target_dir: &File, dest_name: &str) -
             &mut iosb,
             words.as_ptr().cast::<c_void>(),
             total_size as u32,
-            FileRenameInformation,
+            info_class,
         )
     };
     if status >= 0 {
@@ -319,7 +302,7 @@ pub(super) fn write_atomic_no_replace(
 ) -> Result<(), ProposalError> {
     let target_dir = open_or_create_target_dir(root, rel_dir)?;
     let tmp = create_and_sync_temp(&target_dir, bytes)?;
-    let res = set_relative_link_no_replace(&tmp, &target_dir, file_name);
+    let res = nt_set_relative_target(&tmp, &target_dir, file_name, false);
     mark_handle_for_delete(&tmp);
     match res {
         Ok(()) => Ok(()),
@@ -350,7 +333,7 @@ pub(super) fn write_atomic_replace_contained(
     let tmp = create_and_sync_temp(&target_dir, bytes)?;
     let mut last_status = None;
     for attempt in 0..8 {
-        match set_relative_rename_replace(&tmp, &target_dir, file_name) {
+        match nt_set_relative_target(&tmp, &target_dir, file_name, true) {
             Ok(()) => {
                 last_status = None;
                 break;
