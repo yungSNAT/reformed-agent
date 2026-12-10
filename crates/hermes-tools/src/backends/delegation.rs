@@ -215,19 +215,24 @@ mod tests {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::TcpListener;
 
+        let server_timeout = std::time::Duration::from_secs(5);
         let ok_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let ok_addr = ok_listener.local_addr().unwrap();
-        let ok_task = tokio::spawn(async move {
-            let (mut sock, _) = ok_listener.accept().await.unwrap();
+        let mut ok_task = tokio::spawn(async move {
+            let Ok(Ok((mut sock, _))) =
+                tokio::time::timeout(server_timeout, ok_listener.accept()).await
+            else {
+                return;
+            };
             let mut buf = [0u8; 1024];
-            let _ = sock.read(&mut buf).await;
+            let _ = tokio::time::timeout(server_timeout, sock.read(&mut buf)).await;
             let body = r#"{"status":"delegated"}"#;
             let resp = format!(
                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                 body.len(),
                 body
             );
-            let _ = sock.write_all(resp.as_bytes()).await;
+            let _ = tokio::time::timeout(server_timeout, sock.write_all(resp.as_bytes())).await;
         });
         let backend = RpcDelegationBackend::new(format!("http://{ok_addr}/delegate"));
         let out = backend
@@ -235,24 +240,44 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(out, r#"{"status":"delegated"}"#);
-        ok_task.await.unwrap();
+        match tokio::time::timeout(server_timeout, &mut ok_task).await {
+            Ok(res) => res.unwrap(),
+            Err(_) => {
+                ok_task.abort();
+                panic!("ok_task timed out");
+            }
+        }
 
         let trunc_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let trunc_addr = trunc_listener.local_addr().unwrap();
-        let trunc_task = tokio::spawn(async move {
-            let (mut sock, _) = trunc_listener.accept().await.unwrap();
+        let mut trunc_task = tokio::spawn(async move {
+            let Ok(Ok((mut sock, _))) =
+                tokio::time::timeout(server_timeout, trunc_listener.accept()).await
+            else {
+                return;
+            };
             let mut buf = [0u8; 1024];
-            let _ = sock.read(&mut buf).await;
-            let _ = sock
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\nhi")
-                .await;
+            let _ = tokio::time::timeout(server_timeout, sock.read(&mut buf)).await;
+            let _ = tokio::time::timeout(
+                server_timeout,
+                sock.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\nhi",
+                ),
+            )
+            .await;
         });
         let err = RpcDelegationBackend::new(format!("http://{trunc_addr}/delegate"))
             .delegate("t", None, None, None, None, None, None, None)
             .await
             .unwrap_err();
         assert!(err.to_string().contains("Failed reading RPC response"));
-        trunc_task.await.unwrap();
+        match tokio::time::timeout(server_timeout, &mut trunc_task).await {
+            Ok(res) => res.unwrap(),
+            Err(_) => {
+                trunc_task.abort();
+                panic!("trunc_task timed out");
+            }
+        }
 
         let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let closed_addr = closed.local_addr().unwrap();

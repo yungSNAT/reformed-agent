@@ -1354,18 +1354,15 @@ mod tests {
 
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
             let tmp = tempfile::tempdir().unwrap();
-            let ro = tmp.path().join("ro");
-            std::fs::create_dir(&ro).unwrap();
-            let f = ro.join("item.txt");
+            // 250-byte name fits NAME_MAX (255) for reading, while atomic_temp_path's
+            // ".<name>.tmp.<pid>.<nonce>" exceeds NAME_MAX and fails deterministically even as root.
+            let f = tmp.path().join("a".repeat(250));
             std::fs::write(&f, "hello\n").unwrap();
-            std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
             let err = patch
                 .patch_file(f.to_str().unwrap(), "hello", "world", false)
                 .await
                 .unwrap_err();
-            std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755)).unwrap();
             assert!(err.to_string().contains("Failed to write"));
         }
 

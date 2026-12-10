@@ -837,19 +837,12 @@ mod tests {
         let mem_path = drift_dir.path().join("MEMORY.md");
         let over_limit = "x".repeat(FileMemoryBackend::char_limit_for("memory") + 1);
         std::fs::write(&mem_path, &over_limit).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(drift_dir.path(), std::fs::Permissions::from_mode(0o555))
-                .unwrap();
-            let err = drift_backend
-                .detect_external_drift("memory", &mem_path, &over_limit)
-                .await
-                .unwrap_err();
-            std::fs::set_permissions(drift_dir.path(), std::fs::Permissions::from_mode(0o755))
-                .unwrap();
-            assert!(err.to_string().contains("failed to save backup"), "{err}");
-        }
+        std::fs::create_dir_all(FileMemoryBackend::backup_path_for(&mem_path)).unwrap();
+        let err = drift_backend
+            .detect_external_drift("memory", &mem_path, &over_limit)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("failed to save backup"), "{err}");
     }
 
     trait ReadToString {

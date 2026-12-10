@@ -709,27 +709,40 @@ async fn checked_redirects_distinguish_missing_and_invalid_locations() {
 
 #[tokio::test]
 async fn read_extract_response_handles_content_type_timeout_and_body_read_error() {
+    let server_timeout = std::time::Duration::from_secs(5);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move {
+    let mut server = tokio::spawn(async move {
         // 1. Stalled body with Content-Type header (triggers timeout).
-        let (mut sock1, _) = listener.accept().await.unwrap();
+        let Ok(Ok((mut sock1, _))) = tokio::time::timeout(server_timeout, listener.accept()).await
+        else {
+            return;
+        };
         let mut buf = [0u8; 1024];
-        let _ = sock1.read(&mut buf).await;
-        let _ = sock1
-            .write_all(
+        let _ = tokio::time::timeout(server_timeout, sock1.read(&mut buf)).await;
+        let _ = tokio::time::timeout(
+            server_timeout,
+            sock1.write_all(
                 b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 100\r\n\r\n",
-            )
-            .await;
+            ),
+        )
+        .await;
         tokio::time::sleep(std::time::Duration::from_millis(80)).await;
         drop(sock1);
 
         // 2. Truncated body (triggers read error).
-        let (mut sock2, _) = listener.accept().await.unwrap();
-        let _ = sock2.read(&mut buf).await;
-        let _ = sock2
-            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\nhi")
-            .await;
+        let Ok(Ok((mut sock2, _))) = tokio::time::timeout(server_timeout, listener.accept()).await
+        else {
+            return;
+        };
+        let _ = tokio::time::timeout(server_timeout, sock2.read(&mut buf)).await;
+        let _ = tokio::time::timeout(
+            server_timeout,
+            sock2.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\nhi",
+            ),
+        )
+        .await;
     });
 
     let client = reqwest::Client::new();
@@ -753,5 +766,11 @@ async fn read_extract_response_handles_content_type_timeout_and_body_read_error(
     .await
     .unwrap_err();
     assert!(err2.to_string().contains("Failed to read response body"));
-    server.await.unwrap();
+    match tokio::time::timeout(server_timeout, &mut server).await {
+        Ok(res) => res.unwrap(),
+        Err(_) => {
+            server.abort();
+            panic!("test server timed out");
+        }
+    }
 }

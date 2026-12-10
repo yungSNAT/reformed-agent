@@ -809,15 +809,23 @@ mod tests {
                 .unwrap_err();
         assert!(err.to_string().contains("Vision API request failed"));
 
+        let server_timeout = std::time::Duration::from_secs(5);
         let trunc = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let trunc_addr = trunc.local_addr().unwrap();
-        let task = tokio::spawn(async move {
-            let (mut sock, _) = trunc.accept().await.unwrap();
+        let mut task = tokio::spawn(async move {
+            let Ok(Ok((mut sock, _))) = tokio::time::timeout(server_timeout, trunc.accept()).await
+            else {
+                return;
+            };
             let mut buf = [0u8; 2048];
-            let _ = sock.read(&mut buf).await;
-            let _ = sock
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\nhi")
-                .await;
+            let _ = tokio::time::timeout(server_timeout, sock.read(&mut buf)).await;
+            let _ = tokio::time::timeout(
+                server_timeout,
+                sock.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\nhi",
+                ),
+            )
+            .await;
         });
         let err =
             OpenAiVisionBackend::new("k".into(), format!("http://{trunc_addr}/v1"), "m".into())
@@ -825,7 +833,13 @@ mod tests {
                 .await
                 .unwrap_err();
         assert!(err.to_string().contains("Failed to read vision response"));
-        task.await.unwrap();
+        match tokio::time::timeout(server_timeout, &mut task).await {
+            Ok(res) => res.unwrap(),
+            Err(_) => {
+                task.abort();
+                panic!("test server task timed out");
+            }
+        }
 
         let _lock = hermes_config::managed_gateway::test_lock::lock();
         std::env::set_var("HERMES_VISION_TEST_RESTORE", "orig");

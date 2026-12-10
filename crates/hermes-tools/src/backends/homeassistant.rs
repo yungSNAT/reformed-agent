@@ -423,19 +423,34 @@ mod tests {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::TcpListener;
 
+        let server_timeout = std::time::Duration::from_secs(5);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let task = tokio::spawn(async move {
-            let (mut sock, _) = listener.accept().await.unwrap();
+        let mut task = tokio::spawn(async move {
+            let Ok(Ok((mut sock, _))) =
+                tokio::time::timeout(server_timeout, listener.accept()).await
+            else {
+                return;
+            };
             let mut buf = [0u8; 1024];
-            let _ = sock.read(&mut buf).await;
-            let _ = sock
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\nhi")
-                .await;
+            let _ = tokio::time::timeout(server_timeout, sock.read(&mut buf)).await;
+            let _ = tokio::time::timeout(
+                server_timeout,
+                sock.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\nhi",
+                ),
+            )
+            .await;
         });
         let backend = HaRestBackend::new(format!("http://{addr}"), "ha-fixture".into());
         let err = backend.get("/api/states").await.unwrap_err();
         assert!(err.to_string().contains("Failed to read HA response"));
-        task.await.unwrap();
+        match tokio::time::timeout(server_timeout, &mut task).await {
+            Ok(res) => res.unwrap(),
+            Err(_) => {
+                task.abort();
+                panic!("test server task timed out");
+            }
+        }
     }
 }

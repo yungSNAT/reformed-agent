@@ -399,20 +399,21 @@ async fn image_gen_transport_save_and_krea_poll_edges() {
         reference_image_urls: Vec::new(),
     };
 
-    // Save fallback extension ("png") + read-only directory write errors.
+    // Save fallback extension ("png") + deterministic write errors (filename > NAME_MAX, root-safe).
     let tmp = tempfile::tempdir().unwrap();
     let saved = write_openrouter_compat_image_bytes(tmp.path(), "nous", "!!!", b"png").unwrap();
     assert_eq!(saved.extension().and_then(|e| e.to_str()), Some("png"));
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let ro = tmp.path().join("readonly");
-        std::fs::create_dir(&ro).unwrap();
-        std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
-        assert!(write_openrouter_compat_image_bytes(&ro, "nous", "png", b"x").is_err());
-        assert!(save_codex_image_b64("AQID", &ro, "gpt-image-1").is_err());
-        std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    let overlong = "a".repeat(300);
+    assert!(
+        write_openrouter_compat_image_bytes(tmp.path(), &overlong, "png", b"x")
+            .unwrap_err()
+            .to_string()
+            .contains("Could not save image")
+    );
+    assert!(save_codex_image_b64("AQID", tmp.path(), &overlong)
+        .unwrap_err()
+        .to_string()
+        .contains("Could not save Codex image"));
 
     // Closed TCP port for FAL & OpenRouterCompat connect failures.
     let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -468,16 +469,24 @@ async fn image_gen_transport_save_and_krea_poll_edges() {
         .contains("Krea image generation request failed"));
 
     // Truncated HTTP responses for FAL and load_image_source_bytes.
+    let server_timeout = Duration::from_secs(5);
     let trunc = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let trunc_addr = trunc.local_addr().unwrap();
-    let trunc_task = tokio::spawn(async move {
+    let mut trunc_task = tokio::spawn(async move {
         for _ in 0..2 {
-            let (mut sock, _) = trunc.accept().await.unwrap();
+            let Ok(Ok((mut sock, _))) = tokio::time::timeout(server_timeout, trunc.accept()).await
+            else {
+                break;
+            };
             let mut buf = [0u8; 2048];
-            let _ = sock.read(&mut buf).await;
-            let _ = sock
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\nhi")
-                .await;
+            let _ = tokio::time::timeout(server_timeout, sock.read(&mut buf)).await;
+            let _ = tokio::time::timeout(
+                server_timeout,
+                sock.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\nhi",
+                ),
+            )
+            .await;
         }
     });
     let fal_trunc = FalImageGenBackend {
@@ -502,7 +511,13 @@ async fn image_gen_transport_save_and_krea_poll_edges() {
             .to_string()
             .contains("Could not read source image")
     );
-    trunc_task.await.unwrap();
+    match tokio::time::timeout(server_timeout, &mut trunc_task).await {
+        Ok(res) => res.unwrap(),
+        Err(_) => {
+            trunc_task.abort();
+            panic!("trunc_task timed out");
+        }
+    }
 
     // Krea poll: non-zero sleep + transient connect retry before deadline.
     let krea_retry_cfg = KreaImageGenConfig::direct("k".into())
@@ -520,20 +535,24 @@ async fn image_gen_transport_save_and_krea_poll_edges() {
     // Krea poll: pending status loops past deadline check, then completes on second poll.
     let poll_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let poll_addr = poll_listener.local_addr().unwrap();
-    let poll_task = tokio::spawn(async move {
+    let mut poll_task = tokio::spawn(async move {
         for body in [
             r#"{"status":"running"}"#,
             r#"{"status":"completed","result":{"urls":[]}}"#,
         ] {
-            let (mut sock, _) = poll_listener.accept().await.unwrap();
+            let Ok(Ok((mut sock, _))) =
+                tokio::time::timeout(server_timeout, poll_listener.accept()).await
+            else {
+                break;
+            };
             let mut buf = [0u8; 2048];
-            let _ = sock.read(&mut buf).await;
+            let _ = tokio::time::timeout(server_timeout, sock.read(&mut buf)).await;
             let resp = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                 body.len(),
                 body
             );
-            let _ = sock.write_all(resp.as_bytes()).await;
+            let _ = tokio::time::timeout(server_timeout, sock.write_all(resp.as_bytes())).await;
         }
     });
     let krea_poll_cfg = KreaImageGenConfig::direct("k".into())
@@ -544,5 +563,11 @@ async fn image_gen_transport_save_and_krea_poll_edges() {
         .await
         .unwrap();
     assert_eq!(job["status"], "completed");
-    poll_task.await.unwrap();
+    match tokio::time::timeout(server_timeout, &mut poll_task).await {
+        Ok(res) => res.unwrap(),
+        Err(_) => {
+            poll_task.abort();
+            panic!("poll_task timed out");
+        }
+    }
 }

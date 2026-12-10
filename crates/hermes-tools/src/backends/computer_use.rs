@@ -16,6 +16,7 @@ const DEFAULT_CUA_DRIVER_CMD: &str = "cua-driver";
 const DEFAULT_MCP_ARG: &str = "mcp";
 const DEFAULT_MCP_TIMEOUT_SECS: u64 = 20;
 const MANIFEST_TIMEOUT_SECS: u64 = 6;
+const STDERR_DRAIN_TIMEOUT: Duration = Duration::from_millis(200);
 
 #[derive(Debug, Clone)]
 pub struct CuaDriverBackend {
@@ -75,7 +76,7 @@ impl CuaDriverBackend {
         let stdout = child.stdout.take().expect("cua-driver stdout piped");
         let mut stdout = BufReader::new(stdout).lines();
         let stderr_pipe = child.stderr.take().expect("cua-driver stderr piped");
-        let stderr_task = tokio::spawn(async move {
+        let mut stderr_task = tokio::spawn(async move {
             let mut reader = BufReader::new(stderr_pipe);
             let mut stderr_text = String::new();
             let _ = tokio::io::AsyncReadExt::read_to_string(&mut reader, &mut stderr_text).await;
@@ -115,7 +116,8 @@ impl CuaDriverBackend {
             Ok(result) => result,
             Err(_) => {
                 let _ = child.kill().await;
-                let _ = stderr_task.await;
+                let _ = tokio::time::timeout(STDERR_DRAIN_TIMEOUT, &mut stderr_task).await;
+                stderr_task.abort();
                 return Err(ToolError::Timeout(format!(
                     "cua-driver MCP call '{tool}' timed out after {}s",
                     self.timeout.as_secs()
@@ -427,14 +429,19 @@ exit 64
 
         let tmp = tempfile::tempdir().unwrap();
         let slow = tmp.path().join("slow");
-        write_script(&slow, "#!/bin/sh\nsleep 5\n");
+        write_script(&slow, "#!/bin/sh\nsleep 5 &\nwait\n");
         let mut slow_backend = CuaDriverBackend::new(slow.to_string_lossy().into_owned(), vec![]);
         slow_backend.timeout = Duration::from_millis(50);
+        let started = std::time::Instant::now();
         let err = slow_backend
             .call_tool("click", json!({}))
             .await
             .unwrap_err();
         assert!(matches!(err, ToolError::Timeout(_)));
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "timeout should not block on descendant holding stderr open"
+        );
 
         let rpc_err = tmp.path().join("rpc-err");
         write_script(

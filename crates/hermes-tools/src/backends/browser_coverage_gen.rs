@@ -863,16 +863,25 @@ async fn cdp_client_and_browser_edge_paths() {
         .to_string()
         .contains("Firecrawl browser API connection failed"));
 
+    let server_timeout = std::time::Duration::from_secs(5);
     let trunc_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let trunc_addr = trunc_listener.local_addr().unwrap();
-    let trunc_task = tokio::spawn(async move {
+    let mut trunc_task = tokio::spawn(async move {
         for _ in 0..3 {
-            let (mut sock, _) = trunc_listener.accept().await.unwrap();
+            let Ok(Ok((mut sock, _))) =
+                tokio::time::timeout(server_timeout, trunc_listener.accept()).await
+            else {
+                break;
+            };
             let mut buf = [0u8; 1024];
-            let _ = sock.read(&mut buf).await;
-            let _ = sock
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\nhi")
-                .await;
+            let _ = tokio::time::timeout(server_timeout, sock.read(&mut buf)).await;
+            let _ = tokio::time::timeout(
+                server_timeout,
+                sock.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\nhi",
+                ),
+            )
+            .await;
         }
     });
     bb_cfg.base_url = format!("http://{trunc_addr}");
@@ -898,7 +907,13 @@ async fn cdp_client_and_browser_edge_paths() {
         .unwrap_err()
         .to_string()
         .contains("Failed to read Firecrawl browser response"));
-    trunc_task.await.unwrap();
+    match tokio::time::timeout(server_timeout, &mut trunc_task).await {
+        Ok(res) => res.unwrap(),
+        Err(_) => {
+            trunc_task.abort();
+            panic!("trunc_task timed out");
+        }
+    }
 }
 
 #[test]
