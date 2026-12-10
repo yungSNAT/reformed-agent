@@ -25,6 +25,9 @@ use serde::{Deserialize, Serialize};
 #[path = "turn_checkpoints_journal.rs"]
 mod journal;
 #[cfg(test)]
+#[path = "turn_checkpoints_recovery_tests.rs"]
+mod recovery_tests;
+#[cfg(test)]
 #[path = "turn_checkpoints_tests.rs"]
 mod tests;
 
