@@ -561,7 +561,7 @@ fn extract_cached_index_skills(root: &Path) -> Vec<Py> {
                     ("name", name),
                     ("description", description.into()),
                     ("category", guess_category(&tags).into()),
-                    ("categoryLabel", "".into()),
+                    ("categoryLabel", get_or(agent, "categoryLabel", "".into())),
                     ("source", source.into()),
                     ("tags", tags),
                     ("platforms", Py::List(Vec::new())),
@@ -582,7 +582,7 @@ fn extract_cached_index_skills(root: &Path) -> Vec<Py> {
                 ("name", get_or(entry, "name", "".into())),
                 ("description", get_or(entry, "description", "".into())),
                 ("category", "uncategorized".into()),
-                ("categoryLabel", "".into()),
+                ("categoryLabel", get_or(entry, "categoryLabel", "".into())),
                 ("source", source.into()),
                 ("tags", get_or(entry, "tags", Py::List(Vec::new()))),
                 ("platforms", Py::List(Vec::new())),
@@ -592,13 +592,15 @@ fn extract_cached_index_skills(root: &Path) -> Vec<Py> {
         }
     }
     for skill in &mut skills {
-        let category = as_str(get(skill, "category").unwrap_or(&Py::Null)).to_string();
-        let label = match lookup(&CATEGORY_LABELS, &category) {
-            Some(label) => label.to_string(),
-            None if category.is_empty() => "Uncategorized".to_string(),
-            None => title(&category.replace('-', " ")),
-        };
-        skill.set("categoryLabel", label.into());
+        if as_str(get(skill, "categoryLabel").unwrap_or(&Py::Null)).is_empty() {
+            let category = as_str(get(skill, "category").unwrap_or(&Py::Null)).to_string();
+            let label = match lookup(&CATEGORY_LABELS, &category) {
+                Some(label) => label.to_string(),
+                None if category.is_empty() => "Uncategorized".to_string(),
+                None => title(&category.replace('-', " ")),
+            };
+            skill.set("categoryLabel", label.into());
+        }
     }
     skills
 }

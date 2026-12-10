@@ -1,7 +1,9 @@
 use std::ffi::OsStr;
+use std::io::Write as _;
 use std::path::PathBuf;
+use std::time::Duration;
 
-use super::rerun_test_isolated;
+use super::{rerun_test_isolated, rerun_test_isolated_with_timeout};
 
 const STAGE: &str = "HERMES_PARITY_W6R4_RERUN_STAGE";
 const PROBE: &str = "GIT_W6R4_PROBE";
@@ -38,4 +40,34 @@ fn rerun_test_isolated_removes_inherited_git_variables() {
             ));
         }
     }
+}
+
+#[test]
+fn rerun_test_isolated_times_out_with_diagnostics() {
+    if std::env::var_os(STAGE).as_deref() == Some(OsStr::new("hang")) {
+        println!("hanging-stdout");
+        eprintln!("hanging-stderr");
+        let _ = std::io::stdout().flush();
+        let _ = std::io::stderr().flush();
+        std::thread::sleep(Duration::from_secs(10));
+        return;
+    }
+    let home = tempfile::tempdir().unwrap();
+    let err = std::panic::catch_unwind(|| {
+        rerun_test_isolated_with_timeout(
+            module_path!(),
+            "rerun_test_isolated_times_out_with_diagnostics",
+            home.path(),
+            &[(STAGE, OsStr::new("hang"))],
+            Duration::from_secs(1),
+        );
+    })
+    .expect_err("hanging child must time out");
+    let msg = err.downcast_ref::<String>().expect("timeout panic message");
+    assert!(
+        msg.contains("timed out")
+            && msg.contains("hanging-stdout")
+            && msg.contains("hanging-stderr"),
+        "unexpected panic: {msg}"
+    );
 }

@@ -208,48 +208,12 @@ pub(crate) fn run_process(
         .ok_or_else(|| "cannot run empty command".to_string())?;
     let started = Timestamp::now();
     let timer = Instant::now();
-    let mut child = Command::new(program)
-        .args(args)
-        .current_dir(cwd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("failed to run {program}: {e}"))?;
-
-    let mut out_pipe = child.stdout.take().expect("stdout piped");
-    let mut err_pipe = child.stderr.take().expect("stderr piped");
     let deadline = timeout_secs.map(|s| timer + Duration::from_secs(s));
+    let mut cmd = Command::new(program);
+    cmd.args(args).current_dir(cwd);
+    let (status, out_bytes, err_bytes) = run_command_bounded(&mut cmd, deadline, program)?;
 
-    let (wait_res, out_res, err_res) = std::thread::scope(|scope| {
-        let out_reader = scope.spawn(move || -> std::io::Result<Vec<u8>> {
-            let mut buf = Vec::new();
-            out_pipe.read_to_end(&mut buf)?;
-            Ok(buf)
-        });
-        let err_reader = scope.spawn(move || -> std::io::Result<Vec<u8>> {
-            let mut buf = Vec::new();
-            err_pipe.read_to_end(&mut buf)?;
-            Ok(buf)
-        });
-
-        let wait_res = poll_child(|| child.try_wait(), deadline, program);
-        if !matches!(wait_res, Ok(Some(_))) {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-
-        (wait_res, out_reader.join(), err_reader.join())
-    });
-
-    let status = wait_res?;
     let timed_out = status.is_none();
-    let out_bytes = out_res
-        .map_err(|_| format!("stdout reader thread panicked for {program}"))?
-        .map_err(|e| format!("failed reading stdout of {program}: {e}"))?;
-    let err_bytes = err_res
-        .map_err(|_| format!("stderr reader thread panicked for {program}"))?
-        .map_err(|e| format!("failed reading stderr of {program}: {e}"))?;
 
     let finished = Timestamp::now();
     let elapsed_secs = timer.elapsed().as_secs_f64();
@@ -479,6 +443,55 @@ fn poll_child(
     }
 }
 
+fn run_command_bounded(
+    command: &mut Command,
+    deadline: Option<Instant>,
+    program: &str,
+) -> Result<(Option<std::process::ExitStatus>, Vec<u8>, Vec<u8>), String> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("failed to run {program}: {e}"))?;
+
+    let mut out_pipe = child.stdout.take().expect("stdout piped");
+    let mut err_pipe = child.stderr.take().expect("stderr piped");
+
+    let (wait_res, out_res, err_res) = std::thread::scope(|scope| {
+        let out_reader = scope.spawn(move || -> std::io::Result<Vec<u8>> {
+            let mut buf = Vec::new();
+            out_pipe.read_to_end(&mut buf)?;
+            Ok(buf)
+        });
+        let err_reader = scope.spawn(move || -> std::io::Result<Vec<u8>> {
+            let mut buf = Vec::new();
+            err_pipe.read_to_end(&mut buf)?;
+            Ok(buf)
+        });
+
+        let wait_res = poll_child(|| child.try_wait(), deadline, program);
+        if !matches!(wait_res, Ok(Some(_))) {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+
+        (wait_res, out_reader.join(), err_reader.join())
+    });
+
+    let status = wait_res?;
+    let out_bytes = out_res
+        .map_err(|_| format!("stdout reader thread panicked for {program}"))?
+        .map_err(|e| format!("failed reading stdout of {program}: {e}"))?;
+    let err_bytes = err_res
+        .map_err(|_| format!("stderr reader thread panicked for {program}"))?
+        .map_err(|e| format!("failed reading stderr of {program}: {e}"))?;
+    Ok((status, out_bytes, err_bytes))
+}
+
+#[cfg(test)]
+const ISOLATED_TEST_TIMEOUT: Duration = Duration::from_secs(15);
+
 /// Runs test `test` of `module` (its `module_path!()`) again in a child of this test binary,
 /// with every `GIT_*` variable removed, Git's home and global config in `home`, and `env` added.
 #[cfg(test)]
@@ -487,6 +500,17 @@ pub(crate) fn rerun_test_isolated(
     test: &str,
     home: &Path,
     env: &[(&str, &std::ffi::OsStr)],
+) -> std::process::Output {
+    rerun_test_isolated_with_timeout(module, test, home, env, ISOLATED_TEST_TIMEOUT)
+}
+
+#[cfg(test)]
+fn rerun_test_isolated_with_timeout(
+    module: &str,
+    test: &str,
+    home: &Path,
+    env: &[(&str, &std::ffi::OsStr)],
+    timeout: Duration,
 ) -> std::process::Output {
     let (_, module) = module.split_once("::").unwrap();
     let name = format!("{module}::{test}");
@@ -503,9 +527,23 @@ pub(crate) fn rerun_test_isolated(
         .env("USERPROFILE", home)
         .env("XDG_CONFIG_HOME", home)
         .env("GIT_CONFIG_GLOBAL", home.join("gitconfig"))
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .output()
-        .expect("start isolated test")
+        .env("GIT_CONFIG_NOSYSTEM", "1");
+
+    let (status, stdout, stderr) =
+        run_command_bounded(&mut child, Some(Instant::now() + timeout), &name)
+            .expect("run isolated test");
+    let Some(status) = status else {
+        let stdout = String::from_utf8_lossy(&stdout);
+        let stderr = String::from_utf8_lossy(&stderr);
+        panic!(
+            "isolated test `{name}` timed out after {timeout:?}\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+    };
+    std::process::Output {
+        status,
+        stdout,
+        stderr,
+    }
 }
 
 #[cfg(test)]
