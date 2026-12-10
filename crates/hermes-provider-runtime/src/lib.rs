@@ -803,6 +803,54 @@ pub fn build_provider_with_policies(
     policy: CloudEscalationPolicy,
     zdr_policy: ZdrPolicy,
 ) -> Arc<dyn LlmProvider> {
+    build_provider_with_managed_policy_result(
+        config,
+        model,
+        oauth_token_resolver,
+        hermes_config::managed_policy::load_managed_policy(),
+        policy,
+        zdr_policy,
+    )
+}
+
+pub(crate) fn build_provider_with_managed_policy_result(
+    config: &GatewayConfig,
+    model: &str,
+    oauth_token_resolver: Option<&OAuthTokenResolver<'_>>,
+    managed_result: Result<
+        Option<hermes_config::managed_policy::ManagedPolicy>,
+        hermes_config::managed_policy::ManagedPolicyError,
+    >,
+    policy: CloudEscalationPolicy,
+    zdr_policy: ZdrPolicy,
+) -> Arc<dyn LlmProvider> {
+    let managed = match managed_result {
+        Ok(policy) => policy,
+        Err(err) => {
+            return Arc::new(ZdrBlockedProvider {
+                model: model.to_string(),
+                reason: format!("managed policy load failed (fail-closed): {err}"),
+            });
+        }
+    };
+    build_provider_with_managed_policy(
+        config,
+        model,
+        oauth_token_resolver,
+        managed.as_ref(),
+        policy,
+        zdr_policy,
+    )
+}
+
+pub fn build_provider_with_managed_policy(
+    config: &GatewayConfig,
+    model: &str,
+    oauth_token_resolver: Option<&OAuthTokenResolver<'_>>,
+    managed_policy: Option<&hermes_config::managed_policy::ManagedPolicy>,
+    policy: CloudEscalationPolicy,
+    zdr_policy: ZdrPolicy,
+) -> Arc<dyn LlmProvider> {
     let (provider_name, model_name) = resolve_provider_and_model(config, model);
     let runtime_provider = normalize_runtime_provider_name(provider_name.as_str());
     if runtime_provider == "moa" {
@@ -840,7 +888,7 @@ pub fn build_provider_with_policies(
         });
     }
 
-    let effective_zdr = ZdrPolicy::effective(None, zdr_policy);
+    let effective_zdr = ZdrPolicy::effective(managed_policy, zdr_policy);
     let zdr_adapter = match validate_zdr_provider(
         effective_zdr,
         provider_name.as_str(),

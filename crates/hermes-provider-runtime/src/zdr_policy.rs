@@ -20,13 +20,15 @@ use hermes_config::managed_policy::{zero_data_retention_required, ManagedPolicy}
 use hermes_core::{AgentError, LlmProvider, LlmResponse, Message, StreamChunk, ToolSchema};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use url::Url;
 
 use crate::local_policy::{is_strict_loopback_url, sanitize_url_for_diagnostic};
 
 #[cfg(test)]
 #[path = "zdr_policy_tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "zdr_policy_wire_tests.rs"]
+mod wire_tests;
 
 /// Environment variable enforcing fail-closed Zero Data Retention (`HERMES_REQUIRE_ZDR=1`).
 pub const REQUIRE_ZDR_ENV: &str = "HERMES_REQUIRE_ZDR";
@@ -109,20 +111,12 @@ pub enum ZdrAdapter {
     CommandCode,
 }
 
-fn matches_canonical_https_base(raw: &str, expected_host: &str, expected_path: &str) -> bool {
-    let Ok(parsed) = Url::parse(raw.trim()) else {
-        return false;
-    };
-    parsed.scheme() == "https"
-        && parsed.username().is_empty()
-        && parsed.password().is_none()
-        && parsed.port().is_none()
-        && parsed.query().is_none()
-        && parsed.fragment().is_none()
-        && parsed
-            .host_str()
-            .is_some_and(|h| h.eq_ignore_ascii_case(expected_host))
-        && parsed.path().trim_end_matches('/') == expected_path
+fn matches_canonical_https_base(raw: &str, expected: &str) -> bool {
+    let trimmed = raw.trim();
+    trimmed == expected
+        || (trimmed.len() == expected.len() + 1
+            && trimmed.starts_with(expected)
+            && trimmed.ends_with('/'))
 }
 
 /// Validates whether `(requested_provider, runtime_provider, base_url)` satisfies `policy`.
@@ -154,7 +148,7 @@ pub fn validate_zdr_provider(
     if rt_norm == "openrouter" {
         let canonical_ok = match base_url.map(str::trim).filter(|s| !s.is_empty()) {
             None => true,
-            Some(url) => matches_canonical_https_base(url, "openrouter.ai", "/api/v1"),
+            Some(url) => matches_canonical_https_base(url, OPENROUTER_CANONICAL_ZDR_BASE_URL),
         };
         if canonical_ok {
             return Ok(Some(ZdrAdapter::OpenRouter));
@@ -170,7 +164,7 @@ pub fn validate_zdr_provider(
     {
         let canonical_ok = match base_url.map(str::trim).filter(|s| !s.is_empty()) {
             None => true,
-            Some(url) => matches_canonical_https_base(url, "api.commandcode.ai", "/v1"),
+            Some(url) => matches_canonical_https_base(url, COMMAND_CODE_CANONICAL_ZDR_BASE_URL),
         };
         if canonical_ok {
             return Ok(Some(ZdrAdapter::CommandCode));
@@ -222,6 +216,17 @@ pub fn enforce_zdr_extra_body(
 }
 
 fn enforce_openrouter_zdr_body(mut map: Map<String, Value>) -> Result<Value, AgentError> {
+    if map.contains_key("provider_preferences") {
+        return Err(AgentError::Config(
+            "zero data retention policy prohibits 'provider_preferences' override".to_string(),
+        ));
+    }
+    if map.contains_key("openrouter_min_coding_score") {
+        return Err(AgentError::Config(
+            "zero data retention policy prohibits 'openrouter_min_coding_score' plugin injection"
+                .to_string(),
+        ));
+    }
     for key in ["response_cache", "response_cache_enabled"] {
         if let Some(val) = map.get(key) {
             let enables_cache = match val {
@@ -344,7 +349,7 @@ pub struct ZdrEnforcingProvider {
 
 impl ZdrEnforcingProvider {
     #[must_use]
-    pub fn new(inner: Arc<dyn LlmProvider>, adapter: ZdrAdapter) -> Self {
+    pub(crate) fn new(inner: Arc<dyn LlmProvider>, adapter: ZdrAdapter) -> Self {
         Self { inner, adapter }
     }
 }

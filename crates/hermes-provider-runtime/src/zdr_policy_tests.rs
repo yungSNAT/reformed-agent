@@ -15,7 +15,9 @@ use super::{
     ZdrEnforcingProvider, ZdrPolicy, COMMAND_CODE_CANONICAL_ZDR_BASE_URL,
     OPENROUTER_CANONICAL_ZDR_BASE_URL,
 };
-use crate::{build_provider_with_policies, CloudEscalationPolicy};
+use crate::{
+    build_provider_with_managed_policy, build_provider_with_policies, CloudEscalationPolicy,
+};
 
 struct RecordingProvider {
     seen_bodies: Arc<Mutex<Vec<Option<Value>>>>,
@@ -156,10 +158,13 @@ fn validate_zdr_provider_rejects_loopback_non_canonical_and_unverified() {
         assert!(err.contains("loopback"), "{err}");
     }
 
-    // Non-canonical OpenRouter / Command Code endpoints fail closed.
+    // Non-canonical OpenRouter / Command Code endpoints fail closed (including default port & path traversal).
     for bad in [
         "http://openrouter.ai/api/v1",
+        "https://openrouter.ai:443/api/v1",
         "https://openrouter.ai:8443/api/v1",
+        "https://openrouter.ai/api/v1//",
+        "https://openrouter.ai/api/../api/v1",
         "https://user@openrouter.ai/api/v1",
         "https://openrouter.ai/api/v1?x=1",
         "https://evil.example/api/v1",
@@ -211,6 +216,8 @@ fn enforce_zdr_extra_body_locks_openrouter_and_rejects_tampering() {
     for tampered in [
         json!("not-an-object"),
         json!({"plugins": [{"id": "web"}]}),
+        json!({"provider_preferences": {"data_collection": "allow"}}),
+        json!({"openrouter_min_coding_score": 0.5}),
         json!({"response_cache": true}),
         json!({"response_cache": {"enabled": true}}),
         json!({"response_cache": "yes"}),
@@ -267,21 +274,26 @@ async fn zdr_wrapper_and_builder_enforce_completion_streaming_and_cloud_preceden
         }
     }
 
-    // Tampered streaming request fails before reaching inner provider.
-    let bad_extra = json!({"provider": {"zdr": false}});
-    let err_items: Vec<_> = wrapped
-        .chat_completion_stream(
-            &[Message::user("hi")],
-            &[],
-            None,
-            None,
-            None,
-            Some(&bad_extra),
-        )
-        .collect()
-        .await;
-    assert_eq!(err_items.len(), 1);
-    assert!(err_items[0].is_err());
+    // Tampered streaming requests (including profile-level overrides) fail before reaching inner provider.
+    for bad_extra in [
+        json!({"provider": {"zdr": false}}),
+        json!({"provider_preferences": {"data_collection": "allow"}}),
+        json!({"openrouter_min_coding_score": 0.7}),
+    ] {
+        let err_items: Vec<_> = wrapped
+            .chat_completion_stream(
+                &[Message::user("hi")],
+                &[],
+                None,
+                None,
+                None,
+                Some(&bad_extra),
+            )
+            .collect()
+            .await;
+        assert_eq!(err_items.len(), 1);
+        assert!(err_items[0].is_err());
+    }
 
     // ZdrBlockedProvider fails closed on both completion and streaming.
     let blocked = ZdrBlockedProvider {
@@ -349,6 +361,36 @@ async fn zdr_wrapper_and_builder_enforce_completion_streaming_and_cloud_preceden
             ..Default::default()
         },
     );
+    // Managed policy propagation: require_zero_data_retention: true blocks unverified providers even when explicit ZdrPolicy::Allow.
+    let managed_zdr = parse_managed_policy_json(
+        r#"{"schema_version":1,"organization":"ZDR Corp","limits":{"require_zero_data_retention":true}}"#,
+    )
+    .expect("managed zdr");
+    let managed_blocked = build_provider_with_managed_policy(
+        &cfg,
+        "openai:gpt-4o",
+        None,
+        Some(&managed_zdr),
+        CloudEscalationPolicy::Allow,
+        ZdrPolicy::Allow,
+    );
+    assert!(managed_blocked
+        .chat_completion(&[], &[], None, None, None, None)
+        .await
+        .is_err());
+    let managed_err_blocked = crate::build_provider_with_managed_policy_result(
+        &cfg,
+        "openai:gpt-4o",
+        None,
+        Err(hermes_config::managed_policy::ManagedPolicyError::UntrustedLocation("bad".into())),
+        CloudEscalationPolicy::Allow,
+        ZdrPolicy::Allow,
+    );
+    assert!(managed_err_blocked
+        .chat_completion(&[], &[], None, None, None, None)
+        .await
+        .is_err());
+
     let _cc = build_provider_with_policies(
         &cfg,
         "command-code:default",
@@ -366,58 +408,4 @@ async fn zdr_wrapper_and_builder_enforce_completion_streaming_and_cloud_preceden
         .chat_completion(&[], &[], None, None, None, None)
         .await
         .is_err());
-}
-
-#[tokio::test]
-async fn zdr_wire_level_openrouter_body_and_command_code_header() {
-    use hermes_agent::provider::{GenericProvider, OpenRouterProvider};
-    use wiremock::matchers::{body_partial_json, header, method, path};
-    use wiremock::{Mock, MockServer, ResponseTemplate};
-
-    let server = MockServer::start().await;
-    let ok_reply = json!({
-        "id": "chatcmpl-zdr",
-        "choices": [{ "index": 0, "message": { "role": "assistant", "content": "ok" }, "finish_reason": "stop" }],
-        "usage": { "prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2 }
-    });
-
-    Mock::given(method("POST"))
-        .and(path("/chat/completions"))
-        .and(body_partial_json(json!({
-            "provider": {
-                "data_collection": "deny",
-                "zdr": true,
-                "allow_fallbacks": false
-            }
-        })))
-        .respond_with(ResponseTemplate::new(200).set_body_json(ok_reply.clone()))
-        .expect(1)
-        .mount(&server)
-        .await;
-
-    let or_inner = OpenRouterProvider::new("synthetic-key").with_base_url(server.uri());
-    let or_zdr = ZdrEnforcingProvider::new(Arc::new(or_inner), ZdrAdapter::OpenRouter);
-    let resp = or_zdr
-        .chat_completion(&[Message::user("hello")], &[], None, None, None, None)
-        .await
-        .expect("wire openrouter zdr succeeds");
-    assert_eq!(resp.message.content.as_deref(), Some("ok"));
-
-    let cc_server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/chat/completions"))
-        .and(header(super::COMMAND_CODE_ZDR_HEADER, "1"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(ok_reply))
-        .expect(1)
-        .mount(&cc_server)
-        .await;
-
-    let cc_inner = GenericProvider::new(cc_server.uri(), "synthetic-key", "default")
-        .with_header(super::COMMAND_CODE_ZDR_HEADER, "1");
-    let cc_zdr = ZdrEnforcingProvider::new(Arc::new(cc_inner), ZdrAdapter::CommandCode);
-    let cc_resp = cc_zdr
-        .chat_completion(&[Message::user("hello")], &[], None, None, None, None)
-        .await
-        .expect("wire command-code zdr succeeds");
-    assert_eq!(cc_resp.message.content.as_deref(), Some("ok"));
 }
