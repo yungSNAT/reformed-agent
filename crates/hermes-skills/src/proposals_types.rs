@@ -150,6 +150,21 @@ pub(crate) fn validate_id(raw: &str) -> Result<String, ProposalError> {
     Ok(norm)
 }
 
+fn is_unsafe_diff_char(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{061C}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{2069}'
+                | '\u{FEFF}'
+        )
+}
+
 fn escape_diff_body(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
@@ -157,7 +172,7 @@ fn escape_diff_body(text: &str) -> String {
             '\\' => out.push_str("\\\\"),
             '<' => out.push_str("\\<"),
             '\r' => out.push_str("\\r"),
-            c if c.is_control() => out.push_str(&format!("\\u{{{:04x}}}", c as u32)),
+            c if is_unsafe_diff_char(c) => out.push_str(&format!("\\u{{{:04x}}}", c as u32)),
             c => out.push(c),
         }
     }

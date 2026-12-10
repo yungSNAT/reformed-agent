@@ -41,6 +41,7 @@ pub(super) const LOCKS_SUBDIR: &str = ".skill-locks";
 /// OS-kernel-backed exclusive per-skill mutation lock rooted under `<skills_root>/.skill-locks/`.
 pub(crate) struct SkillMutationLock {
     _file: File,
+    locks_dir: File,
 }
 
 impl Drop for SkillMutationLock {
@@ -50,8 +51,15 @@ impl Drop for SkillMutationLock {
 }
 
 impl SkillMutationLock {
-    pub(super) fn from_locked_file(file: File) -> Self {
-        Self { _file: file }
+    pub(super) fn from_locked_file(file: File, locks_dir: File) -> Self {
+        Self {
+            _file: file,
+            locks_dir,
+        }
+    }
+
+    pub(super) fn locks_dir(&self) -> &File {
+        &self.locks_dir
     }
 }
 
@@ -62,6 +70,15 @@ pub(super) fn next_temp_name() -> String {
 /// Opens a verified non-symlink/non-reparse directory handle alongside its canonical path.
 pub(super) fn open_verified_dir_handle(dir: &Path) -> Result<(File, PathBuf), ProposalError> {
     platform::open_verified_dir_handle(dir)
+}
+
+/// Opens an existing non-symlink child directory relative to `parent`, or creates it when `create`.
+pub(super) fn open_subdir_at(
+    parent: &File,
+    sub: &str,
+    create: bool,
+) -> Result<Option<File>, ProposalError> {
+    platform::open_subdir_at(parent, sub, create)
 }
 
 /// Acquires the globally exclusive OS-kernel mutation lock for `skill_id` using a retained root handle.
@@ -157,14 +174,15 @@ pub(super) fn ensure_dir_durable(dir: Option<&Path>) -> Result<(), std::io::Erro
     for level in missing {
         match fs::create_dir(&level) {
             Ok(()) => platform::sync_parent_dir(&level)?,
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                platform::sync_parent_dir(&level)?;
+            }
             Err(err) => return Err(err),
         }
     }
     Ok(())
 }
 
-#[cfg(any(unix, test))]
 pub(super) fn parent_dir_for_sync(path: &Path) -> &Path {
     match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,

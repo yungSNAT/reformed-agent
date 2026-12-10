@@ -135,12 +135,13 @@ fn crash_recovery_applying_state_prevents_replay_even_if_original_restored() {
         .expect("recover interrupted");
     assert_eq!(recovered.status, ProposalStatus::Rejected);
 
-    // Case 2: Crash after Applying AND consumption marker AND live SKILL.md written, BEFORE Applied persisted.
+    // Case 2: Crash after Applying AND consumption marker AND applied marker (even if a later
+    // legitimate edit subsequently changed live SKILL.md) MUST recover as Applied.
     let mut p2 = store
         .stage_proposal("crash-after", "demo-skill", VALID_SKILL_V1)
         .unwrap();
     fs::create_dir_all(skills.join("demo-skill")).unwrap();
-    fs::write(skills.join("demo-skill").join("SKILL.md"), VALID_SKILL_V1).unwrap();
+    fs::write(skills.join("demo-skill").join("SKILL.md"), VALID_SKILL_V2).unwrap();
     let key2 = super::approval_consumption_key(
         &p2.proposal_id,
         &p2.target_skill_id,
@@ -152,6 +153,13 @@ fn crash_recovery_applying_state_prevents_replay_even_if_original_restored() {
         skills
             .join(".skill-locks")
             .join(format!("consumed-{key2}.used")),
+        p2.proposed_sha256.as_bytes(),
+    )
+    .unwrap();
+    fs::write(
+        skills
+            .join(".skill-locks")
+            .join(format!("applied-{key2}.done")),
         p2.proposed_sha256.as_bytes(),
     )
     .unwrap();
@@ -170,20 +178,44 @@ fn crash_recovery_applying_state_prevents_replay_even_if_original_restored() {
         Err(ProposalError::NotPending(ProposalStatus::Applied))
     ));
 
-    // Case 3: No-op proposal left in Applying WITHOUT a consumption marker MUST recover as Rejected.
+    // Case 3: Crash after consumption marker WITHOUT applied marker MUST recover as Rejected even
+    // if live SKILL.md happens to contain matching bytes from another writer.
     let mut p3 = store
-        .stage_proposal("crash-noop-pre", "demo-skill", VALID_SKILL_V1)
+        .stage_proposal("crash-consumed-unapplied", "demo-skill", VALID_SKILL_V2)
         .unwrap();
+    let key3 = super::approval_consumption_key(
+        &p3.proposal_id,
+        &p3.target_skill_id,
+        p3.original_sha256.as_deref(),
+        &p3.proposed_sha256,
+    );
+    fs::write(
+        skills
+            .join(".skill-locks")
+            .join(format!("consumed-{key3}.used")),
+        p3.proposed_sha256.as_bytes(),
+    )
+    .unwrap();
     p3.status = ProposalStatus::Applying;
     fs::write(
-        staging.join("crash-noop-pre.json"),
+        staging.join("crash-consumed-unapplied.json"),
         serde_json::to_vec(&p3).unwrap(),
     )
     .unwrap();
     let recovered3 = store
-        .recover_interrupted_promotion("crash-noop-pre")
-        .expect("recover pre-consumption noop");
+        .recover_interrupted_promotion("crash-consumed-unapplied")
+        .expect("recover consumed without applied");
     assert_eq!(recovered3.status, ProposalStatus::Rejected);
+
+    // Unicode bidi/zero-width formatting controls are escaped in reviewable diffs.
+    let bidi = store
+        .stage_proposal(
+            "bidi-check",
+            "bidi-skill",
+            "---\nname: bidi-skill\n---\n# Hi \u{202e}evil\u{200b}\n",
+        )
+        .unwrap();
+    assert!(bidi.unified_diff.contains("\\u{202e}") && bidi.unified_diff.contains("\\u{200b}"));
 }
 
 #[test]

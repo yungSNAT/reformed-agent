@@ -1,10 +1,10 @@
 //! Windows kernel handle-anchored (`NtCreateFile` + `NtSetInformationFile` + `GetFileInformationByHandleEx` + `FlushFileBuffers`) primitives.
 
 use std::ffi::c_void;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::mem::{offset_of, size_of};
-use std::os::windows::ffi::OsStrExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, RawHandle};
 use std::path::{Path, PathBuf};
@@ -17,22 +17,21 @@ use windows_sys::Wdk::Storage::FileSystem::{
     FILE_OPEN_REPARSE_POINT, FILE_RENAME_INFORMATION, FILE_SYNCHRONOUS_IO_NONALERT,
 };
 use windows_sys::Win32::Foundation::{
-    GetLastError, ERROR_ACCESS_DENIED, ERROR_INVALID_FUNCTION, ERROR_NO_MORE_FILES, HANDLE,
-    OBJ_CASE_INSENSITIVE, STATUS_ACCESS_DENIED, STATUS_OBJECT_NAME_COLLISION,
-    STATUS_OBJECT_NAME_NOT_FOUND, STATUS_OBJECT_PATH_NOT_FOUND, STATUS_SHARING_VIOLATION,
-    UNICODE_STRING,
+    GetLastError, ERROR_NO_MORE_FILES, HANDLE, OBJ_CASE_INSENSITIVE, STATUS_ACCESS_DENIED,
+    STATUS_OBJECT_NAME_COLLISION, STATUS_OBJECT_NAME_NOT_FOUND, STATUS_OBJECT_PATH_NOT_FOUND,
+    STATUS_SHARING_VIOLATION, UNICODE_STRING,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    FileDispositionInfo, FileFullDirectoryInfo, FileFullDirectoryRestartInfo, FlushFileBuffers,
-    GetFileInformationByHandleEx, SetFileInformationByHandle, DELETE, FILE_ATTRIBUTE_DIRECTORY,
-    FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO,
-    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
-    FILE_GENERIC_WRITE, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_DELETE, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, FILE_WRITE_DATA, SYNCHRONIZE,
+    FileDispositionInfo, FileFullDirectoryInfo, FileFullDirectoryRestartInfo,
+    GetFileInformationByHandleEx, GetFinalPathNameByHandleW, SetFileInformationByHandle, DELETE,
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
+    FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_DELETE,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_DATA, SYNCHRONIZE, VOLUME_NAME_DOS,
 };
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
-use super::{next_temp_name, SkillMutationLock, LOCKS_SUBDIR};
+use super::{next_temp_name, parent_dir_for_sync, SkillMutationLock, LOCKS_SUBDIR};
 use crate::proposals::ProposalError;
 
 const FILE_SHARE_ALL: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
@@ -55,21 +54,44 @@ fn open_root_dir_handle(path: &Path) -> Result<File, ProposalError> {
 }
 
 fn flush_dir_handle(dir: &File) -> Result<(), ProposalError> {
-    // SAFETY: dir is a valid open directory handle.
+    dir.sync_all().map_err(|e| ProposalError::Io(e.to_string()))
+}
+
+fn final_path_from_handle(handle: &File) -> Result<PathBuf, ProposalError> {
+    // SAFETY: handle is an open file handle; passing null/0 queries required UTF-16 buffer length.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let ok = unsafe { FlushFileBuffers(dir.as_raw_handle() as HANDLE) };
-    if ok != 0 {
-        return Ok(());
+    let needed = unsafe {
+        GetFinalPathNameByHandleW(
+            handle.as_raw_handle() as HANDLE,
+            null_mut(),
+            0,
+            VOLUME_NAME_DOS,
+        )
+    };
+    if needed == 0 {
+        return Err(ProposalError::Io(
+            std::io::Error::last_os_error().to_string(),
+        ));
     }
-    // SAFETY: GetLastError has no safety preconditions.
+    let mut buf = vec![0u16; needed as usize + 1];
+    // SAFETY: handle is valid; buf has room for `buf.len()` UTF-16 code units.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let code = unsafe { GetLastError() };
-    if matches!(code, ERROR_ACCESS_DENIED | ERROR_INVALID_FUNCTION) {
-        return Ok(());
+    let written = unsafe {
+        GetFinalPathNameByHandleW(
+            handle.as_raw_handle() as HANDLE,
+            buf.as_mut_ptr(),
+            buf.len() as u32,
+            VOLUME_NAME_DOS,
+        )
+    };
+    if written == 0 || written as usize >= buf.len() {
+        return Err(ProposalError::Io(
+            std::io::Error::last_os_error().to_string(),
+        ));
     }
-    Err(ProposalError::Io(
-        std::io::Error::from_raw_os_error(code as i32).to_string(),
-    ))
+    Ok(PathBuf::from(std::ffi::OsString::from_wide(
+        &buf[..written as usize],
+    )))
 }
 
 fn nt_create_relative(
@@ -261,9 +283,28 @@ fn create_and_sync_temp(target_dir: &File, bytes: &[u8]) -> Result<File, Proposa
     Ok(tmp)
 }
 
+pub(super) fn open_subdir_at(
+    parent: &File,
+    sub: &str,
+    create: bool,
+) -> Result<Option<File>, ProposalError> {
+    let disp = if create { FILE_OPEN_IF } else { FILE_OPEN };
+    let res = nt_create_relative(
+        parent,
+        sub,
+        FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+        disp,
+        true,
+    )?;
+    if create && res.is_some() {
+        flush_dir_handle(parent)?;
+    }
+    Ok(res)
+}
+
 pub(super) fn open_verified_dir_handle(dir: &Path) -> Result<(File, PathBuf), ProposalError> {
     let handle = open_root_dir_handle(dir)?;
-    let canon = fs::canonicalize(dir).map_err(|e| ProposalError::Io(e.to_string()))?;
+    let canon = final_path_from_handle(&handle)?;
     Ok((handle, canon))
 }
 
@@ -273,6 +314,7 @@ pub(super) fn acquire_skill_mutation_lock_at(
     skill_id: &str,
 ) -> Result<SkillMutationLock, ProposalError> {
     let locks_dir = open_or_create_subdir(skills_dir, LOCKS_SUBDIR)?;
+    flush_dir_handle(skills_dir)?;
     let lock_name = format!("{skill_id}.lock");
     let file = nt_create_relative(
         &locks_dir,
@@ -287,10 +329,18 @@ pub(super) fn acquire_skill_mutation_lock_at(
         std::fs::TryLockError::WouldBlock => ProposalError::LockBusy(lock_path),
         std::fs::TryLockError::Error(io) => ProposalError::Io(io.to_string()),
     })?;
-    Ok(SkillMutationLock::from_locked_file(file))
+    Ok(SkillMutationLock::from_locked_file(file, locks_dir))
 }
 
 pub(super) fn list_dir_entries_at(dir: &File) -> Result<Vec<(String, bool)>, ProposalError> {
+    let scan_dir = nt_create_relative(
+        dir,
+        "",
+        FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+        FILE_OPEN,
+        true,
+    )?
+    .ok_or_else(|| ProposalError::Io("failed to reopen directory handle for scan".into()))?;
     let mut entries = Vec::new();
     let mut words = vec![0u64; 2048];
     let buf_bytes = words.len() * 8;
@@ -302,11 +352,11 @@ pub(super) fn list_dir_entries_at(dir: &File) -> Result<Vec<(String, bool)>, Pro
             FileFullDirectoryInfo
         };
         first = false;
-        // SAFETY: dir is an open directory handle; words is 8-byte aligned and buf_bytes long.
+        // SAFETY: scan_dir is an independent open directory handle; words is 8-byte aligned and buf_bytes long.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let ok = unsafe {
             GetFileInformationByHandleEx(
-                dir.as_raw_handle() as HANDLE,
+                scan_dir.as_raw_handle() as HANDLE,
                 info_class,
                 words.as_mut_ptr().cast::<c_void>(),
                 buf_bytes as u32,
@@ -404,12 +454,15 @@ pub(super) fn write_atomic_no_replace_at(
     let target_dir = owned_sub.as_ref().unwrap_or(root_dir);
     let tmp = create_and_sync_temp(target_dir, bytes)?;
     let res = nt_set_relative_target(&tmp, target_dir, file_name, false);
-    if res.is_ok() {
-        let _ = tmp.sync_all();
-    }
+    let sync_res = if res.is_ok() {
+        tmp.sync_all().map_err(|e| ProposalError::Io(e.to_string()))
+    } else {
+        Ok(())
+    };
     mark_handle_for_delete(&tmp);
     match res {
         Ok(()) => {
+            sync_res?;
             flush_dir_handle(target_dir)?;
             Ok(())
         }
@@ -481,6 +534,12 @@ pub(super) fn write_atomic_replace_contained_at(
     Ok(dest)
 }
 
-pub(super) fn sync_parent_dir(_path: &Path) -> Result<(), std::io::Error> {
-    Ok(())
+pub(super) fn sync_parent_dir(path: &Path) -> Result<(), std::io::Error> {
+    let parent = parent_dir_for_sync(path);
+    OpenOptions::new()
+        .access_mode(FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE)
+        .share_mode(FILE_SHARE_ALL)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(parent)?
+        .sync_all()
 }

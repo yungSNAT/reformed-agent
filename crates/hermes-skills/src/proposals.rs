@@ -33,7 +33,7 @@ mod types;
 
 pub(crate) use fs_ops::acquire_skill_mutation_lock;
 use fs_ops::{
-    acquire_skill_mutation_lock_at, ensure_dir_durable, list_dir_entries_at,
+    acquire_skill_mutation_lock_at, ensure_dir_durable, list_dir_entries_at, open_subdir_at,
     open_verified_dir_handle, read_optional_bounded_utf8_at, regular_file_exists_contained_at,
     write_atomic_no_replace_at, write_atomic_replace_contained_at, LOCKS_SUBDIR,
     MAX_PROPOSAL_RECORD_BYTES, MAX_STAGED_PROPOSAL_RECORD_BYTES,
@@ -300,7 +300,7 @@ impl SkillProposalStore {
     ) -> Result<PromotionResult, ProposalError> {
         let proposal_id = validate_id(&approval.proposal_id)?;
         let target_skill_id = validate_id(&approval.target_skill_id)?;
-        let _lock = acquire_skill_mutation_lock_at(
+        let lock = acquire_skill_mutation_lock_at(
             &self.skills_root_dir,
             &self.skills_root,
             &target_skill_id,
@@ -322,11 +322,22 @@ impl SkillProposalStore {
         verify_proposal_integrity(&proposal, &proposal_id)?;
         self.reject_if_categorised_skill_exists(&target_skill_id)?;
 
-        let current_live = read_optional_bounded_utf8_at(
-            &self.skills_root_dir,
-            &[&target_skill_id, "SKILL.md"],
-            MAX_SINGLE_SKILL_FILE_BYTES,
-        )?;
+        // Open the target skill directory handle ONCE under the lock (creating it only when
+        // creating a new skill) so validation and publication operate on the exact same handle.
+        let target_skill_dir = match open_subdir_at(&self.skills_root_dir, &target_skill_id, false)?
+        {
+            Some(dir) => Some(dir),
+            None if proposal.original_sha256.is_none() => {
+                open_subdir_at(&self.skills_root_dir, &target_skill_id, true)?
+            }
+            None => None,
+        };
+        let current_live = match target_skill_dir.as_ref() {
+            Some(dir) => {
+                read_optional_bounded_utf8_at(dir, &["SKILL.md"], MAX_SINGLE_SKILL_FILE_BYTES)?
+            }
+            None => None,
+        };
         let current_sha = current_live.as_deref().map(|s| sha256_hex(s.as_bytes()));
         if current_sha != proposal.original_sha256 {
             return Err(ProposalError::StaleRevision {
@@ -334,6 +345,9 @@ impl SkillProposalStore {
                 actual: current_sha,
             });
         }
+        let target_skill_dir = target_skill_dir.ok_or_else(|| {
+            ProposalError::Io("target skill directory handle unavailable for publish".into())
+        })?;
 
         let candidate = Skill {
             name: target_skill_id.clone(),
@@ -353,7 +367,8 @@ impl SkillProposalStore {
             &proposal.proposed_sha256,
         );
         let marker_name = format!("consumed-{key}.used");
-        if regular_file_exists_contained_at(&self.skills_root_dir, &[LOCKS_SUBDIR, &marker_name])? {
+        let applied_name = format!("applied-{key}.done");
+        if regular_file_exists_contained_at(lock.locks_dir(), &[&marker_name])? {
             return Err(ProposalError::NotPending(ProposalStatus::Applied));
         }
 
@@ -363,8 +378,8 @@ impl SkillProposalStore {
         self.persist_proposal_update(&proposal_id, &proposal)?;
 
         match write_atomic_no_replace_at(
-            &self.skills_root_dir,
-            Some(LOCKS_SUBDIR),
+            lock.locks_dir(),
+            None,
             &marker_name,
             &proposal_id,
             proposal.proposed_sha256.as_bytes(),
@@ -378,12 +393,21 @@ impl SkillProposalStore {
             Err(err) => return Err(err),
         }
 
+        let target_display = self.skills_root.join(&target_skill_id);
         let promoted_path = write_atomic_replace_contained_at(
-            &self.skills_root_dir,
-            &self.skills_root,
-            Some(&target_skill_id),
+            &target_skill_dir,
+            &target_display,
+            None,
             "SKILL.md",
             proposal.proposed_content.as_bytes(),
+        )?;
+
+        write_atomic_no_replace_at(
+            lock.locks_dir(),
+            None,
+            &applied_name,
+            &proposal_id,
+            proposal.proposed_sha256.as_bytes(),
         )?;
 
         proposal.status = ProposalStatus::Applied;
@@ -397,8 +421,8 @@ impl SkillProposalStore {
         })
     }
 
-    /// Reconciles an interrupted promotion after a crash, distinguishing pre-consumption
-    /// (`Applying` without a consumption marker -> always `Rejected`) from post-consumption.
+    /// Reconciles an interrupted promotion after a crash using durable consumption and
+    /// post-publication markers so recovery never confuses unrelated edits with promotion.
     pub fn recover_interrupted_promotion(
         &self,
         proposal_id: &str,
@@ -411,7 +435,7 @@ impl SkillProposalStore {
                 "persisted proposal identity is not canonical or mismatches filename".into(),
             ));
         }
-        let _lock = acquire_skill_mutation_lock_at(
+        let lock = acquire_skill_mutation_lock_at(
             &self.skills_root_dir,
             &self.skills_root,
             &target_skill_id,
@@ -431,27 +455,15 @@ impl SkillProposalStore {
             &proposal.proposed_sha256,
         );
         let marker_name = format!("consumed-{key}.used");
-        let marker_exists =
-            regular_file_exists_contained_at(&self.skills_root_dir, &[LOCKS_SUBDIR, &marker_name])?;
+        let applied_name = format!("applied-{key}.done");
+        let marker_exists = regular_file_exists_contained_at(lock.locks_dir(), &[&marker_name])?;
+        let applied_exists = regular_file_exists_contained_at(lock.locks_dir(), &[&applied_name])?;
         match proposal.status {
-            ProposalStatus::Applying => {
-                if !marker_exists {
-                    // Pre-consumption crash: approval was never claimed globally and live skill was untouched.
-                    proposal.status = ProposalStatus::Rejected;
-                    self.persist_proposal_update(&proposal_id, &proposal)?;
-                    return Ok(proposal);
-                }
-            }
+            ProposalStatus::Applying => {}
             ProposalStatus::Pending if marker_exists => {}
             other => return Err(ProposalError::NotPending(other)),
         }
-        let current_live = read_optional_bounded_utf8_at(
-            &self.skills_root_dir,
-            &[&target_skill_id, "SKILL.md"],
-            MAX_SINGLE_SKILL_FILE_BYTES,
-        )?;
-        let current_sha = current_live.as_deref().map(|s| sha256_hex(s.as_bytes()));
-        proposal.status = if current_sha.as_deref() == Some(proposal.proposed_sha256.as_str()) {
+        proposal.status = if marker_exists && applied_exists {
             ProposalStatus::Applied
         } else {
             ProposalStatus::Rejected

@@ -50,11 +50,11 @@ fn single_use_approval_cannot_replay_across_separate_staging_roots() {
         VALID_SKILL_V1
     );
 
-    // Pending proposal whose consumption marker already exists can be reconciled by recovery.
+    // Pending proposal whose consumption and applied markers already exist reconciles to Applied.
     let reconciled = store_b
         .recover_interrupted_promotion("shared-prop")
         .expect("reconcile pending with existing marker");
-    assert_eq!(reconciled.status, ProposalStatus::Rejected);
+    assert_eq!(reconciled.status, ProposalStatus::Applied);
 }
 
 #[test]

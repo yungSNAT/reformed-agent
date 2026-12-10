@@ -1,0 +1,83 @@
+use super::*;
+use std::os::unix::fs::symlink;
+
+#[test]
+fn covers_unix_proposal_fs_error_paths() {
+    let base = tempfile::tempdir().unwrap();
+    let missing = base.path().join("nope");
+    assert!(matches!(
+        open_dir_nofollow(&missing),
+        Err(ProposalError::Io(_))
+    ));
+
+    let reg = base.path().join("reg.txt");
+    fs::write(&reg, "x").unwrap();
+    assert!(matches!(
+        open_dir_nofollow(&reg),
+        Err(ProposalError::UnsafeFile(_))
+    ));
+
+    let root = base.path().join("root");
+    fs::create_dir(&root).unwrap();
+    let (root_dir, canon) = open_verified_dir_handle(&root).unwrap();
+    assert!(matches!(
+        open_regular_nofollow_contained_at(&root_dir, &[]),
+        Err(ProposalError::UnsafeFile(_))
+    ));
+
+    symlink(&reg, root.join("sym.md")).unwrap();
+    assert!(matches!(
+        open_regular_nofollow_contained_at(&root_dir, &["sym.md"]),
+        Err(ProposalError::UnsafeFile(_))
+    ));
+
+    let locks = root.join(LOCKS_SUBDIR);
+    fs::create_dir(&locks).unwrap();
+    symlink(&reg, locks.join("symlock.lock")).unwrap();
+    assert!(matches!(
+        acquire_skill_mutation_lock_at(&root_dir, &canon, "symlock"),
+        Err(ProposalError::UnsafeFile(_))
+    ));
+
+    fs::create_dir(locks.join("dirlock.lock")).unwrap();
+    assert!(matches!(
+        acquire_skill_mutation_lock_at(&root_dir, &canon, "dirlock"),
+        Err(ProposalError::Io(_))
+    ));
+
+    fs::create_dir(root.join("dest-dir")).unwrap();
+    assert!(matches!(
+        write_atomic_replace_contained_at(&root_dir, &canon, None, "dest-dir", b"hi"),
+        Err(ProposalError::UnsafeFile(_))
+    ));
+
+    let fifo_lock = locks.join("fifolock.lock");
+    let c_fifo = CString::new(fifo_lock.as_os_str().as_bytes()).unwrap();
+    // SAFETY: valid NUL-terminated path in tempdir.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    assert_eq!(unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) }, 0);
+    assert!(matches!(
+        acquire_skill_mutation_lock_at(&root_dir, &canon, "fifolock"),
+        Err(ProposalError::UnsafeFile(_))
+    ));
+
+    // Privilege-aware read-only directory tests (root/CAP_DAC_OVERRIDE bypasses 0o500).
+    // SAFETY: geteuid has no safety preconditions.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    if unsafe { libc::geteuid() } != 0 {
+        use std::os::unix::fs::PermissionsExt;
+        let ro_dir = base.path().join("ro");
+        fs::create_dir(&ro_dir).unwrap();
+        fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o500)).unwrap();
+        let ro_fd = open_dir_nofollow(&ro_dir).unwrap();
+        assert!(matches!(
+            openat_dir_nofollow(&ro_fd, "child", true),
+            Err(ProposalError::Io(_))
+        ));
+        assert!(matches!(
+            write_temp_in_dir(&ro_fd, b"x"),
+            Err(ProposalError::Io(_))
+        ));
+        fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+}
