@@ -314,6 +314,12 @@ fn preserves_authority_endpoint_prompt_budget_and_execution_boundary() {
         Some("https://api.example.test/TenantA/")
     );
     assert_eq!(live_sess.session_generation, 4);
+    let mut with_counter = base_session();
+    let mut available = 0;
+    out.apply_to_session(&mut with_counter, Some(&mut available))
+        .expect("a provider switch does not spend a retry");
+    assert_eq!(available, 0);
+    assert_eq!(with_counter, live_sess);
     let mut switch_capped = base_session();
     let switch_capped_before = switch_capped.clone();
     let mut capped_retries = 1u8;
@@ -423,6 +429,7 @@ fn preserves_authority_endpoint_prompt_budget_and_execution_boundary() {
         "https:///proxy.example.test/v1",
         "https:\\\\proxy.example.test/v1",
         "https:a\u{00e9}xample.test",
+        "https:a",
         "ftp://proxy.example.test/v1",
         "bare-endpoint",
     ] {

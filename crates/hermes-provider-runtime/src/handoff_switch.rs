@@ -339,7 +339,10 @@ fn normalize_endpoint(url: Option<&str>) -> Result<Option<String>, HandoffSwitch
         url::Url::parse(trimmed).map_err(|_| HandoffSwitchError::CloudEscalationBlocked {
             reason: "endpoint URL is malformed".into(),
         })?;
-    if !matches!(parsed.scheme(), "http" | "https") {
+    if !matches!(parsed.scheme(), "http" | "https")
+        || parsed.host_str().is_none()
+        || parsed.cannot_be_a_base()
+    {
         return Err(HandoffSwitchError::CloudEscalationBlocked {
             reason: "endpoint URL must use http or https scheme".into(),
         });
@@ -349,21 +352,13 @@ fn normalize_endpoint(url: Option<&str>) -> Result<Option<String>, HandoffSwitch
             reason: "endpoint URL must not contain userinfo".into(),
         });
     }
-    if parsed.host_str().is_none() || parsed.cannot_be_a_base() {
-        return Err(HandoffSwitchError::CloudEscalationBlocked {
-            reason: "endpoint URL must have a valid host authority".into(),
-        });
-    }
     // Reject non-canonical prefixes (`https:///...`, `https:\\...`, `https:a...`) and
-    // raw `@` in authority (including empty userinfo `https://@host`) using UTF-8-safe byte checks.
+    // raw `@` in authority (including empty userinfo `https://@host`).
     let scheme_prefix = format!("{}://", parsed.scheme());
-    let raw_bytes = trimmed.as_bytes();
-    let Some(prefix_bytes) = raw_bytes.get(..scheme_prefix.len()) else {
-        return Err(HandoffSwitchError::CloudEscalationBlocked {
-            reason: "endpoint URL has non-canonical authority prefix".into(),
-        });
-    };
-    if !prefix_bytes.eq_ignore_ascii_case(scheme_prefix.as_bytes()) {
+    if !trimmed
+        .get(..scheme_prefix.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(&scheme_prefix))
+    {
         return Err(HandoffSwitchError::CloudEscalationBlocked {
             reason: "endpoint URL has non-canonical authority prefix".into(),
         });
