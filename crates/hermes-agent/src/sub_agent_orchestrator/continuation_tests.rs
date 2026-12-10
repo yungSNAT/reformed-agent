@@ -384,4 +384,47 @@ fn durable_narrowing_spend_validation_identity_binding_and_subsecond_rollback() 
             ..SubAgentBudgetUsage::default()
         })
         .is_err());
+
+    // Concurrent resume fails closed with Busy when lock file is held, and
+    // error paths inside revalidate_and_persist_resume release the lock cleanly.
+    let lock_file = continuation_dir(tmp.path()).join("agent-mono.lock");
+    std::fs::write(&lock_file, b"held").expect("seed lock");
+    assert!(matches!(
+        revalidate_and_persist_resume(tmp.path(), "agent-mono", &permissive, false, t2),
+        Err(SubAgentResumeError::Busy(_))
+    ));
+    std::fs::remove_file(&lock_file).expect("clear lock");
+
+    // Rollback error through revalidate_and_persist_resume propagates and drops the lock.
+    assert!(matches!(
+        revalidate_and_persist_resume(tmp.path(), "agent-mono", &permissive, false, t_back),
+        Err(SubAgentResumeError::ClockRollback)
+    ));
+    assert!(!lock_file.exists());
+
+    // Invalid spend is rejected through save, load and resume entry points.
+    let mut bad_rec = good.clone();
+    bad_rec.usage.spend_usd = -1.0;
+    assert!(matches!(
+        save_continuation(tmp.path(), &bad_rec),
+        Err(SubAgentResumeError::InvalidBudget(_))
+    ));
+    assert!(matches!(
+        revalidate_subagent_resume(&bad_rec, &permissive, false, t1),
+        Err(SubAgentResumeError::InvalidBudget(_))
+    ));
+    let bad_spend_path = continuation_path(tmp.path(), "bad-spend").expect("path");
+    bad_rec.sub_agent_id = "bad-spend".into();
+    std::fs::write(&bad_spend_path, serde_json::to_vec(&bad_rec).expect("ser")).expect("write");
+    assert!(matches!(
+        load_continuation(tmp.path(), "bad-spend"),
+        Err(SubAgentResumeError::InvalidBudget(_))
+    ));
+    assert!(matches!(
+        map_lock_err(
+            "agent-mono",
+            std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied"),
+        ),
+        SubAgentResumeError::Storage(_)
+    ));
 }

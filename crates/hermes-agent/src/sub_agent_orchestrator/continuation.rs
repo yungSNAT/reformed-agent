@@ -260,6 +260,8 @@ pub enum SubAgentResumeError {
     BudgetExhausted(#[from] SubAgentBudgetViolation),
     #[error("continuation storage error: {0}")]
     Storage(String),
+    #[error("continuation '{0}' is currently locked by another resume operation")]
+    Busy(String),
 }
 
 /// Validates a safe single-segment continuation identifier (`[A-Za-z0-9._-]{1,64}`).
@@ -420,8 +422,43 @@ pub fn revalidate_subagent_resume(
     })
 }
 
-/// Loads, revalidates and atomically persists the narrowed authority ceiling
-/// before execution resumes so successive resumptions remain monotonically narrowed.
+fn map_lock_err(sub_agent_id: &str, err: std::io::Error) -> SubAgentResumeError {
+    if err.kind() == std::io::ErrorKind::AlreadyExists {
+        SubAgentResumeError::Busy(sub_agent_id.to_owned())
+    } else {
+        SubAgentResumeError::Storage(err.to_string())
+    }
+}
+
+struct ContinuationLock {
+    path: PathBuf,
+}
+
+impl ContinuationLock {
+    fn acquire(hermes_home: &Path, sub_agent_id: &str) -> Result<Self, SubAgentResumeError> {
+        let valid = validate_sub_agent_id(sub_agent_id)?;
+        let dir = continuation_dir(hermes_home);
+        hermes_config::create_dir_owner_only(&dir)
+            .map_err(|e| SubAgentResumeError::Storage(e.to_string()))?;
+        let path = dir.join(format!("{valid}.lock"));
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .map_err(|e| map_lock_err(valid, e))?;
+        Ok(Self { path })
+    }
+}
+
+impl Drop for ContinuationLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// Acquires an exclusive per-continuation lock file, loads, revalidates and
+/// atomically persists the narrowed authority ceiling before releasing the lock
+/// so concurrent resumptions cannot overwrite a narrowed ceiling with stale state.
 pub fn revalidate_and_persist_resume(
     hermes_home: &Path,
     sub_agent_id: &str,
@@ -429,6 +466,7 @@ pub fn revalidate_and_persist_resume(
     operator_acknowledged_non_idempotent: bool,
     now: Timestamp,
 ) -> Result<ResumedSubAgentPlan, SubAgentResumeError> {
+    let _lock = ContinuationLock::acquire(hermes_home, sub_agent_id)?;
     let record = load_continuation(hermes_home, sub_agent_id)?;
     let plan = revalidate_subagent_resume(
         &record,
