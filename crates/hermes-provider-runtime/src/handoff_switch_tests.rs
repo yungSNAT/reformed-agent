@@ -328,21 +328,25 @@ fn preserves_authority_endpoint_prompt_budget_and_execution_boundary() {
     let mut active_sess = base_session();
     active_sess.active_tool_calls = 1;
     let active_before = active_sess.clone();
+    let mut active_retries = 0u8;
     assert!(matches!(
-        out.apply_to_session(&mut active_sess, None),
+        out.apply_to_session(&mut active_sess, Some(&mut active_retries)),
         Err(HandoffSwitchError::ActiveToolExecutionInProgress {
             active_tool_calls: 1
         })
     ));
     assert_eq!(active_sess, active_before);
+    assert_eq!(active_retries, 0);
 
     let assert_boundary_unchanged = |mut s: SessionInvariants| {
         let before = s.clone();
+        let mut retries = 0u8;
         assert!(matches!(
-            out.apply_to_session(&mut s, None),
+            out.apply_to_session(&mut s, Some(&mut retries)),
             Err(HandoffSwitchError::ExecutionBoundaryChanged { .. })
         ));
         assert_eq!(s, before);
+        assert_eq!(retries, 0);
     };
     let mut drifted_gen = base_session();
     drifted_gen.session_generation = 4;
@@ -413,6 +417,8 @@ fn preserves_authority_endpoint_prompt_budget_and_execution_boundary() {
         "https://TenantA@proxy.example.test/v1",
         "https://@proxy.example.test/v1",
         "https://\t/@proxy.example.test/v1",
+        "\thttps://proxy.example.test/v1",
+        "\n",
         "https:///user@proxy.example.test/v1",
         "https:///proxy.example.test/v1",
         "https:\\\\proxy.example.test/v1",
