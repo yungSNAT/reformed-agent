@@ -161,7 +161,7 @@ impl FileSkillStore {
         .map_err(|e| SkillError::Io(format!("admission worker failed: {e}")))?
         .map_err(|e| SkillError::GuardViolation(e.to_string()))?;
 
-        let raw_bytes = bundle.file_bytes("SKILL.md").ok_or_else(|| {
+        let raw_bytes = Self::find_skill_entrypoint(&bundle).ok_or_else(|| {
             SkillError::Io(format!(
                 "SKILL.md missing from verified bundle for '{requested_name}'"
             ))
@@ -202,6 +202,22 @@ impl FileSkillStore {
         };
         SkillGuard::for_loaded_skills().scan_security_only(&skill)?;
         Ok(skill)
+    }
+
+    #[cfg(not(windows))]
+    fn find_skill_entrypoint(bundle: &crate::admission::VerifiedSkillBundle) -> Option<&[u8]> {
+        bundle.file_bytes("SKILL.md")
+    }
+
+    #[cfg(windows)]
+    fn find_skill_entrypoint(bundle: &crate::admission::VerifiedSkillBundle) -> Option<&[u8]> {
+        bundle.file_bytes("SKILL.md").or_else(|| {
+            bundle
+                .files()
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("SKILL.md"))
+                .map(|(_, v)| v.as_slice())
+        })
     }
 
     /// Return the default skills directory: `~/.hermes/skills/`.
@@ -1262,5 +1278,25 @@ mod tests {
                 .await,
             Err(SkillError::Io(_))
         ));
+
+        #[cfg(windows)]
+        {
+            let mixed_dir = root.path().join("DemoCase");
+            fs::create_dir_all(&mixed_dir).await.unwrap();
+            fs::write(
+                mixed_dir.join("skill.md"),
+                "---\nname: democase\n---\n# Clean skill\n",
+            )
+            .await
+            .unwrap();
+            let enforced = FileSkillStore::new(root.path().to_path_buf())
+                .with_admission_policy_result(Ok(Some(pol)));
+            let loaded = enforced
+                .load("democase")
+                .await
+                .expect("case-insensitive windows load")
+                .expect("skill found");
+            assert_eq!(loaded.name, "democase");
+        }
     }
 }
