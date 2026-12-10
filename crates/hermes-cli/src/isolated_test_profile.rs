@@ -1,6 +1,6 @@
 use std::{
     env,
-    io::{Read, Write},
+    io::{self, Read, Write},
     process::{Child, Command, ExitStatus, Stdio},
     thread,
     time::{Duration, Instant},
@@ -9,11 +9,12 @@ use std::{
 const CHILD_TEST: &str = "HERMES_ISOLATED_COMMAND_TEST";
 const CHILD_TIMEOUT: Duration = Duration::from_secs(30);
 
-fn spawn_pipe_reader(mut reader: impl Read + Send + 'static) -> thread::JoinHandle<Vec<u8>> {
+fn spawn_pipe_reader(
+    mut reader: impl Read + Send + 'static,
+) -> thread::JoinHandle<io::Result<Vec<u8>>> {
     thread::spawn(move || {
         let mut buf = Vec::new();
-        let _ = reader.read_to_end(&mut buf);
-        buf
+        reader.read_to_end(&mut buf).map(|_| buf)
     })
 }
 
@@ -100,8 +101,14 @@ fn enter_with_input_and_timeout(test: &str, input: &[u8], timeout: Duration) -> 
         .write_all(input)
         .expect("write isolated prompt answers");
     let status = wait_child_with_timeout(&mut child, timeout);
-    let stdout_bytes = stdout_reader.join().expect("join isolated stdout reader");
-    let stderr_bytes = stderr_reader.join().expect("join isolated stderr reader");
+    let stdout_bytes = stdout_reader
+        .join()
+        .expect("join isolated stdout reader")
+        .expect("read isolated stdout");
+    let stderr_bytes = stderr_reader
+        .join()
+        .expect("join isolated stderr reader")
+        .expect("read isolated stderr");
     let output = String::from_utf8_lossy(&stdout_bytes);
     let stderr = String::from_utf8_lossy(&stderr_bytes);
     let Some(status) = status else {
