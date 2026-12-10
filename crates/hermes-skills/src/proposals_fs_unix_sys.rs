@@ -106,6 +106,7 @@ pub(super) fn is_owned_temp_name(name: &str) -> bool {
 /// Verifies owner-only regular-file invariants, safely unlinking any orphaned `.prop-<hex>.tmp`
 /// alias left behind if a prior `linkat`-based publish crashed before `unlinkat`.
 /// Any non-temp hard-link alias still causes fail-closed `ProposalError::UnsafeFile`.
+#[allow(clippy::unnecessary_cast)]
 pub(super) fn verify_or_reconcile_regular_file(
     dir: &File,
     leaf: &str,

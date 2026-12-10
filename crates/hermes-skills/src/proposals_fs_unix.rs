@@ -310,6 +310,7 @@ fn write_temp_in_dir(dir: &File, bytes: &[u8]) -> Result<(CString, File), Propos
     Ok((c_tmp, file))
 }
 
+#[allow(clippy::unnecessary_cast)]
 fn verify_temp_identity(dir: &File, c_tmp: &CString, tmp_file: &File) -> Result<(), ProposalError> {
     let meta = tmp_file.metadata()?;
     let ok = fstatat_nofollow(dir, c_tmp.as_c_str()).is_some_and(|st| {
@@ -457,6 +458,7 @@ pub(super) fn write_atomic_replace_contained_at(
                 "destination is not a regular file: {file_name}"
             )));
         }
+        #[allow(clippy::useless_conversion)]
         verify_owner_only(
             st.st_uid,
             u32::from(st.st_mode),
