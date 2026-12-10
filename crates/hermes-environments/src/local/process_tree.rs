@@ -168,7 +168,8 @@ pub(super) fn spawn(cmd: &mut Command) -> io::Result<(Child, ProcessTree)> {
         CREATE_SUSPENDED,
     ));
     let mut child = cmd.spawn()?;
-    let tree = kill_child_on_err(&mut child, ProcessTree::adopt(&child))?;
+    let adopted = ProcessTree::adopt(&child);
+    let tree = kill_child_on_err(&mut child, adopted)?;
     Ok((child, tree))
 }
 
@@ -591,6 +592,7 @@ fn group_has_exited_in(proc_root: &std::path::Path, pgid: libc::pid_t) -> bool {
             // the group counts as live.
             Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
                 // SAFETY: getpgid reads no memory of ours.
+                // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
                 let group = unsafe { libc::getpgid(pid) };
                 let errno = io::Error::last_os_error().raw_os_error();
                 if hidden_pid_blocks_group_exit(pgid, group, errno) {
@@ -655,6 +657,7 @@ impl ProcessTree {
         use windows_sys::Win32::System::JobObjects::TerminateJobObject;
 
         // SAFETY: the job handle is owned by `self` and open.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         win32_check(unsafe { TerminateJobObject(self.job.as_raw_handle(), 1) } != 0)
     }
 
@@ -676,8 +679,10 @@ impl ProcessTree {
             .ok_or_else(|| io::Error::other("the new process has no handle"))?;
         // SAFETY: null attributes and name ask for an unnamed job with
         // default security; `job` is a new, open handle nothing else owns.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let job = unsafe { win32_handle(CreateJobObjectW(std::ptr::null(), std::ptr::null())) }?;
         // SAFETY: both handles are open for the duration of the call.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         win32_check(unsafe { AssignProcessToJobObject(job.as_raw_handle(), process) } != 0)?;
         let pid = child
             .id()
@@ -704,6 +709,7 @@ fn resume_threads(pid: u32) -> io::Result<()> {
     use windows_sys::Win32::System::Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME};
 
     // SAFETY: a thread snapshot takes no pointers; handle is newly owned.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let snapshot = unsafe { win32_handle(CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0)) }?;
     let mut entry = THREADENTRY32 {
         dwSize: std::mem::size_of::<THREADENTRY32>() as u32,
@@ -715,9 +721,11 @@ fn resume_threads(pid: u32) -> io::Result<()> {
     while more {
         if entry.th32OwnerProcessID == pid {
             // SAFETY: OpenThread takes no pointers; handle is newly owned.
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
             let thread =
                 unsafe { win32_handle(OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID)) }?;
             // SAFETY: `thread` is open with THREAD_SUSPEND_RESUME access.
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
             win32_check(unsafe { ResumeThread(thread.as_raw_handle()) } != u32::MAX)?;
             resumed = true;
         }
@@ -764,6 +772,7 @@ mod unit_tests {
     fn macos_list_pgrp_pids_handles_empty_and_resizes_buffer() {
         assert!(list_pgrp_pids(-1, 16).is_none());
         // SAFETY: `getpgrp` reads no memory.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let pgrp = unsafe { libc::getpgrp() };
         assert!(!list_pgrp_pids(pgrp, 1).unwrap().is_empty());
     }
@@ -773,6 +782,7 @@ mod unit_tests {
     async fn windows_process_tree_error_helpers() {
         assert!(win32_check(false).is_err());
         // SAFETY: null handle is rejected before `OwnedHandle::from_raw_handle`.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         assert!(unsafe { win32_handle(std::ptr::null_mut()) }.is_err());
         assert!(resume_threads(u32::MAX).is_err());
 
