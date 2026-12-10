@@ -125,6 +125,8 @@ pub struct DetectedHook {
 pub struct HookDiscovery {
     pub git: PathBuf,
     pub cwd: PathBuf,
+    /// The resolved worktree can differ from the invocation directory. Bare repositories have none.
+    pub worktree: Option<PathBuf>,
     pub git_dir: PathBuf,
     pub repo_common_dir: PathBuf,
     pub hooks_dir: PathBuf,
@@ -146,6 +148,7 @@ pub struct HookApprovalRequest {
     session_generation: u64,
     git: PathBuf,
     cwd: PathBuf,
+    worktree: Option<PathBuf>,
     git_dir: PathBuf,
     repo_common_dir: PathBuf,
     operation: GitHookOperation,
@@ -160,10 +163,18 @@ impl HookApprovalRequest {
     #[must_use]
     pub fn binding_sha256(&self) -> String {
         let mut hasher = Sha256::new();
-        hash_field(&mut hasher, b"v3");
+        hash_field(&mut hasher, b"v4");
         hash_field(&mut hasher, self.session_id.as_bytes());
         hash_field(&mut hasher, &self.session_generation.to_le_bytes());
-        for path in [&self.git, &self.cwd, &self.git_dir, &self.repo_common_dir] {
+        // A canonical worktree is absolute, so the empty path identifies a bare repository.
+        let worktree = self.worktree.as_deref().unwrap_or(Path::new(""));
+        for path in [
+            &self.git,
+            &self.cwd,
+            worktree,
+            &self.git_dir,
+            &self.repo_common_dir,
+        ] {
             hash_field(&mut hasher, path.as_os_str().as_encoded_bytes());
         }
         hash_field(&mut hasher, self.operation.tag().as_bytes());
@@ -288,15 +299,16 @@ fn discover_hooks_inner(
         ],
     )?;
     let (common_dir, git_dir, is_bare) = parse_rev_parse_dirs(&rev)?;
-    let base_dir = if is_bare {
-        git_dir.clone()
+    let worktree = if is_bare {
+        None
     } else {
-        canonical(single_path(&run_git(
+        Some(canonical(single_path(&run_git(
             ctx,
             &["rev-parse", "--show-toplevel"],
-        )?)?)?
+        )?)?)?)
     };
-    let hooks_dir = resolve_hooks_dir(ctx, &base_dir, &common_dir)?;
+    let base_dir = worktree.as_deref().unwrap_or(&git_dir);
+    let hooks_dir = resolve_hooks_dir(ctx, base_dir, &common_dir)?;
     check_hooks_dir(&hooks_dir)?;
     let mut hooks = Vec::new();
     for &name in operation.candidate_hooks() {
@@ -315,6 +327,7 @@ fn discover_hooks_inner(
     Ok(HookDiscovery {
         git,
         cwd,
+        worktree,
         git_dir,
         repo_common_dir: common_dir,
         hooks_dir,
@@ -370,7 +383,7 @@ pub fn evaluate_hook_approval(
     let discovery = match discover_hooks(ctx, operation) {
         HookDiscoveryOutcome::Verified(d) => d,
         HookDiscoveryOutcome::Ambiguous(reason) => {
-            return HookApprovalDecision::DenyAmbiguous(reason)
+            return HookApprovalDecision::DenyAmbiguous(reason);
         }
     };
     if discovery.hooks.is_empty() && token.is_none() {
@@ -381,6 +394,7 @@ pub fn evaluate_hook_approval(
         session_generation,
         git: discovery.git,
         cwd: discovery.cwd,
+        worktree: discovery.worktree,
         git_dir: discovery.git_dir,
         repo_common_dir: discovery.repo_common_dir,
         operation,

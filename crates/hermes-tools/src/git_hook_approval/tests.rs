@@ -450,13 +450,19 @@ fn bare_repo_and_empty_or_directory_hooks_handled_safely() {
             discover_hooks(context(repo.path()), GitHookOperation::Push),
             HookDiscoveryOutcome::Ambiguous(_)
         ));
-        let _ = fs::remove_file(&dangling);
-        // Unset local core.hooksPath so default common_dir/hooks fallback runs on clean runners.
-        let _ = git_command(context(repo.path()))
-            .args(["config", "--unset", "core.hooksPath"])
-            .status();
-        let _ = discover_hooks(context(repo.path()), GitHookOperation::Push);
+        fs::remove_file(&dangling).unwrap();
     }
+    let status = git_command(context(repo.path()))
+        .args(["config", "--unset", "core.hooksPath"])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let HookDiscoveryOutcome::Verified(found) =
+        discover_hooks(context(repo.path()), GitHookOperation::Push)
+    else {
+        panic!("expected default hooks directory");
+    };
+    assert_eq!(found.hooks_dir, found.repo_common_dir.join("hooks"));
 
     // Corrupt .git/config causes git config core.hooksPath to fail with non-1 exit status.
     let bad_cfg = init_repo();
@@ -495,6 +501,44 @@ fn configured_hooks_in_includes_and_relative_programs_are_refused() {
         ),
         HookDiscoveryOutcome::Ambiguous(_)
     ));
+}
+
+#[test]
+fn retargeting_the_worktree_invalidates_an_unchanged_absolute_hook() {
+    let repo = init_repo();
+    let other = TempDir::new().unwrap();
+    let hooks = repo.path().join(".git/hooks");
+    write_hook(&hooks.join("pre-commit"), "#!/bin/sh\nexit 0\n");
+    let set = |key: &str, value: &Path| {
+        let status = git_command(context(repo.path()))
+            .args(["config", key])
+            .arg(value)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    };
+    set("core.hooksPath", &hooks);
+    let evaluate = |token| {
+        evaluate_hook_approval(
+            &PermissionEnvelope::from_mode(PermissionMode::Supervised),
+            context(repo.path()),
+            7,
+            GitHookOperation::Commit,
+            vec![],
+            vec![],
+            token,
+        )
+    };
+    let HookApprovalDecision::RequireApproval(request) = evaluate(None) else {
+        panic!("expected approval request");
+    };
+    assert_eq!(request.worktree, Some(canonical(repo.path()).unwrap()));
+    let receipt = request.approve_once();
+    set("core.worktree", other.path());
+    let HookApprovalDecision::StaleApproval(changed) = evaluate(Some(receipt)) else {
+        panic!("expected stale approval after changing core.worktree");
+    };
+    assert_eq!(changed.worktree, Some(canonical(other.path()).unwrap()));
 }
 
 #[test]
