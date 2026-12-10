@@ -531,3 +531,18 @@ pub(crate) fn format_with_commas(n: u64) -> String {
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cost_status_actual_and_zero_count_top_sessions() {
+        assert_eq!(cost_status_label(&CostStatus::Actual), "actual");
+        let empty_row = SessionRow {
+            id: "zero-session".to_string(),
+            ..Default::default()
+        };
+        assert!(compute_top_sessions(&[empty_row]).is_empty());
+    }
+}
