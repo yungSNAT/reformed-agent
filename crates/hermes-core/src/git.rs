@@ -471,7 +471,7 @@ fn parse_head_branch(head: &Path) -> Option<Vec<u8>> {
 }
 
 fn is_valid_head(head: &Path) -> bool {
-    is_valid_head_with(head, std::fs::read)
+    is_valid_head_with(head, |p| std::fs::read(p))
 }
 
 fn is_valid_head_with(
@@ -552,7 +552,11 @@ fn push_unique_path(paths: &mut Vec<PathBuf>, candidate: PathBuf) {
 
 /// The git and common folders that git's discovery finds from `root`.
 fn find_git_dirs(root: &Path) -> Option<Option<GitDirs>> {
-    find_git_dirs_with(root, std::fs::symlink_metadata, std::fs::metadata)
+    find_git_dirs_with(
+        root,
+        |p| std::fs::symlink_metadata(p),
+        |p| std::fs::metadata(p),
+    )
 }
 
 fn find_git_dirs_with(
@@ -2668,15 +2672,17 @@ int getpwnam_r(const char *name, struct passwd *pwd, char *buf, size_t buflen, s
         // Non-symlink `.git` whose follow-metadata call fails must fail closed.
         let meta_fail_repo = tmp.path().join("meta_fail_repo");
         new_repo(&meta_fail_repo);
-        assert!(
-            find_git_dirs_with(&meta_fail_repo, std::fs::symlink_metadata, |_| {
+        assert!(find_git_dirs_with(
+            &meta_fail_repo,
+            |p| std::fs::symlink_metadata(p),
+            |_| {
                 Err(std::io::Error::new(
                     std::io::ErrorKind::PermissionDenied,
                     "injected metadata failure",
                 ))
-            })
-            .is_none()
-        );
+            }
+        )
+        .is_none());
 
         let base = tmp.path().join("config");
         let home = git_home_dir().expect("home dir");
