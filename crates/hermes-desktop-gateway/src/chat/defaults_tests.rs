@@ -138,7 +138,7 @@ async fn session_defaults_update_validates_atomically_and_enforces_revisions() {
             "session.defaults.update",
             json!({
                 "session_id": sid,
-                "expected_revision": 3,
+                "expected_revision": null,
                 "model": "gpt-5.4"
             }),
         )

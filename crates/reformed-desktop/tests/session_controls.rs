@@ -1,14 +1,31 @@
+#[allow(dead_code)]
+#[path = "support/chat_helpers.rs"]
+mod chat_helpers;
+#[allow(dead_code)]
+#[path = "support/fake.rs"]
+mod fake;
+
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use chat_helpers::{ready_with_epoch, rpc_error, rpc_reply, token, wait_until};
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
-
+use fake::{Behaviour, Fake, Log, Ws};
+use futures::{SinkExt, StreamExt};
+use reformed_desktop::bridge::{Bridge, MAX_NOTIFICATIONS};
 use reformed_desktop::chat::{
     ChatEffect, ChatMessage, ChatSnapshot, ChatState, MessageStatus, Role, SessionLifecycle,
     SubmitReceipt, SubmitState,
 };
+use reformed_desktop::client::{Client, Options};
 use reformed_desktop::session_controls::{
     SessionDefaultsPatch, SessionDefaultsReply, SessionDefaultsState,
 };
 use reformed_desktop::ui::{self, AppState, UiAction};
+use serde_json::{json, Value};
+use tokio_tungstenite::tungstenite::Message;
 
 fn streaming_snapshot() -> ChatSnapshot {
     ChatSnapshot {
@@ -224,4 +241,143 @@ fn chat_state_defaults_transitions_work_during_streaming_and_filter_stale_runs()
     assert_eq!(chat.defaults().settings_revision, 2);
     assert_eq!(chat.defaults().reasoning_effort.as_deref(), Some("high"));
     assert!(chat.defaults().last_error.is_none());
+}
+
+fn defaults_bridge_script(
+    mut ws: Ws,
+    log: Log,
+    _conn_num: usize,
+) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+    Box::pin(async move {
+        ws.send(ready_with_epoch("ep-def")).await.unwrap();
+        while let Some(Ok(Message::Text(text))) = ws.next().await {
+            let req: Value = serde_json::from_str(text.as_str()).unwrap();
+            let id = &req["id"];
+            let method = req["method"].as_str().unwrap();
+            log.push(method.to_owned());
+            match method {
+                "session.create" => {
+                    ws.send(rpc_reply(id, json!({"session_id": "s-def"})))
+                        .await
+                        .unwrap();
+                }
+                "session.defaults.get" => {
+                    ws.send(rpc_reply(
+                        id,
+                        json!({
+                            "session_id": "s-def",
+                            "settings_revision": 1,
+                            "effective": { "model": "openai:gpt-5.4", "reasoning_effort": "low" }
+                        }),
+                    ))
+                    .await
+                    .unwrap();
+                }
+                "model.options" => {
+                    ws.send(rpc_reply(
+                        id,
+                        json!({
+                            "providers": [
+                                { "slug": "openai", "models": ["gpt-5.4", "openai:gpt-5.4"] },
+                                { "slug": "anthropic", "models": ["claude-opus-4-6"] }
+                            ]
+                        }),
+                    ))
+                    .await
+                    .unwrap();
+                }
+                "session.defaults.update" => {
+                    if req["params"]["reasoning_effort"].as_str() == Some("bad") {
+                        ws.send(rpc_error(id, 4002, "unsupported effort"))
+                            .await
+                            .unwrap();
+                    } else {
+                        let model = req["params"]
+                            .get("model")
+                            .and_then(Value::as_str)
+                            .unwrap_or("openai:gpt-5.4");
+                        let effort = match req["params"].get("reasoning_effort") {
+                            Some(Value::Null) => Value::Null,
+                            Some(Value::String(s)) => Value::String(s.clone()),
+                            _ => json!("low"),
+                        };
+                        ws.send(rpc_reply(
+                            id,
+                            json!({
+                                "session_id": "s-def",
+                                "settings_revision": 2,
+                                "effective": { "model": model, "reasoning_effort": effort }
+                            }),
+                        ))
+                        .await
+                        .unwrap();
+                    }
+                }
+                _ => {
+                    ws.send(rpc_reply(id, json!({}))).await.unwrap();
+                }
+            }
+        }
+    })
+}
+
+#[test]
+fn bridge_hydrates_and_updates_session_defaults_off_paint() {
+    let stopped = Bridge::stopped("offline".into());
+    assert!(!stopped.update_session_defaults(SessionDefaultsPatch::set_effort(Some("high".into()))));
+
+    let fake = Fake::start(Behaviour::default(), defaults_bridge_script);
+    let (client, events) = Client::with_options(Options::default(), || {});
+    let bridge = Bridge::from_client(
+        client,
+        events,
+        MAX_NOTIFICATIONS,
+        Arc::new(|_| {}),
+        Arc::new(|| {}),
+    );
+    bridge.select_run(1);
+    bridge.connect(fake.addr, token(), 1);
+
+    wait_until("defaults hydrated", || {
+        let d = bridge.chat_snapshot().defaults;
+        d.settings_revision == 1 && d.available_models.len() == 2
+    });
+    let snap = bridge.chat_snapshot();
+    assert_eq!(snap.defaults.model.as_deref(), Some("openai:gpt-5.4"));
+    assert_eq!(snap.defaults.reasoning_effort.as_deref(), Some("low"));
+    assert_eq!(
+        snap.defaults.available_models,
+        vec!["openai:gpt-5.4", "anthropic:claude-opus-4-6"]
+    );
+
+    // Valid update advances revision and updates effective defaults.
+    assert!(bridge.update_session_defaults(SessionDefaultsPatch {
+        model: Some(Some("anthropic:claude-opus-4-6".into())),
+        reasoning_effort: Some(None),
+    }));
+    wait_until("defaults updated", || {
+        let d = bridge.chat_snapshot().defaults;
+        !d.updating && d.settings_revision == 2
+    });
+    let after_ok = bridge.chat_snapshot();
+    assert_eq!(
+        after_ok.defaults.model.as_deref(),
+        Some("anthropic:claude-opus-4-6")
+    );
+    assert_eq!(after_ok.defaults.reasoning_effort, None);
+
+    // Rejected update records last_error without clobbering confirmed defaults.
+    assert!(bridge.update_session_defaults(SessionDefaultsPatch::set_effort(Some("bad".into()))));
+    wait_until("defaults error recorded", || {
+        let d = bridge.chat_snapshot().defaults;
+        !d.updating && d.last_error.is_some()
+    });
+    let after_err = bridge.chat_snapshot();
+    assert_eq!(after_err.defaults.settings_revision, 2);
+    assert!(after_err
+        .defaults
+        .last_error
+        .as_deref()
+        .unwrap_or("")
+        .contains("unsupported effort"));
 }
