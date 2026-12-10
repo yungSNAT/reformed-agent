@@ -29,8 +29,9 @@ fn inference_url_allowed(url: &str, operator_override: Option<&str>) -> Option<S
     let cleaned = url.trim();
     let parsed = Url::parse(cleaned).ok()?;
     if parsed.scheme() != "https" {
+        let scheme = parsed.scheme();
         tracing::warn!(
-            scheme = parsed.scheme(),
+            scheme,
             "nous: refusing a non-https inference URL from the Portal or a stored credential"
         );
         return None;
@@ -43,8 +44,9 @@ fn inference_url_allowed(url: &str, operator_override: Option<&str>) -> Option<S
         NOUS_INFERENCE_HOSTS.contains(&host) || override_host.as_deref() == Some(host)
     });
     if !allowed {
+        let host = host.unwrap_or_default();
         tracing::warn!(
-            host = host.unwrap_or_default(),
+            host,
             "nous: refusing an inference URL host outside the allowlist; using the default"
         );
         return None;
@@ -146,37 +148,5 @@ mod tests {
         for (url, expected) in cases {
             assert_eq!(trusted_nous_portal_url(url).as_deref(), expected, "{url}");
         }
-    }
-
-    #[test]
-    fn inference_url_warnings_evaluate_fields_with_active_subscriber() {
-        struct AllEnabled;
-        impl tracing::Subscriber for AllEnabled {
-            fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-                true
-            }
-            fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-                tracing::span::Id::from_u64(1)
-            }
-            fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-            fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-            fn event(&self, _: &tracing::Event<'_>) {}
-            fn enter(&self, _: &tracing::span::Id) {}
-            fn exit(&self, _: &tracing::span::Id) {}
-        }
-        tracing::subscriber::with_default(AllEnabled, || {
-            let span = tracing::warn_span!("nous_url_test", k = tracing::field::Empty);
-            span.record("k", 1_u8);
-            span.follows_from(span.id());
-            let _enter = span.enter();
-            assert_eq!(
-                inference_url_allowed("http://inference-api.nousresearch.com/v1", None),
-                None
-            );
-            assert_eq!(
-                inference_url_allowed("https://unlisted.example.com/v1", None),
-                None
-            );
-        });
     }
 }

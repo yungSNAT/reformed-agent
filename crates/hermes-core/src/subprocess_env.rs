@@ -647,9 +647,9 @@ mod tests {
     #[test]
     fn passthrough_always_skips_kanban_env_keys() {
         let mut passthrough = BTreeSet::new();
-        passthrough.insert("KANBAN_API_TOKEN".to_string());
+        passthrough.insert("HERMES_KANBAN_TOKEN".to_string());
         let env = hermes_subprocess_env_with_passthrough(&passthrough);
-        assert!(!env.contains_key("KANBAN_API_TOKEN"));
+        assert!(!env.contains_key("HERMES_KANBAN_TOKEN"));
     }
 
     #[cfg(unix)]

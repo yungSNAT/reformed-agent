@@ -522,14 +522,12 @@ fn is_git_directory(dir: &Path, root: &Path) -> Option<bool> {
 
 fn simplify_windows_verbatim(path: PathBuf) -> PathBuf {
     #[cfg(windows)]
-    {
-        if let Some(s) = path.to_str() {
-            if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
-                return PathBuf::from(format!(r"\\{rest}"));
-            }
-            if let Some(rest) = s.strip_prefix(r"\\?\") {
-                return PathBuf::from(rest);
-            }
+    if let Some(s) = path.to_str() {
+        if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = s.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest);
         }
     }
     path
@@ -2578,6 +2576,7 @@ int getpwnam_r(const char *name, struct passwd *pwd, char *buf, size_t buflen, s
         );
         #[cfg(windows)]
         {
+            use std::os::windows::ffi::OsStringExt;
             assert_eq!(
                 simplify_windows_verbatim(PathBuf::from(r"\\?\UNC\server\share\repo")),
                 PathBuf::from(r"\\server\share\repo")
@@ -2586,6 +2585,8 @@ int getpwnam_r(const char *name, struct passwd *pwd, char *buf, size_t buflen, s
                 simplify_windows_verbatim(PathBuf::from(r"\\?\C:\repo")),
                 PathBuf::from(r"C:\repo")
             );
+            let non_utf8 = PathBuf::from(std::ffi::OsString::from_wide(&[0xD800]));
+            assert_eq!(simplify_windows_verbatim(non_utf8.clone()), non_utf8);
         }
 
         let tmp = tempfile::tempdir().unwrap();
@@ -2712,6 +2713,14 @@ int getpwnam_r(const char *name, struct passwd *pwd, char *buf, size_t buflen, s
         std::fs::set_permissions(&no_access, std::fs::Permissions::from_mode(0o000)).unwrap();
         assert!(find_git_dirs(&no_access).is_none());
         std::fs::set_permissions(&no_access, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        // Valid symlink `.git` pointing to a real git directory resolves cleanly.
+        let sym_target = tmp.path().join("sym_target");
+        new_repo(&sym_target);
+        let sym_wt = tmp.path().join("sym_wt");
+        std::fs::create_dir(&sym_wt).unwrap();
+        symlink(sym_target.join(".git"), sym_wt.join(".git")).unwrap();
+        assert!(find_git_dirs(&sym_wt).unwrap().is_some());
 
         // Symlink loops on `.git/config` and on an included config file return None.
         let loop_cfg = tmp.path().join("loop_cfg");
