@@ -205,18 +205,16 @@ fn check_unix_owner_and_mode(uid: u32, mode: u32, label: &str) -> Result<(), Man
 }
 
 #[cfg(target_os = "macos")]
-fn check_platform_acl_fd(fd: libc::c_int, label: &str) -> Result<(), ManagedPolicyError> {
+pub(super) fn check_platform_acl_fd(
+    fd: libc::c_int,
+    label: &str,
+) -> Result<(), ManagedPolicyError> {
     const ACL_TYPE_EXTENDED: libc::c_int = 0x0000_0100;
     const ACL_FIRST_ENTRY: libc::c_int = 0;
     const ACL_NEXT_ENTRY: libc::c_int = -1;
 
     unsafe extern "C" {
         fn acl_get_fd_np(fd: libc::c_int, acl_type: libc::c_int) -> *mut libc::c_void;
-        fn acl_valid_fd_np(
-            fd: libc::c_int,
-            acl_type: libc::c_int,
-            acl: *mut libc::c_void,
-        ) -> libc::c_int;
         fn acl_get_entry(
             acl: *mut libc::c_void,
             entry_id: libc::c_int,
@@ -242,23 +240,12 @@ fn check_platform_acl_fd(fd: libc::c_int, label: &str) -> Result<(), ManagedPoli
         )));
     }
 
-    // SAFETY: `acl` is a valid non-null ACL returned by `acl_get_fd_np`.
-    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let valid = unsafe { acl_valid_fd_np(fd, ACL_TYPE_EXTENDED, acl) };
-    if valid != 0 {
-        // SAFETY: `acl` was allocated by `acl_get_fd_np`.
-        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        unsafe { acl_free(acl) };
-        return Err(ManagedPolicyError::UntrustedLocation(format!(
-            "macOS extended ACL on {label} failed structural validation"
-        )));
-    }
-
     let mut entry: *mut libc::c_void = std::ptr::null_mut();
     let mut next_id = ACL_FIRST_ENTRY;
     let mut verdict = Ok(());
     loop {
-        // SAFETY: `acl` passed `acl_valid_fd_np` and `next_id` is `ACL_FIRST_ENTRY`/`ACL_NEXT_ENTRY`.
+        // SAFETY: `acl` is a kernel-returned non-null `acl_t` from `acl_get_fd_np` and
+        // `next_id` is strictly `ACL_FIRST_ENTRY` or `ACL_NEXT_ENTRY`.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let rc = unsafe {
             *libc::__error() = 0;

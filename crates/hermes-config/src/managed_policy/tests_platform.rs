@@ -345,6 +345,8 @@ fn system_fs_unix_openat_and_schema_expecting_paths() {
 
         #[cfg(target_os = "macos")]
         {
+            use std::os::fd::AsRawFd;
+
             assert!(matches!(
                 SystemPolicyFs.verify_and_read(Path::new("/etc/hosts"), MAX_POLICY_BYTES),
                 Err(ManagedPolicyError::UnsafeFileType(_))
@@ -356,6 +358,54 @@ fn system_fs_unix_openat_and_schema_expecting_paths() {
                 ),
                 Ok(None)
             );
+
+            // Native Darwin ACL checks against real kernel-backed ACLs via /bin/chmod +a.
+            let clean = tempfile::NamedTempFile::new().expect("clean tempfile");
+            assert!(
+                super::unix::check_platform_acl_fd(clean.as_file().as_raw_fd(), "clean").is_ok()
+            );
+
+            let deny_only = tempfile::NamedTempFile::new().expect("deny tempfile");
+            let st_deny = std::process::Command::new("/bin/chmod")
+                .args(["+a", "everyone deny delete"])
+                .arg(deny_only.path())
+                .status()
+                .expect("chmod +a deny");
+            assert!(st_deny.success());
+            let f_deny = std::fs::File::open(deny_only.path()).expect("open deny file");
+            assert!(super::unix::check_platform_acl_fd(f_deny.as_raw_fd(), "deny").is_ok());
+
+            let allow_only = tempfile::NamedTempFile::new().expect("allow tempfile");
+            let st_allow = std::process::Command::new("/bin/chmod")
+                .args(["+a", "everyone allow read"])
+                .arg(allow_only.path())
+                .status()
+                .expect("chmod +a allow");
+            assert!(st_allow.success());
+            let f_allow = std::fs::File::open(allow_only.path()).expect("open allow file");
+            assert!(matches!(
+                super::unix::check_platform_acl_fd(f_allow.as_raw_fd(), "allow"),
+                Err(ManagedPolicyError::UntrustedLocation(_))
+            ));
+
+            let mixed = tempfile::NamedTempFile::new().expect("mixed tempfile");
+            assert!(std::process::Command::new("/bin/chmod")
+                .args(["+a", "everyone deny delete"])
+                .arg(mixed.path())
+                .status()
+                .expect("chmod deny")
+                .success());
+            assert!(std::process::Command::new("/bin/chmod")
+                .args(["+a", "everyone allow write"])
+                .arg(mixed.path())
+                .status()
+                .expect("chmod allow")
+                .success());
+            let f_mixed = std::fs::File::open(mixed.path()).expect("open mixed file");
+            assert!(matches!(
+                super::unix::check_platform_acl_fd(f_mixed.as_raw_fd(), "mixed"),
+                Err(ManagedPolicyError::UntrustedLocation(_))
+            ));
         }
 
         assert!(matches!(
