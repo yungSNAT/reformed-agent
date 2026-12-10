@@ -636,19 +636,27 @@ fn handle_redraw_command(app: &mut App) -> Result<CommandResult, AgentError> {
     Ok(CommandResult::Handled)
 }
 
+fn resolve_clipboard_text_with(
+    override_val: Option<String>,
+    fallback: impl FnOnce() -> Result<String, AgentError>,
+) -> Result<String, AgentError> {
+    if let Some(mock) = override_val
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+    {
+        Ok(mock)
+    } else {
+        fallback()
+    }
+}
+
 fn handle_paste_command(app: &mut App, args: &[&str]) -> Result<CommandResult, AgentError> {
     handle_paste_command_with(app, args, || {
-        if let Some(mock) = std::env::var("HERMES_TEST_CLIPBOARD_TEXT")
-            .ok()
-            .map(|v| v.trim().to_string())
-            .filter(|v| !v.is_empty())
-        {
-            Ok(mock)
-        } else {
+        resolve_clipboard_text_with(std::env::var("HERMES_TEST_CLIPBOARD_TEXT").ok(), || {
             arboard::Clipboard::new()
                 .and_then(|mut cb| cb.get_text())
                 .map_err(|e| AgentError::Config(format!("Clipboard unavailable: {}", e)))
-        }
+        })
     })
 }
 
