@@ -505,10 +505,7 @@ fn report(kind: &ProofKind, args: ReportRequest) -> Result<i32, String> {
     let manifest = Path::new(&args.cases)
         .components()
         .collect::<std::path::PathBuf>();
-    #[cfg(windows)]
-    let manifest = py::path_str(&manifest).replace('\\', "/");
-    #[cfg(not(windows))]
-    let manifest = py::path_str(&manifest);
+    let manifest = py::path_str(&manifest).replace(std::path::MAIN_SEPARATOR, "/");
     let manifest = Some(manifest.as_str())
         .filter(|path| !path.is_empty())
         .unwrap_or(".");
