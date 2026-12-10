@@ -581,6 +581,35 @@ fn executable_alias_and_network_hooks_directory_are_ambiguous() {
 
 #[cfg(unix)]
 #[test]
+fn invalid_git_commands_and_unrepresentable_directories_fail_closed() {
+    use std::os::unix::fs::PermissionsExt;
+    let repo = init_repo();
+    let git = repo.path().join("not-git");
+    fs::write(&git, "#!/bin/sh\nexit 2\n").unwrap();
+    fs::set_permissions(&git, fs::Permissions::from_mode(0o600)).unwrap();
+    let ctx = GitContext {
+        git: &git,
+        ..context(repo.path())
+    };
+    assert!(matches!(
+        discover_hooks(ctx, GitHookOperation::Commit),
+        HookDiscoveryOutcome::Ambiguous(_)
+    ));
+    assert!(resolve_hooks_dir(ctx, repo.path(), repo.path()).is_err());
+    assert!(inspect_hook_file(&git, "pre-commit").unwrap().is_none());
+    fs::set_permissions(&git, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(resolve_hooks_dir(ctx, repo.path(), repo.path()).is_err());
+
+    let ambiguous = repo.path().join("line\nbreak");
+    fs::create_dir(&ambiguous).unwrap();
+    assert!(canonical(&ambiguous).is_err());
+    let base = repo.path().canonicalize().unwrap();
+    assert!(check_hooks_dir(&base.join("absent/hooks")).is_ok());
+    assert!(check_hooks_dir(&base.join("x".repeat(8192))).is_err());
+}
+
+#[cfg(unix)]
+#[test]
 fn non_utf8_paths_links_and_pipes_are_refused() {
     use std::os::unix::ffi::OsStrExt;
     let repo = init_repo();
