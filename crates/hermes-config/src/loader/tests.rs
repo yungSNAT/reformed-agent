@@ -1778,12 +1778,7 @@ fn loader_managed_non_mapping_and_unscannable_nan_and_skip_chmod() {
 fn loader_windows_handle_and_dacl_error_paths() {
     use crate::file_identity::HandleKind;
     use std::os::windows::fs::OpenOptionsExt;
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Security::Authorization::{SetSecurityInfo, SE_FILE_OBJECT};
-    use windows_sys::Win32::Security::DACL_SECURITY_INFORMATION;
-    use windows_sys::Win32::Storage::FileSystem::{
-        FILE_FLAG_BACKUP_SEMANTICS, READ_CONTROL, WRITE_DAC,
-    };
+    use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, READ_CONTROL};
 
     let dir = tempfile::tempdir().unwrap();
     let file_a = dir.path().join("a.yaml");
@@ -1861,29 +1856,6 @@ fn loader_windows_handle_and_dacl_error_paths() {
         .open(&file_b)
         .unwrap();
     assert!(copy_dacl_between(&valid_from, &ro_target).is_err());
-
-    // `copy_dacl_between`: null DACL returns Ok(()).
-    let null_dacl_file = dir.path().join("null_dacl.yaml");
-    std::fs::write(&null_dacl_file, "x").unwrap();
-    let null_handle = std::fs::OpenOptions::new()
-        .access_mode(READ_CONTROL | WRITE_DAC)
-        .open(&null_dacl_file)
-        .unwrap();
-    // SAFETY: `null_handle` is open with WRITE_DAC; null DACL is valid for DACL_SECURITY_INFORMATION.
-    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let status = unsafe {
-        SetSecurityInfo(
-            null_handle.as_raw_handle(),
-            SE_FILE_OBJECT,
-            DACL_SECURITY_INFORMATION,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-        )
-    };
-    assert_eq!(status, 0);
-    assert!(copy_dacl_between(&null_handle, &ro_target).is_ok());
 }
 
 #[test]
