@@ -1151,14 +1151,10 @@ fn collect_graph_candidate_files(
     }
     let rd = std::fs::read_dir(root)
         .map_err(|e| AgentError::Io(format!("read_dir {}: {}", root.display(), e)))?;
-    for entry in rd {
+    for entry in rd.flatten() {
         if out.len() >= max_files {
             break;
         }
-        let entry = match entry {
-            Ok(v) => v,
-            Err(_) => continue,
-        };
         let path = entry.path();
         let name = path
             .file_name()
@@ -1330,16 +1326,10 @@ fn extract_embedding_diag_line(payload: &serde_json::Value) -> String {
 async fn contextlattice_embedding_diagnostics_lines() -> Vec<String> {
     let base_url = contextlattice_base_url_for_graph();
     let mut lines = Vec::new();
-    let client = match reqwest::Client::builder()
+    let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(2))
         .build()
-    {
-        Ok(client) => client,
-        Err(err) => {
-            lines.push(format!("client_error: {}", err));
-            return lines;
-        }
-    };
+        .unwrap_or_default();
 
     let mut health_req = client.get(format!("{}/health", base_url.trim_end_matches('/')));
     if let Some(key) = contextlattice_api_key_for_graph() {

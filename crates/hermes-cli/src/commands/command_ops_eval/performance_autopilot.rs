@@ -100,25 +100,10 @@ fn contextlattice_orchestrator_url() -> String {
 async fn contextlattice_preflight_section() -> serde_json::Value {
     let started = jiff::Timestamp::now();
     let base = contextlattice_orchestrator_url();
-    let client = match reqwest::Client::builder()
+    let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(5))
         .build()
-    {
-        Ok(client) => client,
-        Err(err) => {
-            let finished = jiff::Timestamp::now();
-            return serde_json::json!({
-                "command": format!("GET {base}/health + POST {base}/memory/search"),
-                "exit_code": -1,
-                "ok": false,
-                "started_at": hermes_core::time::rfc3339(started),
-                "finished_at": hermes_core::time::rfc3339(finished),
-                "duration_ms": finished.duration_since(started).as_millis().max(0),
-                "stdout_tail": "",
-                "stderr_tail": format!("ContextLattice HTTP client build failed: {err}"),
-            });
-        }
-    };
+        .unwrap_or_default();
 
     let health_result = client
         .get(format!("{base}/health"))
@@ -617,11 +602,15 @@ fn write_performance_autopilot_markdown(
             }
         }
     }
-    if let Some(parent) = path.parent() {
+    write_autopilot_text_file(path, &format!("{}\n", lines.join("\n").trim()))
+}
+
+fn write_autopilot_text_file(path: &Path, content: &str) -> Result<(), AgentError> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)
             .map_err(|e| AgentError::Io(format!("create {}: {}", parent.display(), e)))?;
     }
-    std::fs::write(path, format!("{}\n", lines.join("\n").trim()))
+    std::fs::write(path, content)
         .map_err(|e| AgentError::Io(format!("write {}: {}", path.display(), e)))
 }
 
@@ -691,12 +680,7 @@ fn write_performance_autopilot_env(
             lines.push(format!("{key}={value}"));
         }
     }
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| AgentError::Io(format!("create {}: {}", parent.display(), e)))?;
-    }
-    std::fs::write(path, format!("{}\n", lines.join("\n")))
-        .map_err(|e| AgentError::Io(format!("write {}: {}", path.display(), e)))
+    write_autopilot_text_file(path, &format!("{}\n", lines.join("\n")))
 }
 
 async fn run_performance_autopilot_native(
@@ -710,16 +694,12 @@ async fn run_performance_autopilot_native(
         6000,
     )
     .await;
-    let (eval_report, eval_path) = run_eval_trend_gate_native(
-        repo_root,
-        None,
-        None,
-        None,
-        EvalTrendGateOptions {
-            allow_missing_baseline: true,
-            ..Default::default()
-        },
-    )?;
+    let eval_opts = EvalTrendGateOptions {
+        allow_missing_baseline: true,
+        ..Default::default()
+    };
+    let (eval_report, eval_path) =
+        run_eval_trend_gate_native(repo_root, None, None, None, eval_opts)?;
     let eval_gate =
         autopilot_native_section_from_report("native eval trend gate", &eval_report, &eval_path);
     let mcp_gate = run_autopilot_probe_command(

@@ -315,17 +315,139 @@ fn run_isolated(test: &str) -> bool {
         return false;
     }
     let path = format!("{}::{test}", module_path!());
-    let name = path.split_once("::").map_or(path.as_str(), |(_, rest)| rest);
+    let name = path
+        .split_once("::")
+        .map_or(path.as_str(), |(_, rest)| rest);
     let out = std::process::Command::new(std::env::current_exe().expect("test binary")) // nosemgrep: rust.lang.security.current-exe.current-exe
         .args([name, "--exact", "--test-threads=1", "--nocapture"])
         .env("HERMES_COVERAGE_GEN_ISOLATED", "1")
         .output()
         .expect("run the isolated test");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
-        "isolated test {name} failed:\n{}\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
+        out.status.success() && stdout.contains("1 passed"),
+        "isolated test {name} failed:\n{stdout}\n{stderr}",
     );
     true
+}
+
+#[tokio::test]
+async fn plan_graph_and_objective_edge_branches_are_covered() {
+    use clap::Parser;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    if run_isolated("plan_graph_and_objective_edge_branches_are_covered") {
+        return;
+    }
+    let Some(home) = isolated_test_root("plan_graph_and_objective_edge_branches_are_covered", &[])
+    else {
+        return;
+    };
+
+    let _restore = RestoreEnvironment::capture(&["HERMES_PLAN_CAPABILITY_ROUTER"]);
+    std::env::set_var("HERMES_PLAN_CAPABILITY_ROUTER", "off");
+
+    let cfg = home.join("config");
+    std::fs::create_dir_all(&cfg).unwrap();
+    let cli = crate::cli::Cli::try_parse_from([
+        "hermes",
+        "-C",
+        &cfg.display().to_string(),
+        "--ignore-user-config",
+        "--ignore-rules",
+    ])
+    .unwrap();
+    let mut app = App::new(cli).await.unwrap();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    app.set_stream_handle(Some(tx.into()));
+    app.current_model = "local/text-only-small".to_string();
+
+    std::env::set_var("HERMES_PLAN_CAPABILITY_ROUTER", "off");
+    assert_eq!(
+        plan_capability_preflight(&app, "inspect image"),
+        (None, true)
+    );
+    let _ = handle_plan_command(&mut app, &["clear"]).unwrap();
+    let _ = handle_plan_command(&mut app, &["draft", "summary"]).unwrap();
+
+    std::env::set_var("HERMES_PLAN_CAPABILITY_ROUTER", "warn");
+    let (note, allowed) = plan_capability_preflight(&app, "analyze screenshot and image");
+    assert!(allowed && note.as_deref().unwrap_or_default().contains("WARN"));
+
+    std::env::set_var("HERMES_PLAN_CAPABILITY_ROUTER", "enforce");
+    let _ = handle_plan_command(&mut app, &["analyze", "screenshot", "image"]).unwrap();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        for idx in 0..6usize {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let mut buf = [0u8; 512];
+            let n = stream.read(&mut buf).await.unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]);
+            let resp = if req.starts_with("GET /telemetry/recall") && idx >= 3 {
+                "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n"
+            } else if req.starts_with("GET /telemetry/") {
+                "HTTP/1.1 200 OK\r\nContent-Length: 7\r\n\r\nnotjson"
+            } else {
+                "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+            };
+            let _ = stream.write_all(resp.as_bytes()).await;
+        }
+    });
+    std::env::set_var("CONTEXTLATTICE_ORCHESTRATOR_URL", format!("http://{addr}"));
+    let diag1 = contextlattice_embedding_diagnostics_lines().await;
+    assert!(diag1
+        .iter()
+        .any(|l| l.contains("embedding_diagnostics: invalid_json")));
+    assert!(diag1
+        .iter()
+        .any(|l| l.contains("recall_telemetry: invalid_json")));
+    let diag2 = contextlattice_embedding_diagnostics_lines().await;
+    assert!(diag2
+        .iter()
+        .any(|l| l.contains("recall_telemetry: endpoint_status=500")));
+    let _ = server.await;
+
+    let alpha_dir = home.join("alpha");
+    std::fs::create_dir_all(&alpha_dir).unwrap();
+    std::fs::write(alpha_dir.join("contextlattice_policy.json"), "{bad").unwrap();
+    let _ = handle_graph_command(&mut app, &["status"]).await.unwrap();
+    let _ = handle_graph_command(&mut app, &["repo", "--max-files"])
+        .await
+        .unwrap();
+    let empty_cwd = home.join("empty_repo");
+    std::fs::create_dir_all(&empty_cwd).unwrap();
+    let prev_cwd = std::env::current_dir().unwrap();
+    std::env::set_current_dir(&empty_cwd).unwrap();
+    let _ = handle_graph_command(&mut app, &["repo"]).await.unwrap();
+    std::env::set_current_dir(prev_cwd).unwrap();
+
+    for args in [
+        &["   "][..],
+        &["ship", "it"][..],
+        &["pause"][..],
+        &["lifecycle", "pause"][..],
+        &["ship", "it"][..],
+        &["profile", "me"][..],
+    ] {
+        let _ = handle_objective_command(&mut app, args).unwrap();
+    }
+    let contract_path = alpha_dir.join("objective_contract.json");
+    let mut contract_json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&contract_path).unwrap()).unwrap();
+    contract_json["id"] = serde_json::Value::String(String::new());
+    std::fs::write(
+        &contract_path,
+        serde_json::to_vec_pretty(&contract_json).unwrap(),
+    )
+    .unwrap();
+    app.messages.push(hermes_core::Message::assistant(format!(
+        "path={p} path={p}",
+        p = contract_path.display()
+    )));
+    let _ = handle_objective_command(&mut app, &["verify"]).unwrap();
 }
