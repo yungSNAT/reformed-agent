@@ -584,12 +584,14 @@ impl AgentLoop {
                 hidden_categories.join(",")
             ));
         }
+        let desc_limit =
+            hermes_skills::effective_index_desc_limit(self.config.skills_index_desc_limit);
         for (cmd, info) in rows.into_iter().take(80) {
             body.push_str(&format!(
                 "- {}: {} ({})\n",
                 cmd,
                 info.name,
-                info.description.trim()
+                hermes_skills::truncate_skill_description(&info.description, desc_limit)
             ));
         }
         body.push_str("</available_skills>");

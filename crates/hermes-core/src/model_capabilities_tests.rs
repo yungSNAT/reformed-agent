@@ -32,6 +32,7 @@ fn canonical_ids_and_aliases_are_globally_unique() {
 fn rejects_unknown_nested_and_conflicting_provider_prefixes() {
     assert_eq!(lookup_model_capability(""), None);
     assert_eq!(lookup_model_capability("invalid/gpt-5.4"), None);
+    assert_eq!(lookup_model_capability("anthropic/gpt-5.4"), None);
     assert_eq!(lookup_model_capability("openai/nested/gpt-5.4"), None);
     assert!(!is_model_available_on_provider("invalid/gpt-5.4", "openai"));
     assert!(!is_model_available_on_provider(
@@ -61,16 +62,19 @@ fn rejects_unknown_nested_and_conflicting_provider_prefixes() {
 
 #[test]
 fn enforces_provider_specific_reasoning_scales_and_verification_modes() {
-    // Same canonical model supports "max" on anthropic but not on bedrock.
+    // Bedrock supports "max" on Claude 4.6, OpenRouter supports "xhigh" on GPT-5.4,
+    // and per-provider capability slices enforce distinct reasoning scales where they differ.
     let ok_anth = validate_reasoning_effort("anthropic/claude-opus-4.6", "anthropic", "max", true)
         .expect("anthropic supports max");
     assert_eq!(ok_anth.entry.canonical_id, "claude-opus-4-6");
     assert!(ok_anth.verified);
+    assert!(validate_reasoning_effort("claude-opus-4-6", "bedrock", "max", true).is_ok());
+    assert!(validate_reasoning_effort("gpt-5.4", "openrouter", "xhigh", true).is_ok());
 
-    let err_bed = validate_reasoning_effort("claude-opus-4-6", "bedrock", "max", true)
-        .expect_err("bedrock does not support max");
+    let err_ollama = validate_reasoning_effort("qwen3-235b", "ollama", "on", false)
+        .expect_err("ollama qwen slice supports off only");
     assert!(matches!(
-        err_bed,
+        err_ollama,
         ReasoningEffortError::UnsupportedEffort { .. }
     ));
 
@@ -101,7 +105,7 @@ fn enforces_provider_specific_reasoning_scales_and_verification_modes() {
         },
         unknown,
         unavail,
-        err_bed,
+        err_ollama,
         strict_err,
     ] {
         assert!(!err.to_string().is_empty());

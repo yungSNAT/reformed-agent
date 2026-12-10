@@ -163,11 +163,10 @@ const KNOWN_PROVIDERS: &[&str] = &[
 ];
 
 const GPT_EFFORTS: &[&str] = &["none", "low", "medium", "high", "xhigh"];
-const OPENROUTER_GPT_EFFORTS: &[&str] = &["low", "medium", "high"];
 const CLAUDE_EFFORTS: &[&str] = &["low", "medium", "high", "max"];
-const BEDROCK_CLAUDE_EFFORTS: &[&str] = &["low", "medium", "high"];
 const GEMINI_EFFORTS: &[&str] = &["minimal", "low", "medium", "high"];
 const QWEN_EFFORTS: &[&str] = &["off", "on"];
+const OLLAMA_QWEN_EFFORTS: &[&str] = &["off"];
 const TEXT_ONLY: &[Modality] = &[Modality::Text];
 const TEXT_IMAGE: &[Modality] = &[Modality::Text, Modality::Image];
 const TEXT_IMAGE_PDF: &[Modality] = &[Modality::Text, Modality::Image, Modality::Pdf];
@@ -189,7 +188,7 @@ const GPT_PROVIDERS: &[ProviderCapability] = &[
     },
     ProviderCapability {
         provider: "openrouter",
-        reasoning_efforts: OPENROUTER_GPT_EFFORTS,
+        reasoning_efforts: GPT_EFFORTS,
     },
 ];
 
@@ -200,7 +199,7 @@ const CLAUDE_PROVIDERS: &[ProviderCapability] = &[
     },
     ProviderCapability {
         provider: "bedrock",
-        reasoning_efforts: BEDROCK_CLAUDE_EFFORTS,
+        reasoning_efforts: CLAUDE_EFFORTS,
     },
     ProviderCapability {
         provider: "vertex",
@@ -238,7 +237,7 @@ const QWEN_PROVIDERS: &[ProviderCapability] = &[
     },
     ProviderCapability {
         provider: "ollama",
-        reasoning_efforts: QWEN_EFFORTS,
+        reasoning_efforts: OLLAMA_QWEN_EFFORTS,
     },
     ProviderCapability {
         provider: "vllm",
@@ -349,13 +348,18 @@ fn parse_qualified_model_id(raw: &str) -> Result<(Option<&str>, &str), Reasoning
 }
 
 /// Looks up a model entry by canonical identifier, alias or valid `<known_provider>/<id>`.
+/// When a `<known_provider>/` prefix is present, rejects identifiers whose provider does not offer the model.
 #[must_use]
 pub fn lookup_model_capability(model_id_or_alias: &str) -> Option<&'static ModelCapabilityEntry> {
-    let (_, key) = parse_qualified_model_id(model_id_or_alias).ok()?;
-    MODEL_CAPABILITIES.iter().find(|e| {
+    let (prefix, key) = parse_qualified_model_id(model_id_or_alias).ok()?;
+    let entry = MODEL_CAPABILITIES.iter().find(|e| {
         e.canonical_id.eq_ignore_ascii_case(key)
             || e.aliases.iter().any(|a| a.eq_ignore_ascii_case(key))
-    })
+    })?;
+    if let Some(pref) = prefix {
+        entry.provider_capability(pref)?;
+    }
+    Some(entry)
 }
 
 /// Returns whether `model_id_or_alias` is explicitly available on `provider`.

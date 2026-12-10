@@ -422,6 +422,11 @@ pub struct AgentConfig {
     #[serde(default)]
     pub disabled_skills: Vec<String>,
 
+    /// Optional character limit for skill descriptions in the system prompt index
+    /// (clamped to `[60, 1024]`, defaulting to `60`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skills_index_desc_limit: Option<usize>,
+
     /// Include session_id in system prompt timestamp block.
     #[serde(default)]
     pub pass_session_id: bool,
@@ -784,6 +789,7 @@ impl Default for AgentConfig {
             platform: None,
             enabled_skills: Vec::new(),
             disabled_skills: Vec::new(),
+            skills_index_desc_limit: None,
             pass_session_id: false,
             runtime_providers: HashMap::new(),
             ephemeral_system_prompt: None,
