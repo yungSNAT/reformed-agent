@@ -1856,16 +1856,16 @@ fn loader_windows_handle_and_dacl_error_paths() {
         .open(&file_b)
         .unwrap();
     assert!(copy_dacl_between(&valid_from, &ro_target).is_err());
-    let mut called = false;
+    let called = std::cell::Cell::new(false);
     let mut mark_called = |_: *mut u8| {
-        called = true;
+        called.set(true);
         Ok(())
     };
     assert!(apply_non_null_dacl(std::ptr::null_mut::<u8>(), &mut mark_called).is_ok());
-    assert!(!called);
+    assert!(!called.get());
     let mut dummy = 0u8;
     assert!(apply_non_null_dacl(&mut dummy, &mut mark_called).is_ok());
-    assert!(called);
+    assert!(called.get());
 }
 
 #[test]
