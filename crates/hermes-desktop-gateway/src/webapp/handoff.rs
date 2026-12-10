@@ -468,6 +468,8 @@ mod tests {
         let server = listener.local_addr().unwrap();
         let stream = std::net::TcpStream::connect(server).unwrap();
         let client = stream.local_addr().unwrap();
+        // SAFETY: getuid has no preconditions and cannot fail.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let uid = unsafe { libc::getuid() };
         assert_eq!(loopback_peer_uid(client, server), Some(uid));
         assert_eq!(loopback_peer_uid(dummy, dummy), None);

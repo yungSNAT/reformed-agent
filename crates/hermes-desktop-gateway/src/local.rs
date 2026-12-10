@@ -142,6 +142,7 @@ fn peer_uid_fd(fd: std::os::unix::io::RawFd) -> std::io::Result<u32> {
     {
         let (mut uid, mut gid) = (0, 0);
         // SAFETY: getpeereid writes the 2 ids it is given.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         if unsafe { libc::getpeereid(fd, &mut uid, &mut gid) } == 0 {
             Ok(uid)
         } else {
