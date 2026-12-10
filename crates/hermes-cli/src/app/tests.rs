@@ -831,11 +831,8 @@ mod tests {
         app.refresh_runtime_provider_credentials_if_needed(false)
             .await;
         let warning = runtime_auth_notice(&mut events);
-        assert!(
-            warning.contains("Qwen OAuth refresh skipped")
-                && warning.contains("Qwen CLI credentials not found"),
-            "{warning}"
-        );
+        assert!(warning.contains("Qwen OAuth refresh skipped"));
+        assert!(warning.contains("Qwen CLI credentials not found"));
         assert!(std::env::var_os("HERMES_QWEN_OAUTH_API_KEY").is_none());
 
         app.current_model = "openai:fixture".into();

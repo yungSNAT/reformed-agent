@@ -1082,7 +1082,7 @@ async fn codex_device_login_stops_on_invalid_approval_or_failed_exchange() {
         .await
         .expect("device sign-in fixture timed out")
         .unwrap_err();
-        assert!(error.to_string().contains(expected), "{error}");
+        assert!(error.to_string().contains(expected), "expected {expected}");
     }
 }
 
@@ -1143,7 +1143,7 @@ async fn unreadable_anthropic_state_reports_a_redacted_signed_out_status() {
     assert!(!status.logged_in);
     assert!(status.source.is_none() && status.api_key.is_none() && status.expires_at_ms.is_none());
     let detail = status.error.unwrap();
-    assert!(detail.contains("parse"), "{detail}");
+    assert!(detail.contains("parse"));
     assert!(!detail.contains(invalid));
 }
 

@@ -45,11 +45,11 @@ async fn invoke(command: &mut Command, input: &str, success: bool) -> (String, S
     })
     .await
     .expect("sign-in command timed out");
-    let stdout = String::from_utf8(output.stdout).unwrap();
+    let stdout = std::str::from_utf8(&output.stdout).unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!stdout.contains(FIXTURE) && !stderr.contains(FIXTURE));
-    assert_eq!(output.status.success(), success, "{stdout}\n{stderr}");
-    (stdout, stderr.into_owned())
+    assert_eq!(output.status.success(), success, "{}", output.status);
+    (stdout.to_owned(), stderr.into_owned())
 }
 
 async fn run(command: &mut Command, input: &str, success: bool) -> String {
@@ -80,7 +80,7 @@ async fn incomplete_platform_prompts_leave_configuration_unchanged() {
         let original = "platforms: {}\n";
         fs::write(&config, original).unwrap();
         let error = run(cli(home).args(["auth", "login", platform]), input, false).await;
-        assert!(error.contains(expected), "{error}");
+        assert!(error.contains(expected), "expected {expected}");
         assert_eq!(fs::read_to_string(config).unwrap(), original);
         assert!(!home.join("hermes/weixin/accounts/account.json").exists());
     }
@@ -226,7 +226,7 @@ async fn rejected_authorisations_do_not_create_oauth_or_pool_entries() {
             false,
         )
         .await;
-        assert!(error.contains(expected), "{error}");
+        assert!(error.contains(expected), "expected {expected}");
         assert!(!home.join("state.json").exists());
         assert!(!home.join("hermes/auth/pool.json").exists());
         assert!(!home.join("hermes/auth/tokens.json").exists());
@@ -274,7 +274,7 @@ async fn fresh_authorisation_persists_the_exchange_and_only_pools_an_explicit_ad
             assert!(!pool.exists());
         }
         let listed = run(cli(home).args(["secrets", "list"]), "", true).await;
-        assert!(listed.contains(" - anthropic"), "{listed}");
+        assert!(listed.contains(" - anthropic"));
     }
 }
 
@@ -307,7 +307,7 @@ async fn status_prefers_environment_over_saved_state_without_printing_values() {
             let expected = format!(
                 "provider='{provider}', credential_present=true, source={source}, oauth_state_present=true"
             );
-            assert!(report.contains(&expected), "{report}");
+            assert!(report.contains(&expected), "expected {expected}");
         }
     }
     let report = run(
@@ -330,7 +330,7 @@ async fn status_prefers_environment_over_saved_state_without_printing_values() {
             .lines()
             .find(|line| line.split_whitespace().nth(1) == Some(provider))
             .unwrap();
-        assert!(row.contains(expected), "{row}");
+        assert!(row.contains(expected), "expected {expected} for {provider}");
     }
     assert_eq!(fs::read_to_string(state).unwrap(), original);
 }
@@ -383,7 +383,7 @@ async fn verify_all_reports_each_missing_provider_before_returning_failure() {
     let (report, errors) = invoke(cli(home).args(["auth", "verify", "all"]), "", false).await;
     let failed = errors
         .split_once("OAuth verification failed for provider(s): ")
-        .unwrap_or_else(|| panic!("{errors}"))
+        .expect("failed provider list")
         .1
         .lines()
         .next()
@@ -393,9 +393,9 @@ async fn verify_all_reports_each_missing_provider_before_returning_failure() {
     for provider in hermes_cli::providers::OAUTH_CAPABLE_PROVIDERS {
         assert!(
             report.contains(&format!("provider='{provider}', status=missing")),
-            "{report}"
+            "missing status for {provider}"
         );
-        assert!(failed.contains(provider), "{errors}");
+        assert!(failed.contains(provider), "missing failure for {provider}");
     }
     assert!(!home.join("state.json").exists());
 }
@@ -428,10 +428,7 @@ async fn expired_weixin_codes_stop_retrying_and_allow_manual_recovery() {
         true,
     )
     .await;
-    assert!(
-        report.contains("weixin qr expired too many times"),
-        "{report}"
-    );
+    assert!(report.contains("weixin qr expired too many times"));
     let account = read_json(&home.join("hermes/weixin/accounts/fallback.json"));
     assert_eq!(account["token"], FIXTURE);
 }
@@ -454,16 +451,10 @@ async fn verification_distinguishes_unreadable_saved_credentials_from_missing_cr
         false,
     )
     .await;
-    assert!(report.contains("status=refresh_failed"), "{report}");
-    assert!(
-        report.contains("Could not access the provider's OAuth state or transport"),
-        "{report}"
-    );
+    assert!(report.contains("status=refresh_failed"));
+    assert!(report.contains("Could not access the provider's OAuth state or transport"));
     assert!(!report.contains("directory-instead-of-credentials"));
-    assert!(
-        errors.contains("OAuth verification failed for provider(s): qwen-oauth"),
-        "{errors}"
-    );
+    assert!(errors.contains("OAuth verification failed for provider(s): qwen-oauth"));
     assert_eq!(fs::read_to_string(state).unwrap(), original);
 }
 
@@ -488,10 +479,7 @@ async fn failed_exchange_transport_preserves_other_providers() {
         false,
     )
     .await;
-    assert!(
-        error.contains("Anthropic OAuth token exchange failed"),
-        "{error}"
-    );
+    assert!(error.contains("Anthropic OAuth token exchange failed"));
     assert_eq!(fs::read_to_string(state).unwrap(), original);
     assert!(!home.join("hermes/auth/tokens.json").exists());
 }
@@ -513,11 +501,8 @@ async fn legacy_alias_survives_encryption_and_remains_masked_after_reopening() {
 
     for _ in 0..2 {
         let report = run(cli(home).args(["secrets", "get", "anthropic"]), "", true).await;
-        assert!(
-            report.contains("resolved via provider alias 'claude'"),
-            "{report}"
-        );
-        assert!(report.contains("synt***ests"), "{report}");
+        assert!(report.contains("resolved via provider alias 'claude'"));
+        assert!(report.contains("synt***ests"));
         let sealed = read_json(&store);
         assert!(sealed["ciphertext_b64"].is_string());
         assert!(!sealed.to_string().contains(FIXTURE));
