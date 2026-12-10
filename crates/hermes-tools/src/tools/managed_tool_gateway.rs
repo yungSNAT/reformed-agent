@@ -96,10 +96,8 @@ impl ToolHandler for ManagedToolGatewayHandler {
         let args = params.get("args").cloned().unwrap_or_else(|| json!({}));
         let body = json!({ "tool": target_tool, "args": args });
 
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(120))
-            .build()
-            .unwrap_or_default();
+        let client =
+            build_http_client(reqwest::Client::builder().timeout(Duration::from_secs(120)))?;
 
         let mut req = client.post(&url).json(&body);
         if let Some(tok) = &transport.bearer {
@@ -157,6 +155,12 @@ impl ToolHandler for ManagedToolGatewayHandler {
             JsonSchema::object(props, vec!["tool".into()]),
         )
     }
+}
+
+fn build_http_client(builder: reqwest::ClientBuilder) -> Result<reqwest::Client, ToolError> {
+    builder
+        .build()
+        .map_err(|e| ToolError::ExecutionFailed(format!("http client: {e}")))
 }
 
 #[cfg(test)]
@@ -314,6 +318,15 @@ mod tests {
         let body_err = h.execute(json!({"tool": "ping"})).await.unwrap_err();
         assert!(body_err.to_string().contains("managed_tool_gateway body"));
         let _ = server.await;
+    }
+
+    #[test]
+    fn build_http_client_maps_builder_error() {
+        assert!(
+            build_http_client(reqwest::Client::builder().timeout(Duration::from_secs(1))).is_ok()
+        );
+        let err = build_http_client(reqwest::Client::builder().user_agent("\n")).unwrap_err();
+        assert!(matches!(err, ToolError::ExecutionFailed(msg) if msg.contains("http client:")));
     }
 
     #[test]

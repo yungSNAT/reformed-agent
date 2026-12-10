@@ -1499,14 +1499,17 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             let locked = home.join("locked_dir");
             fs::create_dir_all(&locked).unwrap();
+            let probe = locked.join("probe.txt");
+            fs::write(&probe, "p").unwrap();
             let trapped = locked.join("test_trapped.txt");
             fs::write(&trapped, "x").unwrap();
             assert!(cleaner.track(&trapped, "test").unwrap());
             fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+            let enforced = fs::remove_file(&probe).is_err();
             let summary = cleaner.quick();
             fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
-            assert_eq!(summary.errors.len(), 1);
-            assert!(trapped.exists());
+            assert_eq!(summary.errors.len(), usize::from(enforced));
+            assert_eq!(trapped.exists(), enforced);
         }
     }
 }

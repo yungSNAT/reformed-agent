@@ -465,28 +465,49 @@ mod tests {
         assert_eq!(gates_out["status"], "ok");
 
         let _lock = hermes_config::managed_gateway::test_lock::lock();
-        let prev_home = std::env::var_os("HERMES_HOME");
-        std::env::set_var("HERMES_HOME", temp.path());
-        std::fs::write(
-            temp.path().join("route-learning.json"),
-            json!({"entries": [{"k": 1}, {"k": 2}]}).to_string(),
-        )
-        .expect("write learning");
-        let qos = qos_snapshot();
-        assert_eq!(qos["route_learning"]["entries"], 2);
-        let restore_home = |val: Option<&std::ffi::OsStr>| match val {
-            Some(v) => std::env::set_var("HERMES_HOME", v),
-            None => std::env::remove_var("HERMES_HOME"),
-        };
-        restore_home(Some(temp.path().as_os_str()));
-        restore_home(None);
-        restore_home(prev_home.as_deref());
+        {
+            let _home = EnvVarGuard::set("HERMES_HOME", temp.path());
+            std::fs::write(
+                temp.path().join("route-learning.json"),
+                json!({"entries": [{"k": 1}, {"k": 2}]}).to_string(),
+            )
+            .expect("write learning");
+            let qos = qos_snapshot();
+            assert_eq!(qos["route_learning"]["entries"], 2);
+        }
 
         const TRUTHY_KEY: &str = "HERMES_OPS_SNAPSHOT_TEST_TRUTHY";
-        std::env::set_var(TRUTHY_KEY, "TRUE");
-        assert!(env_truthy(TRUTHY_KEY));
-        std::env::set_var(TRUTHY_KEY, "no");
+        {
+            let _truthy = EnvVarGuard::set(TRUTHY_KEY, "TRUE");
+            assert!(env_truthy(TRUTHY_KEY));
+            {
+                let _falsy = EnvVarGuard::set(TRUTHY_KEY, "no");
+                assert!(!env_truthy(TRUTHY_KEY));
+            }
+            assert!(env_truthy(TRUTHY_KEY));
+        }
         assert!(!env_truthy(TRUTHY_KEY));
-        std::env::remove_var(TRUTHY_KEY);
+    }
+
+    struct EnvVarGuard {
+        key: &'static str,
+        previous: Option<std::ffi::OsString>,
+    }
+
+    impl EnvVarGuard {
+        fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
+            let previous = std::env::var_os(key);
+            std::env::set_var(key, value);
+            Self { key, previous }
+        }
+    }
+
+    impl Drop for EnvVarGuard {
+        fn drop(&mut self) {
+            match &self.previous {
+                Some(v) => std::env::set_var(self.key, v),
+                None => std::env::remove_var(self.key),
+            }
+        }
     }
 }

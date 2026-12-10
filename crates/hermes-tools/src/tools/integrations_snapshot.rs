@@ -381,6 +381,15 @@ fn gateway_panel_with_config_path(
 }
 
 async fn memory_panel(memory_url: &str, timeout_ms: u64, probe_memory: bool) -> Value {
+    let builder = reqwest::Client::builder().timeout(Duration::from_millis(timeout_ms));
+    memory_panel_with_builder(memory_url, probe_memory, builder).await
+}
+
+async fn memory_panel_with_builder(
+    memory_url: &str,
+    probe_memory: bool,
+    builder: reqwest::ClientBuilder,
+) -> Value {
     let normalized = memory_url.trim_end_matches('/').to_string();
     let health_url = format!("{normalized}/health");
     if !probe_memory {
@@ -392,32 +401,39 @@ async fn memory_panel(memory_url: &str, timeout_ms: u64, probe_memory: bool) -> 
         });
     }
 
-    let timeout = Duration::from_millis(timeout_ms);
-    let client = reqwest::Client::builder()
-        .timeout(timeout)
-        .build()
-        .unwrap_or_default();
-    match client.get(&health_url).send().await {
-        Ok(resp) if resp.status().is_success() => json!({
-            "contextlattice_url": normalized,
-            "health_url": health_url,
-            "probe": "PASS",
-            "status": "pass",
-            "http_status": resp.status().as_u16(),
-        }),
-        Ok(resp) => json!({
-            "contextlattice_url": normalized,
-            "health_url": health_url,
-            "probe": "WARN",
-            "status": "warn",
-            "http_status": resp.status().as_u16(),
-        }),
+    match builder.build() {
+        Ok(client) => match client.get(&health_url).send().await {
+            Ok(resp) if resp.status().is_success() => json!({
+                "contextlattice_url": normalized,
+                "health_url": health_url,
+                "probe": "PASS",
+                "status": "pass",
+                "http_status": resp.status().as_u16(),
+            }),
+            Ok(resp) => json!({
+                "contextlattice_url": normalized,
+                "health_url": health_url,
+                "probe": "WARN",
+                "status": "warn",
+                "http_status": resp.status().as_u16(),
+            }),
+            Err(err) => json!({
+                "contextlattice_url": normalized,
+                "health_url": health_url,
+                "probe": "WARN",
+                "status": "warn",
+                "error": truncate_chars(&err.to_string(), 160),
+            }),
+        },
         Err(err) => json!({
             "contextlattice_url": normalized,
             "health_url": health_url,
             "probe": "WARN",
             "status": "warn",
-            "error": truncate_chars(&err.to_string(), 160),
+            "error": format!(
+                "client build failed: {}",
+                truncate_chars(&err.to_string(), 160)
+            ),
         }),
     }
 }
@@ -846,6 +862,21 @@ mod tests {
         let _ = discover_plugin_surface();
         let _outer = EnvGuard::set("HERMES_INTEGRATIONS_TEST_KEY", "a");
         drop(EnvGuard::set("HERMES_INTEGRATIONS_TEST_KEY", "b"));
+    }
+
+    #[tokio::test]
+    async fn memory_panel_reports_client_build_failure() {
+        let panel = memory_panel_with_builder(
+            "http://127.0.0.1:9",
+            true,
+            reqwest::Client::builder().user_agent("\n"),
+        )
+        .await;
+        assert_eq!(panel["probe"], "WARN");
+        assert_eq!(panel["status"], "warn");
+        assert!(panel["error"]
+            .as_str()
+            .is_some_and(|e| e.starts_with("client build failed:")));
     }
 }
 

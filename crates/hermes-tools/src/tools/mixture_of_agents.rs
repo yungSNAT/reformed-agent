@@ -96,10 +96,7 @@ impl ToolHandler for MixtureOfAgentsHandler {
             );
         }
 
-        let client = reqwest::Client::builder()
-            .timeout(config.request_timeout)
-            .build()
-            .unwrap_or_default();
+        let client = build_http_client(reqwest::Client::builder().timeout(config.request_timeout))?;
 
         let reference_futures = config.reference_models.iter().cloned().map(|model| {
             run_reference_model_safe(client.clone(), config.clone(), model, prompt.clone())
@@ -223,6 +220,12 @@ impl ToolHandler for MixtureOfAgentsHandler {
             JsonSchema::object(props, vec!["prompt".into()]),
         )
     }
+}
+
+fn build_http_client(builder: reqwest::ClientBuilder) -> Result<reqwest::Client, ToolError> {
+    builder
+        .build()
+        .map_err(|e| ToolError::ExecutionFailed(format!("MoA HTTP client: {e}")))
 }
 
 impl MoaRuntimeConfig {
@@ -979,5 +982,14 @@ mod tests {
         );
         assert_eq!(output["failed_models_count"], 1);
         assert_eq!(output["failed_models"][0]["model"], "ref-fail");
+    }
+
+    #[test]
+    fn build_http_client_maps_builder_error() {
+        assert!(
+            build_http_client(reqwest::Client::builder().timeout(Duration::from_secs(1))).is_ok()
+        );
+        let err = build_http_client(reqwest::Client::builder().user_agent("\n")).unwrap_err();
+        assert!(matches!(err, ToolError::ExecutionFailed(msg) if msg.contains("MoA HTTP client:")));
     }
 }
