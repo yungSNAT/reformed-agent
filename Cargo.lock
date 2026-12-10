@@ -3067,6 +3067,7 @@ dependencies = [
  "hermes-core",
  "jiff",
  "jsonwebtoken",
+ "libc",
  "md5",
  "minijinja",
  "regex",
