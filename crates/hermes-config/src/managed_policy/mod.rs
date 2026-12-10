@@ -16,6 +16,8 @@ mod windows;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_platform;
 
 pub use effective::{
     apply_managed_policy, is_provider_allowed, remote_access_allowed, telemetry_allowed,

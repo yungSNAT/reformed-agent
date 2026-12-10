@@ -132,10 +132,74 @@ impl<'de> Deserialize<'de> for NoDupJson {
     }
 }
 
-/// Parses and validates a managed policy JSON document, rejecting duplicate keys,
-/// unknown fields, unsupported schema versions and invalid field values.
+/// Wrapper that enforces a JSON object (rejecting arrays/scalars) and rejects duplicate keys.
+pub(super) struct StrictObjectJson;
+
+impl<'de> Deserialize<'de> for StrictObjectJson {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ObjectVisitor;
+
+        impl<'de> Visitor<'de> for ObjectVisitor {
+            type Value = StrictObjectJson;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a JSON object without duplicate keys")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut seen = HashSet::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    if !seen.insert(key.clone()) {
+                        return Err(de::Error::custom(format!("duplicate JSON key '{key}'")));
+                    }
+                    let _: NoDupJson = map.next_value()?;
+                }
+                Ok(StrictObjectJson)
+            }
+        }
+
+        deserializer.deserialize_any(ObjectVisitor)
+    }
+}
+
+/// Wrapper enforcing a JSON object at document root and for `limits`, with recursive duplicate-key rejection.
+pub(super) struct StrictPolicyRootJson;
+
+impl<'de> Deserialize<'de> for StrictPolicyRootJson {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct RootVisitor;
+
+        impl<'de> Visitor<'de> for RootVisitor {
+            type Value = StrictPolicyRootJson;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a managed policy JSON object without duplicate keys")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut seen = HashSet::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    if !seen.insert(key.clone()) {
+                        return Err(de::Error::custom(format!("duplicate JSON key '{key}'")));
+                    }
+                    if key == "limits" {
+                        let _: StrictObjectJson = map.next_value()?;
+                    } else {
+                        let _: NoDupJson = map.next_value()?;
+                    }
+                }
+                Ok(StrictPolicyRootJson)
+            }
+        }
+
+        deserializer.deserialize_any(RootVisitor)
+    }
+}
+
+/// Parses and validates a managed policy JSON document, rejecting non-object roots/limits,
+/// duplicate keys, unknown fields, unsupported schema versions and invalid field values.
 pub fn parse_managed_policy_json(raw: &str) -> Result<ManagedPolicy, ManagedPolicyError> {
-    serde_json::from_str::<NoDupJson>(raw)
+    serde_json::from_str::<StrictPolicyRootJson>(raw)
         .map_err(|e| ManagedPolicyError::InvalidJson(e.to_string()))?;
     let mut policy: ManagedPolicy =
         serde_json::from_str(raw).map_err(|e| ManagedPolicyError::InvalidJson(e.to_string()))?;

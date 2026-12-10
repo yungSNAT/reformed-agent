@@ -47,33 +47,33 @@ impl PolicyFs for SystemPolicyFs {
 }
 
 /// Returns the default OS-trusted machine policy file path.
-#[must_use]
-pub fn default_managed_policy_path() -> PathBuf {
+pub fn default_managed_policy_path() -> Result<PathBuf, ManagedPolicyError> {
     #[cfg(target_os = "macos")]
     {
-        PathBuf::from("/Library/Application Support/ReformedAgent/policy.json")
+        Ok(PathBuf::from(
+            "/Library/Application Support/ReformedAgent/policy.json",
+        ))
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        PathBuf::from("/etc/reformed-agent/policy.json")
+        Ok(PathBuf::from("/etc/reformed-agent/policy.json"))
     }
     #[cfg(windows)]
     {
-        let base = std::env::var_os("ProgramData")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"));
-        base.join("ReformedAgent").join("policy.json")
+        let base = super::windows::resolve_program_data_dir()?;
+        Ok(base.join("ReformedAgent").join("policy.json"))
     }
     #[cfg(not(any(unix, windows)))]
     {
-        PathBuf::from("/etc/reformed-agent/policy.json")
+        Err(ManagedPolicyError::UntrustedLocation(
+            "managed policy discovery is unsupported on this platform".into(),
+        ))
     }
 }
 
 /// Loads and validates the machine-level managed policy from the default OS path.
 pub fn load_managed_policy() -> Result<Option<ManagedPolicy>, ManagedPolicyError> {
-    let path = default_managed_policy_path();
+    let path = default_managed_policy_path()?;
     load_managed_policy_with(&path, &SystemPolicyFs)
 }
 

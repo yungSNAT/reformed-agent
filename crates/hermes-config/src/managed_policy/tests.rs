@@ -1,8 +1,8 @@
 use std::path::{Path, PathBuf};
 
 use hermes_core::authority::{
-    ApprovalPolicy, ExecutionAttendance, ExecutionAuthority, ExecutionOrigin, NetworkPolicy,
-    PermissionEnvelope, PermissionMode, PrincipalId, PrincipalKind, ProfileId,
+    ApprovalPolicy, AuthorityConstraint, ExecutionAttendance, ExecutionAuthority, ExecutionOrigin,
+    NetworkPolicy, PermissionEnvelope, PermissionMode, PrincipalId, PrincipalKind, ProfileId,
 };
 
 use super::*;
@@ -54,7 +54,23 @@ fn parses_valid_v1_policy_and_normalizes_fields() {
 }
 
 #[test]
-fn rejects_duplicate_keys_unknown_fields_bad_versions_and_bad_values() {
+fn rejects_non_object_json_duplicate_keys_unknown_fields_and_bad_values() {
+    // Positional JSON arrays must be rejected at root and for `limits`.
+    assert!(matches!(
+        parse_managed_policy_json(r#"[1,"Acme",null,{}]"#),
+        Err(ManagedPolicyError::InvalidJson(_))
+    ));
+    assert!(matches!(
+        parse_managed_policy_json(
+            r#"{"schema_version":1,"organization":"Acme","limits":["supervised",null,false,false]}"#
+        ),
+        Err(ManagedPolicyError::InvalidJson(_))
+    ));
+    assert!(matches!(
+        parse_managed_policy_json(r#"{"schema_version":1,"organization":"Acme","limits":null}"#),
+        Err(ManagedPolicyError::InvalidJson(_))
+    ));
+
     // Top-level and nested duplicate keys must fail closed.
     let dup_top = r#"{"schema_version":1,"organization":"A","organization":"B"}"#;
     assert!(matches!(
@@ -136,8 +152,7 @@ fn effective_policy_intersects_monotonically_and_never_widens() {
     )
     .expect("policy");
 
-    // FullAccess is narrowed down to AutoAcceptEdits and git hooks disabled.
-    let make_auth = |mode: PermissionMode| {
+    let make_auth = |env: PermissionEnvelope| {
         ExecutionAuthority::try_new_with_permissions(
             ExecutionOrigin::Cli,
             PrincipalId::opaque(PrincipalKind::Cli, "op"),
@@ -145,11 +160,11 @@ fn effective_policy_intersects_monotonically_and_never_widens() {
             ExecutionAttendance::Interactive,
             ApprovalPolicy::Strict,
             NetworkPolicy::Full,
-            PermissionEnvelope::from_mode(mode),
+            env,
         )
         .expect("authority")
     };
-    let full = make_auth(PermissionMode::FullAccess);
+    let full = make_auth(PermissionEnvelope::from_mode(PermissionMode::FullAccess));
     let narrowed = apply_managed_policy(&full, &policy);
     assert_eq!(
         narrowed.permission_envelope().effective_mode(),
@@ -160,12 +175,42 @@ fn effective_policy_intersects_monotonically_and_never_widens() {
         .allow_git_hooks_without_prompt());
 
     // Supervised stays Supervised (policy NEVER widens authority).
-    let supervised = make_auth(PermissionMode::Supervised);
+    let supervised = make_auth(PermissionEnvelope::from_mode(PermissionMode::Supervised));
     let still_supervised = apply_managed_policy(&supervised, &policy);
     assert_eq!(
         still_supervised.permission_envelope().effective_mode(),
         PermissionMode::Supervised
     );
+
+    // Independently narrowed envelope capabilities are preserved even under a permissive ceiling.
+    let custom_env =
+        PermissionEnvelope::from_mode(PermissionMode::FullAccess).narrow(&AuthorityConstraint {
+            require_git_hook_approval: true,
+            ..Default::default()
+        });
+    let custom_auth = make_auth(custom_env);
+    let permissive = parse_managed_policy_json(
+        r#"{
+            "schema_version": 1,
+            "organization": "Acme",
+            "limits": {
+                "max_permission_mode": "full_access",
+                "allowed_providers": [],
+                "allow_remote_access": true,
+                "telemetry": true
+            }
+        }"#,
+    )
+    .expect("permissive");
+    let preserved = apply_managed_policy(&custom_auth, &permissive);
+    assert!(!preserved
+        .permission_envelope()
+        .allow_git_hooks_without_prompt());
+
+    // Empty provider allowlist denies every provider; explicit true never overrides false request.
+    assert!(!is_provider_allowed(Some(&permissive), "anthropic"));
+    assert!(!remote_access_allowed(Some(&permissive), false));
+    assert!(!telemetry_allowed(Some(&permissive), false));
 
     // Policy without max_permission_mode leaves authority unchanged.
     let no_cap =
@@ -212,7 +257,6 @@ fn loader_handles_absent_oversized_non_utf8_errors_and_system_fs() {
         .unwrap_err();
     assert!(err.to_string().contains("untrusted"));
 
-    // Display coverage for every error variant.
     for e in [
         ManagedPolicyError::UnsafeFileType("sym".into()),
         ManagedPolicyError::Unreadable("io".into()),
@@ -224,72 +268,23 @@ fn loader_handles_absent_oversized_non_utf8_errors_and_system_fs() {
         assert!(!e.to_string().is_empty());
     }
 
-    // SystemPolicyFs rejects relative paths and returns Ok(None) for absent file in temp dir.
     let rel_err = SystemPolicyFs
         .verify_and_read(Path::new("relative/policy.json"), MAX_POLICY_BYTES)
         .unwrap_err();
     assert!(matches!(rel_err, ManagedPolicyError::UntrustedLocation(_)));
-    assert!(default_managed_policy_path().is_absolute());
+    assert!(default_managed_policy_path()
+        .expect("default path")
+        .is_absolute());
     let _ = load_managed_policy();
 
     let tmp = tempfile::tempdir().expect("tempdir");
-    #[cfg(windows)]
-    {
-        let absent_path = tmp.path().join("absent_policy.json");
-        assert_eq!(
-            SystemPolicyFs.verify_and_read(&absent_path, MAX_POLICY_BYTES),
-            Ok(None)
-        );
-        let services = Path::new(r"C:\Windows\System32\drivers\etc\services");
-        if services.exists() {
-            assert!(SystemPolicyFs
-                .verify_and_read(services, MAX_POLICY_BYTES)
-                .expect("read trusted Windows services")
-                .is_some());
-            assert!(matches!(
-                SystemPolicyFs.verify_and_read(services, 1),
-                Err(ManagedPolicyError::TooLarge { .. })
-            ));
-        }
-        let hosts = Path::new(r"C:\Windows\System32\drivers\etc\hosts");
-        if hosts.exists() {
-            let _ = SystemPolicyFs.verify_and_read(hosts, MAX_POLICY_BYTES);
-        }
-        // Exercise Windows error & trust-helper branches for 100% Windows coverage.
-        assert!(matches!(
-            SystemPolicyFs.verify_and_read(tmp.path(), MAX_POLICY_BYTES),
-            Err(ManagedPolicyError::Unreadable(_))
-        ));
-        assert!(matches!(
-            super::windows::require_trusted(false, "bad"),
-            Err(ManagedPolicyError::UntrustedLocation(_))
-        ));
-        assert!(matches!(
-            super::windows::check_regular_non_reparse(0, false),
-            Err(ManagedPolicyError::UnsafeFileType(_))
-        ));
-        assert!(matches!(
-            super::windows::check_owner_sid(None),
-            Err(ManagedPolicyError::UntrustedLocation(_))
-        ));
-        assert!(matches!(
-            super::windows::check_owner_sid(Some("S-1-5-32-545")),
-            Err(ManagedPolicyError::UntrustedLocation(_))
-        ));
-        assert!(matches!(
-            super::windows::check_write_ace_trust(0x4000_0000, "S-1-5-32-545"),
-            Err(ManagedPolicyError::UntrustedLocation(_))
-        ));
-        assert!(super::windows::sid_to_string(std::ptr::null_mut()).is_none());
-        let mut bogus_sid = [0u8; 8];
-        assert!(super::windows::sid_to_string(bogus_sid.as_mut_ptr().cast()).is_none());
-        assert!(matches!(
-            super::windows::verify_owner_and_dacl(std::ptr::null_mut()),
-            Err(ManagedPolicyError::Unreadable(_))
-        ));
-        let mut non_allow_ace = [1u8, 0, 4, 0];
-        assert!(super::windows::check_ace_ptr(non_allow_ace.as_mut_ptr().cast()).is_ok());
-    }
+    // Missing policy inside an untrusted user temp dir must fail closed, never Ok(None).
+    let absent_untrusted = tmp.path().join("absent_policy.json");
+    assert!(matches!(
+        SystemPolicyFs.verify_and_read(&absent_untrusted, MAX_POLICY_BYTES),
+        Err(ManagedPolicyError::UntrustedLocation(_))
+    ));
+
     // User-owned file in temp dir must be rejected as untrusted on both Unix and Windows.
     let untrusted_file = tmp.path().join("policy.json");
     std::fs::write(
@@ -297,10 +292,10 @@ fn loader_handles_absent_oversized_non_utf8_errors_and_system_fs() {
         r#"{"schema_version":1,"organization":"T"}"#,
     )
     .expect("write");
-    let res = SystemPolicyFs.verify_and_read(&untrusted_file, MAX_POLICY_BYTES);
-    assert!(res.is_err());
+    assert!(SystemPolicyFs
+        .verify_and_read(&untrusted_file, MAX_POLICY_BYTES)
+        .is_err());
 
-    // Valid policy loaded through mock seam.
     let ok_fs = MockPolicyFs {
         result: Ok(Some(
             br#"{"schema_version":1,"organization":"Ok","limits":{"telemetry":false}}"#.to_vec(),
@@ -310,69 +305,4 @@ fn loader_handles_absent_oversized_non_utf8_errors_and_system_fs() {
         .expect("ok")
         .expect("some");
     assert_eq!(loaded.organization, "Ok");
-}
-
-#[test]
-fn system_fs_unix_trust_and_schema_expecting_paths() {
-    #[cfg(unix)]
-    {
-        assert!(matches!(
-            SystemPolicyFs.verify_and_read(Path::new("/"), MAX_POLICY_BYTES),
-            Err(ManagedPolicyError::UntrustedLocation(_))
-        ));
-        assert_eq!(
-            SystemPolicyFs.verify_and_read(
-                Path::new("/etc/reformed-agent-nonexistent-test-dir/policy.json"),
-                MAX_POLICY_BYTES
-            ),
-            Ok(None)
-        );
-        assert_eq!(
-            SystemPolicyFs.verify_and_read(
-                Path::new("/etc/reformed-agent-nonexistent-policy.json"),
-                MAX_POLICY_BYTES
-            ),
-            Ok(None)
-        );
-        assert!(matches!(
-            SystemPolicyFs.verify_and_read(Path::new("/etc/../etc/policy.json"), MAX_POLICY_BYTES),
-            Err(ManagedPolicyError::UntrustedLocation(_))
-        ));
-        assert!(matches!(
-            SystemPolicyFs
-                .verify_and_read(Path::new("/etc/bad\0dir/policy.json"), MAX_POLICY_BYTES),
-            Err(ManagedPolicyError::Unreadable(_))
-        ));
-        assert!(matches!(
-            SystemPolicyFs.verify_and_read(Path::new("/etc/hosts/policy.json"), MAX_POLICY_BYTES),
-            Err(ManagedPolicyError::UnsafeFileType(_))
-        ));
-        assert!(SystemPolicyFs
-            .verify_and_read(Path::new("/etc/hosts"), MAX_POLICY_BYTES)
-            .expect("read /etc/hosts")
-            .is_some());
-        assert!(matches!(
-            SystemPolicyFs.verify_and_read(Path::new("/etc/hosts"), 1),
-            Err(ManagedPolicyError::TooLarge { .. })
-        ));
-        assert!(matches!(
-            SystemPolicyFs.verify_and_read(Path::new("/etc/ssl"), MAX_POLICY_BYTES),
-            Err(ManagedPolicyError::UnsafeFileType(_))
-        ));
-        if std::fs::symlink_metadata("/etc/mtab").is_ok_and(|m| m.file_type().is_symlink()) {
-            assert!(matches!(
-                SystemPolicyFs.verify_and_read(Path::new("/etc/mtab"), MAX_POLICY_BYTES),
-                Err(ManagedPolicyError::UnsafeFileType(_))
-            ));
-        }
-        if Path::new("/etc/shadow").exists() {
-            let _ = SystemPolicyFs.verify_and_read(Path::new("/etc/shadow"), MAX_POLICY_BYTES);
-        }
-    }
-    assert!(
-        <super::schema::NoDupJson as serde::Deserialize>::deserialize(
-            serde::de::value::BytesDeserializer::<serde::de::value::Error>::new(b"x")
-        )
-        .is_err()
-    );
 }
