@@ -546,9 +546,16 @@ async fn dashboard_auto_open_and_logs_follow_ctrl_c_subprocess() {
             let log_dir = tmp.path().join("logs");
             std::fs::create_dir_all(&log_dir).unwrap();
             std::fs::write(log_dir.join("hermes.log"), "hello\n").unwrap();
+            let ready_file = tmp.path().join("tail.ready");
+            let ready_for_signal = ready_file.clone();
+            std::env::set_var("HERMES_SDP_TAIL_READY", &ready_file);
             let pid = std::process::id() as libc::pid_t;
             tokio::spawn(async move {
-                tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                while !ready_for_signal.exists() && std::time::Instant::now() < deadline {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
                 // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
                 unsafe {
                     libc::kill(pid, libc::SIGINT);
@@ -564,7 +571,11 @@ async fn dashboard_auto_open_and_logs_follow_ctrl_c_subprocess() {
     let (_, module) = module_path!().split_once("::").unwrap();
     for (mode, bin_name, script) in [
         ("dashboard", "xdg-open", "#!/bin/sh\nexit 1\n"),
-        ("logs-ctrl-c", "tail", "#!/bin/sh\nsleep 10\n"),
+        (
+            "logs-ctrl-c",
+            "tail",
+            "#!/bin/sh\n[ -n \"$HERMES_SDP_TAIL_READY\" ] && : > \"$HERMES_SDP_TAIL_READY\"\nexec sleep 10\n",
+        ),
     ] {
         let bin_dir = tempfile::tempdir().unwrap();
         let bin = bin_dir.path().join(bin_name);
