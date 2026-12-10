@@ -127,20 +127,31 @@ pub(crate) fn run_command_bounded(
     let stdout_reader = PipeReader::spawn(child.stdout.take().expect("piped stdout"));
     let stderr_reader = PipeReader::spawn(child.stderr.take().expect("piped stderr"));
 
-    let deadline = std::time::Instant::now() + timeout;
-    let wait_res = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Ok(Some(status)),
-            Ok(None) if std::time::Instant::now() >= deadline => break Ok(None),
-            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(20)),
-            Err(err) => break Err(err),
+    struct ChildGuard<'a>(&'a mut std::process::Child, bool);
+    impl Drop for ChildGuard<'_> {
+        fn drop(&mut self) {
+            if !self.1 {
+                kill_process_tree(self.0);
+            }
         }
-    };
-    if !matches!(wait_res, Ok(Some(_))) {
-        kill_process_tree(&mut child);
     }
 
-    let timed_out_draining = matches!(wait_res, Ok(Some(_)))
+    let deadline = std::time::Instant::now() + timeout;
+    let exited = {
+        let mut guard = ChildGuard(&mut child, false);
+        loop {
+            if let Some(status) = guard.0.try_wait()? {
+                guard.1 = true;
+                break Some(status);
+            }
+            if std::time::Instant::now() >= deadline {
+                break None;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+
+    let timed_out_draining = exited.is_some()
         && !(stdout_reader.wait_until(deadline) && stderr_reader.wait_until(deadline));
     if timed_out_draining {
         kill_process_tree(&mut child);
@@ -148,7 +159,7 @@ pub(crate) fn run_command_bounded(
 
     let stdout_res = stdout_reader.finish_bounded(READER_CLEANUP_GRACE);
     let stderr_res = stderr_reader.finish_bounded(READER_CLEANUP_GRACE);
-    let status = if timed_out_draining { None } else { wait_res? };
+    let status = if timed_out_draining { None } else { exited };
     let stdout = stdout_res?;
     let stderr = stderr_res?;
 
