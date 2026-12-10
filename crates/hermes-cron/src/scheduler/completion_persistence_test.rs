@@ -349,13 +349,23 @@ async fn managed_provider_sync_lock_serializes_concurrent_finish_pause_and_resum
         let id = id.clone();
         tokio::spawn(async move { scheduler.pause_job(&id).await })
     };
-    tokio::time::timeout(StdDuration::from_secs(2), async {
-        while scheduler.get_job(&id).await.map(|j| j.status) != Some(JobStatus::Paused) {
-            sleep(StdDuration::from_millis(5)).await;
-        }
+    async fn wait_for<F, Fut>(label: &str, mut cond: F)
+    where
+        F: FnMut() -> Fut,
+        Fut: std::future::Future<Output = bool>,
+    {
+        tokio::time::timeout(StdDuration::from_secs(2), async {
+            while !cond().await {
+                sleep(StdDuration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect(label);
+    }
+    wait_for("pause_job persisted paused status", || async {
+        scheduler.get_job(&id).await.map(|j| j.status) == Some(JobStatus::Paused)
     })
-    .await
-    .expect("pause_job persisted paused status");
+    .await;
     assert!(
         !pause_task.is_finished(),
         "pause_job must wait for provider_sync_lock before cancelling"
@@ -365,16 +375,10 @@ async fn managed_provider_sync_lock_serializes_concurrent_finish_pause_and_resum
     join_with_timeout(pause_task, "join pause during finish")
         .await
         .expect("pause job");
-    tokio::time::timeout(StdDuration::from_secs(2), async {
-        loop {
-            sleep(StdDuration::from_millis(5)).await;
-            if !scheduler.running_job_ids.lock().await.contains(&id) {
-                break;
-            }
-        }
+    wait_for("managed run cleared", || async {
+        !scheduler.running_job_ids.lock().await.contains(&id)
     })
-    .await
-    .expect("managed run cleared");
+    .await;
 
     assert!(
         !provider.armed_jobs.lock().expect("armed").contains_key(&id),
