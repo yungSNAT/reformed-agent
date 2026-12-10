@@ -330,6 +330,11 @@ fn normalize_endpoint(url: Option<&str>) -> Result<Option<String>, HandoffSwitch
     if trimmed.is_empty() {
         return Ok(None);
     }
+    if trimmed.chars().any(char::is_control) {
+        return Err(HandoffSwitchError::CloudEscalationBlocked {
+            reason: "endpoint URL must not contain control characters".into(),
+        });
+    }
     let parsed =
         url::Url::parse(trimmed).map_err(|_| HandoffSwitchError::CloudEscalationBlocked {
             reason: "endpoint URL is malformed".into(),

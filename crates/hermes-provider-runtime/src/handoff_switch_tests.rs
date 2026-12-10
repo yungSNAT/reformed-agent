@@ -315,11 +315,44 @@ fn preserves_authority_endpoint_prompt_budget_and_execution_boundary() {
     );
     assert_eq!(live_sess.session_generation, 4);
     let mut switch_capped = base_session();
+    let switch_capped_before = switch_capped.clone();
     let mut capped_retries = 1u8;
     assert_eq!(
         out.apply_to_session(&mut switch_capped, Some(&mut capped_retries)),
         Err(HandoffSwitchError::ExhaustionRetryLimitReached { prior_attempts: 1 })
     );
+    assert_eq!(switch_capped, switch_capped_before);
+    assert_eq!(capped_retries, 1);
+
+    // Active tools, generation drift and spend drift fail atomically via apply_to_session with zero mutation.
+    let mut active_sess = base_session();
+    active_sess.active_tool_calls = 1;
+    let active_before = active_sess.clone();
+    assert!(matches!(
+        out.apply_to_session(&mut active_sess, None),
+        Err(HandoffSwitchError::ActiveToolExecutionInProgress {
+            active_tool_calls: 1
+        })
+    ));
+    assert_eq!(active_sess, active_before);
+
+    let mut drifted_gen = base_session();
+    drifted_gen.session_generation = 4;
+    let drifted_gen_before = drifted_gen.clone();
+    assert!(matches!(
+        out.apply_to_session(&mut drifted_gen, None),
+        Err(HandoffSwitchError::ExecutionBoundaryChanged { .. })
+    ));
+    assert_eq!(drifted_gen, drifted_gen_before);
+
+    let mut drifted_spend = base_session();
+    drifted_spend.spent_usd = 2.0;
+    let drifted_spend_before = drifted_spend.clone();
+    assert!(matches!(
+        out.apply_to_session(&mut drifted_spend, None),
+        Err(HandoffSwitchError::ExecutionBoundaryChanged { .. })
+    ));
+    assert_eq!(drifted_spend, drifted_spend_before);
 
     // Mismatched session identity, source recipient, authority or max_spend_usd all fail with zero mutation.
     let mut wrong_id = base_session();
@@ -406,6 +439,7 @@ fn preserves_authority_endpoint_prompt_budget_and_execution_boundary() {
     for bad_url in [
         "https://TenantA@proxy.example.test/v1",
         "https://@proxy.example.test/v1",
+        "https://\t/@proxy.example.test/v1",
         "https:///user@proxy.example.test/v1",
         "https:///proxy.example.test/v1",
         "https:\\\\proxy.example.test/v1",
