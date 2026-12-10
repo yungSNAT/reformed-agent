@@ -379,9 +379,9 @@ impl BoundedHttpFixture {
                 let _ = stream.set_read_timeout(timeout);
                 let _ = stream.set_write_timeout(timeout);
                 let mut buf = [0u8; 512];
-                let _ = stream.read(&mut buf);
-                let _ = stream.write_all(status_line.as_bytes());
-                served = true;
+                let read_ok = stream.read(&mut buf).is_ok_and(|n| n > 0);
+                let write_ok = stream.write_all(status_line.as_bytes()).is_ok();
+                served = read_ok && write_ok;
                 break;
             }
             let _ = done_tx.send(served);
@@ -412,19 +412,19 @@ impl BoundedHttpFixture {
 fn mem0_reachability_probe_reports_ok_and_server_errors() {
     use std::time::Duration;
 
-    for (status_line, expect_ok) in [
-        ("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n", true),
-        (
-            "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n",
-            false,
-        ),
-    ] {
-        let fixture = BoundedHttpFixture::spawn(status_line);
-        let result =
-            probe_mem0_self_hosted_reachability(&format!("http://{}", fixture.addr), "test-key");
-        assert!(fixture.finish());
-        assert_eq!(result.is_ok(), expect_ok, "{result:?}");
-    }
+    let ok_fixture = BoundedHttpFixture::spawn("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+    let ok_result =
+        probe_mem0_self_hosted_reachability(&format!("http://{}", ok_fixture.addr), "test-key");
+    assert!(ok_fixture.finish());
+    assert!(ok_result.is_ok(), "{ok_result:?}");
+
+    let err_fixture =
+        BoundedHttpFixture::spawn("HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n");
+    let err_result =
+        probe_mem0_self_hosted_reachability(&format!("http://{}", err_fixture.addr), "test-key");
+    assert!(err_fixture.finish());
+    let err_msg = err_result.expect_err("HTTP 500 should fail reachability probe");
+    assert!(err_msg.contains("500"), "{err_msg}");
 
     let idle = BoundedHttpFixture::spawn("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
     std::thread::sleep(Duration::from_millis(25));

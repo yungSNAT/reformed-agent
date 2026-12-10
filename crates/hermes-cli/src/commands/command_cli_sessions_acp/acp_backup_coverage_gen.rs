@@ -374,13 +374,28 @@ fn missing_home_prevents_external_backup_discovery() {
             &home,
         )
         .is_empty());
-        assert!(
-            resolve_external_backup_entry(&link_outside_file, &home_resolved, &mut seen).is_none()
-        );
+        assert!(resolve_external_backup_entry(
+            &link_outside_file,
+            &home_resolved,
+            &mut std::collections::HashSet::new(),
+        )
+        .is_none());
         assert!(resolve_external_backup_entry(
             &link_outside_dir.join("out.txt"),
             &home_resolved,
-            &mut seen,
+            &mut std::collections::HashSet::new(),
+        )
+        .is_none());
+        let swapped_dir = home.join("swapped-dir");
+        std::fs::create_dir_all(&swapped_dir).unwrap();
+        let enumerated = swapped_dir.join("out.txt");
+        std::fs::write(&enumerated, "inside").unwrap();
+        std::fs::remove_dir_all(&swapped_dir).unwrap();
+        symlink(&outside, &swapped_dir).unwrap();
+        assert!(resolve_external_backup_entry(
+            &enumerated,
+            &home_resolved,
+            &mut std::collections::HashSet::new(),
         )
         .is_none());
         assert!(
