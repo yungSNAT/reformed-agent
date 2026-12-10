@@ -207,9 +207,6 @@ impl FileSkillStore {
     fn find_skill_entrypoint(
         bundle: &crate::admission::VerifiedSkillBundle,
     ) -> Result<Option<&[u8]>, SkillError> {
-        if let Some(exact) = bundle.file_bytes("SKILL.md") {
-            return Ok(Some(exact));
-        }
         let mut matches = bundle
             .files()
             .iter()
@@ -1299,6 +1296,15 @@ mod tests {
         let b_ambig = crate::admission::VerifiedSkillBundle::from_files_for_test(ambig);
         assert!(matches!(
             FileSkillStore::find_skill_entrypoint(&b_ambig),
+            Err(SkillError::GuardViolation(_))
+        ));
+        let mut exact_plus_variant = std::collections::BTreeMap::new();
+        exact_plus_variant.insert("SKILL.md".to_owned(), b"exact".to_vec());
+        exact_plus_variant.insert("skill.md".to_owned(), b"lower".to_vec());
+        let b_exact_ambig =
+            crate::admission::VerifiedSkillBundle::from_files_for_test(exact_plus_variant);
+        assert!(matches!(
+            FileSkillStore::find_skill_entrypoint(&b_exact_ambig),
             Err(SkillError::GuardViolation(_))
         ));
 
