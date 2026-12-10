@@ -85,11 +85,11 @@ fn bare_repo_and_empty_or_directory_hooks_handled_safely() {
         .status()
         .unwrap();
     assert!(status.success());
-    let HookDiscoveryOutcome::Verified(found) =
-        discover_hooks(context(repo.path()), GitHookOperation::Push)
-    else {
-        panic!("expected default hooks directory");
-    };
+    let found = match discover_hooks(context(repo.path()), GitHookOperation::Push) {
+        HookDiscoveryOutcome::Verified(d) => Some(d),
+        HookDiscoveryOutcome::Ambiguous(_) => None,
+    }
+    .expect("expected default hooks directory");
     assert_eq!(found.hooks_dir, found.repo_common_dir.join("hooks"));
 
     // Corrupt .git/config causes git config core.hooksPath to fail with non-1 exit status.
@@ -157,15 +157,19 @@ fn retargeting_the_worktree_invalidates_an_unchanged_absolute_hook() {
             token,
         )
     };
-    let HookApprovalDecision::RequireApproval(request) = evaluate(None) else {
-        panic!("expected approval request");
-    };
+    let request = match evaluate(None) {
+        HookApprovalDecision::RequireApproval(req) => Some(req),
+        _ => None,
+    }
+    .expect("expected approval request");
     assert_eq!(request.worktree, Some(canonical(repo.path()).unwrap()));
     let receipt = request.approve_once();
     set("core.worktree", other.path());
-    let HookApprovalDecision::StaleApproval(changed) = evaluate(Some(receipt)) else {
-        panic!("expected stale approval after changing core.worktree");
-    };
+    let changed = match evaluate(Some(receipt)) {
+        HookApprovalDecision::StaleApproval(req) => Some(req),
+        _ => None,
+    }
+    .expect("expected stale approval after changing core.worktree");
     assert_eq!(changed.worktree, Some(canonical(other.path()).unwrap()));
 }
 
@@ -227,17 +231,20 @@ fn linked_worktrees_and_trailing_spaces_are_distinct() {
         .status()
         .unwrap()
         .success());
-    let request = |path: &Path| match evaluate_hook_approval(
-        &PermissionEnvelope::from_mode(PermissionMode::Supervised),
-        context(path),
-        7,
-        GitHookOperation::Commit,
-        vec![],
-        vec!["--amend".into(), "-C".into(), "HEAD".into()],
-        None,
-    ) {
-        HookApprovalDecision::RequireApproval(req) => req,
-        other => panic!("expected the rewrite hook, got {other:?}"),
+    let request = |path: &Path| {
+        match evaluate_hook_approval(
+            &PermissionEnvelope::from_mode(PermissionMode::Supervised),
+            context(path),
+            7,
+            GitHookOperation::Commit,
+            vec![],
+            vec!["--amend".into(), "-C".into(), "HEAD".into()],
+            None,
+        ) {
+            HookApprovalDecision::RequireApproval(req) => Some(req),
+            _ => None,
+        }
+        .expect("expected the rewrite hook")
     };
     let primary = request(repo.path());
     let linked = request(&worktree);

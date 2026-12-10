@@ -25,9 +25,9 @@ use inspect::{
 };
 
 #[cfg(test)]
-mod tests;
+mod edge_tests;
 #[cfg(test)]
-mod tests_edge;
+mod tests;
 
 /// Maximum hook file size hashed for content pinning (2 MiB).
 pub const MAX_HOOK_BYTES: u64 = 2 * 1024 * 1024;
