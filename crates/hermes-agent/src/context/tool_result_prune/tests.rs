@@ -444,4 +444,22 @@ fn the_clock_is_cold_only_after_a_known_touch_ages_past_its_ttl() {
         AUTOMATIC_CACHE_TTL,
         "the tier is a marker setting; automatic caches keep their own lifetime"
     );
+    assert!(cache_remaining_ttl("unknown-session-id", ttl).is_none());
+    assert!(!should_pre_expiry_compact(
+        "unknown-session-id",
+        ttl,
+        Duration::from_secs(30)
+    ));
+    let almost_cold = Instant::now() - Duration::from_secs(280);
+    record_cache_touch_at("almost-cold", almost_cold);
+    assert!(should_pre_expiry_compact(
+        "almost-cold",
+        ttl,
+        Duration::from_secs(30)
+    ));
+    assert!(!should_pre_expiry_compact(
+        "cold",
+        ttl,
+        Duration::from_secs(30)
+    ));
 }

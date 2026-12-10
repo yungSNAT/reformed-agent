@@ -41,15 +41,15 @@ use hermes_cli::auth::{
     QWEN_ACCESS_TOKEN_REFRESH_SKEW_SECONDS, QWEN_OAUTH_CLIENT_ID, QWEN_OAUTH_TOKEN_URL,
 };
 use hermes_cli::cli::{
-    AcpArgs, AuditArgs, AuditSubcommand, AuthArgs, BackupArgs, BillingArgs, ChatArgs, ClawArgs,
-    Cli, CliCommand, CloudflareArgs, CompletionArgs, ComputerUseArgs, ConfigArgs, CronArgs,
-    DashboardArgs, DebugArgs, DoctorArgs, DumpArgs, EliteCheckArgs, GatewayArgs, ImportAgentArgs,
-    ImportArgs, ImportHermesSessionsArgs, IncidentPackArgs, InsightsArgs, KanbanArgs, LoginArgs,
-    LogoutArgs, LogsArgs, LumioArgs, McpArgs, MemoryArgs, MigrateArgs, ModelArgs, PairingArgs,
-    PluginsArgs, PolicyArgs, PortalArgs, ProfileArgs, ResumeArgs, RotateProvenanceKeyArgs,
-    RouteAutotuneArgs, RouteHealthArgs, RouteLearningArgs, SecretsArgs, SessionsArgs, SetupArgs,
-    SkillsArgs, SystemsArgs, TeamsPipelineArgs, ToolsArgs, UninstallArgs, UpArgs, UpdateArgs,
-    VerifyProvenanceArgs, WebhookArgs, WhatsappArgs,
+    AcpArgs, AuditArgs, AuditSubcommand, AuthArgs, BackupArgs, BenchArgs, BillingArgs, ChatArgs,
+    ClawArgs, Cli, CliCommand, CloudflareArgs, CompletionArgs, ComputerUseArgs, ConfigArgs,
+    CronArgs, DashboardArgs, DebugArgs, DoctorArgs, DumpArgs, EliteCheckArgs, GatewayArgs,
+    ImportAgentArgs, ImportArgs, ImportHermesSessionsArgs, IncidentPackArgs, InsightsArgs,
+    KanbanArgs, LoginArgs, LogoutArgs, LogsArgs, LumioArgs, McpArgs, MemoryArgs, MigrateArgs,
+    ModelArgs, PairingArgs, PluginsArgs, PolicyArgs, PortalArgs, ProfileArgs, ResumeArgs,
+    RotateProvenanceKeyArgs, RouteAutotuneArgs, RouteHealthArgs, RouteLearningArgs, SecretsArgs,
+    SessionsArgs, SetupArgs, SkillsArgs, SystemsArgs, TeamsPipelineArgs, ToolsArgs, UninstallArgs,
+    UpArgs, UpdateArgs, VerifyProvenanceArgs, WebhookArgs, WhatsappArgs,
 };
 use hermes_cli::commands::render_qr_to_terminal;
 use hermes_cli::config_env::hydrate_env_from_config;

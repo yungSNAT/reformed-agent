@@ -31,6 +31,8 @@ pub enum SourceAgent {
     ClaudeCode,
     /// Codex CLI: `~/.codex`.
     Codex,
+    /// Cursor: `~/.cursor` (`mcp.json`, `rules/*.md|*.mdc` and `skills/`).
+    Cursor,
 }
 
 impl SourceAgent {
@@ -38,6 +40,7 @@ impl SourceAgent {
         match self {
             Self::ClaudeCode => ".claude",
             Self::Codex => ".codex",
+            Self::Cursor => ".cursor",
         }
     }
 
@@ -45,6 +48,7 @@ impl SourceAgent {
         match self {
             Self::ClaudeCode => "claude-code-imports",
             Self::Codex => "codex-imports",
+            Self::Cursor => "cursor-imports",
         }
     }
 }
@@ -110,6 +114,7 @@ fn import_with(request: &AgentImportRequest<'_>, save_config: SaveConfig) -> Age
         match request.agent {
             SourceAgent::ClaudeCode => import.claude_code(),
             SourceAgent::Codex => import.codex(),
+            SourceAgent::Cursor => import.cursor(),
         }
     }
     if !import.left_out.is_empty() {
@@ -193,12 +198,24 @@ impl Importer<'_> {
         let source = self.request.source;
         let config = self.toml_table("config.toml", &source.join("config.toml"));
         self.memory_entries("AGENTS.md", &source.join("AGENTS.md"));
-        self.memory_folder("memories", &source.join("memories"));
+        self.memory_folder_with_exts("memories", &source.join("memories"), &["md"]);
         let servers = match config.get("mcp_servers") {
             Some(Value::Object(servers)) => servers.clone(),
             _ => Map::new(),
         };
         self.mcp_servers(&servers);
+        self.skills(&source.join("skills"));
+    }
+
+    fn cursor(&mut self) {
+        let source = self.request.source;
+        let mcp = self.json_object("mcp.json", &source.join("mcp.json"));
+        let servers = match mcp.get("mcpServers") {
+            Some(Value::Object(servers)) => servers.clone(),
+            _ => Map::new(),
+        };
+        self.mcp_servers(&servers);
+        self.memory_folder_with_exts("rules", &source.join("rules"), &["md", "mdc"]);
         self.skills(&source.join("skills"));
     }
 
@@ -279,13 +296,17 @@ impl Importer<'_> {
     /// Every `*.md` in `folder`, in name order, as memory entries; a linked
     /// file or a folder is skipped, and anything else that is not a file is
     /// an error.
-    fn memory_folder(&mut self, item: &str, folder: &Path) {
+    fn memory_folder_with_exts(&mut self, item: &str, folder: &Path, exts: &[&str]) {
         // Every entry is opened before any is read, so one that cannot be
         // looked up fails the folder rather than dropping quietly.
         let files = SourceDir::open(folder).and_then(|dir| {
             let mut files = Vec::new();
             for name in dir.names()? {
-                if Path::new(&name).extension().is_some_and(|ext| ext == "md") {
+                if Path::new(&name)
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| exts.iter().any(|allowed| ext.eq_ignore_ascii_case(allowed)))
+                {
                     let entry = dir.entry(&name)?;
                     files.push((name, entry));
                 }
@@ -295,7 +316,7 @@ impl Importer<'_> {
         let files = match files {
             Ok(files) => files,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                self.record(Status::Skip, item, "no memories folder".to_string());
+                self.record(Status::Skip, item, format!("no {item} folder"));
                 return;
             }
             Err(err) => {
@@ -2371,3 +2392,62 @@ pub(crate) mod fifo_fixture {
 #[cfg(test)]
 #[path = "agent_import_coverage_gen.rs"]
 mod coverage_gen_agent_import;
+
+#[cfg(test)]
+mod cursor_import_tests {
+    use super::*;
+
+    #[test]
+    fn imports_cursor_mcp_rules_and_skills_without_leaking_secrets() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join(".cursor");
+        let home = tmp.path().join("home");
+        std::fs::create_dir_all(src.join("rules")).unwrap();
+        std::fs::create_dir_all(src.join("skills").join("demo")).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(
+            src.join("mcp.json"),
+            r#"{"mcpServers":{"docs":{"command":"npx","args":["-y","docs-mcp"],"env":{"API_KEY":"secret-val","MODE":"read"}}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            src.join("rules").join("style.mdc"),
+            "Prefer concise Australian English.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            src.join("skills").join("demo").join("SKILL.md"),
+            "---\nname: demo\n---\n# Demo\n",
+        )
+        .unwrap();
+
+        assert!(default_source_dir(SourceAgent::Cursor).is_some_and(|p| p.ends_with(".cursor")));
+
+        let plan = import_agent(&AgentImportRequest {
+            agent: SourceAgent::Cursor,
+            source: &src,
+            home: &home,
+            apply: false,
+        });
+        assert!(!plan.failed, "{:?}", plan.lines);
+        assert!(plan.lines.iter().any(|l| l.contains("would import")));
+        assert!(!home.join("config.yaml").exists());
+
+        let applied = import_agent(&AgentImportRequest {
+            agent: SourceAgent::Cursor,
+            source: &src,
+            home: &home,
+            apply: true,
+        });
+        assert!(!applied.failed, "{:?}", applied.lines);
+        assert!(home
+            .join("skills")
+            .join("cursor-imports")
+            .join("demo")
+            .join("SKILL.md")
+            .is_file());
+        let cfg_text = std::fs::read_to_string(home.join("config.yaml")).unwrap();
+        assert!(cfg_text.contains("docs"));
+        assert!(!cfg_text.contains("secret-val"));
+    }
+}

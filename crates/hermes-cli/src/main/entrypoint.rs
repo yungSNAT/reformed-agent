@@ -32,6 +32,7 @@ async fn run_main() {
             | CliCommand::Audit(_)
             | CliCommand::Migrate(_)
             | CliCommand::ImportAgent(_)
+            | CliCommand::Bench(_)
             | CliCommand::SloRollback(_)
             | CliCommand::SessionEval(_)
             | CliCommand::Policy(_)
@@ -211,6 +212,18 @@ async fn run_main() {
         }
         if report.failed {
             std::process::exit(1);
+        }
+        return;
+    }
+    if let CliCommand::Bench(BenchArgs { iterations, json }) = &effective_command {
+        match hermes_cli::commands::run_offline_bench(*iterations)
+            .and_then(|r| hermes_cli::commands::format_bench_report(&r, *json))
+        {
+            Ok(rendered) => println!("{rendered}"),
+            Err(err) => {
+                eprintln!("Error: {err}");
+                std::process::exit(2);
+            }
         }
         return;
     }
@@ -899,6 +912,7 @@ async fn run_main() {
         CliCommand::ImportHermesSessions(_) => unreachable!("offline import already handled"),
         CliCommand::Migrate(_) => unreachable!("migration already handled"),
         CliCommand::ImportAgent(_) => unreachable!("agent import already handled"),
+        CliCommand::Bench(_) => unreachable!("offline bench already handled"),
         CliCommand::SloRollback(_)
         | CliCommand::SessionEval(_)
         | CliCommand::Audit(_)
