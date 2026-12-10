@@ -291,19 +291,27 @@ mod windows {
 
     /// The SID string of the user this process runs as.
     pub(super) fn current_user() -> io::Result<String> {
-        // SAFETY: `GetCurrentProcess` returns a pseudo-handle that needs no closing.
-        let process = unsafe { GetCurrentProcess() };
         // TOKEN_USER (16 bytes) and its SID (at most 68 bytes), 8-byte aligned
         // for the pointer it holds.
         let mut buf = [0u64; 16];
-        user_from_process(process, &mut buf)
+        user_from_process(None, &mut buf)
     }
 
-    pub(super) fn user_from_process(process: HANDLE, buf: &mut [u64]) -> io::Result<String> {
+    pub(super) fn user_from_process(
+        process: Option<HANDLE>,
+        buf: &mut [u64],
+    ) -> io::Result<String> {
         let mut token: HANDLE = null_mut();
-        // SAFETY: `token` is a valid out pointer; `OpenProcessToken` rejects invalid handles.
+        // SAFETY: `GetCurrentProcess` is a pseudo-handle needing no closing; `token` is a valid out pointer; `OpenProcessToken` rejects invalid handles.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {
+        if unsafe {
+            OpenProcessToken(
+                process.unwrap_or_else(|| GetCurrentProcess()),
+                TOKEN_QUERY,
+                &mut token,
+            )
+        } == 0
+        {
             return Err(io::Error::last_os_error());
         }
         let mut len = 0u32;

@@ -116,19 +116,21 @@ pub(crate) fn file_identity_and_kind_from_file(
         BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_TAG_INFO,
     };
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the handle is open for the call and `info` is a valid out pointer.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return None;
+    }
     let mut tag = FILE_ATTRIBUTE_TAG_INFO::default();
-    // SAFETY: the handle is open for the calls; `info` and `tag` are valid out
-    // pointers with matching sizes.
-    let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } != 0
-        && unsafe {
-            GetFileInformationByHandleEx(
-                file.as_raw_handle(),
-                FileAttributeTagInfo,
-                (&raw mut tag).cast(),
-                std::mem::size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
-            )
-        } != 0;
-    if !ok {
+    // SAFETY: as above; the size passed is the size of `tag`.
+    if unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileAttributeTagInfo,
+            (&raw mut tag).cast(),
+            std::mem::size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
+        )
+    } == 0
+    {
         return None;
     }
     let id = FileIdentity {

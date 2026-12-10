@@ -580,11 +580,8 @@ fn windows_security_descriptor_and_acl_rollback_error_paths() {
     assert!(windows::sid_string(invalid_sid.as_mut_ptr().cast()).is_err());
 
     let mut small = [0u64; 1];
-    assert!(windows::user_from_process(std::ptr::null_mut(), &mut small).is_err());
-    // SAFETY: GetCurrentProcess returns a pseudo-handle.
-    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let cur_proc = unsafe { windows_sys::Win32::System::Threading::GetCurrentProcess() };
-    assert!(windows::user_from_process(cur_proc, &mut small).is_err());
+    assert!(windows::user_from_process(Some(std::ptr::null_mut()), &mut small).is_err());
+    assert!(windows::user_from_process(None, &mut small).is_err());
 
     let embedded_nul =
         OsString::from_wide(&[b'C' as u16, b':' as u16, b'\\' as u16, b'a' as u16, 0]);
