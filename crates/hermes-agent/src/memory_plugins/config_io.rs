@@ -7,6 +7,27 @@ use serde_json::{Map, Value};
 pub(crate) static TEST_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(test)]
+fn kill_process_tree(pid: u32) {
+    use std::process::{Command, Stdio};
+
+    #[cfg(unix)]
+    let _ = Command::new("kill")
+        .args(["-KILL", &format!("-{pid}")])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+
+    #[cfg(windows)]
+    let _ = Command::new("taskkill")
+        .args(["/F", "/T", "/PID", &pid.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+#[cfg(test)]
 pub(crate) fn run_command_bounded(
     command: &mut std::process::Command,
     timeout: std::time::Duration,
@@ -14,18 +35,34 @@ pub(crate) fn run_command_bounded(
     use std::io::Read;
     use std::process::Stdio;
     use std::sync::mpsc;
+    use std::thread::JoinHandle;
     use std::time::{Duration, Instant};
 
     const POST_EXIT_DRAIN_TIMEOUT: Duration = Duration::from_millis(200);
+    type PipeReader = (JoinHandle<std::io::Result<Vec<u8>>>, mpsc::Receiver<()>);
 
-    fn spawn_pipe_reader<R: Read + Send + 'static>(mut pipe: R) -> mpsc::Receiver<Vec<u8>> {
-        let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
+    fn spawn_pipe_reader<R: Read + Send + 'static>(mut pipe: R) -> PipeReader {
+        let (done_tx, done_rx) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
             let mut buf = Vec::new();
-            let _ = pipe.read_to_end(&mut buf);
-            let _ = tx.send(buf);
+            let res = pipe.read_to_end(&mut buf);
+            let _ = done_tx.send(());
+            res.map(|_| buf)
         });
-        rx
+        (handle, done_rx)
+    }
+
+    fn join_pipe_reader(handle: JoinHandle<std::io::Result<Vec<u8>>>) -> Vec<u8> {
+        handle
+            .join()
+            .expect("join bounded test pipe reader")
+            .unwrap_or_default()
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
     }
 
     let mut child = command
@@ -34,8 +71,11 @@ pub(crate) fn run_command_bounded(
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn bounded test child");
-    let stdout_rx = spawn_pipe_reader(child.stdout.take().expect("piped stdout"));
-    let stderr_rx = spawn_pipe_reader(child.stderr.take().expect("piped stderr"));
+    let pid = child.id();
+    let (stdout_handle, stdout_done) =
+        spawn_pipe_reader(child.stdout.take().expect("piped stdout"));
+    let (stderr_handle, stderr_done) =
+        spawn_pipe_reader(child.stderr.take().expect("piped stderr"));
 
     let deadline = Instant::now() + timeout;
     let status = loop {
@@ -43,14 +83,11 @@ pub(crate) fn run_command_bounded(
             break status;
         }
         if Instant::now() >= deadline {
+            kill_process_tree(pid);
             let _ = child.kill();
             let status = child.wait().expect("reap timed-out test child");
-            let stdout_bytes = stdout_rx
-                .recv_timeout(POST_EXIT_DRAIN_TIMEOUT)
-                .unwrap_or_default();
-            let stderr_bytes = stderr_rx
-                .recv_timeout(POST_EXIT_DRAIN_TIMEOUT)
-                .unwrap_or_default();
+            let stdout_bytes = join_pipe_reader(stdout_handle);
+            let stderr_bytes = join_pipe_reader(stderr_handle);
             let stdout = String::from_utf8_lossy(&stdout_bytes).into_owned();
             let stderr = String::from_utf8_lossy(&stderr_bytes).into_owned();
             return Err(format!(
@@ -60,14 +97,21 @@ pub(crate) fn run_command_bounded(
         std::thread::sleep(Duration::from_millis(10));
     };
 
+    let drain_deadline = Instant::now() + POST_EXIT_DRAIN_TIMEOUT;
+    let drained = stdout_done
+        .recv_timeout(drain_deadline.saturating_duration_since(Instant::now()))
+        .is_ok()
+        && stderr_done
+            .recv_timeout(drain_deadline.saturating_duration_since(Instant::now()))
+            .is_ok();
+    if !drained {
+        kill_process_tree(pid);
+    }
+
     Ok(std::process::Output {
         status,
-        stdout: stdout_rx
-            .recv_timeout(POST_EXIT_DRAIN_TIMEOUT)
-            .unwrap_or_default(),
-        stderr: stderr_rx
-            .recv_timeout(POST_EXIT_DRAIN_TIMEOUT)
-            .unwrap_or_default(),
+        stdout: join_pipe_reader(stdout_handle),
+        stderr: join_pipe_reader(stderr_handle),
     })
 }
 
@@ -293,23 +337,46 @@ mod tests {
         #[cfg(windows)]
         let mut cmd = {
             let mut c = std::process::Command::new("cmd");
-            c.args(["/C", "ping", "-n", "30", "127.0.0.1"]);
+            c.args(["/C", "echo partial-stdout & ping -n 30 127.0.0.1"]);
             c
         };
         #[cfg(not(windows))]
         let mut cmd = {
             let mut c = std::process::Command::new("sh");
-            c.args(["-c", "sleep 30"]);
+            c.args([
+                "-c",
+                "printf 'partial-stdout'; printf 'partial-stderr' >&2; sleep 30",
+            ]);
             c
         };
         let started = std::time::Instant::now();
-        let err = run_command_bounded(&mut cmd, std::time::Duration::from_millis(50))
+        let err = run_command_bounded(&mut cmd, std::time::Duration::from_millis(250))
             .expect_err("hung child should time out");
         let elapsed = started.elapsed();
         assert!(err.contains("timed out"), "{err}");
+        assert!(err.contains("partial-stdout"), "{err}");
+        #[cfg(not(windows))]
+        assert!(err.contains("partial-stderr"), "{err}");
         assert!(
             elapsed < std::time::Duration::from_secs(5),
             "bounded timeout took too long: {elapsed:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bounded_command_kills_descendant_holding_pipes_after_exit() {
+        let mut cmd = std::process::Command::new("sh");
+        cmd.args(["-c", "printf 'hello'; sleep 30 &"]);
+        let started = std::time::Instant::now();
+        let output = run_command_bounded(&mut cmd, std::time::Duration::from_secs(5))
+            .expect("child should exit and drain after killing descendant");
+        let elapsed = started.elapsed();
+        assert!(output.status.success(), "{:?}", output.status);
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "hello");
+        assert!(
+            elapsed < std::time::Duration::from_secs(5),
+            "post-exit drain took too long: {elapsed:?}"
         );
     }
 }
