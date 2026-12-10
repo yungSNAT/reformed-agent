@@ -74,6 +74,7 @@ fn hmac_sha256_prefix(key: &[u8; 32], msg: &[u8]) -> String {
 }
 
 const REDACTED_META: &str = "[REDACTED_METADATA]";
+const MAX_SCOPE_LEN: usize = 256;
 
 const ALLOWED_PROVIDERS: &[&str] = &[
     "anthropic",
@@ -113,12 +114,12 @@ fn allowlist_single(raw: &str, allowed: &[&str]) -> String {
 }
 
 fn allowlist_scopes(raw: &str) -> String {
+    if raw.len() > MAX_SCOPE_LEN {
+        return REDACTED_META.to_owned();
+    }
     let mut out = Vec::new();
     for tok in raw.split_whitespace() {
-        let Some(&canon) = ALLOWED_SCOPES
-            .iter()
-            .find(|&&s| s.eq_ignore_ascii_case(tok))
-        else {
+        let Some(&canon) = ALLOWED_SCOPES.iter().find(|&&s| s == tok) else {
             return REDACTED_META.to_owned();
         };
         out.push(canon);
@@ -259,5 +260,7 @@ mod tests {
         assert_eq!(view.token_type(), REDACTED_META);
         assert_eq!(view.scope(), Some(REDACTED_META));
         assert_eq!(allowlist_scopes("   "), REDACTED_META);
+        assert_eq!(allowlist_scopes("READ"), REDACTED_META);
+        assert_eq!(allowlist_scopes(&"read ".repeat(100)), REDACTED_META);
     }
 }
