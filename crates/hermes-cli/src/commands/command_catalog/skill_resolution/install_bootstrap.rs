@@ -3,6 +3,23 @@ async fn resolve_lock_entry_source(
     entry: &SkillHubInstalledEntry,
     taps: &[String],
 ) -> Result<RegistryInstallSource, AgentError> {
+    resolve_lock_entry_source_with_bases(
+        client,
+        entry,
+        taps,
+        GITHUB_API_BASE,
+        HERMES_SKILLS_INDEX_URL,
+    )
+    .await
+}
+
+async fn resolve_lock_entry_source_with_bases(
+    client: &reqwest::Client,
+    entry: &SkillHubInstalledEntry,
+    taps: &[String],
+    github_api_base: &str,
+    registry_index_url: &str,
+) -> Result<RegistryInstallSource, AgentError> {
     match entry.source.as_str() {
         "official" => resolve_official_skill_source(client, &entry.identifier)
             .await
@@ -26,7 +43,8 @@ async fn resolve_lock_entry_source(
         "tap" => {
             let resolved =
                 if let Some((repo, skill_dir)) = parse_repo_skill_identifier(&entry.identifier) {
-                    let branch = github_default_branch(client, &repo).await?;
+                    let branch =
+                        github_default_branch_with_base(client, github_api_base, &repo).await?;
                     ResolvedSkillSource {
                         repo,
                         branch,
@@ -56,7 +74,13 @@ async fn resolve_lock_entry_source(
             Ok(RegistryInstallSource::GitRepo(resolved))
         }
         other => {
-            match resolve_skill_via_registry_index(client, &entry.identifier, Some(other)).await {
+            match resolve_registry_index(
+                client.get(registry_index_url),
+                &entry.identifier,
+                Some(other),
+            )
+            .await
+            {
                 Ok(hit) => Ok(hit.install_source),
                 Err(_) => Err(AgentError::Config(format!(
                     "Unknown hub source '{}' for installed skill '{}'",
@@ -71,10 +95,20 @@ async fn fetch_registry_install_source(
     client: &reqwest::Client,
     source: RegistryInstallSource,
 ) -> Result<Vec<(String, Bytes)>, AgentError> {
+    fetch_registry_install_source_with_base(client, source, GITHUB_API_BASE).await
+}
+
+async fn fetch_registry_install_source_with_base(
+    client: &reqwest::Client,
+    source: RegistryInstallSource,
+    github_api_base: &str,
+) -> Result<Vec<(String, Bytes)>, AgentError> {
     match source {
         RegistryInstallSource::GitRepo(resolved) => {
             let resolved = if resolved.branch.is_empty() {
-                let branch = github_default_branch(client, &resolved.repo).await?;
+                let branch =
+                    github_default_branch_with_base(client, github_api_base, &resolved.repo)
+                        .await?;
                 ResolvedSkillSource { branch, ..resolved }
             } else {
                 resolved

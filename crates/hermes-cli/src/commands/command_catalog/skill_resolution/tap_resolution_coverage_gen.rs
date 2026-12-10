@@ -809,4 +809,26 @@ async fn tap_resolution_covers_branch_tree_zip_names_and_clawhub_retries() {
             .await
     )
     .contains("failed after retries: rate limited (429)"));
+
+    // Truncated download body triggers resp.bytes().await error mapping
+    let truncated_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let truncated_base = format!("http://{}", truncated_listener.local_addr().unwrap());
+    let server_task = tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        for response in [
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 37\r\nConnection: close\r\n\r\n{\"latestVersion\":{\"version\":\"1.0.0\"}}",
+            "HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\nabc",
+        ] {
+            let (mut stream, _) = truncated_listener.accept().await.unwrap();
+            let mut req_buf = [0u8; 1024];
+            let _ = stream.read(&mut req_buf).await;
+            let _ = stream.write_all(response.as_bytes()).await;
+            let _ = stream.shutdown().await;
+        }
+    });
+    assert!(
+        config_error(fetch_clawhub_skill_files(&client, &truncated_base, "truncated", None).await)
+            .starts_with("Invalid ClawHub download payload: ")
+    );
+    server_task.await.unwrap();
 }

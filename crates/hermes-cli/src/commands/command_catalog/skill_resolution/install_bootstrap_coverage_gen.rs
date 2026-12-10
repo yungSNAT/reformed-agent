@@ -813,20 +813,22 @@ fn install_bootstrap_remaining_branches_and_prompt_io_error() {
     }
 
     // prompt_bootstrap_yes_no_from I/O error returns default
-    struct FailBufRead;
-    impl std::io::Read for FailBufRead {
+    struct FailRead;
+    impl std::io::Read for FailRead {
         fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
             Err(std::io::Error::other("broken stdin"))
         }
     }
-    impl std::io::BufRead for FailBufRead {
-        fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
-            Err(std::io::Error::other("broken stdin"))
-        }
-        fn consume(&mut self, _amt: usize) {}
-    }
-    assert!(prompt_bootstrap_yes_no_from(&mut FailBufRead, "p", true));
-    assert!(!prompt_bootstrap_yes_no_from(&mut FailBufRead, "p", false));
+    assert!(prompt_bootstrap_yes_no_from(
+        &mut std::io::BufReader::new(FailRead),
+        "p",
+        true,
+    ));
+    assert!(!prompt_bootstrap_yes_no_from(
+        &mut std::io::BufReader::new(FailRead),
+        "p",
+        false,
+    ));
 
     // Blank script value in object + non-.sh/.py relative script executable
     let mut cmds = Vec::new();
@@ -897,4 +899,83 @@ fn install_bootstrap_remaining_branches_and_prompt_io_error() {
         },
     ))
     .is_err());
+
+    // Local wiremock covers tap repo-skill resolution, custom registry hit, and empty-branch lookup
+    let https_blocked_client = reqwest::Client::builder()
+        .proxy(reqwest::Proxy::https(&proxy_url).unwrap())
+        .build()
+        .unwrap();
+    block_on(async {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/repos/owner/repo"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"default_branch": "main"})),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/index.json"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "skills": [{
+                    "name": "demo",
+                    "identifier": "demo",
+                    "source": "custom",
+                    "repo": "owner/repo",
+                    "path": "skills/demo"
+                }]
+            })))
+            .mount(&server)
+            .await;
+
+        let index_url = format!("{}/index.json", server.uri());
+        let mut tap_entry = two_seg_github.clone();
+        tap_entry.source = "tap".to_string();
+        tap_entry.identifier = "owner/repo/skills/demo".to_string();
+        assert!(matches!(
+            resolve_lock_entry_source_with_bases(
+                &https_blocked_client,
+                &tap_entry,
+                &[],
+                &server.uri(),
+                &index_url,
+            )
+            .await
+            .unwrap(),
+            RegistryInstallSource::GitRepo(ResolvedSkillSource {
+                repo,
+                branch,
+                skill_dir,
+            }) if repo == "owner/repo" && branch == "main" && skill_dir == "skills/demo"
+        ));
+
+        let mut custom_entry = two_seg_github.clone();
+        custom_entry.source = "custom".to_string();
+        custom_entry.identifier = "demo".to_string();
+        assert!(resolve_lock_entry_source_with_bases(
+            &https_blocked_client,
+            &custom_entry,
+            &[],
+            &server.uri(),
+            &index_url,
+        )
+        .await
+        .is_ok());
+
+        assert!(fetch_registry_install_source_with_base(
+            &https_blocked_client,
+            RegistryInstallSource::GitRepo(ResolvedSkillSource {
+                repo: "owner/repo".to_string(),
+                branch: String::new(),
+                skill_dir: "skills/demo".to_string(),
+            }),
+            &server.uri(),
+        )
+        .await
+        .is_err());
+    });
 }

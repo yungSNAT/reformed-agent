@@ -975,13 +975,10 @@ mod cli_chat_skills_extra_tests {
                 Err(std::io::Error::other("broken"))
             }
         }
-        impl std::io::BufRead for FailReader {
-            fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
-                Err(std::io::Error::other("broken"))
-            }
-            fn consume(&mut self, _amt: usize) {}
-        }
-        assert!(!confirm_pristine_skill_removal_from(&mut FailReader, 1));
+        assert!(!confirm_pristine_skill_removal_from(
+            &mut std::io::BufReader::new(FailReader),
+            1,
+        ));
 
         let server = wiremock::MockServer::start().await;
         wiremock::Mock::given(wiremock::matchers::method("POST"))

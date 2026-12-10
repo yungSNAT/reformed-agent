@@ -294,11 +294,6 @@ async fn integrations_usage_and_snapshot_error_need_no_network() {
 
 #[tokio::test]
 async fn clear_queue_only_removes_recognized_json_status_files() {
-    if std::env::var_os("HERMES_TEST_HOLD_PID").is_some() {
-        let mut buf = [0u8; 1];
-        let _ = std::io::Read::read(&mut std::io::stdin(), &mut buf);
-        return;
-    }
     if run_isolated("clear_queue_only_removes_recognized_json_status_files") {
         return;
     }
@@ -323,12 +318,18 @@ async fn clear_queue_only_removes_recognized_json_status_files() {
 
     let jobs = home.join("background_jobs");
     fs::create_dir_all(&jobs).expect("create jobs directory");
-    let (_, module) = module_path!().split_once("::").unwrap();
-    let test_name = format!("{module}::clear_queue_only_removes_recognized_json_status_files");
-    let mut child = std::process::Command::new(std::env::current_exe().expect("test binary")) // nosemgrep: rust.lang.security.current-exe.current-exe
-        .args([&test_name, "--exact", "--test-threads=1"])
-        .env("HERMES_TEST_HOLD_PID", "1")
-        .stdin(std::process::Stdio::piped())
+    #[cfg(unix)]
+    let mut child = std::process::Command::new("sleep")
+        .arg("60")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn live child process");
+    #[cfg(windows)]
+    let mut child = std::process::Command::new("ping")
+        .args(["-n", "60", "127.0.0.1"])
+        .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()

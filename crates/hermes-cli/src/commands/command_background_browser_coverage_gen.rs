@@ -269,9 +269,12 @@ fn which_on_path_finds_absolute_file_and_misses_unknown() {
 #[test]
 fn get_chrome_debug_candidates_only_returns_existing_darwin_apps() {
     let found = get_chrome_debug_candidates("Darwin");
+    #[cfg(target_os = "macos")]
     assert!(found.iter().all(|c| {
         DARWIN_BROWSER_APPS.contains(&c.as_str()) && std::path::Path::new(c).is_file()
     }));
+    #[cfg(not(target_os = "macos"))]
+    assert!(found.is_empty());
 }
 
 #[test]
@@ -413,6 +416,9 @@ async fn background_mission_sessions_and_browser_launch_cover_edges() {
     );
     assert!(
         handle_browser_launch_with(&mut app, &["launch", "9229"], "Linux", |_, _| false).is_ok()
+    );
+    assert!(
+        handle_browser_launch_with(&mut app, &["launch", "9229"], "Windows", |_, _| false).is_ok()
     );
     assert!(handle_browser_command(&mut app, &["launch", "9229"])
         .await
