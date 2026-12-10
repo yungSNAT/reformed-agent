@@ -80,4 +80,28 @@ fn covers_unix_proposal_fs_error_paths() {
         ));
         fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o700)).unwrap();
     }
+
+    // Cover linkat fallback (success + AlreadyExists), rel_dir writes, verify_temp_identity
+    // mismatch, and list_subdir_names_at skipping non-directory entries.
+    let c_first = to_cstring("linkat-a.txt").unwrap();
+    write_atomic_no_replace_linkat(&root_dir, &c_first, "id-1", b"one").unwrap();
+    assert!(matches!(
+        write_atomic_no_replace_linkat(&root_dir, &c_first, "id-1", b"two"),
+        Err(ProposalError::AlreadyExists(_))
+    ));
+    write_atomic_no_replace_contained_at(&root_dir, Some("sub-no-rep"), "a.txt", "id-2", b"x")
+        .unwrap();
+    let replaced =
+        write_atomic_replace_contained_at(&root_dir, &canon, Some("sub-rep"), "b.txt", b"y")
+            .unwrap();
+    assert!(replaced.ends_with("sub-rep/b.txt"));
+    let other_file = File::open(root.join("linkat-a.txt")).unwrap();
+    let c_other = to_cstring("sym.md").unwrap();
+    assert!(matches!(
+        verify_temp_identity(&root_dir, &c_other, &other_file),
+        Err(ProposalError::UnsafeFile(_))
+    ));
+    let subdirs = list_subdir_names_at(&root_dir).unwrap();
+    assert!(subdirs.contains(&"sub-no-rep".to_owned()));
+    assert!(!subdirs.contains(&"linkat-a.txt".to_owned()));
 }

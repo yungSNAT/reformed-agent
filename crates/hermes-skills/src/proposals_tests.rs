@@ -212,7 +212,7 @@ fn crash_recovery_applying_state_prevents_replay_even_if_original_restored() {
         .stage_proposal(
             "bidi-check",
             "bidi-skill",
-            "---\nname: bidi-skill\n---\n# Hi \u{202e}evil\u{200b}\n",
+            "---\nname: bidi-skill\n---\n# Hi \u{202e}evil\u{200b}\u{2066}\n",
         )
         .unwrap();
     assert!(bidi.unified_diff.contains("\\u{202e}") && bidi.unified_diff.contains("\\u{200b}"));

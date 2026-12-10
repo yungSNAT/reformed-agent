@@ -455,6 +455,15 @@ pub(super) fn write_atomic_no_replace_at(
     if let Some(res) = try_link_anonymous_tmpfile(target_dir, &c_dest, already_exists_id, bytes) {
         return res;
     }
+    write_atomic_no_replace_linkat(target_dir, &c_dest, already_exists_id, bytes)
+}
+
+pub(super) fn write_atomic_no_replace_linkat(
+    target_dir: &File,
+    c_dest: &CString,
+    already_exists_id: &str,
+    bytes: &[u8],
+) -> Result<(), ProposalError> {
     let (c_tmp, tmp_file) = write_temp_in_dir(target_dir, bytes)?;
     verify_temp_identity(target_dir, &c_tmp, &tmp_file)?;
     // SAFETY: target_dir is an open directory fd; linkat atomically fails with EEXIST if dest exists.
