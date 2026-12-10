@@ -27,9 +27,15 @@ use hermes_core::{AgentError, LlmProvider};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub mod handoff_switch;
 pub mod key_verify;
 pub mod local_policy;
 
+pub use handoff_switch::{
+    prepare_provider_handoff, DestinationCapabilities, HandoffSwitchError, HandoffTrigger,
+    PreparedProviderHandoff, ProviderHandoffInput, SessionInvariants,
+    MAX_CONTEXT_EXHAUSTION_RETRIES,
+};
 pub use hermes_agent::local_backends::LocalBackendSpec;
 pub use hermes_agent::provider_profiles::{
     normalize_runtime_provider_name, provider_api_key_from_env, provider_base_url_from_env,
