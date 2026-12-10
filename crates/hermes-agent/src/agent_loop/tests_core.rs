@@ -2447,6 +2447,9 @@ fn prompt_profile_minimal_preserves_policy_under_1k_tokens() {
 include!("tests/coding_route_learning.rs");
 include!("tests/session_end_flush.rs");
 include!("tests/coverage_agent_loop.rs");
+include!("tests/coverage_agent_loop_part2.rs");
+include!("tests/coverage_agent_loop_part3.rs");
+include!("tests/coverage_agent_loop_part4.rs");
 
 #[cfg(test)]
 #[path = "tests_core_coverage_gen.rs"]
