@@ -1165,6 +1165,32 @@
     }
 
     #[test]
+    fn test_merge_usage_saturates_on_overflow() {
+        let a = UsageStats {
+            prompt_tokens: u64::MAX - 5,
+            completion_tokens: u64::MAX - 1,
+            total_tokens: u64::MAX,
+            estimated_cost: Some(1.0),
+            cache_read_tokens: u64::MAX - 2,
+            cache_write_tokens: u64::MAX - 3,
+        };
+        let b = UsageStats {
+            prompt_tokens: 10,
+            completion_tokens: 5,
+            total_tokens: 15,
+            estimated_cost: Some(0.5),
+            cache_read_tokens: 10,
+            cache_write_tokens: 10,
+        };
+        let merged = merge_usage(Some(a), &b);
+        assert_eq!(merged.prompt_tokens, u64::MAX);
+        assert_eq!(merged.completion_tokens, u64::MAX);
+        assert_eq!(merged.total_tokens, u64::MAX);
+        assert_eq!(merged.cache_read_tokens, u64::MAX);
+        assert_eq!(merged.cache_write_tokens, u64::MAX);
+    }
+
+    #[test]
     fn test_estimate_usage_cost_prefers_reported_estimate() {
         let cfg = AgentConfig::default();
         let u = UsageStats {

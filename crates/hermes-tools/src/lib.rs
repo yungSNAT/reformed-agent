@@ -16,6 +16,7 @@ pub mod circuit_breaker;
 pub mod dispatch;
 mod file_state;
 pub mod gateway_approval;
+pub mod git_checkpoint;
 pub mod hashline;
 pub mod mcp_gateway;
 pub mod register_builtins;
