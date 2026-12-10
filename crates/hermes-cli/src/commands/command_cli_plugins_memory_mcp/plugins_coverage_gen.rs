@@ -675,3 +675,32 @@ fn git_checkout_ref_checks_out_the_fetched_commit_with_real_git() {
         .unwrap_err();
     assert!(error.starts_with("git fetch origin nosuchref"), "{error}");
 }
+
+#[test]
+fn stage_and_place_plugin_report_io_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing_plugins_dir = dir.path().join("missing-parent").join("plugins");
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let stage_res = rt.block_on(stage_plugin(
+        &missing_plugins_dir,
+        "https://example.invalid/org/repo.git",
+        None,
+    ));
+    assert!(matches!(
+        stage_res,
+        Err(AgentError::Io(ref msg)) if msg.contains("Failed to create a folder in")
+    ));
+
+    let staged = StagedPlugin {
+        folder: tempfile::tempdir().unwrap(),
+        dir: dir.path().join("missing-staged-plugin"),
+    };
+    let place_res = place_plugin(&staged, &dir.path().join("target"));
+    assert!(matches!(
+        place_res,
+        Err(AgentError::Io(ref msg)) if msg.contains("Failed to move the plugin into")
+    ));
+}

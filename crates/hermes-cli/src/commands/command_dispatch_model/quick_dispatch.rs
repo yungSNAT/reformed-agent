@@ -658,9 +658,13 @@ mod quick_dispatch_extra_cov_tests {
         std::env::remove_var("EDITOR");
         assert_eq!(prompt_editor_command(), "nano");
 
-        // Empty shlex parts when VISUAL is quoted empty string.
+        // Empty shlex parts when VISUAL is a shell comment.
+        std::env::set_var("VISUAL", "#");
+        assert!(matches!(compose_prompt_in_editor(""), Err(AgentError::Config(_))));
+
+        // Unlaunchable editor when VISUAL is a quoted empty string.
         std::env::set_var("VISUAL", "''");
-        assert!(compose_prompt_in_editor("").is_err());
+        assert!(matches!(compose_prompt_in_editor(""), Err(AgentError::Io(_))));
 
         // Write draft failure when TMPDIR does not exist.
         std::env::set_var("VISUAL", "true");

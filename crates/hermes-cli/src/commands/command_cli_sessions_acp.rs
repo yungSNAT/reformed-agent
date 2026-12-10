@@ -1450,6 +1450,10 @@ pub async fn handle_cli_whatsapp(action: Option<String>) -> Result<(), hermes_co
 
 /// Interactive setup: collect credentials, persist to config.yaml, verify.
 async fn whatsapp_setup() -> Result<(), hermes_core::AgentError> {
+    whatsapp_setup_with_base("https://graph.facebook.com/v21.0").await
+}
+
+async fn whatsapp_setup_with_base(api_base: &str) -> Result<(), hermes_core::AgentError> {
     use std::io::{self, BufRead, Write};
 
     println!("WhatsApp Cloud API Setup");
@@ -1509,10 +1513,7 @@ async fn whatsapp_setup() -> Result<(), hermes_core::AgentError> {
     }
 
     println!("\nVerifying token against WhatsApp Cloud API...");
-    let url = format!(
-        "https://graph.facebook.com/v21.0/{}/messages",
-        urlencoding::encode(&phone_number_id)
-    );
+    let url = format!("{api_base}/{}/messages", urlencoding::encode(&phone_number_id));
     let client = reqwest::Client::new();
     match client
         .get(&url)

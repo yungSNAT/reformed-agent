@@ -289,6 +289,16 @@ fn whatsapp_offline_paths_and_qr_block_art() {
     ] {
         assert_output(&run_scenario("whatsapp-setup", input), &[message]);
     }
+    assert_output(
+        &run_scenario(
+            "whatsapp-setup-ok",
+            "fixture-phone\nfixture-business\nfixture-token\n",
+        ),
+        &[
+            "API reachable (HTTP 200 OK).",
+            "WhatsApp configuration saved to",
+        ],
+    );
 }
 
 async fn whatsapp_status_and_art(home: &Path) {
@@ -621,6 +631,19 @@ async fn isolated_worker() {
         "whatsapp-setup" => {
             handle_cli_whatsapp(Some("setup".into())).await.unwrap();
             assert!(!home.join("config.yaml").exists());
+        }
+        "whatsapp-setup-ok" => {
+            use wiremock::matchers::{method, path};
+            use wiremock::{Mock, MockServer, ResponseTemplate};
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/fixture-phone/messages"))
+                .respond_with(ResponseTemplate::new(200))
+                .expect(1)
+                .mount(&server)
+                .await;
+            whatsapp_setup_with_base(&server.uri()).await.unwrap();
+            assert!(home.join("config.yaml").exists());
         }
         "pairing" => pairing(&home).await,
         "pairing-lifecycle" => pairing_lifecycle(&home).await,

@@ -447,11 +447,8 @@ fn setup_mem0_provider(options: &MemorySetupCliOptions) -> Result<MemorySetupRes
     let agent_id =
         prompt_memory_setup_value("Mem0 agent_id", Some(&agent_id_default), options.yes)?;
     let base_url = if mode.uses_host() {
-        prompt_memory_setup_value(
-            "Mem0 self-hosted host",
-            Some(&base_url_default),
-            options.yes,
-        )?
+        let prompt = "Mem0 self-hosted host";
+        prompt_memory_setup_value(prompt, Some(&base_url_default), options.yes)?
     } else {
         prompt_memory_setup_value("Mem0 base_url", Some(MEM0_CLOUD_BASE_URL), options.yes)?
     };
