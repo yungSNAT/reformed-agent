@@ -914,20 +914,27 @@ fn run_is_live(jobs_dir: &Path, run: &str) -> bool {
 }
 
 fn task_json(board: &KanbanBoard, task: &KanbanTask) -> Value {
-    let mut value = serde_json::to_value(task).expect("KanbanTask serializes to JSON");
-    let map = value
-        .as_object_mut()
-        .expect("KanbanTask serializes to object");
-    map.insert("board".to_string(), json!(board.id));
-    let open: Vec<Value> = unsatisfied_parents(board, task)
-        .into_iter()
-        .map(|(id, lane)| json!({"id": id, "status": lane.as_str()}))
-        .collect();
-    map.insert("unsatisfied_parents".to_string(), json!(open));
-    map.insert(
-        "worker_context".to_string(),
-        json!(build_worker_context(task)),
-    );
+    enrich_task_json(serde_json::to_value(task), board, task)
+}
+
+fn enrich_task_json(
+    serialized: serde_json::Result<Value>,
+    board: &KanbanBoard,
+    task: &KanbanTask,
+) -> Value {
+    let mut value = serialized.unwrap_or(Value::Null);
+    if let Some(map) = value.as_object_mut() {
+        map.insert("board".to_string(), json!(board.id));
+        let open: Vec<Value> = unsatisfied_parents(board, task)
+            .into_iter()
+            .map(|(id, lane)| json!({"id": id, "status": lane.as_str()}))
+            .collect();
+        map.insert("unsatisfied_parents".to_string(), json!(open));
+        map.insert(
+            "worker_context".to_string(),
+            json!(build_worker_context(task)),
+        );
+    }
     value
 }
 

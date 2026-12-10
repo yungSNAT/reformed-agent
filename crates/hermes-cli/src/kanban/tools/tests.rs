@@ -1717,18 +1717,42 @@ fn tools_cover_null_args_empty_binding_store_error_and_checkpoint() {
     let err = call(&fx, None, None, Tool::List, json!({})).unwrap_err();
     assert!(err.contains("corrupt"), "{err}");
 
+    let store = KanbanStore::default();
+    let board = &store.boards[0];
+    let mut dummy_board = board.clone();
+    let dummy_task = crate::kanban::add_task(
+        &mut dummy_board,
+        crate::kanban::NewKanbanTaskInput {
+            title: "ser err".to_string(),
+            lane: KanbanLane::Triage,
+            priority: 3,
+            assignee: None,
+            tenant: None,
+            description: None,
+            depends_on: vec![],
+            goal_mode: false,
+            goal_max_turns: None,
+        },
+    );
+    let ser_err: serde_json::Error = serde::ser::Error::custom("forced serialize error");
+    assert_eq!(
+        enrich_task_json(Err(ser_err), &dummy_board, &dummy_task),
+        Value::Null
+    );
+
     let (_, module) = module_path!().split_once("::").unwrap();
     let test = format!("{module}::tools_cover_null_args_empty_binding_store_error_and_checkpoint");
-    let out = std::process::Command::new(std::env::current_exe().unwrap()) // nosemgrep: rust.lang.security.current-exe.current-exe
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", &test])
         .env(CHILD, "1")
         .env("HERMES_KANBAN_CONTEXTLATTICE_SYNC", "0")
         .output()
         .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        out.status.success(),
-        "child failed: stdout={} stderr={}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr),
+        out.status.success() && stdout.contains("1 passed; 0 failed"),
+        "child failed ({}): stdout={stdout} stderr={stderr}",
+        out.status,
     );
 }

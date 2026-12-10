@@ -88,12 +88,33 @@ impl App {
             &self.stream_handle_shared,
             format!("contextlattice preflight ping {} (topic={})", base, topic),
         );
-        match reqwest::Client::new()
-            .get(&url)
-            .timeout(Duration::from_secs(Self::contextlattice_ping_timeout_secs()))
-            .send()
-            .await
-        {
+        self.emit_contextlattice_connectivity_status_with_client(
+            &base,
+            &url,
+            reqwest::Client::builder()
+                .timeout(Duration::from_secs(Self::contextlattice_ping_timeout_secs()))
+                .build(),
+        )
+        .await;
+    }
+
+    async fn emit_contextlattice_connectivity_status_with_client(
+        &self,
+        base: &str,
+        url: &str,
+        client_result: Result<reqwest::Client, reqwest::Error>,
+    ) {
+        let client = match client_result {
+            Ok(c) => c,
+            Err(err) => {
+                Self::emit_lifecycle_event(
+                    &self.stream_handle_shared,
+                    format!("contextlattice client init failed: {}", err),
+                );
+                return;
+            }
+        };
+        match client.get(url).send().await {
             Ok(resp) => {
                 let status_code = resp.status();
                 if status_code.is_success() {

@@ -281,5 +281,11 @@ async fn token_store_errors_return_empty_and_false_disconnect() {
         .env("HERMES_HOME", &home)
         .output()
         .unwrap();
-    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success() && stdout.contains("1 passed; 0 failed"),
+        "isolated test {test} failed ({}):\n{stdout}\n{stderr}",
+        out.status
+    );
 }

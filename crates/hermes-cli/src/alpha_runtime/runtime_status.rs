@@ -236,24 +236,35 @@ pub fn refresh_loop_runtime_state(
     Ok(state)
 }
 
+async fn probe_contextlattice_health(
+    base_url: &str,
+    client_result: Result<reqwest::Client, reqwest::Error>,
+) -> String {
+    match client_result {
+        Ok(client) => match client.get(format!("{base_url}/health")).send().await {
+            Ok(resp) if resp.status().is_success() => {
+                format!("contextlattice: healthy ({base_url})")
+            }
+            Ok(resp) => format!("contextlattice: unhealthy (status {})", resp.status()),
+            Err(err) => format!("contextlattice: unreachable ({})", err),
+        },
+        Err(err) => format!("contextlattice: client_error ({})", err),
+    }
+}
+
 pub async fn contextlattice_status() -> ContextLatticeStatus {
     let base_url = std::env::var("CONTEXTLATTICE_ORCHESTRATOR_URL")
         .or_else(|_| std::env::var("MEMMCP_ORCHESTRATOR_URL"))
         .unwrap_or_else(|_| "http://127.0.0.1:8075".to_string())
         .trim_end_matches('/')
         .to_string();
-    let health_line = match reqwest::Client::new()
-        .get(format!("{base_url}/health"))
-        .timeout(std::time::Duration::from_secs(2))
-        .send()
-        .await
-    {
-        Ok(resp) if resp.status().is_success() => {
-            format!("contextlattice: healthy ({base_url})")
-        }
-        Ok(resp) => format!("contextlattice: unhealthy (status {})", resp.status()),
-        Err(err) => format!("contextlattice: unreachable ({})", err),
-    };
+    let health_line = probe_contextlattice_health(
+        &base_url,
+        reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(2))
+            .build(),
+    )
+    .await;
 
     let preflight_line = format!(
         "contextlattice preflight: Rust-native memory write endpoint {base_url}/memory/write"

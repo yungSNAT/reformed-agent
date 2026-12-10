@@ -214,9 +214,17 @@ fn tui_theme_borrows_the_stored_theme() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn abort_and_join_task_empties_the_slot_and_waits_for_cancellation() {
-    let handle = tokio::spawn(std::future::pending::<()>());
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let mut started_tx = Some(started_tx);
+    let handle = tokio::spawn(std::future::poll_fn(move |_| {
+        if let Some(tx) = started_tx.take() {
+            tx.send(()).expect("test should receive readiness");
+        }
+        std::task::Poll::<()>::Pending
+    }));
     let completion = handle.abort_handle();
     let mut task = Some(handle);
+    started_rx.await.expect("background task should start");
 
     tokio::time::timeout(
         std::time::Duration::from_millis(100),

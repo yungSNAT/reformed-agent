@@ -175,7 +175,7 @@ impl App {
                 ))
             })?;
         }
-        let raw = serde_json::to_string_pretty(store).expect("composer drafts are serializable");
+        let raw = serialize_composer_drafts(store)?;
         hermes_config::atomic_write_bytes(&path, raw.as_bytes()).map_err(|err| {
             AgentError::Io(format!(
                 "Failed to write composer drafts {}: {}",
@@ -253,6 +253,11 @@ impl App {
         self.pet_settings = normalized;
         Ok(())
     }
+}
+
+fn serialize_composer_drafts(store: &impl serde::Serialize) -> Result<String, AgentError> {
+    serde_json::to_string_pretty(store)
+        .map_err(|err| AgentError::Config(format!("Failed to serialize composer drafts: {err}")))
 }
 
 fn combine_moa_oneshot_results(

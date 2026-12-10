@@ -416,6 +416,14 @@ fn format_mission_board_renders_objective_and_oauth_rows() {
 }
 
 #[tokio::test]
+async fn probe_contextlattice_health_reports_client_init_error() {
+    let err_client = reqwest::Client::builder().user_agent("\n").build();
+    assert!(err_client.is_err());
+    let line = probe_contextlattice_health("http://127.0.0.1:8075", err_client).await;
+    assert!(line.starts_with("contextlattice: client_error ("), "{line}");
+}
+
+#[tokio::test]
 async fn contextlattice_status_reports_unhealthy_http_response() {
     const CHILD_URL: &str = "HERMES_CLI_RUNTIME_STATUS_UNHEALTHY_CHILD";
     if std::env::var_os(CHILD_URL).is_some() {
@@ -425,32 +433,57 @@ async fn contextlattice_status_reports_unhealthy_http_response() {
     }
 
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
     let addr = listener.local_addr().unwrap();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let server_stop = std::sync::Arc::clone(&stop);
     let server = std::thread::spawn(move || {
         use std::io::{Read, Write};
-        if let Ok((mut stream, _)) = listener.accept() {
-            let mut buf = [0u8; 512];
-            let _ = stream.read(&mut buf);
-            let _ =
-                stream.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !server_stop.load(std::sync::atomic::Ordering::Acquire)
+            && std::time::Instant::now() < deadline
+        {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let _ = stream.set_nonblocking(false);
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(2)));
+                let mut buf = [0u8; 512];
+                let _ = stream.read(&mut buf);
+                let _ = stream
+                    .write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n");
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
         }
     });
 
     let (_, module) = module_path!().split_once("::").unwrap();
     let full_name = format!("{module}::contextlattice_status_reports_unhealthy_http_response");
-    let output = Command::new(std::env::current_exe().unwrap()) // nosemgrep: rust.lang.security.current-exe.current-exe
+    let mut child = Command::new(std::env::current_exe().unwrap())
         .arg("--exact")
         .arg(&full_name)
         .env(CHILD_URL, "1")
         .env("CONTEXTLATTICE_ORCHESTRATOR_URL", format!("http://{addr}"))
-        .output()
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
         .unwrap();
+    let mut child_status = None;
+    let child_deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while child_status.is_none() && std::time::Instant::now() < child_deadline {
+        child_status = child.try_wait().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let timed_out = child_status.is_none();
+    let _ = child.kill();
+    stop.store(true, std::sync::atomic::Ordering::Release);
     let _ = server.join();
+    let output = child.wait_with_output().unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     let status = output.status;
     assert!(
-        status.success() && stdout.contains("1 passed; 0 failed"),
-        "{full_name} failed ({status})\n{stdout}\n{stderr}"
+        !timed_out && status.success() && stdout.contains("1 passed; 0 failed"),
+        "{full_name} failed (timed_out={timed_out}, status={status})\n{stdout}\n{stderr}"
     );
 }

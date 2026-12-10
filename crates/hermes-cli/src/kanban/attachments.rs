@@ -331,6 +331,12 @@ mod tests {
             .env(super::KANBAN_ATTACHMENTS_ENV, "~/custom-att")
             .output()
             .unwrap();
-        assert!(out.status.success());
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success() && stdout.contains("1 passed; 0 failed"),
+            "isolated test {test} failed ({}):\n{stdout}\n{stderr}",
+            out.status
+        );
     }
 }

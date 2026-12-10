@@ -379,7 +379,13 @@ fn gemini_env_whitespace_and_browser_open_success() {
         .env_remove("NO_BROWSER")
         .output()
         .unwrap();
-    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success() && stdout.contains("1 passed; 0 failed"),
+        "isolated test {test} failed ({}):\n{stdout}\n{stderr}",
+        out.status
+    );
 }
 
 include!("gemini_part2_coverage_gen.rs");

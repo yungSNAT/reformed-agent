@@ -285,6 +285,26 @@ async fn catalog_cache_and_nous_fallback_cover_edge_branches() {
     set_env("HERMES_HOME", blocked_home.to_str().unwrap());
     assert!(ensure_provenance_key().is_none());
     persist_provider_catalog_cache("openai", &["m1".to_string()]);
+    struct FailingCacheSerialize;
+    impl serde::Serialize for FailingCacheSerialize {
+        fn serialize<S: serde::Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
+            Err(serde::ser::Error::custom("forced serialize error"))
+        }
+    }
+    let tmp_cache = sandbox.path().join("ser_fail.json");
+    let tmp_sig = sandbox.path().join("ser_fail.sig.json");
+    assert!(!persist_catalog_cache_record(
+        &tmp_cache,
+        &tmp_sig,
+        &FailingCacheSerialize,
+        sign_cache_payload,
+    ));
+    assert!(!persist_catalog_cache_record(
+        &tmp_cache,
+        &tmp_sig,
+        &0u8,
+        |_| Some(FailingCacheSerialize),
+    ));
 
     // Valid HERMES_HOME with invalid provenance.key on disk falls back to generating a new key.
     let home = sandbox.path().join("home");

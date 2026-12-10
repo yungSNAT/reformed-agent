@@ -174,7 +174,13 @@ async fn specify_kanban_and_promote_cover_remaining_branches() {
         .env("HERMES_HOME", sandbox.path().join(".hermes"))
         .output()
         .unwrap();
-    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success() && stdout.contains("1 passed; 0 failed"),
+        "isolated test {test} failed ({}):\n{stdout}\n{stderr}",
+        out.status
+    );
 
     // 2. promote returns Ok(false) for missing board and missing task.
     let dir = tempfile::tempdir().unwrap();
@@ -235,30 +241,47 @@ async fn specify_kanban_and_promote_cover_remaining_branches() {
 
     // 4. specify_board reports "task changed during specification" when store mutates mid-call.
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
     let addr = listener.local_addr().unwrap();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let server_stop = std::sync::Arc::clone(&stop);
     let mutate_path = path.clone();
     let server = std::thread::spawn(move || {
         use std::io::{Read, Write};
-        let (mut stream, _) = listener.accept().unwrap();
-        let mut buf = [0u8; 2048];
-        let _ = stream.read(&mut buf);
-        let lock = KanbanStoreLock::open(mutate_path).unwrap();
-        let mut s = lock.load().unwrap();
-        s.boards[0].tasks[0].title = "mutated mid-flight".to_string();
-        lock.save(&s).unwrap();
-        let body =
-            r#"{"choices":[{"message":{"content":"{\"title\":\"Spec\",\"body\":\"Body\"}"}}]}"#;
-        let resp = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-            body.len()
-        );
-        stream.write_all(resp.as_bytes()).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !server_stop.load(std::sync::atomic::Ordering::Acquire)
+            && std::time::Instant::now() < deadline
+        {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let _ = stream.set_nonblocking(false);
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(2)));
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf);
+                let lock = KanbanStoreLock::open(mutate_path).unwrap();
+                let mut s = lock.load().unwrap();
+                s.boards[0].tasks[0].title = "mutated mid-flight".to_string();
+                lock.save(&s).unwrap();
+                let body = r#"{"choices":[{"message":{"content":"{\"title\":\"Spec\",\"body\":\"Body\"}"}}]}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     });
     let race_client = specifier_client(&settings(&format!("http://{addr}/v1"), "sk-test")).unwrap();
-    let race_out = specify_board(path, Selection::Task(task.id), &race_client, None)
-        .await
-        .unwrap();
+    let race_result = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        specify_board(path, Selection::Task(task.id), &race_client, None),
+    )
+    .await;
+    stop.store(true, std::sync::atomic::Ordering::Release);
     let _ = server.join();
+    let race_out = race_result.expect("specify_board timed out").unwrap();
     assert!(
         race_out.contains("task changed during specification"),
         "{race_out}"

@@ -468,3 +468,19 @@ fn quorum_artifact_update_reports_write_failure_for_sealed_file() {
         original
     );
 }
+
+#[test]
+fn quorum_artifact_serialize_helper_maps_serialization_error() {
+    struct FailingSerialize;
+    impl serde::Serialize for FailingSerialize {
+        fn serialize<S: serde::Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
+            Err(serde::ser::Error::custom("forced serialize error"))
+        }
+    }
+    let path = Path::new("artifact.json");
+    let err = App::serialize_quorum_artifact_payload(path, &FailingSerialize).unwrap_err();
+    assert!(
+        matches!(&err, AgentError::Config(detail) if detail.contains("Failed to serialize quorum synthesis artifact artifact.json:")),
+        "{err:?}"
+    );
+}

@@ -2505,6 +2505,17 @@ async fn test_app_impl_edge_branches_across_quorum_objective_snapshots_and_ui() 
         "m"
     )
     .is_err());
+    struct FailingDraftSerialize;
+    impl serde::Serialize for FailingDraftSerialize {
+        fn serialize<S: serde::Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
+            Err(serde::ser::Error::custom("forced serialize error"))
+        }
+    }
+    let draft_ser_err = serialize_composer_drafts(&FailingDraftSerialize).unwrap_err();
+    assert!(
+        matches!(&draft_ser_err, AgentError::Config(detail) if detail.contains("Failed to serialize composer drafts:")),
+        "{draft_ser_err:?}"
+    );
 
     // session_snapshots.rs: 6, 15, 22, 25, 42-47, 59, 65.
     let bad_json = tmp.path().join("bad.json");
@@ -2566,7 +2577,8 @@ async fn test_app_interaction_remediation_quorum_and_lock_edge_branches() {
     )));
     let (msg, ok) =
         app.apply_nous_refresh_outcome(Err(AgentError::AuthFailed("busy".into())), "ok", "failed");
-    assert!(!ok && msg.as_deref() == Some("failed: Authentication failed: busy") || !ok);
+    assert!(!ok);
+    assert_eq!(msg.as_deref(), Some("failed: Authentication failed: busy"));
     assert!(App::format_remediation_notice("a:b", "a:c", &[]).contains("(none)"));
 
     // quorum_fanout.rs: 223, 234, 296, 338-351.
