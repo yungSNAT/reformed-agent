@@ -185,8 +185,9 @@ impl SignalAdapter {
             })?
         };
         if waited >= signal_rate_limit::SIGNAL_BATCH_PACING_NOTICE_THRESHOLD {
+            let waited_fmt = signal_rate_limit::format_wait(waited);
             debug!(
-                waited = %signal_rate_limit::format_wait(waited),
+                waited = %waited_fmt,
                 "Signal attachment send paced by scheduler"
             );
         }
