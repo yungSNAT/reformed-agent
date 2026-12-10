@@ -67,6 +67,8 @@ fn trusted_osc_formatting_enforces_metadata_bounds_and_rejects_secrets_and_paths
     }
     for path in [
         "/etc/passwd",
+        "(/etc/passwd)",
+        "docs/private.txt",
         "D:/secret/file",
         r"C:\Users\me",
         "../rel",
@@ -102,6 +104,19 @@ fn untrusted_osc_stripping_handles_seven_bit_c1_nested_and_unterminated() {
     let res = strip_untrusted_osc_sequences(spliced);
     assert_eq!(res, "prepost");
     assert_eq!(strip_untrusted_osc_sequences(&res), "prepost");
+
+    // Deeply nested adversarial splice hits bounded linear-time fail-closed fallback.
+    let mut nested_splice = String::new();
+    for _ in 0..16 {
+        nested_splice.push_str("\x1b]");
+    }
+    nested_splice.push_str("\x1b]7501;a\x07");
+    for _ in 0..16 {
+        nested_splice.push_str("7501;b\x07");
+    }
+    let adv_res = strip_untrusted_osc_sequences(&nested_splice);
+    assert!(!adv_res.contains("\x1b]7501;"));
+    assert!(!adv_res.contains('\x1b'));
 }
 
 #[test]

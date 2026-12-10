@@ -131,20 +131,13 @@ fn contains_secret_material(s: &str) -> bool {
 fn contains_local_path(s: &str) -> bool {
     let bytes = s.as_bytes();
     let has_drive = bytes
-        .windows(3)
-        .any(|w| w[0].is_ascii_alphabetic() && w[1] == b':' && (w[2] == b'\\' || w[2] == b'/'));
-    has_drive
-        || s.contains("..")
-        || s.contains('\\')
-        || s.starts_with('/')
-        || s.contains(" /")
-        || s.starts_with("./")
-        || s.contains(" ./")
+        .windows(2)
+        .any(|w| w[0].is_ascii_alphabetic() && w[1] == b':');
+    has_drive || s.contains("..") || s.contains('\\') || s.contains('/')
 }
 
 fn is_allowed_metadata_char(c: char) -> bool {
-    c.is_ascii_alphanumeric()
-        || matches!(c, ' ' | '_' | '-' | '.' | ':' | ',' | '/' | '(' | ')' | '%')
+    c.is_ascii_alphanumeric() || matches!(c, ' ' | '_' | '-' | '.' | ':' | ',' | '(' | ')' | '%')
 }
 
 fn validate_osc_text(text: &str) -> Result<&str, OscError> {
@@ -236,19 +229,25 @@ fn strip_osc_once(raw: &str) -> String {
     out
 }
 
+const MAX_OSC_STRIP_PASSES: usize = 8;
+
 /// Strips untrusted OSC 7501/7577 sequences (7-bit `ESC ]` and C1 `U+009D` introducers;
 /// BEL, 7-bit ST `ESC \`, C1 ST `U+009C`, or unterminated trailing sequences) in a
-/// fixpoint loop so removing nested sequences cannot splice surrounding text into a new OSC.
+/// bounded linear-time loop. Adversarial deeply nested payloads that still reconstruct
+/// sequences after `MAX_OSC_STRIP_PASSES` fail closed by removing all ESC and C1 controls.
 #[must_use]
 pub fn strip_untrusted_osc_sequences(raw: &str) -> String {
     let mut cur = strip_osc_once(raw);
-    loop {
+    for _ in 0..MAX_OSC_STRIP_PASSES {
         let next = strip_osc_once(&cur);
         if next == cur {
             return cur;
         }
         cur = next;
     }
+    cur.chars()
+        .filter(|&c| c != '\x1b' && !('\u{0080}'..='\u{009f}').contains(&c))
+        .collect()
 }
 
 /// Cron presentation and session-continuity options (`--no-wrap-response`, `cron_fresh_thread_per_run`).
