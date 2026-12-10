@@ -62,3 +62,20 @@ impl Tickets {
         matches!(issued.remove(ticket), Some((p, at)) if p == purpose && at.elapsed() < TICKET_TTL)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mint_refuses_past_the_outstanding_cap() {
+        let tickets = Tickets::default();
+        for _ in 0..MAX_OUTSTANDING {
+            assert!(tickets.mint(Purpose::Interactive).is_ok());
+        }
+        assert_eq!(
+            tickets.mint(Purpose::Interactive),
+            Err("too many outstanding tickets")
+        );
+    }
+}

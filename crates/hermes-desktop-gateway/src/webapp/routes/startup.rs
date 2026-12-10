@@ -223,6 +223,7 @@ pub(crate) fn write_preferences(
         .generation
         .filter(|g| !g.is_empty())
         .unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string()[..16].to_owned());
+    super::store::seam("before_write");
     if !lock.held() {
         return Err(PrefsError::Busy(
             "preferences store lock was taken over".into(),

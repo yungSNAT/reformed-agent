@@ -90,11 +90,12 @@ fn serving(home: &tempfile::TempDir) -> Command {
     cmd
 }
 
-/// Starts the binary, returns the port from its first readiness line, then stops it.
+/// Starts the binary, returns the port from its first readiness line, then stops it cleanly.
 fn ready_port(token: Option<&str>) -> (u16, String) {
     let home = tempfile::tempdir().unwrap();
     let mut cmd = serving(&home);
-    cmd.args(["--port", "0"])
+    cmd.args(["--port", "0", "--exit-when-stdin-closes"])
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     match token {
@@ -105,7 +106,10 @@ fn ready_port(token: Option<&str>) -> (u16, String) {
     let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
     let first = lines.next().unwrap().unwrap();
     let second = lines.next().unwrap().unwrap();
-    child.kill().unwrap();
+    drop(lines);
+    drop(child.stdin.take());
+    let status = wait_exit(&mut child);
+    assert!(status.is_some_and(|s| s.success()), "{status:?}");
     let mut stderr = String::new();
     child
         .stderr
@@ -113,7 +117,6 @@ fn ready_port(token: Option<&str>) -> (u16, String) {
         .unwrap()
         .read_to_string(&mut stderr)
         .unwrap();
-    child.wait().unwrap();
     let port = first
         .strip_prefix("HERMES_BACKEND_READY port=")
         .unwrap_or_else(|| panic!("first line: {first}"))
@@ -427,4 +430,67 @@ fn a_default_home_linked_into_upstreams_is_refused() {
         .unwrap();
     assert_eq!(status.and_then(|s| s.code()), Some(1), "{stderr}");
     assert!(stderr.contains("Refusing to start"), "{stderr}");
+}
+
+#[test]
+fn startup_failures_exit_with_clear_errors() {
+    let token = "0123456789abcdef0123456789abcdef-given";
+
+    // Config naming a non-local terminal backend plus a type error fails closed before binding.
+    let bad_cfg = tempfile::tempdir().unwrap();
+    std::fs::write(
+        bad_cfg.path().join("config.yaml"),
+        "terminal:\n  backend: docker\nmodel:\n  max_tokens: not-a-number\n",
+    )
+    .unwrap();
+    let out = serving(&bad_cfg)
+        .args(["--port", "0", "--exit-when-stdin-closes"])
+        .env(TOKEN_ENV, token)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("cannot load the Hermes config"));
+
+    // Already-bound port fails with bind error.
+    let busy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let busy_port = busy.local_addr().unwrap().port().to_string();
+    let home = tempfile::tempdir().unwrap();
+    let out = serving(&home)
+        .args(["--port", &busy_port, "--exit-when-stdin-closes"])
+        .env(TOKEN_ENV, token)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("cannot bind"));
+    drop(busy);
+
+    // Pre-closed stdout pipe deterministically fails readiness write (BrokenPipe, no race).
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let mut child = serving(&home)
+        .args(["--port", "0"])
+        .env(TOKEN_ENV, token)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(writer))
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let status = wait_exit(&mut child);
+    let mut stderr = String::new();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut stderr)
+        .unwrap();
+    assert!(
+        status.is_some_and(|s| !s.success()),
+        "status={status:?}\n{stderr}"
+    );
+    assert!(
+        stderr.contains("cannot write the readiness lines"),
+        "{stderr}"
+    );
 }

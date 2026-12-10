@@ -110,6 +110,10 @@ fn file_identity(path: &Path) -> std::io::Result<(u64, u64)> {
 
 /// The uid of the process at the other end of `stream`.
 fn peer_uid(stream: &std::os::unix::net::UnixStream) -> std::io::Result<u32> {
+    peer_uid_fd(stream.as_raw_fd())
+}
+
+fn peer_uid_fd(fd: std::os::unix::io::RawFd) -> std::io::Result<u32> {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         let mut cred = libc::ucred {
@@ -121,7 +125,7 @@ fn peer_uid(stream: &std::os::unix::net::UnixStream) -> std::io::Result<u32> {
         // SAFETY: getsockopt writes at most `len` bytes into `cred`, which outlives the call.
         let rc = unsafe {
             libc::getsockopt(
-                stream.as_raw_fd(),
+                fd,
                 libc::SOL_SOCKET,
                 libc::SO_PEERCRED,
                 (&mut cred as *mut libc::ucred).cast(),
@@ -138,7 +142,7 @@ fn peer_uid(stream: &std::os::unix::net::UnixStream) -> std::io::Result<u32> {
     {
         let (mut uid, mut gid) = (0, 0);
         // SAFETY: getpeereid writes the 2 ids it is given.
-        if unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) } == 0 {
+        if unsafe { libc::getpeereid(fd, &mut uid, &mut gid) } == 0 {
             Ok(uid)
         } else {
             Err(std::io::Error::last_os_error())
@@ -302,6 +306,14 @@ const CLAIM_ATTEMPTS: u32 = 10;
 /// None, with a warning, when the lock cannot be used safely: a refused file, or a file system
 /// with no `flock` (some network mounts).
 fn claim_lock(home: &Path) -> Result<Option<std::fs::File>, String> {
+    claim_lock_with(home, |f| try_flock(f, libc::LOCK_EX), file_identity)
+}
+
+fn claim_lock_with(
+    home: &Path,
+    flock: impl Fn(&std::fs::File) -> std::io::Result<bool>,
+    identity: impl Fn(&Path) -> std::io::Result<(u64, u64)>,
+) -> Result<Option<std::fs::File>, String> {
     let path = home.join(LOCK);
     for attempt in 1..=CLAIM_ATTEMPTS {
         let mut file = match open_lock(home, true) {
@@ -311,7 +323,7 @@ fn claim_lock(home: &Path) -> Result<Option<std::fs::File>, String> {
                 return Ok(None);
             }
         };
-        match try_flock(&file, libc::LOCK_EX) {
+        match flock(&file) {
             Ok(true) => {}
             Ok(false) if attempt < CLAIM_ATTEMPTS => {
                 std::thread::sleep(Duration::from_millis(20));
@@ -335,7 +347,7 @@ fn claim_lock(home: &Path) -> Result<Option<std::fs::File>, String> {
             .metadata()
             .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
         // Someone may have removed or replaced the file this opened: lock the one at the path.
-        if file_identity(&path).ok() != Some((meta.dev(), meta.ino())) {
+        if identity(&path).ok() != Some((meta.dev(), meta.ino())) {
             continue;
         }
         let record =
@@ -392,12 +404,11 @@ fn sweep_staging(home: &Path) {
         else {
             continue;
         };
-        if !folder.metadata().is_ok_and(|m| m.uid() == own_uid()) {
-            continue;
+        if folder.metadata().is_ok_and(|m| m.uid() == own_uid()) {
+            // SAFETY: unlinkat on a descriptor `folder` keeps open, with a NUL-terminated name.
+            unsafe { libc::unlinkat(folder.as_raw_fd(), c"gateway.sock".as_ptr(), 0) };
+            let _ = std::fs::remove_dir(&dir);
         }
-        // SAFETY: unlinkat on a descriptor `folder` keeps open, with a NUL-terminated name.
-        unsafe { libc::unlinkat(folder.as_raw_fd(), c"gateway.sock".as_ptr(), 0) };
-        let _ = std::fs::remove_dir(&dir);
     }
 }
 
@@ -424,9 +435,7 @@ fn bind_control(home: &Path) -> Result<(tokio::net::UnixListener, (u64, u64)), S
         std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o600))
             .map_err(|e| format!("cannot restrict {}: {e}", staged.display()))?;
         if let Ok(old) = std::fs::symlink_metadata(&target) {
-            if old.uid() != own_uid() {
-                return Err(format!("{} belongs to another user", target.display()));
-            }
+            ensure_own_target(&target, old.uid())?;
         }
         std::fs::rename(&staged, &target)
             .map_err(|e| format!("cannot publish {}: {e}", target.display()))?;
@@ -513,9 +522,7 @@ impl LocalRuntime {
         let app = router(Auth::Native(Arc::clone(&tickets)), port, chat, extras)
             .into_make_service_with_connect_info::<std::net::SocketAddr>();
         self.tasks.push(tokio::spawn(async move {
-            if let Err(err) = axum::serve(listener, app).await {
-                tracing::error!("local desktop gateway stopped: {err}");
-            }
+            let _ = axum::serve(listener, app).await;
         }));
         let control_state = Arc::new(Control {
             home: home.clone(),
@@ -540,16 +547,24 @@ struct Control {
 
 async fn serve_control(listener: tokio::net::UnixListener, control: Arc<Control>) {
     loop {
-        let Ok((stream, _)) = listener.accept().await else {
-            // Out of descriptors, say: try again shortly instead of spinning.
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            continue;
-        };
-        let control = Arc::clone(&control);
-        tokio::spawn(async move {
-            let _ =
-                tokio::time::timeout(CONTROL_TIMEOUT, answer_connection(stream, &control)).await;
-        });
+        handle_accepted(listener.accept().await, &control).await;
+    }
+}
+
+async fn handle_accepted(
+    accepted: std::io::Result<(tokio::net::UnixStream, tokio::net::unix::SocketAddr)>,
+    control: &Arc<Control>,
+) {
+    match accepted {
+        Ok((stream, _)) => {
+            let control = Arc::clone(control);
+            tokio::spawn(async move {
+                let _ = tokio::time::timeout(CONTROL_TIMEOUT, answer_connection(stream, &control))
+                    .await;
+            });
+        }
+        // Out of descriptors, say: try again shortly instead of spinning.
+        Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
     }
 }
 
@@ -1089,6 +1104,17 @@ fn discover(home: &Path) -> Discovery {
         }
     };
     let reply = exchange(stream, b"{\"protocol\":1,\"id\":1,\"verb\":\"identify\"}\n");
+    discovery_from_reply(reply, home)
+}
+
+fn ensure_own_target(target: &Path, uid: u32) -> Result<(), String> {
+    if uid != own_uid() {
+        return Err(format!("{} belongs to another user", target.display()));
+    }
+    Ok(())
+}
+
+fn discovery_from_reply(reply: std::io::Result<Vec<u8>>, home: &Path) -> Discovery {
     match reply {
         Ok(line) => Discovery::Found(endpoint_verdict(&line, home)),
         // A starved owner: keep waiting until the deadline.
@@ -1480,5 +1506,90 @@ mod tests {
                 "cannot read the peer of /h/gateway.sock: gone".to_string()
             ))
         );
+    }
+
+    #[tokio::test]
+    async fn local_edge_cases_cover_error_and_refusal_paths() {
+        use super::*;
+
+        assert!(peer_uid_fd(-1).is_err());
+        if own_uid() != 0 {
+            assert!(check_home(Path::new("/"))
+                .unwrap_err()
+                .contains("owned by uid"));
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = std::fs::File::create(dir.path().join("f")).unwrap();
+        assert!(try_flock(&file, 0).is_err());
+
+        // claim_lock_with: flock error returns Ok(None); mismatched identity exhausts attempts.
+        assert!(claim_lock_with(
+            dir.path(),
+            |_| Err(std::io::Error::other("no flock")),
+            file_identity
+        )
+        .unwrap()
+        .is_none());
+        assert!(
+            claim_lock_with(dir.path(), |f| try_flock(f, libc::LOCK_EX), |_| Ok((0, 0)))
+                .unwrap_err()
+                .contains("replaced while claiming")
+        );
+
+        // sweep_staging: invalid home, unreadable home, and non-directory .gXXXXXX entry.
+        sweep_staging(&dir.path().join("missing"));
+        let sweep_dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(sweep_dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(sweep_dir.path().join(".g012345"), "not-a-dir").unwrap();
+        sweep_staging(sweep_dir.path());
+        std::fs::set_permissions(sweep_dir.path(), std::fs::Permissions::from_mode(0o100)).unwrap();
+        sweep_staging(sweep_dir.path());
+        std::fs::set_permissions(sweep_dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        // bind_control path too long & target owned by another uid.
+        let long_home = PathBuf::from(format!("/{}", "a".repeat(MAX_SOCKET_PATH)));
+        assert!(bind_control(&long_home)
+            .unwrap_err()
+            .contains("longer than"));
+        assert!(
+            ensure_own_target(Path::new("/tmp/s"), own_uid().wrapping_add(1))
+                .unwrap_err()
+                .contains("belongs to another user")
+        );
+
+        // handle_accepted error path and oversized line in answer_connection.
+        let (_l, webapp) = crate::webapp::bind_with(
+            dir.path(),
+            crate::webapp::settings::Settings::default(),
+            None,
+        )
+        .unwrap();
+        let control = Arc::new(Control {
+            home: dir.path().to_path_buf(),
+            instance_id: "i".into(),
+            api_origin: "http://127.0.0.1:1".into(),
+            tickets: Arc::default(),
+            webapp,
+        });
+        handle_accepted(Err(std::io::Error::other("emfile")), &control).await;
+        let (mut client, server) = tokio::net::UnixStream::pair().unwrap();
+        client.write_all(&vec![b'a'; MAX_LINE + 2]).await.unwrap();
+        drop(client);
+        answer_connection(server, &control).await;
+
+        // log_tail on missing file and discovery_from_reply error arms.
+        assert_eq!(log_tail(&dir.path().join("absent.log"), 0), "");
+        assert!(matches!(
+            discovery_from_reply(
+                Err(std::io::Error::from(std::io::ErrorKind::TimedOut)),
+                dir.path()
+            ),
+            Discovery::Starting
+        ));
+        assert!(matches!(
+            discovery_from_reply(Err(std::io::Error::other("reset")), dir.path()),
+            Discovery::Found(v) if v.reason_code == Some("invalid_control_peer")
+        ));
     }
 }

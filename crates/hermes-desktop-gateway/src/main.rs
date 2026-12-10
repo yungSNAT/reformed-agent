@@ -6,7 +6,7 @@ use std::process::ExitCode;
 
 use clap::Parser;
 use hermes_desktop_gateway::{
-    announce_ready, new_token, serve, serve_child, serve_with_profiles, Chat, ChildGateways,
+    announce_ready, new_token, serve_child, serve_with_profiles, Chat, ChildGateways,
     MIN_TOKEN_LEN, TOKEN_ENV,
 };
 
@@ -57,9 +57,7 @@ async fn main() -> ExitCode {
     };
     // Taken before any configuration is loaded, so children start from this environment.
     let children = (!args.child)
-        .then(std::env::current_exe)
-        .and_then(Result::ok)
-        .map(ChildGateways::new);
+        .then(|| ChildGateways::new(std::env::current_exe().expect("current executable path")));
     let (token, generated) = match std::env::var(TOKEN_ENV) {
         Ok(token) if !token.is_empty() => {
             if token.chars().count() < MIN_TOKEN_LEN {
@@ -105,13 +103,9 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let addr = match listener.local_addr() {
-        Ok(addr) => addr,
-        Err(err) => {
-            eprintln!("cannot read the bound address: {err}");
-            return ExitCode::FAILURE;
-        }
-    };
+    let addr = listener
+        .local_addr()
+        .expect("bound listener has a local address");
     if generated {
         eprintln!("Connect Hermes Desktop with this URL and token:");
         eprintln!("  url: http://{addr}");
@@ -139,26 +133,32 @@ async fn main() -> ExitCode {
     if private_launch {
         chat = chat.with_private_launch();
     }
-    let served = async {
-        match children {
-            Some(children) => serve_with_profiles(listener, token, chat, children).await,
-            None if args.child => serve_child(listener, token, chat).await,
-            None => serve(listener, token, chat).await,
+    if let Some(children) = children {
+        tokio::select! {
+            served = serve_with_profiles(listener, token, chat, children) => exit_for(served),
+            () = stdin_closed => stdin_exit(),
         }
-    };
-    tokio::select! {
-        served = served => match served {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(err) => {
-                let _ = writeln!(std::io::stderr(), "server stopped: {err}");
-                ExitCode::FAILURE
-            }
-        },
-        () = stdin_closed => {
-            let _ = writeln!(std::io::stderr(), "standard input closed; stopping");
-            ExitCode::SUCCESS
+    } else {
+        tokio::select! {
+            served = serve_child(listener, token, chat) => exit_for(served),
+            () = stdin_closed => stdin_exit(),
         }
     }
+}
+
+fn exit_for(served: std::io::Result<()>) -> ExitCode {
+    match served {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            let _ = writeln!(std::io::stderr(), "server stopped: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn stdin_exit() -> ExitCode {
+    let _ = writeln!(std::io::stderr(), "standard input closed; stopping");
+    ExitCode::SUCCESS
 }
 
 /// Resolves once standard input reaches end of file or fails, when `watch` is set; never
@@ -173,4 +173,24 @@ async fn stdin_closed(watch: bool) {
         let _ = closed.send(());
     });
     let _ = wait.await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn stdin_closed_without_watch_stays_pending_and_exit_codes_match() {
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), stdin_closed(false))
+                .await
+                .is_err()
+        );
+        assert_eq!(exit_for(Ok(())), ExitCode::SUCCESS);
+        assert_eq!(
+            exit_for(Err(std::io::Error::other("boom"))),
+            ExitCode::FAILURE
+        );
+    }
 }

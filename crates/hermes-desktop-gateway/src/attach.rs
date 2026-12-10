@@ -130,16 +130,21 @@ pub(crate) fn stage_image_bytes(images: &Path, data: &[u8]) -> Result<StagedImag
     private_folder(images).map_err(ImageError::Write)?;
     let name = format!("upload_{}.{ext}", uuid::Uuid::new_v4().simple());
     // Owner-only, as upstream's mkstemp on Unix, whatever the folder allows.
-    let (path, mut file) = create_new(images, &name, true).map_err(ImageError::Write)?;
-    if let Err(e) = file.write_all(data) {
-        let _ = fs::remove_file(&path);
-        return Err(ImageError::Write(format!("cannot write the image: {e}")));
-    }
+    let (path, file) = create_new(images, &name, true).map_err(ImageError::Write)?;
+    write_image_file(&path, file, data)?;
     Ok(StagedImage {
         path,
         mime,
         bytes: data.len(),
     })
+}
+
+fn write_image_file(path: &Path, mut file: impl Write, data: &[u8]) -> Result<(), ImageError> {
+    if let Err(e) = file.write_all(data) {
+        let _ = fs::remove_file(path);
+        return Err(ImageError::Write(format!("cannot write the image: {e}")));
+    }
+    Ok(())
 }
 
 /// Extension and media type from an image's first bytes.
@@ -281,20 +286,25 @@ fn create_new(dir: &Path, name: &str, private: bool) -> Result<(PathBuf, File), 
         options.open(path)
     };
     let mut candidate = name.to_string();
-    for n in 2u64.. {
+    let mut n = 2u64;
+    loop {
         let path = dir.join(&candidate);
-        // Any existing entry, a dangling link included, takes the name: Windows' create-new
-        // follows a dangling link and would create its target.
-        if fs::symlink_metadata(&path).is_err() {
-            match open(&path) {
-                Ok(file) => return Ok((path, file)),
-                Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
-                Err(e) => return Err(format!("cannot create {}: {e}", path.display())),
-            }
+        // On Windows, create-new follows a dangling link and would create its target, so check
+        // symlink_metadata first. On Unix, O_CREAT | O_EXCL already refuses any existing entry.
+        #[cfg(windows)]
+        if fs::symlink_metadata(&path).is_ok() {
+            candidate = format!("{stem}-{n}{ext}");
+            n += 1;
+            continue;
+        }
+        match open(&path) {
+            Ok(file) => return Ok((path, file)),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(format!("cannot create {}: {e}", path.display())),
         }
         candidate = format!("{stem}-{n}{ext}");
+        n += 1;
     }
-    unreachable!("names run out only after u64::MAX files")
 }
 
 /// The final component of `name` as a file name that every platform accepts and that an
@@ -779,5 +789,24 @@ mod tests {
         let png = "iVBORw0KGgoB";
         assert!(matches!(stage_image(&link, png), Err(ImageError::Write(_))));
         assert!(files(outside.path()).is_empty());
+    }
+
+    #[test]
+    fn write_failure_and_folder_error_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let victim = dir.path().join("victim.png");
+        fs::write(&victim, b"x").unwrap();
+        let full: &mut [u8] = &mut [];
+        assert!(matches!(
+            write_image_file(&victim, full, b"abc"),
+            Err(ImageError::Write(_))
+        ));
+        assert!(!victim.exists());
+
+        let missing = dir.path().join("missing");
+        assert!(attachments_folder(&missing).is_err());
+        assert!(create_new(&missing, "a.txt", false).is_err());
+        let (noext, _) = create_new(dir.path(), "plain", false).unwrap();
+        assert_eq!(noext.file_name().unwrap(), "plain");
     }
 }
