@@ -11,7 +11,7 @@ use clap::Args;
 use regex::Regex;
 
 use crate::py::{self, Py};
-use crate::report_io::{resolve_argument, write_report};
+use crate::report_io::{ensure_parent, resolve_argument, write_report};
 
 static TEST_ATTR: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^#\[\s*(?:tokio::)?test(?:\([^]]*\))?\s*\]$").expect("test attribute")
@@ -505,13 +505,10 @@ fn report(kind: &ProofKind, args: ReportRequest) -> Result<i32, String> {
     let manifest = Path::new(&args.cases)
         .components()
         .collect::<std::path::PathBuf>();
-    let mut manifest = py::path_str(&manifest);
-    if manifest.is_empty() {
-        manifest = ".".to_string();
-    }
-    if cfg!(windows) {
-        manifest = manifest.replace('\\', "/");
-    }
+    let manifest = py::path_str(&manifest).replace('\\', "/");
+    let manifest = Some(manifest.as_str())
+        .filter(|path| !path.is_empty())
+        .unwrap_or(".");
     let payload = Py::dict([
         ("generated_at_utc", generated.as_str().into()),
         ("schema_version", Py::Int(1)),
@@ -521,13 +518,18 @@ fn report(kind: &ProofKind, args: ReportRequest) -> Result<i32, String> {
         ("gate_failures", Py::List(evidence.failures.clone())),
         ("cases", Py::List(cases.clone())),
     ]);
-    if let Some(parent) = json_path.parent() {
-        fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
-    }
+    ensure_parent(&json_path)?;
     write_report(&json_path, py::dumps(&payload, Some(2), true) + "\n")?;
-    if let Some(parent) = markdown_path.parent() {
-        fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
-    }
+    ensure_parent(&markdown_path)?;
+    validate_case_fields(&cases)?;
+    let markdown = markdown::render(kind, &generated, &evidence, &cases);
+    write_report(&markdown_path, markdown)?;
+    println!("Wrote {}", py::path_str(&json_path));
+    println!("Wrote {}", py::path_str(&markdown_path));
+    Ok(0)
+}
+
+fn validate_case_fields(cases: &[Py]) -> Result<(), String> {
     if let Some(field) = cases.iter().find_map(|case| {
         ["id", "domain"]
             .into_iter()
@@ -535,11 +537,7 @@ fn report(kind: &ProofKind, args: ReportRequest) -> Result<i32, String> {
     }) {
         return Err(format!("case {field} is missing"));
     }
-    let markdown = markdown::render(kind, &generated, &evidence, &cases);
-    write_report(&markdown_path, markdown)?;
-    println!("Wrote {}", py::path_str(&json_path));
-    println!("Wrote {}", py::path_str(&markdown_path));
-    Ok(0)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -550,6 +548,22 @@ mod tests {
     fn proof_reports_when_a_source_directory_is_a_file() {
         let fixture = tempfile::tempdir().expect("fixture directory");
         let root = fixture.path();
+        let plain = root.join("plain.rs");
+        fs::write(&plain, "fn helper() {}\n").expect("plain source");
+        let mut scanned = TestsByFile::new();
+        scan_tests(root, root, &mut scanned).unwrap();
+        assert!(scanned.is_empty());
+        assert_eq!(
+            validate_case_fields(&[Py::dict::<&str>([])]).unwrap_err(),
+            "case id is missing"
+        );
+        let evidence = Evidence {
+            summary: Py::dict::<&str>([]),
+            gate: Py::dict::<&str>([]),
+            failures: Vec::new(),
+        };
+        let rendered = markdown::render(&DEEP, "2026-01-01T00:00:00Z", &evidence, &[]);
+        assert!(rendered.contains("PASS") && rendered.contains("- none\n"));
         let crates = root.join("crates");
         fs::write(&crates, "not a directory").expect("source fixture");
         let error = scan_tests(root, &crates, &mut TestsByFile::new())

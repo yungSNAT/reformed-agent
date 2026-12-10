@@ -373,10 +373,7 @@ fn skill_dirs(base: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
     let mut subdirs = Vec::new();
     for entry in entries {
         let path = entry.path();
-        let Ok(kind) = entry.file_type() else {
-            continue;
-        };
-        if kind.is_dir() {
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
             subdirs.push(path);
         } else if entry.file_name() == "SKILL.md" && path.is_file() {
             has_skill = true;
@@ -595,15 +592,13 @@ fn extract_cached_index_skills(root: &Path) -> Vec<Py> {
         }
     }
     for skill in &mut skills {
-        if as_str(get(skill, "categoryLabel").unwrap_or(&Py::Null)).is_empty() {
-            let category = as_str(get(skill, "category").unwrap_or(&Py::Null)).to_string();
-            let label = match lookup(&CATEGORY_LABELS, &category) {
-                Some(label) => label.to_string(),
-                None if category.is_empty() => "Uncategorized".to_string(),
-                None => title(&category.replace('-', " ")),
-            };
-            skill.set("categoryLabel", label.into());
-        }
+        let category = as_str(get(skill, "category").unwrap_or(&Py::Null)).to_string();
+        let label = match lookup(&CATEGORY_LABELS, &category) {
+            Some(label) => label.to_string(),
+            None if category.is_empty() => "Uncategorized".to_string(),
+            None => title(&category.replace('-', " ")),
+        };
+        skill.set("categoryLabel", label.into());
     }
     skills
 }

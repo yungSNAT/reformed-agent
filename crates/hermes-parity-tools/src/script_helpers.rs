@@ -10,7 +10,7 @@ use jiff::Timestamp;
 use regex::Regex;
 
 use crate::py::{self, Py};
-use crate::report_io::resolve_argument;
+use crate::report_io::{ensure_parent, resolve_argument};
 
 pub(crate) fn resolve_repo_root(raw: &str) -> Result<PathBuf, String> {
     resolve_argument(&py::expanduser(raw)?)
@@ -47,9 +47,7 @@ pub(crate) fn write_json_pretty(path: &Path, value: &Py, sort_keys: bool) -> Res
 }
 
 pub(crate) fn write_text_creating_parents(path: &Path, content: &str) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-    }
+    ensure_parent(path)?;
     fs::write(path, content).map_err(|e| format!("{}: {e}", path.display()))
 }
 
@@ -235,26 +233,11 @@ pub(crate) fn run_process(
             Ok(buf)
         });
 
-        let wait_res = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break Ok(Some(status)),
-                Ok(None) => {
-                    if let Some(limit) = deadline {
-                        if Instant::now() >= limit {
-                            let _ = child.kill();
-                            let _ = child.wait();
-                            break Ok(None);
-                        }
-                    }
-                    std::thread::sleep(Duration::from_millis(20));
-                }
-                Err(e) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break Err(format!("failed while waiting for {program}: {e}"));
-                }
-            }
-        };
+        let wait_res = poll_child(|| child.try_wait(), deadline, program);
+        if !matches!(wait_res, Ok(Some(_))) {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
 
         (wait_res, out_reader.join(), err_reader.join())
     });
@@ -348,10 +331,8 @@ pub(crate) fn extract_report_path(output: &str, patterns: &[&str]) -> Option<Str
         .collect();
     for line in py_splitlines(output) {
         for re in &compiled {
-            if let Some(cap) = re.captures(line) {
-                if let Some(m) = cap.get(1) {
-                    return Some(py::strip(m.as_str()).to_string());
-                }
+            if let Some(m) = re.captures(line).and_then(|cap| cap.get(1)) {
+                return Some(py::strip(m.as_str()).to_string());
             }
         }
     }
@@ -479,6 +460,58 @@ pub(crate) fn py_float(value: Option<&Py>, default: f64) -> f64 {
     }
 }
 
+fn poll_child(
+    mut try_wait: impl FnMut() -> std::io::Result<Option<std::process::ExitStatus>>,
+    deadline: Option<Instant>,
+    program: &str,
+) -> Result<Option<std::process::ExitStatus>, String> {
+    loop {
+        match try_wait() {
+            Ok(Some(status)) => return Ok(Some(status)),
+            Ok(None) => {
+                if deadline.is_some_and(|limit| Instant::now() >= limit) {
+                    return Ok(None);
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => return Err(format!("failed while waiting for {program}: {e}")),
+        }
+    }
+}
+
+/// Runs test `test` of `module` (its `module_path!()`) again in a child of this test binary,
+/// with every `GIT_*` variable removed, Git's home and global config in `home`, and `env` added.
+#[cfg(test)]
+pub(crate) fn rerun_test_isolated(
+    module: &str,
+    test: &str,
+    home: &Path,
+    env: &[(&str, &std::ffi::OsStr)],
+) -> std::process::Output {
+    let (_, module) = module.split_once("::").unwrap();
+    let name = format!("{module}::{test}");
+    let mut child = Command::new(std::env::current_exe().unwrap()); // nosemgrep: rust.lang.security.current-exe.current-exe
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("GIT_") {
+            child.env_remove(key);
+        }
+    }
+    child
+        .args(["--exact", &name, "--nocapture"])
+        .envs(env.iter().copied())
+        .env("HOME", home)
+        .env("USERPROFILE", home)
+        .env("XDG_CONFIG_HOME", home)
+        .env("GIT_CONFIG_GLOBAL", home.join("gitconfig"))
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .expect("start isolated test")
+}
+
+#[cfg(test)]
+#[path = "script_helpers_w6r4_tests.rs"]
+mod w6r4_tests;
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -552,6 +585,12 @@ mod tests {
         );
 
         let missing = root.path().join("missing.rs");
+        assert!(super::require_existing_dir(&missing, "repo").is_err());
+        assert_eq!(super::tail_chars("abc", 0), "");
+        assert_eq!(
+            read_rust_surface(&parts.join("notes.txt")).unwrap(),
+            "fixture notes"
+        );
         assert!(read_rust_surface(&missing)
             .unwrap_err()
             .contains("missing.rs"));
@@ -621,6 +660,11 @@ mod tests {
         assert_eq!(py_float(Some(&Py::Bool(false)), 7.0), 0.0);
         assert_eq!(py_float(Some(&Py::Bool(true)), 7.0), 1.0);
         assert_eq!(py_float(Some(&Py::Str(" 3.5 ".into())), 7.0), 3.5);
+        assert_eq!(py_float(None, 7.0), 7.0);
+        assert!(!super::bash().is_empty());
+        let err =
+            super::poll_child(|| Err(std::io::Error::other("boom")), None, "prog").unwrap_err();
+        assert!(err.contains("failed while waiting for prog: boom"));
         let hints = [r"^Export complete$", r"^Report: (.*)$"];
         assert_eq!(
             extract_report_path(

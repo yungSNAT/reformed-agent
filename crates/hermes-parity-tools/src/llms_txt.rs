@@ -290,9 +290,6 @@ fn emit_llms_full(docs: &Path, patterns: &Patterns) -> Result<String, String> {
                 continue;
             };
             let rel = path.strip_prefix(docs).unwrap_or(&path).to_path_buf();
-            if seen.contains(&rel) {
-                continue;
-            }
             emit(&rel, slug.to_string(), &mut chunks)?;
             seen.push(rel);
         }
@@ -341,9 +338,7 @@ pub fn run(args: WebsiteArgs) -> Result<i32, String> {
     let root = resolve_argument(Path::new(&args.repo_root))?;
     let docs = root.join("website/docs");
     let stat = root.join("website/static");
-    if !stat.is_dir() {
-        fs::create_dir(&stat).map_err(|error| format!("{}: {error}", stat.display()))?;
-    }
+    fs::create_dir_all(&stat).map_err(|error| format!("{}: {error}", stat.display()))?;
     let patterns = Patterns::new();
     let index = emit_llms_index(&docs, &patterns)?;
     let full = emit_llms_full(&docs, &patterns)?;

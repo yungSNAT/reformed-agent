@@ -9,7 +9,7 @@ use clap::Args;
 use fancy_regex::Regex;
 
 use crate::py::{self, Py};
-use crate::report_io::{resolve_argument, write_report};
+use crate::report_io::{ensure_parent, resolve_argument, write_report};
 
 const SKIP_PREFIXES: &[&str] = &[".git/", "target/", "node_modules/", ".sync-reports/"];
 
@@ -231,24 +231,15 @@ pub fn run(args: ScanArgs) -> Result<i32, String> {
         if should_skip_file(relative) || !file.is_file() {
             continue;
         }
-        let Ok(bytes) = fs::read(file) else {
-            continue;
-        };
-        if !bytes.contains(&0) {
-            file_findings(
-                relative,
-                &utf8_ignoring_errors(&bytes),
-                detectors,
-                &mut findings,
-            )?;
+        if let Some(bytes) = fs::read(file).ok().filter(|bytes| !bytes.contains(&0)) {
+            let text = utf8_ignoring_errors(&bytes);
+            file_findings(relative, &text, detectors, &mut findings)?;
         }
     }
 
     if !args.report.is_empty() {
         let path = py::join(&root, &args.report);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
-        }
+        ensure_parent(&path)?;
         let report = Py::dict([
             ("repo_root", Py::Str(py::path_str(&root))),
             ("total_findings", Py::Int(findings.len() as i128)),
@@ -306,6 +297,47 @@ mod tests {
     #[test]
     fn paths_and_source_ignore_invalid_utf8() {
         assert_eq!(utf8_ignoring_errors(b"a\xffb\xe2\x82"), "ab");
-        assert!(DETECTORS.as_ref().is_ok());
+        let detectors = DETECTORS.as_ref().unwrap();
+        let mut findings = Vec::new();
+        file_findings(
+            "a.txt",
+            "example_token placeholder",
+            detectors,
+            &mut findings,
+        )
+        .unwrap();
+        assert!(findings.is_empty());
+
+        let non_git = tempfile::tempdir().unwrap();
+        assert!(run(ScanArgs {
+            repo_root: non_git.path().to_string_lossy().into_owned(),
+            report: String::new(),
+        })
+        .is_err());
+
+        let repo = tempfile::tempdir().unwrap();
+        let root = repo.path();
+        let git_run = |args: &[&str]| {
+            Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args(args)
+                .output()
+                .unwrap()
+        };
+        assert!(git_run(&["init", "-q"]).status.success());
+        fs::write(root.join("clean.txt"), "hello\n").unwrap();
+        fs::write(root.join("bin.dat"), b"a\0b").unwrap();
+        fs::write(root.join("deleted.txt"), "gone\n").unwrap();
+        assert!(git_run(&["add", "-A"]).status.success());
+        fs::remove_file(root.join("deleted.txt")).unwrap();
+        assert_eq!(
+            run(ScanArgs {
+                repo_root: root.to_string_lossy().into_owned(),
+                report: String::new(),
+            })
+            .unwrap(),
+            0
+        );
     }
 }
