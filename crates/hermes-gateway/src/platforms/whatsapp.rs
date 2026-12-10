@@ -1091,4 +1091,159 @@ mod tests {
             .expect("send native image");
         server.verify().await;
     }
+
+    #[test]
+    fn whatsapp_policy_mention_format_and_recipient_edge_cases() {
+        // default_whatsapp_open_policy via serde default
+        let deserialized: WhatsAppConfig =
+            serde_json::from_value(serde_json::json!({ "token": "tok" })).expect("cfg");
+        assert_eq!(deserialized.dm_policy, "open");
+        assert_eq!(deserialized.group_policy, "open");
+
+        assert_eq!(WhatsAppAdapter::format_message(""), "");
+        assert!(WhatsAppAdapter::split_message_chunks("", 10).is_empty());
+
+        let open_adapter = WhatsAppAdapter::new(deserialized).expect("open adapter");
+        assert!(open_adapter.should_process_message(&serde_json::json!({
+            "senderId": "15551234567",
+            "isGroup": false,
+            "body": "hi"
+        })));
+        assert!(open_adapter.should_process_message(&serde_json::json!({
+            "chatId": "123@g.us",
+            "isGroup": true,
+            "body": "hi"
+        })));
+
+        let mut mention_cfg = config();
+        mention_cfg.group_policy = "open".into();
+        mention_cfg.require_mention = true;
+        let mention_adapter = WhatsAppAdapter::new(mention_cfg).expect("mention adapter");
+        assert!(mention_adapter.should_process_message(&serde_json::json!({
+            "chatId": "123@g.us",
+            "body": "/status"
+        })));
+        assert!(mention_adapter.should_process_message(&serde_json::json!({
+            "chatId": "123@g.us",
+            "body": "hey",
+            "mentionedIds": ["bot@s.whatsapp.net"],
+            "botIds": ["bot@s.whatsapp.net"]
+        })));
+        assert!(mention_adapter.should_process_message(&serde_json::json!({
+            "chatId": "123@g.us",
+            "body": "hey",
+            "quoted_participant": "bot@s.whatsapp.net",
+            "bot_ids": "bot@s.whatsapp.net"
+        })));
+        assert!(!mention_adapter.should_process_message(&serde_json::json!({
+            "chatId": "123@g.us",
+            "body": "hey",
+            "botIds": ["bot@s.whatsapp.net"]
+        })));
+
+        assert_eq!(string_array(Some(&serde_json::json!("one"))), vec!["one"]);
+        assert!(string_array(None).is_empty());
+        assert_eq!(normalize_cloud_recipient("   "), "");
+        assert_eq!(normalize_cloud_recipient("abc@lid"), "abc");
+        assert_eq!(
+            normalize_cloud_recipient("user@example.com"),
+            "user@example.com"
+        );
+        assert_eq!(normalize_cloud_recipient("---"), "---");
+        assert_eq!(normalize_cloud_recipient("not-a-phone"), "not-a-phone");
+    }
+
+    #[tokio::test]
+    async fn whatsapp_transport_and_send_file_error_branches() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        // send_file without phone_number_id
+        let no_phone = WhatsAppAdapter::new(WhatsAppConfig {
+            phone_number_id: None,
+            ..config()
+        })
+        .expect("no_phone");
+        assert!(no_phone
+            .send_file("15551234567", "/x.txt", None)
+            .await
+            .is_err());
+
+        // send_file missing file
+        let server = MockServer::start().await;
+        let adapter = WhatsAppAdapter::new(WhatsAppConfig {
+            api_base_url: Some(server.uri()),
+            ..config()
+        })
+        .expect("adapter");
+        assert!(adapter
+            .send_file("15551234567", "/nonexistent/wa.txt", None)
+            .await
+            .is_err());
+
+        // send_file invalid JSON on upload
+        Mock::given(method("POST"))
+            .and(path("/phone-1/media"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("not-json"))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        let tmp = tempfile::Builder::new()
+            .suffix(".txt")
+            .tempfile()
+            .expect("tmp");
+        std::fs::write(tmp.path(), b"hello").expect("write");
+        assert!(adapter
+            .send_file("15551234567", tmp.path().to_str().unwrap(), None)
+            .await
+            .is_err());
+
+        // transport errors: mark_as_read, send_reaction, send_file upload (closed port)
+        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed_addr = closed.local_addr().unwrap();
+        drop(closed);
+        let closed_adapter = WhatsAppAdapter::new(WhatsAppConfig {
+            api_base_url: Some(format!("http://{closed_addr}")),
+            ..config()
+        })
+        .expect("closed");
+        assert!(closed_adapter.mark_as_read("m1").await.is_err());
+        assert!(closed_adapter
+            .send_reaction("1555", "m1", "👍")
+            .await
+            .is_err());
+        assert!(closed_adapter
+            .send_file("15551234567", tmp.path().to_str().unwrap(), None)
+            .await
+            .is_err());
+
+        // transport error on send_file step 2 (/messages)
+        let drop_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let drop_addr = drop_listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            if let Ok((mut s1, _)) = drop_listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let _ = s1.read(&mut buf).await;
+                let body = r#"{"id":"m1"}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = s1.write_all(resp.as_bytes()).await;
+            }
+            if let Ok((s2, _)) = drop_listener.accept().await {
+                drop(s2);
+            }
+        });
+        let drop_adapter = WhatsAppAdapter::new(WhatsAppConfig {
+            api_base_url: Some(format!("http://{drop_addr}")),
+            ..config()
+        })
+        .expect("drop");
+        assert!(drop_adapter
+            .send_file("15551234567", tmp.path().to_str().unwrap(), None)
+            .await
+            .is_err());
+        let _ = srv.await;
+    }
 }
