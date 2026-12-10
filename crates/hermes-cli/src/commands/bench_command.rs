@@ -174,7 +174,6 @@ mod tests {
                     max_permission_mode: Some(hermes_core::authority::PermissionMode::FullAccess),
                     allow_remote_access: Some(false),
                     telemetry: Some(false),
-                    ..Default::default()
                 },
             })));
         assert_eq!(active["managed_policy"], "active");
