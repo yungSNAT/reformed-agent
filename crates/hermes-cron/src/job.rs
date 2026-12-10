@@ -746,6 +746,7 @@ mod tests {
 
     #[test]
     fn test_dow_reversed_range_and_tilde_home_expansion() {
+        let _lock = crate::test_env_lock();
         assert_eq!(standard_weekdays("5-1"), None);
         assert_eq!(expand_tilde("~").unwrap(), user_home_dir());
         assert_eq!(expand_tilde("~/sub").unwrap(), user_home_dir().join("sub"));

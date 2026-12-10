@@ -1,11 +1,5 @@
 use super::tests::{register_test_tool, EnvGuard, MockLlmProvider};
 use super::*;
-use std::sync::{Mutex, MutexGuard};
-
-fn env_lock() -> MutexGuard<'static, ()> {
-    static LOCK: Mutex<()> = Mutex::new(());
-    LOCK.lock().unwrap_or_else(|e| e.into_inner())
-}
 
 fn runner_with(registry: ToolRegistry) -> CronRunner {
     CronRunner::new(Arc::new(MockLlmProvider::Success), Arc::new(registry))
@@ -28,7 +22,7 @@ fn env_var_guard_restores_previous_state() {
         return;
     }
 
-    let _lock = env_lock();
+    let _lock = crate::test_env_lock();
     const KEY: &str = "HERMES_CRON_COVERAGE_GEN_GUARD_KEY";
     std::env::remove_var(KEY);
     {
@@ -91,7 +85,7 @@ fn script_timeout_prefers_env_then_job_then_default() {
         return;
     }
 
-    let _lock = env_lock();
+    let _lock = crate::test_env_lock();
     let mut job = CronJob::new("* * * * *", "unused");
     job.script_timeout_seconds = Some(30);
 
@@ -123,7 +117,7 @@ fn python_for_scripts_uses_env_overrides_then_default() {
         return;
     }
 
-    let _lock = env_lock();
+    let _lock = crate::test_env_lock();
     {
         let _a = EnvGuard::set("HERMES_CRON_PYTHON", "/opt/cov/python-cov");
         let _b = EnvGuard::set("PYTHON", "python-other");
@@ -147,7 +141,7 @@ fn command_for_python_script_uses_python_interpreter() {
         return;
     }
 
-    let _lock = env_lock();
+    let _lock = crate::test_env_lock();
     let _a = EnvGuard::set("HERMES_CRON_PYTHON", "python-cov-gen");
     let script = Path::new("job.py");
     let command = command_for_script_path(script);

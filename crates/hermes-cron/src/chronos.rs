@@ -478,9 +478,6 @@ mod tests {
     use super::*;
     use jsonwebtoken::{encode, EncodingKey, Header};
     use serde_json::json;
-    use std::sync::Mutex;
-
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     struct EnvGuard {
         saved: Vec<(&'static str, Option<String>)>,
@@ -493,14 +490,14 @@ mod tests {
                 .map(|name| (*name, std::env::var(name).ok()))
                 .collect();
             for name in vars {
-                // SAFETY: tests serialize env mutation with ENV_LOCK.
+                // SAFETY: tests serialize env mutation with crate::test_env_lock().
                 unsafe { std::env::remove_var(name) };
             }
             Self { saved }
         }
 
         fn set(&self, name: &str, value: impl AsRef<std::ffi::OsStr>) {
-            // SAFETY: tests serialize env mutation with ENV_LOCK.
+            // SAFETY: tests serialize env mutation with crate::test_env_lock().
             unsafe { std::env::set_var(name, value) };
         }
     }
@@ -510,11 +507,11 @@ mod tests {
             for (name, value) in self.saved.drain(..).rev() {
                 match value {
                     Some(value) => {
-                        // SAFETY: tests serialize env mutation with ENV_LOCK.
+                        // SAFETY: tests serialize env mutation with crate::test_env_lock().
                         unsafe { std::env::set_var(name, value) };
                     }
                     None => {
-                        // SAFETY: tests serialize env mutation with ENV_LOCK.
+                        // SAFETY: tests serialize env mutation with crate::test_env_lock().
                         unsafe { std::env::remove_var(name) };
                     }
                 }
@@ -524,6 +521,7 @@ mod tests {
 
     #[test]
     fn config_reads_upstream_chronos_yaml_shape() {
+        let _lock = crate::test_env_lock();
         let root = Some(json!({
             "cron": {
                 "provider": "chronos",
@@ -553,7 +551,7 @@ mod tests {
 
     #[test]
     fn config_load_honors_managed_scope_overlay() {
-        let _lock = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        let _lock = crate::test_env_lock();
         let env = EnvGuard::new(&[
             "HERMES_HOME",
             "HERMES_MANAGED_DIR",
@@ -842,7 +840,7 @@ cron:
 
     #[test]
     fn access_token_errors_when_missing_and_env_guard_restores_previous_values() {
-        let _lock = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        let _lock = crate::test_env_lock();
         let env = EnvGuard::new(&[
             "HERMES_HOME",
             "HOME",

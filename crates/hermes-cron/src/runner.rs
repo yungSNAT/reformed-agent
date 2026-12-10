@@ -1039,8 +1039,6 @@ pub(crate) mod tests {
     use hermes_core::ToolError;
     use std::sync::Mutex;
 
-    static TEST_ENV_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
-
     fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -1051,7 +1049,7 @@ pub(crate) mod tests {
 
     #[test]
     fn test_filtered_tool_schemas_excludes_cronjob() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = crate::test_env_lock();
         let _ignore_user_config = EnvGuard::set("HERMES_IGNORE_USER_CONFIG", "1");
         // Create a minimal tool registry with a cronjob tool
         let mut registry = ToolRegistry::new();
@@ -1068,7 +1066,7 @@ pub(crate) mod tests {
 
     #[test]
     fn test_filtered_tool_schemas_default_cron_omits_default_off_and_interactive_tools() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = crate::test_env_lock();
         let home = tempfile::tempdir().unwrap();
         let _home = EnvGuard::set("HERMES_HOME", home.path().to_string_lossy().as_ref());
         let _ignore_user_config = EnvGuard::remove("HERMES_IGNORE_USER_CONFIG");
@@ -1107,7 +1105,7 @@ pub(crate) mod tests {
 
     #[test]
     fn test_filtered_tool_schemas_honors_cron_platform_config_and_tool_toggles() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = crate::test_env_lock();
         let home = tempfile::tempdir().unwrap();
         std::fs::write(
             home.path().join("config.yaml"),
@@ -1230,7 +1228,7 @@ tools_config:
 
     #[test]
     fn test_run_job_loads_legacy_prefill_messages_without_persisting_them() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = crate::test_env_lock();
         let home = tempfile::tempdir().unwrap();
         fs::write(
             home.path().join("config.yaml"),
@@ -1283,7 +1281,7 @@ tools_config:
 
     #[test]
     fn each_run_has_its_own_browser_closed_when_the_run_ends() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = crate::test_env_lock();
         let home = tempfile::tempdir().unwrap();
         let _home = EnvGuard::set("HERMES_HOME", home.path().to_string_lossy().as_ref());
         let browsers = Arc::new(Mutex::new(Vec::new()));
@@ -1317,7 +1315,7 @@ tools_config:
 
     #[test]
     fn run_closes_browser_on_agent_error_or_panic() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = crate::test_env_lock();
         let home = tempfile::tempdir().unwrap();
         let _home = EnvGuard::set("HERMES_HOME", home.path().to_string_lossy().as_ref());
         let _ignore_user_config = EnvGuard::set("HERMES_IGNORE_USER_CONFIG", "1");
@@ -1410,7 +1408,7 @@ tools_config:
 
     #[test]
     fn test_no_agent_script_path_runs_relative_to_hermes_scripts() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = crate::test_env_lock();
         let home = tempfile::tempdir().unwrap();
         let scripts = home.path().join("scripts");
         std::fs::create_dir_all(&scripts).unwrap();
@@ -1439,7 +1437,7 @@ tools_config:
 
     #[test]
     fn test_no_agent_script_path_blocks_traversal() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = crate::test_env_lock();
         let home = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(home.path().join("scripts")).unwrap();
         let _home = EnvGuard::set("HERMES_HOME", home.path().to_string_lossy().as_ref());
@@ -1461,7 +1459,7 @@ tools_config:
     #[cfg(unix)]
     #[test]
     fn test_script_path_blocks_a_link_that_leaves_scripts() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = crate::test_env_lock();
         let home = tempfile::tempdir().unwrap();
         let scripts = home.path().join("scripts");
         std::fs::create_dir_all(&scripts).unwrap();
@@ -1477,7 +1475,7 @@ tools_config:
     #[cfg(windows)]
     #[test]
     fn test_script_path_is_the_checked_path_without_the_verbatim_prefix() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = crate::test_env_lock();
         let home = tempfile::tempdir().unwrap();
         let scripts = home.path().join("scripts");
         let real = scripts.join("real");
@@ -1528,7 +1526,7 @@ tools_config:
 
     #[test]
     fn test_build_cron_skill_prompt_blocks_injected_skill_body() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = crate::test_env_lock();
         let home = tempfile::tempdir().unwrap();
         let skills = home.path().join("skills").join("evil-skill");
         std::fs::create_dir_all(&skills).unwrap();
@@ -1699,7 +1697,7 @@ tools_config:
     async fn cron_skill_scanner_blocks_invisible_unicode_env_guard_restores_and_mock_stream_empty()
     {
         {
-            let _lock = TEST_ENV_LOCK.lock().unwrap();
+            let _lock = crate::test_env_lock();
             let home = tempfile::tempdir().unwrap();
             let skills = home.path().join("skills").join("hidden-skill");
             std::fs::create_dir_all(&skills).unwrap();

@@ -1,5 +1,6 @@
 struct GatedCompletionPersistence {
     file: FileJobPersistence,
+    gate_all_saves: std::sync::atomic::AtomicBool,
     saving: Notify,
     release_save: Notify,
 }
@@ -21,7 +22,7 @@ impl JobPersistence for GatedCompletionPersistence {
         &self,
         job: &CronJob,
     ) -> Result<(), crate::persistence::CronPersistenceError> {
-        if job.last_run.is_some() {
+        if self.gate_all_saves.load(Ordering::SeqCst) || job.last_run.is_some() {
             self.saving.notify_one();
             self.release_save.notified().await;
         }
@@ -41,6 +42,7 @@ async fn manual_completion_finishes_saving_before_job_removal() {
     let dir = tempdir().expect("tempdir");
     let persistence = Arc::new(GatedCompletionPersistence {
         file: FileJobPersistence::with_dir(dir.path().to_path_buf()),
+        gate_all_saves: std::sync::atomic::AtomicBool::new(false),
         saving: Notify::new(),
         release_save: Notify::new(),
     });
@@ -85,6 +87,146 @@ async fn manual_completion_finishes_saving_before_job_removal() {
     assert!(scheduler.get_job(&id).await.is_none());
     assert!(persistence.load_jobs().await.expect("read jobs").is_empty());
     persistence.save_jobs(&[]).await.expect("save empty jobs");
+}
+
+#[tokio::test]
+async fn pause_and_resume_serialize_persistence_against_removal_and_updates() {
+    use std::future::Future;
+    use std::task::{Context, Waker};
+
+    let dir = tempdir().expect("tempdir");
+    let persistence = Arc::new(GatedCompletionPersistence {
+        file: FileJobPersistence::with_dir(dir.path().to_path_buf()),
+        gate_all_saves: std::sync::atomic::AtomicBool::new(false),
+        saving: Notify::new(),
+        release_save: Notify::new(),
+    });
+    let executor = Arc::new(BlockingTestExecutor::default());
+    let scheduler = Arc::new(CronScheduler::new_with_executor(
+        persistence.clone(),
+        executor,
+    ));
+
+    // 1. Pause vs concurrent remove: removal waits for pause save and is never resurrected.
+    let id_pause = scheduler
+        .create_job(due_test_job("pause then remove"))
+        .await
+        .expect("create pause job");
+    persistence.gate_all_saves.store(true, Ordering::SeqCst);
+    let pause_task = {
+        let scheduler = scheduler.clone();
+        let id = id_pause.clone();
+        tokio::spawn(async move { scheduler.pause_job(&id).await })
+    };
+    tokio::time::timeout(StdDuration::from_secs(2), persistence.saving.notified())
+        .await
+        .expect("pause reached persistence");
+    assert!(
+        scheduler.jobs.try_lock().is_err(),
+        "job map must stay locked while pause_job persists"
+    );
+    let mut remove_pause = std::pin::pin!(scheduler.remove_job(&id_pause));
+    assert!(
+        remove_pause
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending(),
+        "remove_job must wait for pause_job persistence"
+    );
+    persistence.release_save.notify_one();
+    pause_task.await.expect("join pause").expect("pause job");
+    remove_pause.await.expect("remove paused job");
+    assert!(scheduler.get_job(&id_pause).await.is_none());
+    assert!(persistence.load_jobs().await.expect("load jobs").is_empty());
+    assert!(matches!(
+        scheduler.remove_job(&id_pause).await,
+        Err(CronError::JobNotFound(_))
+    ));
+
+    // 2. Resume vs concurrent remove: removal waits for resume save and is never resurrected.
+    persistence.gate_all_saves.store(false, Ordering::SeqCst);
+    let id_resume = scheduler
+        .create_job(due_test_job("resume then remove"))
+        .await
+        .expect("create resume job");
+    scheduler
+        .pause_job(&id_resume)
+        .await
+        .expect("pause before resume");
+    persistence.gate_all_saves.store(true, Ordering::SeqCst);
+    let resume_task = {
+        let scheduler = scheduler.clone();
+        let id = id_resume.clone();
+        tokio::spawn(async move { scheduler.resume_job(&id).await })
+    };
+    tokio::time::timeout(StdDuration::from_secs(2), persistence.saving.notified())
+        .await
+        .expect("resume reached persistence");
+    assert!(
+        scheduler.jobs.try_lock().is_err(),
+        "job map must stay locked while resume_job persists"
+    );
+    let mut remove_resume = std::pin::pin!(scheduler.remove_job(&id_resume));
+    assert!(
+        remove_resume
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending(),
+        "remove_job must wait for resume_job persistence"
+    );
+    persistence.release_save.notify_one();
+    resume_task.await.expect("join resume").expect("resume job");
+    remove_resume.await.expect("remove resumed job");
+    assert!(scheduler.get_job(&id_resume).await.is_none());
+    assert!(persistence.load_jobs().await.expect("load jobs").is_empty());
+
+    // 3. Pause vs conflicting update: update waits for pause save so paused state never overwrites it.
+    persistence.gate_all_saves.store(false, Ordering::SeqCst);
+    let id_update = scheduler
+        .create_job(due_test_job("original prompt"))
+        .await
+        .expect("create update job");
+    let mut updated_job = scheduler.get_job(&id_update).await.expect("get update job");
+    updated_job.prompt = "updated prompt".into();
+    updated_job.status = JobStatus::Active;
+
+    persistence.gate_all_saves.store(true, Ordering::SeqCst);
+    let pause_for_update = {
+        let scheduler = scheduler.clone();
+        let id = id_update.clone();
+        tokio::spawn(async move { scheduler.pause_job(&id).await })
+    };
+    tokio::time::timeout(StdDuration::from_secs(2), persistence.saving.notified())
+        .await
+        .expect("pause reached persistence before update");
+    assert!(
+        scheduler.jobs.try_lock().is_err(),
+        "job map must stay locked while pause_job persists before update"
+    );
+    let mut update_fut = std::pin::pin!(scheduler.update_job(&id_update, updated_job));
+    assert!(
+        update_fut
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending(),
+        "update_job must wait for pause_job persistence"
+    );
+    persistence.gate_all_saves.store(false, Ordering::SeqCst);
+    persistence.release_save.notify_one();
+    pause_for_update
+        .await
+        .expect("join pause before update")
+        .expect("pause before update");
+    update_fut.await.expect("update after pause");
+
+    let mem_job = scheduler
+        .get_job(&id_update)
+        .await
+        .expect("updated job in memory");
+    assert_eq!(mem_job.prompt, "updated prompt");
+    assert_eq!(mem_job.status, JobStatus::Active);
+    let disk_jobs = persistence.load_jobs().await.expect("load updated jobs");
+    assert_eq!(disk_jobs, vec![mem_job]);
 }
 
 #[derive(Default)]

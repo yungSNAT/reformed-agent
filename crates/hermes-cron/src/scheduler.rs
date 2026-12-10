@@ -727,15 +727,18 @@ impl CronScheduler {
             return Err(CronError::JobCompleted(id.to_string()));
         }
 
-        job.status = JobStatus::Paused;
-        let updated = job.clone();
-        drop(guard);
+        let mut updated = job.clone();
+        updated.status = JobStatus::Paused;
 
-        // Persist the change
+        // Persist the change while holding the job lock so concurrent removal or
+        // updates cannot interleave stale state.
         self.persistence
             .save_job(&updated)
             .await
             .map_err(|e| CronError::Persistence(e.to_string()))?;
+
+        *job = updated;
+        drop(guard);
 
         tracing::info!("Paused cron job '{}'", id);
         self.cancel_managed_provider_job(id).await;
@@ -756,16 +759,19 @@ impl CronScheduler {
             )));
         }
 
-        job.status = JobStatus::Active;
-        job.next_run = job.compute_next_run(Timestamp::now());
-        let updated = job.clone();
-        drop(guard);
+        let mut updated = job.clone();
+        updated.status = JobStatus::Active;
+        updated.next_run = updated.compute_next_run(Timestamp::now());
 
-        // Persist the change
+        // Persist the change while holding the job lock so concurrent removal or
+        // updates cannot interleave stale state.
         self.persistence
             .save_job(&updated)
             .await
             .map_err(|e| CronError::Persistence(e.to_string()))?;
+
+        *job = updated;
+        drop(guard);
 
         tracing::info!("Resumed cron job '{}'", id);
         self.reconcile_managed_provider().await;
@@ -775,16 +781,17 @@ impl CronScheduler {
     /// Remove a cron job.
     pub async fn remove_job(&self, id: &str) -> Result<(), CronError> {
         let mut guard = self.jobs.lock().await;
-        if guard.remove(id).is_none() {
+        if !guard.contains_key(id) {
             return Err(CronError::JobNotFound(id.to_string()));
         }
-        drop(guard);
 
         // Delete from persistence
         self.persistence
             .delete_job(id)
             .await
             .map_err(|e| CronError::Persistence(e.to_string()))?;
+        guard.remove(id);
+        drop(guard);
 
         tracing::info!("Removed cron job '{}'", id);
         self.cancel_managed_provider_job(id).await;
@@ -1950,6 +1957,21 @@ mod tests {
         })
         .await
         .expect("scheduled run completed despite save error");
+        assert!(matches!(
+            sched.pause_job(&id).await,
+            Err(CronError::Persistence(_))
+        ));
+        assert_eq!(sched.get_job(&id).await.unwrap().status, JobStatus::Active);
+        persistence.fail_save.store(false, Ordering::SeqCst);
+        sched.pause_job(&id).await.unwrap();
+        persistence.fail_save.store(true, Ordering::SeqCst);
+        assert!(matches!(
+            sched.resume_job(&id).await,
+            Err(CronError::Persistence(_))
+        ));
+        assert_eq!(sched.get_job(&id).await.unwrap().status, JobStatus::Paused);
+        persistence.fail_save.store(false, Ordering::SeqCst);
+        sched.resume_job(&id).await.unwrap();
 
         let executor2 = Arc::new(BlockingTestExecutor::default());
         let (sched2, _dir2) = make_executor_scheduler(executor2.clone());
