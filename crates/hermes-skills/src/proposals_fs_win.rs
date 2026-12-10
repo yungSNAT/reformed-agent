@@ -19,7 +19,6 @@ const FILE_READ_DATA: u32 = 0x0000_0001;
 const FILE_READ_ATTRIBUTES: u32 = 0x0000_0080;
 const SYNCHRONIZE: u32 = 0x0010_0000;
 const FILE_SHARE_ALL: u32 = 0x0000_0007;
-const FILE_OPEN: u32 = 1;
 const FILE_DIRECTORY_FILE: u32 = 0x0000_0001;
 const FILE_NON_DIRECTORY_FILE: u32 = 0x0000_0040;
 const FILE_SYNCHRONOUS_IO_NONALERT: u32 = 0x0000_0020;
@@ -53,18 +52,13 @@ struct IoStatusBlock {
 
 #[link(name = "ntdll")]
 extern "system" {
-    fn NtCreateFile(
+    fn NtOpenFile(
         file_handle: *mut *mut c_void,
         desired_access: u32,
         object_attributes: *const ObjectAttributes,
         io_status_block: *mut IoStatusBlock,
-        allocation_size: *const i64,
-        file_attributes: u32,
         share_access: u32,
-        create_disposition: u32,
-        create_options: u32,
-        ea_buffer: *mut c_void,
-        ea_length: u32,
+        open_options: u32,
     ) -> i32;
 }
 
@@ -132,21 +126,16 @@ fn open_relative_handle(
         FILE_NON_DIRECTORY_FILE
     };
     let options = FILE_OPEN_REPARSE_POINT_NT | FILE_SYNCHRONOUS_IO_NONALERT | kind_flag;
-    // SAFETY: all pointers reference valid stack values for the duration of NtCreateFile.
+    // SAFETY: all pointers reference valid stack values for the duration of NtOpenFile.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let status = unsafe {
-        NtCreateFile(
+        NtOpenFile(
             &mut handle,
             FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
             &oa,
             &mut iosb,
-            std::ptr::null(),
-            0,
             FILE_SHARE_ALL,
-            FILE_OPEN,
             options,
-            std::ptr::null_mut(),
-            0,
         )
     };
     if status == STATUS_OBJECT_NAME_NOT_FOUND || status == STATUS_OBJECT_PATH_NOT_FOUND {
@@ -301,7 +290,27 @@ pub(super) fn write_atomic_replace_contained(
     }
     drop(f);
     reject_reparse_component(&dest)?;
-    fs::rename(&tmp, &dest)?;
+    let mut last_err = None;
+    for attempt in 0..8 {
+        match fs::rename(&tmp, &dest) {
+            Ok(()) => {
+                last_err = None;
+                break;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied && attempt < 7 => {
+                last_err = Some(err);
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(err) => {
+                let _ = fs::remove_file(&tmp);
+                return Err(ProposalError::Io(err.to_string()));
+            }
+        }
+    }
+    if let Some(err) = last_err {
+        let _ = fs::remove_file(&tmp);
+        return Err(ProposalError::Io(err.to_string()));
+    }
     Ok(dest)
 }
 
