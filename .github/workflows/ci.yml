@@ -683,7 +683,9 @@ jobs:
               }
             }
           }
-          cargo llvm-cov report --remap-path-prefix --lcov --output-path coverage-rust-windows.lcov
+          cargo llvm-cov report --remap-path-prefix --lcov --output-path coverage-rust-windows.lcov `
+            -p hermes-config -p hermes-core -p hermes-environments -p hermes-mcp -p hermes-parity-tools -p hermes-py `
+            -p reformed-desktop
           exit $LASTEXITCODE
       - name: Native documentation tests
         if: ${{ !cancelled() && (steps.windows_coverage.outcome == 'success' || steps.windows_coverage.outcome == 'failure') }}
