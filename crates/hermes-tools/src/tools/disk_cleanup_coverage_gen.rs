@@ -671,11 +671,11 @@ fn default_handler_and_path_fallbacks_use_isolated_process_state() {
         .unwrap();
 
     let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         output.status.success() && stdout.contains(CHECKED),
-        "isolated test did not complete: {}\n{stdout}\n{}",
+        "isolated test did not complete: {}\n{stdout}\n{stderr}",
         output.status,
-        String::from_utf8_lossy(&output.stderr)
     );
 }
 
@@ -695,11 +695,11 @@ fn run_isolated(test: &str) -> bool {
         .env("HERMES_COVERAGE_GEN_ISOLATED", "1")
         .output()
         .expect("run the isolated test");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
-        "isolated test {name} failed:\n{}\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
+        out.status.success() && stdout.contains("1 passed"),
+        "isolated test {name} failed:\n{stdout}\n{stderr}",
     );
     true
 }

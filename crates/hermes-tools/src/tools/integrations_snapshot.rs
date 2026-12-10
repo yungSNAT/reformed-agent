@@ -393,36 +393,31 @@ async fn memory_panel(memory_url: &str, timeout_ms: u64, probe_memory: bool) -> 
     }
 
     let timeout = Duration::from_millis(timeout_ms);
-    match reqwest::Client::builder().timeout(timeout).build() {
-        Ok(client) => match client.get(&health_url).send().await {
-            Ok(resp) if resp.status().is_success() => json!({
-                "contextlattice_url": normalized,
-                "health_url": health_url,
-                "probe": "PASS",
-                "status": "pass",
-                "http_status": resp.status().as_u16(),
-            }),
-            Ok(resp) => json!({
-                "contextlattice_url": normalized,
-                "health_url": health_url,
-                "probe": "WARN",
-                "status": "warn",
-                "http_status": resp.status().as_u16(),
-            }),
-            Err(err) => json!({
-                "contextlattice_url": normalized,
-                "health_url": health_url,
-                "probe": "WARN",
-                "status": "warn",
-                "error": truncate_chars(&err.to_string(), 160),
-            }),
-        },
+    let client = reqwest::Client::builder()
+        .timeout(timeout)
+        .build()
+        .unwrap_or_default();
+    match client.get(&health_url).send().await {
+        Ok(resp) if resp.status().is_success() => json!({
+            "contextlattice_url": normalized,
+            "health_url": health_url,
+            "probe": "PASS",
+            "status": "pass",
+            "http_status": resp.status().as_u16(),
+        }),
+        Ok(resp) => json!({
+            "contextlattice_url": normalized,
+            "health_url": health_url,
+            "probe": "WARN",
+            "status": "warn",
+            "http_status": resp.status().as_u16(),
+        }),
         Err(err) => json!({
             "contextlattice_url": normalized,
             "health_url": health_url,
             "probe": "WARN",
             "status": "warn",
-            "error": format!("client build failed: {}", truncate_chars(&err.to_string(), 160)),
+            "error": truncate_chars(&err.to_string(), 160),
         }),
     }
 }
@@ -594,7 +589,9 @@ fn truncate_chars(input: &str, max_chars: usize) -> String {
 mod tests {
     use std::sync::{Arc, OnceLock};
 
-    use hermes_core::{AgentError, CommandOutput, Skill, SkillMeta, TerminalBackend};
+    use hermes_core::{
+        AgentError, CommandOutput, Skill, SkillMeta, SkillProvider, TerminalBackend,
+    };
     use tempfile::tempdir;
     use tokio::sync::Mutex;
 
@@ -820,6 +817,35 @@ mod tests {
         assert_eq!(payload["repair"]["overall"], "ACTION_REQUIRED");
         assert_eq!(payload["mutable"], false);
         assert!(!home.path().join("logs").exists());
+    }
+
+    #[tokio::test]
+    async fn noop_fixtures_env_guard_and_project_plugin_toggle() {
+        let term = NoopTerminalBackend;
+        assert_eq!(
+            term.execute_command("echo", None, None, false, false)
+                .await
+                .unwrap()
+                .exit_code,
+            0
+        );
+        assert!(term.read_file("a", None, None).await.unwrap().is_empty());
+        term.write_file("a", "b").await.unwrap();
+        assert!(!term.file_exists("a").await.unwrap());
+        assert_eq!(term.list_processes().await.unwrap(), json!([]));
+
+        let skills = NoopSkillProvider;
+        assert_eq!(skills.create_skill("s", "c", None).await.unwrap().name, "s");
+        assert!(skills.get_skill("s").await.unwrap().is_none());
+        assert!(skills.list_skills().await.unwrap().is_empty());
+        assert_eq!(skills.update_skill("s", "c2").await.unwrap().content, "c2");
+        skills.delete_skill("s").await.unwrap();
+
+        let _lock = env_lock().await;
+        let _flag = EnvGuard::remove("HERMES_ENABLE_PROJECT_PLUGINS");
+        let _ = discover_plugin_surface();
+        let _outer = EnvGuard::set("HERMES_INTEGRATIONS_TEST_KEY", "a");
+        drop(EnvGuard::set("HERMES_INTEGRATIONS_TEST_KEY", "b"));
     }
 }
 

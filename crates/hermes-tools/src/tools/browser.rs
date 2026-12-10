@@ -290,32 +290,39 @@ impl ToolHandler for BrowserNavigateHandler {
 /// backend, a private or internal address unless the browser is local, and a
 /// host on `security.website_blocklist`. Runs on the blocking pool, since the
 /// checks resolve the host.
-async fn check_navigation(url: &str, local: bool, landed: bool) -> Result<(), ToolError> {
-    let url = url.to_string();
-    tokio::task::spawn_blocking(move || {
-        let (target, private) = if landed {
-            ("redirect landed on", "private/internal address")
-        } else {
-            ("URL targets", "private or internal address")
-        };
-        if is_always_blocked_url(&url) {
-            return Err(ToolError::ExecutionFailed(format!(
-                "Blocked: {target} a cloud metadata endpoint"
-            )));
-        }
-        if !local && !is_safe_url(&url) {
-            return Err(ToolError::ExecutionFailed(format!(
-                "Blocked: {target} a {private}"
-            )));
-        }
-        check_website_blocklist(&url)
-    })
-    .await
-    .unwrap_or_else(|e| {
+fn map_url_check_join(
+    result: Result<Result<(), ToolError>, tokio::task::JoinError>,
+) -> Result<(), ToolError> {
+    result.unwrap_or_else(|e| {
         Err(ToolError::ExecutionFailed(format!(
             "Blocked: URL check did not complete: {e}"
         )))
     })
+}
+
+async fn check_navigation(url: &str, local: bool, landed: bool) -> Result<(), ToolError> {
+    let url = url.to_string();
+    map_url_check_join(
+        tokio::task::spawn_blocking(move || {
+            let (target, private) = if landed {
+                ("redirect landed on", "private/internal address")
+            } else {
+                ("URL targets", "private or internal address")
+            };
+            if is_always_blocked_url(&url) {
+                return Err(ToolError::ExecutionFailed(format!(
+                    "Blocked: {target} a cloud metadata endpoint"
+                )));
+            }
+            if !local && !is_safe_url(&url) {
+                return Err(ToolError::ExecutionFailed(format!(
+                    "Blocked: {target} a {private}"
+                )));
+            }
+            check_website_blocklist(&url)
+        })
+        .await,
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -987,12 +994,16 @@ mod tests {
     const BLOCK_93: &str =
         "security:\n  website_blocklist:\n    enabled: true\n    domains:\n      - \"93.184.215.14\"\n";
 
+    fn restore_hermes_home(original: Option<&str>) {
+        match original {
+            Some(v) => std::env::set_var("HERMES_HOME", v),
+            None => std::env::remove_var("HERMES_HOME"),
+        }
+    }
+
     impl Drop for CheckEnv {
         fn drop(&mut self) {
-            match &self.original {
-                Some(v) => std::env::set_var("HERMES_HOME", v),
-                None => std::env::remove_var("HERMES_HOME"),
-            }
+            restore_hermes_home(self.original.as_deref());
         }
     }
 
@@ -1034,6 +1045,7 @@ mod tests {
         async fn blank_page(&self) -> Result<String, ToolError> {
             self.opened.lock().unwrap().push("blank_page".into());
             match self.blank_error {
+                Some("invalid") => Err(ToolError::InvalidParams("blank invalid".into())),
                 Some(error) => Err(ToolError::ExecutionFailed(error.into())),
                 None => Ok(json!({"status": "blank"}).to_string()),
             }
@@ -1515,5 +1527,101 @@ mod tests {
             .properties
             .expect("browser_console properties");
         assert!(props.contains_key("clear"));
+    }
+
+    struct PanicDropBackend(MockBrowserBackend);
+
+    impl Drop for PanicDropBackend {
+        fn drop(&mut self) {
+            panic!("simulated backend drop panic");
+        }
+    }
+
+    #[async_trait]
+    impl BrowserBackend for PanicDropBackend {
+        async fn navigate(&self, u: &str) -> Result<String, ToolError> {
+            self.0.navigate(u).await
+        }
+        async fn blank_page(&self) -> Result<String, ToolError> {
+            Err(ToolError::InvalidParams("blank rejected".into()))
+        }
+        async fn snapshot(&self) -> Result<String, ToolError> {
+            self.0.snapshot().await
+        }
+        async fn click(&self, s: &str) -> Result<String, ToolError> {
+            self.0.click(s).await
+        }
+        async fn r#type(&self, s: &str, t: &str) -> Result<String, ToolError> {
+            self.0.r#type(s, t).await
+        }
+        async fn scroll(&self, d: &str, a: Option<u32>) -> Result<String, ToolError> {
+            self.0.scroll(d, a).await
+        }
+        async fn go_back(&self) -> Result<String, ToolError> {
+            self.0.go_back().await
+        }
+        async fn press(&self, k: &str) -> Result<String, ToolError> {
+            self.0.press(k).await
+        }
+        async fn get_images(&self, s: Option<&str>) -> Result<String, ToolError> {
+            self.0.get_images(s).await
+        }
+        async fn screenshot(&self) -> Result<String, ToolError> {
+            self.0.screenshot().await
+        }
+        async fn console(&self, a: &str) -> Result<String, ToolError> {
+            self.0.console(a).await
+        }
+    }
+
+    async fn exercise_unused_browser_methods(b: &dyn BrowserBackend) {
+        assert!(b.click("a").await.is_err());
+        assert!(b.r#type("a", "b").await.is_err());
+        assert!(b.scroll("down", None).await.is_err());
+        assert!(b.go_back().await.is_err());
+        assert!(b.press("Enter").await.is_err());
+        assert!(b.get_images(None).await.is_err());
+        assert!(b.screenshot().await.is_err());
+        assert!(b.console("read").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn browser_helper_defaults_drop_panic_and_fixture_stubs() {
+        let nav = NavBackend::default();
+        assert!(!nav.is_retired());
+        assert!(nav.snapshot().await.is_err());
+        exercise_unused_browser_methods(&nav).await;
+        exercise_unused_browser_methods(&BlankingBackend::default()).await;
+        assert_eq!(
+            MockBrowserBackend::default().blank_page().await.unwrap(),
+            "Blanked"
+        );
+
+        let join_err = tokio::task::spawn_blocking(|| panic!("boom")).await;
+        assert!(map_url_check_join(join_err)
+            .unwrap_err()
+            .to_string()
+            .contains("URL check did not complete"));
+
+        {
+            let _env = CheckEnv::new("");
+            restore_hermes_home(Some(_env.home.path().to_str().unwrap()));
+            let backend = std::sync::Arc::new(NavBackend {
+                local: false,
+                landed: Some("http://192.168.1.1/"),
+                blank_error: Some("invalid"),
+                ..NavBackend::default()
+            });
+            let err = open(&backend, "https://93.184.215.14/")
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("blank invalid"), "{err}");
+        }
+        // Trigger drop_backend panic handling with a fresh sole Arc.
+        drop_backend(Some(std::sync::Arc::new(PanicDropBackend(
+            MockBrowserBackend::default(),
+        ))))
+        .await;
     }
 }

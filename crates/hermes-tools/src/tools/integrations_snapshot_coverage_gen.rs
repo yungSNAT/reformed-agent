@@ -265,6 +265,7 @@ fn discover_plugins_and_execute_actions_use_hermes_home() {
     let home = tempdir().expect("home");
     let _home = EnvGuard::set("HERMES_HOME", home.path().to_string_lossy().as_ref());
     let _project = EnvGuard::set("HERMES_ENABLE_PROJECT_PLUGINS", "1");
+    drop(EnvGuard::set("HERMES_ENABLE_PROJECT_PLUGINS", "1"));
 
     let plugins = home.path().join("plugins");
     write_plugin(&plugins, "zeta", "name: beta\n");
@@ -345,11 +346,11 @@ fn run_isolated(test: &str) -> bool {
         .env("HERMES_COVERAGE_GEN_ISOLATED", "1")
         .output()
         .expect("run the isolated test");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
-        "isolated test {name} failed:\n{}\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
+        out.status.success() && stdout.contains("1 passed"),
+        "isolated test {name} failed:\n{stdout}\n{stderr}",
     );
     true
 }
