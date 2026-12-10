@@ -31,22 +31,36 @@ pub(crate) fn with_env<T>(
 }
 
 pub(crate) const ISOLATED_TEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+const READER_CLEANUP_GRACE: std::time::Duration = std::time::Duration::from_millis(500);
 
 struct PipeReader {
+    buf: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
     done: std::sync::mpsc::Receiver<()>,
-    handle: std::thread::JoinHandle<std::io::Result<Vec<u8>>>,
+    handle: std::thread::JoinHandle<std::io::Result<()>>,
 }
 
 impl PipeReader {
     fn spawn(mut reader: impl std::io::Read + Send + 'static) -> Self {
+        let buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let shared = std::sync::Arc::clone(&buf);
         let (done_tx, done) = std::sync::mpsc::channel();
         let handle = std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let res = reader.read_to_end(&mut buf).map(|_| buf);
+            let mut chunk = [0u8; 4096];
+            let res = loop {
+                match reader.read(&mut chunk) {
+                    Ok(0) => break Ok(()),
+                    Ok(n) => shared
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .extend_from_slice(&chunk[..n]),
+                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(err) => break Err(err),
+                }
+            };
             let _ = done_tx.send(());
             res
         });
-        Self { done, handle }
+        Self { buf, done, handle }
     }
 
     fn wait_until(&self, deadline: std::time::Instant) -> bool {
@@ -55,8 +69,18 @@ impl PipeReader {
             .is_ok()
     }
 
-    fn join(self, label: &str) -> std::io::Result<Vec<u8>> {
-        self.handle.join().expect(label)
+    fn finish_bounded(self, grace: std::time::Duration) -> std::io::Result<Vec<u8>> {
+        if !matches!(
+            self.done.recv_timeout(grace),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        ) {
+            self.handle.join().expect("pipe reader thread")?;
+        }
+        Ok(self
+            .buf
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone())
     }
 }
 
@@ -122,8 +146,8 @@ pub(crate) fn run_command_bounded(
         kill_process_tree(&mut child);
     }
 
-    let stdout_res = stdout_reader.join("stdout reader thread");
-    let stderr_res = stderr_reader.join("stderr reader thread");
+    let stdout_res = stdout_reader.finish_bounded(READER_CLEANUP_GRACE);
+    let stderr_res = stderr_reader.finish_bounded(READER_CLEANUP_GRACE);
     let status = if timed_out_draining { None } else { wait_res? };
     let stdout = stdout_res?;
     let stderr = stderr_res?;
@@ -134,15 +158,22 @@ pub(crate) fn run_command_bounded(
             stdout,
             stderr,
         }),
-        None => Err(std::io::Error::new(
-            std::io::ErrorKind::TimedOut,
-            format!(
-                "subprocess timed out after {}ms\nstdout:\n{}\nstderr:\n{}",
-                timeout.as_millis(),
-                String::from_utf8_lossy(&stdout),
-                String::from_utf8_lossy(&stderr),
-            ),
-        )),
+        None => {
+            let reason = if timed_out_draining {
+                "subprocess output drain timed out"
+            } else {
+                "subprocess timed out"
+            };
+            Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!(
+                    "{reason} after {}ms\nstdout:\n{}\nstderr:\n{}",
+                    timeout.as_millis(),
+                    String::from_utf8_lossy(&stdout),
+                    String::from_utf8_lossy(&stderr),
+                ),
+            ))
+        }
     }
 }
 
@@ -211,9 +242,13 @@ mod tests {
         let mut cmd = std::process::Command::new("sh");
         cmd.args(["-c", "sleep 5 &"]);
         let started = std::time::Instant::now();
-        let err = run_command_bounded(&mut cmd, std::time::Duration::from_millis(250))
+        let err = run_command_bounded(&mut cmd, std::time::Duration::from_millis(500))
             .expect_err("descendant holding pipes must time out");
         assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+        assert!(
+            err.to_string().contains("output drain timed out"),
+            "expected post-exit drain timeout, got: {err}"
+        );
         assert!(started.elapsed() < std::time::Duration::from_secs(3));
 
         use std::os::unix::process::CommandExt;
@@ -221,5 +256,70 @@ mod tests {
         live.arg("30").process_group(0);
         let mut live_child = live.spawn().expect("spawn live group");
         assert!(kill_process_tree(&mut live_child));
+    }
+
+    #[test]
+    fn pipe_reader_finish_bounded_returns_partial_output_without_blocking() {
+        struct BlockingReader {
+            step: u8,
+            sent: std::sync::mpsc::Sender<()>,
+            release: std::sync::mpsc::Receiver<()>,
+        }
+
+        impl std::io::Read for BlockingReader {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                match self.step {
+                    0 => {
+                        self.step = 1;
+                        Err(std::io::Error::from(std::io::ErrorKind::Interrupted))
+                    }
+                    1 => {
+                        self.step = 2;
+                        let data = b"partial";
+                        buf[..data.len()].copy_from_slice(data);
+                        Ok(data.len())
+                    }
+                    _ => {
+                        let _ = self.sent.send(());
+                        let _ = self.release.recv();
+                        Ok(0)
+                    }
+                }
+            }
+        }
+
+        struct FailingReader;
+        impl std::io::Read for FailingReader {
+            fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "read failed",
+                ))
+            }
+        }
+
+        let (sent_tx, sent_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let reader = PipeReader::spawn(BlockingReader {
+            step: 0,
+            sent: sent_tx,
+            release: release_rx,
+        });
+        sent_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("reader should store partial chunk");
+        let started = std::time::Instant::now();
+        let out = reader
+            .finish_bounded(std::time::Duration::from_millis(50))
+            .expect("bounded finish should return partial output");
+        assert_eq!(out, b"partial");
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        drop(release_tx);
+        let _ = sent_rx.recv_timeout(std::time::Duration::from_secs(1));
+
+        let err = PipeReader::spawn(FailingReader)
+            .finish_bounded(std::time::Duration::from_secs(1))
+            .expect_err("failing reader should propagate error");
+        assert_eq!(err.kind(), std::io::ErrorKind::BrokenPipe);
     }
 }
