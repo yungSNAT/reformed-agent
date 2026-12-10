@@ -541,7 +541,11 @@ impl AgentLoop {
                 };
                 inner_attempt = inner_attempt.saturating_add(1);
 
-                let cost = r.usage.as_ref().and_then(|u| estimate_usage_cost_usd(u, r.model.as_str(), &self.config)).unwrap_or(0.0);
+                let cost = r
+                    .usage
+                    .as_ref()
+                    .and_then(|u| estimate_usage_cost_usd(u, r.model.as_str(), &self.config))
+                    .unwrap_or(0.0);
                 session_cost_usd += cost;
                 if let Some(ref u) = r.usage {
                     llm_span.observe_usage(r.model.as_str(), u);
@@ -549,7 +553,11 @@ impl AgentLoop {
                 }
                 // A reply that reaches the cost cap is the last request: no retry follows it.
                 let spent_usd = spent_before_run_usd + session_cost_usd;
-                if self.config.max_cost_usd.is_some_and(|limit| spent_usd >= limit) {
+                if self
+                    .config
+                    .max_cost_usd
+                    .is_some_and(|limit| spent_usd >= limit)
+                {
                     break r;
                 }
 
@@ -629,6 +637,7 @@ impl AgentLoop {
                 response.finish_reason.as_deref(),
                 response_tool_call_count,
             );
+            let finish_reason = response.finish_reason.as_deref().unwrap_or("");
             llm_span.span().in_scope(|| {
                 tracing::info!(
                     target: "hermes.langfuse",
@@ -636,7 +645,7 @@ impl AgentLoop {
                     model = %response.model,
                     api_time_ms = _api_elapsed_ms,
                     tool_call_count = response_tool_call_count,
-                    finish_reason = response.finish_reason.as_deref().unwrap_or(""),
+                    finish_reason,
                     streaming = true,
                     "llm response"
                 );
@@ -805,83 +814,29 @@ impl AgentLoop {
                 }
                 if !Self::assistant_visible_text_after_think_blocks(&assistant_msg) {
                     if let Some(fallback) = last_content_with_tools.take() {
-                        if let Some(last) = ctx.get_messages_mut().last_mut() {
-                            if last.role == MessageRole::Assistant {
-                                last.content = Some(fallback);
-                            }
-                        }
+                        let last = ctx
+                            .get_messages_mut()
+                            .last_mut()
+                            .expect("assistant message just pushed");
+                        last.content = Some(fallback);
                     }
                 }
-                if finalizers_apply && finalizer_web_research_requires_retry(
-                    ctx.get_messages(),
+                if self.maybe_retry_web_or_workspace_finalizer(
+                    &mut ctx,
                     assistant_msg.content.as_deref().unwrap_or_default(),
-                    finalizer_web_research_retries,
+                    finalizers_apply,
+                    &mut finalizer_web_research_retries,
+                    &mut finalizer_google_workspace_retries,
                 ) {
-                    finalizer_web_research_retries =
-                        finalizer_web_research_retries.saturating_add(1);
-                    self.emit_status(
-                        "lifecycle",
-                        "Detected missing web research evidence; forcing web tool pass.",
-                    );
-                    ctx.add_message(Message::system(web_research_retry_prompt()));
-                    ctx.add_message(Message::user(
-                        "Run the required web research now and re-issue the answer with URLs.",
-                    ));
                     continue;
                 }
-                if finalizers_apply && finalizer_google_workspace_requires_retry(
-                    ctx.get_messages(),
+                if self.maybe_retry_focus_or_repo_finalizer(
+                    &mut ctx,
                     assistant_msg.content.as_deref().unwrap_or_default(),
-                    finalizer_google_workspace_retries,
+                    finalizers_apply,
+                    &mut finalizer_task_focus_retries,
+                    &mut finalizer_repo_research_plan_retries,
                 ) {
-                    finalizer_google_workspace_retries =
-                        finalizer_google_workspace_retries.saturating_add(1);
-                    self.emit_status(
-                        "lifecycle",
-                        "Detected ungrounded Google Workspace conclusion; forcing skill setup probe.",
-                    );
-                    ctx.add_message(Message::system(self.google_workspace_retry_prompt()));
-                    ctx.add_message(Message::user(
-                        "Run the Google Workspace setup/token probe now and re-issue the answer with exact blockers or email evidence.",
-                    ));
-                    continue;
-                }
-                if finalizers_apply && finalizer_task_focus_requires_retry(
-                    ctx.get_messages(),
-                    assistant_msg.content.as_deref().unwrap_or_default(),
-                    finalizer_task_focus_retries,
-                ) {
-                    finalizer_task_focus_retries = finalizer_task_focus_retries.saturating_add(1);
-                    self.emit_status(
-                        "lifecycle",
-                        "Detected final answer drift from explicit user anchors; forcing focused rewrite.",
-                    );
-                    ctx.add_message(Message::system(
-                        "[SYSTEM] Task-focus contract: the final answer must stay anchored to the user's explicit task nouns, paths, accounts, URLs, or identifiers. If an anchor is unverified, mark it UNPROVEN or BLOCKED instead of switching topics.",
-                    ));
-                    ctx.add_message(Message::user(
-                        "Re-issue the final response now, anchored to the explicit user task and verified evidence.",
-                    ));
-                    continue;
-                }
-                if !self.config.isolated
-                    && finalizers_apply
-                    && finalizer_repo_research_plan_requires_retry(
-                        ctx.get_messages(),
-                        assistant_msg.content.as_deref().unwrap_or_default(),
-                        finalizer_repo_research_plan_retries,
-                    )
-                {
-                    finalizer_repo_research_plan_retries =
-                        finalizer_repo_research_plan_retries.saturating_add(1);
-                    self.emit_status(
-                        "lifecycle",
-                        "Detected shallow repo research synthesis; forcing workstream evidence map.",
-                    );
-                    ctx.add_message(Message::system(repo_research_retry_prompt()));
-                    ctx.add_message(Message::user(
-                        "Re-issue the final response with grounded repo research workstreams now.",
-                    ));
                     continue;
                 }
                 if !self.config.isolated
@@ -928,11 +883,13 @@ impl AgentLoop {
                     ));
                     continue;
                 }
-                if finalizers_apply && finalizer_action_execution_requires_retry(
-                    ctx.get_messages(),
-                    assistant_msg.content.as_deref().unwrap_or_default(),
-                    finalizer_action_execution_retries,
-                ) {
+                if finalizers_apply
+                    && finalizer_action_execution_requires_retry(
+                        ctx.get_messages(),
+                        assistant_msg.content.as_deref().unwrap_or_default(),
+                        finalizer_action_execution_retries,
+                    )
+                {
                     finalizer_action_execution_retries =
                         finalizer_action_execution_retries.saturating_add(1);
                     self.emit_status(
@@ -1270,11 +1227,7 @@ impl AgentLoop {
                 .await;
             let tool_elapsed = tool_start.elapsed().as_millis() as u64;
             let turn_tool_error_count = results.iter().filter(|r| r.is_error).count() as u32;
-            let turn_tool_error_rate = if results.is_empty() {
-                0.0
-            } else {
-                turn_tool_error_count as f64 / results.len() as f64
-            };
+            let turn_tool_error_rate = turn_tool_error_count as f64 / results.len().max(1) as f64;
             push_window_f64(
                 &mut governor_tool_error_window,
                 turn_tool_error_rate,
@@ -1290,11 +1243,12 @@ impl AgentLoop {
             tool_span.record("tool_time_ms", tool_elapsed);
             tool_span.record("errors", turn_tool_error_count);
             tool_span.record("error_rate", turn_tool_error_rate);
+            let tool_count = tool_calls.len();
             tool_span.in_scope(|| {
                 tracing::info!(
                     target: "hermes.langfuse",
                     turn = total_turns,
-                    tool_count = tool_calls.len(),
+                    tool_count,
                     tool_concurrency,
                     tool_time_ms = tool_elapsed,
                     errors = turn_tool_error_count,
@@ -1335,16 +1289,7 @@ impl AgentLoop {
             }
 
             // Post-tool hooks + callbacks
-            for res in &results {
-                let Some(tc) = tool_calls.iter().find(|tc| tc.id == res.tool_call_id) else {
-                    continue;
-                };
-                let tc_ctx = serde_json::json!({"tool": &tc.function.name, "is_error": res.is_error, "turn": total_turns});
-                self.invoke_hook(HookType::PostToolCall, &tc_ctx);
-                if let Some(ref cb) = self.callbacks.on_tool_complete {
-                    cb(&tc.function.name, &res.content);
-                }
-            }
+            self.notify_post_tool_results(&tool_calls, &results, total_turns);
 
             self.notify_memory_writes(&tool_calls, &results);
             self.notify_delegations(&tool_calls, &results);
@@ -1355,19 +1300,7 @@ impl AgentLoop {
                 self.config.session_id.as_deref(),
             );
 
-            if !results.is_empty() {
-                let w = budget_pressure_text(
-                    total_turns,
-                    self.config.max_turns,
-                    self.config.budget_caution_threshold,
-                    self.config.budget_warning_threshold,
-                    self.config.budget_pressure_enabled,
-                );
-                if let Some(ref text) = w {
-                    tracing::info!("{}", text);
-                }
-                inject_budget_pressure_into_last_tool_result(&mut results, w.as_deref());
-            }
+            self.apply_budget_pressure_to_tool_results(total_turns, &mut results);
             let stop_after_tool_results = self.interrupt.take_interrupt_graceful().is_some();
             let lsp_note = self.lsp_context_note(&tool_calls, &results);
 
@@ -1484,37 +1417,14 @@ impl AgentLoop {
             });
             self.emit_background_review_metrics(total_turns, &ctx);
 
-            let total_chars = ctx.total_chars();
-            let threshold = ((ctx.max_context_chars().max(1) as f64) * 0.8) as usize;
-            if threshold > 0 {
-                let progress = total_chars as f64 / threshold as f64;
-                let tier = if progress >= 0.95 {
-                    0.95
-                } else if progress >= 0.85 {
-                    0.85
-                } else {
-                    0.0
-                };
-                if Self::should_emit_context_pressure_warning(
-                    progress,
-                    tier,
-                    &mut context_pressure_warned_at,
-                    &mut context_pressure_last_warn_at,
-                    &mut context_pressure_last_warn_percent,
-                ) {
-                    let message = format!(
-                        "Context pressure {:.0}% of compaction threshold ({} / {})",
-                        progress * 100.0,
-                        total_chars,
-                        threshold
-                    );
-                    tracing::warn!("{}", message);
-                    self.emit_status("lifecycle", &message);
-                }
-            }
+            self.emit_context_pressure_warning_if_needed(
+                &ctx,
+                &mut context_pressure_warned_at,
+                &mut context_pressure_last_warn_at,
+                &mut context_pressure_last_warn_percent,
+            );
 
             self.auto_compress_if_over_threshold(&mut ctx);
         }
     }
-
 }
