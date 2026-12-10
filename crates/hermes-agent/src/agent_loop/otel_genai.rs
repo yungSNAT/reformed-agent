@@ -236,14 +236,6 @@ mod tests {
             tracing::subscriber::Interest::always()
         }
 
-        fn enabled(
-            &self,
-            _metadata: &tracing::Metadata<'_>,
-            _ctx: tracing_subscriber::layer::Context<'_, S>,
-        ) -> bool {
-            true
-        }
-
         fn on_new_span(
             &self,
             attrs: &tracing::span::Attributes<'_>,
@@ -274,15 +266,14 @@ mod tests {
         fn on_close(&self, id: tracing::span::Id, ctx: tracing_subscriber::layer::Context<'_, S>) {
             if let Some(span) = ctx.span(&id) {
                 let name = span.name();
-                if name != "hermes.llm" && name != "hermes.tool" {
-                    return;
+                if matches!(name, "hermes.llm" | "hermes.tool") {
+                    let fields = span
+                        .extensions()
+                        .get::<BTreeMap<String, String>>()
+                        .cloned()
+                        .unwrap_or_default();
+                    self.0.lock().expect("lock").push((name.to_owned(), fields));
                 }
-                let fields = span
-                    .extensions()
-                    .get::<BTreeMap<String, String>>()
-                    .cloned()
-                    .unwrap_or_default();
-                self.0.lock().expect("lock").push((name.to_owned(), fields));
             }
         }
     }
