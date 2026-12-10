@@ -604,6 +604,7 @@ fn string_field(info: &Value, field: &str) -> Option<String> {
 #[cfg(test)]
 mod coverage_extra {
     use super::*;
+    use std::sync::Arc;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     #[tokio::test]

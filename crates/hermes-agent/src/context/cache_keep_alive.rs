@@ -375,7 +375,11 @@ mod coverage_extra {
             usage: UsageStats::default(),
             sent_at: tokio::time::Instant::now() + Duration::from_secs(offset_secs),
             provider_name: "anthropic".into(),
-            oauth: OAuthRefresher::default(),
+            oauth: OAuthRefresher {
+                tokens_path: std::path::PathBuf::new(),
+                runtime_providers: HashMap::new(),
+                oauth_refresh_backoff: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            },
         };
         remember_in_maps(&mut armed, &mut last, "s1", mk_req(0), 1);
         remember_in_maps(&mut armed, &mut last, "s2", mk_req(1), 1);
