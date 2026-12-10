@@ -133,8 +133,13 @@ fn untrusted_osc_stripping_handles_seven_bit_c1_nested_and_unterminated() {
     for _ in 0..16 {
         nested_c1.push_str("7577;b\u{009c}");
     }
+    // Control removal cannot reconstruct prohibited markers and bare ESC cannot leave payload text.
+    nested_c1.push_str("75\x0701;reconstructed\x07\n7501;esc\x1btrailing");
     let adv_c1 = strip_untrusted_osc_sequences(&nested_c1);
     assert!(!adv_c1.contains("7577;"));
+    assert!(!adv_c1.contains("7501;"));
+    assert!(!adv_c1.contains("reconstructed"));
+    assert!(!adv_c1.contains("trailing"));
     assert!(!adv_c1.contains('\x1b'));
     assert!(!adv_c1.contains('\x07'));
     assert!(!adv_c1

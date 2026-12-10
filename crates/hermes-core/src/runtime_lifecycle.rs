@@ -234,26 +234,25 @@ fn strip_osc_once(raw: &str) -> String {
 const MAX_OSC_STRIP_PASSES: usize = 8;
 
 fn strip_osc_fallback(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
+    let no_ctrl: String = raw
+        .chars()
+        .filter(|&c| c != '\x07' && c != '\x1b' && !('\u{0080}'..='\u{009f}').contains(&c))
+        .collect();
+    let mut out = String::with_capacity(no_ctrl.len());
     let mut i = 0usize;
-    while i < raw.len() {
-        let rest = &raw[i..];
+    while i < no_ctrl.len() {
+        let rest = &no_ctrl[i..];
         if rest.starts_with("7501;") || rest.starts_with("7577;") {
-            i += 5;
-            while i < raw.len() {
-                let ch = raw[i..].chars().next().expect("non-empty");
-                i += ch.len_utf8();
-                if matches!(ch, '\x07' | '\x1b' | '\u{009c}') {
-                    break;
-                }
+            if let Some(nl) = rest.find('\n') {
+                i += nl;
+            } else {
+                break;
             }
             continue;
         }
         let ch = rest.chars().next().expect("non-empty");
+        out.push(ch);
         i += ch.len_utf8();
-        if ch != '\x07' && ch != '\x1b' && !('\u{0080}'..='\u{009f}').contains(&ch) {
-            out.push(ch);
-        }
     }
     out
 }
