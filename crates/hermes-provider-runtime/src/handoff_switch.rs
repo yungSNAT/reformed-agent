@@ -78,10 +78,9 @@ pub struct ProviderHandoffInput<'a> {
 /// Verified handoff output preserving session authority, spend state and validated endpoint.
 ///
 /// Integration contract: callers MUST execute retry consumption, boundary
-/// validation and handoff commitment inside the same synchronized session lock
-/// or transaction (via [`Self::commit_within_transaction`]) so no concurrent
-/// tool call, generation advance or spend increase can race between validation
-/// and application.
+/// validation and handoff commitment under the exclusive `&mut SessionInvariants`
+/// session lock via [`Self::apply_to_session`] so no concurrent tool call,
+/// generation advance or spend increase can race between validation and commit.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PreparedProviderHandoff {
     pub plan: HandoffPlan,
@@ -129,21 +128,32 @@ impl PreparedProviderHandoff {
         Ok(())
     }
 
-    /// Validates the execution boundary and invokes `commit` atomically within
-    /// the caller's synchronized session transaction/lock.
-    pub fn commit_within_transaction<T>(
+    /// Atomically validates the live session boundary, consumes an exhaustion
+    /// retry slot (if provided), and commits the new provider/endpoint and
+    /// incremented session generation under the exclusive `&mut` session borrow.
+    /// Guarantees zero partial mutation on any validation or retry-cap failure.
+    pub fn apply_to_session(
         &self,
-        current_session_generation: u64,
-        current_active_tool_calls: usize,
-        current_spent_usd: f64,
-        commit: impl FnOnce(&Self) -> T,
-    ) -> Result<T, HandoffSwitchError> {
+        session: &mut SessionInvariants,
+        exhaustion_retries: Option<&mut u8>,
+    ) -> Result<(), HandoffSwitchError> {
         self.validate_execution_boundary(
-            current_session_generation,
-            current_active_tool_calls,
-            current_spent_usd,
+            session.session_generation,
+            session.active_tool_calls,
+            session.spent_usd,
         )?;
-        Ok(commit(self))
+        if let Some(retries) = exhaustion_retries {
+            if *retries >= MAX_CONTEXT_EXHAUSTION_RETRIES {
+                return Err(HandoffSwitchError::ExhaustionRetryLimitReached {
+                    prior_attempts: *retries,
+                });
+            }
+            *retries += 1;
+        }
+        session.source_provider = self.target_provider.clone();
+        session.source_base_url = self.target_base_url.clone();
+        session.session_generation = session.session_generation.saturating_add(1);
+        Ok(())
     }
 }
 
@@ -215,21 +225,31 @@ impl From<HandoffError> for HandoffSwitchError {
 }
 
 /// Normalizes only case-insensitive URL scheme and host components, preserving
-/// case-sensitive path, query and trailing-slash semantics verbatim.
-fn normalize_endpoint(url: Option<&str>) -> Option<String> {
-    let trimmed = url?.trim();
+/// case-sensitive path, query and trailing-slash semantics verbatim, and rejects
+/// URLs embedding userinfo (`@` in authority).
+fn normalize_endpoint(url: Option<&str>) -> Result<Option<String>, HandoffSwitchError> {
+    let Some(raw) = url else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return None;
+        return Ok(None);
     }
     if let Some(scheme_pos) = trimmed.find("://") {
         let scheme = trimmed[..scheme_pos].to_ascii_lowercase();
         let after = &trimmed[scheme_pos + 3..];
         let split_at = after.find(['/', '?', '#']).unwrap_or(after.len());
-        let host = after[..split_at].to_ascii_lowercase();
+        let authority = &after[..split_at];
+        if authority.contains('@') {
+            return Err(HandoffSwitchError::CloudEscalationBlocked {
+                reason: "endpoint URL must not contain userinfo".into(),
+            });
+        }
+        let host = authority.to_ascii_lowercase();
         let rest = &after[split_at..];
-        return Some(format!("{scheme}://{host}{rest}"));
+        return Ok(Some(format!("{scheme}://{host}{rest}")));
     }
-    Some(trimmed.to_owned())
+    Ok(Some(trimmed.to_owned()))
 }
 
 fn recipient_label(provider: &str, endpoint: Option<&str>) -> String {
@@ -252,8 +272,8 @@ pub fn prepare_provider_handoff(
 
     let src_norm = normalize_runtime_provider_name(&input.session.source_provider);
     let dst_norm = normalize_runtime_provider_name(&input.destination.provider);
-    let src_endpoint = normalize_endpoint(input.session.source_base_url.as_deref());
-    let dst_endpoint = normalize_endpoint(input.destination.base_url.as_deref());
+    let src_endpoint = normalize_endpoint(input.session.source_base_url.as_deref())?;
+    let dst_endpoint = normalize_endpoint(input.destination.base_url.as_deref())?;
     let cross_provider = src_norm != dst_norm || src_endpoint != dst_endpoint;
     let src_label = recipient_label(&src_norm, src_endpoint.as_deref());
     let dst_label = recipient_label(&dst_norm, dst_endpoint.as_deref());

@@ -268,14 +268,37 @@ fn preserves_authority_endpoint_prompt_budget_and_execution_boundary() {
     .expect("same-provider exhaustion succeeds");
     assert!(!same.cross_provider);
 
-    // Atomic transaction helper validates boundary and commits in one step.
-    let committed = out
-        .commit_within_transaction(3, 0, 1.25, |h| h.target_provider.clone())
-        .expect("commit succeeds");
-    assert_eq!(committed, "openai");
+    // Atomic apply_to_session validates live session, consumes retry slot and commits under &mut borrow.
+    let mut live_sess = base_session();
+    let mut retries = 0u8;
+    out.apply_to_session(&mut live_sess, Some(&mut retries))
+        .expect("apply succeeds");
+    assert_eq!(retries, 1);
+    assert_eq!(live_sess.source_provider, "openai");
+    assert_eq!(
+        live_sess.source_base_url.as_deref(),
+        Some("https://api.example.test/TenantA/")
+    );
+    assert_eq!(live_sess.session_generation, 4);
+
+    // Exhausted retry slot or drifted generation fails with zero partial mutation.
+    let mut exhausted_sess = base_session();
+    let mut max_retries = 1u8;
+    assert_eq!(
+        out.apply_to_session(&mut exhausted_sess, Some(&mut max_retries)),
+        Err(HandoffSwitchError::ExhaustionRetryLimitReached { prior_attempts: 1 })
+    );
+    assert_eq!(exhausted_sess.source_provider, "anthropic");
+    assert_eq!(exhausted_sess.session_generation, 3);
+
+    // Userinfo in endpoint URL is rejected explicitly.
+    assert!(matches!(
+        normalize_endpoint(Some("https://TenantA@proxy.example.test/v1")),
+        Err(HandoffSwitchError::CloudEscalationBlocked { .. })
+    ));
     assert_eq!(
         normalize_endpoint(Some("bare-endpoint")),
-        Some("bare-endpoint".into())
+        Ok(Some("bare-endpoint".into()))
     );
 
     // Execution-boundary revalidation catches active tools, generation drift and spend drift.
