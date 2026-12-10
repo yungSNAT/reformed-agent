@@ -1610,15 +1610,14 @@ mod tests {
         drop(_gmi_env);
         assert!(gmi_models.contains(&"zai-org/GLM-5.1-FP8".to_string()));
         let merged = super::merge_live_and_curated_models(
-            vec!["gmi-live-1".to_string(), "GMI-LIVE-1".to_string()],
-            provider_curated_models("gmi"),
+            vec![
+                "gmi-live-1".to_string(),
+                "GMI-LIVE-1".to_string(),
+                "shared-model".to_string(),
+            ],
+            &["SHARED-MODEL", "curated-only"],
         );
-        let live_hits = merged
-            .iter()
-            .filter(|id| id.eq_ignore_ascii_case("gmi-live-1"))
-            .count();
-        assert_eq!(live_hits, 1, "expected gmi-live-1 once in {merged:?}");
-        assert_eq!(merged.first().map(String::as_str), Some("gmi-live-1"));
+        assert_eq!(merged, vec!["gmi-live-1", "shared-model", "curated-only"]);
     }
 }
 

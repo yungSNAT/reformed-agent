@@ -966,7 +966,11 @@ mod tests {
                 }
             }
         }
-        let resp = reqwest::Client::new()
+        let probe_client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .expect("probe client");
+        let resp = probe_client
             .post(&url)
             .json(&json!({"jsonrpc": "2.0", "id": 42, "method": "unknown/method"}))
             .send()

@@ -1040,15 +1040,20 @@ mod tests {
             stop: Arc<AtomicBool>,
             handle: Option<std::thread::JoinHandle<()>>,
         }
-        impl Drop for StopOnDrop {
-            fn drop(&mut self) {
+        impl StopOnDrop {
+            fn stop_and_join(&mut self) -> std::thread::Result<()> {
                 self.stop.store(true, Ordering::Relaxed);
-                if let Some(handle) = self.handle.take() {
-                    let _ = handle.join();
-                }
+                self.handle
+                    .take()
+                    .map_or(Ok(()), std::thread::JoinHandle::join)
             }
         }
-        let flipper_guard = StopOnDrop {
+        impl Drop for StopOnDrop {
+            fn drop(&mut self) {
+                let _ = self.stop_and_join();
+            }
+        }
+        let mut flipper_guard = StopOnDrop {
             stop,
             handle: Some(flipper),
         };
@@ -1058,7 +1063,7 @@ mod tests {
             migrate_into(&source, &home);
             all_text(&home).contains("OUTSIDE")
         });
-        drop(flipper_guard);
+        flipper_guard.stop_and_join().unwrap();
         assert!(
             followed.is_none(),
             "a link was followed in run {followed:?}"
