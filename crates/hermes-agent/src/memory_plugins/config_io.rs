@@ -32,7 +32,8 @@ fn kill_process_tree(pid: u32) -> bool {
 #[cfg(test)]
 struct PipeReader {
     handle: Option<std::thread::JoinHandle<()>>,
-    done: std::sync::mpsc::Receiver<()>,
+    done: std::sync::mpsc::Receiver<bool>,
+    clean_eof: Option<bool>,
     buf: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
 }
 
@@ -44,36 +45,38 @@ impl PipeReader {
         let writer_buf = std::sync::Arc::clone(&buf);
         let handle = std::thread::spawn(move || {
             let mut chunk = [0u8; 4096];
-            loop {
+            let clean = loop {
                 match pipe.read(&mut chunk) {
-                    Ok(0) => break,
+                    Ok(0) => break true,
                     Ok(read) => writer_buf
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .extend_from_slice(&chunk[..read]),
                     Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
-                    Err(_) => break,
+                    Err(_) => break false,
                 }
-            }
-            let _ = done_tx.send(());
+            };
+            let _ = done_tx.send(clean);
         });
         Self {
             handle: Some(handle),
             done: done_rx,
+            clean_eof: None,
             buf,
         }
     }
 
     fn wait_until(&mut self, deadline: std::time::Instant) -> bool {
-        if self.handle.is_none() {
-            return true;
+        if let Some(clean) = self.clean_eof {
+            return clean;
         }
         let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-        if self.done.recv_timeout(remaining).is_ok() {
+        if let Ok(clean) = self.done.recv_timeout(remaining) {
             if let Some(handle) = self.handle.take() {
                 let _ = handle.join();
             }
-            return true;
+            self.clean_eof = Some(clean);
+            return clean;
         }
         false
     }
@@ -508,14 +511,32 @@ mod tests {
             (b"ok".to_vec(), true)
         );
 
-        let reader = PipeReader::spawn(ScriptedRead(std::collections::VecDeque::from([
+        let mut reader = PipeReader::spawn(ScriptedRead(std::collections::VecDeque::from([
             Ok(&b"before"[..]),
             Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe)),
         ])));
+        assert!(!reader.wait_until(std::time::Instant::now() + std::time::Duration::from_secs(2)));
         assert_eq!(
             reader.finish_bounded(std::time::Duration::from_secs(2)),
-            (b"before".to_vec(), true)
+            (b"before".to_vec(), false)
         );
+        #[cfg(unix)]
+        use std::os::unix::process::ExitStatusExt;
+        #[cfg(windows)]
+        use std::os::windows::process::ExitStatusExt;
+        let broken = PipeReader::spawn(ScriptedRead(std::collections::VecDeque::from([
+            Ok(&b"partial-broken"[..]),
+            Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe)),
+        ])));
+        let err = collect_post_exit_output(
+            std::process::ExitStatus::from_raw(0),
+            broken,
+            PipeReader::spawn(&b"ok-err"[..]),
+            std::time::Duration::from_secs(2),
+        )
+        .expect_err("terminal read error should return error");
+        assert!(err.contains("partial-broken"), "{err}");
+        assert!(err.contains("ok-err"), "{err}");
     }
 
     #[test]
