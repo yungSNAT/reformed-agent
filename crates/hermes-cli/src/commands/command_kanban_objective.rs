@@ -1324,12 +1324,26 @@ fn extract_embedding_diag_line(payload: &serde_json::Value) -> String {
 }
 
 async fn contextlattice_embedding_diagnostics_lines() -> Vec<String> {
+    contextlattice_embedding_diagnostics_lines_with_client(
+        reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(2))
+            .build(),
+    )
+    .await
+}
+
+async fn contextlattice_embedding_diagnostics_lines_with_client<E: std::fmt::Display>(
+    client_result: Result<reqwest::Client, E>,
+) -> Vec<String> {
     let base_url = contextlattice_base_url_for_graph();
     let mut lines = Vec::new();
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(2))
-        .build()
-        .unwrap_or_default();
+    let client = match client_result {
+        Ok(client) => client,
+        Err(err) => {
+            lines.push(format!("client_error: {}", err));
+            return lines;
+        }
+    };
 
     let mut health_req = client.get(format!("{}/health", base_url.trim_end_matches('/')));
     if let Some(key) = contextlattice_api_key_for_graph() {

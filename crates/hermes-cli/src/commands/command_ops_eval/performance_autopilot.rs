@@ -98,12 +98,35 @@ fn contextlattice_orchestrator_url() -> String {
 }
 
 async fn contextlattice_preflight_section() -> serde_json::Value {
+    contextlattice_preflight_section_with_client(
+        reqwest::Client::builder()
+            .timeout(Duration::from_secs(5))
+            .build(),
+    )
+    .await
+}
+
+async fn contextlattice_preflight_section_with_client<E: std::fmt::Display>(
+    client_result: Result<reqwest::Client, E>,
+) -> serde_json::Value {
     let started = jiff::Timestamp::now();
     let base = contextlattice_orchestrator_url();
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(5))
-        .build()
-        .unwrap_or_default();
+    let client = match client_result {
+        Ok(client) => client,
+        Err(err) => {
+            let finished = jiff::Timestamp::now();
+            return serde_json::json!({
+                "command": format!("GET {base}/health + POST {base}/memory/search"),
+                "exit_code": -1,
+                "ok": false,
+                "started_at": hermes_core::time::rfc3339(started),
+                "finished_at": hermes_core::time::rfc3339(finished),
+                "duration_ms": finished.duration_since(started).as_millis().max(0),
+                "stdout_tail": "",
+                "stderr_tail": format!("ContextLattice HTTP client build failed: {err}"),
+            });
+        }
+    };
 
     let health_result = client
         .get(format!("{base}/health"))

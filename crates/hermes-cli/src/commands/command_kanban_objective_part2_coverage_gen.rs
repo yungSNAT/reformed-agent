@@ -335,7 +335,8 @@ fn run_isolated(test: &str) -> bool {
 #[tokio::test]
 async fn plan_graph_and_objective_edge_branches_are_covered() {
     use clap::Parser;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
 
     if run_isolated("plan_graph_and_objective_edge_branches_are_covered") {
         return;
@@ -345,7 +346,10 @@ async fn plan_graph_and_objective_edge_branches_are_covered() {
         return;
     };
 
-    let _restore = RestoreEnvironment::capture(&["HERMES_PLAN_CAPABILITY_ROUTER"]);
+    let _restore = RestoreEnvironment::capture(&[
+        "HERMES_PLAN_CAPABILITY_ROUTER",
+        "CONTEXTLATTICE_ORCHESTRATOR_URL",
+    ]);
     std::env::set_var("HERMES_PLAN_CAPABILITY_ROUTER", "off");
 
     let cfg = home.join("config");
@@ -378,25 +382,32 @@ async fn plan_graph_and_objective_edge_branches_are_covered() {
     std::env::set_var("HERMES_PLAN_CAPABILITY_ROUTER", "enforce");
     let _ = handle_plan_command(&mut app, &["analyze", "screenshot", "image"]).unwrap();
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move {
-        for idx in 0..6usize {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            let mut buf = [0u8; 512];
-            let n = stream.read(&mut buf).await.unwrap_or(0);
-            let req = String::from_utf8_lossy(&buf[..n]);
-            let resp = if req.starts_with("GET /telemetry/recall") && idx >= 3 {
-                "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n"
-            } else if req.starts_with("GET /telemetry/") {
-                "HTTP/1.1 200 OK\r\nContent-Length: 7\r\n\r\nnotjson"
-            } else {
-                "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
-            };
-            let _ = stream.write_all(resp.as_bytes()).await;
-        }
-    });
-    std::env::set_var("CONTEXTLATTICE_ORCHESTRATOR_URL", format!("http://{addr}"));
+    let client_err = contextlattice_embedding_diagnostics_lines_with_client::<&str>(Err(
+        "simulated client error",
+    ))
+    .await;
+    assert_eq!(client_err, vec!["client_error: simulated client error"]);
+
+    let invalid_json_server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/health"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("ok"))
+        .expect(1)
+        .mount(&invalid_json_server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/telemetry/embeddings"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("notjson"))
+        .expect(1)
+        .mount(&invalid_json_server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/telemetry/recall"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("notjson"))
+        .expect(1)
+        .mount(&invalid_json_server)
+        .await;
+    std::env::set_var("CONTEXTLATTICE_ORCHESTRATOR_URL", invalid_json_server.uri());
     let diag1 = contextlattice_embedding_diagnostics_lines().await;
     assert!(diag1
         .iter()
@@ -404,11 +415,31 @@ async fn plan_graph_and_objective_edge_branches_are_covered() {
     assert!(diag1
         .iter()
         .any(|l| l.contains("recall_telemetry: invalid_json")));
+
+    let recall_error_server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/health"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("ok"))
+        .expect(2)
+        .mount(&recall_error_server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/telemetry/embeddings"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("notjson"))
+        .expect(2)
+        .mount(&recall_error_server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/telemetry/recall"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(2)
+        .mount(&recall_error_server)
+        .await;
+    std::env::set_var("CONTEXTLATTICE_ORCHESTRATOR_URL", recall_error_server.uri());
     let diag2 = contextlattice_embedding_diagnostics_lines().await;
     assert!(diag2
         .iter()
         .any(|l| l.contains("recall_telemetry: endpoint_status=500")));
-    let _ = server.await;
 
     let alpha_dir = home.join("alpha");
     std::fs::create_dir_all(&alpha_dir).unwrap();

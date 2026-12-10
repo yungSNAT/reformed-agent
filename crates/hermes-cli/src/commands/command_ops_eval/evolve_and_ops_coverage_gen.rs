@@ -242,9 +242,11 @@ async fn ops_evolve_gate_qos_and_autopilot_edge_branches_are_covered() {
     app.set_stream_handle(Some(tx.into()));
 
     let _lock = crate::test_env_lock::lock_async().await;
-    let prev_home = std::env::var_os("HERMES_HOME");
-    let prev_bypass = std::env::var_os("HERMES_SKILLS_TIER_BYPASS");
-    let prev_replay = std::env::var_os("HERMES_REPLAY_ENABLED");
+    let _env_guard = crate::test_env_lock::EnvGuard::capture(&[
+        "HERMES_HOME",
+        "HERMES_SKILLS_TIER_BYPASS",
+        "HERMES_REPLAY_ENABLED",
+    ]);
     std::env::set_var("HERMES_HOME", dir.path());
     std::env::set_var("HERMES_SKILLS_TIER_BYPASS", "1");
     std::env::set_var("HERMES_REPLAY_ENABLED", "1");
@@ -292,12 +294,4 @@ async fn ops_evolve_gate_qos_and_autopilot_edge_branches_are_covered() {
     let _ = handle_ops_autopilot_with_root(&mut app, &["run"], Some(fake_repo))
         .await
         .unwrap();
-
-    for (key, prev) in [
-        ("HERMES_HOME", prev_home),
-        ("HERMES_SKILLS_TIER_BYPASS", prev_bypass),
-        ("HERMES_REPLAY_ENABLED", prev_replay),
-    ] {
-        crate::test_env_lock::restore_var(key, prev);
-    }
 }

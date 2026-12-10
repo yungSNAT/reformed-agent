@@ -86,8 +86,11 @@ async fn context_auth_and_runtime_ui_mode_branches_are_covered() {
     let _ = handle_context_command(&mut app, &["compress"]).unwrap();
 
     let _lock = crate::test_env_lock::lock_async().await;
-    let prev_key = std::env::var_os("OPENAI_API_KEY");
-    let prev_theme = std::env::var_os("HERMES_THEME");
+    let _env_guard = crate::test_env_lock::EnvGuard::capture(&[
+        "OPENAI_API_KEY",
+        "HERMES_THEME",
+        "HERMES_OAUTH_GATE_MANIFEST_PATH",
+    ]);
     std::env::set_var("OPENAI_API_KEY", "sk-test-1234567890");
     let _ = handle_auth_command(&mut app, &["status"]).await.unwrap();
     let _ = handle_auth_command(&mut app, &["verify"]).await.unwrap();
@@ -96,7 +99,6 @@ async fn context_auth_and_runtime_ui_mode_branches_are_covered() {
     let _ = handle_runtime_ui_mode_command(&mut app, "/skin", &["default"]).unwrap();
     let _ = handle_runtime_ui_mode_command(&mut app, "/unknown", &[]).unwrap();
 
-    let prev_gate = std::env::var_os("HERMES_OAUTH_GATE_MANIFEST_PATH");
     let gate_manifest = dir.path().join("oauth-gate-manifest.json");
     std::fs::write(
         &gate_manifest,
@@ -113,12 +115,4 @@ async fn context_auth_and_runtime_ui_mode_branches_are_covered() {
         handle_auth_command(&mut app, &["verify"]).await,
         Ok(CommandResult::Handled)
     ));
-
-    for (k, v) in [
-        ("OPENAI_API_KEY", prev_key),
-        ("HERMES_THEME", prev_theme),
-        ("HERMES_OAUTH_GATE_MANIFEST_PATH", prev_gate),
-    ] {
-        crate::test_env_lock::restore_var(k, v);
-    }
 }

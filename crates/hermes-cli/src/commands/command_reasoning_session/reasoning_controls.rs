@@ -346,6 +346,11 @@ mod reasoning_controls_unit_tests {
 
     #[tokio::test]
     async fn reasoning_status_reports_on_when_display_enabled() {
+        if !crate::isolated_test_profile::enter(
+            "commands::reasoning_controls_unit_tests::reasoning_status_reports_on_when_display_enabled",
+        ) {
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let cfg = dir.path().join("config");
         std::fs::create_dir_all(&cfg).unwrap();
@@ -361,10 +366,8 @@ mod reasoning_controls_unit_tests {
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         app.set_stream_handle(Some(tx.into()));
 
-        let prev = reasoning_display_enabled();
         set_reasoning_display(true);
         let _ = handle_reasoning_command(&mut app, &["status"]).unwrap();
-        set_reasoning_display(prev);
         assert!(app.ui_messages.iter().any(|m| m
             .message
             .content
