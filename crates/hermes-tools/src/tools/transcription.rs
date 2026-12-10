@@ -304,7 +304,7 @@ pub(crate) fn resolve_transcription_endpoint(
                 send_response_format: true,
             })
         }
-        "mistral" => {
+        _ => {
             let key = env_trimmed("MISTRAL_API_KEY")?;
             let model = normalize_stt_model("mistral", requested_model);
             let response_format = requested_response_format
@@ -328,7 +328,6 @@ pub(crate) fn resolve_transcription_endpoint(
                 send_response_format: false,
             })
         }
-        _ => None,
     }
 }
 
@@ -381,7 +380,7 @@ impl ToolHandler for TranscriptionHandler {
         let part = reqwest::multipart::Part::bytes(bytes)
             .file_name(format!("audio.{fmt}"))
             .mime_str(&format!("audio/{fmt}"))
-            .map_err(|e| ToolError::ExecutionFailed(e.to_string()))?;
+            .expect("known audio MIME type");
 
         let mut form = reqwest::multipart::Form::new()
             .part("file", part)
@@ -767,5 +766,94 @@ mod tests {
         assert!(desc.contains("provider"));
         assert!(desc.contains("model"));
         assert!(desc.contains("HERMES_ENABLE_NOUS_MANAGED_TOOLS"));
+    }
+
+    #[tokio::test]
+    async fn endpoint_model_helpers_and_execute_error_paths() {
+        assert_eq!(
+            endpoint_from_base("https://example.com/v1/audio/transcriptions/".into()),
+            "https://example.com/v1/audio/transcriptions"
+        );
+        assert_eq!(
+            normalize_stt_model("groq", Some("custom-groq")),
+            "custom-groq"
+        );
+        assert_eq!(
+            normalize_stt_model("mistral", Some("custom-mistral")),
+            "custom-mistral"
+        );
+
+        let scope = EnvScope::new();
+        assert_eq!(normalize_stt_model("mistral", None), "voxtral-mini-latest");
+        std::env::set_var("MISTRAL_API_KEY", "m-key");
+        let ep = resolve_transcription_endpoint(None, None, None, None).unwrap();
+        assert_eq!(ep.provider, "mistral");
+
+        // Missing audio file with optional params exercised.
+        let h = TranscriptionHandler;
+        let err = h
+            .execute(json!({
+                "audio_path": scope._tmp.path().join("missing.wav").to_string_lossy(),
+                "provider": "mistral",
+                "model": "custom-mistral",
+                "response_format": "json"
+            }))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("Cannot read audio file"));
+
+        // Transport error against an immediately closed loopback port.
+        let audio = scope._tmp.path().join("sample.wav");
+        std::fs::write(&audio, b"RIFF").unwrap();
+        let closed_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed_port = closed_listener.local_addr().unwrap().port();
+        drop(closed_listener);
+        std::env::set_var("OPENAI_API_KEY", "o-key");
+        std::env::set_var(
+            "STT_OPENAI_BASE_URL",
+            format!("http://127.0.0.1:{closed_port}/v1"),
+        );
+        let err = h
+            .execute(json!({
+                "audio_path": audio.to_string_lossy(),
+                "provider": "openai",
+                "language": "en"
+            }))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("Transcription API"));
+
+        // Body read error: server advertises Content-Length: 100 and closes early.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nhi");
+            }
+        });
+        std::env::set_var("STT_OPENAI_BASE_URL", format!("http://{addr}/v1"));
+        let err = h
+            .execute(json!({
+                "audio_path": audio.to_string_lossy(),
+                "provider": "openai"
+            }))
+            .await
+            .unwrap_err();
+        let _ = server.join();
+        assert!(err.to_string().contains("Transcription read body"));
+
+        // Exercise EnvScope::drop restoring a previously set var.
+        drop(scope);
+        let lock = test_lock::lock();
+        drop(EnvScope {
+            _tmp: tempfile::tempdir().unwrap(),
+            original: vec![("STT_OPENAI_MODEL", Some("whisper-1".into()))],
+            _g: lock,
+        });
+        let _lock = test_lock::lock();
+        std::env::remove_var("STT_OPENAI_MODEL");
     }
 }

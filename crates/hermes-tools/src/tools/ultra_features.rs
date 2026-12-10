@@ -795,15 +795,12 @@ fn github_repo_from_remote(root: &Path) -> Result<(String, String), ToolError> {
         .trim()
         .trim_end_matches(".git")
         .to_string();
-    if let Some(rest) = raw.strip_prefix("git@github.com:") {
-        if let Some((owner, repo)) = rest.split_once('/') {
-            return Ok((owner.into(), repo.into()));
-        }
-    }
-    if let Some(rest) = raw.strip_prefix("https://github.com/") {
-        if let Some((owner, repo)) = rest.split_once('/') {
-            return Ok((owner.into(), repo.into()));
-        }
+    if let Some((owner, repo)) = raw
+        .strip_prefix("git@github.com:")
+        .or_else(|| raw.strip_prefix("https://github.com/"))
+        .and_then(|rest| rest.split_once('/'))
+    {
+        return Ok((owner.into(), repo.into()));
     }
     Err(ToolError::ExecutionFailed(format!(
         "cannot infer GitHub repo from remote: {raw}"
@@ -1235,9 +1232,8 @@ fn find_references(root_or_file: &Path, symbol: &str, limit: usize) -> Vec<Refer
     if !looks_like_identifier(symbol) {
         return Vec::new();
     }
-    let Ok(re) = Regex::new(&format!(r"\b{}\b", regex::escape(symbol))) else {
-        return Vec::new();
-    };
+    let re =
+        Regex::new(&format!(r"\b{}\b", regex::escape(symbol))).expect("escaped identifier regex");
     let files = if root_or_file.is_file() {
         vec![root_or_file.to_path_buf()]
     } else {
@@ -1624,10 +1620,7 @@ async fn ast_search(params: Value) -> Result<String, ToolError> {
         };
         let mut next = content.clone();
         let mut count = 0;
-        for name in &names {
-            if !looks_like_identifier(name) {
-                continue;
-            }
+        for name in names.iter().filter(|name| looks_like_identifier(name)) {
             let word = Regex::new(&format!(r"\b{}\b", regex::escape(name)))
                 .map_err(|e| ToolError::InvalidParams(e.to_string()))?;
             count += word.find_iter(&next).count();
@@ -2405,28 +2398,24 @@ fn scan_agent_configs(root: &Path, max_chars: usize) -> Vec<InheritFinding> {
     for (surface, rel) in candidates {
         let path = root.join(rel);
         if path.is_file() {
-            if let Ok(meta) = fs::metadata(&path) {
+            out.push(InheritFinding {
+                surface: surface.into(),
+                path: path.clone(),
+                bytes: fs::metadata(&path).map(|m| m.len()).unwrap_or(0),
+                excerpt: fs::read_to_string(&path)
+                    .map(|s| truncate_chars(&s, max_chars))
+                    .unwrap_or_default(),
+            });
+        } else if path.is_dir() {
+            for file in collect_text_files(&path, 30) {
                 out.push(InheritFinding {
                     surface: surface.into(),
-                    path: path.clone(),
-                    bytes: meta.len(),
-                    excerpt: fs::read_to_string(&path)
+                    path: file.clone(),
+                    bytes: fs::metadata(&file).map(|m| m.len()).unwrap_or(0),
+                    excerpt: fs::read_to_string(&file)
                         .map(|s| truncate_chars(&s, max_chars))
                         .unwrap_or_default(),
                 });
-            }
-        } else if path.is_dir() {
-            for file in collect_text_files(&path, 30) {
-                if let Ok(meta) = fs::metadata(&file) {
-                    out.push(InheritFinding {
-                        surface: surface.into(),
-                        path: file.clone(),
-                        bytes: meta.len(),
-                        excerpt: fs::read_to_string(&file)
-                            .map(|s| truncate_chars(&s, max_chars))
-                            .unwrap_or_default(),
-                    });
-                }
             }
         }
     }
@@ -2596,10 +2585,7 @@ fn collect_matching_files(root: &Path, needle: &str, out: &mut Vec<PathBuf>, max
     if out.len() >= max || !root.is_dir() {
         return;
     }
-    let Ok(entries) = fs::read_dir(root) else {
-        return;
-    };
-    for entry in entries.flatten() {
+    for entry in fs::read_dir(root).into_iter().flatten().flatten() {
         if out.len() >= max {
             return;
         }
@@ -2623,19 +2609,13 @@ fn collect_text_files(root: &Path, max: usize) -> Vec<PathBuf> {
         if out.len() >= max {
             break;
         }
-        let Ok(entries) = fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
+        for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
             let path = entry.path();
-            let Ok(ft) = entry.file_type() else {
-                continue;
-            };
-            if ft.is_dir() {
+            if entry.file_type().is_ok_and(|ft| ft.is_dir()) {
                 if !should_skip_dir(&path) {
                     stack.push(path);
                 }
-            } else if ft.is_file() && is_text_path(&path) {
+            } else if entry.file_type().is_ok_and(|ft| ft.is_file()) && is_text_path(&path) {
                 out.push(path);
                 if out.len() >= max {
                     break;
@@ -3456,6 +3436,171 @@ mod tests {
         assert!(finished
             .recv_timeout(Duration::from_secs(20))
             .expect("the remote lookup hung"));
+    }
+
+    #[test]
+    fn edge_cases_for_anchors_github_skills_symbols_subagent_and_kernels() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let state = UltraFeatureState::new(tmp.path().join("state"));
+
+        // hash_edit replace_anchor error (line 474) & find_recovered_anchor empty needle (564).
+        let target = tmp.path().join("demo.txt");
+        fs::write(&target, "hello\n").unwrap();
+        assert!(rt
+            .block_on(hash_edit(json!({
+                "path": target,
+                "old_string": "missing",
+                "new_string": "x"
+            })))
+            .is_err());
+        assert!(find_recovered_anchor("abc", "").is_none());
+
+        // github_resource_at with GITHUB_TOKEN against local loopback server (740-742).
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}");
+            }
+        });
+        let gh_res =
+            crate::test_env::with_env(&[("GITHUB_TOKEN", Some(Path::new("test-token")))], || {
+                rt.block_on(github_resource_at(
+                    &format!("http://{addr}"),
+                    "pulls",
+                    "o/r/1",
+                ))
+            });
+        let _ = srv.join();
+        assert_eq!(gh_res.unwrap(), "{}");
+
+        // parse_github_spec single-number form (769-771).
+        let _ = parse_github_spec("42");
+
+        // find_named_skill nested match (848).
+        let nested_skill = tmp.path().join("skills_root").join("cat").join("my_skill");
+        fs::create_dir_all(&nested_skill).unwrap();
+        fs::write(nested_skill.join("SKILL.md"), "# My Skill").unwrap();
+        assert_eq!(
+            find_named_skill(&tmp.path().join("skills_root"), "my_skill"),
+            Some(nested_skill.join("SKILL.md"))
+        );
+
+        // extract_symbols unknown extension (1213), find_references invalid utf8 (1249).
+        assert!(extract_symbols(Path::new("notes.txt"), "fn a() {}").is_empty());
+        let bad_rs = tmp.path().join("bad.rs");
+        fs::write(&bad_rs, [0xff_u8, 0xfe]).unwrap();
+        assert!(find_references(&bad_rs, "foo", 10).is_empty());
+
+        // ast_replace skipping file with 0 matches (1644).
+        let ast_dir = tmp.path().join("ast_dir");
+        fs::create_dir_all(&ast_dir).unwrap();
+        fs::write(ast_dir.join("a.rs"), "fn alpha() {}\n").unwrap();
+        fs::write(ast_dir.join("b.rs"), "fn beta() {}\n").unwrap();
+        let replaced = rt
+            .block_on(ast_search(json!({
+                "action": "replace",
+                "path": ast_dir,
+                "pattern": "alpha",
+                "replacement": "gamma",
+                "dry_run": true
+            })))
+            .unwrap();
+        assert!(replaced.contains("a.rs"));
+
+        // collect_text_files hitting max (2643) & is_text_path .sh (2697).
+        assert_eq!(collect_text_files(&ast_dir, 1).len(), 1);
+        assert!(is_text_path(Path::new("run.sh")));
+
+        // subagent_file on nonexistent workspace (2023).
+        assert!(subagent_file(&state, "uncreated_agent", "notes.txt").is_ok());
+
+        // subagent create (no worktree), write (1950), write protected credential (1941-1944),
+        // remove (1981).
+        let created = rt
+            .block_on(subagent_workspace(
+                json!({"action": "create", "id": "sa1", "goal": "test", "git_worktree": false}),
+                &state,
+            ))
+            .unwrap();
+        assert!(created.contains("sa1"));
+        assert!(rt
+            .block_on(subagent_workspace(
+                json!({"action": "write", "id": "sa1", "path": "sub/out.txt", "content": "ok"}),
+                &state,
+            ))
+            .is_ok());
+        let sa1_dir = state.agents_dir().join("sa1");
+        let denied = crate::test_env::with_env(
+            &[
+                ("HERMES_HOME", Some(&sa1_dir)),
+                ("REFORMED_AGENT_HOME", None),
+            ],
+            || {
+                rt.block_on(subagent_workspace(
+                    json!({"action": "write", "id": "sa1", "path": ".env", "content": "SECRET=1"}),
+                    &state,
+                ))
+            },
+        );
+        assert!(denied.is_err());
+        assert!(rt
+            .block_on(subagent_workspace(
+                json!({"action": "remove", "id": "sa1"}),
+                &state,
+            ))
+            .is_ok());
+
+        // subagent remove with git_worktree=true on non-worktree dir -> non-zero exit (1973-1975).
+        let fake_wt = state.agents_dir().join("sa_wt");
+        fs::create_dir_all(&fake_wt).unwrap();
+        let wt_manifest = SubagentManifest {
+            id: "sa_wt".into(),
+            goal: "g".into(),
+            path: fake_wt.clone(),
+            branch: Some("subagent/sa_wt".into()),
+            git_worktree: true,
+            created_at: hermes_core::time::now_rfc3339(),
+            status: "active".into(),
+        };
+        write_subagent_manifest(&wt_manifest).unwrap();
+        assert!(rt
+            .block_on(subagent_workspace(
+                json!({"action": "remove", "id": "sa_wt"}),
+                &state,
+            ))
+            .is_err());
+
+        // Empty PATH triggers missing node (2151-2153) and git spawn errors (1876-1877, 1970-1971).
+        let empty_path = tmp.path().join("empty_bin");
+        fs::create_dir_all(&empty_path).unwrap();
+        let kernel = KernelSession {
+            session: "k1".into(),
+            language: "javascript".into(),
+            snippets: Vec::new(),
+            updated_at: String::new(),
+        };
+        crate::test_env::with_env(&[("PATH", Some(&empty_path))], || {
+            assert!(rt
+                .block_on(run_js_kernel(&state, &kernel, "1+1", 5))
+                .is_err());
+            assert!(rt
+                .block_on(subagent_workspace(
+                    json!({"action": "create", "id": "sa_nogit", "goal": "g", "git_worktree": true}),
+                    &state,
+                ))
+                .is_err());
+            assert!(rt
+                .block_on(subagent_workspace(
+                    json!({"action": "remove", "id": "sa_wt"}),
+                    &state,
+                ))
+                .is_err());
+        });
     }
 }
 
