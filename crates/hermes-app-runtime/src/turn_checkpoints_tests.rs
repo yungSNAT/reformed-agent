@@ -22,6 +22,7 @@ pub(super) fn bind_pending_journal_for_test(
         backup_commit_oid: journal.pre_revert_backup.commit_oid.clone(),
         backup_tree_oid: journal.pre_revert_backup.tree_oid.clone(),
         effective_paths: journal.effective_paths.clone(),
+        stage: journal.state,
     });
     fs::write(
         coord.manifest_path(),

@@ -81,11 +81,20 @@ fn cold_start_recovery_validates_persisted_boundary_and_drift_preserves_external
     // Valid cold-start WorkspaceRestored succeeds, syncs in-memory entries, and preserves
     // turn-1 when capturing a subsequent turn-3 (no manifest truncation loss).
     tampered.target_message_count = 4;
+    // Forged stage (index bound as Pending, journal altered to WorkspaceRestored) is rejected.
+    let mut forged_pending = tampered.clone();
+    forged_pending.state = RevertJournalState::Pending;
+    bind_pending_journal_for_test(&coord, &forged_pending);
     fs::write(
         coord.journal_path(),
         serde_json::to_vec(&tampered).expect("json"),
     )
-    .expect("write valid");
+    .expect("write forged stage");
+    assert!(matches!(
+        fresh.recover_interrupted_revert(0, |_| Ok(())),
+        Err(TurnCheckpointError::JournalOwnershipMismatch(_))
+    ));
+    bind_pending_journal_for_test(&coord, &tampered);
     let mut truncated_to = None;
     assert_eq!(
         fresh
@@ -353,5 +362,68 @@ fn pending_rollback_deduplicates_paths_and_enforces_budgets_and_submodules() {
     assert_eq!(
         fs::read_to_string(repo.path().join("notes.txt")).expect("unchanged"),
         "v1\n"
+    );
+
+    // 64-character turn IDs revert cleanly, retention preserves the revert target ref and prunes
+    // coordinator entries, and reserved .hermes-cp-restore-* paths are rejected.
+    let repo2 = tempfile::tempdir().expect("repo2");
+    init_git_repo(repo2.path());
+    let jdir2 = repo2.path().join(".journals2");
+    let limits2 = CheckpointLimits {
+        max_retained_turns: 2,
+        ..CheckpointLimits::default()
+    };
+    let mut c2 =
+        TurnCheckpointCoordinator::new(repo2.path(), &jdir2, "sess-long", limits2).expect("c2");
+    let long_id = "t".repeat(64);
+    assert!(c2
+        .capture_turn_checkpoint("bad-tmp", 1, &[PathBuf::from(".hermes-cp-restore-abc.tmp")])
+        .is_err());
+    fs::write(repo2.path().join("notes.txt"), "long-v1\n").expect("v1");
+    c2.capture_turn_checkpoint(&long_id, 2, &[PathBuf::from("notes.txt")])
+        .expect("capture 64-char turn");
+    fs::write(repo2.path().join("notes.txt"), "long-v2\n").expect("v2");
+    c2.capture_turn_checkpoint("turn-mid", 4, &[PathBuf::from("notes.txt")])
+        .expect("capture turn-mid");
+    fs::write(repo2.path().join("notes.txt"), "long-v3\n").expect("v3");
+    c2.capture_turn_checkpoint("turn-top", 6, &[PathBuf::from("notes.txt")])
+        .expect("capture turn-top");
+    assert_eq!(
+        c2.entries().len(),
+        2,
+        "coordinator prunes to max_retained_turns"
+    );
+    assert_eq!(c2.entries()[0].turn_id, "turn-mid");
+
+    // Now test reverting the oldest retained turn when at full retention capacity (2/2) with a 64-char ID.
+    let repo3 = tempfile::tempdir().expect("repo3");
+    init_git_repo(repo3.path());
+    let jdir3 = repo3.path().join(".journals3");
+    let mut c3 = TurnCheckpointCoordinator::new(
+        repo3.path(),
+        &jdir3,
+        "sess-cap",
+        CheckpointLimits {
+            max_retained_turns: 2,
+            ..CheckpointLimits::default()
+        },
+    )
+    .expect("c3");
+    fs::write(repo3.path().join("notes.txt"), "cap-v1\n").expect("cap-v1");
+    c3.capture_turn_checkpoint(&long_id, 2, &[PathBuf::from("notes.txt")])
+        .expect("cap-1");
+    fs::write(repo3.path().join("notes.txt"), "cap-v2\n").expect("cap-v2");
+    c3.capture_turn_checkpoint("turn-2", 4, &[PathBuf::from("notes.txt")])
+        .expect("cap-2");
+    let out = c3
+        .revert_to_turn(&long_id, 0, None, None, |n| {
+            assert_eq!(n, 2);
+            Ok(())
+        })
+        .expect("revert oldest 64-char turn at full retention");
+    assert_eq!(out.target_turn_id, long_id);
+    assert_eq!(
+        fs::read_to_string(repo3.path().join("notes.txt")).expect("reverted"),
+        "cap-v1\n"
     );
 }

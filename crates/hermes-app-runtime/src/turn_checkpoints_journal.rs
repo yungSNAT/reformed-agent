@@ -7,16 +7,19 @@
 //! directory (and every newly created ancestor directory level) on Unix; on Windows, file
 //! data is synced before atomic `MoveFileExW` rename (directory handle sync is a kernel no-op).
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use hermes_tools::git_checkpoint::{validate_identifier, CheckpointError};
+use hermes_tools::git_checkpoint::{
+    diff_checkpoints, validate_identifier, CheckpointError, CheckpointLimits, CheckpointRecord,
+};
 use serde::{Deserialize, Serialize};
 
-use super::{RevertJournal, TurnCheckpointEntry};
+use super::{RevertJournal, RevertJournalState, TurnCheckpointEntry};
 
 /// Typed errors for turn checkpoint orchestration and coordinated revert.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,7 +101,7 @@ pub(super) fn is_guaranteed_pre_mutation_error(err: &CheckpointError) -> bool {
 static TEMP_NONCE: AtomicU64 = AtomicU64::new(1);
 
 /// Independently persisted binding for an in-flight revert transaction so recovery
-/// rejects any substituted same-session backup or altered effective path list.
+/// rejects any substituted same-session backup, forged stage transition or altered path list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct PersistedRevertBinding {
     pub(super) target_turn_id: String,
@@ -106,6 +109,7 @@ pub(super) struct PersistedRevertBinding {
     pub(super) backup_commit_oid: String,
     pub(super) backup_tree_oid: String,
     pub(super) effective_paths: Vec<PathBuf>,
+    pub(super) stage: RevertJournalState,
 }
 
 /// Authoritative per-session checkpoint metadata persisted independently of revert journals.
@@ -265,20 +269,23 @@ pub(super) fn validate_journal_against_persisted_index(
         backup_commit_oid: journal.pre_revert_backup.commit_oid.clone(),
         backup_tree_oid: journal.pre_revert_backup.tree_oid.clone(),
         effective_paths: journal.effective_paths.clone(),
+        stage: journal.state,
     };
-    match &index.active_revert {
-        Some(binding) if *binding == expected_binding => {}
-        Some(_) => {
+    match (&index.active_revert, journal.state) {
+        (Some(binding), _) if *binding == expected_binding => {}
+        (None, RevertJournalState::Completed | RevertJournalState::Aborted) => {}
+        (Some(_), _) => {
             return Err(TurnCheckpointError::JournalOwnershipMismatch(
-                "journal backup or effective_paths does not match persisted revert binding".into(),
+                "journal stage, backup or effective_paths does not match persisted revert binding"
+                    .into(),
             ));
         }
-        None if journal.state == super::RevertJournalState::Pending => {
+        (None, RevertJournalState::Pending | RevertJournalState::WorkspaceRestored) => {
             return Err(TurnCheckpointError::JournalOwnershipMismatch(
-                "pending revert journal lacks persisted revert binding in checkpoint index".into(),
+                "in-flight revert journal lacks persisted revert binding in checkpoint index"
+                    .into(),
             ));
         }
-        None => {}
     }
     Ok((index, pos))
 }
@@ -353,7 +360,54 @@ pub(super) fn ensure_dir_durable(dir: Option<&Path>) -> Result<(), std::io::Erro
     Ok(())
 }
 
-#[cfg(any(unix, test))]
+pub(super) fn short_id_hash(value: &str) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in value.as_bytes() {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
+pub(super) fn compute_revert_paths(
+    worktree_root: &Path,
+    target: &CheckpointRecord,
+    current: &CheckpointRecord,
+    extra_paths: &BTreeSet<String>,
+    limits: &CheckpointLimits,
+) -> Result<Vec<PathBuf>, TurnCheckpointError> {
+    let mut paths = BTreeSet::new();
+    for p in &target.captured_paths {
+        paths.insert(p.clone());
+    }
+    for p in extra_paths {
+        paths.insert(p.clone());
+    }
+    for entry in diff_checkpoints(worktree_root, &target.ref_name, &current.ref_name, limits)? {
+        paths.insert(entry.path);
+    }
+    Ok(paths.into_iter().map(PathBuf::from).collect())
+}
+
+pub(super) fn finish_terminal_recovery(
+    manifest_path: &Path,
+    journal_path: &Path,
+    persisted_index: &mut PersistedCheckpointIndex,
+    journal: &mut RevertJournal,
+    terminal_stage: RevertJournalState,
+) -> Result<(), TurnCheckpointError> {
+    if let Some(binding) = persisted_index.active_revert.as_mut() {
+        binding.stage = terminal_stage;
+    }
+    write_index_atomic(manifest_path, persisted_index)?;
+    journal.state = terminal_stage;
+    write_journal_atomic(journal_path, journal)?;
+    persisted_index.active_revert = None;
+    write_index_atomic(manifest_path, persisted_index)?;
+    remove_journal_durable(journal_path)?;
+    Ok(())
+}
+
 pub(super) fn parent_dir_for_sync(path: &Path) -> &Path {
     match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
@@ -368,6 +422,14 @@ fn sync_parent_dir(path: &Path) -> Result<(), std::io::Error> {
 }
 
 #[cfg(windows)]
-fn sync_parent_dir(_path: &Path) -> Result<(), std::io::Error> {
-    Ok(())
+fn sync_parent_dir(path: &Path) -> Result<(), std::io::Error> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const DIR_SYNC_ACCESS: u32 = 0x0010_0083;
+    const DIR_SYNC_FLAGS: u32 = 0x0220_0000;
+    let parent = parent_dir_for_sync(path);
+    OpenOptions::new()
+        .access_mode(DIR_SYNC_ACCESS)
+        .custom_flags(DIR_SYNC_FLAGS)
+        .open(parent)?
+        .sync_all()
 }

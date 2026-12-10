@@ -94,9 +94,12 @@ pub(super) fn ensure_parent_dirs_nofollow(
     let mut cursor = worktree_root.to_path_buf();
     let segments: Vec<&str> = rel.split('/').collect();
     for seg in &segments[..segments.len().saturating_sub(1)] {
+        let parent = cursor.clone();
         cursor.push(seg);
-        if !cursor.exists() {
-            std::fs::create_dir(&cursor)?;
+        match std::fs::create_dir(&cursor) {
+            Ok(()) => sync_dir_durable(&parent)?,
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => sync_dir_durable(&parent)?,
+            Err(e) => return Err(CheckpointError::Io(e)),
         }
     }
     Ok(cursor)
@@ -276,9 +279,18 @@ pub(super) fn sync_dir_durable(dir: &Path) -> Result<(), CheckpointError> {
     {
         File::open(dir)?.sync_all()?;
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        let _ = dir;
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE
+        const DIR_SYNC_ACCESS: u32 = 0x0010_0083;
+        // FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT
+        const DIR_SYNC_FLAGS: u32 = 0x0220_0000;
+        OpenOptions::new()
+            .access_mode(DIR_SYNC_ACCESS)
+            .custom_flags(DIR_SYNC_FLAGS)
+            .open(dir)?
+            .sync_all()?;
     }
     Ok(())
 }
@@ -314,19 +326,25 @@ where
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(libc::O_NOFOLLOW);
+        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
     let mut file = opts.open(&tmp)?;
-    if let Err(err) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+    if let Err(err) = file.write_all(bytes) {
+        drop(file);
+        let _ = std::fs::remove_file(&tmp);
+        return Err(CheckpointError::Io(err));
+    }
+    if let Err(err) = apply_mode(&tmp) {
+        drop(file);
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Err(err) = file.sync_all() {
         drop(file);
         let _ = std::fs::remove_file(&tmp);
         return Err(CheckpointError::Io(err));
     }
     drop(file);
-    if let Err(err) = apply_mode(&tmp) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(err);
-    }
     if let Err(err) = std::fs::rename(&tmp, abs) {
         let _ = std::fs::remove_file(&tmp);
         return Err(CheckpointError::Io(err));
