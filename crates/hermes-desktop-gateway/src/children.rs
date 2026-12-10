@@ -704,6 +704,16 @@ impl Forwards {
             Value::Null => Map::new(),
             _ => return ready(Err((INVALID_PARAMS, "params must be an object".into()))),
         };
+        if let Err(error) = self.conn.authorize(method, &params) {
+            return ready(Err(error));
+        }
+        // A child has its own session namespace and cannot enforce the parent's allowlist.
+        if self.conn.auth_gate.caller().allowed_sessions.is_some() {
+            return ready(Err((
+                -32003,
+                "session access is limited to this profile".into(),
+            )));
+        }
         let links = Arc::clone(&self.links);
         let scope_lease = Arc::clone(&self.scope_lease);
         let conn = self.conn.clone();
@@ -730,6 +740,8 @@ impl Forwards {
                 }
             };
             drop(held);
+            // The grant may have expired or been revoked while waiting for the link.
+            conn.authorize(&method, &params)?;
             let result = link.call(&method, params).await;
             if matches!(&result, Err((CHILD_FAILED, _))) {
                 // Drop a link that failed; the next request dials again.
@@ -869,6 +881,72 @@ mod tests {
             port,
             token: "t".into(),
         }
+    }
+
+    #[tokio::test]
+    async fn forwarding_checks_the_parent_grant_before_dial_and_again_before_send() {
+        use crate::rpc_authorize::{RpcAuthGate, RpcCallerPolicy};
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        let root = tempfile::tempdir().unwrap();
+        let profile = root.path().join("profiles").join("scripted");
+        std::fs::create_dir_all(&profile).unwrap();
+        std::fs::write(profile.join("config.yaml"), "").unwrap();
+        let chat = Arc::new(Chat::new(
+            hermes_config::load_config(root.path().to_str()).unwrap(),
+        ));
+        let children = install(
+            root.path(),
+            ChildGateways::new(root.path().join("must-not-dial")),
+        );
+        let generation = Arc::new(AtomicU64::new(0));
+        let (outbox, _events) = mpsc::unbounded_channel();
+        let gate = |caller| RpcAuthGate::new(caller, Arc::clone(&generation), Arc::new(|| 0));
+        let mut policy = RpcCallerPolicy::for_gateway_connection(false, 0);
+        policy.allowed_sessions = Some(["allowed".to_string()].into());
+        let conn = Conn::with_gate(1, outbox, false, gate(policy));
+        let mut forwards = Forwards::new(chat, conn, None, Some(children));
+        let params = json!({"profile": "scripted"});
+        let denied = forwards
+            .call("session.list", params.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(denied.0, -32003);
+        forwards.conn.auth_gate = Arc::new(gate(RpcCallerPolicy::for_gateway_connection(false, 0)));
+        let denied = forwards
+            .call("shell.exec", params.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(denied.0, 4030);
+
+        let (link, pending, child) = scripted_link().await;
+        forwards
+            .links
+            .lock()
+            .await
+            .insert("scripted".into(), Arc::new(link));
+        let request = || forwards.call("wake.status", params.clone());
+        let (first, second) = within("forwarded pair", async {
+            tokio::join!(request(), request())
+        })
+        .await;
+        for reply in [first, second] {
+            assert_eq!(reply.unwrap()["method"], "wake.status");
+        }
+        // Hold the link across a real yield, then revoke before the request can use it.
+        let held = forwards.links.lock().await;
+        let mut waiting = request();
+        tokio::select! {
+            biased;
+            result = &mut waiting => panic!("request must wait for the link: {result:?}"),
+            () = tokio::task::yield_now() => {}
+        }
+        generation.store(1, Ordering::Release);
+        drop(held);
+        let denied = within("revoked call", waiting).await.unwrap_err();
+        assert_eq!(denied.0, -32003);
+        assert_eq!(Pending::lock(&pending).last, 2);
+        child.abort();
     }
 
     fn install(root: &Path, config: ChildGateways) -> Arc<Children> {

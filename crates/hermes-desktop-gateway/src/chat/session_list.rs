@@ -28,7 +28,9 @@
 //! is refused (4000); an `offset` pages, as this store keeps no cursor; sessions the tools ran
 //! are left out.
 //!
-//! Cost: one query on `sessions.db`, which sorts the session rows and reads `offset + limit + 1`
+//! A restricted caller pages through allowed rows only. This can scan the catalogue in
+//! bounded chunks, keeping at most one output page. An unrestricted caller uses one query
+//! on `sessions.db`, which sorts the session rows and reads `offset + limit + 1`
 //! of them; the preview is read for the rows of the page only, by an index lookup on the
 //! session and a scan of that session's rows up to its first user message, so no call reads
 //! every transcript. A home with thousands of sessions costs a sort of that many short rows,
@@ -62,15 +64,19 @@ async fn list(req: Request) -> Result<Value, RpcError> {
     let Request {
         chat, conn, params, ..
     } = req;
-    let allowed = conn
-        .auth_gate
-        .as_ref()
-        .and_then(|g| g.caller().allowed_sessions.clone());
+    let gate = conn.auth_gate;
     let limit = count(&params, "limit", DEFAULT_LIMIT, 1, "a positive integer")?.min(MAX_LIMIT);
     let offset = count(&params, "offset", 0, 0, "a non-negative integer")?;
-    tokio::task::spawn_blocking(move || page(chat.home(), limit, offset, allowed.as_ref()))
-        .await
-        .unwrap_or_else(|_| Err((READ_FAILED, "session.list stopped unexpectedly".into())))
+    tokio::task::spawn_blocking(move || {
+        page(
+            chat.home(),
+            limit,
+            offset,
+            gate.caller().allowed_sessions.as_ref(),
+        )
+    })
+    .await
+    .unwrap_or_else(|_| Err((READ_FAILED, "session.list stopped unexpectedly".into())))
 }
 
 /// A count parameter: absent or null is `default`; anything else must be an integer of at
@@ -110,39 +116,39 @@ fn page(
 
     // Session-scoped callers paginate strictly over authorized rows so unauthorized
     // sessions cannot leak through `next_offset` or create misleading empty pages.
-    let target = offset.saturating_add(limit).saturating_add(1);
-    let mut authorized = Vec::new();
+    let mut sessions = Vec::new();
+    if offset >= allowed.len() {
+        return Ok(json!({"sessions": [], "next_offset": null}));
+    }
+    let mut skip = offset;
     let mut db_offset = 0usize;
-    let chunk_size = MAX_LIMIT;
     loop {
         let chunk = store
-            .list_session_page(chunk_size, db_offset)
+            .list_session_page(MAX_LIMIT, db_offset)
             .map_err(|error| {
                 tracing::warn!("the sessions database was not listed: {error}");
                 (READ_FAILED, "the sessions database cannot be read".into())
             })?;
-        for s in chunk.sessions {
-            if allowed.contains(&s.id) {
-                if let Some(item) = entry(s) {
-                    authorized.push(item);
-                    if authorized.len() >= target {
-                        break;
-                    }
-                }
+        for item in chunk
+            .sessions
+            .into_iter()
+            .filter(|s| allowed.contains(&s.id))
+            .filter_map(entry)
+        {
+            if skip > 0 {
+                skip -= 1;
+            } else if sessions.len() == limit {
+                return Ok(json!({"sessions": sessions, "next_offset": offset + limit}));
+            } else {
+                sessions.push(item);
             }
-        }
-        if authorized.len() >= target {
-            break;
         }
         match chunk.next_offset {
             Some(next) if next > db_offset => db_offset = next,
             _ => break,
         }
     }
-    let has_more = authorized.len() > offset.saturating_add(limit);
-    let sessions: Vec<Value> = authorized.into_iter().skip(offset).take(limit).collect();
-    let next_offset = has_more.then_some(offset.saturating_add(sessions.len()));
-    Ok(json!({"sessions": sessions, "next_offset": next_offset}))
+    Ok(json!({"sessions": sessions, "next_offset": null}))
 }
 
 /// One session's entry; `None` for a row that is not one a client can open.

@@ -146,13 +146,29 @@ pub(crate) struct Conn {
     /// (lib.rs), for a connection with `host_input`, or a local token connection to a gateway
     /// its client launched privately ([`Chat::with_private_launch`]). Off by default.
     pub(crate) host_read: bool,
-    /// Optional live RPC scope/session authorization gate enforced before every handler runs.
-    pub(crate) auth_gate: Option<Arc<crate::rpc_authorize::RpcAuthGate>>,
+    /// Every connection checks its live grant before dispatch.
+    pub(crate) auth_gate: Arc<crate::rpc_authorize::RpcAuthGate>,
 }
 
 impl Conn {
-    /// A connection with [`Origin::Remote`] until its listener sets `origin`.
+    #[cfg(test)]
     pub(crate) fn new(id: u64, outbox: Outbox, canonical: bool) -> Self {
+        // Handler tests exercise the separate origin and host capability checks.
+        Self::with_gate(
+            id,
+            outbox,
+            canonical,
+            crate::rpc_authorize::RpcAuthGate::for_gateway_connection(true, Arc::default()),
+        )
+    }
+
+    /// A connection with [`Origin::Remote`] until its listener sets `origin`.
+    pub(crate) fn with_gate(
+        id: u64,
+        outbox: Outbox,
+        canonical: bool,
+        gate: crate::rpc_authorize::RpcAuthGate,
+    ) -> Self {
         Self {
             id,
             outbox,
@@ -160,9 +176,39 @@ impl Conn {
             origin: Origin::default(),
             host_input: false,
             host_read: false,
-            auth_gate: None,
+            auth_gate: Arc::new(gate),
         }
     }
+
+    pub(crate) fn authorize(
+        &self,
+        method: &str,
+        params: &Map<String, Value>,
+    ) -> Result<(), RpcError> {
+        use crate::rpc_authorize::RpcAuthError;
+        use crate::rpc_scope::RpcScope;
+
+        self.auth_gate
+            .authorize(method, params)
+            .map(|_| ())
+            .map_err(|err| match err {
+                RpcAuthError::UnknownMethod(_) => unknown_method(method),
+                // Keep the host methods' existing refusal on the wire.
+                RpcAuthError::MissingScope {
+                    required: RpcScope::HostExec,
+                    ..
+                } => (host::NOT_AVAILABLE, host::NOT_AVAILABLE_TEXT.into()),
+                other => (-32003, other.to_string()),
+            })
+    }
+}
+
+// The desktop matches upstream's text to distinguish an absent method from a failed one.
+fn unknown_method(method: &str) -> RpcError {
+    (
+        METHOD_NOT_FOUND,
+        format!("unknown method: {method} \u{2014} not available on this Hermes backend"),
+    )
 }
 
 /// One request as a handler gets it. Absent params arrive as an empty map.
@@ -589,17 +635,9 @@ impl Chat {
                 return ready(Err(refused));
             }
         }
-        if let (Ok(map), Some(gate)) = (&params, conn.auth_gate.as_ref()) {
-            if let Err(err) = gate.authorize(method, map) {
-                return match err {
-                    crate::rpc_authorize::RpcAuthError::UnknownMethod(_) => ready(Err((
-                        METHOD_NOT_FOUND,
-                        format!(
-                            "unknown method: {method} \u{2014} not available on this Hermes backend"
-                        ),
-                    ))),
-                    other => ready(Err((-32003, other.to_string()))),
-                };
+        if let Ok(map) = &params {
+            if let Err(error) = conn.authorize(method, map) {
+                return ready(Err(error));
             }
         }
         let canonical = conn.canonical.then_some(canonical::METHODS);
@@ -609,12 +647,7 @@ impl Chat {
             .flatten()
             .find(|(name, _)| *name == method);
         let Some((_, handler)) = handler else {
-            return ready(Err((
-                METHOD_NOT_FOUND,
-                // Upstream's text (tui_gateway/contracts/registry.py), which the desktop
-                // matches to tell a method this backend lacks from one that failed.
-                format!("unknown method: {method} \u{2014} not available on this Hermes backend"),
-            )));
+            return ready(Err(unknown_method(method)));
         };
         match params {
             Ok(params) => handler(Request {

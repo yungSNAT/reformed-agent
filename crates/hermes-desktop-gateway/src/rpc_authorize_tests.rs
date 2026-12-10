@@ -202,6 +202,9 @@ fn gateway_dispatch_blocks_denied_requests_notifications_batches_and_filters_ses
         .persist_session("secret-sess-1", &[], None, Some("cli"), None, None)
         .unwrap();
     store
+        .persist_session("also-allowed", &[], None, Some("cli"), None, None)
+        .unwrap();
+    store
         .persist_session("secret-sess-2", &[], None, Some("cli"), None, None)
         .unwrap();
 
@@ -209,17 +212,15 @@ fn gateway_dispatch_blocks_denied_requests_notifications_batches_and_filters_ses
     let chat = Arc::new(Chat::new(config));
     let (outbox, _events) = tokio::sync::mpsc::unbounded_channel();
     let rev_gen = Arc::new(AtomicU64::new(2));
-    let gate = Arc::new(RpcAuthGate::new(
+    let gate = RpcAuthGate::new(
         caller(
             &[RpcScope::SessionRead, RpcScope::DiagnosticsRead],
-            Some(&["allowed-sess"]),
+            Some(&["allowed-sess", "also-allowed"]),
         ),
         Arc::clone(&rev_gen),
         Arc::new(|| 500),
-    ));
-
-    let mut conn = Conn::new(1, outbox.clone(), false);
-    conn.auth_gate = Some(Arc::clone(&gate));
+    );
+    let conn = Conn::with_gate(1, outbox.clone(), false, gate);
 
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -227,25 +228,38 @@ fn gateway_dispatch_blocks_denied_requests_notifications_batches_and_filters_ses
         .unwrap();
 
     rt.block_on(async {
-        // 1. session.list paginates strictly over authorized sessions (limit=1, offset=0)
-        //    without leaking unauthorized sessions via `next_offset`.
+        // Count only permitted rows, including the lookahead for the last page.
         let listed = chat
             .call(&conn, "session.list", json!({"limit": 1, "offset": 0}))
             .await
             .expect("session.list authorized");
         let sessions = listed["sessions"].as_array().expect("sessions array");
         assert_eq!(sessions.len(), 1);
-        assert_eq!(sessions[0]["id"], "allowed-sess");
-        assert_eq!(listed["next_offset"], Value::Null);
+        assert_eq!(listed["next_offset"], 1);
+        let second = chat
+            .call(&conn, "session.list", json!({"limit": 1, "offset": 1}))
+            .await
+            .unwrap();
+        assert_eq!(second["sessions"].as_array().unwrap().len(), 1);
+        let ids = BTreeSet::from([
+            sessions[0]["id"].as_str().unwrap(),
+            second["sessions"][0]["id"].as_str().unwrap(),
+        ]);
+        assert_eq!(ids, BTreeSet::from(["allowed-sess", "also-allowed"]));
+        assert_eq!(second["next_offset"], Value::Null);
+        let end = chat
+            .call(&conn, "session.list", json!({"offset": 2}))
+            .await
+            .unwrap();
+        assert_eq!(end, json!({"sessions": [], "next_offset": null}));
 
-        // 2. Denied single request (missing HostExec scope) fails at auth gate (-32003).
+        // Host methods keep the existing opaque refusal even when the gate denies them.
         let denied = chat
             .call(&conn, "shell.exec", json!({"command": "echo hi"}))
             .await
             .expect_err("shell.exec must be denied");
-        assert_eq!(denied.0, -32003);
+        assert_eq!(denied, (4030, "not available to this client".into()));
 
-        // 3. Unauthorized session on session.status fails at auth gate (-32003).
         let denied_sess = chat
             .call(
                 &conn,
@@ -256,30 +270,52 @@ fn gateway_dispatch_blocks_denied_requests_notifications_batches_and_filters_ses
             .expect_err("unauthorized session must be denied");
         assert_eq!(denied_sess.0, -32003);
 
-        // 4. Denied notification for mutating `session.create` (missing SessionCreate scope)
-        //    produces no reply AND proves handler never executed (store stays at 3 sessions).
-        let dispatch_one = |method: &str, params: Value| chat.call(&conn, method, params);
-        let notif = json!({"jsonrpc": "2.0", "method": "session.create", "params": {}});
-        assert_eq!(
-            crate::reply_to(&notif.to_string(), &dispatch_one).await,
-            None
-        );
-        let after_notif = hermes_agent::SessionPersistence::new(home.path())
-            .list_session_page(10, 0)
-            .unwrap();
-        assert_eq!(after_notif.sessions.len(), 3);
-
-        // 5. Production connection gate denies HostExec when host_input=false and honours live revocation.
-        let mut prod_conn = Conn::new(2, outbox, false);
-        prod_conn.auth_gate = Some(Arc::new(RpcAuthGate::for_gateway_connection(
-            false,
-            chat.revocation_generation(),
-        )));
+        // A private launch can attach an image but still cannot complete arbitrary host paths.
+        let gate = RpcAuthGate::for_gateway_connection(false, chat.revocation_generation());
+        let mut prod_conn = Conn::with_gate(2, outbox, false, gate);
+        prod_conn.origin = crate::chat::Origin::Local;
+        prod_conn.host_read = true;
         let prod_denied = chat
             .call(&prod_conn, "shell.exec", json!({"command": "echo hi"}))
             .await
             .expect_err("non-host_input connection must deny HostExec");
-        assert_eq!(prod_denied.0, -32003);
+        assert_eq!(prod_denied, (4030, "not available to this client".into()));
+        let completion = chat
+            .call(&prod_conn, "complete.path", json!({}))
+            .await
+            .unwrap_err();
+        assert_eq!(completion, prod_denied);
+        let image = chat
+            .call(&prod_conn, "image.attach", json!({}))
+            .await
+            .unwrap_err();
+        assert_eq!(image.1, "session_id must be a string");
+
+        // Creation changes live memory before it reaches SQLite. Observe dispatch directly
+        // and give the identical authorised request an id to prove it creates a session.
+        let calls = AtomicU64::new(0);
+        let dispatch = |method: &str, params: Value| {
+            calls.fetch_add(1, Ordering::Relaxed);
+            chat.call(&prod_conn, method, params)
+        };
+        let mut create = json!({"jsonrpc": "2.0", "method": "session.create", "params": {}});
+        assert_eq!(crate::reply_to(&create.to_string(), &dispatch).await, None);
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+        let notification = create.clone();
+        create["id"] = json!(7);
+        let mixed = json!([notification, create]);
+        let reply = crate::reply_to(&mixed.to_string(), &dispatch)
+            .await
+            .unwrap();
+        assert_eq!(reply.as_array().unwrap().len(), 1);
+        assert_eq!(reply[0]["id"], 7);
+        assert!(reply[0]["result"]["session_id"].is_string(), "{reply}");
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        let refused = chat
+            .call(&conn, "session.create", json!({}))
+            .await
+            .unwrap_err();
+        assert_eq!(refused.0, -32003);
         assert!(chat
             .call(&prod_conn, "wake.status", json!({}))
             .await
@@ -290,26 +326,50 @@ fn gateway_dispatch_blocks_denied_requests_notifications_batches_and_filters_ses
             .await
             .expect_err("bumped revocation generation must deny existing connection");
         assert_eq!(revoked.0, -32003);
-
-        // 6. JSON-RPC batch through reply_to: mid-batch revocation denies subsequent item.
-        let rev_in_call = Arc::clone(&rev_gen);
-        let dispatch_batch = |method: &str, params: Value| {
-            let fut = chat.call(&conn, method, params);
-            if method == "wake.status" {
-                rev_in_call.store(3, Ordering::Release);
-            }
-            fut
-        };
-        let batch = json!([
-            {"jsonrpc": "2.0", "id": 1, "method": "wake.status", "params": {}},
-            {"jsonrpc": "2.0", "id": 2, "method": "profiles.list", "params": {}}
-        ]);
-        let reply = crate::reply_to(&batch.to_string(), &dispatch_batch)
-            .await
-            .expect("batch reply");
-        let arr = reply.as_array().expect("batch array");
-        assert_eq!(arr.len(), 2);
-        assert!(arr[0].get("result").is_some());
-        assert_eq!(arr[1]["error"]["code"], -32003);
     });
+}
+
+#[tokio::test]
+async fn batch_rechecks_expiry_and_revocation_after_awaiting_the_previous_item() {
+    let home = tempfile::tempdir().unwrap();
+    let chat = Arc::new(Chat::new(
+        hermes_config::load_config(home.path().to_str()).unwrap(),
+    ));
+    let batch = json!([
+        {"jsonrpc": "2.0", "id": 1, "method": "wake.status", "params": {}},
+        {"jsonrpc": "2.0", "id": 2, "method": "wake.status", "params": {}}
+    ]);
+    for expire in [false, true] {
+        let generation = Arc::new(AtomicU64::new(2));
+        let now = Arc::new(AtomicU64::new(999));
+        let clock = Arc::clone(&now);
+        let (outbox, _events) = tokio::sync::mpsc::unbounded_channel();
+        let gate = RpcAuthGate::new(
+            caller(&[RpcScope::DiagnosticsRead], None),
+            Arc::clone(&generation),
+            Arc::new(move || clock.load(Ordering::Acquire)),
+        );
+        let conn = Conn::with_gate(1, outbox, false, gate);
+        let dispatch = |method: &str, params: Value| -> crate::chat::Reply {
+            let pending = chat.call(&conn, method, params);
+            let changed = Arc::clone(if expire { &now } else { &generation });
+            Box::pin(async move {
+                let result = pending.await?;
+                tokio::task::yield_now().await;
+                changed.fetch_add(1, Ordering::AcqRel);
+                Ok(result)
+            })
+        };
+        let reply = crate::reply_to(&batch.to_string(), &dispatch)
+            .await
+            .unwrap();
+        assert_eq!(reply.as_array().unwrap().len(), 2);
+        assert!(reply[0].get("result").is_some(), "{reply}");
+        assert_eq!(reply[1]["error"]["code"], -32003);
+        let reason = if expire { "expired" } else { "generation" };
+        assert!(reply[1]["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains(reason));
+    }
 }

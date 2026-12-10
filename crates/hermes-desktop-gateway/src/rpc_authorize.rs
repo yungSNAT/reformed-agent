@@ -21,8 +21,9 @@ pub struct RpcCallerPolicy {
 }
 
 impl RpcCallerPolicy {
-    /// Builds the default gateway connection policy: grants standard gateway scopes
-    /// and includes [`RpcScope::HostExec`] only when `allow_host_exec` is true.
+    /// The existing socket credential covers the whole profile without a time limit.
+    /// It remains revocable. Only a local host-input connection gets [`RpcScope::HostExec`].
+    /// Callers with a narrower grant supply their own policy to [`RpcAuthGate::new`].
     #[must_use]
     pub fn for_gateway_connection(allow_host_exec: bool, revocation_generation: u64) -> Self {
         let mut scopes = BTreeSet::from([
