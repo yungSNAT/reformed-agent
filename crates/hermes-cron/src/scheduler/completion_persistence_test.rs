@@ -91,12 +91,27 @@ async fn manual_completion_finishes_saving_before_job_removal() {
     persistence.save_jobs(&[]).await.expect("save empty jobs");
 }
 
-async fn join_with_timeout<T>(mut handle: tokio::task::JoinHandle<T>, label: &str) -> T {
-    let Ok(joined) = tokio::time::timeout(StdDuration::from_secs(2), &mut handle).await else {
+async fn join_with_timeout<T>(handle: tokio::task::JoinHandle<T>, label: &str) -> T {
+    join_with_timeout_in(handle, StdDuration::from_secs(2), label).await
+}
+
+async fn join_with_timeout_in<T>(
+    mut handle: tokio::task::JoinHandle<T>,
+    timeout: StdDuration,
+    label: &str,
+) -> T {
+    let Ok(joined) = tokio::time::timeout(timeout, &mut handle).await else {
         handle.abort();
         panic!("timed out waiting for {label}");
     };
     joined.expect(label)
+}
+
+#[tokio::test]
+#[should_panic(expected = "timed out waiting for pending")]
+async fn join_with_timeout_aborts_and_panics_on_deadline() {
+    let pending = tokio::spawn(std::future::pending::<()>());
+    join_with_timeout_in(pending, StdDuration::from_millis(10), "pending").await;
 }
 
 struct BlockingManagedProvider {
@@ -351,8 +366,11 @@ async fn managed_provider_sync_lock_serializes_concurrent_finish_pause_and_resum
         .await
         .expect("pause job");
     tokio::time::timeout(StdDuration::from_secs(2), async {
-        while scheduler.running_job_ids.lock().await.contains(&id) {
+        loop {
             sleep(StdDuration::from_millis(5)).await;
+            if !scheduler.running_job_ids.lock().await.contains(&id) {
+                break;
+            }
         }
     })
     .await
