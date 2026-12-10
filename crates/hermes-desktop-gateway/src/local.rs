@@ -1594,7 +1594,7 @@ mod tests {
         .await
         .expect("oversized local-socket test did not finish within 5 s");
         use std::io::ErrorKind;
-        let kind = write_res.err().map(std::io::Error::kind);
+        let kind = write_res.err().map(|e| e.kind());
         assert!(matches!(
             kind,
             None | Some(ErrorKind::BrokenPipe | ErrorKind::ConnectionReset)
