@@ -113,3 +113,443 @@ impl PlatformAdapter for MatrixAdapter {
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod matrix_plat_b_tests {
+    use super::*;
+    use serde_json::json;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    fn test_config(homeserver_url: String) -> MatrixConfig {
+        MatrixConfig {
+            homeserver_url,
+            user_id: "@bot:example.org".into(),
+            access_token: "matrix-tok".into(),
+            room_id: None,
+            proxy: AdapterProxyConfig::default(),
+        }
+    }
+
+    fn closed_local_url() -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        format!("http://127.0.0.1:{port}")
+    }
+
+    fn http_json_response(body: &str) -> String {
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    async fn serve_raw_sequence(
+        responses: Vec<Option<String>>,
+    ) -> (String, tokio::task::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            for response in responses {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 2048];
+                let _ = sock.read(&mut buf).await;
+                if let Some(raw) = response {
+                    let _ = sock.write_all(raw.as_bytes()).await;
+                    let _ = sock.shutdown().await;
+                }
+            }
+        });
+        (format!("http://{addr}"), handle)
+    }
+
+    #[test]
+    fn matrix_config_env_and_event_parsing_edge_cases() {
+        assert_eq!(
+            MatrixDecryptFfiConfig::parse_args("[not-json"),
+            vec!["[not-json"]
+        );
+        assert!(MatrixNativeDecryptConfig::from_lookup(|_| None).is_none());
+        let cfg = MatrixNativeDecryptConfig::from_lookup(|k| match k {
+            NATIVE_DECRYPT_ENABLED_ENV => Some("true".into()),
+            NATIVE_DEVICE_ID_ENV => Some(" DEV1 ".into()),
+            _ => None,
+        })
+        .unwrap();
+        assert_eq!(cfg.device_id_override.as_deref(), Some("DEV1"));
+
+        let adapter = MatrixAdapter::new_with_decrypt(
+            test_config(closed_local_url()),
+            Some(MatrixDecryptFfiConfig {
+                command: "echo".into(),
+                args: vec!["hi".into()],
+                timeout: Duration::from_millis(50),
+            }),
+            Some(cfg),
+        )
+        .unwrap();
+        assert_eq!(adapter.platform_name(), "matrix");
+        assert!(MatrixAdapter::native_err("ctx", "boom")
+            .to_string()
+            .contains("ctx"));
+
+        assert_eq!(
+            MatrixAdapter::render_encrypted_event_body(&json!({"content": {"body": "plain"}})),
+            "plain"
+        );
+        assert_eq!(
+            MatrixAdapter::render_encrypted_event_body(&json!({"content": {}})),
+            "[encrypted event]"
+        );
+
+        let fallback_invite = json!({
+            "invite_state": {
+                "events": [
+                    {"type": "m.room.name", "sender": "@alice:example.org"},
+                    {"type": "m.room.member", "state_key": "@other:example.org", "content": {"membership": "join"}}
+                ]
+            }
+        });
+        assert_eq!(
+            adapter.invite_sender(&fallback_invite),
+            Some("@alice:example.org")
+        );
+        assert_eq!(
+            parse_matrix_invite_allowed_users(" @a:ex , , @b:ex "),
+            vec!["@a:ex", "@b:ex"]
+        );
+        assert!(parse_matrix_invite_allow_all("yes"));
+        assert!(!parse_matrix_invite_allow_all("no"));
+        assert!(matrix_invite_sender_allowed(
+            Some("@bob:ex"),
+            &["*".into()],
+            false
+        ));
+    }
+
+    #[tokio::test]
+    async fn matrix_e2ee_and_rooms_network_error_paths() {
+        let closed = MatrixAdapter::new(test_config(closed_local_url())).unwrap();
+        closed.stop().await.unwrap();
+        assert!(closed.edit_message("!r:ex", "$e1", "hi").await.is_err());
+        assert!(closed
+            .send_file("!r:ex", "/nonexistent/m.txt", None)
+            .await
+            .is_err());
+        assert!(closed.e2ee.is_encrypted_room("!r:ex").await.is_err());
+        assert!(closed.e2ee.verify_device_keys("@u:ex").await.is_err());
+        assert!(closed.e2ee.share_room_keys("!r:ex").await.is_err());
+        assert!(closed.leave_room("!r:ex").await.is_err());
+        assert!(closed.get_room_members("!r:ex").await.is_err());
+        assert!(closed.get_room_power_levels("!r:ex").await.is_err());
+        assert!(MatrixAdapter::record_dm_room_with_client(
+            &closed.client,
+            &closed.config,
+            "!r:ex",
+            "@a:ex"
+        )
+        .await
+        .is_err());
+
+        // share_room_keys: /members ok, /keys/query drops connection.
+        let members_ok = http_json_response(
+            r#"{"chunk":[{"state_key":"@bob:ex","content":{"membership":"join"}}]}"#,
+        );
+        let (url1, h1) = serve_raw_sequence(vec![Some(members_ok.clone()), None]).await;
+        let a1 = MatrixAdapter::new(test_config(url1)).unwrap();
+        assert!(a1.e2ee.share_room_keys("!r:ex").await.is_err());
+        let _ = h1.await;
+
+        // share_room_keys: /members ok, /keys/query ok, /keys/claim drops connection.
+        let keys_ok = http_json_response(r#"{"device_keys":{"@bob:ex":{"DEV1":{}}}}"#);
+        let (url2, h2) = serve_raw_sequence(vec![Some(members_ok), Some(keys_ok), None]).await;
+        let a2 = MatrixAdapter::new(test_config(url2)).unwrap();
+        assert!(a2.e2ee.share_room_keys("!r:ex").await.is_err());
+        let _ = h2.await;
+
+        // record_dm_room_with_client: GET 404, PUT drops connection.
+        let not_found =
+            "HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+        let (url3, h3) = serve_raw_sequence(vec![Some(not_found.into()), None]).await;
+        let a3 = MatrixAdapter::new(test_config(url3)).unwrap();
+        assert!(MatrixAdapter::record_dm_room_with_client(
+            &a3.client, &a3.config, "!r:ex", "@a:ex"
+        )
+        .await
+        .is_err());
+        let _ = h3.await;
+
+        // Mock server: verify_device_keys 500, share_room_keys empty device_keys, join_room bad json, get_room_members {}.
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/_matrix/client/v3/keys/query"))
+            .respond_with(ResponseTemplate::new(500).set_body_string("err"))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/_matrix/client/v3/join/!bad:ex"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("not-json"))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/_matrix/client/v3/rooms/!empty:ex/members"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .mount(&server)
+            .await;
+        let m = MatrixAdapter::new(test_config(server.uri())).unwrap();
+        assert!(m.e2ee.verify_device_keys("@bob:ex").await.is_err());
+        assert!(m.join_room("!bad:ex").await.is_err());
+        assert!(m.get_room_members("!empty:ex").await.unwrap().is_empty());
+
+        let server2 = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/_matrix/client/v3/rooms/!r:ex/members"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "chunk": [{"state_key": "@bob:ex", "content": {"membership": "join"}}]
+            })))
+            .mount(&server2)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/_matrix/client/v3/keys/query"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .mount(&server2)
+            .await;
+        let m2 = MatrixAdapter::new(test_config(server2.uri())).unwrap();
+        assert_eq!(m2.e2ee.share_room_keys("!r:ex").await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn matrix_send_image_url_fallback_mime_and_invite_join_paths() {
+        // send_image_url with non-image content-type hits mime_from_extension fallback (lines 93, 96).
+        let proxy_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_addr = proxy_listener.local_addr().unwrap();
+        let proxy_task = tokio::spawn(async move {
+            let (mut sock, _) = proxy_listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = sock.read(&mut buf).await;
+            let _ = sock
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 4\r\nConnection: close\r\n\r\nPNG!")
+                .await;
+            let _ = sock.shutdown().await;
+        });
+        let mut cfg = test_config(closed_local_url());
+        cfg.proxy = AdapterProxyConfig {
+            http_proxy: Some(format!("http://{proxy_addr}")),
+            socks_proxy: None,
+        };
+        let mut adapter = MatrixAdapter::new(cfg).unwrap();
+        adapter.client = Client::builder().no_proxy().build().unwrap();
+        let _ = adapter
+            .send_image_url("!r:ex", "http://93.184.216.34/pic.png", None)
+            .await;
+        let _ = proxy_task.await;
+
+        // schedule_invite_join: empty room_id, direct invite m.direct error, join error, and timeout.
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/_matrix/client/v3/join/!dm:ex"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"room_id": "!dm:ex"})))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(
+                "/_matrix/client/v3/user/%40bot%3Aexample.org/account_data/m.direct",
+            ))
+            .respond_with(ResponseTemplate::new(500).set_body_string("fail"))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/_matrix/client/v3/join/!err:ex"))
+            .respond_with(ResponseTemplate::new(500).set_body_string("denied"))
+            .mount(&server)
+            .await;
+
+        let inv_adapter = MatrixAdapter::new(test_config(server.uri())).unwrap();
+        inv_adapter.schedule_invite_join(MatrixInviteJoinRequest {
+            room_id: "   ".into(),
+            is_direct: false,
+            inviter: None,
+        });
+        inv_adapter.schedule_invite_join(MatrixInviteJoinRequest {
+            room_id: "!dm:ex".into(),
+            is_direct: true,
+            inviter: Some("@alice:ex".into()),
+        });
+        inv_adapter.schedule_invite_join(MatrixInviteJoinRequest {
+            room_id: "!err:ex".into(),
+            is_direct: false,
+            inviter: None,
+        });
+
+        let slow_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let slow_addr = slow_listener.local_addr().unwrap();
+        let slow_task = tokio::spawn(async move {
+            let (_s, _) = slow_listener.accept().await.unwrap();
+            tokio::time::sleep(Duration::from_millis(120)).await;
+        });
+        let slow_adapter = MatrixAdapter::new(test_config(format!("http://{slow_addr}"))).unwrap();
+        slow_adapter.schedule_invite_join_with_timeout(
+            MatrixInviteJoinRequest {
+                room_id: "!slow:ex".into(),
+                is_direct: false,
+                inviter: None,
+            },
+            Duration::from_millis(20),
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while (inv_adapter.pending_invite_join_count() > 0
+            || slow_adapter.pending_invite_join_count() > 0)
+            && Instant::now() < deadline
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(inv_adapter.pending_invite_join_count(), 0);
+        assert_eq!(slow_adapter.pending_invite_join_count(), 0);
+        let _ = slow_task.await;
+    }
+
+    #[tokio::test]
+    async fn matrix_native_sync_loop_and_parse_sync_paths() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/_matrix/client/v3/account/whoami"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"device_id": "DEV1"})))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/_matrix/client/v3/keys/upload"))
+            .respond_with(ResponseTemplate::new(500).set_body_string("upload fail"))
+            .mount(&server)
+            .await;
+        Mock::given(method("PUT"))
+            .and(path("/_matrix/client/v3/sendToDevice/m.dummy/txn-b"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/_matrix/client/v3/sync"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "next_batch": "b2",
+                "to_device": {"events": "bad"},
+                "rooms": {
+                    "join": {
+                        "!r:ex": {
+                            "timeline": {
+                                "events": [{
+                                    "type": "m.room.message",
+                                    "event_id": "$e1",
+                                    "sender": "@u:ex",
+                                    "content": {"body": "hello"}
+                                }]
+                            }
+                        }
+                    }
+                }
+            })))
+            .mount(&server)
+            .await;
+
+        let adapter = MatrixAdapter::new_with_decrypt(
+            test_config(server.uri()),
+            None,
+            Some(MatrixNativeDecryptConfig {
+                device_id_override: None,
+            }),
+        )
+        .unwrap();
+
+        // fetch_whoami_device_id without user_id (line 210) + ensure_native_runtime + process_native_sync_changes Ok + ToDeviceRequest arm.
+        let runtime = adapter.ensure_native_runtime().await.unwrap().unwrap();
+        adapter
+            .process_native_sync_changes(&runtime, &json!({}))
+            .await
+            .unwrap();
+        let td: ToDeviceRequest = serde_json::from_value(json!({
+            "event_type": "m.dummy",
+            "txn_id": "txn-b",
+            "messages": {"@u:ex": {"DEV1": {}}}
+        }))
+        .unwrap();
+        let txn_id = td.txn_id.clone();
+        let any_td = AnyOutgoingRequest::from(td);
+        adapter
+            .send_native_outgoing_request(&runtime, &txn_id, &any_td)
+            .await
+            .unwrap();
+
+        // sync_once triggers pre/post outgoing warn (123, 171) + sync_changes warn (168).
+        let (msgs, next) = adapter.sync_once(None).await.unwrap();
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(next.as_deref(), Some("b2"));
+
+        // sync_loop: stopped immediately, deliver + stop, and backoff interrupted by stop_signal.
+        adapter.sync_loop(|_| panic!("stopped")).await.unwrap();
+        adapter.start().await.unwrap();
+        let mut received = 0usize;
+        adapter
+            .sync_loop(|batch| {
+                received += batch.len();
+                adapter.base.mark_stopped();
+            })
+            .await
+            .unwrap();
+        assert_eq!(received, 1);
+
+        let fail_adapter = MatrixAdapter::new(test_config(closed_local_url())).unwrap();
+        fail_adapter.start().await.unwrap();
+        fail_adapter.stop_signal.notify_one();
+        fail_adapter.sync_loop(|_| {}).await.unwrap();
+
+        // parse_sync_events edge cases + parse_encrypted_event native error fallback.
+        assert!(adapter
+            .parse_sync_events(&json!({"rooms": {"join": "bad"}}))
+            .await
+            .is_empty());
+        assert!(adapter
+            .parse_sync_events(&json!({
+                "rooms": {
+                    "join": {
+                        "!no_timeline:ex": {},
+                        "!enc:ex": {
+                            "timeline": {
+                                "events": [
+                                    {"type": "m.room.encryption"},
+                                    {"type": "m.room.topic"}
+                                ]
+                            }
+                        }
+                    }
+                }
+            }))
+            .await
+            .is_empty());
+        assert!(adapter.e2ee.is_room_marked_encrypted("!enc:ex"));
+
+        let fallback = adapter
+            .parse_encrypted_event("invalid-room-id", "$e2".into(), "@u:ex".into(), &json!({}))
+            .await;
+        assert_eq!(fallback.event_type, "m.room.encrypted");
+
+        #[cfg(unix)]
+        {
+            let err = adapter
+                .run_decrypt_ffi(
+                    "!r:ex",
+                    "$e1",
+                    "@u:ex",
+                    &json!({}),
+                    &MatrixDecryptFfiConfig {
+                        command: "sh".into(),
+                        args: vec!["-c".into(), "echo stderr_msg >&2; sleep 5".into()],
+                        timeout: Duration::from_millis(50),
+                    },
+                )
+                .unwrap_err();
+            assert!(err.contains("stderr_msg"), "unexpected err: {err}");
+        }
+    }
+}

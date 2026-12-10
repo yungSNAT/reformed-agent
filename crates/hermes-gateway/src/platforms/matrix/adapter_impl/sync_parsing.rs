@@ -182,57 +182,54 @@ impl MatrixAdapter {
             .spawn()
             .map_err(|e| format!("spawn failed for '{}': {e}", cfg.command))?;
 
-        if let Some(stdin) = child.stdin.as_mut() {
-            stdin
-                .write_all(&payload_bytes)
-                .map_err(|e| format!("write stdin failed: {e}"))?;
-            stdin
-                .flush()
-                .map_err(|e| format!("flush stdin failed: {e}"))?;
-        }
-        drop(child.stdin.take());
+        let mut stdin = child.stdin.take().expect("piped stdin");
+        stdin
+            .write_all(&payload_bytes)
+            .map_err(|e| format!("write stdin failed: {e}"))?;
+        stdin
+            .flush()
+            .map_err(|e| format!("flush stdin failed: {e}"))?;
+        drop(stdin);
 
         let started = Instant::now();
         loop {
-            match child.try_wait() {
-                Ok(Some(_status)) => {
-                    let output = child
-                        .wait_with_output()
-                        .map_err(|e| format!("wait failed: {e}"))?;
-                    if !output.status.success() {
-                        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-                        return Err(if stderr.is_empty() {
-                            format!("process exited with {}", output.status)
-                        } else {
-                            format!("process exited with {}: {stderr}", output.status)
-                        });
-                    }
-                    let stdout = String::from_utf8(output.stdout)
-                        .map_err(|e| format!("stdout is not valid UTF-8: {e}"))?;
-                    return Self::parse_decrypt_ffi_output(stdout.trim());
+            if child
+                .try_wait()
+                .map_err(|e| format!("try_wait failed: {e}"))?
+                .is_some()
+            {
+                let output = child
+                    .wait_with_output()
+                    .map_err(|e| format!("wait failed: {e}"))?;
+                if !output.status.success() {
+                    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+                    return Err(if stderr.is_empty() {
+                        format!("process exited with {}", output.status)
+                    } else {
+                        format!("process exited with {}: {stderr}", output.status)
+                    });
                 }
-                Ok(None) => {
-                    if started.elapsed() >= cfg.timeout {
-                        let _ = child.kill();
-                        let output = child.wait_with_output().ok();
-                        let stderr = output
-                            .as_ref()
-                            .map(|out| String::from_utf8_lossy(&out.stderr).trim().to_string())
-                            .unwrap_or_default();
-                        return Err(if stderr.is_empty() {
-                            format!("process timed out after {}ms", cfg.timeout.as_millis())
-                        } else {
-                            format!(
-                                "process timed out after {}ms: {stderr}",
-                                cfg.timeout.as_millis()
-                            )
-                        });
-                    }
-                    thread::sleep(Duration::from_millis(10));
-                }
-                Err(e) => return Err(format!("try_wait failed: {e}")),
+                let stdout = String::from_utf8(output.stdout)
+                    .map_err(|e| format!("stdout is not valid UTF-8: {e}"))?;
+                return Self::parse_decrypt_ffi_output(stdout.trim());
             }
+            if started.elapsed() >= cfg.timeout {
+                let _ = child.kill();
+                let output = child.wait_with_output().ok();
+                let stderr = output
+                    .as_ref()
+                    .map(|out| String::from_utf8_lossy(&out.stderr).trim().to_string())
+                    .unwrap_or_default();
+                return Err(if stderr.is_empty() {
+                    format!("process timed out after {}ms", cfg.timeout.as_millis())
+                } else {
+                    format!(
+                        "process timed out after {}ms: {stderr}",
+                        cfg.timeout.as_millis()
+                    )
+                });
+            }
+            thread::sleep(Duration::from_millis(10));
         }
     }
-
 }

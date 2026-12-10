@@ -600,4 +600,61 @@ mod tests {
         assert_eq!(media_category("mp3"), "audio");
         assert_eq!(media_category("pdf"), "document");
     }
+
+    #[test]
+    fn test_text_and_inline_image_edge_cases() {
+        assert_eq!(split_long_message("abc", 0), vec!["abc"]);
+        assert_eq!(split_long_message("日本", 2), vec!["日", "本"]);
+        assert_eq!(truncate_with_ellipsis("abcdef", 3), "abc");
+        let (cleaned, images) = extract_inline_images("A ![doc](https://example.com/not-image) B");
+        assert!(images.is_empty());
+        assert_eq!(cleaned, "A ![doc](https://example.com/not-image) B");
+    }
+
+    #[tokio::test]
+    async fn test_download_media_url_with_limit_status_cap_and_empty_body() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let cases: &[(&str, u64, &str)] = &[
+            (
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                16,
+                "status 404",
+            ),
+            (
+                "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n5\r\nhello\r\n0\r\n\r\n",
+                3,
+                "exceeds media cap 3",
+            ),
+            (
+                "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                16,
+                "empty body",
+            ),
+        ];
+
+        for &(raw_response, max_bytes, expected) in cases {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 1024];
+                let _ = sock.read(&mut buf).await;
+                let _ = sock.write_all(raw_response.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            });
+            let adapter =
+                BasePlatformAdapter::new("token").with_proxy(crate::adapter::AdapterProxyConfig {
+                    http_proxy: Some(format!("http://{addr}")),
+                    socks_proxy: None,
+                });
+            let err =
+                download_media_url_with_limit(&adapter, "http://93.184.216.34/pic.png", max_bytes)
+                    .await
+                    .unwrap_err();
+            assert!(err.contains(expected), "expected {expected:?} in {err:?}");
+            let _ = server.await;
+        }
+    }
 }
