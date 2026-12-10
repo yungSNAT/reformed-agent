@@ -793,30 +793,7 @@ fn build_folder_listing(path: &Path, cwd: &Path, limit: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::ffi::OsString;
     use tempfile::tempdir;
-
-    struct EnvGuard {
-        key: &'static str,
-        original: Option<OsString>,
-    }
-
-    impl EnvGuard {
-        fn set(key: &'static str, value: &str) -> Self {
-            let original = std::env::var_os(key);
-            std::env::set_var(key, value);
-            Self { key, original }
-        }
-    }
-
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            match &self.original {
-                Some(v) => std::env::set_var(self.key, v),
-                None => std::env::remove_var(self.key),
-            }
-        }
-    }
 
     #[tokio::test]
     async fn defaults_allowed_root_to_cwd() {
@@ -839,36 +816,36 @@ mod tests {
 
     #[tokio::test]
     async fn blocks_sensitive_home_and_hermes_paths() {
-        let td = tempdir().unwrap();
-        let _home_guard = EnvGuard::set("HOME", td.path().to_string_lossy().as_ref());
-        let _hermes_guard = EnvGuard::set(
-            "HERMES_HOME",
-            td.path().join(".hermes").to_string_lossy().as_ref(),
-        );
+        super::coverage_gen::in_isolated_env(
+            module_path!(),
+            "blocks_sensitive_home_and_hermes_paths",
+            |home| async move {
+                let hermes_env = home.join(".hermes/.env");
+                std::fs::create_dir_all(hermes_env.parent().unwrap()).unwrap();
+                std::fs::write(&hermes_env, "API_KEY=secret\n").unwrap();
 
-        let hermes_env = td.path().join(".hermes/.env");
-        std::fs::create_dir_all(hermes_env.parent().unwrap()).unwrap();
-        std::fs::write(&hermes_env, "API_KEY=secret\n").unwrap();
+                let ssh_key = home.join(".ssh/id_rsa");
+                std::fs::create_dir_all(ssh_key.parent().unwrap()).unwrap();
+                std::fs::write(&ssh_key, "PRIVATE-KEY\n").unwrap();
 
-        let ssh_key = td.path().join(".ssh/id_rsa");
-        std::fs::create_dir_all(ssh_key.parent().unwrap()).unwrap();
-        std::fs::write(&ssh_key, "PRIVATE-KEY\n").unwrap();
+                let result = preprocess_context_references_async(
+                    "read @file:.hermes/.env and @file:.ssh/id_rsa",
+                    &home,
+                    100_000,
+                    Some(&home),
+                )
+                .await;
 
-        let result = preprocess_context_references_async(
-            "read @file:.hermes/.env and @file:.ssh/id_rsa",
-            td.path(),
-            100_000,
-            Some(td.path()),
+                assert!(result.expanded);
+                assert!(!result.message.contains("API_KEY=secret"));
+                assert!(!result.message.contains("PRIVATE-KEY"));
+                assert!(result
+                    .warnings
+                    .iter()
+                    .any(|w| w.contains("sensitive credential")));
+            },
         )
         .await;
-
-        assert!(result.expanded);
-        assert!(!result.message.contains("API_KEY=secret"));
-        assert!(!result.message.contains("PRIVATE-KEY"));
-        assert!(result
-            .warnings
-            .iter()
-            .any(|w| w.contains("sensitive credential")));
     }
 
     #[tokio::test]

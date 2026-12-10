@@ -122,7 +122,7 @@ async fn folder_reference_success_and_errors() {
         .any(|w| w.starts_with("@folder:../:") && w.contains("outside the allowed workspace")));
 }
 
-async fn in_isolated_env<F, Fut>(test_name: &str, exercise: F)
+pub(super) async fn in_isolated_env<F, Fut>(module_path: &str, test_name: &str, exercise: F)
 where
     F: FnOnce(PathBuf) -> Fut,
     Fut: std::future::Future<Output = ()>,
@@ -137,7 +137,7 @@ where
     }
 
     let home = tempdir().unwrap();
-    let (_, module) = module_path!().split_once("::").unwrap();
+    let (_, module) = module_path.split_once("::").unwrap();
     let exe = std::env::current_exe().unwrap(); // nosemgrep: rust.lang.security.current-exe.current-exe
     let mut cmd = tokio::process::Command::new(exe);
     cmd.arg(format!("{module}::{test_name}"))
@@ -168,6 +168,7 @@ where
 #[tokio::test]
 async fn folder_reference_blocks_sensitive_home_dir() {
     in_isolated_env(
+        module_path!(),
         "folder_reference_blocks_sensitive_home_dir",
         |home| async move {
             let home_c = canonicalize_or_normalize(&home);
@@ -346,14 +347,18 @@ fn expand_user_path_rejects_invalid_and_unknown_users() {
 
 #[tokio::test]
 async fn expand_user_path_for_current_user() {
-    in_isolated_env("expand_user_path_for_current_user", |home| async move {
-        let user = current_username().expect("current_username");
-        assert_eq!(user, "cov_test_user");
-        assert!(is_valid_username(&user));
-        assert_eq!(expand_user_path(&format!("~{user}/sub")), home.join("sub"));
-        assert_eq!(expand_user_path(&format!("~{user}")), home);
-        assert_eq!(lookup_home_for_username(&user), Some(home));
-    })
+    in_isolated_env(
+        module_path!(),
+        "expand_user_path_for_current_user",
+        |home| async move {
+            let user = current_username().expect("current_username");
+            assert_eq!(user, "cov_test_user");
+            assert!(is_valid_username(&user));
+            assert_eq!(expand_user_path(&format!("~{user}/sub")), home.join("sub"));
+            assert_eq!(expand_user_path(&format!("~{user}")), home);
+            assert_eq!(lookup_home_for_username(&user), Some(home));
+        },
+    )
     .await;
 }
 
