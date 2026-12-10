@@ -45,9 +45,16 @@ pub fn dist_from_env() -> Option<PathBuf> {
 }
 
 fn expand_dist(value: std::ffi::OsString) -> Option<PathBuf> {
+    expand_dist_with_home(value, std::env::var_os("HOME"))
+}
+
+fn expand_dist_with_home(
+    value: std::ffi::OsString,
+    home: Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
     let text = value.to_string_lossy();
     match text.strip_prefix("~/") {
-        Some(rest) => std::env::var_os("HOME").map(|home| Path::new(&home).join(rest)),
+        Some(rest) => home.map(|home| Path::new(&home).join(rest)),
         None => Some(PathBuf::from(value)),
     }
 }
@@ -655,10 +662,16 @@ mod tests {
             expand_dist(std::ffi::OsString::from("/abs/dist")),
             Some(PathBuf::from("/abs/dist"))
         );
-        let home = std::env::var_os("HOME").expect("HOME set");
         assert_eq!(
-            expand_dist(std::ffi::OsString::from("~/dist")),
-            Some(Path::new(&home).join("dist"))
+            expand_dist_with_home(
+                std::ffi::OsString::from("~/dist"),
+                Some(std::ffi::OsString::from("/fixture/home")),
+            ),
+            Some(PathBuf::from("/fixture/home/dist"))
+        );
+        assert_eq!(
+            expand_dist_with_home(std::ffi::OsString::from("~/dist"), None),
+            None
         );
 
         let dir = tempfile::tempdir().unwrap();

@@ -6,7 +6,7 @@ use std::process::ExitCode;
 
 use clap::Parser;
 use hermes_desktop_gateway::{
-    announce_ready, new_token, serve_child, serve_with_profiles, Chat, ChildGateways,
+    announce_ready, new_token, serve, serve_child, serve_with_profiles, Chat, ChildGateways,
     MIN_TOKEN_LEN, TOKEN_ENV,
 };
 
@@ -56,8 +56,7 @@ async fn main() -> ExitCode {
         },
     };
     // Taken before any configuration is loaded, so children start from this environment.
-    let children = (!args.child)
-        .then(|| ChildGateways::new(std::env::current_exe().expect("current executable path")));
+    let children = child_gateways(args.child, std::env::current_exe);
     let (token, generated) = match std::env::var(TOKEN_ENV) {
         Ok(token) if !token.is_empty() => {
             if token.chars().count() < MIN_TOKEN_LEN {
@@ -133,16 +132,33 @@ async fn main() -> ExitCode {
     if private_launch {
         chat = chat.with_private_launch();
     }
-    if let Some(children) = children {
-        tokio::select! {
-            served = serve_with_profiles(listener, token, chat, children) => exit_for(served),
-            () = stdin_closed => stdin_exit(),
-        }
-    } else {
-        tokio::select! {
-            served = serve_child(listener, token, chat) => exit_for(served),
-            () = stdin_closed => stdin_exit(),
-        }
+    tokio::select! {
+        served = serve_gateway(listener, token, chat, children, args.child) => exit_for(served),
+        () = stdin_closed => stdin_exit(),
+    }
+}
+
+fn child_gateways(
+    is_child: bool,
+    current_exe: impl FnOnce() -> std::io::Result<std::path::PathBuf>,
+) -> Option<ChildGateways> {
+    (!is_child)
+        .then(current_exe)
+        .and_then(Result::ok)
+        .map(ChildGateways::new)
+}
+
+async fn serve_gateway(
+    listener: tokio::net::TcpListener,
+    token: String,
+    chat: Chat,
+    children: Option<ChildGateways>,
+    is_child: bool,
+) -> std::io::Result<()> {
+    match children {
+        Some(children) => serve_with_profiles(listener, token, chat, children).await,
+        None if is_child => serve_child(listener, token, chat).await,
+        None => serve(listener, token, chat).await,
     }
 }
 
@@ -192,5 +208,32 @@ mod tests {
             exit_for(Err(std::io::Error::other("boom"))),
             ExitCode::FAILURE
         );
+    }
+
+    #[tokio::test]
+    async fn child_gateways_and_three_way_dispatch_handle_current_exe_failure() {
+        assert!(child_gateways(false, || Ok(std::path::PathBuf::from("/bin/gw"))).is_some());
+        assert!(child_gateways(false, || Err(std::io::Error::other("no exe"))).is_none());
+        assert!(child_gateways(true, std::env::current_exe).is_none());
+
+        let dir = tempfile::tempdir().unwrap();
+        let make_chat = || Chat::new(hermes_config::load_config(dir.path().to_str()).unwrap());
+        let cases = [
+            (
+                Some(ChildGateways::new(std::path::PathBuf::from("unused"))),
+                false,
+            ),
+            (None, true),
+            (None, false),
+        ];
+        for (children, is_child) in cases {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            assert!(tokio::time::timeout(
+                Duration::from_millis(20),
+                serve_gateway(listener, new_token(), make_chat(), children, is_child),
+            )
+            .await
+            .is_err());
+        }
     }
 }

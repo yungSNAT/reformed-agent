@@ -522,6 +522,8 @@ impl LocalRuntime {
         };
         let app = router(Auth::Native(Arc::clone(&tickets)), port, chat, extras)
             .into_make_service_with_connect_info::<std::net::SocketAddr>();
+        // Spawned directly as an AbortHandle: axum::serve on a bound loopback listener runs until
+        // aborted on LocalRuntime shutdown.
         self.tasks.push(
             tokio::spawn(std::future::IntoFuture::into_future(axum::serve(
                 listener, app,
@@ -1579,9 +1581,24 @@ mod tests {
         });
         handle_accepted(Err(std::io::Error::other("emfile")), &control).await;
         let (mut client, server) = tokio::net::UnixStream::pair().unwrap();
-        client.write_all(&vec![b'a'; MAX_LINE + 2]).await.unwrap();
-        drop(client);
-        answer_connection(server, &control).await;
+        let (write_res, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(
+                async {
+                    let res = client.write_all(&vec![b'a'; MAX_LINE + 2]).await;
+                    drop(client);
+                    res
+                },
+                answer_connection(server, &control),
+            )
+        })
+        .await
+        .expect("oversized local-socket test did not finish within 5 s");
+        use std::io::ErrorKind;
+        let kind = write_res.err().map(std::io::Error::kind);
+        assert!(matches!(
+            kind,
+            None | Some(ErrorKind::BrokenPipe | ErrorKind::ConnectionReset)
+        ));
 
         // log_tail on missing file and discovery_from_reply error arms.
         assert_eq!(log_tail(&dir.path().join("absent.log"), 0), "");

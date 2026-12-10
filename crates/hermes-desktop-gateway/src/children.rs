@@ -1257,15 +1257,15 @@ mod tests {
         };
         let (outbox, _events) = mpsc::unbounded_channel();
         let conn = Conn::new(1, outbox, false);
-        let link = Link::dial(lease, &conn).await.unwrap();
+        let link = within("link dial", Link::dial(lease, &conn)).await.unwrap();
         within("child drop", child).await.unwrap();
         let payload = "x".repeat(65_536);
-        for _ in 0..32 {
-            if link.to_child.send(payload.clone()).is_err() {
-                break;
+        within("writer task to close channel", async {
+            while link.to_child.send(payload.clone()).is_ok() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
             }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
+        })
+        .await;
         assert!(link.to_child.is_closed());
     }
 }

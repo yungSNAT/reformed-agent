@@ -2000,5 +2000,18 @@ mod tests {
             .ask("hello".into(), Vec::new(), &session, &streamed)
             .await
             .is_err());
+        let saved = chat.history(&id).unwrap().unwrap();
+        assert!(
+            saved
+                .iter()
+                .any(|m| m["role"] == "user" && m["content"] == "hello"),
+            "user message not persisted: {saved:?}"
+        );
+        assert!(
+            saved
+                .iter()
+                .any(|m| m["role"] == "assistant" && m["content"] == "partial"),
+            "partial assistant message not persisted: {saved:?}"
+        );
     }
 }

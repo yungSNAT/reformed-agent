@@ -1481,17 +1481,44 @@ mod tests {
         );
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let url = format!("ws://{addr}/api/ws?token={token}");
-        let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
-        let _ready = read(&mut ws).await;
-        ws.send(tokio_tungstenite::tungstenite::Message::Binary(
-            vec![1, 2, 3].into(),
-        ))
+        let (mut ws, _) = tokio::time::timeout(
+            Duration::from_secs(5),
+            tokio_tungstenite::connect_async(&url),
+        )
         .await
+        .expect("ws connect within 5 s")
         .unwrap();
-        ws.send(tokio_tungstenite::tungstenite::Message::Binary(
-            vec![0u8; MAX_MESSAGE_BYTES + 1].into(),
-        ))
+        let _ready = read(&mut ws).await;
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            ws.send(tokio_tungstenite::tungstenite::Message::Binary(
+                vec![1, 2, 3].into(),
+            )),
+        )
         .await
+        .expect("small binary send within 5 s")
+        .unwrap();
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            ws.send(tokio_tungstenite::tungstenite::Message::text(
+                json!({"jsonrpc": "2.0", "id": 1, "method": "session.create", "params": {}})
+                    .to_string(),
+            )),
+        )
+        .await
+        .expect("json-rpc send within 5 s")
+        .unwrap();
+        let reply = read(&mut ws).await;
+        assert_eq!(reply["id"], 1, "{reply}");
+        assert!(reply["result"]["session_id"].is_string(), "{reply}");
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            ws.send(tokio_tungstenite::tungstenite::Message::Binary(
+                vec![0u8; MAX_MESSAGE_BYTES + 1].into(),
+            )),
+        )
+        .await
+        .expect("oversized binary send within 5 s")
         .unwrap();
         let closed = tokio::time::timeout(Duration::from_secs(5), ws.next()).await;
         assert!(
