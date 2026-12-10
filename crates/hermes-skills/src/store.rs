@@ -253,6 +253,11 @@ impl FileSkillStore {
 impl SkillStore for FileSkillStore {
     #[instrument(skip(self, skill), fields(name = %skill.name))]
     async fn save(&self, skill: &Skill) -> Result<(), SkillError> {
+        let safe_name = Self::validate_new_segment(&skill.name, "name")?;
+        let root = self.canonical_root().await?;
+        let _mutation_lock = crate::proposals::acquire_skill_mutation_lock(&root, &safe_name)
+            .map_err(|e| SkillError::Io(e.to_string()))?;
+
         let dir = self.skill_dir(&skill.name, skill.category.as_deref())?;
         self.ensure_path_within_root(&dir).await?;
         fs::create_dir_all(&dir)
@@ -326,8 +331,11 @@ impl SkillStore for FileSkillStore {
 
     #[instrument(skip(self), fields(name = %name))]
     async fn delete(&self, name: &str) -> Result<(), SkillError> {
-        let candidates = self.candidate_dirs(name).await?;
+        let safe_name = Self::validate_segment(name, "name", false)?;
         let root = self.canonical_root().await?;
+        let _mutation_lock = crate::proposals::acquire_skill_mutation_lock(&root, &safe_name)
+            .map_err(|e| SkillError::Io(e.to_string()))?;
+        let candidates = self.candidate_dirs(name).await?;
 
         for dir in candidates {
             let path = dir.join("SKILL.md");

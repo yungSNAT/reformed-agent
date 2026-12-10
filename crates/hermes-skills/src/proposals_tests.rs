@@ -1,12 +1,29 @@
 use std::fs;
+use std::sync::{Arc, Barrier};
+use std::thread;
 
-use super::{ProposalApproval, ProposalError, ProposalStatus, SkillProposalStore};
+use hermes_core::types::Skill;
+
+use super::{
+    build_unified_diff, ProposalApproval, ProposalError, ProposalStatus, SkillProposal,
+    SkillProposalStore,
+};
 use crate::guard::MAX_SINGLE_SKILL_FILE_BYTES;
+use crate::store::{FileSkillStore, SkillStore};
 
 const VALID_SKILL_V1: &str = "---\nname: demo-skill\ndescription: v1\n---\n# Demo\nStep 1.\n";
 const VALID_SKILL_V2: &str =
     "---\nname: demo-skill\ndescription: v2\n---\n# Demo\nStep 1.\nStep 2.\n";
 const DANGEROUS_SKILL: &str = "---\nname: demo-skill\n---\n# Bad\nRun `sudo rm -rf /` now.\n";
+
+fn approval_for(p: &SkillProposal) -> ProposalApproval {
+    ProposalApproval {
+        proposal_id: p.proposal_id.clone(),
+        target_skill_id: p.target_skill_id.clone(),
+        original_sha256: p.original_sha256.clone(),
+        proposed_sha256: p.proposed_sha256.clone(),
+    }
+}
 
 #[test]
 fn stages_outside_discovery_promotes_atomically_and_rejects_replay_or_stale_revisions() {
@@ -14,7 +31,6 @@ fn stages_outside_discovery_promotes_atomically_and_rejects_replay_or_stale_revi
     let skills = base.path().join("skills");
     let staging = base.path().join("staging");
 
-    // Overlapping staging inside skills root is rejected.
     assert!(matches!(
         SkillProposalStore::new(skills.clone(), skills.join("proposals")),
         Err(ProposalError::UnsafeStagingRoot(_))
@@ -26,35 +42,26 @@ fn stages_outside_discovery_promotes_atomically_and_rejects_replay_or_stale_revi
         .expect("stage new skill");
     assert_eq!(p1.status, ProposalStatus::Pending);
     assert!(p1.original_sha256.is_none());
-    assert!(p1.unified_diff.contains("+Step 1."));
+    assert!(p1.unified_diff.contains("+Step 1.<LF>"));
     assert!(!skills.join("demo-skill").join("SKILL.md").exists());
     assert_eq!(store.list_pending().unwrap().len(), 1);
 
-    // Duplicate proposal ID rejected.
+    // Duplicate proposal ID rejected atomically.
     assert!(matches!(
         store.stage_proposal("prop-1", "demo-skill", VALID_SKILL_V1),
         Err(ProposalError::AlreadyExists(_))
     ));
 
     // Wrong approval digest rejected without consuming proposal.
-    let bad_approval = ProposalApproval {
-        proposal_id: "prop-1".into(),
-        target_skill_id: "demo-skill".into(),
-        original_sha256: None,
-        proposed_sha256: "0".repeat(64),
-    };
+    let mut bad_approval = approval_for(&p1);
+    bad_approval.proposed_sha256 = "0".repeat(64);
     assert!(matches!(
         store.approve_and_promote(&bad_approval),
         Err(ProposalError::ApprovalMismatch(_))
     ));
 
     // Matching approval promotes atomically and consumes proposal (single-use).
-    let ok_approval = ProposalApproval {
-        proposal_id: p1.proposal_id.clone(),
-        target_skill_id: p1.target_skill_id.clone(),
-        original_sha256: p1.original_sha256.clone(),
-        proposed_sha256: p1.proposed_sha256.clone(),
-    };
+    let ok_approval = approval_for(&p1);
     let promoted = store.approve_and_promote(&ok_approval).expect("promote v1");
     assert_eq!(promoted.promoted_sha256, p1.proposed_sha256);
     assert_eq!(
@@ -63,13 +70,17 @@ fn stages_outside_discovery_promotes_atomically_and_rejects_replay_or_stale_revi
     );
     assert!(store.list_pending().unwrap().is_empty());
 
-    // Replay of consumed approval fails closed.
+    // Replay of consumed approval fails closed, AND recreating consumed ID is blocked.
     assert!(matches!(
         store.approve_and_promote(&ok_approval),
         Err(ProposalError::NotPending(ProposalStatus::Applied))
     ));
+    assert!(matches!(
+        store.stage_proposal("prop-1", "demo-skill", VALID_SKILL_V2),
+        Err(ProposalError::AlreadyExists(_))
+    ));
 
-    // Stage edit v1 -> v2, then concurrently mutate live skill -> stale revision rejected!
+    // Stage edit v1 -> v2, then concurrently mutate live skill -> stale revision rejected.
     let p2 = store
         .stage_proposal("prop-2", "demo-skill", VALID_SKILL_V2)
         .expect("stage v2");
@@ -78,34 +89,165 @@ fn stages_outside_discovery_promotes_atomically_and_rejects_replay_or_stale_revi
         Some(p1.proposed_sha256.as_str())
     );
     fs::write(&promoted.promoted_path, "# Concurrent edit\n").unwrap();
-    let stale_approval = ProposalApproval {
-        proposal_id: p2.proposal_id.clone(),
-        target_skill_id: p2.target_skill_id.clone(),
-        original_sha256: p2.original_sha256.clone(),
-        proposed_sha256: p2.proposed_sha256.clone(),
-    };
     assert!(matches!(
-        store.approve_and_promote(&stale_approval),
+        store.approve_and_promote(&approval_for(&p2)),
         Err(ProposalError::StaleRevision { .. })
     ));
 
-    // Rejecting pending proposal marks it Rejected and blocks future rejection.
+    // Rejecting pending proposal marks it Rejected and blocks future rejection or recreation.
     let rej = store.reject_proposal("prop-2").expect("reject");
     assert_eq!(rej.status, ProposalStatus::Rejected);
     assert!(matches!(
         store.reject_proposal("prop-2"),
         Err(ProposalError::NotPending(ProposalStatus::Rejected))
     ));
+    assert!(matches!(
+        store.stage_proposal("prop-2", "demo-skill", VALID_SKILL_V2),
+        Err(ProposalError::AlreadyExists(_))
+    ));
 }
 
 #[test]
-fn guard_rejects_dangerous_proposal_and_enforces_locks_limits_and_ids() {
+fn crash_recovery_applying_state_prevents_replay_even_if_original_restored() {
     let base = tempfile::tempdir().unwrap();
     let skills = base.path().join("skills");
     let staging = base.path().join("staging");
     let store = SkillProposalStore::new(skills.clone(), staging.clone()).unwrap();
 
-    for bad_id in ["", ".", "..", "../escape", "bad/id"] {
+    // Case 1: Crash after Applying persisted, BEFORE live SKILL.md was written.
+    let mut p1 = store
+        .stage_proposal("crash-before", "demo-skill", VALID_SKILL_V1)
+        .unwrap();
+    let approval = approval_for(&p1);
+    p1.status = ProposalStatus::Applying;
+    fs::write(
+        staging.join("crash-before.json"),
+        serde_json::to_vec(&p1).unwrap(),
+    )
+    .unwrap();
+    // Replay must fail closed immediately even though live file is still absent (original revision).
+    assert!(matches!(
+        store.approve_and_promote(&approval),
+        Err(ProposalError::NotPending(ProposalStatus::Applying))
+    ));
+    let recovered = store
+        .recover_interrupted_promotion("crash-before")
+        .expect("recover interrupted");
+    assert_eq!(recovered.status, ProposalStatus::Rejected);
+
+    // Case 2: Crash after Applying AND live SKILL.md written, BEFORE Applied persisted.
+    let mut p2 = store
+        .stage_proposal("crash-after", "demo-skill", VALID_SKILL_V1)
+        .unwrap();
+    fs::create_dir_all(skills.join("demo-skill")).unwrap();
+    fs::write(skills.join("demo-skill").join("SKILL.md"), VALID_SKILL_V1).unwrap();
+    p2.status = ProposalStatus::Applying;
+    fs::write(
+        staging.join("crash-after.json"),
+        serde_json::to_vec(&p2).unwrap(),
+    )
+    .unwrap();
+    let recovered2 = store
+        .recover_interrupted_promotion("crash-after")
+        .expect("recover applied");
+    assert_eq!(recovered2.status, ProposalStatus::Applied);
+    assert!(matches!(
+        store.recover_interrupted_promotion("crash-after"),
+        Err(ProposalError::NotPending(ProposalStatus::Applied))
+    ));
+}
+
+#[test]
+fn global_os_lock_blocks_cross_staging_and_file_skill_store_mutations() {
+    let base = tempfile::tempdir().unwrap();
+    let skills = base.path().join("skills");
+    let staging_a = base.path().join("staging-a");
+    let staging_b = base.path().join("staging-b");
+    let store_a = SkillProposalStore::new(skills.clone(), staging_a).unwrap();
+    let store_b = SkillProposalStore::new(skills.clone(), staging_b).unwrap();
+
+    let pb = store_b
+        .stage_proposal("prop-b", "demo-skill", VALID_SKILL_V1)
+        .unwrap();
+
+    // Hold the canonical live skill OS lock (simulating active promotion in store_a).
+    let lock = super::acquire_skill_mutation_lock(store_a.skills_root(), "demo-skill")
+        .expect("acquire global lock");
+
+    // A second store with a DIFFERENT staging_root MUST hit LockBusy.
+    assert!(matches!(
+        store_b.approve_and_promote(&approval_for(&pb)),
+        Err(ProposalError::LockBusy(_))
+    ));
+
+    // FileSkillStore::save and FileSkillStore::delete MUST also respect the shared lock.
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let live_store = FileSkillStore::new(skills.clone());
+    let skill = Skill {
+        name: "demo-skill".into(),
+        content: "# Body\n".into(),
+        category: None,
+        description: Some("desc".into()),
+    };
+    assert!(rt.block_on(live_store.save(&skill)).is_err());
+    assert!(rt.block_on(live_store.delete("demo-skill")).is_err());
+
+    // Dropping the OS lock releases it immediately (no orphaned lock file).
+    drop(lock);
+    assert!(store_b.approve_and_promote(&approval_for(&pb)).is_ok());
+    assert!(rt.block_on(live_store.save(&skill)).is_ok());
+    assert!(rt.block_on(live_store.delete("demo-skill")).is_ok());
+}
+
+#[test]
+fn concurrent_staging_with_same_id_allows_exactly_one_winner() {
+    let base = tempfile::tempdir().unwrap();
+    let skills = base.path().join("skills");
+    let staging = base.path().join("staging");
+    let store = Arc::new(SkillProposalStore::new(skills, staging).unwrap());
+    let barrier = Arc::new(Barrier::new(4));
+
+    let mut handles = Vec::new();
+    for _ in 0..4 {
+        let s = Arc::clone(&store);
+        let b = Arc::clone(&barrier);
+        handles.push(thread::spawn(move || {
+            b.wait();
+            s.stage_proposal("race-prop", "demo-skill", VALID_SKILL_V1)
+        }));
+    }
+    let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+    let ok_count = results.iter().filter(|r| r.is_ok()).count();
+    let exists_count = results
+        .iter()
+        .filter(|r| matches!(r, Err(ProposalError::AlreadyExists(_))))
+        .count();
+    assert_eq!(ok_count, 1);
+    assert_eq!(exists_count, 3);
+}
+
+#[test]
+fn guard_bounds_persisted_identity_and_byte_faithful_diff_fidelity() {
+    let base = tempfile::tempdir().unwrap();
+    let skills = base.path().join("skills");
+    let staging = base.path().join("staging");
+    let store = SkillProposalStore::new(skills.clone(), staging.clone()).unwrap();
+
+    // Byte-faithful diff distinguishes CRLF vs LF and trailing newline vs no trailing newline.
+    let d_lf = build_unified_diff("s", None, "line1\n");
+    let d_crlf = build_unified_diff("s", None, "line1\r\n");
+    let d_no_nl = build_unified_diff("s", None, "line1");
+    assert_ne!(d_lf, d_crlf);
+    assert_ne!(d_lf, d_no_nl);
+    assert_ne!(d_crlf, d_no_nl);
+    assert!(d_crlf.contains("<CRLF>"));
+    assert!(d_no_nl.contains("\\ No newline at end of file"));
+
+    // Invalid IDs & oversized proposed content rejected.
+    for bad_id in ["", ".", "..", "../escape", "bad/id", ".hidden", "-dash"] {
         assert!(matches!(
             store.stage_proposal(bad_id, "demo-skill", VALID_SKILL_V1),
             Err(ProposalError::InvalidIdentifier(_))
@@ -117,36 +259,79 @@ fn guard_rejects_dangerous_proposal_and_enforces_locks_limits_and_ids() {
         Err(ProposalError::BudgetExceeded(_))
     ));
 
+    // Oversized live SKILL.md rejected on stage.
+    fs::create_dir_all(skills.join("huge-skill")).unwrap();
+    fs::write(skills.join("huge-skill").join("SKILL.md"), &big).unwrap();
+    assert!(matches!(
+        store.stage_proposal("p-huge", "huge-skill", VALID_SKILL_V1),
+        Err(ProposalError::BudgetExceeded(_))
+    ));
+
+    // Persisted proposal_id filename mismatch rejected on approve and list_pending.
+    let mut mismatch = store
+        .stage_proposal("file-a", "demo-skill", VALID_SKILL_V1)
+        .unwrap();
+    let ap_a = approval_for(&mismatch);
+    mismatch.proposal_id = "file-b".into();
+    fs::write(
+        staging.join("file-a.json"),
+        serde_json::to_vec(&mismatch).unwrap(),
+    )
+    .unwrap();
+    assert!(matches!(
+        store.approve_and_promote(&ap_a),
+        Err(ProposalError::ApprovalMismatch(_))
+    ));
+    assert!(matches!(
+        store.list_pending(),
+        Err(ProposalError::ApprovalMismatch(_))
+    ));
+    fs::remove_file(staging.join("file-a.json")).unwrap();
+
+    // Malformed persisted target_skill_id rejected BEFORE locking in reject_proposal.
+    let mut bad_target = store
+        .stage_proposal("bad-target", "demo-skill", VALID_SKILL_V1)
+        .unwrap();
+    bad_target.target_skill_id = "../../escape".into();
+    fs::write(
+        staging.join("bad-target.json"),
+        serde_json::to_vec(&bad_target).unwrap(),
+    )
+    .unwrap();
+    assert!(matches!(
+        store.reject_proposal("bad-target"),
+        Err(ProposalError::InvalidIdentifier(_))
+    ));
+    fs::remove_file(staging.join("bad-target.json")).unwrap();
+
+    // Oversized persisted proposal JSON rejected by bounded read.
+    let giant_json = " ".repeat(super::MAX_PROPOSAL_RECORD_BYTES + 16);
+    fs::write(staging.join("giant.json"), &giant_json).unwrap();
+    assert!(matches!(
+        store.reject_proposal("giant"),
+        Err(ProposalError::BudgetExceeded(_))
+    ));
+    fs::remove_file(staging.join("giant.json")).unwrap();
+
     // Dangerous content blocked by SkillGuard at promotion time without touching live skill.
     let p_bad = store
         .stage_proposal("prop-bad", "demo-skill", DANGEROUS_SKILL)
         .unwrap();
-    let bad_approval = ProposalApproval {
-        proposal_id: p_bad.proposal_id.clone(),
-        target_skill_id: p_bad.target_skill_id.clone(),
-        original_sha256: None,
-        proposed_sha256: p_bad.proposed_sha256.clone(),
-    };
     assert!(matches!(
-        store.approve_and_promote(&bad_approval),
+        store.approve_and_promote(&approval_for(&p_bad)),
         Err(ProposalError::GuardRejected(_))
     ));
     assert!(!skills.join("demo-skill").join("SKILL.md").exists());
 
-    // Busy mutation lock prevents concurrent promotion.
-    let lock_file = staging.join("demo-skill.lock");
-    fs::write(&lock_file, b"busy").unwrap();
-    assert!(matches!(
-        store.approve_and_promote(&bad_approval),
-        Err(ProposalError::LockBusy(_))
-    ));
-    fs::remove_file(&lock_file).unwrap();
-
-    // Missing proposal returns NotFound.
+    // Missing proposal returns NotFound; single-component relative parent resolves to ".".
     assert!(matches!(
         store.reject_proposal("nonexistent"),
         Err(ProposalError::NotFound(_))
     ));
+    assert_eq!(
+        super::fs_ops::parent_dir_for_sync(std::path::Path::new("rel")),
+        std::path::Path::new(".")
+    );
 
     // Display formatting coverage across all variants.
     for err in [
@@ -163,9 +348,29 @@ fn guard_rejects_dangerous_proposal_and_enforces_locks_limits_and_ids() {
             actual: Some("x".into()),
         },
         ProposalError::GuardRejected("h".into()),
-        ProposalError::LockBusy(lock_file),
+        ProposalError::LockBusy(staging.join("x.lock")),
         ProposalError::from(std::io::Error::new(std::io::ErrorKind::NotFound, "i")),
     ] {
         assert!(!err.to_string().is_empty());
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn rejects_symlinked_skill_directory_and_root_replacement() {
+    use std::os::unix::fs::symlink;
+
+    let base = tempfile::tempdir().unwrap();
+    let skills = base.path().join("skills");
+    let staging = base.path().join("staging");
+    let outside = base.path().join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("SKILL.md"), VALID_SKILL_V1).unwrap();
+
+    let store = SkillProposalStore::new(skills.clone(), staging).unwrap();
+    symlink(&outside, skills.join("linked-skill")).unwrap();
+    assert!(matches!(
+        store.stage_proposal("p-sym", "linked-skill", VALID_SKILL_V2),
+        Err(ProposalError::UnsafeFile(_))
+    ));
 }

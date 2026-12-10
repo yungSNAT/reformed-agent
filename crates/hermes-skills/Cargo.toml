@@ -28,5 +28,8 @@ regex = { workspace = true }
 directories = { workspace = true }
 md5 = "0.7"
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 tempfile = "3"

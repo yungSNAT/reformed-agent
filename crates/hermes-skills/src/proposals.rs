@@ -1,17 +1,18 @@
 //! Exact-revision reviewable skill proposals staged outside live discovery.
 //!
 //! Pending proposals live in a separate staging directory (never inside the live
-//! skills root), carry a unified diff, and require a single-use [`ProposalApproval`]
-//! bound to `(proposal_id, target_skill_id, original_sha256, proposed_sha256)`.
-//! Promotion holds a per-skill exclusive mutation lock across revision verification,
-//! `SkillGuard` scanning of the exact bytes being promoted, atomic file replacement
-//! and crash-safe approval consumption.
+//! skills root), carry a byte-faithful unified diff, and require a single-use
+//! [`ProposalApproval`] bound to `(proposal_id, target_skill_id, original_sha256, proposed_sha256)`.
+//! Promotion holds a globally exclusive OS-kernel mutation lock under
+//! `<skills_root>/.skill-locks/<target_skill_id>.lock` (shared with `FileSkillStore`
+//! `save`/`delete`), transitions the proposal durably to `Applying` before touching
+//! the live skill, scans the exact promoted bytes with `SkillGuard`, atomically
+//! replaces the live `SKILL.md` with symlink/containment enforcement, and marks the
+//! proposal `Applied`.
 
 use std::fmt;
-use std::fs::{self, OpenOptions};
-use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::fs;
+use std::path::PathBuf;
 
 use hermes_core::types::Skill;
 use serde::{Deserialize, Serialize};
@@ -20,17 +21,24 @@ use sha2::{Digest, Sha256};
 use crate::guard::{SkillGuard, MAX_SINGLE_SKILL_FILE_BYTES};
 use crate::store::MAX_SKILL_NAME_LENGTH;
 
+#[path = "proposals_fs.rs"]
+mod fs_ops;
 #[cfg(test)]
 #[path = "proposals_tests.rs"]
 mod tests;
 
-static TEMP_NONCE: AtomicU64 = AtomicU64::new(1);
+pub(crate) use fs_ops::acquire_skill_mutation_lock;
+use fs_ops::{
+    ensure_dir_durable, read_optional_bounded_utf8, verify_dir_no_symlink, write_atomic_no_replace,
+    write_atomic_replace_contained, MAX_PROPOSAL_RECORD_BYTES,
+};
 
 /// Lifecycle state of a staged skill proposal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProposalStatus {
     Pending,
+    Applying,
     Applied,
     Rejected,
 }
@@ -117,46 +125,19 @@ impl From<std::io::Error> for ProposalError {
     }
 }
 
-struct MutationLockGuard {
-    path: PathBuf,
-}
-
-impl MutationLockGuard {
-    fn acquire(path: PathBuf) -> Result<Self, ProposalError> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .map_err(|err| {
-                if err.kind() == std::io::ErrorKind::AlreadyExists {
-                    ProposalError::LockBusy(path.clone())
-                } else {
-                    ProposalError::Io(err.to_string())
-                }
-            })?;
-        Ok(Self { path })
-    }
-}
-
-impl Drop for MutationLockGuard {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
-    }
-}
-
 fn sha256_hex(bytes: &[u8]) -> String {
     let mut h = Sha256::new();
     h.update(bytes);
     h.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn validate_id(raw: &str) -> Result<String, ProposalError> {
+pub(crate) fn validate_id(raw: &str) -> Result<String, ProposalError> {
     let norm = raw.trim().to_ascii_lowercase();
     if norm.is_empty()
         || norm == "."
+        || norm.starts_with('.')
+        || norm.starts_with('-')
+        || norm.ends_with('.')
         || norm.contains("..")
         || norm.len() > MAX_SKILL_NAME_LENGTH
         || !norm.bytes().all(|b| {
@@ -170,27 +151,90 @@ fn validate_id(raw: &str) -> Result<String, ProposalError> {
     Ok(norm)
 }
 
-/// Builds a deterministic unified diff between optional original text and proposed text.
+fn format_diff_lines(prefix: char, text: &str) -> Vec<String> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let mut lines = Vec::new();
+    for segment in text.split_inclusive('\n') {
+        if let Some(body) = segment.strip_suffix("\r\n") {
+            lines.push(format!("{prefix}{body}<CRLF>"));
+        } else if let Some(body) = segment.strip_suffix('\n') {
+            lines.push(format!("{prefix}{body}<LF>"));
+        } else {
+            lines.push(format!("{prefix}{segment}"));
+            lines.push("\\ No newline at end of file".to_owned());
+        }
+    }
+    lines
+}
+
+/// Builds a deterministic, byte-faithful unified diff preserving CRLF vs LF and
+/// missing final newlines alongside revision SHA-256 digests.
 #[must_use]
 pub fn build_unified_diff(skill_id: &str, original: Option<&str>, proposed: &str) -> String {
-    let mut out = vec![
-        format!("--- a/{skill_id}/SKILL.md"),
-        format!("+++ b/{skill_id}/SKILL.md"),
-    ];
-    let orig_lines: Vec<&str> = original.map(|s| s.lines().collect()).unwrap_or_default();
-    let prop_lines: Vec<&str> = proposed.lines().collect();
+    let orig_sha = original
+        .map(|s| sha256_hex(s.as_bytes()))
+        .unwrap_or_else(|| "none".to_owned());
+    let prop_sha = sha256_hex(proposed.as_bytes());
+    let orig_lines = original
+        .map(|s| format_diff_lines('-', s))
+        .unwrap_or_default();
+    let prop_lines = format_diff_lines('+', proposed);
+
+    let mut out = Vec::with_capacity(orig_lines.len() + prop_lines.len() + 3);
+    out.push(format!("--- a/{skill_id}/SKILL.md (sha256: {orig_sha})"));
+    out.push(format!("+++ b/{skill_id}/SKILL.md (sha256: {prop_sha})"));
     out.push(format!(
         "@@ -1,{} +1,{} @@",
         orig_lines.len(),
         prop_lines.len()
     ));
-    for line in orig_lines {
-        out.push(format!("-{line}"));
-    }
-    for line in prop_lines {
-        out.push(format!("+{line}"));
-    }
+    out.extend(orig_lines);
+    out.extend(prop_lines);
     out.join("\n")
+}
+
+fn verify_proposal_integrity(
+    proposal: &SkillProposal,
+    expected_id: &str,
+) -> Result<(), ProposalError> {
+    if validate_id(&proposal.proposal_id)? != expected_id {
+        return Err(ProposalError::ApprovalMismatch(format!(
+            "persisted proposal_id '{}' does not match filename '{expected_id}'",
+            proposal.proposal_id
+        )));
+    }
+    let target = validate_id(&proposal.target_skill_id)?;
+    if proposal.proposed_content.len() > MAX_SINGLE_SKILL_FILE_BYTES {
+        return Err(ProposalError::BudgetExceeded(
+            "persisted proposed SKILL.md exceeds maximum byte size".into(),
+        ));
+    }
+    let actual_sha = sha256_hex(proposal.proposed_content.as_bytes());
+    if actual_sha != proposal.proposed_sha256 {
+        return Err(ProposalError::ApprovalMismatch(
+            "staged proposal content digest does not match proposed_sha256".into(),
+        ));
+    }
+    let orig_sha = proposal.original_sha256.as_deref().unwrap_or("none");
+    let expected_orig_hdr = format!("--- a/{target}/SKILL.md (sha256: {orig_sha})");
+    let expected_prop_hdr = format!("+++ b/{target}/SKILL.md (sha256: {actual_sha})");
+    let diff_lines: Vec<&str> = proposal.unified_diff.lines().collect();
+    let expected_plus = format_diff_lines('+', &proposal.proposed_content);
+    if diff_lines.first().copied() != Some(expected_orig_hdr.as_str())
+        || diff_lines.get(1).copied() != Some(expected_prop_hdr.as_str())
+        || diff_lines.len() < expected_plus.len() + 3
+        || diff_lines[diff_lines.len() - expected_plus.len()..]
+            .iter()
+            .zip(expected_plus.iter())
+            .any(|(a, b)| *a != b.as_str())
+    {
+        return Err(ProposalError::ApprovalMismatch(
+            "persisted unified_diff does not match proposal identity or proposed content".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Manages staged skill proposals outside live skill discovery and atomic exact-revision promotion.
@@ -202,10 +246,10 @@ pub struct SkillProposalStore {
 impl SkillProposalStore {
     /// Creates a store after verifying `staging_root` is completely outside `skills_root`.
     pub fn new(skills_root: PathBuf, staging_root: PathBuf) -> Result<Self, ProposalError> {
-        fs::create_dir_all(&skills_root)?;
-        fs::create_dir_all(&staging_root)?;
-        let skills_real = fs::canonicalize(&skills_root)?;
-        let staging_real = fs::canonicalize(&staging_root)?;
+        ensure_dir_durable(Some(&skills_root))?;
+        ensure_dir_durable(Some(&staging_root))?;
+        let skills_real = verify_dir_no_symlink(&skills_root)?;
+        let staging_real = verify_dir_no_symlink(&staging_root)?;
         if staging_real.starts_with(&skills_real) || skills_real.starts_with(&staging_real) {
             return Err(ProposalError::UnsafeStagingRoot(
                 "staging_root must not overlap skills_root".into(),
@@ -217,16 +261,28 @@ impl SkillProposalStore {
         })
     }
 
-    fn proposal_path(&self, proposal_id: &str) -> PathBuf {
-        self.staging_root.join(format!("{proposal_id}.json"))
+    fn proposal_file_name(proposal_id: &str) -> String {
+        format!("{proposal_id}.json")
     }
 
-    fn lock_path(&self, skill_id: &str) -> PathBuf {
-        self.staging_root.join(format!("{skill_id}.lock"))
+    fn load_proposal(&self, proposal_id: &str) -> Result<SkillProposal, ProposalError> {
+        let file_name = Self::proposal_file_name(proposal_id);
+        let Some(raw) = read_optional_bounded_utf8(
+            &self.staging_root,
+            &[&file_name],
+            MAX_PROPOSAL_RECORD_BYTES,
+        )?
+        else {
+            return Err(ProposalError::NotFound(proposal_id.to_owned()));
+        };
+        serde_json::from_str(&raw).map_err(|e| ProposalError::Io(e.to_string()))
     }
 
-    fn live_skill_path(&self, skill_id: &str) -> PathBuf {
-        self.skills_root.join(skill_id).join("SKILL.md")
+    fn persist_proposal_update(&self, proposal: &SkillProposal) -> Result<(), ProposalError> {
+        let bytes = serde_json::to_vec_pretty(proposal).expect("SkillProposal JSON is infallible");
+        let file_name = Self::proposal_file_name(&proposal.proposal_id);
+        write_atomic_replace_contained(&self.staging_root, None, &file_name, &bytes)?;
+        Ok(())
     }
 
     /// Stages a new reviewable proposal targeting `target_skill_id` outside live discovery.
@@ -243,20 +299,19 @@ impl SkillProposalStore {
                 "proposed SKILL.md exceeds maximum byte size".into(),
             ));
         }
-        let prop_path = self.proposal_path(&proposal_id);
-        if prop_path.exists() {
-            return Err(ProposalError::AlreadyExists(proposal_id));
-        }
 
-        let live_path = self.live_skill_path(&target_skill_id);
-        let original = read_optional_regular_utf8(&live_path)?;
+        let original = read_optional_bounded_utf8(
+            &self.skills_root,
+            &[&target_skill_id, "SKILL.md"],
+            MAX_SINGLE_SKILL_FILE_BYTES,
+        )?;
         let original_sha256 = original.as_deref().map(|s| sha256_hex(s.as_bytes()));
         let proposed_sha256 = sha256_hex(proposed_content.as_bytes());
         let unified_diff =
             build_unified_diff(&target_skill_id, original.as_deref(), proposed_content);
 
         let proposal = SkillProposal {
-            proposal_id,
+            proposal_id: proposal_id.clone(),
             target_skill_id,
             original_sha256,
             proposed_sha256,
@@ -265,63 +320,75 @@ impl SkillProposalStore {
             status: ProposalStatus::Pending,
         };
         let bytes = serde_json::to_vec_pretty(&proposal).expect("SkillProposal JSON is infallible");
-        write_atomic_exclusive(&prop_path, &bytes)?;
+        let file_name = Self::proposal_file_name(&proposal_id);
+        write_atomic_no_replace(&self.staging_root, &file_name, &proposal_id, &bytes)?;
         Ok(proposal)
     }
 
-    /// Lists all currently pending proposals.
+    /// Lists all currently pending proposals after verifying integrity and review diff fidelity.
     pub fn list_pending(&self) -> Result<Vec<SkillProposal>, ProposalError> {
+        let staging = verify_dir_no_symlink(&self.staging_root)?;
         let mut out = Vec::new();
-        for entry in fs::read_dir(&self.staging_root)? {
+        for entry in fs::read_dir(&staging)? {
             let entry = entry?;
             let path = entry.path();
             if path.extension().and_then(|e| e.to_str()) != Some("json") {
                 continue;
             }
-            if let Some(raw) = read_optional_regular_utf8(&path)? {
-                let prop: SkillProposal =
-                    serde_json::from_str(&raw).map_err(|e| ProposalError::Io(e.to_string()))?;
-                if prop.status == ProposalStatus::Pending {
-                    out.push(prop);
-                }
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let expected_id = validate_id(stem)?;
+            let prop = self.load_proposal(&expected_id)?;
+            verify_proposal_integrity(&prop, &expected_id)?;
+            if prop.status == ProposalStatus::Pending {
+                out.push(prop);
             }
         }
         out.sort_by(|a, b| a.proposal_id.cmp(&b.proposal_id));
         Ok(out)
     }
 
-    /// Rejects a pending proposal atomically under the skill mutation lock.
+    /// Rejects a pending proposal atomically under the live skill mutation lock.
     pub fn reject_proposal(&self, proposal_id: &str) -> Result<SkillProposal, ProposalError> {
         let proposal_id = validate_id(proposal_id)?;
-        let prop_path = self.proposal_path(&proposal_id);
-        let mut proposal = self.load_proposal(&proposal_id, &prop_path)?;
-        let _lock = MutationLockGuard::acquire(self.lock_path(&proposal.target_skill_id))?;
-        proposal = self.load_proposal(&proposal_id, &prop_path)?;
+        let pre = self.load_proposal(&proposal_id)?;
+        let target_skill_id = validate_id(&pre.target_skill_id)?;
+        let _lock = acquire_skill_mutation_lock(&self.skills_root, &target_skill_id)?;
+
+        let mut proposal = self.load_proposal(&proposal_id)?;
+        if validate_id(&proposal.proposal_id)? != proposal_id
+            || validate_id(&proposal.target_skill_id)? != target_skill_id
+        {
+            return Err(ProposalError::ApprovalMismatch(
+                "persisted proposal identity changed or mismatches lock target".into(),
+            ));
+        }
         if proposal.status != ProposalStatus::Pending {
             return Err(ProposalError::NotPending(proposal.status));
         }
         proposal.status = ProposalStatus::Rejected;
-        let bytes = serde_json::to_vec_pretty(&proposal).expect("SkillProposal JSON is infallible");
-        write_atomic_exclusive(&prop_path, &bytes)?;
+        self.persist_proposal_update(&proposal)?;
         Ok(proposal)
     }
 
-    /// Verifies exact revision & approval binding, scans exact bytes with `SkillGuard`,
-    /// atomically promotes to live `SKILL.md` and consumes the proposal under exclusive lock.
+    /// Verifies exact 4-field approval binding & live revision, scans exact bytes with
+    /// `SkillGuard`, durably consumes the approval (`Applying`), atomically promotes live
+    /// `SKILL.md`, and finalises (`Applied`) under the globally exclusive per-skill lock.
     pub fn approve_and_promote(
         &self,
         approval: &ProposalApproval,
     ) -> Result<PromotionResult, ProposalError> {
         let proposal_id = validate_id(&approval.proposal_id)?;
         let target_skill_id = validate_id(&approval.target_skill_id)?;
-        let _lock = MutationLockGuard::acquire(self.lock_path(&target_skill_id))?;
+        let _lock = acquire_skill_mutation_lock(&self.skills_root, &target_skill_id)?;
 
-        let prop_path = self.proposal_path(&proposal_id);
-        let mut proposal = self.load_proposal(&proposal_id, &prop_path)?;
+        let mut proposal = self.load_proposal(&proposal_id)?;
         if proposal.status != ProposalStatus::Pending {
             return Err(ProposalError::NotPending(proposal.status));
         }
-        if proposal.target_skill_id != target_skill_id
+        if proposal.proposal_id != proposal_id
+            || proposal.target_skill_id != target_skill_id
             || proposal.original_sha256 != approval.original_sha256
             || proposal.proposed_sha256 != approval.proposed_sha256
         {
@@ -329,15 +396,13 @@ impl SkillProposalStore {
                 "approval does not match staged proposal identity or revision digests".into(),
             ));
         }
-        let actual_proposed_sha = sha256_hex(proposal.proposed_content.as_bytes());
-        if actual_proposed_sha != proposal.proposed_sha256 {
-            return Err(ProposalError::ApprovalMismatch(
-                "staged proposal content digest does not match proposed_sha256".into(),
-            ));
-        }
+        verify_proposal_integrity(&proposal, &proposal_id)?;
 
-        let live_path = self.live_skill_path(&target_skill_id);
-        let current_live = read_optional_regular_utf8(&live_path)?;
+        let current_live = read_optional_bounded_utf8(
+            &self.skills_root,
+            &[&target_skill_id, "SKILL.md"],
+            MAX_SINGLE_SKILL_FILE_BYTES,
+        )?;
         let current_sha = current_live.as_deref().map(|s| sha256_hex(s.as_bytes()));
         if current_sha != proposal.original_sha256 {
             return Err(ProposalError::StaleRevision {
@@ -346,7 +411,6 @@ impl SkillProposalStore {
             });
         }
 
-        // Guard-scan the exact bytes being promoted while holding the exclusive mutation lock.
         let candidate = Skill {
             name: target_skill_id.clone(),
             content: proposal.proposed_content.clone(),
@@ -357,71 +421,69 @@ impl SkillProposalStore {
             .scan_security_only(&candidate)
             .map_err(|e| ProposalError::GuardRejected(e.to_string()))?;
 
-        write_atomic_exclusive(&live_path, proposal.proposed_content.as_bytes())?;
+        // Durably consume the single-use approval BEFORE mutating the live skill file.
+        proposal.status = ProposalStatus::Applying;
+        self.persist_proposal_update(&proposal)?;
+
+        let promoted_path = write_atomic_replace_contained(
+            &self.skills_root,
+            Some(&target_skill_id),
+            "SKILL.md",
+            proposal.proposed_content.as_bytes(),
+        )?;
 
         proposal.status = ProposalStatus::Applied;
-        let consumed =
-            serde_json::to_vec_pretty(&proposal).expect("SkillProposal JSON is infallible");
-        write_atomic_exclusive(&prop_path, &consumed)?;
+        self.persist_proposal_update(&proposal)?;
 
         Ok(PromotionResult {
             proposal_id,
             target_skill_id,
-            promoted_path: live_path,
-            promoted_sha256: actual_proposed_sha,
+            promoted_path,
+            promoted_sha256: proposal.proposed_sha256,
         })
     }
 
-    fn load_proposal(&self, id: &str, path: &Path) -> Result<SkillProposal, ProposalError> {
-        let Some(raw) = read_optional_regular_utf8(path)? else {
-            return Err(ProposalError::NotFound(id.to_owned()));
+    /// Reconciles a proposal left in [`ProposalStatus::Applying`] after a crash.
+    ///
+    /// If the live `SKILL.md` already matches `proposed_sha256`, the proposal is
+    /// finalised as `Applied`. Otherwise it is finalised as `Rejected` so the
+    /// single-use approval can never be replayed.
+    pub fn recover_interrupted_promotion(
+        &self,
+        proposal_id: &str,
+    ) -> Result<SkillProposal, ProposalError> {
+        let proposal_id = validate_id(proposal_id)?;
+        let pre = self.load_proposal(&proposal_id)?;
+        let target_skill_id = validate_id(&pre.target_skill_id)?;
+        let _lock = acquire_skill_mutation_lock(&self.skills_root, &target_skill_id)?;
+
+        let mut proposal = self.load_proposal(&proposal_id)?;
+        verify_proposal_integrity(&proposal, &proposal_id)?;
+        if proposal.target_skill_id != target_skill_id {
+            return Err(ProposalError::ApprovalMismatch(
+                "persisted target_skill_id changed during recovery".into(),
+            ));
+        }
+        if proposal.status != ProposalStatus::Applying {
+            return Err(ProposalError::NotPending(proposal.status));
+        }
+        let current_live = read_optional_bounded_utf8(
+            &self.skills_root,
+            &[&target_skill_id, "SKILL.md"],
+            MAX_SINGLE_SKILL_FILE_BYTES,
+        )?;
+        let current_sha = current_live.as_deref().map(|s| sha256_hex(s.as_bytes()));
+        proposal.status = if current_sha.as_deref() == Some(proposal.proposed_sha256.as_str()) {
+            ProposalStatus::Applied
+        } else {
+            ProposalStatus::Rejected
         };
-        serde_json::from_str(&raw).map_err(|e| ProposalError::Io(e.to_string()))
+        self.persist_proposal_update(&proposal)?;
+        Ok(proposal)
     }
-}
 
-fn read_optional_regular_utf8(path: &Path) -> Result<Option<String>, ProposalError> {
-    let meta = match fs::symlink_metadata(path) {
-        Ok(m) => m,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(err) => return Err(ProposalError::Io(err.to_string())),
-    };
-    if !meta.file_type().is_file() {
-        return Err(ProposalError::UnsafeFile(format!(
-            "{} is not a regular file",
-            path.display()
-        )));
+    #[cfg(test)]
+    pub(crate) fn skills_root(&self) -> &std::path::Path {
+        &self.skills_root
     }
-    let bytes = fs::read(path)?;
-    let text = String::from_utf8(bytes)
-        .map_err(|_| ProposalError::UnsafeFile("file is not valid UTF-8".into()))?;
-    Ok(Some(text))
-}
-
-fn write_atomic_exclusive(path: &Path, bytes: &[u8]) -> Result<(), ProposalError> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let nonce = TEMP_NONCE.fetch_add(1, Ordering::Relaxed);
-    let tmp = path.with_file_name(format!(".prop-{}-{nonce}.tmp", std::process::id()));
-    let mut f = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
-    f.write_all(bytes)?;
-    f.sync_all()?;
-    drop(f);
-    fs::rename(&tmp, path)?;
-    sync_parent(path)?;
-    Ok(())
-}
-
-#[cfg(unix)]
-fn sync_parent(path: &Path) -> Result<(), ProposalError> {
-    if let Some(parent) = path.parent() {
-        fs::File::open(parent)?.sync_all()?;
-    }
-    Ok(())
-}
-
-#[cfg(windows)]
-fn sync_parent(_path: &Path) -> Result<(), ProposalError> {
-    Ok(())
 }

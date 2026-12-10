@@ -6,7 +6,7 @@
 
 mod guard;
 mod hub;
-mod index_desc;
+pub mod index_desc;
 pub mod proposals;
 mod provenance;
 mod skill;
