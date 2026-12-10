@@ -866,19 +866,18 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let mut server = tokio::spawn(async move {
             use tokio::io::{AsyncReadExt, AsyncWriteExt};
-            if let Ok(Ok((mut stream, _))) =
-                tokio::time::timeout(std::time::Duration::from_secs(5), listener.accept()).await
-            {
-                let mut buf = [0u8; 1024];
-                let _ =
-                    tokio::time::timeout(std::time::Duration::from_secs(5), stream.read(&mut buf))
-                        .await;
-                let _ = tokio::time::timeout(
-                    std::time::Duration::from_secs(5),
-                    stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nhi"),
-                )
-                .await;
-            }
+            let timeout = std::time::Duration::from_secs(5);
+            let (mut stream, _) = tokio::time::timeout(timeout, listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = tokio::time::timeout(timeout, stream.read(&mut buf)).await;
+            let _ = tokio::time::timeout(
+                timeout,
+                stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nhi"),
+            )
+            .await;
         });
         std::env::set_var("STT_OPENAI_BASE_URL", format!("http://{addr}/v1"));
         let err = h
