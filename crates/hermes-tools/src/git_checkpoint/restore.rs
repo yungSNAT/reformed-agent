@@ -380,3 +380,86 @@ pub fn restore_checkpoint(
     }
     Ok(restored)
 }
+
+fn workspace_file_matches_tree_blob(
+    expected: Option<&TreeBlob>,
+    opened: Option<&(bool, Vec<u8>)>,
+) -> bool {
+    match (expected, opened) {
+        (Some(exp), Some((is_exec, bytes))) => {
+            let mode_ok = cfg!(not(unix)) || ((exp.mode == "100755") == *is_exec);
+            mode_ok && bytes.as_slice() == exp.bytes.as_slice()
+        }
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+/// Verifies that every path in `paths` currently on disk matches EITHER `first`
+/// (e.g. pre-revert backup) OR `second` (e.g. revert target), failing closed with
+/// [`CheckpointError::WorkspaceDiverged`] if an external modification is detected.
+pub fn verify_paths_match_either_checkpoint(
+    worktree_root: &Path,
+    first: &CheckpointRecord,
+    second: &CheckpointRecord,
+    paths: &[PathBuf],
+    limits: &CheckpointLimits,
+) -> Result<(), CheckpointError> {
+    let deadline = Instant::now() + limits.command_timeout;
+    let hooks_dir = empty_hooks_dir()?;
+    let info = resolve_worktree_info(worktree_root, hooks_dir.path(), deadline)?;
+    let excluded = [info.git_dir.as_path(), info.common_dir.as_path()];
+    let first_tree = verify_provenance(
+        &info.top,
+        &info.common_dir,
+        hooks_dir.path(),
+        first,
+        deadline,
+    )?;
+    let second_tree = verify_provenance(
+        &info.top,
+        &info.common_dir,
+        hooks_dir.path(),
+        second,
+        deadline,
+    )?;
+
+    for raw in paths {
+        check_deadline(deadline)?;
+        let rel = validate_rel_path_excluding(&info.top, raw, &excluded)?;
+        let abs = info.top.join(&rel);
+        let current = match open_regular_nofollow(&abs, &rel)? {
+            Some(file) => {
+                let meta = file.metadata()?;
+                let is_exec = workspace_mode_matches(&meta, "100755");
+                let mut buf = Vec::new();
+                file.take(limits.max_file_bytes.saturating_add(1))
+                    .read_to_end(&mut buf)?;
+                Some((is_exec, buf))
+            }
+            None => None,
+        };
+        let b1 = tree_entry_for_path(
+            &info.top,
+            hooks_dir.path(),
+            &first_tree,
+            &rel,
+            limits,
+            deadline,
+        )?;
+        let b2 = tree_entry_for_path(
+            &info.top,
+            hooks_dir.path(),
+            &second_tree,
+            &rel,
+            limits,
+            deadline,
+        )?;
+        if !workspace_file_matches_tree_blob(b1.as_ref(), current.as_ref())
+            && !workspace_file_matches_tree_blob(b2.as_ref(), current.as_ref())
+        {
+            return Err(CheckpointError::WorkspaceDiverged);
+        }
+    }
+    Ok(())
+}

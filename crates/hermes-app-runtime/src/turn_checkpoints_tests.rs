@@ -307,24 +307,25 @@ fn enforces_guards_locks_ownership_and_crash_recovery() {
         );
     }
 
-    // Restore failure (bad drift OID) retains Pending journal so crash recovery can roll back cleanly.
+    // Pre-mutation drift rejection (expected tree differs from workspace) aborts and cleans
+    // the journal without requiring subsequent rollback.
     assert!(matches!(
         coord.revert_to_turn(
             "turn-1",
             0,
-            Some("0000000000000000000000000000000000000000"),
+            Some(&pending_journal.target_record.tree_oid),
             Some(&[PathBuf::from("notes.txt")]),
             |_| Ok(())
         ),
         Err(TurnCheckpointError::Checkpoint(_))
     ));
-    assert!(coord.journal_path().exists());
-    assert!(matches!(
+    assert!(!coord.journal_path().exists());
+    assert_eq!(
         coord
             .recover_interrupted_revert(0, |_| Ok(()))
-            .expect("recover after restore fail"),
-        Some(RecoveryAction::RolledBackPending { .. })
-    ));
+            .expect("no recovery after pre-mutation drift"),
+        None
+    );
 
     // Malformed journal JSON & Display formatting coverage.
     fs::write(coord.journal_path(), b"{not-json").expect("write corrupt journal");
@@ -425,7 +426,8 @@ fn cold_start_recovery_validates_persisted_boundary_and_drift_preserves_external
     ));
     assert!(!truncate_called, "tampered cold-start must not truncate");
 
-    // Valid cold-start WorkspaceRestored succeeds and persists truncated manifest.
+    // Valid cold-start WorkspaceRestored succeeds, syncs in-memory entries, and preserves
+    // turn-1 when capturing a subsequent turn-3 (no manifest truncation loss).
     tampered.target_message_count = 4;
     fs::write(
         coord.journal_path(),
@@ -443,11 +445,27 @@ fn cold_start_recovery_validates_persisted_boundary_and_drift_preserves_external
         Some(RecoveryAction::CompletedHistoryTruncation { message_count: 4 })
     );
     assert_eq!(truncated_to, Some(4));
+    assert_eq!(fresh.entries().len(), 1);
+    assert_eq!(fresh.entries()[0].turn_id, "turn-1");
+    assert!(matches!(
+        fresh.capture_turn_checkpoint("turn-1", 5, &[PathBuf::from("notes.txt")]),
+        Err(TurnCheckpointError::DuplicateTurn(_))
+    ));
+    assert!(matches!(
+        fresh.capture_turn_checkpoint("turn-bad-order", 2, &[PathBuf::from("notes.txt")]),
+        Err(TurnCheckpointError::NonMonotonicHistory { .. })
+    ));
+    fresh
+        .capture_turn_checkpoint("turn-3", 6, &[PathBuf::from("notes.txt")])
+        .expect("capture turn-3 after cold-start recovery");
+    assert_eq!(fresh.entries().len(), 2);
+    assert_eq!(fresh.entries()[0].turn_id, "turn-1");
+    assert_eq!(fresh.entries()[1].turn_id, "turn-3");
 
     // External modification between backup capture and restore validation triggers drift
     // protection; journal is cleaned so subsequent recovery preserves the external edit.
     let notes_path = repo.path().join("notes.txt");
-    let err = coord
+    let err = fresh
         .revert_to_turn_with_pre_restore_hook(
             "turn-1",
             0,
@@ -460,9 +478,9 @@ fn cold_start_recovery_validates_persisted_boundary_and_drift_preserves_external
         )
         .expect_err("drift protection must reject");
     assert!(matches!(err, TurnCheckpointError::Checkpoint(_)));
-    assert!(!coord.journal_path().exists());
+    assert!(!fresh.journal_path().exists());
     assert_eq!(
-        coord
+        fresh
             .recover_interrupted_revert(0, |_| Ok(()))
             .expect("recovery after drift"),
         None
@@ -472,10 +490,47 @@ fn cold_start_recovery_validates_persisted_boundary_and_drift_preserves_external
         "external-editor-change\n"
     );
 
-    // Missing persisted manifest fails closed on cold-start recovery.
-    fs::remove_file(coord.manifest_path()).expect("remove manifest");
+    // Crash window / failed abort persistence: if a Pending journal survives on disk whilst
+    // an external edit is present (matching neither backup nor target), Pending recovery MUST
+    // fail closed and preserve the external edit.
+    let pending_after_crash = RevertJournal {
+        session_id: "sess-cold".into(),
+        target_turn_id: "turn-1".into(),
+        target_message_count: 4,
+        effective_paths: vec![PathBuf::from("notes.txt")],
+        target_record: turn1.record.clone(),
+        pre_revert_backup: turn2.record.clone(),
+        state: RevertJournalState::Pending,
+    };
     fs::write(
-        coord.journal_path(),
+        fresh.journal_path(),
+        serde_json::to_vec(&pending_after_crash).expect("json"),
+    )
+    .expect("write pending");
+    assert!(matches!(
+        fresh.recover_interrupted_revert(0, |_| Ok(())),
+        Err(TurnCheckpointError::Checkpoint(_))
+    ));
+    assert_eq!(
+        fs::read_to_string(&notes_path).expect("read"),
+        "external-editor-change\n"
+    );
+
+    // Genuine partial mid-write (file already overwritten to turn-1 target content "v1\n")
+    // still rolls back cleanly to pre_revert_backup ("v2\n").
+    fs::write(&notes_path, "v1\n").expect("simulate partial write");
+    assert!(matches!(
+        fresh
+            .recover_interrupted_revert(0, |_| Ok(()))
+            .expect("rollback partial write"),
+        Some(RecoveryAction::RolledBackPending { .. })
+    ));
+    assert_eq!(fs::read_to_string(&notes_path).expect("read"), "v2\n");
+
+    // Missing persisted manifest fails closed on cold-start recovery.
+    fs::remove_file(fresh.manifest_path()).expect("remove manifest");
+    fs::write(
+        fresh.journal_path(),
         serde_json::to_vec(&tampered).expect("json"),
     )
     .expect("write journal");

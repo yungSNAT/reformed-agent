@@ -164,6 +164,33 @@ pub(super) fn validate_journal_ownership(
     Ok(())
 }
 
+/// Loads and validates an existing persisted checkpoint index if present on disk.
+pub(super) fn load_existing_index_if_present(
+    index_path: &Path,
+    expected_session: &str,
+    expected_worktree: &Path,
+) -> Result<Option<PersistedCheckpointIndex>, TurnCheckpointError> {
+    let raw = match fs::read_to_string(index_path) {
+        Ok(s) => s,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(TurnCheckpointError::JournalIo(err.to_string())),
+    };
+    let index: PersistedCheckpointIndex = serde_json::from_str(&raw).map_err(|err| {
+        TurnCheckpointError::JournalOwnershipMismatch(format!(
+            "malformed persisted checkpoint index {}: {err}",
+            index_path.display()
+        ))
+    })?;
+    if index.session_id != expected_session
+        || canonical_or_raw(&index.worktree_root) != canonical_or_raw(expected_worktree)
+    {
+        return Err(TurnCheckpointError::JournalOwnershipMismatch(
+            "persisted checkpoint index does not belong to this session or worktree".into(),
+        ));
+    }
+    Ok(Some(index))
+}
+
 /// Validates a revert journal against the independently persisted checkpoint index,
 /// including on cold-start recovery when the coordinator's in-memory `entries` is empty.
 pub(super) fn validate_journal_against_persisted_index(

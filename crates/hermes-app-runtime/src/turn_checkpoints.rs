@@ -8,7 +8,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use hermes_tools::git_checkpoint::{
     capture_checkpoint, diff_checkpoints, list_session_checkpoints, restore_checkpoint,
-    validate_identifier, CheckpointDiffEntry, CheckpointLimits, CheckpointRecord,
+    validate_identifier, verify_paths_match_either_checkpoint, CheckpointDiffEntry,
+    CheckpointLimits, CheckpointRecord,
 };
 use serde::{Deserialize, Serialize};
 
@@ -20,7 +21,7 @@ mod tests;
 
 pub use journal::TurnCheckpointError;
 use journal::{
-    is_guaranteed_pre_mutation_error, remove_journal_durable,
+    is_guaranteed_pre_mutation_error, load_existing_index_if_present, remove_journal_durable,
     validate_journal_against_persisted_index, validate_journal_ownership, write_index_atomic,
     write_journal_atomic, PersistedCheckpointIndex, SessionLockGuard,
 };
@@ -138,6 +139,23 @@ impl TurnCheckpointCoordinator {
         Ok(())
     }
 
+    fn sync_entries_under_lock(&mut self) -> Result<(), TurnCheckpointError> {
+        if let Some(index) = load_existing_index_if_present(
+            &self.manifest_path(),
+            &self.session_id,
+            &self.worktree_root,
+        )? {
+            if self.entries.is_empty() {
+                self.entries = index.entries;
+            } else if self.entries != index.entries {
+                return Err(TurnCheckpointError::JournalOwnershipMismatch(
+                    "in-memory checkpoint entries diverged from persisted checkpoint index".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Captures and records a bounded Git checkpoint at the boundary of `turn_id`.
     pub fn capture_turn_checkpoint(
         &mut self,
@@ -157,6 +175,7 @@ impl TurnCheckpointCoordinator {
         if journal_path.exists() {
             return Err(TurnCheckpointError::UnresolvedJournal(journal_path));
         }
+        self.sync_entries_under_lock()?;
         if self.entries.iter().any(|e| e.turn_id == turn_id) {
             return Err(TurnCheckpointError::DuplicateTurn(turn_id.to_owned()));
         }
@@ -286,6 +305,7 @@ impl TurnCheckpointCoordinator {
         if journal_path.exists() {
             return Err(TurnCheckpointError::UnresolvedJournal(journal_path));
         }
+        self.sync_entries_under_lock()?;
         let target_idx = self
             .entries
             .iter()
@@ -364,8 +384,8 @@ impl TurnCheckpointCoordinator {
             Err(err) => {
                 if is_guaranteed_pre_mutation_error(&err) {
                     journal.state = RevertJournalState::Aborted;
-                    let _ = write_journal_atomic(&journal_path, &journal);
-                    let _ = remove_journal_durable(&journal_path);
+                    write_journal_atomic(&journal_path, &journal)?;
+                    remove_journal_durable(&journal_path)?;
                 }
                 return Err(err.into());
             }
@@ -417,11 +437,18 @@ impl TurnCheckpointCoordinator {
 
         match journal.state {
             RevertJournalState::Pending => {
-                validate_journal_against_persisted_index(
+                let (persisted_index, _) = validate_journal_against_persisted_index(
                     &self.manifest_path(),
                     &self.session_id,
                     &self.worktree_root,
                     &journal,
+                )?;
+                verify_paths_match_either_checkpoint(
+                    &self.worktree_root,
+                    &journal.pre_revert_backup,
+                    &journal.target_record,
+                    &journal.effective_paths,
+                    &self.limits,
                 )?;
                 let restored_paths = restore_checkpoint(
                     &self.worktree_root,
@@ -430,6 +457,7 @@ impl TurnCheckpointCoordinator {
                     Some(&journal.effective_paths),
                     &self.limits,
                 )?;
+                self.entries = persisted_index.entries;
                 remove_journal_durable(&journal_path)?;
                 Ok(Some(RecoveryAction::RolledBackPending { restored_paths }))
             }
@@ -444,13 +472,7 @@ impl TurnCheckpointCoordinator {
                     .map_err(TurnCheckpointError::HistoryTruncationFailed)?;
                 persisted_index.entries.truncate(target_pos + 1);
                 write_index_atomic(&self.manifest_path(), &persisted_index)?;
-                if let Some(pos) = self
-                    .entries
-                    .iter()
-                    .position(|e| e.turn_id == journal.target_turn_id)
-                {
-                    self.entries.truncate(pos + 1);
-                }
+                self.entries = persisted_index.entries;
                 remove_journal_durable(&journal_path)?;
                 Ok(Some(RecoveryAction::CompletedHistoryTruncation {
                     message_count: journal.target_message_count,
