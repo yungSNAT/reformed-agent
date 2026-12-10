@@ -1112,10 +1112,7 @@ fn copy_dacl_between(from: &std::fs::File, target: &std::fs::File) -> std::io::R
     if status != ERROR_SUCCESS {
         return Err(std::io::Error::from_raw_os_error(status as i32));
     }
-    let result = (|| {
-        if dacl.is_null() {
-            return Ok(());
-        }
+    let result = apply_non_null_dacl(dacl, |dacl| {
         let inheritance = dacl_inheritance_flag(descriptor)?;
         // SAFETY: the handle is open with WRITE_DAC; `dacl` points into the
         // live descriptor.
@@ -1135,10 +1132,21 @@ fn copy_dacl_between(from: &std::fs::File, target: &std::fs::File) -> std::io::R
         } else {
             Err(std::io::Error::from_raw_os_error(status as i32))
         }
-    })();
+    });
     // SAFETY: GetSecurityInfo allocated the descriptor with LocalAlloc.
     unsafe { LocalFree(descriptor.cast()) };
     result
+}
+
+#[cfg(windows)]
+fn apply_non_null_dacl<T>(
+    dacl: *mut T,
+    apply: impl FnOnce(*mut T) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    if dacl.is_null() {
+        return Ok(());
+    }
+    apply(dacl)
 }
 
 fn is_cross_device_rename_error(err: &std::io::Error) -> bool {
