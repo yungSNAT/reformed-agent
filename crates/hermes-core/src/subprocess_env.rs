@@ -644,8 +644,47 @@ mod tests {
         assert!(!env.contains_key("HERMES_SUBPROCESS_ENV_PASSTHROUGH"));
     }
 
+    fn run_in_child_env(test_name: &str, child_flag: &str, envs: &[(&str, &std::ffi::OsStr)]) {
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--exact", test_name, "--nocapture"])
+            .env(child_flag, "1");
+        for (k, v) in envs {
+            cmd.env(k, v);
+        }
+        if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
+            cmd.env(
+                "LLVM_PROFILE_FILE",
+                std::env::current_dir().unwrap().join(profile),
+            );
+        }
+        let output =
+            crate::git::output_within_timeout(&mut cmd, std::time::Duration::from_secs(15))
+                .expect("child test timed out");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let passed = output.status.success() && stdout.contains("1 passed");
+        assert!(passed, "child test {test_name} failed:\n{stdout}");
+    }
+
     #[test]
     fn passthrough_always_skips_kanban_env_keys() {
+        const CHILD_FLAG: &str = "HERMES_SUBPROCESS_ENV_KANBAN_CHILD";
+        if std::env::var_os(CHILD_FLAG).is_none() {
+            let qualified = concat!(module_path!(), "::passthrough_always_skips_kanban_env_keys");
+            let (_, test_name) = qualified.split_once("::").unwrap();
+            run_in_child_env(
+                test_name,
+                CHILD_FLAG,
+                &[(
+                    "HERMES_KANBAN_TOKEN",
+                    std::ffi::OsStr::new("dummy-kanban-secret"),
+                )],
+            );
+            return;
+        }
+        assert_eq!(
+            std::env::var("HERMES_KANBAN_TOKEN").as_deref(),
+            Ok("dummy-kanban-secret")
+        );
         let mut passthrough = BTreeSet::new();
         passthrough.insert("HERMES_KANBAN_TOKEN".to_string());
         let env = hermes_subprocess_env_with_passthrough(&passthrough);
@@ -665,23 +704,12 @@ mod tests {
                 "::passthrough_skips_non_utf8_environment_entries"
             );
             let (_, test_name) = qualified.split_once("::").unwrap();
-            let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
-            cmd.args(["--exact", test_name, "--nocapture"])
-                .env(CHILD_FLAG, "1")
-                .env(
-                    "_HERMES_FORCE_CUSTOM_VAR",
-                    OsString::from_vec(vec![0xff, 0xfe]),
-                );
-            if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
-                cmd.env(
-                    "LLVM_PROFILE_FILE",
-                    std::env::current_dir().unwrap().join(profile),
-                );
-            }
-            let output = cmd.output().unwrap();
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            assert!(output.status.success(), "{stdout}\n{stderr}");
+            let raw = OsString::from_vec(vec![0xff, 0xfe]);
+            run_in_child_env(
+                test_name,
+                CHILD_FLAG,
+                &[("_HERMES_FORCE_CUSTOM_VAR", raw.as_os_str())],
+            );
             return;
         }
         let env = hermes_subprocess_env_with_passthrough(&BTreeSet::new());

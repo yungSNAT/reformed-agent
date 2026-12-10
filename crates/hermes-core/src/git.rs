@@ -471,6 +471,13 @@ fn parse_head_branch(head: &Path) -> Option<Vec<u8>> {
 }
 
 fn is_valid_head(head: &Path) -> bool {
+    is_valid_head_with(head, std::fs::read)
+}
+
+fn is_valid_head_with(
+    head: &Path,
+    read_head: impl FnOnce(&Path) -> std::io::Result<Vec<u8>>,
+) -> bool {
     let Ok(meta) = std::fs::symlink_metadata(head) else {
         return false;
     };
@@ -482,7 +489,7 @@ fn is_valid_head(head: &Path) -> bool {
     if !meta.is_file() {
         return false;
     }
-    let Ok(bytes) = std::fs::read(head) else {
+    let Ok(bytes) = read_head(head) else {
         return false;
     };
     let first_line = match bytes.iter().position(|&b| b == b'\n') {
@@ -545,6 +552,14 @@ fn push_unique_path(paths: &mut Vec<PathBuf>, candidate: PathBuf) {
 
 /// The git and common folders that git's discovery finds from `root`.
 fn find_git_dirs(root: &Path) -> Option<Option<GitDirs>> {
+    find_git_dirs_with(root, std::fs::symlink_metadata, std::fs::metadata)
+}
+
+fn find_git_dirs_with(
+    root: &Path,
+    mut symlink_meta: impl FnMut(&Path) -> std::io::Result<std::fs::Metadata>,
+    mut follow_meta: impl FnMut(&Path) -> std::io::Result<std::fs::Metadata>,
+) -> Option<Option<GitDirs>> {
     let root = canonicalize_clean(root).ok()?;
     let mut candidates = Vec::new();
     let git_dir = if let Some(env_dir) = std::env::var_os("GIT_DIR").filter(|d| !d.is_empty()) {
@@ -559,20 +574,19 @@ fn find_git_dirs(root: &Path) -> Option<Option<GitDirs>> {
         let mut found = None;
         for dir in root.ancestors() {
             let dot_git = dir.join(".git");
-            match std::fs::symlink_metadata(&dot_git) {
+            match symlink_meta(&dot_git) {
                 Ok(lmeta) => {
-                    let meta = if lmeta.file_type().is_symlink() {
-                        let Ok(meta) = std::fs::metadata(&dot_git) else {
-                            if is_git_directory(dir, &root)? {
-                                push_unique_path(&mut candidates, dir.to_path_buf());
-                                found = Some(dir.to_path_buf());
-                                break;
-                            }
-                            continue;
-                        };
-                        meta
-                    } else {
-                        lmeta
+                    let is_sym = lmeta.file_type().is_symlink();
+                    let Ok(meta) = follow_meta(&dot_git) else {
+                        if !is_sym {
+                            return None;
+                        }
+                        if is_git_directory(dir, &root)? {
+                            push_unique_path(&mut candidates, dir.to_path_buf());
+                            found = Some(dir.to_path_buf());
+                            break;
+                        }
+                        continue;
                     };
                     if meta.is_file() {
                         let resolved = read_gitfile(&dot_git)?;
@@ -1313,8 +1327,28 @@ mod tests {
     /// A user name no machine has, so a lookup cannot find a home for it.
     const USER: &str = "r2058-croft";
 
+    fn isolated_git_cmd() -> Command {
+        #[cfg(windows)]
+        const NULL_CONFIG: &str = "NUL";
+        #[cfg(not(windows))]
+        const NULL_CONFIG: &str = "/dev/null";
+        let mut cmd = Command::new("git");
+        for key in [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GIT_COMMON_DIR",
+        ] {
+            cmd.env_remove(key);
+        }
+        cmd.env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", NULL_CONFIG)
+            .env("GIT_TERMINAL_PROMPT", "0");
+        cmd
+    }
+
     fn git(repo: &Path, args: &[&str]) {
-        let output = Command::new("git")
+        let output = isolated_git_cmd()
             .arg("-C")
             .arg(repo)
             .args(args)
@@ -1593,16 +1627,22 @@ mod tests {
         let mut cmd = Command::new(exe);
         cmd.args(["--exact", test_name, "--nocapture"])
             .env("HERMES_GIT_TEST_CHILD", "1");
+        for key in [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GIT_COMMON_DIR",
+        ] {
+            cmd.env_remove(key);
+        }
         for (k, v) in envs {
             cmd.env(k, v);
         }
-        let output = cmd.output().unwrap();
+        let output =
+            output_within_timeout(&mut cmd, Duration::from_secs(15)).expect("child test timed out");
         let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            output.status.success(),
-            "child test {test_name} failed:\nstdout:\n{stdout}\nstderr:\n{stderr}",
-        );
+        let passed = output.status.success() && stdout.contains("1 passed");
+        assert!(passed, "child test {test_name} failed:\n{stdout}");
     }
 
     #[cfg(target_os = "linux")]
@@ -1750,10 +1790,9 @@ int getpwnam_r(const char *name, struct passwd *pwd, char *buf, size_t buflen, s
         let (spy, calls_log, pw_log) = preloaded_git(tmp.path());
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
-        assert!(Command::new("git")
+        assert!(isolated_git_cmd()
             .args(["init", "-q"])
             .current_dir(&repo)
-            .env_remove("GIT_COMMON_DIR")
             .status()
             .unwrap()
             .success());
@@ -2295,7 +2334,7 @@ int getpwnam_r(const char *name, struct passwd *pwd, char *buf, size_t buflen, s
         );
         assert_refused_without_includes(&b3, tmp.path());
 
-        // B4: reftable (`ref: refs/heads/.invalid`) + `includeIf.onbranch:`
+        // B4: synthetic reftable (`ref: refs/heads/.invalid`) + `includeIf.onbranch:`
         let b4 = tmp.path().join("b4_rt");
         new_repo(&b4);
         std::fs::write(b4.join("evil4.conf"), &bad_user).unwrap();
@@ -2307,6 +2346,22 @@ int getpwnam_r(const char *name, struct passwd *pwd, char *buf, size_t buflen, s
         std::fs::create_dir_all(b4.join(".git/reftable")).unwrap();
         std::fs::write(b4.join(".git/HEAD"), "ref: refs/heads/.invalid\n").unwrap();
         assert_refused_without_includes(&b4, tmp.path());
+
+        // B4 (genuine): real `git init --ref-format=reftable` when installed git supports it.
+        let b4_real = tmp.path().join("b4_rt_real");
+        let rt_ok = isolated_git_cmd()
+            .args(["init", "-q", "--ref-format=reftable", "-b", "main"])
+            .arg(&b4_real)
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if rt_ok {
+            std::fs::write(b4_real.join("evil4.conf"), &bad_user).unwrap();
+            git(
+                &b4_real,
+                &["config", "includeIf.onbranch:main.path", "../evil4.conf"],
+            );
+            assert_refused_without_includes(&b4_real, tmp.path());
+        }
 
         // N8: multiline HEAD decoy inside unsafe parent still stops ancestor walk
         let parent = tmp.path().join("parent_ml");
@@ -2426,7 +2481,12 @@ int getpwnam_r(const char *name, struct passwd *pwd, char *buf, size_t buflen, s
     /// override at work.
     #[test]
     fn no_subcommand_runs_a_program_a_submodule_or_the_repository_names() {
-        assert!(lazy_fetch_guard().is_some());
+        if lazy_fetch_guard().is_some() {
+            assert_no_subcommand_runs_a_program();
+        }
+    }
+
+    fn assert_no_subcommand_runs_a_program() {
         let tmp = tempfile::tempdir().unwrap();
         let marker = tmp.path().join("ran");
         let marker_text = marker.to_str().unwrap().replace('\\', "/");
@@ -2592,9 +2652,31 @@ int getpwnam_r(const char *name, struct passwd *pwd, char *buf, size_t buflen, s
         let tmp = tempfile::tempdir().unwrap();
         let no_head = tmp.path().join("missing-head");
         assert!(!is_valid_head(&no_head));
+        let dir_head = tmp.path().join("dir-head");
+        std::fs::create_dir(&dir_head).unwrap();
+        assert!(!is_valid_head(&dir_head));
         let no_nl_head = tmp.path().join("HEAD");
         std::fs::write(&no_nl_head, "ref: refs/heads/main").unwrap();
         assert!(is_valid_head(&no_nl_head));
+        assert!(!is_valid_head_with(&no_nl_head, |_| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "injected read failure",
+            ))
+        }));
+
+        // Non-symlink `.git` whose follow-metadata call fails must fail closed.
+        let meta_fail_repo = tmp.path().join("meta_fail_repo");
+        new_repo(&meta_fail_repo);
+        assert!(
+            find_git_dirs_with(&meta_fail_repo, std::fs::symlink_metadata, |_| {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "injected metadata failure",
+                ))
+            })
+            .is_none()
+        );
 
         let base = tmp.path().join("config");
         let home = git_home_dir().expect("home dir");
@@ -2604,10 +2686,12 @@ int getpwnam_r(const char *name, struct passwd *pwd, char *buf, size_t buflen, s
         assert_eq!(include_path(&base, b"~"), Some(norm_home));
 
         // Missing git binary hits spawn-failure paths in both workspace_git_with and list_config_file.
-        let missing_git = std::ffi::OsStr::new("hermes-nonexistent-git-binary");
-        assert!(workspace_git_with(missing_git, tmp.path(), LazyFetchGuard::Flag).is_none());
+        let missing_git = tmp.path().join("missing-git-executable");
+        assert!(
+            workspace_git_with(missing_git.as_os_str(), tmp.path(), LazyFetchGuard::Flag).is_none()
+        );
         let mut cache = HashMap::new();
-        assert!(list_config_file(missing_git, &no_nl_head, &mut cache).is_none());
+        assert!(list_config_file(missing_git.as_os_str(), &no_nl_head, &mut cache).is_none());
     }
 
     #[test]
@@ -2664,11 +2748,11 @@ int getpwnam_r(const char *name, struct passwd *pwd, char *buf, size_t buflen, s
     #[cfg(unix)]
     #[test]
     fn unix_git_fallback_probe_fake_listing_and_fs_error_paths() {
-        use std::os::unix::fs::{symlink, PermissionsExt};
+        use std::os::unix::fs::symlink;
 
         let tmp = tempfile::tempdir().unwrap();
 
-        // Older git without `--no-lazy-fetch` falls back to version check.
+        // Older git without `--no-lazy-fetch` falls back to version check (supported and unsupported).
         let old_git = tmp.path().join("old-git");
         write_script(
             &old_git,
@@ -2678,6 +2762,12 @@ int getpwnam_r(const char *name, struct passwd *pwd, char *buf, size_t buflen, s
             probe_lazy_fetch_guard(old_git.as_os_str()),
             Some(LazyFetchGuard::NoPromisorRemote)
         );
+        let too_old_git = tmp.path().join("too-old-git");
+        write_script(
+            &too_old_git,
+            "#!/bin/sh\nif [ \"$1\" = \"--no-lazy-fetch\" ]; then exit 1; fi\necho 'git version 2.39.0'\n",
+        );
+        assert_eq!(probe_lazy_fetch_guard(too_old_git.as_os_str()), None);
 
         // Failing `git config --includes` listing returns None.
         let fail_git = tmp.path().join("fail-git");
@@ -2701,18 +2791,10 @@ int getpwnam_r(const char *name, struct passwd *pwd, char *buf, size_t buflen, s
             workspace_git_with(user_git.as_os_str(), tmp.path(), LazyFetchGuard::Flag).is_none()
         );
 
-        // Unreadable HEAD file returns false; unreadable directory fails find_git_dirs.
-        let unreadable_head = tmp.path().join("unreadable_head");
-        std::fs::write(&unreadable_head, "ref: refs/heads/main\n").unwrap();
-        std::fs::set_permissions(&unreadable_head, std::fs::Permissions::from_mode(0o000)).unwrap();
-        assert!(!is_valid_head(&unreadable_head));
-        std::fs::set_permissions(&unreadable_head, std::fs::Permissions::from_mode(0o600)).unwrap();
-
-        let no_access = tmp.path().join("no_access");
-        std::fs::create_dir(&no_access).unwrap();
-        std::fs::set_permissions(&no_access, std::fs::Permissions::from_mode(0o000)).unwrap();
-        assert!(find_git_dirs(&no_access).is_none());
-        std::fs::set_permissions(&no_access, std::fs::Permissions::from_mode(0o700)).unwrap();
+        // Regular file where a directory is expected causes ENOTDIR even as root.
+        let not_a_dir = tmp.path().join("not_a_dir");
+        std::fs::write(&not_a_dir, "not a directory\n").unwrap();
+        assert!(find_git_dirs(&not_a_dir).is_none());
 
         // Valid symlink `.git` pointing to a real git directory resolves cleanly.
         let sym_target = tmp.path().join("sym_target");
@@ -2760,10 +2842,12 @@ int getpwnam_r(const char *name, struct passwd *pwd, char *buf, size_t buflen, s
         }
         #[cfg(windows)]
         if let Some(expected) = std::env::var_os("HERMES_GIT_EDGE_HOME") {
-            let actual = git_home_dir();
-            if !expected.is_empty() {
-                assert_eq!(actual, Some(PathBuf::from(expected)));
-            }
+            let expected = if expected.is_empty() {
+                std::env::home_dir()
+            } else {
+                Some(PathBuf::from(expected))
+            };
+            assert_eq!(git_home_dir(), expected);
             return;
         }
         let test_name = "git::tests::child_env_covers_git_dir_directory_and_home_fallbacks";

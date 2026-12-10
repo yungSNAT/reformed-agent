@@ -600,10 +600,12 @@ mod tests {
                     std::env::current_dir().unwrap().join(profile),
                 );
             }
-            let output = cmd.output().unwrap();
+            let output =
+                crate::git::output_within_timeout(&mut cmd, std::time::Duration::from_secs(15))
+                    .expect("child test timed out");
             let stdout = String::from_utf8_lossy(&output.stdout);
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            assert!(output.status.success(), "{stdout}\n{stderr}");
+            let passed = output.status.success() && stdout.contains("1 passed");
+            assert!(passed, "child test {test_name} failed:\n{stdout}");
             return;
         }
         assert!(!known()
