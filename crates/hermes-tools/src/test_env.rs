@@ -281,7 +281,7 @@ mod tests {
                     }
                     _ => {
                         let _ = self.sent.send(());
-                        let _ = self.release.recv();
+                        let _ = self.release.recv_timeout(std::time::Duration::from_secs(2));
                         Ok(0)
                     }
                 }
