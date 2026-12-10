@@ -326,10 +326,10 @@ impl Importer<'_> {
         };
         let mut incoming = Vec::new();
         for (name, entry) in files {
+            let at = format!("rules/{}", name.to_string_lossy());
             let file = match entry {
                 Some(Entry::File(file)) => file,
                 Some(Entry::Link) => {
-                    let at = format!("rules/{}", name.to_string_lossy());
                     self.record(
                         Status::Skip,
                         &at,
@@ -337,17 +337,38 @@ impl Importer<'_> {
                     );
                     continue;
                 }
-                _ => continue,
+                Some(Entry::Dir(_)) => {
+                    self.record(Status::Skip, &at, "it is a folder".to_string());
+                    continue;
+                }
+                None => {
+                    self.record(
+                        Status::Error,
+                        &at,
+                        "it went away while it was read".to_string(),
+                    );
+                    continue;
+                }
+                Some(Entry::Other) => {
+                    self.record(Status::Error, &at, "it is not a regular file".to_string());
+                    continue;
+                }
             };
-            if let Ok(text) = read_all(file).and_then(|b| {
+            let text = read_all(file).and_then(|b| {
                 String::from_utf8(b)
                     .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
-            }) {
-                let stem = Path::new(&name)
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("rule");
-                incoming.extend(parse_cursor_rule(stem, text.trim_start_matches('\u{feff}')));
+            });
+            match text {
+                Ok(text) => {
+                    let stem = Path::new(&name)
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("rule");
+                    incoming.extend(parse_cursor_rule(stem, text.trim_start_matches('\u{feff}')));
+                }
+                Err(err) => {
+                    self.record(Status::Error, &at, format!("could not read it: {err}"));
+                }
             }
         }
         self.merge_memory("rules", &incoming);
@@ -2672,19 +2693,29 @@ mod cursor_import_tests {
         assert!(!mem_text.contains("alwaysApply: true"));
         assert!(!mem_text.contains("description: Rust scope"));
 
-        // Empty .cursor folder with empty mcp.json exercises missing-subfolder paths.
+        // Empty .cursor folder with empty mcp.json, invalid UTF-8 rule and directory entry
+        // exercises error/skip reporting paths.
         let empty_src = tmp.path().join("empty-cursor");
         let empty_home = tmp.path().join("empty-home");
-        std::fs::create_dir_all(&empty_src).unwrap();
+        std::fs::create_dir_all(empty_src.join("rules").join("nested.mdc")).unwrap();
         std::fs::create_dir_all(&empty_home).unwrap();
         std::fs::write(empty_src.join("mcp.json"), "{}").unwrap();
+        std::fs::write(empty_src.join("rules").join("bad.mdc"), [0xff, 0xfe, 0xfd]).unwrap();
         let empty_res = import_agent(&AgentImportRequest {
             agent: SourceAgent::Cursor,
             source: &empty_src,
             home: &empty_home,
             apply: false,
         });
-        assert!(!empty_res.failed, "{:?}", empty_res.lines);
+        assert!(empty_res.failed, "{:?}", empty_res.lines);
+        assert!(empty_res
+            .lines
+            .iter()
+            .any(|l| l.contains("rules/bad.mdc") && l.contains("could not read it")));
+        assert!(empty_res
+            .lines
+            .iter()
+            .any(|l| l.contains("rules/nested.mdc") && l.contains("it is a folder")));
     }
 
     #[cfg(unix)]
