@@ -166,7 +166,6 @@ const GPT_EFFORTS: &[&str] = &["none", "low", "medium", "high", "xhigh"];
 const CLAUDE_EFFORTS: &[&str] = &["low", "medium", "high", "max"];
 const GEMINI_EFFORTS: &[&str] = &["minimal", "low", "medium", "high"];
 const QWEN_EFFORTS: &[&str] = &["off", "on"];
-const OLLAMA_QWEN_EFFORTS: &[&str] = &["off"];
 const TEXT_ONLY: &[Modality] = &[Modality::Text];
 const TEXT_IMAGE: &[Modality] = &[Modality::Text, Modality::Image];
 const TEXT_IMAGE_PDF: &[Modality] = &[Modality::Text, Modality::Image, Modality::Pdf];
@@ -237,7 +236,7 @@ const QWEN_PROVIDERS: &[ProviderCapability] = &[
     },
     ProviderCapability {
         provider: "ollama",
-        reasoning_efforts: OLLAMA_QWEN_EFFORTS,
+        reasoning_efforts: QWEN_EFFORTS,
     },
     ProviderCapability {
         provider: "vllm",

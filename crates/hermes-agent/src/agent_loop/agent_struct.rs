@@ -39,6 +39,8 @@ pub struct AgentLoop {
     session_budget_root: Option<std::path::PathBuf>,
     /// Per-turn resource meter snapshot recorded on each completed run (C2C-1).
     last_turn_meter: Arc<Mutex<Option<crate::resource_meter::TurnResourceMeter>>>,
+    /// Cached formatted skill index invalidated whenever `skills_index_desc_limit` or skills change.
+    skill_index_cache: Arc<Mutex<hermes_skills::SkillIndexCache>>,
 }
 
 #[derive(Debug, Clone)]

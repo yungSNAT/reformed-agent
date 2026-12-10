@@ -54,6 +54,58 @@ fn coding_context_prunes_non_coding_skill_categories_in_prompt_only() {
     assert!(prompt.contains("mode='replace'"));
 }
 
+#[test]
+fn skills_index_desc_limit_truncates_and_invalidates_skill_index_cache() {
+    use hermes_core::JsonSchema;
+
+    let _lock = env_test_lock();
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let home = tmp.path().join("home");
+    let skill = home.join("skills").join("github").join("long-desc-skill");
+    std::fs::create_dir_all(&skill).expect("skill dir");
+    let long_desc = "Alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega";
+    std::fs::write(
+        skill.join("SKILL.md"),
+        format!("---\nname: long-desc-skill\ndescription: {long_desc}\n---\nBody"),
+    )
+    .expect("write skill");
+
+    let config = AgentConfig {
+        platform: Some("cli".to_string()),
+        coding_context: "off".to_string(),
+        hermes_home: Some(home.to_string_lossy().to_string()),
+        skip_memory: true,
+        skip_context_files: true,
+        skills_index_desc_limit: Some(60),
+        ..AgentConfig::default()
+    };
+    let mut agent = AgentLoop::new(
+        config,
+        Arc::new(ToolRegistry::new()),
+        Arc::new(DummyProvider),
+    );
+    let tools = vec![
+        ToolSchema::new("skills_list", "List skills", JsonSchema::new("object")),
+        ToolSchema::new("skill_view", "View skill", JsonSchema::new("object")),
+    ];
+
+    let prompt_60 = agent.build_system_prompt("", &tools, "anthropic/claude-sonnet-4");
+    assert!(prompt_60.contains("long-desc-skill"));
+    assert!(!prompt_60.contains("omega"));
+    assert_eq!(agent.skill_index_cache.lock().unwrap().build_count(), 1);
+
+    // Repeating with the same limit and skill catalog reuses the cached index.
+    let prompt_60_cached = agent.build_system_prompt("", &tools, "anthropic/claude-sonnet-4");
+    assert_eq!(prompt_60, prompt_60_cached);
+    assert_eq!(agent.skill_index_cache.lock().unwrap().build_count(), 1);
+
+    // Updating skills_index_desc_limit invalidates the cache and renders the fuller description.
+    agent.config.skills_index_desc_limit = Some(200);
+    let prompt_200 = agent.build_system_prompt("", &tools, "anthropic/claude-sonnet-4");
+    assert!(prompt_200.contains("omega"));
+    assert_eq!(agent.skill_index_cache.lock().unwrap().build_count(), 2);
+}
+
 #[tokio::test]
 async fn mid_turn_steer_is_appended_to_last_tool_result() {
     use futures::stream::BoxStream;

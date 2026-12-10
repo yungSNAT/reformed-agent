@@ -71,8 +71,9 @@ fn enforces_provider_specific_reasoning_scales_and_verification_modes() {
     assert!(validate_reasoning_effort("claude-opus-4-6", "bedrock", "max", true).is_ok());
     assert!(validate_reasoning_effort("gpt-5.4", "openrouter", "xhigh", true).is_ok());
 
-    let err_ollama = validate_reasoning_effort("qwen3-235b", "ollama", "on", false)
-        .expect_err("ollama qwen slice supports off only");
+    assert!(validate_reasoning_effort("qwen3-235b", "ollama", "on", false).is_ok());
+    let err_ollama = validate_reasoning_effort("qwen3-235b", "ollama", "xhigh", false)
+        .expect_err("ollama qwen slice rejects xhigh");
     assert!(matches!(
         err_ollama,
         ReasoningEffortError::UnsupportedEffort { .. }

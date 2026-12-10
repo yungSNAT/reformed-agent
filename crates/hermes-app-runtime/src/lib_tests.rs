@@ -55,8 +55,10 @@ mod tests {
         config.prompt_caching.cache_ttl = hermes_config::PromptCacheTtl::OneHour;
         config.prompt_caching.keep_alive.max_pings = 3;
         config.prompt_caching.compact_when_cold = true;
+        config.skills.index_desc_limit = Some(120);
 
         let agent_config = build_agent_config(&config, "anthropic:claude-test");
+        assert_eq!(agent_config.skills_index_desc_limit, Some(120));
 
         assert_eq!(agent_config.prompt_caching, config.prompt_caching);
     }
