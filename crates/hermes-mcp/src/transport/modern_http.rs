@@ -290,3 +290,89 @@ fn http_status_error(status: StatusCode) -> McpError {
         status.as_u16()
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::transport::HttpSseTransport;
+    use serde_json::json;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn modern_http_rejects_missing_id_reserved_or_duplicate_headers_and_non_array_tools() {
+        let mut base = HttpSseTransport::new("http://127.0.0.1:9/mcp", None);
+        let mut modern = ModernHttp::new(&base).unwrap();
+        let err = modern
+            .exchange(&json!({"jsonrpc": "2.0", "method": "ping"}), false)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, McpError::InvalidParams(_)));
+
+        modern.accept_tool_schemas(&mut json!({"result": {"resultType": "complete"}}));
+
+        let msg = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "ping",
+            "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-01-01"}}
+        });
+
+        base.headers = vec![("content-type".into(), "text/plain".into())];
+        let reserved = ModernHttp::new(&base).unwrap();
+        assert!(matches!(
+            request_headers(&reserved, &msg, &[]),
+            Err(McpError::Config(_))
+        ));
+
+        base.headers = vec![
+            ("x-custom".into(), "1".into()),
+            ("X-Custom".into(), "2".into()),
+        ];
+        let duplicate = ModernHttp::new(&base).unwrap();
+        assert!(matches!(
+            request_headers(&duplicate, &msg, &[]),
+            Err(McpError::Config(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn modern_http_sse_rejects_server_requests_and_oversized_streams() {
+        let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/mcp", server.local_addr().unwrap());
+        let pad = "x".repeat(220);
+        let stub = tokio::spawn(async move {
+            let responses = [
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"jsonrpc\":\"2.0\",\"id\":99,\"method\":\"ping\"}\n\n".to_string(),
+                format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{{\"pad\":\"{pad}\"}}}}\n\n"),
+            ];
+            for response in responses {
+                let (mut stream, _) = server.accept().await.unwrap();
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf).await.unwrap();
+                stream.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+
+        let mut transport = HttpSseTransport::new(&url, None);
+        transport.max_message_bytes = 200;
+        let mut modern = ModernHttp::new(&transport).unwrap();
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "ping",
+            "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-01-01"}}
+        });
+
+        let server_req_err = modern.exchange(&req, false).await.unwrap_err();
+        assert!(matches!(
+            server_req_err,
+            McpError::Protocol { code: -32700, .. }
+        ));
+
+        let oversized_err = modern.exchange(&req, false).await.unwrap_err();
+        assert!(matches!(oversized_err, McpError::Protocol { .. }));
+
+        stub.await.unwrap();
+    }
+}

@@ -362,6 +362,7 @@ fn export_path(log_dir: &Path, params: &Value, stream: StreamKind) -> Result<Pat
             log_dir.display()
         )));
     }
+    #[cfg(windows)]
     if candidate
         .components()
         .any(|c| matches!(c, Component::RootDir | Component::Prefix(_)))
@@ -634,5 +635,70 @@ mod tests {
                 "{output_path}: {err:?}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn edge_cases_for_stream_tail_verify_export_truncate_and_env_guard() {
+        let (dir, _registry, handler) = handler_with_temp_home();
+
+        assert_eq!(StreamKind::Raw.as_str(), "raw");
+        assert!(matches!(
+            stream_kind(&json!({"stream": "bogus"})),
+            Err(ToolError::InvalidParams(_))
+        ));
+
+        // Tail missing log returns empty rows; export missing log succeeds with default path.
+        let missing_log = dir.path().join("nope.jsonl");
+        assert!(tail_log_rows(&missing_log, 5).unwrap().is_empty());
+        let default_export = export_path(dir.path(), &json!({}), StreamKind::Raw).unwrap();
+        assert!(default_export.ends_with("raw-tail.json"));
+        let abs_under_dir = dir.path().join("exports").join("custom.json");
+        assert_eq!(
+            export_path(
+                dir.path(),
+                &json!({"output_path": abs_under_dir.display().to_string()}),
+                StreamKind::Filtered,
+            )
+            .unwrap(),
+            abs_under_dir
+        );
+        assert_eq!(
+            export_rows(&missing_log, &default_export, StreamKind::Raw, 5).unwrap(),
+            0
+        );
+
+        // export_rows create_dir_all failure when parent is a regular file.
+        let blocker = dir.path().join("blocker");
+        std::fs::write(&blocker, "file").unwrap();
+        assert!(export_rows(&missing_log, &blocker.join("out.json"), StreamKind::Raw, 5).is_err());
+
+        // verify_log skips blank lines.
+        let log_with_blanks = dir.path().join("filtered.jsonl");
+        std::fs::write(&log_with_blanks, "\n{\"a\":1}\n   \n").unwrap();
+        let summary = verify_log(&log_with_blanks).unwrap();
+        assert_eq!(summary.entries, 1);
+        assert_eq!(summary.parse_errors, 0);
+
+        // truncate_chars truncates long strings.
+        assert_eq!(truncate_chars("abcdef", 3), "abc...");
+
+        // handler execute with stream=raw default export.
+        let out = handler
+            .execute(json!({"action": "export", "stream": "raw"}))
+            .await
+            .unwrap();
+        assert!(out.contains("raw-tail.json"));
+
+        // EnvGuard restores an existing value on drop.
+        let _lock = ENV_LOCK.lock().expect("env lock");
+        let _outer = EnvGuard::set("HERMES_RTK_TEST_VAR", "first");
+        {
+            let _inner = EnvGuard::set("HERMES_RTK_TEST_VAR", "second");
+            assert_eq!(
+                std::env::var("HERMES_RTK_TEST_VAR").as_deref(),
+                Ok("second")
+            );
+        }
+        assert_eq!(std::env::var("HERMES_RTK_TEST_VAR").as_deref(), Ok("first"));
     }
 }

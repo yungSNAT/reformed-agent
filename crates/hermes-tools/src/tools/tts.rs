@@ -163,10 +163,18 @@ mod tests {
     async fn test_tts_execute() {
         let handler = TextToSpeechHandler::new(Arc::new(MockTtsBackend));
         let result = handler
-            .execute(json!({"text": "Hello world"}))
+            .execute(json!({
+                "text": "Hello world",
+                "voice": "alloy",
+                "provider": "openai",
+                "speed": 1.25
+            }))
             .await
             .unwrap();
         assert!(result.contains("Hello world"));
+
+        let missing = handler.execute(json!({})).await.unwrap_err();
+        assert!(matches!(missing, ToolError::InvalidParams(msg) if msg.contains("text")));
     }
 
     /// Records whether synthesis ran; writes nothing.
