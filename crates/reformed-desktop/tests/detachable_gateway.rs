@@ -403,7 +403,8 @@ fn local_socket_provider_validates_home_and_exchanges_status_and_ticket() {
     std::fs::write(&not_dir, b"x").unwrap();
     assert!(LocalSocketProvider::new(not_dir)
         .resolve()
-        .unwrap_err()
+        .err()
+        .expect("expected error")
         .contains("not a directory"));
 
     let world = tmp.path().join("world");
@@ -411,7 +412,8 @@ fn local_socket_provider_validates_home_and_exchanges_status_and_ticket() {
     std::fs::set_permissions(&world, std::fs::Permissions::from_mode(0o777)).unwrap();
     assert!(LocalSocketProvider::new(world)
         .resolve()
-        .unwrap_err()
+        .err()
+        .expect("expected error")
         .contains("writable by other users"));
 
     let home = tmp.path().join("home");
@@ -421,7 +423,8 @@ fn local_socket_provider_validates_home_and_exchanges_status_and_ticket() {
     std::fs::write(&sock_path, b"not-a-socket").unwrap();
     assert!(LocalSocketProvider::new(home.clone())
         .resolve()
-        .unwrap_err()
+        .err()
+        .expect("expected error")
         .contains("not a local Unix socket"));
     std::fs::remove_file(&sock_path).unwrap();
 
