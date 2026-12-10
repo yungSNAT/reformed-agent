@@ -2172,12 +2172,16 @@ mod tests {
             }
         };
 
+        let reserve_all = |held: &mut Vec<_>| {
+            while let Ok(Some(slot)) = retirer.try_reserve() {
+                held.push(slot);
+            }
+        };
+
         // 1) admit_session PolicyReset waits for a browser slot
         touch_backend(&key).await;
         let mut held = Vec::new();
-        while let Ok(Some(slot)) = retirer.try_reserve() {
-            held.push(slot);
-        }
+        reserve_all(&mut held);
         let (reset, ()) = tokio::join!(
             manager.admit_session("telegram", "slot-chat", "user1", Some(&retirer)),
             async {
@@ -2193,9 +2197,7 @@ mod tests {
 
         // 2) expire_idle_session_with_browser waits for a browser slot
         touch_backend(&key).await;
-        while let Ok(Some(slot)) = retirer.try_reserve() {
-            held.push(slot);
-        }
+        reserve_all(&mut held);
         let (expired, ()) = tokio::join!(
             manager.expire_idle_session_with_browser(&key, &reset.generation, &retirer),
             async {
@@ -2208,9 +2210,7 @@ mod tests {
         // 3) reset_session_for_command (brand-new session) waits for a browser slot
         let new_key = manager.compose_session_key("telegram", "brand-new", "user1");
         touch_backend(&new_key).await;
-        while let Ok(Some(slot)) = retirer.try_reserve() {
-            held.push(slot);
-        }
+        reserve_all(&mut held);
         let (reset_cmd, ()) = tokio::join!(
             manager.reset_session_for_command("telegram", "brand-new", "user1", Some(&retirer)),
             async {

@@ -156,3 +156,118 @@ pub use platforms::api_server::ApiServerAdapter;
 
 #[cfg(feature = "webhook")]
 pub use platforms::webhook::WebhookAdapter;
+
+#[cfg(test)]
+pub(crate) mod test_child {
+    use std::io::Read;
+    use std::process::{Command, Output, Stdio};
+    use std::time::{Duration, Instant};
+
+    const CHILD_TIMEOUT: Duration = Duration::from_secs(15);
+
+    pub(crate) fn run_command_bounded(command: &mut Command, label: &str) -> Output {
+        try_run_command_bounded(command, label, CHILD_TIMEOUT).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    fn try_run_command_bounded(
+        command: &mut Command,
+        label: &str,
+        timeout: Duration,
+    ) -> Result<Output, String> {
+        let mut child = command
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap_or_else(|e| panic!("spawn {label}: {e}"));
+
+        let stdout_pipe = child.stdout.take();
+        let stderr_pipe = child.stderr.take();
+        let stdout_thread = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut pipe) = stdout_pipe {
+                let _ = pipe.read_to_end(&mut buf);
+            }
+            buf
+        });
+        let stderr_thread = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut pipe) = stderr_pipe {
+                let _ = pipe.read_to_end(&mut buf);
+            }
+            buf
+        });
+
+        let deadline = Instant::now() + timeout;
+        let status = loop {
+            if let Some(status) = child
+                .try_wait()
+                .unwrap_or_else(|e| panic!("wait for {label}: {e}"))
+            {
+                break Some(status);
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        };
+
+        let stdout = stdout_thread.join().unwrap_or_default();
+        let stderr = stderr_thread.join().unwrap_or_default();
+        let Some(status) = status else {
+            return Err(format!(
+                "{label} timed out after {}ms\nstdout:\n{}\nstderr:\n{}",
+                timeout.as_millis(),
+                String::from_utf8_lossy(&stdout),
+                String::from_utf8_lossy(&stderr),
+            ));
+        };
+        Ok(Output {
+            status,
+            stdout,
+            stderr,
+        })
+    }
+
+    pub(crate) fn run_isolated_in_module(module: &str, test: &str) -> bool {
+        if std::env::var_os("HERMES_COVERAGE_GEN_ISOLATED").is_some() {
+            return false;
+        }
+        let path = format!("{module}::{test}");
+        let name = path
+            .split_once("::")
+            .map_or(path.as_str(), |(_, rest)| rest);
+        let mut command = Command::new(std::env::current_exe().expect("test binary")); // nosemgrep: rust.lang.security.current-exe.current-exe
+        command
+            .args([name, "--exact", "--test-threads=1", "--nocapture"])
+            .env("HERMES_COVERAGE_GEN_ISOLATED", "1");
+        let out = run_command_bounded(&mut command, name);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success() && stdout.contains("1 passed"),
+            "isolated test {name} failed:\n{stdout}\n{stderr}"
+        );
+        true
+    }
+
+    #[test]
+    fn try_run_command_bounded_kills_hung_child() {
+        #[cfg(windows)]
+        let mut command = {
+            let mut cmd = Command::new("ping");
+            cmd.args(["-n", "6", "127.0.0.1"]);
+            cmd
+        };
+        #[cfg(not(windows))]
+        let mut command = {
+            let mut cmd = Command::new("sleep");
+            cmd.arg("5");
+            cmd
+        };
+        let err = try_run_command_bounded(&mut command, "hung-child", Duration::from_millis(50))
+            .unwrap_err();
+        assert!(err.contains("hung-child timed out after"), "{err}");
+    }
+}

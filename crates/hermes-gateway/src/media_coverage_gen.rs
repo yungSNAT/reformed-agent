@@ -15,75 +15,8 @@ fn child_test(name: &str, fixture: &Path) -> Command {
     command
 }
 
-const CHILD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
-
-fn run_command_bounded(command: &mut Command, label: &str) -> std::process::Output {
-    use std::io::Read;
-    use std::process::Stdio;
-    use std::time::Instant;
-
-    let mut child = command
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap_or_else(|e| panic!("spawn {label}: {e}"));
-
-    let stdout_pipe = child.stdout.take();
-    let stderr_pipe = child.stderr.take();
-    let stdout_thread = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(mut pipe) = stdout_pipe {
-            let _ = pipe.read_to_end(&mut buf);
-        }
-        buf
-    });
-    let stderr_thread = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(mut pipe) = stderr_pipe {
-            let _ = pipe.read_to_end(&mut buf);
-        }
-        buf
-    });
-
-    let deadline = Instant::now() + CHILD_TIMEOUT;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break None;
-                }
-                std::thread::sleep(Duration::from_millis(25));
-            }
-            Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                panic!("wait for {label}: {e}");
-            }
-        }
-    };
-
-    let stdout = stdout_thread.join().unwrap_or_default();
-    let stderr = stderr_thread.join().unwrap_or_default();
-    let Some(status) = status else {
-        panic!(
-            "{label} timed out after {}s\nstdout:\n{}\nstderr:\n{}",
-            CHILD_TIMEOUT.as_secs(),
-            String::from_utf8_lossy(&stdout),
-            String::from_utf8_lossy(&stderr),
-        );
-    };
-    std::process::Output {
-        status,
-        stdout,
-        stderr,
-    }
-}
-
 fn assert_child_passed(command: &mut Command) {
-    let output = run_command_bounded(command, "child test");
+    let output = crate::test_child::run_command_bounded(command, "child test");
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -768,27 +701,6 @@ fn image_detection_validates_signatures_and_requires_nonempty_unknown_types() {
     assert!(!looks_like_image(b"", "image/x-custom"));
 }
 
-/// Re-runs one test of this module alone in a child test process with the isolation marker set,
-/// because these tests change process-wide state. Returns true in the parent (which then returns)
-/// once the child passed, and false inside the child, which runs the test body.
 fn run_isolated(test: &str) -> bool {
-    if std::env::var_os("HERMES_COVERAGE_GEN_ISOLATED").is_some() {
-        return false;
-    }
-    let path = format!("{}::{test}", module_path!());
-    let name = path
-        .split_once("::")
-        .map_or(path.as_str(), |(_, rest)| rest);
-    let mut command = std::process::Command::new(std::env::current_exe().expect("test binary")); // nosemgrep: rust.lang.security.current-exe.current-exe
-    command
-        .args([name, "--exact", "--test-threads=1", "--nocapture"])
-        .env("HERMES_COVERAGE_GEN_ISOLATED", "1");
-    let out = run_command_bounded(&mut command, name);
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        out.status.success() && stdout.contains("1 passed"),
-        "isolated test {name} failed:\n{stdout}\n{stderr}"
-    );
-    true
+    crate::test_child::run_isolated_in_module(module_path!(), test)
 }
