@@ -265,9 +265,7 @@ pub fn to_slack_mrkdwn(text: &str) -> String {
 
     // Italic: *text* is already correct in Slack, but _text_ also works
     // Links: [text](url) → <url|text>
-    let link_re = regex::Regex::new(r"\[([^\]]+)\]\(([^)]+)\)").unwrap_or_else(|_| {
-        regex::Regex::new(r"$^").unwrap() // never matches
-    });
+    let link_re = regex::Regex::new(r"\[([^\]]+)\]\(([^)]+)\)").expect("valid link regex");
     result = link_re.replace_all(&result, "<$2|$1>").to_string();
 
     // Strikethrough: ~~text~~ → ~text~
@@ -491,5 +489,13 @@ mod tests {
     fn test_has_unclosed_inline_code_ignores_fenced_blocks() {
         assert!(!has_unclosed_inline_code("```rust\nlet x = `ok`;\n```"));
         assert!(has_unclosed_inline_code("prefix `inline"));
+    }
+
+    #[test]
+    fn test_split_unclosed_code_block_and_telegram_double_backticks() {
+        let unclosed = "```rust\nlet a = 1;\nlet b = 2;\nlet c = 3;\nlet d = 4;";
+        let chunks = split_markdown(unclosed, 24);
+        assert!(chunks.len() > 1);
+        assert_eq!(to_telegram_markdown_v2("``hi.``"), "``hi\\.``");
     }
 }

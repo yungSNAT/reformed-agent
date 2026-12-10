@@ -525,15 +525,13 @@ impl VoiceManager {
                 sum_sq += sample * sample;
                 n += 1;
             }
-            if n > 0 {
-                let rms = (sum_sq / n as f64).sqrt();
-                let threshold = std::env::var("HERMES_VAD_RMS_THRESHOLD")
-                    .ok()
-                    .and_then(|v| v.parse::<f64>().ok())
-                    .unwrap_or(0.01)
-                    .clamp(0.001, 0.25);
-                return rms >= threshold;
-            }
+            let rms = (sum_sq / n as f64).sqrt();
+            let threshold = std::env::var("HERMES_VAD_RMS_THRESHOLD")
+                .ok()
+                .and_then(|v| v.parse::<f64>().ok())
+                .unwrap_or(0.01)
+                .clamp(0.001, 0.25);
+            return rms >= threshold;
         }
 
         let avg: f64 = audio_data
@@ -1331,6 +1329,67 @@ mod tests {
             .await
             .unwrap_err();
         assert!(mistral.to_string().contains("MISTRAL_API_KEY"));
+    }
+
+    #[tokio::test]
+    async fn openai_tts_missing_key_and_custom_auth_headers_and_env_restore() {
+        {
+            let _g = EnvGuard::new();
+            let vm = VoiceManager::new(VoiceConfig::default());
+            let err = vm
+                .handle_voice_output("hello", Some(&TtsProvider::OpenAi))
+                .await
+                .unwrap_err();
+            assert!(err.to_string().contains("OPENAI"));
+
+            let server = wiremock::MockServer::start().await;
+            wiremock::Mock::given(wiremock::matchers::method("POST"))
+                .and(wiremock::matchers::header(
+                    "Authorization",
+                    "Bearer stt-tok",
+                ))
+                .respond_with(wiremock::ResponseTemplate::new(200).set_body_string("ok"))
+                .mount(&server)
+                .await;
+            std::env::set_var("HERMES_CUSTOM_STT_AUTH_HEADER", "Bearer stt-tok");
+            let stt_vm = VoiceManager::new(VoiceConfig {
+                stt_provider: SttProvider::Custom(server.uri()),
+                ..Default::default()
+            });
+            let transcript = stt_vm.transcribe(&[1, 2, 3, 4], "wav").await.unwrap();
+            std::env::remove_var("HERMES_CUSTOM_STT_AUTH_HEADER");
+            assert_eq!(transcript, "ok");
+
+            let tts_server = wiremock::MockServer::start().await;
+            wiremock::Mock::given(wiremock::matchers::method("POST"))
+                .and(wiremock::matchers::header(
+                    "Authorization",
+                    "Bearer tts-tok",
+                ))
+                .respond_with(
+                    wiremock::ResponseTemplate::new(200).set_body_bytes(b"audio".as_slice()),
+                )
+                .mount(&tts_server)
+                .await;
+            std::env::set_var("HERMES_CUSTOM_TTS_AUTH_HEADER", "Bearer tts-tok");
+            let audio = vm
+                .handle_voice_output("hello", Some(&TtsProvider::Custom(tts_server.uri())))
+                .await
+                .unwrap();
+            std::env::remove_var("HERMES_CUSTOM_TTS_AUTH_HEADER");
+            assert_eq!(audio, b"audio");
+        }
+
+        const RESTORE_KEY: &str = "HERMES_VOICE_TEST_ENV_RESTORE";
+        {
+            let guard = EnvGuard {
+                original: vec![(RESTORE_KEY, Some("restored".to_string()))],
+                _g: env_lock(),
+            };
+            drop(guard);
+        }
+        assert_eq!(std::env::var(RESTORE_KEY).as_deref(), Ok("restored"));
+        std::env::remove_var(RESTORE_KEY);
     }
 }
 

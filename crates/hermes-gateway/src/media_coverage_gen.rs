@@ -18,11 +18,11 @@ fn child_test(name: &str, fixture: &Path) -> Command {
 fn assert_child_passed(command: &mut Command) {
     let output = command.output().unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         output.status.success() && stdout.contains(CHILD_OK),
-        "child exited with {}\nstdout:\n{stdout}\nstderr:\n{}",
-        output.status,
-        String::from_utf8_lossy(&output.stderr)
+        "child exited with {}\nstdout:\n{stdout}\nstderr:\n{stderr}",
+        output.status
     );
 }
 
@@ -253,10 +253,11 @@ fn new_cache_reports_a_file_in_place_of_the_cache_directory() {
     let cache_path = fixture.path().join("not-a-directory");
     std::fs::write(&cache_path, b"keep me").unwrap();
 
-    let Err(GatewayError::ConnectionFailed(message)) = MediaCache::new(&cache_config(&cache_path))
-    else {
-        panic!("expected a cache directory creation error");
-    };
+    let err = MediaCache::new(&cache_config(&cache_path))
+        .err()
+        .expect("expected a cache directory creation error");
+    assert!(matches!(err, GatewayError::ConnectionFailed(_)));
+    let message = err.to_string();
     assert!(message.contains("Failed to create cache directory"));
     assert!(message.contains("not-a-directory"));
     assert_eq!(std::fs::read(&cache_path).unwrap(), b"keep me");
@@ -647,10 +648,11 @@ fn blank_file_names_are_rejected() {
         return;
     }
 
-    let Err(GatewayError::ConnectionFailed(message)) = sanitize_file_name(" \t\n ") else {
-        panic!("expected a connection error for a blank file name");
-    };
-    assert_eq!(message, "File name must not be empty");
+    let err = sanitize_file_name(" \t\n ").unwrap_err();
+    assert!(matches!(
+        err,
+        GatewayError::ConnectionFailed(ref msg) if msg == "File name must not be empty"
+    ));
 }
 
 #[cfg(unix)]
@@ -715,11 +717,11 @@ fn run_isolated(test: &str) -> bool {
         .env("HERMES_COVERAGE_GEN_ISOLATED", "1")
         .output()
         .expect("run the isolated test");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
-        "isolated test {name} failed:\n{}\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
+        out.status.success() && stdout.contains("1 passed"),
+        "isolated test {name} failed:\n{stdout}\n{stderr}"
     );
     true
 }

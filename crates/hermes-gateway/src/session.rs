@@ -987,9 +987,10 @@ impl SessionManager {
             hermes_tools::approval::clear_session(session_id);
             // Clean up user_sessions index
             let mut user_sessions = self.user_sessions.write().await;
-            if let Some(ids) = user_sessions.get_mut(&entry.session.user_id) {
-                ids.retain(|id| id != session_id);
-            }
+            user_sessions
+                .get_mut(&entry.session.user_id)
+                .into_iter()
+                .for_each(|ids| ids.retain(|id| id != session_id));
         }
     }
 
@@ -1087,9 +1088,10 @@ impl SessionManager {
                 entry.generation.retire();
                 let session = entry.session;
                 hermes_tools::approval::clear_session(&id);
-                if let Some(ids) = user_sessions.get_mut(&session.user_id) {
-                    ids.retain(|existing| existing != &id);
-                }
+                user_sessions
+                    .get_mut(&session.user_id)
+                    .into_iter()
+                    .for_each(|ids| ids.retain(|existing| existing != &id));
                 expired.push((id, session));
             }
         }
@@ -1131,9 +1133,10 @@ impl SessionManager {
                 boundary.wait_for_slot().await?;
                 continue;
             }
-            if let Some(ids) = user_sessions.get_mut(&session.user_id) {
-                ids.retain(|id| id != key);
-            }
+            user_sessions
+                .get_mut(&session.user_id)
+                .into_iter()
+                .for_each(|ids| ids.retain(|id| id != key));
             return Ok(sessions.remove(key).map(|entry| entry.session));
         }
     }
@@ -1160,17 +1163,11 @@ impl SessionManager {
 }
 
 fn is_slack_shared_channel(platform: &str, chat_id: &str) -> bool {
-    if !platform.eq_ignore_ascii_case("slack") {
-        return false;
-    }
-    let id = chat_id.trim();
-    if id.is_empty() {
-        return false;
-    }
-    let Some(first) = id.chars().next() else {
-        return false;
-    };
-    matches!(first, 'C' | 'c' | 'G' | 'g')
+    platform.eq_ignore_ascii_case("slack")
+        && matches!(
+            chat_id.trim().as_bytes().first(),
+            Some(b'C' | b'c' | b'G' | b'g')
+        )
 }
 
 fn normalize_session_title(raw: Option<&str>) -> Option<String> {
@@ -1883,11 +1880,11 @@ mod tests {
             .admit_session("telegram", "policy", "user1", None)
             .await
             .unwrap();
-        let SessionTransition::PolicyReset(previous) = reset.transition else {
-            panic!("admission did not report the policy reset");
-        };
-        assert_eq!(previous.id, created.session.id);
-        assert_eq!(previous.messages.len(), 1);
+        assert!(matches!(
+            reset.transition,
+            SessionTransition::PolicyReset(ref previous)
+                if previous.id == created.session.id && previous.messages.len() == 1
+        ));
         assert_eq!(reset.session.id, created.session.id);
         assert!(reset.session.messages.is_empty());
     }
@@ -2106,5 +2103,124 @@ mod tests {
             SessionTransition::PolicyReset(_)
         ));
         assert_eq!(reset.generation.spent_usd(), 0.0);
+    }
+
+    #[tokio::test]
+    async fn session_edges_and_browser_slot_wait_paths() {
+        use hermes_tools::backends::browser::unavailable_browser_backend;
+        use hermes_tools::session_browsers::{BrowserReleaseQueue, SessionBrowsers};
+
+        let mut ctx = SessionContext::new(&Session::new(
+            "test",
+            "c",
+            "u",
+            SessionType::Dm,
+            SessionResetPolicy::default(),
+        ));
+        ctx.set_metadata("env", "test");
+        assert!(ctx.build_session_context_prompt().contains("- env: test"));
+
+        let manager = SessionManager::new(SessionConfig {
+            reset_policy: SessionResetPolicy::Idle { timeout_minutes: 0 },
+            ..SessionConfig::default()
+        });
+        assert!(
+            !manager
+                .replace_messages_and_title("missing", vec![], None)
+                .await
+        );
+        assert!(!manager
+            .switch_session_for_command("missing", None, vec![], None, None)
+            .await
+            .unwrap());
+        assert!(manager
+            .search_user_sessions("u1", "   ", 5)
+            .await
+            .is_empty());
+        assert!(manager.search_user_sessions("u1", "q", 0).await.is_empty());
+        assert!(!is_slack_shared_channel("slack", "   "));
+
+        let browsers = SessionBrowsers::new(|| unavailable_browser_backend("fixture browser"));
+        let queue = BrowserReleaseQueue::start(browsers.clone());
+        let retirer = queue.retirer();
+
+        let created = manager
+            .admit_session("telegram", "slot-chat", "user1", Some(&retirer))
+            .await
+            .unwrap();
+        let key = manager.compose_session_key("telegram", "slot-chat", "user1");
+        assert!(!manager
+            .switch_session_for_command(&key, None, vec![], None, None)
+            .await
+            .unwrap());
+        assert!(manager
+            .expire_idle_session_with_browser("missing", &created.generation, &retirer)
+            .await
+            .unwrap()
+            .is_none());
+        let wrong_gen = SessionGeneration::default();
+        assert!(manager
+            .expire_idle_session_with_browser(&key, &wrong_gen, &retirer)
+            .await
+            .unwrap()
+            .is_none());
+
+        let touch_backend = |session_key: &str| {
+            let tool = retirer.lease(session_key).tool_overrides()["browser_snapshot"].clone();
+            async move {
+                let _ = tool.execute(serde_json::json!({})).await;
+            }
+        };
+
+        // 1) admit_session PolicyReset waits for a browser slot
+        touch_backend(&key).await;
+        let mut held = Vec::new();
+        while let Ok(Some(slot)) = retirer.try_reserve() {
+            held.push(slot);
+        }
+        let (reset, ()) = tokio::join!(
+            manager.admit_session("telegram", "slot-chat", "user1", Some(&retirer)),
+            async {
+                tokio::task::yield_now().await;
+                drop(held.pop());
+            }
+        );
+        let reset = reset.unwrap();
+        assert!(matches!(
+            reset.transition,
+            SessionTransition::PolicyReset(_)
+        ));
+
+        // 2) expire_idle_session_with_browser waits for a browser slot
+        touch_backend(&key).await;
+        while let Ok(Some(slot)) = retirer.try_reserve() {
+            held.push(slot);
+        }
+        let (expired, ()) = tokio::join!(
+            manager.expire_idle_session_with_browser(&key, &reset.generation, &retirer),
+            async {
+                tokio::task::yield_now().await;
+                drop(held.pop());
+            }
+        );
+        assert!(expired.unwrap().is_some());
+
+        // 3) reset_session_for_command (brand-new session) waits for a browser slot
+        let new_key = manager.compose_session_key("telegram", "brand-new", "user1");
+        touch_backend(&new_key).await;
+        while let Ok(Some(slot)) = retirer.try_reserve() {
+            held.push(slot);
+        }
+        let (reset_cmd, ()) = tokio::join!(
+            manager.reset_session_for_command("telegram", "brand-new", "user1", Some(&retirer)),
+            async {
+                tokio::task::yield_now().await;
+                drop(held.pop());
+            }
+        );
+        let (old, _new) = reset_cmd.unwrap();
+        assert!(old.is_none());
+        drop(held);
+        browsers.close_all().await;
     }
 }
