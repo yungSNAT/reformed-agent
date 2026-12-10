@@ -343,16 +343,14 @@ impl ModelsDevClient {
         // Phase 1: substring matches.
         for (prov, mid, entry) in &candidates {
             if mid.to_lowercase().contains(&query_lower) {
-                let key = (prov.clone(), mid.clone());
-                if seen.insert(key) {
-                    results.push(SearchHit {
-                        provider: prov.clone(),
-                        model_id: mid.clone(),
-                        entry: entry.clone(),
-                    });
-                    if results.len() >= limit {
-                        return results;
-                    }
+                seen.insert((prov.clone(), mid.clone()));
+                results.push(SearchHit {
+                    provider: prov.clone(),
+                    model_id: mid.clone(),
+                    entry: entry.clone(),
+                });
+                if results.len() >= limit {
+                    return results;
                 }
             }
         }
@@ -371,16 +369,13 @@ impl ModelsDevClient {
         scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
 
         for (_, (prov, mid, entry)) in scored {
-            let key = (prov.clone(), mid.clone());
-            if seen.insert(key) {
-                results.push(SearchHit {
-                    provider: prov.clone(),
-                    model_id: mid.clone(),
-                    entry: entry.clone(),
-                });
-                if results.len() >= limit {
-                    break;
-                }
+            results.push(SearchHit {
+                provider: prov.clone(),
+                model_id: mid.clone(),
+                entry: entry.clone(),
+            });
+            if results.len() >= limit {
+                break;
             }
         }
 
@@ -770,6 +765,11 @@ mod tests {
         assert!(client
             .search("claude-sonet-4-5", Some("anthropic"), 0)
             .is_empty());
+        let under_limit = client.search("claude-sonet-4-5", Some("anthropic"), 5);
+        assert!(!under_limit.is_empty());
+        assert!(client.search("claude", Some("groq"), 5).is_empty());
+        let default_client = ModelsDevClient::default();
+        assert_eq!(default_client.base_url, MODELS_DEV_URL);
     }
 
     #[tokio::test]

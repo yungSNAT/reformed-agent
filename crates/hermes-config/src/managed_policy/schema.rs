@@ -65,6 +65,8 @@ pub struct ManagedPolicyLimits {
     pub allow_remote_access: Option<bool>,
     #[serde(default)]
     pub telemetry: Option<bool>,
+    #[serde(default)]
+    pub require_zero_data_retention: Option<bool>,
 }
 
 /// Validated machine-level managed policy document.

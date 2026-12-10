@@ -27,6 +27,10 @@ ed25519-dalek = "3"
 regex = { workspace = true }
 directories = { workspace = true }
 md5 = "0.7"
+url = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

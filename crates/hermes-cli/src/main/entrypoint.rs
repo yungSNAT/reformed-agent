@@ -34,6 +34,7 @@ async fn run_main() {
             | CliCommand::ImportAgent(_)
             | CliCommand::SloRollback(_)
             | CliCommand::SessionEval(_)
+            | CliCommand::Policy(_)
     );
     if (cli.oneshot.is_none() || runs_before_oneshot)
         && !matches!(
@@ -52,6 +53,31 @@ async fn run_main() {
              without the saved history. Run `reformed resume <id>` in a terminal instead."
         );
         std::process::exit(1);
+    }
+    if cli.oneshot.is_some() && matches!(effective_command, CliCommand::Policy(_)) {
+        eprintln!("Error: `policy` cannot be combined with -z/--oneshot.");
+        std::process::exit(1);
+    }
+    if let CliCommand::Policy(PolicyArgs {
+        action,
+        file,
+        mode,
+        json,
+    }) = &effective_command
+    {
+        if let Err(error) =
+            hermes_cli::policy_cli::handle_cli_policy(hermes_cli::policy_cli::PolicyCliOptions {
+                action: action.clone(),
+                file: file.clone(),
+                mode: mode.clone(),
+                provider: cli.provider.clone(),
+                json: *json,
+            })
+        {
+            eprintln!("Error: {error}");
+            std::process::exit(1);
+        }
+        return;
     }
     if let CliCommand::Audit(AuditArgs {
         command:
@@ -873,7 +899,10 @@ async fn run_main() {
         CliCommand::ImportHermesSessions(_) => unreachable!("offline import already handled"),
         CliCommand::Migrate(_) => unreachable!("migration already handled"),
         CliCommand::ImportAgent(_) => unreachable!("agent import already handled"),
-        CliCommand::SloRollback(_) | CliCommand::SessionEval(_) | CliCommand::Audit(_) => {
+        CliCommand::SloRollback(_)
+        | CliCommand::SessionEval(_)
+        | CliCommand::Audit(_)
+        | CliCommand::Policy(_) => {
             unreachable!("headless report command already handled")
         }
         CliCommand::Version => hermes_cli::commands::handle_cli_version(),
