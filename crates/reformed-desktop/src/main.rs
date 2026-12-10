@@ -4,6 +4,7 @@ use std::process::ExitCode;
 
 use clap::Parser;
 use reformed_desktop::app::{self, DesktopApp};
+use reformed_desktop::engine::LocalSocketProvider;
 use reformed_desktop::{fonts, instance, ui};
 
 #[derive(Parser)]
@@ -12,6 +13,10 @@ struct Cli {
     /// Draw one frame, report the graphics back end on stderr, then exit.
     #[arg(long, hide = true)]
     exit_after_first_frame: bool,
+    /// Attach to an already-running persistent local gateway for this home instead of
+    /// spawning an owned child gateway. Closing the window leaves the shared gateway running.
+    #[arg(long)]
+    attach_gateway: bool,
 }
 
 fn main() -> ExitCode {
@@ -41,12 +46,19 @@ fn main() -> ExitCode {
         ui::TITLE,
         app::native_options(),
         Box::new(move |creation| {
-            Ok(Box::new(DesktopApp::build(
-                &creation.egui_ctx,
-                fonts,
-                &home,
-                cli.exit_after_first_frame,
-            )))
+            let app = if cli.attach_gateway {
+                let provider = std::sync::Arc::new(LocalSocketProvider::new(home.clone()));
+                DesktopApp::build_attached(
+                    &creation.egui_ctx,
+                    fonts,
+                    &home,
+                    provider,
+                    cli.exit_after_first_frame,
+                )
+            } else {
+                DesktopApp::build(&creation.egui_ctx, fonts, &home, cli.exit_after_first_frame)
+            };
+            Ok(Box::new(app))
         }),
     );
     match result {

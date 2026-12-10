@@ -111,6 +111,25 @@ impl DesktopApp {
         app.with_onboarding(crate::onboarding::detect_initial_onboarding(home))
     }
 
+    /// Builds the desktop app attached to an existing shared persistent gateway without
+    /// spawning or taking process ownership of it.
+    pub fn build_attached(
+        ctx: &egui::Context,
+        fonts: Option<egui::FontDefinitions>,
+        home: &Path,
+        provider: Arc<dyn crate::engine::SharedProvider>,
+        exit_after_first_frame: bool,
+    ) -> Self {
+        let app = Self::new(ui::setup(ctx, fonts), exit_after_first_frame);
+        if exit_after_first_frame {
+            return app;
+        }
+        let wake_ctx = ctx.clone();
+        let wake = Arc::new(move || wake_ctx.request_repaint());
+        app.with_bridge(bridge::Bridge::attach_shared(provider, wake))
+            .with_onboarding(crate::onboarding::detect_initial_onboarding(home))
+    }
+
     /// Builds the desktop app from an optional resolved engine config.
     pub fn build_from(
         ctx: &egui::Context,
