@@ -38,6 +38,7 @@ use crate::code_index::CodeIndex;
 use crate::credential_pool::CredentialPool;
 use crate::interrupt::InterruptController;
 
+pub mod continuation;
 mod recovery;
 
 /// Boxed `Send` future type alias used to short-circuit async-recursion
