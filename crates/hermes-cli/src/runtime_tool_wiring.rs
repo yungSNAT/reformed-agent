@@ -387,6 +387,7 @@ mod tests {
     use hermes_cron::{CronRunner, FileJobPersistence, MinimalCronLlm};
     use hermes_gateway::{gateway::GatewayConfig, DmManager, SessionManager};
     use tempfile::TempDir;
+    use tracing::instrument::WithSubscriber;
 
     type SentRecord = (String, String, Option<String>, bool);
 
@@ -755,9 +756,7 @@ mod tests {
         let requests: StubRequests = Arc::default();
         let seen = Arc::clone(&requests);
         tokio::spawn(async move {
-            let Ok((stream, _)) = listener.accept().await else {
-                return;
-            };
+            let (stream, _) = listener.accept().await.expect("accept stub");
             let seen = Arc::clone(&seen);
             let mut stream = BufReader::new(stream);
             let mut request_line = String::new();
@@ -1167,14 +1166,17 @@ mod tests {
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let _hold = tokio::spawn(async move {
-            let _accepted = listener.accept().await;
-            tokio::time::sleep(Duration::from_secs(5)).await;
-        });
         let registry = Arc::new(ToolRegistry::new());
         let mut manager = McpManager::new(registry);
         let cfg = McpServerConfig::http(format!("http://{addr}/mcp"));
-        connect_mcp_with_timeout(&mut manager, vec![("slow".into(), cfg)], Duration::ZERO).await;
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(std::io::sink)
+            .finish();
+        connect_mcp_with_timeout(&mut manager, vec![("slow".into(), cfg)], Duration::ZERO)
+            .with_subscriber(subscriber)
+            .await;
+        drop(listener);
 
         let adapter = RecordingAdapter::new("slack");
         adapter.start().await.unwrap();

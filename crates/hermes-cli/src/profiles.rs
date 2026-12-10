@@ -80,10 +80,7 @@ mod tests {
         std::fs::create_dir_all(&nested).unwrap();
         std::env::set_var("HERMES_HOME", &nested);
         let resolved = profile_home("default");
-        match prev {
-            Some(v) => std::env::set_var("HERMES_HOME", v),
-            None => std::env::remove_var("HERMES_HOME"),
-        }
+        crate::test_env_lock::restore_var("HERMES_HOME", prev);
         assert_eq!(resolved.unwrap(), root.path());
     }
 }

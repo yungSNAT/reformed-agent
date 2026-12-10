@@ -1062,17 +1062,16 @@ mod tests {
         let unreadable = std::fs::read_dir(&source).is_err();
         let result = migrate_into(&source, &home);
         std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o755)).unwrap();
-        if unreadable {
-            let report = items(&result);
-            assert!(
-                result.errors.iter().any(|item| item.kind == "source"
+        let report = items(&result);
+        assert!(
+            !unreadable
+                || result.errors.iter().any(|item| item.kind == "source"
                     && item
                         .reason
                         .as_deref()
                         .is_some_and(|r| r.contains("could not open it"))),
-                "{report}"
-            );
-        }
+            "{report}"
+        );
     }
 
     #[test]

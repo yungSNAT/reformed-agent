@@ -690,15 +690,10 @@ mod tests {
         assert!(!timed_out.success);
         assert!(timed_out.error.unwrap().contains("timed out"));
 
-        match prev_no_browser {
-            Some(v) => std::env::set_var("HERMES_NO_BROWSER", v),
-            None => std::env::remove_var("HERMES_NO_BROWSER"),
-        }
+        crate::test_env_lock::restore_var("HERMES_NO_BROWSER", prev_no_browser);
 
         let (_tx_hold, rx) = oneshot::channel::<LoginResult>();
-        let handle = tokio::spawn(async {
-            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
-        });
+        let handle = tokio::spawn(std::future::pending());
         let waited = wait_for_login_result(rx, handle, std::time::Duration::ZERO).await;
         assert_eq!(waited.error.as_deref(), Some("Authorization timed out"));
 

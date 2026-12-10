@@ -685,10 +685,7 @@ mod extra_coverage_tests {
     impl Drop for EnvRestore {
         fn drop(&mut self) {
             for (k, v) in self.0.drain(..) {
-                match v {
-                    Some(val) => std::env::set_var(k, val),
-                    None => std::env::remove_var(k),
-                }
+                crate::test_env_lock::restore_var(k, v);
             }
         }
     }

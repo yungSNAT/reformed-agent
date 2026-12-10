@@ -2,9 +2,10 @@ use std::collections::HashSet;
 use std::io::Write;
 use std::path::PathBuf;
 
-use hermes_agent::bedrock::{curated_bedrock_models_for_region, resolve_bedrock_region};
-#[cfg(not(test))]
-use hermes_agent::bedrock::{discover_bedrock_model_ids, has_aws_credentials};
+use hermes_agent::bedrock::{
+    curated_bedrock_models_for_region, discover_bedrock_model_ids, has_aws_credentials,
+    resolve_bedrock_region,
+};
 use hermes_config::{GatewayConfig, LlmProviderConfig, StaleAuxiliaryAssignment};
 use hermes_core::AgentError;
 use hermes_intelligence::models_dev::{default_client, ModelsDevClient};
@@ -434,7 +435,6 @@ pub async fn provider_model_ids_with_client(
         let region = resolve_bedrock_region();
         let mut seen: HashSet<String> = HashSet::new();
         let mut merged: Vec<String> = Vec::new();
-        #[cfg(not(test))]
         if has_aws_credentials() {
             push_unique_models(
                 &mut seen,
@@ -991,6 +991,38 @@ mod tests {
         let out = provider_model_ids_with_client("aws-bedrock", &client).await;
         assert!(out.iter().any(|model| model.starts_with("eu.anthropic.")));
         assert!(out.iter().any(|model| model.contains("amazon.nova")));
+
+        let tmp_creds = tempfile::tempdir().expect("tempdir");
+        let _env_creds = ScopedCatalogEnv::new(tmp_creds.path());
+        let saved_aws: Vec<_> = [
+            "AWS_BEARER_TOKEN_BEDROCK",
+            "AWS_ACCESS_KEY_ID",
+            "AWS_SECRET_ACCESS_KEY",
+            "AWS_SHARED_CREDENTIALS_FILE",
+            "AWS_WEB_IDENTITY_TOKEN_FILE",
+        ]
+        .into_iter()
+        .map(|k| (k, std::env::var_os(k)))
+        .collect();
+        for key in [
+            "AWS_BEARER_TOKEN_BEDROCK",
+            "AWS_ACCESS_KEY_ID",
+            "AWS_SECRET_ACCESS_KEY",
+        ] {
+            std::env::remove_var(key);
+        }
+        std::env::set_var(
+            "AWS_SHARED_CREDENTIALS_FILE",
+            tmp_creds.path().join("missing-credentials"),
+        );
+        std::env::set_var("AWS_WEB_IDENTITY_TOKEN_FILE", "1");
+        let out_with_creds = provider_model_ids_with_client("bedrock", &client).await;
+        for (k, v) in saved_aws {
+            test_env_lock::restore_var(k, v);
+        }
+        assert!(out_with_creds
+            .iter()
+            .any(|model| model.starts_with("eu.anthropic.")));
         std::env::remove_var("AWS_REGION");
     }
 
@@ -1537,10 +1569,7 @@ mod tests {
             resolve_configured_api_key(&blank_cfg),
             Some("fallback-key".to_string())
         );
-        match prev_blank {
-            Some(v) => std::env::set_var("TEST_EMPTY_API_KEY_ENV", v),
-            None => std::env::remove_var("TEST_EMPTY_API_KEY_ENV"),
-        }
+        test_env_lock::restore_var("TEST_EMPTY_API_KEY_ENV", prev_blank);
 
         let server = MockServer::start().await;
         Mock::given(method("GET"))

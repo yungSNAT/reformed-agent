@@ -639,10 +639,7 @@ mod checkpoint_http_tests {
             ("CONTEXTLATTICE_API_KEY", prev_key),
             ("CONTEXTLATTICE_TIMEOUT_SECS", prev_timeout),
         ] {
-            match v {
-                Some(val) => std::env::set_var(k, val),
-                None => std::env::remove_var(k),
-            }
+            crate::test_env_lock::restore_var(k, v);
         }
 
         assert!(ok_res.attempted && ok_res.succeeded, "{ok_res:?}");

@@ -129,10 +129,11 @@ pub fn curses_select(title: &str, items: &[String], initial_index: usize) -> Sel
     }
 
     let clamped_initial = initial_index.min(items.len().saturating_sub(1));
-    if atty_is_tty() {
-        if let Ok(result) = curses_select_inner(title, items, clamped_initial, true) {
-            return result;
-        }
+    if let Some(result) = atty_is_tty()
+        .then(|| curses_select_inner(title, items, clamped_initial, true).ok())
+        .flatten()
+    {
+        return result;
     }
     numbered_select_fallback(title, items, clamped_initial)
 }
@@ -149,11 +150,14 @@ pub fn curses_select_embedded(title: &str, items: &[String], initial_index: usiz
         };
     }
     let clamped_initial = initial_index.min(items.len().saturating_sub(1));
-    if atty_is_tty() {
-        let _guard = EmbeddedPickerGuard::enter();
-        if let Ok(result) = curses_select_inner(title, items, clamped_initial, false) {
-            return result;
-        }
+    if let Some(result) = atty_is_tty()
+        .then(|| {
+            let _guard = EmbeddedPickerGuard::enter();
+            curses_select_inner(title, items, clamped_initial, false).ok()
+        })
+        .flatten()
+    {
+        return result;
     }
     numbered_select_fallback(title, items, clamped_initial)
 }
