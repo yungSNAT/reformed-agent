@@ -483,18 +483,20 @@ async fn billing_help_cron_error_and_injected_oauth_hooks() {
     // Copilot login hook
     run_auth_with_hooks(
         cli_in(dir).unwrap(),
-        opt("login"),
-        opt("copilot"),
-        None,
-        None,
-        None,
-        None,
-        false,
-        std::future::pending(),
-        async { Ok("gho_fixture_copilot".to_string()) },
-        std::future::pending(),
-        std::future::pending(),
-        fixture_qqbot_qr,
+        AuthRunContext {
+            action: opt("login"),
+            provider: opt("copilot"),
+            target: None,
+            auth_type: None,
+            label: None,
+            api_key: None,
+            qr: false,
+            gemini_login: std::future::pending(),
+            copilot_login: async { Ok("gho_fixture_copilot".to_string()) },
+            codex_device_login: std::future::pending(),
+            openai_device_login: std::future::pending(),
+            qqbot_qr_login: fixture_qqbot_qr,
+        },
     )
     .await
     .unwrap();
@@ -502,18 +504,20 @@ async fn billing_help_cron_error_and_injected_oauth_hooks() {
     // QQBot QR login hook with non-empty user_openid
     run_auth_with_hooks(
         cli_in(dir).unwrap(),
-        opt("login"),
-        opt("qqbot"),
-        None,
-        None,
-        None,
-        None,
-        true,
-        std::future::pending(),
-        std::future::pending(),
-        std::future::pending(),
-        std::future::pending(),
-        fixture_qqbot_qr,
+        AuthRunContext {
+            action: opt("login"),
+            provider: opt("qqbot"),
+            target: None,
+            auth_type: None,
+            label: None,
+            api_key: None,
+            qr: true,
+            gemini_login: std::future::pending(),
+            copilot_login: std::future::pending(),
+            codex_device_login: std::future::pending(),
+            openai_device_login: std::future::pending(),
+            qqbot_qr_login: fixture_qqbot_qr,
+        },
     )
     .await
     .unwrap();
@@ -534,18 +538,20 @@ async fn openai_and_codex_device_code_add_hooks() {
     for provider in ["openai-codex", "openai"] {
         run_auth_with_hooks(
             cli_in(&home).unwrap(),
-            opt("add"),
-            opt(provider),
-            None,
-            opt("oauth"),
-            opt("fixture"),
-            None,
-            false,
-            std::future::pending(),
-            std::future::pending(),
-            async { Ok(fixture_codex_state()) },
-            async { Ok(fixture_codex_state()) },
-            fixture_qqbot_qr,
+            AuthRunContext {
+                action: opt("add"),
+                provider: opt(provider),
+                target: None,
+                auth_type: opt("oauth"),
+                label: opt("fixture"),
+                api_key: None,
+                qr: false,
+                gemini_login: std::future::pending(),
+                copilot_login: std::future::pending(),
+                codex_device_login: async { Ok(fixture_codex_state()) },
+                openai_device_login: async { Ok(fixture_codex_state()) },
+                qqbot_qr_login: fixture_qqbot_qr,
+            },
         )
         .await
         .unwrap();

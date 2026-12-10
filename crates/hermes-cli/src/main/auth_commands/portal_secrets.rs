@@ -105,6 +105,54 @@ async fn run_auth_with_gemini_login(
 ) -> Result<(), AgentError> {
     run_auth_with_hooks(
         cli,
+        AuthRunContext {
+            action,
+            provider,
+            target,
+            auth_type,
+            label,
+            api_key,
+            qr,
+            gemini_login,
+            copilot_login: hermes_cli::copilot_auth::start_copilot_device_flow(),
+            codex_device_login: login_openai_codex_device_code(CodexDeviceCodeOptions::default()),
+            openai_device_login: login_openai_device_code(CodexDeviceCodeOptions::default()),
+            qqbot_qr_login: |host: String, create_path: String, poll_path: String| async move {
+                qqbot_qr_login_flow(&host, &create_path, &poll_path, 600).await
+            },
+        },
+    )
+    .await
+}
+
+struct AuthRunContext<G, C, D, O, F> {
+    action: Option<String>,
+    provider: Option<String>,
+    target: Option<String>,
+    auth_type: Option<String>,
+    label: Option<String>,
+    api_key: Option<String>,
+    qr: bool,
+    gemini_login: G,
+    copilot_login: C,
+    codex_device_login: D,
+    openai_device_login: O,
+    qqbot_qr_login: F,
+}
+
+async fn run_auth_with_hooks<G, C, D, O, F, Q>(
+    cli: Cli,
+    ctx: AuthRunContext<G, C, D, O, F>,
+) -> Result<(), AgentError>
+where
+    G: std::future::Future<Output = Result<hermes_cli::auth::GeminiRuntimeCredentials, AgentError>>,
+    C: std::future::Future<Output = Result<String, AgentError>>,
+    D: std::future::Future<Output = Result<hermes_cli::auth::CodexAuthState, AgentError>>,
+    O: std::future::Future<Output = Result<hermes_cli::auth::CodexAuthState, AgentError>>,
+    F: FnOnce(String, String, String) -> Q,
+    Q: std::future::Future<Output = Result<(String, String, String), AgentError>>,
+{
+    let AuthRunContext {
         action,
         provider,
         target,
@@ -113,41 +161,11 @@ async fn run_auth_with_gemini_login(
         api_key,
         qr,
         gemini_login,
-        hermes_cli::copilot_auth::start_copilot_device_flow(),
-        login_openai_codex_device_code(CodexDeviceCodeOptions::default()),
-        login_openai_device_code(CodexDeviceCodeOptions::default()),
-        |host, create_path, poll_path| async move {
-            qqbot_qr_login_flow(&host, &create_path, &poll_path, 600).await
-        },
-    )
-    .await
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn run_auth_with_hooks<Q>(
-    cli: Cli,
-    action: Option<String>,
-    provider: Option<String>,
-    target: Option<String>,
-    auth_type: Option<String>,
-    label: Option<String>,
-    api_key: Option<String>,
-    qr: bool,
-    gemini_login: impl std::future::Future<
-        Output = Result<hermes_cli::auth::GeminiRuntimeCredentials, AgentError>,
-    >,
-    copilot_login: impl std::future::Future<Output = Result<String, AgentError>>,
-    codex_device_login: impl std::future::Future<
-        Output = Result<hermes_cli::auth::CodexAuthState, AgentError>,
-    >,
-    openai_device_login: impl std::future::Future<
-        Output = Result<hermes_cli::auth::CodexAuthState, AgentError>,
-    >,
-    qqbot_qr_login: impl FnOnce(String, String, String) -> Q,
-) -> Result<(), AgentError>
-where
-    Q: std::future::Future<Output = Result<(String, String, String), AgentError>>,
-{
+        copilot_login,
+        codex_device_login,
+        openai_device_login,
+        qqbot_qr_login,
+    } = ctx;
     let provider = resolve_auth_provider(provider);
     let auth_store_path = secret_vault_path_for_cli(&cli);
     let token_store = FileTokenStore::new(&auth_store_path).await?;
