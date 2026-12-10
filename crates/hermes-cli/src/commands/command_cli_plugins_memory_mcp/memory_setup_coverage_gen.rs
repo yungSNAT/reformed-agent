@@ -424,7 +424,10 @@ fn mem0_reachability_probe_reports_ok_and_server_errors() {
         probe_mem0_self_hosted_reachability(&format!("http://{}", err_fixture.addr), "test-key");
     assert!(err_fixture.finish());
     let err_msg = err_result.expect_err("HTTP 500 should fail reachability probe");
-    assert!(err_msg.contains("500"), "{err_msg}");
+    assert!(
+        err_msg.contains("returned 500 Internal Server Error"),
+        "{err_msg}"
+    );
 
     let idle = BoundedHttpFixture::spawn("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
     std::thread::sleep(Duration::from_millis(25));
