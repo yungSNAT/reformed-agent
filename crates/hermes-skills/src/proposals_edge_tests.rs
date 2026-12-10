@@ -242,3 +242,13 @@ fn windows_rejects_junction_skill_directory() {
         .expect("case-insensitive stage");
     assert!(prop.original_sha256.is_some());
 }
+
+#[test]
+fn list_pending_skips_subdirectories_in_staging_root() {
+    let base = tempfile::tempdir().unwrap();
+    let skills = base.path().join("skills");
+    let staging = base.path().join("staging");
+    let store = SkillProposalStore::new(skills, staging.clone()).unwrap();
+    fs::create_dir_all(staging.join("nested.json")).unwrap();
+    assert!(store.list_pending().unwrap().is_empty());
+}

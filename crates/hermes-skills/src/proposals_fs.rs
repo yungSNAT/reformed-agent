@@ -330,5 +330,13 @@ mod ancestor_sync_tests {
             ensure_dir_durable(Some(&alias.join("via-sym"))).unwrap();
             assert!(real_a.join("via-sym").is_dir());
         }
+
+        // Edge cases: root path (no parent), single relative segment (empty parent), immediate
+        // boundary stop, and empty path passed to ensure_dir_durable.
+        sync_ancestor_chain_with(Path::new("/"), |_, _| Ok(true), |_| Ok(())).unwrap();
+        sync_ancestor_chain_with(Path::new("leaf"), |_, _| Ok(true), |_| Ok(())).unwrap();
+        sync_ancestor_chain_with(&abs, |_, _| Ok(false), |_| Ok(())).unwrap();
+        sync_ancestor_chain_with(Path::new("a/b"), |_, _| Ok(true), |_| Ok(())).unwrap();
+        ensure_dir_durable(Some(Path::new(""))).unwrap();
     }
 }

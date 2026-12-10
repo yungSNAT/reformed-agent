@@ -665,7 +665,7 @@ jobs:
         shell: pwsh
         run: |
           cargo llvm-cov --locked --no-fail-fast --no-report `
-            -p hermes-config -p hermes-core -p hermes-environments -p hermes-mcp -p hermes-parity-tools -p hermes-py `
+            -p hermes-config -p hermes-core -p hermes-environments -p hermes-mcp -p hermes-parity-tools -p hermes-py -p hermes-skills `
             -p reformed-desktop
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $profdata = Get-ChildItem (Join-Path (rustc --print sysroot) "lib\rustlib") -Recurse -Filter "llvm-profdata.exe" -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
@@ -684,7 +684,7 @@ jobs:
             }
           }
           cargo llvm-cov report --remap-path-prefix --lcov --output-path coverage-rust-windows.lcov `
-            -p hermes-config -p hermes-core -p hermes-environments -p hermes-mcp -p hermes-parity-tools -p hermes-py `
+            -p hermes-config -p hermes-core -p hermes-environments -p hermes-mcp -p hermes-parity-tools -p hermes-py -p hermes-skills `
             -p reformed-desktop
           exit $LASTEXITCODE
       - name: Native documentation tests
