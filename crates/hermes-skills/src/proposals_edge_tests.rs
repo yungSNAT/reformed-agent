@@ -135,6 +135,16 @@ fn rejects_categorised_skills_and_covers_integrity_and_list_edges() {
         store.list_pending(),
         Err(ProposalError::BudgetExceeded(_))
     ));
+    fs::remove_file(staging.join("p-int.json")).unwrap();
+
+    // JSON-escaped control bytes expanding past MAX_STAGED_PROPOSAL_RECORD_BYTES hit staged budget guard.
+    let expandable = "\x01".repeat(MAX_SINGLE_SKILL_FILE_BYTES);
+    fs::create_dir_all(skills.join("exp-skill")).unwrap();
+    fs::write(skills.join("exp-skill").join("SKILL.md"), &expandable).unwrap();
+    assert!(matches!(
+        store.stage_proposal("p-exp", "exp-skill", &expandable),
+        Err(ProposalError::BudgetExceeded(_))
+    ));
 }
 
 #[cfg(unix)]
@@ -212,4 +222,12 @@ fn windows_rejects_junction_skill_directory() {
         store.stage_proposal("p-junc", "linked-skill", VALID_SKILL_V2),
         Err(ProposalError::UnsafeFile(_))
     ));
+
+    // Case-insensitive lookup matches normal Windows filesystem semantics and validate_id.
+    fs::create_dir_all(skills.join("MixedSkill")).unwrap();
+    fs::write(skills.join("MixedSkill").join("SKILL.md"), VALID_SKILL_V1).unwrap();
+    let prop = store
+        .stage_proposal("p-ci", "mixedskill", VALID_SKILL_V2)
+        .expect("case-insensitive stage");
+    assert!(prop.original_sha256.is_some());
 }

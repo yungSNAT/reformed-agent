@@ -43,6 +43,12 @@ pub(crate) struct SkillMutationLock {
     _file: File,
 }
 
+impl Drop for SkillMutationLock {
+    fn drop(&mut self) {
+        let _ = self._file.unlock();
+    }
+}
+
 impl SkillMutationLock {
     pub(super) fn from_locked_file(file: File) -> Self {
         Self { _file: file }

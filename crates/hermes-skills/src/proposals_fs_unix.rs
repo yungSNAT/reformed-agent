@@ -377,5 +377,32 @@ mod unix_error_path_tests {
             write_atomic_replace_contained(&root, None, "dest-dir", b"hi"),
             Err(ProposalError::UnsafeFile(_))
         ));
+
+        // FIFO at lock path rejected as non-regular file.
+        let fifo_lock = locks.join("fifolock.lock");
+        let c_fifo = CString::new(fifo_lock.as_os_str().as_bytes()).unwrap();
+        // SAFETY: valid NUL-terminated path in tempdir.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        assert_eq!(unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) }, 0);
+        assert!(matches!(
+            acquire_skill_mutation_lock(&root, "fifolock"),
+            Err(ProposalError::UnsafeFile(_))
+        ));
+
+        // Read-only directory exercises mkdirat / write_temp_in_dir I/O errors.
+        use std::os::unix::fs::PermissionsExt;
+        let ro_dir = base.path().join("ro");
+        fs::create_dir(&ro_dir).unwrap();
+        fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o500)).unwrap();
+        let ro_fd = open_dir_nofollow(&ro_dir).unwrap();
+        assert!(matches!(
+            openat_dir_nofollow(&ro_fd, "child", true),
+            Err(ProposalError::Io(_))
+        ));
+        assert!(matches!(
+            write_temp_in_dir(&ro_fd, b"x"),
+            Err(ProposalError::Io(_))
+        ));
+        fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o700)).unwrap();
     }
 }
