@@ -348,6 +348,17 @@ async fn expand_folder_reference(
 /// key can name a FIFO, and git then waits for a writer that never comes.
 const GIT_REFERENCE_TIMEOUT: Duration = Duration::from_secs(30);
 
+fn handle_git_join_result(
+    raw: &str,
+    run: Result<Result<std::process::Output, &'static str>, tokio::task::JoinError>,
+) -> Result<std::process::Output, String> {
+    match run {
+        Ok(Ok(output)) => Ok(output),
+        Ok(Err(msg)) => Err(format!("{raw}: {msg}")),
+        Err(e) => Err(format!("{raw}: git command failed ({e})")),
+    }
+}
+
 /// Runs `git <subcommand> <args>` in `cwd` as the workspace snapshot does, so
 /// the repository's own configuration cannot make it run a program: the
 /// repository may be a clone of anyone's.
@@ -369,9 +380,9 @@ async fn expand_git_reference(
         output_within_timeout(&mut git, GIT_REFERENCE_TIMEOUT).ok_or("git timed out")
     })
     .await;
-    let output = match run.expect("git blocking task") {
+    let output = match handle_git_join_result(&reference.raw, run) {
         Ok(output) => output,
-        Err(msg) => return (Some(format!("{}: {msg}", reference.raw)), None),
+        Err(warning) => return (Some(warning), None),
     };
     if !output.status.success() {
         return (
@@ -997,6 +1008,14 @@ mod tests {
         let (warn, block) = expand_url_reference(&url_ref).await;
         assert!(block.is_none());
         assert!(warn.unwrap().contains("failed to read URL body"));
+
+        let join_err =
+            tokio::task::spawn_blocking(|| -> Result<std::process::Output, &'static str> {
+                panic!("simulated git task panic");
+            })
+            .await;
+        let err = handle_git_join_result("@diff", join_err).unwrap_err();
+        assert!(err.starts_with("@diff: git command failed ("), "{err}");
 
         assert_eq!(
             expand_user_path_with_home("~/docs", None),

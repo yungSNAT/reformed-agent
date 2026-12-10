@@ -795,6 +795,7 @@ mod tests {
         "KOBOLDCPP_API_KEY",
         "TEXT_GENERATION_WEBUI_API_KEY",
         "TABBYAPI_API_KEY",
+        "OLLAMA_API_KEY",
     ];
 
     /// Save current env, then clear; restored when the guard drops.

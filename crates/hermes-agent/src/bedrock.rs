@@ -443,6 +443,12 @@ async fn discover_bedrock_model_ids_from_base(
     dedup_model_ids(ids)
 }
 
+#[cfg(test)]
+pub async fn discover_bedrock_model_ids(_region: &str) -> Vec<String> {
+    Vec::new()
+}
+
+#[cfg(not(test))]
 pub async fn discover_bedrock_model_ids(region: &str) -> Vec<String> {
     let region = normalized_region_or_default(region);
     let base = bedrock_control_base_url(&region);

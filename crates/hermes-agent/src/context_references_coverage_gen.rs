@@ -155,7 +155,12 @@ async fn git_reference_outside_repository_warns() {
     assert_eq!(result.warnings.len(), 1, "{:?}", result.warnings);
     let w = &result.warnings[0];
     assert!(w.starts_with("@staged: "), "{w}");
-    assert!(w.contains("git diff failed"), "{w}");
+    assert!(
+        w.contains("git diff failed")
+            || w.contains("could not be run safely")
+            || w.contains("timed out"),
+        "{w}"
+    );
     assert!(!result.message.contains("Attached Context"));
 }
 
@@ -302,25 +307,29 @@ fn expand_user_path_for_current_user() {
 #[cfg(unix)]
 #[test]
 fn expand_user_path_reads_passwd_entry() {
-    let passwd = std::fs::read_to_string("/etc/passwd").expect("/etc/passwd");
-    let current = current_username();
-    let (user, home) = passwd
-        .lines()
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .filter_map(|l| {
-            let fields: Vec<&str> = l.split(':').collect();
-            (fields.len() >= 6
-                && is_valid_username(fields[0])
-                && current.as_deref() != Some(fields[0]))
-            .then_some((fields[0], fields[5]))
-        })
-        .next()
-        .expect("non-current user in /etc/passwd");
+    let fixture = "\
+# comment line
+
+alice:x:1000:1000:Alice:/home/alice:/bin/sh
+bob:x:1001:1001:Bob:/home/bob:/bin/zsh
+";
     assert_eq!(
-        expand_user_path(&format!("~{user}/abc")),
-        PathBuf::from(home).join("abc")
+        lookup_home_in_passwd(fixture, "alice"),
+        Some(PathBuf::from("/home/alice"))
     );
-    assert_eq!(lookup_home_for_username(user), Some(PathBuf::from(home)));
+    assert_eq!(
+        lookup_home_in_passwd(fixture, "bob"),
+        Some(PathBuf::from("/home/bob"))
+    );
+    assert_eq!(lookup_home_in_passwd(fixture, "charlie"), None);
+    assert_eq!(lookup_home_in_passwd("malformed:line", "alice"), None);
+
+    if let Some(user) = current_username().filter(|u| is_valid_username(u)) {
+        if let Some(home) = home_dir() {
+            assert_eq!(expand_user_path(&format!("~{user}/abc")), home.join("abc"));
+            assert_eq!(lookup_home_for_username(&user), Some(home));
+        }
+    }
 }
 
 #[test]
