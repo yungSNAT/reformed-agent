@@ -833,13 +833,10 @@ mod tests {
 
         let drift_dir = tempfile::tempdir().unwrap();
         let drift_backend = FileMemoryBackend::with_dir(drift_dir.path().to_path_buf());
-        drift_backend.add("memory", "initial").await.unwrap();
-        let mem_path = drift_dir.path().join("MEMORY.md");
+        let missing_mem_path = drift_dir.path().join("missing-dir").join("MEMORY.md");
         let over_limit = "x".repeat(FileMemoryBackend::char_limit_for("memory") + 1);
-        std::fs::write(&mem_path, &over_limit).unwrap();
-        std::fs::create_dir_all(FileMemoryBackend::backup_path_for(&mem_path)).unwrap();
         let err = drift_backend
-            .detect_external_drift("memory", &mem_path, &over_limit)
+            .detect_external_drift("memory", &missing_mem_path, &over_limit)
             .await
             .unwrap_err();
         assert!(err.to_string().contains("failed to save backup"), "{err}");
