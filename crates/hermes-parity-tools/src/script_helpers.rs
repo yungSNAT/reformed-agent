@@ -4,7 +4,7 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
@@ -444,80 +444,106 @@ fn poll_child(
     }
 }
 
-const PIPE_DRAIN_AFTER_KILL: Duration = Duration::from_millis(150);
+#[cfg(unix)]
+fn configure_process_group(command: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    command.process_group(0);
+}
+
+#[cfg(not(unix))]
+fn configure_process_group(_command: &mut Command) {}
+
+#[cfg(unix)]
+fn kill_process_group(pid: u32) {
+    let _ = Command::new("kill")
+        .args(["-KILL", &format!("-{pid}")])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+#[cfg(windows)]
+fn kill_process_group(pid: u32) {
+    let _ = Command::new("taskkill")
+        .args(["/F", "/T", "/PID", &pid.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+#[cfg(not(any(unix, windows)))]
+fn kill_process_group(_pid: u32) {}
 
 struct PipeReader {
-    buf: Arc<Mutex<Vec<u8>>>,
     done: mpsc::Receiver<()>,
+    handle: std::thread::JoinHandle<std::io::Result<Vec<u8>>>,
 }
 
 impl PipeReader {
     fn spawn(mut pipe: impl Read + Send + 'static) -> Self {
-        let buf = Arc::new(Mutex::new(Vec::new()));
-        let shared = Arc::clone(&buf);
         let (done_tx, done) = mpsc::channel();
-        std::thread::spawn(move || {
-            let mut chunk = [0u8; 4096];
-            loop {
-                match pipe.read(&mut chunk) {
-                    Ok(0) => break,
-                    Ok(n) => shared
-                        .lock()
-                        .expect("pipe buffer")
-                        .extend_from_slice(&chunk[..n]),
-                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                    Err(_) => break,
-                }
-            }
+        let handle = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let res = pipe.read_to_end(&mut buf).map(|_| buf);
             let _ = done_tx.send(());
+            res
         });
-        Self { buf, done }
+        Self { done, handle }
     }
 
-    fn finish(self, deadline: Option<Instant>) -> Vec<u8> {
-        match deadline {
-            Some(limit) => {
-                let _ = self
-                    .done
-                    .recv_timeout(limit.saturating_duration_since(Instant::now()));
-            }
-            None => {
-                let _ = self.done.recv();
-            }
-        }
-        std::mem::take(&mut *self.buf.lock().expect("pipe buffer"))
+    fn wait_until(&self, deadline: Instant) -> bool {
+        self.done
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .is_ok()
+    }
+
+    fn join(self, stream: &str, program: &str) -> Result<Vec<u8>, String> {
+        self.handle
+            .join()
+            .expect("pipe reader thread panicked")
+            .map_err(|e| format!("failed reading {stream} from {program}: {e}"))
     }
 }
+
+type BoundedCommandResult = (Option<std::process::ExitStatus>, Vec<u8>, Vec<u8>);
 
 fn run_command_bounded(
     command: &mut Command,
     deadline: Option<Instant>,
     program: &str,
-) -> Result<(Option<std::process::ExitStatus>, Vec<u8>, Vec<u8>), String> {
+) -> Result<BoundedCommandResult, String> {
+    configure_process_group(command);
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("failed to run {program}: {e}"))?;
+    let pid = child.id();
 
     let out_reader = PipeReader::spawn(child.stdout.take().expect("stdout piped"));
     let err_reader = PipeReader::spawn(child.stderr.take().expect("stderr piped"));
 
     let wait_res = poll_child(|| child.try_wait(), deadline, program);
     if !matches!(wait_res, Ok(Some(_))) {
+        kill_process_group(pid);
         let _ = child.kill();
         let _ = child.wait();
     }
 
-    let status = wait_res?;
-    let drain_deadline = if status.is_some() {
-        deadline
-    } else {
-        Some(Instant::now() + PIPE_DRAIN_AFTER_KILL)
-    };
-    let out_bytes = out_reader.finish(drain_deadline);
-    let err_bytes = err_reader.finish(drain_deadline);
+    let mut status = wait_res?;
+    let timed_out_draining = status
+        .and(deadline)
+        .is_some_and(|limit| !(out_reader.wait_until(limit) && err_reader.wait_until(limit)));
+    if timed_out_draining {
+        kill_process_group(pid);
+        status = None;
+    }
+
+    let out_bytes = out_reader.join("stdout", program)?;
+    let err_bytes = err_reader.join("stderr", program)?;
     Ok((status, out_bytes, err_bytes))
 }
 
@@ -625,6 +651,21 @@ mod tests {
         assert_eq!(result.exit_code, 124);
         assert!(result.stdout.is_empty());
         assert!(result.stderr.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn post_exit_descendant_holding_pipes_times_out_and_is_killed() {
+        let cwd = tempfile::tempdir().unwrap();
+        let args = ["sh", "-c", "printf partial; sleep 5 &"].map(String::from);
+        let started = std::time::Instant::now();
+        let result = run_process(&args, cwd.path(), Some(1)).unwrap();
+
+        assert!(started.elapsed() < std::time::Duration::from_secs(4));
+        assert!(result.timed_out);
+        assert!(!result.ok);
+        assert_eq!(result.exit_code, 124);
+        assert_eq!(result.stdout, "partial");
     }
 
     #[test]
@@ -780,24 +821,41 @@ mod tests {
     }
 
     #[test]
-    fn pipe_reader_retries_interrupted_and_stops_on_error() {
-        struct FlakyReader(u8);
+    fn pipe_reader_retries_interrupted_and_propagates_errors() {
+        struct FlakyReader {
+            step: u8,
+            fail: bool,
+        }
 
         impl std::io::Read for FlakyReader {
             fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-                self.0 += 1;
-                match self.0 {
+                self.step += 1;
+                match self.step {
                     1 => Err(std::io::Error::from(std::io::ErrorKind::Interrupted)),
                     2 => {
                         buf[..2].copy_from_slice(b"ok");
                         Ok(2)
                     }
-                    _ => Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe)),
+                    _ if self.fail => Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe)),
+                    _ => Ok(0),
                 }
             }
         }
 
-        let captured = super::PipeReader::spawn(FlakyReader(0)).finish(None);
+        let captured = super::PipeReader::spawn(FlakyReader {
+            step: 0,
+            fail: false,
+        })
+        .join("stdout", "prog")
+        .unwrap();
         assert_eq!(captured, b"ok");
+
+        let err = super::PipeReader::spawn(FlakyReader {
+            step: 0,
+            fail: true,
+        })
+        .join("stdout", "prog")
+        .unwrap_err();
+        assert!(err.contains("failed reading stdout from prog:"));
     }
 }

@@ -46,7 +46,7 @@ fn rerun_test_isolated_removes_inherited_git_variables() {
 fn rerun_test_isolated_times_out_with_diagnostics() {
     if std::env::var_os(STAGE).as_deref() == Some(OsStr::new("hang")) {
         #[cfg(unix)]
-        let _descendant = std::process::Command::new("sleep")
+        let mut descendant = std::process::Command::new("sleep")
             .arg("5")
             .spawn()
             .expect("spawn descendant holding pipes");
@@ -55,6 +55,8 @@ fn rerun_test_isolated_times_out_with_diagnostics() {
         let _ = std::io::stdout().flush();
         let _ = std::io::stderr().flush();
         std::thread::sleep(Duration::from_secs(10));
+        #[cfg(unix)]
+        let _ = descendant.wait();
         return;
     }
     let home = tempfile::tempdir().unwrap();
