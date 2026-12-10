@@ -175,41 +175,10 @@ async fn confirm_dashboard_session(issuer: &str) {
         issuer
     );
 
-    let login = oidc_login(Query(OidcLoginParams {
-        return_to: Some("/settings".into()),
-    }))
-    .await;
-    assert_eq!(login.status(), StatusCode::FOUND);
-    let authorise = Url::parse(login.headers()[LOCATION].to_str().unwrap()).unwrap();
-    assert_eq!(authorise.origin(), expected.origin());
-    assert_eq!(authorise.path(), "/authorize");
-    let state = authorise
-        .query_pairs()
-        .find(|(k, _)| k == "state")
-        .unwrap()
-        .1
-        .into_owned();
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(std::time::Duration::from_secs(5))
-        .build()
-        .unwrap();
-    assert_eq!(
-        client.get(authorise).send().await.unwrap().status(),
-        StatusCode::NO_CONTENT
-    );
-
-    let login_cookie = login.headers()[SET_COOKIE].to_str().unwrap();
-    let signed = login_cookie
-        .split(';')
-        .next()
-        .unwrap()
-        .strip_prefix(&format!("{LOGIN_COOKIE}="))
-        .unwrap();
+    let (state, signed) = run_login_and_authorize(Some("/settings"), Some(&expected)).await;
     let response = oidc_callback(
         callback_params(Some("fixture-authorization"), Some(&state)),
-        cookie_headers(LOGIN_COOKIE, signed),
+        cookie_headers(LOGIN_COOKIE, &signed),
     )
     .await;
     assert_eq!(response.status(), StatusCode::FOUND);
@@ -238,10 +207,20 @@ async fn confirm_dashboard_session(issuer: &str) {
     assert_eq!(status["identity"]["issuer"], issuer);
 }
 
-async fn run_login_and_authorize() -> (String, String) {
-    let login = oidc_login(Query(OidcLoginParams { return_to: None })).await;
+async fn run_login_and_authorize(
+    return_to: Option<&str>,
+    expected_origin: Option<&Url>,
+) -> (String, String) {
+    let login = oidc_login(Query(OidcLoginParams {
+        return_to: return_to.map(str::to_owned),
+    }))
+    .await;
     assert_eq!(login.status(), StatusCode::FOUND);
     let authorise = Url::parse(login.headers()[LOCATION].to_str().unwrap()).unwrap();
+    if let Some(expected) = expected_origin {
+        assert_eq!(authorise.origin(), expected.origin());
+        assert_eq!(authorise.path(), "/authorize");
+    }
     let state = authorise
         .query_pairs()
         .find(|(k, _)| k == "state")
@@ -270,7 +249,7 @@ async fn run_login_and_authorize() -> (String, String) {
 }
 
 async fn confirm_disallowed_email() {
-    let (state, signed) = run_login_and_authorize().await;
+    let (state, signed) = run_login_and_authorize(None, None).await;
     let response = oidc_callback(
         callback_params(Some("fixture-authorization"), Some(&state)),
         cookie_headers(LOGIN_COOKIE, &signed),
@@ -281,7 +260,7 @@ async fn confirm_disallowed_email() {
 }
 
 async fn confirm_bad_nonce() {
-    let (state, signed) = run_login_and_authorize().await;
+    let (state, signed) = run_login_and_authorize(None, None).await;
     let mut login: LoginCookie = verify_signed_json(&signed, SECRET.as_bytes()).unwrap();
     login.nonce = "tampered-nonce".into();
     let tampered = sign_json(&login, SECRET.as_bytes());

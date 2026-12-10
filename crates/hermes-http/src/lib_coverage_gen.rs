@@ -514,6 +514,21 @@ fn handle_stream_chunk_controls_mute_and_stream_breaks() {
     let ui_state = Mutex::new((false, false));
     let emitted = Mutex::new(Vec::<String>::new());
     let emit = |s: String| emitted.lock().unwrap().push(s);
+    let send = |content: Option<&str>, extra: Option<Value>| {
+        handle_stream_chunk(
+            StreamChunk {
+                delta: Some(hermes_core::StreamDelta {
+                    content: content.map(str::to_owned),
+                    tool_calls: None,
+                    extra,
+                }),
+                finish_reason: None,
+                usage: None,
+            },
+            &ui_state,
+            &emit,
+        );
+    };
 
     handle_stream_chunk(
         StreamChunk {
@@ -524,110 +539,20 @@ fn handle_stream_chunk_controls_mute_and_stream_breaks() {
         &ui_state,
         &emit,
     );
-    handle_stream_chunk(
-        StreamChunk {
-            delta: Some(hermes_core::StreamDelta {
-                content: Some("hello".into()),
-                tool_calls: None,
-                extra: None,
-            }),
-            finish_reason: None,
-            usage: None,
-        },
-        &ui_state,
-        &emit,
+    send(Some("hello"), None);
+    send(
+        None,
+        Some(json!({ "control": "mute_post_response", "enabled": true })),
     );
-    handle_stream_chunk(
-        StreamChunk {
-            delta: Some(hermes_core::StreamDelta {
-                content: None,
-                tool_calls: None,
-                extra: Some(json!({ "control": "mute_post_response", "enabled": true })),
-            }),
-            finish_reason: None,
-            usage: None,
-        },
-        &ui_state,
-        &emit,
+    send(Some("suppressed"), None);
+    send(
+        None,
+        Some(json!({ "control": "mute_post_response", "enabled": false })),
     );
-    handle_stream_chunk(
-        StreamChunk {
-            delta: Some(hermes_core::StreamDelta {
-                content: Some("suppressed".into()),
-                tool_calls: None,
-                extra: None,
-            }),
-            finish_reason: None,
-            usage: None,
-        },
-        &ui_state,
-        &emit,
-    );
-    handle_stream_chunk(
-        StreamChunk {
-            delta: Some(hermes_core::StreamDelta {
-                content: None,
-                tool_calls: None,
-                extra: Some(json!({ "control": "mute_post_response", "enabled": false })),
-            }),
-            finish_reason: None,
-            usage: None,
-        },
-        &ui_state,
-        &emit,
-    );
-    handle_stream_chunk(
-        StreamChunk {
-            delta: Some(hermes_core::StreamDelta {
-                content: None,
-                tool_calls: None,
-                extra: Some(json!({ "control": "stream_break" })),
-            }),
-            finish_reason: None,
-            usage: None,
-        },
-        &ui_state,
-        &emit,
-    );
-    handle_stream_chunk(
-        StreamChunk {
-            delta: Some(hermes_core::StreamDelta {
-                content: None,
-                tool_calls: None,
-                extra: Some(json!({ "control": "unknown" })),
-            }),
-            finish_reason: None,
-            usage: None,
-        },
-        &ui_state,
-        &emit,
-    );
-    handle_stream_chunk(
-        StreamChunk {
-            delta: Some(hermes_core::StreamDelta {
-                content: None,
-                tool_calls: None,
-                extra: Some(json!({ "other": 1 })),
-            }),
-            finish_reason: None,
-            usage: None,
-        },
-        &ui_state,
-        &emit,
-    );
-    handle_stream_chunk(
-        StreamChunk {
-            delta: Some(hermes_core::StreamDelta {
-                content: Some("after".into()),
-                tool_calls: None,
-                extra: None,
-            }),
-            finish_reason: None,
-            usage: None,
-        },
-        &ui_state,
-        &emit,
-    );
+    send(None, Some(json!({ "control": "stream_break" })));
+    send(None, Some(json!({ "control": "unknown" })));
+    send(None, Some(json!({ "other": 1 })));
+    send(Some("after"), None);
     assert_eq!(*emitted.lock().unwrap(), vec!["hello", "\n\n", "after"]);
 }
 
