@@ -258,7 +258,7 @@ mod bedrock {
                     "contentBlockDelta": {"contentBlockIndex": 0}
                 });
                 assert!(expect_ok(bedrock_stream_event_to_chunks(&delta_no_body)).is_empty());
-                let resp = expect_ok(parse_bedrock_response(
+                let resp = expect_ok(parse_bedrock_stream_events(
                     &serde_json::json!({"stream": [delta_no_body]}),
                     "m",
                 ));

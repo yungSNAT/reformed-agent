@@ -384,6 +384,7 @@ mod coverage_extra {
         remember_in_maps(&mut armed, &mut last, "s1", mk_req(0), 1);
         remember_in_maps(&mut armed, &mut last, "s2", mk_req(1), 1);
         assert!(!armed.contains_key("s1"));
+        tokio::task::yield_now().await;
         assert!(handle.is_finished());
     }
 }
