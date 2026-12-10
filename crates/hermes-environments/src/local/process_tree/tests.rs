@@ -370,40 +370,34 @@ fn proc_stat_parser_skips_non_utf8_comm_and_fails_closed() {
 
 #[test]
 fn group_has_exited_in_handles_missing_proc_unreadable_and_hidden_stats() {
-    use std::os::unix::fs::PermissionsExt;
-
     assert!(!hidden_pid_blocks_group_exit(42, -1, Some(libc::ESRCH)));
     assert!(hidden_pid_blocks_group_exit(42, 42, None));
     assert!(hidden_pid_blocks_group_exit(42, -1, Some(libc::EPERM)));
     assert!(!hidden_pid_blocks_group_exit(42, 99, None));
+    assert!(read_getpgid(0).0 >= 0);
 
     let dir = tempfile::tempdir().unwrap();
     assert!(!group_has_exited_in(&dir.path().join("missing"), 42));
 
-    // A stat entry that is a directory fails with EISDIR (non-NotFound/PermissionDenied).
+    // A stat entry that is a directory fails with EISDIR even as root.
     let dir_stat = dir.path().join("1234").join("stat");
     std::fs::create_dir_all(&dir_stat).unwrap();
     assert!(!group_has_exited_in(dir.path(), 42));
     std::fs::remove_dir_all(dir.path().join("1234")).unwrap();
 
-    // Non-root PermissionDenied on stat exercises the getpgid fallback (both continue & return false).
-    // SAFETY: getpid/getpgrp read no memory.
-    let me = unsafe { libc::getpid() };
-    let my_pgid = unsafe { libc::getpgrp() };
-    let gone_dir = dir.path().join(libc::pid_t::MAX.to_string());
-    std::fs::create_dir(&gone_dir).unwrap();
-    let gone_stat = gone_dir.join("stat");
-    std::fs::write(&gone_stat, "").unwrap();
-    std::fs::set_permissions(&gone_stat, std::fs::Permissions::from_mode(0o000)).unwrap();
-    assert!(group_has_exited_in(dir.path(), my_pgid));
-    std::fs::set_permissions(&gone_stat, std::fs::Permissions::from_mode(0o600)).unwrap();
-    std::fs::remove_dir_all(&gone_dir).unwrap();
-
-    let me_dir = dir.path().join(me.to_string());
-    std::fs::create_dir(&me_dir).unwrap();
-    let me_stat = me_dir.join("stat");
-    std::fs::write(&me_stat, "").unwrap();
-    std::fs::set_permissions(&me_stat, std::fs::Permissions::from_mode(0o000)).unwrap();
-    assert!(!group_has_exited_in(dir.path(), my_pgid));
-    std::fs::set_permissions(&me_stat, std::fs::Permissions::from_mode(0o600)).unwrap();
+    // Inject PermissionDenied + getpgid results so the hidepid fallback works under root too.
+    let hidden_dir = dir.path().join("5678");
+    std::fs::create_dir(&hidden_dir).unwrap();
+    assert!(group_has_exited_with(
+        dir.path(),
+        42,
+        |_| Err(io::Error::from(io::ErrorKind::PermissionDenied)),
+        |_| (-1, Some(libc::ESRCH)),
+    ));
+    assert!(!group_has_exited_with(
+        dir.path(),
+        42,
+        |_| Err(io::Error::from(io::ErrorKind::PermissionDenied)),
+        |_| (42, None),
+    ));
 }

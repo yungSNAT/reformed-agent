@@ -569,7 +569,25 @@ fn hidden_pid_blocks_group_exit(
 }
 
 #[cfg(target_os = "linux")]
+fn read_getpgid(pid: libc::pid_t) -> (libc::pid_t, Option<i32>) {
+    // SAFETY: getpgid reads no memory of ours.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let group = unsafe { libc::getpgid(pid) };
+    (group, io::Error::last_os_error().raw_os_error())
+}
+
+#[cfg(target_os = "linux")]
 fn group_has_exited_in(proc_root: &std::path::Path, pgid: libc::pid_t) -> bool {
+    group_has_exited_with(proc_root, pgid, std::fs::read, read_getpgid)
+}
+
+#[cfg(target_os = "linux")]
+fn group_has_exited_with(
+    proc_root: &std::path::Path,
+    pgid: libc::pid_t,
+    mut read_stat: impl FnMut(std::path::PathBuf) -> io::Result<Vec<u8>>,
+    mut get_pgid: impl FnMut(libc::pid_t) -> (libc::pid_t, Option<i32>),
+) -> bool {
     let Ok(entries) =
         std::fs::read_dir(proc_root).and_then(|rd| rd.collect::<io::Result<Vec<_>>>())
     else {
@@ -584,7 +602,7 @@ fn group_has_exited_in(proc_root: &std::path::Path, pgid: libc::pid_t) -> bool {
         else {
             continue;
         };
-        let stat = match std::fs::read(entry.path().join("stat")) {
+        let stat = match read_stat(entry.path().join("stat")) {
             Ok(stat) => stat,
             // Reaped since the listing.
             Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
@@ -592,10 +610,7 @@ fn group_has_exited_in(proc_root: &std::path::Path, pgid: libc::pid_t) -> bool {
             // getpgid still answers. Its state is unknown, so a member of
             // the group counts as live.
             Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
-                // SAFETY: getpgid reads no memory of ours.
-                // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-                let group = unsafe { libc::getpgid(pid) };
-                let errno = io::Error::last_os_error().raw_os_error();
+                let (group, errno) = get_pgid(pid);
                 if hidden_pid_blocks_group_exit(pgid, group, errno) {
                     return false;
                 }

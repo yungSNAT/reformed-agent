@@ -87,8 +87,9 @@ fn is_valid_unix_username(username: &str) -> bool {
 }
 
 #[cfg(unix)]
-fn passwd_home_for_username(username: &str) -> Option<PathBuf> {
-    let passwd = std::fs::read_to_string("/etc/passwd").ok()?;
+fn parse_passwd_home_for_username(passwd: &str, username: &str) -> Option<PathBuf> {
+    // Intentionally skip malformed lines (fewer than 6 colon-separated fields)
+    // rather than failing lookup so a stray entry does not hide later valid users.
     passwd
         .lines()
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
@@ -100,6 +101,12 @@ fn passwd_home_for_username(username: &str) -> Option<PathBuf> {
                 .then_some(home)
                 .map(PathBuf::from)
         })
+}
+
+#[cfg(unix)]
+fn passwd_home_for_username(username: &str) -> Option<PathBuf> {
+    let passwd = std::fs::read_to_string("/etc/passwd").ok()?;
+    parse_passwd_home_for_username(&passwd, username)
 }
 
 #[cfg(unix)]
@@ -403,12 +410,19 @@ fn shell_home_dir(home_override: Option<&std::path::Path>) -> Option<PathBuf> {
 
 #[cfg(unix)]
 fn expand_shell_init_path(input: &str, home_override: Option<&std::path::Path>) -> PathBuf {
+    expand_shell_init_path_with_home(input, shell_home_dir(home_override).as_deref())
+}
+
+#[cfg(unix)]
+fn expand_shell_init_path_with_home(input: &str, home: Option<&std::path::Path>) -> PathBuf {
     let expanded = expand_env_refs(input.trim());
     if expanded == "~" {
-        return shell_home_dir(home_override).unwrap_or_else(|| PathBuf::from(expanded));
+        return home
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(expanded));
     }
     if let Some(rest) = expanded.strip_prefix("~/") {
-        if let Some(home) = shell_home_dir(home_override) {
+        if let Some(home) = home {
             return home.join(rest);
         }
     }
@@ -425,7 +439,15 @@ fn auto_shell_init_candidates(
     shell: &str,
     home_override: Option<&std::path::Path>,
 ) -> Vec<PathBuf> {
-    let Some(home) = shell_home_dir(home_override) else {
+    auto_shell_init_candidates_with_home(shell, shell_home_dir(home_override).as_deref())
+}
+
+#[cfg(unix)]
+fn auto_shell_init_candidates_with_home(
+    shell: &str,
+    home: Option<&std::path::Path>,
+) -> Vec<PathBuf> {
+    let Some(home) = home else {
         return Vec::new();
     };
     match shell {
@@ -617,26 +639,34 @@ else printf '%s\n' \"Hermes could not find bash or zsh in PATH. Run 'exec zsh -l
 #[cfg(windows)]
 const WINDOWS_INLINE_SCRIPT_MAX_UTF16: usize = 16_000;
 
+#[cfg(windows)]
+fn create_temp_script_in(
+    dir: &std::path::Path,
+    script: &str,
+) -> Result<tempfile::TempPath, AgentError> {
+    use std::io::Write;
+
+    let script_error = |e: std::io::Error| {
+        AgentError::Io(format!("Failed to write the command to a script file: {e}"))
+    };
+    // Owner-only from creation, so a shared `TEMP` lets no other local
+    // user read the command, nor one left behind by a crash.
+    let mut file = tempfile::Builder::new()
+        .prefix("hermes-command-")
+        .suffix(".sh")
+        .make_in(dir, hermes_config::owner_only::create_new)
+        .map_err(script_error)?;
+    file.write_all(script.as_bytes()).map_err(script_error)?;
+    Ok(file.into_temp_path())
+}
+
 /// `sh -c <script>`, or on Windows `sh <file>` when the script is too long
 /// for a command line. Keep the returned file until the shell has exited.
 fn shell_command(script: &str) -> Result<(TokioCommand, Option<tempfile::TempPath>), AgentError> {
     let mut cmd = TokioCommand::new("sh");
     #[cfg(windows)]
     if script.encode_utf16().count() > WINDOWS_INLINE_SCRIPT_MAX_UTF16 {
-        use std::io::Write;
-
-        let script_error = |e: std::io::Error| {
-            AgentError::Io(format!("Failed to write the command to a script file: {e}"))
-        };
-        // Owner-only from creation, so a shared `TEMP` lets no other local
-        // user read the command, nor one left behind by a crash.
-        let mut file = tempfile::Builder::new()
-            .prefix("hermes-command-")
-            .suffix(".sh")
-            .make(hermes_config::owner_only::create_new)
-            .map_err(script_error)?;
-        file.write_all(script.as_bytes()).map_err(script_error)?;
-        let path = file.into_temp_path();
+        let path = create_temp_script_in(&std::env::temp_dir(), script)?;
         cmd.arg(&*path);
         return Ok((cmd, Some(path)));
     }

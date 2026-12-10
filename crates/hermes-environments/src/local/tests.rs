@@ -22,7 +22,6 @@ pub(super) fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
 #[cfg(windows)]
 #[test]
 fn a_long_windows_command_goes_to_an_owner_only_script() {
-    let _guard = lock_env();
     let script = format!("echo {}", "x".repeat(WINDOWS_INLINE_SCRIPT_MAX_UTF16));
 
     let (_cmd, file) = shell_command(&script).unwrap();
@@ -32,14 +31,8 @@ fn a_long_windows_command_goes_to_an_owner_only_script() {
     hermes_config::owner_only::assert_owner_only(&file);
 
     let dir = tempdir().unwrap();
-    let missing = dir
-        .path()
-        .join("missing-temp")
-        .to_string_lossy()
-        .into_owned();
-    let _tmp = EnvGuard::set("TMP", &missing);
-    let _temp = EnvGuard::set("TEMP", &missing);
-    let err = shell_command(&script).unwrap_err();
+    let missing = dir.path().join("missing-temp");
+    let err = create_temp_script_in(&missing, &script).unwrap_err();
     assert!(
         err.to_string()
             .contains("Failed to write the command to a script file:"),
@@ -2871,6 +2864,15 @@ async fn local_helper_edge_cases_and_process_list_sorting() {
         .unwrap();
     assert!(!missing_root.contains("Retry with an explicit workdir"));
 
+    struct TreeCleanup(Vec<Arc<ProcessTree>>);
+    impl Drop for TreeCleanup {
+        fn drop(&mut self) {
+            for tree in &self.0 {
+                let _ = tree.kill();
+            }
+        }
+    }
+
     let backend = clean_test_backend();
     let s1 = started_session_id(
         &backend
@@ -2878,17 +2880,22 @@ async fn local_helper_edge_cases_and_process_list_sorting() {
             .await
             .unwrap(),
     );
+    let session = backend.get_session(&s1).unwrap();
+    let mut cleanup = TreeCleanup(vec![session.tree.clone()]);
     let s2 = started_session_id(
         &backend
             .execute_command("sleep 30", Some(10), None, true, false)
             .await
             .unwrap(),
     );
+    let session2 = backend.get_session(&s2).unwrap();
+    cleanup.0.push(session2.tree.clone());
     let list = backend.list_processes().await.unwrap();
     assert_eq!(list["count"], 2);
 
     // Exercise kill_process seeing status.exited become true while waiting on signal_lock.
-    let session = backend.get_session(&s1).unwrap();
+    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+    *session.before_signal_lock.lock().unwrap() = Some(entered_tx);
     let held = session.signal_lock.lock().await;
     let kill_fut = tokio::spawn({
         let backend_sessions = backend.background_processes.clone();
@@ -2901,19 +2908,50 @@ async fn local_helper_edge_cases_and_process_list_sorting() {
             b.kill_process(&s1).await
         }
     });
-    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    tokio::time::timeout(std::time::Duration::from_secs(5), entered_rx)
+        .await
+        .unwrap()
+        .unwrap();
     session.status.lock().unwrap().exited = true;
     drop(held);
-    let raced = kill_fut.await.unwrap().unwrap();
+    let raced = tokio::time::timeout(std::time::Duration::from_secs(5), kill_fut)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
     assert_eq!(raced["status"], "already_exited");
     let _ = session.tree.kill();
-    let _ = backend.kill_process(&s2).await;
+    let killed = backend.kill_process(&s2).await.unwrap();
+    assert_eq!(killed["status"], "killed");
+    let mut s1_done = session.readers_done.clone();
+    let mut s2_done = session2.readers_done.clone();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        s1_done.wait_for(|done| *done),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        s2_done.wait_for(|done| *done),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    drop(cleanup);
 }
 
 #[cfg(unix)]
 #[tokio::test]
 async fn unix_env_shell_and_reap_fallback_edge_cases() {
     assert!(lookup_home_for_username("hermes_no_such_user_xyz").is_none());
+    let passwd =
+        "# comment\n\nmalformed:only:three\nalice:x:1000:1000:Alice:/home/alice:/bin/bash\n";
+    assert_eq!(
+        parse_passwd_home_for_username(passwd, "alice"),
+        Some(PathBuf::from("/home/alice"))
+    );
 
     let dir = tempdir().unwrap();
     let real_dir = dir.path().join("real");
@@ -2931,13 +2969,13 @@ async fn unix_env_shell_and_reap_fallback_edge_cases() {
     .await;
     assert!(guard.is_some());
 
-    let _env_guard = lock_env();
-    let _home = EnvGuard::remove("HOME");
-    let _userprofile = EnvGuard::remove("USERPROFILE");
-    assert_eq!(expand_shell_init_path("~", None), PathBuf::from("~"));
     assert_eq!(
-        expand_shell_init_path("~/.bashrc", None),
+        expand_shell_init_path_with_home("~", None),
+        PathBuf::from("~")
+    );
+    assert_eq!(
+        expand_shell_init_path_with_home("~/.bashrc", None),
         PathBuf::from("~/.bashrc")
     );
-    assert!(auto_shell_init_candidates("bash", None).is_empty());
+    assert!(auto_shell_init_candidates_with_home("bash", None).is_empty());
 }

@@ -121,6 +121,8 @@ struct ProcessSession {
     /// Held whilst the tree is signalled; on Unix the waiter reaps the shell
     /// only under it, so the group id stays reserved until the last signal.
     signal_lock: Arc<AsyncMutex<()>>,
+    #[cfg(test)]
+    before_signal_lock: Arc<Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
     started_at: u64,
     status: Arc<Mutex<ProcessStatus>>,
     exited_tx: tokio::sync::watch::Sender<bool>,
@@ -869,6 +871,8 @@ impl TerminalBackend for LocalBackend {
                 pid,
                 tree: Arc::new(tree),
                 signal_lock: signal_lock.clone(),
+                #[cfg(test)]
+                before_signal_lock: Arc::new(Mutex::new(None)),
                 started_at: Self::now_unix_ts(),
                 status: status.clone(),
                 exited_tx: exited_tx.clone(),
@@ -1192,7 +1196,13 @@ impl TerminalBackend for LocalBackend {
             let tree = session.tree.clone();
             let status = session.status.clone();
             let signal_lock = session.signal_lock.clone();
+            #[cfg(test)]
+            let before_signal_lock = session.before_signal_lock.clone();
             tokio::spawn(async move {
+                #[cfg(test)]
+                if let Some(tx) = before_signal_lock.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
                 let _signalling = signal_lock.lock().await;
                 if status.lock().unwrap_or_else(|e| e.into_inner()).exited {
                     return Ok(false);

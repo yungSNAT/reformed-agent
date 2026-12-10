@@ -187,28 +187,29 @@ fn atomic_temp_path(path: &Path) -> Result<PathBuf, AgentError> {
     )))
 }
 
-async fn write_and_sync_temp(tmp_path: &Path, content: &[u8]) -> std::io::Result<()> {
+fn temp_sync_error(op: &str, tmp_path: &Path, err: std::io::Error) -> AgentError {
+    AgentError::Io(format!(
+        "Failed to {op} temporary sync file '{}': {err}",
+        tmp_path.display()
+    ))
+}
+
+async fn write_and_sync_temp(tmp_path: &Path, content: &[u8]) -> Result<(), AgentError> {
+    let err = |op| move |e| temp_sync_error(op, tmp_path, e);
     let mut file = tokio::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(tmp_path)
-        .await?;
-    file.write_all(content).await?;
-    file.sync_all().await
+        .await
+        .map_err(err("create"))?;
+    file.write_all(content).await.map_err(err("write"))?;
+    file.sync_all().await.map_err(err("sync"))
 }
 
 async fn atomic_write_text(path: &Path, content: &str) -> Result<(), AgentError> {
     let tmp_path = atomic_temp_path(path)?;
     let result = async {
-        write_and_sync_temp(&tmp_path, content.as_bytes())
-            .await
-            .map_err(|e| {
-                AgentError::Io(format!(
-                    "Failed to create temporary sync file '{}': {}",
-                    tmp_path.display(),
-                    e
-                ))
-            })?;
+        write_and_sync_temp(&tmp_path, content.as_bytes()).await?;
 
         tokio::fs::rename(&tmp_path, path).await.map_err(|e| {
             AgentError::Io(format!(
@@ -537,6 +538,12 @@ mod tests {
             "existing notes"
         );
         assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+        for op in ["create", "write", "sync"] {
+            let err = temp_sync_error(op, Path::new("sync.tmp"), std::io::Error::other("io"));
+            assert!(err
+                .to_string()
+                .starts_with(&format!("Failed to {op} temporary sync file 'sync.tmp':")));
+        }
     }
 
     #[tokio::test]

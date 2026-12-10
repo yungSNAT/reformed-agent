@@ -357,6 +357,7 @@ fn handle_pty_read_result(
             on_chunk(&buf[..n]);
             true
         }
+        Err(err) if err.kind() == io::ErrorKind::Interrupted => true,
         Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
             (revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL)) == 0
                 || (revents & libc::POLLIN) != 0
@@ -374,11 +375,25 @@ fn read_pty_output(
     cancel_rx: &OwnedFd,
     on_chunk: &mut impl FnMut(&[u8]),
 ) {
+    read_pty_output_with(
+        reader_file.as_raw_fd(),
+        cancel_rx.as_raw_fd(),
+        |buf| reader_file.read(buf),
+        on_chunk,
+    );
+}
+
+fn read_pty_output_with(
+    reader_fd: RawFd,
+    cancel_fd: RawFd,
+    mut read_once: impl FnMut(&mut [u8]) -> io::Result<usize>,
+    on_chunk: &mut impl FnMut(&[u8]),
+) {
     let mut buf = [0_u8; 4096];
-    while let Ok(Some(revents)) = poll_pty_reader(reader_file.as_raw_fd(), cancel_rx.as_raw_fd())
+    while let Ok(Some(revents)) = poll_pty_reader(reader_fd, cancel_fd)
         .map_err(|err| on_chunk(format!("\n[stream read error: {err}]").as_bytes()))
     {
-        let res = retry_on_eintr(|| reader_file.read(&mut buf));
+        let res = read_once(&mut buf);
         if !handle_pty_read_result(res, revents, &buf, on_chunk) {
             break;
         }
@@ -434,6 +449,7 @@ fn classify_pty_write(res: io::Result<usize>, revents: libc::c_short) -> io::Res
             "failed to write whole buffer to PTY master",
         )),
         Ok(n) => Ok(n),
+        Err(err) if err.kind() == io::ErrorKind::Interrupted => Ok(0),
         Err(err)
             if err.kind() == io::ErrorKind::WouldBlock
                 && ((revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL)) == 0
@@ -449,15 +465,14 @@ fn write_pty_cancellable(
     master_fd: RawFd,
     data: &[u8],
     cancel_rx: Option<&OwnedFd>,
-    mut on_written: impl FnMut(u8),
+    on_written: impl FnMut(u8),
 ) -> io::Result<()> {
-    let mut offset = 0;
-    while offset < data.len() {
-        let revents = wait_master_writable(master_fd, cancel_rx)?;
-        let remaining = &data[offset..];
-        let written = retry_on_eintr(|| {
-            // SAFETY: `remaining` is a non-empty slice of `data` and `master_fd` comes
-            // from an `OwnedFd`, so it is open and non-negative.
+    write_pty_cancellable_with(
+        master_fd,
+        data,
+        cancel_rx,
+        |remaining| {
+            // SAFETY: `remaining` is a non-empty slice of `data` and `master_fd >= 0`.
             // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
             let n = unsafe { libc::write(master_fd, remaining.as_ptr().cast(), remaining.len()) };
             if n < 0 {
@@ -465,8 +480,25 @@ fn write_pty_cancellable(
             } else {
                 Ok(n as usize)
             }
-        });
-        let n = classify_pty_write(written, revents)?;
+        },
+        on_written,
+    )
+}
+
+fn write_pty_cancellable_with(
+    master_fd: RawFd,
+    data: &[u8],
+    cancel_rx: Option<&OwnedFd>,
+    mut write_once: impl FnMut(&[u8]) -> io::Result<usize>,
+    mut on_written: impl FnMut(u8),
+) -> io::Result<()> {
+    if master_fd < 0 {
+        return Err(io::Error::from_raw_os_error(libc::EBADF));
+    }
+    let mut offset = 0;
+    while offset < data.len() {
+        let revents = wait_master_writable(master_fd, cancel_rx)?;
+        let n = classify_pty_write(write_once(&data[offset..]), revents)?;
         if n > 0 {
             offset += n;
             on_written(data[offset - 1]);

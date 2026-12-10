@@ -271,20 +271,22 @@ impl DockerBackend {
     }
 
     async fn container_is_gone(container_id: &str, timeout_secs: u64) -> bool {
-        let Ok(Ok(output)) = tokio::time::timeout(
-            std::time::Duration::from_secs(timeout_secs),
-            docker([
+        Self::container_is_gone_with(
+            &mut docker([
                 "container",
                 "inspect",
                 "--format",
                 "{{.State.Running}}",
                 "--",
                 container_id,
-            ])
-            .output(),
+            ]),
+            std::time::Duration::from_secs(timeout_secs),
         )
         .await
-        else {
+    }
+
+    async fn container_is_gone_with(cmd: &mut TokioCommand, timeout: std::time::Duration) -> bool {
+        let Ok(Ok(output)) = tokio::time::timeout(timeout, cmd.output()).await else {
             return false;
         };
         if output.status.success() {
@@ -665,7 +667,30 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn container_is_gone_returns_false_on_zero_timeout_or_spawn_error() {
-        assert!(!DockerBackend::container_is_gone("missing-container", 0).await);
+    async fn container_is_gone_with_handles_spawn_error_and_timeout() {
+        let mut missing = TokioCommand::new("hermes-nonexistent-docker-binary-xyz");
+        assert!(
+            !DockerBackend::container_is_gone_with(&mut missing, std::time::Duration::from_secs(5))
+                .await
+        );
+
+        #[cfg(unix)]
+        let mut slow = {
+            let mut cmd = TokioCommand::new("sh");
+            cmd.args(["-c", "sleep 5"]).kill_on_drop(true);
+            cmd
+        };
+        #[cfg(windows)]
+        let mut slow = {
+            let mut cmd = TokioCommand::new("cmd");
+            cmd.args(["/C", "ping -n 6 127.0.0.1 >nul"])
+                .kill_on_drop(true)
+                .suppress_windows_console();
+            cmd
+        };
+        assert!(
+            !DockerBackend::container_is_gone_with(&mut slow, std::time::Duration::from_millis(20))
+                .await
+        );
     }
 }
