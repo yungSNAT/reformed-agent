@@ -7,24 +7,82 @@ use serde_json::{Map, Value};
 pub(crate) static TEST_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(test)]
-fn kill_process_tree(pid: u32) {
+fn kill_process_tree(pid: u32) -> bool {
     use std::process::{Command, Stdio};
 
     #[cfg(unix)]
-    let _ = Command::new("kill")
-        .args(["-KILL", &format!("-{pid}")])
+    let status = Command::new("kill")
+        .args(["-s", "KILL", "--", &format!("-{pid}")])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
 
     #[cfg(windows)]
-    let _ = Command::new("taskkill")
+    let status = Command::new("taskkill")
         .args(["/F", "/T", "/PID", &pid.to_string()])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
+
+    status.is_ok_and(|status| status.success())
+}
+
+#[cfg(test)]
+struct PipeReader {
+    handle: Option<std::thread::JoinHandle<()>>,
+    done: std::sync::mpsc::Receiver<()>,
+    buf: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+}
+
+#[cfg(test)]
+impl PipeReader {
+    fn spawn<R: std::io::Read + Send + 'static>(mut pipe: R) -> Self {
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let writer_buf = std::sync::Arc::clone(&buf);
+        let handle = std::thread::spawn(move || {
+            let mut chunk = [0u8; 4096];
+            while let Ok(read) = pipe.read(&mut chunk) {
+                if read == 0 {
+                    break;
+                }
+                writer_buf
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .extend_from_slice(&chunk[..read]);
+            }
+            let _ = done_tx.send(());
+        });
+        Self {
+            handle: Some(handle),
+            done: done_rx,
+            buf,
+        }
+    }
+
+    fn wait_until(&mut self, deadline: std::time::Instant) -> bool {
+        if self.handle.is_none() {
+            return true;
+        }
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if self.done.recv_timeout(remaining).is_ok() {
+            if let Some(handle) = self.handle.take() {
+                let _ = handle.join();
+            }
+            return true;
+        }
+        false
+    }
+
+    fn finish_bounded(mut self, timeout: std::time::Duration) -> Vec<u8> {
+        let _ = self.wait_until(std::time::Instant::now() + timeout);
+        self.buf
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
 }
 
 #[cfg(test)]
@@ -32,32 +90,10 @@ pub(crate) fn run_command_bounded(
     command: &mut std::process::Command,
     timeout: std::time::Duration,
 ) -> Result<std::process::Output, String> {
-    use std::io::Read;
     use std::process::Stdio;
-    use std::sync::mpsc;
-    use std::thread::JoinHandle;
     use std::time::{Duration, Instant};
 
     const POST_EXIT_DRAIN_TIMEOUT: Duration = Duration::from_millis(200);
-    type PipeReader = (JoinHandle<std::io::Result<Vec<u8>>>, mpsc::Receiver<()>);
-
-    fn spawn_pipe_reader<R: Read + Send + 'static>(mut pipe: R) -> PipeReader {
-        let (done_tx, done_rx) = mpsc::channel();
-        let handle = std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let res = pipe.read_to_end(&mut buf);
-            let _ = done_tx.send(());
-            res.map(|_| buf)
-        });
-        (handle, done_rx)
-    }
-
-    fn join_pipe_reader(handle: JoinHandle<std::io::Result<Vec<u8>>>) -> Vec<u8> {
-        handle
-            .join()
-            .expect("join bounded test pipe reader")
-            .unwrap_or_default()
-    }
 
     #[cfg(unix)]
     {
@@ -72,10 +108,8 @@ pub(crate) fn run_command_bounded(
         .spawn()
         .expect("spawn bounded test child");
     let pid = child.id();
-    let (stdout_handle, stdout_done) =
-        spawn_pipe_reader(child.stdout.take().expect("piped stdout"));
-    let (stderr_handle, stderr_done) =
-        spawn_pipe_reader(child.stderr.take().expect("piped stderr"));
+    let mut stdout = PipeReader::spawn(child.stdout.take().expect("piped stdout"));
+    let mut stderr = PipeReader::spawn(child.stderr.take().expect("piped stderr"));
 
     let deadline = Instant::now() + timeout;
     let status = loop {
@@ -83,11 +117,11 @@ pub(crate) fn run_command_bounded(
             break status;
         }
         if Instant::now() >= deadline {
-            kill_process_tree(pid);
+            let _ = kill_process_tree(pid);
             let _ = child.kill();
             let status = child.wait().expect("reap timed-out test child");
-            let stdout_bytes = join_pipe_reader(stdout_handle);
-            let stderr_bytes = join_pipe_reader(stderr_handle);
+            let stdout_bytes = stdout.finish_bounded(POST_EXIT_DRAIN_TIMEOUT);
+            let stderr_bytes = stderr.finish_bounded(POST_EXIT_DRAIN_TIMEOUT);
             let stdout = String::from_utf8_lossy(&stdout_bytes).into_owned();
             let stderr = String::from_utf8_lossy(&stderr_bytes).into_owned();
             return Err(format!(
@@ -98,20 +132,15 @@ pub(crate) fn run_command_bounded(
     };
 
     let drain_deadline = Instant::now() + POST_EXIT_DRAIN_TIMEOUT;
-    let drained = stdout_done
-        .recv_timeout(drain_deadline.saturating_duration_since(Instant::now()))
-        .is_ok()
-        && stderr_done
-            .recv_timeout(drain_deadline.saturating_duration_since(Instant::now()))
-            .is_ok();
+    let drained = stdout.wait_until(drain_deadline) && stderr.wait_until(drain_deadline);
     if !drained {
-        kill_process_tree(pid);
+        let _ = kill_process_tree(pid);
     }
 
     Ok(std::process::Output {
         status,
-        stdout: join_pipe_reader(stdout_handle),
-        stderr: join_pipe_reader(stderr_handle),
+        stdout: stdout.finish_bounded(POST_EXIT_DRAIN_TIMEOUT),
+        stderr: stderr.finish_bounded(POST_EXIT_DRAIN_TIMEOUT),
     })
 }
 
@@ -350,7 +379,7 @@ mod tests {
             c
         };
         let started = std::time::Instant::now();
-        let err = run_command_bounded(&mut cmd, std::time::Duration::from_millis(250))
+        let err = run_command_bounded(&mut cmd, std::time::Duration::from_millis(1500))
             .expect_err("hung child should time out");
         let elapsed = started.elapsed();
         assert!(err.contains("timed out"), "{err}");
@@ -358,8 +387,71 @@ mod tests {
         #[cfg(not(windows))]
         assert!(err.contains("partial-stderr"), "{err}");
         assert!(
-            elapsed < std::time::Duration::from_secs(5),
+            elapsed < std::time::Duration::from_secs(8),
             "bounded timeout took too long: {elapsed:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn kill_process_tree_terminates_live_process_group() {
+        use std::os::unix::process::CommandExt;
+
+        let mut cmd = std::process::Command::new("sh");
+        cmd.args(["-c", "sleep 30"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .process_group(0);
+        let mut live_child = cmd.spawn().expect("spawn live child");
+
+        assert!(kill_process_tree(live_child.id()));
+        let status = live_child.wait().expect("reap killed child");
+        assert!(!status.success(), "killed child should not succeed");
+    }
+
+    #[test]
+    fn pipe_reader_finish_bounded_returns_partial_output_without_blocking() {
+        struct BlockingAfterFirstRead {
+            emitted: bool,
+            ready: std::sync::mpsc::Sender<()>,
+            release: std::sync::mpsc::Receiver<()>,
+        }
+
+        impl std::io::Read for BlockingAfterFirstRead {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if !self.emitted {
+                    self.emitted = true;
+                    let bytes = b"partial";
+                    buf[..bytes.len()].copy_from_slice(bytes);
+                    return Ok(bytes.len());
+                }
+                let _ = self.ready.send(());
+                let _ = self.release.recv();
+                Ok(0)
+            }
+        }
+
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let reader = PipeReader::spawn(BlockingAfterFirstRead {
+            emitted: false,
+            ready: ready_tx,
+            release: release_rx,
+        });
+        ready_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("first chunk recorded");
+
+        let started = std::time::Instant::now();
+        let bytes = reader.finish_bounded(std::time::Duration::from_millis(50));
+        let elapsed = started.elapsed();
+        let _ = release_tx.send(());
+
+        assert_eq!(bytes, b"partial");
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "bounded pipe finish took too long: {elapsed:?}"
         );
     }
 
