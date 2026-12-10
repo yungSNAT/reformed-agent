@@ -564,7 +564,7 @@ mod matrix_plat_b_tests {
                     &MatrixDecryptFfiConfig {
                         command: "sh".into(),
                         args: vec!["-c".into(), "sleep 5 &".into()],
-                        timeout: Duration::from_millis(50),
+                        timeout: Duration::from_millis(500),
                     },
                 )
                 .unwrap_err();
@@ -572,6 +572,12 @@ mod matrix_plat_b_tests {
                 drain_err.contains("did not finish"),
                 "unexpected drain err: {drain_err}"
             );
+
+            use std::os::unix::process::CommandExt;
+            let mut live = std::process::Command::new("sleep");
+            live.arg("30").process_group(0);
+            let mut live_child = live.spawn().expect("spawn live group");
+            assert!(MatrixAdapter::kill_process_tree(&mut live_child));
         }
     }
 }

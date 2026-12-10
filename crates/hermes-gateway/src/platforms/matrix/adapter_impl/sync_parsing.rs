@@ -197,29 +197,30 @@ impl MatrixAdapter {
         (done_rx, handle)
     }
 
-    fn kill_process_tree(child: &mut std::process::Child) {
+    fn kill_process_tree(child: &mut std::process::Child) -> bool {
         let pid = child.id();
         #[cfg(unix)]
-        {
-            let _ = Command::new("kill")
-                .args(["-KILL", &format!("-{pid}")])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
-        }
+        let killed = Command::new("kill")
+            .args(["-s", "KILL", "--", &format!("-{pid}")])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
         #[cfg(windows)]
-        {
-            let _ = Command::new("taskkill")
-                .args(["/F", "/T", "/PID", &pid.to_string()])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .suppress_windows_console()
-                .status();
-        }
+        let killed = Command::new("taskkill")
+            .args(["/F", "/T", "/PID", &pid.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .suppress_windows_console()
+            .status()
+            .is_ok_and(|s| s.success());
+        #[cfg(not(any(unix, windows)))]
+        let killed = false;
         let _ = child.kill();
         let _ = child.wait();
+        killed
     }
 
     fn recv_io_result<E: std::fmt::Display>(
