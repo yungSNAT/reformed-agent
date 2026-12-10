@@ -196,16 +196,34 @@ fn crash_recovery_applying_state_prevents_replay_even_if_original_restored() {
         p3.proposed_sha256.as_bytes(),
     )
     .unwrap();
-    // Replaying the same approval from another staging root MUST fail closed with Indeterminate.
+    // Replaying the same approval from another staging root MUST fail closed with Indeterminate
+    // even when original and proposed contents differ and live SKILL.md was already replaced
+    // (must NOT misclassify as StaleRevision or allow reject_proposal to mark it Rejected).
     let replay_store =
         SkillProposalStore::new(skills.clone(), base.path().join("staging-indet")).unwrap();
     let p3_replay = replay_store
         .stage_proposal("crash-consumed-unapplied", "demo-skill", VALID_SKILL_V2)
         .unwrap();
+    // Simulate Store A having replaced live SKILL.md before crashing prior to applied-<key>.done.
+    fs::write(skills.join("demo-skill").join("SKILL.md"), VALID_SKILL_V2).unwrap();
     assert_eq!(
         replay_store.approve_and_promote(&approval_for(&p3_replay)),
         Err(ProposalError::NotPending(ProposalStatus::Indeterminate))
     );
+    assert_eq!(
+        replay_store.reject_proposal("crash-consumed-unapplied"),
+        Err(ProposalError::NotPending(ProposalStatus::Indeterminate))
+    );
+    // Restore original live SKILL.md for subsequent recovery check.
+    fs::write(skills.join("demo-skill").join("SKILL.md"), VALID_SKILL_V1).unwrap();
+
+    // Nested directory creation and existing-chain re-opening sync ancestor chains cleanly.
+    let nested_parent = base.path().join("nested-a");
+    fs::create_dir(&nested_parent).unwrap();
+    let nested_skills = nested_parent.join("b").join("skills");
+    let nested_staging = nested_parent.join("b").join("staging");
+    let _nested1 = SkillProposalStore::new(nested_skills.clone(), nested_staging.clone()).unwrap();
+    let _nested2 = SkillProposalStore::new(nested_skills, nested_staging).unwrap();
     p3.status = ProposalStatus::Applying;
     fs::write(
         staging.join("crash-consumed-unapplied.json"),

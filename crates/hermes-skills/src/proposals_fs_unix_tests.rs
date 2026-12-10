@@ -80,6 +80,33 @@ fn covers_unix_proposal_fs_error_paths() {
         ));
         fs::set_permissions(&world_dir, fs::Permissions::from_mode(0o700)).unwrap();
         fs::set_permissions(&world_sub, fs::Permissions::from_mode(0o700)).unwrap();
+
+        // Owner-controlled dir containing a world-writable (0o666) or hard-linked file must fail.
+        let writable_file = root.join("writable.md");
+        fs::write(&writable_file, "v1").unwrap();
+        fs::set_permissions(&writable_file, fs::Permissions::from_mode(0o666)).unwrap();
+        assert!(matches!(
+            open_regular_nofollow_contained_at(&root_dir, &["writable.md"]),
+            Err(ProposalError::UnsafeFile(_))
+        ));
+        assert!(matches!(
+            write_atomic_replace_contained_at(&root_dir, &canon, None, "writable.md", b"v2"),
+            Err(ProposalError::UnsafeFile(_))
+        ));
+        fs::set_permissions(&writable_file, fs::Permissions::from_mode(0o600)).unwrap();
+
+        let linked_a = root.join("linked-a.md");
+        let linked_b = root.join("linked-b.md");
+        fs::write(&linked_a, "v1").unwrap();
+        fs::hard_link(&linked_a, &linked_b).unwrap();
+        assert!(matches!(
+            open_regular_nofollow_contained_at(&root_dir, &["linked-a.md"]),
+            Err(ProposalError::UnsafeFile(_))
+        ));
+        assert!(matches!(
+            write_atomic_replace_contained_at(&root_dir, &canon, None, "linked-a.md", b"v2"),
+            Err(ProposalError::UnsafeFile(_))
+        ));
     }
 
     // Privilege-aware read-only directory tests (root/CAP_DAC_OVERRIDE bypasses 0o500).
@@ -92,7 +119,7 @@ fn covers_unix_proposal_fs_error_paths() {
         fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o500)).unwrap();
         let ro_fd = open_dir_nofollow(&ro_dir).unwrap();
         assert!(matches!(
-            openat_dir_nofollow(&ro_fd, "child", true),
+            open_subdir_at(&ro_fd, "child", true),
             Err(ProposalError::Io(_))
         ));
         assert!(matches!(

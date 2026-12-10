@@ -154,6 +154,33 @@ pub(super) fn write_atomic_replace_contained_at(
     platform::write_atomic_replace_contained_at(root_dir, root_display, rel_dir, file_name, bytes)
 }
 
+fn sync_ancestor_chain(dir: &Path) -> Result<(), std::io::Error> {
+    platform::sync_parent_dir(dir)?;
+    let mut cursor = dir.parent();
+    while let Some(anc) = cursor {
+        let Some(parent) = anc.parent() else {
+            break;
+        };
+        if parent.as_os_str().is_empty() || parent == anc {
+            break;
+        }
+        match platform::sync_dir_exact(parent) {
+            Ok(()) => {}
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::InvalidInput
+                ) || parent.parent().is_none() =>
+            {
+                break;
+            }
+            Err(err) => return Err(err),
+        }
+        cursor = Some(parent);
+    }
+    Ok(())
+}
+
 pub(super) fn ensure_dir_durable(dir: Option<&Path>) -> Result<(), std::io::Error> {
     let Some(dir) = dir else {
         return Ok(());
@@ -162,7 +189,7 @@ pub(super) fn ensure_dir_durable(dir: Option<&Path>) -> Result<(), std::io::Erro
         return Ok(());
     }
     if dir.exists() {
-        return platform::sync_parent_dir(dir);
+        return sync_ancestor_chain(dir);
     }
     let mut missing = Vec::new();
     let mut cursor = Some(dir);
@@ -183,7 +210,7 @@ pub(super) fn ensure_dir_durable(dir: Option<&Path>) -> Result<(), std::io::Erro
             Err(err) => return Err(err),
         }
     }
-    Ok(())
+    sync_ancestor_chain(dir)
 }
 
 pub(super) fn parent_dir_for_sync(path: &Path) -> &Path {

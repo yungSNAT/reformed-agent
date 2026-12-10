@@ -28,13 +28,7 @@ fn reset_errno() {
     unsafe { *libc::__errno_location() = 0 };
 }
 
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "freebsd",
-    target_os = "openbsd",
-    target_os = "netbsd"
-))]
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 fn reset_errno() {
     // SAFETY: __error returns the thread-local errno pointer.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
@@ -45,28 +39,64 @@ fn last_io_err() -> ProposalError {
     ProposalError::Io(std::io::Error::last_os_error().to_string())
 }
 
-fn verify_owner_only_dir(dir: &File, label: &str) -> Result<(), ProposalError> {
-    let meta = dir.metadata()?;
+fn unlinkat_quiet(dir: &File, c_name: &CStr) {
+    // SAFETY: dir is an open directory fd; c_name is NUL-terminated.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    unsafe { libc::unlinkat(dir.as_raw_fd(), c_name.as_ptr(), 0) };
+}
+
+fn verify_owner_only(
+    uid: u32,
+    mode: u32,
+    nlink: Option<u64>,
+    label: &str,
+) -> Result<(), ProposalError> {
     // SAFETY: geteuid has no safety preconditions.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let euid = unsafe { libc::geteuid() };
-    if meta.uid() != euid || (meta.mode() & 0o022) != 0 {
+    if uid != euid || (mode & 0o022) != 0 {
         return Err(ProposalError::UnsafeFile(format!(
-            "directory '{label}' is not owner-only (uid={}, mode={:o})",
-            meta.uid(),
-            meta.mode() & 0o7777
+            "path '{label}' is not owner-only (uid={uid}, mode={:o})",
+            mode & 0o7777
+        )));
+    }
+    if let Some(n) = nlink.filter(|&n| n > 1) {
+        return Err(ProposalError::UnsafeFile(format!(
+            "regular file '{label}' has multiple hard links (nlink={n})"
         )));
     }
     Ok(())
 }
 
+fn verify_owner_only_regular_file(file: &File, label: &str) -> Result<(), ProposalError> {
+    let meta = file.metadata()?;
+    verify_owner_only(meta.uid(), meta.mode(), Some(meta.nlink()), label)
+}
+
 fn open_opt_subdir(root_dir: &File, rel_dir: Option<&str>) -> Result<Option<File>, ProposalError> {
     rel_dir
         .map(|sub| {
-            openat_dir_nofollow(root_dir, sub, true)?
+            open_subdir_at(root_dir, sub, true)?
                 .ok_or_else(|| ProposalError::Io("failed to open target subdir".into()))
         })
         .transpose()
+}
+
+fn fstatat_nofollow(dir: &File, c_name: &CStr) -> Option<libc::stat> {
+    // SAFETY: zeroed stat populated by fstatat before inspection.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: dir is an open directory fd; c_name is NUL-terminated.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let rc = unsafe {
+        libc::fstatat(
+            dir.as_raw_fd(),
+            c_name.as_ptr(),
+            &mut st,
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
+    (rc == 0).then_some(st)
 }
 
 fn to_cstring(s: &str) -> Result<CString, ProposalError> {
@@ -101,7 +131,7 @@ fn open_dir_nofollow(path: &Path) -> Result<File, ProposalError> {
     Ok(unsafe { File::from_raw_fd(fd) })
 }
 
-fn openat_dir_nofollow(
+pub(super) fn open_subdir_at(
     parent: &File,
     comp: &str,
     create: bool,
@@ -139,16 +169,9 @@ fn openat_dir_nofollow(
     // SAFETY: fd is a freshly opened valid directory descriptor.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let file = unsafe { File::from_raw_fd(fd) };
-    verify_owner_only_dir(&file, comp)?;
+    let meta = file.metadata()?;
+    verify_owner_only(meta.uid(), meta.mode(), None, comp)?;
     Ok(Some(file))
-}
-
-pub(super) fn open_subdir_at(
-    parent: &File,
-    sub: &str,
-    create: bool,
-) -> Result<Option<File>, ProposalError> {
-    openat_dir_nofollow(parent, sub, create)
 }
 
 fn canonical_path_from_handle(handle: &File, fallback: &Path) -> Result<PathBuf, ProposalError> {
@@ -181,7 +204,8 @@ fn canonical_path_from_handle(handle: &File, fallback: &Path) -> Result<PathBuf,
 
 pub(super) fn open_verified_dir_handle(dir: &Path) -> Result<(File, PathBuf), ProposalError> {
     let handle = open_dir_nofollow(dir)?;
-    verify_owner_only_dir(&handle, &dir.display().to_string())?;
+    let meta = handle.metadata()?;
+    verify_owner_only(meta.uid(), meta.mode(), None, &dir.display().to_string())?;
     let canon = canonical_path_from_handle(&handle, dir)?;
     Ok((handle, canon))
 }
@@ -191,7 +215,7 @@ pub(super) fn acquire_skill_mutation_lock_at(
     skills_root_display: &Path,
     skill_id: &str,
 ) -> Result<SkillMutationLock, ProposalError> {
-    let locks_dir = openat_dir_nofollow(skills_dir, LOCKS_SUBDIR, true)?
+    let locks_dir = open_subdir_at(skills_dir, LOCKS_SUBDIR, true)?
         .ok_or_else(|| ProposalError::Io("failed to open locks directory".into()))?;
     let lock_name = format!("{skill_id}.lock");
     let c_lock = to_cstring(&lock_name)?;
@@ -223,6 +247,7 @@ pub(super) fn acquire_skill_mutation_lock_at(
             "lock path is not a regular file: {lock_name}"
         )));
     }
+    verify_owner_only_regular_file(&file, &lock_name)?;
     let lock_path = skills_root_display.join(LOCKS_SUBDIR).join(lock_name);
     file.try_lock().map_err(|err| match err {
         std::fs::TryLockError::WouldBlock => ProposalError::LockBusy(lock_path),
@@ -278,20 +303,8 @@ pub(super) fn list_dir_entries_at(dir: &File) -> Result<Vec<(String, bool)>, Pro
         if name == "." || name == ".." {
             continue;
         }
-        // SAFETY: zeroed stat populated by fstatat before inspection.
-        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        let mut st: libc::stat = unsafe { std::mem::zeroed() };
-        // SAFETY: dir is an open directory fd; cname is NUL-terminated.
-        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        let ok = unsafe {
-            libc::fstatat(
-                dir.as_raw_fd(),
-                cname.as_ptr(),
-                &mut st,
-                libc::AT_SYMLINK_NOFOLLOW,
-            )
-        };
-        let is_dir = ok == 0 && (st.st_mode & libc::S_IFMT) == libc::S_IFDIR;
+        let is_dir = fstatat_nofollow(dir, cname)
+            .is_some_and(|st| (st.st_mode & libc::S_IFMT) == libc::S_IFDIR);
         entries.push((name.to_owned(), is_dir));
     }
     Ok(entries)
@@ -307,7 +320,7 @@ pub(super) fn open_regular_nofollow_contained_at(
     let mut owned_cur: Option<File> = None;
     for comp in &rel_components[..rel_components.len() - 1] {
         let parent = owned_cur.as_ref().unwrap_or(root_dir);
-        let Some(next) = openat_dir_nofollow(parent, comp, false)? else {
+        let Some(next) = open_subdir_at(parent, comp, false)? else {
             return Ok(None);
         };
         owned_cur = Some(next);
@@ -342,6 +355,7 @@ pub(super) fn open_regular_nofollow_contained_at(
             "'{leaf}' is not a regular file"
         )));
     }
+    verify_owner_only_regular_file(&file, leaf)?;
     Ok(Some(file))
 }
 
@@ -366,9 +380,7 @@ fn write_temp_in_dir(dir: &File, bytes: &[u8]) -> Result<(CString, File), Propos
     let mut file = unsafe { File::from_raw_fd(fd) };
     if let Err(err) = file.write_all(bytes).and_then(|()| file.sync_all()) {
         drop(file);
-        // SAFETY: dir and c_tmp are valid.
-        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        unsafe { libc::unlinkat(dir.as_raw_fd(), c_tmp.as_ptr(), 0) };
+        unlinkat_quiet(dir, c_tmp.as_c_str());
         return Err(ProposalError::Io(err.to_string()));
     }
     Ok((c_tmp, file))
@@ -376,23 +388,12 @@ fn write_temp_in_dir(dir: &File, bytes: &[u8]) -> Result<(CString, File), Propos
 
 fn verify_temp_identity(dir: &File, c_tmp: &CString, tmp_file: &File) -> Result<(), ProposalError> {
     let meta = tmp_file.metadata()?;
-    // SAFETY: zeroed stat populated by fstatat before inspection.
-    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: dir is an open directory fd; c_tmp is NUL-terminated.
-    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    if unsafe {
-        libc::fstatat(
-            dir.as_raw_fd(),
-            c_tmp.as_ptr(),
-            &mut st,
-            libc::AT_SYMLINK_NOFOLLOW,
-        )
-    } != 0
-        || (st.st_mode & libc::S_IFMT) != libc::S_IFREG
-        || st.st_dev as u64 != meta.dev()
-        || st.st_ino as u64 != meta.ino()
-    {
+    let ok = fstatat_nofollow(dir, c_tmp.as_c_str()).is_some_and(|st| {
+        (st.st_mode & libc::S_IFMT) == libc::S_IFREG
+            && st.st_dev as u64 == meta.dev()
+            && st.st_ino as u64 == meta.ino()
+    });
+    if !ok {
         return Err(ProposalError::UnsafeFile(
             "staged temporary file was substituted before publish".into(),
         ));
@@ -497,9 +498,7 @@ pub(super) fn write_atomic_no_replace_linkat(
     } else {
         None
     };
-    // SAFETY: target_dir and c_tmp are valid.
-    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    unsafe { libc::unlinkat(target_dir.as_raw_fd(), c_tmp.as_ptr(), 0) };
+    unlinkat_quiet(target_dir, c_tmp.as_c_str());
     let post_check = if link_err.is_none() {
         verify_temp_identity(target_dir, c_dest, &tmp_file)
     } else {
@@ -529,23 +528,18 @@ pub(super) fn write_atomic_replace_contained_at(
     let owned_sub = open_opt_subdir(root_dir, rel_dir)?;
     let target_dir = owned_sub.as_ref().unwrap_or(root_dir);
     let c_dest = to_cstring(file_name)?;
-    // SAFETY: zeroed stat populated by fstatat before inspection.
-    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: target_dir is an open directory fd; AT_SYMLINK_NOFOLLOW rejects symlinks.
-    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let rc = unsafe {
-        libc::fstatat(
-            target_dir.as_raw_fd(),
-            c_dest.as_ptr(),
-            &mut st,
-            libc::AT_SYMLINK_NOFOLLOW,
-        )
-    };
-    if rc == 0 && (st.st_mode & libc::S_IFMT) != libc::S_IFREG {
-        return Err(ProposalError::UnsafeFile(format!(
-            "destination is not a regular file: {file_name}"
-        )));
+    if let Some(st) = fstatat_nofollow(target_dir, c_dest.as_c_str()) {
+        if (st.st_mode & libc::S_IFMT) != libc::S_IFREG {
+            return Err(ProposalError::UnsafeFile(format!(
+                "destination is not a regular file: {file_name}"
+            )));
+        }
+        verify_owner_only(
+            st.st_uid,
+            u32::from(st.st_mode),
+            Some(u64::from(st.st_nlink)),
+            file_name,
+        )?;
     }
     let (c_tmp, tmp_file) = write_temp_in_dir(target_dir, bytes)?;
     verify_temp_identity(target_dir, &c_tmp, &tmp_file)?;
@@ -561,9 +555,7 @@ pub(super) fn write_atomic_replace_contained_at(
     };
     if rc != 0 {
         let err = std::io::Error::last_os_error();
-        // SAFETY: target_dir and c_tmp are valid.
-        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        unsafe { libc::unlinkat(target_dir.as_raw_fd(), c_tmp.as_ptr(), 0) };
+        unlinkat_quiet(target_dir, c_tmp.as_c_str());
         drop(tmp_file);
         return Err(ProposalError::Io(err.to_string()));
     }
@@ -579,8 +571,12 @@ pub(super) fn create_dir_private(path: &Path) -> Result<(), std::io::Error> {
     fs::DirBuilder::new().mode(0o700).create(path)
 }
 
+pub(super) fn sync_dir_exact(dir: &Path) -> Result<(), std::io::Error> {
+    File::open(dir)?.sync_all()
+}
+
 pub(super) fn sync_parent_dir(path: &Path) -> Result<(), std::io::Error> {
-    File::open(parent_dir_for_sync(path))?.sync_all()
+    sync_dir_exact(parent_dir_for_sync(path))
 }
 
 #[cfg(test)]

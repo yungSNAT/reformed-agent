@@ -14,11 +14,14 @@
 //! `SKILL.md` with handle-relative containment, and marks `Applied`.
 //!
 //! Trust-boundary assumption: `skills_root` and `staging_root` are owner-only directories
-//! (on Unix, enforced as `uid == geteuid()` with no group/world write bits `mode & 0o022 == 0`)
 //! operated within a single owner's mount/PID namespace without untrusted same-UID writers.
-//! If a crash occurs after the consumption marker is published but before the `applied` marker
-//! is written, recovery transitions the proposal to [`ProposalStatus::Indeterminate`] rather
-//! than guessing whether live `SKILL.md` was published.
+//! On Unix, both directories (`uid == geteuid()`, `mode & 0o022 == 0`) and existing regular
+//! files (`uid == geteuid()`, `mode & 0o022 == 0`, `nlink <= 1` to reject hard-linked aliases)
+//! are actively verified on open and before atomic replacement. On Windows, directory and file
+//! ownership/ACL protection are deployment assumptions rather than enforced invariants in this
+//! implementation. If a crash occurs after the consumption marker is published but before the
+//! `applied` marker is written, recovery transitions the proposal to
+//! [`ProposalStatus::Indeterminate`] rather than guessing whether live `SKILL.md` was published.
 
 use std::fs::File;
 use std::path::PathBuf;
@@ -51,6 +54,28 @@ pub use types::{
     build_unified_diff, PromotionResult, ProposalApproval, ProposalError, ProposalStatus,
     SkillProposal,
 };
+
+fn consumption_status(
+    locks_dir: &File,
+    proposal: &SkillProposal,
+) -> Result<Option<ProposalStatus>, ProposalError> {
+    let key = approval_consumption_key(
+        &proposal.proposal_id,
+        &proposal.target_skill_id,
+        proposal.original_sha256.as_deref(),
+        &proposal.proposed_sha256,
+    );
+    let marker_name = format!("consumed-{key}.used");
+    if !regular_file_exists_contained_at(locks_dir, &[&marker_name])? {
+        return Ok(None);
+    }
+    let applied_name = format!("applied-{key}.done");
+    if regular_file_exists_contained_at(locks_dir, &[&applied_name])? {
+        Ok(Some(ProposalStatus::Applied))
+    } else {
+        Ok(Some(ProposalStatus::Indeterminate))
+    }
+}
 
 fn verify_proposal_integrity(
     proposal: &SkillProposal,
@@ -277,7 +302,7 @@ impl SkillProposalStore {
                 "persisted proposal identity is not canonical or mismatches filename".into(),
             ));
         }
-        let _lock = acquire_skill_mutation_lock_at(
+        let lock = acquire_skill_mutation_lock_at(
             &self.skills_root_dir,
             &self.skills_root,
             &target_skill_id,
@@ -291,6 +316,9 @@ impl SkillProposalStore {
         }
         if proposal.status != ProposalStatus::Pending {
             return Err(ProposalError::NotPending(proposal.status));
+        }
+        if let Some(status) = consumption_status(lock.locks_dir(), &proposal)? {
+            return Err(ProposalError::NotPending(status));
         }
         proposal.status = ProposalStatus::Rejected;
         self.persist_proposal_update(&proposal_id, &proposal)?;
@@ -327,6 +355,11 @@ impl SkillProposalStore {
             ));
         }
         verify_proposal_integrity(&proposal, &proposal_id)?;
+        // Check the shared consumption registry BEFORE stale-revision validation so a proposal
+        // already consumed in another staging root never gets misclassified as StaleRevision.
+        if let Some(status) = consumption_status(lock.locks_dir(), &proposal)? {
+            return Err(ProposalError::NotPending(status));
+        }
         self.reject_if_categorised_skill_exists(&target_skill_id)?;
 
         // Open an existing target skill directory handle ONCE under the lock so validation and
@@ -366,7 +399,6 @@ impl SkillProposalStore {
             .scan_security_only(&candidate)
             .map_err(|e| ProposalError::GuardRejected(e.to_string()))?;
 
-        // Fail closed immediately if this 4-field approval was already consumed in another staging root.
         let key = approval_consumption_key(
             &proposal_id,
             &target_skill_id,
@@ -375,14 +407,6 @@ impl SkillProposalStore {
         );
         let marker_name = format!("consumed-{key}.used");
         let applied_name = format!("applied-{key}.done");
-        if regular_file_exists_contained_at(lock.locks_dir(), &[&marker_name])? {
-            let status = if regular_file_exists_contained_at(lock.locks_dir(), &[&applied_name])? {
-                ProposalStatus::Applied
-            } else {
-                ProposalStatus::Indeterminate
-            };
-            return Err(ProposalError::NotPending(status));
-        }
 
         // Persist Applying BEFORE publishing the global consumption marker so a crash never leaves
         // a Pending proposal with an orphaned consumption marker.

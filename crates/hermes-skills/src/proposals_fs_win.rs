@@ -536,6 +536,10 @@ pub(super) fn create_dir_private(path: &Path) -> Result<(), std::io::Error> {
     std::fs::create_dir(path)
 }
 
+pub(super) fn sync_dir_exact(dir: &Path) -> Result<(), std::io::Error> {
+    open_dir_sync_handle(dir)?.sync_all()
+}
+
 pub(super) fn sync_parent_dir(path: &Path) -> Result<(), std::io::Error> {
-    open_dir_sync_handle(parent_dir_for_sync(path))?.sync_all()
+    sync_dir_exact(parent_dir_for_sync(path))
 }
