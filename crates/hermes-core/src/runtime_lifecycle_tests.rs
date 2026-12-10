@@ -133,18 +133,44 @@ fn untrusted_osc_stripping_handles_seven_bit_c1_nested_and_unterminated() {
     for _ in 0..16 {
         nested_c1.push_str("7577;b\u{009c}");
     }
-    // Control removal cannot reconstruct prohibited markers and bare ESC cannot leave payload text.
-    nested_c1.push_str("75\x0701;reconstructed\x07\n7501;esc\x1btrailing");
     let adv_c1 = strip_untrusted_osc_sequences(&nested_c1);
     assert!(!adv_c1.contains("7577;"));
-    assert!(!adv_c1.contains("7501;"));
-    assert!(!adv_c1.contains("reconstructed"));
-    assert!(!adv_c1.contains("trailing"));
     assert!(!adv_c1.contains('\x1b'));
     assert!(!adv_c1.contains('\x07'));
     assert!(!adv_c1
         .chars()
         .any(|c| ('\u{0080}'..='\u{009f}').contains(&c)));
+
+    // Independent fallback regression 1: multiline payload cannot leak across newline.
+    let multi = format!(
+        "{}\x1b]7501;a\x07{}7501;first\nLEAK\x07",
+        "\x1b]".repeat(9),
+        "7501;b\x07".repeat(8)
+    );
+    let multi_res = strip_untrusted_osc_sequences(&multi);
+    assert_eq!(multi_res, "]");
+    assert!(!multi_res.contains("LEAK"));
+
+    // Independent fallback regression 2: control removal cannot reconstruct prohibited markers.
+    let recon = format!(
+        "{}\x1b]7501;a\x07{}75\x0701;reconstructed\x07",
+        "\x1b]".repeat(9),
+        "7501;b\x07".repeat(8)
+    );
+    let recon_res = strip_untrusted_osc_sequences(&recon);
+    assert_eq!(recon_res, "]");
+    assert!(!recon_res.contains("7501;"));
+    assert!(!recon_res.contains("reconstructed"));
+
+    // Independent fallback regression 3: bare ESC inside payload cannot leave trailing payload text.
+    let bare_esc = format!(
+        "{}\x1b]7501;a\x07{}7501;esc\x1btrailing",
+        "\x1b]".repeat(9),
+        "7501;b\x07".repeat(8)
+    );
+    let esc_res = strip_untrusted_osc_sequences(&bare_esc);
+    assert_eq!(esc_res, "]");
+    assert!(!esc_res.contains("trailing"));
 }
 
 #[test]

@@ -238,23 +238,14 @@ fn strip_osc_fallback(raw: &str) -> String {
         .chars()
         .filter(|&c| c != '\x07' && c != '\x1b' && !('\u{0080}'..='\u{009f}').contains(&c))
         .collect();
-    let mut out = String::with_capacity(no_ctrl.len());
-    let mut i = 0usize;
-    while i < no_ctrl.len() {
-        let rest = &no_ctrl[i..];
-        if rest.starts_with("7501;") || rest.starts_with("7577;") {
-            if let Some(nl) = rest.find('\n') {
-                i += nl;
-            } else {
-                break;
-            }
-            continue;
-        }
-        let ch = rest.chars().next().expect("non-empty");
-        out.push(ch);
-        i += ch.len_utf8();
+    let cut = [no_ctrl.find("7501;"), no_ctrl.find("7577;")]
+        .into_iter()
+        .flatten()
+        .min();
+    match cut {
+        Some(pos) => no_ctrl[..pos].to_owned(),
+        None => no_ctrl,
     }
-    out
 }
 
 /// Strips untrusted OSC 7501/7577 sequences (7-bit `ESC ]` and C1 `U+009D` introducers;
