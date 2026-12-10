@@ -216,10 +216,11 @@ fn enumerate_handle_entries_bounded(
                 "directory enumeration failed: {err}"
             )));
         }
-        // SAFETY: buf is valid memory of byte_cap bytes.
+        let ptr = buf.as_ptr().cast::<u8>();
+        let len = byte_cap as usize;
+        // SAFETY: buf is valid memory of len bytes.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        let raw_bytes =
-            unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), byte_cap as usize) };
+        let raw_bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
         parse_dir_info_buffer(raw_bytes, budget, &mut out)?;
     }
     out.sort_by(|a, b| a.0.cmp(&b.0));
