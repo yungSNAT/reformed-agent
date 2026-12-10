@@ -885,6 +885,11 @@ mod tests {
 
     #[tokio::test]
     async fn forwarding_checks_the_parent_grant_before_dial_and_again_before_send() {
+        check_queued_grant(false).await;
+        check_queued_grant(true).await;
+    }
+
+    async fn check_queued_grant(expire: bool) {
         use crate::rpc_authorize::{RpcAuthGate, RpcCallerPolicy};
         use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -901,7 +906,15 @@ mod tests {
         );
         let generation = Arc::new(AtomicU64::new(0));
         let (outbox, _events) = mpsc::unbounded_channel();
-        let gate = |caller| RpcAuthGate::new(caller, Arc::clone(&generation), Arc::new(|| 0));
+        let now = Arc::new(AtomicU64::new(0));
+        let gate = |caller| {
+            let clock = Arc::clone(&now);
+            RpcAuthGate::new(
+                caller,
+                Arc::clone(&generation),
+                Arc::new(move || clock.load(Ordering::Acquire)),
+            )
+        };
         let mut policy = RpcCallerPolicy::for_gateway_connection(false, 0);
         policy.allowed_sessions = Some(["allowed".to_string()].into());
         let conn = Conn::with_gate(1, outbox, false, gate(policy));
@@ -912,7 +925,9 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(denied.0, -32003);
-        forwards.conn.auth_gate = Arc::new(gate(RpcCallerPolicy::for_gateway_connection(false, 0)));
+        let mut policy = RpcCallerPolicy::for_gateway_connection(false, 0);
+        policy.expires_at_ms = 1;
+        forwards.conn.auth_gate = Arc::new(gate(policy));
         let denied = forwards
             .call("shell.exec", params.clone())
             .await
@@ -933,7 +948,7 @@ mod tests {
         for reply in [first, second] {
             assert_eq!(reply.unwrap()["method"], "wake.status");
         }
-        // Hold the link across a real yield, then revoke before the request can use it.
+        // Change the live grant whilst the request waits for the link.
         let held = forwards.links.lock().await;
         let mut waiting = request();
         tokio::select! {
@@ -941,9 +956,10 @@ mod tests {
             result = &mut waiting => panic!("request must wait for the link: {result:?}"),
             () = tokio::task::yield_now() => {}
         }
-        generation.store(1, Ordering::Release);
+        let changed = if expire { &now } else { &generation };
+        changed.store(1, Ordering::Release);
         drop(held);
-        let denied = within("revoked call", waiting).await.unwrap_err();
+        let denied = within("queued call", waiting).await.unwrap_err();
         assert_eq!(denied.0, -32003);
         assert_eq!(Pending::lock(&pending).last, 2);
         child.abort();
