@@ -104,6 +104,19 @@ fn skills_index_desc_limit_truncates_and_invalidates_skill_index_cache() {
     let prompt_200 = agent.build_system_prompt("", &tools, "anthropic/claude-sonnet-4");
     assert!(prompt_200.contains("omega"));
     assert_eq!(agent.skill_index_cache.lock().unwrap().build_count(), 2);
+
+    // A poisoned cache must still honour the requested limit without reusing stale rows.
+    let cache = agent.skill_index_cache.clone();
+    std::thread::spawn(move || {
+        let _guard = cache.lock().unwrap();
+        panic!("interrupt a cache update");
+    })
+    .join()
+    .unwrap_err();
+    assert!(agent.skill_index_cache.is_poisoned());
+    agent.config.skills_index_desc_limit = Some(60);
+    let uncached = agent.build_system_prompt("", &tools, "anthropic/claude-sonnet-4");
+    assert_eq!(uncached, prompt_60);
 }
 
 #[tokio::test]
