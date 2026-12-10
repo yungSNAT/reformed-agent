@@ -124,7 +124,8 @@ async fn rpc_reports_local_validation_errors_and_autonomy_snapshot() {
             "::rpc_reports_local_validation_errors_and_autonomy_snapshot"
         );
         let (_, test_name) = qualified.split_once("::").unwrap();
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        cmd.env_clear()
             .args(["--exact", test_name, "--nocapture"])
             .env(CHILD_HOME, home.path())
             .env("HERMES_HOME", home.path())
@@ -132,9 +133,20 @@ async fn rpc_reports_local_validation_errors_and_autonomy_snapshot() {
             .env("USERPROFILE", home.path())
             .env("XDG_CONFIG_HOME", home.path())
             .env("XDG_DATA_HOME", home.path())
-            .env("XDG_CACHE_HOME", home.path())
-            .output()
-            .expect("run RPC test with an isolated home");
+            .env("XDG_CACHE_HOME", home.path());
+        for keep in [
+            "PATH",
+            "SYSTEMROOT",
+            "WINDIR",
+            "TEMP",
+            "TMP",
+            "LLVM_PROFILE_FILE",
+        ] {
+            if let Some(val) = std::env::var_os(keep) {
+                cmd.env(keep, val);
+            }
+        }
+        let output = cmd.output().expect("run RPC test with an isolated home");
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(

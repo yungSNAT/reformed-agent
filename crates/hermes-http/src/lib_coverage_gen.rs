@@ -621,11 +621,22 @@ async fn run_server_handles_sigint_gracefully_in_isolated_child() {
                     "LLVM_PROFILE_FILE",
                     std::env::current_dir().unwrap().join(p),
                 )
-            }));
-        let output = cmd.output().unwrap();
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(output.status.success(), "{stdout}\n{stderr}");
+            }))
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let mut child = cmd.spawn().unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "SIGINT child test timed out"
+            );
+            std::thread::sleep(Duration::from_millis(25));
+        };
+        assert!(status.success(), "SIGINT child exited with {status}");
         return;
     }
     let home = std::env::var(CHILD_FLAG).unwrap();
@@ -634,14 +645,23 @@ async fn run_server_handles_sigint_gracefully_in_isolated_child() {
         ..GatewayConfig::default()
     };
     let pid = std::process::id().to_string();
-    tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        let _ = std::process::Command::new("kill")
-            .args(["-INT", &pid])
-            .status();
+    let signaler = tokio::spawn(async move {
+        // Retry SIGINT briefly in case the server has not registered its ctrl_c handler yet.
+        for _ in 0..40 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let status = std::process::Command::new("kill")
+                .args(["-INT", &pid])
+                .status()
+                .expect("send SIGINT to test child");
+            assert!(status.success(), "kill -INT failed: {status}");
+        }
     });
     let addr: SocketAddr = "127.0.0.1:0".parse().unwrap();
-    run_server(addr, config).await.unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(10), run_server(addr, config))
+        .await
+        .expect("run_server did not exit on SIGINT");
+    signaler.abort();
+    result.unwrap();
 }
 
 include!("lib_part2_coverage_gen.rs");
