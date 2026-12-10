@@ -318,10 +318,15 @@ impl SharedProvider for LocalSocketProvider {
         const CONTROL_TIMEOUT: Duration = Duration::from_secs(2);
         const MAX_LINE: u64 = 64 << 10;
 
-        let home_meta = std::fs::symlink_metadata(&self.home)
-            .map_err(|e| format!("cannot inspect home {}: {e}", self.home.display()))?;
+        let canonical_home = std::fs::canonicalize(&self.home)
+            .map_err(|e| format!("cannot resolve home {}: {e}", self.home.display()))?;
+        let home_meta = std::fs::symlink_metadata(&canonical_home)
+            .map_err(|e| format!("cannot inspect home {}: {e}", canonical_home.display()))?;
         if !home_meta.is_dir() {
-            return Err(format!("home {} is not a directory", self.home.display()));
+            return Err(format!(
+                "permanent: home {} is not a directory",
+                canonical_home.display()
+            ));
         }
         // SAFETY: getuid has no preconditions.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
@@ -331,7 +336,7 @@ impl SharedProvider for LocalSocketProvider {
                 "permanent: refusing shared gateway in a home writable by other users".to_owned(),
             );
         }
-        let sock_path = self.home.join("gateway.sock");
+        let sock_path = canonical_home.join("gateway.sock");
         let sock_meta = std::fs::symlink_metadata(&sock_path)
             .map_err(|_| "no running local gateway control socket found".to_owned())?;
         if sock_meta.file_type().is_symlink() || !sock_meta.file_type().is_socket() {

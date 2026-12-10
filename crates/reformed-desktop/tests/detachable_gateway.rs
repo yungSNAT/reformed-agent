@@ -457,8 +457,11 @@ fn local_socket_provider_validates_home_and_exchanges_status_and_ticket() {
         .contains("not owned exclusively by current user"));
     std::fs::set_permissions(&sock_path, std::fs::Permissions::from_mode(0o600)).unwrap();
 
+    let home_link = tmp.path().join("home-link");
+    std::os::unix::fs::symlink(&home, &home_link).unwrap();
+
     let srv = std::thread::spawn(move || {
-        for _ in 0..2 {
+        for _ in 0..4 {
             let (mut stream, _) = listener.accept().unwrap();
             let mut line = String::new();
             BufReader::new(&stream).read_line(&mut line).unwrap();
@@ -488,5 +491,7 @@ fn local_socket_provider_validates_home_and_exchanges_status_and_ticket() {
     let target = LocalSocketProvider::new(home).resolve().unwrap();
     assert_eq!(target.addr.port(), 9123);
     assert_eq!(target.instance_id.as_deref(), Some("inst-unix"));
+    let via_link = LocalSocketProvider::new(home_link).resolve().unwrap();
+    assert_eq!(via_link.addr.port(), 9123);
     srv.join().unwrap();
 }
