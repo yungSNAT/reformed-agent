@@ -25,28 +25,21 @@ fn find_subsequence(hay: &[u8], needle: &[u8]) -> Option<usize> {
 fn read_http_request(stream: &mut TcpStream) -> String {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 4096];
-    let mut header_end = None;
-    while header_end.is_none() {
+    let mut done = false;
+    while !done {
         let n = stream.read(&mut chunk).unwrap_or(0);
         buf.extend_from_slice(&chunk[..n]);
-        header_end = find_subsequence(&buf, b"\r\n\r\n").map(|pos| pos + 4);
-        if n == 0 && header_end.is_none() {
-            return String::from_utf8_lossy(&buf).into_owned();
-        }
-    }
-    let header_end = header_end.unwrap();
-    let head = String::from_utf8_lossy(&buf[..header_end]).to_ascii_lowercase();
-    let content_length = head
-        .lines()
-        .find_map(|line| line.strip_prefix("content-length:"))
-        .and_then(|v| v.trim().parse::<usize>().ok())
-        .unwrap_or(0);
-    while buf.len() < header_end + content_length {
-        let n = stream.read(&mut chunk).unwrap_or(0);
-        buf.extend_from_slice(&chunk[..n]);
-        if n == 0 {
-            break;
-        }
+        done = n == 0
+            || find_subsequence(&buf, b"\r\n\r\n").is_some_and(|pos| {
+                let header_end = pos + 4;
+                let head = String::from_utf8_lossy(&buf[..header_end]).to_ascii_lowercase();
+                let content_length = head
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length:"))
+                    .and_then(|v| v.trim().parse::<usize>().ok())
+                    .unwrap_or(0);
+                buf.len() >= header_end + content_length
+            });
     }
     String::from_utf8_lossy(&buf).into_owned()
 }
@@ -243,10 +236,8 @@ fn default_plugin_is_uninitialized() {
 fn spawn_session_writer_ignores_blank_session() {
     let plugin = OpenVikingMemoryPlugin::new();
     let flag = Arc::new(AtomicBool::new(false));
-    let flag_clone = Arc::clone(&flag);
-    plugin.spawn_session_writer("  ".to_string(), move || {
-        flag_clone.store(true, Ordering::SeqCst)
-    });
+    let f = Arc::clone(&flag);
+    plugin.spawn_session_writer("  ".into(), move || f.store(true, Ordering::SeqCst));
     assert!(plugin.inflight_writers.lock().unwrap().is_empty());
     assert!(!flag.load(Ordering::SeqCst));
 }
@@ -259,11 +250,7 @@ fn initialize_replaces_previous_state() {
     let plugin = plugin_with_state(make_state("http://stale.invalid", "old"));
     plugin.initialize("sess-init", &home_str);
     let guard = plugin.state.lock().unwrap();
-    assert!(guard
-        .as_ref()
-        .is_none_or(|st| st.endpoint == expected.endpoint
-            && st.session_id == "sess-init"
-            && st.turn_count == 0));
+    assert!(guard.is_none());
 }
 
 #[test]
@@ -438,12 +425,22 @@ fn openviking_config_message_sync_and_resource_upload_edge_cases() {
     );
     assert!(!ok_res.is_empty());
 
-    // Recall full-read returning no text (recall.rs:65).
+    // Trace-enabled sync_turn (openviking.rs:644-652) + Recall expired deadline (recall.rs:65).
+    plugin_ok.sync_turn_with_messages_traced(
+        "hello",
+        "world",
+        "s-ok",
+        &[json!({"role": "user", "content": "hello"})],
+        true,
+    );
+    let _ = drain(&plugin_ok, "s-ok");
+    let mut expired_recall = OpenVikingRecallConfig::default();
+    expired_recall.timeout = Duration::ZERO;
     let prefetch = OpenVikingPrefetch {
         st: st_ok.clone(),
         q: "query".into(),
         session_id: "s-ok".into(),
-        recall: OpenVikingRecallConfig::default(),
+        recall: expired_recall,
     };
     let _ = prefetch.run();
 

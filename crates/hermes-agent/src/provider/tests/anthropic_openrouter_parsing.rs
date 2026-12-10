@@ -504,6 +504,7 @@ async fn anthropic_provider_covers_rate_limit_stale_refresh_messages_and_parse_e
     let provider = AnthropicProvider::new("k").with_rate_limiter(tracker);
     provider.update_rate_limit(&headers);
     provider.check_rate_limit().await;
+    provider.check_rate_limit().await;
 
     // Stale client refresh on recoverable connect error.
     let closed_addr = {
@@ -623,9 +624,10 @@ async fn openrouter_provider_covers_cache_controls_eviction_reasoning_and_http_e
         "response_cache": {}
     })));
 
-    // Invalid reasoning_effort removed (lines 207-209).
+    // Existing reasoning object removes reasoning_effort (lines 209-211).
     let cleaned = OpenRouterProvider::merge_extra_body(Some(&serde_json::json!({
-        "reasoning_effort": "bogus"
+        "reasoning": {"effort": "low"},
+        "reasoning_effort": "high"
     })))
     .unwrap();
     assert!(cleaned.get("reasoning_effort").is_none());

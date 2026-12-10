@@ -180,10 +180,9 @@ impl Mem0Config {
                     .get("base_url")
                     .or_else(|| raw.get("host"))
                     .and_then(|v| v.as_str())
+                    .filter(|v| !v.is_empty())
                 {
-                    if !base_url.is_empty() {
-                        config.base_url = base_url.to_string();
-                    }
+                    config.base_url = base_url.to_string();
                 }
                 if let Some(timeout) = raw
                     .get("api_timeout_secs")
@@ -298,12 +297,13 @@ impl Mem0MemoryPlugin {
         breaker_open_until: &Arc<Mutex<Option<Instant>>>,
     ) {
         let prev = failures.fetch_add(1, Ordering::Relaxed);
-        if prev + 1 >= BREAKER_THRESHOLD {
+        let count = prev + 1;
+        if count >= BREAKER_THRESHOLD {
             let deadline = Instant::now() + Duration::from_secs(BREAKER_COOLDOWN_SECS);
             *breaker_open_until.lock().unwrap() = Some(deadline);
             tracing::warn!(
                 "Mem0 circuit breaker tripped after {} failures. Pausing for {}s.",
-                prev + 1,
+                count,
                 BREAKER_COOLDOWN_SECS
             );
         }

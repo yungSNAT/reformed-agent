@@ -40,10 +40,11 @@ impl MockServer {
                     if read == 0 || trimmed.is_empty() {
                         break;
                     }
-                    if let Some((k, v)) = trimmed.split_once(':') {
-                        if k.trim().eq_ignore_ascii_case("content-length") {
-                            content_length = v.trim().parse().unwrap_or(0);
-                        }
+                    if let Some(v) = trimmed
+                        .strip_prefix("Content-Length:")
+                        .or_else(|| trimmed.strip_prefix("content-length:"))
+                    {
+                        content_length = v.trim().parse().unwrap_or(0);
                     }
                 }
                 let mut body = vec![0u8; content_length];

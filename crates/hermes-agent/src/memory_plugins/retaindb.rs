@@ -1342,18 +1342,22 @@ mod tests {
         // DB without pending table (lines 594-596) -> enqueue insert error.
         let bad_db = dir.path().join("bad.db");
         std::fs::write(&bad_db, b"not a sqlite database").unwrap();
+        ensure_retaindb_queue(Path::new("/"));
         ensure_retaindb_queue(&bad_db);
 
         assert!(enqueue_retaindb_turn(&bad_db, &json!({"a": 1})).is_none());
 
-        let (prefetch_base, _rx_prefetch) =
-            retain_server(vec![(200, "application/json", r#"{"results":[]}"#)]);
+        let dead_addr = {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap()
+        };
         let (upload_base, _rx_upload) = retain_server(vec![
             (200, "application/json", r#"{"id":"f1"}"#),
             (200, "application/json", r#"{"status":"ingested"}"#),
+            (200, "application/json", r#"{"id":"f2"}"#),
         ]);
         let st = RetainState {
-            base: prefetch_base,
+            base: format!("http://{dead_addr}"),
             token: "tok".into(),
             project: "proj".into(),
             user_id: "u1".into(),
@@ -1367,12 +1371,12 @@ mod tests {
 
         let plugin = RetainDbMemoryPlugin::new();
         *plugin.state.lock().unwrap() = Some(st.clone());
-        // Prefetch with empty results (line 288).
+        // Prefetch hitting error path (line 285).
         plugin.queue_prefetch("hi", "s1");
         // sync_turn when enqueue returns None (line 326).
         plugin.sync_turn("hello user message", "assistant reply", "s1");
 
-        // Upload file with ingest=true (line 969) on its own server so prefetch cannot race it.
+        // Upload file with ingest=true and ingest=false (line 966).
         let mut upload_st = st;
         upload_st.base = upload_base;
         let sample = dir.path().join("doc.txt");
@@ -1384,6 +1388,13 @@ mod tests {
         )
         .unwrap();
         assert!(res.get("ingest").is_some());
+        let res2 = tool_dispatch(
+            &upload_st,
+            "retaindb_upload_file",
+            &json!({"local_path": sample.to_str().unwrap(), "ingest": false}),
+        )
+        .unwrap();
+        assert!(res2.get("ingest").is_none());
         std::thread::sleep(StdDuration::from_millis(100));
     }
 }

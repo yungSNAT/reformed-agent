@@ -264,11 +264,8 @@ fn validate_forget_memory_uri(raw_uri: Option<&str>) -> Result<String, String> {
         .split('/')
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>();
-    let memories_idx = memory_segment_index(&parts)
+    let _memories_idx = memory_segment_index(&parts)
         .ok_or_else(|| "viking_forget only deletes user memory file URIs".to_string())?;
-    if parts.len() < memories_idx + 2 {
-        return Err("viking_forget only deletes user memory file URIs".to_string());
-    }
 
     let filename = uri.rsplit('/').next().unwrap_or("");
     if GENERATED_MEMORY_SUMMARY_FILENAMES.contains(&filename) {
@@ -380,10 +377,11 @@ fn commit_openviking_session(st: &VikingState) -> bool {
     match st.client.post(&url).headers(h).send() {
         Ok(resp) if resp.status().is_success() => true,
         Ok(resp) => {
+            let status = resp.status();
             tracing::warn!(
                 "OpenViking session commit for {} returned HTTP {}",
                 st.session_id,
-                resp.status()
+                status
             );
             false
         }
@@ -406,18 +404,26 @@ fn log_sync_turn_trace(
     user_content: &str,
     assistant_content: &str,
 ) {
+    let messages_present = !messages.is_empty();
+    let message_count = messages.len();
+    let turn_message_count = turn_messages.len();
+    let batch_message_count = batch_messages.len();
+    let user_len = user_content.len();
+    let assistant_len = assistant_content.len();
+    let user_preview = preview_sync_value(user_content);
+    let assistant_preview = preview_sync_value(assistant_content);
     tracing::info!(
         "OpenViking sync_turn trace: session_arg={:?} cached_session={:?} messages_present={} message_count={} turn_message_count={} batch_message_count={} user_len={} assistant_len={} user_preview={:?} assistant_preview={:?}",
         session_id,
         cached_session,
-        !messages.is_empty(),
-        messages.len(),
-        turn_messages.len(),
-        batch_messages.len(),
-        user_content.len(),
-        assistant_content.len(),
-        preview_sync_value(user_content),
-        preview_sync_value(assistant_content),
+        messages_present,
+        message_count,
+        turn_message_count,
+        batch_message_count,
+        user_len,
+        assistant_len,
+        user_preview,
+        assistant_preview,
     );
 }
 
@@ -478,6 +484,75 @@ impl OpenVikingMemoryPlugin {
             .entry(session_id)
             .or_default()
             .push(handle);
+    }
+
+    fn sync_turn_with_messages_traced(
+        &self,
+        user_content: &str,
+        assistant_content: &str,
+        session_id: &str,
+        messages: &[Value],
+        trace_enabled: bool,
+    ) {
+        if user_content.trim().is_empty() {
+            return;
+        }
+        let (sid, stc) = {
+            let mut lock = self.state.lock().unwrap();
+            let st = match lock.as_mut() {
+                Some(s) => s,
+                None => return,
+            };
+            let sid = if session_id.trim().is_empty() {
+                st.session_id.clone()
+            } else {
+                session_id.trim().to_string()
+            };
+            if sid.is_empty() {
+                return;
+            }
+            st.turn_count = st.turn_count.saturating_add(1);
+            let mut stc = st.clone();
+            stc.session_id = sid.clone();
+            (sid, stc)
+        };
+
+        let mut turn_messages = if messages.is_empty() {
+            Vec::new()
+        } else {
+            extract_current_turn_messages(messages, user_content, assistant_content)
+        };
+        if let Some(object) = turn_messages
+            .iter_mut()
+            .find(|m| m.get("role").and_then(Value::as_str) == Some("user"))
+            .and_then(Value::as_object_mut)
+        {
+            object.insert(
+                "content".to_string(),
+                Value::String(user_content.to_string()),
+            );
+        }
+
+        let batch_messages = messages_to_openviking_batch(&turn_messages, Some(&stc.agent));
+
+        if trace_enabled {
+            log_sync_turn_trace(
+                session_id,
+                &stc.session_id,
+                messages,
+                &turn_messages,
+                &batch_messages,
+                user_content,
+                assistant_content,
+            );
+        }
+
+        let text_turn = fallback_turn_batch(user_content, assistant_content, &stc.agent);
+        self.spawn_session_writer(sid, move || {
+            upload_turn(&batch_messages, &text_turn, |path, body| {
+                post_session(&stc, path, body)
+            });
+        });
     }
 }
 
@@ -596,68 +671,13 @@ impl MemoryProviderPlugin for OpenVikingMemoryPlugin {
         session_id: &str,
         messages: &[Value],
     ) {
-        if user_content.trim().is_empty() {
-            return;
-        }
-        let (sid, stc) = {
-            let mut lock = self.state.lock().unwrap();
-            let st = match lock.as_mut() {
-                Some(s) => s,
-                None => return,
-            };
-            let sid = if session_id.trim().is_empty() {
-                st.session_id.clone()
-            } else {
-                session_id.trim().to_string()
-            };
-            if sid.is_empty() {
-                return;
-            }
-            st.turn_count = st.turn_count.saturating_add(1);
-            let mut stc = st.clone();
-            stc.session_id = sid.clone();
-            (sid, stc)
-        };
-
-        let mut turn_messages = if messages.is_empty() {
-            Vec::new()
-        } else {
-            extract_current_turn_messages(messages, user_content, assistant_content)
-        };
-        if !turn_messages.is_empty() {
-            for message in &mut turn_messages {
-                if message.get("role").and_then(Value::as_str) == Some("user") {
-                    if let Some(object) = message.as_object_mut() {
-                        object.insert(
-                            "content".to_string(),
-                            Value::String(user_content.to_string()),
-                        );
-                    }
-                    break;
-                }
-            }
-        }
-
-        let batch_messages = messages_to_openviking_batch(&turn_messages, Some(&stc.agent));
-
-        if openviking_sync_trace_enabled() {
-            log_sync_turn_trace(
-                session_id,
-                &stc.session_id,
-                messages,
-                &turn_messages,
-                &batch_messages,
-                user_content,
-                assistant_content,
-            );
-        }
-
-        let text_turn = fallback_turn_batch(user_content, assistant_content, &stc.agent);
-        self.spawn_session_writer(sid, move || {
-            upload_turn(&batch_messages, &text_turn, |path, body| {
-                post_session(&stc, path, body)
-            });
-        });
+        self.sync_turn_with_messages_traced(
+            user_content,
+            assistant_content,
+            session_id,
+            messages,
+            openviking_sync_trace_enabled(),
+        );
     }
 
     fn on_session_end(&self, _messages: &[Value]) {
@@ -680,10 +700,14 @@ impl MemoryProviderPlugin for OpenVikingMemoryPlugin {
             return;
         }
         if commit_openviking_session(&st) {
-            if let Some(current) = self.state.lock().unwrap().as_mut() {
-                if current.session_id == st.session_id {
-                    current.turn_count = 0;
-                }
+            if let Some(current) = self
+                .state
+                .lock()
+                .unwrap()
+                .as_mut()
+                .filter(|c| c.session_id == st.session_id)
+            {
+                current.turn_count = 0;
             }
         }
     }

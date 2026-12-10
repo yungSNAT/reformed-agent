@@ -16,38 +16,28 @@ fn read_request(stream: &mut TcpStream) -> Recorded {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
     let mut buf: Vec<u8> = Vec::new();
     let mut chunk = [0u8; 4096];
-    loop {
-        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            let head = String::from_utf8_lossy(&buf[..pos]).to_string();
-            let len = head
-                .lines()
-                .find_map(|line| {
-                    let (k, v) = line.split_once(':')?;
-                    if k.trim().eq_ignore_ascii_case("content-length") {
-                        v.trim().parse::<usize>().ok()
-                    } else {
-                        None
-                    }
-                })
-                .unwrap_or(0);
-            let mut n = usize::MAX;
-            while buf.len() < pos + 4 + len && n > 0 {
-                n = stream.read(&mut chunk).unwrap_or(0);
-                buf.extend_from_slice(&chunk[..n]);
-            }
-            let body = String::from_utf8_lossy(&buf[pos + 4..]).to_string();
-            let request_line = head.lines().next().unwrap_or("").to_string();
-            return Recorded { request_line, body };
-        }
+    let mut header_end = None;
+    let mut done = false;
+    while !done {
         let n = stream.read(&mut chunk).unwrap_or(0);
         buf.extend_from_slice(&chunk[..n]);
-        if n == 0 {
-            return Recorded {
-                request_line: String::from_utf8_lossy(&buf).to_string(),
-                body: String::new(),
-            };
-        }
+        header_end = buf.windows(4).position(|w| w == b"\r\n\r\n");
+        done = n == 0
+            || header_end.is_some_and(|pos| {
+                let head = String::from_utf8_lossy(&buf[..pos]).to_ascii_lowercase();
+                let len = head
+                    .lines()
+                    .find_map(|l| l.strip_prefix("content-length:"))
+                    .and_then(|v| v.trim().parse::<usize>().ok())
+                    .unwrap_or(0);
+                buf.len() >= pos + 4 + len
+            });
     }
+    let pos = header_end.unwrap_or(buf.len());
+    let head = String::from_utf8_lossy(&buf[..pos]).to_string();
+    let body = String::from_utf8_lossy(&buf[(pos + 4).min(buf.len())..]).to_string();
+    let request_line = head.lines().next().unwrap_or("").to_string();
+    Recorded { request_line, body }
 }
 
 fn spawn_server(responses: Vec<(u16, &'static str)>) -> (String, mpsc::Receiver<Recorded>) {
@@ -448,6 +438,8 @@ fn honcho_covers_overrides_host_flock_oauth_cache_and_background_errors() {
         active_host_with(|k| (k == "HERMES_HONCHO_HOST").then(|| " custom-host ".to_string())),
         "custom-host"
     );
+    let _ = active_host_with(|k| (k == "HERMES_HONCHO_HOST").then(|| "   ".to_string()));
+    let _ = ConfigRefreshLock::acquire(std::path::Path::new("/"));
 
     #[cfg(unix)]
     assert!(flock_result(-1).is_err());
@@ -471,25 +463,15 @@ fn honcho_covers_overrides_host_flock_oauth_cache_and_background_errors() {
         scope: "read".into(),
         token_type: "Bearer".into(),
     };
+    let write_oauth = |path: &std::path::Path, host: &str, cred: &HonchoOAuthCredential| {
+        let body = json!({"hosts": {host: {"apiKey": cred.access_token, "oauth": {
+            "refreshToken": cred.refresh_token, "expiresAt": cred.expires_at,
+            "tokenEndpoint": cred.token_endpoint, "clientId": cred.client_id,
+        }}}});
+        std::fs::write(path, body.to_string()).unwrap();
+    };
     let host = "cov-host-oauth";
-    std::fs::write(
-        &cfg_path,
-        json!({
-            "hosts": {
-                host: {
-                    "apiKey": fresh_cred.access_token,
-                    "oauth": {
-                        "refreshToken": fresh_cred.refresh_token,
-                        "expiresAt": fresh_cred.expires_at,
-                        "tokenEndpoint": fresh_cred.token_endpoint,
-                        "clientId": fresh_cred.client_id,
-                    }
-                }
-            }
-        })
-        .to_string(),
-    )
-    .unwrap();
+    write_oauth(&cfg_path, host, &fresh_cred);
     let mut cfg = test_config("https://example.invalid");
     cfg.config_path = cfg_path.clone();
     cfg.host = host.to_string();
@@ -504,6 +486,30 @@ fn honcho_covers_overrides_host_flock_oauth_cache_and_background_errors() {
     assert!(!cfg.refresh_oauth_if_needed().unwrap());
     assert_eq!(cfg.api_key, fresh_tok);
 
+    // Double-checked OAuth refresh under lock (line 349).
+    let dc_path = dir.path().join("honcho_oauth_dc.json");
+    let dc_host = "cov-host-oauth-dc";
+    let dc_expired = HonchoOAuthCredential {
+        access_token: format!("{OAUTH_ACCESS_TOKEN_PREFIX}dc_exp"),
+        expires_at: now - 10.0,
+        ..fresh_cred.clone()
+    };
+    write_oauth(&dc_path, dc_host, &dc_expired);
+    let mut dc_cfg = test_config("https://example.invalid");
+    dc_cfg.config_path = dc_path.clone();
+    dc_cfg.host = dc_host.to_string();
+    dc_cfg.api_key = dc_expired.access_token.clone();
+    dc_cfg.oauth = Some(dc_expired);
+    let lock_guard = honcho_oauth_refresh_lock().lock().unwrap();
+    let handle = std::thread::spawn(move || {
+        assert!(!dc_cfg.refresh_oauth_if_needed().unwrap());
+        dc_cfg.api_key
+    });
+    std::thread::sleep(Duration::from_millis(30));
+    write_oauth(&dc_path, dc_host, &fresh_cred);
+    drop(lock_guard);
+    assert_eq!(handle.join().unwrap(), fresh_tok);
+
     // Empty peer_name (line 873).
     let mut peer_cfg = test_config("");
     peer_cfg.peer_name = Some("  ".into());
@@ -512,9 +518,8 @@ fn honcho_covers_overrides_host_flock_oauth_cache_and_background_errors() {
         "user-default-"
     );
 
-    // Unconfigured sync_turn (lines 1182-1184).
-    let unconfigured = HonchoMemoryPlugin::new();
-    unconfigured.sync_turn("hello user message", "assistant reply", "s1");
+    // sync_turn when config_snapshot returns Err (lines 1194-1196).
+    HonchoMemoryPlugin::new().sync_turn("hello user message", "assistant reply", "s1");
 
     // Dead server background failures (lines 1166, 1199, 1202, 1434) and empty prefetch / ok session end (1164, 1383).
     let dead_addr = {

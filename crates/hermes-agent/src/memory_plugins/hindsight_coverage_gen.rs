@@ -698,9 +698,15 @@ fn hindsight_covers_config_invalid_budget_prefetch_success_empty_flush_and_retai
     use std::net::TcpListener;
 
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("hindsight.json"), r#"{"budget":"bogus"}"#).unwrap();
+    let cfg_dir = dir.path().join("hindsight");
+    std::fs::create_dir_all(&cfg_dir).unwrap();
+    std::fs::write(
+        cfg_dir.join("config.json"),
+        r#"{"banks":{"hermes":{"budget":"bogus"}}}"#,
+    )
+    .unwrap();
     let _ = HindsightConfig::load(dir.path().to_str().unwrap());
-    std::fs::write(dir.path().join("hindsight.json"), "not-json").unwrap();
+    std::fs::write(cfg_dir.join("config.json"), "not-json").unwrap();
     let _ = HindsightConfig::load(dir.path().to_str().unwrap());
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -757,12 +763,15 @@ fn hindsight_covers_config_invalid_budget_prefetch_success_empty_flush_and_retai
     // Empty pending turns flush (line 587).
     p.on_session_end(&[]);
 
-    // Retain batch 200 and 500 with debug subscriber active (lines 1054, 1058, 1065).
-    let (sub, _rx) = debug_events();
+    // Retain batch 200 and 500 with debug subscriber active.
+    let (sub, rx) = debug_events();
     let turns = vec![r#"{"user":"hello","assistant":"world"}"#.to_string()];
     tracing::subscriber::with_default(sub, || {
+        tracing::callsite::rebuild_interest_cache();
         retain_hindsight_turns(&cfg, "s1", "doc-1", &turns, "test");
         retain_hindsight_turns(&cfg, "s1", "doc-2", &turns, "test");
     });
+    let _ = event_containing(&rx, "retain_batch ok");
+    let _ = event_containing(&rx, "retain_batch HTTP 500");
     srv.join().unwrap();
 }

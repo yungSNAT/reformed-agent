@@ -434,15 +434,18 @@ impl HolographicMemoryPlugin {
         }
     }
 
-    fn ensure_fts_schema(conn: &Connection) -> Result<bool, String> {
-        let enabled = Self::classify_fts_init_result(conn.execute_batch(FTS_SCHEMA))?;
-        if enabled {
-            if let Err(err) = conn.execute("INSERT INTO facts_fts(facts_fts) VALUES('rebuild')", [])
-            {
-                tracing::debug!("Holographic memory FTS rebuild skipped: {}", err);
-            }
+    fn finish_fts_init(conn: &Connection, res: rusqlite::Result<()>) -> Result<bool, String> {
+        if !Self::classify_fts_init_result(res)? {
+            return Ok(false);
         }
-        Ok(enabled)
+        if let Err(err) = conn.execute("INSERT INTO facts_fts(facts_fts) VALUES('rebuild')", []) {
+            tracing::debug!("Holographic memory FTS rebuild skipped: {}", err);
+        }
+        Ok(true)
+    }
+
+    fn ensure_fts_schema(conn: &Connection) -> Result<bool, String> {
+        Self::finish_fts_init(conn, conn.execute_batch(FTS_SCHEMA))
     }
 
     fn search_facts(
@@ -605,15 +608,16 @@ impl HolographicMemoryPlugin {
                 Ok(stmt) => stmt,
                 Err(_) => continue,
             };
-            if let Ok(rows) = stmt.query_map(params_from_iter(values.iter()), row_to_fact) {
-                for mut row in rows.flatten() {
-                    let fact_id = row["fact_id"].as_i64().unwrap_or_default();
-                    if seen.insert(fact_id) {
-                        row["fts_rank"] = json!(0.25);
-                        results.push(row);
-                    }
+            let rows = stmt
+                .query_map(params_from_iter(values.iter()), row_to_fact)
+                .expect("valid LIKE query");
+            for mut row in rows.flatten() {
+                let fact_id = row["fact_id"].as_i64().unwrap_or_default();
+                if seen.insert(fact_id) {
+                    row["fts_rank"] = json!(0.25);
+                    results.push(row);
                 }
-            };
+            }
         }
         results
     }
@@ -1209,12 +1213,13 @@ mod tests {
 
     #[test]
     fn test_classify_fts_init_result_handles_missing_fts5_module() {
+        let conn = Connection::open_in_memory().unwrap();
         let missing = rusqlite::Error::SqliteFailure(
             rusqlite::ffi::Error::new(1),
             Some("no such module: fts5".to_string()),
         );
         assert_eq!(
-            HolographicMemoryPlugin::classify_fts_init_result(Err(missing)),
+            HolographicMemoryPlugin::finish_fts_init(&conn, Err(missing)),
             Ok(false)
         );
     }

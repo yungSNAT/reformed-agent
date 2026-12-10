@@ -154,23 +154,29 @@ impl ContextLatticeConfig {
         let path = std::path::Path::new(hermes_home).join("contextlattice.json");
         if let Ok(content) = std::fs::read_to_string(path) {
             if let Ok(raw) = serde_json::from_str::<Value>(&content) {
-                if let Some(url) = raw.get("orchestrator_url").and_then(|v| v.as_str()) {
-                    if !url.is_empty() {
-                        cfg.orchestrator_url = url.to_string();
-                    }
+                if let Some(url) = raw
+                    .get("orchestrator_url")
+                    .and_then(|v| v.as_str())
+                    .filter(|v| !v.is_empty())
+                {
+                    cfg.orchestrator_url = url.to_string();
                 }
-                if let Some(project) = raw.get("project").and_then(|v| v.as_str()) {
-                    if !project.is_empty() {
-                        cfg.project = project.to_string();
-                    }
+                if let Some(project) = raw
+                    .get("project")
+                    .and_then(|v| v.as_str())
+                    .filter(|v| !v.is_empty())
+                {
+                    cfg.project = project.to_string();
                 }
                 if let Some(topic) = raw.get("topic_path").and_then(|v| v.as_str()) {
                     cfg.topic_path = topic.to_string();
                 }
-                if let Some(agent) = raw.get("agent_id").and_then(|v| v.as_str()) {
-                    if !agent.is_empty() {
-                        cfg.agent_id = agent.to_string();
-                    }
+                if let Some(agent) = raw
+                    .get("agent_id")
+                    .and_then(|v| v.as_str())
+                    .filter(|v| !v.is_empty())
+                {
+                    cfg.agent_id = agent.to_string();
                 }
                 if let Some(timeout) = raw.get("timeout_secs").and_then(|v| v.as_f64()) {
                     cfg.timeout_secs = timeout.clamp(1.0, 60.0);
@@ -208,17 +214,21 @@ impl ContextLatticeConfig {
                 if let Some(value) = raw.get("pressure_status_ttl_secs").and_then(|v| v.as_f64()) {
                     cfg.pressure_status_ttl_secs = value.clamp(0.2, 30.0);
                 }
-                if let Some(values) = raw.get("pressure_fast_sources").and_then(|v| v.as_array()) {
-                    let parsed = values
-                        .iter()
-                        .filter_map(|item| item.as_str())
-                        .map(str::trim)
-                        .filter(|item| !item.is_empty())
-                        .map(ToString::to_string)
-                        .collect::<Vec<_>>();
-                    if !parsed.is_empty() {
-                        cfg.pressure_fast_sources = parsed;
-                    }
+                if let Some(parsed) = raw
+                    .get("pressure_fast_sources")
+                    .and_then(|v| v.as_array())
+                    .map(|values| {
+                        values
+                            .iter()
+                            .filter_map(|item| item.as_str())
+                            .map(str::trim)
+                            .filter(|item| !item.is_empty())
+                            .map(ToString::to_string)
+                            .collect::<Vec<_>>()
+                    })
+                    .filter(|p| !p.is_empty())
+                {
+                    cfg.pressure_fast_sources = parsed;
                 }
                 if let Some(value) = raw
                     .get("pressure_force_fast_mode")
@@ -232,10 +242,12 @@ impl ContextLatticeConfig {
                 {
                     cfg.pressure_force_fast_prefetch = value;
                 }
-                if let Some(api_key) = raw.get("api_key").and_then(|v| v.as_str()) {
-                    if !api_key.is_empty() {
-                        cfg.api_key = Some(api_key.to_string());
-                    }
+                if let Some(api_key) = raw
+                    .get("api_key")
+                    .and_then(|v| v.as_str())
+                    .filter(|v| !v.is_empty())
+                {
+                    cfg.api_key = Some(api_key.to_string());
                 }
             }
         }
@@ -946,11 +958,9 @@ mod tests {
         cfg.pressure_aware = true;
         cfg.pressure_pending_threshold = 50;
         cfg.pressure_cooldown_threshold = 1;
-        assert!(
-            ContextLatticeMemoryPlugin::send_json(&cfg, Method::POST, "/a", &json!({})).is_err()
-        );
+        assert!(ContextLatticeMemoryPlugin::send_no_body(&cfg, Method::GET, "/a").is_err());
         assert_eq!(
-            ContextLatticeMemoryPlugin::send_json(&cfg, Method::POST, "/b", &json!({})).unwrap(),
+            ContextLatticeMemoryPlugin::send_no_body(&cfg, Method::GET, "/b").unwrap(),
             json!({})
         );
         let p = ContextLatticeMemoryPlugin::new();

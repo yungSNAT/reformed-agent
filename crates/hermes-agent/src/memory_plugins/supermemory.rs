@@ -121,10 +121,13 @@ impl SupermemoryConfig {
         let config_path = std::path::Path::new(hermes_home).join("supermemory.json");
         if let Ok(content) = std::fs::read_to_string(&config_path) {
             if let Ok(raw) = serde_json::from_str::<Value>(&content) {
-                if let Some(api_key) = raw.get("api_key").and_then(|v| v.as_str()) {
-                    if !api_key.trim().is_empty() {
-                        config.api_key = api_key.trim().to_string();
-                    }
+                if let Some(api_key) = raw
+                    .get("api_key")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                {
+                    config.api_key = api_key.to_string();
                 }
                 if let Some(tag) = raw.get("container_tag").and_then(|v| v.as_str()) {
                     if !tag.is_empty() {
@@ -849,6 +852,8 @@ mod tests {
         let plugin = SupermemoryMemoryPlugin::new();
         assert_eq!(plugin.name(), "supermemory");
         // Cover blank api_key, invalid JSON config, unconfigured initialize, and EnvGuard restore.
+        let empty_dir = tempfile::tempdir().unwrap();
+        let _ = SupermemoryConfig::load(empty_dir.path().to_str().unwrap());
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("supermemory.json"), r#"{"api_key": "  "}"#).unwrap();
         let _ = SupermemoryConfig::load(dir.path().to_str().unwrap());
@@ -865,6 +870,7 @@ mod tests {
             l.local_addr().unwrap()
         };
         let p = SupermemoryMemoryPlugin::new();
+        *p.active.lock().unwrap() = true;
         *p.config.lock().unwrap() = Some(SupermemoryConfig {
             api_key: "k".into(),
             base_url: format!("http://{dead_addr}"),

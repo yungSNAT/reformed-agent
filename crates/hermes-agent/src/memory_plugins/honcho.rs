@@ -733,7 +733,7 @@ impl ConfigRefreshLock {
     fn acquire(config_path: &Path) -> Self {
         let lock_path = PathBuf::from(format!("{}.lock", config_path.display()));
         let file = (|| -> Result<File, String> {
-            if let Some(parent) = lock_path.parent() {
+            if let Some(parent) = lock_path.parent().filter(|p| !p.as_os_str().is_empty()) {
                 std::fs::create_dir_all(parent)
                     .map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
             }
@@ -904,10 +904,13 @@ impl HonchoMemoryPlugin {
             return sanitize_id(&primary_runtime_id);
         }
 
-        if let Some(peer) = config.peer_name.as_deref() {
-            if !peer.trim().is_empty() {
-                return sanitize_id(peer.trim());
-            }
+        if let Some(peer) = config
+            .peer_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+        {
+            return sanitize_id(peer);
         }
 
         session_key_fallback_peer_id(session_key)
@@ -1181,9 +1184,6 @@ impl MemoryProviderPlugin for HonchoMemoryPlugin {
     }
 
     fn sync_turn(&self, user_content: &str, assistant_content: &str, _session_id: &str) {
-        if self.config.lock().unwrap().is_none() {
-            return;
-        }
         let user_content = user_content.trim();
         let assistant_content = assistant_content.trim();
         if user_content.is_empty() || assistant_content.is_empty() {

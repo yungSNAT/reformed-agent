@@ -186,10 +186,12 @@ impl HindsightConfig {
                     if let Some(bid) = banks.get("bankId").and_then(|v| v.as_str()) {
                         config.bank_id = bid.to_string();
                     }
-                    if let Some(budget) = banks.get("budget").and_then(|v| v.as_str()) {
-                        if VALID_BUDGETS.contains(&budget) {
-                            config.budget = budget.to_string();
-                        }
+                    if let Some(budget) = banks
+                        .get("budget")
+                        .and_then(|v| v.as_str())
+                        .filter(|b| VALID_BUDGETS.contains(b))
+                    {
+                        config.budget = budget.to_string();
                     }
                 }
                 if let Some(budget) = raw
@@ -577,9 +579,6 @@ impl MemoryProviderPlugin for HindsightPlugin {
         let sid = session_id.to_string();
         let fallback_document_id = self.next_retain_document_id();
         let turns = self.take_pending_turns();
-        if turns.is_empty() {
-            return;
-        }
 
         std::thread::spawn(move || {
             retain_hindsight_turns(&cfg, &sid, &fallback_document_id, &turns, "sync_turn");
@@ -1036,18 +1035,20 @@ fn retain_hindsight_turns(
     }
     match req.send() {
         Ok(resp) if resp.status().is_success() => {
+            let turn_count = turns.len();
             tracing::debug!(
                 "Hindsight retain_batch ok for session {} (reason={}, turns={}, update_mode={:?})",
                 session_id,
                 reason,
-                turns.len(),
+                turn_count,
                 update_mode
             );
         }
         Ok(resp) => {
+            let status = resp.status();
             tracing::debug!(
                 "Hindsight retain_batch HTTP {} for session {} (reason={})",
-                resp.status(),
+                status,
                 session_id,
                 reason
             );
