@@ -414,11 +414,12 @@ pub(in crate::owner_only) fn narrow_within_with(
         if folder {
             narrow_within_with(&narrowing.file, &path, depth + 1, left, ctx)?;
         }
-        narrowing.finish(if meta.is_dir() {
+        let descriptor = if meta.is_dir() {
             ctx.ours.1
         } else {
             ctx.ours.0
-        })?;
+        };
+        narrowing.finish(descriptor)?;
     }
     Ok(())
 }

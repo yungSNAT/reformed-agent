@@ -1773,10 +1773,8 @@ pub fn load_config_keeping_env(home_dir: Option<&str>) -> Result<GatewayConfig, 
 #[cfg(unix)]
 fn warn_keep_mode_failure(result: std::io::Result<()>, existing_mode: u32, target: &Path) {
     if let Err(err) = result {
-        tracing::warn!(
-            "could not keep mode {existing_mode:o} for {}: {err}",
-            target.display()
-        );
+        let target = target.display();
+        tracing::warn!("could not keep mode {existing_mode:o} for {target}: {err}");
     }
 }
 
