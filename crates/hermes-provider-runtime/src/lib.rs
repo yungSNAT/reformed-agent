@@ -30,6 +30,7 @@ use serde_json::Value;
 pub mod handoff_switch;
 pub mod key_verify;
 pub mod local_policy;
+pub mod zdr_policy;
 
 pub use handoff_switch::{
     prepare_provider_handoff, DestinationCapabilities, HandoffSwitchError, HandoffTrigger,
@@ -58,6 +59,11 @@ pub use local_policy::{
     classify_provider_capability, is_strict_loopback_url, supports_api_key_verification,
     validate_cloud_escalation, CloudEscalationBlockedProvider, CloudEscalationPolicy,
     ProviderEndpointCapability, CLOUD_ESCALATION_ENV,
+};
+pub use zdr_policy::{
+    enforce_zdr_extra_body, validate_zdr_provider, ZdrAdapter, ZdrBlockedProvider,
+    ZdrEnforcingProvider, ZdrPolicy, COMMAND_CODE_CANONICAL_ZDR_BASE_URL, COMMAND_CODE_ZDR_HEADER,
+    OPENROUTER_CANONICAL_ZDR_BASE_URL, REQUIRE_ZDR_ENV,
 };
 
 pub const GEMINI_BASE_URL: &str = provider_profiles::GEMINI_OPENAI_BASE_URL;
@@ -781,6 +787,22 @@ pub fn build_provider_with_policy(
     oauth_token_resolver: Option<&OAuthTokenResolver<'_>>,
     policy: CloudEscalationPolicy,
 ) -> Arc<dyn LlmProvider> {
+    build_provider_with_policies(
+        config,
+        model,
+        oauth_token_resolver,
+        policy,
+        ZdrPolicy::Allow,
+    )
+}
+
+pub fn build_provider_with_policies(
+    config: &GatewayConfig,
+    model: &str,
+    oauth_token_resolver: Option<&OAuthTokenResolver<'_>>,
+    policy: CloudEscalationPolicy,
+    zdr_policy: ZdrPolicy,
+) -> Arc<dyn LlmProvider> {
     let (provider_name, model_name) = resolve_provider_and_model(config, model);
     let runtime_provider = normalize_runtime_provider_name(provider_name.as_str());
     if runtime_provider == "moa" {
@@ -817,6 +839,22 @@ pub fn build_provider_with_policy(
             reason,
         });
     }
+
+    let effective_zdr = ZdrPolicy::effective(None, zdr_policy);
+    let zdr_adapter = match validate_zdr_provider(
+        effective_zdr,
+        provider_name.as_str(),
+        runtime_provider.as_str(),
+        effective_base_url,
+    ) {
+        Ok(adapter) => adapter,
+        Err(reason) => {
+            return Arc::new(ZdrBlockedProvider {
+                model: model.to_string(),
+                reason,
+            });
+        }
+    };
 
     let model_name = hermes_agent::model_normalize::normalize_model_for_provider(
         model_name.as_str(),
@@ -893,6 +931,29 @@ pub fn build_provider_with_policy(
     } else {
         base_url
     };
+
+    if let Some(adapter) = zdr_adapter {
+        return match adapter {
+            ZdrAdapter::OpenRouter => {
+                let built = OpenRouterProvider::new(&api_key)
+                    .with_model(model_name.as_str())
+                    .with_optional_request_timeout_seconds(request_timeout_seconds)
+                    .with_transport_policy(HttpTransportPolicy::NoRedirectNoProxy);
+                zdr_policy::finish_zdr_provider(built, adapter, model.to_string())
+            }
+            ZdrAdapter::CommandCode => {
+                let built = GenericProvider::new(
+                    COMMAND_CODE_CANONICAL_ZDR_BASE_URL,
+                    &api_key,
+                    model_name.as_str(),
+                )
+                .with_optional_request_timeout_seconds(request_timeout_seconds)
+                .with_header(COMMAND_CODE_ZDR_HEADER, "1")
+                .with_transport_policy(HttpTransportPolicy::NoRedirectNoProxy);
+                zdr_policy::finish_zdr_provider(built, adapter, model.to_string())
+            }
+        };
+    }
 
     match runtime_provider.as_str() {
         "openai" => {
