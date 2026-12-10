@@ -111,6 +111,22 @@ impl DesktopApp {
         app.with_onboarding(crate::onboarding::detect_initial_onboarding(home))
     }
 
+    /// Builds the desktop app in either owned-ephemeral or attached-shared gateway mode.
+    pub fn build_for_mode(
+        ctx: &egui::Context,
+        fonts: Option<egui::FontDefinitions>,
+        home: &Path,
+        attach_gateway: bool,
+        exit_after_first_frame: bool,
+    ) -> Self {
+        if attach_gateway {
+            let provider = Arc::new(crate::engine::LocalSocketProvider::new(home.to_path_buf()));
+            Self::build_attached(ctx, fonts, home, provider, exit_after_first_frame)
+        } else {
+            Self::build(ctx, fonts, home, exit_after_first_frame)
+        }
+    }
+
     /// Builds the desktop app attached to an existing shared persistent gateway without
     /// spawning or taking process ownership of it.
     pub fn build_attached(

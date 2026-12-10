@@ -274,15 +274,186 @@ fn shared_bridge_detaches_without_stopping_gateway_and_reattaches_with_fresh_tic
     assert_eq!(connections.load(Ordering::SeqCst), 2);
     drop(bridge2);
 
-    // DesktopApp::build_attached works in both smoke-test and attached modes.
+    // DesktopApp::build_attached and build_for_mode work in both smoke-test and attached modes.
     let home = tempfile::tempdir().unwrap();
     let ctx = egui::Context::default();
     let _smoke = DesktopApp::build_attached(&ctx, None, home.path(), make_provider(), true);
     let _attached = DesktopApp::build_attached(&ctx, None, home.path(), make_provider(), false);
+    let _mode_attached = DesktopApp::build_for_mode(&ctx, None, home.path(), true, true);
+    let _mode_owned = DesktopApp::build_for_mode(&ctx, None, home.path(), false, true);
 
     // Non-Unix LocalSocketProvider returns clear unsupported error; Unix rejects missing socket.
     let local_err = LocalSocketProvider::new(home.path().to_path_buf()).resolve();
     assert!(local_err.is_err());
 
     server.abort();
+}
+
+#[test]
+fn shared_bridge_reports_restarting_stopped_and_recovers_after_connection_loss() {
+    // Failing provider puts the shared bridge into Status::Restarting.
+    let fail_provider = Arc::new(ScriptedProvider {
+        calls: AtomicU64::new(0),
+        handler: Box::new(|_| Err("shared gateway unreachable".to_owned())),
+    }) as Arc<dyn SharedProvider>;
+    let bridge_retry = Bridge::attach_shared(fail_provider, Arc::new(|| {}));
+    wait_until(Duration::from_secs(5), || {
+        matches!(bridge_retry.status(), Status::Restarting { .. })
+    });
+    drop(bridge_retry);
+
+    // Non-loopback target puts the shared bridge straight into Status::Stopped.
+    let bad_provider = Arc::new(ScriptedProvider {
+        calls: AtomicU64::new(0),
+        handler: Box::new(|_| {
+            Ok(SharedTarget {
+                addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 9)), 9119),
+                token: Token::ticket("b".repeat(40)).unwrap(),
+                instance_id: None,
+            })
+        }),
+    }) as Arc<dyn SharedProvider>;
+    let bridge_stopped = Bridge::attach_shared(bad_provider, Arc::new(|| {}));
+    wait_until(Duration::from_secs(5), || {
+        matches!(bridge_stopped.status(), Status::Stopped { .. })
+    });
+    drop(bridge_stopped);
+
+    // Dropping a live shared socket triggers Event::Lost and reconnects with a fresh ticket.
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let connections = Arc::new(AtomicU64::new(0));
+    let conn_counter = Arc::clone(&connections);
+    let (addr, server) = rt.block_on(async move {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = Router::new()
+            .route(
+                "/api/health",
+                get(|| async { Json(json!({"version": env!("CARGO_PKG_VERSION")})) }),
+            )
+            .route(
+                "/api/ws",
+                get(move |ws: WebSocketUpgrade| {
+                    let conn_counter = Arc::clone(&conn_counter);
+                    async move {
+                        let n = conn_counter.fetch_add(1, Ordering::SeqCst) + 1;
+                        ws.protocols([PROTOCOL])
+                            .on_upgrade(move |mut socket| async move {
+                                let ready = json!({
+                                    "jsonrpc": "2.0",
+                                    "method": "event",
+                                    "params": {
+                                        "type": "gateway.ready",
+                                        "payload": {
+                                            "session_authority": true,
+                                            "replay_epoch": format!("epoch-{n}"),
+                                            "skin": {},
+                                            "change_events": false
+                                        }
+                                    }
+                                });
+                                let _ = socket.send(Message::Text(ready.to_string().into())).await;
+                                if n == 1 {
+                                    let _ = socket.send(Message::Close(None)).await;
+                                } else {
+                                    while let Some(Ok(msg)) = socket.recv().await {
+                                        if matches!(msg, Message::Close(_)) {
+                                            break;
+                                        }
+                                    }
+                                }
+                            })
+                            .into_response()
+                    }
+                }),
+            );
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (addr, handle)
+    });
+    let provider = Arc::new(ScriptedProvider {
+        calls: AtomicU64::new(0),
+        handler: Box::new(move |n| {
+            Ok(SharedTarget {
+                addr,
+                token: Token::ticket(format!("reconnect-{n:030}")).unwrap(),
+                instance_id: Some("inst-loss".to_owned()),
+            })
+        }),
+    }) as Arc<dyn SharedProvider>;
+    let bridge = Bridge::attach_shared(provider, Arc::new(|| {}));
+    wait_until(Duration::from_secs(10), || {
+        connections.load(Ordering::SeqCst) >= 2
+            && matches!(bridge.status(), Status::Connected { .. })
+    });
+    drop(bridge);
+    server.abort();
+}
+
+#[cfg(unix)]
+#[test]
+fn local_socket_provider_validates_home_and_exchanges_status_and_ticket() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixListener;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let not_dir = tmp.path().join("file-home");
+    std::fs::write(&not_dir, b"x").unwrap();
+    assert!(LocalSocketProvider::new(not_dir)
+        .resolve()
+        .unwrap_err()
+        .contains("not a directory"));
+
+    let world = tmp.path().join("world");
+    std::fs::create_dir(&world).unwrap();
+    std::fs::set_permissions(&world, std::fs::Permissions::from_mode(0o777)).unwrap();
+    assert!(LocalSocketProvider::new(world)
+        .resolve()
+        .unwrap_err()
+        .contains("writable by other users"));
+
+    let home = tmp.path().join("home");
+    std::fs::create_dir(&home).unwrap();
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let sock_path = home.join("gateway.sock");
+    std::fs::write(&sock_path, b"not-a-socket").unwrap();
+    assert!(LocalSocketProvider::new(home.clone())
+        .resolve()
+        .unwrap_err()
+        .contains("not a local Unix socket"));
+    std::fs::remove_file(&sock_path).unwrap();
+
+    let listener = UnixListener::bind(&sock_path).unwrap();
+    let srv = std::thread::spawn(move || {
+        for _ in 0..2 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            let req: serde_json::Value = serde_json::from_str(&line).unwrap();
+            let reply = match req["verb"].as_str() {
+                Some("status") => json!({
+                    "ok": true,
+                    "result": {
+                        "state": "ready",
+                        "api_origin": "http://127.0.0.1:9123",
+                        "instance_id": "inst-unix",
+                        "hermes_home": "/tmp/unix-home"
+                    }
+                }),
+                Some("session-ticket") => json!({
+                    "ok": true,
+                    "result": { "ticket": "u".repeat(40) }
+                }),
+                _ => json!({"ok": false, "error": "unexpected"}),
+            };
+            writeln!(stream, "{reply}").unwrap();
+        }
+    });
+
+    let target = LocalSocketProvider::new(home).resolve().unwrap();
+    assert_eq!(target.addr.port(), 9123);
+    assert_eq!(target.instance_id.as_deref(), Some("inst-unix"));
+    srv.join().unwrap();
 }
