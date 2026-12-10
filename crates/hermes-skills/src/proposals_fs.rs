@@ -220,7 +220,8 @@ pub(super) fn ensure_dir_durable(dir: Option<&Path>) -> Result<(), std::io::Erro
     }
     let abs = resolve_abs_dir(dir)?;
     if abs.exists() {
-        return sync_ancestor_chain(&abs);
+        let canon = std::fs::canonicalize(&abs)?;
+        return sync_ancestor_chain(&canon);
     }
     let mut missing = Vec::new();
     let mut cursor = Some(abs.as_path());
@@ -234,14 +235,23 @@ pub(super) fn ensure_dir_durable(dir: Option<&Path>) -> Result<(), std::io::Erro
     missing.reverse();
     for level in missing {
         match platform::create_dir_private(&level) {
-            Ok(()) => platform::sync_parent_dir(&level)?,
+            Ok(()) => {
+                let parent = parent_dir_for_sync(&level);
+                if platform::same_sync_boundary(&level, parent)? {
+                    platform::sync_dir_exact(parent)?;
+                }
+            }
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-                platform::sync_parent_dir(&level)?;
+                let parent = parent_dir_for_sync(&level);
+                if platform::same_sync_boundary(&level, parent)? {
+                    platform::sync_dir_exact(parent)?;
+                }
             }
             Err(err) => return Err(err),
         }
     }
-    sync_ancestor_chain(&abs)
+    let canon = std::fs::canonicalize(&abs)?;
+    sync_ancestor_chain(&canon)
 }
 
 pub(super) fn parent_dir_for_sync(path: &Path) -> &Path {
@@ -301,5 +311,24 @@ mod ancestor_sync_tests {
         )
         .unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+
+        // ParentDir (`..`) components canonicalise cleanly before ancestor-chain traversal.
+        let base = tempfile::tempdir().unwrap();
+        let real_a = base.path().join("real").join("a");
+        std::fs::create_dir_all(&real_a).unwrap();
+        let with_dotdot = real_a.join("..").join("a").join("skills");
+        ensure_dir_durable(Some(&with_dotdot)).unwrap();
+        assert!(real_a.join("skills").is_dir());
+
+        #[cfg(windows)]
+        assert!(!platform::same_sync_boundary(Path::new(r"C:\foo"), Path::new(r"C:\")).unwrap());
+
+        #[cfg(unix)]
+        {
+            let alias = base.path().join("alias");
+            std::os::unix::fs::symlink(&real_a, &alias).unwrap();
+            ensure_dir_durable(Some(&alias.join("via-sym"))).unwrap();
+            assert!(real_a.join("via-sym").is_dir());
+        }
     }
 }

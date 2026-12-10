@@ -114,7 +114,7 @@ pub(super) fn verify_or_reconcile_regular_file(
     let meta = file.metadata()?;
     verify_owner_only(meta.uid(), meta.mode(), None, leaf)?;
     if meta.nlink() > 1 {
-        let mut unlinked = false;
+        let mut to_unlink = Vec::new();
         for (entry_name, is_dir) in list_dir_entries_at(dir)? {
             if is_dir || entry_name == leaf || !is_owned_temp_name(&entry_name) {
                 continue;
@@ -127,12 +127,17 @@ pub(super) fn verify_or_reconcile_regular_file(
                     && st.st_dev as u64 == meta.dev()
                     && st.st_ino as u64 == meta.ino()
                 {
-                    unlinkat_quiet(dir, c_entry.as_c_str());
-                    unlinked = true;
+                    to_unlink.push(c_entry);
                 }
             }
         }
-        if unlinked {
+        if !to_unlink.is_empty() {
+            // Sync dir BEFORE unlinking orphaned temp aliases so the target entry is durable
+            // before nlink drops to 1 (retry-safe if sync_all fails).
+            dir.sync_all()?;
+            for c_entry in &to_unlink {
+                unlinkat_quiet(dir, c_entry.as_c_str());
+            }
             dir.sync_all()?;
         }
     }

@@ -31,7 +31,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
-use super::{next_temp_name, parent_dir_for_sync, SkillMutationLock, LOCKS_SUBDIR};
+use super::{next_temp_name, SkillMutationLock, LOCKS_SUBDIR};
 use crate::proposals::ProposalError;
 
 const FILE_SHARE_ALL: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
@@ -544,8 +544,4 @@ pub(super) fn same_sync_boundary(_anchor: &Path, candidate: &Path) -> Result<boo
 
 pub(super) fn sync_dir_exact(dir: &Path) -> Result<(), std::io::Error> {
     open_dir_sync_handle(dir)?.sync_all()
-}
-
-pub(super) fn sync_parent_dir(path: &Path) -> Result<(), std::io::Error> {
-    sync_dir_exact(parent_dir_for_sync(path))
 }

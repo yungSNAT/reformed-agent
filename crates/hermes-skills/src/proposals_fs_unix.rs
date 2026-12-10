@@ -8,7 +8,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::os::unix::io::{AsRawFd, FromRawFd};
 use std::path::{Path, PathBuf};
 
-use super::{next_temp_name, parent_dir_for_sync, SkillMutationLock, LOCKS_SUBDIR};
+use super::{next_temp_name, SkillMutationLock, LOCKS_SUBDIR};
 use crate::proposals::ProposalError;
 
 #[path = "proposals_fs_unix_sys.rs"]
@@ -501,10 +501,6 @@ pub(super) fn same_sync_boundary(anchor: &Path, candidate: &Path) -> Result<bool
 
 pub(super) fn sync_dir_exact(dir: &Path) -> Result<(), std::io::Error> {
     File::open(dir)?.sync_all()
-}
-
-pub(super) fn sync_parent_dir(path: &Path) -> Result<(), std::io::Error> {
-    sync_dir_exact(parent_dir_for_sync(path))
 }
 
 #[cfg(test)]
