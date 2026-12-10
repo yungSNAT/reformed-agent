@@ -89,22 +89,17 @@ fn is_valid_unix_username(username: &str) -> bool {
 #[cfg(unix)]
 fn passwd_home_for_username(username: &str) -> Option<PathBuf> {
     let passwd = std::fs::read_to_string("/etc/passwd").ok()?;
-    for line in passwd.lines() {
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let mut parts = line.split(':');
-        let user = parts.next()?;
-        let _passwd = parts.next()?;
-        let _uid = parts.next()?;
-        let _gid = parts.next()?;
-        let _gecos = parts.next()?;
-        let home = parts.next()?;
-        if user == username && !home.is_empty() {
-            return Some(PathBuf::from(home));
-        }
-    }
-    None
+    passwd
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .find_map(|line| {
+            let mut parts = line.split(':');
+            let user = parts.next()?;
+            let home = parts.nth(4)?;
+            (user == username && !home.is_empty())
+                .then_some(home)
+                .map(PathBuf::from)
+        })
 }
 
 #[cfg(unix)]

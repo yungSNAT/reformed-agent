@@ -123,13 +123,14 @@ async fn wait_unreaped_with(pid: u32, mut exits: Option<tokio::signal::unix::Sig
             Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
             Err(_) => return false,
         }
-        if let Some(listener) = exits.as_mut() {
-            if listener.recv().await.is_some() {
-                continue;
-            }
+        let notified = match exits.as_mut() {
+            Some(listener) => listener.recv().await.is_some(),
+            None => false,
+        };
+        if !notified {
             exits = None;
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
 }
 
@@ -764,6 +765,18 @@ mod unit_tests {
         assert_eq!(eperm.is_ok(), cfg!(target_os = "macos"));
         assert!(
             ignore_sigcont_exiting_error(Err(io::Error::from_raw_os_error(libc::EINVAL))).is_err()
+        );
+
+        let missing_tree = ProcessTree {
+            pgid: libc::pid_t::MAX,
+            #[cfg(target_os = "linux")]
+            tracked: Default::default(),
+            #[cfg(target_os = "linux")]
+            scan_failed: Default::default(),
+        };
+        assert_eq!(
+            missing_tree.signal(0).unwrap_err().raw_os_error(),
+            Some(libc::ESRCH)
         );
     }
 
