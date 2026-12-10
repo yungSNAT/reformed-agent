@@ -154,13 +154,20 @@ fn enforces_guards_locks_ownership_and_crash_recovery() {
         Err(TurnCheckpointError::UnknownTurn(_))
     ));
 
-    // Exclusive lock prevents concurrent revert/recovery.
-    fs::write(coord.lock_path(), b"held").expect("create lock");
+    // OS-backed exclusive lock prevents concurrent revert/recovery whilst auto-releasing on drop/crash.
+    let held_lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(coord.lock_path())
+        .expect("open lock");
+    held_lock.try_lock().expect("acquire external OS lock");
     assert!(matches!(
         coord.revert_to_turn("turn-1", 0, None, None, |_| Ok(())),
         Err(TurnCheckpointError::OperationInProgress(_))
     ));
-    fs::remove_file(coord.lock_path()).expect("remove lock");
+    drop(held_lock);
 
     // Failed history truncation leaves WorkspaceRestored journal; recovery truncates BOTH history and entries.
     fs::write(repo.path().join("notes.txt"), "v2\n").expect("write v2");
@@ -179,6 +186,10 @@ fn enforces_guards_locks_ownership_and_crash_recovery() {
     assert!(coord.journal_path().exists());
     assert!(matches!(
         coord.revert_to_turn("turn-1", 0, None, None, |_| Ok(())),
+        Err(TurnCheckpointError::UnresolvedJournal(_))
+    ));
+    assert!(matches!(
+        coord.capture_turn_checkpoint("turn-3", 8, &[]),
         Err(TurnCheckpointError::UnresolvedJournal(_))
     ));
 
@@ -243,10 +254,35 @@ fn enforces_guards_locks_ownership_and_crash_recovery() {
     assert!(coord.journal_path().exists());
 
     let mut diff_wt = pending_journal.clone();
+    diff_wt.target_record.worktree_root = PathBuf::from("/other/worktree");
     diff_wt.pre_revert_backup.worktree_root = PathBuf::from("/other/worktree");
     fs::write(
         coord.journal_path(),
         serde_json::to_vec(&diff_wt).expect("json"),
+    )
+    .expect("write");
+    assert!(matches!(
+        coord.recover_interrupted_revert(0, |_| Ok(())),
+        Err(TurnCheckpointError::JournalOwnershipMismatch(_))
+    ));
+
+    let mut wrong_turn_id = pending_journal.clone();
+    wrong_turn_id.target_turn_id = "turn-other".into();
+    fs::write(
+        coord.journal_path(),
+        serde_json::to_vec(&wrong_turn_id).expect("json"),
+    )
+    .expect("write");
+    assert!(matches!(
+        coord.recover_interrupted_revert(0, |_| Ok(())),
+        Err(TurnCheckpointError::JournalOwnershipMismatch(_))
+    ));
+
+    let mut wrong_msg_count = pending_journal.clone();
+    wrong_msg_count.target_message_count = 99;
+    fs::write(
+        coord.journal_path(),
+        serde_json::to_vec(&wrong_msg_count).expect("json"),
     )
     .expect("write");
     assert!(matches!(

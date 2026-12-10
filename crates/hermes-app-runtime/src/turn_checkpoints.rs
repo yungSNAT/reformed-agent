@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use hermes_tools::git_checkpoint::{
     capture_checkpoint, diff_checkpoints, list_session_checkpoints, restore_checkpoint,
@@ -196,6 +197,11 @@ impl TurnCheckpointCoordinator {
                 "turn_id '{turn_id}' uses reserved prefix '{BACKUP_TURN_PREFIX}'"
             )));
         }
+        let _lock = SessionLockGuard::acquire(self.lock_path())?;
+        let journal_path = self.journal_path();
+        if journal_path.exists() {
+            return Err(TurnCheckpointError::UnresolvedJournal(journal_path));
+        }
         if self.entries.iter().any(|e| e.turn_id == turn_id) {
             return Err(TurnCheckpointError::DuplicateTurn(turn_id.to_owned()));
         }
@@ -283,16 +289,29 @@ impl TurnCheckpointCoordinator {
         let target = self.entries[target_idx].clone();
 
         self.revert_seq = self.revert_seq.saturating_add(1);
-        let backup_turn_id = format!("{BACKUP_TURN_PREFIX}{}-{}", self.revert_seq, target.turn_id);
-        let mut subsequent_captured = BTreeSet::new();
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let backup_turn_id = format!(
+            "{BACKUP_TURN_PREFIX}{}-{}-{}-{}",
+            std::process::id(),
+            nanos,
+            self.revert_seq,
+            target.turn_id
+        );
+        let mut tracked_captured = BTreeSet::new();
+        for p in &target.record.captured_paths {
+            tracked_captured.insert(p.clone());
+        }
         for entry in &self.entries[target_idx + 1..] {
             for p in &entry.record.captured_paths {
-                subsequent_captured.insert(p.clone());
+                tracked_captured.insert(p.clone());
             }
         }
         let backup_explicit: Vec<PathBuf> = match restore_paths {
             Some(custom) => custom.to_vec(),
-            None => subsequent_captured.iter().map(PathBuf::from).collect(),
+            None => tracked_captured.iter().map(PathBuf::from).collect(),
         };
         let backup = capture_checkpoint(
             &self.worktree_root,
@@ -307,7 +326,7 @@ impl TurnCheckpointCoordinator {
                 &self.worktree_root,
                 &target.record,
                 &backup,
-                &subsequent_captured,
+                &tracked_captured,
                 &self.limits,
             )?,
         };
@@ -372,7 +391,19 @@ impl TurnCheckpointCoordinator {
         let raw = fs::read_to_string(&journal_path)?;
         let journal: RevertJournal = serde_json::from_str(&raw)
             .map_err(|e| TurnCheckpointError::JournalIo(e.to_string()))?;
-        validate_journal_ownership(&self.session_id, &journal)?;
+        validate_journal_ownership(&self.session_id, &self.worktree_root, &journal)?;
+        if let Some(existing) = self
+            .entries
+            .iter()
+            .find(|e| e.turn_id == journal.target_turn_id)
+        {
+            if existing.message_count != journal.target_message_count {
+                return Err(TurnCheckpointError::JournalOwnershipMismatch(format!(
+                    "journal message_count {} does not match recorded entry {}",
+                    journal.target_message_count, existing.message_count
+                )));
+            }
+        }
 
         match journal.state {
             RevertJournalState::Pending => {
