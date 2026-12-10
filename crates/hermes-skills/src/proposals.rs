@@ -69,6 +69,9 @@ fn consumption_status(
     if !regular_file_exists_contained_at(locks_dir, &[&marker_name])? {
         return Ok(None);
     }
+    // Re-establish directory durability before relying on an observed consumption/applied marker
+    // (covers single-link O_TMPFILE markers or a prior publish whose trailing sync_all failed).
+    locks_dir.sync_all()?;
     let applied_name = format!("applied-{key}.done");
     if regular_file_exists_contained_at(locks_dir, &[&applied_name])? {
         Ok(Some(ProposalStatus::Applied))
@@ -500,6 +503,9 @@ impl SkillProposalStore {
         let applied_name = format!("applied-{key}.done");
         let marker_exists = regular_file_exists_contained_at(lock.locks_dir(), &[&marker_name])?;
         let applied_exists = regular_file_exists_contained_at(lock.locks_dir(), &[&applied_name])?;
+        if marker_exists || applied_exists {
+            lock.locks_dir().sync_all()?;
+        }
         match proposal.status {
             ProposalStatus::Applying => {}
             ProposalStatus::Pending if marker_exists => {}

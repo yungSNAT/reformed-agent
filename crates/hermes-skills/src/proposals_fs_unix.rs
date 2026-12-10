@@ -422,24 +422,23 @@ pub(super) fn write_atomic_no_replace_linkat(
     } else {
         None
     };
-    unlinkat_quiet(target_dir, c_tmp.as_c_str());
-    let post_check = if link_err.is_none() {
-        verify_temp_identity(target_dir, c_dest, &tmp_file)
-    } else {
-        Ok(())
-    };
-    drop(tmp_file);
-    match link_err {
-        None => {
-            post_check?;
-            target_dir.sync_all()?;
-            Ok(())
-        }
-        Some(err) if err.raw_os_error() == Some(libc::EEXIST) => {
+    if let Some(err) = link_err {
+        unlinkat_quiet(target_dir, c_tmp.as_c_str());
+        drop(tmp_file);
+        return if err.raw_os_error() == Some(libc::EEXIST) {
             Err(ProposalError::AlreadyExists(already_exists_id.to_owned()))
-        }
-        Some(err) => Err(ProposalError::Io(err.to_string())),
+        } else {
+            Err(ProposalError::Io(err.to_string()))
+        };
     }
+    // Verify published link identity and sync directory BEFORE unlinking c_tmp so a failed sync
+    // leaves nlink == 2 and recovery/readers will re-establish directory durability before relying on it.
+    verify_temp_identity(target_dir, c_dest, &tmp_file)?;
+    target_dir.sync_all()?;
+    unlinkat_quiet(target_dir, c_tmp.as_c_str());
+    drop(tmp_file);
+    target_dir.sync_all()?;
+    Ok(())
 }
 
 pub(super) fn write_atomic_replace_contained_at(
