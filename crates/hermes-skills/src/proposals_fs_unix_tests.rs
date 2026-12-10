@@ -89,8 +89,7 @@ fn covers_unix_proposal_fs_error_paths() {
         write_atomic_no_replace_linkat(&root_dir, &c_first, "id-1", b"two"),
         Err(ProposalError::AlreadyExists(_))
     ));
-    write_atomic_no_replace_contained_at(&root_dir, Some("sub-no-rep"), "a.txt", "id-2", b"x")
-        .unwrap();
+    write_atomic_no_replace_at(&root_dir, Some("sub-no-rep"), "a.txt", "id-2", b"x").unwrap();
     let replaced =
         write_atomic_replace_contained_at(&root_dir, &canon, Some("sub-rep"), "b.txt", b"y")
             .unwrap();
@@ -101,7 +100,7 @@ fn covers_unix_proposal_fs_error_paths() {
         verify_temp_identity(&root_dir, &c_other, &other_file),
         Err(ProposalError::UnsafeFile(_))
     ));
-    let subdirs = list_subdir_names_at(&root_dir).unwrap();
-    assert!(subdirs.contains(&"sub-no-rep".to_owned()));
-    assert!(!subdirs.contains(&"linkat-a.txt".to_owned()));
+    let entries = list_dir_entries_at(&root_dir).unwrap();
+    assert!(entries.iter().any(|(n, d)| n == "sub-no-rep" && *d));
+    assert!(entries.iter().any(|(n, d)| n == "linkat-a.txt" && !*d));
 }
