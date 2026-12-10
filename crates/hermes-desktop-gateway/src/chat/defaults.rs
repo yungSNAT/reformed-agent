@@ -183,6 +183,20 @@ impl Chat {
         )))
     }
 
+    /// Lists reasoning-effort levels supported by the effective model, matching the exact
+    /// capability validator used during `session.defaults.update`.
+    fn supported_efforts_for(&self, session_model: Option<&str>) -> Vec<String> {
+        let Some(raw) = session_model.or_else(|| self.model()) else {
+            return Vec::new();
+        };
+        let (provider, model_id) = resolve_provider_and_model(&self.config, raw);
+        ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+            .into_iter()
+            .filter(|e| validate_reasoning_effort(&model_id, &provider, e, true).is_ok())
+            .map(str::to_owned)
+            .collect()
+    }
+
     fn session_defaults_get(&self, params: &Map<String, Value>) -> Result<Value, RpcError> {
         let session_id = parse_session_id(params)?;
         let Some(session) = self.lock_sessions().get(session_id).cloned() else {
@@ -190,6 +204,7 @@ impl Chat {
         };
         let defaults = session.defaults();
         let effective_model = self.effective_model_string(defaults.model.as_deref());
+        let supported_efforts = self.supported_efforts_for(defaults.model.as_deref());
         Ok(json!({
             "session_id": session_id,
             "settings_revision": defaults.settings_revision,
@@ -201,6 +216,7 @@ impl Chat {
                 "model": defaults.model,
                 "reasoning_effort": defaults.reasoning_effort,
             },
+            "supported_efforts": supported_efforts,
             "applies_from": "next_admission",
         }))
     }
@@ -231,6 +247,12 @@ impl Chat {
                 )?;
                 let persisted_model_patch = match (&model_patch, &effective_model) {
                     (FieldPatch::Set(_), Some(canonical)) => FieldPatch::Set(canonical.clone()),
+                    // Reconcile any legacy `config.set model` in-memory selection into SQLite so
+                    // an effort-only update never clobbers an active in-memory model override.
+                    (FieldPatch::Keep, _) => match current.model.as_deref() {
+                        Some(in_mem) => FieldPatch::Set(in_mem.to_owned()),
+                        None => FieldPatch::Keep,
+                    },
                     _ => model_patch.clone(),
                 };
                 let committed = store
@@ -263,6 +285,7 @@ impl Chat {
         });
 
         let (committed, effective_model) = result?;
+        let supported_efforts = self.supported_efforts_for(committed.model.as_deref());
         Ok(json!({
             "session_id": session_id,
             "settings_revision": committed.settings_revision,
@@ -270,6 +293,7 @@ impl Chat {
                 "model": effective_model,
                 "reasoning_effort": committed.reasoning_effort,
             },
+            "supported_efforts": supported_efforts,
             "applies_from": "next_admission",
         }))
     }
@@ -278,3 +302,7 @@ impl Chat {
 #[cfg(test)]
 #[path = "defaults_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "defaults_review_tests.rs"]
+mod review_tests;

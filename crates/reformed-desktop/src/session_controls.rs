@@ -20,6 +20,7 @@ pub struct SessionDefaultsState {
     pub settings_revision: u64,
     pub available_models: Vec<String>,
     pub available_efforts: Vec<String>,
+    pub loaded: bool,
     pub updating: bool,
     pub last_error: Option<String>,
 }
@@ -35,6 +36,7 @@ impl Default for SessionDefaultsState {
                 .iter()
                 .map(|s| (*s).to_owned())
                 .collect(),
+            loaded: false,
             updating: false,
             last_error: None,
         }
@@ -59,6 +61,13 @@ impl SessionDefaultsPatch {
         }
     }
 
+    pub fn clear_model() -> Self {
+        Self {
+            model: Some(None),
+            reasoning_effort: None,
+        }
+    }
+
     pub fn set_effort(effort: Option<String>) -> Self {
         Self {
             model: None,
@@ -73,6 +82,7 @@ pub struct SessionDefaultsReply {
     pub model: Option<String>,
     pub reasoning_effort: Option<String>,
     pub settings_revision: u64,
+    pub supported_efforts: Option<Vec<String>>,
 }
 
 /// Renders compact Model and Reasoning Effort selector pills and optional inline option rows.
@@ -86,7 +96,7 @@ pub fn show_session_controls(
     interactive: bool,
     streaming: bool,
 ) -> Option<SessionDefaultsPatch> {
-    let enabled = interactive && !defaults.updating;
+    let enabled = interactive && defaults.loaded && !defaults.updating;
     let mut patch = None;
 
     let model_label = defaults
@@ -135,6 +145,10 @@ pub fn show_session_controls(
 
     if *model_picker_open && enabled {
         ui.horizontal_wrapped(|ui| {
+            if ui.add(pill_button("Default")).clicked() {
+                *model_picker_open = false;
+                patch = Some(SessionDefaultsPatch::clear_model());
+            }
             for candidate in &defaults.available_models {
                 if ui.add(pill_button(candidate.clone())).clicked() {
                     *model_picker_open = false;

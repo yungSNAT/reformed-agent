@@ -200,10 +200,14 @@ pub fn forget(home: &Path, session_id: &str) -> Result<(), String> {
                 "DELETE FROM desktop_admissions WHERE session_id = ?1",
                 [session_id],
             )?;
-            let _ = db.execute(
+            if let Err(err) = db.execute(
                 "DELETE FROM desktop_session_defaults WHERE session_id = ?1",
                 [session_id],
-            );
+            ) {
+                if !err.to_string().starts_with("no such table") {
+                    return Err(err);
+                }
+            }
             Ok(())
         })
         .or_else(|e| match e.to_string() {
@@ -250,12 +254,17 @@ impl Admissions {
         open(&self.db, OpenFlags::default())
             .and_then(|db| {
                 db.execute_batch(SCHEMA)?;
-                // Upgrade pre-M1 databases idempotently; SQLite errors if column already exists.
-                let _ = db.execute("ALTER TABLE desktop_admissions ADD COLUMN reasoning_effort TEXT", []);
-                let _ = db.execute(
+                // Upgrade pre-M1 databases idempotently; ignore only duplicate-column errors.
+                for ddl in [
+                    "ALTER TABLE desktop_admissions ADD COLUMN reasoning_effort TEXT",
                     "ALTER TABLE desktop_admissions ADD COLUMN settings_revision INTEGER NOT NULL DEFAULT 0",
-                    [],
-                );
+                ] {
+                    if let Err(err) = db.execute(ddl, []) {
+                        if !err.to_string().contains("duplicate column name") {
+                            return Err(err);
+                        }
+                    }
+                }
                 Ok(db)
             })
             .and_then(|db| work(&db))
@@ -433,11 +442,13 @@ impl Admissions {
         }
     }
 
-    /// Session `session_id`'s waiting prompts run on `model` (none: the gateway's).
+    /// Session `session_id`'s waiting prompts run on `model` (none: the gateway's) and clear
+    /// any prior reasoning-effort override so queued turns never pair a new model with an
+    /// incompatible effort level.
     pub(super) fn choose(&self, session_id: &str, model: Option<&str>) -> Result<(), String> {
         self.with(|db| {
             db.execute(
-                "UPDATE desktop_admissions SET model = ?2
+                "UPDATE desktop_admissions SET model = ?2, reasoning_effort = NULL
                  WHERE session_id = ?1 AND status = 'queued'",
                 params![session_id, model],
             )

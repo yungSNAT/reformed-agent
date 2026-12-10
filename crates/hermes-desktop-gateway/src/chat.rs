@@ -199,10 +199,18 @@ impl Conn {
                     required: RpcScope::HostExec,
                     ..
                 } => (host::NOT_AVAILABLE, host::NOT_AVAILABLE_TEXT.into()),
-                RpcAuthError::MissingSessionId(_)
+                RpcAuthError::MissingSessionId(_) | RpcAuthError::InvalidSessionId { .. }
                     if self.auth_gate.caller().allowed_sessions.is_none()
                         && !self.canonical
-                        && matches!(method, "session.resume" | "session.title") =>
+                        && matches!(method, "session.resume" | "session.title")
+                        && matches!(
+                            params.get("session_id"),
+                            None | Some(Value::Null) | Some(Value::String(_))
+                        )
+                        && params
+                            .get("session_id")
+                            .and_then(Value::as_str)
+                            .is_none_or(str::is_empty) =>
                 {
                     (4006, "session_id required".into())
                 }
@@ -210,7 +218,14 @@ impl Conn {
                     if self.auth_gate.caller().allowed_sessions.is_none()
                         && !self.canonical
                         && method == "session.status"
-                        && matches!(params.get("session_id"), None | Some(Value::Null)) =>
+                        && matches!(
+                            params.get("session_id"),
+                            None | Some(Value::Null) | Some(Value::String(_))
+                        )
+                        && params
+                            .get("session_id")
+                            .and_then(Value::as_str)
+                            .is_none_or(str::is_empty) =>
                 {
                     (SESSION_NOT_FOUND, "session not found".into())
                 }
@@ -594,7 +609,12 @@ impl Chat {
                 }
             }
             let session = self.new_session_for(&id);
-            if session.model().is_none() && model.is_some() {
+            // Only backfill a legacy queued model when no persisted desktop_session_defaults row
+            // exists yet (settings_revision == 0); an explicit model=NULL override stays cleared.
+            if session.defaults().settings_revision == 0
+                && session.model().is_none()
+                && model.is_some()
+            {
                 session.set_model(model);
             }
             let waiting = session.recover(admitted, generation, unknown, queue);

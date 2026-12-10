@@ -309,6 +309,8 @@ struct DefaultsRpcReply {
     #[serde(default)]
     settings_revision: u64,
     effective: DefaultsEffective,
+    #[serde(default)]
+    supported_efforts: Option<Vec<String>>,
 }
 
 impl DefaultsRpcReply {
@@ -317,6 +319,7 @@ impl DefaultsRpcReply {
             model: self.effective.model,
             reasoning_effort: self.effective.reasoning_effort,
             settings_revision: self.settings_revision,
+            supported_efforts: self.supported_efforts,
         }
     }
 }

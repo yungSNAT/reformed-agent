@@ -12,7 +12,7 @@ impl ChatState {
     /// Requests a mid-reply or idle session-defaults update. Stays enabled whilst a turn is
     /// streaming so model and reasoning effort can be queued for subsequent admissions.
     pub fn request_defaults_update(&mut self, patch: SessionDefaultsPatch) -> Option<ChatEffect> {
-        if self.defaults.updating {
+        if !self.defaults.loaded || self.defaults.updating {
             return None;
         }
         let SessionLifecycle::Ready {
@@ -44,9 +44,18 @@ impl ChatState {
         }
         match res {
             Ok(reply) => {
+                // Never let a stale initial load overwrite a newer confirmed update.
+                if self.defaults.loaded && reply.settings_revision < self.defaults.settings_revision
+                {
+                    return;
+                }
+                self.defaults.loaded = true;
                 self.defaults.model = reply.model;
                 self.defaults.reasoning_effort = reply.reasoning_effort;
                 self.defaults.settings_revision = reply.settings_revision;
+                if let Some(efforts) = reply.supported_efforts {
+                    self.defaults.available_efforts = efforts;
+                }
                 self.defaults.last_error = None;
             }
             Err(err) => {
@@ -74,9 +83,13 @@ impl ChatState {
         self.defaults.updating = false;
         match res {
             Ok(reply) => {
+                self.defaults.loaded = true;
                 self.defaults.model = reply.model;
                 self.defaults.reasoning_effort = reply.reasoning_effort;
                 self.defaults.settings_revision = reply.settings_revision;
+                if let Some(efforts) = reply.supported_efforts {
+                    self.defaults.available_efforts = efforts;
+                }
                 self.defaults.last_error = None;
             }
             Err(err) => {

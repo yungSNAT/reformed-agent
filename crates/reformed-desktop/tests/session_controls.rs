@@ -58,6 +58,7 @@ fn streaming_snapshot() -> ChatSnapshot {
             settings_revision: 3,
             available_models: vec!["openai:gpt-5.4".into(), "anthropic:claude-opus-4-6".into()],
             available_efforts: vec!["low".into(), "medium".into(), "high".into()],
+            loaded: true,
             updating: false,
             last_error: None,
         },
@@ -90,6 +91,18 @@ fn model_and_effort_pills_stay_interactive_while_streaming_without_clearing_draf
         )]
     );
     assert_eq!(harness.state().composer, "next prompt draft");
+
+    // Model picker also supports resetting back to gateway Default (`model: null`).
+    harness.get_by_label("Model: openai:gpt-5.4").click();
+    harness.run();
+    harness.get_by_label("Default").click();
+    harness.run();
+    assert_eq!(
+        harness.state_mut().take_actions(),
+        vec![UiAction::UpdateSessionDefaults(
+            SessionDefaultsPatch::clear_model()
+        )]
+    );
 
     // Effort pill stays interactive too and supports selecting an effort or clearing to Auto.
     harness.get_by_label("Effort: low").click();
@@ -161,6 +174,11 @@ fn chat_state_defaults_transitions_work_during_streaming_and_filter_stale_runs()
     chat.on_session_defaults_loaded(1, "s-1", Err("load failed".into()));
     assert_eq!(chat.defaults().last_error.as_deref(), Some("load failed"));
 
+    // Before defaults hydration completes, updates are disabled.
+    assert!(chat
+        .request_defaults_update(SessionDefaultsPatch::set_effort(Some("high".into())))
+        .is_none());
+
     chat.on_session_defaults_loaded(
         1,
         "s-1",
@@ -168,9 +186,12 @@ fn chat_state_defaults_transitions_work_during_streaming_and_filter_stale_runs()
             model: Some("openai:gpt-5.4".into()),
             reasoning_effort: None,
             settings_revision: 1,
+            supported_efforts: Some(vec!["low".into(), "high".into()]),
         }),
     );
+    assert!(chat.defaults().loaded);
     assert_eq!(chat.defaults().settings_revision, 1);
+    assert_eq!(chat.defaults().available_efforts, vec!["low", "high"]);
 
     // Start a streaming turn, then request a defaults update mid-reply.
     chat.set_composer("first turn");
@@ -211,6 +232,7 @@ fn chat_state_defaults_transitions_work_during_streaming_and_filter_stale_runs()
             model: None,
             reasoning_effort: Some("low".into()),
             settings_revision: 9,
+            supported_efforts: None,
         }),
     );
     assert!(chat.defaults().updating);
@@ -235,12 +257,27 @@ fn chat_state_defaults_transitions_work_during_streaming_and_filter_stale_runs()
             model: Some("openai:gpt-5.4".into()),
             reasoning_effort: Some("high".into()),
             settings_revision: 2,
+            supported_efforts: Some(vec!["low".into(), "medium".into(), "high".into()]),
         }),
     );
     assert!(!chat.defaults().updating);
     assert_eq!(chat.defaults().settings_revision, 2);
     assert_eq!(chat.defaults().reasoning_effort.as_deref(), Some("high"));
     assert!(chat.defaults().last_error.is_none());
+
+    // A stale load response arriving after revision 2 must not overwrite confirmed state.
+    chat.on_session_defaults_loaded(
+        1,
+        "s-1",
+        Ok(SessionDefaultsReply {
+            model: Some("openai:gpt-5.4".into()),
+            reasoning_effort: None,
+            settings_revision: 1,
+            supported_efforts: Some(vec!["low".into()]),
+        }),
+    );
+    assert_eq!(chat.defaults().settings_revision, 2);
+    assert_eq!(chat.defaults().reasoning_effort.as_deref(), Some("high"));
 }
 
 fn defaults_bridge_script(
