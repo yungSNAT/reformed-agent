@@ -221,7 +221,7 @@ pub(super) fn validate_journal_against_persisted_index(
     expected_session: &str,
     expected_worktree: &Path,
     journal: &RevertJournal,
-) -> Result<(PersistedCheckpointIndex, usize), TurnCheckpointError> {
+) -> Result<(PersistedCheckpointIndex, usize, RevertJournalState), TurnCheckpointError> {
     let raw = fs::read_to_string(index_path).map_err(|err| {
         TurnCheckpointError::JournalOwnershipMismatch(format!(
             "cannot verify history boundary from checkpoint index {}: {err}",
@@ -263,21 +263,42 @@ pub(super) fn validate_journal_against_persisted_index(
             "journal target_record does not match persisted checkpoint record".into(),
         ));
     }
-    let expected_binding = PersistedRevertBinding {
-        target_turn_id: journal.target_turn_id.clone(),
-        backup_ref_name: journal.pre_revert_backup.ref_name.clone(),
-        backup_commit_oid: journal.pre_revert_backup.commit_oid.clone(),
-        backup_tree_oid: journal.pre_revert_backup.tree_oid.clone(),
-        effective_paths: journal.effective_paths.clone(),
-        stage: journal.state,
+    let binding_identity_matches = |b: &PersistedRevertBinding| {
+        b.target_turn_id == journal.target_turn_id
+            && b.backup_ref_name == journal.pre_revert_backup.ref_name
+            && b.backup_commit_oid == journal.pre_revert_backup.commit_oid
+            && b.backup_tree_oid == journal.pre_revert_backup.tree_oid
+            && b.effective_paths == journal.effective_paths
     };
-    match (&index.active_revert, journal.state) {
-        (Some(binding), _) if *binding == expected_binding => {}
-        (None, RevertJournalState::Completed | RevertJournalState::Aborted) => {}
+    let effective_stage = match (&index.active_revert, journal.state) {
+        (Some(binding), j_stage) if binding_identity_matches(binding) => {
+            // The persisted index stage is authoritative and advances strictly before the
+            // journal file is rewritten. Accept either an exact match or a single-step crash
+            // window where the index advanced before the journal was updated; reject any
+            // journal stage that claims to be ahead of the index (e.g. forged Pending -> WorkspaceRestored).
+            match (binding.stage, j_stage) {
+                (s, j) if s == j => s,
+                (RevertJournalState::WorkspaceRestored, RevertJournalState::Pending) => {
+                    RevertJournalState::WorkspaceRestored
+                }
+                (RevertJournalState::Aborted, RevertJournalState::Pending) => {
+                    RevertJournalState::Aborted
+                }
+                (RevertJournalState::Completed, RevertJournalState::WorkspaceRestored) => {
+                    RevertJournalState::Completed
+                }
+                _ => {
+                    return Err(TurnCheckpointError::JournalOwnershipMismatch(
+                        "journal stage is inconsistent with authoritative persisted revert binding"
+                            .into(),
+                    ));
+                }
+            }
+        }
+        (None, RevertJournalState::Completed | RevertJournalState::Aborted) => journal.state,
         (Some(_), _) => {
             return Err(TurnCheckpointError::JournalOwnershipMismatch(
-                "journal stage, backup or effective_paths does not match persisted revert binding"
-                    .into(),
+                "journal backup or effective_paths does not match persisted revert binding".into(),
             ));
         }
         (None, RevertJournalState::Pending | RevertJournalState::WorkspaceRestored) => {
@@ -286,8 +307,8 @@ pub(super) fn validate_journal_against_persisted_index(
                     .into(),
             ));
         }
-    }
-    Ok((index, pos))
+    };
+    Ok((index, pos, effective_stage))
 }
 
 fn write_bytes_atomic(path: &Path, prefix: &str, bytes: &[u8]) -> Result<(), std::io::Error> {

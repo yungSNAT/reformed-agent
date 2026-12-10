@@ -426,4 +426,37 @@ fn pending_rollback_deduplicates_paths_and_enforces_budgets_and_submodules() {
         fs::read_to_string(repo3.path().join("notes.txt")).expect("reverted"),
         "cap-v1\n"
     );
+
+    // Reverting to the newest turn when at full retention (2/2) preserves ALL retained manifest refs
+    // (including the older turn-1) so subsequent diffs and reverts still succeed.
+    fs::write(repo3.path().join("notes.txt"), "cap-v2b\n").expect("cap-v2b");
+    c3.capture_turn_checkpoint("turn-2b", 4, &[PathBuf::from("notes.txt")])
+        .expect("cap-2b");
+    c3.revert_to_turn("turn-2b", 0, None, None, |_| Ok(()))
+        .expect("revert newest at full retention");
+    c3.diff_turns(&long_id, "turn-2b")
+        .expect("older retained ref must survive backup capture");
+
+    // Simulated crash between persisting index stage=Aborted and rewriting Pending journal recovers cleanly.
+    let mut mid_crash_journal = RevertJournal {
+        session_id: "sess-cap".into(),
+        target_turn_id: long_id.clone(),
+        target_message_count: 2,
+        effective_paths: vec![PathBuf::from("notes.txt")],
+        target_record: c3.entries()[0].record.clone(),
+        pre_revert_backup: c3.entries()[1].record.clone(),
+        state: RevertJournalState::Aborted,
+    };
+    bind_pending_journal_for_test(&c3, &mid_crash_journal);
+    mid_crash_journal.state = RevertJournalState::Pending;
+    fs::write(
+        c3.journal_path(),
+        serde_json::to_vec(&mid_crash_journal).expect("pending json"),
+    )
+    .expect("write lagging pending journal");
+    assert_eq!(
+        c3.recover_interrupted_revert(0, |_| Ok(()))
+            .expect("recover lagging journal after index advanced to Aborted"),
+        Some(RecoveryAction::CleanedStaleJournal)
+    );
 }

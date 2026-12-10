@@ -16,9 +16,9 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use hermes_tools::git_checkpoint::{
-    capture_checkpoint, capture_checkpoint_preserving, diff_checkpoints, list_session_checkpoints,
-    restore_checkpoint, rollback_pending_checkpoint, validate_identifier, CheckpointDiffEntry,
-    CheckpointLimits, CheckpointRecord,
+    capture_checkpoint_preserving, diff_checkpoints, list_session_checkpoints, restore_checkpoint,
+    rollback_pending_checkpoint, validate_identifier, CheckpointDiffEntry, CheckpointLimits,
+    CheckpointRecord,
 };
 use serde::{Deserialize, Serialize};
 
@@ -204,12 +204,23 @@ impl TurnCheckpointCoordinator {
                 });
             }
         }
-        let record = capture_checkpoint(
+        let keep_existing = self.limits.max_retained_turns.saturating_sub(1);
+        let start = self.entries.len().saturating_sub(keep_existing);
+        let preserve_refs: Vec<&str> = if self.limits.max_retained_turns == 0 {
+            Vec::new()
+        } else {
+            self.entries[start..]
+                .iter()
+                .map(|e| e.record.ref_name.as_str())
+                .collect()
+        };
+        let record = capture_checkpoint_preserving(
             &self.worktree_root,
             &self.session_id,
             turn_id,
             explicit_paths,
             &self.limits,
+            &preserve_refs,
         )?;
         let prev_entries = self.entries.clone();
         self.entries.push(TurnCheckpointEntry {
@@ -370,13 +381,17 @@ impl TurnCheckpointCoordinator {
             Some(custom) => dedup_custom(custom),
             None => tracked_captured.iter().map(PathBuf::from).collect(),
         };
+        let preserve_refs: Vec<&str> = self.entries[..=target_idx]
+            .iter()
+            .map(|e| e.record.ref_name.as_str())
+            .collect();
         let backup = capture_checkpoint_preserving(
             &self.worktree_root,
             &self.session_id,
             &backup_turn_id,
             &backup_explicit,
             &self.limits,
-            &[target.record.ref_name.as_str()],
+            &preserve_refs,
         )?;
         let effective_paths = match restore_paths {
             Some(custom) => dedup_custom(custom),
@@ -484,14 +499,15 @@ impl TurnCheckpointCoordinator {
         let mut journal: RevertJournal = serde_json::from_str(&raw)
             .map_err(|e| TurnCheckpointError::JournalIo(e.to_string()))?;
         validate_journal_ownership(&self.session_id, &self.worktree_root, &journal)?;
-        let (mut persisted_index, target_pos) = validate_journal_against_persisted_index(
-            &self.manifest_path(),
-            &self.session_id,
-            &self.worktree_root,
-            &journal,
-        )?;
+        let (mut persisted_index, target_pos, effective_stage) =
+            validate_journal_against_persisted_index(
+                &self.manifest_path(),
+                &self.session_id,
+                &self.worktree_root,
+                &journal,
+            )?;
 
-        match journal.state {
+        match effective_stage {
             RevertJournalState::Pending => {
                 let restored_paths = rollback_pending_checkpoint(
                     &self.worktree_root,
