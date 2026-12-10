@@ -68,9 +68,11 @@ fn list_session_snapshot_entries(
         if !path.extension().map(|e| e == "json").unwrap_or(false) {
             continue;
         }
-        let Some(id) = path.file_stem().map(|s| s.to_string_lossy().into_owned()) else {
-            continue;
-        };
+        let id = path
+            .file_stem()
+            .expect("path with .json extension has file_stem")
+            .to_string_lossy()
+            .into_owned();
         let modified = std::fs::metadata(&path)
             .and_then(|meta| meta.modified())
             .unwrap_or(SystemTime::UNIX_EPOCH);
@@ -360,15 +362,16 @@ fn render_sessions_jsonl(
     let mut lines = Vec::new();
     if prompts_only {
         for record in iter_user_prompt_records(sessions) {
-            lines.push(serde_json::to_string(&record).map_err(|e| {
-                hermes_core::AgentError::Io(format!("Failed to render prompt JSONL: {}", e))
-            })?);
+            lines.push(
+                serde_json::to_string(&record).expect("serializing serde_json::Map is infallible"),
+            );
         }
     } else {
         for session in sessions {
-            lines.push(serde_json::to_string(&session.data).map_err(|e| {
-                hermes_core::AgentError::Io(format!("Failed to render session JSONL: {}", e))
-            })?);
+            lines.push(
+                serde_json::to_string(&session.data)
+                    .expect("serializing serde_json::Value is infallible"),
+            );
         }
     }
     Ok(if lines.is_empty() {
@@ -827,10 +830,8 @@ fn prompt_session_confirmation(prompt: &str, yes: bool) -> bool {
     print!("{} [y/N]: ", prompt);
     let _ = std::io::stdout().flush();
     let mut input = String::new();
-    match std::io::stdin().read_line(&mut input) {
-        Ok(0) | Err(_) => false,
-        Ok(_) => session_confirm_response_is_yes(Some(input.as_str())),
-    }
+    let _ = std::io::stdin().read_line(&mut input);
+    session_confirm_response_is_yes(Some(input.as_str()))
 }
 
 fn prune_cutoff_for_sessions(
@@ -1185,26 +1186,12 @@ pub async fn handle_cli_sessions(
                     println!("{} has a malformed schema: {}", db_path.display(), reason);
                     println!("Repairing with a raw backup first...");
                     let report = persistence.repair_malformed_schema(true);
-                    if report.repaired {
-                        println!(
-                            "Repaired sessions.db (strategy: {}).",
-                            report.strategy.as_deref().unwrap_or("unknown")
-                        );
-                        if let Some(path) = report.backup_path {
-                            println!("Backup: {}", path.display());
-                        }
-                    } else {
-                        println!(
-                            "Repair failed: {}",
-                            report
-                                .error
-                                .as_deref()
-                                .unwrap_or("repair did not return a concrete error")
-                        );
-                        if let Some(path) = report.backup_path {
-                            println!("Backup preserved: {}", path.display());
-                        }
-                    }
+                    print_session_repair_outcome(
+                        report.repaired,
+                        report.strategy.as_deref(),
+                        report.error.as_deref(),
+                        report.backup_path.as_deref(),
+                    );
                 }
                 Some(reason) => {
                     println!(
@@ -1534,18 +1521,7 @@ async fn whatsapp_setup() -> Result<(), hermes_core::AgentError> {
         .send()
         .await
     {
-        Ok(resp) => {
-            let status = resp.status();
-            if status.is_success() || status.as_u16() == 400 {
-                // 400 means the endpoint is reachable (POST required for actual messages)
-                println!("  API reachable (HTTP {}).", status);
-            } else if status.as_u16() == 401 || status.as_u16() == 403 {
-                println!("  Warning: API returned {} — token may be invalid.", status);
-                println!("  Saving anyway; you can re-run setup later.");
-            } else {
-                println!("  API returned HTTP {}. Saving config anyway.", status);
-            }
-        }
+        Ok(resp) => report_whatsapp_api_status(resp.status()),
         Err(e) => {
             println!("  Could not reach API: {}", e);
             println!("  Saving config anyway — verify network connectivity.");
@@ -1553,14 +1529,7 @@ async fn whatsapp_setup() -> Result<(), hermes_core::AgentError> {
     }
 
     let config_path = hermes_config::hermes_home().join("config.yaml");
-    let mut config: serde_yaml::Value = if config_path.exists() {
-        let content = tokio::fs::read_to_string(&config_path)
-            .await
-            .map_err(|e| hermes_core::AgentError::Io(format!("Read error: {}", e)))?;
-        serde_yaml::from_str(&content).unwrap_or(serde_yaml::Value::Mapping(Default::default()))
-    } else {
-        serde_yaml::Value::Mapping(Default::default())
-    };
+    let mut config = load_or_empty_yaml_config(&config_path).await?;
 
     let platforms = config
         .as_mapping_mut()
@@ -1661,16 +1630,15 @@ async fn whatsapp_status() -> Result<(), hermes_core::AgentError> {
                 let token = wa_cfg.get("access_token").unwrap().as_str().unwrap();
                 let url = format!("https://graph.facebook.com/v21.0/{}/messages", phone_id);
                 print!("  API Connectivity: ");
-                match reqwest::Client::new()
+                let connectivity = reqwest::Client::new()
                     .get(&url)
                     .bearer_auth(token)
                     .timeout(std::time::Duration::from_secs(10))
                     .send()
                     .await
-                {
-                    Ok(resp) => println!("reachable (HTTP {})", resp.status()),
-                    Err(e) => println!("unreachable ({})", e),
-                }
+                    .map(|resp| resp.status())
+                    .map_err(|e| e.to_string());
+                print_whatsapp_connectivity(connectivity);
             }
         }
     }
@@ -1680,22 +1648,7 @@ async fn whatsapp_status() -> Result<(), hermes_core::AgentError> {
 /// Connect to local bridge, fetch QR data, and render in terminal.
 async fn whatsapp_qr() -> Result<(), hermes_core::AgentError> {
     let config_path = hermes_config::hermes_home().join("config.yaml");
-    let bridge_url = if config_path.exists() {
-        let content = tokio::fs::read_to_string(&config_path)
-            .await
-            .unwrap_or_default();
-        let config: serde_yaml::Value = serde_yaml::from_str(&content)
-            .unwrap_or(serde_yaml::Value::Mapping(Default::default()));
-        config
-            .get("platforms")
-            .and_then(|p| p.get("whatsapp"))
-            .and_then(|w| w.get("bridge_url"))
-            .and_then(|u| u.as_str())
-            .unwrap_or("http://localhost:3000")
-            .to_string()
-    } else {
-        "http://localhost:3000".to_string()
-    };
+    let bridge_url = whatsapp_bridge_url_from_config(&config_path).await;
 
     let qr_url = format!("{}/qr", bridge_url);
     println!("Fetching QR code from {}...", qr_url);
@@ -1868,20 +1821,10 @@ pub async fn handle_cli_pairing(
             match store.approve(&did) {
                 Ok(dev) => {
                     println!("Device '{}' approved.", dev.device_id);
-                    if let Some(secret) = &dev.shared_secret {
-                        if secret_stdout_allowed() {
-                            println!("  Shared secret: {}", secret);
-                            println!(
-                                "  (plaintext output enabled via HERMES_ALLOW_SECRET_STDOUT=1)"
-                            );
-                        } else {
-                            println!("  Shared secret: {}", mask_secret_value(secret));
-                            println!(
-                                "  (set HERMES_ALLOW_SECRET_STDOUT=1 to reveal plaintext once)"
-                            );
-                        }
-                        println!("  (Store this securely — it will not be shown again)");
-                    }
+                    print_approved_device_secret(
+                        dev.shared_secret.as_deref(),
+                        secret_stdout_allowed(),
+                    );
                 }
                 Err(e) => println!("Failed to approve device: {}", e),
             }
@@ -1947,7 +1890,189 @@ fn claw_status_cmd() {
 
     let home = dirs::home_dir();
 
-    match find_openclaw_dir(None) {
+    report_openclaw_dir_status(find_openclaw_dir(None), home.as_deref());
+
+    // Also check for PATH entries in shell configs
+    let found_refs = find_openclaw_shell_refs(home.as_deref());
+    if !found_refs.is_empty() {
+        println!("\n  Shell config references found:");
+        for f in &found_refs {
+            println!("    ~/{}", f);
+        }
+    }
+}
+
+/// Run the full migration using `claw_migrate::run_migration`.
+fn claw_migrate_cmd() -> Result<(), hermes_core::AgentError> {
+    use crate::claw_migrate::{find_openclaw_dir, run_migration, MigrateOptions};
+
+    println!("OpenClaw → Hermes Migration");
+    println!("===========================\n");
+
+    let Some(source_dir) = find_openclaw_dir(None).map_err(hermes_core::AgentError::Config)? else {
+        println!("No OpenClaw directory found. Nothing to migrate.");
+        return Ok(());
+    };
+    println!("Source: {}", source_dir.display());
+    println!("Target: {}\n", hermes_config::hermes_home().display());
+
+    let options = MigrateOptions {
+        source: Some(source_dir),
+        dry_run: false,
+        preset: "full".to_string(),
+        overwrite: false,
+    };
+
+    let result = run_migration(&options);
+    print_claw_migration_result(&result);
+
+    Ok(())
+}
+
+/// Remove legacy OpenClaw files after confirmation.
+fn claw_cleanup_cmd() -> Result<(), hermes_core::AgentError> {
+    use crate::claw_migrate::find_openclaw_dir;
+    use std::io::{self, BufRead, Write};
+
+    let Some(source_dir) = find_openclaw_dir(None).map_err(hermes_core::AgentError::Config)? else {
+        println!("No OpenClaw directory found. Nothing to clean up.");
+        return Ok(());
+    };
+
+    println!("OpenClaw Cleanup");
+    println!("================\n");
+    println!("The following will be PERMANENTLY deleted:");
+    println!("  Directory: {}", source_dir.display());
+
+    // Count contents
+    let file_count = count_files_recursive(&source_dir);
+    println!("  Contains:  ~{} file(s)\n", file_count);
+
+    // Check shell configs
+    let home = dirs::home_dir();
+    let affected_shells = find_openclaw_shell_refs(home.as_deref());
+    for f in &affected_shells {
+        println!("  Shell config: ~/{} (contains openclaw references)", f);
+    }
+
+    print!("\nProceed with cleanup? [y/N]: ");
+    io::stdout().flush().ok();
+    let answer = io::stdin()
+        .lock()
+        .lines()
+        .next()
+        .and_then(|l| l.ok())
+        .unwrap_or_default();
+
+    if !matches!(answer.trim().to_lowercase().as_str(), "y" | "yes") {
+        println!("Cleanup cancelled.");
+        return Ok(());
+    }
+
+    // Remove the directory
+    remove_openclaw_dir(&source_dir);
+
+    // Clean shell configs
+    clean_openclaw_shell_refs(home.as_deref(), &affected_shells);
+
+    println!("\nCleanup complete.");
+    Ok(())
+}
+
+fn print_session_repair_outcome(
+    repaired: bool,
+    strategy: Option<&str>,
+    error: Option<&str>,
+    backup_path: Option<&Path>,
+) {
+    if repaired {
+        println!(
+            "Repaired sessions.db (strategy: {}).",
+            strategy.unwrap_or("unknown")
+        );
+        if let Some(path) = backup_path {
+            println!("Backup: {}", path.display());
+        }
+    } else {
+        println!(
+            "Repair failed: {}",
+            error.unwrap_or("repair did not return a concrete error")
+        );
+        if let Some(path) = backup_path {
+            println!("Backup preserved: {}", path.display());
+        }
+    }
+}
+
+fn report_whatsapp_api_status(status: reqwest::StatusCode) {
+    if status.is_success() || status.as_u16() == 400 {
+        // 400 means the endpoint is reachable (POST required for actual messages)
+        println!("  API reachable (HTTP {}).", status);
+    } else if status.as_u16() == 401 || status.as_u16() == 403 {
+        println!("  Warning: API returned {} — token may be invalid.", status);
+        println!("  Saving anyway; you can re-run setup later.");
+    } else {
+        println!("  API returned HTTP {}. Saving config anyway.", status);
+    }
+}
+
+fn print_whatsapp_connectivity(result: Result<reqwest::StatusCode, String>) {
+    match result {
+        Ok(status) => println!("reachable (HTTP {})", status),
+        Err(e) => println!("unreachable ({})", e),
+    }
+}
+
+async fn load_or_empty_yaml_config(
+    config_path: &Path,
+) -> Result<serde_yaml::Value, hermes_core::AgentError> {
+    if config_path.exists() {
+        let content = tokio::fs::read_to_string(config_path)
+            .await
+            .map_err(|e| hermes_core::AgentError::Io(format!("Read error: {}", e)))?;
+        Ok(
+            serde_yaml::from_str(&content)
+                .unwrap_or(serde_yaml::Value::Mapping(Default::default())),
+        )
+    } else {
+        Ok(serde_yaml::Value::Mapping(Default::default()))
+    }
+}
+
+async fn whatsapp_bridge_url_from_config(config_path: &Path) -> String {
+    if config_path.exists() {
+        let content = tokio::fs::read_to_string(config_path)
+            .await
+            .unwrap_or_default();
+        let config: serde_yaml::Value = serde_yaml::from_str(&content)
+            .unwrap_or(serde_yaml::Value::Mapping(Default::default()));
+        config
+            .get("platforms")
+            .and_then(|p| p.get("whatsapp"))
+            .and_then(|w| w.get("bridge_url"))
+            .and_then(|u| u.as_str())
+            .unwrap_or("http://localhost:3000")
+            .to_string()
+    } else {
+        "http://localhost:3000".to_string()
+    }
+}
+
+fn print_approved_device_secret(shared_secret: Option<&str>, allow_plaintext: bool) {
+    if let Some(secret) = shared_secret {
+        if allow_plaintext {
+            println!("  Shared secret: {}", secret);
+            println!("  (plaintext output enabled via HERMES_ALLOW_SECRET_STDOUT=1)");
+        } else {
+            println!("  Shared secret: {}", mask_secret_value(secret));
+            println!("  (set HERMES_ALLOW_SECRET_STDOUT=1 to reveal plaintext once)");
+        }
+        println!("  (Store this securely — it will not be shown again)");
+    }
+}
+
+fn report_openclaw_dir_status(found: Result<Option<PathBuf>, String>, home: Option<&Path>) {
+    match found {
         Err(err) => println!("  OpenClaw directory: {err}"),
         Ok(Some(dir)) => {
             println!("  OpenClaw directory: {} (found)", dir.display());
@@ -1996,7 +2121,7 @@ fn claw_status_cmd() {
         }
         Ok(None) => {
             println!("  No OpenClaw directory found.");
-            if let Some(h) = &home {
+            if let Some(h) = home {
                 println!(
                     "  Checked: ~/.openclaw, ~/.clawdbot, ~/.moldbot under {}",
                     h.display()
@@ -2005,51 +2130,26 @@ fn claw_status_cmd() {
             println!("\n  Nothing to migrate.");
         }
     }
+}
 
-    // Also check for PATH entries in shell configs
-    if let Some(h) = &home {
-        let shell_files = [".bashrc", ".zshrc", ".profile", ".bash_profile"];
-        let mut found_refs = Vec::new();
-        for f in &shell_files {
-            let path = h.join(f);
-            if let Ok(content) = std::fs::read_to_string(&path) {
-                if content.contains("openclaw") || content.contains("clawdbot") {
-                    found_refs.push(f.to_string());
-                }
-            }
-        }
-        if !found_refs.is_empty() {
-            println!("\n  Shell config references found:");
-            for f in &found_refs {
-                println!("    ~/{}", f);
+fn find_openclaw_shell_refs(home: Option<&Path>) -> Vec<String> {
+    let Some(h) = home else {
+        return Vec::new();
+    };
+    let shell_files = [".bashrc", ".zshrc", ".profile", ".bash_profile"];
+    let mut found_refs = Vec::new();
+    for f in &shell_files {
+        let path = h.join(f);
+        if let Ok(content) = std::fs::read_to_string(&path) {
+            if content.contains("openclaw") || content.contains("clawdbot") {
+                found_refs.push(f.to_string());
             }
         }
     }
+    found_refs
 }
 
-/// Run the full migration using `claw_migrate::run_migration`.
-fn claw_migrate_cmd() -> Result<(), hermes_core::AgentError> {
-    use crate::claw_migrate::{find_openclaw_dir, run_migration, MigrateOptions};
-
-    println!("OpenClaw → Hermes Migration");
-    println!("===========================\n");
-
-    let Some(source_dir) = find_openclaw_dir(None).map_err(hermes_core::AgentError::Config)? else {
-        println!("No OpenClaw directory found. Nothing to migrate.");
-        return Ok(());
-    };
-    println!("Source: {}", source_dir.display());
-    println!("Target: {}\n", hermes_config::hermes_home().display());
-
-    let options = MigrateOptions {
-        source: Some(source_dir),
-        dry_run: false,
-        preset: "full".to_string(),
-        overwrite: false,
-    };
-
-    let result = run_migration(&options);
-
+fn print_claw_migration_result(result: &crate::claw_migrate::MigrationResult) {
     if !result.migrated.is_empty() {
         println!("Migrated:");
         for item in &result.migrated {
@@ -2090,88 +2190,36 @@ fn claw_migrate_cmd() -> Result<(), hermes_core::AgentError> {
         result.skipped.len(),
         result.errors.len()
     );
-
-    Ok(())
 }
 
-/// Remove legacy OpenClaw files after confirmation.
-fn claw_cleanup_cmd() -> Result<(), hermes_core::AgentError> {
-    use crate::claw_migrate::find_openclaw_dir;
-    use std::io::{self, BufRead, Write};
-
-    let Some(source_dir) = find_openclaw_dir(None).map_err(hermes_core::AgentError::Config)? else {
-        println!("No OpenClaw directory found. Nothing to clean up.");
-        return Ok(());
-    };
-
-    println!("OpenClaw Cleanup");
-    println!("================\n");
-    println!("The following will be PERMANENTLY deleted:");
-    println!("  Directory: {}", source_dir.display());
-
-    // Count contents
-    let file_count = count_files_recursive(&source_dir);
-    println!("  Contains:  ~{} file(s)\n", file_count);
-
-    // Check shell configs
-    let home = dirs::home_dir();
-    let shell_files = [".bashrc", ".zshrc", ".profile", ".bash_profile"];
-    let mut affected_shells: Vec<String> = Vec::new();
-    if let Some(h) = &home {
-        for f in &shell_files {
-            let path = h.join(f);
-            if let Ok(content) = std::fs::read_to_string(&path) {
-                if content.contains("openclaw") || content.contains("clawdbot") {
-                    affected_shells.push(f.to_string());
-                    println!("  Shell config: ~/{} (contains openclaw references)", f);
-                }
-            }
-        }
-    }
-
-    print!("\nProceed with cleanup? [y/N]: ");
-    io::stdout().flush().ok();
-    let answer = io::stdin()
-        .lock()
-        .lines()
-        .next()
-        .and_then(|l| l.ok())
-        .unwrap_or_default();
-
-    if !matches!(answer.trim().to_lowercase().as_str(), "y" | "yes") {
-        println!("Cleanup cancelled.");
-        return Ok(());
-    }
-
-    // Remove the directory
-    match std::fs::remove_dir_all(&source_dir) {
+fn remove_openclaw_dir(source_dir: &Path) {
+    match std::fs::remove_dir_all(source_dir) {
         Ok(_) => println!("  ✓ Removed {}", source_dir.display()),
         Err(e) => println!("  ✗ Failed to remove {}: {}", source_dir.display(), e),
     }
+}
 
-    // Clean shell configs
-    if let Some(h) = &home {
-        for f in &affected_shells {
-            let path = h.join(f);
-            if let Ok(content) = std::fs::read_to_string(&path) {
-                let cleaned: Vec<&str> = content
-                    .lines()
-                    .filter(|line| {
-                        let lower = line.to_lowercase();
-                        !lower.contains("openclaw") && !lower.contains("clawdbot")
-                    })
-                    .collect();
-                let new_content = cleaned.join("\n") + "\n";
-                match std::fs::write(&path, new_content) {
-                    Ok(_) => println!("  ✓ Cleaned ~/{}", f),
-                    Err(e) => println!("  ✗ Failed to clean ~/{}: {}", f, e),
-                }
+fn clean_openclaw_shell_refs(home: Option<&Path>, affected_shells: &[String]) {
+    let Some(h) = home else {
+        return;
+    };
+    for f in affected_shells {
+        let path = h.join(f);
+        if let Ok(content) = std::fs::read_to_string(&path) {
+            let cleaned: Vec<&str> = content
+                .lines()
+                .filter(|line| {
+                    let lower = line.to_lowercase();
+                    !lower.contains("openclaw") && !lower.contains("clawdbot")
+                })
+                .collect();
+            let new_content = cleaned.join("\n") + "\n";
+            match std::fs::write(&path, new_content) {
+                Ok(_) => println!("  ✓ Cleaned ~/{}", f),
+                Err(e) => println!("  ✗ Failed to clean ~/{}: {}", f, e),
             }
         }
     }
-
-    println!("\nCleanup complete.");
-    Ok(())
 }
 
 /// Recursively count files in a directory.

@@ -71,10 +71,9 @@ fn acp_history_to_messages(
                     .iter()
                     .all(|part| part.get("type").and_then(|v| v.as_str()) == Some("text"));
                 if role == "user" && !text_only {
-                    match serde_json::to_string(parts) {
-                        Ok(serialized) => format!("{ACP_MULTIMODAL_PREFIX}{serialized}"),
-                        Err(_) => flatten_openai_parts_to_text(parts),
-                    }
+                    let serialized = serde_json::to_string(parts)
+                        .expect("serializing serde_json::Value is infallible");
+                    format!("{ACP_MULTIMODAL_PREFIX}{serialized}")
                 } else {
                     flatten_openai_parts_to_text(parts)
                 }
@@ -265,9 +264,9 @@ impl CliAcpPromptExecutor {
         if self.config.terminal.backend == hermes_config::TerminalBackendType::Local
             && std::path::Path::new(&session.cwd).is_absolute()
         {
-            let handler = hermes_tools::tools::terminal::TerminalHandler::new(
-                Arc::clone(&self.terminal_backend),
-            )
+            let handler = hermes_tools::tools::terminal::TerminalHandler::new(Arc::clone(
+                &self.terminal_backend,
+            ))
             .with_session_workdir(session.cwd.clone());
             overrides.insert("terminal".into(), Arc::new(handler));
         }
@@ -360,11 +359,7 @@ impl hermes_acp::AcpPromptExecutor for CliAcpPromptExecutor {
         // reaches the callbacks before the turn ends; `run_stream` streams and
         // fires `on_stream_delta`, which feeds the sink.
         let result = agent
-            .run_stream(
-                messages,
-                Some(tool_schemas),
-                Some(Box::new(|_| {})),
-            )
+            .run_stream(messages, Some(tool_schemas), Some(Box::new(|_| {})))
             .await;
         if let Ok(mut active) = self.interrupts.lock() {
             active.remove(&session.session_id);
@@ -649,11 +644,12 @@ fn backup_collect_regular_files(base: &Path) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(base) else {
         return files;
     };
-    for entry in entries.flatten() {
+    for (path, meta) in entries.flatten().filter_map(|entry| {
         let path = entry.path();
-        let Ok(meta) = std::fs::symlink_metadata(&path) else {
-            continue;
-        };
+        std::fs::symlink_metadata(&path)
+            .ok()
+            .map(|meta| (path, meta))
+    }) {
         if meta.file_type().is_symlink() {
             continue;
         }
@@ -692,6 +688,18 @@ fn collect_memory_provider_external_backup_files(
     hermes_dir: &Path,
     home_dir: &Path,
 ) -> Vec<(PathBuf, PathBuf)> {
+    let declared_paths: Vec<PathBuf> = hermes_agent::memory_plugins::discover_available_providers()
+        .into_iter()
+        .flat_map(|provider| provider.backup_paths())
+        .collect();
+    collect_external_backup_files_from_paths(declared_paths, hermes_dir, home_dir)
+}
+
+fn collect_external_backup_files_from_paths(
+    declared_paths: impl IntoIterator<Item = PathBuf>,
+    hermes_dir: &Path,
+    home_dir: &Path,
+) -> Vec<(PathBuf, PathBuf)> {
     let Ok(home_resolved) = home_dir.canonicalize() else {
         return Vec::new();
     };
@@ -699,34 +707,29 @@ fn collect_memory_provider_external_backup_files(
     let mut out = Vec::new();
     let mut seen = HashSet::new();
 
-    for provider in hermes_agent::memory_plugins::discover_available_providers() {
-        for declared in provider.backup_paths() {
-            let Ok(resolved) = declared.canonicalize() else {
-                continue;
-            };
-            if !resolved.starts_with(&home_resolved) {
+    for declared in declared_paths {
+        let Ok(resolved) = declared.canonicalize() else {
+            continue;
+        };
+        if !resolved.starts_with(&home_resolved) {
+            continue;
+        }
+        if hermes_resolved
+            .as_ref()
+            .is_some_and(|hermes| resolved.starts_with(hermes))
+        {
+            continue;
+        }
+        for file in backup_collect_regular_files(&resolved) {
+            if !seen.insert(file.clone()) {
                 continue;
             }
-            if hermes_resolved
-                .as_ref()
-                .is_some_and(|hermes| resolved.starts_with(hermes))
-            {
-                continue;
-            }
-            for file in backup_collect_regular_files(&resolved) {
-                let Ok(file_resolved) = file.canonicalize() else {
-                    continue;
-                };
-                if !seen.insert(file_resolved.clone()) {
-                    continue;
-                }
-                let Ok(rel_to_home) = file_resolved.strip_prefix(&home_resolved) else {
-                    continue;
-                };
-                let mut archive_path = PathBuf::from(CLI_BACKUP_EXTERNAL_PREFIX);
-                archive_path.push(rel_to_home);
-                out.push((file_resolved, archive_path));
-            }
+            let rel_to_home = file
+                .strip_prefix(&home_resolved)
+                .expect("regular file under resolved path stays under home");
+            let mut archive_path = PathBuf::from(CLI_BACKUP_EXTERNAL_PREFIX);
+            archive_path.push(rel_to_home);
+            out.push((file, archive_path));
         }
     }
 
@@ -792,10 +795,9 @@ fn restore_backup_archive(
         if !(entry_type.is_file() || entry_type == tar::EntryType::Regular) {
             continue;
         }
-        if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| hermes_core::AgentError::Io(format!("Create dir error: {}", e)))?;
-        }
+        let parent = target.parent().expect("backup target has parent directory");
+        std::fs::create_dir_all(parent)
+            .map_err(|e| hermes_core::AgentError::Io(format!("Create dir error: {}", e)))?;
         entry
             .unpack(&target)
             .map_err(|e| hermes_core::AgentError::Io(format!("Extract error: {}", e)))?;

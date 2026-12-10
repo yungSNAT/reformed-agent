@@ -240,3 +240,45 @@ fn handle_model_backend_command(app: &mut App, args: &[&str]) -> Result<CommandR
     Ok(CommandResult::Handled)
 }
 
+#[cfg(test)]
+mod model_harness_extra_cov_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn model_harness_covers_openrouter_hint_empty_refresh_and_backend_apply_reswitch() {
+        let _lock = crate::test_env_lock::lock_async().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let prev_home = std::env::var("HERMES_HOME").ok();
+        let prev_or_key = std::env::var("OPENROUTER_API_KEY").ok();
+        std::env::set_var("HERMES_HOME", tmp.path());
+        std::env::remove_var("OPENROUTER_API_KEY");
+
+        let cli = <crate::cli::Cli as clap::Parser>::try_parse_from(["hermes"]).unwrap();
+        let mut app = App::new(cli).await.unwrap();
+
+        // Empty current_model -> /model refresh prints usage.
+        app.current_model.clear();
+        handle_model_refresh_command(&mut app, &[]).await.unwrap();
+
+        // OpenRouter explain without API key -> openrouter_hint.
+        std::sync::Arc::make_mut(&mut app.config)
+            .llm_providers
+            .remove("openrouter");
+        handle_model_explain_command(&mut app, &["openrouter:openai/gpt-4o"], false)
+            .await
+            .unwrap();
+
+        // Backend apply when current_provider matches row.provider -> triggers app.switch_model.
+        app.current_model = "vllm:llama3".into();
+        handle_model_backend_command(&mut app, &["apply", "vllm", "balanced"]).unwrap();
+
+        match prev_home {
+            Some(v) => std::env::set_var("HERMES_HOME", v),
+            None => std::env::remove_var("HERMES_HOME"),
+        }
+        match prev_or_key {
+            Some(v) => std::env::set_var("OPENROUTER_API_KEY", v),
+            None => std::env::remove_var("OPENROUTER_API_KEY"),
+        }
+    }
+}

@@ -165,9 +165,7 @@ fn handle_harness_command(app: &mut App, args: &[&str]) -> Result<CommandResult,
     } else {
         emit_command_output(
             app,
-            hermes_tools::tools::harness_cockpit::render_harness_cockpit_text(
-                repo_root.as_deref(),
-            ),
+            hermes_tools::tools::harness_cockpit::render_harness_cockpit_text(repo_root.as_deref()),
         );
     }
     Ok(CommandResult::Handled)
@@ -420,9 +418,12 @@ fn prompt_editor_command() -> String {
                 .filter(|value| !value.trim().is_empty())
         })
         .unwrap_or_else(|| {
-            if cfg!(windows) {
+            #[cfg(windows)]
+            {
                 "notepad".to_string()
-            } else {
+            }
+            #[cfg(not(windows))]
+            {
                 "nano".to_string()
             }
         })
@@ -441,7 +442,9 @@ fn compose_prompt_in_editor(initial_text: &str) -> Result<Option<String>, AgentE
     let editor = prompt_editor_command();
     let mut parts = shlex::split(&editor).unwrap_or_else(|| vec![editor.clone()]);
     if parts.is_empty() {
-        return Err(AgentError::Config("No editor command configured".to_string()));
+        return Err(AgentError::Config(
+            "No editor command configured".to_string(),
+        ));
     }
 
     let path = std::env::temp_dir().join(format!(
@@ -636,3 +639,92 @@ fn handle_toolcards_command(app: &mut App, args: &[&str]) -> Result<CommandResul
 #[cfg(test)]
 #[path = "quick_dispatch_coverage_gen.rs"]
 mod coverage_gen_commands_command_dispatch_model_quick_dispatch;
+
+#[cfg(test)]
+mod quick_dispatch_extra_cov_tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    #[ignore = "invoked by quick_dispatch_isolated_edge_cases"]
+    async fn quick_dispatch_isolated_worker() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        std::fs::create_dir(&home).unwrap();
+        std::env::set_var("HERMES_HOME", &home);
+
+        // Fallback editor when VISUAL and EDITOR are unset.
+        std::env::remove_var("VISUAL");
+        std::env::remove_var("EDITOR");
+        assert_eq!(prompt_editor_command(), "nano");
+
+        // Empty shlex parts when VISUAL is quoted empty string.
+        std::env::set_var("VISUAL", "''");
+        assert!(compose_prompt_in_editor("").is_err());
+
+        // Write draft failure when TMPDIR does not exist.
+        std::env::set_var("VISUAL", "true");
+        let missing_tmp = dir.path().join("no-such-tmp");
+        std::env::set_var("TMPDIR", &missing_tmp);
+        assert!(compose_prompt_in_editor("seed").is_err());
+        std::env::set_var("TMPDIR", dir.path());
+
+        // run_quick_exec spawn failure when PATH is empty.
+        let orig_path = std::env::var_os("PATH");
+        std::env::set_var("PATH", "");
+        assert!(run_quick_exec("cov", "true", 1).await.is_err());
+        if let Some(p) = orig_path {
+            std::env::set_var("PATH", p);
+        }
+
+        let cli = <crate::cli::Cli as clap::Parser>::try_parse_from(["hermes"]).unwrap();
+        let mut app = App::new(cli).await.unwrap();
+
+        // /undo with whitespace-only user turn hits Some(_) without prefill.
+        app.messages.push(hermes_core::Message::user("   "));
+        handle_slash_command(&mut app, "/undo", &[]).await.unwrap();
+
+        // /moa usage (empty) and non-empty prompt.
+        handle_slash_command(&mut app, "/moa", &[]).await.unwrap();
+        let _ = handle_slash_command(&mut app, "/moa", &["ping"]).await;
+
+        // Skill slash command blocked (Err) and allowed (Ok(Some)).
+        let skill_dir = home.join("skills").join("cov-skill");
+        std::fs::create_dir_all(&skill_dir).unwrap();
+        std::fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: cov-skill\ndescription: Coverage skill\n---\n# cov-skill\n",
+        )
+        .unwrap();
+        std::sync::Arc::make_mut(&mut app.config)
+            .skills
+            .disabled
+            .push("cov-skill".into());
+        handle_slash_command(&mut app, "/cov-skill", &[])
+            .await
+            .unwrap();
+        std::sync::Arc::make_mut(&mut app.config)
+            .skills
+            .disabled
+            .clear();
+        let _ = handle_slash_command(&mut app, "/cov-skill", &["arg"]).await;
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn quick_dispatch_isolated_edge_cases() {
+        let (_, module) = module_path!().split_once("::").unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap()) // nosemgrep: rust.lang.security.current-exe.current-exe
+            .args([
+                "--ignored",
+                "--exact",
+                "--nocapture",
+                &format!("{module}::quick_dispatch_isolated_worker"),
+            ])
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{stdout}\n{stderr}");
+    }
+}

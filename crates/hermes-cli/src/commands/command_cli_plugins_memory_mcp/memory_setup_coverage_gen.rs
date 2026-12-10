@@ -3,10 +3,10 @@ use serde_json::{json, Value};
 use std::process::{Command, Stdio};
 
 fn assert_config_error<T: std::fmt::Debug>(result: Result<T, AgentError>, expected: &str) {
-    match result.expect_err("setup should reject this input") {
-        AgentError::Config(message) => assert_eq!(message, expected),
-        other => panic!("expected a configuration error, got {other:?}"),
-    }
+    assert!(
+        matches!(result, Err(AgentError::Config(ref message)) if message == expected),
+        "expected Config({expected:?}), got {result:?}"
+    );
 }
 
 fn read_json(path: &Path) -> Value {
@@ -217,11 +217,11 @@ fn run_setup_case(case: &str, input: &str, env: &[(&str, &str)]) -> String {
         .expect("write setup input");
     let output = child.wait_with_output().expect("collect setup output");
     let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         output.status.success() && stdout.contains("isolated setup checks passed"),
         "{case} ({status}):\n{stdout}\n{stderr}",
         status = output.status,
-        stderr = String::from_utf8_lossy(&output.stderr),
     );
     stdout.into_owned()
 }
@@ -347,11 +347,36 @@ fn check_mem0_validation(home: &Path) {
 }
 
 #[test]
+fn mem0_reachability_probe_reports_ok_and_server_errors() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    for (status_line, expect_ok) in [
+        ("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n", true),
+        (
+            "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n",
+            false,
+        ),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 512];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(status_line.as_bytes());
+            }
+        });
+        let result = probe_mem0_self_hosted_reachability(&format!("http://{addr}"), "test-key");
+        handle.join().unwrap();
+        assert_eq!(result.is_ok(), expect_ok, "{result:?}");
+    }
+}
+
+#[test]
 #[ignore = "invoked with isolated environment and piped stdin by the setup coverage tests"]
 fn isolated_setup_worker() {
-    let Ok(case) = std::env::var(CHILD_CASE) else {
-        return;
-    };
+    let case = std::env::var(CHILD_CASE).expect("CHILD_CASE must be set");
     let home = PathBuf::from(std::env::var_os("HERMES_HOME").expect("isolated Hermes home"));
 
     match case.as_str() {
@@ -418,7 +443,11 @@ fn isolated_setup_worker() {
             );
             assert!(!home.join("supermemory.json").exists());
         }
-        "openviking-user" | "openviking-root" => {
+        other => {
+            assert!(
+                matches!(other, "openviking-user" | "openviking-root"),
+                "unknown isolated setup case: {other}"
+            );
             let result = setup_openviking_provider(true).expect("configure OpenViking");
             assert_eq!(result.config_path, home.join("openviking.json"));
             let config = read_json(&result.config_path);
@@ -432,7 +461,6 @@ fn isolated_setup_worker() {
             assert_eq!(config["account"], "team");
             assert_eq!(config["user"], "alice");
         }
-        _ => panic!("unknown isolated setup case: {case}"),
     }
     println!("isolated setup checks passed");
 }

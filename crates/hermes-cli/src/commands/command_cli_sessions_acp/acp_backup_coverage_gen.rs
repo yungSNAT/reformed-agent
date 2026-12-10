@@ -295,12 +295,8 @@ fn regular_file_collection_excludes_pipes_without_opening_them() {
     let path = std::ffi::CString::new(pipe.as_os_str().as_bytes()).unwrap();
     // SAFETY: `path` is a live, NUL-terminated path in the temporary directory.
     let status = unsafe { libc::mkfifo(path.as_ptr(), 0o600) }; // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    assert_eq!(
-        status,
-        0,
-        "could not create test FIFO: {}",
-        std::io::Error::last_os_error()
-    );
+    let os_err = std::io::Error::last_os_error();
+    assert_eq!(status, 0, "could not create test FIFO: {os_err}");
     assert!(backup_collect_regular_files(&pipe).is_empty());
     assert!(backup_collect_regular_files(sandbox.path()).is_empty());
 }
@@ -313,6 +309,136 @@ fn missing_home_prevents_external_backup_discovery() {
         &sandbox.path().join("missing-home"),
     )
     .is_empty());
+
+    let home = sandbox.path().join("home");
+    let hermes = home.join(".hermes");
+    let external = home.join("ext");
+    let outside = sandbox.path().join("outside");
+    std::fs::create_dir_all(&hermes).unwrap();
+    std::fs::create_dir_all(&external).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(hermes.join("inside.txt"), "inside").unwrap();
+    std::fs::write(external.join("keep.txt"), "keep").unwrap();
+    std::fs::write(outside.join("out.txt"), "out").unwrap();
+
+    let collected = collect_external_backup_files_from_paths(
+        [
+            home.join("missing"),
+            outside.clone(),
+            hermes.clone(),
+            external.clone(),
+            external.clone(),
+        ],
+        &hermes,
+        &home,
+    );
+    assert_eq!(collected.len(), 1);
+    assert_eq!(
+        collected[0].1,
+        PathBuf::from(CLI_BACKUP_EXTERNAL_PREFIX).join("ext/keep.txt")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn backup_collect_regular_files_handles_unreadable_directory() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let sandbox = tempfile::tempdir().unwrap();
+    let blocked = sandbox.path().join("blocked");
+    std::fs::create_dir(&blocked).unwrap();
+    std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let files = backup_collect_regular_files(&blocked);
+    std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(files.is_empty());
+}
+
+#[tokio::test]
+async fn cli_acp_prompt_executor_handles_steer_cancel_and_local_sse_execution() {
+    use hermes_acp::AcpPromptExecutor;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            let sse = "data: {\"id\":\"1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"hello from mock\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                sse.len(),
+                sse
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        }
+    });
+
+    let mut config = hermes_config::GatewayConfig {
+        model: Some("openai:gpt-4o-mini".into()),
+        ..Default::default()
+    };
+    config.llm_providers.insert(
+        "openai".into(),
+        hermes_config::LlmProviderConfig {
+            api_key: Some("test-key".into()),
+            base_url: Some(format!("http://{addr}/v1")),
+            ..Default::default()
+        },
+    );
+    let tool_registry = Arc::new(hermes_tools::ToolRegistry::new());
+    let terminal_backend = crate::terminal_backend::build_terminal_backend(&config);
+    let interrupts = Arc::new(Mutex::new(HashMap::new()));
+    let event_sink = Arc::new(hermes_acp::EventSink::default());
+    let session_manager = Arc::new(hermes_acp::SessionManager::new());
+
+    let executor = CliAcpPromptExecutor {
+        config: Arc::new(config),
+        tool_registry: tool_registry.clone(),
+        terminal_backend: terminal_backend.clone(),
+        interrupts: interrupts.clone(),
+        event_sink: event_sink.clone(),
+        session_manager: session_manager.clone(),
+    };
+
+    let session = session_manager.create_session(std::env::temp_dir().to_string_lossy().as_ref());
+    // Not active yet: steer returns Ok(false), cancel is a no-op.
+    assert!(!executor.steer_prompt(&session, "guidance").unwrap());
+    executor.cancel_prompt(&session);
+
+    // Active controller: cancel interrupts it.
+    let controller = hermes_agent::InterruptController::new();
+    interrupts
+        .lock()
+        .unwrap()
+        .insert(session.session_id.clone(), controller.clone());
+    executor.cancel_prompt(&session);
+    assert!(controller.is_interrupted());
+    interrupts.lock().unwrap().remove(&session.session_id);
+
+    // Execute prompt against local mock SSE server (session.model = None uses config.model).
+    let output = executor
+        .execute_prompt(&session, "hi", &[])
+        .await
+        .expect("local mock SSE execution should succeed");
+    server.join().unwrap();
+    assert_eq!(output.response_text, "hello from mock");
+
+    // Fallback to "dynamic" when both session.model and config.model are None -> error path.
+    let empty_cfg = hermes_config::GatewayConfig {
+        model: None,
+        ..Default::default()
+    };
+    let err_executor = CliAcpPromptExecutor {
+        config: Arc::new(empty_cfg),
+        tool_registry,
+        terminal_backend,
+        interrupts,
+        event_sink,
+        session_manager,
+    };
+    let _ = err_executor.execute_prompt(&session, "hi", &[]).await;
 }
 
 fn fixture_archive(

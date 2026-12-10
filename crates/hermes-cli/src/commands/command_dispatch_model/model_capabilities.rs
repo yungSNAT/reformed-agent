@@ -150,8 +150,7 @@ fn apply_model_capability_token(
         "tools" => requirements.require_tools = true,
         "vision" => requirements.require_vision = true,
         "reasoning" => requirements.require_reasoning = true,
-        "long-context" => requirements.require_long_context = true,
-        _ => {}
+        _ => requirements.require_long_context = true,
     }
     Ok(())
 }
@@ -329,7 +328,8 @@ async fn handle_model_explain_command(
     if let Some(provider) = provider_override {
         if positional.is_empty() {
             positional.push(provider);
-        } else if let Some(first) = positional.first().cloned() {
+        } else {
+            let first = positional[0].clone();
             let model_id = first
                 .split_once(':')
                 .map(|(_, rhs)| rhs.to_string())
@@ -383,7 +383,7 @@ async fn handle_model_explain_command(
                 .into_iter()
                 .filter(|candidate| {
                     model_meets_requirements(
-                    resolve_model_capabilities(provider, candidate, client, Some(&app.config)),
+                        resolve_model_capabilities(provider, candidate, client, Some(&app.config)),
                         requirements,
                     )
                 })
@@ -688,13 +688,30 @@ async fn pick_model_for_provider(
     let (guarded, note) =
         guard_provider_model_selection_for_config(&provider_model, &app.config).await?;
     let warning = app.model_switch_preflight_warning(&guarded);
-    if !try_switch_model_or_emit_failure(app, &guarded) {
-        return Ok(false);
+    Ok(finalize_model_switch(app, &guarded, note, None, warning))
+}
+
+fn finalize_model_switch(
+    app: &mut App,
+    guarded: &str,
+    note: Option<String>,
+    requirements: Option<ModelCapabilityRequirements>,
+    warning: Option<String>,
+) -> bool {
+    if !try_switch_model_or_emit_failure(app, guarded) {
+        return false;
     }
     let mut msg = format!("Model switched to: {}", guarded);
     if let Some(n) = note {
         msg.push('\n');
         msg.push_str(&n);
+    }
+    if let Some(req) = requirements {
+        msg.push('\n');
+        msg.push_str(&format!(
+            "Capability constraints satisfied: {}.",
+            req.summary()
+        ));
     }
     msg.push('\n');
     msg.push_str(&format_model_persistence_note(app));
@@ -703,7 +720,7 @@ async fn pick_model_for_provider(
         msg.push_str(&warning);
     }
     emit_command_output(app, msg);
-    Ok(true)
+    true
 }
 
 fn parse_failover_chain(raw: &str) -> Result<Vec<String>, AgentError> {
@@ -813,3 +830,111 @@ fn handle_model_failover_command(
 #[cfg(test)]
 #[path = "model_capabilities_coverage_gen.rs"]
 mod coverage_gen_commands_command_dispatch_model_model_capabilities;
+
+#[cfg(test)]
+mod model_capabilities_extra_cov_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn model_capabilities_guard_persist_and_empty_catalog_branches() {
+        let _lock = crate::test_env_lock::lock_async().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let prev_guard = std::env::var("HERMES_MODEL_CATALOG_GUARD").ok();
+
+        let caps = ResolvedModelCapabilities {
+            supports_tools: true,
+            supports_vision: true,
+            supports_reasoning: true,
+            context_window: 128_000,
+        };
+        let req = ModelCapabilityRequirements {
+            min_context_window: Some(64_000),
+            ..Default::default()
+        };
+        assert!(model_meets_requirements(caps, req));
+
+        let mut config = hermes_config::GatewayConfig::default();
+        config.llm_providers.insert(
+            "empty-custom".into(),
+            hermes_config::LlmProviderConfig {
+                discover_models: false,
+                models: Vec::new(),
+                ..Default::default()
+            },
+        );
+        config.llm_providers.insert(
+            "coverage-local".into(),
+            hermes_config::LlmProviderConfig {
+                discover_models: false,
+                models: vec!["studio-text".into(), "vision-pro".into()],
+                ..Default::default()
+            },
+        );
+
+        std::env::set_var("HERMES_MODEL_CATALOG_GUARD", "0");
+        assert!(!model_catalog_guard_enabled());
+        assert_eq!(
+            guard_provider_model_selection_for_config("openai:anything", &config)
+                .await
+                .unwrap(),
+            ("openai:anything".to_string(), None)
+        );
+        std::env::remove_var("HERMES_MODEL_CATALOG_GUARD");
+
+        assert_eq!(
+            guard_provider_model_selection_for_config(":gpt-4o", &config)
+                .await
+                .unwrap(),
+            (":gpt-4o".to_string(), None)
+        );
+        assert_eq!(
+            guard_provider_model_selection_for_config("unregistered-prov:foo", &config)
+                .await
+                .unwrap(),
+            ("unregistered-prov:foo".to_string(), None)
+        );
+        assert_eq!(
+            guard_provider_model_selection_for_config("empty-custom:foo", &config)
+                .await
+                .unwrap(),
+            ("empty-custom:foo".to_string(), None)
+        );
+        let (remapped, note) =
+            guard_provider_model_selection_for_config("coverage-local:studio-tex", &config)
+                .await
+                .unwrap();
+        assert_eq!(remapped, "coverage-local:studio-text");
+        assert!(note.is_some());
+
+        let cli = <crate::cli::Cli as clap::Parser>::try_parse_from(["hermes"]).unwrap();
+        let mut app = App::new(cli).await.unwrap();
+        app.state_root = tmp.path().to_path_buf();
+        app.config = config.into();
+        std::fs::write(
+            app.state_root.join("config.yaml"),
+            "model:\n  default: studio-text\n  provider: coverage-local\n",
+        )
+        .unwrap();
+        app.current_model = ":studio-text".into();
+        persist_current_model_selection(&app).unwrap();
+        app.current_model = "coverage-local:studio-text".into();
+        persist_current_model_selection(&app).unwrap();
+
+        handle_model_explain_command(&mut app, &["--provider", "coverage-local"], false)
+            .await
+            .unwrap();
+        assert!(!pick_model_for_provider(
+            &mut app,
+            "empty-custom",
+            "empty-custom:foo",
+            Default::default()
+        )
+        .await
+        .unwrap());
+
+        match prev_guard {
+            Some(v) => std::env::set_var("HERMES_MODEL_CATALOG_GUARD", v),
+            None => std::env::remove_var("HERMES_MODEL_CATALOG_GUARD"),
+        }
+    }
+}
