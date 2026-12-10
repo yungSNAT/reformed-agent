@@ -4,7 +4,7 @@ on:
   push:
     branches: ["main", "master"]
   pull_request:
-    # ready_for_review starts the macOS jobs that drafts skip.
+    # ready_for_review starts the builds that drafts skip.
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
@@ -23,7 +23,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      rust: ${{ steps.classify.outputs.rust }}
       release_sensitive: ${{ steps.classify.outputs.release_sensitive }}
       desktop_gateway: ${{ steps.classify.outputs.desktop_gateway }}
       desktop: ${{ steps.classify.outputs.desktop }}
@@ -42,7 +41,6 @@ jobs:
 
           emit_all_true() {
             {
-              echo "rust=true"
               echo "release_sensitive=true"
               echo "desktop_gateway=true"
               echo "desktop=true"
@@ -61,18 +59,12 @@ jobs:
             exit 0
           fi
 
-          rust=false
           release_sensitive=false
           desktop_gateway=false
           desktop=false
 
           while IFS= read -r -d '' f; do
             [ -n "$f" ] || continue
-            case "$f" in
-              *.rs|Cargo.toml|*/Cargo.toml|Cargo.lock|*/Cargo.lock|rust-toolchain*|.cargo/*|third_party/*|.github/workflows/ci.yml|crates/*|tests/*|scripts/*)
-                rust=true
-                ;;
-            esac
             case "$f" in
               Cargo.toml|*/Cargo.toml|Cargo.lock|*/Cargo.lock|rust-toolchain*|.cargo/*|third_party/*|build.rs|*/build.rs|.github/workflows/ci.yml)
                 release_sensitive=true
@@ -97,7 +89,6 @@ jobs:
           done < "$tmp"
 
           {
-            echo "rust=$rust"
             echo "release_sensitive=$release_sensitive"
             echo "desktop_gateway=$desktop_gateway"
             echo "desktop=$desktop"
@@ -377,12 +368,11 @@ jobs:
 
   cross-build:
     needs: [changes]
-    # Drafts and non-Rust PRs skip heavy cross-compilation; ready_for_review re-triggers
-    # all 4 required contexts so ruleset 27255107 stays satisfied.
+    # Branch protection requires each target by name. Skipping the matrix
+    # leaves those checks pending even on documentation changes.
     if: >-
       !cancelled() &&
-      (github.event_name != 'pull_request' ||
-       (!github.event.pull_request.draft && (needs.changes.result != 'success' || needs.changes.outputs.rust == 'true')))
+      (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
@@ -422,12 +412,10 @@ jobs:
 
   macos-build:
     needs: [changes]
-    # Hosted macOS runners are scarce: drafts and non-Rust PRs skip them;
-    # ready Rust PRs, pushes, manual runs and classifier failures do not.
+    # Both macOS targets are required by name, as in cross-build.
     if: >-
       !cancelled() &&
-      (github.event_name != 'pull_request' ||
-       (!github.event.pull_request.draft && (needs.changes.result != 'success' || needs.changes.outputs.rust == 'true')))
+      (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     strategy:
       matrix:
         include:
@@ -528,7 +516,7 @@ jobs:
           REFORMED_TEST_REQUIRE_LIVE_REFUSING_MEMBER: '1'
         run: >-
           cargo llvm-cov --locked --no-fail-fast --remap-path-prefix --lcov --output-path coverage-rust-macos.lcov
-          -p hermes-environments -p hermes-mcp -p reformed-desktop -p hermes-upstream-sync
+          -p hermes-config -p hermes-environments -p hermes-mcp -p reformed-desktop -p hermes-upstream-sync
       - name: Native documentation tests
         if: ${{ !cancelled() && (steps.macos_coverage.outcome == 'success' || steps.macos_coverage.outcome == 'failure') }}
         env:

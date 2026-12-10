@@ -941,7 +941,7 @@ include!("tests/env_overrides.rs");
 
 #[cfg(unix)]
 #[test]
-fn atomic_write_accepts_a_file_name_that_is_not_utf8() {
+fn atomic_write_respects_filesystem_filename_encoding() {
     use std::os::unix::ffi::OsStrExt;
     let dir = tempfile::tempdir().unwrap();
     let target = dir
@@ -950,7 +950,19 @@ fn atomic_write_accepts_a_file_name_that_is_not_utf8() {
     let link = dir
         .path()
         .join(std::ffi::OsStr::from_bytes(b"link-\xfe.json"));
-    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let (target, link) = match std::os::unix::fs::symlink(&target, &link) {
+        Ok(()) => (target, link),
+        Err(err) if err.raw_os_error() == Some(libc::EILSEQ) => {
+            // APFS rejects invalid UTF-8. Never write a lossy substitute.
+            assert!(atomic_write_bytes(&target, b"direct").is_err());
+            assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none());
+            let target = dir.path().join("store-猫.json");
+            let link = dir.path().join("link-猫.json");
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            (target, link)
+        }
+        Err(err) => panic!("create file symlink: {err}"),
+    };
 
     atomic_write_bytes(&target, b"direct").unwrap();
     assert_eq!(std::fs::read(&target).unwrap(), b"direct");

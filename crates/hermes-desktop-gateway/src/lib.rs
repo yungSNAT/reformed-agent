@@ -56,6 +56,8 @@ mod config_get;
 #[cfg(unix)]
 pub mod local;
 mod private;
+pub mod rpc_authorize;
+pub mod rpc_scope;
 mod tickets;
 pub mod webapp;
 
@@ -748,10 +750,15 @@ async fn session(
     let (outbox, mut events) = mpsc::unbounded_channel::<Outgoing>();
     // Cannot fail: `events` lives until the session ends.
     let _ = outbox.send(Outgoing::from(ready));
-    let mut conn = Conn::new(
+    let gate = crate::rpc_authorize::RpcAuthGate::for_gateway_connection(
+        host_input && origin == Origin::Local,
+        chat.revocation_generation(),
+    );
+    let mut conn = Conn::with_gate(
         CONNECTIONS.fetch_add(1, Ordering::Relaxed),
         outbox,
         canonical,
+        gate,
     );
     conn.origin = origin;
     conn.host_input = host_input;

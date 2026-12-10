@@ -923,6 +923,7 @@ pub fn build_agent_config(config: &GatewayConfig, model: &str) -> AgentConfig {
             .map(str::to_string),
         skip_context_files: config.agent.skip_context_files || skip_context_files_env,
         platform: Some("http".to_string()),
+        skills_index_desc_limit: config.skills.index_desc_limit,
         pass_session_id: true,
         runtime_providers: config
             .llm_providers
@@ -1290,8 +1291,10 @@ mod tests {
         config.delegation.provider = Some(" openrouter ".to_string());
         config.delegation.base_url = Some(" https://openrouter.ai/api/v1 ".to_string());
         config.delegation.api_key = Some(" sk-or-test ".to_string());
+        config.skills.index_desc_limit = Some(120);
 
         let agent_config = build_agent_config(&config, "nous:hermes-3");
+        assert_eq!(agent_config.skills_index_desc_limit, Some(120));
 
         assert_eq!(
             agent_config.delegation_model.as_deref(),
