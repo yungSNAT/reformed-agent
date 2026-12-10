@@ -356,3 +356,138 @@ fn enforces_guards_locks_ownership_and_crash_recovery() {
         assert!(!e.to_string().is_empty());
     }
 }
+
+#[test]
+fn cold_start_recovery_validates_persisted_boundary_and_drift_preserves_external_edit() {
+    let repo = tempfile::tempdir().expect("repo tempdir");
+    init_git_repo(repo.path());
+    let nested_journal_dir = repo.path().join(".nested/a/b/c");
+    let mut coord = TurnCheckpointCoordinator::new(
+        repo.path(),
+        &nested_journal_dir,
+        "sess-cold",
+        CheckpointLimits::default(),
+    )
+    .expect("coordinator");
+
+    let turn1 = coord
+        .capture_turn_checkpoint("turn-1", 4, &[PathBuf::from("notes.txt")])
+        .expect("turn-1")
+        .clone();
+    fs::write(repo.path().join("notes.txt"), "v2\n").expect("write v2");
+    let turn2 = coord
+        .capture_turn_checkpoint("turn-2", 9, &[PathBuf::from("notes.txt")])
+        .expect("turn-2")
+        .clone();
+    assert!(nested_journal_dir.exists());
+
+    // Single-component relative parent resolves to "." rather than empty path.
+    assert_eq!(
+        super::journal::parent_dir_for_sync(Path::new("rel-dir")),
+        Path::new(".")
+    );
+    assert_eq!(
+        super::journal::parent_dir_for_sync(Path::new("a/b")),
+        Path::new("a")
+    );
+
+    // Cold-start coordinator rejects tampered target_message_count in WorkspaceRestored
+    // without invoking truncate_history.
+    let mut tampered = RevertJournal {
+        session_id: "sess-cold".into(),
+        target_turn_id: "turn-1".into(),
+        target_message_count: 99,
+        effective_paths: vec![PathBuf::from("notes.txt")],
+        target_record: turn1.record.clone(),
+        pre_revert_backup: turn2.record.clone(),
+        state: RevertJournalState::WorkspaceRestored,
+    };
+    fs::write(
+        coord.journal_path(),
+        serde_json::to_vec(&tampered).expect("json"),
+    )
+    .expect("write tampered");
+
+    let mut fresh = TurnCheckpointCoordinator::new(
+        repo.path(),
+        &nested_journal_dir,
+        "sess-cold",
+        CheckpointLimits::default(),
+    )
+    .expect("fresh");
+    let mut truncate_called = false;
+    assert!(matches!(
+        fresh.recover_interrupted_revert(0, |_| {
+            truncate_called = true;
+            Ok(())
+        }),
+        Err(TurnCheckpointError::JournalOwnershipMismatch(_))
+    ));
+    assert!(!truncate_called, "tampered cold-start must not truncate");
+
+    // Valid cold-start WorkspaceRestored succeeds and persists truncated manifest.
+    tampered.target_message_count = 4;
+    fs::write(
+        coord.journal_path(),
+        serde_json::to_vec(&tampered).expect("json"),
+    )
+    .expect("write valid");
+    let mut truncated_to = None;
+    assert_eq!(
+        fresh
+            .recover_interrupted_revert(0, |n| {
+                truncated_to = Some(n);
+                Ok(())
+            })
+            .expect("valid cold-start recovery"),
+        Some(RecoveryAction::CompletedHistoryTruncation { message_count: 4 })
+    );
+    assert_eq!(truncated_to, Some(4));
+
+    // External modification between backup capture and restore validation triggers drift
+    // protection; journal is cleaned so subsequent recovery preserves the external edit.
+    let notes_path = repo.path().join("notes.txt");
+    let err = coord
+        .revert_to_turn_with_pre_restore_hook(
+            "turn-1",
+            0,
+            Some(&turn2.record.tree_oid),
+            Some(&[PathBuf::from("notes.txt")]),
+            |_| Ok(()),
+            || {
+                fs::write(&notes_path, "external-editor-change\n").expect("external edit");
+            },
+        )
+        .expect_err("drift protection must reject");
+    assert!(matches!(err, TurnCheckpointError::Checkpoint(_)));
+    assert!(!coord.journal_path().exists());
+    assert_eq!(
+        coord
+            .recover_interrupted_revert(0, |_| Ok(()))
+            .expect("recovery after drift"),
+        None
+    );
+    assert_eq!(
+        fs::read_to_string(&notes_path).expect("read"),
+        "external-editor-change\n"
+    );
+
+    // Missing persisted manifest fails closed on cold-start recovery.
+    fs::remove_file(coord.manifest_path()).expect("remove manifest");
+    fs::write(
+        coord.journal_path(),
+        serde_json::to_vec(&tampered).expect("json"),
+    )
+    .expect("write journal");
+    let mut fresh_no_manifest = TurnCheckpointCoordinator::new(
+        repo.path(),
+        &nested_journal_dir,
+        "sess-cold",
+        CheckpointLimits::default(),
+    )
+    .expect("fresh2");
+    assert!(matches!(
+        fresh_no_manifest.recover_interrupted_revert(0, |_| Ok(())),
+        Err(TurnCheckpointError::JournalOwnershipMismatch(_))
+    ));
+}

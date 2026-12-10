@@ -2,14 +2,13 @@
 //! coordinated revert (`T3C-1` / PR 10 & PR 11).
 
 use std::collections::BTreeSet;
-use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use hermes_tools::git_checkpoint::{
     capture_checkpoint, diff_checkpoints, list_session_checkpoints, restore_checkpoint,
-    validate_identifier, CheckpointDiffEntry, CheckpointError, CheckpointLimits, CheckpointRecord,
+    validate_identifier, CheckpointDiffEntry, CheckpointLimits, CheckpointRecord,
 };
 use serde::{Deserialize, Serialize};
 
@@ -19,8 +18,11 @@ mod journal;
 #[path = "turn_checkpoints_tests.rs"]
 mod tests;
 
+pub use journal::TurnCheckpointError;
 use journal::{
-    remove_journal_durable, validate_journal_ownership, write_journal_atomic, SessionLockGuard,
+    is_guaranteed_pre_mutation_error, remove_journal_durable,
+    validate_journal_against_persisted_index, validate_journal_ownership, write_index_atomic,
+    write_journal_atomic, PersistedCheckpointIndex, SessionLockGuard,
 };
 
 const BACKUP_TURN_PREFIX: &str = "sys-backup-";
@@ -72,69 +74,6 @@ pub enum RecoveryAction {
     CleanedStaleJournal,
 }
 
-/// Typed errors for turn checkpoint orchestration and coordinated revert.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TurnCheckpointError {
-    InvalidIdentifier(String),
-    DuplicateTurn(String),
-    NonMonotonicHistory { last: usize, attempted: usize },
-    UnknownTurn(String),
-    ActiveToolCalls(usize),
-    OperationInProgress(PathBuf),
-    UnresolvedJournal(PathBuf),
-    JournalOwnershipMismatch(String),
-    JournalIo(String),
-    Checkpoint(String),
-    HistoryTruncationFailed(String),
-}
-
-impl fmt::Display for TurnCheckpointError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::InvalidIdentifier(m) => write!(f, "invalid checkpoint identifier: {m}"),
-            Self::DuplicateTurn(id) => write!(f, "checkpoint already recorded for turn '{id}'"),
-            Self::NonMonotonicHistory { last, attempted } => write!(
-                f,
-                "turn message_count {attempted} precedes previous checkpoint boundary {last}"
-            ),
-            Self::UnknownTurn(id) => write!(f, "no recorded checkpoint for turn '{id}'"),
-            Self::ActiveToolCalls(n) => {
-                write!(f, "cannot revert while {n} tool call(s) are still active")
-            }
-            Self::OperationInProgress(p) => {
-                write!(f, "another revert or recovery holds lock {}", p.display())
-            }
-            Self::UnresolvedJournal(p) => write!(
-                f,
-                "unresolved revert journal at {}; run crash recovery first",
-                p.display()
-            ),
-            Self::JournalOwnershipMismatch(m) => {
-                write!(f, "revert journal ownership mismatch: {m}")
-            }
-            Self::JournalIo(m) => write!(f, "revert journal I/O failure: {m}"),
-            Self::Checkpoint(m) => write!(f, "git checkpoint failure: {m}"),
-            Self::HistoryTruncationFailed(m) => {
-                write!(f, "workspace restored but history truncation failed: {m}")
-            }
-        }
-    }
-}
-
-impl std::error::Error for TurnCheckpointError {}
-
-impl From<CheckpointError> for TurnCheckpointError {
-    fn from(err: CheckpointError) -> Self {
-        Self::Checkpoint(err.to_string())
-    }
-}
-
-impl From<std::io::Error> for TurnCheckpointError {
-    fn from(err: std::io::Error) -> Self {
-        Self::JournalIo(err.to_string())
-    }
-}
-
 /// Coordinates per-turn Git checkpoints and crash-recoverable workspace + history reverts.
 pub struct TurnCheckpointCoordinator {
     worktree_root: PathBuf,
@@ -183,6 +122,22 @@ impl TurnCheckpointCoordinator {
             .join(format!("{}-revert.lock", self.session_id))
     }
 
+    #[must_use]
+    pub fn manifest_path(&self) -> PathBuf {
+        self.journal_dir
+            .join(format!("{}-checkpoints.json", self.session_id))
+    }
+
+    fn persist_index(&self) -> Result<(), TurnCheckpointError> {
+        let index = PersistedCheckpointIndex {
+            session_id: self.session_id.clone(),
+            worktree_root: self.worktree_root.clone(),
+            entries: self.entries.clone(),
+        };
+        write_index_atomic(&self.manifest_path(), &index)?;
+        Ok(())
+    }
+
     /// Captures and records a bounded Git checkpoint at the boundary of `turn_id`.
     pub fn capture_turn_checkpoint(
         &mut self,
@@ -225,6 +180,10 @@ impl TurnCheckpointCoordinator {
             message_count,
             record,
         });
+        if let Err(err) = self.persist_index() {
+            self.entries.pop();
+            return Err(err);
+        }
         Ok(self.entries.last().expect("entry was just pushed"))
     }
 
@@ -268,7 +227,53 @@ impl TurnCheckpointCoordinator {
         active_tool_calls: usize,
         expected_current_tree_oid: Option<&str>,
         restore_paths: Option<&[PathBuf]>,
+        truncate_history: F,
+    ) -> Result<RevertOutcome, TurnCheckpointError>
+    where
+        F: FnMut(usize) -> Result<(), String>,
+    {
+        self.revert_to_turn_inner(
+            target_turn_id,
+            active_tool_calls,
+            expected_current_tree_oid,
+            restore_paths,
+            truncate_history,
+            None,
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn revert_to_turn_with_pre_restore_hook<F, H>(
+        &mut self,
+        target_turn_id: &str,
+        active_tool_calls: usize,
+        expected_current_tree_oid: Option<&str>,
+        restore_paths: Option<&[PathBuf]>,
+        truncate_history: F,
+        mut pre_restore_hook: H,
+    ) -> Result<RevertOutcome, TurnCheckpointError>
+    where
+        F: FnMut(usize) -> Result<(), String>,
+        H: FnMut(),
+    {
+        self.revert_to_turn_inner(
+            target_turn_id,
+            active_tool_calls,
+            expected_current_tree_oid,
+            restore_paths,
+            truncate_history,
+            Some(&mut pre_restore_hook),
+        )
+    }
+
+    fn revert_to_turn_inner<F>(
+        &mut self,
+        target_turn_id: &str,
+        active_tool_calls: usize,
+        expected_current_tree_oid: Option<&str>,
+        restore_paths: Option<&[PathBuf]>,
         mut truncate_history: F,
+        pre_restore_hook: Option<&mut dyn FnMut()>,
     ) -> Result<RevertOutcome, TurnCheckpointError>
     where
         F: FnMut(usize) -> Result<(), String>,
@@ -342,14 +347,29 @@ impl TurnCheckpointCoordinator {
         };
         write_journal_atomic(&journal_path, &journal)?;
 
-        // On failure, retain the Pending journal on disk so crash recovery can verify and roll back.
-        let restored_paths = restore_checkpoint(
+        if let Some(hook) = pre_restore_hook {
+            hook();
+        }
+
+        // Distinguish guaranteed pre-mutation rejections (e.g. drift protection) from
+        // potential mid-write failures so recovery never overwrites external edits.
+        let restored_paths = match restore_checkpoint(
             &self.worktree_root,
             &target.record,
             expected_current_tree_oid,
             Some(&effective_paths),
             &self.limits,
-        )?;
+        ) {
+            Ok(paths) => paths,
+            Err(err) => {
+                if is_guaranteed_pre_mutation_error(&err) {
+                    journal.state = RevertJournalState::Aborted;
+                    let _ = write_journal_atomic(&journal_path, &journal);
+                    let _ = remove_journal_durable(&journal_path);
+                }
+                return Err(err.into());
+            }
+        };
 
         journal.state = RevertJournalState::WorkspaceRestored;
         write_journal_atomic(&journal_path, &journal)?;
@@ -359,6 +379,7 @@ impl TurnCheckpointCoordinator {
         }
 
         self.entries.truncate(target_idx + 1);
+        self.persist_index()?;
         journal.state = RevertJournalState::Completed;
         write_journal_atomic(&journal_path, &journal)?;
         remove_journal_durable(&journal_path)?;
@@ -371,7 +392,8 @@ impl TurnCheckpointCoordinator {
         })
     }
 
-    /// Recovers from an interrupted revert journal after validating lock, active tools and ownership.
+    /// Recovers from an interrupted revert journal after validating lock, active tools,
+    /// ownership and the independently persisted checkpoint history boundary.
     pub fn recover_interrupted_revert<F>(
         &mut self,
         active_tool_calls: usize,
@@ -392,21 +414,15 @@ impl TurnCheckpointCoordinator {
         let journal: RevertJournal = serde_json::from_str(&raw)
             .map_err(|e| TurnCheckpointError::JournalIo(e.to_string()))?;
         validate_journal_ownership(&self.session_id, &self.worktree_root, &journal)?;
-        if let Some(existing) = self
-            .entries
-            .iter()
-            .find(|e| e.turn_id == journal.target_turn_id)
-        {
-            if existing.message_count != journal.target_message_count {
-                return Err(TurnCheckpointError::JournalOwnershipMismatch(format!(
-                    "journal message_count {} does not match recorded entry {}",
-                    journal.target_message_count, existing.message_count
-                )));
-            }
-        }
 
         match journal.state {
             RevertJournalState::Pending => {
+                validate_journal_against_persisted_index(
+                    &self.manifest_path(),
+                    &self.session_id,
+                    &self.worktree_root,
+                    &journal,
+                )?;
                 let restored_paths = restore_checkpoint(
                     &self.worktree_root,
                     &journal.pre_revert_backup,
@@ -418,8 +434,16 @@ impl TurnCheckpointCoordinator {
                 Ok(Some(RecoveryAction::RolledBackPending { restored_paths }))
             }
             RevertJournalState::WorkspaceRestored => {
+                let (mut persisted_index, target_pos) = validate_journal_against_persisted_index(
+                    &self.manifest_path(),
+                    &self.session_id,
+                    &self.worktree_root,
+                    &journal,
+                )?;
                 truncate_history(journal.target_message_count)
                     .map_err(TurnCheckpointError::HistoryTruncationFailed)?;
+                persisted_index.entries.truncate(target_pos + 1);
+                write_index_atomic(&self.manifest_path(), &persisted_index)?;
                 if let Some(pos) = self
                     .entries
                     .iter()
