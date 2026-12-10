@@ -381,7 +381,8 @@ impl TurnCheckpointCoordinator {
             Some(custom) => dedup_custom(custom),
             None => tracked_captured.iter().map(PathBuf::from).collect(),
         };
-        let preserve_refs: Vec<&str> = self.entries[..=target_idx]
+        let preserve_refs: Vec<&str> = self
+            .entries
             .iter()
             .map(|e| e.record.ref_name.as_str())
             .collect();
