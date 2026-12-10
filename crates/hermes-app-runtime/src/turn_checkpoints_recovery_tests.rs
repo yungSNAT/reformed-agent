@@ -4,7 +4,7 @@ use std::process::Command;
 
 use hermes_tools::git_checkpoint::CheckpointLimits;
 
-use super::tests::init_git_repo;
+use super::tests::{bind_pending_journal_for_test, init_git_repo};
 use super::{
     RecoveryAction, RevertJournal, RevertJournalState, TurnCheckpointCoordinator,
     TurnCheckpointError,
@@ -157,6 +157,21 @@ fn cold_start_recovery_validates_persisted_boundary_and_drift_preserves_external
         pre_revert_backup: turn2.record.clone(),
         state: RevertJournalState::Pending,
     };
+    bind_pending_journal_for_test(&fresh, &pending_after_crash);
+    // Substituted same-session backup not matching persisted active_revert fails closed.
+    let mut sub_backup = pending_after_crash.clone();
+    sub_backup.pre_revert_backup = turn1.record.clone();
+    fs::write(
+        fresh.journal_path(),
+        serde_json::to_vec(&sub_backup).expect("json"),
+    )
+    .expect("write sub backup");
+    assert!(matches!(
+        fresh.recover_interrupted_revert(0, |_| Ok(())),
+        Err(TurnCheckpointError::JournalOwnershipMismatch(_))
+    ));
+
+    // Bound Pending journal with external edit still fails closed with WorkspaceDiverged.
     fs::write(
         fresh.journal_path(),
         serde_json::to_vec(&pending_after_crash).expect("json"),
@@ -251,11 +266,7 @@ fn pending_rollback_deduplicates_paths_and_enforces_budgets_and_submodules() {
         pre_revert_backup: turn2.record.clone(),
         state: RevertJournalState::Pending,
     };
-    fs::write(
-        coord.journal_path(),
-        serde_json::to_vec(&dup_pending).expect("json"),
-    )
-    .expect("write dup pending");
+    bind_pending_journal_for_test(&coord, &dup_pending);
     assert_eq!(
         coord
             .recover_interrupted_revert(0, |_| Ok(()))
@@ -271,11 +282,7 @@ fn pending_rollback_deduplicates_paths_and_enforces_budgets_and_submodules() {
 
     // Enforces max_files and max_total_bytes before mutating workspace.
     fs::write(repo.path().join("notes.txt"), "v1\n").expect("simulate partial");
-    fs::write(
-        coord.journal_path(),
-        serde_json::to_vec(&dup_pending).expect("json"),
-    )
-    .expect("write pending");
+    bind_pending_journal_for_test(&coord, &dup_pending);
     let mut tight_files = TurnCheckpointCoordinator::new(
         repo.path(),
         journals.path(),
@@ -299,11 +306,7 @@ fn pending_rollback_deduplicates_paths_and_enforces_budgets_and_submodules() {
         effective_paths: vec![PathBuf::from("notes.txt")],
         ..dup_pending.clone()
     };
-    fs::write(
-        coord.journal_path(),
-        serde_json::to_vec(&single_pending).expect("json"),
-    )
-    .expect("write single pending");
+    bind_pending_journal_for_test(&coord, &single_pending);
     let mut tight_bytes = TurnCheckpointCoordinator::new(
         repo.path(),
         journals.path(),
@@ -342,11 +345,7 @@ fn pending_rollback_deduplicates_paths_and_enforces_budgets_and_submodules() {
         ],
         ..single_pending
     };
-    fs::write(
-        coord.journal_path(),
-        serde_json::to_vec(&sub_pending).expect("json"),
-    )
-    .expect("write sub pending");
+    bind_pending_journal_for_test(&coord, &sub_pending);
     assert!(matches!(
         coord.recover_interrupted_revert(0, |_| Ok(())),
         Err(TurnCheckpointError::Checkpoint(_))

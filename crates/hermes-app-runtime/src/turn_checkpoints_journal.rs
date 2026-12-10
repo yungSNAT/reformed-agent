@@ -97,12 +97,25 @@ pub(super) fn is_guaranteed_pre_mutation_error(err: &CheckpointError) -> bool {
 
 static TEMP_NONCE: AtomicU64 = AtomicU64::new(1);
 
+/// Independently persisted binding for an in-flight revert transaction so recovery
+/// rejects any substituted same-session backup or altered effective path list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct PersistedRevertBinding {
+    pub(super) target_turn_id: String,
+    pub(super) backup_ref_name: String,
+    pub(super) backup_commit_oid: String,
+    pub(super) backup_tree_oid: String,
+    pub(super) effective_paths: Vec<PathBuf>,
+}
+
 /// Authoritative per-session checkpoint metadata persisted independently of revert journals.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct PersistedCheckpointIndex {
     pub(super) session_id: String,
     pub(super) worktree_root: PathBuf,
     pub(super) entries: Vec<TurnCheckpointEntry>,
+    #[serde(default)]
+    pub(super) active_revert: Option<PersistedRevertBinding>,
 }
 
 /// OS-kernel-backed exclusive session lock automatically released on process crash/exit.
@@ -245,6 +258,27 @@ pub(super) fn validate_journal_against_persisted_index(
         return Err(TurnCheckpointError::JournalOwnershipMismatch(
             "journal target_record does not match persisted checkpoint record".into(),
         ));
+    }
+    let expected_binding = PersistedRevertBinding {
+        target_turn_id: journal.target_turn_id.clone(),
+        backup_ref_name: journal.pre_revert_backup.ref_name.clone(),
+        backup_commit_oid: journal.pre_revert_backup.commit_oid.clone(),
+        backup_tree_oid: journal.pre_revert_backup.tree_oid.clone(),
+        effective_paths: journal.effective_paths.clone(),
+    };
+    match &index.active_revert {
+        Some(binding) if *binding == expected_binding => {}
+        Some(_) => {
+            return Err(TurnCheckpointError::JournalOwnershipMismatch(
+                "journal backup or effective_paths does not match persisted revert binding".into(),
+            ));
+        }
+        None if journal.state == super::RevertJournalState::Pending => {
+            return Err(TurnCheckpointError::JournalOwnershipMismatch(
+                "pending revert journal lacks persisted revert binding in checkpoint index".into(),
+            ));
+        }
+        None => {}
     }
     Ok((index, pos))
 }

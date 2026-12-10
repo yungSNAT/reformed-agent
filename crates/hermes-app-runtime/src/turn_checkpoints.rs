@@ -35,7 +35,7 @@ pub use journal::TurnCheckpointError;
 use journal::{
     is_guaranteed_pre_mutation_error, load_existing_index_if_present, remove_journal_durable,
     validate_journal_against_persisted_index, validate_journal_ownership, write_index_atomic,
-    write_journal_atomic, PersistedCheckpointIndex, SessionLockGuard,
+    write_journal_atomic, PersistedCheckpointIndex, PersistedRevertBinding, SessionLockGuard,
 };
 
 const BACKUP_TURN_PREFIX: &str = "sys-backup-";
@@ -141,11 +141,15 @@ impl TurnCheckpointCoordinator {
             .join(format!("{}-checkpoints.json", self.session_id))
     }
 
-    fn persist_index(&self) -> Result<(), TurnCheckpointError> {
+    fn persist_index(
+        &self,
+        active_revert: Option<PersistedRevertBinding>,
+    ) -> Result<(), TurnCheckpointError> {
         let index = PersistedCheckpointIndex {
             session_id: self.session_id.clone(),
             worktree_root: self.worktree_root.clone(),
             entries: self.entries.clone(),
+            active_revert,
         };
         write_index_atomic(&self.manifest_path(), &index)?;
         Ok(())
@@ -211,7 +215,7 @@ impl TurnCheckpointCoordinator {
             message_count,
             record,
         });
-        if let Err(err) = self.persist_index() {
+        if let Err(err) = self.persist_index(None) {
             self.entries.pop();
             return Err(err);
         }
@@ -376,6 +380,15 @@ impl TurnCheckpointCoordinator {
             )?,
         };
 
+        let revert_binding = PersistedRevertBinding {
+            target_turn_id: target.turn_id.clone(),
+            backup_ref_name: backup.ref_name.clone(),
+            backup_commit_oid: backup.commit_oid.clone(),
+            backup_tree_oid: backup.tree_oid.clone(),
+            effective_paths: effective_paths.clone(),
+        };
+        self.persist_index(Some(revert_binding))?;
+
         let mut journal = RevertJournal {
             session_id: self.session_id.clone(),
             target_turn_id: target.turn_id.clone(),
@@ -405,6 +418,7 @@ impl TurnCheckpointCoordinator {
                 if is_guaranteed_pre_mutation_error(&err) {
                     journal.state = RevertJournalState::Aborted;
                     write_journal_atomic(&journal_path, &journal)?;
+                    self.persist_index(None)?;
                     remove_journal_durable(&journal_path)?;
                 }
                 return Err(err.into());
@@ -419,7 +433,7 @@ impl TurnCheckpointCoordinator {
         }
 
         self.entries.truncate(target_idx + 1);
-        self.persist_index()?;
+        self.persist_index(None)?;
         journal.state = RevertJournalState::Completed;
         write_journal_atomic(&journal_path, &journal)?;
         remove_journal_durable(&journal_path)?;
@@ -457,7 +471,7 @@ impl TurnCheckpointCoordinator {
 
         match journal.state {
             RevertJournalState::Pending => {
-                let (persisted_index, _) = validate_journal_against_persisted_index(
+                let (mut persisted_index, _) = validate_journal_against_persisted_index(
                     &self.manifest_path(),
                     &self.session_id,
                     &self.worktree_root,
@@ -470,6 +484,8 @@ impl TurnCheckpointCoordinator {
                     &journal.effective_paths,
                     &self.limits,
                 )?;
+                persisted_index.active_revert = None;
+                write_index_atomic(&self.manifest_path(), &persisted_index)?;
                 self.entries = persisted_index.entries;
                 remove_journal_durable(&journal_path)?;
                 Ok(Some(RecoveryAction::RolledBackPending { restored_paths }))
@@ -484,6 +500,7 @@ impl TurnCheckpointCoordinator {
                 truncate_history(journal.target_message_count)
                     .map_err(TurnCheckpointError::HistoryTruncationFailed)?;
                 persisted_index.entries.truncate(target_pos + 1);
+                persisted_index.active_revert = None;
                 write_index_atomic(&self.manifest_path(), &persisted_index)?;
                 self.entries = persisted_index.entries;
                 remove_journal_durable(&journal_path)?;

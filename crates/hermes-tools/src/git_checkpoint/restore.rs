@@ -11,12 +11,11 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use tempfile::NamedTempFile;
-
 use super::capture::CheckpointRecord;
 use super::fs_ops::{
-    compute_restored_unix_mode, ensure_parent_dirs_nofollow, open_regular_nofollow,
-    reject_submodules, reject_symbolic_ref, verify_tree_oid,
+    apply_file_mode, cleanup_staged_temp, ensure_parent_dirs_nofollow, open_regular_nofollow,
+    reject_submodules, reject_symbolic_ref, require_regular_if_exists, sha256_bytes,
+    sync_dir_durable, verify_tree_oid, workspace_mode_matches, write_staged_atomic,
 };
 use super::limits::{
     check_deadline, empty_hooks_dir, hardened_git_cmd, resolve_worktree_info, run_git_bounded,
@@ -164,54 +163,6 @@ fn tree_entry_for_path(
     read_cmd.args(["cat-file", "blob", &blob_oid]);
     let bytes = run_git_checked(read_cmd, None, deadline, limits.max_file_bytes)?;
     Ok(Some(TreeBlob { mode, bytes }))
-}
-
-#[cfg(unix)]
-fn workspace_mode_matches(meta: &std::fs::Metadata, expected_mode: &str) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    let is_exec = meta.permissions().mode() & 0o111 != 0;
-    (expected_mode == "100755") == is_exec
-}
-
-#[cfg(not(unix))]
-fn workspace_mode_matches(_meta: &std::fs::Metadata, _expected_mode: &str) -> bool {
-    true
-}
-
-#[cfg(unix)]
-fn apply_file_mode(
-    tmp_path: &Path,
-    existing_dest: &Path,
-    git_mode: &str,
-) -> Result<(), CheckpointError> {
-    use std::os::unix::fs::PermissionsExt;
-    let existing_mode = std::fs::symlink_metadata(existing_dest)
-        .ok()
-        .filter(|m| m.file_type().is_file())
-        .map(|m| m.permissions().mode());
-    let perm = compute_restored_unix_mode(existing_mode, git_mode);
-    std::fs::set_permissions(tmp_path, std::fs::Permissions::from_mode(perm))?;
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn apply_file_mode(
-    _tmp_path: &Path,
-    _existing_dest: &Path,
-    git_mode: &str,
-) -> Result<(), CheckpointError> {
-    let _ = compute_restored_unix_mode(None, git_mode);
-    Ok(())
-}
-
-fn require_regular_if_exists(abs: &Path, rel: &str) -> Result<bool, CheckpointError> {
-    if let Ok(meta) = std::fs::symlink_metadata(abs) {
-        if !meta.file_type().is_file() {
-            return Err(CheckpointError::SymlinkOrSpecialFile(rel.to_owned()));
-        }
-        return Ok(true);
-    }
-    Ok(false)
 }
 
 fn check_divergence(
@@ -364,16 +315,22 @@ pub fn restore_checkpoint(
             Some(b) => {
                 let parent = ensure_parent_dirs_nofollow(&info.top, &rel, &excluded)?;
                 let _ = require_regular_if_exists(&abs, &rel)?;
-                let tmp = NamedTempFile::new_in(&parent)?;
-                std::fs::write(tmp.path(), &b.bytes)?;
-                apply_file_mode(tmp.path(), &abs, &b.mode)?;
-                tmp.persist(&abs)
-                    .map_err(|e| CheckpointError::Io(e.error))?;
+                write_staged_atomic(&parent, &abs, &rel, &b.bytes, |tmp| {
+                    apply_file_mode(tmp, &abs, &b.mode)
+                })?;
                 restored.push(rel);
             }
             None => {
+                if let Some(parent) = abs.parent() {
+                    if parent.exists() {
+                        cleanup_staged_temp(parent, &rel)?;
+                    }
+                }
                 if require_regular_if_exists(&abs, &rel)? {
                     std::fs::remove_file(&abs)?;
+                    if let Some(parent) = abs.parent() {
+                        sync_dir_durable(parent)?;
+                    }
                 }
                 restored.push(rel);
             }
@@ -382,25 +339,31 @@ pub fn restore_checkpoint(
     Ok(restored)
 }
 
-fn workspace_file_matches_tree_blob(
-    expected: Option<&TreeBlob>,
-    opened: Option<&(bool, Vec<u8>)>,
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BlobFingerprint {
+    mode: String,
+    sha256: [u8; 32],
+}
+
+fn workspace_file_matches_fingerprint(
+    expected: Option<&BlobFingerprint>,
+    opened: Option<&(bool, [u8; 32])>,
 ) -> bool {
     match (expected, opened) {
-        (Some(exp), Some((is_exec, bytes))) => {
+        (Some(exp), Some((is_exec, digest))) => {
             let mode_ok = cfg!(not(unix)) || ((exp.mode == "100755") == *is_exec);
-            mode_ok && bytes.as_slice() == exp.bytes.as_slice()
+            mode_ok && *digest == exp.sha256
         }
         (None, None) => true,
         _ => false,
     }
 }
 
-fn read_workspace_snapshot(
+fn read_workspace_fingerprint(
     abs: &Path,
     rel: &str,
     max_file_bytes: u64,
-) -> Result<Option<(bool, Vec<u8>)>, CheckpointError> {
+) -> Result<Option<(bool, [u8; 32])>, CheckpointError> {
     match open_regular_nofollow(abs, rel)? {
         Some(file) => {
             let meta = file.metadata()?;
@@ -408,7 +371,7 @@ fn read_workspace_snapshot(
             let mut buf = Vec::new();
             file.take(max_file_bytes.saturating_add(1))
                 .read_to_end(&mut buf)?;
-            Ok(Some((is_exec, buf)))
+            Ok(Some((is_exec, sha256_bytes(&buf))))
         }
         None => Ok(None),
     }
@@ -477,12 +440,17 @@ pub fn rollback_pending_checkpoint(
         deadline,
     )?;
 
-    let mut plan: Vec<(String, Option<TreeBlob>, Option<TreeBlob>)> = Vec::new();
+    let mut plan: Vec<(String, Option<TreeBlob>, Option<BlobFingerprint>)> = Vec::new();
     let mut total_bytes: u64 = 0;
     for rel in safe_paths {
         check_deadline(deadline)?;
         let abs = info.top.join(&rel);
-        let current = read_workspace_snapshot(&abs, &rel, limits.max_file_bytes)?;
+        if let Some(parent) = abs.parent() {
+            if parent.exists() {
+                cleanup_staged_temp(parent, &rel)?;
+            }
+        }
+        let current = read_workspace_fingerprint(&abs, &rel, limits.max_file_bytes)?;
         let b_backup = tree_entry_for_path(
             &info.top,
             hooks_dir.path(),
@@ -499,8 +467,18 @@ pub fn rollback_pending_checkpoint(
             limits,
             deadline,
         )?;
-        let matches_backup = workspace_file_matches_tree_blob(b_backup.as_ref(), current.as_ref());
-        let matches_target = workspace_file_matches_tree_blob(b_target.as_ref(), current.as_ref());
+        let backup_fp = b_backup.as_ref().map(|b| BlobFingerprint {
+            mode: b.mode.clone(),
+            sha256: sha256_bytes(&b.bytes),
+        });
+        let target_fp = b_target.map(|b| BlobFingerprint {
+            mode: b.mode,
+            sha256: sha256_bytes(&b.bytes),
+        });
+        let matches_backup =
+            workspace_file_matches_fingerprint(backup_fp.as_ref(), current.as_ref());
+        let matches_target =
+            workspace_file_matches_fingerprint(target_fp.as_ref(), current.as_ref());
         if !matches_backup && !matches_target {
             return Err(CheckpointError::WorkspaceDiverged);
         }
@@ -516,33 +494,34 @@ pub fn rollback_pending_checkpoint(
                     });
                 }
             }
-            plan.push((rel, b_backup, b_target));
+            plan.push((rel, b_backup, target_fp));
         }
     }
 
     let mut restored = Vec::with_capacity(plan.len());
-    for (rel, b_backup, b_target) in plan {
+    for (rel, b_backup, target_fp) in plan {
         check_deadline(deadline)?;
         validate_rel_path_excluding(&info.top, Path::new(&rel), &excluded)?;
         let abs = info.top.join(&rel);
-        let current = read_workspace_snapshot(&abs, &rel, limits.max_file_bytes)?;
-        if !workspace_file_matches_tree_blob(b_target.as_ref(), current.as_ref()) {
+        let current = read_workspace_fingerprint(&abs, &rel, limits.max_file_bytes)?;
+        if !workspace_file_matches_fingerprint(target_fp.as_ref(), current.as_ref()) {
             return Err(CheckpointError::WorkspaceDiverged);
         }
         match b_backup {
             Some(b) => {
                 let parent = ensure_parent_dirs_nofollow(&info.top, &rel, &excluded)?;
                 let _ = require_regular_if_exists(&abs, &rel)?;
-                let tmp = NamedTempFile::new_in(&parent)?;
-                std::fs::write(tmp.path(), &b.bytes)?;
-                apply_file_mode(tmp.path(), &abs, &b.mode)?;
-                tmp.persist(&abs)
-                    .map_err(|e| CheckpointError::Io(e.error))?;
+                write_staged_atomic(&parent, &abs, &rel, &b.bytes, |tmp| {
+                    apply_file_mode(tmp, &abs, &b.mode)
+                })?;
                 restored.push(rel);
             }
             None => {
                 if require_regular_if_exists(&abs, &rel)? {
                     std::fs::remove_file(&abs)?;
+                    if let Some(parent) = abs.parent() {
+                        sync_dir_durable(parent)?;
+                    }
                 }
                 restored.push(rel);
             }

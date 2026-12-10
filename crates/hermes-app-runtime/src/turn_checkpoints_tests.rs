@@ -9,6 +9,32 @@ use super::{
     TurnCheckpointError,
 };
 
+pub(super) fn bind_pending_journal_for_test(
+    coord: &TurnCheckpointCoordinator,
+    journal: &RevertJournal,
+) {
+    let raw = fs::read_to_string(coord.manifest_path()).expect("read manifest");
+    let mut idx: super::journal::PersistedCheckpointIndex =
+        serde_json::from_str(&raw).expect("parse manifest");
+    idx.active_revert = Some(super::journal::PersistedRevertBinding {
+        target_turn_id: journal.target_turn_id.clone(),
+        backup_ref_name: journal.pre_revert_backup.ref_name.clone(),
+        backup_commit_oid: journal.pre_revert_backup.commit_oid.clone(),
+        backup_tree_oid: journal.pre_revert_backup.tree_oid.clone(),
+        effective_paths: journal.effective_paths.clone(),
+    });
+    fs::write(
+        coord.manifest_path(),
+        serde_json::to_vec(&idx).expect("manifest json"),
+    )
+    .expect("write manifest");
+    fs::write(
+        coord.journal_path(),
+        serde_json::to_vec(journal).expect("journal json"),
+    )
+    .expect("write journal");
+}
+
 pub(super) fn init_git_repo(dir: &Path) {
     for args in [
         &["init"][..],
@@ -167,6 +193,7 @@ fn enforces_guards_locks_ownership_and_crash_recovery() {
         coord.revert_to_turn("turn-1", 0, None, None, |_| Ok(())),
         Err(TurnCheckpointError::OperationInProgress(_))
     ));
+    held_lock.unlock().expect("explicitly unlock held_lock");
     drop(held_lock);
 
     // Failed history truncation leaves WorkspaceRestored journal; recovery truncates BOTH history and entries.
@@ -219,11 +246,19 @@ fn enforces_guards_locks_ownership_and_crash_recovery() {
         pre_revert_backup: turn2_rec.clone(),
         state: RevertJournalState::Pending,
     };
+    // Unbound Pending journal (lacking persisted active_revert) fails closed.
     fs::write(
         coord.journal_path(),
         serde_json::to_vec(&pending_journal).expect("json"),
     )
-    .expect("write pending");
+    .expect("write unbound pending");
+    assert!(matches!(
+        coord.recover_interrupted_revert(0, |_| Ok(())),
+        Err(TurnCheckpointError::JournalOwnershipMismatch(_))
+    ));
+
+    // Bound Pending journal rolls back cleanly and clears active_revert.
+    bind_pending_journal_for_test(&coord, &pending_journal);
     assert!(matches!(
         coord
             .recover_interrupted_revert(0, |_| Ok(()))
