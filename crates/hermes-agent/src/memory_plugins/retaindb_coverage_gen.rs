@@ -206,7 +206,7 @@ fn initialize_reads_env_and_seeds_soul() {
     std::fs::create_dir_all(&home_b).expect("mkdir b");
     std::fs::write(home_b.join("SOUL.md"), "Be precise.\n").expect("soul b");
 
-    let p0 = RetainDbMemoryPlugin::new();
+    let p0 = plugin_with(state_at("http://stale.invalid", tmp.path()));
     let p1 = RetainDbMemoryPlugin::new();
     let p2 = RetainDbMemoryPlugin::new();
     {

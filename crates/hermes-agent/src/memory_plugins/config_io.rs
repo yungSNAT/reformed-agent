@@ -13,7 +13,20 @@ pub(crate) fn run_command_bounded(
 ) -> Result<std::process::Output, String> {
     use std::io::Read;
     use std::process::Stdio;
+    use std::sync::mpsc;
     use std::time::{Duration, Instant};
+
+    const POST_EXIT_DRAIN_TIMEOUT: Duration = Duration::from_millis(200);
+
+    fn spawn_pipe_reader<R: Read + Send + 'static>(mut pipe: R) -> mpsc::Receiver<Vec<u8>> {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe.read_to_end(&mut buf);
+            let _ = tx.send(buf);
+        });
+        rx
+    }
 
     let mut child = command
         .stdin(Stdio::null())
@@ -21,18 +34,8 @@ pub(crate) fn run_command_bounded(
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn bounded test child");
-    let mut stdout_pipe = child.stdout.take().expect("piped stdout");
-    let mut stderr_pipe = child.stderr.take().expect("piped stderr");
-    let stdout_thread = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = stdout_pipe.read_to_end(&mut buf);
-        buf
-    });
-    let stderr_thread = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = stderr_pipe.read_to_end(&mut buf);
-        buf
-    });
+    let stdout_rx = spawn_pipe_reader(child.stdout.take().expect("piped stdout"));
+    let stderr_rx = spawn_pipe_reader(child.stderr.take().expect("piped stderr"));
 
     let deadline = Instant::now() + timeout;
     let status = loop {
@@ -42,10 +45,14 @@ pub(crate) fn run_command_bounded(
         if Instant::now() >= deadline {
             let _ = child.kill();
             let status = child.wait().expect("reap timed-out test child");
-            let stdout =
-                String::from_utf8_lossy(&stdout_thread.join().unwrap_or_default()).into_owned();
-            let stderr =
-                String::from_utf8_lossy(&stderr_thread.join().unwrap_or_default()).into_owned();
+            let stdout_bytes = stdout_rx
+                .recv_timeout(POST_EXIT_DRAIN_TIMEOUT)
+                .unwrap_or_default();
+            let stderr_bytes = stderr_rx
+                .recv_timeout(POST_EXIT_DRAIN_TIMEOUT)
+                .unwrap_or_default();
+            let stdout = String::from_utf8_lossy(&stdout_bytes).into_owned();
+            let stderr = String::from_utf8_lossy(&stderr_bytes).into_owned();
             return Err(format!(
                 "bounded test child timed out after {timeout:?} ({status}):\n{stdout}\n{stderr}"
             ));
@@ -55,8 +62,12 @@ pub(crate) fn run_command_bounded(
 
     Ok(std::process::Output {
         status,
-        stdout: stdout_thread.join().unwrap_or_default(),
-        stderr: stderr_thread.join().unwrap_or_default(),
+        stdout: stdout_rx
+            .recv_timeout(POST_EXIT_DRAIN_TIMEOUT)
+            .unwrap_or_default(),
+        stderr: stderr_rx
+            .recv_timeout(POST_EXIT_DRAIN_TIMEOUT)
+            .unwrap_or_default(),
     })
 }
 
@@ -291,8 +302,14 @@ mod tests {
             c.args(["-c", "sleep 30"]);
             c
         };
+        let started = std::time::Instant::now();
         let err = run_command_bounded(&mut cmd, std::time::Duration::from_millis(50))
             .expect_err("hung child should time out");
+        let elapsed = started.elapsed();
         assert!(err.contains("timed out"), "{err}");
+        assert!(
+            elapsed < std::time::Duration::from_secs(5),
+            "bounded timeout took too long: {elapsed:?}"
+        );
     }
 }

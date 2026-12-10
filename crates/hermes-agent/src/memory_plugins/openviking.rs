@@ -575,6 +575,7 @@ impl MemoryProviderPlugin for OpenVikingMemoryPlugin {
     }
 
     fn initialize(&self, session_id: &str, hermes_home: &str) {
+        *self.state.lock().unwrap() = None;
         let config = OpenVikingConfig::load(hermes_home);
         let api_key_type = config.api_key_type.clone();
         *self.recall.lock().unwrap() = config.recall.clone();
@@ -612,7 +613,6 @@ impl MemoryProviderPlugin for OpenVikingMemoryPlugin {
                     "OpenViking health check failed for {}; OpenViking memory disabled for this session",
                     st.endpoint
                 );
-                *self.state.lock().unwrap() = None;
             }
         }
     }

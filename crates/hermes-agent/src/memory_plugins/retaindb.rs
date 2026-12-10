@@ -213,6 +213,7 @@ impl MemoryProviderPlugin for RetainDbMemoryPlugin {
     }
 
     fn initialize(&self, session_id: &str, hermes_home: &str) {
+        *self.state.lock().unwrap() = None;
         let api_key = std::env::var("RETAINDB_API_KEY").unwrap_or_default();
         if api_key.is_empty() {
             return;

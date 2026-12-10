@@ -459,8 +459,10 @@ fn openviking_config_message_sync_and_resource_upload_edge_cases() {
         true,
     );
     let _ = drain(&plugin_ok, "s-ok");
-    let mut expired_recall = OpenVikingRecallConfig::default();
-    expired_recall.timeout = Duration::ZERO;
+    let expired_recall = OpenVikingRecallConfig {
+        timeout: Duration::ZERO,
+        ..Default::default()
+    };
     let prefetch = OpenVikingPrefetch {
         st: st_ok.clone(),
         q: "query".into(),
