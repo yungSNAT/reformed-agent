@@ -503,12 +503,47 @@ pub fn register_builtin_tools_with_data_dir(
     );
 
     // -- Memory --------------------------------------------------------------
+    let memory_workspace = std::env::var("TERMINAL_CWD")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .and_then(|p| {
+            crate::backends::memory_scope::WorkspaceBinding::bind(std::path::Path::new(&p)).ok()
+        });
+    let memory_workspace_id = memory_workspace
+        .as_ref()
+        .map(|binding| binding.workspace_id().to_owned());
+    let memory_session_id = std::env::var("HERMES_SESSION_ID")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| format!("rt_{}", uuid::Uuid::new_v4().simple()));
+    let memory_turn_counter = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let memory_backend = Arc::new(crate::backends::memory::FileMemoryBackend::with_workspace(
+        hermes_config::hermes_home().join("memories"),
+        memory_workspace,
+    ));
+    let memory_context_provider: crate::tools::memory::MemoryContextProvider =
+        Arc::new(move || {
+            let turn_index =
+                memory_turn_counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            let recorded_at_unix_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            Some(crate::backends::memory_store::MemoryContext {
+                session_id: memory_session_id.clone(),
+                turn_index,
+                workspace_id: memory_workspace_id.clone(),
+                recorded_at_unix_ms,
+                source_excerpt: None,
+            })
+        });
     reg(
         registry,
         "memory",
-        Arc::new(crate::tools::memory::MemoryHandler::new(Arc::new(
-            crate::backends::memory::FileMemoryBackend::new(),
-        ))),
+        Arc::new(crate::tools::memory::MemoryHandler::with_context_provider(
+            memory_backend,
+            memory_context_provider,
+        )),
         "🧠",
         vec![],
     );

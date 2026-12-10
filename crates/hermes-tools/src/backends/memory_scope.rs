@@ -102,10 +102,60 @@ pub fn ensure_private_project_memory_dir(binding: &WorkspaceBinding) -> Result<P
         .join(PROJECT_MEMORY_SUBDIR)
         .join(".gitignore");
     let gitignore = binding.resolve_strict_relative(&gitignore_rel)?;
-    if !gitignore.exists() {
+    let needs_gitignore = match read_regular_file_nofollow(&gitignore)? {
+        Some(existing) => !existing.lines().any(|line| line.trim() == "*"),
+        None => true,
+    };
+    if needs_gitignore {
         write_private_atomic(&gitignore, b"*\n")?;
     }
     Ok(mem_dir)
+}
+
+/// Reads `path` as UTF-8 only if it is a regular non-symlink file, refusing symlinks and FIFOs
+/// (with `O_NOFOLLOW` on Unix to prevent open-time symlink swaps). Returns `Ok(None)` if absent.
+pub fn read_regular_file_nofollow(path: &Path) -> Result<Option<String>, ToolError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(io_err("Refusing symlinked memory file", path, "symlink"));
+        }
+        Ok(meta) if !meta.is_file() => {
+            return Err(io_err(
+                "Memory path is not a regular file",
+                path,
+                "invalid type",
+            ));
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(io_err("Failed to inspect memory file", path, e)),
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut file = match opts.open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(io_err("Failed to open memory file", path, e)),
+    };
+    let meta = file
+        .metadata()
+        .map_err(|e| io_err("Failed to stat opened memory file", path, e))?;
+    if !meta.is_file() {
+        return Err(io_err(
+            "Opened memory path is not a regular file",
+            path,
+            "invalid type",
+        ));
+    }
+    let mut raw = String::new();
+    std::io::Read::read_to_string(&mut file, &mut raw)
+        .map_err(|e| io_err("Failed to read memory file", path, e))?;
+    Ok(Some(raw))
 }
 
 /// Returns the strict project memory file path `<workspace>/.hermes/project-memory/MEMORY.md`
@@ -130,17 +180,27 @@ pub fn existing_project_memory_file(
 }
 
 fn create_private_dir_checked(dir: &Path) -> Result<(), ToolError> {
-    match std::fs::symlink_metadata(dir) {
-        Ok(meta) if meta.is_dir() => return Ok(()),
+    let existed = match std::fs::symlink_metadata(dir) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(io_err(
+                "Refusing symlink in project memory directory",
+                dir,
+                "symlink",
+            ));
+        }
+        Ok(meta) if meta.is_dir() => true,
         Ok(_) => return Err(io_err("Non-directory obstruction", dir, "not a directory")),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
         Err(e) => return Err(io_err("Failed to inspect directory", dir, e)),
+    };
+    if !existed {
+        std::fs::create_dir(dir).map_err(|e| io_err("Failed to create directory", dir, e))?;
     }
-    std::fs::create_dir(dir).map_err(|e| io_err("Failed to create directory", dir, e))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| io_err("Failed to set private directory permissions", dir, e))?;
     }
     Ok(())
 }

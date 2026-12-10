@@ -9,9 +9,10 @@ use serde_json::json;
 
 use super::memory::{ENTRY_DELIMITER, MEMORY_CHAR_LIMIT};
 use super::memory_scope::{
-    acquire_store_lock, ensure_private_project_memory_dir, write_private_atomic, ProvenanceKey,
-    WorkspaceBinding, PROVENANCE_HMAC_VERSION,
+    acquire_store_lock, ensure_private_project_memory_dir, hex_encode, read_regular_file_nofollow,
+    write_private_atomic, ProvenanceKey, WorkspaceBinding, PROVENANCE_HMAC_VERSION,
 };
+use sha2::{Digest, Sha256};
 
 const USER_CHAR_LIMIT: usize = 1375;
 const META_SIDECAR_FILE: &str = "memory_meta.v1.json";
@@ -81,6 +82,8 @@ pub struct MemoryEntryMeta {
     pub scope: MemoryScope,
     pub target: String,
     pub content_index: usize,
+    #[serde(default)]
+    pub content_sha256: Option<String>,
     pub provenance: Option<MemoryProvenance>,
 }
 
@@ -151,63 +154,102 @@ fn char_limit(target: &str) -> usize {
     }
 }
 
+fn content_hash(content: &str) -> String {
+    hex_encode(&Sha256::digest(content.as_bytes()))
+}
+
 fn read_entries(path: &Path) -> Result<Vec<String>, ToolError> {
-    match std::fs::read_to_string(path) {
-        Ok(raw) => Ok(raw
+    match read_regular_file_nofollow(path)? {
+        Some(raw) => Ok(raw
             .split(ENTRY_DELIMITER)
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
             .collect()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(e) => Err(ToolError::ExecutionFailed(format!(
-            "Failed to read '{}': {e}",
-            path.display()
-        ))),
+        None => Ok(Vec::new()),
     }
 }
 
 fn load_sidecar(dir: &Path) -> Result<MetaSidecar, ToolError> {
     let path = dir.join(META_SIDECAR_FILE);
-    match std::fs::read_to_string(&path) {
-        Ok(raw) => serde_json::from_str(&raw).map_err(|e| {
-            ToolError::ExecutionFailed(format!("Corrupt memory metadata '{}': {e}", path.display()))
-        }),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(MetaSidecar::default()),
-        Err(e) => Err(ToolError::ExecutionFailed(format!(
-            "Failed to read memory metadata '{}': {e}",
-            path.display()
-        ))),
+    match read_regular_file_nofollow(&path)? {
+        Some(raw) => {
+            let sidecar: MetaSidecar = serde_json::from_str(&raw).map_err(|e| {
+                ToolError::ExecutionFailed(format!(
+                    "Corrupt memory metadata '{}': {e}",
+                    path.display()
+                ))
+            })?;
+            if sidecar.version != META_SCHEMA_VERSION {
+                return Err(ToolError::ExecutionFailed(format!(
+                    "Unsupported memory metadata schema version {} in '{}' (expected {META_SCHEMA_VERSION})",
+                    sidecar.version,
+                    path.display()
+                )));
+            }
+            Ok(sidecar)
+        }
+        None => Ok(MetaSidecar::default()),
     }
 }
 
+/// Reconciles sidecar metadata against `entries` using `content_sha256` fingerprints so external
+/// edits, reorders or interrupted writes never misattribute provenance to a different entry.
+/// Returns `true` if any sidecar record was created, updated or removed.
 fn reconcile_sidecar(
     sidecar: &mut MetaSidecar,
     entries: &[String],
     scope: MemoryScope,
     target: &str,
-) {
-    // Drop metadata entries whose index is out of bounds for this target.
-    sidecar
-        .entries
-        .retain(|m| m.target != target || m.content_index < entries.len());
-    // Ensure every legacy or untagged entry has a stable entry_id (with provenance: None).
-    for idx in 0..entries.len() {
-        let exists = sidecar
-            .entries
+) -> bool {
+    let mut existing: Vec<MemoryEntryMeta> = Vec::new();
+    let mut other_targets: Vec<MemoryEntryMeta> = Vec::new();
+    for m in sidecar.entries.drain(..) {
+        if m.target == target {
+            existing.push(m);
+        } else {
+            other_targets.push(m);
+        }
+    }
+    let mut changed = false;
+    let mut matched = Vec::with_capacity(entries.len());
+    for (idx, content) in entries.iter().enumerate() {
+        let digest = content_hash(content);
+        let found_pos = existing
             .iter()
-            .any(|m| m.target == target && m.content_index == idx);
-        if !exists {
-            sidecar.entries.push(MemoryEntryMeta {
+            .position(|m| m.content_sha256.as_deref() == Some(digest.as_str()))
+            .or_else(|| {
+                existing
+                    .iter()
+                    .position(|m| m.content_sha256.is_none() && m.content_index == idx)
+            });
+        if let Some(pos) = found_pos {
+            let mut m = existing.remove(pos);
+            if m.content_index != idx || m.content_sha256.as_deref() != Some(digest.as_str()) {
+                m.content_index = idx;
+                m.content_sha256 = Some(digest);
+                changed = true;
+            }
+            matched.push(m);
+        } else {
+            changed = true;
+            matched.push(MemoryEntryMeta {
                 entry_id: format!("mem_{}", uuid::Uuid::new_v4().simple()),
                 revision: 1,
                 scope,
                 target: target.to_owned(),
                 content_index: idx,
+                content_sha256: Some(digest),
                 provenance: None,
             });
         }
     }
+    if !existing.is_empty() {
+        changed = true;
+    }
+    sidecar.entries = other_targets;
+    sidecar.entries.extend(matched);
+    changed
 }
 
 fn build_provenance(
@@ -239,19 +281,25 @@ fn build_provenance(
     }))
 }
 
+fn persist_sidecar(dir: &Path, sidecar: &MetaSidecar) -> Result<(), ToolError> {
+    let meta_bytes = serde_json::to_vec_pretty(sidecar).map_err(|e| {
+        ToolError::ExecutionFailed(format!("Failed to serialise memory metadata: {e}"))
+    })?;
+    write_private_atomic(&dir.join(META_SIDECAR_FILE), &meta_bytes)
+}
+
 fn persist_store(
     dir: &Path,
     target: &str,
     entries: &[String],
     sidecar: &MetaSidecar,
 ) -> Result<(), ToolError> {
+    // Persist fingerprinted sidecar first so a crash before content publication leaves
+    // existing content intact and reconciles cleanly by content_sha256 on next load.
+    persist_sidecar(dir, sidecar)?;
     let file_path = target_file(dir, target)?;
     let rendered = entries.join(ENTRY_DELIMITER);
-    write_private_atomic(&file_path, rendered.as_bytes())?;
-    let meta_bytes = serde_json::to_vec_pretty(sidecar).map_err(|e| {
-        ToolError::ExecutionFailed(format!("Failed to serialise memory metadata: {e}"))
-    })?;
-    write_private_atomic(&dir.join(META_SIDECAR_FILE), &meta_bytes)
+    write_private_atomic(&file_path, rendered.as_bytes())
 }
 
 /// Cross-process locked scoped `add` with runtime provenance and stable `entry_id`.
@@ -272,9 +320,12 @@ pub fn scoped_add(
     let file_path = target_file(&dir, target)?;
     let mut entries = read_entries(&file_path)?;
     let mut sidecar = load_sidecar(&dir)?;
-    reconcile_sidecar(&mut sidecar, &entries, scope, target);
+    let reconciled = reconcile_sidecar(&mut sidecar, &entries, scope, target);
 
     if let Some(pos) = entries.iter().position(|e| e == trimmed) {
+        if reconciled {
+            persist_sidecar(&dir, &sidecar)?;
+        }
         let meta = sidecar
             .entries
             .iter()
@@ -317,6 +368,7 @@ pub fn scoped_add(
         scope,
         target: target.to_owned(),
         content_index: idx,
+        content_sha256: Some(content_hash(trimmed)),
         provenance,
     });
     persist_store(&dir, target, &entries, &sidecar)?;
@@ -429,6 +481,7 @@ pub fn scoped_replace(
         )));
     }
     meta.revision = meta.revision.saturating_add(1);
+    meta.content_sha256 = Some(content_hash(trimmed));
     if let Some(prov) = build_provenance(personal_dir, ctx, workspace)? {
         meta.provenance = Some(prov);
     }

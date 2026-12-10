@@ -1051,7 +1051,19 @@ pub fn load_project_memory_snapshot(workspace_root: Option<&Path>) -> Option<Str
             return None;
         }
     }
-    let raw = std::fs::read_to_string(&cur).ok()?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut file = opts.open(&cur).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut raw = String::new();
+    std::io::Read::read_to_string(&mut file, &mut raw).ok()?;
     let entries = dedup_entries(parse_memory_entries(&raw));
     render_memory_block("project_memory", &entries)
 }

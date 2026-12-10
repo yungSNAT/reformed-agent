@@ -139,7 +139,16 @@ impl ToolHandler for MemoryHandler {
             .get("action")
             .and_then(|v| v.as_str())
             .ok_or_else(|| ToolError::InvalidParams("Missing 'action' parameter".into()))?;
-        let scope = MemoryScope::parse(params.get("scope").and_then(|v| v.as_str()))?;
+        let scope_raw = match params.get("scope") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => Some(s.as_str()),
+            Some(_) => {
+                return Err(ToolError::InvalidParams(
+                    "Invalid 'scope' parameter. Use 'personal' or 'project'.".into(),
+                ));
+            }
+        };
+        let scope = MemoryScope::parse(scope_raw)?;
         let has_scoped_opts = params.get("scope").is_some()
             || params.get("memory_id").is_some()
             || params.get("expected_revision").is_some()
