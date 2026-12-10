@@ -3485,10 +3485,9 @@ mod tests {
                     "o/r/1",
                 ))
             });
-        let _ = rt.block_on(tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            &mut srv,
-        ));
+        let _ = rt.block_on(async {
+            tokio::time::timeout(std::time::Duration::from_secs(5), &mut srv).await
+        });
         srv.abort();
         assert_eq!(gh_res.unwrap(), "{}");
 
