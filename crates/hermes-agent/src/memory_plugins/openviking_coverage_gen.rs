@@ -246,7 +246,6 @@ fn spawn_session_writer_ignores_blank_session() {
 fn initialize_replaces_previous_state() {
     let home = tempfile::tempdir().expect("tempdir");
     let home_str = home.path().to_string_lossy().to_string();
-    let expected = OpenVikingConfig::load(&home_str);
     let plugin = plugin_with_state(make_state("http://stale.invalid", "old"));
     plugin.initialize("sess-init", &home_str);
     let guard = plugin.state.lock().unwrap();
