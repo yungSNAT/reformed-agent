@@ -342,11 +342,14 @@ fn standalone_dispatch_covers_remaining_entrypoint_arms() {
         run_child_expect_exit(cmd, false);
     }
 
-    // ImportAgent with an unknown source exits 1 without scanning the host home directory.
+    // ImportAgent with an unknown source or unset HOME exits 1 without scanning the host home.
     {
         let root = tempfile::tempdir().unwrap();
         let cmd = entrypoint_command(["import-agent", "unknown-coverage-source"], root.path());
         run_child_expect_exit(cmd, false);
+        let mut no_home = entrypoint_command(["import-agent", "openclaw"], root.path());
+        no_home.env_remove("HOME").env_remove("USERPROFILE");
+        run_child_expect_exit(no_home, false);
     }
 
     // Failure dispatch arms: setup --portal (closed port), serve (invalid host),

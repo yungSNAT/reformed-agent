@@ -268,14 +268,18 @@ mod tests {
         );
     }
 
+    fn sleep_for_timeout_child(duration: std::time::Duration) {
+        std::thread::sleep(duration);
+    }
+
     #[test]
     fn timed_out_isolated_child_is_killed_with_diagnostics() {
         const TEST: &str =
             "isolated_test_profile::tests::timed_out_isolated_child_is_killed_with_diagnostics";
         if env::var(CHILD_TEST).is_ok_and(|child| child == TEST) {
-            std::thread::sleep(std::time::Duration::from_secs(30));
-            return;
+            sleep_for_timeout_child(std::time::Duration::from_secs(30));
         }
+        sleep_for_timeout_child(std::time::Duration::ZERO);
 
         let err = std::panic::catch_unwind(|| {
             enter_with_input_and_timeout(TEST, b"", std::time::Duration::from_millis(250));
