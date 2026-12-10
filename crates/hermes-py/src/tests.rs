@@ -243,12 +243,18 @@ fn expanduser_resolves_bare_tilde_from_home_and_passwd() {
                 PathBuf::from("/tmp/hermes-py-home/x")
             );
         }
+        #[cfg(target_os = "linux")]
         Ok("passwd") => {
             assert!(expanduser("~/x").unwrap().ends_with("x"));
         }
         _ => {
+            #[cfg(target_os = "linux")]
+            let cases: &[(&str, Option<&str>)] =
+                &[("home", Some("/tmp/hermes-py-home")), ("passwd", None)];
+            #[cfg(not(target_os = "linux"))]
+            let cases: &[(&str, Option<&str>)] = &[("home", Some("/tmp/hermes-py-home"))];
             let exe = std::env::current_exe().expect("test executable"); // nosemgrep: rust.lang.security.current-exe.current-exe
-            for (case, home) in [("home", Some("/tmp/hermes-py-home")), ("passwd", None)] {
+            for &(case, home) in cases {
                 let mut cmd = std::process::Command::new(&exe);
                 cmd.args([
                     "--exact",

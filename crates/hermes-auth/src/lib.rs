@@ -264,10 +264,8 @@ async fn load_token_cache(
     // serde's own message would quote a token it could not use.
     let legacy: TokenCache = serde_json::from_str(&raw)
         .map_err(|e| AgentError::Config(hermes_core::secret_values::json_error_at(&e)))?;
-    let path = path.display();
-    tracing::warn!(
-        "Legacy plaintext token store detected at {path}; migrating to encrypted format"
-    );
+    let display_path = path.display();
+    tracing::warn!(path = %display_path, "Legacy plaintext token store detected; migrating to encrypted format");
     Ok((legacy, true))
 }
 
