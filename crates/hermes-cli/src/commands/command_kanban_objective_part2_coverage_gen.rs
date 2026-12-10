@@ -382,9 +382,7 @@ async fn plan_graph_and_objective_edge_branches_are_covered() {
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
         for idx in 0..6usize {
-            let Ok((mut stream, _)) = listener.accept().await else {
-                break;
-            };
+            let (mut stream, _) = listener.accept().await.unwrap();
             let mut buf = [0u8; 512];
             let n = stream.read(&mut buf).await.unwrap_or(0);
             let req = String::from_utf8_lossy(&buf[..n]);

@@ -12,3 +12,22 @@ pub(crate) fn lock() -> MutexGuard<'static, ()> {
 pub(crate) async fn lock_async() -> MutexGuard<'static, ()> {
     LOCK.lock().await
 }
+
+/// Restores an environment variable to its previous state.
+pub(crate) fn restore_var(key: &str, prev: Option<std::ffi::OsString>) {
+    if let Some(val) = prev {
+        std::env::set_var(key, val);
+    } else {
+        std::env::remove_var(key);
+    }
+}
+
+#[test]
+fn restore_var_sets_and_removes() {
+    let _guard = lock();
+    let key = "HERMES_TEST_RESTORE_VAR_COVERAGE";
+    restore_var(key, Some(std::ffi::OsString::from("1")));
+    assert_eq!(std::env::var(key).as_deref(), Ok("1"));
+    restore_var(key, None);
+    assert!(std::env::var_os(key).is_none());
+}

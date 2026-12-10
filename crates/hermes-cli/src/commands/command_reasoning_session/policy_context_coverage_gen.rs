@@ -96,11 +96,29 @@ async fn context_auth_and_runtime_ui_mode_branches_are_covered() {
     let _ = handle_runtime_ui_mode_command(&mut app, "/skin", &["default"]).unwrap();
     let _ = handle_runtime_ui_mode_command(&mut app, "/unknown", &[]).unwrap();
 
-    for (k, v) in [("OPENAI_API_KEY", prev_key), ("HERMES_THEME", prev_theme)] {
-        if let Some(val) = v {
-            std::env::set_var(k, val);
-        } else {
-            std::env::remove_var(k);
-        }
+    let prev_gate = std::env::var_os("HERMES_OAUTH_GATE_MANIFEST_PATH");
+    let gate_manifest = dir.path().join("oauth-gate-manifest.json");
+    std::fs::write(
+        &gate_manifest,
+        r#"{"default_min_version":"99.0.0","required_oauth_provider_ids":["nous"],"provider_min_versions":{"nous":"99.0.0"}}"#,
+    )
+    .unwrap();
+    std::env::set_var("HERMES_OAUTH_GATE_MANIFEST_PATH", &gate_manifest);
+    app.current_model = "nous/hermes-3".to_string();
+    assert!(matches!(
+        oauth_runtime_gate_for_provider(&app.current_runtime_provider()),
+        Some((false, _))
+    ));
+    assert!(matches!(
+        handle_auth_command(&mut app, &["verify"]).await,
+        Ok(CommandResult::Handled)
+    ));
+
+    for (k, v) in [
+        ("OPENAI_API_KEY", prev_key),
+        ("HERMES_THEME", prev_theme),
+        ("HERMES_OAUTH_GATE_MANIFEST_PATH", prev_gate),
+    ] {
+        crate::test_env_lock::restore_var(k, v);
     }
 }

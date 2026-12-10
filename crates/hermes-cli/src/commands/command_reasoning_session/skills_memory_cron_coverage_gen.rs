@@ -706,9 +706,7 @@ async fn disk_cleanup_reload_blueprint_suggestions_and_agents_edges() {
         )
         .unwrap();
         let _ = handle_reload_command(&mut app, "/reload").unwrap();
-        if let Some(prev) = prev_ignore {
-            std::env::set_var("HERMES_IGNORE_USER_CONFIG", prev);
-        }
+        crate::test_env_lock::restore_var("HERMES_IGNORE_USER_CONFIG", prev_ignore);
     }
 
     // Blueprint unsupported deliver target + filled spec with skills.
@@ -745,9 +743,5 @@ async fn disk_cleanup_reload_blueprint_suggestions_and_agents_edges() {
     )
     .unwrap();
     let _ = handle_agents_command(&mut app, &["status"]).unwrap();
-    if let Some(prev) = prev_home {
-        std::env::set_var("HERMES_HOME", prev);
-    } else {
-        std::env::remove_var("HERMES_HOME");
-    }
+    crate::test_env_lock::restore_var("HERMES_HOME", prev_home);
 }

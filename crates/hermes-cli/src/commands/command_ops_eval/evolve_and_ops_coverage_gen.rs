@@ -298,10 +298,6 @@ async fn ops_evolve_gate_qos_and_autopilot_edge_branches_are_covered() {
         ("HERMES_SKILLS_TIER_BYPASS", prev_bypass),
         ("HERMES_REPLAY_ENABLED", prev_replay),
     ] {
-        if let Some(val) = prev {
-            std::env::set_var(key, val);
-        } else {
-            std::env::remove_var(key);
-        }
+        crate::test_env_lock::restore_var(key, prev);
     }
 }

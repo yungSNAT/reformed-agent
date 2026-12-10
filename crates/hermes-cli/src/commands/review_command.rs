@@ -398,10 +398,6 @@ mod tests {
             Ok(CommandResult::Handled)
         ));
 
-        if let Some(prev) = prev_home {
-            std::env::set_var("HERMES_HOME", prev);
-        } else {
-            std::env::remove_var("HERMES_HOME");
-        }
+        crate::test_env_lock::restore_var("HERMES_HOME", prev_home);
     }
 }
