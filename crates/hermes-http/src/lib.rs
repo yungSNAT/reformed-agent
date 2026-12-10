@@ -303,10 +303,10 @@ fn run_sessions_db_auto_maintenance(config: &GatewayConfig) {
     if let Some(err) = result.error {
         tracing::debug!("sessions db auto-maintenance skipped: {}", err);
     } else if !result.skipped && result.pruned > 0 {
+        let suffix = if result.vacuumed { " + vacuum" } else { "" };
         tracing::info!(
-            "sessions db auto-maintenance pruned {} session(s){}",
+            "sessions db auto-maintenance pruned {} session(s){suffix}",
             result.pruned,
-            if result.vacuumed { " + vacuum" } else { "" }
         );
     }
 }

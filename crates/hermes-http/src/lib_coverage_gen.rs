@@ -647,7 +647,7 @@ async fn run_server_handles_sigint_gracefully_in_isolated_child() {
     let pid = std::process::id().to_string();
     let signaler = tokio::spawn(async move {
         // Retry SIGINT briefly in case the server has not registered its ctrl_c handler yet.
-        for _ in 0..40 {
+        loop {
             tokio::time::sleep(Duration::from_millis(50)).await;
             let status = std::process::Command::new("kill")
                 .args(["-INT", &pid])
