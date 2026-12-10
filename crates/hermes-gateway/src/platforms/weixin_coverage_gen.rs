@@ -718,13 +718,10 @@ async fn weixin_persisted_token_invalid_files_poll_exit_and_cdn_put_error() {
         .await
         .take()
         .expect("poll task");
-    match tokio::time::timeout(Duration::from_secs(5), &mut task).await {
-        Ok(res) => res.expect("poll task exited with error"),
-        Err(_) => {
-            task.abort();
-            panic!("poll task timed out");
-        }
-    }
+    let res = tokio::time::timeout(Duration::from_secs(5), &mut task).await;
+    task.abort();
+    res.expect("poll task timed out")
+        .expect("poll task exited with error");
 
     // poll_loop SESSION_EXPIRED branch (1025-1026) aborted after request observed
     let exp_server = MockServer::start().await;

@@ -778,24 +778,25 @@ mod tests {
         let drop_addr = drop_listener.local_addr().unwrap();
         let mut srv = tokio::spawn(async move {
             let accept_timeout = std::time::Duration::from_secs(5);
-            if let Ok(Ok((mut s1, _))) =
-                tokio::time::timeout(accept_timeout, drop_listener.accept()).await
-            {
-                let mut buf = [0u8; 4096];
-                let _ = s1.read(&mut buf).await;
-                let body = r#"{"media_id":"m1"}"#;
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    body.len(),
-                    body
-                );
-                let _ = s1.write_all(resp.as_bytes()).await;
-            }
-            if let Ok(Ok((s2, _))) =
-                tokio::time::timeout(accept_timeout, drop_listener.accept()).await
-            {
-                drop(s2);
-            }
+            let (mut s1, _) = tokio::time::timeout(accept_timeout, drop_listener.accept())
+                .await
+                .expect("accept upload timed out")
+                .expect("accept upload");
+            let mut buf = [0u8; 4096];
+            let _ = s1.read(&mut buf).await;
+            let body = r#"{"media_id":"m1"}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = s1.write_all(resp.as_bytes()).await;
+            drop(s1);
+            let (s2, _) = tokio::time::timeout(accept_timeout, drop_listener.accept())
+                .await
+                .expect("accept send timed out")
+                .expect("accept send");
+            drop(s2);
         });
         adapter.api_base = format!("http://{drop_addr}");
         assert!(
@@ -803,12 +804,9 @@ mod tests {
                 .await
                 .is_err()
         );
-        match tokio::time::timeout(std::time::Duration::from_secs(5), &mut srv).await {
-            Ok(res) => res.expect("drop server task failed"),
-            Err(_) => {
-                srv.abort();
-                panic!("drop server task timed out");
-            }
-        }
+        let res = tokio::time::timeout(std::time::Duration::from_secs(5), &mut srv).await;
+        srv.abort();
+        res.expect("drop server task timed out")
+            .expect("drop server task failed");
     }
 }
