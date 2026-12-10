@@ -655,12 +655,11 @@ mod tests {
             expand_dist(std::ffi::OsString::from("/abs/dist")),
             Some(PathBuf::from("/abs/dist"))
         );
-        if let Some(home) = std::env::var_os("HOME") {
-            assert_eq!(
-                expand_dist(std::ffi::OsString::from("~/dist")),
-                Some(Path::new(&home).join("dist"))
-            );
-        }
+        let home = std::env::var_os("HOME").expect("HOME set");
+        assert_eq!(
+            expand_dist(std::ffi::OsString::from("~/dist")),
+            Some(Path::new(&home).join("dist"))
+        );
 
         let dir = tempfile::tempdir().unwrap();
         let boot = Bootstrap { profile: "default" };

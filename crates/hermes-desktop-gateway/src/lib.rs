@@ -181,10 +181,14 @@ tokio::task_local! {
 
 async fn run_server(listener: tokio::net::TcpListener, app: Router) -> std::io::Result<()> {
     #[cfg(test)]
-    if STOP_SERVER.try_with(|stop| *stop).unwrap_or(false) {
-        return Ok(());
+    let stop = STOP_SERVER.try_with(|stop| *stop).unwrap_or(false);
+    #[cfg(not(test))]
+    let stop = false;
+    if stop {
+        Ok(())
+    } else {
+        axum::serve(listener, app).await
     }
-    axum::serve(listener, app).await
 }
 
 /// Serves the desktop gateway on `listener`, which the caller has bound to a loopback address.

@@ -184,10 +184,9 @@ pub(crate) fn write_preferences(
     seed: bool,
 ) -> Result<Value, PrefsError> {
     validate(changes)?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|_| PrefsError::Busy("preferences store is unreadable".into()))?;
-    }
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent)
+        .map_err(|_| PrefsError::Busy("preferences store is unreadable".into()))?;
     let _turn = WRITERS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());

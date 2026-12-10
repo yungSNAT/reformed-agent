@@ -1201,21 +1201,20 @@ fn keep_words(rows: &mut [Message]) {
         .rev()
         .filter(|row| row.role == MessageRole::User)
     {
-        let parts = row
+        if let Some(parts) = row
             .content
             .as_deref()
             .and_then(|content| content.trim().strip_prefix(PARTS_PREFIX))
-            .and_then(|json| serde_json::from_str::<Vec<Value>>(json).ok());
-        let Some(parts) = parts else {
-            continue;
-        };
-        let text: Vec<&str> = parts
-            .iter()
-            .filter(|part| part["type"] == "text")
-            .filter_map(|part| part["text"].as_str())
-            .collect();
-        row.content = Some(text.join("\n"));
-        return;
+            .and_then(|json| serde_json::from_str::<Vec<Value>>(json).ok())
+        {
+            let text: Vec<&str> = parts
+                .iter()
+                .filter(|part| part["type"] == "text")
+                .filter_map(|part| part["text"].as_str())
+                .collect();
+            row.content = Some(text.join("\n"));
+            return;
+        }
     }
 }
 

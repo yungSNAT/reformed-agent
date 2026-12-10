@@ -57,7 +57,7 @@ pub struct LocalRuntime {
     /// Files this runtime created, with the device and inode it created, so a file another
     /// owner wrote since is left alone.
     files: Vec<(PathBuf, (u64, u64))>,
-    tasks: Vec<tokio::task::JoinHandle<()>>,
+    tasks: Vec<tokio::task::AbortHandle>,
     /// Shared with the control socket and the router, so connections accepted before a stop
     /// mint and redeem nothing after it.
     tickets: Arc<Tickets>,
@@ -522,9 +522,12 @@ impl LocalRuntime {
         };
         let app = router(Auth::Native(Arc::clone(&tickets)), port, chat, extras)
             .into_make_service_with_connect_info::<std::net::SocketAddr>();
-        self.tasks.push(tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        }));
+        self.tasks.push(
+            tokio::spawn(std::future::IntoFuture::into_future(axum::serve(
+                listener, app,
+            )))
+            .abort_handle(),
+        );
         let control_state = Arc::new(Control {
             home: home.clone(),
             instance_id: self.instance_id.clone(),
@@ -533,7 +536,7 @@ impl LocalRuntime {
             webapp,
         });
         self.tasks
-            .push(tokio::spawn(serve_control(control, control_state)));
+            .push(tokio::spawn(serve_control(control, control_state)).abort_handle());
         Ok(())
     }
 }
@@ -1514,11 +1517,12 @@ mod tests {
         use super::*;
 
         assert!(peer_uid_fd(-1).is_err());
-        if own_uid() != 0 {
-            assert!(check_home(Path::new("/"))
-                .unwrap_err()
-                .contains("owned by uid"));
-        }
+        assert!(
+            own_uid() == 0
+                || check_home(Path::new("/"))
+                    .unwrap_err()
+                    .contains("owned by uid")
+        );
 
         let dir = tempfile::tempdir().unwrap();
         let file = std::fs::File::create(dir.path().join("f")).unwrap();
