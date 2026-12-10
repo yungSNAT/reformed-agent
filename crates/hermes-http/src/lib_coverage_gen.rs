@@ -666,6 +666,14 @@ async fn run_server_handles_sigint_gracefully_in_isolated_child() {
     let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = probe.local_addr().unwrap();
     drop(probe);
+    async fn probe_health(addr: std::net::SocketAddr) -> bool {
+        let Ok(mut stream) = tokio::net::TcpStream::connect(addr).await else {
+            return false;
+        };
+        let req = b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+        stream.write_all(req).await.is_ok() && stream.read(&mut [0u8; 32]).await.unwrap_or(0) > 0
+    }
+    assert!(!probe_health(addr).await);
     let pid = std::process::id().to_string();
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let stop_signaler = Arc::clone(&stop);
@@ -673,12 +681,7 @@ async fn run_server_handles_sigint_gracefully_in_isolated_child() {
         let mut ready = false;
         while !ready && !stop_signaler.load(std::sync::atomic::Ordering::Acquire) {
             tokio::time::sleep(Duration::from_millis(15)).await;
-            if let Ok(mut stream) = tokio::net::TcpStream::connect(addr).await {
-                let req = b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
-                let wrote = stream.write_all(req).await.is_ok();
-                let read = stream.read(&mut [0u8; 32]).await.unwrap_or(0);
-                ready = wrote && read > 0;
-            }
+            ready = probe_health(addr).await;
         }
         assert!(ready, "server never answered /health");
         let status = std::process::Command::new("kill")
