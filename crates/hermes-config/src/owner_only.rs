@@ -146,7 +146,7 @@ mod windows {
         }
 
         /// Its owner and DACL, both pointing into it.
-        fn parts(&self) -> io::Result<(PSID, *mut ACL)> {
+        pub(super) fn parts(&self) -> io::Result<(PSID, *mut ACL)> {
             let (mut owner, mut dacl) = (null_mut(), null_mut());
             let (mut present, mut defaulted) = (0, 0);
             // SAFETY: the descriptor is valid and the out pointers are live
@@ -291,15 +291,22 @@ mod windows {
 
     /// The SID string of the user this process runs as.
     pub(super) fn current_user() -> io::Result<String> {
-        let mut token: HANDLE = null_mut();
-        // SAFETY: the pseudo-handle needs no closing; `token` is a valid out pointer.
+        // SAFETY: `GetCurrentProcess` returns a pseudo-handle that needs no closing.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
+        let process = unsafe { GetCurrentProcess() };
         // TOKEN_USER (16 bytes) and its SID (at most 68 bytes), 8-byte aligned
         // for the pointer it holds.
         let mut buf = [0u64; 16];
+        user_from_process(process, &mut buf)
+    }
+
+    pub(super) fn user_from_process(process: HANDLE, buf: &mut [u64]) -> io::Result<String> {
+        let mut token: HANDLE = null_mut();
+        // SAFETY: `token` is a valid out pointer; `OpenProcessToken` rejects invalid handles.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
         let mut len = 0u32;
         // SAFETY: `token` was opened above with TOKEN_QUERY; `buf` has the stated size.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
@@ -308,7 +315,7 @@ mod windows {
                 token,
                 TokenUser,
                 buf.as_mut_ptr().cast(),
-                size_of_val(&buf) as u32,
+                size_of_val(buf) as u32,
                 &mut len,
             )
         };
@@ -398,6 +405,14 @@ mod windows {
     }
 
     pub(super) fn create_new_as(path: &Path, owner: &str) -> io::Result<File> {
+        create_new_as_with(path, owner, require_acls)
+    }
+
+    pub(super) fn create_new_as_with(
+        path: &Path,
+        owner: &str,
+        check_acls: impl FnOnce(&File, &Path) -> io::Result<()>,
+    ) -> io::Result<File> {
         let name = wide(path)?;
         let descriptor = Descriptor::parse(&sddl(owner, false))?;
         let attributes = descriptor.attributes();
@@ -422,7 +437,7 @@ mod windows {
         // SAFETY: the handle is new, valid and owned by nothing else.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let file = unsafe { File::from_raw_handle(handle) };
-        if let Err(err) = require_acls(&file, path) {
+        if let Err(err) = check_acls(&file, path) {
             drop(file);
             let _ = std::fs::remove_file(path);
             return Err(err);
@@ -445,10 +460,19 @@ mod windows {
 
     mod walk;
     #[cfg(test)]
-    pub(super) use walk::{list, open_by_id, records, vanished};
+    pub(super) use walk::{count_with, list, narrow_within_with, open_by_id, records, vanished};
     pub(super) use walk::{narrow_held, Narrowing};
 
     pub(super) fn dir_as(dir: &Path, user: &str, walk: Walk) -> io::Result<()> {
+        dir_as_with(dir, user, walk, require_acls)
+    }
+
+    pub(super) fn dir_as_with(
+        dir: &Path,
+        user: &str,
+        walk: Walk,
+        check_acls: impl FnOnce(&File, &Path) -> io::Result<()>,
+    ) -> io::Result<()> {
         if let Some(parent) = dir.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)?;
         }
@@ -477,7 +501,7 @@ mod windows {
                 ),
             ));
         }
-        if let Err(err) = require_acls(&opened, dir) {
+        if let Err(err) = check_acls(&opened, dir) {
             drop(opened);
             if created {
                 let _ = std::fs::remove_dir(dir);

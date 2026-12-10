@@ -305,11 +305,29 @@ pub(in crate::owner_only) fn vanished(
 /// folder this account cannot list yet is counted but not entered; the
 /// narrowing pass still stops at the bound.
 fn count(dir: &File, shown: &Path, depth: usize, walk: Walk, left: &mut usize) -> io::Result<()> {
+    count_with(dir, shown, depth, walk, left, &open_by_id)
+}
+
+pub(in crate::owner_only) fn count_with(
+    dir: &File,
+    shown: &Path,
+    depth: usize,
+    walk: Walk,
+    left: &mut usize,
+    open_entry: &impl Fn(&File, i64, u32) -> io::Result<File>,
+) -> io::Result<()> {
     for entry in list(dir, *left).map_err(|err| at(shown, err))? {
         take_one(shown, entry.folder, depth, walk, left)?;
         if entry.folder {
-            if let Ok(inner) = open_by_id(dir, entry.id, FILE_LIST_DIRECTORY) {
-                count(&inner, &shown.join(&entry.name), depth + 1, walk, left)?;
+            if let Ok(inner) = open_entry(dir, entry.id, FILE_LIST_DIRECTORY) {
+                count_with(
+                    &inner,
+                    &shown.join(&entry.name),
+                    depth + 1,
+                    walk,
+                    left,
+                    open_entry,
+                )?;
             }
         }
     }
@@ -328,12 +346,26 @@ fn narrow_within(
     walk: Walk,
     left: &mut usize,
 ) -> io::Result<()> {
+    narrow_within_with(dir, shown, user, ours, depth, walk, left, &open_by_id)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(in crate::owner_only) fn narrow_within_with(
+    dir: &File,
+    shown: &Path,
+    user: &str,
+    ours: (&Descriptor, &Descriptor),
+    depth: usize,
+    walk: Walk,
+    left: &mut usize,
+    open_entry: &impl Fn(&File, i64, u32) -> io::Result<File>,
+) -> io::Result<()> {
     for entry in list(dir, *left).map_err(|err| at(shown, err))? {
         // Every entry listed is counted, as `count` counts it, so a listing
         // cut short at the bound always ends in an error.
         take_one(shown, entry.folder, depth, walk, left)?;
         let path = shown.join(&entry.name);
-        let opened = match open_by_id(dir, entry.id, READ_CONTROL | FILE_READ_ATTRIBUTES) {
+        let opened = match open_entry(dir, entry.id, READ_CONTROL | FILE_READ_ATTRIBUTES) {
             Ok(opened) => opened,
             Err(err)
                 if vanished(dir, entry.id, &err, walk.entries).map_err(|e| at(shown, e))? =>
@@ -368,10 +400,19 @@ fn narrow_within(
         }
         let list_too = if folder { FILE_LIST_DIRECTORY } else { 0 };
         let narrowing = Narrowing::start(&path, &opened, user, |access| {
-            open_by_id(dir, entry.id, access | list_too)
+            open_entry(dir, entry.id, access | list_too)
         })?;
         if folder {
-            narrow_within(&narrowing.file, &path, user, ours, depth + 1, walk, left)?;
+            narrow_within_with(
+                &narrowing.file,
+                &path,
+                user,
+                ours,
+                depth + 1,
+                walk,
+                left,
+                open_entry,
+            )?;
         }
         narrowing.finish(if meta.is_dir() { ours.1 } else { ours.0 })?;
     }
