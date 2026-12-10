@@ -1112,24 +1112,24 @@ mod tests {
 
     #[test]
     fn learn_prompt_embeds_full_skill_authoring_standards() {
-        let prompt = match handle_command("/learn package an ffmpeg workflow") {
-            GatewayCommandResult::ForwardPrompt { prompt } => prompt,
-            _ => String::new(),
-        };
-        let lower = prompt.to_ascii_lowercase();
-        assert!(lower.contains("<=60"));
-        assert!(lower.contains("count the characters"));
-        // The skill index in the system prompt shows each description whole.
-        assert!(!lower.contains("truncate"), "{prompt}");
-        assert!(lower.contains("skill index shows each description in full"));
-        assert!(lower.contains("platforms"));
-        assert!(lower.contains("author"));
-        for tool in ["read_file", "search_files", "patch", "write_file"] {
-            assert!(prompt.contains(tool), "{tool}");
+        let result = handle_command("/learn package an ffmpeg workflow");
+        assert!(matches!(result, GatewayCommandResult::ForwardPrompt { .. }));
+        if let GatewayCommandResult::ForwardPrompt { prompt } = result {
+            let lower = prompt.to_ascii_lowercase();
+            assert!(lower.contains("<=60"));
+            assert!(lower.contains("count the characters"));
+            // The skill index in the system prompt shows each description whole.
+            assert!(!lower.contains("truncate"), "{prompt}");
+            assert!(lower.contains("skill index shows each description in full"));
+            assert!(lower.contains("platforms"));
+            assert!(lower.contains("author"));
+            for tool in ["read_file", "search_files", "patch", "write_file"] {
+                assert!(prompt.contains(tool), "{tool}");
+            }
+            assert!(prompt.contains("scripts/"));
+            assert!(prompt.contains("references/"));
+            assert!(prompt.contains("templates/"));
         }
-        assert!(prompt.contains("scripts/"));
-        assert!(prompt.contains("references/"));
-        assert!(prompt.contains("templates/"));
     }
 
     #[test]
