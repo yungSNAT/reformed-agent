@@ -327,4 +327,36 @@ mod tests {
         assert_eq!(describe_secret(""), "missing");
         assert_eq!(describe_secret("   "), "missing");
     }
+
+    #[test]
+    fn default_limits_webhook_url_and_proxy_errors() {
+        let limits = PlatformHttpClientLimits::default();
+        assert_eq!(
+            limits.max_keepalive_connections,
+            DEFAULT_PLATFORM_HTTP_MAX_KEEPALIVE
+        );
+        let base = BasePlatformAdapter::new("tok").with_webhook_url("https://example.test/hook");
+        assert_eq!(
+            base.webhook_url.as_deref(),
+            Some("https://example.test/hook")
+        );
+
+        let bad_http = BasePlatformAdapter::new("tok").with_proxy(AdapterProxyConfig {
+            http_proxy: Some("http://[::1".into()),
+            socks_proxy: None,
+        });
+        assert!(bad_http.media_client().is_err());
+
+        let bad_socks = BasePlatformAdapter::new("tok").with_proxy(AdapterProxyConfig {
+            http_proxy: None,
+            socks_proxy: Some("socks5://[::1".into()),
+        });
+        assert!(bad_socks.proxied_client_builder().is_err());
+
+        let good_socks = BasePlatformAdapter::new("tok").with_proxy(AdapterProxyConfig {
+            http_proxy: None,
+            socks_proxy: Some("socks5://127.0.0.1:1080".into()),
+        });
+        assert!(good_socks.proxied_client_builder().is_ok());
+    }
 }

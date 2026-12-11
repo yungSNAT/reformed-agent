@@ -71,7 +71,8 @@ impl Gateway {
             .await
             .is_some()
         {
-            self.bump_output_usage(session_key, response.chars().count()).await;
+            self.bump_output_usage(session_key, response.chars().count())
+                .await;
         }
 
         // Send response back to the platform
@@ -185,25 +186,20 @@ impl Gateway {
             let adapters = gateway_adapters.clone();
 
             tokio::spawn(async move {
-                if let Some(should_flush) = sm.update_stream(&sid, &chunk).await {
-                    if should_flush {
-                        if let Some(content) = sm.get_stream_content(&sid).await {
-                            if let Some(adapter) = adapters.get(&platform) {
-                                // For streaming, we'd need the message_id from the initial send.
-                                // This is a simplified version.
-                                let _ = adapter
-                                    .send_message_with_options(
-                                        &chat_id,
-                                        &content,
-                                        None,
-                                        SendMessageOptions::non_conversational_threaded(
-                                            thread_id.as_deref(),
-                                        ),
-                                    )
-                                    .await;
-                            }
-                        }
-                    }
+                if sm.update_stream(&sid, &chunk).await != Some(true) {
+                    return;
+                }
+                if let (Some(content), Some(adapter)) =
+                    (sm.get_stream_content(&sid).await, adapters.get(&platform))
+                {
+                    let _ = adapter
+                        .send_message_with_options(
+                            &chat_id,
+                            &content,
+                            None,
+                            SendMessageOptions::non_conversational_threaded(thread_id.as_deref()),
+                        )
+                        .await;
                 }
             });
         });
@@ -251,7 +247,8 @@ impl Gateway {
             .await
             .is_some()
         {
-            self.bump_output_usage(session_key, response.chars().count()).await;
+            self.bump_output_usage(session_key, response.chars().count())
+                .await;
         }
         if !response.trim().is_empty() {
             self.reply_begin_send(pending_reply.as_ref(), &response)
@@ -551,7 +548,10 @@ impl Gateway {
         generation: &SessionGeneration,
         max_messages: usize,
     ) -> Option<CompressionOutcome> {
-        let current = self.session_manager.turn_messages(session_key, generation).await?;
+        let current = self
+            .session_manager
+            .turn_messages(session_key, generation)
+            .await?;
         if current.len() <= max_messages {
             return Some(CompressionOutcome::Unchanged);
         }
@@ -568,25 +568,19 @@ impl Gateway {
         let mut tail: Vec<Message> = current.iter().rev().take(keep_tail).cloned().collect();
         tail.reverse();
         let tail_start = current.len().saturating_sub(keep_tail);
-        let middle = if tail_start > head_count {
-            &current[head_count..tail_start]
-        } else {
-            &[]
-        };
+        let middle = &current[head_count..tail_start];
         let removed_messages = middle.len();
 
         let mut summary_warning = None;
-        if removed_messages > 0 {
-            match Self::summarize_removed_messages(middle) {
-                Ok(summary) => compressed.push(Message::assistant(&summary)),
-                Err(err) => {
-                    compressed.push(Message::assistant(format!(
-                        "[CONTEXT COMPACTION] Summary generation was unavailable. {removed_messages} message(s) were removed to free context space but could not be summarized. Continue from recent messages and current workspace state."
-                    )));
-                    summary_warning = Some(format!(
-                        "⚠️ Context compression summary failed ({err}). {removed_messages} historical message(s) were removed and replaced with a placeholder."
-                    ));
-                }
+        match Self::summarize_removed_messages(middle) {
+            Ok(summary) => compressed.push(Message::assistant(&summary)),
+            Err(err) => {
+                compressed.push(Message::assistant(format!(
+                    "[CONTEXT COMPACTION] Summary generation was unavailable. {removed_messages} message(s) were removed to free context space but could not be summarized. Continue from recent messages and current workspace state."
+                )));
+                summary_warning = Some(format!(
+                    "⚠️ Context compression summary failed ({err}). {removed_messages} historical message(s) were removed and replaced with a placeholder."
+                ));
             }
         }
         compressed.extend(tail);
@@ -596,7 +590,10 @@ impl Gateway {
             .replace_turn_messages_if_unchanged(session_key, generation, &current, compressed)
             .await?;
         Some(if replaced {
-            CompressionOutcome::Compressed { removed_messages, summary_warning }
+            CompressionOutcome::Compressed {
+                removed_messages,
+                summary_warning,
+            }
         } else {
             CompressionOutcome::HistoryChanged
         })
@@ -767,8 +764,15 @@ impl Gateway {
         // Python `GatewayRunner._run_background_task`: only `user_message=prompt` (fresh session).
         // Python `_run_btw_task`: `conversation_history` snapshot + ephemeral user turn (no tools).
         let original_messages = if isolated_context {
-            let Some(mut history) = self.session_manager.turn_messages(session_key, generation).await else {
-                manager.fail(&task_id_for_task, "The gateway conversation has ended.".to_string());
+            let Some(mut history) = self
+                .session_manager
+                .turn_messages(session_key, generation)
+                .await
+            else {
+                manager.fail(
+                    &task_id_for_task,
+                    "The gateway conversation has ended.".to_string(),
+                );
                 return Ok(true);
             };
             let btw_user = format!(
@@ -1271,7 +1275,10 @@ impl Gateway {
             let expired = if let Some(browsers) = browsers {
                 let mut expired = Vec::new();
                 for (key, generation) in sessions.idle_session_generations().await {
-                    match sessions.expire_idle_session_with_browser(&key, &generation, &browsers).await {
+                    match sessions
+                        .expire_idle_session_with_browser(&key, &generation, &browsers)
+                        .await
+                    {
                         Ok(Some(session)) => expired.push((key, session)),
                         Ok(None) => {}
                         Err(error) => {
@@ -1287,11 +1294,14 @@ impl Gateway {
             let count = expired.len();
             if let Some(registry) = registry {
                 for (key, session) in expired {
-                    Self::notify_finalized_session(&registry, &key, Arc::new(session), &reason).await;
+                    Self::notify_finalized_session(&registry, &key, Arc::new(session), &reason)
+                        .await;
                 }
             }
             count
-        }).await {
+        })
+        .await
+        {
             Ok(count) => count,
             Err(error) => {
                 tracing::warn!(%error, "Gateway idle session lifecycle task failed");

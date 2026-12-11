@@ -4,7 +4,38 @@ struct RecoverPassOutcome {
     write_failed: bool,
 }
 
+fn should_send_after_attempt(
+    attempt: crate::reply_recovery::AttemptOutcome,
+    session_key: &str,
+    out: &mut RecoverPassOutcome,
+) -> bool {
+    match attempt {
+        crate::reply_recovery::AttemptOutcome::Reserved => true,
+        crate::reply_recovery::AttemptOutcome::Exhausted => {
+            warn!(
+                session = %session_key,
+                "dropping a recovered reply after {} recorded attempts",
+                crate::reply_recovery::MAX_SEND_ATTEMPTS
+            );
+            false
+        }
+        crate::reply_recovery::AttemptOutcome::Missing => false,
+        crate::reply_recovery::AttemptOutcome::WriteFailed => {
+            warn!(
+                session = %session_key,
+                "skipping recovered reply: could not persist attempt count"
+            );
+            out.write_failed = true;
+            false
+        }
+    }
+}
+
 impl Gateway {
+    fn reply_records_dir(&self) -> Option<PathBuf> {
+        self.reply_records.get().map(|(dir, _)| dir.clone())
+    }
+
     /// Keep a record of each turn in flight under `hermes_home`, so a
     /// restart can send what it would otherwise lose (see
     /// [`crate::reply_recovery`]). Off until called; the first call wins.
@@ -17,8 +48,7 @@ impl Gateway {
         process_alive: fn(u32) -> bool,
     ) {
         let dir = crate::reply_recovery::records_dir(hermes_home);
-        if self.reply_records.set(dir.clone()).is_ok() {
-            let _ = self.reply_writer_alive.set(process_alive);
+        if self.reply_records.set((dir.clone(), process_alive)).is_ok() {
             let moved = crate::reply_recovery::take_over(&dir, process_alive);
             if moved > 0 {
                 tracing::info!(moved, "taking over replies a gateway restart cut off");
@@ -31,7 +61,7 @@ impl Gateway {
         incoming: &IncomingMessage,
         session_key: &str,
     ) -> Result<Option<PathBuf>, GatewayError> {
-        let Some(dir) = self.reply_records.get().cloned() else {
+        let Some(dir) = self.reply_records_dir() else {
             return Ok(None);
         };
         let record = crate::reply_recovery::PendingReply {
@@ -46,9 +76,8 @@ impl Gateway {
         let path = tokio::task::spawn_blocking(move || crate::reply_recovery::write(&dir, &record))
             .await
             .map_err(|e| GatewayError::Platform(format!("reply recovery task failed: {e}")))?;
-        path.map(Some).ok_or_else(|| {
-            GatewayError::Platform("failed to persist reply recovery record".into())
-        })
+        path.map(Some)
+            .ok_or_else(|| GatewayError::Platform("failed to persist reply recovery record".into()))
     }
 
     async fn reply_begin_send(
@@ -56,7 +85,7 @@ impl Gateway {
         pending: Option<&PathBuf>,
         reply: &str,
     ) -> Result<(), GatewayError> {
-        let Some(dir) = self.reply_records.get().cloned() else {
+        let Some(dir) = self.reply_records_dir() else {
             return Ok(());
         };
         let Some(path) = pending.cloned() else {
@@ -79,15 +108,15 @@ impl Gateway {
     }
 
     async fn reply_finish(&self, pending: Option<PathBuf>) {
-        let (Some(dir), Some(path)) = (self.reply_records.get().cloned(), pending) else {
+        let (Some(dir), Some(path)) = (self.reply_records_dir(), pending) else {
             return;
         };
-        let _ = tokio::task::spawn_blocking(move || crate::reply_recovery::finish(&dir, &path))
-            .await;
+        let _ =
+            tokio::task::spawn_blocking(move || crate::reply_recovery::finish(&dir, &path)).await;
     }
 
     async fn recover_pending_replies_outcome(&self) -> RecoverPassOutcome {
-        let Some(dir) = self.reply_records.get().cloned() else {
+        let Some(dir) = self.reply_records_dir() else {
             return RecoverPassOutcome::default();
         };
         let dir_list = dir.clone();
@@ -99,8 +128,9 @@ impl Gateway {
         for (path, record) in records {
             let dir_count = dir.clone();
             let path_count = path.clone();
+            let fallback = record.clone();
             let mut record_for_attempt = record;
-            let Ok((attempt, updated)) = tokio::task::spawn_blocking(move || {
+            let (attempt, updated) = tokio::task::spawn_blocking(move || {
                 let attempt = crate::reply_recovery::count_attempt(
                     &dir_count,
                     &path_count,
@@ -109,29 +139,9 @@ impl Gateway {
                 (attempt, record_for_attempt)
             })
             .await
-            else {
-                out.write_failed = true;
+            .unwrap_or((crate::reply_recovery::AttemptOutcome::WriteFailed, fallback));
+            if !should_send_after_attempt(attempt, &updated.session_key, &mut out) {
                 continue;
-            };
-            match attempt {
-                crate::reply_recovery::AttemptOutcome::Reserved => {}
-                crate::reply_recovery::AttemptOutcome::Exhausted => {
-                    warn!(
-                        session = %updated.session_key,
-                        "dropping a recovered reply after {} recorded attempts",
-                        crate::reply_recovery::MAX_SEND_ATTEMPTS
-                    );
-                    continue;
-                }
-                crate::reply_recovery::AttemptOutcome::Missing => continue,
-                crate::reply_recovery::AttemptOutcome::WriteFailed => {
-                    warn!(
-                        session = %updated.session_key,
-                        "skipping recovered reply: could not persist attempt count"
-                    );
-                    out.write_failed = true;
-                    continue;
-                }
             }
             match self
                 .send_notify_message_threaded(
@@ -178,25 +188,20 @@ impl Gateway {
         &self,
         retry_after: std::time::Duration,
     ) -> usize {
-        let Some(dir) = self.reply_records.get().cloned() else {
+        let Some((dir, alive)) = self.reply_records.get().cloned() else {
             return 0;
         };
-        let alive = self.reply_writer_alive.get().copied();
         let mut sent = 0;
         loop {
-            let takeover = if let Some(alive) = alive {
-                let dir_take = dir.clone();
-                tokio::task::spawn_blocking(move || {
-                    crate::reply_recovery::take_over_report(&dir_take, alive)
-                })
-                .await
-                .unwrap_or(crate::reply_recovery::TakeOverReport {
-                    moved: 0,
-                    unmovable_stopped: true,
-                })
-            } else {
-                crate::reply_recovery::TakeOverReport::default()
-            };
+            let dir_take = dir.clone();
+            let takeover = tokio::task::spawn_blocking(move || {
+                crate::reply_recovery::take_over_report(&dir_take, alive)
+            })
+            .await
+            .unwrap_or(crate::reply_recovery::TakeOverReport {
+                moved: 0,
+                unmovable_stopped: true,
+            });
             let pass = self.recover_pending_replies_outcome().await;
             sent += pass.sent;
             let io_blocked = pass.write_failed || takeover.unmovable_stopped;

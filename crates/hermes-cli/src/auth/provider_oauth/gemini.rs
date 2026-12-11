@@ -387,6 +387,14 @@ fn wait_for_gemini_oauth_callback(
 }
 
 async fn fetch_gemini_user_email(access_token: &str, timeout_seconds: f64) -> Option<String> {
+    fetch_gemini_user_email_from(GEMINI_USERINFO_ENDPOINT, access_token, timeout_seconds).await
+}
+
+async fn fetch_gemini_user_email_from(
+    endpoint: &str,
+    access_token: &str,
+    timeout_seconds: f64,
+) -> Option<String> {
     let timeout = default_http_timeout_seconds(timeout_seconds, 15.0);
     let client = reqwest::Client::builder()
         .user_agent(format!("reformed-agent/{}", env!("CARGO_PKG_VERSION")))
@@ -394,7 +402,7 @@ async fn fetch_gemini_user_email(access_token: &str, timeout_seconds: f64) -> Op
         .build()
         .ok()?;
     let response = client
-        .get(format!("{}?alt=json", GEMINI_USERINFO_ENDPOINT))
+        .get(format!("{endpoint}?alt=json"))
         .bearer_auth(access_token)
         .header(reqwest::header::ACCEPT, "application/json")
         .send()
@@ -605,6 +613,28 @@ fn resolve_gemini_project_id_from_env() -> Option<String> {
     None
 }
 
+fn resolve_gemini_oauth_code<F>(
+    callback_code: Option<String>,
+    prompt: F,
+) -> Result<String, AgentError>
+where
+    F: FnOnce(&str) -> Result<String, AgentError>,
+{
+    match callback_code {
+        Some(code) => Ok(code),
+        None => {
+            println!();
+            println!("OAuth callback timed out. Paste the full callback URL or the code value:");
+            let raw = prompt("Callback URL or code: ")?;
+            parse_code_from_manual_input(&raw).ok_or_else(|| {
+                AgentError::AuthFailed(
+                    "No Google OAuth authorization code provided. Aborting.".into(),
+                )
+            })
+        }
+    }
+}
+
 pub async fn login_google_gemini_cli_oauth(
     options: GeminiOAuthLoginOptions,
 ) -> Result<GeminiRuntimeCredentials, AgentError> {
@@ -629,9 +659,7 @@ pub async fn login_google_gemini_cli_oauth(
     let state_token = build_oauth_state_token();
     let listener = TcpListener::bind((GEMINI_CALLBACK_HOST, GEMINI_CALLBACK_PORT))
         .or_else(|_| TcpListener::bind((GEMINI_CALLBACK_HOST, 0)))
-        .map_err(|e| {
-            AgentError::Io(format!("bind Google OAuth callback listener failed: {}", e))
-        })?;
+        .map_err(|e| AgentError::Io(format!("bind Google OAuth callback listener failed: {e}")))?;
     let callback_port = listener
         .local_addr()
         .map_err(|e| AgentError::Io(format!("read callback listener addr failed: {}", e)))?
@@ -663,22 +691,9 @@ pub async fn login_google_gemini_cli_oauth(
     println!("  {}", auth_url);
     maybe_open_browser(&auth_url, options.open_browser);
 
-    let code =
-        match wait_for_gemini_oauth_callback(&listener, &state_token, GEMINI_CALLBACK_WAIT_SECS)? {
-            Some(code) => code,
-            None => {
-                println!();
-                println!(
-                    "OAuth callback timed out. Paste the full callback URL or the code value:"
-                );
-                let raw = prompt_line_blocking("Callback URL or code: ")?;
-                parse_code_from_manual_input(&raw).ok_or_else(|| {
-                    AgentError::AuthFailed(
-                        "No Google OAuth authorization code provided. Aborting.".into(),
-                    )
-                })?
-            }
-        };
+    let callback_code =
+        wait_for_gemini_oauth_callback(&listener, &state_token, GEMINI_CALLBACK_WAIT_SECS)?;
+    let code = resolve_gemini_oauth_code(callback_code, prompt_line_blocking)?;
 
     let client = reqwest::Client::builder()
         .user_agent(format!("reformed-agent/{}", env!("CARGO_PKG_VERSION")))
@@ -704,9 +719,7 @@ pub async fn login_google_gemini_cli_oauth(
             AgentError::AuthFailed(format!("Google OAuth token exchange failed: {}", e))
         })?;
     let token_status = token_response.status();
-    let token_body = token_response.text().await.map_err(|e| {
-        AgentError::AuthFailed(format!("Google OAuth token response read failed: {}", e))
-    })?;
+    let token_body = read_oauth_response_text(token_response, "Google OAuth token").await?;
     if !token_status.is_success() {
         let detail = extract_error_message(&token_body).unwrap_or(token_body);
         return Err(AgentError::AuthFailed(format!(

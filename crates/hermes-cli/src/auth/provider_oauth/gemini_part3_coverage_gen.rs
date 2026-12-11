@@ -94,9 +94,7 @@ async fn drive_browserless_login(
                 .next_line()
                 .await
                 .expect("read child stdout")
-                .unwrap_or_else(|| {
-                    panic!("child exited before printing the authorisation URL: {printed:?}")
-                });
+                .expect("child exited before printing the authorisation URL");
             printed.push(line);
             let line = printed.last().expect("captured stdout").trim();
             if line.starts_with(GEMINI_AUTH_ENDPOINT) {
@@ -139,12 +137,7 @@ async fn drive_browserless_login(
         tokio::join!(interaction, stderr.read_to_end(&mut errors))
     })
     .await
-    .unwrap_or_else(|_| {
-        panic!(
-            "login child timed out: {printed:?}, {}",
-            String::from_utf8_lossy(&errors)
-        )
-    });
+    .expect("login child timed out");
     stderr_read.expect("read child stderr");
     BrowserlessLogin {
         authorize,
@@ -295,7 +288,7 @@ async fn browserless_login_rejects_bad_token_responses_without_saving_credential
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     let access = format!("fixture-access-{}", std::process::id());
-    let cases: [(u16, String, &str, Option<&str>); 4] = [
+    let cases: [(u16, String, &str, Option<&str>); 5] = [
         (
             400,
             serde_json::json!({
@@ -324,6 +317,12 @@ async fn browserless_login_rejects_bad_token_responses_without_saving_credential
             "Google OAuth token response missing refresh_token",
             Some("grant offline access"),
         ),
+        (
+            200,
+            "[]".to_string(),
+            "Google OAuth token response is not a JSON object",
+            None,
+        ),
     ];
     for (status, body, prefix, detail) in cases {
         let server = MockServer::start().await;
@@ -349,4 +348,22 @@ async fn browserless_login_rejects_bad_token_responses_without_saving_credential
         server.verify().await;
         assert!(!home.path().join("oauth.json").exists());
     }
+
+    // Closed local port triggers token exchange send failure (gemini.rs:704-705).
+    let closed = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let closed_port = closed.local_addr().unwrap().port();
+    drop(closed);
+    let home = tempfile::tempdir().expect("temporary home");
+    let env = vec![
+        (
+            "HERMES_GEMINI_OAUTH_TOKEN_URL",
+            format!("http://127.0.0.1:{closed_port}/token"),
+        ),
+        (
+            EXPECTED_PREFIX,
+            "Google OAuth token exchange failed".to_string(),
+        ),
+    ];
+    let login = drive_browserless_login(TEST, home.path(), &env, "fixture-code").await;
+    assert_child_success(&login.output);
 }
