@@ -818,6 +818,16 @@ impl SkillGuard {
         }
     }
 
+    /// Guard pinned to strict mode regardless of environment variables (for deterministic
+    /// benchmarks and invariant checks).
+    pub fn strict() -> Self {
+        Self {
+            blocked_patterns: Vec::new(),
+            blocked_urls: Vec::new(),
+            mode_override: Some(SkillGuardMode::Strict),
+        }
+    }
+
     #[cfg(test)]
     fn with_mode(mode: SkillGuardMode) -> Self {
         Self {

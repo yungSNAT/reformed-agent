@@ -444,5 +444,20 @@ pub fn cache_expired(session_id: &str, ttl: Duration) -> bool {
         .is_some_and(|at| at.elapsed() > ttl)
 }
 
+/// Remaining provider prompt-cache TTL for `session_id`, or `None` when unknown.
+pub fn cache_remaining_ttl(session_id: &str, ttl: Duration) -> Option<Duration> {
+    LAST_REQUEST
+        .lock()
+        .ok()
+        .and_then(|clock| clock.get(session_id).copied())
+        .map(|at| ttl.saturating_sub(at.elapsed()))
+}
+
+/// True when `session_id` has a known warm cache whose remaining TTL is at or below `lead_time`
+/// (and not yet expired), signalling that pre-expiry compaction/keepalive should run now.
+pub fn should_pre_expiry_compact(session_id: &str, ttl: Duration, lead_time: Duration) -> bool {
+    cache_remaining_ttl(session_id, ttl).is_some_and(|rem| !rem.is_zero() && rem <= lead_time)
+}
+
 #[cfg(test)]
 mod tests;
