@@ -126,11 +126,11 @@ impl DockerBackend {
 
     fn append_cwd_mount_args_for(&self, cwd: &std::path::Path, args: &mut Vec<String>) {
         if let Some(reason) = mount_guard::host_cwd_mount_refusal(cwd) {
-            tracing::warn!(
-                cwd = %cwd.display(),
-                %reason,
-                "Refusing to bind host cwd to /workspace; container will keep its own /workspace"
+            let msg = format!(
+                "Refusing to bind host cwd {} to /workspace ({reason}); container will keep its own /workspace",
+                cwd.display()
             );
+            tracing::warn!("{msg}");
         } else {
             args.push("-v".to_string());
             args.push(format!("{}:/workspace", cwd.display()));
