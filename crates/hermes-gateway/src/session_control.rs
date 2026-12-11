@@ -476,19 +476,23 @@ impl BusySessionCoordinator {
         let keep = |origin: Option<&SessionGeneration>| {
             Self::survives_reset(origin, old_generation, replacement_generation)
         };
-        if !self
-            .pending
-            .get(session_key)
-            .and_then(VecDeque::front)
-            .is_some_and(|head| keep(head.origin_generation.as_ref()))
-        {
-            self.reserved_heads.remove(session_key);
-        }
+        let mut head_kept = false;
         if let Some(queue) = self.pending.get_mut(session_key) {
-            queue.retain(|item| keep(item.origin_generation.as_ref()));
+            let mut idx = 0usize;
+            queue.retain(|item| {
+                let kept = keep(item.origin_generation.as_ref());
+                if idx == 0 {
+                    head_kept = kept;
+                }
+                idx += 1;
+                kept
+            });
             if queue.is_empty() {
                 self.pending.remove(session_key);
             }
+        }
+        if !head_kept {
+            self.reserved_heads.remove(session_key);
         }
         let keep_steer = self.active.get_mut(session_key).is_some_and(|active| {
             let keep_active = active
