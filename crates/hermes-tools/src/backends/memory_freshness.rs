@@ -27,7 +27,7 @@ pub fn scoped_search(
     target: &str,
     query: &str,
 ) -> Result<Vec<MemorySearchHit>, ToolError> {
-    let needle = query.trim().to_ascii_lowercase();
+    let needle = query.trim().to_lowercase();
     if needle.is_empty() {
         return Err(ToolError::InvalidParams(
             "Search query cannot be empty.".into(),
@@ -37,14 +37,18 @@ pub fn scoped_search(
     let _lock = acquire_store_lock(&dir)?;
     let file_path = target_file(&dir, target)?;
     let entries = read_entries(&file_path)?;
-    let mut sidecar = load_sidecar(&dir)?;
-    reconcile_sidecar(&mut sidecar, &entries, scope, target);
+    let mut sidecar = load_sidecar(&dir, scope)?;
+    reconcile_sidecar(&dir, &mut sidecar, &entries, scope, target);
 
     let mut hits = Vec::new();
-    for meta in sidecar.entries.iter().filter(|m| m.target == target) {
+    for meta in sidecar
+        .entries
+        .iter()
+        .filter(|m| m.scope == scope && m.target == target)
+    {
         if let Some(content) = entries
             .get(meta.content_index)
-            .filter(|c| c.to_ascii_lowercase().contains(&needle))
+            .filter(|c| c.to_lowercase().contains(&needle))
         {
             hits.push(MemorySearchHit {
                 entry_id: meta.entry_id.clone(),
@@ -61,6 +65,7 @@ pub fn scoped_search(
 
 fn apply_confirmed_delivery(
     entries: &mut [MemoryEntryMeta],
+    scope: MemoryScope,
     target: &str,
     wanted: &HashSet<&str>,
     delivered_at: u64,
@@ -68,7 +73,7 @@ fn apply_confirmed_delivery(
     let mut updated = 0usize;
     for meta in entries
         .iter_mut()
-        .filter(|m| m.target == target && wanted.contains(m.entry_id.as_str()))
+        .filter(|m| m.scope == scope && m.target == target && wanted.contains(m.entry_id.as_str()))
     {
         meta.freshness.delivery_count = meta.freshness.delivery_count.saturating_add(1);
         let next_ts = meta
@@ -115,10 +120,11 @@ pub fn scoped_record_delivery(
 
     let _lock = acquire_store_lock(&dir)?;
     let entries = read_entries(&file_path)?;
-    let mut sidecar = load_sidecar(&dir)?;
-    reconcile_sidecar(&mut sidecar, &entries, scope, target);
+    let mut sidecar = load_sidecar(&dir, scope)?;
+    reconcile_sidecar(&dir, &mut sidecar, &entries, scope, target);
 
-    let updated = apply_confirmed_delivery(&mut sidecar.entries, target, &wanted, delivered_at);
+    let updated =
+        apply_confirmed_delivery(&mut sidecar.entries, scope, target, &wanted, delivered_at);
     if updated > 0 {
         persist_sidecar(&dir, &sidecar)?;
     }

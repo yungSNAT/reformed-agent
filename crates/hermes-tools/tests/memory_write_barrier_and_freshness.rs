@@ -153,6 +153,33 @@ fn retrieved_echo_reason_detects_fences_markers_and_envelopes() {
     assert_eq!(retrieved_echo_reason("Workspace runs cargo test."), None);
 }
 
+async fn assert_canary_blocked(
+    backend: &FileMemoryBackend,
+    handler: &MemoryHandler,
+    canary: &str,
+    canary_note: &str,
+) {
+    let legacy_rep = backend
+        .replace("memory", "Clean personal", canary_note)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(legacy_rep.contains("MEMORY_GUARD_SYNTHETIC_CANARY") && !legacy_rep.contains(canary));
+    let legacy_add = backend
+        .add("memory", canary_note)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(legacy_add.contains("MEMORY_GUARD_SYNTHETIC_CANARY"));
+    for params in [
+        json!({"action": "add", "target": "memory", "scope": "personal", "content": canary_note}),
+        json!({"action": "replace", "target": "memory", "scope": "personal", "old_text": "Clean personal", "content": canary_note}),
+    ] {
+        let err = handler.execute(params).await.unwrap_err().to_string();
+        assert!(err.contains("MEMORY_GUARD_SYNTHETIC_CANARY"), "{err}");
+    }
+}
+
 #[tokio::test]
 async fn legacy_and_scoped_writes_reject_secrets_and_live_canary_without_persisting() {
     let canary = "memguard-live-canary-9f8e7d6c";
@@ -165,41 +192,29 @@ async fn legacy_and_scoped_writes_reject_secrets_and_live_canary_without_persist
     let canary_note = format!("Active token is {canary}");
 
     backend.add("memory", "Clean personal note").await.unwrap();
-    assert!(backend
-        .add("memory", &gh_secret)
-        .await
-        .unwrap_err()
-        .to_string()
-        .contains("github_token"));
-    let rep_msg = backend
-        .replace("memory", "Clean personal", &canary_note)
-        .await
-        .unwrap_err()
-        .to_string();
-    assert!(rep_msg.contains("MEMORY_GUARD_SYNTHETIC_CANARY") && !rep_msg.contains(canary));
-
-    let add_err = handler
+    let legacy_gh = backend.add("memory", &gh_secret).await.unwrap_err();
+    assert!(legacy_gh.to_string().contains("github_token"));
+    let scoped_gh = handler
         .execute(
             json!({"action": "add", "target": "memory", "scope": "project", "content": gh_secret}),
         )
         .await
         .unwrap_err();
-    assert!(add_err.to_string().contains("github_token"));
-    let rep_err = handler
-        .execute(json!({"action": "replace", "target": "memory", "scope": "personal", "old_text": "Clean personal", "content": canary_note}))
-        .await
-        .unwrap_err();
-    assert!(rep_err
-        .to_string()
-        .contains("MEMORY_GUARD_SYNTHETIC_CANARY"));
-    assert!(backend
-        .search_scoped(MemoryScope::Personal, "memory", "ghp_")
-        .unwrap()
-        .is_empty());
-    assert!(backend
-        .search_scoped(MemoryScope::Project, "memory", "ghp_")
-        .unwrap()
-        .is_empty());
+    assert!(scoped_gh.to_string().contains("github_token"));
+    assert_canary_blocked(&backend, &handler, canary, &canary_note).await;
+
+    let disk = std::fs::read_to_string(personal.path().join("MEMORY.md")).unwrap();
+    assert!(disk.contains("Clean personal note") && !disk.contains(canary));
+    for (scope, needle) in [
+        (MemoryScope::Personal, canary),
+        (MemoryScope::Personal, "ghp_"),
+        (MemoryScope::Project, "ghp_"),
+    ] {
+        assert!(backend
+            .search_scoped(scope, "memory", needle)
+            .unwrap()
+            .is_empty());
+    }
 }
 
 #[tokio::test]
@@ -271,6 +286,7 @@ async fn search_trace_and_failed_delivery_leave_freshness_unchanged() {
         trace_entry(&handler, "personal", &entry_id).await.freshness,
         MemoryFreshness::default()
     );
+    assert_eq!(std::fs::read(&sidecar_path).unwrap(), sidecar_before);
 }
 
 #[tokio::test]

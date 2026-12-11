@@ -4,40 +4,27 @@
 use std::path::{Path, PathBuf};
 
 use hermes_core::ToolError;
-use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::memory::{ENTRY_DELIMITER, MEMORY_CHAR_LIMIT};
 use super::memory_guard::scan_memory_content;
 use super::memory_scope::{
-    acquire_store_lock, ensure_private_project_memory_dir, hex_encode, read_regular_file_nofollow,
-    write_private_atomic, ProvenanceKey, WorkspaceBinding, PROVENANCE_HMAC_VERSION,
+    acquire_store_lock, ensure_private_project_memory_dir, read_regular_file_nofollow,
+    ProvenanceKey, WorkspaceBinding, PROVENANCE_HMAC_VERSION,
 };
-use sha2::{Digest, Sha256};
+
+#[path = "memory_sidecar.rs"]
+mod sidecar;
+
+use sidecar::{content_hash, persist_store, target_entries_snapshot, MetaSidecar};
+pub(super) use sidecar::{load_sidecar, persist_sidecar, reconcile_sidecar};
 
 const USER_CHAR_LIMIT: usize = 1375;
-const META_SIDECAR_FILE: &str = "memory_meta.v1.json";
-const META_SCHEMA_VERSION: u8 = 1;
 
 pub use super::memory_types::{
     DeliveryOutcome, DeliveryRecord, MemoryContext, MemoryEntryMeta, MemoryFreshness,
     MemoryProvenance, MemoryScope, MemorySearchHit, MemorySelector, MemoryTrace,
 };
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(super) struct MetaSidecar {
-    version: u8,
-    pub(super) entries: Vec<MemoryEntryMeta>,
-}
-
-impl Default for MetaSidecar {
-    fn default() -> Self {
-        Self {
-            version: META_SCHEMA_VERSION,
-            entries: Vec::new(),
-        }
-    }
-}
 
 pub(super) fn resolve_scope_dir(
     personal_dir: &Path,
@@ -81,10 +68,6 @@ fn char_limit(target: &str) -> usize {
     }
 }
 
-fn content_hash(content: &str) -> String {
-    hex_encode(&Sha256::digest(content.as_bytes()))
-}
-
 pub(super) fn read_entries(path: &Path) -> Result<Vec<String>, ToolError> {
     match read_regular_file_nofollow(path)? {
         Some(raw) => Ok(raw
@@ -97,87 +80,57 @@ pub(super) fn read_entries(path: &Path) -> Result<Vec<String>, ToolError> {
     }
 }
 
-pub(super) fn load_sidecar(dir: &Path) -> Result<MetaSidecar, ToolError> {
-    let path = dir.join(META_SIDECAR_FILE);
-    match read_regular_file_nofollow(&path)? {
-        Some(raw) => {
-            let sidecar: MetaSidecar = serde_json::from_str(&raw).map_err(|e| {
-                ToolError::ExecutionFailed(format!(
-                    "Corrupt memory metadata '{}': {e}",
-                    path.display()
-                ))
-            })?;
-            if sidecar.version != META_SCHEMA_VERSION {
-                return Err(ToolError::ExecutionFailed(format!(
-                    "Unsupported memory metadata schema version {} in '{}' (expected {META_SCHEMA_VERSION})",
-                    sidecar.version,
-                    path.display()
-                )));
-            }
-            Ok(sidecar)
-        }
-        None => Ok(MetaSidecar::default()),
+fn validate_entry_content(content: &str) -> Result<&str, ToolError> {
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
+        return Err(ToolError::InvalidParams("Content cannot be empty.".into()));
     }
+    scan_memory_content(trimmed)?;
+    Ok(trimmed)
 }
 
-/// Reconciles sidecar metadata against `entries` using `content_sha256` fingerprints so external
-/// edits, reorders or interrupted writes never misattribute provenance to a different entry.
-/// Returns `true` if any sidecar record was created, updated or removed.
-pub(super) fn reconcile_sidecar(
-    sidecar: &mut MetaSidecar,
+fn check_char_budget(
     entries: &[String],
     scope: MemoryScope,
     target: &str,
-) -> bool {
-    let mut existing: Vec<MemoryEntryMeta> = Vec::new();
-    let mut other_targets: Vec<MemoryEntryMeta> = Vec::new();
-    for m in sidecar.entries.drain(..) {
-        if m.target == target {
-            existing.push(m);
-        } else {
-            other_targets.push(m);
+) -> Result<(), ToolError> {
+    let total = entries.join(ENTRY_DELIMITER).chars().count();
+    let limit = char_limit(target);
+    if total > limit {
+        return Err(ToolError::ExecutionFailed(format!(
+            "Memory budget exceeded ({total}/{limit} chars) for scope '{}' target '{}'",
+            scope.as_str(),
+            target
+        )));
+    }
+    Ok(())
+}
+
+fn check_expected_revision(
+    meta: &MemoryEntryMeta,
+    selector: &MemorySelector<'_>,
+) -> Result<(), ToolError> {
+    if let Some(expected) = selector.expected_revision {
+        if meta.revision != expected {
+            return Err(ToolError::ExecutionFailed(format!(
+                "stale_revision: expected revision {expected}, current revision {}",
+                meta.revision
+            )));
         }
     }
-    let mut changed = false;
-    let mut matched = Vec::with_capacity(entries.len());
-    for (idx, content) in entries.iter().enumerate() {
-        let digest = content_hash(content);
-        let found_pos = existing
-            .iter()
-            .position(|m| m.content_sha256.as_deref() == Some(digest.as_str()))
-            .or_else(|| {
-                existing
-                    .iter()
-                    .position(|m| m.content_sha256.is_none() && m.content_index == idx)
-            });
-        if let Some(pos) = found_pos {
-            let mut m = existing.remove(pos);
-            if m.content_index != idx || m.content_sha256.as_deref() != Some(digest.as_str()) {
-                m.content_index = idx;
-                m.content_sha256 = Some(digest);
-                changed = true;
-            }
-            matched.push(m);
-        } else {
-            changed = true;
-            matched.push(MemoryEntryMeta {
-                entry_id: format!("mem_{}", uuid::Uuid::new_v4().simple()),
-                revision: 1,
-                scope,
-                target: target.to_owned(),
-                content_index: idx,
-                content_sha256: Some(digest),
-                provenance: None,
-                freshness: MemoryFreshness::default(),
-            });
-        }
-    }
-    if !existing.is_empty() {
-        changed = true;
-    }
-    sidecar.entries = other_targets;
-    sidecar.entries.extend(matched);
-    changed
+    Ok(())
+}
+
+fn find_target_meta_mut<'a>(
+    sidecar: &'a mut MetaSidecar,
+    target: &str,
+    idx: usize,
+) -> Result<&'a mut MemoryEntryMeta, ToolError> {
+    sidecar
+        .entries
+        .iter_mut()
+        .find(|m| m.target == target && m.content_index == idx)
+        .ok_or_else(|| ToolError::ExecutionFailed("Memory metadata missing for entry".into()))
 }
 
 fn build_provenance(
@@ -209,29 +162,69 @@ fn build_provenance(
     }))
 }
 
-fn sidecar_json_err(err: serde_json::Error) -> ToolError {
-    ToolError::ExecutionFailed(format!(
-        "Failed to serialize memory sidecar metadata: {err}"
-    ))
-}
-
-pub(super) fn persist_sidecar(dir: &Path, sidecar: &MetaSidecar) -> Result<(), ToolError> {
-    let meta_bytes = serde_json::to_vec_pretty(sidecar).map_err(sidecar_json_err)?;
-    write_private_atomic(&dir.join(META_SIDECAR_FILE), &meta_bytes)
-}
-
-fn persist_store(
-    dir: &Path,
+fn format_duplicate_add_response(
+    scope: MemoryScope,
     target: &str,
-    entries: &[String],
-    sidecar: &MetaSidecar,
-) -> Result<(), ToolError> {
-    // Persist fingerprinted sidecar first so a crash before content publication leaves
-    // existing content intact and reconciles cleanly by content_sha256 on next load.
-    persist_sidecar(dir, sidecar)?;
+    meta: Option<&MemoryEntryMeta>,
+) -> String {
+    json!({
+        "success": true,
+        "scope": scope.as_str(),
+        "target": target,
+        "entry_id": meta.map(|m| m.entry_id.as_str()),
+        "revision": meta.map_or(1, |m| m.revision),
+        "message": "Entry already exists (no duplicate added).",
+    })
+    .to_string()
+}
+
+fn format_mutation_response(
+    scope: MemoryScope,
+    target: &str,
+    entry_id: &str,
+    revision: u64,
+    message: &str,
+) -> String {
+    json!({
+        "success": true,
+        "scope": scope.as_str(),
+        "target": target,
+        "entry_id": entry_id,
+        "revision": revision,
+        "message": message,
+    })
+    .to_string()
+}
+
+fn load_reconciled_target(
+    dir: &Path,
+    scope: MemoryScope,
+    target: &str,
+) -> Result<(Vec<String>, MetaSidecar, bool), ToolError> {
     let file_path = target_file(dir, target)?;
-    let rendered = entries.join(ENTRY_DELIMITER);
-    write_private_atomic(&file_path, rendered.as_bytes())
+    let entries = read_entries(&file_path)?;
+    let mut sidecar = load_sidecar(dir, scope)?;
+    let reconciled = reconcile_sidecar(dir, &mut sidecar, &entries, scope, target);
+    Ok((entries, sidecar, reconciled))
+}
+
+fn new_added_meta(
+    scope: MemoryScope,
+    target: &str,
+    idx: usize,
+    trimmed: &str,
+    provenance: Option<MemoryProvenance>,
+) -> MemoryEntryMeta {
+    MemoryEntryMeta {
+        entry_id: format!("mem_{}", uuid::Uuid::new_v4().simple()),
+        revision: 1,
+        scope,
+        target: target.to_owned(),
+        content_index: idx,
+        content_sha256: Some(content_hash(trimmed)),
+        provenance,
+        freshness: MemoryFreshness::default(),
+    }
 }
 
 /// Cross-process locked scoped `add` with runtime provenance and stable `entry_id`.
@@ -243,17 +236,10 @@ pub fn scoped_add(
     content: &str,
     ctx: Option<&MemoryContext>,
 ) -> Result<String, ToolError> {
-    let trimmed = content.trim();
-    if trimmed.is_empty() {
-        return Err(ToolError::InvalidParams("Content cannot be empty.".into()));
-    }
-    scan_memory_content(trimmed)?;
+    let trimmed = validate_entry_content(content)?;
     let dir = resolve_scope_dir(personal_dir, workspace, scope, target)?;
     let _lock = acquire_store_lock(&dir)?;
-    let file_path = target_file(&dir, target)?;
-    let mut entries = read_entries(&file_path)?;
-    let mut sidecar = load_sidecar(&dir)?;
-    let reconciled = reconcile_sidecar(&mut sidecar, &entries, scope, target);
+    let (mut entries, mut sidecar, reconciled) = load_reconciled_target(&dir, scope, target)?;
 
     if let Some(pos) = entries.iter().position(|e| e == trimmed) {
         if reconciled {
@@ -262,70 +248,36 @@ pub fn scoped_add(
         let meta = sidecar
             .entries
             .iter()
-            .find(|m| m.target == target && m.content_index == pos)
-            .cloned();
-        return Ok(json!({
-            "success": true,
-            "scope": scope.as_str(),
-            "target": target,
-            "entry_id": meta.as_ref().map(|m| m.entry_id.as_str()),
-            "revision": meta.as_ref().map(|m| m.revision).unwrap_or(1),
-            "message": "Entry already exists (no duplicate added).",
-        })
-        .to_string());
+            .find(|m| m.target == target && m.content_index == pos);
+        return Ok(format_duplicate_add_response(scope, target, meta));
     }
 
-    let next_len = if entries.is_empty() {
-        trimmed.chars().count()
-    } else {
-        entries.join(ENTRY_DELIMITER).chars().count()
-            + ENTRY_DELIMITER.chars().count()
-            + trimmed.chars().count()
-    };
-    let limit = char_limit(target);
-    if next_len > limit {
-        return Err(ToolError::ExecutionFailed(format!(
-            "Memory budget exceeded ({next_len}/{limit} chars) for scope '{}' target '{}'",
-            scope.as_str(),
-            target
-        )));
-    }
-
+    let prior = target_entries_snapshot(&sidecar, target);
     let idx = entries.len();
     entries.push(trimmed.to_owned());
-    let entry_id = format!("mem_{}", uuid::Uuid::new_v4().simple());
-    let provenance = build_provenance(personal_dir, ctx, workspace)?;
-    sidecar.entries.push(MemoryEntryMeta {
-        entry_id: entry_id.clone(),
-        revision: 1,
-        scope,
-        target: target.to_owned(),
-        content_index: idx,
-        content_sha256: Some(content_hash(trimmed)),
-        provenance,
-        freshness: MemoryFreshness::default(),
-    });
-    persist_store(&dir, target, &entries, &sidecar)?;
+    check_char_budget(&entries, scope, target)?;
 
-    Ok(json!({
-        "success": true,
-        "scope": scope.as_str(),
-        "target": target,
-        "entry_id": entry_id,
-        "revision": 1,
-        "message": "Entry added.",
-    })
-    .to_string())
+    let provenance = build_provenance(personal_dir, ctx, workspace)?;
+    let meta = new_added_meta(scope, target, idx, trimmed, provenance);
+    let entry_id = meta.entry_id.clone();
+    sidecar.entries.push(meta);
+    persist_store(&dir, target, &entries, &sidecar, &prior)?;
+    Ok(format_mutation_response(
+        scope,
+        target,
+        &entry_id,
+        1,
+        "Entry added.",
+    ))
 }
 
 fn find_entry_index(
     entries: &[String],
     sidecar: &MetaSidecar,
     target: &str,
-    memory_id: Option<&str>,
-    old_text: Option<&str>,
+    selector: &MemorySelector<'_>,
 ) -> Result<usize, ToolError> {
-    if let Some(id) = memory_id.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(id) = selector.memory_id.map(str::trim).filter(|s| !s.is_empty()) {
         return sidecar
             .entries
             .iter()
@@ -333,7 +285,8 @@ fn find_entry_index(
             .map(|m| m.content_index)
             .ok_or_else(|| ToolError::ExecutionFailed(format!("Memory entry '{id}' not found.")));
     }
-    let needle = old_text
+    let needle = selector
+        .old_text
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| {
@@ -366,65 +319,32 @@ pub fn scoped_replace(
     new_content: &str,
     ctx: Option<&MemoryContext>,
 ) -> Result<String, ToolError> {
-    let trimmed = new_content.trim();
-    if trimmed.is_empty() {
-        return Err(ToolError::InvalidParams("Content cannot be empty.".into()));
-    }
-    scan_memory_content(trimmed)?;
+    let trimmed = validate_entry_content(new_content)?;
     let dir = resolve_scope_dir(personal_dir, workspace, scope, target)?;
     let _lock = acquire_store_lock(&dir)?;
-    let file_path = target_file(&dir, target)?;
-    let mut entries = read_entries(&file_path)?;
-    let mut sidecar = load_sidecar(&dir)?;
-    reconcile_sidecar(&mut sidecar, &entries, scope, target);
+    let (mut entries, mut sidecar, _) = load_reconciled_target(&dir, scope, target)?;
 
-    let idx = find_entry_index(
-        &entries,
-        &sidecar,
-        target,
-        selector.memory_id,
-        selector.old_text,
-    )?;
-    let meta = sidecar
-        .entries
-        .iter_mut()
-        .find(|m| m.target == target && m.content_index == idx)
-        .ok_or_else(|| ToolError::ExecutionFailed("Memory metadata missing for entry".into()))?;
-    if let Some(expected) = selector.expected_revision {
-        if meta.revision != expected {
-            return Err(ToolError::ExecutionFailed(format!(
-                "stale_revision: expected revision {expected}, current revision {}",
-                meta.revision
-            )));
-        }
-    }
-    let prev = std::mem::replace(&mut entries[idx], trimmed.to_owned());
-    let limit = char_limit(target);
-    let total = entries.join(ENTRY_DELIMITER).chars().count();
-    if total > limit {
-        entries[idx] = prev;
-        return Err(ToolError::ExecutionFailed(format!(
-            "Memory budget exceeded ({total}/{limit} chars)"
-        )));
-    }
+    let idx = find_entry_index(&entries, &sidecar, target, selector)?;
+    let prior = target_entries_snapshot(&sidecar, target);
+    let meta = find_target_meta_mut(&mut sidecar, target, idx)?;
+    check_expected_revision(meta, selector)?;
+
+    entries[idx] = trimmed.to_owned();
+    check_char_budget(&entries, scope, target)?;
     meta.revision = meta.revision.saturating_add(1);
     meta.content_sha256 = Some(content_hash(trimmed));
     if let Some(prov) = build_provenance(personal_dir, ctx, workspace)? {
         meta.provenance = Some(prov);
     }
-    let entry_id = meta.entry_id.clone();
-    let revision = meta.revision;
-    persist_store(&dir, target, &entries, &sidecar)?;
-
-    Ok(json!({
-        "success": true,
-        "scope": scope.as_str(),
-        "target": target,
-        "entry_id": entry_id,
-        "revision": revision,
-        "message": "Entry replaced.",
-    })
-    .to_string())
+    let (entry_id, revision) = (meta.entry_id.clone(), meta.revision);
+    persist_store(&dir, target, &entries, &sidecar, &prior)?;
+    Ok(format_mutation_response(
+        scope,
+        target,
+        &entry_id,
+        revision,
+        "Entry replaced.",
+    ))
 }
 
 /// Cross-process locked scoped `remove` with optimistic `expected_revision` fencing.
@@ -437,31 +357,13 @@ pub fn scoped_remove(
 ) -> Result<String, ToolError> {
     let dir = resolve_scope_dir(personal_dir, workspace, scope, target)?;
     let _lock = acquire_store_lock(&dir)?;
-    let file_path = target_file(&dir, target)?;
-    let mut entries = read_entries(&file_path)?;
-    let mut sidecar = load_sidecar(&dir)?;
-    reconcile_sidecar(&mut sidecar, &entries, scope, target);
+    let (mut entries, mut sidecar, _) = load_reconciled_target(&dir, scope, target)?;
 
-    let idx = find_entry_index(
-        &entries,
-        &sidecar,
-        target,
-        selector.memory_id,
-        selector.old_text,
-    )?;
-    let meta = sidecar
-        .entries
-        .iter()
-        .find(|m| m.target == target && m.content_index == idx)
-        .ok_or_else(|| ToolError::ExecutionFailed("Memory metadata missing for entry".into()))?;
-    if let Some(expected) = selector.expected_revision {
-        if meta.revision != expected {
-            return Err(ToolError::ExecutionFailed(format!(
-                "stale_revision: expected revision {expected}, current revision {}",
-                meta.revision
-            )));
-        }
-    }
+    let idx = find_entry_index(&entries, &sidecar, target, selector)?;
+    let prior = target_entries_snapshot(&sidecar, target);
+    let meta = find_target_meta_mut(&mut sidecar, target, idx)?;
+    check_expected_revision(meta, selector)?;
+
     let removed_id = meta.entry_id.clone();
     entries.remove(idx);
     sidecar
@@ -472,8 +374,7 @@ pub fn scoped_remove(
             m.content_index -= 1;
         }
     }
-    persist_store(&dir, target, &entries, &sidecar)?;
-
+    persist_store(&dir, target, &entries, &sidecar, &prior)?;
     Ok(json!({
         "success": true,
         "scope": scope.as_str(),
@@ -501,10 +402,7 @@ pub fn scoped_trace(
     }
     let dir = resolve_scope_dir(personal_dir, workspace, scope, target)?;
     let _lock = acquire_store_lock(&dir)?;
-    let file_path = target_file(&dir, target)?;
-    let entries = read_entries(&file_path)?;
-    let mut sidecar = load_sidecar(&dir)?;
-    reconcile_sidecar(&mut sidecar, &entries, scope, target);
+    let (_, sidecar, _) = load_reconciled_target(&dir, scope, target)?;
 
     let meta = sidecar
         .entries
@@ -522,17 +420,4 @@ pub fn scoped_trace(
     };
     serde_json::to_string(&trace)
         .map_err(|e| ToolError::ExecutionFailed(format!("Failed to serialise trace: {e}")))
-}
-
-#[cfg(test)]
-mod sidecar_error_tests {
-    use super::sidecar_json_err;
-
-    #[test]
-    fn formats_sidecar_json_error() {
-        let err = serde_json::from_str::<serde_json::Value>("{").unwrap_err();
-        assert!(sidecar_json_err(err)
-            .to_string()
-            .contains("Failed to serialize memory sidecar metadata"));
-    }
 }

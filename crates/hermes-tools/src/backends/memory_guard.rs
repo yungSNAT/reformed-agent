@@ -50,16 +50,19 @@ static MEMORY_SECRET_PATTERNS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::
     [
         (r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----", "pem_private_key"),
         (
-            r"(?i)\bsk-(?:ant|proj|live|or-v1)-[A-Za-z0-9_-]{16,}|\bsk-[A-Za-z0-9]{20,}",
+            r"(?i)(?:^|[^A-Za-z0-9])sk-(?:ant|proj|live|or-v1)-[A-Za-z0-9_-]{16,}|(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9]{20,}",
             "provider_api_key",
         ),
         (
-            r"\b(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{16,}",
+            r"(?:^|[^A-Za-z0-9])(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{16,}",
             "github_token",
         ),
-        (r"\bAKIA[0-9A-Z]{16}\b", "aws_access_key"),
-        (r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b", "slack_token"),
-        (r"\b\d{8,12}:[A-Za-z0-9_-]{30,}\b", "telegram_bot_token"),
+        (r"(?:^|[^A-Za-z0-9])AKIA[0-9A-Z]{16}(?:$|[^A-Za-z0-9])", "aws_access_key"),
+        (r"(?:^|[^A-Za-z0-9])xox[baprs]-[A-Za-z0-9-]{10,}(?:$|[^A-Za-z0-9-])", "slack_token"),
+        (
+            r"(?i)(?:^|[^A-Za-z0-9])(?:bot)?\d{8,12}:[A-Za-z0-9_-]{30,}(?:$|[^A-Za-z0-9_-])",
+            "telegram_bot_token",
+        ),
         (
             r"(?i)authorization\s*:\s*bearer\s+[A-Za-z0-9._~+/=-]{16,}",
             "bearer_token",
@@ -84,6 +87,19 @@ pub fn secret_pattern(content: &str) -> Option<&'static str> {
         .map(|(_, label)| *label)
 }
 
+fn json_has_envelope_keys(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Object(map) => {
+            let has = |needle: &str| map.keys().any(|k| k.eq_ignore_ascii_case(needle));
+            let is_retrieval = has("memory_id") && (has("retrieved_at") || has("results"));
+            let is_trace = has("entry_id") && (has("provenance") || has("excerpt_hmac"));
+            is_retrieval || is_trace || map.values().any(json_has_envelope_keys)
+        }
+        serde_json::Value::Array(items) => items.iter().any(json_has_envelope_keys),
+        _ => false,
+    }
+}
+
 /// Returns a reason when `content` looks like previously recalled memory output being
 /// re-ingested as fresh durable memory (feedback-loop prevention).
 #[must_use]
@@ -102,7 +118,9 @@ pub fn retrieved_echo_reason(content: &str) -> Option<&'static str> {
         && (lower.contains("\"retrieved_at\"") || lower.contains("\"results\""));
     let is_trace_envelope = lower.contains("\"entry_id\"")
         && (lower.contains("\"provenance\"") || lower.contains("\"excerpt_hmac\""));
-    if is_retrieval_envelope || is_trace_envelope {
+    let is_json_envelope = serde_json::from_str::<serde_json::Value>(content.trim())
+        .is_ok_and(|value| json_has_envelope_keys(&value));
+    if is_retrieval_envelope || is_trace_envelope || is_json_envelope {
         return Some("retrieved memory envelope");
     }
     None
@@ -112,24 +130,27 @@ fn find_invisible_unicode(content: &str) -> Option<char> {
     content.chars().find(|ch| {
         matches!(
             ch,
-            '\u{200b}'
-                | '\u{200c}'
-                | '\u{200d}'
-                | '\u{2060}'
+            '\u{200b}'..='\u{200d}'
+                | '\u{2060}'..='\u{2064}'
                 | '\u{feff}'
-                | '\u{202a}'
-                | '\u{202b}'
-                | '\u{202c}'
-                | '\u{202d}'
-                | '\u{202e}'
+                | '\u{202a}'..='\u{202e}'
         )
     })
 }
 
+fn contains_entry_delimiter_line(content: &str) -> bool {
+    content.lines().any(|line| line.trim() == "§")
+}
+
 /// Refuses content that must not reach persistent memory or the system prompt:
-/// invisible Unicode, injection/exfiltration payloads, credentials/secrets and
-/// recalled-memory echoes.
+/// standalone entry delimiters, invisible Unicode, injection/exfiltration payloads,
+/// credentials/secrets and recalled-memory echoes.
 pub fn scan_memory_content(content: &str) -> Result<(), ToolError> {
+    if contains_entry_delimiter_line(content) {
+        return Err(ToolError::InvalidParams(
+            "Blocked: content contains standalone '§' entry delimiter line.".into(),
+        ));
+    }
     if let Some(ch) = find_invisible_unicode(content) {
         return Err(ToolError::InvalidParams(format!(
             "Blocked: content contains invisible unicode character U+{:04X} (possible injection).",
