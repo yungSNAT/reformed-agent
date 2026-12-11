@@ -228,14 +228,23 @@ pub async fn relay_fetch_client_credentials_identity_token(
 ) -> Result<String, RelayIdentityTokenError> {
     let config = config.clone().normalized();
     let form = relay_client_credentials_form(&config)?;
+    let validated_url = require_tls_or_loopback_relay_url(&config.token_url)
+        .map_err(RelayIdentityTokenError::Request)?;
+    if !matches!(validated_url.scheme(), "https" | "http") {
+        return Err(RelayIdentityTokenError::Request(format!(
+            "token URL must use https (or http on loopback), got '{}'",
+            validated_url.scheme()
+        )));
+    }
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(
             RELAY_CLIENT_CREDENTIALS_TIMEOUT_SECS,
         ))
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|err| RelayIdentityTokenError::Request(err.to_string()))?;
     let response = client
-        .post(&config.token_url)
+        .post(validated_url)
         .form(&form)
         .header(reqwest::header::ACCEPT, "application/json")
         .send()
@@ -314,13 +323,78 @@ pub fn relay_platform_state_for_close(
     }
 }
 
-/// Convert a relay dial URL to the management-plane `/relay/policy` URL.
-pub fn relay_policy_url(relay_url: &str) -> Option<String> {
-    let mut url = Url::parse(relay_url.trim().trim_end_matches('/')).ok()?;
+/// Return `true` when `host` is a loopback host (`localhost`, `127.0.0.0/8`, `::1`, or
+/// IPv4-mapped loopback `::ffff:127.0.0.0/104`).
+#[must_use]
+pub fn is_loopback_relay_host(host: &url::Host<&str>) -> bool {
+    match host {
+        url::Host::Domain(domain) => {
+            let trimmed = domain.trim_end_matches('.');
+            trimmed.eq_ignore_ascii_case("localhost")
+        }
+        url::Host::Ipv4(ip) => ip.is_loopback(),
+        url::Host::Ipv6(ip) => {
+            ip.is_loopback() || ip.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+        }
+    }
+}
+
+/// Gate relay URLs so credentials are only sent over TLS (`https://`/`wss://`) or to loopback
+/// (`http://`/`ws://` on `localhost`, `127.0.0.0/8`, or `::1`).
+pub fn require_tls_or_loopback_relay_url(raw: &str) -> Result<Url, String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Err("relay URL must not be empty".to_string());
+    }
+    let url = Url::parse(trimmed).map_err(|err| format!("invalid relay URL: {err}"))?;
+    let host = url
+        .host()
+        .ok_or_else(|| "relay URL must include a host".to_string())?;
+    match url.scheme() {
+        "https" | "wss" => Ok(url),
+        "http" | "ws" if is_loopback_relay_host(&host) => Ok(url),
+        "http" | "ws" => Err(format!(
+            "refusing plaintext {}:// relay URL to non-loopback host '{}'; use TLS (https/wss) or loopback",
+            url.scheme(),
+            host
+        )),
+        other => Err(format!(
+            "unsupported relay URL scheme '{other}'; expected https, wss, or loopback http/ws"
+        )),
+    }
+}
+
+/// Validate an authenticated relay WebSocket dial URL (`wss://` anywhere or `ws://` on loopback).
+pub fn relay_dial_url(relay_url: &str) -> Result<String, String> {
+    let url = require_tls_or_loopback_relay_url(relay_url)?;
+    match url.scheme() {
+        "wss" | "ws" => Ok(url.to_string()),
+        other => Err(format!(
+            "relay dial URL must use wss (or ws on loopback), got '{other}'"
+        )),
+    }
+}
+
+/// Convert a validated relay URL into its HTTP(S) media/management base URL.
+pub fn relay_media_base_url(relay_url: &str) -> Result<String, String> {
+    let mut url = require_tls_or_loopback_relay_url(relay_url)?;
     let scheme = match url.scheme() {
         "ws" | "http" => "http",
-        "wss" | "https" => "https",
-        _ => return None,
+        _ => "https",
+    };
+    let _ = url.set_scheme(scheme);
+    Ok(url.to_string().trim_end_matches('/').to_string())
+}
+
+/// Convert a relay dial URL to the management-plane `/relay/policy` URL.
+///
+/// Refuses remote plaintext `ws://`/`http://` URLs so relay credentials are never sent in
+/// cleartext off loopback.
+pub fn relay_policy_url(relay_url: &str) -> Option<String> {
+    let mut url = require_tls_or_loopback_relay_url(relay_url).ok()?;
+    let scheme = match url.scheme() {
+        "ws" | "http" => "http",
+        _ => "https",
     };
     url.set_scheme(scheme).ok()?;
     let path = url.path().trim_end_matches('/');
@@ -650,7 +724,82 @@ mod tests {
             relay_policy_url("ws://127.0.0.1:8080/relay").as_deref(),
             Some("http://127.0.0.1:8080/relay/policy")
         );
+        assert_eq!(
+            relay_policy_url("ws://localhost:8080/relay").as_deref(),
+            Some("http://localhost:8080/relay/policy")
+        );
+        assert_eq!(
+            relay_policy_url("ws://[::1]:8080/relay").as_deref(),
+            Some("http://[::1]:8080/relay/policy")
+        );
+        assert!(relay_policy_url("ws://relay.example.test/relay").is_none());
+        assert!(relay_policy_url("http://relay.example.test/relay").is_none());
+        assert!(relay_policy_url("ws://10.0.0.5:8080/relay").is_none());
         assert!(relay_policy_url("file:///tmp/relay").is_none());
+    }
+
+    #[test]
+    fn relay_tls_or_loopback_enforces_transport_security_across_helpers() {
+        assert!(require_tls_or_loopback_relay_url("   ").is_err());
+        assert!(require_tls_or_loopback_relay_url("not a url").is_err());
+        assert!(require_tls_or_loopback_relay_url("mailto:user@example.test").is_err());
+        assert!(require_tls_or_loopback_relay_url("ftp://relay.example.test/relay").is_err());
+        assert!(
+            require_tls_or_loopback_relay_url("ws://relay.example.test/relay")
+                .unwrap_err()
+                .contains("non-loopback")
+        );
+        assert!(require_tls_or_loopback_relay_url("http://[2001:db8::1]/relay").is_err());
+        assert!(require_tls_or_loopback_relay_url("http://LOCALHOST./relay").is_ok());
+        assert!(require_tls_or_loopback_relay_url("http://[::ffff:127.0.0.1]:8080/relay").is_ok());
+
+        assert_eq!(
+            relay_dial_url("wss://relay.example.test/ws/").unwrap(),
+            "wss://relay.example.test/ws"
+        );
+        assert_eq!(
+            relay_dial_url("ws://127.0.0.1:8080/ws").unwrap(),
+            "ws://127.0.0.1:8080/ws"
+        );
+        assert!(relay_dial_url("https://relay.example.test/ws").is_err());
+        assert!(relay_dial_url("ws://relay.example.test/ws").is_err());
+
+        assert_eq!(
+            relay_media_base_url("wss://relay.example.test/relay/").unwrap(),
+            "https://relay.example.test/relay"
+        );
+        assert_eq!(
+            relay_media_base_url("ws://127.0.0.1:8080/relay").unwrap(),
+            "http://127.0.0.1:8080/relay"
+        );
+        assert!(relay_media_base_url("ws://relay.example.test/relay").is_err());
+    }
+
+    #[tokio::test]
+    async fn relay_client_credentials_rejects_remote_plaintext_and_ws_token_urls() {
+        let remote_http = RelayIdentityProviderConfig {
+            token_url: "http://idp.example.test/token".into(),
+            client_id: "cid".into(),
+            client_secret: "csec".into(),
+            scope: String::new(),
+        };
+        let err = relay_fetch_client_credentials_identity_token(&remote_http)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, RelayIdentityTokenError::Request(ref msg) if msg.contains("non-loopback"))
+        );
+
+        let ws_url = RelayIdentityProviderConfig {
+            token_url: "wss://idp.example.test/token".into(),
+            client_id: "cid".into(),
+            client_secret: "csec".into(),
+            scope: String::new(),
+        };
+        let err = relay_fetch_client_credentials_identity_token(&ws_url)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, RelayIdentityTokenError::Request(ref msg) if msg.contains("https")));
     }
 
     #[test]
