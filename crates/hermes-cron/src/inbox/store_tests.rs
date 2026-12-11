@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use rusqlite::Connection;
 
 use super::*;
@@ -220,6 +222,7 @@ fn crash_restart_replay_deduplicates_and_truncates_utf8_mid_char() {
 
 #[test]
 fn detects_corrupted_rows_and_open_io_or_sqlite_errors() {
+    store::ensure_parent_dir(Path::new("bare-inbox.db")).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let parent_file = dir.path().join("not-a-dir");
     std::fs::write(&parent_file, "file").unwrap();
@@ -376,4 +379,12 @@ fn per_run_read_receipts_preserve_rows_at_capacity() {
         .unwrap()
         .read_at
         .is_some());
+}
+
+#[test]
+fn open_skips_mkdir_when_path_has_no_parent_directory() {
+    let store = CronInboxStore::open(Path::new(":memory:"), InboxLimits::default()).unwrap();
+    let scope =
+        InboxOwnerScope::from_validated_owner("p1", &CronJobOwner::local_cli(vec![])).unwrap();
+    assert!(store.list_for_owner(&scope, 5).unwrap().is_empty());
 }

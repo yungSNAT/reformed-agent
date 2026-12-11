@@ -3,7 +3,9 @@
 use std::path::Path;
 
 use jiff::Timestamp;
-use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use rusqlite::{
+    params, Connection, OptionalExtension, Transaction, TransactionBehavior::Immediate,
+};
 use uuid::Uuid;
 
 use super::{
@@ -11,55 +13,103 @@ use super::{
     InboxOwnerScope, InboxPage, PublicationStatus,
 };
 
+const SQL_INIT: &str = "CREATE TABLE IF NOT EXISTS cron_inbox (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    id TEXT NOT NULL UNIQUE,
+    profile_id TEXT NOT NULL,
+    owner_key TEXT NOT NULL,
+    job_id TEXT NOT NULL,
+    job_name TEXT,
+    run_id TEXT NOT NULL,
+    session_id TEXT,
+    kind TEXT NOT NULL,
+    preview TEXT NOT NULL,
+    output TEXT NOT NULL,
+    payload_bytes INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    unread INTEGER NOT NULL DEFAULT 1,
+    delivered_at TEXT NOT NULL,
+    read_at TEXT,
+    UNIQUE(profile_id, owner_key, job_id, run_id)
+);
+CREATE INDEX IF NOT EXISTS idx_cron_inbox_owner_seq
+    ON cron_inbox(profile_id, owner_key, seq DESC);";
+
+const SQL_COMMIT_PUBLISHED: &str = "UPDATE cron_inbox SET status = 'published'
+    WHERE profile_id = ?1 AND owner_key = ?2 AND job_id = ?3 AND run_id = ?4";
+
+const SQL_OWNER_USAGE: &str = "SELECT COUNT(*), COALESCE(SUM(payload_bytes), 0)
+    FROM cron_inbox WHERE profile_id = ?1 AND owner_key = ?2";
+
+const SQL_DELETE_OLDEST_OWNER: &str = "DELETE FROM cron_inbox WHERE seq = (
+    SELECT seq FROM cron_inbox WHERE profile_id = ?1 AND owner_key = ?2 ORDER BY seq ASC LIMIT 1)";
+
+const SQL_PROFILE_USAGE: &str = "SELECT COUNT(*), COALESCE(SUM(payload_bytes), 0)
+    FROM cron_inbox WHERE profile_id = ?1";
+
+const SQL_PENDING_BY_OWNER: &str = "SELECT id, profile_id, owner_key, job_id, job_name, run_id,
+    session_id, kind, preview, output, status, unread, delivered_at, read_at
+    FROM cron_inbox WHERE profile_id = ?1 AND owner_key = ?2 AND status = 'pending'
+    ORDER BY seq ASC";
+
+const SQL_UNREAD_COUNT: &str = "SELECT COUNT(*) FROM cron_inbox
+    WHERE profile_id = ?1 AND owner_key = ?2 AND unread = 1";
+
+const SQL_MARK_READ_ID: &str = "UPDATE cron_inbox SET unread = 0, read_at = COALESCE(read_at, ?1)
+    WHERE id = ?2 AND profile_id = ?3 AND owner_key = ?4";
+
+const SQL_MARK_READ_RUN: &str = "UPDATE cron_inbox SET unread = 0, read_at = COALESCE(read_at, ?1)
+    WHERE profile_id = ?2 AND owner_key = ?3 AND job_id = ?4 AND run_id = ?5";
+
+const SQL_CURSOR_SEQ: &str = "SELECT seq FROM cron_inbox
+    WHERE profile_id = ?1 AND owner_key = ?2 AND id = ?3";
+
+const SQL_PAGE_ROWS: &str = "SELECT id, profile_id, owner_key, job_id, job_name, run_id,
+    session_id, kind, preview, output, status, unread, delivered_at, read_at
+    FROM cron_inbox
+    WHERE profile_id = ?1 AND owner_key = ?2 AND (?3 IS NULL OR seq < ?3)
+    ORDER BY seq DESC LIMIT ?4";
+
+const SQL_INSERT_ROW: &str = "INSERT INTO cron_inbox (
+    id, profile_id, owner_key, job_id, job_name, run_id, session_id,
+    kind, preview, output, payload_bytes, status, unread, delivered_at, read_at
+    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 1, ?13, NULL)";
+
+const SQL_BY_DEDUPE_KEY: &str = "SELECT id, profile_id, owner_key, job_id, job_name, run_id,
+    session_id, kind, preview, output, status, unread, delivered_at, read_at
+    FROM cron_inbox
+    WHERE profile_id = ?1 AND owner_key = ?2 AND job_id = ?3 AND run_id = ?4";
+
 /// SQLite-backed transactional profile Inbox store.
 pub struct CronInboxStore {
     conn: Connection,
     limits: InboxLimits,
 }
 
+pub(super) fn ensure_parent_dir(path: &Path) -> Result<(), InboxError> {
+    if let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir)?;
+    }
+    Ok(())
+}
+
 impl CronInboxStore {
     /// Open (or create) a durable Inbox SQLite database at `path`.
     pub fn open(path: &Path, limits: InboxLimits) -> Result<Self, InboxError> {
-        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            std::fs::create_dir_all(parent)?;
-        }
-        let conn = Connection::open(path)?;
-        Self::init(conn, limits)
+        ensure_parent_dir(path)?;
+        Self::init(Connection::open(path)?, limits)
     }
 
     /// Open an in-memory SQLite Inbox database for tests.
     pub fn open_in_memory(limits: InboxLimits) -> Result<Self, InboxError> {
-        let conn = Connection::open_in_memory()?;
-        Self::init(conn, limits)
+        Self::init(Connection::open_in_memory()?, limits)
     }
 
     fn init(conn: Connection, limits: InboxLimits) -> Result<Self, InboxError> {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "FULL")?;
         conn.pragma_update(None, "busy_timeout", 5_000_i64)?;
-        conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS cron_inbox (
-                seq INTEGER PRIMARY KEY AUTOINCREMENT,
-                id TEXT NOT NULL UNIQUE,
-                profile_id TEXT NOT NULL,
-                owner_key TEXT NOT NULL,
-                job_id TEXT NOT NULL,
-                job_name TEXT,
-                run_id TEXT NOT NULL,
-                session_id TEXT,
-                kind TEXT NOT NULL,
-                preview TEXT NOT NULL,
-                output TEXT NOT NULL,
-                payload_bytes INTEGER NOT NULL,
-                status TEXT NOT NULL,
-                unread INTEGER NOT NULL DEFAULT 1,
-                delivered_at TEXT NOT NULL,
-                read_at TEXT,
-                UNIQUE(profile_id, owner_key, job_id, run_id)
-            );
-            CREATE INDEX IF NOT EXISTS idx_cron_inbox_owner_seq
-                ON cron_inbox(profile_id, owner_key, seq DESC);",
-        )?;
+        conn.execute_batch(SQL_INIT)?;
         Ok(Self { conn, limits })
     }
 
@@ -83,14 +133,9 @@ impl CronInboxStore {
         job_id: &str,
         run_id: &str,
     ) -> Result<bool, InboxError> {
-        let tx = self
-            .conn
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let updated = tx.execute(
-            "UPDATE cron_inbox SET status = 'published'
-             WHERE profile_id = ?1 AND owner_key = ?2 AND job_id = ?3 AND run_id = ?4",
-            params![scope.profile_id(), scope.owner_key(), job_id, run_id],
-        )?;
+        let tx = self.conn.transaction_with_behavior(Immediate)?;
+        let args = params![scope.profile_id(), scope.owner_key(), job_id, run_id];
+        let updated = tx.execute(SQL_COMMIT_PUBLISHED, args)?;
         tx.commit()?;
         Ok(updated > 0)
     }
@@ -133,26 +178,16 @@ impl CronInboxStore {
         scope: &InboxOwnerScope,
         payload_bytes: usize,
     ) -> Result<(), InboxError> {
+        let owner_args = params![scope.profile_id(), scope.owner_key()];
         loop {
-            let (owner_rows, owner_bytes): (i64, i64) = tx.query_row(
-                "SELECT COUNT(*), COALESCE(SUM(payload_bytes), 0)
-                 FROM cron_inbox WHERE profile_id = ?1 AND owner_key = ?2",
-                params![scope.profile_id(), scope.owner_key()],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )?;
+            let (owner_rows, owner_bytes) =
+                tx.query_row(SQL_OWNER_USAGE, owner_args, read_usage)?;
             let fits_rows = (owner_rows as usize) < limits.max_rows_per_owner;
             let fits_bytes = (owner_bytes as usize) + payload_bytes <= limits.max_bytes_per_owner;
             if fits_rows && fits_bytes {
                 return Ok(());
             }
-            tx.execute(
-                "DELETE FROM cron_inbox WHERE seq = (
-                    SELECT seq FROM cron_inbox
-                    WHERE profile_id = ?1 AND owner_key = ?2
-                    ORDER BY seq ASC LIMIT 1
-                 )",
-                params![scope.profile_id(), scope.owner_key()],
-            )?;
+            tx.execute(SQL_DELETE_OLDEST_OWNER, owner_args)?;
         }
     }
 
@@ -162,12 +197,8 @@ impl CronInboxStore {
         scope: &InboxOwnerScope,
         payload_bytes: usize,
     ) -> Result<(), InboxError> {
-        let (prof_rows, prof_bytes): (i64, i64) = tx.query_row(
-            "SELECT COUNT(*), COALESCE(SUM(payload_bytes), 0)
-             FROM cron_inbox WHERE profile_id = ?1",
-            params![scope.profile_id()],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
+        let args = params![scope.profile_id()];
+        let (prof_rows, prof_bytes) = tx.query_row(SQL_PROFILE_USAGE, args, read_usage)?;
         if (prof_rows as usize) + 1 > limits.max_rows_per_profile
             || (prof_bytes as usize) + payload_bytes > limits.max_bytes_per_profile
         {
@@ -184,16 +215,8 @@ impl CronInboxStore {
     ) -> Result<InboxItem, InboxError> {
         let (preview, output, payload_bytes) = self.prepare_payload(req)?;
         let limits = self.limits;
-        let tx = self
-            .conn
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        if let Some(existing) = load_by_dedupe_key(
-            &tx,
-            scope.profile_id(),
-            scope.owner_key(),
-            &req.job_id,
-            &req.run_id,
-        )? {
+        let tx = self.conn.transaction_with_behavior(Immediate)?;
+        if let Some(existing) = load_by_dedupe_key(&tx, scope, req)? {
             tx.commit()?;
             return Ok(existing);
         }
@@ -219,25 +242,16 @@ impl CronInboxStore {
         &self,
         scope: &InboxOwnerScope,
     ) -> Result<Vec<InboxItem>, InboxError> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, profile_id, owner_key, job_id, job_name, run_id, session_id,
-                    kind, preview, output, status, unread, delivered_at, read_at
-             FROM cron_inbox
-             WHERE profile_id = ?1 AND owner_key = ?2 AND status = 'pending'
-             ORDER BY seq ASC",
-        )?;
-        let rows = stmt.query_map(params![scope.profile_id(), scope.owner_key()], row_to_item)?;
+        let mut stmt = self.conn.prepare(SQL_PENDING_BY_OWNER)?;
+        let args = params![scope.profile_id(), scope.owner_key()];
+        let rows = stmt.query_map(args, row_to_item)?;
         collect_items(rows)
     }
 
     /// Count unread items strictly for `scope`.
     pub fn unread_count_for_owner(&self, scope: &InboxOwnerScope) -> Result<usize, InboxError> {
-        let count: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM cron_inbox
-             WHERE profile_id = ?1 AND owner_key = ?2 AND unread = 1",
-            params![scope.profile_id(), scope.owner_key()],
-            |r| r.get(0),
-        )?;
+        let args = params![scope.profile_id(), scope.owner_key()];
+        let count: i64 = self.conn.query_row(SQL_UNREAD_COUNT, args, |r| r.get(0))?;
         Ok(count as usize)
     }
 
@@ -249,14 +263,9 @@ impl CronInboxStore {
         item_id: &str,
     ) -> Result<bool, InboxError> {
         let now = Timestamp::now().to_string();
-        let tx = self
-            .conn
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let changed = tx.execute(
-            "UPDATE cron_inbox SET unread = 0, read_at = COALESCE(read_at, ?1)
-             WHERE id = ?2 AND profile_id = ?3 AND owner_key = ?4",
-            params![now, item_id, scope.profile_id(), scope.owner_key()],
-        )?;
+        let tx = self.conn.transaction_with_behavior(Immediate)?;
+        let args = params![now, item_id, scope.profile_id(), scope.owner_key()];
+        let changed = tx.execute(SQL_MARK_READ_ID, args)?;
         tx.commit()?;
         Ok(changed > 0)
     }
@@ -270,20 +279,10 @@ impl CronInboxStore {
         run_id: &str,
     ) -> Result<bool, InboxError> {
         let now = Timestamp::now().to_string();
-        let tx = self
-            .conn
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let changed = tx.execute(
-            "UPDATE cron_inbox SET unread = 0, read_at = COALESCE(read_at, ?1)
-             WHERE profile_id = ?2 AND owner_key = ?3 AND job_id = ?4 AND run_id = ?5",
-            params![
-                now,
-                scope.profile_id(),
-                scope.owner_key(),
-                job_id.trim(),
-                run_id.trim()
-            ],
-        )?;
+        let tx = self.conn.transaction_with_behavior(Immediate)?;
+        let (job, run) = (job_id.trim(), run_id.trim());
+        let args = params![now, scope.profile_id(), scope.owner_key(), job, run];
+        let changed = tx.execute(SQL_MARK_READ_RUN, args)?;
         tx.commit()?;
         Ok(changed > 0)
     }
@@ -332,15 +331,9 @@ impl CronInboxStore {
         scope: &InboxOwnerScope,
         cursor_id: &str,
     ) -> Result<Option<i64>, InboxError> {
-        Ok(self
-            .conn
-            .query_row(
-                "SELECT seq FROM cron_inbox
-                 WHERE profile_id = ?1 AND owner_key = ?2 AND id = ?3",
-                params![scope.profile_id(), scope.owner_key(), cursor_id],
-                |r| r.get(0),
-            )
-            .optional()?)
+        let args = params![scope.profile_id(), scope.owner_key(), cursor_id];
+        let seq = self.conn.query_row(SQL_CURSOR_SEQ, args, |r| r.get(0));
+        Ok(seq.optional()?)
     }
 
     fn query_page_rows(
@@ -349,24 +342,20 @@ impl CronInboxStore {
         before_seq: Option<i64>,
         fetch_limit: i64,
     ) -> Result<Vec<InboxItem>, InboxError> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, profile_id, owner_key, job_id, job_name, run_id, session_id,
-                    kind, preview, output, status, unread, delivered_at, read_at
-             FROM cron_inbox
-             WHERE profile_id = ?1 AND owner_key = ?2 AND (?3 IS NULL OR seq < ?3)
-             ORDER BY seq DESC LIMIT ?4",
-        )?;
-        let rows = stmt.query_map(
-            params![
-                scope.profile_id(),
-                scope.owner_key(),
-                before_seq,
-                fetch_limit
-            ],
-            row_to_item,
-        )?;
+        let mut stmt = self.conn.prepare(SQL_PAGE_ROWS)?;
+        let args = params![
+            scope.profile_id(),
+            scope.owner_key(),
+            before_seq,
+            fetch_limit
+        ];
+        let rows = stmt.query_map(args, row_to_item)?;
         collect_items(rows)
     }
+}
+
+fn read_usage(row: &rusqlite::Row<'_>) -> rusqlite::Result<(i64, i64)> {
+    Ok((row.get(0)?, row.get(1)?))
 }
 
 fn build_inbox_item(
@@ -399,27 +388,22 @@ fn insert_row(
     item: &InboxItem,
     payload_bytes: usize,
 ) -> Result<(), InboxError> {
-    tx.execute(
-        "INSERT INTO cron_inbox (
-            id, profile_id, owner_key, job_id, job_name, run_id, session_id,
-            kind, preview, output, payload_bytes, status, unread, delivered_at, read_at
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 1, ?13, NULL)",
-        params![
-            item.id,
-            item.profile_id,
-            item.owner_key,
-            item.job_id,
-            item.job_name,
-            item.run_id,
-            item.session_id,
-            item.kind.as_str(),
-            item.preview,
-            item.output,
-            payload_bytes as i64,
-            item.status.as_str(),
-            item.delivered_at,
-        ],
-    )?;
+    let args = params![
+        item.id,
+        item.profile_id,
+        item.owner_key,
+        item.job_id,
+        item.job_name,
+        item.run_id,
+        item.session_id,
+        item.kind.as_str(),
+        item.preview,
+        item.output,
+        payload_bytes as i64,
+        item.status.as_str(),
+        item.delivered_at,
+    ];
+    tx.execute(SQL_INSERT_ROW, args)?;
     Ok(())
 }
 
@@ -436,21 +420,17 @@ where
 
 fn load_by_dedupe_key(
     conn: &Connection,
-    profile_id: &str,
-    owner_key: &str,
-    job_id: &str,
-    run_id: &str,
+    scope: &InboxOwnerScope,
+    req: &InboxDeliveryRequest,
 ) -> Result<Option<InboxItem>, InboxError> {
-    conn.query_row(
-        "SELECT id, profile_id, owner_key, job_id, job_name, run_id, session_id,
-                kind, preview, output, status, unread, delivered_at, read_at
-         FROM cron_inbox
-         WHERE profile_id = ?1 AND owner_key = ?2 AND job_id = ?3 AND run_id = ?4",
-        params![profile_id, owner_key, job_id, run_id],
-        row_to_item,
-    )
-    .optional()?
-    .transpose()
+    let args = params![
+        scope.profile_id(),
+        scope.owner_key(),
+        req.job_id,
+        req.run_id
+    ];
+    let row = conn.query_row(SQL_BY_DEDUPE_KEY, args, row_to_item);
+    row.optional()?.transpose()
 }
 
 fn row_to_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<InboxItem, InboxError>> {
