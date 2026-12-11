@@ -39,9 +39,6 @@ fn autocomplete_contextual_with_runtime(
         .last()
         .is_some_and(char::is_whitespace);
     let tokens: Vec<&str> = trimmed_start.split_whitespace().collect();
-    if tokens.is_empty() {
-        return Vec::new();
-    }
 
     // First token only: preserve current fuzzy top-level behavior.
     if tokens.len() == 1 && !trailing_space {
@@ -350,7 +347,14 @@ fn command_subcommand_overrides(cmd: &str) -> &'static [&'static str] {
         ],
         "/simulate" => &["status"],
         "/timetravel" => &["list", "latest", "goto", "undo", "branch"],
-        "/journey" => &["status", "graph", "ledger", "tail", "walkthrough", "timetravel"],
+        "/journey" => &[
+            "status",
+            "graph",
+            "ledger",
+            "tail",
+            "walkthrough",
+            "timetravel",
+        ],
         "/autocompact" => &["status", "now", "governance"],
         "/qos" => &["status", "health", "autotune"],
         "/claims" => &["status", "on", "off"],
