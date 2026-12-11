@@ -239,11 +239,27 @@ fn run_isolated(test: &str) -> bool {
         .env("HERMES_COVERAGE_GEN_ISOLATED", "1")
         .output()
         .expect("run the isolated test");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
-        "isolated test {name} failed:\n{}\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
+        out.status.success() && stdout.contains("1 passed"),
+        "isolated test {name} failed:\n{stdout}\n{stderr}"
     );
     true
+}
+
+#[test]
+fn hermes_home_guard_restores_previous_value() {
+    if run_isolated("hermes_home_guard_restores_previous_value") {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let _outer = HermesHomeGuard::set(dir.path());
+    {
+        let _inner = HermesHomeGuard::set(&dir.path().join("inner"));
+    }
+    assert_eq!(
+        std::env::var_os("HERMES_HOME"),
+        Some(dir.path().as_os_str().to_os_string())
+    );
 }

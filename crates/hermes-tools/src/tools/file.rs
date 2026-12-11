@@ -265,7 +265,7 @@ fn format_listing_row(meta: &std::fs::Metadata, mut name: String, path: &Path) -
 type ListingRank = (bool, String, std::ffi::OsString);
 
 fn collect_listing_entries(
-    entries: std::fs::ReadDir,
+    entries: impl Iterator<Item = std::io::Result<std::fs::DirEntry>>,
     canonical_dir: &Path,
     guard: &CredentialGuard,
     safety: &hermes_config::file_safety::ReadSafetyGuard,
@@ -1269,9 +1269,9 @@ mod tests {
     use super::*;
     use hermes_core::{AgentError, CommandOutput};
 
-    /// Counts its writes.
+    /// Counts its writes; optional fixed read payload for oversized-read tests.
     #[derive(Default)]
-    struct MockBackend(std::sync::atomic::AtomicUsize);
+    struct MockBackend(std::sync::atomic::AtomicUsize, Option<String>);
     #[async_trait]
     impl TerminalBackend for MockBackend {
         async fn execute_command(
@@ -1294,7 +1294,10 @@ mod tests {
             _offset: Option<u64>,
             _limit: Option<u64>,
         ) -> Result<String, AgentError> {
-            Ok(format!("contents of {}", path))
+            Ok(self
+                .1
+                .clone()
+                .unwrap_or_else(|| format!("contents of {}", path)))
         }
         async fn write_file(&self, _path: &str, _content: &str) -> Result<(), AgentError> {
             self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -1456,36 +1459,10 @@ mod tests {
 
     #[tokio::test]
     async fn read_file_handler_rejects_oversized_unbounded_reads() {
-        struct BigBackend;
-        #[async_trait]
-        impl TerminalBackend for BigBackend {
-            async fn execute_command(
-                &self,
-                _cmd: &str,
-                _timeout: Option<u64>,
-                _workdir: Option<&str>,
-                _bg: bool,
-                _pty: bool,
-            ) -> Result<CommandOutput, AgentError> {
-                unreachable!()
-            }
-            async fn read_file(
-                &self,
-                _path: &str,
-                _offset: Option<u64>,
-                _limit: Option<u64>,
-            ) -> Result<String, AgentError> {
-                Ok("x".repeat(DEFAULT_MAX_READ_CHARS + 1))
-            }
-            async fn write_file(&self, _path: &str, _content: &str) -> Result<(), AgentError> {
-                unreachable!()
-            }
-            async fn file_exists(&self, _path: &str) -> Result<bool, AgentError> {
-                Ok(true)
-            }
-        }
-
-        let handler = ReadFileHandler::new(Arc::new(BigBackend));
+        let handler = ReadFileHandler::new(Arc::new(MockBackend(
+            Default::default(),
+            Some("x".repeat(DEFAULT_MAX_READ_CHARS + 1)),
+        )));
         let err = handler
             .execute(json!({"path": "/tmp/huge.txt"}))
             .await
@@ -1562,7 +1539,11 @@ mod tests {
             _bg: bool,
             _pty: bool,
         ) -> Result<CommandOutput, AgentError> {
-            unreachable!("file tools run no commands")
+            Ok(CommandOutput {
+                exit_code: 0,
+                stdout: String::new(),
+                stderr: String::new(),
+            })
         }
         async fn read_file(
             &self,
@@ -1911,9 +1892,7 @@ mod tests {
                     })
                 },
             )
-            .unwrap_or_else(|e| {
-                panic!("patch did not find the file write_file wrote for {path}: {e}")
-            });
+            .expect("patch should find the file write_file wrote");
 
             assert_eq!(
                 std::fs::read_to_string(file).unwrap(),
@@ -2259,6 +2238,135 @@ mod tests {
             Arc::ptr_eq(&through_alias, &after),
             "creating the file changed its lock"
         );
+    }
+
+    struct MockSearchBackend;
+    #[async_trait]
+    impl SearchBackend for MockSearchBackend {
+        async fn search_content(
+            &self,
+            pattern: &str,
+            path: &str,
+            file_glob: Option<&str>,
+            _max_results: Option<usize>,
+            _offset: Option<usize>,
+            output_mode: Option<&str>,
+            context: Option<usize>,
+        ) -> Result<String, ToolError> {
+            Ok(format!(
+                "content:{pattern}:{path}:{file_glob:?}:{output_mode:?}:{context:?}"
+            ))
+        }
+        async fn search_files(
+            &self,
+            pattern: &str,
+            path: &str,
+            _max_results: Option<usize>,
+            _offset: Option<usize>,
+        ) -> Result<String, ToolError> {
+            Ok(format!("files:{pattern}:{path}"))
+        }
+    }
+
+    #[tokio::test]
+    async fn file_tool_param_validation_helpers_and_search_handler_edges() {
+        assert_eq!(parse_int_param(Some(&json!(u64::MAX)), 7), i64::MAX);
+        assert_eq!(parse_int_param(Some(&json!("42")), 7), 42);
+        assert_eq!(parse_int_param(Some(&json!(true)), 7), 7);
+
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("gateway.json"), "{}").unwrap();
+        let _cfg = load_tool_output_config_without_env_side_effects(tmp.path());
+
+        let mut budget = hermes_config::file_safety::ReadChainBudget::new(
+            DIR_LISTING_MAX_HOPS,
+            DIR_LISTING_MAX_PROBES,
+        );
+        let (heap, total, dirs) = collect_listing_entries(
+            std::iter::once(Err(std::io::Error::other("simulated"))),
+            tmp.path(),
+            &CredentialGuard::new(),
+            &hermes_config::file_safety::ReadSafetyGuard::new(),
+            10,
+            &mut budget,
+        )
+        .unwrap();
+        assert!(heap.is_empty() && total == 0 && dirs == 0);
+
+        let mock = MockBackend::default();
+        assert_eq!(
+            mock.execute_command("true", None, None, false, false)
+                .await
+                .unwrap()
+                .exit_code,
+            0
+        );
+        assert!(mock.file_exists("x").await.unwrap());
+
+        let disk = DiskBackend;
+        assert_eq!(
+            disk.execute_command("true", None, None, false, false)
+                .await
+                .unwrap()
+                .exit_code,
+            0
+        );
+        assert!(!disk
+            .file_exists(tmp.path().join("missing").to_str().unwrap())
+            .await
+            .unwrap());
+        assert!(disk
+            .write_file(tmp.path().join("no-such-dir/f.txt").to_str().unwrap(), "x")
+            .await
+            .is_err());
+
+        let writer = WriteFileHandler::new(Arc::new(MockBackend::default()));
+        assert!(writer.execute(json!({"content": "a"})).await.is_err());
+        assert!(writer.execute(json!({"path": "a"})).await.is_err());
+
+        let patch = PatchHandler::new(Arc::new(CountingPatch::default()));
+        assert!(patch.execute(json!({"old_string": "a"})).await.is_err());
+        assert!(patch.execute(json!({"path": "a"})).await.is_err());
+
+        let search = SearchFilesHandler::new(Arc::new(MockSearchBackend));
+        assert!(search.execute(json!({})).await.is_err());
+        let out = search
+            .execute(json!({
+                "pattern": "foo",
+                "path": "src",
+                "target": "content",
+                "file_glob": "*.rs",
+                "output_mode": "count",
+                "context": 2,
+            }))
+            .await
+            .unwrap();
+        assert!(out.contains("content:foo:src"));
+        assert!(search
+            .execute(json!({"pattern": "*.rs", "target": "files"}))
+            .await
+            .unwrap()
+            .contains("files:*.rs"));
+        assert!(search
+            .execute(json!({"pattern": "x", "target": "bogus"}))
+            .await
+            .is_err());
+    }
+
+    #[test]
+    fn patch_replace_all_and_unresolved_tilde_fallback() {
+        let patch = PatchHandler::new(Arc::new(CountingPatch::default()));
+        let res = crate::test_env::with_env(&[("HOME", None), ("USERPROFILE", None)], || {
+            tokio::runtime::Runtime::new()
+                .unwrap()
+                .block_on(patch.execute(json!({
+                    "path": "~/notes.txt",
+                    "old_string": "a",
+                    "new_string": "b",
+                    "replace_all": true,
+                })))
+        });
+        assert!(res.is_ok());
     }
 }
 

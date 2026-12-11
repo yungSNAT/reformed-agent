@@ -12,13 +12,14 @@ impl std::io::Read for FailingReader {
 fn read_chat_query_maps_stdin_read_failure_to_io_error() {
     let err = read_chat_query(Some("-".to_string()), FailingReader)
         .expect_err("a failing reader must produce an error");
-    match err {
-        hermes_core::AgentError::Io(msg) => {
-            assert!(msg.contains("Failed to read the query from standard input"));
-            assert!(msg.contains("boom"));
-        }
-        other => panic!("unexpected error variant: {other:?}"),
-    }
+    assert!(
+        matches!(
+            &err,
+            hermes_core::AgentError::Io(msg)
+                if msg.contains("Failed to read the query from standard input") && msg.contains("boom")
+        ),
+        "unexpected error variant: {err:?}"
+    );
 }
 
 #[test]
@@ -152,16 +153,14 @@ fn env_path_or_default_uses_default_when_unset() {
 
 #[test]
 fn env_path_or_default_uses_env_value_when_set() {
-    if let Ok(value) = std::env::var("PATH") {
-        let trimmed = value.trim().to_string();
-        let default = std::path::PathBuf::from("/nonexistent-default");
-        let got = env_path_or_default("PATH", default.clone());
-        if trimmed.is_empty() {
-            assert_eq!(got, default);
-        } else {
-            assert_eq!(got, std::path::PathBuf::from(trimmed));
-        }
-    }
+    let value = std::env::var("PATH").expect("PATH must be set");
+    let trimmed = value.trim();
+    assert!(!trimmed.is_empty());
+    let default = std::path::PathBuf::from("/nonexistent-default");
+    assert_eq!(
+        env_path_or_default("PATH", default),
+        std::path::PathBuf::from(trimmed)
+    );
 }
 
 #[test]
@@ -384,4 +383,29 @@ async fn skills_snapshot_round_trips_a_local_tree_and_reports_archive_errors() {
         .unwrap_err();
     assert!(invalid.to_string().contains("Failed to extract archive"));
     assert_eq!(std::fs::read(nested.join("SKILL.md")).unwrap(), content);
+
+    std::fs::remove_dir_all(&skills).unwrap();
+    std::fs::write(&skills, "not a directory").unwrap();
+    let export_err = snapshot(Some("export"), Some(archive_path))
+        .await
+        .unwrap_err();
+    assert!(export_err.to_string().contains("Failed to archive"));
+    let import_err = snapshot(Some("import"), Some(archive_path))
+        .await
+        .unwrap_err();
+    assert!(import_err
+        .to_string()
+        .contains("Failed to create skills dir"));
+
+    let missing_tap = handle_cli_skills(
+        Some("tap".into()),
+        Some("remove".into()),
+        None,
+        false,
+        false,
+        false,
+    )
+    .await
+    .unwrap_err();
+    assert!(missing_tap.to_string().contains("Missing tap URL"));
 }

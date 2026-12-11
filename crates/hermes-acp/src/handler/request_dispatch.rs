@@ -551,7 +551,7 @@ impl AcpHandler for HermesAcpHandler {
                 ) {
                     Some(state) => {
                         self.emit_session_info_update(session_id);
-                        let title = state.title.clone().unwrap_or_else(|| title.to_string());
+                        let title = state.title.as_deref().unwrap_or(title);
                         AcpResponse::success(
                             request.id,
                             json!({
