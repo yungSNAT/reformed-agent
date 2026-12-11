@@ -205,9 +205,9 @@ async fn git_reference_outside_repository_warns() {
     let w = &result.warnings[0];
     assert!(w.starts_with("@staged: "), "{w}");
     assert!(
-        w.contains("git diff failed")
-            || w.contains("could not be run safely")
-            || w.contains("timed out"),
+        ["git diff failed", "could not be run safely", "timed out"]
+            .iter()
+            .any(|needle| w.contains(needle)),
         "{w}"
     );
     assert!(!result.message.contains("Attached Context"));

@@ -605,5 +605,6 @@ esac
             first_executable([empty.path().join("absent"), dummy.clone()]),
             Some(dummy)
         );
+        assert!(!common_executable_locations("docker").is_empty());
     }
 }

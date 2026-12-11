@@ -71,10 +71,7 @@ pub fn resolve_symlink_target(path: &Path) -> PathBuf {
             return current;
         };
         // A relative target is resolved against the link's folder.
-        current = match current.parent() {
-            Some(parent) => parent.join(target),
-            None => target,
-        };
+        current = current.parent().unwrap_or(Path::new("")).join(target);
     }
     path.to_path_buf()
 }
@@ -2393,43 +2390,29 @@ pub fn load_prefill_messages_file(path: &Path) -> Vec<hermes_core::Message> {
         tracing::warn!("Prefill messages file not found: {}", path.display());
         return Vec::new();
     }
+    let p = path.display();
     let contents = match std::fs::read_to_string(path) {
         Ok(contents) => contents,
         Err(err) => {
-            tracing::warn!(
-                "Failed to load prefill messages from {}: {}",
-                path.display(),
-                err
-            );
+            tracing::warn!("Failed to load prefill messages from {p}: {err}");
             return Vec::new();
         }
     };
     let value = match serde_json::from_str::<serde_json::Value>(&contents) {
         Ok(value) => value,
         Err(err) => {
-            tracing::warn!(
-                "Failed to parse prefill messages from {}: {}",
-                path.display(),
-                err
-            );
+            tracing::warn!("Failed to parse prefill messages from {p}: {err}");
             return Vec::new();
         }
     };
     if !value.is_array() {
-        tracing::warn!(
-            "Prefill messages file must contain a JSON array: {}",
-            path.display()
-        );
+        tracing::warn!("Prefill messages file must contain a JSON array: {p}");
         return Vec::new();
     }
     match serde_json::from_value::<Vec<hermes_core::Message>>(value) {
         Ok(messages) => messages,
         Err(err) => {
-            tracing::warn!(
-                "Failed to parse prefill messages from {}: {}",
-                path.display(),
-                err
-            );
+            tracing::warn!("Failed to parse prefill messages from {p}: {err}");
             Vec::new()
         }
     }

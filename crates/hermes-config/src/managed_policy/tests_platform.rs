@@ -482,12 +482,11 @@ fn system_fs_unix_openat_and_schema_expecting_paths() {
             SystemPolicyFs.verify_and_read(Path::new(TRUSTED_ETC), MAX_POLICY_BYTES),
             Err(ManagedPolicyError::UnsafeFileType(_))
         ));
-        if std::fs::symlink_metadata("/etc/mtab").is_ok_and(|m| m.file_type().is_symlink()) {
-            assert!(matches!(
-                SystemPolicyFs.verify_and_read(Path::new("/etc/mtab"), MAX_POLICY_BYTES),
-                Err(ManagedPolicyError::UnsafeFileType(_))
-            ));
-        }
+        #[cfg(target_os = "linux")]
+        assert!(matches!(
+            SystemPolicyFs.verify_and_read(Path::new("/etc/mtab"), MAX_POLICY_BYTES),
+            Err(ManagedPolicyError::UnsafeFileType(_))
+        ));
     }
     assert!(
         <super::schema::NoDupJson as serde::Deserialize>::deserialize(

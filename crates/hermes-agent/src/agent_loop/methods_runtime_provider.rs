@@ -1067,10 +1067,8 @@ impl AgentLoop {
                         .filter(|v| !v.is_empty())
                         .unwrap_or_else(|| vec!["--acp".to_string(), "--stdio".to_string()]);
                 }
-                if let Some(cmd) = command.as_deref() {
-                    if let Ok(resolved) = which::which(cmd) {
-                        command = Some(resolved.to_string_lossy().to_string());
-                    }
+                if let Some(resolved) = command.as_deref().and_then(|cmd| which::which(cmd).ok()) {
+                    command = Some(resolved.to_string_lossy().to_string());
                 }
             }
         }

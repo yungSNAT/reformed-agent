@@ -132,9 +132,7 @@ fn persisted_file_path(tool_use_id: &str) -> PathBuf {
 }
 
 fn write_to_local_storage(content: &str, path: &Path) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
+    path.parent().map(fs::create_dir_all).transpose()?;
     fs::write(path, content)
 }
 

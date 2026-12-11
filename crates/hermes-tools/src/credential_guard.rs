@@ -3111,6 +3111,12 @@ mod tests {
         let _ = protected;
 
         assert_eq!(decode_mountinfo_path(r"\777"), PathBuf::from(r"\777"));
+        assert_eq!(decode_mountinfo_path(r"\xyz"), PathBuf::from(r"\xyz"));
+        assert_eq!(fold_dots(Path::new("./a/./b")), PathBuf::from("a/b"));
+        assert!(is_protected_file_with_extra(
+            Path::new("custom.cfg"),
+            &["custom.cfg".to_string()]
+        ));
         assert!(parse_linux_mounts("").is_none());
         #[cfg(target_os = "linux")]
         {
