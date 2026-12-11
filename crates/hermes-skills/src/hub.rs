@@ -1133,43 +1133,33 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
             let (mut stream, _) = listener.accept().await.unwrap();
-            let mut req_buf = Vec::new();
-            let mut chunk = [0u8; 1024];
-            let mut header_end = None;
+            let mut reader = BufReader::new(&mut stream);
+            let mut req = String::new();
             let mut content_len = 0usize;
             loop {
-                let n = stream.read(&mut chunk).await.unwrap();
-                if n == 0 {
+                let mut line = String::new();
+                let n = reader.read_line(&mut line).await.unwrap();
+                assert!(n > 0, "unexpected EOF reading hub headers");
+                let parsed_len = line
+                    .split_once(':')
+                    .filter(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+                    .and_then(|(_, v)| v.trim().parse::<usize>().ok());
+                if let Some(len) = parsed_len {
+                    content_len = len;
+                }
+                req.push_str(&line);
+                if line == "\r\n" {
                     break;
                 }
-                req_buf.extend_from_slice(&chunk[..n]);
-                if header_end.is_none() {
-                    if let Some(pos) = req_buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                        let end = pos + 4;
-                        header_end = Some(end);
-                        let headers = String::from_utf8_lossy(&req_buf[..end]);
-                        for line in headers.lines() {
-                            if let Some(v) = line
-                                .split_once(':')
-                                .filter(|(k, _)| k.eq_ignore_ascii_case("content-length"))
-                                .and_then(|(_, v)| v.trim().parse::<usize>().ok())
-                            {
-                                content_len = v;
-                            }
-                        }
-                    }
-                }
-                if let Some(end) = header_end {
-                    if req_buf.len() >= end + content_len {
-                        break;
-                    }
-                }
             }
+            let mut body = vec![0u8; content_len];
+            reader.read_exact(&mut body).await.unwrap();
+            req.push_str(&String::from_utf8_lossy(&body));
             let resp = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 8\r\n\r\nnot-json";
-            stream.write_all(resp).await.unwrap();
-            String::from_utf8_lossy(&req_buf).into_owned()
+            reader.into_inner().write_all(resp).await.unwrap();
+            req
         });
         let bad_json_client = SkillsHubClient::with_base_url(format!("http://{addr}"), "");
         let (search_res, req_res) =

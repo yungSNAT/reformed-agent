@@ -357,24 +357,27 @@ async fn failed_image_download_propagates_the_text_fallback_error() {
 
 #[tokio::test]
 async fn send_image_url_downloads_via_proxy_and_resolves_extension() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::AsyncWriteExt;
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
+        use tokio::io::{AsyncBufReadExt, BufReader};
         let (mut sock, _) = listener.accept().await.unwrap();
-        let mut req_buf = Vec::new();
-        let mut chunk = [0u8; 1024];
-        while !req_buf.windows(4).any(|w| w == b"\r\n\r\n") {
-            let n = sock.read(&mut chunk).await.unwrap();
-            if n == 0 {
+        let mut reader = BufReader::new(&mut sock);
+        let mut req = String::new();
+        loop {
+            let mut line = String::new();
+            let n = reader.read_line(&mut line).await.unwrap();
+            assert!(n > 0, "unexpected EOF reading proxy headers");
+            req.push_str(&line);
+            if line == "\r\n" {
                 break;
             }
-            req_buf.extend_from_slice(&chunk[..n]);
         }
         let raw = "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: 4\r\nConnection: close\r\n\r\nJPEG";
-        let _ = sock.write_all(raw.as_bytes()).await;
-        String::from_utf8_lossy(&req_buf).into_owned()
+        let _ = reader.into_inner().write_all(raw.as_bytes()).await;
+        req
     });
     let adapter = MattermostAdapter::new(MattermostConfig {
         server_url: INVALID_URL.to_owned(),

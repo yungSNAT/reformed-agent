@@ -103,10 +103,11 @@ fn unix_copy_non_file_and_prune_delete_failure() {
     let pruned = remove_pristine_bundled_skills(&cfg, false);
     fs::set_permissions(&skills, fs::Permissions::from_mode(0o755)).unwrap();
     let pruned = pruned.unwrap();
-    if write_blocked {
-        assert_eq!(pruned.skipped.len(), 1);
-        assert!(pruned.skipped[0].reason.contains("delete failed"));
-    }
+    assert!(
+        !write_blocked
+            || (pruned.skipped.len() == 1 && pruned.skipped[0].reason.contains("delete failed")),
+        "{pruned:?}"
+    );
 }
 
 #[cfg(target_os = "linux")]

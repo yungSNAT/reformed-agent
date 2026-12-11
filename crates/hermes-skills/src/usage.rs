@@ -904,9 +904,7 @@ mod tests {
         let _ = fs::remove_file(&probe);
         let err = acquire_usage_lock_with_timeout(dir.path(), Duration::from_millis(5));
         fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
-        if write_blocked {
-            assert!(err.is_err());
-        }
+        assert!(!write_blocked || err.is_err());
     }
 
     #[cfg(target_os = "linux")]

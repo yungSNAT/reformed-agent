@@ -525,7 +525,7 @@ async fn handler_post_bad_requests_return_400() {
 
 #[tokio::test]
 async fn expired_token_none_inbound_tx_and_proxied_image_download() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::AsyncWriteExt;
 
     let app = make_app("a", "ww_test", 1);
     let apps = vec![app.clone()];
@@ -552,19 +552,22 @@ async fn expired_token_none_inbound_tx_and_proxied_image_download() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
+        use tokio::io::{AsyncBufReadExt, BufReader};
         let (mut sock, _) = listener.accept().await.unwrap();
-        let mut req_buf = Vec::new();
-        let mut chunk = [0u8; 1024];
-        while !req_buf.windows(4).any(|w| w == b"\r\n\r\n") {
-            let n = sock.read(&mut chunk).await.unwrap();
-            if n == 0 {
+        let mut reader = BufReader::new(&mut sock);
+        let mut req = String::new();
+        loop {
+            let mut line = String::new();
+            let n = reader.read_line(&mut line).await.unwrap();
+            assert!(n > 0, "unexpected EOF reading proxy headers");
+            req.push_str(&line);
+            if line == "\r\n" {
                 break;
             }
-            req_buf.extend_from_slice(&chunk[..n]);
         }
         let raw = "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 4\r\nConnection: close\r\n\r\nPNG!";
-        let _ = sock.write_all(raw.as_bytes()).await;
-        String::from_utf8_lossy(&req_buf).into_owned()
+        let _ = reader.into_inner().write_all(raw.as_bytes()).await;
+        req
     });
     let mut cfg = make_config("127.0.0.1", 0, vec![app]);
     cfg.proxy = AdapterProxyConfig {
