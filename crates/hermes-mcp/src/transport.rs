@@ -25,6 +25,10 @@ use tracing::{error, info, trace};
 
 use hermes_core::subprocess::CommandNoWindowExt;
 
+use crate::http_security::{
+    authority_has_userinfo, build_same_origin_client, read_bounded_body, read_bounded_error_text,
+    same_origin_redirects, validate_configured_http_url, BodyReadError, ERROR_BODY_MAX_BYTES,
+};
 use crate::McpError;
 
 mod modern_http;
@@ -1027,7 +1031,13 @@ pub struct HttpTransport {
     /// Optional bearer token for authentication.
     auth_token: Option<String>,
     /// HTTP client.
-    client: reqwest::Client,
+    pub(crate) client: reqwest::Client,
+    /// Connect/probe timeout for reachability checks.
+    pub(crate) connect_timeout: Duration,
+    /// Total RPC request/response timeout.
+    pub(crate) call_timeout: Duration,
+    /// Optional explicit max response size override (defaults to env setting).
+    pub(crate) max_message_bytes: Option<usize>,
     /// Whether the transport has been started.
     started: bool,
     /// Pending response from the server.
@@ -1039,10 +1049,14 @@ pub struct HttpTransport {
 impl HttpTransport {
     /// Create a new HTTP transport for the given URL.
     pub fn new(url: &str, auth_token: Option<String>) -> Self {
+        let connect_timeout = mcp_sse_connect_timeout();
         Self {
             url: url.to_string(),
             auth_token,
-            client: reqwest::Client::new(),
+            client: build_same_origin_client(connect_timeout),
+            connect_timeout,
+            call_timeout: crate::client::mcp_call_timeout_duration(),
+            max_message_bytes: None,
             started: false,
             pending_response: None,
             protocol_version: None,
@@ -1070,6 +1084,82 @@ impl HttpTransport {
         }
         builder
     }
+
+    async fn probe_url(&self, url: &str) -> Result<reqwest::Response, reqwest::Error> {
+        self.client
+            .get(url)
+            .timeout(self.connect_timeout)
+            .send()
+            .await
+    }
+}
+
+fn check_probe_response(resp: reqwest::Response) -> Result<(), McpError> {
+    if resp.status().is_redirection() {
+        return Err(McpError::ConnectionError(format!(
+            "MCP HTTP probe rejected redirect ({})",
+            resp.status()
+        )));
+    }
+    Ok(())
+}
+
+async fn read_non_success_body(
+    response: &mut reqwest::Response,
+    max_bytes: usize,
+    deadline: tokio::time::Instant,
+) -> String {
+    if response.status().is_redirection() {
+        return "redirect blocked".to_string();
+    }
+    read_bounded_error_text(response, max_bytes, deadline).await
+}
+
+fn map_bounded_rpc_body(result: Result<Vec<u8>, BodyReadError>) -> Result<Vec<u8>, McpError> {
+    result.map_err(|err| match err {
+        BodyReadError::TooLarge { attempted, limit } => {
+            enforce_message_size(attempted, limit).unwrap_err()
+        }
+        BodyReadError::Timeout => McpError::ConnectionError("HTTP response timed out".to_string()),
+        BodyReadError::Transport(e) => {
+            McpError::ConnectionError(format!("Failed to read response: {e}"))
+        }
+    })
+}
+
+async fn read_http_sse_post_body(
+    response: &mut reqwest::Response,
+    is_sse: bool,
+    max_message_bytes: usize,
+    deadline: tokio::time::Instant,
+) -> Result<Vec<u8>, McpError> {
+    if !is_sse {
+        return map_bounded_rpc_body(
+            read_bounded_body(response, max_message_bytes, deadline).await,
+        );
+    }
+    let mut bytes = Vec::new();
+    let mut finder = SseResponseFinder::default();
+    while let Some(chunk) = tokio::time::timeout_at(deadline, response.chunk())
+        .await
+        .map_err(|_| McpError::ConnectionError("HTTP response timed out".to_string()))?
+        .map_err(|e| McpError::ConnectionError(format!("Failed to read response: {}", e)))?
+    {
+        let remaining = max_message_bytes.saturating_sub(bytes.len());
+        bytes.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+        if let Some(end) = finder.find(&bytes)? {
+            bytes.truncate(end);
+            enforce_message_size(bytes.len(), max_message_bytes)?;
+            return Ok(bytes);
+        }
+        enforce_message_size(
+            bytes
+                .len()
+                .saturating_add(chunk.len().saturating_sub(remaining)),
+            max_message_bytes,
+        )?;
+    }
+    Ok(bytes)
 }
 
 #[async_trait]
@@ -1079,64 +1169,66 @@ impl McpTransport for HttpTransport {
     }
 
     async fn start(&mut self) -> Result<(), McpError> {
-        // For HTTP transport, "starting" means verifying the server is reachable
         if self.started {
             return Err(McpError::ConnectionError(
                 "Transport already started".to_string(),
             ));
         }
+        validate_configured_http_url(&self.url, "MCP HTTP endpoint")?;
+        let health_url = self.endpoint_url("/health");
+        validate_configured_http_url(&health_url, "MCP HTTP health endpoint")?;
 
-        // Verify the server is reachable
-        let url = self.endpoint_url("/health");
-        match self.client.get(&url).send().await {
-            Ok(_) => {
+        match self.probe_url(&health_url).await {
+            Ok(resp) => {
+                check_probe_response(resp)?;
                 info!("MCP HTTP transport connected to: {}", self.url);
                 self.started = true;
                 Ok(())
             }
             Err(_) => {
-                // Health endpoint may not exist; try the base URL
-                let base_url = &self.url;
-                match self.client.get(base_url).send().await {
-                    Ok(_) => {
-                        info!("MCP HTTP transport connected to: {}", self.url);
-                        self.started = true;
-                        Ok(())
-                    }
-                    Err(e) => Err(McpError::ConnectionError(format!(
+                let resp = self.probe_url(&self.url).await.map_err(|e| {
+                    McpError::ConnectionError(format!(
                         "Failed to connect to MCP server at {}: {}",
                         self.url, e
-                    ))),
-                }
+                    ))
+                })?;
+                check_probe_response(resp)?;
+                info!("MCP HTTP transport connected to: {}", self.url);
+                self.started = true;
+                Ok(())
             }
         }
     }
 
     async fn send(&mut self, message: Value) -> Result<(), McpError> {
+        validate_configured_http_url(&self.url, "MCP HTTP endpoint")?;
         let url = self.endpoint_url("/message");
+        validate_configured_http_url(&url, "MCP HTTP message endpoint")?;
+
+        let deadline = tokio::time::Instant::now() + self.call_timeout;
+        let max_message_bytes = self
+            .max_message_bytes
+            .unwrap_or_else(max_message_bytes_from_env);
         let builder = self.build_request(reqwest::Method::POST, &url);
-        let response = builder
-            .json(&message)
-            .send()
+        let mut response = tokio::time::timeout_at(deadline, builder.json(&message).send())
             .await
+            .map_err(|_| McpError::ConnectionError("HTTP send timed out".to_string()))?
             .map_err(|e| McpError::ConnectionError(format!("HTTP send failed: {}", e)))?;
 
         let status = response.status();
         if !status.is_success() {
-            let body = response
-                .text()
-                .await
-                .unwrap_or_else(|_| "unknown error".to_string());
+            let body = read_non_success_body(
+                &mut response,
+                max_message_bytes.min(ERROR_BODY_MAX_BYTES),
+                deadline,
+            )
+            .await;
             return Err(classify_http_status_error(status, &body));
         }
 
-        // Store the response for receive()
-        let body = response
-            .bytes()
-            .await
-            .map_err(|e| McpError::ConnectionError(format!("Failed to read response: {}", e)))?;
-        let max_message_bytes = max_message_bytes_from_env();
-        enforce_message_size(body.len(), max_message_bytes)?;
+        let body = map_bounded_rpc_body(
+            read_bounded_body(&mut response, max_message_bytes, deadline).await,
+        )?;
         let value: Value = serde_json::from_slice(&body).map_err(|e| McpError::Protocol {
             code: -32700,
             message: format!("Invalid JSON response: {}", e),
@@ -1315,7 +1407,9 @@ impl HttpSseTransport {
     }
 
     async fn post(&self, message: &Value) -> Result<reqwest::Response, McpError> {
-        self.build_request(reqwest::Method::POST, &self.post_url())
+        let post_url = self.post_url();
+        validate_configured_http_url(&post_url, "MCP HTTP endpoint")?;
+        self.build_request(reqwest::Method::POST, &post_url)
             .json(message)
             .send()
             .await
@@ -1430,14 +1524,40 @@ impl HttpSseTransport {
         Ok(())
     }
 
+    async fn post_with_legacy_fallback(
+        &mut self,
+        message: &Value,
+        deadline: tokio::time::Instant,
+    ) -> Result<reqwest::Response, McpError> {
+        let error_cap = self.max_message_bytes.min(ERROR_BODY_MAX_BYTES);
+        let mut response = self.post(message).await?;
+        let status = response.status();
+        if !status.is_success() {
+            let body = read_non_success_body(&mut response, error_cap, deadline).await;
+            let fallback = !self.kind_known
+                && status.is_client_error()
+                && !matches!(status.as_u16(), 401 | 403);
+            if !(fallback && self.switch_to_legacy().await?) {
+                return Err(classify_http_status_error(status, &body));
+            }
+            response = self.post(message).await?;
+            let status = response.status();
+            if !status.is_success() {
+                let body = read_non_success_body(&mut response, error_cap, deadline).await;
+                return Err(classify_http_status_error(status, &body));
+            }
+        }
+        Ok(response)
+    }
+
     /// `endpoint`, resolved against the server URL, if it keeps its origin.
-    fn same_origin_endpoint(&self, endpoint: &str) -> Result<String, McpError> {
+    pub(crate) fn same_origin_endpoint(&self, endpoint: &str) -> Result<String, McpError> {
         let base = reqwest::Url::parse(&self.url)
             .map_err(|e| McpError::ConnectionError(format!("Invalid MCP server URL: {e}")))?;
         let resolved = base
             .join(endpoint)
             .map_err(|e| McpError::ConnectionError(format!("Invalid MCP message endpoint: {e}")))?;
-        if resolved.origin() != base.origin() {
+        if resolved.origin() != base.origin() || authority_has_userinfo(endpoint, &resolved) {
             return Err(McpError::ConnectionError(format!(
                 "The MCP server named a message endpoint on another origin ({}); it is not used.",
                 resolved.origin().ascii_serialization()
@@ -1445,22 +1565,6 @@ impl HttpSseTransport {
         }
         Ok(resolved.into())
     }
-}
-
-/// Follows up to 10 redirects within the first URL's origin and stops at one
-/// that leaves it.
-fn same_origin_redirects() -> reqwest::redirect::Policy {
-    reqwest::redirect::Policy::custom(|attempt| {
-        let same_origin = attempt
-            .previous()
-            .first()
-            .is_some_and(|first| first.origin() == attempt.url().origin());
-        if same_origin && attempt.previous().len() <= 10 {
-            attempt.follow()
-        } else {
-            attempt.stop()
-        }
-    })
 }
 
 /// Finds, as an SSE reply's bytes arrive, the end of the first event that
@@ -1626,10 +1730,12 @@ impl McpTransport for HttpSseTransport {
             self.started = true;
             return Ok(());
         }
+        validate_configured_http_url(&self.url, "MCP HTTP endpoint")?;
 
         // Reachability only: a Streamable HTTP server need not answer a GET,
         // and the first POST settles which kind the server is.
-        self.with_auth(self.client.get(&self.url))
+        let resp = self
+            .with_auth(self.client.get(&self.url))
             .timeout(self.connect_timeout)
             .send()
             .await
@@ -1639,6 +1745,7 @@ impl McpTransport for HttpSseTransport {
                     self.url, e
                 ))
             })?;
+        check_probe_response(resp)?;
         info!("MCP HTTP transport connected to: {}", self.url);
 
         self.started = true;
@@ -1650,31 +1757,8 @@ impl McpTransport for HttpSseTransport {
             self.pending.extend(modern.exchange(&message, false).await?);
             return Ok(());
         }
-        let mut response = self.post(&message).await?;
-        let status = response.status();
-        if !status.is_success() {
-            let body = response
-                .text()
-                .await
-                .unwrap_or_else(|_| "unknown error".to_string());
-            // A 4xx other than an authentication refusal, as the MCP
-            // specification's backwards-compatibility section gives.
-            let fallback = !self.kind_known
-                && status.is_client_error()
-                && !matches!(status.as_u16(), 401 | 403);
-            if !(fallback && self.switch_to_legacy().await?) {
-                return Err(classify_http_status_error(status, &body));
-            }
-            response = self.post(&message).await?;
-            let status = response.status();
-            if !status.is_success() {
-                let body = response
-                    .text()
-                    .await
-                    .unwrap_or_else(|_| "unknown error".to_string());
-                return Err(classify_http_status_error(status, &body));
-            }
-        }
+        let deadline = tokio::time::Instant::now() + self.sse_read_timeout;
+        let mut response = self.post_with_legacy_fallback(&message, deadline).await?;
         self.kind_known = true;
         if let Some(session_id) = response
             .headers()
@@ -1694,27 +1778,9 @@ impl McpTransport for HttpSseTransport {
             .and_then(|v| v.to_str().ok())
             .is_some_and(|v| v.starts_with("text/event-stream"));
 
-        // Read as the body arrives: a server may leave an SSE stream open
-        // after the response, so reading stops at the event holding it, and
-        // what follows in the same chunk is neither decoded nor counted.
-        let max_message_bytes = self.max_message_bytes;
-        let mut bytes = Vec::new();
-        let mut finder = SseResponseFinder::default();
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|e| McpError::ConnectionError(format!("Failed to read response: {}", e)))?
-        {
-            bytes.extend_from_slice(&chunk);
-            if is_sse {
-                if let Some(end) = finder.find(&bytes)? {
-                    bytes.truncate(end);
-                    enforce_message_size(bytes.len(), max_message_bytes)?;
-                    break;
-                }
-            }
-            enforce_message_size(bytes.len(), max_message_bytes)?;
-        }
+        let bytes =
+            read_http_sse_post_body(&mut response, is_sse, self.max_message_bytes, deadline)
+                .await?;
         let body = String::from_utf8(bytes).map_err(|e| McpError::Protocol {
             code: -32700,
             message: format!("Invalid UTF-8 in response: {}", e),
