@@ -242,17 +242,17 @@ async fn fetch_model_catalog_ids(request: reqwest::RequestBuilder) -> Vec<String
 }
 
 async fn resolve_nous_catalog_endpoint_and_token() -> Option<(String, String)> {
-    if let Ok(creds) = crate::auth::resolve_nous_runtime_credentials(
+    if let Some(creds) = crate::auth::resolve_nous_runtime_credentials(
         false,
         true,
         crate::auth::NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
         crate::auth::DEFAULT_NOUS_AGENT_KEY_MIN_TTL_SECONDS,
     )
     .await
+    .ok()
+    .filter(|creds| !creds.api_key.trim().is_empty())
     {
-        if !creds.api_key.trim().is_empty() {
-            return Some((creds.base_url, creds.api_key));
-        }
+        return Some((creds.base_url, creds.api_key));
     }
     let auth_state = crate::auth::read_provider_auth_state("nous").ok().flatten();
     let token = std::env::var("NOUS_API_KEY")

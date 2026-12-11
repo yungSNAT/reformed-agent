@@ -209,9 +209,7 @@ impl DiskCleanup {
 
     pub fn save_tracked(&self, tracked: &[TrackedItem]) -> Result<(), ToolError> {
         let tracked_file = self.tracked_file();
-        if let Some(parent) = tracked_file.parent() {
-            fs::create_dir_all(parent).map_err(io_error)?;
-        }
+        fs::create_dir_all(tracked_file.parent().unwrap_or(&self.hermes_home)).map_err(io_error)?;
         let json = serde_json::to_string_pretty(tracked)
             .map_err(|e| ToolError::ExecutionFailed(format!("serialize tracked.json: {e}")))?;
         if tracked_file.exists() {
@@ -539,19 +537,6 @@ impl DiskCleanup {
         collect_pruned_dirs_postorder(&self.hermes_home, &self.hermes_home, &mut dirs);
         let mut removed = 0usize;
         for dir in dirs {
-            if dir == self.hermes_home {
-                continue;
-            }
-            let Ok(rel) = dir.strip_prefix(&self.hermes_home) else {
-                continue;
-            };
-            let parts: Vec<_> = rel
-                .components()
-                .filter_map(|c| c.as_os_str().to_str())
-                .collect();
-            if parts.len() == 1 && PROTECTED_EMPTY_TOP_LEVEL.contains(&parts[0]) {
-                continue;
-            }
             if let Ok(mut entries) = fs::read_dir(&dir) {
                 if entries.next().is_some() {
                     continue;
@@ -567,10 +552,8 @@ impl DiskCleanup {
 
     fn audit_log(&self, message: &str) {
         let log_file = self.log_file();
-        if let Some(parent) = log_file.parent() {
-            if fs::create_dir_all(parent).is_err() {
-                return;
-            }
+        if fs::create_dir_all(log_file.parent().unwrap_or(&self.hermes_home)).is_err() {
+            return;
         }
         let timestamp = jiff::Timestamp::now().strftime("%Y-%m-%d %H:%M:%S");
         if let Ok(mut file) = fs::OpenOptions::new()
@@ -949,12 +932,9 @@ fn trim_path_token(token: &str) -> &str {
 }
 
 fn expand_user(path: String) -> PathBuf {
-    if let Some(rest) = path.strip_prefix("~/") {
-        if let Some(home) = std::env::var_os("HOME") {
-            return PathBuf::from(home).join(rest);
-        }
-    }
-    PathBuf::from(path)
+    path.strip_prefix("~/")
+        .and_then(|rest| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(rest)))
+        .unwrap_or_else(|| PathBuf::from(path))
 }
 
 fn backup_path(path: &Path) -> PathBuf {
@@ -1127,11 +1107,8 @@ mod tests {
         fs::write(scratch.join("out.txt"), "x").unwrap();
 
         for dir in [home.clone(), home.join("auth"), home.join("hindsight")] {
-            assert!(
-                !cleaner.track(&dir, "test").unwrap(),
-                "{} tracked",
-                dir.display()
-            );
+            let display = dir.display();
+            assert!(!cleaner.track(&dir, "test").unwrap(), "{display} tracked");
         }
         assert!(cleaner.track(&scratch, "test").unwrap());
 
@@ -1490,6 +1467,50 @@ mod tests {
             .await
             .unwrap();
         assert!(out.contains(r#""removed":1"#));
+    }
+
+    #[test]
+    fn cleanup_edge_cases_cover_guess_deep_empty_remove_and_error_paths() {
+        let tmp = TempDir::new().unwrap();
+        let cleaner = cleaner(&tmp);
+        let home = cleaner.hermes_home().to_path_buf();
+
+        // Guess category falling through home prefix to filename prefix.
+        let scratch = home.join("scratch/test_probe.log");
+        fs::create_dir_all(scratch.parent().unwrap()).unwrap();
+        fs::write(&scratch, "x").unwrap();
+        assert_eq!(cleaner.guess_category(&scratch), Some("test"));
+
+        // Slash deep with no prompt-requiring entries.
+        let deep_out = handle_slash_args(&cleaner, &["deep"]);
+        assert!(deep_out.contains("[disk-cleanup] Cleaned"));
+
+        // remove_unguarded removing an empty directory that holds a non-existent protected path.
+        let empty_holder = home.join("profiles");
+        fs::create_dir_all(&empty_holder).unwrap();
+        let protected = ProtectedPaths::current().and_hermes_home(&empty_holder);
+        cleaner
+            .remove_unguarded(&empty_holder, &protected)
+            .expect("empty holder removed");
+        assert!(!empty_holder.exists());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let locked = home.join("locked_dir");
+            fs::create_dir_all(&locked).unwrap();
+            let probe = locked.join("probe.txt");
+            fs::write(&probe, "p").unwrap();
+            let trapped = locked.join("test_trapped.txt");
+            fs::write(&trapped, "x").unwrap();
+            assert!(cleaner.track(&trapped, "test").unwrap());
+            fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+            let enforced = fs::remove_file(&probe).is_err();
+            let summary = cleaner.quick();
+            fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+            assert_eq!(summary.errors.len(), usize::from(enforced));
+            assert_eq!(trapped.exists(), enforced);
+        }
     }
 }
 
