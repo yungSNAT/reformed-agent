@@ -878,10 +878,13 @@ impl HonchoMemoryPlugin {
         runtime_ids: &[String],
     ) -> String {
         if config.pin_user_peer {
-            if let Some(peer) = config.peer_name.as_deref() {
-                if !peer.trim().is_empty() {
-                    return sanitize_id(peer.trim());
-                }
+            let peer = config
+                .peer_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|peer| !peer.is_empty());
+            if let Some(peer) = peer {
+                return sanitize_id(peer);
             }
         }
 

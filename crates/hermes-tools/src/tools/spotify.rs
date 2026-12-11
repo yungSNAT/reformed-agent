@@ -520,10 +520,8 @@ async fn handle_queue(backend: &dyn SpotifyBackend, params: Value) -> Result<Val
                 .await
         }
         "add" => {
-            let uri = normalize_spotify_uri(
-                &required_string(&params, "uri", "Spotify URI/url/id is required.")?,
-                None,
-            )?;
+            let raw_uri = required_string(&params, "uri", "Spotify URI/url/id is required.")?;
+            let uri = normalize_spotify_uri(&raw_uri, None)?;
             let result = backend
                 .call(
                     SpotifyApiRequest::new(SpotifyHttpMethod::Post, "/me/player/queue")
@@ -787,10 +785,8 @@ async fn handle_library(backend: &dyn SpotifyBackend, params: Value) -> Result<V
                 .await
         }
         "save" => {
-            let uris = normalize_spotify_uris(
-                as_list(params.get("uris").or_else(|| params.get("items"))),
-                Some(item_type),
-            )?;
+            let raw_uris = as_list(params.get("uris").or_else(|| params.get("items")));
+            let uris = normalize_spotify_uris(raw_uris, Some(item_type))?;
             backend
                 .call(
                     SpotifyApiRequest::new(SpotifyHttpMethod::Put, "/me/library")

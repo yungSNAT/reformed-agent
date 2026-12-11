@@ -744,4 +744,7 @@ async fn disk_cleanup_reload_blueprint_suggestions_and_agents_edges() {
     .unwrap();
     let _ = handle_agents_command(&mut app, &["status"]).unwrap();
     crate::test_env_lock::restore_var("HERMES_HOME", prev_home);
+
+    let no_drift = render_mcp_runtime_status(&[], None, std::path::Path::new("mcp_servers.json"));
+    assert!(!no_drift.contains("Drift:"));
 }

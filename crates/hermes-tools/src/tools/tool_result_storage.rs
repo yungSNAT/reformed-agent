@@ -132,9 +132,7 @@ fn persisted_file_path(tool_use_id: &str) -> PathBuf {
 }
 
 fn write_to_local_storage(content: &str, path: &Path) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
+    path.parent().map(fs::create_dir_all).transpose()?;
     fs::write(path, content)
 }
 
@@ -495,7 +493,13 @@ mod tests {
             let blocker = tmp.path().join("not_a_dir");
             fs::write(&blocker, "file").unwrap();
             std::env::set_var("HERMES_TOOL_RESULT_STORAGE_DIR", &blocker);
-            let truncated = maybe_persist_tool_result("0123456789", "terminal", "id1", Some(2));
+            let subscriber = tracing_subscriber::fmt()
+                .with_max_level(tracing::Level::WARN)
+                .with_writer(std::io::sink)
+                .finish();
+            let truncated = tracing::subscriber::with_default(subscriber, || {
+                maybe_persist_tool_result("0123456789", "terminal", "id1", Some(2))
+            });
             std::env::remove_var("HERMES_TOOL_RESULT_STORAGE_DIR");
             assert!(truncated.contains("[Truncated:"));
         }

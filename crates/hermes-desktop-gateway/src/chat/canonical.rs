@@ -266,7 +266,7 @@ impl Chat {
                 None => Arc::clone(
                     sessions
                         .entry(id.clone())
-                        .or_insert_with(|| self.new_session()),
+                        .or_insert_with(|| self.new_session_for(id)),
                 ),
             }
         };

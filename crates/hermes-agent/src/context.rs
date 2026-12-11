@@ -175,9 +175,6 @@ impl ContextCompressor {
             }
             let compact = Self::compact_whitespace(content);
             let concise = Self::truncate_item(&compact, MAX_ITEM_CHARS);
-            if concise.is_empty() {
-                continue;
-            }
 
             match msg.role {
                 MessageRole::User
@@ -261,9 +258,6 @@ impl ContextCompressor {
     }
 
     fn truncate_item(input: &str, max_chars: usize) -> String {
-        if input.is_empty() {
-            return String::new();
-        }
         let mut clipped = input.to_string();
         if let Some((idx, _)) = input
             .char_indices()
@@ -1204,3 +1198,38 @@ impl Default for SystemPromptBuilder {
 }
 
 include!("context/tests.rs");
+
+#[cfg(test)]
+mod coverage_extra {
+    use super::*;
+
+    #[test]
+    fn context_misc_paths_and_defaults() {
+        let _ = SystemPromptBuilder::default();
+        let _ = load_soul_md();
+        assert!(resolve_personality("   ", None).is_none());
+        assert!(switch_personality("coder").is_some());
+
+        let before = vec![Message::tool_result("c1", "old")];
+        let after = vec![Message::tool_result("c1", "new")];
+        assert_eq!(replaced_with_calls(&before, &after).len(), 1);
+
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("SOUL.md"), [0xff_u8, 0xfe]).unwrap();
+        assert_eq!(
+            ensure_default_soul_md(tmp.path()).unwrap(),
+            SoulSeedOutcome::Preserved
+        );
+
+        let ctx_file_home = tempfile::tempdir().unwrap();
+        std::fs::write(ctx_file_home.path().join("context"), "not a dir").unwrap();
+        assert!(load_context_files(ctx_file_home.path()).is_empty());
+
+        let ctx_bad_home = tempfile::tempdir().unwrap();
+        let ctx_dir = ctx_bad_home.path().join("context");
+        std::fs::create_dir_all(&ctx_dir).unwrap();
+        std::fs::write(ctx_dir.join("bad.md"), [0xff_u8, 0xfe]).unwrap();
+        std::fs::write(ctx_dir.join("empty.md"), "   ").unwrap();
+        assert!(load_context_files(ctx_bad_home.path()).is_empty());
+    }
+}

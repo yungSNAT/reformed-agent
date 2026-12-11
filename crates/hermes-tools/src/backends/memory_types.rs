@@ -60,6 +60,43 @@ pub struct MemoryProvenance {
     pub key_id: String,
 }
 
+/// Freshness state tracked per memory entry; advances only on confirmed delivery
+/// (never on passive reads, traces, searches, or failed delivery attempts).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemoryFreshness {
+    #[serde(default)]
+    pub delivery_count: u64,
+    #[serde(default)]
+    pub last_delivered_at_unix_ms: Option<u64>,
+}
+
+/// Outcome of an attempt to deliver retrieved memory to a downstream consumer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeliveryOutcome {
+    /// Memory was confirmed delivered at `delivered_at_unix_ms`.
+    Confirmed { delivered_at_unix_ms: u64 },
+    /// Delivery failed or was aborted before confirmation; freshness stays unchanged.
+    Failed,
+}
+
+/// Batch delivery report for [`super::memory_freshness::scoped_record_delivery`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeliveryRecord<'a> {
+    pub entry_ids: &'a [&'a str],
+    pub outcome: DeliveryOutcome,
+}
+
+/// Read-only search result returned by [`super::memory_freshness::scoped_search`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemorySearchHit {
+    pub entry_id: String,
+    pub revision: u64,
+    pub scope: MemoryScope,
+    pub target: String,
+    pub content: String,
+    pub freshness: MemoryFreshness,
+}
+
 /// Metadata sidecar record for one memory entry (`entry_id` stays stable across revisions).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemoryEntryMeta {
@@ -71,6 +108,8 @@ pub struct MemoryEntryMeta {
     #[serde(default)]
     pub content_sha256: Option<String>,
     pub provenance: Option<MemoryProvenance>,
+    #[serde(default)]
+    pub freshness: MemoryFreshness,
 }
 
 /// Safe provenance trace returned by `action: "trace"` (never exposes content or raw excerpts).
@@ -81,6 +120,8 @@ pub struct MemoryTrace {
     pub scope: MemoryScope,
     pub target: String,
     pub provenance: Option<MemoryProvenance>,
+    #[serde(default)]
+    pub freshness: MemoryFreshness,
 }
 
 /// Selector and optimistic revision guard for scoped replace/remove operations.

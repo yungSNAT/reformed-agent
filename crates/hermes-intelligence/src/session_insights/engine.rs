@@ -543,6 +543,7 @@ mod tests {
             id: "zero-session".to_string(),
             ..Default::default()
         };
+        assert!(compute_top_sessions(&[]).is_empty());
         assert!(compute_top_sessions(&[empty_row]).is_empty());
     }
 }

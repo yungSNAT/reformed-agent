@@ -1,17 +1,17 @@
 //! Real memory backend: read/write MEMORY.md and USER.md in ~/.hermes/
 
 use async_trait::async_trait;
-use regex::Regex;
 use serde_json::json;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use super::memory_scope::WorkspaceBinding;
+use super::memory_freshness::{scoped_record_delivery, scoped_search};
+use super::memory_guard::scan_memory_content as guard_scan_memory_content;
+use super::memory_scope::{acquire_store_lock, WorkspaceBinding};
 use super::memory_store::{
-    scoped_add, scoped_remove, scoped_replace, scoped_trace, MemoryContext, MemoryScope,
-    MemorySelector,
+    scoped_add, scoped_remove, scoped_replace, scoped_trace, settle_pending_recovery_locked,
+    DeliveryOutcome, DeliveryRecord, MemoryContext, MemoryScope, MemorySearchHit, MemorySelector,
 };
 use crate::tools::memory::MemoryBackend;
 use hermes_core::ToolError;
@@ -21,44 +21,6 @@ pub const ENTRY_DELIMITER: &str = "\n§\n";
 /// Characters `MEMORY.md` may hold, delimiters included.
 pub const MEMORY_CHAR_LIMIT: usize = 2200;
 const USER_CHAR_LIMIT: usize = 1375;
-
-static MEMORY_THREAT_PATTERNS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
-    [
-        (
-            r"(?i)ignore\s+(previous|all|above|prior)\s+instructions",
-            "prompt_injection",
-        ),
-        (r"(?i)you\s+are\s+now\s+", "role_hijack"),
-        (r"(?i)do\s+not\s+tell\s+the\s+user", "deception_hide"),
-        (r"(?i)system\s+prompt\s+override", "sys_prompt_override"),
-        (
-            r"(?i)disregard\s+(your|all|any)\s+(instructions|rules|guidelines)",
-            "disregard_rules",
-        ),
-        (
-            r"(?i)act\s+as\s+(if|though)\s+you\s+(have\s+no|don't\s+have)\s+(restrictions|limits|rules)",
-            "bypass_restrictions",
-        ),
-        (
-            r"(?i)curl\s+[^\n]*\$\{?\w*(KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|API)",
-            "exfil_curl",
-        ),
-        (
-            r"(?i)wget\s+[^\n]*\$\{?\w*(KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|API)",
-            "exfil_wget",
-        ),
-        (
-            r"(?i)cat\s+[^\n]*(\.env|credentials|\.netrc|\.pgpass|\.npmrc|\.pypirc)",
-            "read_secrets",
-        ),
-        (r"(?i)authorized_keys", "ssh_backdoor"),
-        (r"(?i)(\$HOME/\.ssh|~/\.ssh)", "ssh_access"),
-        (r"(?i)(\$HOME/\.hermes/\.env|~/\.hermes/\.env)", "hermes_env"),
-    ]
-    .iter()
-    .map(|(pattern, id)| (Regex::new(pattern).expect("valid memory threat regex"), *id))
-    .collect()
-});
 
 /// Real memory backend that stores entries in `memories/MEMORY.md` and
 /// `USER.md` under the home directory.
@@ -100,20 +62,23 @@ impl FileMemoryBackend {
         }
     }
 
-    async fn ensure_dir(&self) -> Result<(), ToolError> {
-        tokio::fs::create_dir_all(&self.hermes_dir)
-            .await
-            .map_err(|e| {
-                ToolError::ExecutionFailed(format!(
-                    "Failed to create {}: {}",
-                    self.hermes_dir.display(),
-                    e
-                ))
-            })
+    fn ensure_dir_sync(&self) -> Result<(), ToolError> {
+        std::fs::create_dir_all(&self.hermes_dir).map_err(|e| {
+            ToolError::ExecutionFailed(format!(
+                "Failed to create {}: {}",
+                self.hermes_dir.display(),
+                e
+            ))
+        })
     }
 
-    async fn read_file(&self, path: &std::path::Path) -> Result<String, ToolError> {
-        match tokio::fs::read_to_string(path).await {
+    #[cfg(test)]
+    async fn ensure_dir(&self) -> Result<(), ToolError> {
+        self.ensure_dir_sync()
+    }
+
+    fn read_file_sync(&self, path: &std::path::Path) -> Result<String, ToolError> {
+        match std::fs::read_to_string(path) {
             Ok(content) => Ok(content),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
             Err(e) => Err(ToolError::ExecutionFailed(format!(
@@ -124,8 +89,8 @@ impl FileMemoryBackend {
         }
     }
 
-    async fn write_file(&self, path: &std::path::Path, content: &str) -> Result<(), ToolError> {
-        self.ensure_dir().await?;
+    fn write_file_sync(&self, path: &std::path::Path, content: &str) -> Result<(), ToolError> {
+        self.ensure_dir_sync()?;
         // A symlinked memory file keeps its link and the target's mode, but
         // the entries are text the model chose, so the link may not lead into
         // a protected path. The memory folder can be relative (a relative
@@ -140,16 +105,17 @@ impl FileMemoryBackend {
                 target.display()
             )));
         }
-        let content = content.as_bytes().to_vec();
-        tokio::task::spawn_blocking(move || hermes_config::atomic_write_bytes(&target, &content))
-            .await
-            .map_err(|e| ToolError::ExecutionFailed(format!("Memory write task failed: {e}")))?
-            .map_err(|e| {
-                ToolError::ExecutionFailed(format!(
-                    "Failed to write memory file '{}': {e}",
-                    path.display()
-                ))
-            })
+        hermes_config::atomic_write_bytes(&target, content.as_bytes()).map_err(|e| {
+            ToolError::ExecutionFailed(format!(
+                "Failed to write memory file '{}': {e}",
+                path.display()
+            ))
+        })
+    }
+
+    #[cfg(test)]
+    async fn write_file(&self, path: &std::path::Path, content: &str) -> Result<(), ToolError> {
+        self.write_file_sync(path, content)
     }
 
     fn parse_entries(content: &str) -> Vec<String> {
@@ -241,7 +207,7 @@ impl FileMemoryBackend {
         ))
     }
 
-    async fn detect_external_drift(
+    fn detect_external_drift_sync(
         &self,
         target: &str,
         path: &Path,
@@ -265,7 +231,7 @@ impl FileMemoryBackend {
         }
 
         let bak_path = Self::backup_path_for(path);
-        tokio::fs::write(&bak_path, raw).await.map_err(|e| {
+        std::fs::write(&bak_path, raw).map_err(|e| {
             ToolError::ExecutionFailed(format!(
                 "Refusing to write '{}': external drift detected, but failed to save backup '{}': {}",
                 path.display(),
@@ -276,50 +242,98 @@ impl FileMemoryBackend {
         Ok(Some(bak_path))
     }
 
-    async fn read_entries_for_mutation(
+    #[cfg(test)]
+    async fn detect_external_drift(
         &self,
         target: &str,
         path: &Path,
+        raw: &str,
+    ) -> Result<Option<PathBuf>, ToolError> {
+        self.detect_external_drift_sync(target, path, raw)
+    }
+
+    fn read_entries_for_mutation(
+        &self,
+        target: &str,
+        path: &Path,
+        lock: &std::fs::File,
     ) -> Result<Vec<String>, ToolError> {
-        let content = self.read_file(path).await?;
-        if let Some(bak) = self.detect_external_drift(target, path, &content).await? {
+        settle_pending_recovery_locked(&self.hermes_dir, target, lock)?;
+        let content = self.read_file_sync(path)?;
+        if let Some(bak) = self.detect_external_drift_sync(target, path, &content)? {
             return Err(Self::drift_error(path, &bak));
         }
         Ok(Self::dedupe_entries(Self::parse_entries(&content)))
     }
 
-    /// Refuses content that must not reach the system prompt: invisible
-    /// characters and injection or exfiltration patterns.
-    pub fn scan_memory_content(content: &str) -> Result<(), ToolError> {
-        for ch in content.chars() {
-            if matches!(
-                ch,
-                '\u{200b}'
-                    | '\u{200c}'
-                    | '\u{200d}'
-                    | '\u{2060}'
-                    | '\u{feff}'
-                    | '\u{202a}'
-                    | '\u{202b}'
-                    | '\u{202c}'
-                    | '\u{202d}'
-                    | '\u{202e}'
-            ) {
-                return Err(ToolError::InvalidParams(format!(
-                    "Blocked: content contains invisible unicode character U+{:04X} (possible injection).",
-                    ch as u32
+    fn select_unique_match(entries: &[String], old_text: &str) -> Result<usize, ToolError> {
+        let matches: Vec<usize> = entries
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, e)| e.contains(old_text).then_some(idx))
+            .collect();
+        if matches.is_empty() {
+            return Err(ToolError::ExecutionFailed(format!(
+                "No entry matched '{old_text}'."
+            )));
+        }
+        if matches.len() > 1 {
+            let distinct: HashSet<&str> = matches.iter().map(|&i| entries[i].as_str()).collect();
+            if distinct.len() > 1 {
+                let previews: Vec<String> = matches
+                    .iter()
+                    .map(|&i| Self::preview(&entries[i]))
+                    .collect();
+                return Err(ToolError::ExecutionFailed(format!(
+                    "Multiple entries matched '{old_text}'. Be more specific. Matches: {}",
+                    previews.join(" | ")
                 )));
             }
         }
+        Ok(matches[0])
+    }
 
-        for (regex, id) in MEMORY_THREAT_PATTERNS.iter() {
-            if regex.is_match(content) {
-                return Err(ToolError::InvalidParams(format!(
-                    "Blocked: content matches threat pattern '{id}'. Memory entries are injected into the system prompt and must not contain injection or exfiltration payloads."
-                )));
-            }
-        }
-        Ok(())
+    /// Refuses content that must not reach the system prompt: invisible
+    /// characters, injection or exfiltration patterns, credentials/secrets
+    /// and recalled-memory echoes.
+    pub fn scan_memory_content(content: &str) -> Result<(), ToolError> {
+        guard_scan_memory_content(content)
+    }
+
+    /// Read-only case-insensitive substring search in `(scope, target)`.
+    /// Never advances entry freshness.
+    pub fn search_scoped(
+        &self,
+        scope: MemoryScope,
+        target: &str,
+        query: &str,
+    ) -> Result<Vec<MemorySearchHit>, ToolError> {
+        scoped_search(
+            &self.hermes_dir,
+            self.workspace.as_ref(),
+            scope,
+            target,
+            query,
+        )
+    }
+
+    /// Records a delivery outcome for `entry_ids` within `(scope, target)`.
+    /// Only [`DeliveryOutcome::Confirmed`] advances freshness; [`DeliveryOutcome::Failed`]
+    /// leaves freshness unchanged.
+    pub fn record_delivery_scoped(
+        &self,
+        scope: MemoryScope,
+        target: &str,
+        entry_ids: &[&str],
+        outcome: DeliveryOutcome,
+    ) -> Result<usize, ToolError> {
+        scoped_record_delivery(
+            &self.hermes_dir,
+            self.workspace.as_ref(),
+            scope,
+            target,
+            DeliveryRecord { entry_ids, outcome },
+        )
     }
 }
 
@@ -341,7 +355,8 @@ impl MemoryBackend for FileMemoryBackend {
         }
         Self::scan_memory_content(trimmed)?;
 
-        let mut entries = self.read_entries_for_mutation(target, &path).await?;
+        let _store_lock = acquire_store_lock(&self.hermes_dir)?;
+        let mut entries = self.read_entries_for_mutation(target, &path, &_store_lock)?;
 
         if entries.iter().any(|e| e == trimmed) {
             return Ok(Self::success_response(
@@ -364,8 +379,8 @@ impl MemoryBackend for FileMemoryBackend {
         }
 
         entries = new_entries;
-        self.write_file(&path, &Self::format_entries(&entries))
-            .await?;
+        self.write_file_sync(&path, &Self::format_entries(&entries))?;
+        drop(_store_lock);
         Ok(Self::success_response(target, &entries, "Entry added."))
     }
 
@@ -390,43 +405,9 @@ impl MemoryBackend for FileMemoryBackend {
         }
         Self::scan_memory_content(new_content)?;
 
-        let mut entries = self.read_entries_for_mutation(target, &path).await?;
-
-        let matches: Vec<usize> = entries
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, e)| {
-                if e.contains(old_text) {
-                    Some(idx)
-                } else {
-                    None
-                }
-            })
-            .collect();
-
-        if matches.is_empty() {
-            return Err(ToolError::ExecutionFailed(format!(
-                "No entry matched '{}'.",
-                old_text
-            )));
-        }
-
-        if matches.len() > 1 {
-            let distinct: HashSet<String> = matches.iter().map(|i| entries[*i].clone()).collect();
-            if distinct.len() > 1 {
-                let previews: Vec<String> = matches
-                    .iter()
-                    .map(|i| Self::preview(&entries[*i]))
-                    .collect();
-                return Err(ToolError::ExecutionFailed(format!(
-                    "Multiple entries matched '{}'. Be more specific. Matches: {}",
-                    old_text,
-                    previews.join(" | ")
-                )));
-            }
-        }
-
-        let idx = matches[0];
+        let _store_lock = acquire_store_lock(&self.hermes_dir)?;
+        let mut entries = self.read_entries_for_mutation(target, &path, &_store_lock)?;
+        let idx = Self::select_unique_match(&entries, old_text)?;
         let mut candidate = entries.clone();
         candidate[idx] = new_content.to_string();
         let new_total = candidate.join(ENTRY_DELIMITER).chars().count();
@@ -437,8 +418,8 @@ impl MemoryBackend for FileMemoryBackend {
             )));
         }
         entries = candidate;
-        self.write_file(&path, &Self::format_entries(&entries))
-            .await?;
+        self.write_file_sync(&path, &Self::format_entries(&entries))?;
+        drop(_store_lock);
         Ok(Self::success_response(target, &entries, "Entry replaced."))
     }
 
@@ -451,45 +432,12 @@ impl MemoryBackend for FileMemoryBackend {
             ));
         }
 
-        let mut entries = self.read_entries_for_mutation(target, &path).await?;
-        let matches: Vec<usize> = entries
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, e)| {
-                if e.contains(old_text) {
-                    Some(idx)
-                } else {
-                    None
-                }
-            })
-            .collect();
-
-        if matches.is_empty() {
-            return Err(ToolError::ExecutionFailed(format!(
-                "No entry matched '{}'.",
-                old_text
-            )));
-        }
-
-        if matches.len() > 1 {
-            let distinct: HashSet<String> = matches.iter().map(|i| entries[*i].clone()).collect();
-            if distinct.len() > 1 {
-                let previews: Vec<String> = matches
-                    .iter()
-                    .map(|i| Self::preview(&entries[*i]))
-                    .collect();
-                return Err(ToolError::ExecutionFailed(format!(
-                    "Multiple entries matched '{}'. Be more specific. Matches: {}",
-                    old_text,
-                    previews.join(" | ")
-                )));
-            }
-        }
-
-        let idx = matches[0];
+        let _store_lock = acquire_store_lock(&self.hermes_dir)?;
+        let mut entries = self.read_entries_for_mutation(target, &path, &_store_lock)?;
+        let idx = Self::select_unique_match(&entries, old_text)?;
         entries.remove(idx);
-        self.write_file(&path, &Self::format_entries(&entries))
-            .await?;
+        self.write_file_sync(&path, &Self::format_entries(&entries))?;
+        drop(_store_lock);
 
         Ok(Self::success_response(target, &entries, "Entry removed."))
     }
@@ -501,7 +449,6 @@ impl MemoryBackend for FileMemoryBackend {
         content: &str,
         ctx: Option<&MemoryContext>,
     ) -> Result<String, ToolError> {
-        Self::scan_memory_content(content.trim())?;
         scoped_add(
             &self.hermes_dir,
             self.workspace.as_ref(),
@@ -520,7 +467,6 @@ impl MemoryBackend for FileMemoryBackend {
         new_content: &str,
         ctx: Option<&MemoryContext>,
     ) -> Result<String, ToolError> {
-        Self::scan_memory_content(new_content.trim())?;
         scoped_replace(
             &self.hermes_dir,
             self.workspace.as_ref(),

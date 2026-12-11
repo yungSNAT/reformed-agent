@@ -977,5 +977,17 @@ mod tests {
         let now = Instant::now();
         let ack = interrupt_ack(now, Some(&ToolControl), now);
         assert!(ack.contains("Progress: 2/10.") && ack.contains("Current tool: search."));
+
+        let plain = interrupt_ack(now, None, now);
+        assert!(!plain.contains("Progress:"));
+
+        struct EmptyControl;
+        impl ActiveSessionControl for EmptyControl {
+            fn activity_summary(&self) -> Option<AgentActivitySummary> {
+                Some(AgentActivitySummary::default())
+            }
+        }
+        let empty = interrupt_ack(now, Some(&EmptyControl), now);
+        assert!(!empty.contains("Progress:") && !empty.contains("Current tool:"));
     }
 }

@@ -362,14 +362,25 @@ fn route_learning_autotune_incident_pack_and_rotate_key_branches() {
     write_learning_entry(&cli, 0.95, 200.0, 0);
     run_route_learning(cli.clone(), Some("reset".into()), false).unwrap();
 
-    // route-autotune overall tiers: healthy, watch, degraded + apply + reset (present & absent)
-    for (sr, lat, fails) in [(0.95, 200.0, 0), (0.65, 2500.0, 1), (0.50, 6000.0, 2)] {
+    // route-autotune overall tiers: healthy, watch, degraded, critical + apply + reset (present & absent)
+    for (sr, lat, fails) in [
+        (0.95, 200.0, 0),
+        (0.65, 2500.0, 1),
+        (0.56, 6000.0, 3),
+        (0.50, 6000.0, 2),
+    ] {
         write_learning_entry(&cli, sr, lat, fails);
         run_route_autotune(cli.clone(), Some("show".into()), false, false, false).unwrap();
     }
     run_route_autotune(cli.clone(), Some("apply".into()), true, false, false).unwrap();
     run_route_autotune(cli.clone(), Some("reset".into()), false, false, false).unwrap();
     run_route_autotune(cli.clone(), Some("reset".into()), false, false, false).unwrap();
+
+    // remove_file error on autotune_env_path when it is a directory (lines 584-585).
+    let env_path = route_autotune_env_path_for_cli(&cli);
+    std::fs::create_dir_all(&env_path).unwrap();
+    assert!(run_route_autotune(cli.clone(), Some("reset".into()), false, false, false).is_err());
+    std::fs::remove_dir_all(&env_path).unwrap();
 
     // run_rotate_provenance_key on fresh dir (no existing key -> archived_path = None)
     run_rotate_provenance_key(cli.clone(), false).unwrap();

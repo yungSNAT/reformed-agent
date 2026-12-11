@@ -18,11 +18,25 @@ fn spec_for(id: &str, path: &std::path::Path) -> TradingProjectSpec {
 #[test]
 fn expand_home_handles_tilde_and_plain_paths() {
     assert_eq!(expand_home("/abs/path"), "/abs/path");
+    let _lock = crate::test_env_lock::lock();
+    let prev_home = std::env::var_os("HOME");
+    let restore = |prev: Option<std::ffi::OsString>| match prev {
+        Some(v) => std::env::set_var("HOME", v),
+        None => std::env::remove_var("HOME"),
+    };
+    let fake_home = tempfile::tempdir().expect("tempdir");
+    std::env::set_var("HOME", fake_home.path());
     let expanded = expand_home("~/some/dir");
-    if let Some(home) = std::env::var_os("HOME") {
-        let expected = std::path::PathBuf::from(home).join("some/dir");
+    restore(None);
+    let _unset = expand_home("~/some/dir");
+    restore(prev_home);
+    #[cfg(unix)]
+    {
+        let expected = fake_home.path().join("some/dir");
         assert_eq!(expanded, expected.to_string_lossy().to_string());
     }
+    #[cfg(not(unix))]
+    assert!(expanded.ends_with("some/dir"), "{expanded}");
 }
 
 #[test]

@@ -378,6 +378,11 @@ impl DesktopApp {
                 UiAction::ProposalReview(act) => {
                     self.dispatch_proposal_action(act);
                 }
+                UiAction::UpdateSessionDefaults(patch) => {
+                    if let Some(bridge) = &self.bridge {
+                        let _ = bridge.update_session_defaults(patch);
+                    }
+                }
             }
         }
     }

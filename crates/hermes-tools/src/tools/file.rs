@@ -2367,6 +2367,18 @@ mod tests {
                 })))
         });
         assert!(res.is_ok());
+
+        let tilde_user = tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(patch.execute(json!({
+                "path": "~otheruser/notes.txt",
+                "old_string": "a",
+                "new_string": "b",
+            })));
+        assert!(matches!(
+            tilde_user,
+            Err(ToolError::ExecutionFailed(ref msg)) if msg.contains("Write denied")
+        ));
     }
 }
 
