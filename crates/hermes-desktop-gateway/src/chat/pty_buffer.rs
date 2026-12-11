@@ -239,3 +239,21 @@ impl PtySession {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disconnected_conns_ignores_duplicates_and_evicts_oldest() {
+        let mut conns = DisconnectedConns::default();
+        conns.record(1);
+        conns.record(1);
+        assert!(conns.contains(1));
+        for id in 2..=(MAX_TRACKED_DISCONNECTED_CONNS as u64 + 2) {
+            conns.record(id);
+        }
+        assert!(!conns.contains(1));
+        assert!(conns.contains(MAX_TRACKED_DISCONNECTED_CONNS as u64 + 2));
+    }
+}

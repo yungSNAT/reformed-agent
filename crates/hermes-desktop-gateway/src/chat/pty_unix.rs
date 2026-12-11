@@ -84,11 +84,10 @@ pub(super) fn slave_pty_path(master_fd: RawFd) -> Result<CString, PtyError> {
 /// Opens a Unix PTY master/slave pair with atomic `O_CLOEXEC` on both descriptors and
 /// `O_NONBLOCK` on the master descriptor, then sets initial window dimensions.
 pub(super) fn open_pty_cloexec(cols: u16, rows: u16) -> Result<(OwnedFd, OwnedFd), PtyError> {
+    let master_flags = libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC | libc::O_NONBLOCK;
     // SAFETY: posix_openpt with O_CLOEXEC and O_NONBLOCK opens a new master PTY atomically.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let raw_master = check_syscall(unsafe {
-        libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC | libc::O_NONBLOCK)
-    })?;
+    let raw_master = check_syscall(unsafe { libc::posix_openpt(master_flags) })?;
     // SAFETY: raw_master is a newly opened, owned descriptor.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let master = unsafe { OwnedFd::from_raw_fd(raw_master) };
@@ -99,14 +98,10 @@ pub(super) fn open_pty_cloexec(cols: u16, rows: u16) -> Result<(OwnedFd, OwnedFd
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     check_syscall(unsafe { libc::unlockpt(master.as_raw_fd()) })?;
     let slave_path = slave_pty_path(master.as_raw_fd())?;
+    let slave_flags = libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC;
     // SAFETY: opening slave PTY device with O_NOCTTY | O_CLOEXEC.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let raw_slave = check_syscall(unsafe {
-        libc::open(
-            slave_path.as_ptr(),
-            libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC,
-        )
-    })?;
+    let raw_slave = check_syscall(unsafe { libc::open(slave_path.as_ptr(), slave_flags) })?;
     // SAFETY: raw_slave is a newly opened, owned descriptor.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let slave = unsafe { OwnedFd::from_raw_fd(raw_slave) };

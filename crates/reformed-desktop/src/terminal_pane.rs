@@ -142,3 +142,19 @@ pub fn show_terminal_pane(
 
     action
 }
+
+#[cfg(test)]
+mod utf8_truncation_tests {
+    use super::*;
+
+    #[test]
+    fn append_output_advances_cut_past_multibyte_utf8_boundary() {
+        let mut state = TerminalPaneState::default();
+        let mut payload = String::from("a");
+        payload.push_str(&"é".repeat(TERMINAL_PANE_MAX_OUTPUT_BYTES / 2 + 4));
+        state.append_output(&payload);
+        assert!(state.truncated);
+        assert!(state.output().len() <= TERMINAL_PANE_MAX_OUTPUT_BYTES);
+        assert!(state.output().ends_with("éé"));
+    }
+}
