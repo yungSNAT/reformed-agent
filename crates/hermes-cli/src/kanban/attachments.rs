@@ -331,7 +331,7 @@ mod tests {
 
             std::env::set_var(super::KANBAN_ATTACHMENTS_ENV, "   ");
             let fallback = super::attachments_root(&board);
-            assert!(fallback.ends_with("attachments"));
+            assert!(fallback.parent().unwrap().ends_with("attachments"));
 
             std::env::remove_var("HOME");
             assert_eq!(
