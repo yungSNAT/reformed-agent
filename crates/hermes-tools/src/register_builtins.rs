@@ -1799,8 +1799,8 @@ pub(crate) mod tests {
         skills.delete_skill("s").await.unwrap();
     }
 
-    #[test]
-    fn builtin_memory_tool_exercises_runtime_context_provider() {
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn builtin_memory_tool_exercises_runtime_context_provider() {
         let home = tempfile::tempdir().expect("temp home");
         let reg = ToolRegistry::new();
         {
