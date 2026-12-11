@@ -152,9 +152,10 @@ mod utf8_truncation_tests {
         let mut state = TerminalPaneState::default();
         let mut payload = String::from("a");
         payload.push_str(&"é".repeat(TERMINAL_PANE_MAX_OUTPUT_BYTES / 2 + 4));
+        payload.push('b');
         state.append_output(&payload);
         assert!(state.truncated);
-        assert!(state.output().len() <= TERMINAL_PANE_MAX_OUTPUT_BYTES);
-        assert!(state.output().ends_with("éé"));
+        assert!(state.output().len() < TERMINAL_PANE_MAX_OUTPUT_BYTES);
+        assert!(state.output().ends_with("éb"));
     }
 }
