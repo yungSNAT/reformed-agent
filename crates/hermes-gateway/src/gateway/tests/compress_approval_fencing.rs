@@ -422,3 +422,37 @@ async fn aborted_reset_still_invalidates_queued_busy_state() {
         tokio::task::yield_now().await;
     }
 }
+
+#[tokio::test]
+async fn reset_invalidation_preserves_replacement_generation_queued_before_cleanup() {
+    let (gw, sessions, _) = setup_fencing_gateway("queue").await;
+    let chat = "reset-gen-keep";
+    let key = sessions.compose_session_key("test", chat, "user1");
+    let admit = || sessions.admit_session("test", chat, "user1", None);
+    let pre_gen = admit().await.unwrap().generation;
+    let calls = Arc::new(Mutex::new(Vec::<String>::new()));
+    let (entered, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    install_hold_handler(&gw, calls.clone(), entered, release).await;
+    let q_ev = |txt: &str| Gateway::incoming_to_busy_event(&chat_msg(chat, txt, true), txt);
+
+    let mut busy_hold = gw.busy_sessions.write().await;
+    busy_hold.queue_message_for_generation(&key, q_ev("stale"), pre_gen.clone());
+    let gw_r = gw.clone();
+    let reset =
+        tokio::spawn(async move { gw_r.route_message(&chat_msg(chat, "/reset", true)).await });
+    while sessions
+        .with_current_generation(&key, Some(pre_gen.clone()), || ())
+        .await
+        .is_some()
+    {
+        tokio::task::yield_now().await;
+    }
+    let post_gen = admit().await.unwrap().generation;
+    busy_hold.queue_message_for_generation(&key, q_ev("post-reset"), post_gen);
+    drop(busy_hold);
+    reset.await.unwrap().unwrap();
+    gw.route_message(&chat_msg(chat, "after", true))
+        .await
+        .unwrap();
+    assert_eq!(*calls.lock().unwrap(), ["post-reset", "after"]);
+}

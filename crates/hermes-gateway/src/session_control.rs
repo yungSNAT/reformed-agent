@@ -447,18 +447,64 @@ impl BusySessionCoordinator {
         }
     }
 
-    /// Discard queued follow-ups, any undelivered steer on the running turn, and
-    /// any in-flight replay head reservation for a conversation that was reset,
-    /// while leaving an active turn's `active` marker and fence lock intact.
-    pub fn invalidate_pending_on_reset(&mut self, session_key: &str) {
-        self.pending.remove(session_key);
-        self.reserved_heads.remove(session_key);
-        self.busy_ack_ts.remove(session_key);
-        if let Some(active) = self.active.get_mut(session_key) {
-            active.steered = None;
-            if let Some(control) = active.control.as_ref() {
-                let _ = control.take_steer();
+    fn survives_reset(
+        origin: Option<&SessionGeneration>,
+        old_generation: Option<&SessionGeneration>,
+        replacement_generation: &SessionGeneration,
+    ) -> bool {
+        let Some(origin) = origin else {
+            return false;
+        };
+        if origin.is_retired() || old_generation.is_some_and(|old| origin == old) {
+            return false;
+        }
+        old_generation.is_some()
+            || replacement_generation.is_retired()
+            || origin == replacement_generation
+    }
+
+    /// Discard pre-reset/untagged queued follow-ups, undelivered steers, and
+    /// stale replay head reservations after a conversation reset, while
+    /// preserving any work already admitted under the replacement (or newer)
+    /// generation and leaving an active turn's `active` marker and fence lock intact.
+    pub fn invalidate_pending_on_reset(
+        &mut self,
+        session_key: &str,
+        old_generation: Option<&SessionGeneration>,
+        replacement_generation: &SessionGeneration,
+    ) {
+        let keep = |origin: Option<&SessionGeneration>| {
+            Self::survives_reset(origin, old_generation, replacement_generation)
+        };
+        if !self
+            .pending
+            .get(session_key)
+            .and_then(VecDeque::front)
+            .is_some_and(|head| keep(head.origin_generation.as_ref()))
+        {
+            self.reserved_heads.remove(session_key);
+        }
+        if let Some(queue) = self.pending.get_mut(session_key) {
+            queue.retain(|item| keep(item.origin_generation.as_ref()));
+            if queue.is_empty() {
+                self.pending.remove(session_key);
             }
+        }
+        let keep_steer = self.active.get_mut(session_key).is_some_and(|active| {
+            let keep_active = active
+                .steered
+                .as_ref()
+                .is_some_and(|steered| keep(steered.origin_generation.as_ref()));
+            if !keep_active {
+                active.steered = None;
+                if let Some(control) = active.control.as_ref() {
+                    let _ = control.take_steer();
+                }
+            }
+            keep_active
+        });
+        if !self.pending.contains_key(session_key) && !keep_steer {
+            self.busy_ack_ts.remove(session_key);
         }
     }
 
@@ -1347,5 +1393,55 @@ mod tests {
         }
         let empty = interrupt_ack(now, Some(&EmptyControl), now);
         assert!(!empty.contains("Progress:") && !empty.contains("Current tool:"));
+    }
+
+    struct ResetSteerControl(std::sync::Mutex<Option<String>>);
+    impl ActiveSessionControl for ResetSteerControl {
+        fn steer(&self, message: &str) -> bool {
+            *self.0.lock().unwrap() = Some(message.to_string());
+            true
+        }
+        fn take_steer(&self) -> Option<String> {
+            self.0.lock().unwrap().take()
+        }
+    }
+
+    #[test]
+    fn invalidate_pending_on_reset_preserves_live_reservations_steers_and_newer_gens() {
+        let (g0, g1, g2) = (
+            SessionGeneration::default(),
+            SessionGeneration::default(),
+            SessionGeneration::default(),
+        );
+        let steer_input = |text: &str, generation: &SessionGeneration| TurnInput {
+            event: event(text, "10"),
+            mode: BusyInputMode::Steer,
+            origin_generation: Some(generation.clone()),
+        };
+        let mut coord = BusySessionCoordinator::default();
+        coord.queue_message("s", event("untagged", "10"));
+        coord.queue_message_for_generation("s", event("old", "10"), g0.clone());
+        coord.queue_message_for_generation("s", event("new", "10"), g1.clone());
+        let stale_res = coord.reserve_next_pending("s").unwrap();
+        let ctrl = Arc::new(ResetSteerControl(std::sync::Mutex::new(None)));
+        coord.mark_active("s", Some(ctrl.clone()));
+        let _ = coord.try_enter_turn("s", steer_input("old-steer", &g0));
+        coord.invalidate_pending_on_reset("s", Some(&g0), &g1);
+        assert!(!coord.is_reservation_valid("s", stale_res.token));
+        assert!(ctrl.take_steer().is_none());
+
+        let live_res = coord.reserve_next_pending("s").unwrap();
+        let _ = coord.try_enter_turn("s", steer_input("new-steer", &g1));
+        coord.invalidate_pending_on_reset("s", Some(&g0), &g1);
+        assert!(coord.is_reservation_valid("s", live_res.token));
+        assert_eq!(ctrl.take_steer().as_deref(), Some("new-steer"));
+
+        coord.invalidate_pending_on_reset("s", None, &g2);
+        assert!(coord.pending("s").is_none());
+        coord.queue_message_for_generation("s", event("g1", "10"), g1.clone());
+        coord.queue_message_for_generation("s", event("g2", "10"), g2.clone());
+        g1.retire();
+        coord.invalidate_pending_on_reset("s", None, &g1);
+        assert_eq!(coord.pop_pending("s").unwrap().text, "g2");
     }
 }

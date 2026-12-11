@@ -279,6 +279,36 @@ pub(crate) struct SessionAdmission {
     pub(crate) generation: SessionGeneration,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct ResetSessionOutcome {
+    pub old_session: Option<Session>,
+    pub reset_session: Session,
+    pub old_generation: Option<SessionGeneration>,
+    pub replacement_generation: SessionGeneration,
+}
+
+impl ResetSessionOutcome {
+    fn from_existing(entry: &mut SessionEntry) -> Self {
+        let old_generation = entry.generation.clone();
+        let old_session = entry.reset();
+        Self {
+            old_session: Some(old_session),
+            reset_session: entry.session.clone(),
+            old_generation: Some(old_generation),
+            replacement_generation: entry.generation.clone(),
+        }
+    }
+
+    fn from_new(reset_session: Session, replacement_generation: SessionGeneration) -> Self {
+        Self {
+            old_session: None,
+            reset_session,
+            old_generation: None,
+            replacement_generation,
+        }
+    }
+}
+
 struct SessionEntry {
     session: Session,
     generation: SessionGeneration,
@@ -588,7 +618,7 @@ impl SessionManager {
         chat_id: &str,
         user_id: &str,
         browsers: Option<&BrowserRetirer>,
-    ) -> Result<(Option<Session>, Session), &'static str> {
+    ) -> Result<ResetSessionOutcome, &'static str> {
         let session_key = self.compose_session_key(platform, chat_id, user_id);
         let _op = self.session_op_lock(&session_key).await.lock_owned().await;
         let mut boundary = SessionBoundary::new(browsers);
@@ -604,7 +634,7 @@ impl SessionManager {
             }
             if let Some(entry) = current {
                 if boundary.try_finish(&session_key, Some(&entry.generation))? {
-                    return Ok((Some(entry.reset()), entry.session.clone()));
+                    return Ok(ResetSessionOutcome::from_existing(entry));
                 }
                 drop(sessions);
                 boundary.wait_for_slot().await?;
@@ -622,8 +652,12 @@ impl SessionManager {
             let session_type = Self::infer_session_type(chat_id);
             let reset_policy = self.effective_reset_policy(platform, session_type);
             let session = Session::new(platform, chat_id, user_id, session_type, reset_policy);
-            Self::insert_session(&mut sessions, &mut user_sessions, &session_key, &session);
-            return Ok((None, session));
+            let replacement_generation =
+                Self::insert_session(&mut sessions, &mut user_sessions, &session_key, &session);
+            return Ok(ResetSessionOutcome::from_new(
+                session,
+                replacement_generation,
+            ));
         }
     }
 
@@ -2231,8 +2265,8 @@ mod tests {
                 drop(held.pop());
             }
         );
-        let (old, _new) = reset_cmd.unwrap();
-        assert!(old.is_none());
+        let reset = reset_cmd.unwrap();
+        assert!(reset.old_session.is_none());
         drop(held);
         browsers.close_all().await;
     }

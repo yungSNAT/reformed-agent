@@ -746,7 +746,7 @@ impl Gateway {
         session_key: &str,
     ) -> Result<(), GatewayError> {
         let registry = self.hook_registry.read().await.clone();
-        let (old_session, reset_session) = self
+        let reset = self
             .session_manager
             .reset_session_for_command(
                 &incoming.platform,
@@ -759,21 +759,23 @@ impl Gateway {
         let busy_sessions = Arc::clone(&self.busy_sessions);
         let session_key_owned = session_key.to_owned();
         let incoming_owned = incoming.clone();
-        // Once reset commits, busy-queue invalidation and reset hooks run in a
-        // spawned task with zero intervening `.await`s so caller cancellation
-        // cannot skip invalidation, while pre-commit waits remain cancellable.
+        // Once reset commits, generation-scoped busy-queue invalidation and
+        // reset hooks run in a spawned task with zero intervening `.await`s so
+        // caller cancellation cannot skip invalidation while replacement-
+        // generation work admitted in the window survives.
         let _ = tokio::spawn(async move {
-            busy_sessions
-                .write()
-                .await
-                .invalidate_pending_on_reset(&session_key_owned);
+            busy_sessions.write().await.invalidate_pending_on_reset(
+                &session_key_owned,
+                reset.old_generation.as_ref(),
+                &reset.replacement_generation,
+            );
             if let Some(registry) = registry {
                 Self::run_reset_lifecycle(
                     &registry,
                     &incoming_owned,
                     &session_key_owned,
-                    old_session,
-                    reset_session,
+                    reset.old_session,
+                    reset.reset_session,
                 )
                 .await;
             }

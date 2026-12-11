@@ -57,6 +57,11 @@ impl SessionGeneration {
         *self.retired.lock().unwrap_or_else(|e| e.into_inner()) = true;
     }
 
+    /// Whether this generation has been retired by a session reset or expiry.
+    pub fn is_retired(&self) -> bool {
+        *self.retired.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     pub(crate) fn while_current<T>(&self, action: impl FnOnce() -> T) -> Option<T> {
         let retired = self.retired.lock().unwrap_or_else(|e| e.into_inner());
         (!*retired).then(action)
@@ -718,9 +723,11 @@ mod tests {
                 }
             }),
         };
+        assert!(!binding.generation.is_retired());
         let err = authorise(&binding, "rm -rf /tmp/z", &rm("/tmp/z"))
             .await
             .unwrap_err();
+        assert!(binding.generation.is_retired());
         assert!(err.contains("the conversation has ended"), "{err}");
         clear("t:retire-notify");
     }

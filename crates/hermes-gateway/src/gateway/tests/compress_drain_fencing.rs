@@ -230,7 +230,7 @@ async fn reset_preserves_live_permit_and_coordinator_edge_paths() {
         steered: Mutex::new(Some("stale-steer".into())),
     });
     coord.attach_control("s2", ctrl.clone());
-    coord.invalidate_pending_on_reset("s2");
+    coord.invalidate_pending_on_reset("s2", None, &SessionGeneration::default());
     assert!(ctrl.take_steer().is_none());
     assert!(coord.try_claim_exclusive_turn("s2").is_err());
     coord.complete_active("s2", ProcessingOutcome::Success);
