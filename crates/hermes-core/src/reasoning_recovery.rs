@@ -1,0 +1,279 @@
+//! Bounded reasoning-effort rejection parsing and per-turn recovery budget.
+//!
+//! Handles provider 400 errors that reject a requested reasoning effort (e.g.
+//! vLLM `"supported": ["none", "low", ...]` or llama-server `supported levels:
+//! low, high, xhigh`) or reject an explicit reasoning disable. Intersects
+//! advertised levels with wire-permitted efforts, retries at most once at the
+//! nearest changed level, then omits reasoning at most once when optional,
+//! guaranteeing at most 3 sends per turn and 0 retries on malformed/unchanged
+//! errors.
+
+use serde::{Deserialize, Serialize};
+
+/// Canonical reasoning effort ladder ordered from lowest to highest.
+pub const EFFORT_LADDER: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+/// Hard upper bound on sends for one turn across initial + clamp + omit.
+pub const MAX_REASONING_RECOVERY_SENDS: u8 = 3;
+
+/// Next action decided by [`ReasoningRejectionBudget`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReasoningRecoveryAction {
+    /// Retry the request using a clamped, wire-permitted effort level.
+    RetryEffort(&'static str),
+    /// Retry once with reasoning fields omitted (route default) when optional.
+    OmitReasoning,
+    /// Retry once with explicit reasoning-disable fields omitted.
+    OmitDisable,
+    /// Stop retrying and surface the error to the caller.
+    GiveUp,
+}
+
+fn ladder_index(token: &str) -> Option<(usize, &'static str)> {
+    EFFORT_LADDER
+        .iter()
+        .enumerate()
+        .find(|(_, &level)| level.eq_ignore_ascii_case(token))
+        .map(|(idx, &level)| (idx, level))
+}
+
+fn is_token_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
+}
+
+fn is_word_boundary_before(bytes: &[u8], pos: usize) -> bool {
+    pos == 0 || !is_token_char(bytes[pos - 1])
+}
+
+fn extract_ladder_tokens(segment: &str) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    let bytes = segment.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if !is_token_char(bytes[i]) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < bytes.len() && is_token_char(bytes[i]) {
+            i += 1;
+        }
+        let token = &segment[start..i];
+        if let Some((_, canonical)) = ladder_index(token) {
+            if !out.contains(&canonical) {
+                out.push(canonical);
+            }
+        }
+    }
+    out
+}
+
+/// Extract the value list following `supported level(s):` (never `unsupported`).
+fn find_supported_levels_list(lower: &str) -> Option<&str> {
+    let bytes = lower.as_bytes();
+    let mut search_from = 0;
+    while let Some(rel) = lower[search_from..].find("supported level") {
+        let pos = search_from + rel;
+        search_from = pos + "supported level".len();
+        if !is_word_boundary_before(bytes, pos) {
+            continue;
+        }
+        let mut rest = &lower[search_from..];
+        if let Some(after_s) = rest.strip_prefix('s') {
+            rest = after_s;
+        }
+        let rest = rest.trim_start_matches([' ', '\t']);
+        let Some(after_colon) = rest.strip_prefix(':') else {
+            continue;
+        };
+        let end = after_colon
+            .bytes()
+            .position(|b| !(b.is_ascii_alphanumeric() || matches!(b, b' ' | b',' | b'-' | b'_')))
+            .unwrap_or(after_colon.len());
+        return Some(&after_colon[..end]);
+    }
+    None
+}
+
+/// Extract the bracketed array following a quoted JSON key `"supported": [...]`
+/// or `'supported': [...]` (including backslash-escaped quotes when nested in a
+/// JSON error message string). Rejects unquoted prose like `not supported: [...]`.
+fn find_quoted_supported_array(lower: &str) -> Option<&str> {
+    let bytes = lower.as_bytes();
+    let mut search_from = 0;
+    while let Some(rel) = lower[search_from..].find("supported") {
+        let pos = search_from + rel;
+        search_from = pos + "supported".len();
+        if pos == 0 {
+            continue;
+        }
+        let open_quote = bytes[pos - 1];
+        if open_quote != b'"' && open_quote != b'\'' {
+            continue;
+        }
+        let after_word = &lower[search_from..];
+        // Allow optional backslash before the closing quote (escaped JSON string).
+        let after_esc = after_word.strip_prefix('\\').unwrap_or(after_word);
+        let Some(after_close) = after_esc.strip_prefix(open_quote as char) else {
+            continue;
+        };
+        let after_ws = after_close.trim_start_matches([' ', '\t', '\r', '\n']);
+        let Some(after_colon) = after_ws.strip_prefix(':') else {
+            continue;
+        };
+        let after_colon_ws = after_colon.trim_start_matches([' ', '\t', '\r', '\n']);
+        let Some(after_bracket) = after_colon_ws.strip_prefix('[') else {
+            continue;
+        };
+        if let Some(close_idx) = after_bracket.find(']') {
+            return Some(&after_bracket[..close_idx]);
+        }
+    }
+    None
+}
+
+/// Parse ladder effort levels explicitly advertised as accepted in a provider
+/// rejection error body, preserving message order and deduplicating.
+#[must_use]
+pub fn parse_rejection_supported_efforts(error_msg: &str) -> Vec<&'static str> {
+    let lower = error_msg.to_ascii_lowercase();
+    let segment =
+        find_supported_levels_list(&lower).or_else(|| find_quoted_supported_array(&lower));
+    match segment {
+        Some(seg) => extract_ladder_tokens(seg),
+        None => Vec::new(),
+    }
+}
+
+/// Clamp `requested` to the nearest ladder level present in the intersection of
+/// `supported` (from the server error) and `wire_permitted` (accepted by the
+/// wire protocol/route). Ties break toward the lower effort for safety.
+///
+/// Returns `None` when `requested` is unknown, the intersection is empty, or
+/// the clamped level equals `requested` (unchanged -> do not retry).
+#[must_use]
+pub fn clamp_effort_to_supported(
+    requested: &str,
+    supported: &[&str],
+    wire_permitted: &[&str],
+) -> Option<&'static str> {
+    let (req_idx, req_canonical) = ladder_index(requested.trim())?;
+    let mut best: Option<(usize, usize, &'static str)> = None;
+    for &cand in supported {
+        let Some((cand_idx, cand_canonical)) = ladder_index(cand) else {
+            continue;
+        };
+        if !wire_permitted
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case(cand_canonical))
+        {
+            continue;
+        }
+        let dist = req_idx.abs_diff(cand_idx);
+        let replace = match best {
+            None => true,
+            Some((best_dist, best_idx, _)) => {
+                dist < best_dist || (dist == best_dist && cand_idx < best_idx)
+            }
+        };
+        if replace {
+            best = Some((dist, cand_idx, cand_canonical));
+        }
+    }
+    let (_, _, chosen) = best?;
+    if chosen == req_canonical {
+        return None;
+    }
+    Some(chosen)
+}
+
+/// Per-turn, non-resettable budget for reasoning-rejection recovery.
+///
+/// Tracks the initial send plus at most one clamped retry and one optional
+/// reasoning omission (`MAX_REASONING_RECOVERY_SENDS == 3`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReasoningRejectionBudget {
+    sends: u8,
+    clamped_used: bool,
+    omitted_used: bool,
+    disable_omitted_used: bool,
+}
+
+impl Default for ReasoningRejectionBudget {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ReasoningRejectionBudget {
+    /// Start a new turn budget (initial send counts as send 1 once recorded or
+    /// when evaluating the first rejection).
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            sends: 1,
+            clamped_used: false,
+            omitted_used: false,
+            disable_omitted_used: false,
+        }
+    }
+
+    /// Total sends authorised so far in this turn (always `<= 3`).
+    #[must_use]
+    pub fn sends(&self) -> u8 {
+        self.sends
+    }
+
+    /// Decide recovery after a provider rejects an enabled reasoning effort.
+    ///
+    /// - If `supported` yields a changed level in `wire_permitted` and clamping
+    ///   has not yet been tried, retries once with that clamped level.
+    /// - If clamping was already tried (or the error listed no usable changed
+    ///   level while `allow_omit_on_unlisted` is false) and `reasoning_optional`
+    ///   is true, omits reasoning at most once after a failed clamped retry.
+    /// - Malformed or unchanged errors with no prior clamp yield `GiveUp` (0
+    ///   retries) so broken payloads never loop.
+    pub fn on_effort_rejected(
+        &mut self,
+        requested: &str,
+        error_msg: &str,
+        wire_permitted: &[&str],
+        reasoning_optional: bool,
+    ) -> ReasoningRecoveryAction {
+        if self.sends >= MAX_REASONING_RECOVERY_SENDS {
+            return ReasoningRecoveryAction::GiveUp;
+        }
+        if !self.clamped_used {
+            let advertised = parse_rejection_supported_efforts(error_msg);
+            if let Some(clamped) = clamp_effort_to_supported(requested, &advertised, wire_permitted)
+            {
+                self.clamped_used = true;
+                self.sends += 1;
+                return ReasoningRecoveryAction::RetryEffort(clamped);
+            }
+            return ReasoningRecoveryAction::GiveUp;
+        }
+        if reasoning_optional && !self.omitted_used {
+            self.omitted_used = true;
+            self.sends += 1;
+            return ReasoningRecoveryAction::OmitReasoning;
+        }
+        ReasoningRecoveryAction::GiveUp
+    }
+
+    /// Decide recovery after a reasoning-mandatory route rejects an explicit
+    /// disable (`reasoning: {enabled: false}` or `reasoning_effort: none`).
+    pub fn on_disable_rejected(&mut self) -> ReasoningRecoveryAction {
+        if self.disable_omitted_used || self.sends >= MAX_REASONING_RECOVERY_SENDS {
+            return ReasoningRecoveryAction::GiveUp;
+        }
+        self.disable_omitted_used = true;
+        self.sends += 1;
+        ReasoningRecoveryAction::OmitDisable
+    }
+}
+
+#[cfg(test)]
+#[path = "reasoning_recovery_tests.rs"]
+mod tests;
