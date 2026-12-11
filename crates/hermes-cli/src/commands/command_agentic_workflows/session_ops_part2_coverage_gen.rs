@@ -468,22 +468,22 @@ async fn integrations_probe_and_update_command_cover_remaining_branches() {
     std::env::set_var("HTTPS_PROXY", &proxy);
     std::env::remove_var("NO_PROXY");
     assert!(handle_update_command(&mut app, &[]).await.is_err());
-    let mut fallback_calls = 0usize;
-    let from_override = resolve_clipboard_text_with(Some("  clip  ".to_string()), || {
-        fallback_calls += 1;
+    let fallback_calls = std::cell::Cell::new(0usize);
+    let fallback = || {
+        fallback_calls.set(fallback_calls.get() + 1);
         Ok("system".to_string())
-    })
-    .expect("non-empty override should bypass fallback");
+    };
+    let from_override = resolve_clipboard_text_with(Some("  clip  ".to_string()), fallback)
+        .expect("non-empty override should bypass fallback");
     assert_eq!(from_override, "clip");
-    assert_eq!(fallback_calls, 0);
+    assert_eq!(fallback_calls.get(), 0);
     for blank_or_missing in [Some(String::new()), Some("   ".to_string()), None] {
-        let before = fallback_calls;
-        let from_fallback = resolve_clipboard_text_with(blank_or_missing, || {
-            fallback_calls += 1;
-            Ok("system".to_string())
-        })
-        .expect("blank or missing override should call fallback");
+        let before = fallback_calls.get();
+        let from_fallback = resolve_clipboard_text_with(blank_or_missing, fallback)
+            .expect("blank or missing override should call fallback");
         assert_eq!(from_fallback, "system");
-        assert_eq!(fallback_calls, before + 1);
+        assert_eq!(fallback_calls.get(), before + 1);
     }
+    std::env::remove_var("HERMES_TEST_CLIPBOARD_TEXT");
+    let _ = handle_paste_command(&mut app, &[]);
 }
