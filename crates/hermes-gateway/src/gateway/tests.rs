@@ -728,33 +728,20 @@ async fn gateway_blocked_skill_command_and_oversized_send_audit_failure() {
     let adapter = Arc::new(TestAdapter {
         messages: sent.clone(),
     });
-    let session_mgr = Arc::new(SessionManager::new(SessionConfig::default()));
-    let mut dm_manager = DmManager::with_pair_behavior();
-    dm_manager.authorize_user("user1");
-    let gw = Gateway::new(session_mgr, dm_manager, GatewayConfig::default());
+    let mut dm = DmManager::with_pair_behavior();
+    dm.authorize_user("user1");
+    let gw = Gateway::new(
+        Arc::new(SessionManager::new(SessionConfig::default())),
+        dm,
+        GatewayConfig::default(),
+    );
     gw.register_adapter("test", adapter.clone()).await;
-
-    gw.route_message(&IncomingMessage {
-        platform: "test".into(),
-        chat_id: "chat1".into(),
-        user_id: "user1".into(),
-        text: "/blocked-skill".into(),
-        message_id: None,
-        thread_id: None,
-        is_dm: true,
-    })
-    .await
-    .expect("route blocked skill command");
-
-    {
-        let sent_msgs = sent.lock().expect("sent lock");
-        assert_eq!(sent_msgs.len(), 1);
-        assert!(
-            sent_msgs[0].1.starts_with("Skill command blocked:"),
-            "{:?}",
-            sent_msgs[0]
-        );
-    }
+    gw.route_message(&test_incoming("/blocked-skill"))
+        .await
+        .expect("route blocked skill command");
+    assert!(sent.lock().expect("sent lock")[0]
+        .1
+        .starts_with("Skill command blocked:"));
 
     let oversized = "x".repeat(crate::delivery::MAX_PLATFORM_OUTPUT + 64);
     let gw_err = gw
@@ -770,13 +757,9 @@ async fn gateway_blocked_skill_command_and_oversized_send_audit_failure() {
 
     let router = crate::delivery::DeliveryRouter::default();
     router.register_adapter("test", adapter).await;
+    let target = crate::delivery::DeliveryTarget::platform_chat("test", "chat1");
     let delivery_err = router
-        .route_delivery(
-            &crate::delivery::DeliveryTarget::platform_chat("test", "chat1"),
-            &oversized,
-            None,
-            None,
-        )
+        .route_delivery(&target, &oversized, None, None)
         .await
         .unwrap_err();
     assert!(
