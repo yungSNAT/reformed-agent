@@ -5,12 +5,12 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
-use futures::{stream::BoxStream, StreamExt};
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
+use futures::{StreamExt, stream::BoxStream};
 use hmac::{Hmac, Mac};
 use jiff::Timestamp;
 use reqwest::Client;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use hermes_core::{
@@ -1072,7 +1072,7 @@ mod coverage_extra {
         assert_eq!(ids.len(), 2);
 
         // Auth missing + connection refused + truncated response body
-        let _lock = crate::agent_loop::tests::env_test_lock();
+        let _lock = super::tests::bedrock_env_lock().lock().await;
         let keys = [
             "AWS_BEARER_TOKEN_BEDROCK",
             "AWS_ACCESS_KEY_ID",
