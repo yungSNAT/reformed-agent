@@ -633,16 +633,16 @@ fn upsert_sentrux_mcp_profile(config_dir: &Path) -> Result<bool, hermes_core::Ag
 
 fn read_mcp_servers_object(
     mcp_config_path: &Path,
-) -> Result<Option<serde_json::Map<String, serde_json::Value>>, hermes_core::AgentError> {
-    if !mcp_config_path.exists() {
-        return Ok(None);
-    }
-    let content = std::fs::read_to_string(mcp_config_path)
-        .map_err(|e| hermes_core::AgentError::Io(e.to_string()))?;
+) -> Result<Option<(String, serde_json::Map<String, serde_json::Value>)>, hermes_core::AgentError> {
+    let content = match std::fs::read_to_string(mcp_config_path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(hermes_core::AgentError::Io(e.to_string())),
+    };
     let parsed: serde_json::Value = serde_json::from_str(&content)
         .map_err(|e| hermes_core::AgentError::Config(format!("invalid mcp_servers.json: {e}")))?;
     match parsed {
-        serde_json::Value::Object(map) => Ok(Some(map)),
+        serde_json::Value::Object(map) => Ok(Some((content, map))),
         _ => Err(hermes_core::AgentError::Config(
             "mcp_servers.json root must be a JSON object".into(),
         )),
@@ -651,22 +651,23 @@ fn read_mcp_servers_object(
 
 fn write_mcp_servers_with_yaml_rollback(
     mcp_config_path: &Path,
+    previous: Option<&str>,
     servers: &serde_json::Map<String, serde_json::Value>,
     update_yaml: impl FnOnce() -> Result<(), hermes_core::AgentError>,
 ) -> Result<(), hermes_core::AgentError> {
-    let previous = std::fs::read(mcp_config_path).ok();
     let json = serde_json::to_string_pretty(&serde_json::Value::Object(servers.clone()))
         .expect("serializing JSON object cannot fail");
     std::fs::write(mcp_config_path, json)
         .map_err(|e| hermes_core::AgentError::Io(e.to_string()))?;
     if let Err(err) = update_yaml() {
-        match previous {
-            Some(bytes) => {
-                let _ = std::fs::write(mcp_config_path, bytes);
-            }
-            None => {
-                let _ = std::fs::remove_file(mcp_config_path);
-            }
+        let rollback = match previous {
+            Some(raw) => std::fs::write(mcp_config_path, raw),
+            None => std::fs::remove_file(mcp_config_path),
+        };
+        if let Err(rb_err) = rollback {
+            return Err(hermes_core::AgentError::Io(format!(
+                "{err} (and failed to restore mcp_servers.json: {rb_err})"
+            )));
         }
         return Err(err);
     }
@@ -683,12 +684,15 @@ fn upsert_reliquary_mcp_profile(config_dir: &Path) -> Result<bool, hermes_core::
             "Reliquary MCP paths cannot contain whitespace because config.yaml splits command strings on whitespace; use a whitespace-free HERMES_HOME or configure mcp_servers.json directly".into(),
         ));
     }
-    let mut servers = read_mcp_servers_object(&mcp_config_path)?.unwrap_or_default();
+    let (previous, mut servers) = match read_mcp_servers_object(&mcp_config_path)? {
+        Some((raw, map)) => (Some(raw), map),
+        None => (None, serde_json::Map::new()),
+    };
     servers.insert(
         RELIQUARY_MCP_SERVER_NAME.to_string(),
         reliquary_mcp_entry(&rel_path, &cfg_path),
     );
-    write_mcp_servers_with_yaml_rollback(&mcp_config_path, &servers, || {
+    write_mcp_servers_with_yaml_rollback(&mcp_config_path, previous.as_deref(), &servers, || {
         update_yaml_mcp_server(
             config_dir,
             RELIQUARY_MCP_SERVER_NAME,
@@ -759,19 +763,24 @@ fn remove_sentrux_mcp_profile(config_dir: &Path) -> Result<(), hermes_core::Agen
 
 fn remove_reliquary_mcp_profile(config_dir: &Path) -> Result<(), hermes_core::AgentError> {
     let mcp_config_path = config_dir.join("mcp_servers.json");
-    if let Some(mut servers) = read_mcp_servers_object(&mcp_config_path)? {
+    if let Some((previous, mut servers)) = read_mcp_servers_object(&mcp_config_path)? {
         servers.remove(RELIQUARY_MCP_SERVER_NAME);
-        return write_mcp_servers_with_yaml_rollback(&mcp_config_path, &servers, || {
-            update_yaml_mcp_server(
-                config_dir,
-                RELIQUARY_MCP_SERVER_NAME,
-                None,
-                None,
-                false,
-                None,
-                true,
-            )
-        });
+        return write_mcp_servers_with_yaml_rollback(
+            &mcp_config_path,
+            Some(&previous),
+            &servers,
+            || {
+                update_yaml_mcp_server(
+                    config_dir,
+                    RELIQUARY_MCP_SERVER_NAME,
+                    None,
+                    None,
+                    false,
+                    None,
+                    true,
+                )
+            },
+        );
     }
     update_yaml_mcp_server(
         config_dir,
@@ -831,15 +840,15 @@ fn sentrux_mcp_status(config_dir: &Path) -> (bool, bool, bool) {
 fn reliquary_mcp_status(config_dir: &Path) -> (bool, &'static str, &'static str) {
     let mcp_config_path = config_dir.join("mcp_servers.json");
     let json_status = match read_mcp_servers_object(&mcp_config_path) {
-        Ok(Some(map)) if map.contains_key(RELIQUARY_MCP_SERVER_NAME) => "yes",
+        Ok(Some((_, map))) if map.contains_key(RELIQUARY_MCP_SERVER_NAME) => "yes",
         Ok(_) => "no",
         Err(_) => "error",
     };
     let yaml_path = config_dir.join("config.yaml");
-    let yaml_status = if !yaml_path.exists() {
-        "no"
-    } else {
-        match hermes_config::load_user_config_file(&yaml_path) {
+    let yaml_status = match std::fs::read_to_string(&yaml_path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => "no",
+        Err(_) => "error",
+        Ok(_) => match hermes_config::load_user_config_file(&yaml_path) {
             Ok(cfg)
                 if cfg
                     .mcp_servers
@@ -850,7 +859,7 @@ fn reliquary_mcp_status(config_dir: &Path) -> (bool, &'static str, &'static str)
             }
             Ok(_) => "no",
             Err(_) => "error",
-        }
+        },
     };
     (
         command_on_path(RELIQUARY_MCP_COMMAND),

@@ -316,6 +316,20 @@ fn reliquary_mcp_profile_roundtrip_and_path_detection() {
         &["in_mcp_servers.json: error", "in_config.yaml: no"],
     );
     fs::remove_file(sandbox.path(SERVERS_FILE)).unwrap();
+    fs::remove_file(sandbox.path("config.yaml")).unwrap();
+    // Missing config.yaml reports "no".
+    expect_ok(
+        &mut sandbox.cli(Some("reliquary-status")),
+        &["in_mcp_servers.json: no", "in_config.yaml: no"],
+    );
+    // Unreadable config.yaml (directory) reports "error" (S4).
+    fs::create_dir(sandbox.path("config.yaml")).unwrap();
+    expect_ok(
+        &mut sandbox.cli(Some("reliquary-status")),
+        &["in_mcp_servers.json: no", "in_config.yaml: error"],
+    );
+    fs::remove_dir(sandbox.path("config.yaml")).unwrap();
+    // Corrupt YAML reports "error" (S4).
     fs::write(sandbox.path("config.yaml"), "mcp_servers: [unclosed").unwrap();
     expect_ok(
         &mut sandbox.cli(Some("reliquary-status")),
