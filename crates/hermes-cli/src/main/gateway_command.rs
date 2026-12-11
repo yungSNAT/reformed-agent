@@ -1688,5 +1688,28 @@ mod gateway_command_cov_tests {
             *emitted.lock().unwrap(),
             vec!["\n\n", "after-break", "plain"]
         );
+
+        let poisoned = Mutex::new((false, false));
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _g = poisoned.lock().unwrap();
+            panic!("poison");
+        }));
+        handle_gateway_stream_chunk(
+            StreamChunk {
+                delta: Some(hermes_core::StreamDelta {
+                    content: Some("poisoned-ok".into()),
+                    tool_calls: None,
+                    extra: None,
+                }),
+                finish_reason: None,
+                usage: None,
+            },
+            &poisoned,
+            &emit,
+        );
+        assert_eq!(
+            emitted.lock().unwrap().last().map(String::as_str),
+            Some("poisoned-ok")
+        );
     }
 }
