@@ -347,6 +347,8 @@ fn shell_env_cleanup_snippet(configured_passthrough: &[String]) -> String {
     }
     snippet.push_str("unset ");
     snippet.push_str(SUBPROCESS_ENV_FORCE_TARGETS_VAR);
+    snippet.push(' ');
+    snippet.push_str(SUBPROCESS_ENV_PASSTHROUGH_VAR);
     snippet.push_str("; ");
     snippet
 }
@@ -535,6 +537,37 @@ fn shell_source_prelude(files: &[PathBuf]) -> String {
     prelude
 }
 
+#[cfg(unix)]
+fn apply_shell_cleanup_metadata(
+    cmd: &mut TokioCommand,
+    forced_targets: &[String],
+    passthrough: BTreeSet<String>,
+) {
+    if forced_targets.is_empty() {
+        cmd.env_remove(SUBPROCESS_ENV_FORCE_TARGETS_VAR);
+    } else {
+        cmd.env(SUBPROCESS_ENV_FORCE_TARGETS_VAR, forced_targets.join(" "));
+    }
+    if passthrough.is_empty() {
+        cmd.env_remove(SUBPROCESS_ENV_PASSTHROUGH_VAR);
+    } else {
+        cmd.env(
+            SUBPROCESS_ENV_PASSTHROUGH_VAR,
+            passthrough.into_iter().collect::<Vec<_>>().join(" "),
+        );
+    }
+}
+
+#[cfg(not(unix))]
+fn apply_shell_cleanup_metadata(
+    cmd: &mut TokioCommand,
+    _forced_targets: &[String],
+    _passthrough: BTreeSet<String>,
+) {
+    cmd.env_remove(SUBPROCESS_ENV_FORCE_TARGETS_VAR);
+    cmd.env_remove(SUBPROCESS_ENV_PASSTHROUGH_VAR);
+}
+
 fn scrub_subprocess_env(cmd: &mut TokioCommand, configured_passthrough: &[String]) {
     let passthrough = subprocess_env_passthrough_set(configured_passthrough);
     let mut forced = Vec::new();
@@ -555,30 +588,11 @@ fn scrub_subprocess_env(cmd: &mut TokioCommand, configured_passthrough: &[String
             cmd.env_remove(&key);
         }
     }
+    let forced_targets: Vec<String> = forced.iter().map(|(target, _)| target.clone()).collect();
     for (target, value) in forced {
         cmd.env(target, value);
     }
-    let forced_targets: Vec<String> = std::env::vars_os()
-        .filter_map(|(key, _)| {
-            key.to_str()?
-                .strip_prefix(SUBPROCESS_ENV_FORCE_PREFIX)
-                .filter(|target| is_forceable_subprocess_env(target))
-                .map(ToString::to_string)
-        })
-        .collect();
-    if forced_targets.is_empty() {
-        cmd.env_remove(SUBPROCESS_ENV_FORCE_TARGETS_VAR);
-    } else {
-        cmd.env(SUBPROCESS_ENV_FORCE_TARGETS_VAR, forced_targets.join(" "));
-    }
-    if passthrough.is_empty() {
-        cmd.env_remove(SUBPROCESS_ENV_PASSTHROUGH_VAR);
-    } else {
-        cmd.env(
-            SUBPROCESS_ENV_PASSTHROUGH_VAR,
-            passthrough.into_iter().collect::<Vec<_>>().join(" "),
-        );
-    }
+    apply_shell_cleanup_metadata(cmd, &forced_targets, passthrough);
 
     // Windows keeps the inherited PATH. `SANE_PATH_ENTRIES` are POSIX
     // directories (`/usr/bin` would search `C:\usr\bin`), and a `:`-joined
