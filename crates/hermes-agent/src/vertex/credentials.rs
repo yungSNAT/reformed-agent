@@ -708,6 +708,7 @@ mod unit_tests {
             win_drive,
             PathBuf::from("D:\\").join("gcloud").join(ADC_FILENAME)
         );
+        let empty_env: EnvLookup = std::sync::Arc::new(|_| None);
         let win_default = cloud_sdk_adc_path_for(&empty_env, true).unwrap();
         assert_eq!(
             win_default,
