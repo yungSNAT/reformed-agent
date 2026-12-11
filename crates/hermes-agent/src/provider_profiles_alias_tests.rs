@@ -6,12 +6,12 @@ use hermes_core::providers::{canonical_provider_id, OAUTH_CAPABLE_PROVIDERS};
 
 struct ScopedEnv {
     key: &'static str,
-    previous: Option<String>,
+    previous: Option<std::ffi::OsString>,
 }
 
 impl ScopedEnv {
     fn set(key: &'static str, value: &str) -> Self {
-        let previous = std::env::var(key).ok();
+        let previous = std::env::var_os(key);
         std::env::set_var(key, value);
         Self { key, previous }
     }
