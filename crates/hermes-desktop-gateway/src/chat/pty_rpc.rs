@@ -78,6 +78,27 @@ fn opt_u16(params: &Map<String, Value>, key: &str, default: u16) -> Result<u16, 
     }
 }
 
+/// Decodes `bytes` lossily whilst holding back a trailing incomplete UTF-8 sequence (up to
+/// 3 bytes) so incremental `terminal.read_since` polls reassemble split multibyte characters
+/// without emitting U+FFFD corruption.
+pub(super) fn decode_utf8_holding_incomplete_tail(bytes: &[u8], end_seq: u64) -> (String, u64) {
+    let tail_start = bytes.len().saturating_sub(3);
+    let mut hold = 0usize;
+    for idx in (tail_start..bytes.len()).rev() {
+        if (bytes[idx] & 0xC0) != 0x80 {
+            if let Err(err) = std::str::from_utf8(&bytes[idx..]) {
+                if err.error_len().is_none() {
+                    hold = bytes.len() - idx;
+                }
+            }
+            break;
+        }
+    }
+    let emit_len = bytes.len() - hold;
+    let output = String::from_utf8_lossy(&bytes[..emit_len]).into_owned();
+    (output, end_seq.saturating_sub(hold as u64))
+}
+
 pub(super) fn map_pty_error(err: PtyError) -> RpcError {
     match err {
         PtyError::Unsupported(msg) => (PTY_UNSUPPORTED, msg),
@@ -167,9 +188,10 @@ impl Chat {
                 .read_since(pty_id, &owner, conn.id, generation, since_seq)
                 .map_err(map_pty_error)
         })?;
+        let (output, next_seq) = decode_utf8_holding_incomplete_tail(&chunk.bytes, chunk.next_seq);
         Ok(json!({
-            "output": String::from_utf8_lossy(&chunk.bytes),
-            "next_seq": chunk.next_seq,
+            "output": output,
+            "next_seq": next_seq,
             "truncated": chunk.truncated,
         }))
     }

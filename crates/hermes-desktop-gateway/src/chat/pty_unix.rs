@@ -289,7 +289,7 @@ impl PtyBackendHandle for UnixPtyHandle {
 
     fn terminate(&self) {
         if !self.terminated.swap(true, Ordering::AcqRel) {
-            let _ = (&self.shutdown_tx).write(&[1u8]);
+            write_wake_byte(|b| (&self.shutdown_tx).write(b));
             kill_and_reap(&self.child);
             if let Some(handle) = self
                 .reader_join
@@ -370,10 +370,37 @@ pub(super) fn run_reader_loop(
     ) {}
     drop(reader_fd);
     drop(shutdown_rx);
-    let mut guard = child.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(c) = guard.as_mut() {
-        if matches!(c.try_wait(), Ok(Some(_))) {
-            *guard = None;
+    reap_exited_child(&child, 20, std::time::Duration::from_millis(10));
+}
+
+pub(super) fn write_wake_byte(mut write_fn: impl FnMut(&[u8]) -> io::Result<usize>) {
+    loop {
+        match write_fn(&[1u8]) {
+            Ok(_) => break,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+}
+
+pub(super) fn reap_exited_child(
+    child: &Mutex<Option<Child>>,
+    max_attempts: usize,
+    retry_delay: std::time::Duration,
+) {
+    for attempt in 0..max_attempts {
+        {
+            let mut guard = child.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(c) = guard.as_mut() else {
+                return;
+            };
+            if matches!(c.try_wait(), Ok(Some(_))) {
+                *guard = None;
+                return;
+            }
+        }
+        if attempt + 1 < max_attempts {
+            std::thread::sleep(retry_delay);
         }
     }
 }

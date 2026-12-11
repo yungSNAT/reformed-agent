@@ -434,3 +434,33 @@ fn disconnected_conns_evicts_oldest_entries_above_capacity() {
     assert!(!tracked.contains(0));
     assert!(tracked.contains(4099));
 }
+
+#[test]
+fn decode_utf8_holding_incomplete_tail_preserves_split_multibyte_and_advances_invalid() {
+    use super::pty_rpc::decode_utf8_holding_incomplete_tail;
+
+    // Split 3-byte euro sign (0xE2 0x82 0xAC) across two incremental reads.
+    let mut ring = PtyRingBuffer::new(64);
+    ring.push(&[b'h', b'i', 0xE2, 0x82]);
+    let c1 = ring.read_since(0);
+    let (out1, seq1) = decode_utf8_holding_incomplete_tail(&c1.bytes, c1.next_seq);
+    assert_eq!(out1, "hi");
+    assert_eq!(seq1, 2);
+
+    ring.push(&[0xAC, b'!']);
+    let c2 = ring.read_since(seq1);
+    let (out2, seq2) = decode_utf8_holding_incomplete_tail(&c2.bytes, c2.next_seq);
+    assert_eq!(out2, "€!");
+    assert_eq!(seq2, 6);
+
+    // Genuinely invalid byte 0xFF decodes lossily without stalling next_seq.
+    let (bad_out, bad_seq) = decode_utf8_holding_incomplete_tail(&[b'a', 0xFF], 2);
+    assert_eq!(bad_out, "a\u{FFFD}");
+    assert_eq!(bad_seq, 2);
+
+    // Empty slice returns empty without underflow.
+    assert_eq!(
+        decode_utf8_holding_incomplete_tail(b"", 0),
+        (String::new(), 0)
+    );
+}

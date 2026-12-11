@@ -4,6 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub(super) use super::pty_buffer::PtyBackendHandle;
@@ -38,6 +39,24 @@ impl Drop for ReservationGuard<'_> {
             reg.pending_opens.remove(&self.owner);
             reg.reserved_bytes = reg.reserved_bytes.saturating_sub(self.bytes);
         }
+    }
+}
+
+struct OpFenceGuard<'a> {
+    disconnected: &'a Mutex<DisconnectedConns>,
+    conn_id: u64,
+    revoked: Arc<AtomicBool>,
+}
+
+impl OpFenceGuard<'_> {
+    fn is_revoked(&self) -> bool {
+        self.revoked.load(Ordering::Acquire)
+    }
+}
+
+impl Drop for OpFenceGuard<'_> {
+    fn drop(&mut self) {
+        lock_unpoison(self.disconnected).end_op(self.conn_id);
     }
 }
 
@@ -77,8 +96,27 @@ impl PtyManager {
         lock_unpoison(&self.disconnected).contains(conn_id)
     }
 
-    fn ensure_connected(&self, conn_id: u64, expected: u64) -> Result<(), PtyError> {
-        if self.is_disconnected(conn_id) {
+    fn begin_op(&self, conn_id: u64, expected: u64) -> Result<OpFenceGuard<'_>, PtyError> {
+        let Some(revoked) = lock_unpoison(&self.disconnected).begin_op(conn_id) else {
+            return Err(PtyError::StaleAttachment {
+                expected,
+                actual: 1,
+            });
+        };
+        Ok(OpFenceGuard {
+            disconnected: &self.disconnected,
+            conn_id,
+            revoked,
+        })
+    }
+
+    fn ensure_not_revoked(
+        &self,
+        fence: &OpFenceGuard<'_>,
+        conn_id: u64,
+        expected: u64,
+    ) -> Result<(), PtyError> {
+        if fence.is_revoked() || self.is_disconnected(conn_id) {
             return Err(PtyError::StaleAttachment {
                 expected,
                 actual: 1,
@@ -190,7 +228,7 @@ impl PtyManager {
         spawner: impl FnOnce(Arc<Mutex<PtyRingBuffer>>) -> Result<Arc<dyn PtyBackendHandle>, PtyError>,
     ) -> Result<PtyHandle, PtyError> {
         Self::validate_dimensions(cols, rows)?;
-        self.ensure_connected(conn_id, 0)?;
+        let fence = self.begin_op(conn_id, 0)?;
         let existing = {
             let mut reg = lock_unpoison(&self.registry);
             if let Some((pty_id, session)) = reg
@@ -226,9 +264,9 @@ impl PtyManager {
             if meta.closed {
                 return Err(PtyError::NotFound(pty_id));
             }
-            self.ensure_connected(conn_id, meta.attachment_generation)?;
+            self.ensure_not_revoked(&fence, conn_id, meta.attachment_generation)?;
             session.backend.resize(cols, rows)?;
-            self.ensure_connected(conn_id, meta.attachment_generation)?;
+            self.ensure_not_revoked(&fence, conn_id, meta.attachment_generation)?;
             meta.attachment_generation = meta.attachment_generation.saturating_add(1);
             meta.attached_conn = Some(conn_id);
             meta.cols = cols;
@@ -257,7 +295,7 @@ impl PtyManager {
             reg.pending_opens.remove(&owner);
             reg.reserved_bytes = reg.reserved_bytes.saturating_sub(self.per_pty_bytes);
             reservation.armed = false;
-            let was_disconnected = self.is_disconnected(conn_id);
+            let was_disconnected = fence.is_revoked() || self.is_disconnected(conn_id);
             if !was_disconnected {
                 let session = Arc::new(PtySession {
                     meta: Mutex::new(PtyMeta {

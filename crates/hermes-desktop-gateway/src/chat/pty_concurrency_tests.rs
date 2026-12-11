@@ -232,6 +232,10 @@ fn manager_edge_paths_pending_budget_closed_empty_write_and_disconnect_during_sp
     let err = mgr2
         .open_or_attach_with_spawner(o4, 80, 24, 77, |_| {
             mgr2.detach_conn(77);
+            // Evict conn 77 from the bounded historical DisconnectedConns set while open is in flight.
+            for other in 100..4300u64 {
+                mgr2.detach_conn(other);
+            }
             Ok(spawned_clone)
         })
         .unwrap_err();

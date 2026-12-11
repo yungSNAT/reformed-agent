@@ -1,7 +1,8 @@
 //! Bounded per-PTY output ring buffer, ownership identity and typed errors for PR M4.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// Maximum buffered output retained per active PTY (256 KiB).
@@ -167,6 +168,7 @@ const MAX_TRACKED_DISCONNECTED_CONNS: usize = 4096;
 pub(super) struct DisconnectedConns {
     set: HashSet<u64>,
     order: VecDeque<u64>,
+    active: HashMap<u64, (usize, Arc<AtomicBool>)>,
 }
 
 impl DisconnectedConns {
@@ -174,7 +176,31 @@ impl DisconnectedConns {
         self.set.contains(&conn_id)
     }
 
+    pub(super) fn begin_op(&mut self, conn_id: u64) -> Option<Arc<AtomicBool>> {
+        if self.set.contains(&conn_id) {
+            return None;
+        }
+        let entry = self
+            .active
+            .entry(conn_id)
+            .or_insert_with(|| (0, Arc::new(AtomicBool::new(false))));
+        entry.0 += 1;
+        Some(Arc::clone(&entry.1))
+    }
+
+    pub(super) fn end_op(&mut self, conn_id: u64) {
+        if let Some((count, _)) = self.active.get_mut(&conn_id) {
+            *count -= 1;
+            if *count == 0 {
+                self.active.remove(&conn_id);
+            }
+        }
+    }
+
     pub(super) fn record(&mut self, conn_id: u64) {
+        if let Some((_, flag)) = self.active.get(&conn_id) {
+            flag.store(true, Ordering::Release);
+        }
         if self.set.insert(conn_id) {
             self.order.push_back(conn_id);
             while self.order.len() > MAX_TRACKED_DISCONNECTED_CONNS {

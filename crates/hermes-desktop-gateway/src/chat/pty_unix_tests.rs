@@ -226,6 +226,28 @@ fn unix_pty_spawn_validation_terminated_ops_and_reader_loop_reaping() {
         Arc::new(Mutex::new(None)),
         Arc::new(Mutex::new(PtyRingBuffer::new(64))),
     );
+
+    // Exercise EINTR retry and non-EINTR stop in write_wake_byte.
+    let mut attempts = 0usize;
+    write_wake_byte(|_| {
+        attempts += 1;
+        if attempts < 3 {
+            Err(io::Error::from(ErrorKind::Interrupted))
+        } else {
+            Ok(1)
+        }
+    });
+    assert_eq!(attempts, 3);
+    write_wake_byte(|_| Err(io::Error::from(ErrorKind::BrokenPipe)));
+
+    // Exercise reap_exited_child retrying until a delayed-exit child becomes waitable.
+    let delayed_child = Command::new("/bin/sh")
+        .args(["-c", "sleep 0.05"])
+        .spawn()
+        .unwrap();
+    let delayed_slot = Mutex::new(Some(delayed_child));
+    reap_exited_child(&delayed_slot, 40, std::time::Duration::from_millis(10));
+    assert!(delayed_slot.lock().unwrap().is_none());
 }
 
 #[test]
