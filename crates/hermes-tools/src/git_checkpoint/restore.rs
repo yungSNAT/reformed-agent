@@ -321,16 +321,12 @@ pub fn restore_checkpoint(
                 restored.push(rel);
             }
             None => {
-                if let Some(parent) = abs.parent() {
-                    if parent.exists() {
-                        cleanup_staged_temp(parent, &rel)?;
-                    }
+                if let Some(parent) = abs.parent().filter(|p| p.exists()) {
+                    cleanup_staged_temp(parent, &rel)?;
                 }
                 if require_regular_if_exists(&abs, &rel)? {
                     std::fs::remove_file(&abs)?;
-                    if let Some(parent) = abs.parent() {
-                        sync_dir_durable(parent)?;
-                    }
+                    abs.parent().map_or(Ok(()), sync_dir_durable)?;
                 }
                 restored.push(rel);
             }
@@ -458,10 +454,8 @@ pub fn rollback_pending_checkpoint(
     for rel in safe_paths {
         check_deadline(deadline)?;
         let abs = info.top.join(&rel);
-        if let Some(parent) = abs.parent() {
-            if parent.exists() {
-                cleanup_staged_temp(parent, &rel)?;
-            }
+        if let Some(parent) = abs.parent().filter(|p| p.exists()) {
+            cleanup_staged_temp(parent, &rel)?;
         }
         let current = read_workspace_fingerprint(&abs, &rel, limits.max_file_bytes)?;
         let b_backup = tree_entry_for_path(
@@ -529,9 +523,7 @@ pub fn rollback_pending_checkpoint(
             None => {
                 if require_regular_if_exists(&abs, &rel)? {
                     std::fs::remove_file(&abs)?;
-                    if let Some(parent) = abs.parent() {
-                        sync_dir_durable(parent)?;
-                    }
+                    abs.parent().map_or(Ok(()), sync_dir_durable)?;
                 }
                 restored.push(rel);
             }
