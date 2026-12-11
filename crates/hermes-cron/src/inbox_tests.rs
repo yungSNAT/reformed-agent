@@ -200,3 +200,74 @@ fn concurrent_multi_thread_floods_stay_isolated_and_bounded() {
         assert_eq!(items.len(), 10);
     }
 }
+
+#[test]
+fn cursor_pagination_and_per_run_read_receipts_preserve_capacity() {
+    let limits = InboxLimits {
+        max_rows_per_owner: 3,
+        max_rows_per_profile: 6,
+        ..InboxLimits::default()
+    };
+    let mut store = CronInboxStore::open_in_memory(limits).unwrap();
+    let owner_a = InboxOwnerScope::from_validated_owner("prof", &tg_owner("c1", "u1")).unwrap();
+    let owner_b = InboxOwnerScope::from_validated_owner("prof", &tg_owner("c2", "u2")).unwrap();
+
+    // Fill owner_a to exact capacity (3 runs sharing the same job_id and session_id).
+    let r1 = store
+        .record_delivery(&owner_a, &req("daily", "run-1", "first"))
+        .unwrap();
+    let r2 = store
+        .record_delivery(&owner_a, &req("daily", "run-2", "second"))
+        .unwrap();
+    let r3 = store
+        .record_delivery(&owner_a, &req("daily", "run-3", "third"))
+        .unwrap();
+    let b1 = store
+        .record_delivery(&owner_b, &req("other", "run-b", "b"))
+        .unwrap();
+
+    // Limit 0 returns an empty page with no cursor.
+    let empty = store.list_page_for_owner(&owner_a, None, 0).unwrap();
+    assert!(empty.items.is_empty());
+    assert!(empty.next_cursor.is_none());
+
+    // Multi-page keyset traversal (newest first: r3, r2, then r1).
+    let page1 = store.list_page_for_owner(&owner_a, None, 2).unwrap();
+    assert_eq!(page1.items.len(), 2);
+    assert_eq!(page1.items[0].id, r3.id);
+    assert_eq!(page1.items[1].id, r2.id);
+    assert_eq!(page1.next_cursor.as_deref(), Some(r2.id.as_str()));
+
+    let page2 = store
+        .list_page_for_owner(&owner_a, page1.next_cursor.as_deref(), 2)
+        .unwrap();
+    assert_eq!(page2.items.len(), 1);
+    assert_eq!(page2.items[0].id, r1.id);
+    assert!(page2.next_cursor.is_none());
+
+    // Unknown or cross-owner cursor fails closed with an empty page.
+    assert!(store
+        .list_page_for_owner(&owner_a, Some(&b1.id), 2)
+        .unwrap()
+        .items
+        .is_empty());
+
+    // Per-run read receipt marks only run-2 read, preserves all 3 rows at capacity, and rejects cross-owner.
+    assert!(!store
+        .mark_run_read_for_owner(&owner_b, "daily", "run-2")
+        .unwrap());
+    assert!(store
+        .mark_run_read_for_owner(&owner_a, "daily", "run-2")
+        .unwrap());
+    assert_eq!(store.unread_count_for_owner(&owner_a).unwrap(), 2);
+    let all = store.list_for_owner(&owner_a, 10).unwrap();
+    assert_eq!(all.len(), 3);
+    assert!(all
+        .iter()
+        .find(|i| i.run_id == "run-2")
+        .unwrap()
+        .read_at
+        .is_some());
+    assert!(all.iter().find(|i| i.run_id == "run-1").unwrap().unread);
+    assert!(all.iter().find(|i| i.run_id == "run-3").unwrap().unread);
+}

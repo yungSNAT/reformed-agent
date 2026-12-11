@@ -506,6 +506,112 @@ impl CronInboxStore {
         tx.commit()?;
         Ok(changed > 0)
     }
+
+    /// Mark a specific `(job_id, run_id)` read strictly when it belongs to `scope`.
+    /// Preserves the row and all older rows even at owner/profile capacity.
+    pub fn mark_run_read_for_owner(
+        &mut self,
+        scope: &InboxOwnerScope,
+        job_id: &str,
+        run_id: &str,
+    ) -> Result<bool, InboxError> {
+        let now = Timestamp::now().to_string();
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let changed = tx.execute(
+            "UPDATE cron_inbox SET unread = 0, read_at = COALESCE(read_at, ?1)
+             WHERE profile_id = ?2 AND owner_key = ?3 AND job_id = ?4 AND run_id = ?5",
+            params![
+                now,
+                scope.profile_id(),
+                scope.owner_key(),
+                job_id.trim(),
+                run_id.trim()
+            ],
+        )?;
+        tx.commit()?;
+        Ok(changed > 0)
+    }
+
+    /// List one cursor-paginated page of newest inbox items strictly for `scope`.
+    ///
+    /// When `before_item_id` is `Some`, only items strictly older than that item (within `scope`)
+    /// are returned. An unknown or cross-owner cursor returns an empty page (fail-closed).
+    pub fn list_page_for_owner(
+        &self,
+        scope: &InboxOwnerScope,
+        before_item_id: Option<&str>,
+        limit: usize,
+    ) -> Result<InboxPage, InboxError> {
+        if limit == 0 {
+            return Ok(InboxPage {
+                items: Vec::new(),
+                next_cursor: None,
+            });
+        }
+        let fetch_limit = (limit.saturating_add(1)) as i64;
+        let mut items = Vec::new();
+        if let Some(cursor_id) = before_item_id {
+            let cursor_seq: Option<i64> = self
+                .conn
+                .query_row(
+                    "SELECT seq FROM cron_inbox
+                     WHERE profile_id = ?1 AND owner_key = ?2 AND id = ?3",
+                    params![scope.profile_id(), scope.owner_key(), cursor_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(seq) = cursor_seq else {
+                return Ok(InboxPage {
+                    items: Vec::new(),
+                    next_cursor: None,
+                });
+            };
+            let mut stmt = self.conn.prepare(
+                "SELECT id, profile_id, owner_key, job_id, job_name, run_id, session_id,
+                        kind, preview, output, status, unread, delivered_at, read_at
+                 FROM cron_inbox
+                 WHERE profile_id = ?1 AND owner_key = ?2 AND seq < ?3
+                 ORDER BY seq DESC LIMIT ?4",
+            )?;
+            for row in stmt.query_map(
+                params![scope.profile_id(), scope.owner_key(), seq, fetch_limit],
+                row_to_item,
+            )? {
+                items.push(row??);
+            }
+        } else {
+            let mut stmt = self.conn.prepare(
+                "SELECT id, profile_id, owner_key, job_id, job_name, run_id, session_id,
+                        kind, preview, output, status, unread, delivered_at, read_at
+                 FROM cron_inbox
+                 WHERE profile_id = ?1 AND owner_key = ?2
+                 ORDER BY seq DESC LIMIT ?3",
+            )?;
+            for row in stmt.query_map(
+                params![scope.profile_id(), scope.owner_key(), fetch_limit],
+                row_to_item,
+            )? {
+                items.push(row??);
+            }
+        }
+        let has_more = items.len() > limit;
+        if has_more {
+            items.truncate(limit);
+        }
+        let next_cursor = has_more
+            .then(|| items.last().map(|i| i.id.clone()))
+            .flatten();
+        Ok(InboxPage { items, next_cursor })
+    }
+}
+
+/// One cursor-paginated slice of durable inbox results.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InboxPage {
+    pub items: Vec<InboxItem>,
+    pub next_cursor: Option<String>,
 }
 
 fn load_by_dedupe_key(
