@@ -695,4 +695,44 @@ mod tests {
             })
         );
     }
+
+    #[tokio::test]
+    async fn relay_identity_token_error_display_and_passthrough_edge_cases() {
+        assert!(RelayIdentityTokenError::Request("boom".into())
+            .to_string()
+            .contains("boom"));
+        assert!(RelayIdentityTokenError::MissingAccessToken
+            .to_string()
+            .contains("no access_token"));
+        assert!(relay_passthrough_forward_from_frame(&json!({"type": "other"})).is_none());
+        let forward = relay_passthrough_forward_from_frame(&json!({
+            "type": "passthrough_forward",
+            "forward": {
+                "platform": "discord",
+                "botId": "b1",
+                "method": "POST",
+                "path": "/hook",
+                "headers": [["bad-pair"], ["x-ok", "1"]],
+                "bodyB64": ""
+            }
+        }))
+        .expect("forward");
+        assert_eq!(forward.headers, vec![("x-ok".to_string(), "1".to_string())]);
+
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .respond_with(wiremock::ResponseTemplate::new(500))
+            .mount(&server)
+            .await;
+        let cfg = RelayIdentityProviderConfig {
+            token_url: server.uri(),
+            client_id: "cid".into(),
+            client_secret: "csec".into(),
+            scope: String::new(),
+        };
+        let err = relay_fetch_client_credentials_identity_token(&cfg)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, RelayIdentityTokenError::Request(ref msg) if msg.contains("500")));
+    }
 }

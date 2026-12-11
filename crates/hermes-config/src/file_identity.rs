@@ -44,7 +44,7 @@ pub(crate) fn file_identity_no_follow(path: &Path) -> Option<FileIdentity> {
 }
 
 #[cfg(unix)]
-fn file_identity_from_metadata(meta: &std::fs::Metadata) -> FileIdentity {
+pub(crate) fn file_identity_from_metadata(meta: &std::fs::Metadata) -> FileIdentity {
     use std::os::unix::fs::MetadataExt;
     FileIdentity {
         volume: meta.dev(),
@@ -201,5 +201,11 @@ mod tests {
         assert!(!first.same_file(&other));
         assert_eq!(second.links, 2);
         assert!(file_identity(&dir.path().join("missing")).is_none());
+        assert!(file_identity_no_follow(dir.path()).is_none());
+        #[cfg(windows)]
+        {
+            let nul = std::fs::File::open(r"\\.\NUL").unwrap();
+            assert!(file_identity_and_kind_from_file(&nul).is_none());
+        }
     }
 }

@@ -122,8 +122,10 @@ pub fn migrate_hermes(request: &MigrateRequest<'_>) -> Result<MigrateReport, Age
     let outcome = Run::new(&from, &to, Some(&mut writer)).items();
     match outcome {
         Ok(report) if !report.failed => {
+            #[cfg_attr(not(windows), allow(unused_mut))]
             let mut report = with_header(header, report);
-            if existing && cfg!(windows) {
+            #[cfg(windows)]
+            if existing {
                 report
                     .lines
                     .push("Files inherit the existing Reformed home's permissions.".into());
@@ -132,28 +134,40 @@ pub fn migrate_hermes(request: &MigrateRequest<'_>) -> Result<MigrateReport, Age
         }
         outcome => {
             let mut left = writer.rollback();
-            if !existing && fs::remove_dir(to.as_path()).is_err() {
-                left.push(to.clone());
-            }
-            let cleanup = if left.is_empty() {
-                String::new()
-            } else {
-                format!(
-                    " {} entries it created could not be removed, first {}",
-                    left.len(),
-                    left[0].display()
-                )
-            };
-            let mut report = match outcome {
-                Err(error) => return Err(AgentError::Io(format!("{error}.{cleanup}"))),
-                Ok(report) => with_header(header, report),
-            };
-            report.lines.push(format!(
-                "Nothing was written: the Hermes home changed during the run.{cleanup}"
-            ));
-            Ok(report)
+            rollback_created_dir(existing, &to, &mut left);
+            finalize_failed_migration(header, outcome, left)
         }
     }
+}
+
+fn rollback_created_dir(existing: bool, to: &Path, left: &mut Vec<PathBuf>) {
+    if !existing && fs::remove_dir(to).is_err() {
+        left.push(to.to_path_buf());
+    }
+}
+
+fn finalize_failed_migration(
+    header: Vec<String>,
+    outcome: Result<MigrateReport, AgentError>,
+    left: Vec<PathBuf>,
+) -> Result<MigrateReport, AgentError> {
+    let cleanup = if left.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " {} entries it created could not be removed, first {}",
+            left.len(),
+            left[0].display()
+        )
+    };
+    let mut report = match outcome {
+        Err(error) => return Err(AgentError::Io(format!("{error}.{cleanup}"))),
+        Ok(report) => with_header(header, report),
+    };
+    report.lines.push(format!(
+        "Nothing was written: the Hermes home changed during the run.{cleanup}"
+    ));
+    Ok(report)
 }
 
 fn with_header(mut header: Vec<String>, report: MigrateReport) -> MigrateReport {
@@ -484,10 +498,16 @@ impl<'a> Run<'a> {
                     ));
                 }
             }
-            Err(AgentError::Config(reason)) => self.problem(format!("state.db: {reason}")),
-            Err(error) => self.problem(format!("state.db: {error}")),
+            Err(error) => self.record_state_db_error(error),
         }
         Ok(())
+    }
+
+    fn record_state_db_error(&mut self, error: AgentError) {
+        match error {
+            AgentError::Config(reason) => self.problem(format!("state.db: {reason}")),
+            error => self.problem(format!("state.db: {error}")),
+        }
     }
 
     fn cron(&mut self) -> io::Result<()> {
@@ -550,9 +570,8 @@ impl<'a> Run<'a> {
                         Err("already in the Reformed home and left unchanged".into())
                     } else {
                         if let Some(writer) = self.writer.as_deref_mut() {
-                            let bytes = serde_json::to_vec_pretty(&job).map_err(|error| {
-                                io::Error::new(io::ErrorKind::InvalidData, error)
-                            })?;
+                            let bytes =
+                                serde_json::to_vec_pretty(&job).map_err(io::Error::other)?;
                             writer.write_new(&bytes, &path)?;
                         }
                         Ok(note)
@@ -626,3 +645,39 @@ fn import_sessions(
 #[cfg(test)]
 #[path = "hermes_migrate_coverage_gen.rs"]
 mod coverage_gen_commands_hermes_migrate;
+
+#[cfg(test)]
+mod hermes_migrate_unit_tests {
+    use super::*;
+
+    #[test]
+    fn rollback_and_failed_migration_report_leftover_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let non_empty = dir.path().join("to");
+        fs::create_dir(&non_empty).unwrap();
+        fs::write(non_empty.join("keep"), "x").unwrap();
+        let mut left = Vec::new();
+        rollback_created_dir(false, &non_empty, &mut left);
+        assert_eq!(left, vec![non_empty.clone()]);
+
+        let report = finalize_failed_migration(
+            vec!["header".into()],
+            Ok(MigrateReport {
+                lines: vec!["problem".into()],
+                failed: true,
+            }),
+            left,
+        )
+        .unwrap();
+        assert!(report
+            .lines
+            .last()
+            .unwrap()
+            .contains("1 entries it created"));
+
+        let mut run = Run::new(dir.path(), &non_empty, None);
+        run.record_state_db_error(AgentError::Io("disk".into()));
+        assert!(run.report.failed);
+        assert!(run.report.lines.iter().any(|line| line.contains("disk")));
+    }
+}

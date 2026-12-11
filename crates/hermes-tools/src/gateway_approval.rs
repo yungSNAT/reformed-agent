@@ -664,5 +664,29 @@ mod tests {
 
         assert_eq!(generation.spent_usd(), 0.75);
         assert_eq!(SessionGeneration::default().spent_usd(), 0.0);
+        assert!(format!("{generation:?}").contains("SessionGeneration"));
+    }
+
+    #[tokio::test]
+    async fn retiring_during_notify_refuses_approval() {
+        let generation = SessionGeneration::default();
+        let retire_handle = generation.clone();
+        let binding = GatewayApprovalBinding {
+            session_key: "t:retire-notify".to_string(),
+            user_id: "alice".to_string(),
+            generation,
+            notify: notify_with(move |_| {
+                let g = retire_handle.clone();
+                async move {
+                    g.retire();
+                    true
+                }
+            }),
+        };
+        let err = authorise(&binding, "rm -rf /tmp/z", &rm("/tmp/z"))
+            .await
+            .unwrap_err();
+        assert!(err.contains("the conversation has ended"), "{err}");
+        clear("t:retire-notify");
     }
 }

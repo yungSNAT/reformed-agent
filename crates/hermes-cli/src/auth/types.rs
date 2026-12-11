@@ -316,7 +316,6 @@ where
         return Ok(None);
     };
     match value {
-        Value::Null => Ok(None),
         Value::Number(number) => number
             .as_i64()
             .map(Some)

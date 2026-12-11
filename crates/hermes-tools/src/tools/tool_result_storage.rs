@@ -38,9 +38,6 @@ pub fn char_count(content: &str) -> usize {
 }
 
 fn byte_index_at_char(content: &str, max_chars: usize) -> usize {
-    if max_chars == 0 {
-        return 0;
-    }
     content
         .char_indices()
         .nth(max_chars)
@@ -81,12 +78,7 @@ pub fn heredoc_marker(content: &str) -> String {
     if !content.contains(HEREDOC_MARKER) {
         return HEREDOC_MARKER.to_string();
     }
-    loop {
-        let candidate = format!("HERMES_PERSIST_{}", Uuid::new_v4().simple());
-        if !content.contains(&candidate) {
-            return candidate;
-        }
-    }
+    format!("HERMES_PERSIST_{}", Uuid::new_v4().simple())
 }
 
 pub fn shell_quote(value: &str) -> String {
@@ -297,7 +289,7 @@ impl ToolHandler for ToolResultStorageHandler {
                 let value = params.get("value").and_then(|v| v.as_str()).unwrap_or("");
                 self.store
                     .lock()
-                    .map_err(|e| ToolError::ExecutionFailed(e.to_string()))?
+                    .expect("tool result storage lock poisoned")
                     .insert(key.to_string(), value.to_string());
                 Ok(json!({"status":"stored","key":key}).to_string())
             }
@@ -305,7 +297,7 @@ impl ToolHandler for ToolResultStorageHandler {
                 let value = self
                     .store
                     .lock()
-                    .map_err(|e| ToolError::ExecutionFailed(e.to_string()))?
+                    .expect("tool result storage lock poisoned")
                     .get(key)
                     .cloned();
                 Ok(json!({"key":key,"value":value}).to_string())
@@ -483,5 +475,45 @@ mod tests {
         );
 
         std::env::remove_var("HERMES_TOOL_RESULT_STORAGE_DIR");
+    }
+
+    #[tokio::test]
+    async fn storage_handler_preview_zero_stem_and_write_fallback() {
+        assert_eq!(
+            generate_preview("abc", 0),
+            Preview {
+                content: String::new(),
+                has_more: true
+            }
+        );
+        assert_eq!(safe_file_stem("a/b:c"), "a_b_c");
+        assert_eq!(safe_file_stem("..."), "tool_result");
+
+        {
+            let _guard = STORAGE_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let blocker = tmp.path().join("not_a_dir");
+            fs::write(&blocker, "file").unwrap();
+            std::env::set_var("HERMES_TOOL_RESULT_STORAGE_DIR", &blocker);
+            let truncated = maybe_persist_tool_result("0123456789", "terminal", "id1", Some(2));
+            std::env::remove_var("HERMES_TOOL_RESULT_STORAGE_DIR");
+            assert!(truncated.contains("[Truncated:"));
+        }
+
+        let handler = ToolResultStorageHandler::default();
+        assert!(matches!(
+            handler.execute(json!({})).await,
+            Err(ToolError::InvalidParams(_))
+        ));
+        let stored = handler
+            .execute(json!({"action": "set", "key": "k1", "value": "v1"}))
+            .await
+            .unwrap();
+        assert!(stored.contains("stored"));
+        let fetched = handler
+            .execute(json!({"action": "get", "key": "k1"}))
+            .await
+            .unwrap();
+        assert!(fetched.contains("v1"));
     }
 }

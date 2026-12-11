@@ -50,7 +50,10 @@ fn picker_confirmation_updates_personality_and_keeps_question_answers_as_drafts(
             parse_interactive_question_request("/ask Pick a drink | Tea | Café :: warm").unwrap();
         open_interactive_question_modal(&mut state, question);
         for code in [KeyCode::Char('9'), KeyCode::Char(' '), KeyCode::F(2)] {
-            assert!(matches!(state.handle_modal_key(key(code)), ModalAction::None));
+            assert!(matches!(
+                state.handle_modal_key(key(code)),
+                ModalAction::None
+            ));
             let modal = state.modal.as_ref().unwrap();
             assert_eq!(modal.selected_item().unwrap().value, "Tea");
             assert!(modal.query.is_empty());
@@ -83,7 +86,10 @@ fn provider_picker_hides_values_and_disconnects_only_the_selected_provider() {
 
     let home = hermes_config::hermes_home();
     assert_eq!(dirs::home_dir().as_deref(), Some(home.as_path()));
-    std::env::set_var("AWS_SHARED_CREDENTIALS_FILE", home.join("unused-credentials"));
+    std::env::set_var(
+        "AWS_SHARED_CREDENTIALS_FILE",
+        home.join("unused-credentials"),
+    );
     std::env::set_var("AWS_CONFIG_FILE", home.join("unused-aws-config"));
     std::env::set_var("HERMES_HF_CATALOG_DISABLE_LIVE", "1");
     hermes_intelligence::models_dev::default_client()
@@ -103,9 +109,16 @@ fn provider_picker_hides_values_and_disconnects_only_the_selected_provider() {
     assert_eq!(openai.value, "openai");
     assert!(openai.detail.contains("models"), "{}", openai.detail);
     assert!(openai.detail.contains("auth:env:OPENAI_API_KEY"));
-    let other = modal.items.iter().find(|item| item.value == "anthropic").unwrap();
+    let other = modal
+        .items
+        .iter()
+        .find(|item| item.value == "anthropic")
+        .unwrap();
     assert!(other.detail.contains("auth:missing"));
-    assert!(modal.items.iter().all(|item| !item.detail.contains(&sample)));
+    assert!(modal
+        .items
+        .iter()
+        .all(|item| !item.detail.contains(&sample)));
 
     runtime.block_on(async {
         let token_path = home.join("auth").join("tokens.json");
@@ -121,16 +134,24 @@ fn provider_picker_hides_values_and_disconnects_only_the_selected_provider() {
             .unwrap();
             store.upsert(fixture).await.unwrap();
             assert_eq!(
-                crate::auth::save_provider_auth_state(provider, serde_json::json!({
-                    "access_token": sample.as_str(),
-                }))
+                crate::auth::save_provider_auth_state(
+                    provider,
+                    serde_json::json!({
+                        "access_token": sample.as_str(),
+                    })
+                )
                 .unwrap(),
                 auth_path
             );
         }
 
-        process_modal_disconnect(&mut state, &mut app).await.unwrap();
-        assert_eq!(state.status_message, "Disconnected `openai` (vault=true, oauth=true)");
+        process_modal_disconnect(&mut state, &mut app)
+            .await
+            .unwrap();
+        assert_eq!(
+            state.status_message,
+            "Disconnected `openai` (vault=true, oauth=true)"
+        );
         let reopened = FileTokenStore::new(&token_path).await.unwrap();
         assert_eq!(reopened.list_providers().await, ["anthropic"]);
         let persisted: serde_json::Value =
@@ -138,22 +159,36 @@ fn provider_picker_hides_values_and_disconnects_only_the_selected_provider() {
         assert!(persisted["providers"].get("openai").is_none());
         assert!(persisted["providers"].get("anthropic").is_some());
 
-        process_modal_disconnect(&mut state, &mut app).await.unwrap();
-        assert_eq!(state.status_message, "No stored credential found for `openai` to disconnect");
+        process_modal_disconnect(&mut state, &mut app)
+            .await
+            .unwrap();
+        assert_eq!(
+            state.status_message,
+            "No stored credential found for `openai` to disconnect"
+        );
 
         let modal = state.modal.as_mut().unwrap();
         modal.query = "fixture-no-provider-matches".into();
         modal.refresh_filter();
-        process_modal_disconnect(&mut state, &mut app).await.unwrap();
+        process_modal_disconnect(&mut state, &mut app)
+            .await
+            .unwrap();
         assert_eq!(state.status_message, "No provider selected");
 
         open_personality_modal(&mut state, &app);
-        process_modal_disconnect(&mut state, &mut app).await.unwrap();
-        assert_eq!(state.status_message, "Disconnect is only supported in provider picker");
+        process_modal_disconnect(&mut state, &mut app)
+            .await
+            .unwrap();
+        assert_eq!(
+            state.status_message,
+            "Disconnect is only supported in provider picker"
+        );
 
         state.close_modal();
         state.status_message = "Picker closed".to_owned();
-        process_modal_disconnect(&mut state, &mut app).await.unwrap();
+        process_modal_disconnect(&mut state, &mut app)
+            .await
+            .unwrap();
         assert_eq!(state.status_message, "Picker closed");
     });
 }
@@ -190,7 +225,9 @@ fn model_picker_applies_an_offline_preset_and_preserves_it_on_failure() {
         process_modal_confirm(&mut state, &mut app).await.unwrap();
         assert_eq!(state.status_message, "Provider selected: moa");
         let modal = state.modal.as_ref().unwrap();
-        assert!(matches!(&modal.kind, PickerKind::ModelForProvider { provider } if provider == "moa"));
+        assert!(
+            matches!(&modal.kind, PickerKind::ModelForProvider { provider } if provider == "moa")
+        );
         assert_eq!(modal.selected_item().unwrap().value, "default");
 
         process_modal_confirm(&mut state, &mut app).await.unwrap();
@@ -199,14 +236,18 @@ fn model_picker_applies_an_offline_preset_and_preserves_it_on_failure() {
         assert!(!state.modal_active());
 
         state.open_modal(PickerModal::new(
-            PickerKind::ModelForProvider { provider: "moa".into() },
+            PickerKind::ModelForProvider {
+                provider: "moa".into(),
+            },
             "Select moa model",
             vec![preset("fixture-unknown")],
         ));
         process_modal_confirm(&mut state, &mut app).await.unwrap();
         assert_eq!(app.current_model, "moa:default");
         assert!(!state.modal_active());
-        assert!(state.status_message.contains("unsupported MoA preset 'fixture-unknown'"));
+        assert!(state
+            .status_message
+            .contains("unsupported MoA preset 'fixture-unknown'"));
         assert!(state.status_message.ends_with("staying on moa:default."));
         assert_eq!(
             app.ui_messages.last().unwrap().message.content.as_deref(),
@@ -450,4 +491,62 @@ fn interruption_flushes_partial_text_and_surfaces_snapshot_failure() {
         .recent_activity
         .iter()
         .any(|line| line.contains("interrupted autosave skipped")));
+}
+
+#[test]
+fn tui_state_and_run_loop_helpers_cover_remaining_branches() {
+    use crossterm::event::{KeyCode, KeyModifiers};
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = build_test_app(dir.path());
+    let mut state = TuiState {
+        sticky_prompt: "stale".to_string(),
+        ..Default::default()
+    };
+
+    // state.rs:446 — empty transcript clears sticky_prompt.
+    state.refresh_sticky_prompt(&app);
+    assert!(state.sticky_prompt.is_empty());
+
+    // state.rs:879 — Tab in Command mode cycles completions (and no-ops when empty).
+    state.mode = InputMode::Command;
+    state.completions = vec!["/help".to_string(), "/model".to_string()];
+    assert!(!state.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE), &mut app));
+    assert_eq!(state.input, "/help");
+    assert_eq!(state.cursor_position, 5);
+    state.completions.clear();
+    assert!(!state.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE), &mut app));
+
+    // modal_runtime.rs:810 — activity event without message field.
+    let no_msg = stream_chunk_event(None, serde_json::json!({"kind": "activity"}), None);
+    let _ = process_stream_lane_event(&mut app, &mut state, no_msg);
+
+    // run_loop.rs helpers: finish_tui_quit, dispatch_modal_action, try_handle_tui_slash_command,
+    // and drain_stream_lane_events with zero budget.
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        state.processing = true;
+        let mut task = Some(tokio::spawn(std::future::pending::<()>()));
+        assert!(!maybe_finish_tui_quit(false, &mut app, &mut state, &mut task, "tui_quit").await);
+        assert!(app.running);
+        assert!(maybe_finish_tui_quit(true, &mut app, &mut state, &mut task, "tui_quit").await);
+        assert!(!app.running);
+        assert!(task.is_none());
+
+        dispatch_modal_action(ModalAction::DisconnectProvider, &mut app, &mut state)
+            .await
+            .unwrap();
+        assert!(try_handle_tui_slash_command(&mut app, &mut state, "/timestamps status").await);
+        assert!(!try_handle_tui_slash_command(&mut app, &mut state, "/model unknown-xyz").await);
+        assert!(!try_handle_tui_slash_command(&mut app, &mut state, "/model a b").await);
+        assert!(!try_handle_tui_slash_command(&mut app, &mut state, "plain text").await);
+    });
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let chunk = || stream_chunk_event(Some("hi"), serde_json::json!({}), None);
+    tx.send(chunk()).unwrap();
+    tx.send(chunk()).unwrap();
+    let (completed, redraw) =
+        drain_stream_lane_events(&mut app, &mut state, &mut rx, chunk(), 4, Duration::ZERO);
+    assert!(!completed);
+    assert!(redraw);
 }

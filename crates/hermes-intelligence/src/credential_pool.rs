@@ -689,4 +689,31 @@ mod tests {
         );
         assert!(manager.get_next_key("second-provider").is_none());
     }
+
+    #[test]
+    fn round_robin_and_exhaustion_handle_missing_or_unset_current_id() {
+        let mut pool = CredentialPool::new(
+            "openai",
+            vec![
+                make_cred("openai", "a", "k1"),
+                make_cred("openai", "b", "k2"),
+            ],
+            PoolStrategy::RoundRobin,
+        );
+        assert_eq!(
+            pool.mark_exhausted_and_rotate(None, None, None, None)
+                .unwrap()
+                .id,
+            "a"
+        );
+        pool.current_id = Some("missing".to_string());
+        assert_eq!(pool.select().unwrap().id, "a");
+        pool.current_id = Some("missing".to_string());
+        assert_eq!(
+            pool.mark_exhausted_and_rotate(Some(429), None, None, None)
+                .unwrap()
+                .id,
+            "a"
+        );
+    }
 }

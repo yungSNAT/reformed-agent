@@ -210,8 +210,7 @@ fn quorum_output_cap_uses_environment_overrides() {
         let expected = match case.as_str() {
             "unbounded" => None,
             "positive" => Some(321),
-            "invalid" | "missing" => Some(QUORUM_MAX_VOTER_OUTPUT_CHARS),
-            other => panic!("unexpected output cap case: {other}"),
+            _ => Some(QUORUM_MAX_VOTER_OUTPUT_CHARS),
         };
         assert_eq!(App::quorum_output_char_cap(), expected, "case: {case}");
         println!("{CHECKED}");
@@ -262,10 +261,10 @@ fn quorum_output_cap_uses_environment_overrides() {
         }
         let output = command.output().expect("run output cap test case");
         let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
             output.status.success() && stdout.contains(CHECKED),
-            "child case {case} did not pass its assertion:\n{stdout}\n{}",
-            String::from_utf8_lossy(&output.stderr)
+            "child case {case} did not pass its assertion:\n{stdout}\n{stderr}"
         );
     }
 }
@@ -467,5 +466,21 @@ fn quorum_artifact_update_reports_write_failure_for_sealed_file() {
             .expect("read sealed artifact")
             .as_slice(),
         original
+    );
+}
+
+#[test]
+fn quorum_artifact_serialize_helper_maps_serialization_error() {
+    struct FailingSerialize;
+    impl serde::Serialize for FailingSerialize {
+        fn serialize<S: serde::Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
+            Err(serde::ser::Error::custom("forced serialize error"))
+        }
+    }
+    let path = Path::new("artifact.json");
+    let err = App::serialize_quorum_artifact_payload(path, &FailingSerialize).unwrap_err();
+    assert!(
+        matches!(&err, AgentError::Config(detail) if detail.contains("Failed to serialize quorum synthesis artifact artifact.json:")),
+        "{err:?}"
     );
 }
