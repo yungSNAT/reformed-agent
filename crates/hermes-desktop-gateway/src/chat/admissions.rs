@@ -454,9 +454,9 @@ impl Admissions {
             let tx = db.unchecked_transaction()?;
             tx.execute(
                 "UPDATE desktop_session_defaults
-                 SET reasoning_effort = NULL, settings_revision = settings_revision + 1
+                 SET model = ?2, reasoning_effort = NULL, settings_revision = settings_revision + 1
                  WHERE session_id = ?1",
-                params![session_id],
+                params![session_id, model],
             )?;
             let new_rev: Option<u64> = tx
                 .query_row(

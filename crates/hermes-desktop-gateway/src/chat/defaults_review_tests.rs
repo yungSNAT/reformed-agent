@@ -105,6 +105,7 @@ async fn config_set_model_is_preserved_by_effort_only_defaults_update() {
         .call(&conn, "session.defaults.get", json!({ "session_id": sid }))
         .await
         .unwrap();
+    assert_eq!(after_restart["effective"]["model"], "openai:gpt-5.4");
     assert!(after_restart["effective"]["reasoning_effort"].is_null());
     assert_eq!(after_restart["settings_revision"], 2);
 
