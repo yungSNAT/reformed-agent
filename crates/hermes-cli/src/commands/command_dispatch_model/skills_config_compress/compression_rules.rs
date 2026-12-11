@@ -189,8 +189,7 @@ fn set_compression_rule_field(
         "assistant_lines" => plane.max_assistant_render_lines = Some(value.clamp(40, 4000)),
         "tool_lines" => plane.max_tool_output_lines = Some(value.clamp(20, 5000)),
         "tool_line_chars" => plane.max_tool_output_line_chars = Some(value.clamp(120, 4000)),
-        "tool_total_chars" => plane.max_tool_output_total_chars = Some(value.clamp(2000, 500_000)),
-        _ => {}
+        _ => plane.max_tool_output_total_chars = Some(value.clamp(2000, 500_000)),
     }
     Ok(())
 }
@@ -277,8 +276,7 @@ fn recommend_compression_policy_for_app(
             next.max_tool_output_total_chars =
                 next.max_tool_output_total_chars.clamp(96_000, 500_000);
         } else if tool_total_chars < 24_000 {
-            next.max_tool_output_total_chars =
-                next.max_tool_output_total_chars.clamp(2000, 40_000);
+            next.max_tool_output_total_chars = next.max_tool_output_total_chars.clamp(2000, 40_000);
         }
     }
 
@@ -508,8 +506,7 @@ fn handle_compress_command(app: &mut App, args: &[&str]) -> Result<CommandResult
     let before_tokens = estimate_message_tokens_for_compress(&app.messages);
     let keep = std::cmp::max(2, msg_count / 3);
     // The run loop's compressor, which keeps each tool result with its call.
-    let compressed =
-        hermes_agent::context::ContextCompressor::new(keep).compress(&app.messages);
+    let compressed = hermes_agent::context::ContextCompressor::new(keep).compress(&app.messages);
     if compressed == app.messages {
         emit_command_output(
             app,

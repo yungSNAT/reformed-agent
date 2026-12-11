@@ -38,13 +38,7 @@ impl App {
         if !Self::snapshot_file_is_empty_session(&snapshot_path, session_id) {
             return Ok(false);
         }
-        std::fs::remove_file(&snapshot_path).map_err(|e| {
-            AgentError::Io(format!(
-                "Failed to remove empty session snapshot {}: {}",
-                snapshot_path.display(),
-                e
-            ))
-        })?;
+        remove_snapshot_file(&snapshot_path)?;
         Ok(true)
     }
 
@@ -90,5 +84,14 @@ impl App {
             self.session_objective.is_some(),
         )
     }
+}
 
+fn remove_snapshot_file(path: &Path) -> Result<(), AgentError> {
+    std::fs::remove_file(path).map_err(|e| {
+        AgentError::Io(format!(
+            "Failed to remove empty session snapshot {}: {}",
+            path.display(),
+            e
+        ))
+    })
 }

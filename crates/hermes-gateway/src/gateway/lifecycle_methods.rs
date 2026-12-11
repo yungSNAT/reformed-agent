@@ -33,7 +33,6 @@ impl Gateway {
             message_deduplicator: RwLock::new(MessageDeduplicator::default()),
             busy_sessions: Arc::new(RwLock::new(BusySessionCoordinator::default())),
             reply_records: std::sync::OnceLock::new(),
-            reply_writer_alive: std::sync::OnceLock::new(),
         }
     }
 
@@ -49,10 +48,7 @@ impl Gateway {
     }
 
     /// Attach an authoritative policy decision sink for fail-closed audit logging.
-    pub async fn set_decision_sink(
-        &self,
-        sink: hermes_core::authority::SharedDecisionSink,
-    ) {
+    pub async fn set_decision_sink(&self, sink: hermes_core::authority::SharedDecisionSink) {
         *self.decision_sink.write().await = Some(sink);
     }
 
@@ -282,8 +278,13 @@ impl Gateway {
         let reason = match transition {
             SessionTransition::Created => "new",
             SessionTransition::PolicyReset(previous) => {
-                Self::notify_finalized_session(registry, session_key, Arc::from(previous), "auto_reset")
-                    .await;
+                Self::notify_finalized_session(
+                    registry,
+                    session_key,
+                    Arc::from(previous),
+                    "auto_reset",
+                )
+                .await;
                 "auto_reset"
             }
             SessionTransition::Existing => return,
@@ -311,35 +312,50 @@ impl Gateway {
     ) {
         if let Some(old_session) = old_session {
             let ended = Arc::new(old_session);
-            let event = HookEvent::new("session:end", serde_json::json!({
-                "platform": incoming.platform,
-                "chat_id": incoming.chat_id,
-                "user_id": incoming.user_id,
-                "session_id": session_key,
-                "logical_session_id": ended.id,
-            }));
+            let event = HookEvent::new(
+                "session:end",
+                serde_json::json!({
+                    "platform": incoming.platform,
+                    "chat_id": incoming.chat_id,
+                    "user_id": incoming.user_id,
+                    "session_id": session_key,
+                    "logical_session_id": ended.id,
+                }),
+            );
             registry.emit_finalized_session(&event, ended.clone()).await;
             Self::notify_finalized_session(registry, session_key, ended, "reset").await;
         } else {
-            registry.emit(&HookEvent::new("session:start", serde_json::json!({
-                "platform": incoming.platform,
-                "chat_id": incoming.chat_id,
-                "user_id": incoming.user_id,
-                "session_id": session_key,
-                "reason": "new",
-            }))).await;
+            registry
+                .emit(&HookEvent::new(
+                    "session:start",
+                    serde_json::json!({
+                        "platform": incoming.platform,
+                        "chat_id": incoming.chat_id,
+                        "user_id": incoming.user_id,
+                        "session_id": session_key,
+                        "reason": "new",
+                    }),
+                ))
+                .await;
         }
-        registry.emit(&HookEvent::new("session:reset", serde_json::json!({
-            "platform": incoming.platform,
-            "chat_id": incoming.chat_id,
-            "user_id": incoming.user_id,
-            "session_id": session_key,
-            "logical_session_id": reset_session.id,
-        }))).await;
-        registry.emit(&HookEvent::new(
-            "on_session_reset",
-            Self::session_lifecycle_context(session_key, &reset_session, "reset"),
-        )).await;
+        registry
+            .emit(&HookEvent::new(
+                "session:reset",
+                serde_json::json!({
+                    "platform": incoming.platform,
+                    "chat_id": incoming.chat_id,
+                    "user_id": incoming.user_id,
+                    "session_id": session_key,
+                    "logical_session_id": reset_session.id,
+                }),
+            ))
+            .await;
+        registry
+            .emit(&HookEvent::new(
+                "on_session_reset",
+                Self::session_lifecycle_context(session_key, &reset_session, "reset"),
+            ))
+            .await;
     }
 
     async fn finalize_active_sessions(&self, reason: &str) -> usize {

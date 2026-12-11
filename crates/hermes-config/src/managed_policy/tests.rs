@@ -316,4 +316,14 @@ fn loader_handles_absent_oversized_non_utf8_errors_and_system_fs() {
         .expect("ok")
         .expect("some");
     assert_eq!(loaded.organization, "Ok");
+    assert!(!zero_data_retention_required(Some(&loaded), false));
+    assert!(zero_data_retention_required(Some(&loaded), true));
+
+    let zdr_policy = parse_managed_policy_json(
+        r#"{"schema_version":1,"organization":"ZDR Org","limits":{"require_zero_data_retention":true}}"#,
+    )
+    .expect("zdr policy parses");
+    assert!(zero_data_retention_required(Some(&zdr_policy), false));
+    assert!(zero_data_retention_required(Some(&zdr_policy), true));
+    assert!(!zero_data_retention_required(None, false));
 }

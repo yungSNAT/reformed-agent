@@ -12,9 +12,10 @@ use serde_json::Value;
 
 use crate::chat::{ChatEffect, ChatSnapshot, ChatState, SessionLifecycle, SubmitRejected};
 use crate::client::{self, Client, Event, Events, Notification, Options, Reply};
-use crate::engine::{self, EngineState, Supervisor};
+use crate::engine::{self, AttachLoop, EngineState, GatewayOwnership, SharedProvider, Supervisor};
 
 mod dispatch;
+mod shared;
 use dispatch::{random_prefix, to_chat_event, Dispatcher, OnLost};
 
 /// Maximum gateway notifications retained in memory before the oldest entry is evicted.
@@ -57,6 +58,7 @@ impl Status {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Snapshot {
     pub status: Status,
+    pub ownership: GatewayOwnership,
     pub active_run: u64,
     pub notifications: Vec<Notification>,
     pub dropped_notifications: u64,
@@ -71,6 +73,7 @@ struct EventOutcome {
 
 struct BridgeState {
     status: Status,
+    ownership: GatewayOwnership,
     active_run: u64,
     notifications: VecDeque<Notification>,
     max_notifications: usize,
@@ -83,8 +86,17 @@ struct BridgeState {
 
 impl BridgeState {
     fn new(status: Status, max_notifications: usize) -> Self {
+        Self::new_with_ownership(status, max_notifications, GatewayOwnership::OwnedEphemeral)
+    }
+
+    fn new_with_ownership(
+        status: Status,
+        max_notifications: usize,
+        ownership: GatewayOwnership,
+    ) -> Self {
         Self {
             status,
+            ownership,
             active_run: 0,
             notifications: VecDeque::new(),
             max_notifications: max_notifications.max(1),
@@ -107,6 +119,7 @@ impl BridgeState {
     fn snapshot(&self) -> Snapshot {
         Snapshot {
             status: self.status.clone(),
+            ownership: self.ownership,
             active_run: self.active_run,
             notifications: self.notifications.iter().cloned().collect(),
             dropped_notifications: self.dropped_notifications,
@@ -184,6 +197,7 @@ impl BridgeState {
 pub struct Bridge {
     state: Arc<Mutex<BridgeState>>,
     supervisor: Option<Supervisor>,
+    attach: Option<AttachLoop>,
     client: Arc<Mutex<Option<Client>>>,
     consumer: Option<JoinHandle<()>>,
     dispatcher: Dispatcher,
@@ -267,11 +281,21 @@ impl Bridge {
         Self {
             state,
             supervisor: Some(supervisor),
+            attach: None,
             client: client_slot,
             consumer: Some(consumer),
             dispatcher,
             on_lost: Some(on_lost),
         }
+    }
+
+    /// Attaches to an existing shared persistent gateway resolved by `provider`. Dropping this
+    /// bridge closes only the desktop's WebSocket and reconnect loop; it never stops the gateway.
+    pub fn attach_shared(
+        provider: Arc<dyn SharedProvider>,
+        wake: Arc<dyn Fn() + Send + Sync>,
+    ) -> Self {
+        shared::attach_shared_bridge(provider, wake)
     }
 
     /// Starts from a resolved [`engine::Config`] result, turning a discovery error into a
@@ -302,6 +326,7 @@ impl Bridge {
         Self {
             state,
             supervisor: None,
+            attach: None,
             client,
             consumer: None,
             dispatcher,
@@ -339,6 +364,7 @@ impl Bridge {
         Self {
             state,
             supervisor: None,
+            attach: None,
             client: client_slot,
             consumer: Some(consumer),
             dispatcher,
@@ -466,6 +492,11 @@ impl Bridge {
         self.state.lock().unwrap().status.clone()
     }
 
+    /// Whether this bridge owns an ephemeral child gateway or attaches to a shared persistent one.
+    pub fn ownership(&self) -> GatewayOwnership {
+        self.state.lock().unwrap().ownership
+    }
+
     /// Bounded snapshot of status, active run and retained notifications.
     pub fn snapshot(&self) -> Snapshot {
         self.state.lock().unwrap().snapshot()
@@ -486,8 +517,9 @@ impl Drop for Bridge {
     fn drop(&mut self) {
         // 1. Mark shutting_down and immediately release the state lock.
         self.state.lock().unwrap().shutting_down = true;
-        // 2. Stop and join the supervisor first so no callback can submit new `connect` calls.
+        // 2. Stop and join the supervisor or attach loop first so no callback submits `connect`.
         drop(self.supervisor.take());
+        drop(self.attach.take());
         // 3. Close and drop the sole `Client` handle so the I/O thread exits, closes `Events`
         //    and settles all waiting replies.
         let client = self.client.lock().unwrap().take();

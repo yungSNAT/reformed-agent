@@ -43,32 +43,10 @@ fn non_local_terminal_cwd_from_env() -> Option<String> {
 }
 
 fn has_unquoted_trailing_background_operator(command: &str) -> bool {
-    let mut idx = command.len();
-    while idx > 0 {
-        let Some((prev, ch)) = command[..idx].char_indices().next_back() else {
-            return false;
-        };
-        if !ch.is_whitespace() {
-            idx = prev;
-            break;
-        }
-        idx = prev;
-    }
-    if !command[idx..].starts_with('&') {
+    let Some(before) = command.trim_end().strip_suffix('&') else {
         return false;
-    }
-    let mut slash_count = 0usize;
-    let mut pos = idx;
-    while pos > 0 {
-        let Some((prev, ch)) = command[..pos].char_indices().next_back() else {
-            break;
-        };
-        if ch != '\\' {
-            break;
-        }
-        slash_count += 1;
-        pos = prev;
-    }
+    };
+    let slash_count = before.chars().rev().take_while(|&ch| ch == '\\').count();
     slash_count.is_multiple_of(2)
 }
 
@@ -1094,7 +1072,7 @@ mod tests {
         ) -> Result<CommandOutput, AgentError> {
             self.calls
                 .lock()
-                .unwrap_or_else(|e| e.into_inner())
+                .expect("recording calls lock")
                 .push(workdir.map(ToString::to_string));
             Ok(CommandOutput {
                 exit_code: 0,
@@ -1739,6 +1717,64 @@ mod tests {
         assert_eq!(
             format_command_output_for_command("true", &empty_ok),
             "[exit code: 0]"
+        );
+    }
+
+    #[test]
+    fn edge_cases_for_bg_operator_task_cwd_coercion_env_guard_and_mock_backends() {
+        assert!(!has_unquoted_trailing_background_operator("echo hi \\&"));
+        assert!(has_unquoted_trailing_background_operator("echo hi \\\\&"));
+
+        let handler = TerminalHandler::new(Arc::new(MockBackend));
+        handler.set_task_cwd("  ", "/tmp");
+        handler.set_task_cwd("t1", "  ");
+        assert!(handler.task_cwd("  ").is_none());
+
+        assert_eq!(
+            coerce_string_param(&json!({"k": true}), "k").as_deref(),
+            Some("true")
+        );
+        assert_eq!(
+            coerce_string_param(&json!({"k": [1, 2]}), "k").as_deref(),
+            Some("[1,2]")
+        );
+
+        block_on(async {
+            assert!(matches!(
+                handler.execute(json!({})).await,
+                Err(ToolError::InvalidParams(_))
+            ));
+            let out = handler
+                .execute(json!({"command": "echo ok", "pty": true}))
+                .await
+                .unwrap();
+            assert!(out.contains("echo ok"));
+
+            let rec = RecordingBackend::default();
+            let backends: [&dyn TerminalBackend; 3] = [&MockBackend, &NonzeroExitBackend, &rec];
+            for backend in backends {
+                let _ = backend
+                    .execute_command("echo hi", None, None, false, false)
+                    .await
+                    .unwrap();
+                assert_eq!(backend.read_file("a", None, None).await.unwrap(), "");
+                backend.write_file("a", "b").await.unwrap();
+                assert!(backend.file_exists("a").await.unwrap());
+            }
+        });
+
+        let _lock = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _outer = EnvGuard::set("HERMES_TERMINAL_TEST_VAR", "one");
+        {
+            let _inner = EnvGuard::set("HERMES_TERMINAL_TEST_VAR", "two");
+            assert_eq!(
+                std::env::var("HERMES_TERMINAL_TEST_VAR").as_deref(),
+                Ok("two")
+            );
+        }
+        assert_eq!(
+            std::env::var("HERMES_TERMINAL_TEST_VAR").as_deref(),
+            Ok("one")
         );
     }
 }
