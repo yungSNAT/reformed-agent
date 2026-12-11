@@ -295,22 +295,16 @@ pub(super) fn spawn(
     let (mut child, tree) = spawned?;
 
     let pty_stdin = if let Some(keepalive) = slave_keepalive {
-        finish_spawn(
-            &mut child,
-            &tree,
-            send_silent_pty_eof_fd(master.as_fd(), keepalive.as_raw_fd(), None),
-        )?;
+        let eof = send_silent_pty_eof_fd(master.as_fd(), keepalive.as_raw_fd(), None);
+        finish_spawn(&mut child, &tree, eof)?;
         drop(keepalive);
         None
     } else {
         Some(MacosPtyStdin::new(Arc::clone(&master), slave_path))
     };
 
-    let stdout_task = finish_spawn(
-        &mut child,
-        &tree,
-        spawn_reader_thread(reader_fd, cancel_rx, cancel_tx, on_chunk),
-    )?;
+    let reader = spawn_reader_thread(reader_fd, cancel_rx, cancel_tx, on_chunk);
+    let stdout_task = finish_spawn(&mut child, &tree, reader)?;
 
     Ok((child, tree, stdout_task, pty_stdin))
 }
@@ -514,7 +508,7 @@ fn openpty_cloexec() -> io::Result<(Arc<OwnedFd>, OwnedFd, CString)> {
     let mut name_buf = [0 as libc::c_char; 128];
     // SAFETY: valid pointers and sized buffer for macOS `openpty(3)`.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    check_libc(unsafe {
+    let rc = unsafe {
         libc::openpty(
             &mut master_raw,
             &mut slave_raw,
@@ -522,7 +516,8 @@ fn openpty_cloexec() -> io::Result<(Arc<OwnedFd>, OwnedFd, CString)> {
             std::ptr::null_mut(),
             std::ptr::null_mut(),
         )
-    })?;
+    };
+    check_libc(rc)?;
     // SAFETY: `openpty` returned two new open file descriptors.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let master = Arc::new(unsafe { OwnedFd::from_raw_fd(master_raw) });

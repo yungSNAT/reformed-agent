@@ -519,11 +519,16 @@ fn list_pgrp_pids(pgid: libc::pid_t, initial_cap: usize) -> Option<Vec<libc::pid
 
 #[cfg(target_os = "macos")]
 pub(super) fn group_has_exited(pgid: libc::pid_t) -> bool {
+    group_has_exited_from(list_pgrp_pids(pgid, 16))
+}
+
+#[cfg(target_os = "macos")]
+fn group_has_exited_from(pids: Option<Vec<libc::pid_t>>) -> bool {
     /// `PROC_FLAG_INEXIT` in `<sys/proc_info.h>`, which libc does not export.
     const PROC_FLAG_INEXIT: u32 = 4;
     use std::mem::size_of;
 
-    let Some(pids) = list_pgrp_pids(pgid, 16) else {
+    let Some(pids) = pids else {
         return false;
     };
     pids.into_iter().all(|pid| {
@@ -799,6 +804,7 @@ mod unit_tests {
     #[test]
     fn macos_list_pgrp_pids_handles_empty_and_resizes_buffer() {
         assert!(list_pgrp_pids(-1, 16).is_none());
+        assert!(!group_has_exited_from(None));
         // SAFETY: `getpgrp` reads no memory.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let pgrp = unsafe { libc::getpgrp() };
