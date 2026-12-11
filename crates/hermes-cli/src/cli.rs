@@ -83,6 +83,9 @@ pub enum CliCommand {
     /// Inspect implemented system surfaces: release, replay, MCP, ACP, handoff, providers, provenance.
     Systems(SystemsArgs),
 
+    /// Inspect or validate machine-level managed policy (`status`, `effective`, `validate`).
+    Policy(PolicyArgs),
+
     /// Verify signed provenance sidecar for an artifact.
     VerifyProvenance(VerifyProvenanceArgs),
 
@@ -468,6 +471,21 @@ pub struct VerifyProvenanceArgs {
 #[derive(Debug, Clone, Args)]
 pub struct RotateProvenanceKeyArgs {
     /// Print compact machine-readable JSON only.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct PolicyArgs {
+    /// Action: status (default), effective or validate.
+    pub action: Option<String>,
+    /// Policy JSON file path for `policy validate --file <path>`.
+    #[arg(long)]
+    pub file: Option<std::path::PathBuf>,
+    /// Requested permission mode for `policy effective --mode <mode>`.
+    #[arg(long)]
+    pub mode: Option<String>,
+    /// Print machine-readable JSON.
     #[arg(long)]
     pub json: bool,
 }

@@ -92,7 +92,6 @@ impl PermissionOutcome {
             "allow_once" => "once",
             "allow_session" => "session",
             "allow_always" => "always",
-            "deny" | "deny_always" => "deny",
             _ => "deny",
         }
     }
@@ -432,5 +431,22 @@ mod tests {
 
         let allow = auto_allow_callback();
         assert_eq!(allow("cmd", "desc"), "always");
+    }
+
+    #[test]
+    fn permission_kind_display_default_options_and_store_default() {
+        assert_eq!(PermissionKind::AllowOnce.to_string(), "allow_once");
+        assert_eq!(PermissionKind::AllowAlways.to_string(), "allow_always");
+        assert_eq!(PermissionKind::RejectOnce.to_string(), "reject_once");
+        assert_eq!(PermissionKind::RejectAlways.to_string(), "reject_always");
+
+        let defaults = default_permission_options();
+        assert_eq!(defaults.len(), 5);
+        assert!(defaults.iter().any(|opt| opt.option_id == "allow_always"));
+
+        let store = PermissionStore::default();
+        assert!(store.list_pending().is_empty());
+        assert!(store.drain_resolved().is_empty());
+        assert!(!store.resolve("missing", PermissionOutcome::Denied));
     }
 }

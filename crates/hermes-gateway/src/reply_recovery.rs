@@ -168,10 +168,8 @@ fn private_dir_with(dir: &Path, chmod: fn(&Path, u32) -> std::io::Result<()>) ->
             use std::os::unix::fs::DirBuilderExt;
             builder.mode(0o700);
         }
-        match builder.create(dir) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => {
+        if let Err(e) = builder.create(dir) {
+            if e.kind() != std::io::ErrorKind::AlreadyExists {
                 tracing::debug!(error = %e, "pending reply dir create failed");
                 return false;
             }
@@ -263,13 +261,7 @@ fn write_at_with(
             return false;
         }
     }
-    let body = match serde_json::to_vec_pretty(record) {
-        Ok(body) => body,
-        Err(e) => {
-            tracing::debug!(error = %e, "pending reply serialize failed");
-            return false;
-        }
-    };
+    let body = serde_json::to_vec_pretty(record).expect("PendingReply serialization is infallible");
     let name = path
         .file_name()
         .and_then(|n| n.to_str())
