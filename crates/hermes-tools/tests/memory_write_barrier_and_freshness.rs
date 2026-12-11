@@ -1,40 +1,22 @@
 //! Integration tests for FileMemoryBackend write barriers (secrets &
 //! recalled-memory echoes) and confirmed-delivery freshness invariants.
 
-use std::sync::Arc;
+mod memory_common;
 
 use hermes_core::ToolHandler;
 use hermes_tools::tools::memory::MemoryBackend;
 use hermes_tools::{
-    retrieved_echo_reason, secret_pattern, DeliveryOutcome, FileMemoryBackend, MemoryContext,
-    MemoryFreshness, MemoryHandler, MemoryScope, MemoryTrace, WorkspaceBinding,
+    retrieved_echo_reason, secret_pattern, DeliveryOutcome, FileMemoryBackend, MemoryFreshness,
+    MemoryHandler, MemoryScope,
 };
+use memory_common::{trace_entry, trace_raw};
 use serde_json::{json, Value};
-
-fn runtime_ctx(session_id: &str, turn: u64) -> MemoryContext {
-    MemoryContext {
-        session_id: session_id.to_owned(),
-        turn_index: turn,
-        workspace_id: None,
-        recorded_at_unix_ms: 1_796_940_000_000,
-        source_excerpt: Some("verified runtime turn".to_owned()),
-    }
-}
 
 fn bound_backend_and_handler(
     personal: &std::path::Path,
     workspace: &std::path::Path,
-) -> (Arc<FileMemoryBackend>, MemoryHandler) {
-    let binding = WorkspaceBinding::bind(workspace).unwrap();
-    let backend = Arc::new(FileMemoryBackend::with_workspace(
-        personal.to_path_buf(),
-        Some(binding),
-    ));
-    let handler = MemoryHandler::with_context_provider(
-        Arc::clone(&backend) as Arc<dyn MemoryBackend>,
-        Arc::new(|| Some(runtime_ctx("sess-memory-guard", 1))),
-    );
-    (backend, handler)
+) -> (std::sync::Arc<FileMemoryBackend>, MemoryHandler) {
+    memory_common::bound_backend_and_handler(personal, workspace, "sess-memory-guard")
 }
 
 async fn add_scoped_entry(handler: &MemoryHandler, scope: &str, content: &str) -> String {
@@ -49,21 +31,6 @@ async fn add_scoped_entry(handler: &MemoryHandler, scope: &str, content: &str) -
         .unwrap();
     let val: Value = serde_json::from_str(&raw).unwrap();
     val["entry_id"].as_str().unwrap().to_owned()
-}
-
-async fn trace_raw(handler: &MemoryHandler, scope: &str, id: &str) -> String {
-    handler
-        .execute(json!({
-            "action": "trace",
-            "scope": scope,
-            "memory_id": id
-        }))
-        .await
-        .unwrap()
-}
-
-async fn trace_entry(handler: &MemoryHandler, scope: &str, id: &str) -> MemoryTrace {
-    serde_json::from_str(&trace_raw(handler, scope, id).await).unwrap()
 }
 
 fn confirm_delivery(

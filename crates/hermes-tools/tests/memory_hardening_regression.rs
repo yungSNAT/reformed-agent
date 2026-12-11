@@ -2,48 +2,22 @@
 //! U+2061..=U+2064 invisible controls, Unicode-escaped JSON envelopes, standalone § lines),
 //! deterministic provisional IDs, sidecar scope/duplicate validation and Unicode search.
 
-use std::sync::Arc;
+mod memory_common;
 
 use hermes_core::ToolHandler;
 use hermes_tools::tools::memory::MemoryBackend;
 use hermes_tools::{
-    retrieved_echo_reason, secret_pattern, DeliveryOutcome, FileMemoryBackend, MemoryContext,
-    MemoryFreshness, MemoryHandler, MemoryScope, MemoryTrace, WorkspaceBinding,
+    retrieved_echo_reason, secret_pattern, DeliveryOutcome, FileMemoryBackend, MemoryFreshness,
+    MemoryHandler, MemoryScope,
 };
+use memory_common::trace_entry as trace_meta;
 use serde_json::{json, Value};
-
-fn runtime_ctx(session_id: &str, turn: u64) -> MemoryContext {
-    MemoryContext {
-        session_id: session_id.to_owned(),
-        turn_index: turn,
-        workspace_id: None,
-        recorded_at_unix_ms: 1_796_940_000_000,
-        source_excerpt: Some("hardening test turn".to_owned()),
-    }
-}
 
 fn bound_pair(
     personal: &std::path::Path,
     workspace: &std::path::Path,
-) -> (Arc<FileMemoryBackend>, MemoryHandler) {
-    let binding = WorkspaceBinding::bind(workspace).unwrap();
-    let backend = Arc::new(FileMemoryBackend::with_workspace(
-        personal.to_path_buf(),
-        Some(binding),
-    ));
-    let handler = MemoryHandler::with_context_provider(
-        Arc::clone(&backend) as Arc<dyn MemoryBackend>,
-        Arc::new(|| Some(runtime_ctx("sess-hardening", 1))),
-    );
-    (backend, handler)
-}
-
-async fn trace_meta(handler: &MemoryHandler, scope: &str, id: &str) -> MemoryTrace {
-    let raw = handler
-        .execute(json!({"action": "trace", "scope": scope, "memory_id": id}))
-        .await
-        .unwrap();
-    serde_json::from_str(&raw).unwrap()
+) -> (std::sync::Arc<FileMemoryBackend>, MemoryHandler) {
+    memory_common::bound_backend_and_handler(personal, workspace, "sess-hardening")
 }
 
 async fn trace_freshness(handler: &MemoryHandler, id: &str) -> MemoryFreshness {
