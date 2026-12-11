@@ -2,7 +2,7 @@ use super::*;
 use std::io::Write;
 use tempfile::tempdir;
 
-fn write_tar_gz(path: &Path, entries: &[(&str, tar::EntryType, &[u8])]) {
+pub(super) fn write_tar_gz<P: AsRef<Path>>(path: &Path, entries: &[(P, tar::EntryType, &[u8])]) {
     let file = std::fs::File::create(path).expect("create archive");
     let enc = flate2::write::GzEncoder::new(file, flate2::Compression::default());
     let mut builder = tar::Builder::new(enc);
@@ -13,7 +13,9 @@ fn write_tar_gz(path: &Path, entries: &[(&str, tar::EntryType, &[u8])]) {
         let data: &[u8] = if kind.is_file() { body } else { &[] };
         header.set_size(data.len() as u64);
         header.set_cksum();
-        builder.append_data(&mut header, name, data).expect("append");
+        builder
+            .append_data(&mut header, name.as_ref(), data)
+            .expect("append");
     }
     builder
         .into_inner()
@@ -21,7 +23,7 @@ fn write_tar_gz(path: &Path, entries: &[(&str, tar::EntryType, &[u8])]) {
         .expect("finish tar.gz");
 }
 
-fn open_tar_gz(path: &Path) -> tar::Archive<flate2::read::GzDecoder<std::fs::File>> {
+pub(super) fn open_tar_gz(path: &Path) -> tar::Archive<flate2::read::GzDecoder<std::fs::File>> {
     let file = std::fs::File::open(path).expect("open archive");
     tar::Archive::new(flate2::read::GzDecoder::new(file))
 }
