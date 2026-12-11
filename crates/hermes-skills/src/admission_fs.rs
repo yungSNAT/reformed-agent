@@ -7,7 +7,6 @@ use std::path::Path;
 use sha2::{Digest, Sha256};
 
 use super::AdmissionError;
-use crate::guard::MAX_SINGLE_SKILL_FILE_BYTES;
 
 #[cfg(unix)]
 #[path = "admission_fs_unix.rs"]
@@ -104,10 +103,6 @@ fn compute_bundle_digest(files: &BTreeMap<String, Vec<u8>>) -> String {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
-}
-
-pub(super) fn read_bounded(file: std::fs::File) -> Result<Vec<u8>, AdmissionError> {
-    read_bounded_limit(file, MAX_SINGLE_SKILL_FILE_BYTES)
 }
 
 pub(super) fn read_bounded_limit(

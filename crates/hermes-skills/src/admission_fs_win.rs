@@ -9,9 +9,9 @@ use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, RawHandle};
 use std::path::Path;
 
-use super::{read_bounded, read_bounded_limit, WalkBudget};
+use super::{read_bounded_limit, WalkBudget};
 use crate::admission::AdmissionError;
-use crate::guard::MAX_SKILL_FILE_COUNT;
+use crate::guard::{MAX_SINGLE_SKILL_FILE_BYTES, MAX_SKILL_FILE_COUNT};
 
 const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
@@ -362,7 +362,7 @@ fn walk_win_handle(
                 ));
             }
             let file = open_relative_handle(dir, &name, false)?;
-            out.insert(rel, read_bounded(file)?);
+            out.insert(rel, read_bounded_limit(file, MAX_SINGLE_SKILL_FILE_BYTES)?);
         }
     }
     Ok(())
