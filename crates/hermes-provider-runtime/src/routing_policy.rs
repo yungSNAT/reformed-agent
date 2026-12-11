@@ -3,13 +3,16 @@
 //!
 //! Capability matches and user routing rules can NEVER authorise an endpoint
 //! that [`validate_zdr_provider`] or [`validate_cloud_escalation`] rejects.
-//! Every dispatch, fallback and reasoning-effort retry re-checks both gates and
-//! preserves locked ZDR parameters.
+//! Every dispatch, fallback and reasoning-effort retry re-checks both gates,
+//! preserves locked ZDR parameters, and shares one per-turn send budget.
 
 use std::collections::BTreeMap;
 use std::future::Future;
 
-use hermes_core::reasoning_recovery::{ReasoningRecoveryAction, ReasoningRejectionBudget};
+use hermes_core::reasoning_recovery::{
+    classify_reasoning_rejection, ReasoningRecoveryAction, ReasoningRejectionBudget,
+    ReasoningRejectionKind, MAX_REASONING_RECOVERY_SENDS,
+};
 use hermes_core::AgentError;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -54,7 +57,9 @@ pub struct RequiredCapabilities {
     pub reasoning: bool,
     #[serde(default)]
     pub structured_output: bool,
-    /// When true, unverified (`None`) capability metadata is rejected fail-closed.
+    /// When true, unverified routes (`verified == false`) and unknown (`None`)
+    /// required capability fields are rejected fail-closed even when no feature
+    /// flags are set.
     #[serde(default)]
     pub require_verified: bool,
 }
@@ -71,11 +76,11 @@ pub struct RouteCapabilities {
 }
 
 impl RequiredCapabilities {
-    /// Returns `true` when `caps` satisfies every required capability.
+    /// Returns `true` when `caps` satisfies every required capability and
+    /// verification constraint.
     #[must_use]
     pub fn matches(&self, caps: &RouteCapabilities) -> bool {
-        let needs_any = self.tools || self.images || self.reasoning || self.structured_output;
-        if self.require_verified && needs_any && !caps.verified {
+        if self.require_verified && !caps.verified {
             return false;
         }
         let check = |needed: bool, advertised: Option<bool>| -> bool {
@@ -127,11 +132,16 @@ pub fn normalize_model_override_key(model: &str) -> String {
 }
 
 impl ProviderRoutingPolicy {
-    /// Resolve the effective [`RoutingRule`] for `model`, checking spelling-tolerant
-    /// overrides before falling back to `default_rule`.
+    /// Resolve the effective [`RoutingRule`] for `model`, checking exact keys
+    /// before spelling-tolerant normalized aliases, then falling back to
+    /// `default_rule`.
     #[must_use]
     pub fn effective_rule(&self, model: &str) -> &RoutingRule {
-        let needle = normalize_model_override_key(model);
+        let trimmed = model.trim();
+        if let Some(exact) = self.model_overrides.get(trimmed) {
+            return exact;
+        }
+        let needle = normalize_model_override_key(trimmed);
         self.model_overrides
             .iter()
             .find(|(k, _)| normalize_model_override_key(k) == needle)
@@ -152,11 +162,54 @@ pub struct RouteCandidate {
 }
 
 /// Candidate route verified against ZDR, cloud escalation, capabilities and routing rules.
+///
+/// Fields are private so callers cannot construct or mutate an [`AuthorizedRoute`]
+/// outside [`authorize_and_filter_candidates`]:
+///
+/// ```compile_fail
+/// use hermes_provider_runtime::routing_policy::{
+///     AuthFamily, AuthorizedRoute, ProtocolFamily, RouteCandidate, RouteCapabilities,
+///     RouteClassification,
+/// };
+/// let _forged = AuthorizedRoute {
+///     candidate: RouteCandidate {
+///         requested_provider: "openai".into(),
+///         runtime_provider: "openai".into(),
+///         base_url: None,
+///         model: "gpt-6".into(),
+///         classification: RouteClassification {
+///             protocol: ProtocolFamily::ChatCompletions,
+///             auth: AuthFamily::ApiKey,
+///         },
+///         capabilities: RouteCapabilities::default(),
+///         extra_body: None,
+///     },
+///     zdr_adapter: None,
+///     locked_extra_body: None,
+/// };
+/// ```
 #[derive(Debug, Clone)]
 pub struct AuthorizedRoute {
-    pub candidate: RouteCandidate,
-    pub zdr_adapter: Option<ZdrAdapter>,
-    pub locked_extra_body: Option<Value>,
+    candidate: RouteCandidate,
+    zdr_adapter: Option<ZdrAdapter>,
+    locked_extra_body: Option<Value>,
+}
+
+impl AuthorizedRoute {
+    #[must_use]
+    pub fn candidate(&self) -> &RouteCandidate {
+        &self.candidate
+    }
+
+    #[must_use]
+    pub fn zdr_adapter(&self) -> Option<ZdrAdapter> {
+        self.zdr_adapter
+    }
+
+    #[must_use]
+    pub fn locked_extra_body(&self) -> Option<&Value> {
+        self.locked_extra_body.as_ref()
+    }
 }
 
 /// Fail-closed errors returned by [`authorize_and_filter_candidates`].
@@ -307,7 +360,7 @@ pub fn authorize_and_filter_candidates(
     if authorized.is_empty() {
         return Err(RoutingPolicyError::NoEligibleRoute { reasons });
     }
-    authorized.sort_by_key(|route| preferred_provider_rank(route, routing_policy));
+    authorized.sort_by_cached_key(|route| preferred_provider_rank(route, routing_policy));
     Ok(authorized)
 }
 
@@ -331,32 +384,39 @@ enum NextDispatch {
 fn next_retry_dispatch(
     budget: &mut ReasoningRejectionBudget,
     current_effort: Option<&str>,
-    error_msg: &str,
+    err: &AgentError,
     policy: DispatchRetryPolicy<'_>,
 ) -> NextDispatch {
-    let Some(req_effort) = current_effort else {
+    let AgentError::LlmApi(api_msg) = err else {
         return NextDispatch::Stop;
     };
-    match budget.on_effort_rejected(
-        req_effort,
-        error_msg,
-        policy.wire_permitted_efforts,
-        policy.reasoning_optional,
-    ) {
+    let action = match classify_reasoning_rejection(current_effort, api_msg) {
+        ReasoningRejectionKind::Effort => budget.on_effort_rejected(
+            current_effort.unwrap_or_default(),
+            api_msg,
+            policy.wire_permitted_efforts,
+            policy.reasoning_optional,
+        ),
+        ReasoningRejectionKind::Disable => budget.on_disable_rejected(),
+        ReasoningRejectionKind::Unrelated => ReasoningRecoveryAction::GiveUp,
+    };
+    match action {
         ReasoningRecoveryAction::RetryEffort(next) => {
             NextDispatch::RetryWithEffort(next.to_owned())
         }
-        ReasoningRecoveryAction::OmitReasoning => NextDispatch::RetryWithoutReasoning,
-        ReasoningRecoveryAction::OmitDisable | ReasoningRecoveryAction::GiveUp => {
-            NextDispatch::Stop
+        ReasoningRecoveryAction::OmitReasoning | ReasoningRecoveryAction::OmitDisable => {
+            NextDispatch::RetryWithoutReasoning
         }
+        ReasoningRecoveryAction::GiveUp => NextDispatch::Stop,
     }
 }
 
 /// Dispatch a request against `route`, re-validating ZDR and cloud-escalation
-/// gates before EVERY send (initial and any bounded reasoning-effort retry).
+/// gates before EVERY send and charging every initial and retry send against the
+/// shared per-turn `budget`.
 pub async fn dispatch_with_authorized_retry<T, F, Fut>(
     route: &AuthorizedRoute,
+    budget: &mut ReasoningRejectionBudget,
     policy: DispatchRetryPolicy<'_>,
     mut send_fn: F,
 ) -> Result<T, AgentError>
@@ -364,7 +424,6 @@ where
     F: FnMut(Option<&str>, Option<Value>) -> Fut,
     Fut: Future<Output = Result<T, AgentError>>,
 {
-    let mut budget = ReasoningRejectionBudget::new();
     let mut current_effort: Option<String> = policy.initial_effort.map(str::to_owned);
 
     loop {
@@ -374,15 +433,17 @@ where
             policy.zdr_policy,
             policy.cloud_policy,
         )?;
+        if !budget.try_begin_send() {
+            return Err(AgentError::Config(format!(
+                "turn send budget exhausted ({}/{})",
+                budget.sends(),
+                MAX_REASONING_RECOVERY_SENDS
+            )));
+        }
         match send_fn(current_effort.as_deref(), locked_body).await {
             Ok(resp) => return Ok(resp),
             Err(err) => {
-                match next_retry_dispatch(
-                    &mut budget,
-                    current_effort.as_deref(),
-                    &err.to_string(),
-                    policy,
-                ) {
+                match next_retry_dispatch(budget, current_effort.as_deref(), &err, policy) {
                     NextDispatch::RetryWithEffort(next) => current_effort = Some(next),
                     NextDispatch::RetryWithoutReasoning => current_effort = None,
                     NextDispatch::Stop => return Err(err),
@@ -395,3 +456,6 @@ where
 #[cfg(test)]
 #[path = "routing_policy_tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "routing_policy_wire_tests.rs"]
+mod wire_tests;

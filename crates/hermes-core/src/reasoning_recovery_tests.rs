@@ -1,23 +1,31 @@
 use super::*;
 
 #[test]
-fn parses_llama_server_supported_levels_and_rejects_unsupported_prefix() {
+fn parses_llama_server_supported_levels_and_rejects_negated_or_unsupported_entries() {
     let err = r#"reasoning_effort "medium" is not supported by the chat template, supported levels: low, high, xhigh"#;
     assert_eq!(
         parse_rejection_supported_efforts(err),
         vec!["low", "high", "xhigh"]
     );
-    let unsupported = "unsupported levels: low, high";
-    assert!(parse_rejection_supported_efforts(unsupported).is_empty());
-    let singular = "Supported Level: minimal, high, high.";
+    assert!(parse_rejection_supported_efforts("unsupported levels: low, high").is_empty());
     assert_eq!(
-        parse_rejection_supported_efforts(singular),
+        parse_rejection_supported_efforts("Supported Level: minimal, high, high."),
         vec!["minimal", "high"]
     );
+    // Complete comma-entry match: "not high" must never advertise "high".
+    let negated = "supported levels: low, not high";
+    assert_eq!(parse_rejection_supported_efforts(negated), vec!["low"]);
+    let mut budget = ReasoningRejectionBudget::new();
+    assert!(budget.try_begin_send());
+    assert_eq!(
+        budget.on_effort_rejected("xhigh", negated, &["high"], true),
+        ReasoningRecoveryAction::GiveUp
+    );
+    assert_eq!(budget.sends(), 1);
 }
 
 #[test]
-fn parses_vllm_quoted_supported_array_and_rejects_malformed_shapes() {
+fn parses_vllm_quoted_supported_array_and_rejects_malformed_or_negated_elements() {
     let vllm =
         r#"{"error":{"message":"invalid effort","supported":["none","low","high","low-latency"]}}"#;
     assert_eq!(
@@ -29,9 +37,8 @@ fn parses_vllm_quoted_supported_array_and_rejects_malformed_shapes() {
         parse_rejection_supported_efforts(escaped),
         vec!["minimal", "xhigh"]
     );
-    let single_quoted = "{'supported': ['low', 'max']}";
     assert_eq!(
-        parse_rejection_supported_efforts(single_quoted),
+        parse_rejection_supported_efforts("{'supported': ['low', 'max']}"),
         vec!["low", "max"]
     );
     for rejected in [
@@ -40,18 +47,61 @@ fn parses_vllm_quoted_supported_array_and_rejects_malformed_shapes() {
         r#""supported" = ["low"]"#,
         r#"{"supported_levels": ["low"]}"#,
         r#"{"supported": "low"}"#,
+        r#"{"supported": ["not high"]}"#,
+        r#"{"supported": [high]}"#,
         "supported: [\"low\"]",
         "supported levels are low, high",
     ] {
         assert!(parse_rejection_supported_efforts(rejected).is_empty());
     }
+    let mut budget = ReasoningRejectionBudget::new();
+    assert!(budget.try_begin_send());
+    assert_eq!(
+        budget.on_effort_rejected("xhigh", r#"{"supported":["not high"]}"#, &["high"], true),
+        ReasoningRecoveryAction::GiveUp
+    );
+    assert_eq!(budget.sends(), 1);
+}
+
+#[test]
+fn unclosed_repeated_supported_arrays_fail_fast_in_linear_time() {
+    let small = r#""supported":["#.repeat(2_000);
+    let large = r#""supported":["#.repeat(4_000);
+    assert!(parse_rejection_supported_efforts(&small).is_empty());
+    assert!(parse_rejection_supported_efforts(&large).is_empty());
+}
+
+#[test]
+fn classifies_effort_disable_and_unrelated_rejections() {
+    assert_eq!(
+        classify_reasoning_rejection(None, r#"{"supported":["low"]}"#),
+        ReasoningRejectionKind::Unrelated
+    );
+    assert_eq!(
+        classify_reasoning_rejection(Some("high"), "500 internal server error"),
+        ReasoningRejectionKind::Unrelated
+    );
+    assert_eq!(
+        classify_reasoning_rejection(Some("xhigh"), r#"{"supported":["low","high"]}"#),
+        ReasoningRejectionKind::Effort
+    );
+    assert_eq!(
+        classify_reasoning_rejection(Some("high"), "reasoning_effort unsupported"),
+        ReasoningRejectionKind::Effort
+    );
+    assert_eq!(
+        classify_reasoning_rejection(Some("none"), r#"{"supported":["low"]}"#),
+        ReasoningRejectionKind::Disable
+    );
+    assert_eq!(
+        classify_reasoning_rejection(Some("none"), "reasoning cannot be disabled"),
+        ReasoningRejectionKind::Disable
+    );
 }
 
 #[test]
 fn clamps_to_nearest_wire_permitted_level_with_lower_tie_break() {
     let permitted = &["low", "medium", "high"];
-    // medium (3) equidistant from low (2) and high (4) -> breaks toward lower ("low")
-    // regardless of server ordering.
     assert_eq!(
         clamp_effort_to_supported("medium", &["low", "high"], permitted),
         Some("low")
@@ -60,7 +110,6 @@ fn clamps_to_nearest_wire_permitted_level_with_lower_tie_break() {
         clamp_effort_to_supported("medium", &["high", "low"], permitted),
         Some("low")
     );
-    // xhigh (5) -> strictly closer candidate ("high") replaces farther ("low").
     assert_eq!(
         clamp_effort_to_supported("xhigh", &["low", "high"], permitted),
         Some("high")
@@ -69,12 +118,10 @@ fn clamps_to_nearest_wire_permitted_level_with_lower_tie_break() {
         clamp_effort_to_supported("xhigh", &["high", "max"], permitted),
         Some("high")
     );
-    // Unchanged effort returns None so caller does not retry identically.
     assert_eq!(
         clamp_effort_to_supported("high", &["high", "low"], permitted),
         None
     );
-    // Unknown requested effort or empty intersection returns None.
     assert_eq!(
         clamp_effort_to_supported("ultra", &["high"], permitted),
         None
@@ -90,6 +137,7 @@ fn budget_gives_up_with_zero_retries_on_malformed_or_unchanged() {
     let permitted = &["low", "medium", "high"];
 
     let mut b_bad = ReasoningRejectionBudget::default();
+    assert!(b_bad.try_begin_send());
     assert_eq!(
         b_bad.on_effort_rejected("xhigh", "bad request 400", permitted, true),
         ReasoningRecoveryAction::GiveUp
@@ -97,6 +145,7 @@ fn budget_gives_up_with_zero_retries_on_malformed_or_unchanged() {
     assert_eq!(b_bad.sends(), 1);
 
     let mut b_same = ReasoningRejectionBudget::new();
+    assert!(b_same.try_begin_send());
     assert_eq!(
         b_same.on_effort_rejected("high", r#"{"supported":["high"]}"#, permitted, true),
         ReasoningRecoveryAction::GiveUp
@@ -110,16 +159,18 @@ fn budget_caps_retries_at_three_sends_and_handles_disable_rejection() {
     let vllm_err = r#"{"supported":["low","high"]}"#;
 
     let mut b_opt = ReasoningRejectionBudget::new();
+    assert!(b_opt.try_begin_send());
     assert_eq!(
         b_opt.on_effort_rejected("xhigh", vllm_err, permitted, true),
         ReasoningRecoveryAction::RetryEffort("high")
     );
-    assert_eq!(b_opt.sends(), 2);
+    assert!(b_opt.try_begin_send());
     assert_eq!(
         b_opt.on_effort_rejected("high", vllm_err, permitted, true),
         ReasoningRecoveryAction::OmitReasoning
     );
-    assert_eq!(b_opt.sends(), 3);
+    assert!(b_opt.try_begin_send());
+    assert!(!b_opt.try_begin_send());
     assert_eq!(
         b_opt.on_effort_rejected("high", vllm_err, permitted, true),
         ReasoningRecoveryAction::GiveUp
@@ -127,10 +178,12 @@ fn budget_caps_retries_at_three_sends_and_handles_disable_rejection() {
     assert_eq!(b_opt.sends(), 3);
 
     let mut b_req = ReasoningRejectionBudget::new();
+    assert!(b_req.try_begin_send());
     assert_eq!(
         b_req.on_effort_rejected("xhigh", vllm_err, permitted, false),
         ReasoningRecoveryAction::RetryEffort("high")
     );
+    assert!(b_req.try_begin_send());
     assert_eq!(
         b_req.on_effort_rejected("high", vllm_err, permitted, false),
         ReasoningRecoveryAction::GiveUp
@@ -138,10 +191,11 @@ fn budget_caps_retries_at_three_sends_and_handles_disable_rejection() {
     assert_eq!(b_req.sends(), 2);
 
     let mut b_dis = ReasoningRejectionBudget::new();
+    assert!(b_dis.try_begin_send());
     assert_eq!(
         b_dis.on_disable_rejected(),
         ReasoningRecoveryAction::OmitDisable
     );
-    assert_eq!(b_dis.sends(), 2);
+    assert!(b_dis.try_begin_send());
     assert_eq!(b_dis.on_disable_rejected(), ReasoningRecoveryAction::GiveUp);
 }
