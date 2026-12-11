@@ -270,6 +270,15 @@ fn attachments_folder(workspace: &Path) -> Result<PathBuf, String> {
 /// A `private` file is owner-only (mode 0600 on Unix, `owner_only` on Windows); any other
 /// takes mode 0666 before the umask on Unix and the folder's permissions on Windows.
 fn create_new(dir: &Path, name: &str, private: bool) -> Result<(PathBuf, File), String> {
+    create_new_with(dir, name, private, cfg!(windows))
+}
+
+fn create_new_with(
+    dir: &Path,
+    name: &str,
+    private: bool,
+    check_existing_link: bool,
+) -> Result<(PathBuf, File), String> {
     let (stem, ext) = match name.rfind('.') {
         Some(dot) if dot > 0 => name.split_at(dot),
         _ => (name, ""),
@@ -291,8 +300,7 @@ fn create_new(dir: &Path, name: &str, private: bool) -> Result<(PathBuf, File), 
         let path = dir.join(&candidate);
         // On Windows, create-new follows a dangling link and would create its target, so check
         // symlink_metadata first. On Unix, O_CREAT | O_EXCL already refuses any existing entry.
-        #[cfg(windows)]
-        if fs::symlink_metadata(&path).is_ok() {
+        if check_existing_link && fs::symlink_metadata(&path).is_ok() {
             candidate = format!("{stem}-{n}{ext}");
             n += 1;
             continue;
@@ -808,5 +816,7 @@ mod tests {
         assert!(create_new(&missing, "a.txt", false).is_err());
         let (noext, _) = create_new(dir.path(), "plain", false).unwrap();
         assert_eq!(noext.file_name().unwrap(), "plain");
+        let (win_next, _) = create_new_with(dir.path(), "plain", false, true).unwrap();
+        assert_eq!(win_next.file_name().unwrap(), "plain-2");
     }
 }
