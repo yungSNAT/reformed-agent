@@ -1595,12 +1595,9 @@ mod tests {
         })
         .await
         .expect("oversized local-socket test did not finish within 5 s");
-        use std::io::ErrorKind;
-        let kind = write_res.err().map(|e| e.kind());
-        let ok = matches!(
-            kind,
-            None | Some(ErrorKind::BrokenPipe | ErrorKind::ConnectionReset)
-        );
+        use std::io::ErrorKind::{BrokenPipe, ConnectionReset};
+        let kind = write_res.as_ref().err().map(std::io::Error::kind);
+        let ok = matches!(kind, None | Some(BrokenPipe | ConnectionReset));
         assert!(ok, "unexpected write error kind: {kind:?}");
 
         // log_tail on missing file and discovery_from_reply error arms.
