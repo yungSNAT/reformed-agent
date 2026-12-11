@@ -77,7 +77,7 @@ pub(super) fn make_pipe_cloexec() -> Result<[RawFd; 2], PtyError> {
         if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
             return Err(PtyError::Io(std::io::Error::last_os_error().to_string()));
         }
-        return Ok(fds);
+        Ok(fds)
     }
     #[cfg(not(any(
         target_os = "linux",
