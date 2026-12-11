@@ -374,11 +374,25 @@ mod headless_report_tests {
         )
         .unwrap();
         run_session_eval_cli(SessionEvalOptions {
-            sessions_dir: Some(sessions),
+            sessions_dir: Some(sessions.clone()),
             max_sessions: 5,
             out_json: None,
             json: false,
         })
         .expect("default session eval report");
+
+        // Add tool activity so report["ok"] == true and prints PASS.
+        std::fs::write(
+            sessions.join("s2.json"),
+            r#"{"messages":[{"role":"user","content":"hi"},{"role":"tool","content":"ran"},{"role":"assistant","content":"ok"}]}"#,
+        )
+        .unwrap();
+        run_session_eval_cli(SessionEvalOptions {
+            sessions_dir: Some(sessions),
+            max_sessions: 5,
+            out_json: None,
+            json: false,
+        })
+        .expect("passing session eval report");
     }
 }

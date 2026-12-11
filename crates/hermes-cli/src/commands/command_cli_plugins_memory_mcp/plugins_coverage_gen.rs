@@ -577,6 +577,7 @@ fn scan_plugin_security_handles_missing_root_and_extra_hosts_and_interactive_tog
         );
     };
     run_worker("empty", "");
+    run_worker("toggle-no-provider", "1\n");
     run_worker("toggle-skip-provider", "1\n\n");
     run_worker("toggle-select-provider", "\n2\n");
 }
@@ -594,10 +595,24 @@ fn isolated_plugins_toggle_worker() {
         return;
     }
     let plugins_dir = hermes_config::hermes_home().join("plugins");
-    for (folder, yaml) in [
-        ("alpha", "name: alpha\nversion: '1.0'\nkind: tool\n"),
-        ("beta", "name: beta\nversion: '1.0'\nkind: exclusive\n"),
-    ] {
+    let entries: &[(&str, &str)] = if case == "toggle-no-provider" {
+        &[(
+            "alpha",
+            "name: alpha\nversion: '1.0'\ndescription: Alpha plugin\nkind: tool\n",
+        )]
+    } else {
+        &[
+            (
+                "alpha",
+                "name: alpha\nversion: '1.0'\ndescription: Alpha plugin\nkind: tool\n",
+            ),
+            (
+                "beta",
+                "name: beta\nversion: '1.0'\ndescription: Beta plugin\nkind: exclusive\n",
+            ),
+        ]
+    };
+    for (folder, yaml) in entries {
         let dir = plugins_dir.join(folder);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("plugin.yaml"), yaml).unwrap();

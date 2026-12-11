@@ -123,6 +123,8 @@ mod tests {
 
     #[tokio::test]
     async fn deliver_handles_empty_non_success_and_transport_error() {
+        use tracing::instrument::WithSubscriber as _;
+
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("webhooks.json");
         let client = reqwest::Client::builder()
@@ -131,8 +133,16 @@ mod tests {
             .unwrap();
         let event = sample_event();
 
+        let make_sub = || {
+            tracing_subscriber::fmt()
+                .with_max_level(tracing::Level::TRACE)
+                .with_writer(std::io::sink)
+                .finish()
+        };
+
         save_webhook_store(&path, &WebhookStore::default()).unwrap();
         deliver_cron_completion_to_webhooks(&path, &event, &client)
+            .with_subscriber(make_sub())
             .await
             .unwrap();
 
@@ -163,6 +173,7 @@ mod tests {
         };
         save_webhook_store(&path, &store).unwrap();
         deliver_cron_completion_to_webhooks(&path, &event, &client)
+            .with_subscriber(make_sub())
             .await
             .unwrap();
         server.verify().await;
