@@ -191,10 +191,10 @@ async fn trace_uses_runtime_provenance_ignores_model_forged_fields_and_never_lea
 #[tokio::test]
 async fn legacy_untagged_entries_stay_personal_and_optimistic_revisions_fence_stale_edits() {
     let personal = tempfile::tempdir().unwrap();
-    // Pre-seed a legacy MEMORY.md with no sidecar metadata.
+    // Pre-seed a legacy MEMORY.md with no sidecar metadata using the exact section delimiter.
     std::fs::write(
         personal.path().join("MEMORY.md"),
-        "Legacy entry one\nÂ§\nLegacy entry two",
+        "Legacy entry one\n\u{00a7}\nLegacy entry two",
     )
     .unwrap();
 
@@ -202,7 +202,8 @@ async fn legacy_untagged_entries_stay_personal_and_optimistic_revisions_fence_st
         personal.path().to_path_buf(),
     )));
 
-    // Replace legacy entry with expected_revision=1 succeeds and bumps revision to 2.
+    // Replace legacy entry with expected_revision=1 succeeds, bumps revision to 2, and
+    // preserves the second legacy entry independently.
     let replaced: Value = serde_json::from_str(
         &handler
             .execute(json!({
@@ -218,6 +219,9 @@ async fn legacy_untagged_entries_stay_personal_and_optimistic_revisions_fence_st
     )
     .unwrap();
     assert_eq!(replaced["revision"], 2);
+    let after_replace = std::fs::read_to_string(personal.path().join("MEMORY.md")).unwrap();
+    assert!(after_replace.contains("Updated legacy entry one"));
+    assert!(after_replace.contains("Legacy entry two"));
     let id = replaced["entry_id"].as_str().unwrap().to_owned();
 
     // Stale expected_revision=1 is rejected.

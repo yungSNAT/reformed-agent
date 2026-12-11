@@ -16,6 +16,7 @@ pub mod image_gen;
 pub mod memory;
 pub mod memory_scope;
 pub mod memory_store;
+pub mod memory_types;
 pub mod messaging;
 pub mod session_search;
 pub mod spotify;
