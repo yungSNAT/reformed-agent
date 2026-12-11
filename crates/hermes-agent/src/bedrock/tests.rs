@@ -145,12 +145,10 @@ fn converse_preserves_anthropic_fields_and_builds_inference_from_top_p() {
     );
     let fields = &body["additionalModelRequestFields"];
     assert_eq!(fields["top_k"], 17);
-    assert!(
-        fields["anthropic_beta"]
-            .as_array()
-            .unwrap()
-            .contains(&json!(CONTEXT_1M_BETA))
-    );
+    assert!(fields["anthropic_beta"]
+        .as_array()
+        .unwrap()
+        .contains(&json!(CONTEXT_1M_BETA)));
     assert_eq!(body["inferenceConfig"], json!({"topP": 0.85}));
     assert!(body.get("guardrailConfig").is_none());
 
@@ -562,11 +560,9 @@ fn aws_event_stream_decoder_maps_bedrock_events_to_chunks() {
     ];
     let mut buffer = Vec::new();
     buffer.extend_from_slice(&frames[0][..frames[0].len() / 2]);
-    assert!(
-        take_aws_event_stream_message(&mut buffer)
-            .expect("partial frame")
-            .is_none()
-    );
+    assert!(take_aws_event_stream_message(&mut buffer)
+        .expect("partial frame")
+        .is_none());
     buffer.extend_from_slice(&frames[0][frames[0].len() / 2..]);
     for frame in frames.iter().skip(1) {
         buffer.extend_from_slice(frame);
