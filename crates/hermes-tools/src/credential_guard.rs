@@ -627,30 +627,36 @@ fn profile_homes(hermes_home: &Path) -> (Vec<PathBuf>, Option<PathBuf>) {
     };
     let folder = root.join("profiles");
     let mut homes = vec![hermes_home.to_path_buf()];
-    let mut add = |home: PathBuf| {
-        if !homes.contains(&home) {
-            homes.push(home);
-        }
-    };
-    add(root.to_path_buf());
-    let mut listed = true;
+    if !homes.contains(&root.to_path_buf()) {
+        homes.push(root.to_path_buf());
+    }
     match std::fs::read_dir(&folder) {
-        Ok(entries) => {
-            for entry in entries {
-                let Ok(entry) = entry else {
-                    listed = false;
-                    continue;
-                };
-                let selectable = entry
-                    .file_name()
-                    .to_str()
-                    .is_some_and(|name| is_profile_name(&name.to_ascii_lowercase()));
-                if selectable && entry.path().is_dir() {
-                    add(entry.path());
-                }
-            }
+        Ok(entries) => collect_profile_homes(
+            homes,
+            folder,
+            entries.map(|entry| entry.map(|e| (e.file_name(), e.path()))),
+        ),
+        Err(_) => (homes, folder.is_dir().then_some(folder)),
+    }
+}
+
+fn collect_profile_homes(
+    mut homes: Vec<PathBuf>,
+    folder: PathBuf,
+    entries: impl Iterator<Item = std::io::Result<(std::ffi::OsString, PathBuf)>>,
+) -> (Vec<PathBuf>, Option<PathBuf>) {
+    let mut listed = true;
+    for entry in entries {
+        let Ok((file_name, path)) = entry else {
+            listed = false;
+            continue;
+        };
+        let selectable = file_name
+            .to_str()
+            .is_some_and(|name| is_profile_name(&name.to_ascii_lowercase()));
+        if selectable && path.is_dir() && !homes.contains(&path) {
+            homes.push(path);
         }
-        Err(_) => listed = !folder.is_dir(),
     }
     (homes, (!listed).then_some(folder))
 }
@@ -1465,10 +1471,10 @@ mod tests {
             tmp.path().join("project/.codex/auth.json"),
             tmp.path().join("project/.qwen/oauth_creds.json"),
         ] {
+            let display = path.display();
             assert!(
                 !is_write_denied_with_roots(&path, Some(&home), Some(&hermes_home)),
-                "{} is refused",
-                path.display()
+                "{display} is refused"
             );
         }
         // A case-insensitive file system opens AUTH.JSON as auth.json.
@@ -1709,12 +1715,8 @@ mod tests {
                     "honcho.json",
                 ] {
                     let path = profile.join(store);
-                    assert!(
-                        denied(&path),
-                        "{} writable from {}",
-                        path.display(),
-                        active.display()
-                    );
+                    let (p_disp, a_disp) = (path.display(), active.display());
+                    assert!(denied(&path), "{p_disp} writable from {a_disp}");
                 }
                 assert!(!denied(&profile.join("notes.txt")));
             }
@@ -1752,10 +1754,10 @@ mod tests {
         set_mode(0o700);
 
         // Root can list any folder, so the case cannot arise.
-        if !listed {
-            assert!(denied, "an unlisted profile's .env is writable");
-            assert!(removed.is_some());
-        }
+        assert!(
+            listed || (denied && removed.is_some()),
+            "an unlisted profile's .env is writable"
+        );
     }
 
     #[test]
@@ -2455,10 +2457,10 @@ mod tests {
             std::fs::write(protected, "x").expect("protected file");
             let alias = elsewhere.join(format!("notes-{index}.txt"));
             std::fs::hard_link(protected, &alias).expect("hard link");
+            let p_disp = protected.display();
             assert!(
                 is_write_denied_with_roots(&alias, Some(&home), Some(&hermes_home)),
-                "a hard link to {} was writable",
-                protected.display()
+                "a hard link to {p_disp} was writable"
             );
         }
 
@@ -3061,5 +3063,79 @@ mod tests {
             None,
             None
         ));
+        assert!(is_write_denied_with_roots_and_safe_root(
+            &tmp.path().join("regular.txt"),
+            Some(&home),
+            None,
+            Some(Path::new("~otheruser/safe"))
+        ));
+    }
+
+    #[test]
+    fn covers_credential_guard_edge_helpers() {
+        let _ = CredentialGuard::default();
+        assert!(is_protected_file_with_extra(
+            Path::new("/tmp/custom.key"),
+            &["custom.key".to_string()]
+        ));
+        assert_eq!(store_key(Path::new(":stream")), PathBuf::from(":stream"));
+        assert!(judge_write(Path::new("~otheruser/file"), None));
+        assert_eq!(
+            expand_home(Path::new("~"), Some(Path::new("/home/u"))),
+            Some(PathBuf::from("/home/u"))
+        );
+        assert_eq!(
+            expand_home(Path::new("~/x"), None),
+            Some(PathBuf::from("~/x"))
+        );
+        assert_eq!(fold_dots(Path::new("/a/./b")), PathBuf::from("/a/b"));
+        assert!(resolve_components(Path::new("./file.txt")).is_some());
+
+        let tmp = tempfile::tempdir().unwrap();
+        let (_, unlisted) = collect_profile_homes(
+            vec![tmp.path().to_path_buf()],
+            tmp.path().join("profiles"),
+            [Err(std::io::Error::other("io"))].into_iter(),
+        );
+        assert!(unlisted.is_some());
+
+        let protected = ProtectedPaths::with_roots(Some(tmp.path()), Some(tmp.path()));
+        #[cfg(unix)]
+        {
+            let dangling = tmp.path().join("dangling");
+            std::os::unix::fs::symlink(tmp.path().join("missing-target"), &dangling).unwrap();
+            assert!(protected.contains(&dangling));
+            assert!(protected.removed_by(&dangling).is_some());
+        }
+        #[cfg(not(unix))]
+        let _ = protected;
+
+        assert_eq!(decode_mountinfo_path(r"\777"), PathBuf::from(r"\777"));
+        assert!(parse_linux_mounts("").is_none());
+        #[cfg(target_os = "linux")]
+        {
+            assert!(may_have_single_link_alias(
+                tmp.path(),
+                &tmp.path().join("missing-store"),
+                Some(&[]),
+            ));
+            assert!(may_have_single_link_alias(
+                Path::new("/proc/self/fd/0"),
+                tmp.path(),
+                Some(&[]),
+            ));
+            assert!(may_have_single_link_alias(
+                Path::new("/tmp/x"),
+                tmp.path(),
+                None,
+            ));
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            assert!(may_have_single_link_alias(
+                tmp.path(),
+                &tmp.path().join("missing-store"),
+            ));
+        }
     }
 }

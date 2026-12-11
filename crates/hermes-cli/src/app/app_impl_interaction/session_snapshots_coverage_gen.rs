@@ -23,10 +23,12 @@ fn write_snapshot_fixture(dir: &Path, stem: &str) -> PathBuf {
 }
 
 fn io_message(error: AgentError) -> String {
-    let AgentError::Io(message) = error else {
-        panic!("expected an I/O error, got {error:?}");
-    };
-    message
+    assert!(matches!(error, AgentError::Io(_)), "expected Io, got {error:?}");
+    error
+        .to_string()
+        .strip_prefix("I/O error: ")
+        .expect("Io prefix")
+        .to_string()
 }
 
 #[test]
@@ -166,10 +168,10 @@ fn with_snapshot_limits(test_name: &str, limits: (usize, u64, u64), check: impl 
     }
     let output = command.output().unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         output.status.success() && stdout.contains(FINISHED),
-        "snapshot limit test did not complete:\n{stdout}\n{}",
-        String::from_utf8_lossy(&output.stderr),
+        "snapshot limit test did not complete:\n{stdout}\n{stderr}",
     );
 }
 
