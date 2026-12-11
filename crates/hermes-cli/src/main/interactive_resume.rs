@@ -221,15 +221,7 @@ impl InteractiveSessionLockGuard {
         };
 
         let mut lock_file = lock_file;
-        lock_file
-            .write_all(format!("{}\n", own_pid).as_bytes())
-            .map_err(|e| {
-                AgentError::Io(format!(
-                    "failed to write interactive lock {}: {}",
-                    lock_path.display(),
-                    e
-                ))
-            })?;
+        lock_file.write_all(format!("{own_pid}\n").as_bytes())?;
         let _ = lock_file.flush();
 
         Ok(Some(Self {
@@ -356,21 +348,18 @@ fn load_resume_payload(
         };
     let mut payload = parse_resume_payload_file(resolved_id, source_path)?;
     if is_latest_resume_request(requested) && payload.messages.is_empty() {
-        if let Ok((fallback_id, fallback_path)) =
+        if let Some(fallback_payload) =
             resolve_latest_nonempty_session_file_with_legacy_fallback(&sessions_dir)
+                .ok()
+                .filter(|(_, p)| p != &payload.source_path)
+                .and_then(|(id, p)| parse_resume_payload_file(id, p).ok())
         {
-            if fallback_path != payload.source_path {
-                if let Ok(fallback_payload) =
-                    parse_resume_payload_file(fallback_id.clone(), fallback_path.clone())
-                {
-                    tracing::info!(
-                        "resume latest selected non-empty snapshot {} from {}",
-                        fallback_id,
-                        fallback_path.display()
-                    );
-                    payload = fallback_payload;
-                }
-            }
+            let fallback_id = &fallback_payload.session_id;
+            let fallback_source = fallback_payload.source_path.display();
+            tracing::info!(
+                "resume latest selected non-empty snapshot {fallback_id} from {fallback_source}"
+            );
+            payload = fallback_payload;
         }
     }
     payload = follow_resume_compression_tip(payload)?;
@@ -587,14 +576,12 @@ fn resolve_latest_nonempty_session_file(
     candidates.sort_by_key(|c| std::cmp::Reverse(c.1));
     // Prefer canonical snapshots: file stem == session_info.session_id.
     for (path, _) in candidates {
-        if let Some(summary) = session_file_summary(&path) {
-            if summary.message_count > 0 && summary.canonical {
-                let resolved_id = path
-                    .file_stem()
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "latest".to_string());
-                return Ok((resolved_id, path));
-            }
+        if session_file_summary(&path).is_some_and(|s| s.message_count > 0 && s.canonical) {
+            let resolved_id = path
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "latest".to_string());
+            return Ok((resolved_id, path));
         }
     }
     Err(AgentError::Config(format!(
@@ -756,26 +743,22 @@ fn resolve_resume_session_file(
         candidates.sort_by_key(|c| std::cmp::Reverse(c.1));
         // 1) newest canonical non-empty snapshot
         for (path, _) in &candidates {
-            if let Some(summary) = session_file_summary(path) {
-                if summary.canonical && summary.message_count > 0 {
-                    let resolved_id = path
-                        .file_stem()
-                        .map(|s| s.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| "latest".to_string());
-                    return Ok((resolved_id, path.clone()));
-                }
+            if session_file_summary(path).is_some_and(|s| s.canonical && s.message_count > 0) {
+                let resolved_id = path
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "latest".to_string());
+                return Ok((resolved_id, path.clone()));
             }
         }
         // 2) newest canonical snapshot (may be startup empty snapshot)
         for (path, _) in &candidates {
-            if let Some(summary) = session_file_summary(path) {
-                if summary.canonical {
-                    let resolved_id = path
-                        .file_stem()
-                        .map(|s| s.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| "latest".to_string());
-                    return Ok((resolved_id, path.clone()));
-                }
+            if session_file_summary(path).is_some_and(|s| s.canonical) {
+                let resolved_id = path
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "latest".to_string());
+                return Ok((resolved_id, path.clone()));
             }
         }
         let Some((path, _)) = candidates.into_iter().next() else {
@@ -897,3 +880,149 @@ fn extract_session_objective(messages: &[hermes_core::Message]) -> Option<String
 #[cfg(test)]
 #[path = "interactive_resume_coverage_gen.rs"]
 mod coverage_gen_main_interactive_resume;
+
+#[cfg(test)]
+mod interactive_resume_cov_tests {
+    use super::*;
+
+    fn cli_with_dir(dir: &Path) -> Cli {
+        let mut cli = <Cli as clap::Parser>::try_parse_from(["reformed"]).unwrap();
+        cli.config_dir = Some(dir.to_str().unwrap().to_string());
+        cli
+    }
+
+    #[test]
+    fn lock_guard_parent_error_permission_error_and_drop_mismatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let file_blocker = dir.path().join("blocker");
+        std::fs::write(&file_blocker, "x").unwrap();
+        assert!(InteractiveSessionLockGuard::acquire(&cli_with_dir(&file_blocker)).is_err());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let ro = dir.path().join("ro");
+            std::fs::create_dir_all(&ro).unwrap();
+            std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
+            let ok = std::fs::File::create(ro.join(".probe")).is_ok()
+                || InteractiveSessionLockGuard::acquire(&cli_with_dir(&ro)).is_err();
+            std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(ok);
+        }
+
+        let ok_dir = dir.path().join("ok");
+        let guard = InteractiveSessionLockGuard::acquire(&cli_with_dir(&ok_dir))
+            .unwrap()
+            .unwrap();
+        let lock_path = ok_dir.join(INTERACTIVE_SESSION_LOCK_FILE);
+        std::fs::write(&lock_path, "999999\n").unwrap();
+        drop(guard);
+        assert!(lock_path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lock_guard_bypass_and_orphan_reaping_subprocess() {
+        const MODE: &str = "HERMES_INTERACTIVE_RESUME_COV_MODE";
+        const PASS: &str = "interactive_resume_cov_pass";
+        if let Ok(mode) = std::env::var(MODE) {
+            let dir = tempfile::tempdir().unwrap();
+            let cli = cli_with_dir(dir.path());
+            if mode == "bypass" {
+                assert!(InteractiveSessionLockGuard::acquire(&cli)
+                    .unwrap()
+                    .is_none());
+            } else if mode == "ps-fail" {
+                assert_eq!(reap_interactive_orphans_except(std::process::id()), 0);
+            } else if mode == "reap-list" {
+                assert_eq!(reap_interactive_orphans_except(std::process::id()), 1);
+                let mut child = std::process::Command::new("sh")
+                    .args(["-c", "trap '' TERM; sleep 30"])
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+                    .unwrap();
+                let pid = child.id();
+                let waiter = std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+                assert!(reap_interactive_orphan(pid));
+                let _ = waiter.join();
+            } else {
+                assert_eq!(mode, "reap-holder");
+                let mut child = std::process::Command::new("/bin/sh")
+                    .args(["-c", "sleep 30"])
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+                    .unwrap();
+                let pid = child.id();
+                let waiter = std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+                let lock_path = interactive_lock_path_for_cli(&cli);
+                std::fs::write(&lock_path, format!("{pid}\n")).unwrap();
+                let _guard = InteractiveSessionLockGuard::acquire(&cli).unwrap().unwrap();
+                let _ = waiter.join();
+            }
+            println!("{PASS}");
+            return;
+        }
+
+        use std::os::unix::fs::PermissionsExt;
+        let (_, module) = module_path!().split_once("::").unwrap();
+        let run_case = |mode: &str, ps_script: Option<&str>, extra_env: &[(&str, &str)]| {
+            let bin_dir = tempfile::tempdir().unwrap();
+            let mut cmd = std::process::Command::new(std::env::current_exe().unwrap()); // nosemgrep: rust.lang.security.current-exe.current-exe
+            cmd.arg("--exact")
+                .arg(format!(
+                    "{module}::lock_guard_bypass_and_orphan_reaping_subprocess"
+                ))
+                .arg("--nocapture")
+                .env(MODE, mode)
+                .env_remove(INTERACTIVE_SESSION_LOCK_BYPASS_ENV);
+            if let Some(script) = ps_script {
+                let ps_path = bin_dir.path().join("ps");
+                std::fs::write(&ps_path, script).unwrap();
+                std::fs::set_permissions(&ps_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+                let orig_path = std::env::var("PATH").unwrap_or_default();
+                cmd.env("PATH", format!("{}:{orig_path}", bin_dir.path().display()));
+            }
+            for (k, v) in extra_env {
+                cmd.env(k, v);
+            }
+            if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
+                cmd.env("LLVM_PROFILE_FILE", std::path::absolute(profile).unwrap());
+            }
+            let (status, stdout, stderr) = crate::test_subprocess_helpers::run_bounded(
+                &mut cmd,
+                None,
+                std::time::Duration::from_secs(15),
+                &format!("mode={mode}"),
+            );
+            assert!(
+                status.success() && stdout.contains(PASS),
+                "mode={mode} failed ({status}):\nstdout:\n{stdout}\nstderr:\n{stderr}"
+            );
+        };
+
+        run_case(
+            "bypass",
+            None,
+            &[(INTERACTIVE_SESSION_LOCK_BYPASS_ENV, "1")],
+        );
+        run_case("ps-fail", Some("#!/bin/sh\nexit 1\n"), &[]);
+        run_case(
+            "reap-list",
+            Some("#!/bin/sh\nprintf 'bad 1 reformed\\n123 bad reformed\\n2147483647 1 reformed\\n'\n"),
+            &[],
+        );
+        run_case(
+            "reap-holder",
+            Some("#!/bin/sh\nif [ \"$1\" = \"-p\" ]; then printf '1 ?? reformed\\n'; fi\n"),
+            &[],
+        );
+    }
+}
