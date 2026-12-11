@@ -408,17 +408,75 @@ jobs:
             -p hermes-skills -p hermes-app-runtime -p reformed-desktop
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           foreach ($suite in @(
-            @{ pkg = 'hermes-tools'; filter = 'git_checkpoint::' },
-            @{ pkg = 'hermes-agent'; filter = 'context_files' },
-            @{ pkg = 'hermes-agent'; filter = 'plugin_provenance' }
+            @{
+              pkg = 'hermes-desktop-gateway'
+              filters = @(
+                'chat::images::',
+                'attach::tests::',
+                'chat::host::tests::',
+                'chat::slash::tests::',
+                'lib_edge_cases_serve_origin_revoke_attach_ids_and_binary_frames',
+                'webapp::routes::store::tests::'
+              )
+            },
+            @{
+              pkg = 'hermes-tools'
+              filters = @(
+                'git_checkpoint::',
+                'backends::tts::tests::',
+                'credential_guard::tests::write_deny_matches_the_stores_whatever_their_case_or_stream_suffix',
+                'credential_guard::tests::windows_device_namespaces_and_dos_device_names_are_detected',
+                'git_hook_approval::',
+                'hashline::tests::',
+                'test_env::tests::',
+                'tools::raw_trace_control::tests::',
+                'tools::skills::tests::',
+                'tools::disk_cleanup::tests::terminal_path_extraction_reads_windows_drive_paths_only',
+                'tools::dashboard_control::tests::',
+                'backends::computer_use::tests::',
+                'backends::file::tests::concurrent_patches_on_one_file_all_apply',
+                'backends::file::v4a_apply::tests::',
+                'backends::browser::coverage_gen::browser_environment_cases',
+                'tools::ultra_features::tests::concurrent_hash_edits_on_one_file_all_apply'
+              )
+            },
+            @{
+              pkg = 'hermes-agent'
+              filters = @(
+                'context_files',
+                'plugin_provenance',
+                'context_references::tests::',
+                'explicit_state::io::unit_tests::',
+                'memory_plugins::config_io::tests::',
+                'memory_plugins::honcho::coverage_gen::persist_oauth_replaces_non_object_hosts',
+                'memory_plugins::tests::'
+              )
+            }
           )) {
-            $out = cargo llvm-cov --locked --no-report -p $suite.pkg --lib -- $suite.filter
+            $out = cargo llvm-cov --locked --no-report -p $suite.pkg --lib -- @($suite.filters)
             $rc = $LASTEXITCODE
             $out | Write-Host
             if ($rc -ne 0) { exit $rc }
-            if (-not (($out -join "`n") -match 'test result: ok\. [1-9]\d* passed;')) {
-              throw "Filter '$($suite.filter)' in $($suite.pkg) matched 0 tests"
+            $passed = @(
+              $out | ForEach-Object {
+                if ($_ -cmatch '^test (\S+) \.\.\. ok$') { $Matches[1] }
+              }
+            )
+            if ($passed.Count -eq 0) {
+              throw "Package $($suite.pkg) ran 0 passing tests"
             }
+            foreach ($f in $suite.filters) {
+              if (-not ($passed | Where-Object { $_ -cmatch [regex]::Escape($f) })) {
+                throw "Filter '$f' in $($suite.pkg) matched 0 passing tests"
+              }
+            }
+          }
+          $credOut = cargo llvm-cov --locked --no-report -p hermes-auth --test real_credential_store -- --ignored
+          $credRc = $LASTEXITCODE
+          $credOut | Write-Host
+          if ($credRc -ne 0) { exit $credRc }
+          if (-not ($credOut | Where-Object { $_ -cmatch '^test a_new_store_keeps_its_key_in_the_real_credential_store \.\.\. ok$' })) {
+            throw "real_credential_store did not run a_new_store_keeps_its_key_in_the_real_credential_store"
           }
           $profdata = Get-ChildItem (Join-Path (rustc --print sysroot) "lib\rustlib") -Recurse -Filter "llvm-profdata.exe" -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
           if ($profdata -and (Test-Path "target\llvm-cov-target")) {
@@ -438,7 +496,7 @@ jobs:
           cargo llvm-cov report --remap-path-prefix --lcov --output-path coverage-rust-windows.lcov `
             --ignore-filename-regex '(^|[/\\])tests[/\\]|[/\\](tests\.rs|[0-9a-zA-Z_-]+[_-]tests\.rs)$' `
             -p hermes-config -p hermes-core -p hermes-environments -p hermes-mcp -p hermes-parity-tools -p hermes-py `
-            -p hermes-skills -p hermes-app-runtime -p hermes-tools -p hermes-agent -p reformed-desktop
+            -p hermes-skills -p hermes-app-runtime -p hermes-auth -p hermes-desktop-gateway -p hermes-tools -p hermes-agent -p reformed-desktop
           exit $LASTEXITCODE
       - name: Native documentation tests
         if: ${{ !cancelled() && (steps.windows_coverage.outcome == 'success' || steps.windows_coverage.outcome == 'failure') }}
