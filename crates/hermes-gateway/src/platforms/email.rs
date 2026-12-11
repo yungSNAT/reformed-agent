@@ -1439,7 +1439,8 @@ mod tests {
         .is_none());
 
         // read_unseen_imap_messages EOF (Ok(0)) & read Err
-        let fixture_pw = std::env::var("HERMES_TEST_IMAP_FIXTURE").unwrap_or_default();
+        let fixture_pw =
+            std::env::var("HERMES_TEST_IMAP_FIXTURE").unwrap_or_else(|_| "fixture".to_string());
         let mut empty_stream = std::io::Cursor::new(Vec::<u8>::new());
         assert!(read_unseen_imap_messages(&mut empty_stream, "u", &fixture_pw, &policy).is_err());
 
