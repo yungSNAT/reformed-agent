@@ -444,7 +444,7 @@ struct RecoveringTestExecutor {
 
 #[async_trait::async_trait]
 impl CronJobExecutor for RecoveringTestExecutor {
-    async fn run_job(&self, _job: &CronJob) -> Result<AgentResult, CronError> {
+    async fn run_job(&self, _job: &CronJob, _run_id: &str) -> Result<AgentResult, CronError> {
         let attempt = self.attempts.fetch_add(1, Ordering::SeqCst);
         if attempt < 2 {
             return Err(CronError::Scheduler("fixture execution failed".into()));
@@ -463,8 +463,11 @@ impl CronJobExecutor for RecoveringTestExecutor {
 
     async fn deliver_error(
         &self,
+        _job: &CronJob,
+        _run_id: &str,
         error: &str,
         target: &crate::job::DeliverConfig,
+        _owner: &crate::owner::CronJobOwner,
     ) -> Result<(), CronError> {
         self.deliveries
             .lock()
@@ -482,7 +485,9 @@ async fn cron_completion_reports_failures_and_persists_manual_recovery() {
     let mut scheduler = CronScheduler::new_with_executor(persistence.clone(), executor.clone());
     let (sender, mut events) = broadcast::channel(3);
     scheduler.set_completion_broadcast(sender);
-    let mut job = due_test_job("Read the fixture");
+    let mut job = due_test_job("Read the fixture").with_owner(
+        crate::owner::CronJobOwner::local_cli(vec!["read_file".into()]),
+    );
     let prior_runs = 2;
     job.run_count = prior_runs;
     let delivery = crate::job::DeliverConfig {

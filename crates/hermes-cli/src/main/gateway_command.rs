@@ -72,6 +72,26 @@ fn gateway_shutdown_signal() -> Result<impl std::future::Future<Output = ()>, Ag
 }
 
 /// Handle `reformed gateway [action]`.
+fn build_gateway_cron_scheduler(
+    cli: &Cli,
+    config: &GatewayConfig,
+    tool_registry: &ToolRegistry,
+) -> (PathBuf, CronScheduler) {
+    let cron_dir = hermes_state_root(cli).join("cron");
+    let default_model = config
+        .model
+        .clone()
+        .unwrap_or_else(|| "gpt-5.5".to_string());
+    let inbox_config = hermes_cron::InboxDeliveryConfig::for_cron_dir(&cron_dir);
+    let cron_persistence = Arc::new(FileJobPersistence::with_dir(cron_dir.clone()));
+    let cron_llm = build_provider(config, &default_model);
+    let cron_runner = Arc::new(
+        build_cron_runner_for_registry(config, cron_llm, tool_registry)
+            .with_inbox_config(inbox_config),
+    );
+    (cron_dir, CronScheduler::new(cron_persistence, cron_runner))
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_gateway(
     cli: Cli,
@@ -312,22 +332,11 @@ async fn run_gateway(
                 .await;
 
             // Cron: same on-disk dir as `reformed cron` + real LLM/tools as the gateway agent.
-            let cron_dir = hermes_state_root(&cli).join("cron");
+            let (cron_dir, mut cron_scheduler) =
+                build_gateway_cron_scheduler(&cli, &config, &tool_registry);
             tokio::fs::create_dir_all(&cron_dir)
                 .await
                 .map_err(|e| AgentError::Io(format!("cron dir {}: {}", cron_dir.display(), e)))?;
-            let default_model = config
-                .model
-                .clone()
-                .unwrap_or_else(|| "gpt-5.5".to_string());
-            let cron_persistence = Arc::new(FileJobPersistence::with_dir(cron_dir.clone()));
-            let cron_llm = build_provider(&config, &default_model);
-            let cron_runner = Arc::new(build_cron_runner_for_registry(
-                &config,
-                cron_llm,
-                &tool_registry,
-            ));
-            let mut cron_scheduler = CronScheduler::new(cron_persistence, cron_runner);
             let (cron_tx, cron_rx) = broadcast::channel::<CronCompletionEvent>(64);
             let cron_platform_rx = cron_tx.subscribe();
             cron_scheduler.set_completion_broadcast(cron_tx);
