@@ -1,10 +1,9 @@
 //! Gateway-owned native PTY session manager with per-owner binding, monotonic attachment
-//! generations, lock-free revocation fencing, bounded ring buffers and non-blocking registry
+//! generations, atomic write revocation fencing, bounded ring buffers and non-blocking registry
 //! operations (PR M4).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::pty_buffer::{
@@ -23,11 +22,10 @@ pub struct PtyHandle {
 }
 
 pub(super) trait PtyBackendHandle: Send + Sync {
-    fn write_all(
-        &self,
-        data: &[u8],
-        is_still_valid: &(dyn Fn() -> bool + Send + Sync),
-    ) -> Result<(), PtyError>;
+    /// Polls for writability without holding any session or registry lock.
+    fn wait_writable(&self, timeout_ms: u32) -> Result<bool, PtyError>;
+    /// Executes one non-blocking write syscall while the caller holds `session.meta`.
+    fn try_write_nonblock(&self, data: &[u8]) -> Result<usize, PtyError>;
     fn resize(&self, cols: u16, rows: u16) -> Result<(), PtyError>;
     fn terminate(&self);
 }
@@ -43,8 +41,6 @@ struct PtyMeta {
 
 struct PtySession {
     meta: Mutex<PtyMeta>,
-    /// Monotonic token incremented on every attach, detach or close for lock-free I/O fencing.
-    active_token: AtomicU64,
     /// Serializes writes on this PTY only, never blocking unrelated PTYs.
     write_gate: Mutex<()>,
     ring: Arc<Mutex<PtyRingBuffer>>,
@@ -53,7 +49,6 @@ struct PtySession {
 
 impl Drop for PtySession {
     fn drop(&mut self) {
-        self.active_token.fetch_add(1, Ordering::AcqRel);
         self.backend.terminate();
     }
 }
@@ -84,9 +79,15 @@ impl PtySession {
     }
 }
 
+struct PendingOpen {
+    conn_id: u64,
+    disconnected: bool,
+}
+
 struct PtyRegistry {
     entries: HashMap<String, Arc<PtySession>>,
-    pending_owners: HashSet<PtyOwner>,
+    owner_index: HashMap<PtyOwner, String>,
+    pending_opens: HashMap<PtyOwner, PendingOpen>,
     reserved_bytes: usize,
 }
 
@@ -101,7 +102,7 @@ impl Drop for ReservationGuard<'_> {
     fn drop(&mut self) {
         if self.armed {
             let mut reg = self.registry.lock().unwrap_or_else(|e| e.into_inner());
-            reg.pending_owners.remove(&self.owner);
+            reg.pending_opens.remove(&self.owner);
             reg.reserved_bytes = reg.reserved_bytes.saturating_sub(self.bytes);
         }
     }
@@ -126,7 +127,8 @@ impl PtyManager {
         Self {
             registry: Mutex::new(PtyRegistry {
                 entries: HashMap::new(),
-                pending_owners: HashSet::new(),
+                owner_index: HashMap::new(),
+                pending_opens: HashMap::new(),
                 reserved_bytes: 0,
             }),
             max_total_bytes: max_total_bytes.max(1),
@@ -156,23 +158,20 @@ impl PtyManager {
         let ring = Arc::new(Mutex::new(PtyRingBuffer::new(self.per_pty_bytes)));
         let session = Arc::new(PtySession {
             meta: Mutex::new(PtyMeta {
-                owner,
+                owner: owner.clone(),
                 attachment_generation: 1,
                 attached_conn: Some(conn_id),
                 cols,
                 rows,
                 closed: false,
             }),
-            active_token: AtomicU64::new(1),
             write_gate: Mutex::new(()),
             ring,
             backend,
         });
-        self.registry
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entries
-            .insert(pty_id, session);
+        let mut reg = self.registry.lock().unwrap_or_else(|e| e.into_inner());
+        reg.owner_index.insert(owner, pty_id.clone());
+        reg.entries.insert(pty_id, session);
     }
 
     fn validate_dimensions(cols: u16, rows: u16) -> Result<(), PtyError> {
@@ -196,7 +195,7 @@ impl PtyManager {
 
     /// Idempotently opens a native PTY for `owner` or reattaches to an existing one, incrementing
     /// `attachment_generation` to fence any superseded controller. Never holds the global
-    /// registry mutex across blocking PTY spawn or resize syscalls.
+    /// registry mutex across per-session locks, resize, or PTY spawn syscalls.
     pub fn open_or_attach(
         &self,
         owner: PtyOwner,
@@ -205,31 +204,48 @@ impl PtyManager {
         rows: u16,
         conn_id: u64,
     ) -> Result<PtyHandle, PtyError> {
+        self.open_or_attach_inner(owner, workspace_root, cols, rows, conn_id, None)
+    }
+
+    #[cfg(all(test, unix))]
+    pub(super) fn open_or_attach_with_shell(
+        &self,
+        owner: PtyOwner,
+        workspace_root: &Path,
+        cols: u16,
+        rows: u16,
+        conn_id: u64,
+        shell_override: Option<&str>,
+    ) -> Result<PtyHandle, PtyError> {
+        self.open_or_attach_inner(owner, workspace_root, cols, rows, conn_id, shell_override)
+    }
+
+    fn open_or_attach_inner(
+        &self,
+        owner: PtyOwner,
+        workspace_root: &Path,
+        cols: u16,
+        rows: u16,
+        conn_id: u64,
+        shell_override: Option<&str>,
+    ) -> Result<PtyHandle, PtyError> {
         Self::validate_dimensions(cols, rows)?;
 
         let existing = {
             let mut reg = self.registry.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some((pty_id, session)) = reg.entries.iter().find(|(_, s)| {
-                let meta = s.meta.lock().unwrap_or_else(|e| e.into_inner());
-                !meta.closed && meta.owner == owner
-            }) {
-                Some((pty_id.clone(), Arc::clone(session)))
+            if let Some((pty_id, session)) = reg
+                .owner_index
+                .get(&owner)
+                .and_then(|id| reg.entries.get(id).map(|s| (id.clone(), Arc::clone(s))))
+            {
+                Some((pty_id, session))
             } else {
-                if reg.pending_owners.contains(&owner) {
+                if reg.pending_opens.contains_key(&owner) {
                     return Err(PtyError::InvalidParams(
                         "PTY open already in progress for this session".into(),
                     ));
                 }
-                let used_bytes: usize = reg
-                    .entries
-                    .values()
-                    .map(|s| {
-                        s.ring
-                            .lock()
-                            .unwrap_or_else(|p| p.into_inner())
-                            .capacity_budget()
-                    })
-                    .sum();
+                let used_bytes = reg.entries.len().saturating_mul(self.per_pty_bytes);
                 let projected = used_bytes
                     .saturating_add(reg.reserved_bytes)
                     .saturating_add(self.per_pty_bytes);
@@ -239,7 +255,13 @@ impl PtyManager {
                         self.max_total_bytes
                     )));
                 }
-                reg.pending_owners.insert(owner.clone());
+                reg.pending_opens.insert(
+                    owner.clone(),
+                    PendingOpen {
+                        conn_id,
+                        disconnected: false,
+                    },
+                );
                 reg.reserved_bytes = reg.reserved_bytes.saturating_add(self.per_pty_bytes);
                 None
             }
@@ -250,14 +272,11 @@ impl PtyManager {
             if meta.closed {
                 return Err(PtyError::NotFound(pty_id));
             }
-            // Resize before committing new generation/connection so a failed resize
-            // leaves the prior controller intact.
             session.backend.resize(cols, rows)?;
             meta.attachment_generation = meta.attachment_generation.saturating_add(1);
             meta.attached_conn = Some(conn_id);
             meta.cols = cols;
             meta.rows = rows;
-            session.active_token.fetch_add(1, Ordering::AcqRel);
             return Ok(PtyHandle {
                 pty_id,
                 attachment_generation: meta.attachment_generation,
@@ -274,28 +293,46 @@ impl PtyManager {
             armed: true,
         };
         let ring = Arc::new(Mutex::new(PtyRingBuffer::new(self.per_pty_bytes)));
-        let backend = spawn_native_pty(workspace_root, cols, rows, Arc::clone(&ring))?;
+        let backend = spawn_native_pty(
+            workspace_root,
+            cols,
+            rows,
+            Arc::clone(&ring),
+            shell_override,
+        )?;
         let pty_id = format!("pty_{}", uuid::Uuid::new_v4().simple());
-        let session = Arc::new(PtySession {
-            meta: Mutex::new(PtyMeta {
-                owner: owner.clone(),
-                attachment_generation: 1,
-                attached_conn: Some(conn_id),
-                cols,
-                rows,
-                closed: false,
-            }),
-            active_token: AtomicU64::new(1),
-            write_gate: Mutex::new(()),
-            ring,
-            backend,
-        });
-        {
+
+        let disconnected = {
             let mut reg = self.registry.lock().unwrap_or_else(|e| e.into_inner());
-            reg.pending_owners.remove(&owner);
+            let pending = reg.pending_opens.remove(&owner);
             reg.reserved_bytes = reg.reserved_bytes.saturating_sub(self.per_pty_bytes);
-            reg.entries.insert(pty_id.clone(), session);
             reservation.armed = false;
+            let was_disconnected = pending.is_some_and(|p| p.disconnected);
+            if !was_disconnected {
+                let session = Arc::new(PtySession {
+                    meta: Mutex::new(PtyMeta {
+                        owner: owner.clone(),
+                        attachment_generation: 1,
+                        attached_conn: Some(conn_id),
+                        cols,
+                        rows,
+                        closed: false,
+                    }),
+                    write_gate: Mutex::new(()),
+                    ring,
+                    backend: Arc::clone(&backend),
+                });
+                reg.owner_index.insert(owner, pty_id.clone());
+                reg.entries.insert(pty_id.clone(), session);
+            }
+            was_disconnected
+        };
+        if disconnected {
+            backend.terminate();
+            return Err(PtyError::StaleAttachment {
+                expected: 0,
+                actual: 1,
+            });
         }
         Ok(PtyHandle {
             pty_id,
@@ -322,20 +359,26 @@ impl PtyManager {
             )));
         }
         let session = self.lookup(pty_id)?;
-        let expected_token = {
-            let meta = session.meta.lock().unwrap_or_else(|e| e.into_inner());
-            PtySession::validate(&meta, owner, conn_id, generation)?;
-            session.active_token.load(Ordering::Acquire)
-        };
         let _write_guard = session.write_gate.lock().unwrap_or_else(|e| e.into_inner());
-        let is_valid = || session.active_token.load(Ordering::Acquire) == expected_token;
-        if !is_valid() {
-            return Err(PtyError::StaleAttachment {
-                expected: generation.saturating_add(1),
-                actual: generation,
-            });
+        let mut off = 0;
+        while off < data.len() {
+            {
+                let meta = session.meta.lock().unwrap_or_else(|e| e.into_inner());
+                PtySession::validate(&meta, owner, conn_id, generation)?;
+            }
+            if !session.backend.wait_writable(25)? {
+                continue;
+            }
+            // Hold session.meta across the single non-blocking write syscall so detach/reattach/close
+            // cannot race between validation and write execution.
+            let n = {
+                let meta = session.meta.lock().unwrap_or_else(|e| e.into_inner());
+                PtySession::validate(&meta, owner, conn_id, generation)?;
+                session.backend.try_write_nonblock(&data[off..])?
+            };
+            off += n;
         }
-        session.backend.write_all(data, &is_valid)
+        Ok(())
     }
 
     pub fn resize(
@@ -366,7 +409,6 @@ impl PtyManager {
         since_seq: u64,
     ) -> Result<PtyReadChunk, PtyError> {
         let session = self.lookup(pty_id)?;
-        // Hold per-PTY meta across ring read so detach/reattach/close cannot race with read.
         let meta = session.meta.lock().unwrap_or_else(|e| e.into_inner());
         PtySession::validate(&meta, owner, conn_id, generation)?;
         let guard = session.ring.lock().unwrap_or_else(|e| e.into_inner());
@@ -384,25 +426,24 @@ impl PtyManager {
         let mut meta = session.meta.lock().unwrap_or_else(|e| e.into_inner());
         PtySession::validate(&meta, owner, conn_id, generation)?;
         meta.attached_conn = None;
-        session.active_token.fetch_add(1, Ordering::AcqRel);
         Ok(())
     }
 
-    /// Detaches all PTYs currently attached to a closed connection `conn_id`.
+    /// Detaches all PTYs (and flags any pending opens) for a closed connection `conn_id`.
     pub fn detach_conn(&self, conn_id: u64) {
-        let sessions: Vec<Arc<PtySession>> = self
-            .registry
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entries
-            .values()
-            .cloned()
-            .collect();
+        let sessions: Vec<Arc<PtySession>> = {
+            let mut reg = self.registry.lock().unwrap_or_else(|e| e.into_inner());
+            for pending in reg.pending_opens.values_mut() {
+                if pending.conn_id == conn_id {
+                    pending.disconnected = true;
+                }
+            }
+            reg.entries.values().cloned().collect()
+        };
         for session in sessions {
             let mut meta = session.meta.lock().unwrap_or_else(|e| e.into_inner());
             if meta.attached_conn == Some(conn_id) {
                 meta.attached_conn = None;
-                session.active_token.fetch_add(1, Ordering::AcqRel);
             }
         }
     }
@@ -420,10 +461,12 @@ impl PtyManager {
             PtySession::validate(&meta, owner, conn_id, generation)?;
             meta.closed = true;
             meta.attached_conn = None;
-            session.active_token.fetch_add(1, Ordering::AcqRel);
         }
         let removed = {
             let mut reg = self.registry.lock().unwrap_or_else(|e| e.into_inner());
+            if reg.owner_index.get(owner).map(String::as_str) == Some(pty_id) {
+                reg.owner_index.remove(owner);
+            }
             reg.entries.remove(pty_id)
         };
         if let Some(s) = removed {
@@ -443,6 +486,7 @@ fn spawn_native_pty(
     _cols: u16,
     _rows: u16,
     _ring: Arc<Mutex<PtyRingBuffer>>,
+    _shell_override: Option<&str>,
 ) -> Result<Arc<dyn PtyBackendHandle>, PtyError> {
     Err(PtyError::Unsupported(
         "native PTY terminal requires Unix (explicitly unsupported on Windows)".into(),

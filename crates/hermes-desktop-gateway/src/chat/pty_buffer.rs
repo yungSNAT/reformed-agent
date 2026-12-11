@@ -107,6 +107,7 @@ impl PtyRingBuffer {
         self.next_seq
     }
 
+    #[cfg(test)]
     #[must_use]
     pub fn capacity_budget(&self) -> usize {
         self.max_bytes

@@ -2,7 +2,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use super::pty_buffer::{PtyError, PtyOwner};
 use super::pty_manager::{PtyBackendHandle, PtyManager};
@@ -17,45 +17,27 @@ fn owner(session_id: &str) -> PtyOwner {
 
 struct MockBackend {
     fail_resize: AtomicBool,
+    never_writable: bool,
     started_tx: Option<Mutex<Option<mpsc::Sender<()>>>>,
-    release_rx: Option<Mutex<mpsc::Receiver<()>>>,
     terminated: AtomicBool,
 }
 
 impl PtyBackendHandle for MockBackend {
-    fn write_all(
-        &self,
-        _data: &[u8],
-        is_still_valid: &(dyn Fn() -> bool + Send + Sync),
-    ) -> Result<(), PtyError> {
+    fn wait_writable(&self, _timeout_ms: u32) -> Result<bool, PtyError> {
         if let Some(tx_slot) = &self.started_tx {
             if let Some(tx) = tx_slot.lock().unwrap().take() {
                 let _ = tx.send(());
             }
         }
-        if let Some(rx_slot) = &self.release_rx {
-            let rx = rx_slot.lock().unwrap();
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while Instant::now() < deadline {
-                if !is_still_valid() {
-                    return Err(PtyError::StaleAttachment {
-                        expected: 0,
-                        actual: 0,
-                    });
-                }
-                match rx.recv_timeout(Duration::from_millis(20)) {
-                    Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                }
-            }
+        if self.never_writable {
+            std::thread::sleep(Duration::from_millis(15));
+            return Ok(false);
         }
-        if !is_still_valid() {
-            return Err(PtyError::StaleAttachment {
-                expected: 0,
-                actual: 0,
-            });
-        }
-        Ok(())
+        Ok(true)
+    }
+
+    fn try_write_nonblock(&self, data: &[u8]) -> Result<usize, PtyError> {
+        Ok(data.len())
     }
 
     fn resize(&self, _cols: u16, _rows: u16) -> Result<(), PtyError> {
@@ -75,14 +57,14 @@ impl PtyBackendHandle for MockBackend {
 fn unix_nonexistent_shell_fails_closed_with_zero_registered_entries() {
     let mgr = PtyManager::default();
     let tmp = tempfile::tempdir().unwrap();
-    let prev = std::env::var_os("SHELL");
-    // SAFETY: scoped test-only env mutation restored immediately after open_or_attach.
-    unsafe { std::env::set_var("SHELL", "/nonexistent/hermes_pty_shell_missing") };
-    let res = mgr.open_or_attach(owner("s-bad-shell"), tmp.path(), 80, 24, 1);
-    match prev {
-        Some(v) => unsafe { std::env::set_var("SHELL", v) },
-        None => unsafe { std::env::remove_var("SHELL") },
-    }
+    let res = mgr.open_or_attach_with_shell(
+        owner("s-bad-shell"),
+        tmp.path(),
+        80,
+        24,
+        1,
+        Some("/nonexistent/hermes_pty_shell_missing"),
+    );
     assert!(matches!(res, Err(PtyError::Io(_))));
     assert_eq!(mgr.entry_count(), 0);
 }
@@ -93,8 +75,8 @@ fn detach_revokes_access_and_failed_reattach_preserves_prior_owner() {
     let o = owner("s-mock");
     let backend = Arc::new(MockBackend {
         fail_resize: AtomicBool::new(true),
+        never_writable: false,
         started_tx: None,
-        release_rx: None,
         terminated: AtomicBool::new(false),
     });
     mgr.insert_for_test("pty_mock".into(), o.clone(), 10, 80, 24, backend.clone());
@@ -140,22 +122,21 @@ fn detach_revokes_access_and_failed_reattach_preserves_prior_owner() {
 }
 
 #[test]
-fn blocking_write_does_not_block_unrelated_close_and_aborts_on_detach() {
+fn blocking_write_does_not_block_unrelated_close_and_aborts_on_detach_alone() {
     let mgr = Arc::new(PtyManager::default());
     let (started_tx, started_rx) = mpsc::channel();
-    let (release_tx, release_rx) = mpsc::channel();
     let owner_a = owner("s-a");
     let owner_b = owner("s-b");
     let backend_a = Arc::new(MockBackend {
         fail_resize: AtomicBool::new(false),
+        never_writable: true,
         started_tx: Some(Mutex::new(Some(started_tx))),
-        release_rx: Some(Mutex::new(release_rx)),
         terminated: AtomicBool::new(false),
     });
     let backend_b = Arc::new(MockBackend {
         fail_resize: AtomicBool::new(false),
+        never_writable: false,
         started_tx: None,
-        release_rx: None,
         terminated: AtomicBool::new(false),
     });
     mgr.insert_for_test("pty_a".into(), owner_a.clone(), 1, 80, 24, backend_a);
@@ -173,14 +154,13 @@ fn blocking_write_does_not_block_unrelated_close_and_aborts_on_detach() {
     let handle = std::thread::spawn(move || mgr_w.write("pty_a", &owner_a_w, 1, 1, b"blocked"));
     started_rx
         .recv_timeout(Duration::from_secs(5))
-        .expect("writer thread entered write_all");
+        .expect("writer thread entered wait_writable");
     // S2: closing unrelated pty_b must succeed immediately whilst pty_a write is blocked
     mgr.close("pty_b", &owner_b, 2, 1).unwrap();
     assert_eq!(mgr.entry_count(), 1);
     assert!(backend_b.terminated.load(Ordering::Acquire));
-    // S1: detaching pty_a must revoke and abort the in-flight write with StaleAttachment
+    // S1: detaching pty_a ALONE (no artificial release channel) must promptly abort the writer
     mgr.detach("pty_a", &owner_a, 1, 1).unwrap();
-    let _ = release_tx.send(());
     let write_res = handle.join().expect("writer thread did not panic");
     assert!(matches!(write_res, Err(PtyError::StaleAttachment { .. })));
 }
