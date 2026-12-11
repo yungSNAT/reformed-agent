@@ -401,16 +401,25 @@ jobs:
         id: windows_coverage
         shell: pwsh
         run: |
+          cargo llvm-cov clean --workspace
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo llvm-cov --locked --no-fail-fast --no-report `
             -p hermes-config -p hermes-core -p hermes-environments -p hermes-mcp -p hermes-parity-tools -p hermes-py `
             -p hermes-skills -p hermes-app-runtime -p reformed-desktop
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo llvm-cov --locked --no-clean --no-report -p hermes-tools --lib -- git_checkpoint::
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo llvm-cov --locked --no-clean --no-report -p hermes-agent --lib -- context_files
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo llvm-cov --locked --no-clean --no-report -p hermes-agent --lib -- plugin_provenance
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($suite in @(
+            @{ pkg = 'hermes-tools'; filter = 'git_checkpoint::' },
+            @{ pkg = 'hermes-agent'; filter = 'context_files' },
+            @{ pkg = 'hermes-agent'; filter = 'plugin_provenance' }
+          )) {
+            $out = cargo llvm-cov --locked --no-report -p $suite.pkg --lib -- $suite.filter
+            $rc = $LASTEXITCODE
+            $out | Write-Host
+            if ($rc -ne 0) { exit $rc }
+            if (-not (($out -join "`n") -match 'test result: ok\. [1-9]\d* passed;')) {
+              throw "Filter '$($suite.filter)' in $($suite.pkg) matched 0 tests"
+            }
+          }
           $profdata = Get-ChildItem (Join-Path (rustc --print sysroot) "lib\rustlib") -Recurse -Filter "llvm-profdata.exe" -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
           if ($profdata -and (Test-Path "target\llvm-cov-target")) {
             foreach ($raw in Get-ChildItem "target\llvm-cov-target" -Filter "*.profraw" -File) {
@@ -454,7 +463,11 @@ jobs:
           path: coverage-rust-windows.lcov
           if-no-files-found: error
           retention-days: 1
-      # Plugin records fold case and meet reparse points on Windows; covered in Native tests with line coverage above.
+      # Plugin records fold case and meet reparse points on Windows; covered in Native tests
+      # with line coverage above, and kept here as a fallback if that step fails earlier.
+      - name: Plugin provenance tests
+        if: ${{ !cancelled() && steps.windows_coverage.outcome != 'success' }}
+        run: cargo test --locked -p hermes-agent --lib plugin_provenance
       # Compile the full hermes-cli binary test target on Windows and run the
       # portable isolated-profile and redaction suites, failing if a filter matches 0 tests.
       - name: Windows CLI binary unit tests
