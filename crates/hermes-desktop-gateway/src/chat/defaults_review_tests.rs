@@ -71,6 +71,22 @@ async fn config_set_model_is_preserved_by_effort_only_defaults_update() {
         .unwrap();
     assert_eq!(after_switch["effective"]["model"], "openai:gpt-5.4");
     assert!(after_switch["effective"]["reasoning_effort"].is_null());
+
+    // A subsequent model-only `session.defaults.update` (FieldPatch::Keep for effort)
+    // must not resurrect the old persisted effort from desktop_session_defaults.
+    let after_model_only = chat
+        .call(
+            &conn,
+            "session.defaults.update",
+            json!({ "session_id": sid, "model": "anthropic:claude-opus-4-6" }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        after_model_only["effective"]["model"],
+        "anthropic:claude-opus-4-6"
+    );
+    assert!(after_model_only["effective"]["reasoning_effort"].is_null());
 }
 
 #[test]

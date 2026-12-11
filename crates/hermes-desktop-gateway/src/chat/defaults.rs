@@ -255,12 +255,18 @@ impl Chat {
                     },
                     _ => model_patch.clone(),
                 };
+                let persisted_effort_patch = match &effort_patch {
+                    // Reconcile a legacy `config.set model` effort clear into SQLite so a
+                    // subsequent model-only update never resurrects a stale persisted effort.
+                    FieldPatch::Keep if current.reasoning_effort.is_none() => FieldPatch::Clear,
+                    _ => effort_patch.clone(),
+                };
                 let committed = store
                     .update_session_defaults(
                         session_id,
                         expected_revision,
                         &persisted_model_patch,
-                        &effort_patch,
+                        &persisted_effort_patch,
                     )
                     .map_err(|err| match err {
                         DefaultsStoreError::RevisionConflict { current_revision } => (

@@ -447,13 +447,19 @@ impl Admissions {
     /// incompatible effort level.
     pub(super) fn choose(&self, session_id: &str, model: Option<&str>) -> Result<(), String> {
         self.with(|db| {
-            db.execute(
+            let tx = db.unchecked_transaction()?;
+            tx.execute(
                 "UPDATE desktop_admissions SET model = ?2, reasoning_effort = NULL
                  WHERE session_id = ?1 AND status = 'queued'",
                 params![session_id, model],
-            )
+            )?;
+            tx.execute(
+                "UPDATE desktop_session_defaults SET reasoning_effort = NULL
+                 WHERE session_id = ?1",
+                params![session_id],
+            )?;
+            tx.commit()
         })
-        .map(drop)
     }
 
     /// Drops settled admissions past the receipt window or beyond the newest
