@@ -1,13 +1,19 @@
 //! Low-level Unix PTY open, atomic `CLOEXEC` pipe creation and child FD normalization (PR M4).
 
 use std::os::unix::io::RawFd;
+#[cfg(not(target_os = "linux"))]
 use std::sync::Mutex;
 
 use super::pty_buffer::PtyError;
 
-/// Serializes non-Linux `pipe`+`FD_CLOEXEC` setup against `fork()` in `pty_unix.rs` so no
-/// concurrent fork can observe an inheritable pipe descriptor.
-#[cfg(not(target_os = "linux"))]
+/// Serializes macOS/other Unix `pipe`+`FD_CLOEXEC` setup (which lacks `pipe2`) against `fork()`
+/// in `pty_unix.rs` so no concurrent PTY fork can observe an inheritable pipe descriptor.
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd"
+)))]
 pub(super) static FORK_LOCK: Mutex<()> = Mutex::new(());
 
 #[cfg(not(target_os = "linux"))]
@@ -47,14 +53,24 @@ pub(super) fn set_nonblock(fd: RawFd) -> Result<(), PtyError> {
     set_fd_flag(fd, libc::F_GETFL, libc::F_SETFL, libc::O_NONBLOCK)
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd"
+)))]
 fn set_cloexec(fd: RawFd) -> Result<(), PtyError> {
     set_fd_flag(fd, libc::F_GETFD, libc::F_SETFD, libc::FD_CLOEXEC)
 }
 
 pub(super) fn make_pipe_cloexec() -> Result<[RawFd; 2], PtyError> {
     let mut fds: [RawFd; 2] = [-1, -1];
-    #[cfg(target_os = "linux")]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd"
+    ))]
     {
         // SAFETY: valid two-element fd array for atomic CLOEXEC pipe2.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
@@ -63,10 +79,16 @@ pub(super) fn make_pipe_cloexec() -> Result<[RawFd; 2], PtyError> {
         }
         return Ok(fds);
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd"
+    )))]
     {
+        // macOS lacks pipe2; serialize pipe + FD_CLOEXEC under FORK_LOCK.
         let _guard = FORK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        // SAFETY: valid two-element fd array for pipe serialized against fork.
+        // SAFETY: valid two-element fd array for pipe serialized against PTY fork.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
             return Err(PtyError::Io(std::io::Error::last_os_error().to_string()));
@@ -183,15 +205,17 @@ pub(super) unsafe fn write_child_errno_and_exit(fd: RawFd, exit_code: libc::c_in
     libc::_exit(exit_code);
 }
 
-/// Ensures `*fd > 2` in the child before `dup2(..., 0..=2)` so `dup2(fd, target)` never sees
+/// Ensures `fd > 2` in the child before `dup2(..., 0..=2)` so `dup2(fd, target)` never sees
 /// `fd == target` (which would preserve `FD_CLOEXEC` on standard descriptors).
-pub(super) unsafe fn normalize_fd_above_2(fd: &mut RawFd, err_fd: RawFd) {
-    if *fd <= 2 {
-        let moved = libc::fcntl(*fd, libc::F_DUPFD_CLOEXEC, 3);
+pub(super) unsafe fn normalize_fd_above_2(fd: RawFd, err_fd: RawFd) -> RawFd {
+    if fd <= 2 {
+        let moved = libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 3);
         if moved < 0 {
             write_child_errno_and_exit(err_fd, 126);
         }
-        libc::close(*fd);
-        *fd = moved;
+        libc::close(fd);
+        moved
+    } else {
+        fd
     }
 }

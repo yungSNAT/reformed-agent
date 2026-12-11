@@ -89,8 +89,12 @@ fn detach_revokes_access_and_failed_reattach_preserves_prior_owner() {
     ));
     mgr.write("pty_mock", &o, 10, 1, b"still-valid").unwrap();
 
-    // S1: detach revokes write/read/resize/close until reattach
+    // S1: detach revokes write (including empty write), read, resize and close until reattach
     mgr.detach("pty_mock", &o, 10, 1).unwrap();
+    assert!(matches!(
+        mgr.write("pty_mock", &o, 10, 1, b""),
+        Err(PtyError::StaleAttachment { .. })
+    ));
     assert!(matches!(
         mgr.write("pty_mock", &o, 10, 1, b"nope"),
         Err(PtyError::StaleAttachment { .. })
@@ -117,6 +121,11 @@ fn detach_revokes_access_and_failed_reattach_preserves_prior_owner() {
     mgr.detach_conn(12);
     assert!(matches!(
         mgr.write("pty_mock", &o, 12, 2, b"disconnected"),
+        Err(PtyError::StaleAttachment { .. })
+    ));
+    // S2: disconnected connection cannot reattach either
+    assert!(matches!(
+        mgr.open_or_attach(o.clone(), tmp.path(), 100, 30, 12),
         Err(PtyError::StaleAttachment { .. })
     ));
 }
@@ -149,9 +158,13 @@ fn blocking_write_does_not_block_unrelated_close_and_aborts_on_detach_alone() {
         backend_b.clone(),
     );
 
+    let (done_tx, done_rx) = mpsc::channel();
     let mgr_w = Arc::clone(&mgr);
     let owner_a_w = owner_a.clone();
-    let handle = std::thread::spawn(move || mgr_w.write("pty_a", &owner_a_w, 1, 1, b"blocked"));
+    let handle = std::thread::spawn(move || {
+        let res = mgr_w.write("pty_a", &owner_a_w, 1, 1, b"blocked");
+        let _ = done_tx.send(res);
+    });
     started_rx
         .recv_timeout(Duration::from_secs(5))
         .expect("writer thread entered wait_writable");
@@ -159,8 +172,11 @@ fn blocking_write_does_not_block_unrelated_close_and_aborts_on_detach_alone() {
     mgr.close("pty_b", &owner_b, 2, 1).unwrap();
     assert_eq!(mgr.entry_count(), 1);
     assert!(backend_b.terminated.load(Ordering::Acquire));
-    // S1: detaching pty_a ALONE (no artificial release channel) must promptly abort the writer
+    // S1: detaching pty_a ALONE must promptly abort the writer within 5s
     mgr.detach("pty_a", &owner_a, 1, 1).unwrap();
-    let write_res = handle.join().expect("writer thread did not panic");
+    let write_res = done_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("writer thread did not abort promptly on detach");
+    handle.join().expect("writer thread did not panic");
     assert!(matches!(write_res, Err(PtyError::StaleAttachment { .. })));
 }

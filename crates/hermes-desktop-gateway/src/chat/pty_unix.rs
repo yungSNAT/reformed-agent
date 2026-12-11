@@ -287,8 +287,8 @@ pub(super) fn spawn_native_pty(
     let c_dir = CString::new(workspace_root.to_string_lossy().as_bytes())
         .map_err(|_| PtyError::InvalidParams("workspace path contains NUL byte".into()))?;
 
-    let (master_fd, mut slave_fd) = open_pty_cloexec(cols, rows)?;
-    let mut err_pipe = match make_pipe_cloexec() {
+    let (master_fd, slave_fd) = open_pty_cloexec(cols, rows)?;
+    let err_pipe = match make_pipe_cloexec() {
         Ok(fds) => fds,
         Err(err) => {
             close_fds(&[master_fd, slave_fd]);
@@ -296,14 +296,24 @@ pub(super) fn spawn_native_pty(
         }
     };
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd"
+    )))]
     let fork_guard = super::pty_unix_open::FORK_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     // SAFETY: standard fork/setsid/dup2/execv into allocated PTY slave.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let pid = unsafe { libc::fork() };
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd"
+    )))]
     drop(fork_guard);
 
     if pid < 0 {
@@ -316,23 +326,23 @@ pub(super) fn spawn_native_pty(
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         unsafe {
             close_fds(&[master_fd, err_pipe[0]]);
-            normalize_fd_above_2(&mut err_pipe[1], err_pipe[1]);
-            normalize_fd_above_2(&mut slave_fd, err_pipe[1]);
+            let err_write = normalize_fd_above_2(err_pipe[1], err_pipe[1]);
+            let slave_fd = normalize_fd_above_2(slave_fd, err_write);
             if libc::setsid() < 0 || libc::ioctl(slave_fd, libc::TIOCSCTTY as _, 0) < 0 {
-                write_child_errno_and_exit(err_pipe[1], 126);
+                write_child_errno_and_exit(err_write, 126);
             }
             for target_fd in [0, 1, 2] {
                 if libc::dup2(slave_fd, target_fd) < 0 {
-                    write_child_errno_and_exit(err_pipe[1], 126);
+                    write_child_errno_and_exit(err_write, 126);
                 }
             }
             libc::close(slave_fd);
             if libc::chdir(c_dir.as_ptr()) != 0 {
-                write_child_errno_and_exit(err_pipe[1], 126);
+                write_child_errno_and_exit(err_write, 126);
             }
             let argv = [c_shell.as_ptr(), std::ptr::null()];
             libc::execv(c_shell.as_ptr(), argv.as_ptr());
-            write_child_errno_and_exit(err_pipe[1], 127);
+            write_child_errno_and_exit(err_write, 127);
         }
     }
 

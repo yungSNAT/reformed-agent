@@ -1,7 +1,8 @@
 //! Bounded per-PTY output ring buffer, ownership identity and typed errors for PR M4.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::fmt;
+use std::sync::{Arc, Mutex};
 
 /// Maximum buffered output retained per active PTY (256 KiB).
 pub const PTY_RING_MAX_BYTES: usize = 256 * 1024;
@@ -149,3 +150,92 @@ impl fmt::Display for PtyError {
 }
 
 impl std::error::Error for PtyError {}
+
+/// Handle returned by [`super::pty_manager::PtyManager::open_or_attach`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PtyHandle {
+    pub pty_id: String,
+    pub attachment_generation: u64,
+    pub cols: u16,
+    pub rows: u16,
+    pub reused: bool,
+}
+
+const MAX_TRACKED_DISCONNECTED_CONNS: usize = 4096;
+
+#[derive(Default)]
+pub(super) struct DisconnectedConns {
+    set: HashSet<u64>,
+    order: VecDeque<u64>,
+}
+
+impl DisconnectedConns {
+    pub(super) fn contains(&self, conn_id: u64) -> bool {
+        self.set.contains(&conn_id)
+    }
+
+    pub(super) fn record(&mut self, conn_id: u64) {
+        if self.set.insert(conn_id) {
+            self.order.push_back(conn_id);
+            while self.order.len() > MAX_TRACKED_DISCONNECTED_CONNS {
+                if let Some(old) = self.order.pop_front() {
+                    self.set.remove(&old);
+                }
+            }
+        }
+    }
+}
+
+pub(super) trait PtyBackendHandle: Send + Sync {
+    /// Polls for writability without holding any session or registry lock.
+    fn wait_writable(&self, timeout_ms: u32) -> Result<bool, PtyError>;
+    /// Executes one non-blocking write syscall while the caller holds `session.meta`.
+    fn try_write_nonblock(&self, data: &[u8]) -> Result<usize, PtyError>;
+    fn resize(&self, cols: u16, rows: u16) -> Result<(), PtyError>;
+    fn terminate(&self);
+}
+
+pub(super) struct PtyMeta {
+    pub(super) owner: PtyOwner,
+    pub(super) attachment_generation: u64,
+    pub(super) attached_conn: Option<u64>,
+    pub(super) cols: u16,
+    pub(super) rows: u16,
+    pub(super) closed: bool,
+}
+
+pub(super) struct PtySession {
+    pub(super) meta: Mutex<PtyMeta>,
+    pub(super) write_gate: Mutex<()>,
+    pub(super) ring: Arc<Mutex<PtyRingBuffer>>,
+    pub(super) backend: Arc<dyn PtyBackendHandle>,
+}
+
+impl Drop for PtySession {
+    fn drop(&mut self) {
+        self.backend.terminate();
+    }
+}
+
+impl PtySession {
+    pub(super) fn validate(
+        meta: &PtyMeta,
+        owner: &PtyOwner,
+        conn_id: u64,
+        generation: u64,
+    ) -> Result<(), PtyError> {
+        if !meta.closed && &meta.owner != owner {
+            return Err(PtyError::OwnerMismatch);
+        }
+        if meta.closed
+            || meta.attachment_generation != generation
+            || meta.attached_conn != Some(conn_id)
+        {
+            return Err(PtyError::StaleAttachment {
+                expected: meta.attachment_generation,
+                actual: generation,
+            });
+        }
+        Ok(())
+    }
+}
