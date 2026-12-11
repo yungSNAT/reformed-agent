@@ -425,6 +425,55 @@ fn replay_for_profile_isolates_corrupt_and_failed_owners_while_publishing_other_
     );
 }
 
+#[test]
+fn replay_for_profile_isolates_blob_noncanonical_and_commit_failure_owners() {
+    let dir = tempdir().unwrap();
+    let cfg = inbox_config_in(dir.path(), "prof-iso2", InboxLimits::default());
+    let (blob_o, upper_o) = (tg_owner("c-blob", "u-blob"), tg_owner("c-up", "u-up"));
+    let (vanish_o, ok_o) = (tg_owner("c-van", "u-van"), tg_owner("c-ok", "u-ok"));
+    for (o, run_id) in [
+        (&blob_o, "r-blob"),
+        (&upper_o, "r-up"),
+        (&vanish_o, "r-van"),
+        (&ok_o, "r-ok"),
+    ] {
+        seed_pending_owner(&cfg, o, run_id);
+    }
+    let raw = Connection::open(&cfg.db_path).unwrap();
+    let q_blob = "UPDATE cron_inbox SET owner_key = X'deadbeef' WHERE run_id = 'r-blob'";
+    let q_up = "UPDATE cron_inbox SET owner_key = 'TELEGRAM:c-up:u-up' WHERE run_id = 'r-up'";
+    raw.execute(q_blob, []).unwrap();
+    raw.execute(q_up, []).unwrap();
+
+    let err = replay_pending_inbox_publications_for_profile(&cfg, |item| {
+        if item.run_id == "r-van" {
+            raw.execute("DELETE FROM cron_inbox WHERE run_id = 'r-van'", [])
+                .unwrap();
+        }
+        Ok(())
+    })
+    .unwrap_err();
+    assert!(matches!(err, CronError::Persistence(_)));
+
+    let store = CronInboxStore::open(&cfg.db_path, cfg.limits).unwrap();
+    let ok_scope = InboxOwnerScope::from_validated_owner("prof-iso2", &ok_o).unwrap();
+    let published = store.list_for_owner(&ok_scope, 10).unwrap();
+    assert_eq!(
+        (published.len(), published[0].status),
+        (1, PublicationStatus::Published)
+    );
+    assert!(store
+        .pending_publications_for_owner(&ok_scope)
+        .unwrap()
+        .is_empty());
+    let q_pending = "SELECT COUNT(*) FROM cron_inbox WHERE status = 'pending'";
+    assert_eq!(
+        raw.query_row(q_pending, [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
+}
+
 #[tokio::test]
 async fn scheduler_skips_inbox_error_delivery_for_persisted_ownerless_job() {
     let dir = tempdir().unwrap();

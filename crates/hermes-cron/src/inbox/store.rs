@@ -303,16 +303,26 @@ impl CronInboxStore {
         collect_items(rows)
     }
 
-    /// List distinct owner keys with unacknowledged (`Pending`) publications strictly within `profile_id`.
+    /// List distinct owner keys with unacknowledged (`Pending`) publications strictly within
+    /// `profile_id`, preserving per-row decoding errors so corrupt non-TEXT keys never abort
+    /// recovery for unrelated owners.
     pub fn pending_owner_keys_for_profile(
         &self,
         profile_id: &str,
-    ) -> Result<Vec<String>, InboxError> {
+    ) -> Result<Vec<Result<String, InboxError>>, InboxError> {
         let profile = super::validate_segment("profile_id", profile_id)?;
         let mut stmt = self.conn.prepare(SQL_PENDING_OWNERS_BY_PROFILE)?;
-        let rows = stmt.query_map(params![profile], |r| r.get::<_, String>(0))?;
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(InboxError::from)
+        let rows = stmt.query_map(params![profile], |r| r.get::<_, rusqlite::types::Value>(0))?;
+        let mut out = Vec::new();
+        for row in rows {
+            match row? {
+                rusqlite::types::Value::Text(key) => out.push(Ok(key)),
+                other => out.push(Err(InboxError::Corrupted(format!(
+                    "non-text stored inbox owner_key: {other:?}"
+                )))),
+            }
+        }
+        Ok(out)
     }
 
     /// Count unread items strictly for `scope`.

@@ -171,14 +171,17 @@ where
     let owner_keys = store.pending_owner_keys_for_profile(&config.profile_id)?;
     let mut committed = Vec::new();
     let mut first_err: Option<CronError> = None;
-    for owner_key in owner_keys {
-        if let Err(err) = replay_owner_pending(
-            &mut store,
-            &config.profile_id,
-            &owner_key,
-            &mut ack,
-            &mut committed,
-        ) {
+    for owner_entry in owner_keys {
+        let result = owner_entry.map_err(CronError::from).and_then(|owner_key| {
+            replay_owner_pending(
+                &mut store,
+                &config.profile_id,
+                &owner_key,
+                &mut ack,
+                &mut committed,
+            )
+        });
+        if let Err(err) = result {
             first_err.get_or_insert(err);
         }
     }

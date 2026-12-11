@@ -160,7 +160,13 @@ impl InboxOwnerScope {
                 tool_scope: Vec::new(),
             }
         };
-        Self::from_validated_owner(profile_id, &owner)
+        let scope = Self::from_validated_owner(profile_id, &owner)?;
+        if scope.owner_key() != owner_key || scope.profile_id() != profile_id {
+            return Err(InboxError::Corrupted(format!(
+                "non-canonical stored inbox owner_key '{owner_key}'"
+            )));
+        }
+        Ok(scope)
     }
 
     #[must_use]
