@@ -151,10 +151,35 @@ fn s12_s13_parent_relative_keys_stay_distinct_and_uppercase_work_tree_refused() 
     let layout = GuardLayout::new();
     let _env = layout.bind_env();
 
-    // S12: leading `..` on a missing parent-relative path never collapses onto existing child `src`.
-    assert_ne!(host_path_key("../src"), host_path_key("src"));
-    assert_eq!(host_path_key("../src"), "../src");
-    assert!(host_path_key("/../nonexistent-root-parent").ends_with("nonexistent-root-parent"));
+    // S12 & I4: leading `..` on a guaranteed-missing relative path stays distinct; rooted `/..` stays rooted.
+    let missing = "__hermes_missing_rel_s12_check__";
+    assert_ne!(
+        host_path_key(&format!("../{missing}")),
+        host_path_key(missing)
+    );
+    assert_eq!(
+        host_path_key(&format!("../{missing}")),
+        format!("../{missing}")
+    );
+    assert_eq!(
+        host_path_key(&format!("/../{missing}")),
+        format!("/{missing}")
+    );
+    #[cfg(windows)]
+    {
+        assert_ne!(
+            host_path_key(&format!("Q:../{missing}")),
+            host_path_key(&format!("Q:{missing}"))
+        );
+        assert_eq!(
+            host_path_key(&format!("Q:../{missing}")),
+            format!("Q:../{missing}")
+        );
+        assert_eq!(
+            host_path_key(&format!("Q:/../{missing}")),
+            format!("Q:/{missing}")
+        );
+    }
 
     // S13: differently-cased work-tree directory names stay refused (never exempted via lowercasing).
     let upper_ws = layout.hermes_root.join("WORKSPACE");
@@ -268,11 +293,64 @@ fn evidence_gap_mixed_case_aliases_refused_on_case_insensitive_os() {
     {
         use std::ffi::OsString;
         use std::os::windows::ffi::OsStringExt;
+        use std::path::PathBuf;
+
         let bad_utf16 = OsString::from_wide(&[0xD800]);
-        assert!(
-            host_cwd_mount_refusal(&layout.hermes_root.join("workspace").join(&bad_utf16))
-                .is_some()
-        );
+        let existing_bad = layout.hermes_root.join("workspace").join(&bad_utf16);
+        std::fs::create_dir_all(&existing_bad).unwrap();
+        let reason = host_cwd_mount_refusal(&existing_bad).unwrap();
+        assert!(reason.contains("outside its work trees"), "{reason}");
         assert_eq!(host_cwd_mount_refusal(&layout.root.join(&bad_utf16)), None);
+
+        // S9 verbatim stripping branches (plain path + \\?\UNC\).
+        assert_eq!(
+            super::mount_guard::strip_verbatim(PathBuf::from(r"C:\plain\dir")),
+            PathBuf::from(r"C:\plain\dir")
+        );
+        assert_eq!(
+            super::mount_guard::strip_verbatim(PathBuf::from(r"\\?\UNC\Server\Share\dir")),
+            PathBuf::from(r"\\Server\Share\dir")
+        );
+        assert_eq!(
+            super::mount_guard::strip_verbatim(PathBuf::from(r"\\?\Volume{0123}\dir")),
+            PathBuf::from(r"\\?\Volume{0123}\dir")
+        );
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn s14_windows_prefix_matching_equates_mixed_separator_unc_and_verbatim_prefixes() {
+    use super::mount_guard::native_suffix_under;
+
+    assert_eq!(
+        native_suffix_under(
+            Path::new("//server/share/Users/Alice/sub"),
+            Path::new(r"\\SERVER\SHARE\users\alice"),
+        ),
+        Some(Path::new("sub").to_path_buf())
+    );
+    assert_eq!(
+        native_suffix_under(
+            Path::new(r"\\?\UNC\server\share\Users\Alice"),
+            Path::new(r"\\SERVER\SHARE\users\alice"),
+        ),
+        Some(Path::new("").to_path_buf())
+    );
+    assert_eq!(
+        native_suffix_under(Path::new(r"\\?\c:\Users\Me"), Path::new(r"C:\users\me")),
+        Some(Path::new("").to_path_buf())
+    );
+    assert_eq!(
+        native_suffix_under(Path::new(r"\\?\custom\a"), Path::new(r"\\?\CUSTOM\a")),
+        Some(Path::new("").to_path_buf())
+    );
+    assert_eq!(
+        native_suffix_under(Path::new(r"\\.\pipe\a"), Path::new(r"\\.\PIPE\a")),
+        Some(Path::new("").to_path_buf())
+    );
+    assert_eq!(
+        native_suffix_under(Path::new(r"C:\a"), Path::new(r"\\SERVER\SHARE\a")),
+        None
+    );
 }

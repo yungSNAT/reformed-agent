@@ -19,13 +19,39 @@ pub(crate) fn is_cwd_mount_target(dest: &str) -> bool {
     dest == "/workspace" || dest == "/host-cwd" || dest.starts_with("/host-cwd-")
 }
 
-fn strip_verbatim(path: PathBuf) -> PathBuf {
-    #[cfg(windows)]
-    {
-        if let Some(s) = path.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
-            return PathBuf::from(s);
-        }
+#[cfg(windows)]
+pub(super) fn strip_verbatim(path: PathBuf) -> PathBuf {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    const VERBATIM: [u16; 4] = [b'\\' as u16, b'\\' as u16, b'?' as u16, b'\\' as u16];
+
+    let wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    let Some(rest) = wide.strip_prefix(&VERBATIM) else {
+        return path;
+    };
+    let is_unc = rest.len() >= 4
+        && rest[..4]
+            .iter()
+            .zip(b"UNC\\")
+            .all(|(&w, &b)| w <= 0x7f && (w as u8).eq_ignore_ascii_case(&b));
+    if is_unc {
+        let mut out = Vec::with_capacity(rest.len() - 2);
+        out.extend_from_slice(&[b'\\' as u16, b'\\' as u16]);
+        out.extend_from_slice(&rest[4..]);
+        return PathBuf::from(OsString::from_wide(&out));
     }
+    if rest.len() >= 2
+        && rest[0] <= 0x7f
+        && (rest[0] as u8).is_ascii_alphabetic()
+        && rest[1] == b':' as u16
+    {
+        return PathBuf::from(OsString::from_wide(rest));
+    }
+    path
+}
+
+#[cfg(not(windows))]
+pub(super) fn strip_verbatim(path: PathBuf) -> PathBuf {
     path
 }
 
@@ -34,8 +60,8 @@ fn pop_or_push_parent(resolved: &mut PathBuf) {
         Some(Component::Normal(_)) => {
             resolved.pop();
         }
-        Some(Component::RootDir | Component::Prefix(_)) => {}
-        None | Some(Component::ParentDir | Component::CurDir) => {
+        Some(Component::RootDir) => {}
+        None | Some(Component::Prefix(_) | Component::ParentDir | Component::CurDir) => {
             resolved.push(Component::ParentDir);
         }
     }
@@ -62,16 +88,46 @@ pub(crate) fn resolve_path(path: &Path) -> PathBuf {
     resolved
 }
 
+#[cfg(any(windows, target_os = "macos"))]
+fn os_eq_case_insensitive(a: &std::ffi::OsStr, b: &std::ffi::OsStr) -> bool {
+    a.to_str()
+        .zip(b.to_str())
+        .map_or_else(|| a == b, |(l, r)| l.to_lowercase() == r.to_lowercase())
+}
+
+#[cfg(windows)]
+fn prefixes_match(a: std::path::Prefix<'_>, b: std::path::Prefix<'_>) -> bool {
+    use std::path::Prefix;
+    match (a, b) {
+        (Prefix::Disk(x) | Prefix::VerbatimDisk(x), Prefix::Disk(y) | Prefix::VerbatimDisk(y)) => {
+            x.eq_ignore_ascii_case(&y)
+        }
+        (
+            Prefix::UNC(s1, h1) | Prefix::VerbatimUNC(s1, h1),
+            Prefix::UNC(s2, h2) | Prefix::VerbatimUNC(s2, h2),
+        ) => os_eq_case_insensitive(s1, s2) && os_eq_case_insensitive(h1, h2),
+        (Prefix::Verbatim(x), Prefix::Verbatim(y)) | (Prefix::DeviceNS(x), Prefix::DeviceNS(y)) => {
+            os_eq_case_insensitive(x, y)
+        }
+        _ => false,
+    }
+}
+
 fn components_match_protection(a: Component<'_>, b: Component<'_>) -> bool {
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(windows)]
     {
-        a.as_os_str()
-            .to_str()
-            .zip(b.as_os_str().to_str())
-            .map_or_else(
-                || a.as_os_str() == b.as_os_str(),
-                |(lhs, rhs)| lhs.to_lowercase() == rhs.to_lowercase(),
-            )
+        match (a, b) {
+            (Component::Prefix(pa), Component::Prefix(pb)) => prefixes_match(pa.kind(), pb.kind()),
+            (Component::Normal(na), Component::Normal(nb)) => os_eq_case_insensitive(na, nb),
+            _ => a == b,
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        match (a, b) {
+            (Component::Normal(na), Component::Normal(nb)) => os_eq_case_insensitive(na, nb),
+            _ => a == b,
+        }
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
@@ -79,7 +135,7 @@ fn components_match_protection(a: Component<'_>, b: Component<'_>) -> bool {
     }
 }
 
-fn native_suffix_under(source: &Path, base: &Path) -> Option<PathBuf> {
+pub(super) fn native_suffix_under(source: &Path, base: &Path) -> Option<PathBuf> {
     let mut src = source.components();
     for base_comp in base.components() {
         let src_comp = src.next()?;
