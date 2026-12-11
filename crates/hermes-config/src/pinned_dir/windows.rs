@@ -292,11 +292,10 @@ impl PinnedDir {
 mod tests {
     use super::*;
 
-    fn make_junction(link: &Path, target: &Path) {
+    fn make_junction(dir: &Path, link_rel: &str, target_rel: &str) {
         let made = std::process::Command::new("cmd")
-            .args(["/C", "mklink", "/J"])
-            .arg(link)
-            .arg(target)
+            .current_dir(dir)
+            .args(["/C", "mklink", "/J", link_rel, target_rel])
             .output()
             .unwrap();
         assert!(made.status.success());
@@ -319,7 +318,7 @@ mod tests {
         std::fs::create_dir_all(&outside).unwrap();
         std::fs::write(base.join("plain"), b"ok").unwrap();
         let junction = base.join("junc");
-        make_junction(&junction, &outside);
+        make_junction(tmp.path(), r"base\junc", "outside");
 
         assert!(PinnedDir::open_existing(Path::new("bad\0path")).is_err());
         assert!(PinnedDir::open_existing(&junction).is_err());
