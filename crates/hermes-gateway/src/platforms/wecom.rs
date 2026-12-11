@@ -867,7 +867,7 @@ mod tests {
         assert!(
             matches!(
                 &send_res,
-                Err(GatewayError::SendFailed(msg)) if msg.starts_with("WeCom send failed:")
+                Err(GatewayError::Auth(msg)) if msg.starts_with("WeCom auth failed:")
             ),
             "unexpected downstream error: {send_res:?}"
         );

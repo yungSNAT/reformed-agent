@@ -535,7 +535,7 @@ async fn expired_token_none_inbound_tx_and_proxied_image_download() {
         Arc::new(RwLock::new(None));
     let seen = Arc::new(RwLock::new(HashMap::new()));
     let xml = "<xml><FromUserName>alice</FromUserName><MsgType>text</MsgType><Content>hi</Content><MsgId>77</MsgId></xml>";
-    let r = exchange(&apps, &post_request(&app, 77, xml), none_inbound, seen).await;
+    let r = exchange(&apps, &post_request(&app, 1, xml), none_inbound, seen).await;
     assert!(r.ends_with("success"), "{r}");
 
     // Expired cached access token falls through to HTTP refresh
@@ -546,7 +546,7 @@ async fn expired_token_none_inbound_tx_and_proxied_image_download() {
         app.name.clone(),
         ("stale-tok".into(), Instant::now() - Duration::from_secs(5)),
     );
-    assert!(adapter.get_access_token(&app).await.is_err());
+    assert!(adapter.get_access_token_for_app(&app).await.is_err());
 
     // Proxy-assisted send_image_url downloads image and extracts suffix
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -590,7 +590,7 @@ async fn expired_token_none_inbound_tx_and_proxied_image_download() {
     assert!(
         matches!(
             &send_res,
-            Err(GatewayError::SendFailed(msg)) if msg.starts_with("WeCom callback send failed:")
+            Err(GatewayError::Auth(msg)) if msg.starts_with("WeCom callback gettoken failed:")
         ),
         "unexpected downstream error: {send_res:?}"
     );
