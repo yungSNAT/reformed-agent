@@ -244,9 +244,9 @@ mod tests {
         let mut json_cfg = GatewayConfig::default();
         json_cfg.llm_providers.insert(
             "json-only".into(),
-            LlmProviderConfig {
+            crate::config::LlmProviderConfig {
                 api_key: Some("json-key".into()),
-                ..LlmProviderConfig::default()
+                ..crate::config::LlmProviderConfig::default()
             },
         );
         let merged = merge_configs(&yaml_cfg, &json_cfg);
