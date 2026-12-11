@@ -556,12 +556,12 @@ fn topological_ready_order(board: &AutonomyBoard, ready: &[String]) -> Option<Ve
         out.push(id.clone());
         if let Some(children) = edges.get(&id) {
             for child in children {
-                if let Some(degree) = indegree.get_mut(child) {
+                let _ = indegree.get_mut(child).map(|degree| {
                     *degree = degree.saturating_sub(1);
                     if *degree == 0 {
                         queue.push_back(child.clone());
                     }
-                }
+                });
             }
         }
     }

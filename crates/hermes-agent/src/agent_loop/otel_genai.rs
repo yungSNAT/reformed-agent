@@ -264,16 +264,15 @@ mod tests {
         }
 
         fn on_close(&self, id: tracing::span::Id, ctx: tracing_subscriber::layer::Context<'_, S>) {
-            if let Some(span) = ctx.span(&id) {
-                let name = span.name();
-                if matches!(name, "hermes.llm" | "hermes.tool") {
-                    let fields = span
-                        .extensions()
-                        .get::<BTreeMap<String, String>>()
-                        .cloned()
-                        .unwrap_or_default();
-                    self.0.lock().expect("lock").push((name.to_owned(), fields));
-                }
+            let span = ctx.span(&id).expect("span");
+            let name = span.name();
+            if matches!(name, "hermes.llm" | "hermes.tool") {
+                let fields = span
+                    .extensions()
+                    .get::<BTreeMap<String, String>>()
+                    .cloned()
+                    .unwrap_or_default();
+                self.0.lock().expect("lock").push((name.to_owned(), fields));
             }
         }
     }

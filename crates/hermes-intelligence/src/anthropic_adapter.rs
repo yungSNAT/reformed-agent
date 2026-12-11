@@ -406,9 +406,10 @@ pub fn convert_messages_to_anthropic(
                 if let Some(last) = result.last_mut() {
                     if last.role == "user" {
                         if let AnthropicContent::Blocks(ref mut blocks) = last.content {
-                            if blocks.first().is_some_and(|b| {
+                            let has_tool_result = blocks.first().is_some_and(|b| {
                                 matches!(b, AnthropicContentBlock::ToolResult { .. })
-                            }) {
+                            });
+                            if has_tool_result {
                                 blocks.push(tool_result);
                                 continue;
                             }

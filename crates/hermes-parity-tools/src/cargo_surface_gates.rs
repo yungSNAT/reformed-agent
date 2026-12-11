@@ -635,5 +635,9 @@ mod tests {
         let passthrough =
             GateWrapper::try_parse_from(["gate", "--check", "--", "--", "-D", "warnings"]).unwrap();
         assert_eq!(passthrough.args.extra_args, vec!["--", "-D", "warnings"]);
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("sample.rs"), "fn ok() {}\n").unwrap();
+        assert!(!super::any_rs_contains(&[dir.path().to_path_buf()], "missing_token").unwrap());
     }
 }

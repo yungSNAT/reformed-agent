@@ -1657,6 +1657,7 @@ mod coverage_extra {
             )
             .unwrap();
         drop(io_conn);
+        io_sp.truncate_wal_checkpoint().unwrap();
 
         assert!(io_sp.get_session_model("blob-sess").is_err());
         assert!(io_sp.get_system_prompt("blob-sess").is_err());
