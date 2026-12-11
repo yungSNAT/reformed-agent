@@ -121,15 +121,14 @@ pub(in crate::backends) fn load_sidecar(
     }
 }
 
-fn digests_match_pool_exact(digests: &[String], pool: &[MemoryEntryMeta]) -> bool {
-    if digests.len() != pool.len() {
-        return false;
-    }
-    let mut used = vec![false; pool.len()];
-    for digest in digests {
-        let Some(pos) = pool.iter().enumerate().position(|(i, meta)| {
-            !used[i] && meta.content_sha256.as_deref() == Some(digest.as_str())
-        }) else {
+fn pool_is_multiset_subset(pool: &[MemoryEntryMeta], digests: &[String]) -> bool {
+    let mut used = vec![false; digests.len()];
+    for meta in pool {
+        let Some(pos) = digests
+            .iter()
+            .enumerate()
+            .position(|(i, d)| !used[i] && meta.content_sha256.as_deref() == Some(d.as_str()))
+        else {
             return false;
         };
         used[pos] = true;
@@ -151,11 +150,19 @@ fn select_reconcile_pool(
     if recovery.is_empty() {
         return (existing, false);
     }
-    if digests_match_pool_exact(digests, &existing) {
+    if digests.len() == existing.len() && pool_is_multiset_subset(&existing, digests) {
         return (existing, true);
     }
-    if digests_match_pool_exact(digests, &recovery) {
+    if digests.len() == recovery.len() && pool_is_multiset_subset(&recovery, digests) {
         return (recovery, true);
+    }
+    match (
+        pool_is_multiset_subset(&existing, digests),
+        pool_is_multiset_subset(&recovery, digests),
+    ) {
+        (true, false) => return (existing, true),
+        (false, true) => return (recovery, true),
+        _ => {}
     }
     let digest_set: HashSet<&str> = digests.iter().map(String::as_str).collect();
     let mut merged = Vec::with_capacity(existing.len() + recovery.len());
@@ -397,14 +404,14 @@ pub(super) fn persist_store(
     )
 }
 
-pub(in crate::backends) fn settle_pending_recovery(
+pub(in crate::backends) fn settle_pending_recovery_locked(
     dir: &Path,
     target: &str,
+    _lock: &std::fs::File,
 ) -> Result<(), ToolError> {
     if !dir.join(META_SIDECAR_FILE).exists() {
         return Ok(());
     }
-    let _lock = super::super::memory_scope::acquire_store_lock(dir)?;
     let mut sidecar = load_sidecar(dir, MemoryScope::Personal)?;
     if !sidecar.recovery.iter().any(|m| m.target == target) {
         return Ok(());

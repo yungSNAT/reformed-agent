@@ -112,7 +112,9 @@ fn interrupted_remove_between_sidecar_and_markdown_recovers_id_and_count() {
     assert_eq!(trace["freshness"]["delivery_count"], 1);
     assert_eq!(trace["freshness"]["last_delivered_at_unix_ms"], 3_000);
 
-    settle_pending_recovery(dir.path(), "memory").unwrap();
+    let lock = super::super::super::memory_scope::acquire_store_lock(dir.path()).unwrap();
+    settle_pending_recovery_locked(dir.path(), "memory", &lock).unwrap();
+    drop(lock);
     let settled = load_sidecar(dir.path(), MemoryScope::Personal).unwrap();
     assert!(settled.recovery.is_empty());
     assert!(!settled.retired_entry_ids.contains(&orig_id));
@@ -250,35 +252,70 @@ fn s12_interrupted_replace_onto_existing_sibling_content_preserves_both_entries(
 }
 
 #[test]
-fn s6_pre_markdown_replace_crash_with_legacy_append_and_clean_post_publish_recover() {
+fn s12_interrupted_replace_onto_sibling_plus_external_append_preserves_both() {
+    let dir = tempfile::tempdir().unwrap();
+    let id_a = seed_confirmed_note(dir.path(), "Entry A", 5_200);
+    let id_b = seed_confirmed_note(dir.path(), "Entry B", 5_300);
+    let mut sidecar = load_sidecar(dir.path(), MemoryScope::Personal).unwrap();
+    let prior = target_entries_snapshot(&sidecar, "memory");
+    sidecar.entries[0].revision = 2;
+    sidecar.entries[0].content_sha256 = Some(content_hash("Entry B"));
+    sidecar.recovery = prior;
+    persist_sidecar(dir.path(), &sidecar).unwrap();
+    // External append C after pre-publish crash leaves [A, B, C] on disk.
+    write_private_atomic(
+        &dir.path().join("MEMORY.md"),
+        "Entry A\n§\nEntry B\n§\nEntry C".as_bytes(),
+    )
+    .unwrap();
+
+    for (id, expected_ts) in [(&id_a, 5_200u64), (&id_b, 5_300u64)] {
+        let tr: Value = serde_json::from_str(
+            &scoped_trace(dir.path(), None, MemoryScope::Personal, "memory", id).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(tr["revision"], 1);
+        assert_eq!(tr["freshness"]["delivery_count"], 1);
+        assert_eq!(tr["freshness"]["last_delivered_at_unix_ms"], expected_ts);
+    }
+    let appended =
+        scoped_search(dir.path(), None, MemoryScope::Personal, "memory", "Entry C").unwrap();
+    assert_eq!(appended.len(), 1);
+    assert_ne!(appended[0].entry_id, id_a);
+    assert_ne!(appended[0].entry_id, id_b);
+}
+
+#[test]
+fn s6_post_publish_subset_and_per_id_fallback_when_neither_pool_is_subset() {
     let dir = tempfile::tempdir().unwrap();
     let orig_id = seed_confirmed_note(dir.path(), "Alpha original", 6_000);
+    let _drop_id = seed_confirmed_note(dir.path(), "Sibling dropped externally", 6_100);
     let mut sidecar = load_sidecar(dir.path(), MemoryScope::Personal).unwrap();
     let prior = target_entries_snapshot(&sidecar, "memory");
     sidecar.entries[0].revision = 2;
     sidecar.entries[0].content_sha256 = Some(content_hash("Beta replacement"));
     sidecar.recovery = prior.clone();
     persist_sidecar(dir.path(), &sidecar).unwrap();
-    // Exact committed post-publish match (hits digests_match_pool_exact(existing)).
-    write_private_atomic(&dir.path().join("MEMORY.md"), b"Beta replacement").unwrap();
-    let exact: Value = serde_json::from_str(
+    // Post-publish committed replace + external append hits (true, false) subset branch.
+    write_private_atomic(
+        &dir.path().join("MEMORY.md"),
+        "Beta replacement\n§\nSibling dropped externally\n§\nAppended note".as_bytes(),
+    )
+    .unwrap();
+    let committed: Value = serde_json::from_str(
         &scoped_trace(dir.path(), None, MemoryScope::Personal, "memory", &orig_id).unwrap(),
     )
     .unwrap();
     assert_eq!(
         (
-            exact["revision"].as_u64(),
-            exact["freshness"]["delivery_count"].as_u64()
+            committed["revision"].as_u64(),
+            committed["freshness"]["delivery_count"].as_u64()
         ),
         (Some(2), Some(1))
     );
 
-    // Pre-publish crash + unrelated legacy append (hits per-id fallback picking `rec`).
-    write_private_atomic(
-        &dir.path().join("MEMORY.md"),
-        "Alpha original\n§\nExtra appended note".as_bytes(),
-    )
-    .unwrap();
+    // Pre-publish crash + external deletion of sibling -> neither pool is subset -> per-id fallback.
+    write_private_atomic(&dir.path().join("MEMORY.md"), b"Alpha original").unwrap();
     let rolled_back: Value = serde_json::from_str(
         &scoped_trace(dir.path(), None, MemoryScope::Personal, "memory", &orig_id).unwrap(),
     )
@@ -292,21 +329,60 @@ fn s6_pre_markdown_replace_crash_with_legacy_append_and_clean_post_publish_recov
     );
 }
 
+fn stage_post_remove_crash(dir: &Path, old_id: &str, also_stage_user: bool) {
+    let mut sidecar = load_sidecar(dir, MemoryScope::Personal).unwrap();
+    let mut recovery = target_entries_snapshot(&sidecar, "memory");
+    if also_stage_user {
+        recovery.extend(target_entries_snapshot(&sidecar, "user"));
+    }
+    sidecar.entries.retain(|m| m.target != "memory");
+    sidecar.retired_entry_ids.push(old_id.to_owned());
+    sidecar.recovery = recovery;
+    persist_sidecar(dir, &sidecar).unwrap();
+    write_private_atomic(&dir.join("MEMORY.md"), b"").unwrap();
+}
+
+fn assert_stale_id_dead_and_readded(dir: &Path, old_id: &str, query: &str, ts: u64) {
+    let updated = scoped_record_delivery(
+        dir,
+        None,
+        MemoryScope::Personal,
+        "memory",
+        DeliveryRecord {
+            entry_ids: &[old_id],
+            outcome: DeliveryOutcome::Confirmed {
+                delivered_at_unix_ms: ts,
+            },
+        },
+    )
+    .unwrap();
+    assert_eq!(updated, 0);
+    let hits = scoped_search(dir, None, MemoryScope::Personal, "memory", query).unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_ne!(hits[0].entry_id, old_id);
+}
+
 #[tokio::test]
-async fn s11_legacy_readd_after_post_remove_crash_settles_recovery_and_never_resurrects_id() {
+async fn s11_legacy_readd_settles_target_recovery_and_preserves_other_target_recovery() {
     use crate::backends::memory::FileMemoryBackend;
     use crate::tools::memory::MemoryBackend;
 
     let dir = tempfile::tempdir().unwrap();
     let old_id = seed_confirmed_note(dir.path(), "Crash-removed legacy note", 12_000);
-    let mut sidecar = load_sidecar(dir.path(), MemoryScope::Personal).unwrap();
-    let prior = target_entries_snapshot(&sidecar, "memory");
-    sidecar.entries.clear();
-    sidecar.retired_entry_ids.push(old_id.clone());
-    sidecar.recovery = prior;
-    persist_sidecar(dir.path(), &sidecar).unwrap();
-    // Simulate crash AFTER Markdown remove publication (empty file), before clean sidecar commit.
-    write_private_atomic(&dir.path().join("MEMORY.md"), b"").unwrap();
+    let user_raw = scoped_add(
+        dir.path(),
+        None,
+        MemoryScope::Personal,
+        "user",
+        "User note intact",
+        None,
+    )
+    .unwrap();
+    let user_id = serde_json::from_str::<Value>(&user_raw).unwrap()["entry_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    stage_post_remove_crash(dir.path(), &old_id, true);
 
     let backend = FileMemoryBackend::with_dir(dir.path().to_path_buf());
     backend
@@ -314,28 +390,75 @@ async fn s11_legacy_readd_after_post_remove_crash_settles_recovery_and_never_res
         .await
         .unwrap();
 
-    let updated = scoped_record_delivery(
-        dir.path(),
-        None,
-        MemoryScope::Personal,
-        "memory",
-        DeliveryRecord {
-            entry_ids: &[old_id.as_str()],
-            outcome: DeliveryOutcome::Confirmed {
-                delivered_at_unix_ms: 13_000,
-            },
-        },
-    )
-    .unwrap();
-    assert_eq!(updated, 0);
+    assert_stale_id_dead_and_readded(dir.path(), &old_id, "Crash-removed", 13_000);
+    let after = load_sidecar(dir.path(), MemoryScope::Personal).unwrap();
+    assert!(after
+        .entries
+        .iter()
+        .any(|m| m.target == "user" && m.entry_id == user_id));
+    assert_eq!(after.recovery.len(), 1);
+    assert_eq!(
+        (
+            after.recovery[0].target.as_str(),
+            after.recovery[0].entry_id.as_str()
+        ),
+        ("user", user_id.as_str())
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn s11_concurrent_scoped_remove_and_legacy_add_serialize_via_store_lock() {
+    use crate::backends::memory::FileMemoryBackend;
+    use crate::tools::memory::MemoryBackend;
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let old_id = seed_confirmed_note(dir.path(), "Interleaved note", 14_000);
+    let lock = super::super::super::memory_scope::acquire_store_lock(dir.path()).unwrap();
+    let finished = Arc::new(AtomicBool::new(false));
+    let done_flag = Arc::clone(&finished);
+    let path_buf = dir.path().to_path_buf();
+    let legacy_task = tokio::spawn(async move {
+        FileMemoryBackend::with_dir(path_buf)
+            .add("memory", "Interleaved note")
+            .await
+            .unwrap();
+        done_flag.store(true, Ordering::SeqCst);
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    assert!(!finished.load(Ordering::SeqCst));
+
+    stage_post_remove_crash(dir.path(), &old_id, false);
+    drop(lock);
+
+    legacy_task.await.unwrap();
+    assert!(finished.load(Ordering::SeqCst));
+    assert_stale_id_dead_and_readded(dir.path(), &old_id, "Interleaved", 15_000);
+}
+
+#[tokio::test]
+async fn s11_current_thread_join_legacy_adds_never_deadlocks() {
+    use crate::backends::memory::FileMemoryBackend;
+    use crate::tools::memory::MemoryBackend;
+
+    let dir = tempfile::tempdir().unwrap();
+    let backend = FileMemoryBackend::with_dir(dir.path().to_path_buf());
+    let (r1, r2) = tokio::join!(
+        backend.add("memory", "Concurrent note one"),
+        backend.add("memory", "Concurrent note two"),
+    );
+    r1.unwrap();
+    r2.unwrap();
     let hits = scoped_search(
         dir.path(),
         None,
         MemoryScope::Personal,
         "memory",
-        "Crash-removed",
+        "Concurrent",
     )
     .unwrap();
-    assert_eq!(hits.len(), 1);
-    assert_ne!(hits[0].entry_id, old_id);
+    assert_eq!(hits.len(), 2);
 }

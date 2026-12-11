@@ -18,7 +18,7 @@ mod sidecar;
 
 use sidecar::{content_hash, persist_store, target_entries_snapshot, MetaSidecar};
 pub(super) use sidecar::{
-    load_sidecar, persist_sidecar, reconcile_sidecar, settle_pending_recovery,
+    load_sidecar, persist_sidecar, reconcile_sidecar, settle_pending_recovery_locked,
 };
 
 const USER_CHAR_LIMIT: usize = 1375;
