@@ -8,7 +8,8 @@ use eframe::egui::{self, Event, FontDefinitions, ImeEvent, Key, Theme, ThemePref
 
 use crate::chat::{ChatSnapshot, MessageStatus, Role, SessionLifecycle, SubmitState};
 use crate::onboarding::{OnboardingFlow, ProviderVerificationInput};
-use crate::{bridge, composer, fonts, palette};
+use crate::session_controls::SessionDefaultsPatch;
+use crate::{bridge, composer, fonts, palette, session_controls};
 
 pub const TITLE: &str = "Reformed Agent Desktop";
 /// Shown on the About screen once 'semper' is typed there.
@@ -30,6 +31,7 @@ pub enum UiAction {
     Reconnect,
     RestartEngine,
     VerifyProvider(ProviderVerificationInput),
+    UpdateSessionDefaults(SessionDefaultsPatch),
 }
 
 #[derive(Debug, Default)]
@@ -57,6 +59,8 @@ pub struct AppState {
     ime_composing: bool,
     /// True on any frame that started or saw IME composition, suppressing same-frame Enter-to-send.
     ime_active_this_frame: bool,
+    model_picker_open: bool,
+    effort_picker_open: bool,
     typed: String,
 }
 
@@ -232,14 +236,41 @@ fn transcript_pane(ui: &mut Ui, state: &AppState) {
 fn composer_pane(ui: &mut Ui, state: &mut AppState) {
     let chat_ready =
         !state.onboarding.is_active() && state.chat.as_ref().is_some_and(ChatSnapshot::can_submit);
-    if let Some(text) = composer::show_composer(
+    let mut defaults_patch = None;
+    let controls_state = state.chat.as_ref().map(|chat| {
+        let interactive = !state.onboarding.is_active()
+            && matches!(chat.lifecycle, SessionLifecycle::Ready { .. });
+        let streaming = matches!(chat.submit, SubmitState::Streaming { .. })
+            || chat
+                .transcript
+                .iter()
+                .any(|m| m.status == MessageStatus::Streaming);
+        (&chat.defaults, interactive, streaming)
+    });
+    let submitted = composer::show_composer_with_controls(
         ui,
         &mut state.composer,
         &mut state.composer_focused,
         state.ime_composing,
         state.ime_active_this_frame,
         chat_ready,
-    ) {
+        |ui| {
+            if let Some((defaults, interactive, streaming)) = controls_state {
+                defaults_patch = session_controls::show_session_controls(
+                    ui,
+                    defaults,
+                    &mut state.model_picker_open,
+                    &mut state.effort_picker_open,
+                    interactive,
+                    streaming,
+                );
+            }
+        },
+    );
+    if let Some(patch) = defaults_patch {
+        state.actions.push(UiAction::UpdateSessionDefaults(patch));
+    }
+    if let Some(text) = submitted {
         state.actions.push(UiAction::Submit(text));
     }
 }

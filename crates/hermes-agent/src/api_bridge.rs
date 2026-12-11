@@ -21,8 +21,9 @@ use hermes_core::{
 
 use crate::credential_pool::{mark_if_rate_limited, CredentialPool, ReplacedKey};
 use crate::provider::{
-    build_provider_http_client, codex_cloudflare_headers, is_openai_dynamic_model_alias,
-    OPENAI_CODEX_BASE_URL, OPENAI_CODEX_DYNAMIC_WIRE_MODEL,
+    build_provider_http_client_with_policy, build_same_origin_provider_http_client,
+    codex_cloudflare_headers, format_reqwest_error, is_openai_dynamic_model_alias,
+    HttpTransportPolicy, OPENAI_CODEX_BASE_URL, OPENAI_CODEX_DYNAMIC_WIRE_MODEL,
 };
 use crate::rate_limit::RateLimitTracker;
 use crate::sse_buffer::SseEvents;
@@ -49,6 +50,7 @@ pub struct CodexProvider {
     chatgpt_codex_backend: bool,
     client: Client,
     request_timeout: Option<Duration>,
+    transport_policy: HttpTransportPolicy,
     pub rate_limiter: Option<Arc<RateLimitTracker>>,
     pub credential_pool: Option<Arc<CredentialPool>>,
     /// The credential that replaced `api_key` after a refresh, shared by clones.
@@ -66,8 +68,9 @@ impl CodexProvider {
             model: "codex-mini-latest".to_string(),
             headers: Vec::new(),
             chatgpt_codex_backend: false,
-            client: build_provider_http_client(request_timeout),
+            client: build_same_origin_provider_http_client(request_timeout),
             request_timeout,
+            transport_policy: HttpTransportPolicy::SameOriginRedirect,
             rate_limiter: None,
             credential_pool: None,
             replaced_api_key: ReplacedKey::default(),
@@ -98,8 +101,24 @@ impl CodexProvider {
 
     pub fn with_optional_request_timeout_seconds(mut self, seconds: Option<f64>) -> Self {
         self.request_timeout = request_timeout_duration(seconds);
-        self.client = build_provider_http_client(self.request_timeout);
+        if let Ok(client) =
+            build_provider_http_client_with_policy(self.request_timeout, self.transport_policy)
+        {
+            self.client = client;
+        }
         self
+    }
+
+    /// Apply a transport-level isolation policy (e.g. `LocalOnly`, `NoRedirect`,
+    /// or explicit `Default` opt-out).
+    pub fn with_transport_policy(
+        mut self,
+        policy: HttpTransportPolicy,
+    ) -> Result<Self, AgentError> {
+        self.transport_policy = policy;
+        self.client =
+            build_provider_http_client_with_policy(self.request_timeout, self.transport_policy)?;
+        Ok(self)
     }
 
     pub fn with_request_timeout_seconds(self, seconds: f64) -> Self {
@@ -575,7 +594,9 @@ impl LlmProvider for CodexProvider {
             .request_builder(&url, &api_key, &body)
             .send()
             .await
-            .map_err(|e| AgentError::LlmApi(format!("HTTP request failed: {e}")))?;
+            .map_err(|e| {
+                AgentError::LlmApi(format!("HTTP request failed: {}", format_reqwest_error(&e)))
+            })?;
 
         self.update_rate_limit(resp.headers());
         mark_if_rate_limited(
@@ -649,7 +670,10 @@ impl LlmProvider for CodexProvider {
             {
                 Ok(r) => r,
                 Err(e) => {
-                    yield Err(AgentError::LlmApi(format!("HTTP request failed: {e}")));
+                    yield Err(AgentError::LlmApi(format!(
+                        "HTTP request failed: {}",
+                        format_reqwest_error(&e)
+                    )));
                     return;
                 }
             };

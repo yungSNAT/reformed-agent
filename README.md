@@ -371,12 +371,17 @@ What Reformed has against [OpenClaw v2026.11.4](https://github.com/openclaw/open
 ## Footprint
 
 Reformed Agent v0.22.0 had the smallest installed payload of the 4 Linux builds in the
-[28 November 2026 footprint benchmark](docs/installed-footprint-benchmark.md). Its 41.49 MiB
-executable was 18.1% smaller than the next smallest build.
+[28 November 2026 footprint benchmark](docs/installed-footprint-benchmark.md) (43,504,416 bytes / 41.49 MiB, 18.1% smaller than the next smallest build).
 
-On 4 December 2026 its release download was 19,111,557 bytes against 110,172,279 for a comparable Rust rewrite, its installed size 43,238,136 against 266,899,713 bytes, and its gateway answered health in 0.0617 s warm against 0.1863 s, using 23,268 KiB against 41,876 KiB. See the [gateway comparison](docs/installed-footprint-benchmark.md#release-download-install-and-gateway-start-against-a-comparable-rust-rewrite) for the method and caveats.
+In the [12 December 2026 benchmark](docs/installed-footprint-benchmark.md#12-december-2026-benchmark) on 1 x86_64 Linux machine (CachyOS, Linux 7.3.8-1-cachyos, 16 CPU threads, 31 GiB RAM, manifest SHA-256 `bb2490df707a386d1affe72f9254fb4324e100693c4702d73a7e8b57f5d38153`):
 
-Measured on 13 November 2026 against Hermes Agent v0.23.1 and on 15 November 2026 against OpenClaw v2026.11.3.
+- **Against Hermes Agent v1.0.2 (`750c82d8c6ea`):** 43,504,416 B vs 1,100,662,323 B installed payload (25.3x smaller); `--version` 60.111 ms / 8,036 KiB peak RSS vs 1,544.649 ms / 37,336 KiB cold (25.7x faster, 4.6x less RAM) and 5.795 ms / 8,418 KiB vs 610.519 ms / 37,654 KiB warm (105.4x faster, 4.5x less RAM).
+- **Against OpenClaw v2026.12.8 (Node.js v26.15.0):** 43,504,416 B vs 607,028,615 B installed payload (14.0x smaller); `--version` 60.111 ms / 8,036 KiB vs 345.215 ms / 57,200 KiB cold (5.7x faster, 7.1x less RAM) and 5.795 ms / 8,418 KiB vs 76.732 ms / 57,648 KiB warm (13.2x faster, 6.8x less RAM).
+- **Against mercury-hermes-rust-rewrite v0.3.0:** 19,111,557 B vs 111,834,063 B `.tar.gz` download (5.9x smaller), 43,238,136 B vs 271,535,217 B extracted (6.3x smaller), 1 vs 2,979 files, 3 (0 GUI/audio) vs 69 (26 GUI/audio) distinct external shared libraries, gateway HTTP 200 in 0.1465 s vs 0.5396 s cold (3.7x faster) and 0.0265 s vs 0.0662 s warm (2.5x faster), 24,544 KiB vs 50,768 KiB RSS (2.1x less), 21,887 KiB vs 44,072 KiB PSS (2.0x less) and 0.0% vs 0.1% idle CPU.
+
+Historical 4 December 2026 gateway figures (19,111,557 B against 110,172,279 B, 0.0617 s warm against 0.1863 s, 23,268 KiB against 41,876 KiB) are preserved in [docs/installed-footprint-benchmark.md](docs/installed-footprint-benchmark.md#release-download-install-and-gateway-start-against-a-comparable-rust-rewrite).
+
+Historical measurements from 13 November 2026 against Hermes Agent v0.23.1 and 15 November 2026 against OpenClaw v2026.11.3:
 
 | Measure | Reformed Agent at `5cdde8fd` | Hermes Agent v0.23.1 (`3b421578`) |
 | --- | --- | --- |

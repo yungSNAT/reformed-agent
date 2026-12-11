@@ -501,29 +501,30 @@ pub fn load_workspace_context(working_dir: &Path) -> Option<String> {
 
     // 5. .cursorrules and/or .cursor/rules/*.mdc (sorted, max 32 attempted reads) in workspace.
     let mut cursor = AggregateContext::new();
-    let mut room_left = true;
     if let Some(content) = read_first_candidate(workspace, &[".cursorrules"], "cursorrules") {
-        room_left = cursor.push(&content);
+        let _ = cursor.push(&content);
     }
-    if room_left {
-        if let Ok(cursor_dir) = workspace.open_subdir(".cursor") {
-            if let Ok(rules_dir) = cursor_dir.open_subdir("rules") {
-                if let Ok(entries) = rules_dir.list_regular_entries(MAX_CURSOR_RULE_SCAN) {
-                    let mut mdc_attempted = 0usize;
-                    for name in entries {
-                        if !name.ends_with(".mdc") {
-                            continue;
-                        }
-                        if mdc_attempted >= MAX_CURSOR_RULE_FILES {
-                            break;
-                        }
-                        mdc_attempted += 1;
-                        if let Some(content) = read_handle_file(&rules_dir, &name, "cursor-rule") {
-                            if !cursor.push(&content) {
-                                break;
-                            }
-                        }
-                    }
+    if let Ok((rules_dir, entries)) = workspace
+        .open_subdir(".cursor")
+        .and_then(|cursor_dir| cursor_dir.open_subdir("rules"))
+        .and_then(|rules_dir| {
+            rules_dir
+                .list_regular_entries(MAX_CURSOR_RULE_SCAN)
+                .map(|entries| (rules_dir, entries))
+        })
+    {
+        let mut mdc_attempted = 0usize;
+        for name in entries {
+            if !name.ends_with(".mdc") {
+                continue;
+            }
+            if mdc_attempted >= MAX_CURSOR_RULE_FILES {
+                break;
+            }
+            mdc_attempted += 1;
+            if let Some(content) = read_handle_file(&rules_dir, &name, "cursor-rule") {
+                if !cursor.push(&content) {
+                    break;
                 }
             }
         }
@@ -716,6 +717,85 @@ mod parity_anchor_tests {
             linked_last,
             abs_gitdir.as_bytes()
         ));
+
+        // Relative commondir exercising CurDir, ParentDir, Normal subdir descent and missing targets.
+        let nested_common = main_git.join("worktrees/feat/sub");
+        std::fs::create_dir_all(&nested_common).unwrap();
+        std::fs::write(linked_meta.join("commondir"), "./sub/../../../\n").unwrap();
+        assert!(resolve_and_verify_worktree_gitdir(
+            &linked_chain,
+            linked_last,
+            b"gitdir: ../main_repo/.git/worktrees/feat"
+        ));
+        std::fs::write(linked_meta.join("commondir"), "./no_such_dir\n").unwrap();
+        assert!(!resolve_and_verify_worktree_gitdir(
+            &linked_chain,
+            linked_last,
+            b"gitdir: ../main_repo/.git/worktrees/feat"
+        ));
+        std::fs::write(
+            linked_meta.join("commondir"),
+            "../../../../../../../../../../../../../../../../../../..\n",
+        )
+        .unwrap();
+        assert!(!resolve_and_verify_worktree_gitdir(
+            &linked_chain,
+            linked_last,
+            b"gitdir: ../main_repo/.git/worktrees/feat"
+        ));
+        // Absolute commondir pointing to main .git validates; blank commondir fails closed.
+        std::fs::write(
+            linked_meta.join("commondir"),
+            format!("{}\n", main_git.display()),
+        )
+        .unwrap();
+        assert!(resolve_and_verify_worktree_gitdir(
+            &linked_chain,
+            linked_last,
+            b"gitdir: ../main_repo/.git/worktrees/feat"
+        ));
+        std::fs::write(linked_meta.join("commondir"), "   \n").unwrap();
+        assert!(!resolve_and_verify_worktree_gitdir(
+            &linked_chain,
+            linked_last,
+            b"gitdir: ../main_repo/.git/worktrees/feat"
+        ));
+        // Missing HEAD in worktree gitdir fails closed.
+        let no_head_meta = main_git.join("worktrees/no_head");
+        std::fs::create_dir_all(&no_head_meta).unwrap();
+        assert!(!resolve_and_verify_worktree_gitdir(
+            &linked_chain,
+            linked_last,
+            b"gitdir: ../main_repo/.git/worktrees/no_head"
+        ));
+        // Nonexistent absolute gitdir target fails closed.
+        let missing_abs = format!(
+            "gitdir: {}\n",
+            main_git.join("worktrees/does_not_exist").display()
+        );
+        assert!(!resolve_and_verify_worktree_gitdir(
+            &linked_chain,
+            linked_last,
+            missing_abs.as_bytes()
+        ));
+        // Direct guard checks in has_objects_at_relative: rooted path and (on Unix) non-UTF-8 segment.
+        assert!(!has_objects_at_relative(
+            &linked_chain,
+            linked_last,
+            &[],
+            Path::new("/abs_not_relative")
+        ));
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let bad = std::ffi::OsStr::from_bytes(b"\xff");
+            assert!(!has_objects_at_relative(
+                &linked_chain,
+                linked_last,
+                &[],
+                Path::new(bad)
+            ));
+        }
 
         // Symlinked intermediate directory cannot be bypassed via `link/../real`.
         #[cfg(unix)]

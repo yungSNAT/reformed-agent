@@ -1209,12 +1209,15 @@ impl AgentLoop {
                             }
                         }
                     }
-                    if let Some(ref extra) = delta.extra {
-                        if let Some(thinking) = extra.get("thinking").and_then(|v| v.as_str()) {
-                            reasoning_content.push_str(thinking);
-                            if let Some(ref cb) = self.callbacks.on_thinking {
-                                cb(thinking);
-                            }
+                    let thinking = delta
+                        .extra
+                        .as_ref()
+                        .and_then(|extra| extra.get("thinking"))
+                        .and_then(|v| v.as_str());
+                    if let Some(thinking) = thinking {
+                        reasoning_content.push_str(thinking);
+                        if let Some(ref cb) = self.callbacks.on_thinking {
+                            cb(thinking);
                         }
                     }
                     if let Some(ref tc_deltas) = delta.tool_calls {

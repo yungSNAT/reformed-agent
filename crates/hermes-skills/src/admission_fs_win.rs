@@ -411,22 +411,22 @@ impl AnchoredDirHandle {
             }
             Err(_) => return PlatformGitEntry::Unsafe,
         };
-        let Ok(meta) = file.metadata() else {
+        let Some((attrs, is_file)) = file
+            .metadata()
+            .ok()
+            .filter(|m| (m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) == 0)
+            .map(|m| (m.file_attributes(), m.file_type().is_file()))
+        else {
             return PlatformGitEntry::Unsafe;
         };
-        let attrs = meta.file_attributes();
-        if (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
-            return PlatformGitEntry::Unsafe;
-        }
         if (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0 {
-            return PlatformGitEntry::Directory(Self(file));
+            PlatformGitEntry::Directory(Self(file))
+        } else {
+            read_bounded_limit(file, 4096)
+                .ok()
+                .filter(|_| is_file)
+                .map_or(PlatformGitEntry::Unsafe, PlatformGitEntry::RegularFile)
         }
-        if meta.file_type().is_file() {
-            return read_bounded_limit(file, 4096)
-                .map(PlatformGitEntry::RegularFile)
-                .unwrap_or(PlatformGitEntry::Unsafe);
-        }
-        PlatformGitEntry::Unsafe
     }
 }
 
@@ -492,3 +492,7 @@ fn walk_win_handle(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "admission_fs_win_tests.rs"]
+mod win_edge_tests;

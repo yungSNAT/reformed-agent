@@ -1656,6 +1656,13 @@ mod coverage_extra {
                  VALUES ('role-sess', 'weird', 'hi', '2026-01-01T00:00:00Z', 1);",
             )
             .unwrap();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(std::io::sink)
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            io_sp.truncate_wal_checkpoint().unwrap();
+        });
         drop(io_conn);
 
         assert!(io_sp.get_session_model("blob-sess").is_err());

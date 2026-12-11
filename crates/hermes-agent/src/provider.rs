@@ -36,6 +36,9 @@ use crate::provider_profiles;
 use crate::rate_limit::RateLimitTracker;
 use crate::tool_call_args::arguments_value_to_string;
 
+mod redirect_guard;
+pub(crate) use redirect_guard::{format_reqwest_error, CROSS_ORIGIN_REDIRECT_ERR_LOWER};
+
 struct ChatRequestParams<'a> {
     messages: &'a [Message],
     tools: &'a [ToolSchema],
@@ -89,6 +92,8 @@ pub enum HttpTransportPolicy {
     /// Standard HTTP client behaviour.
     #[default]
     Default,
+    /// Follow HTTP redirects only within the initial request origin (scheme, host, port).
+    SameOriginRedirect,
     /// Disable HTTP redirects (used for API-key verification so credentials are never forwarded).
     NoRedirect,
     /// Disable HTTP redirects and environment proxies (direct-endpoint isolation).
@@ -98,10 +103,11 @@ pub enum HttpTransportPolicy {
     LocalOnly,
 }
 
-pub(crate) fn build_provider_http_client(request_timeout: Option<Duration>) -> Client {
+pub(crate) fn build_same_origin_provider_http_client(request_timeout: Option<Duration>) -> Client {
     provider_http_client_builder(request_timeout, STREAM_IDLE_TIMEOUT)
+        .redirect(redirect_guard::same_origin_redirect_policy())
         .build()
-        .unwrap_or_default()
+        .expect("same-origin provider HTTP client")
 }
 
 pub(crate) fn build_restricted_http_client(
@@ -119,6 +125,9 @@ pub(crate) fn build_provider_http_client_with_policy(
     let mut builder = provider_http_client_builder(request_timeout, STREAM_IDLE_TIMEOUT);
     match policy {
         HttpTransportPolicy::Default => {}
+        HttpTransportPolicy::SameOriginRedirect => {
+            builder = builder.redirect(redirect_guard::same_origin_redirect_policy());
+        }
         HttpTransportPolicy::NoRedirect => {
             builder = builder.redirect(reqwest::redirect::Policy::none());
         }
@@ -382,6 +391,18 @@ include!("provider/openrouter.rs");
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod redirect_guard_tests;
+
+#[cfg(test)]
+mod redirect_test_helpers;
+
+#[cfg(test)]
+mod generic_redirect_tests;
+
+#[cfg(test)]
+mod codex_redirect_tests;
 
 #[cfg(test)]
 mod coverage_extra {

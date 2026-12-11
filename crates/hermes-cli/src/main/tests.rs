@@ -1519,6 +1519,8 @@ mod tests {
 
     include!("tests/provider_setup.rs");
 
+    include!("tests/cron_inbox_root.rs");
+
     include!("tests/uninstall.rs");
 
     mod env_profile_diagnostics;

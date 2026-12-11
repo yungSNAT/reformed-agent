@@ -2197,6 +2197,11 @@ mod tests {
         };
         assert_eq!(delivery_id(&headers, &route).as_deref(), Some("custom-99"));
 
+        let (_, _, blank_headers) =
+            ParsedHeaders::parse_strict(b"POST / HTTP/1.1\r\nX-Custom-Id:   ")
+                .expect("blank headers");
+        assert_eq!(delivery_id(&blank_headers, &route), None);
+
         // reason_phrase 403 and fallback arm
         assert_eq!(reason_phrase(403), "Forbidden");
         assert_eq!(reason_phrase(418), "OK");
