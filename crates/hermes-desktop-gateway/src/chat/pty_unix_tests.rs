@@ -3,14 +3,16 @@
 use std::io::{self, ErrorKind, Write};
 use std::os::fd::OwnedFd;
 use std::process::Command;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use super::pty_buffer::{PtyError, PtyRingBuffer};
 use super::pty_unix::{
     check_syscall, classify_nonblock_write, classify_poll_writable, classify_read_step,
-    classify_reader_poll, configure_child_pty, kill_and_reap, open_pty_cloexec,
+    classify_reader_poll, configure_child_pty, kill_and_reap, open_pty_cloexec, reap_exited_child,
     run_child_pty_setup, run_reader_loop, set_nonblock, set_winsize, slave_pty_path,
-    spawn_native_pty, spawn_with_child_cleanup, step_reader_once, ReadStep, ReaderPoll,
+    spawn_native_pty, spawn_with_child_cleanup, step_reader_once, write_wake_byte, ReadStep,
+    ReaderPoll,
 };
 
 #[test]
@@ -211,6 +213,7 @@ fn unix_pty_spawn_validation_terminated_ops_and_reader_loop_reaping() {
         OwnedFd::from(data_rx),
         shut_rx,
         Arc::clone(&child_slot),
+        Arc::new(AtomicBool::new(false)),
         Arc::clone(&pipe_ring),
     );
     assert_eq!(pipe_ring.lock().unwrap().read_since(0).bytes, b"hello-pipe");
@@ -224,6 +227,7 @@ fn unix_pty_spawn_validation_terminated_ops_and_reader_loop_reaping() {
         OwnedFd::from(idle_rx),
         shut_rx2,
         Arc::new(Mutex::new(None)),
+        Arc::new(AtomicBool::new(false)),
         Arc::new(Mutex::new(PtyRingBuffer::new(64))),
     );
 
@@ -240,14 +244,24 @@ fn unix_pty_spawn_validation_terminated_ops_and_reader_loop_reaping() {
     assert_eq!(attempts, 3);
     write_wake_byte(|_| Err(io::Error::from(ErrorKind::BrokenPipe)));
 
-    // Exercise reap_exited_child retrying until a delayed-exit child becomes waitable.
+    // Exercise reap_exited_child polling beyond 200ms until a delayed-exit child becomes waitable,
+    // plus prompt exit when terminated flag is already set.
     let delayed_child = Command::new("/bin/sh")
-        .args(["-c", "sleep 0.05"])
+        .args(["-c", "sleep 0.25"])
         .spawn()
         .unwrap();
     let delayed_slot = Mutex::new(Some(delayed_child));
-    reap_exited_child(&delayed_slot, 40, std::time::Duration::from_millis(10));
+    reap_exited_child(
+        &delayed_slot,
+        &AtomicBool::new(false),
+        std::time::Duration::from_millis(10),
+    );
     assert!(delayed_slot.lock().unwrap().is_none());
+    reap_exited_child(
+        &Mutex::new(None),
+        &AtomicBool::new(true),
+        std::time::Duration::from_millis(10),
+    );
 }
 
 #[test]

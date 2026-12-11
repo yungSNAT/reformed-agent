@@ -241,7 +241,7 @@ struct UnixPtyHandle {
     child: Arc<Mutex<Option<Child>>>,
     master: OwnedFd,
     shutdown_tx: PipeWriter,
-    terminated: AtomicBool,
+    terminated: Arc<AtomicBool>,
     reader_join: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -336,6 +336,7 @@ pub(super) fn run_reader_loop(
     reader_fd: OwnedFd,
     shutdown_rx: PipeReader,
     child: Arc<Mutex<Option<Child>>>,
+    terminated: Arc<AtomicBool>,
     ring: Arc<Mutex<PtyRingBuffer>>,
 ) {
     let mut buf = [0u8; 4096];
@@ -370,7 +371,7 @@ pub(super) fn run_reader_loop(
     ) {}
     drop(reader_fd);
     drop(shutdown_rx);
-    reap_exited_child(&child, 20, std::time::Duration::from_millis(10));
+    reap_exited_child(&child, &terminated, std::time::Duration::from_millis(10));
 }
 
 pub(super) fn write_wake_byte(mut write_fn: impl FnMut(&[u8]) -> io::Result<usize>) {
@@ -385,10 +386,10 @@ pub(super) fn write_wake_byte(mut write_fn: impl FnMut(&[u8]) -> io::Result<usiz
 
 pub(super) fn reap_exited_child(
     child: &Mutex<Option<Child>>,
-    max_attempts: usize,
+    terminated: &AtomicBool,
     retry_delay: std::time::Duration,
 ) {
-    for attempt in 0..max_attempts {
+    while !terminated.load(Ordering::Acquire) {
         {
             let mut guard = child.lock().unwrap_or_else(|e| e.into_inner());
             let Some(c) = guard.as_mut() else {
@@ -399,9 +400,7 @@ pub(super) fn reap_exited_child(
                 return;
             }
         }
-        if attempt + 1 < max_attempts {
-            std::thread::sleep(retry_delay);
-        }
+        std::thread::sleep(retry_delay);
     }
 }
 
@@ -445,17 +444,27 @@ pub(super) fn spawn_native_pty(
     let pid = child_proc.id();
     let child = Arc::new(Mutex::new(Some(child_proc)));
     let child_for_reader = Arc::clone(&child);
+    let terminated = Arc::new(AtomicBool::new(false));
+    let terminated_for_reader = Arc::clone(&terminated);
     let reader_join = spawn_with_child_cleanup(&child, || {
         std::thread::Builder::new()
             .name(format!("pty-reader-{pid}"))
-            .spawn(move || run_reader_loop(reader_fd, shutdown_rx, child_for_reader, ring))
+            .spawn(move || {
+                run_reader_loop(
+                    reader_fd,
+                    shutdown_rx,
+                    child_for_reader,
+                    terminated_for_reader,
+                    ring,
+                )
+            })
     })?;
 
     Ok(Arc::new(UnixPtyHandle {
         child,
         master,
         shutdown_tx,
-        terminated: AtomicBool::new(false),
+        terminated,
         reader_join: Mutex::new(Some(reader_join)),
     }))
 }
