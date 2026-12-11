@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use hermes_agent::agent_loop::ToolRegistry;
@@ -136,6 +137,85 @@ async fn runner_delivers_results_and_suppresses_silent_for_inbox() {
     assert_eq!(items[0].kind, InboxItemKind::Result);
     assert_eq!(items[0].status, PublicationStatus::Published);
     assert_eq!(items[0].output, "done");
+}
+
+fn assistant_result(body: &str) -> AgentResult {
+    AgentResult {
+        messages: vec![Message::assistant(body)],
+        ..AgentResult::default()
+    }
+}
+
+fn counted_inbox_runner(cfg: &InboxDeliveryConfig) -> (CronRunner, Arc<AtomicUsize>) {
+    let ack_calls = Arc::new(AtomicUsize::new(0));
+    let ack_counter = Arc::clone(&ack_calls);
+    let runner = CronRunner::new(
+        Arc::new(MockLlmProvider::Success),
+        Arc::new(ToolRegistry::new()),
+    )
+    .with_inbox_config(cfg.clone())
+    .with_inbox_ack(move |_| {
+        ack_counter.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    });
+    (runner, ack_calls)
+}
+
+#[tokio::test]
+async fn runner_inbox_silent_gate_validates_owner_before_suppression() {
+    let dir = tempdir().unwrap();
+    let cfg = inbox_config_in(dir.path(), "prof-a", InboxLimits::default());
+    let (runner, ack_calls) = counted_inbox_runner(&cfg);
+    let unowned_job = CronJob::new("0 9 * * *", "check status");
+    let silent_crlf = assistant_result("Checked status.\r\n[SILENT]\r\n");
+    let err = runner
+        .deliver_result(
+            &unowned_job,
+            "run-unowned",
+            &silent_crlf,
+            &inbox_deliver(),
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, CronError::InvalidJob(_)));
+    assert_eq!(ack_calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn runner_inbox_silent_gate_suppresses_markers_and_delivers_multiline_alert() {
+    let dir = tempdir().unwrap();
+    let cfg = inbox_config_in(dir.path(), "prof-a", InboxLimits::default());
+    let (runner, ack_calls) = counted_inbox_runner(&cfg);
+    let owner = tg_owner("chat-1", "user-1");
+    let job = CronJob::new("0 9 * * *", "check status").with_owner(owner.clone());
+    let deliver = inbox_deliver();
+
+    for (run_id, body) in [
+        ("run-crlf", "Checked status.\r\n  [SILENT]  \r\n"),
+        ("run-tab", "[SILENT]\tnothing new"),
+    ] {
+        let res = assistant_result(body);
+        runner
+            .deliver_result(&job, run_id, &res, &deliver, Some(&owner))
+            .await
+            .unwrap();
+    }
+    assert_eq!(ack_calls.load(Ordering::SeqCst), 0);
+
+    let alert = "[SILENT] marker note\nLatency alert: p99 > 2s";
+    let alert_res = assistant_result(alert);
+    runner
+        .deliver_result(&job, "run-alert", &alert_res, &deliver, Some(&owner))
+        .await
+        .unwrap();
+    assert_eq!(ack_calls.load(Ordering::SeqCst), 1);
+
+    let store = CronInboxStore::open(&cfg.db_path, cfg.limits).unwrap();
+    let scope = InboxOwnerScope::from_validated_owner("prof-a", &owner).unwrap();
+    let items = store.list_for_owner(&scope, 10).unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].output, alert);
 }
 
 #[test]
