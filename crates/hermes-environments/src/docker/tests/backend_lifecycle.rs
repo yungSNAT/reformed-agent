@@ -19,6 +19,26 @@ fn run_in_fixture(test: &str) -> bool {
     printf '%s\n' "$@"
 } >> "$HOME/docker-calls"
 case "$1" in
+    inspect)
+        if [ "$2" != "--format" ] || [ "$3" != "{{json .Mounts}}" ] || [ "$4" != "--" ]; then
+            exit 73
+        fi
+        case "$5" in
+            bad-home-container)
+                printf '[{"Type":"bind","Source":"%s","Destination":"/workspace","RW":true}]\n' "$HOME"
+                ;;
+            unreadable-mounts-container)
+                printf 'Error: No such object: unreadable-mounts-container\n' >&2
+                exit 1
+                ;;
+            good-project-container)
+                printf '[{"Type":"bind","Source":"%s/projects/app","Destination":"/workspace","RW":true}]\n' "$HOME"
+                ;;
+            *)
+                printf '[]\n'
+                ;;
+        esac
+        ;;
     container)
         if [ "$2" != "inspect" ] || [ "$3" != "--format" ] || [ "$4" != "{{.State.Running}}" ] || [ "$5" != "--" ]; then
             exit 77
@@ -78,7 +98,7 @@ case "$1" in
             printf 'No such container: stale-container\n' >&2
             exit 1
         fi
-        if [ "$1" != "fixture-container" ]; then exit 75; fi
+        if [ "$1" != "fixture-container" ] && [ "$1" != "bad-home-container" ] && [ "$1" != "good-project-container" ]; then exit 75; fi
         shift
         if [ "$1" = "sh" ] && [ "$2" = "-c" ] && [ "$3" = "fixture-command" ]; then
             printf 'café\n'
@@ -154,6 +174,75 @@ fn failed_docker_launch_removes_only_its_created_container() {
         .build()
         .unwrap()
         .block_on(verify_failed_start_cleanup());
+}
+
+#[test]
+fn reuse_skips_refused_or_unreadable_mounts_without_removing_container() {
+    if run_in_fixture(
+        "docker::backend_lifecycle::reuse_skips_refused_or_unreadable_mounts_without_removing_container",
+    ) {
+        return;
+    }
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(verify_reuse_mount_guard());
+}
+
+fn reuse_backend(cid: &str, volumes: Vec<String>) -> DockerBackend {
+    DockerBackend::new(
+        Some(cid.into()),
+        Some("fixture-image".into()),
+        false,
+        false,
+        None,
+        None,
+        None,
+        true,
+        None,
+        Vec::new(),
+        volumes,
+        5,
+        1024,
+    )
+}
+
+async fn verify_reuse_mount_guard() {
+    let home = std::env::var("HOME").unwrap();
+    std::fs::create_dir_all(Path::new(&home).join("projects/app")).unwrap();
+
+    let bad = reuse_backend("bad-home-container", Vec::new());
+    assert_eq!(
+        bad.execute_command("fixture-command", None, None, false, false)
+            .await
+            .unwrap()
+            .stdout
+            .trim(),
+        "café"
+    );
+    assert_eq!(bad.ensure_container().await.unwrap(), "fixture-container");
+
+    let unreadable = reuse_backend("unreadable-mounts-container", Vec::new());
+    assert_eq!(
+        unreadable.ensure_container().await.unwrap(),
+        "fixture-container"
+    );
+
+    let explicit = reuse_backend("bad-home-container", vec![format!("{home}:/workspace")]);
+    assert_eq!(
+        explicit.ensure_container().await.unwrap(),
+        "bad-home-container"
+    );
+
+    let good = reuse_backend("good-project-container", Vec::new());
+    assert_eq!(
+        good.ensure_container().await.unwrap(),
+        "good-project-container"
+    );
+
+    let calls = std::fs::read_to_string("docker-calls").unwrap();
+    assert!(!calls.split("call\n").any(|c| c.starts_with("rm\n")));
 }
 
 async fn verify_failed_start_cleanup() {
@@ -267,6 +356,7 @@ async fn verify_docker_backend() {
     assert_eq!(
         calls,
         concat!(
+            "call\ninspect\n--format\n{{json .Mounts}}\n--\nstale-container\n",
             "call\nexec\n-d\n-it\n-w\n/fixture work\n--\nstale-container\nsh\n-c\nfixture-command\n",
             "call\ncontainer\ninspect\n--format\n{{.State.Running}}\n--\nstale-container\n",
             "call\nrun\n-d\n--tty\n--\nfixture-image\ntail\n-f\n/dev/null\n",
