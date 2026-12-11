@@ -295,7 +295,7 @@ mod tests {
     fn make_junction(dir: &Path, link_rel: &str, target_rel: &str) {
         let made = std::process::Command::new("cmd")
             .current_dir(dir)
-            .args(["/C", "mklink", "/J", link_rel, target_rel])
+            .args(["/D", "/C", "mklink", "/J", link_rel, target_rel])
             .output()
             .unwrap();
         assert!(made.status.success());
