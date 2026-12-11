@@ -247,11 +247,7 @@ fn jaccard_similarity(left: &[String], right: &[String]) -> f64 {
     }
     let intersection = left.intersection(&right).count();
     let union = left.union(&right).count();
-    if union == 0 {
-        0.0
-    } else {
-        intersection as f64 / union as f64
-    }
+    intersection as f64 / union as f64
 }
 
 fn row_to_fact(row: &Row<'_>) -> rusqlite::Result<Value> {
@@ -424,16 +420,9 @@ impl HolographicMemoryPlugin {
         }
     }
 
-    fn ensure_fts_schema(conn: &Connection) -> Result<bool, String> {
-        match conn.execute_batch(FTS_SCHEMA) {
-            Ok(()) => {
-                if let Err(err) =
-                    conn.execute("INSERT INTO facts_fts(facts_fts) VALUES('rebuild')", [])
-                {
-                    tracing::debug!("Holographic memory FTS rebuild skipped: {}", err);
-                }
-                Ok(true)
-            }
+    fn classify_fts_init_result(res: rusqlite::Result<()>) -> Result<bool, String> {
+        match res {
+            Ok(()) => Ok(true),
             Err(err) if hermes_core::is_fts5_unavailable_message(&err.to_string()) => {
                 tracing::warn!(
                     "SQLite FTS5 unavailable for holographic memory; falling back to LIKE search: {}",
@@ -443,6 +432,20 @@ impl HolographicMemoryPlugin {
             }
             Err(err) => Err(err.to_string()),
         }
+    }
+
+    fn finish_fts_init(conn: &Connection, res: rusqlite::Result<()>) -> Result<bool, String> {
+        if !Self::classify_fts_init_result(res)? {
+            return Ok(false);
+        }
+        if let Err(err) = conn.execute("INSERT INTO facts_fts(facts_fts) VALUES('rebuild')", []) {
+            tracing::debug!("Holographic memory FTS rebuild skipped: {}", err);
+        }
+        Ok(true)
+    }
+
+    fn ensure_fts_schema(conn: &Connection) -> Result<bool, String> {
+        Self::finish_fts_init(conn, conn.execute_batch(FTS_SCHEMA))
     }
 
     fn search_facts(
@@ -553,16 +556,14 @@ impl HolographicMemoryPlugin {
             Ok(stmt) => stmt,
             Err(_) => return Vec::new(),
         };
-        let rows = match stmt.query_map(params_from_iter(values.iter()), |row| {
+        stmt.query_map(params_from_iter(values.iter()), |row| {
             let mut fact = row_to_fact(row)?;
             let raw_rank = row.get::<_, f64>(9).unwrap_or(0.0).abs();
             fact["fts_rank"] = json!(1.0 / (1.0 + raw_rank));
             Ok(fact)
-        }) {
-            Ok(rows) => rows,
-            Err(_) => return Vec::new(),
-        };
-        rows.flatten().collect()
+        })
+        .map(|rows| rows.flatten().collect())
+        .unwrap_or_default()
     }
 
     fn search_facts_like(
@@ -607,11 +608,11 @@ impl HolographicMemoryPlugin {
                 Ok(stmt) => stmt,
                 Err(_) => continue,
             };
-            let rows = match stmt.query_map(params_from_iter(values.iter()), row_to_fact) {
-                Ok(rows) => rows,
-                Err(_) => continue,
-            };
-            for mut row in rows.flatten() {
+            for mut row in stmt
+                .query_map(params_from_iter(values.iter()), row_to_fact)
+                .into_iter()
+                .flat_map(|rows| rows.flatten())
+            {
                 let fact_id = row["fact_id"].as_i64().unwrap_or_default();
                 if seen.insert(fact_id) {
                     row["fts_rank"] = json!(0.25);
@@ -1209,6 +1210,19 @@ mod tests {
 
         assert!(plugin.with_conn(|conn| conn.is_autocommit()).is_none());
         assert_eq!(plugin.fact_count(), 0);
+    }
+
+    #[test]
+    fn test_classify_fts_init_result_handles_missing_fts5_module() {
+        let conn = Connection::open_in_memory().unwrap();
+        let missing = rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(1),
+            Some("no such module: fts5".to_string()),
+        );
+        assert_eq!(
+            HolographicMemoryPlugin::finish_fts_init(&conn, Err(missing)),
+            Ok(false)
+        );
     }
 }
 

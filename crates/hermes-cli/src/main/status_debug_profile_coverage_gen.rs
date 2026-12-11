@@ -9,11 +9,12 @@ fn cli_for(dir: &Path) -> Cli {
 }
 
 fn config_err(r: Result<(), AgentError>) -> String {
-    match r {
-        Err(AgentError::Config(m)) => m,
-        Err(other) => panic!("expected config error, got {}", other),
-        Ok(()) => panic!("expected config error, got Ok"),
-    }
+    let err = r.expect_err("expected config error");
+    assert!(
+        matches!(err, AgentError::Config(_)),
+        "expected config error, got {err}"
+    );
+    err.to_string()
 }
 
 fn s(v: &str) -> Option<String> {
@@ -466,9 +467,8 @@ async fn profile_use_paths() {
         read_active_profile_name(&pdir(tmp.path())).as_deref(),
         Some("work")
     );
-    let Ok(disk) = load_user_config_file(&tmp.path().join("config.yaml")) else {
-        panic!("config.yaml should load");
-    };
+    let disk =
+        load_user_config_file(&tmp.path().join("config.yaml")).expect("config.yaml should load");
     assert_eq!(disk.personality.as_deref(), Some("pirate"));
     assert_eq!(disk.model.as_deref(), Some("anthropic:claude-x"));
     assert_eq!(disk.max_turns, 7);
