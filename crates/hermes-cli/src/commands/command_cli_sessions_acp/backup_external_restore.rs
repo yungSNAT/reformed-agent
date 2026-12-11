@@ -24,6 +24,7 @@ pub(super) use archive_paths::{
 };
 use confined_fs::{
     confined_fs_error_to_agent, ensure_confined_dir, write_confined_file, RestoredFileId,
+    RestoredFileMeta,
 };
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -414,6 +415,25 @@ fn record_skipped_external(
     }
 }
 
+fn record_restored_file(
+    outcome: confined_fs::WrittenFileOutcome,
+    is_external: bool,
+    restored_targets: &mut HashSet<RestoredFileId>,
+    report: &mut RestoreReport,
+) {
+    let already_counted = outcome
+        .previous_id
+        .as_ref()
+        .is_some_and(|prev| restored_targets.remove(prev));
+    let inserted = restored_targets.insert(outcome.current_id);
+    if !already_counted && inserted {
+        report.restored += 1;
+        if is_external {
+            report.restored_external += 1;
+        }
+    }
+}
+
 pub(super) fn restore_backup_archive_with_roots(
     archive: &mut tar::Archive<flate2::read::GzDecoder<std::fs::File>>,
     hermes_dir: &Path,
@@ -447,16 +467,14 @@ pub(super) fn restore_backup_archive_with_roots(
                 .map_err(confined_fs_error_to_agent)?;
             continue;
         }
-        let restrict_secret = backup_secret_like_file(&plan.target);
-        let file_id =
-            write_confined_file(&plan.root, &plan.confined_rel, &mut entry, restrict_secret)
-                .map_err(confined_fs_error_to_agent)?;
-        if restored_targets.insert(file_id) {
-            report.restored += 1;
-            if plan.is_external {
-                report.restored_external += 1;
-            }
-        }
+        let meta = RestoredFileMeta {
+            restrict_secret: backup_secret_like_file(&plan.target),
+            mode: entry.header().mode().ok(),
+            mtime: entry.header().mtime().ok().filter(|secs| *secs > 0),
+        };
+        let outcome = write_confined_file(&plan.root, &plan.confined_rel, &mut entry, meta)
+            .map_err(confined_fs_error_to_agent)?;
+        record_restored_file(outcome, plan.is_external, &mut restored_targets, &mut report);
     }
 
     Ok(report)
