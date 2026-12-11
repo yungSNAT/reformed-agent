@@ -75,6 +75,28 @@ fn s2_s3_host_cwd_prefix_and_strict_mount_entry_validation() {
 }
 
 #[test]
+fn drive_letter_bind_sources_require_rooted_separator() {
+    let _lock = hermes_config::managed_gateway::test_lock::lock();
+    let layout = GuardLayout::new();
+    let _env = layout.bind_env();
+    let empty = HashMap::new();
+
+    let rooted = serde_json::json!([
+        {"Type": "bind", "Source": "Q:/safe-dir", "Destination": "/workspace", "RW": true}
+    ])
+    .to_string();
+    assert_eq!(cwd_bind_refusal(Some(&rooted), &empty), None);
+
+    let drive_relative = serde_json::json!([
+        {"Type": "bind", "Source": "Q:relative", "Destination": "/workspace", "RW": true}
+    ])
+    .to_string();
+    assert!(cwd_bind_refusal(Some(&drive_relative), &empty)
+        .unwrap()
+        .contains("cannot be mapped"));
+}
+
+#[test]
 fn s4_s5_named_volumes_and_native_path_identity_never_grant_false_exemption() {
     let _lock = hermes_config::managed_gateway::test_lock::lock();
     let layout = GuardLayout::new();
