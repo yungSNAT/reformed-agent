@@ -189,10 +189,17 @@ impl Conn {
         use crate::rpc_authorize::RpcAuthError;
         use crate::rpc_scope::RpcScope;
 
-        self.auth_gate
-            .authorize(method, params)
-            .map(|_| ())
-            .map_err(|err| match err {
+        match self.auth_gate.authorize(method, params) {
+            Ok(_) => Ok(()),
+            Err(RpcAuthError::MissingSessionId(_))
+                if self.auth_gate.caller().allowed_sessions.is_none()
+                    && !self.canonical
+                    && method == "session.events.since"
+                    && matches!(params.get("session_id"), None | Some(Value::Null)) =>
+            {
+                Ok(())
+            }
+            Err(err) => Err(match err {
                 RpcAuthError::UnknownMethod(_) => unknown_method(method),
                 // Keep the host methods' existing refusal on the wire.
                 RpcAuthError::MissingScope {
@@ -240,7 +247,8 @@ impl Conn {
                     (code, "session_id must be a string".into())
                 }
                 other => (-32003, other.to_string()),
-            })
+            }),
+        }
     }
 }
 
@@ -2072,6 +2080,7 @@ mod tests {
             owner: 1,
             admission: None,
             receipt: String::new(),
+            turn_config: defaults::TurnModelConfig::default(),
         };
         assert!(turn
             .ask("hello".into(), Vec::new(), &session, &streamed)
