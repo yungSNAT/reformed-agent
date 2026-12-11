@@ -266,11 +266,8 @@ pub fn run(args: DivergenceArgs) -> Result<i32, String> {
 
     ensure_remote(&repo_root, &args.upstream_remote, &args.upstream_url)?;
     if !args.no_fetch {
-        fetch_remote_branch(
-            &repo_root,
-            &args.upstream_remote,
-            branch_from_remote_ref(&args.upstream_remote, &args.upstream_ref),
-        )?;
+        let branch = branch_from_remote_ref(&args.upstream_remote, &args.upstream_ref);
+        fetch_remote_branch(&repo_root, &args.upstream_remote, branch)?;
     }
 
     let local_paths = ls_tree_paths(&repo_root, "HEAD")?;
@@ -301,10 +298,8 @@ pub fn run(args: DivergenceArgs) -> Result<i32, String> {
         }
         rows.push(validate_item(item, &all_paths, now));
     }
-    let list_len = |row: &Py, key: &str| match row.get(key) {
-        Some(Py::List(items)) => items.len(),
-        _ => 0,
-    };
+    let list_len =
+        |row: &Py, key: &str| crate::report_io::py_list(row.get(key)).map_or(0, <[Py]>::len);
     let errors: usize = rows.iter().map(|r| list_len(r, "errors")).sum();
     let warnings: usize = rows.iter().map(|r| list_len(r, "warnings")).sum();
     let unowned = rows
@@ -335,10 +330,7 @@ pub fn run(args: DivergenceArgs) -> Result<i32, String> {
         ("items", Py::List(rows)),
     ]);
 
-    if let Some(parent) = out_json.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("could not create {}: {e}", parent.display()))?;
-    }
+    crate::report_io::ensure_parent(&out_json)?;
     std::fs::write(&out_json, py::dumps(&payload, Some(2), true) + "\n")
         .map_err(|e| format!("could not write {}: {e}", out_json.display()))?;
 
