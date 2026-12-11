@@ -2716,6 +2716,55 @@ mod cursor_import_tests {
             .lines
             .iter()
             .any(|l| l.contains("rules/nested.mdc") && l.contains("it is a folder")));
+
+        // Missing source folder, non-object/malformed/invalid-UTF-8/dir mcp.json, and file-as-rules/skills.
+        let missing = import_agent(&AgentImportRequest {
+            agent: SourceAgent::Cursor,
+            source: &tmp.path().join("no-such-cursor"),
+            home: &empty_home,
+            apply: false,
+        });
+        assert!(missing.failed);
+        for (name, content, expect) in [
+            ("arr", b"[1,2]".as_slice(), "not a JSON object"),
+            ("badjson", b"{".as_slice(), "could not parse"),
+            ("badutf8", &[0xff, 0xfe], "could not read"),
+        ] {
+            let d = tmp.path().join(format!("c-{name}"));
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("mcp.json"), content).unwrap();
+            let r = import_agent(&AgentImportRequest {
+                agent: SourceAgent::Cursor,
+                source: &d,
+                home: &empty_home,
+                apply: false,
+            });
+            assert!(
+                r.failed && r.lines.iter().any(|l| l.contains(expect)),
+                "{:?}",
+                r.lines
+            );
+        }
+        let dir_mcp = tmp.path().join("c-dir-mcp");
+        std::fs::create_dir_all(dir_mcp.join("mcp.json")).unwrap();
+        std::fs::write(dir_mcp.join("rules"), "not a dir").unwrap();
+        std::fs::write(dir_mcp.join("skills"), "not a dir").unwrap();
+        let r_dir = import_agent(&AgentImportRequest {
+            agent: SourceAgent::Cursor,
+            source: &dir_mcp,
+            home: &empty_home,
+            apply: false,
+        });
+        assert!(r_dir.failed);
+        assert!(r_dir.lines.iter().any(|l| l.contains("not a regular file")));
+        assert!(
+            r_dir
+                .lines
+                .iter()
+                .filter(|l| l.contains("not a folder"))
+                .count()
+                >= 2
+        );
     }
 
     #[cfg(unix)]
