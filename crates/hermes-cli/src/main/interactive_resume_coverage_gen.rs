@@ -492,13 +492,26 @@ fn extract_objective_from_system_messages() {
 #[cfg(unix)]
 #[test]
 fn reap_interactive_orphan_falls_back_to_sigkill_and_lock_drop_ignores_missing_file() {
+    use std::os::unix::process::ExitStatusExt;
+
+    let ready_dir = tempfile::tempdir().unwrap();
+    let ready_file = ready_dir.path().join("ready");
     let mut child = std::process::Command::new("/bin/sh")
-        .args(["-c", "trap '' TERM; sleep 10"])
+        .args(["-c", "trap '' TERM; : > \"$1\"; exec sleep 10", "sh"])
+        .arg(&ready_file)
         .spawn()
         .expect("spawn sigterm-ignoring shell");
-    std::thread::sleep(std::time::Duration::from_millis(80));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while !ready_file.exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(
+        ready_file.exists(),
+        "child did not install TERM trap in time"
+    );
     let _ = reap_interactive_orphan(child.id());
-    let _ = child.wait();
+    let status = child.wait().expect("wait for reaped child");
+    assert_eq!(status.signal(), Some(9), "expected SIGKILL, got {status:?}");
 
     let dir = tempfile::tempdir().unwrap();
     let cli = <Cli as clap::Parser>::try_parse_from([

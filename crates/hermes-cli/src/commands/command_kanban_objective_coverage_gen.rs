@@ -71,14 +71,17 @@ impl Drop for RestoreEnvironment {
 
 #[test]
 fn restore_environment_restores_existing_value() {
+    if run_isolated("restore_environment_restores_existing_value") {
+        return;
+    }
     const KEY: &str = "HERMES_TEST_RESTORE_ENV_COV";
+    let _outer = RestoreEnvironment::capture(&[KEY]);
     std::env::set_var(KEY, "orig");
     {
         let _guard = RestoreEnvironment::capture(&[KEY]);
         std::env::remove_var(KEY);
     }
     assert_eq!(std::env::var(KEY).ok().as_deref(), Some("orig"));
-    std::env::remove_var(KEY);
 }
 
 #[test]

@@ -18,15 +18,22 @@ fn spec_for(id: &str, path: &std::path::Path) -> TradingProjectSpec {
 #[test]
 fn expand_home_handles_tilde_and_plain_paths() {
     assert_eq!(expand_home("/abs/path"), "/abs/path");
+    let _lock = hermes_config::managed_gateway::test_lock::lock();
+    let prev_home = std::env::var_os("HOME");
+    let fake_home = tempfile::tempdir().expect("tempdir");
+    std::env::set_var("HOME", fake_home.path());
     let expanded = expand_home("~/some/dir");
+    match prev_home {
+        Some(v) => std::env::set_var("HOME", v),
+        None => std::env::remove_var("HOME"),
+    }
     #[cfg(unix)]
     {
-        let home = std::env::var_os("HOME").expect("HOME env var");
-        let expected = std::path::PathBuf::from(home).join("some/dir");
+        let expected = fake_home.path().join("some/dir");
         assert_eq!(expanded, expected.to_string_lossy().to_string());
     }
     #[cfg(not(unix))]
-    let _ = expanded;
+    assert!(expanded.ends_with("some/dir"), "{expanded}");
 }
 
 #[test]

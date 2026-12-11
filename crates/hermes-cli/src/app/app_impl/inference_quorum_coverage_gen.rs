@@ -507,11 +507,17 @@ async fn quorum_contract_skips_blank_file_and_persist_maps_write_error() {
 
     // Read-only quorum dir makes std::fs::write fail in persist_quorum_artifact (lines 673-678).
     std::fs::set_permissions(&quorum_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let probe = quorum_dir.join(".write-probe");
+    let write_blocked = std::fs::write(&probe, b"").is_err();
+    let _ = std::fs::remove_file(&probe);
     let policy = test_policy(&["openai:gpt-4o"], 1);
-    let write_err = app.persist_quorum_artifact(&policy, &[]).unwrap_err();
+    let write_res = app.persist_quorum_artifact(&policy, &[]);
     std::fs::set_permissions(&quorum_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-    assert!(
-        matches!(&write_err, AgentError::Io(msg) if msg.contains("Failed to write quorum artifact")),
-        "{write_err:?}"
-    );
+    if write_blocked {
+        let write_err = write_res.unwrap_err();
+        assert!(
+            matches!(&write_err, AgentError::Io(msg) if msg.contains("Failed to write quorum artifact")),
+            "{write_err:?}"
+        );
+    }
 }
