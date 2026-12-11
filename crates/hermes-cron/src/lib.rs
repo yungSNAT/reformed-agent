@@ -11,6 +11,7 @@ pub mod blueprints;
 pub mod chronos;
 pub mod cli_support;
 pub mod completion;
+pub mod inbox;
 pub mod job;
 pub mod owner;
 pub mod persistence;
