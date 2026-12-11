@@ -401,11 +401,14 @@ fn export_rows(
         .rev()
         .collect();
 
-    if let Some(parent) = output_path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| {
-            ToolError::ExecutionFailed(format!("create export dir {}: {e}", parent.display()))
-        })?;
-    }
+    output_path
+        .parent()
+        .map(|parent| {
+            std::fs::create_dir_all(parent).map_err(|e| {
+                ToolError::ExecutionFailed(format!("create export dir {}: {e}", parent.display()))
+            })
+        })
+        .transpose()?;
     let payload = json!({
         "generated_at": hermes_core::time::now_rfc3339(),
         "stream": stream.as_str(),

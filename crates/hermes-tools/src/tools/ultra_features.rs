@@ -838,11 +838,10 @@ fn find_named_skill(root: &Path, name: &str) -> Option<PathBuf> {
         for entry in fs::read_dir(dir).ok()?.flatten() {
             let path = entry.path();
             if path.is_dir() {
-                if path.file_name().and_then(|s| s.to_str()) == Some(name) {
-                    let skill = path.join("SKILL.md");
-                    if skill.is_file() {
-                        return Some(skill);
-                    }
+                let is_match = path.file_name().and_then(|s| s.to_str()) == Some(name)
+                    && path.join("SKILL.md").is_file();
+                if is_match {
+                    return Some(path.join("SKILL.md"));
                 }
                 stack.push(path);
             }
@@ -1936,11 +1935,10 @@ async fn subagent_workspace(params: Value, state: &UltraFeatureState) -> Result<
                     path.display()
                 )));
             }
-            if let Some(parent) = path.parent() {
-                tokio::fs::create_dir_all(parent)
-                    .await
-                    .map_err(io_err("create subagent artifact dir"))?;
-            }
+            let parent = path.parent().expect("subagent artifact path has parent");
+            tokio::fs::create_dir_all(parent)
+                .await
+                .map_err(io_err("create subagent artifact dir"))?;
             tokio::fs::write(&path, content)
                 .await
                 .map_err(io_err("write subagent artifact"))?;

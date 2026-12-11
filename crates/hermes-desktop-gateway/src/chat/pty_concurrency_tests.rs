@@ -242,4 +242,71 @@ fn manager_edge_paths_pending_budget_closed_empty_write_and_disconnect_during_sp
     assert!(matches!(err, PtyError::StaleAttachment { .. }));
     assert!(spawned_backend.terminated.load(Ordering::Acquire));
     assert_eq!(mgr2.entry_count(), 0);
+
+    // Calling end_op on an untracked connection is a no-op.
+    let mut disc = super::pty_buffer::DisconnectedConns::default();
+    disc.end_op(999);
+
+    // Disconnecting a connection mid-reattach trips ensure_not_revoked with StaleAttachment.
+    struct DisconnectOnResize {
+        mgr: Arc<PtyManager>,
+        conn_id: u64,
+        join: Mutex<Option<std::thread::JoinHandle<()>>>,
+    }
+    impl PtyBackendHandle for DisconnectOnResize {
+        fn wait_writable(&self, _timeout_ms: u32) -> Result<bool, PtyError> {
+            Ok(true)
+        }
+        fn try_write_nonblock(&self, data: &[u8]) -> Result<usize, PtyError> {
+            Ok(data.len())
+        }
+        fn resize(&self, _cols: u16, _rows: u16) -> Result<(), PtyError> {
+            let mgr = Arc::clone(&self.mgr);
+            let conn_id = self.conn_id;
+            let handle = std::thread::spawn(move || mgr.detach_conn(conn_id));
+            // Wait until detach_conn records the disconnect (which happens before locking session.meta).
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while !self.mgr.is_disconnected_for_test(conn_id)
+                && std::time::Instant::now() < deadline
+            {
+                std::thread::yield_now();
+            }
+            *self.join.lock().unwrap() = Some(handle);
+            Ok(())
+        }
+        fn terminate(&self) {}
+    }
+    let mgr3 = Arc::new(PtyManager::new(1024, 64));
+    let o5 = owner("s-reattach-revoke");
+    let revoking = Arc::new(DisconnectOnResize {
+        mgr: Arc::clone(&mgr3),
+        conn_id: 88,
+        join: Mutex::new(None),
+    });
+    mgr3.insert_for_test(
+        "pty_rev".into(),
+        o5.clone(),
+        87,
+        80,
+        24,
+        Arc::clone(&revoking) as Arc<dyn PtyBackendHandle>,
+    );
+    let err = mgr3
+        .open_or_attach_with_spawner(o5, 90, 30, 88, |_| unreachable!("reattach path"))
+        .unwrap_err();
+    revoking
+        .join
+        .lock()
+        .unwrap()
+        .take()
+        .expect("resize thread spawned")
+        .join()
+        .expect("detach_conn thread exited cleanly");
+    assert!(matches!(
+        err,
+        PtyError::StaleAttachment {
+            expected: 1,
+            actual: 1
+        }
+    ));
 }

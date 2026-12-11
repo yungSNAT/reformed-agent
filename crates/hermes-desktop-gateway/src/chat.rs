@@ -45,6 +45,7 @@ mod admissions_restart_tests;
 #[cfg(test)]
 mod admissions_tests;
 mod canonical;
+mod defaults;
 mod history;
 mod host;
 mod images;
@@ -199,18 +200,73 @@ impl Conn {
         use crate::rpc_authorize::RpcAuthError;
         use crate::rpc_scope::RpcScope;
 
-        self.auth_gate
-            .authorize(method, params)
-            .map(|_| ())
-            .map_err(|err| match err {
+        match self.auth_gate.authorize(method, params) {
+            Ok(_) => Ok(()),
+            Err(RpcAuthError::MissingSessionId(_) | RpcAuthError::InvalidSessionId { .. })
+                if self.auth_gate.caller().allowed_sessions.is_none()
+                    && !self.canonical
+                    && method == "session.events.since"
+                    && matches!(
+                        params.get("session_id"),
+                        None | Some(Value::Null) | Some(Value::String(_))
+                    )
+                    && params
+                        .get("session_id")
+                        .and_then(Value::as_str)
+                        .is_none_or(str::is_empty) =>
+            {
+                Ok(())
+            }
+            Err(err) => Err(match err {
                 RpcAuthError::UnknownMethod(_) => unknown_method(method),
                 // Keep the host methods' existing refusal on the wire.
                 RpcAuthError::MissingScope {
                     required: RpcScope::HostExec,
                     ..
                 } => (host::NOT_AVAILABLE, host::NOT_AVAILABLE_TEXT.into()),
+                RpcAuthError::MissingSessionId(_) | RpcAuthError::InvalidSessionId { .. }
+                    if self.auth_gate.caller().allowed_sessions.is_none()
+                        && !self.canonical
+                        && matches!(method, "session.resume" | "session.title")
+                        && matches!(
+                            params.get("session_id"),
+                            None | Some(Value::Null) | Some(Value::String(_))
+                        )
+                        && params
+                            .get("session_id")
+                            .and_then(Value::as_str)
+                            .is_none_or(str::is_empty) =>
+                {
+                    (4006, "session_id required".into())
+                }
+                RpcAuthError::MissingSessionId(_) | RpcAuthError::InvalidSessionId { .. }
+                    if self.auth_gate.caller().allowed_sessions.is_none()
+                        && !self.canonical
+                        && method == "session.status"
+                        && matches!(
+                            params.get("session_id"),
+                            None | Some(Value::Null) | Some(Value::String(_))
+                        )
+                        && params
+                            .get("session_id")
+                            .and_then(Value::as_str)
+                            .is_none_or(str::is_empty) =>
+                {
+                    (SESSION_NOT_FOUND, "session not found".into())
+                }
+                RpcAuthError::MissingSessionId(_) | RpcAuthError::InvalidSessionId { .. }
+                    if self.auth_gate.caller().allowed_sessions.is_none() =>
+                {
+                    let code = if self.canonical && method != "session.interrupt" {
+                        4001
+                    } else {
+                        INVALID_PARAMS
+                    };
+                    (code, "session_id must be a string".into())
+                }
                 other => (-32003, other.to_string()),
-            })
+            }),
+        }
     }
 }
 
@@ -256,6 +312,7 @@ pub(crate) fn ready(result: Result<Value, RpcError>) -> Reply {
 /// Every area's methods; a new area adds its table here.
 const AREAS: &[&[(&str, Handler)]] = &[
     METHODS,
+    defaults::METHODS,
     history::METHODS,
     images::METHODS,
     interrupt::METHODS,
@@ -573,11 +630,23 @@ impl Chat {
                         images: row.images.unwrap_or_default(),
                         admission: admission.map(Box::new),
                         receipt: row.admission_id,
+                        turn_config: Box::new(defaults::TurnModelConfig {
+                            model: row.model,
+                            reasoning_effort: row.reasoning_effort,
+                            settings_revision: row.settings_revision,
+                        }),
                     });
                 }
             }
-            let session = self.new_session();
-            session.set_model(model);
+            let session = self.new_session_for(&id);
+            // Only backfill a legacy queued model when no persisted desktop_session_defaults row
+            // exists yet (settings_revision == 0); an explicit model=NULL override stays cleared.
+            if session.defaults().settings_revision == 0
+                && session.model().is_none()
+                && model.is_some()
+            {
+                session.set_model(model);
+            }
             let waiting = session.recover(admitted, generation, unknown, queue);
             self.lock_sessions()
                 .insert(id.clone(), Arc::clone(&session));
@@ -589,6 +658,21 @@ impl Chat {
 
     fn new_session(&self) -> Arc<LiveSession> {
         LiveSession::new(Arc::clone(&self.budget))
+    }
+
+    /// Creates a [`LiveSession`] for `id` and hydrates any persisted session defaults from SQLite.
+    pub(super) fn new_session_for(&self, id: &str) -> Arc<LiveSession> {
+        let session = self.new_session();
+        if let Some(store) = self.admissions.get() {
+            match store.load_session_defaults(id) {
+                Ok(Some(defaults)) => session.set_defaults(defaults),
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::warn!("could not restore session defaults for {id}: {error}");
+                }
+            }
+        }
+        session
     }
 
     /// Stops streaming to connection `id`, which has closed.
@@ -901,14 +985,13 @@ impl Chat {
             images,
             admission: admission.map(Box::new),
             receipt,
+            turn_config: Box::default(),
         };
         let slot = || Arc::clone(&self.turns).try_acquire_owned().ok();
-        // Written under the session's lock, which `config.set model` takes to record its
-        // choice: the model read here is the one the session has when the prompt is recorded.
+        // Written under the session's lock, which `session.defaults.update` and `config.set model`
+        // take: `prompt.turn_config` holds the immutable snapshot captured at admission time.
         let record = |prompt: &Queued, sequence, generation| match self.admissions.get() {
-            Some(store) => {
-                store.insert(id, prompt, sequence, generation, session.model().as_deref())
-            }
+            Some(store) => store.insert(id, prompt, sequence, generation, &prompt.turn_config),
             None => Ok(()),
         };
         let (refused, prompt) = match blocking(|| session.admit(slot, prompt, record)) {
@@ -979,10 +1062,14 @@ impl Chat {
                             break None;
                         }
                         // The prompt was accepted, so it waits for a slot rather than failing.
-                        Next::Wait => match Arc::clone(&chat.turns).acquire_owned().await {
-                            Ok(permit) => slot = Some(permit),
-                            Err(_) => break None,
-                        },
+                        Next::Wait => {
+                            slot = Some(
+                                Arc::clone(&chat.turns)
+                                    .acquire_owned()
+                                    .await
+                                    .expect("turns semaphore is never closed"),
+                            )
+                        }
                     }
                 };
                 let Some((prompt, slot)) = next.take() else {
@@ -1023,6 +1110,7 @@ impl Chat {
             owner: prompt.owner,
             admission: prompt.admission.as_deref().cloned(),
             receipt: prompt.receipt.clone(),
+            turn_config: (*prompt.turn_config).clone(),
         }
     }
 
@@ -1213,12 +1301,12 @@ fn keep_words(rows: &mut [Message]) {
         .rev()
         .filter(|row| row.role == MessageRole::User)
     {
-        let parts = row
+        if let Some(parts) = row
             .content
             .as_deref()
             .and_then(|content| content.trim().strip_prefix(PARTS_PREFIX))
-            .and_then(|json| serde_json::from_str::<Vec<Value>>(json).ok());
-        if let Some(parts) = parts {
+            .and_then(|json| serde_json::from_str::<Vec<Value>>(json).ok())
+        {
             let text: Vec<&str> = parts
                 .iter()
                 .filter(|part| part["type"] == "text")
@@ -1296,6 +1384,8 @@ struct Turn {
     admission: Option<Admission>,
     /// Its admission's row in the store.
     receipt: String,
+    /// Immutable model and reasoning-effort snapshot captured when this turn was admitted.
+    turn_config: defaults::TurnModelConfig,
 }
 
 impl Turn {
@@ -1398,9 +1488,11 @@ impl Turn {
         session: &Arc<LiveSession>,
         streamed: &Arc<Mutex<Streamed>>,
     ) -> Result<(String, Option<String>), String> {
-        // The session's own choice (`config.set model`), else the gateway's.
-        let model = session
-            .model()
+        // Use the immutable model snapshot captured at prompt admission, else the gateway's.
+        let model = self
+            .turn_config
+            .model
+            .clone()
             .or_else(|| self.chat.model().map(str::to_string))
             .ok_or("no model is configured: run `hermes model`")?;
         let sent_images = !images.is_empty();
@@ -1469,10 +1561,9 @@ impl Turn {
             }
         };
         if sent_images {
-            keep_words(&mut result.messages);
-            for replaced in &mut result.compressed_transcripts {
-                keep_words(replaced);
-            }
+            std::iter::once(&mut result.messages)
+                .chain(&mut result.compressed_transcripts)
+                .for_each(|rows| keep_words(rows));
         }
         let stopped = result.interrupted;
         if stopped {
@@ -1533,7 +1624,11 @@ impl Turn {
         let chat = &self.chat;
         // The gateway's configuration, with a key changed since start-up.
         let config = chat.turn_config(model)?;
-        let mut agent_config = hermes_app_runtime::build_agent_config(&config, model);
+        let mut agent_config = hermes_app_runtime::build_agent_config_with_reasoning(
+            &config,
+            model,
+            self.turn_config.reasoning_effort.as_deref(),
+        );
         agent_config.session_id = Some(self.id.clone());
         agent_config.background_review_enabled = false;
         let home = chat.home.clone();
@@ -1906,5 +2001,170 @@ mod tests {
         assert!(!valid_session_id("../state"));
         assert!(!valid_session_id("a b"));
         assert!(!valid_session_id(&"a".repeat(MAX_SESSION_ID + 1)));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn attach_events_since_and_partial_error_edge_cases() {
+        let home = tempfile::tempdir().unwrap();
+        let chat = chat_in(home.path());
+        let (outbox, _events) = tokio::sync::mpsc::unbounded_channel();
+        let conn = Conn::new(1, outbox, false);
+        let id = chat.create(&conn)["session_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // events_since with absent, null, empty, and non-string session_id across caller modes.
+        for payload in [
+            json!({}),
+            json!({"session_id": null}),
+            json!({"session_id": ""}),
+        ] {
+            let empty = chat
+                .call(&conn, "session.events.since", payload)
+                .await
+                .unwrap();
+            assert_eq!(empty["events"], json!([]));
+        }
+        let bad = chat
+            .call(&conn, "session.events.since", json!({"session_id": 123}))
+            .await
+            .unwrap_err();
+        assert_eq!(bad.0, INVALID_PARAMS);
+        let (canon_tx, _) = tokio::sync::mpsc::unbounded_channel();
+        let canon_conn = Conn::new(2, canon_tx, true);
+        assert!(chat
+            .call(&canon_conn, "session.events.since", json!({}))
+            .await
+            .is_err());
+        let (rest_tx, _) = tokio::sync::mpsc::unbounded_channel();
+        let mut restricted_caller =
+            crate::rpc_authorize::RpcCallerPolicy::for_gateway_connection(true, 0);
+        restricted_caller.allowed_sessions = Some(std::collections::BTreeSet::from([id.clone()]));
+        let restricted_conn = Conn::with_gate(
+            3,
+            rest_tx,
+            false,
+            crate::rpc_authorize::RpcAuthGate::new(
+                restricted_caller,
+                Arc::default(),
+                Arc::new(|| 0),
+            ),
+        );
+        assert!(chat
+            .call(&restricted_conn, "session.events.since", json!({}))
+            .await
+            .is_err());
+        let (noscope_tx, _) = tokio::sync::mpsc::unbounded_channel();
+        let mut noscope_caller =
+            crate::rpc_authorize::RpcCallerPolicy::for_gateway_connection(true, 0);
+        noscope_caller.scopes.clear();
+        let noscope_conn = Conn::with_gate(
+            4,
+            noscope_tx,
+            false,
+            crate::rpc_authorize::RpcAuthGate::new(noscope_caller, Arc::default(), Arc::new(|| 0)),
+        );
+        assert!(chat
+            .call(&noscope_conn, "session.events.since", json!({}))
+            .await
+            .is_err());
+
+        // file.attach on multi-threaded runtime with explicit name.
+        let attached = chat
+            .call(
+                &conn,
+                "file.attach",
+                json!({
+                    "session_id": id,
+                    "name": "note.txt",
+                    "data_url": "data:text/plain;base64,SGVsbG8="
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(attached["attached"], true);
+        if let Some(path) = attached["path"].as_str() {
+            let _ = std::fs::remove_file(path);
+        }
+
+        // image.attach_bytes on multi-threaded runtime: too large, full session bytes, write failure.
+        let huge = "A".repeat((MAX_IMAGE_BYTES / 3 + 1) * 4);
+        let err = chat
+            .call(
+                &conn,
+                "image.attach_bytes",
+                json!({"session_id": id, "content_base64": huge}),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.0, IMAGE_TOO_LARGE);
+
+        let session = chat.lock_sessions().get(&id).cloned().unwrap();
+        let filler = StagedImage {
+            path: home.path().join("filler.png"),
+            mime: "image/png",
+            bytes: MAX_STAGED_BYTES,
+        };
+        assert!(session.stage_image(filler).is_ok());
+        let err = chat
+            .call(
+                &conn,
+                "image.attach_bytes",
+                json!({"session_id": id, "content_base64": "iVBORw0KGgoB"}),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.0, IMAGE_TOO_LARGE);
+
+        let write_home = tempfile::tempdir().unwrap();
+        let write_chat = chat_in(write_home.path());
+        let wid = write_chat.create(&conn)["session_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        std::fs::write(write_home.path().join("images"), "not-a-dir").unwrap();
+        let err = write_chat
+            .call(
+                &conn,
+                "image.attach_bytes",
+                json!({"session_id": wid, "content_base64": "iVBORw0KGgoB"}),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.0, IMAGE_WRITE_FAILED);
+
+        // Partial streamed text is persisted on a failed turn.
+        let streamed = Arc::new(Mutex::new(Streamed {
+            text: "partial".into(),
+            units: 7,
+        }));
+        let turn = Turn {
+            chat: Arc::clone(&chat),
+            id: id.clone(),
+            turn_id: "t1".into(),
+            slot: None,
+            owner: 1,
+            admission: None,
+            receipt: String::new(),
+            turn_config: defaults::TurnModelConfig::default(),
+        };
+        assert!(turn
+            .ask("hello".into(), Vec::new(), &session, &streamed)
+            .await
+            .is_err());
+        let saved = chat.history(&id).unwrap().unwrap();
+        assert!(
+            saved
+                .iter()
+                .any(|m| m["role"] == "user" && m["content"] == "hello"),
+            "user message not persisted: {saved:?}"
+        );
+        assert!(
+            saved
+                .iter()
+                .any(|m| m["role"] == "assistant" && m["content"] == "partial"),
+            "partial assistant message not persisted: {saved:?}"
+        );
     }
 }

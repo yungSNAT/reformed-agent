@@ -229,6 +229,7 @@ mod tests {
 
     #[test]
     fn records_and_reads_passive_verification_status() {
+        let _global = hermes_config::managed_gateway::test_lock::lock();
         let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().join("home");
@@ -270,6 +271,7 @@ mod tests {
 
     #[test]
     fn reports_not_applicable_outside_workspace() {
+        let _global = hermes_config::managed_gateway::test_lock::lock();
         let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
         let tmp = tempdir_outside_workspaces();
         let home = tmp.path().join("home");
@@ -285,6 +287,7 @@ mod tests {
 
     #[test]
     fn covers_truncation_filters_failure_and_unknown_status() {
+        let _global = hermes_config::managed_gateway::test_lock::lock();
         let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().join("home");
@@ -302,7 +305,7 @@ mod tests {
         let _inner = EnvGuard::set("HERMES_HOME", home.to_str().unwrap());
 
         // Multi-byte truncation in output_preview (forces char-boundary walk).
-        let long_utf8 = "é".repeat(MAX_OUTPUT_PREVIEW_BYTES);
+        let long_utf8 = format!("a{}", "é".repeat(MAX_OUTPUT_PREVIEW_BYTES));
         let ev =
             record_terminal_result("echo hi", Some(&repo_a), Some("s1"), 1, &long_utf8).unwrap();
         assert!(ev.output_preview.ends_with("...(truncated)"));

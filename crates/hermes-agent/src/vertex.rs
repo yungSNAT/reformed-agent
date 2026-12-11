@@ -415,3 +415,21 @@ impl LlmProvider for VertexProvider {
         .boxed()
     }
 }
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::*;
+
+    #[test]
+    fn has_credentials_accepts_service_account_file_without_project_override() {
+        let path =
+            std::env::temp_dir().join(format!("hermes-vertex-sa-{}.json", uuid::Uuid::new_v4()));
+        std::fs::write(&path, "{}").unwrap();
+        let path_str = path.to_string_lossy().into_owned();
+        let auth = VertexAuth::with_env(Arc::new(move |key| {
+            (key == "VERTEX_CREDENTIALS_PATH").then(|| path_str.clone())
+        }));
+        assert!(auth.has_credentials());
+        let _ = std::fs::remove_file(&path);
+    }
+}

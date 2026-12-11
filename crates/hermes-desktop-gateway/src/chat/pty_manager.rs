@@ -126,6 +126,11 @@ impl PtyManager {
     }
 
     #[cfg(test)]
+    pub(super) fn is_disconnected_for_test(&self, conn_id: u64) -> bool {
+        self.is_disconnected(conn_id)
+    }
+
+    #[cfg(test)]
     pub(super) fn entry_count(&self) -> usize {
         lock_unpoison(&self.registry).entries.len()
     }

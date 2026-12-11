@@ -707,4 +707,13 @@ mod tests {
         let json = serde_json::to_string(&deny).unwrap();
         assert!(json.contains("deny"));
     }
+
+    #[test]
+    fn whatsapp_non_numeric_variants_and_blank_chat_match() {
+        let variants = DmManager::user_variants_for_platform("whatsapp", "alice@s.whatsapp.net");
+        assert!(variants.contains("alice"));
+
+        let set: HashSet<String> = ["*".to_string()].into_iter().collect();
+        assert!(!DmManager::chat_matches_any("   ", &set));
+    }
 }

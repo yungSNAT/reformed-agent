@@ -236,6 +236,18 @@ fn cli_runtime_overrides_and_cron_bridge_cover_remaining_branches() {
     )
     .is_none());
     let _ = bridge_tool_registry_for_cron(&cfg, &tools, hermes_tools::ToolOverrides::new());
+    let browser =
+        hermes_tools::SharedBrowser::lazy(hermes_tools::isolated_browser_backend_from_env);
+    let dummy_handler = hermes_tools::browser_overrides(&browser)
+        .into_values()
+        .next()
+        .expect("browser override handler");
+    let mut preset_overrides = hermes_tools::ToolOverrides::new();
+    preset_overrides.insert(
+        hermes_tools::mcp_gateway::MCP_GATEWAY_TOOL.to_string(),
+        dummy_handler,
+    );
+    let _ = bridge_tool_registry_for_cron(&cfg, &tools, preset_overrides);
 
     // Weak ToolRegistry dropped before cron run falls back to schemas_for_run.
     let provider = build_provider(&cfg, "openai:gpt-5.5");

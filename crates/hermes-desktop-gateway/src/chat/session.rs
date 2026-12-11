@@ -20,6 +20,7 @@ use tokio::sync::{Notify, OwnedSemaphorePermit};
 use tokio::time::Instant;
 
 use super::canonical::Admission;
+use super::defaults::{SessionDefaults, TurnModelConfig};
 use super::{Outbox, Outgoing};
 use crate::attach::StagedImage;
 
@@ -76,10 +77,8 @@ impl Budget {
         };
         idle.sort_by_key(|(touched, _)| *touched);
         for (_, session) in idle {
-            if let Ok(mut hub) = session.hub.try_lock() {
-                if !hub.busy {
-                    hub.clear_log(self);
-                }
+            if let Some(mut hub) = session.hub.try_lock().ok().filter(|h| !h.busy) {
+                hub.clear_log(self);
             }
             if reserve(&self.log, size, PROCESS_LOG_BYTES) {
                 return true;
@@ -111,6 +110,8 @@ pub(super) struct Queued {
     pub(super) admission: Option<Box<Admission>>,
     /// Its admission's row in the store (the canonical admission's id, else its own).
     pub(super) receipt: String,
+    /// Immutable model and reasoning-effort snapshot captured at prompt admission.
+    pub(super) turn_config: Box<TurnModelConfig>,
 }
 
 impl Queued {
@@ -205,9 +206,9 @@ pub(crate) struct LiveSession {
     budget: Arc<Budget>,
     /// Images staged by `image.attach_bytes` for the next prompt.
     images: Mutex<Vec<StagedImage>>,
-    /// The model `config.set model` chose for this session's turns (`provider:model` when it
-    /// named a provider); the gateway's model when unset.
-    model: Mutex<Option<String>>,
+    /// Durable defaults (`model`, `reasoning_effort`, `settings_revision`) applied to future
+    /// prompt admissions (`applies_from: "next_admission"`).
+    defaults: Mutex<SessionDefaults>,
     /// The scope its turns' command approvals are bound to (`hermes_tools::gateway_approval`),
     /// retired when it drops.
     approvals: SessionGeneration,
@@ -222,7 +223,7 @@ impl LiveSession {
             hub: Mutex::default(),
             budget: Arc::clone(&budget),
             images: Mutex::default(),
-            model: Mutex::default(),
+            defaults: Mutex::default(),
             approvals: SessionGeneration::default(),
             approval_key: format!("desktop:{}", uuid::Uuid::new_v4().simple()),
         });
@@ -240,28 +241,75 @@ impl LiveSession {
         self.hub.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Current session defaults snapshot.
+    pub(super) fn defaults(&self) -> SessionDefaults {
+        self.defaults
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Replaces the in-memory session defaults (used on restore/recovery).
+    pub(super) fn set_defaults(&self, defaults: SessionDefaults) {
+        *self.defaults.lock().unwrap_or_else(|e| e.into_inner()) = defaults;
+    }
+
+    /// Captures an immutable [`TurnModelConfig`] from the current session defaults.
+    pub(super) fn turn_model_config(&self) -> TurnModelConfig {
+        self.defaults().snapshot()
+    }
+
+    /// Atomically updates session defaults under the session hub lock so no prompt admission
+    /// can interleave between validation, SQLite commit and in-memory update.
+    pub(super) fn update_defaults<T, E>(
+        &self,
+        commit: impl FnOnce(&SessionDefaults) -> Result<(SessionDefaults, T), E>,
+    ) -> Result<(SessionDefaults, T), E> {
+        let _hub = self.hub();
+        let current = self.defaults();
+        let (committed, extra) = commit(&current)?;
+        self.set_defaults(committed.clone());
+        Ok((committed, extra))
+    }
+
     /// The model chosen for this session's turns, if one was.
     pub(super) fn model(&self) -> Option<String> {
-        // A whole value is swapped in, so a poisoned lock is still whole.
-        self.model.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.defaults().model
     }
 
     /// Chooses the model for this session's next turns.
     pub(super) fn set_model(&self, model: Option<String>) {
-        *self.model.lock().unwrap_or_else(|e| e.into_inner()) = model;
+        self.defaults
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .model = model;
     }
 
     /// Chooses `model` once `record` has stored it for the prompts waiting, under the lock
     /// [`Self::admit`] records a prompt under, so a prompt is recorded on the model its
-    /// session has then. Lock order: the hub, then the model. A choice `record` refuses is not made.
+    /// session has then. Lock order: the hub, then defaults. A choice `record` refuses is not made.
     pub(super) fn choose_model(
         &self,
         model: String,
-        record: impl FnOnce(&str) -> Result<(), String>,
+        record: impl FnOnce(&str) -> Result<Option<u64>, String>,
     ) -> Result<(), String> {
-        let _hub = self.hub();
-        record(&model)?;
-        self.set_model(Some(model));
+        let mut hub = self.hub();
+        let new_rev = record(&model)?;
+        {
+            let mut defaults = self.defaults.lock().unwrap_or_else(|e| e.into_inner());
+            defaults.model = Some(model.clone());
+            defaults.reasoning_effort = None;
+            if let Some(rev) = new_rev {
+                defaults.settings_revision = rev;
+            }
+        }
+        for queued in &mut hub.queue {
+            queued.turn_config.model = Some(model.clone());
+            queued.turn_config.reasoning_effort = None;
+            if let Some(rev) = new_rev {
+                queued.turn_config.settings_revision = rev;
+            }
+        }
         Ok(())
     }
 
@@ -361,9 +409,7 @@ impl LiveSession {
         hub.log.push_back((seq, Arc::clone(text)));
         hub.log_bytes += size;
         while hub.log.len() > LOG_EVENTS || hub.log_bytes > LOG_BYTES {
-            let Some((old, text)) = hub.log.pop_front() else {
-                break;
-            };
+            let (old, text) = hub.log.pop_front().expect("log is non-empty");
             hub.log_bytes -= text.len();
             release(&budget.log, text.len());
             hub.evicted_through = hub.evicted_through.max(old);
@@ -426,6 +472,7 @@ impl LiveSession {
         record: impl FnOnce(&Queued, u64, Option<u64>) -> Result<(), String>,
     ) -> Result<Admitted, (Refused, Queued)> {
         let mut hub = self.hub();
+        *prompt.turn_config = self.turn_model_config();
         let sequence = hub.admitted + 1;
         if let Some(admission) = prompt.admission.as_mut() {
             admission.sequence = sequence;
@@ -486,9 +533,7 @@ impl LiveSession {
             hub.between_turns = true;
             return Next::Wait;
         };
-        let Some(mut prompt) = hub.queue.pop_front() else {
-            unreachable!("the queue was not empty");
-        };
+        let mut prompt = hub.queue.pop_front().expect("the queue was not empty");
         hub.queue_bytes -= prompt.size();
         release(&self.budget.queue, prompt.size());
         hub.generation += 1;
@@ -798,6 +843,7 @@ mod tests {
             images: Vec::new(),
             admission: None,
             receipt: String::new(),
+            turn_config: Box::default(),
         }
     }
 
@@ -833,10 +879,11 @@ mod tests {
         );
         let freed = Arc::new(tokio::sync::Semaphore::new(1));
         let mut slot = Arc::clone(&freed).try_acquire_owned().ok();
-        let Next::Run(first, _) = live.next(&mut slot) else {
-            panic!("a slot was given");
-        };
-        assert_eq!((first.text.as_str(), live.state().2), ("q0", 2));
+        assert!(matches!(
+            live.next(&mut slot),
+            Next::Run(ref first, _) if first.text == "q0"
+        ));
+        assert_eq!(live.state().2, 2);
         assert!(live.state().0, "the next turn runs once it has a slot");
         loop {
             let mut slot = Arc::clone(&freed).try_acquire_owned().ok();
@@ -941,5 +988,46 @@ mod tests {
         let mut slot = Arc::clone(&slots).try_acquire_owned().ok();
         assert!(matches!(live.next(&mut slot), Next::Run(..)));
         assert!(live.state().0, "the next turn runs");
+    }
+
+    #[test]
+    fn record_model_switch_updates_queued_prompt_settings_revision() {
+        let live = session();
+        let slots = Arc::new(tokio::sync::Semaphore::new(1));
+        let _ = live.admit(
+            || Arc::clone(&slots).try_acquire_owned().ok(),
+            prompt("running"),
+            ok,
+        );
+        let _ = live.admit(|| None, prompt("queued"), ok);
+        live.choose_model("openai:gpt-5.4".into(), |_| Ok(Some(7)))
+            .unwrap();
+        live.end_turn();
+        let mut slot = Arc::clone(&slots).try_acquire_owned().ok();
+        assert!(matches!(
+            live.next(&mut slot),
+            Next::Run(queued, _)
+                if queued.turn_config.model.as_deref() == Some("openai:gpt-5.4")
+                    && queued.turn_config.settings_revision == 7
+        ));
+    }
+
+    #[test]
+    fn reclaim_clears_multiple_idle_sessions_until_enough_bytes_are_free() {
+        let budget = Arc::new(Budget::default());
+        let first = LiveSession::new(Arc::clone(&budget));
+        let second = LiveSession::new(Arc::clone(&budget));
+        let third = LiveSession::new(Arc::clone(&budget));
+        first.publish(json!({"a": 1}), None);
+        second.publish(json!({"b": 2}), None);
+        let held = budget.log.load(Ordering::Acquire);
+        budget
+            .log
+            .fetch_add(PROCESS_LOG_BYTES - held, Ordering::AcqRel);
+        // Bigger than either single idle log, so reclaim must clear both.
+        let big = "x".repeat(40);
+        third.publish(json!({"c": big}), None);
+        assert!(first.events_since(0).truncated);
+        assert!(second.events_since(0).truncated);
     }
 }

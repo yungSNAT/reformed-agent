@@ -20,11 +20,10 @@ fn build_live_cron_scheduler(cli: &Cli, data_dir: &Path) -> Result<CronScheduler
         Arc::new(SkillManager::new(skill_store));
     hermes_tools::register_builtin_tools(&tool_registry, terminal_backend, skill_provider);
 
-    let runner = Arc::new(build_standalone_cron_runner(
-        &config,
-        provider,
-        tool_registry,
-    ));
+    let runner = Arc::new(
+        build_standalone_cron_runner(&config, provider, tool_registry)
+            .with_inbox_config(hermes_cron::InboxDeliveryConfig::for_cron_dir(data_dir)),
+    );
     let persistence = Arc::new(FileJobPersistence::with_dir(data_dir.to_path_buf()));
     Ok(CronScheduler::new(persistence, runner))
 }
@@ -42,6 +41,7 @@ fn parse_deliver_config(
     let target = match value.as_str() {
         "origin" => hermes_cron::DeliverTarget::Origin,
         "local" => hermes_cron::DeliverTarget::Local,
+        "inbox" => hermes_cron::DeliverTarget::Inbox,
         "telegram" => hermes_cron::DeliverTarget::Telegram,
         "discord" => hermes_cron::DeliverTarget::Discord,
         "slack" => hermes_cron::DeliverTarget::Slack,
@@ -765,7 +765,7 @@ struct CronPlatformDeliveryTarget {
 
 fn cron_deliver_target_platform_name(target: &DeliverTarget) -> Option<&'static str> {
     match target {
-        DeliverTarget::Origin | DeliverTarget::Local => None,
+        DeliverTarget::Origin | DeliverTarget::Local | DeliverTarget::Inbox => None,
         DeliverTarget::Telegram => Some("telegram"),
         DeliverTarget::Discord => Some("discord"),
         DeliverTarget::Slack => Some("slack"),
@@ -859,7 +859,7 @@ fn cron_platform_delivery_text(event: &CronCompletionEvent) -> Option<String> {
             .as_deref()
             .or(event.assistant_snippet.as_deref())?;
         let trimmed = text.trim();
-        if trimmed.is_empty() || trimmed.trim_start().starts_with("[SILENT]") {
+        if trimmed.is_empty() || hermes_cron::has_silent_control_marker(trimmed) {
             return None;
         }
         return Some(trimmed.to_string());
@@ -1130,6 +1130,9 @@ fn resolve_cli_cron_owner(
 #[cfg(test)]
 #[path = "cron_webhook_coverage_gen.rs"]
 mod coverage_gen;
+#[cfg(test)]
+#[path = "cron_webhook_silent_tests.rs"]
+mod cron_webhook_silent_tests;
 
 #[cfg(test)]
 mod cron_owner_cli_tests {

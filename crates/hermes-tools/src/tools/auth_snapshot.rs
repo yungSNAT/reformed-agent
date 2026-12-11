@@ -716,6 +716,7 @@ mod tests {
             oauth_gate_snapshot("unknown-provider-xyz")["reason"],
             "provider_not_oauth_capable"
         );
+        assert_eq!(oauth_gate_snapshot("")["reason"], "unknown_provider");
         let bad_manifest = temp.path().join("bad-manifest.json");
         std::fs::write(&bad_manifest, "{invalid").expect("write bad manifest");
         let _manifest = EnvGuard::set(
