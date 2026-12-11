@@ -492,23 +492,20 @@ fn extract_objective_from_system_messages() {
 #[cfg(unix)]
 #[test]
 fn reap_interactive_orphan_falls_back_to_sigkill_and_lock_drop_ignores_missing_file() {
+    use std::io::{BufRead, BufReader};
     use std::os::unix::process::ExitStatusExt;
+    use std::process::Stdio;
 
-    let ready_dir = tempfile::tempdir().unwrap();
-    let ready_file = ready_dir.path().join("ready");
     let mut child = std::process::Command::new("/bin/sh")
-        .args(["-c", "trap '' TERM; : > \"$1\"; exec sleep 10", "sh"])
-        .arg(&ready_file)
+        .args(["-c", "trap '' TERM; echo ready; exec sleep 10"])
+        .stdout(Stdio::piped())
         .spawn()
         .expect("spawn sigterm-ignoring shell");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-    while !ready_file.exists() && std::time::Instant::now() < deadline {
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    assert!(
-        ready_file.exists(),
-        "child did not install TERM trap in time"
-    );
+    let mut ready = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut ready)
+        .expect("read readiness line");
+    assert_eq!(ready.trim(), "ready");
     let _ = reap_interactive_orphan(child.id());
     let status = child.wait().expect("wait for reaped child");
     assert_eq!(status.signal(), Some(9), "expected SIGKILL, got {status:?}");

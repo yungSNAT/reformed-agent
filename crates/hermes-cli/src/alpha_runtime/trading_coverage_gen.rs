@@ -20,13 +20,16 @@ fn expand_home_handles_tilde_and_plain_paths() {
     assert_eq!(expand_home("/abs/path"), "/abs/path");
     let _lock = hermes_config::managed_gateway::test_lock::lock();
     let prev_home = std::env::var_os("HOME");
+    let restore = |prev: Option<std::ffi::OsString>| match prev {
+        Some(v) => std::env::set_var("HOME", v),
+        None => std::env::remove_var("HOME"),
+    };
     let fake_home = tempfile::tempdir().expect("tempdir");
     std::env::set_var("HOME", fake_home.path());
     let expanded = expand_home("~/some/dir");
-    match prev_home {
-        Some(v) => std::env::set_var("HOME", v),
-        None => std::env::remove_var("HOME"),
-    }
+    restore(None);
+    let _unset = expand_home("~/some/dir");
+    restore(prev_home);
     #[cfg(unix)]
     {
         let expected = fake_home.path().join("some/dir");
