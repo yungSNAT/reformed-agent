@@ -213,6 +213,25 @@ fn test_unix_symlink_escape_rejected() {
     let linked_work = tmp.path().join("linked_work");
     std::os::unix::fs::symlink(&repo, &linked_work).unwrap();
     assert!(load_workspace_context(&linked_work).is_none());
+
+    // Symlinked .git is ignored by find_git_root so it cannot anchor traversal.
+    let fake_git_target = tmp.path().join("real_git");
+    std::fs::create_dir(&fake_git_target).unwrap();
+    let fake_repo = tmp.path().join("fake_repo");
+    std::fs::create_dir(&fake_repo).unwrap();
+    std::os::unix::fs::symlink(&fake_git_target, fake_repo.join(".git")).unwrap();
+    std::fs::write(fake_repo.join("CLAUDE.md"), "FROM_FAKE_REPO").unwrap();
+    assert!(load_workspace_context(&fake_repo).is_some());
+}
+
+#[test]
+fn test_single_oversized_context_file_is_truncated() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir(tmp.path().join(".git")).unwrap();
+    let long = "x".repeat(MAX_CONTEXT_FILE_CHARS + 500);
+    std::fs::write(tmp.path().join("CLAUDE.md"), long).unwrap();
+    let got = load_workspace_context(tmp.path()).expect("truncated context");
+    assert!(got.contains("truncated"));
 }
 
 #[cfg(windows)]

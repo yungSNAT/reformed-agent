@@ -136,25 +136,29 @@ pub(super) fn read_anchored_regular_file(
     res
 }
 
+fn open_dir_stream(fd: libc::c_int) -> Result<DirGuard, AdmissionError> {
+    // SAFETY: fd is an open directory fd; fdopendir takes ownership on success.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let dirp = unsafe { libc::fdopendir(fd) };
+    if dirp.is_null() {
+        let err = std::io::Error::last_os_error();
+        // SAFETY: fdopendir failed so fd is still owned here.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        unsafe { libc::close(fd) };
+        return Err(AdmissionError::Io(err.to_string()));
+    }
+    Ok(DirGuard(dirp))
+}
+
 pub(super) fn list_anchored_dir_entries(
     root: &Path,
     dir_segments: &[&str],
     max_entries: usize,
 ) -> Result<Vec<String>, AdmissionError> {
     let dir_fd = open_anchored_dir_fd(root, dir_segments)?;
-    // SAFETY: dir_fd is an open directory fd; fdopendir takes ownership on success.
-    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let dirp = unsafe { libc::fdopendir(dir_fd) };
-    if dirp.is_null() {
-        let err = std::io::Error::last_os_error();
-        // SAFETY: fdopendir failed so dir_fd is still owned here.
-        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        unsafe { libc::close(dir_fd) };
-        return Err(AdmissionError::Io(err.to_string()));
-    }
-    let _guard = DirGuard(dirp);
+    let guard = open_dir_stream(dir_fd)?;
     let mut budget = WalkBudget::default();
-    let mut names = read_dir_names_bounded(dirp, &mut budget)?;
+    let mut names = read_dir_names_bounded(guard.0, &mut budget)?;
     names.truncate(max_entries);
     Ok(names)
 }
@@ -266,18 +270,9 @@ fn walk_dir_fd(
     budget: &mut WalkBudget,
     out: &mut BTreeMap<String, Vec<u8>>,
 ) -> Result<(), AdmissionError> {
-    // SAFETY: fd is a valid open directory fd; fdopendir takes ownership on success.
-    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let dirp = unsafe { libc::fdopendir(fd) };
-    if dirp.is_null() {
-        let err = std::io::Error::last_os_error();
-        // SAFETY: fdopendir failed so fd is still owned by us.
-        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        unsafe { libc::close(fd) };
-        return Err(AdmissionError::Io(err.to_string()));
-    }
-    let _guard = DirGuard(dirp);
-    // SAFETY: dirp is valid for the duration of _guard.
+    let guard = open_dir_stream(fd)?;
+    let dirp = guard.0;
+    // SAFETY: dirp is valid for the duration of guard.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let dir_fd = unsafe { libc::dirfd(dirp) };
     let names = read_dir_names_bounded(dirp, budget)?;
