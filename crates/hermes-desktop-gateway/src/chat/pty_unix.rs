@@ -142,8 +142,8 @@ impl PtyBackendHandle for UnixPtyHandle {
         }
         let err = std::io::Error::last_os_error();
         if matches!(
-            err.raw_os_error(),
-            Some(libc::EAGAIN | libc::EWOULDBLOCK | libc::EINTR)
+            err.kind(),
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
         ) {
             return Ok(0);
         }
@@ -238,8 +238,8 @@ fn run_reader_loop(
             }
             if n < 0
                 && matches!(
-                    std::io::Error::last_os_error().raw_os_error(),
-                    Some(libc::EINTR | libc::EAGAIN | libc::EWOULDBLOCK)
+                    std::io::Error::last_os_error().kind(),
+                    std::io::ErrorKind::Interrupted | std::io::ErrorKind::WouldBlock
                 )
             {
                 continue;
