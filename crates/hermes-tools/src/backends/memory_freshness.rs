@@ -8,6 +8,7 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use hermes_core::ToolError;
+use regex::{Regex, RegexBuilder};
 
 use super::memory_scope::{acquire_store_lock, WorkspaceBinding};
 use super::memory_store::{
@@ -17,18 +18,15 @@ use super::memory_types::{
     DeliveryOutcome, DeliveryRecord, MemoryEntryMeta, MemoryScope, MemorySearchHit,
 };
 
-fn unicode_case_fold(input: &str) -> String {
-    let mut folded = String::with_capacity(input.len());
-    for ch in input.chars() {
-        for lower in ch.to_lowercase() {
-            folded.push(if lower == '\u{03C2}' {
-                '\u{03C3}'
-            } else {
-                lower
-            });
-        }
-    }
-    folded
+const SEARCH_REGEX_SIZE_LIMIT: usize = 10 * (1 << 20);
+
+fn compile_case_folded_matcher(needle: &str, size_limit: usize) -> Result<Regex, ToolError> {
+    RegexBuilder::new(&regex::escape(needle))
+        .case_insensitive(true)
+        .unicode(true)
+        .size_limit(size_limit)
+        .build()
+        .map_err(|err| ToolError::InvalidParams(format!("Invalid search query: {err}")))
 }
 
 /// Case-insensitive substring search across `(scope, target)` entries.
@@ -41,12 +39,13 @@ pub fn scoped_search(
     target: &str,
     query: &str,
 ) -> Result<Vec<MemorySearchHit>, ToolError> {
-    let needle = unicode_case_fold(query.trim());
+    let needle = query.trim();
     if needle.is_empty() {
         return Err(ToolError::InvalidParams(
             "Search query cannot be empty.".into(),
         ));
     }
+    let matcher = compile_case_folded_matcher(needle, SEARCH_REGEX_SIZE_LIMIT)?;
     let dir = resolve_scope_dir(personal_dir, workspace, scope, target)?;
     let _lock = acquire_store_lock(&dir)?;
     let file_path = target_file(&dir, target)?;
@@ -62,7 +61,7 @@ pub fn scoped_search(
     {
         if let Some(content) = entries
             .get(meta.content_index)
-            .filter(|c| unicode_case_fold(c).contains(&needle))
+            .filter(|c| matcher.is_match(c))
         {
             hits.push(MemorySearchHit {
                 entry_id: meta.entry_id.clone(),
@@ -143,4 +142,15 @@ pub fn scoped_record_delivery(
         persist_sidecar(&dir, &sidecar)?;
     }
     Ok(updated)
+}
+
+#[cfg(test)]
+mod matcher_tests {
+    use super::*;
+
+    #[test]
+    fn rejects_pattern_exceeding_regex_size_limit() {
+        let err = compile_case_folded_matcher("long-query-exceeding-limit", 1).unwrap_err();
+        assert!(matches!(err, ToolError::InvalidParams(_)));
+    }
 }

@@ -91,6 +91,7 @@ fn interrupted_remove_between_sidecar_and_markdown_recovers_id_and_count() {
     let prior = target_entries_snapshot(&sidecar, "memory");
     sidecar.entries.retain(|m| m.entry_id != orig_id);
     sidecar.entries[0].content_index = 0;
+    sidecar.retired_entry_ids.push(orig_id.clone());
 
     let err = persist_store_with(
         dir.path(),
@@ -110,6 +111,11 @@ fn interrupted_remove_between_sidecar_and_markdown_recovers_id_and_count() {
     assert_eq!(trace["entry_id"], orig_id);
     assert_eq!(trace["freshness"]["delivery_count"], 1);
     assert_eq!(trace["freshness"]["last_delivered_at_unix_ms"], 3_000);
+
+    settle_pending_recovery(dir.path(), "memory").unwrap();
+    let settled = load_sidecar(dir.path(), MemoryScope::Personal).unwrap();
+    assert!(settled.recovery.is_empty());
+    assert!(!settled.retired_entry_ids.contains(&orig_id));
 }
 
 #[test]
@@ -197,4 +203,139 @@ fn legacy_null_hash_backfills_by_index() {
         legacy.entries[0].content_sha256.as_deref(),
         Some(content_hash("Committed text").as_str())
     );
+}
+
+#[test]
+fn s12_interrupted_replace_onto_existing_sibling_content_preserves_both_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let id_a = seed_confirmed_note(dir.path(), "Entry A", 5_000);
+    let id_b = seed_confirmed_note(dir.path(), "Entry B", 5_100);
+    let mut sidecar = load_sidecar(dir.path(), MemoryScope::Personal).unwrap();
+    let prior = target_entries_snapshot(&sidecar, "memory");
+    // Interrupt replace A -> B before Markdown publish (disk still holds [A, B]).
+    sidecar.entries[0].revision = 2;
+    sidecar.entries[0].content_sha256 = Some(content_hash("Entry B"));
+    assert!(persist_store_with(
+        dir.path(),
+        "memory",
+        &["Entry B".to_owned(), "Entry B".to_owned()],
+        &sidecar,
+        &prior,
+        |_, _| Err(ToolError::ExecutionFailed("crash before publish".into())),
+    )
+    .is_err());
+
+    let trace_a: Value = serde_json::from_str(
+        &scoped_trace(dir.path(), None, MemoryScope::Personal, "memory", &id_a).unwrap(),
+    )
+    .unwrap();
+    let trace_b: Value = serde_json::from_str(
+        &scoped_trace(dir.path(), None, MemoryScope::Personal, "memory", &id_b).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        (
+            trace_a["revision"].as_u64(),
+            trace_a["freshness"]["delivery_count"].as_u64()
+        ),
+        (Some(1), Some(1))
+    );
+    assert_eq!(
+        (
+            trace_b["revision"].as_u64(),
+            trace_b["freshness"]["delivery_count"].as_u64()
+        ),
+        (Some(1), Some(1))
+    );
+}
+
+#[test]
+fn s6_pre_markdown_replace_crash_with_legacy_append_and_clean_post_publish_recover() {
+    let dir = tempfile::tempdir().unwrap();
+    let orig_id = seed_confirmed_note(dir.path(), "Alpha original", 6_000);
+    let mut sidecar = load_sidecar(dir.path(), MemoryScope::Personal).unwrap();
+    let prior = target_entries_snapshot(&sidecar, "memory");
+    sidecar.entries[0].revision = 2;
+    sidecar.entries[0].content_sha256 = Some(content_hash("Beta replacement"));
+    sidecar.recovery = prior.clone();
+    persist_sidecar(dir.path(), &sidecar).unwrap();
+    // Exact committed post-publish match (hits digests_match_pool_exact(existing)).
+    write_private_atomic(&dir.path().join("MEMORY.md"), b"Beta replacement").unwrap();
+    let exact: Value = serde_json::from_str(
+        &scoped_trace(dir.path(), None, MemoryScope::Personal, "memory", &orig_id).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        (
+            exact["revision"].as_u64(),
+            exact["freshness"]["delivery_count"].as_u64()
+        ),
+        (Some(2), Some(1))
+    );
+
+    // Pre-publish crash + unrelated legacy append (hits per-id fallback picking `rec`).
+    write_private_atomic(
+        &dir.path().join("MEMORY.md"),
+        "Alpha original\n§\nExtra appended note".as_bytes(),
+    )
+    .unwrap();
+    let rolled_back: Value = serde_json::from_str(
+        &scoped_trace(dir.path(), None, MemoryScope::Personal, "memory", &orig_id).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        (
+            rolled_back["revision"].as_u64(),
+            rolled_back["freshness"]["delivery_count"].as_u64()
+        ),
+        (Some(1), Some(1))
+    );
+}
+
+#[tokio::test]
+async fn s11_legacy_readd_after_post_remove_crash_settles_recovery_and_never_resurrects_id() {
+    use crate::backends::memory::FileMemoryBackend;
+    use crate::tools::memory::MemoryBackend;
+
+    let dir = tempfile::tempdir().unwrap();
+    let old_id = seed_confirmed_note(dir.path(), "Crash-removed legacy note", 12_000);
+    let mut sidecar = load_sidecar(dir.path(), MemoryScope::Personal).unwrap();
+    let prior = target_entries_snapshot(&sidecar, "memory");
+    sidecar.entries.clear();
+    sidecar.retired_entry_ids.push(old_id.clone());
+    sidecar.recovery = prior;
+    persist_sidecar(dir.path(), &sidecar).unwrap();
+    // Simulate crash AFTER Markdown remove publication (empty file), before clean sidecar commit.
+    write_private_atomic(&dir.path().join("MEMORY.md"), b"").unwrap();
+
+    let backend = FileMemoryBackend::with_dir(dir.path().to_path_buf());
+    backend
+        .add("memory", "Crash-removed legacy note")
+        .await
+        .unwrap();
+
+    let updated = scoped_record_delivery(
+        dir.path(),
+        None,
+        MemoryScope::Personal,
+        "memory",
+        DeliveryRecord {
+            entry_ids: &[old_id.as_str()],
+            outcome: DeliveryOutcome::Confirmed {
+                delivered_at_unix_ms: 13_000,
+            },
+        },
+    )
+    .unwrap();
+    assert_eq!(updated, 0);
+    let hits = scoped_search(
+        dir.path(),
+        None,
+        MemoryScope::Personal,
+        "memory",
+        "Crash-removed",
+    )
+    .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_ne!(hits[0].entry_id, old_id);
 }

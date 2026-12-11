@@ -121,6 +121,22 @@ pub(in crate::backends) fn load_sidecar(
     }
 }
 
+fn digests_match_pool_exact(digests: &[String], pool: &[MemoryEntryMeta]) -> bool {
+    if digests.len() != pool.len() {
+        return false;
+    }
+    let mut used = vec![false; pool.len()];
+    for digest in digests {
+        let Some(pos) = pool.iter().enumerate().position(|(i, meta)| {
+            !used[i] && meta.content_sha256.as_deref() == Some(digest.as_str())
+        }) else {
+            return false;
+        };
+        used[pos] = true;
+    }
+    true
+}
+
 fn meta_matches_digests(meta: &MemoryEntryMeta, digests: &HashSet<&str>) -> bool {
     meta.content_sha256
         .as_deref()
@@ -134,6 +150,12 @@ fn select_reconcile_pool(
 ) -> (Vec<MemoryEntryMeta>, bool) {
     if recovery.is_empty() {
         return (existing, false);
+    }
+    if digests_match_pool_exact(digests, &existing) {
+        return (existing, true);
+    }
+    if digests_match_pool_exact(digests, &recovery) {
+        return (recovery, true);
     }
     let digest_set: HashSet<&str> = digests.iter().map(String::as_str).collect();
     let mut merged = Vec::with_capacity(existing.len() + recovery.len());
@@ -373,6 +395,24 @@ pub(super) fn persist_store(
         prior_target_meta,
         write_private_atomic,
     )
+}
+
+pub(in crate::backends) fn settle_pending_recovery(
+    dir: &Path,
+    target: &str,
+) -> Result<(), ToolError> {
+    if !dir.join(META_SIDECAR_FILE).exists() {
+        return Ok(());
+    }
+    let _lock = super::super::memory_scope::acquire_store_lock(dir)?;
+    let mut sidecar = load_sidecar(dir, MemoryScope::Personal)?;
+    if !sidecar.recovery.iter().any(|m| m.target == target) {
+        return Ok(());
+    }
+    let file_path = target_file(dir, target)?;
+    let entries = super::read_entries(&file_path)?;
+    reconcile_sidecar(dir, &mut sidecar, &entries, MemoryScope::Personal, target);
+    persist_sidecar(dir, &sidecar)
 }
 
 #[cfg(test)]

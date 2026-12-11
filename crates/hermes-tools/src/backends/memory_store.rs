@@ -17,7 +17,9 @@ use super::memory_scope::{
 mod sidecar;
 
 use sidecar::{content_hash, persist_store, target_entries_snapshot, MetaSidecar};
-pub(super) use sidecar::{load_sidecar, persist_sidecar, reconcile_sidecar};
+pub(super) use sidecar::{
+    load_sidecar, persist_sidecar, reconcile_sidecar, settle_pending_recovery,
+};
 
 const USER_CHAR_LIMIT: usize = 1375;
 

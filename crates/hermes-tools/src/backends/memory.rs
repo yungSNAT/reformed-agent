@@ -10,8 +10,8 @@ use super::memory_freshness::{scoped_record_delivery, scoped_search};
 use super::memory_guard::scan_memory_content as guard_scan_memory_content;
 use super::memory_scope::WorkspaceBinding;
 use super::memory_store::{
-    scoped_add, scoped_remove, scoped_replace, scoped_trace, DeliveryOutcome, DeliveryRecord,
-    MemoryContext, MemoryScope, MemorySearchHit, MemorySelector,
+    scoped_add, scoped_remove, scoped_replace, scoped_trace, settle_pending_recovery,
+    DeliveryOutcome, DeliveryRecord, MemoryContext, MemoryScope, MemorySearchHit, MemorySelector,
 };
 use crate::tools::memory::MemoryBackend;
 use hermes_core::ToolError;
@@ -243,6 +243,7 @@ impl FileMemoryBackend {
         target: &str,
         path: &Path,
     ) -> Result<Vec<String>, ToolError> {
+        settle_pending_recovery(&self.hermes_dir, target)?;
         let content = self.read_file(path).await?;
         if let Some(bak) = self.detect_external_drift(target, path, &content).await? {
             return Err(Self::drift_error(path, &bak));

@@ -283,7 +283,13 @@ async fn s8_unicode_case_insensitive_search_matches_accented_and_greek_sigma_ent
     let workspace = tempfile::tempdir().unwrap();
     let (backend, handler) = bound_pair(personal.path(), workspace.path());
 
-    for content in ["Été plans in Melbourne", "Greek note ΟΣΑ", "Greek word ΦΩΣ"] {
+    for content in [
+        "Été plans in Melbourne",
+        "Greek note ΟΣΑ",
+        "Greek word ΦΩΣ",
+        "Long s note ſystem",
+        "ASCII S note System",
+    ] {
         handler
             .execute(json!({"action": "add", "target": "memory", "scope": "personal", "content": content}))
             .await
@@ -298,6 +304,12 @@ async fn s8_unicode_case_insensitive_search_matches_accented_and_greek_sigma_ent
     let phos = backend
         .search_scoped(MemoryScope::Personal, "memory", "φως")
         .unwrap();
+    let long_s = backend
+        .search_scoped(MemoryScope::Personal, "memory", "ſystem")
+        .unwrap();
+    let ascii_s = backend
+        .search_scoped(MemoryScope::Personal, "memory", "SYSTEM")
+        .unwrap();
     assert_eq!(
         (ete.len(), ete[0].content.as_str()),
         (1, "Été plans in Melbourne")
@@ -307,6 +319,7 @@ async fn s8_unicode_case_insensitive_search_matches_accented_and_greek_sigma_ent
         (phos.len(), phos[0].content.as_str()),
         (1, "Greek word ΦΩΣ")
     );
+    assert_eq!((long_s.len(), ascii_s.len()), (2, 2));
 }
 
 #[tokio::test]
