@@ -25,7 +25,7 @@ fn parses_llama_server_supported_levels_and_rejects_negated_or_unsupported_entri
 }
 
 #[test]
-fn parses_vllm_quoted_supported_array_and_rejects_malformed_or_negated_elements() {
+fn parses_vllm_quoted_supported_array_including_nested_escaped_quotes() {
     let vllm =
         r#"{"error":{"message":"invalid effort","supported":["none","low","high","low-latency"]}}"#;
     assert_eq!(
@@ -41,13 +41,39 @@ fn parses_vllm_quoted_supported_array_and_rejects_malformed_or_negated_elements(
         parse_rejection_supported_efforts("{'supported': ['low', 'max']}"),
         vec!["low", "max"]
     );
+    assert_eq!(
+        parse_rejection_supported_efforts(r#"{\"supported\":[\"low\",\"a\\\"b\"]}"#),
+        vec!["low"]
+    );
+    assert_eq!(
+        parse_rejection_supported_efforts(r#"{"supported":["low","a\"b"]}"#),
+        vec!["low"]
+    );
+    assert_eq!(
+        parse_rejection_supported_efforts(r#"{\"supported\":[\"a\\\\\",\"low\"]}"#),
+        vec!["low"]
+    );
+    assert_eq!(
+        parse_rejection_supported_efforts(r#"{"supported":["a\\","low"]}"#),
+        vec!["low"]
+    );
+}
+
+#[test]
+fn rejects_malformed_embedded_or_negated_quoted_supported_arrays() {
+    let embedded_escaped = r#"{\"supported\":[\"a\\\", 'high'] please\"]}"#;
+    let embedded_plain = r#"{"supported":["a\", 'high'] please"]}"#;
     for rejected in [
         "values not supported: ['max', 'high']",
         r#"{"supported": []}"#,
         r#"{"supported": ["low",]}"#,
         r#"\"supported\": [\"low]"#,
+        r#"\"supported\": [\"low"]"#,
+        r#"\"supported\": [\"low\\"]"#,
         r#"{"supported": ["low""#,
         r#"{"supported": ["low]}"#,
+        r#"{"supported": ["a]", "low"}"#,
+        r#"{"supported": ["a],"#,
         r#"{"supported": ["low" "high"]}"#,
         r#""supported" = ["low"]"#,
         r#"{"supported_levels": ["low"]}"#,
@@ -55,24 +81,23 @@ fn parses_vllm_quoted_supported_array_and_rejects_malformed_or_negated_elements(
         r#"{"supported": ["not high"]}"#,
         r#"{"supported": ["not, 'high', please"]}"#,
         r#"{"supported": ["a\", \"high"]}"#,
+        embedded_escaped,
+        embedded_plain,
         r#"{"supported": [high]}"#,
         "supported: [\"low\"]",
         "supported levels are low, high",
     ] {
         assert!(parse_rejection_supported_efforts(rejected).is_empty());
     }
-    let mut budget = ReasoningRejectionBudget::new();
-    assert!(budget.try_begin_send());
-    assert_eq!(
-        budget.on_effort_rejected(
-            "xhigh",
-            r#"{"supported":["not, 'high', please"]}"#,
-            &["high"],
-            true
-        ),
-        ReasoningRecoveryAction::GiveUp
-    );
-    assert_eq!(budget.sends(), 1);
+    for msg in [r#"{"supported":["not, 'high', please"]}"#, embedded_escaped] {
+        let mut budget = ReasoningRejectionBudget::new();
+        assert!(budget.try_begin_send());
+        assert_eq!(
+            budget.on_effort_rejected("xhigh", msg, &["high"], true),
+            ReasoningRecoveryAction::GiveUp
+        );
+        assert_eq!(budget.sends(), 1);
+    }
 }
 
 #[test]
@@ -84,50 +109,71 @@ fn unclosed_repeated_supported_arrays_fail_fast_in_linear_time() {
 }
 
 #[test]
-fn classifies_effort_disable_and_unrelated_rejections() {
-    assert_eq!(
-        classify_reasoning_rejection(None, r#"{"message":"invalid reasoning_effort"}"#),
-        ReasoningRejectionKind::Unrelated
-    );
-    assert_eq!(
-        classify_reasoning_rejection(Some("high"), "500 internal server error"),
-        ReasoningRejectionKind::Unrelated
-    );
-    assert_eq!(
-        classify_reasoning_rejection(
+fn classifies_unrelated_and_boundary_mismatch_rejections() {
+    for (req, msg) in [
+        (None, r#"{"message":"invalid reasoning_effort"}"#),
+        (Some("high"), "500 internal server error"),
+        (
             Some("high"),
-            "invalid temperature=2.5 (request echoed reasoning_effort=high)"
+            "invalid temperature=2.5 (request echoed reasoning_effort=high)",
         ),
-        ReasoningRejectionKind::Unrelated
-    );
-    assert_eq!(
-        classify_reasoning_rejection(
+        (
             Some("none"),
-            r#"{"error":{"message":"invalid verbosity","supported":["low","high"]}}"#
+            r#"{"error":{"message":"invalid verbosity","supported":["low","high"]}}"#,
         ),
-        ReasoningRejectionKind::Unrelated
-    );
+        (Some("none"), "invalid reasoning_effort_limit"),
+        (Some("high"), "invalid reasoning_effort_limit"),
+        (Some("high"), "invalid reasoning.budget"),
+        (Some("high"), "invalid foo.reasoning"),
+        (Some("high"), "invalid max_reasoning_effort"),
+        (Some("high"), "non_invalid reasoning_effort"),
+        (Some("high"), "reasoning_effort is invalidation"),
+        (Some("high"), "reasoning_effort unsupported_flag"),
+    ] {
+        assert_eq!(
+            classify_reasoning_rejection(req, msg),
+            ReasoningRejectionKind::Unrelated
+        );
+    }
+}
+
+#[test]
+fn classifies_explicit_effort_and_disable_rejections() {
+    for msg in [
+        r#"{"error":{"message":"invalid reasoning_effort","supported":["low","high"]}}"#,
+        r#"{"message":"invalid \"reasoning_effort\""}"#,
+        "reasoning_effort unsupported",
+        "reasoning_effort: unsupported",
+    ] {
+        assert_eq!(
+            classify_reasoning_rejection(Some("xhigh"), msg),
+            ReasoningRejectionKind::Effort
+        );
+    }
+    for msg in [
+        r#"{"error":{"message":"invalid reasoning_effort","supported":["low"]}}"#,
+        "reasoning cannot be disabled",
+        "cannot disable reasoning.",
+    ] {
+        assert_eq!(
+            classify_reasoning_rejection(Some("none"), msg),
+            ReasoningRejectionKind::Disable
+        );
+    }
+}
+
+#[test]
+fn assignment_syntax_effort_rejection_classifies_and_clamps_to_low() {
+    let msg = "reasoning_effort=medium is not supported; supported levels: low, high";
     assert_eq!(
-        classify_reasoning_rejection(
-            Some("xhigh"),
-            r#"{"error":{"message":"invalid reasoning_effort","supported":["low","high"]}}"#
-        ),
+        classify_reasoning_rejection(Some("medium"), msg),
         ReasoningRejectionKind::Effort
     );
+    let mut budget = ReasoningRejectionBudget::new();
+    assert!(budget.try_begin_send());
     assert_eq!(
-        classify_reasoning_rejection(Some("high"), "reasoning_effort unsupported"),
-        ReasoningRejectionKind::Effort
-    );
-    assert_eq!(
-        classify_reasoning_rejection(
-            Some("none"),
-            r#"{"error":{"message":"invalid reasoning_effort","supported":["low"]}}"#
-        ),
-        ReasoningRejectionKind::Disable
-    );
-    assert_eq!(
-        classify_reasoning_rejection(Some("none"), "reasoning cannot be disabled"),
-        ReasoningRejectionKind::Disable
+        budget.on_effort_rejected("medium", msg, &["low", "medium", "high"], true),
+        ReasoningRecoveryAction::RetryEffort("low")
     );
 }
 

@@ -284,7 +284,12 @@ async fn dispatch_stops_on_unrelated_config_and_temperature_errors_after_clamp()
                 }
             })
             .await;
-        assert!(res.unwrap_err().to_string().contains(msg));
+        let err = res.unwrap_err();
+        assert!(matches!(
+            (is_config, &err),
+            (true, AgentError::Config(d)) | (false, AgentError::LlmApi(d)) if d == msg
+        ));
+        assert!(err.to_string().contains(msg));
         assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 }
@@ -299,16 +304,23 @@ async fn dispatch_omits_rejected_disable_and_ignores_unrelated_supported_lists()
         &["low", "high"],
     );
 
-    // Unrelated parameter advertising low/high must not trigger disable omission.
-    let mut unrelated_budget = ReasoningRejectionBudget::new();
-    let unrelated_err = r#"{"error":{"message":"invalid verbosity","supported":["low","high"]}}"#;
-    let res_unrel: Result<String, AgentError> =
-        dispatch_with_authorized_retry(&route, &mut unrelated_budget, policy, |_, _| async move {
-            Err(AgentError::LlmApi(unrelated_err.into()))
-        })
+    // Unrelated parameter errors must preserve original error with one send and no omission.
+    for unrelated_err in [
+        r#"{"error":{"message":"invalid verbosity","supported":["low","high"]}}"#,
+        "invalid reasoning_effort_limit",
+    ] {
+        let mut unrelated_budget = ReasoningRejectionBudget::new();
+        let res_unrel: Result<String, AgentError> = dispatch_with_authorized_retry(
+            &route,
+            &mut unrelated_budget,
+            policy,
+            |_, _| async move { Err(AgentError::LlmApi(unrelated_err.into())) },
+        )
         .await;
-    assert!(res_unrel.unwrap_err().to_string().contains("verbosity"));
-    assert_eq!(unrelated_budget.sends(), 1);
+        let err = res_unrel.unwrap_err();
+        assert!(matches!(err, AgentError::LlmApi(ref detail) if detail == unrelated_err));
+        assert_eq!(unrelated_budget.sends(), 1);
+    }
 
     // Genuine reasoning_effort disable rejection omits disable (None), never clamping to "low".
     let mut budget = ReasoningRejectionBudget::new();
@@ -330,4 +342,41 @@ async fn dispatch_omits_rejected_disable_and_ignores_unrelated_supported_lists()
         .await;
     assert_eq!(res.unwrap(), "recovered");
     assert_eq!(*seen.lock().unwrap(), vec![Some("none".into()), None]);
+}
+
+#[tokio::test]
+async fn dispatch_recovers_assignment_syntax_effort_rejection_with_clamped_retry() {
+    let route = authorize_single(openrouter_cand("google/gemini-4"), ZdrPolicy::Allow);
+    let policy = retry_policy(
+        ZdrPolicy::Allow,
+        CloudEscalationPolicy::Allow,
+        Some("medium"),
+        &["low", "medium", "high"],
+    );
+    let mut budget = ReasoningRejectionBudget::new();
+    let seen = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
+    let seen_ref = seen.clone();
+    let res: Result<String, AgentError> =
+        dispatch_with_authorized_retry(&route, &mut budget, policy, |effort, _| {
+            let list = seen_ref.clone();
+            let eff = effort.map(str::to_owned);
+            async move {
+                list.lock().unwrap().push(eff.clone());
+                if eff.as_deref() == Some("medium") {
+                    Err(AgentError::LlmApi(
+                        "reasoning_effort=medium is not supported; supported levels: low, high"
+                            .into(),
+                    ))
+                } else {
+                    Ok("recovered".into())
+                }
+            }
+        })
+        .await;
+    assert_eq!(res.unwrap(), "recovered");
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec![Some("medium".into()), Some("low".into())]
+    );
+    assert_eq!(budget.sends(), 2);
 }

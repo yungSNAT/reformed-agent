@@ -57,6 +57,30 @@ fn is_word_boundary_before(bytes: &[u8], pos: usize) -> bool {
     pos == 0 || !is_token_char(bytes[pos - 1])
 }
 
+fn is_subject_boundary(bytes: &[u8], start: usize, end: usize) -> bool {
+    let before_ok = start == 0
+        || (!is_token_char(bytes[start - 1])
+            && !(bytes[start - 1] == b'.' && start >= 2 && is_token_char(bytes[start - 2])));
+    let after_ok = end == bytes.len()
+        || (!is_token_char(bytes[end])
+            && !(bytes[end] == b'.' && end + 1 < bytes.len() && is_token_char(bytes[end + 1])));
+    before_ok && after_ok
+}
+
+fn ends_with_phrase(s: &str, phrase: &str) -> bool {
+    let Some(prefix) = s.strip_suffix(phrase) else {
+        return false;
+    };
+    prefix.as_bytes().last().is_none_or(|&b| !is_token_char(b))
+}
+
+fn starts_with_phrase(s: &str, phrase: &str) -> bool {
+    let Some(rest) = s.strip_prefix(phrase) else {
+        return false;
+    };
+    rest.as_bytes().first().is_none_or(|&b| !is_token_char(b))
+}
+
 fn push_unique_ladder(out: &mut Vec<&'static str>, candidate: &str) {
     if let Some((_, canonical)) = ladder_index(candidate) {
         if !out.contains(&canonical) {
@@ -73,11 +97,29 @@ fn parse_comma_separated_efforts(segment: &str) -> Vec<&'static str> {
     out
 }
 
+fn scan_escaped_double_quoted(body: &str) -> Option<(&str, &str)> {
+    let bytes = body.as_bytes();
+    let mut i = 0;
+    let mut backslashes = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => backslashes += 1,
+            b'"' => match backslashes % 4 {
+                1 => return Some((&body[..i - 1], &body[i + 1..])),
+                3 => backslashes = 0,
+                _ => return None,
+            },
+            _ => backslashes = 0,
+        }
+        i += 1;
+    }
+    None
+}
+
 fn next_quoted_element(rest: &str) -> Option<(&str, &str)> {
     let trimmed = rest.trim_start_matches([' ', '\t', '\r', '\n']);
     if let Some(body) = trimmed.strip_prefix(r#"\""#) {
-        let end = body.find(r#"\""#)?;
-        return Some((&body[..end], &body[end + 2..]));
+        return scan_escaped_double_quoted(body);
     }
     let quote = *trimmed.as_bytes().first()?;
     if quote != b'"' && quote != b'\'' {
@@ -98,10 +140,10 @@ fn next_quoted_element(rest: &str) -> Option<(&str, &str)> {
     None
 }
 
-fn parse_quoted_array_efforts(segment: &str) -> Vec<&'static str> {
+fn parse_quoted_array_efforts(after_bracket: &str) -> Vec<&'static str> {
     let mut out = Vec::new();
-    let mut rest = segment.trim();
-    if rest.is_empty() {
+    let mut rest = after_bracket.trim_start_matches([' ', '\t', '\r', '\n']);
+    if rest.starts_with(']') {
         return out;
     }
     loop {
@@ -110,7 +152,7 @@ fn parse_quoted_array_efforts(segment: &str) -> Vec<&'static str> {
         };
         push_unique_ladder(&mut out, elem.trim());
         let trailing = after.trim_start_matches([' ', '\t', '\r', '\n']);
-        if trailing.is_empty() {
+        if trailing.starts_with(']') {
             return out;
         }
         let Some(next) = trailing.strip_prefix(',') else {
@@ -177,9 +219,10 @@ fn find_quoted_supported_array(lower: &str) -> Option<&str> {
         let Some(after_bracket) = after_colon_ws.strip_prefix('[') else {
             continue;
         };
-        return after_bracket
-            .find(']')
-            .map(|close_idx| &after_bracket[..close_idx]);
+        if !after_bracket.contains(']') {
+            return None;
+        }
+        return Some(after_bracket);
     }
     None
 }
@@ -229,30 +272,36 @@ const SUFFIX_REJECTIONS: &[&str] = &[
     "not allowed",
 ];
 
-fn strip_leading_quote_and_token(s: &str) -> &str {
-    let trimmed = s.trim_start_matches([' ', '\t', ':', '"', '\'']);
+fn strip_optional_value(s: &str) -> &str {
+    let trimmed = s.trim_start_matches([' ', '\t', ':', '=', '"', '\'', '`', '\\']);
     let after_tok =
         trimmed.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-');
-    after_tok.trim_start_matches([' ', '\t', '"', '\''])
+    after_tok.trim_start_matches([' ', '\t', '"', '\'', '`', '\\'])
 }
 
 fn has_reasoning_rejection_evidence(lower: &str) -> bool {
+    let bytes = lower.as_bytes();
     REASONING_SUBJECTS.iter().any(|subject| {
         let mut from = 0;
         while let Some(rel) = lower[from..].find(subject) {
             let pos = from + rel;
             from = pos + subject.len();
-            let before = lower[..pos].trim_end_matches(['"', '\'']);
-            if PREFIX_REJECTIONS.iter().any(|p| before.ends_with(p)) {
+            if !is_subject_boundary(bytes, pos, from) {
+                continue;
+            }
+            let before = lower[..pos].trim_end_matches(['"', '\'', '`', '\\']);
+            if PREFIX_REJECTIONS
+                .iter()
+                .any(|p| ends_with_phrase(before, p))
+            {
                 return true;
             }
-            let after = lower[from..].trim_start_matches(['"', '\'']);
-            let trimmed_after = after.trim_start();
-            let after_opt_val = strip_leading_quote_and_token(after);
-            if SUFFIX_REJECTIONS
-                .iter()
-                .any(|s| trimmed_after.starts_with(s) || after_opt_val.starts_with(s))
-            {
+            let after = lower[from..].trim_start_matches(['"', '\'', '`', '\\']);
+            let trimmed_after = after.trim_start_matches([' ', '\t', ':']);
+            let after_opt_val = strip_optional_value(after);
+            if SUFFIX_REJECTIONS.iter().any(|s| {
+                starts_with_phrase(trimmed_after, s) || starts_with_phrase(after_opt_val, s)
+            }) {
                 return true;
             }
         }
