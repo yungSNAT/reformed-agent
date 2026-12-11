@@ -87,24 +87,26 @@ fn is_valid_unix_username(username: &str) -> bool {
 }
 
 #[cfg(unix)]
+fn parse_passwd_home_for_username(passwd: &str, username: &str) -> Option<PathBuf> {
+    // Intentionally skip malformed lines (fewer than 6 colon-separated fields)
+    // rather than failing lookup so a stray entry does not hide later valid users.
+    passwd
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .find_map(|line| {
+            let mut parts = line.split(':');
+            let user = parts.next()?;
+            let home = parts.nth(4)?;
+            (user == username && !home.is_empty())
+                .then_some(home)
+                .map(PathBuf::from)
+        })
+}
+
+#[cfg(unix)]
 fn passwd_home_for_username(username: &str) -> Option<PathBuf> {
     let passwd = std::fs::read_to_string("/etc/passwd").ok()?;
-    for line in passwd.lines() {
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let mut parts = line.split(':');
-        let user = parts.next()?;
-        let _passwd = parts.next()?;
-        let _uid = parts.next()?;
-        let _gid = parts.next()?;
-        let _gecos = parts.next()?;
-        let home = parts.next()?;
-        if user == username && !home.is_empty() {
-            return Some(PathBuf::from(home));
-        }
-    }
-    None
+    parse_passwd_home_for_username(&passwd, username)
 }
 
 #[cfg(unix)]
@@ -203,10 +205,8 @@ fn resolve_path(input: &str) -> Result<PathBuf, AgentError> {
         if path.is_absolute() {
             return Ok(path);
         }
-        if let Some(cwd) = std::env::var_os("TERMINAL_CWD") {
-            if !cwd.is_empty() {
-                return Ok(PathBuf::from(cwd).join(path));
-            }
+        if let Some(cwd) = std::env::var_os("TERMINAL_CWD").filter(|cwd| !cwd.is_empty()) {
+            return Ok(PathBuf::from(cwd).join(path));
         }
         return Ok(path);
     }
@@ -254,19 +254,8 @@ use hermes_core::subprocess_env::{
 };
 #[cfg(unix)]
 use hermes_core::subprocess_env::{
-    SUBPROCESS_ENV_BLOCKLIST_EXACT, SUBPROCESS_ENV_BLOCKLIST_PREFIXES,
+    normalize_subprocess_path, SUBPROCESS_ENV_BLOCKLIST_EXACT, SUBPROCESS_ENV_BLOCKLIST_PREFIXES,
 };
-
-#[cfg(unix)]
-const SANE_PATH_ENTRIES: &[&str] = &[
-    "/usr/local/bin",
-    "/usr/bin",
-    "/bin",
-    "/usr/sbin",
-    "/sbin",
-    "/opt/homebrew/bin",
-    "/opt/homebrew/sbin",
-];
 
 fn should_strip_subprocess_env(key: &str) -> bool {
     should_strip_subprocess_env_key(key, false)
@@ -295,27 +284,6 @@ fn is_subprocess_env_passthrough(key: &str, passthrough: &BTreeSet<String>) -> b
     passthrough.contains(key)
 }
 
-#[cfg(unix)]
-fn normalize_subprocess_path(path: Option<&str>) -> String {
-    let Some(path) = path.filter(|value| !value.trim().is_empty()) else {
-        return SANE_PATH_ENTRIES.join(":");
-    };
-    if std::env::split_paths(path).any(|entry| entry == std::path::Path::new("/usr/bin")) {
-        return path.to_string();
-    }
-
-    let mut entries: Vec<String> = std::env::split_paths(path)
-        .map(|entry| entry.to_string_lossy().to_string())
-        .filter(|entry| !entry.is_empty())
-        .collect();
-    for sane in SANE_PATH_ENTRIES {
-        if !entries.iter().any(|entry| entry == sane) {
-            entries.push((*sane).to_string());
-        }
-    }
-    entries.join(":")
-}
-
 // Shell init files and the in-shell cleanup run only on Unix; see
 // `with_login_profile_sources`.
 #[cfg(unix)]
@@ -333,18 +301,15 @@ fn shell_env_cleanup_snippet(configured_passthrough: &[String]) -> String {
         snippet.push_str(&configured_passthrough);
         snippet.push_str("\"; ");
     }
-    if !SUBPROCESS_ENV_BLOCKLIST_PREFIXES.is_empty() {
-        snippet
-            .push_str("for __hermes_env in $(env | sed 's/=.*//'); do case \"$__hermes_env\" in ");
-        for (idx, prefix) in SUBPROCESS_ENV_BLOCKLIST_PREFIXES.iter().enumerate() {
-            if idx > 0 {
-                snippet.push('|');
-            }
-            snippet.push_str(prefix);
-            snippet.push('*');
+    snippet.push_str("for __hermes_env in $(env | sed 's/=.*//'); do case \"$__hermes_env\" in ");
+    for (idx, prefix) in SUBPROCESS_ENV_BLOCKLIST_PREFIXES.iter().enumerate() {
+        if idx > 0 {
+            snippet.push('|');
         }
-        snippet.push_str(") case \" ${HERMES_SUBPROCESS_FORCE_TARGETS:-} ${HERMES_SUBPROCESS_ENV_PASSTHROUGH:-} \" in *\" $__hermes_env \"*) ;; *) unset \"$__hermes_env\" ;; esac ;; esac; done; unset __hermes_env; ");
+        snippet.push_str(prefix);
+        snippet.push('*');
     }
+    snippet.push_str(") case \" ${HERMES_SUBPROCESS_FORCE_TARGETS:-} ${HERMES_SUBPROCESS_ENV_PASSTHROUGH:-} \" in *\" $__hermes_env \"*) ;; *) unset \"$__hermes_env\" ;; esac ;; esac; done; unset __hermes_env; ");
     for key in SUBPROCESS_ENV_BLOCKLIST_EXACT {
         snippet.push_str("case \" ${HERMES_SUBPROCESS_FORCE_TARGETS:-} ${HERMES_SUBPROCESS_ENV_PASSTHROUGH:-} \" in *\" ");
         snippet.push_str(key);
@@ -445,12 +410,19 @@ fn shell_home_dir(home_override: Option<&std::path::Path>) -> Option<PathBuf> {
 
 #[cfg(unix)]
 fn expand_shell_init_path(input: &str, home_override: Option<&std::path::Path>) -> PathBuf {
+    expand_shell_init_path_with_home(input, shell_home_dir(home_override).as_deref())
+}
+
+#[cfg(unix)]
+fn expand_shell_init_path_with_home(input: &str, home: Option<&std::path::Path>) -> PathBuf {
     let expanded = expand_env_refs(input.trim());
     if expanded == "~" {
-        return shell_home_dir(home_override).unwrap_or_else(|| PathBuf::from(expanded));
+        return home
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(expanded));
     }
     if let Some(rest) = expanded.strip_prefix("~/") {
-        if let Some(home) = shell_home_dir(home_override) {
+        if let Some(home) = home {
             return home.join(rest);
         }
     }
@@ -467,7 +439,15 @@ fn auto_shell_init_candidates(
     shell: &str,
     home_override: Option<&std::path::Path>,
 ) -> Vec<PathBuf> {
-    let Some(home) = shell_home_dir(home_override) else {
+    auto_shell_init_candidates_with_home(shell, shell_home_dir(home_override).as_deref())
+}
+
+#[cfg(unix)]
+fn auto_shell_init_candidates_with_home(
+    shell: &str,
+    home: Option<&std::path::Path>,
+) -> Vec<PathBuf> {
+    let Some(home) = home else {
         return Vec::new();
     };
     match shell {
@@ -659,26 +639,34 @@ else printf '%s\n' \"Hermes could not find bash or zsh in PATH. Run 'exec zsh -l
 #[cfg(windows)]
 const WINDOWS_INLINE_SCRIPT_MAX_UTF16: usize = 16_000;
 
+#[cfg(windows)]
+fn create_temp_script_in(
+    dir: &std::path::Path,
+    script: &str,
+) -> Result<tempfile::TempPath, AgentError> {
+    use std::io::Write;
+
+    let script_error = |e: std::io::Error| {
+        AgentError::Io(format!("Failed to write the command to a script file: {e}"))
+    };
+    // Owner-only from creation, so a shared `TEMP` lets no other local
+    // user read the command, nor one left behind by a crash.
+    let mut file = tempfile::Builder::new()
+        .prefix("hermes-command-")
+        .suffix(".sh")
+        .make_in(dir, hermes_config::owner_only::create_new)
+        .map_err(script_error)?;
+    file.write_all(script.as_bytes()).map_err(script_error)?;
+    Ok(file.into_temp_path())
+}
+
 /// `sh -c <script>`, or on Windows `sh <file>` when the script is too long
 /// for a command line. Keep the returned file until the shell has exited.
 fn shell_command(script: &str) -> Result<(TokioCommand, Option<tempfile::TempPath>), AgentError> {
     let mut cmd = TokioCommand::new("sh");
     #[cfg(windows)]
     if script.encode_utf16().count() > WINDOWS_INLINE_SCRIPT_MAX_UTF16 {
-        use std::io::Write;
-
-        let script_error = |e: std::io::Error| {
-            AgentError::Io(format!("Failed to write the command to a script file: {e}"))
-        };
-        // Owner-only from creation, so a shared `TEMP` lets no other local
-        // user read the command, nor one left behind by a crash.
-        let mut file = tempfile::Builder::new()
-            .prefix("hermes-command-")
-            .suffix(".sh")
-            .make(hermes_config::owner_only::create_new)
-            .map_err(script_error)?;
-        file.write_all(script.as_bytes()).map_err(script_error)?;
-        let path = file.into_temp_path();
+        let path = create_temp_script_in(&std::env::temp_dir(), script)?;
         cmd.arg(&*path);
         return Ok((cmd, Some(path)));
     }
@@ -710,16 +698,8 @@ fn rewrite_compound_background_line(line: &str) -> String {
         return line.to_string();
     };
 
-    let mut tail_start = op.end;
-    while tail_start < amp_idx {
-        let Some(ch) = line[tail_start..amp_idx].chars().next() else {
-            break;
-        };
-        if !ch.is_whitespace() {
-            break;
-        }
-        tail_start += ch.len_utf8();
-    }
+    let tail = &line[op.end..amp_idx];
+    let tail_start = amp_idx - tail.trim_start().len();
     if line[tail_start..amp_idx].trim().is_empty() {
         return line.to_string();
     }
@@ -758,19 +738,12 @@ fn trailing_background_ampersand(line: &str) -> Option<usize> {
 }
 
 fn is_escaped(input: &str, idx: usize) -> bool {
-    let mut count = 0usize;
-    let mut pos = idx;
-    while pos > 0 {
-        let Some((prev, ch)) = input[..pos].char_indices().next_back() else {
-            break;
-        };
-        if ch != '\\' {
-            break;
-        }
-        count += 1;
-        pos = prev;
-    }
-    count % 2 == 1
+    let backslashes = input[..idx]
+        .chars()
+        .rev()
+        .take_while(|&c| c == '\\')
+        .count();
+    backslashes % 2 == 1
 }
 
 fn last_top_level_chain_operator(line: &str, stop: usize) -> Option<ChainOperator> {
