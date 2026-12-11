@@ -206,10 +206,28 @@ fn build_provenance(
     }))
 }
 
+fn sidecar_json_err(err: serde_json::Error) -> ToolError {
+    ToolError::ExecutionFailed(format!(
+        "Failed to serialize memory sidecar metadata: {err}"
+    ))
+}
+
 fn persist_sidecar(dir: &Path, sidecar: &MetaSidecar) -> Result<(), ToolError> {
-    let meta_bytes =
-        serde_json::to_vec_pretty(sidecar).expect("MetaSidecar JSON serialisation is infallible");
+    let meta_bytes = serde_json::to_vec_pretty(sidecar).map_err(sidecar_json_err)?;
     write_private_atomic(&dir.join(META_SIDECAR_FILE), &meta_bytes)
+}
+
+#[cfg(test)]
+mod sidecar_error_tests {
+    use super::sidecar_json_err;
+
+    #[test]
+    fn formats_sidecar_json_error() {
+        let err = serde_json::from_str::<serde_json::Value>("{").unwrap_err();
+        assert!(sidecar_json_err(err)
+            .to_string()
+            .contains("Failed to serialize memory sidecar metadata"));
+    }
 }
 
 fn persist_store(

@@ -112,26 +112,7 @@ pub fn ensure_private_project_memory_dir(binding: &WorkspaceBinding) -> Result<P
     Ok(mem_dir)
 }
 
-/// Reads `path` as UTF-8 only if it is a regular non-symlink file, refusing symlinks and FIFOs
-/// (with `O_NOFOLLOW` on Unix to prevent open-time symlink swaps). Returns `Ok(None)` if absent.
-pub fn read_regular_file_nofollow(path: &Path) -> Result<Option<String>, ToolError> {
-    if let Ok(meta) = std::fs::symlink_metadata(path) {
-        if meta.file_type().is_symlink() {
-            return Err(io_err("Refusing symlinked memory file", path, "symlink"));
-        }
-    }
-    let mut opts = OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    let mut file = match opts.open(path) {
-        Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(io_err("Failed to open memory file", path, e)),
-    };
+fn validate_opened_regular(file: &File, path: &Path) -> Result<(), ToolError> {
     let meta = file
         .metadata()
         .map_err(|e| io_err("Failed to stat opened memory file", path, e))?;
@@ -142,6 +123,48 @@ pub fn read_regular_file_nofollow(path: &Path) -> Result<Option<String>, ToolErr
             "invalid type",
         ));
     }
+    Ok(())
+}
+
+fn map_open_error(path: &Path, err: std::io::Error) -> Result<Option<String>, ToolError> {
+    if err.kind() == std::io::ErrorKind::NotFound {
+        Ok(None)
+    } else {
+        Err(io_err("Failed to open memory file", path, err))
+    }
+}
+
+/// Reads `path` as UTF-8 only if it is a regular non-symlink file, refusing symlinks, FIFOs and
+/// device nodes before open (plus `O_NOFOLLOW | O_NONBLOCK` on Unix and post-open `is_file()`
+/// validation to close TOCTOU swaps). Returns `Ok(None)` if absent.
+pub fn read_regular_file_nofollow(path: &Path) -> Result<Option<String>, ToolError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(io_err("Refusing symlinked memory file", path, "symlink"));
+        }
+        Ok(meta) if !meta.is_file() => {
+            return Err(io_err(
+                "Memory path is not a regular file",
+                path,
+                "invalid type",
+            ));
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(io_err("Failed to inspect memory file", path, e)),
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let mut file = match opts.open(path) {
+        Ok(f) => f,
+        Err(e) => return map_open_error(path, e),
+    };
+    validate_opened_regular(&file, path)?;
     let mut raw = String::new();
     std::io::Read::read_to_string(&mut file, &mut raw)
         .map_err(|e| io_err("Failed to read memory file", path, e))?;
@@ -195,6 +218,10 @@ fn create_private_dir_checked(dir: &Path) -> Result<(), ToolError> {
     Ok(())
 }
 
+fn tag_io(op: &'static str) -> impl FnOnce(std::io::Error) -> (&'static str, std::io::Error) {
+    move |e| (op, e)
+}
+
 /// Atomically writes `bytes` to `target` with owner-only permissions on Unix, refusing any
 /// existing symlink at `target`.
 pub fn write_private_atomic(target: &Path, bytes: &[u8]) -> Result<(), ToolError> {
@@ -223,15 +250,17 @@ pub fn write_private_atomic(target: &Path, bytes: &[u8]) -> Result<(), ToolError
     let mut file = opts
         .open(&tmp_path)
         .map_err(|e| io_err("Failed to create temp file", &tmp_path, e))?;
-    let publish = (|| -> std::io::Result<()> {
-        file.write_all(bytes)?;
-        file.sync_all()?;
+    let publish = (|| -> Result<(), (&'static str, std::io::Error)> {
+        file.write_all(bytes)
+            .map_err(tag_io("Failed to write temp file"))?;
+        file.sync_all()
+            .map_err(tag_io("Failed to sync temp file"))?;
         drop(file);
-        std::fs::rename(&tmp_path, target)
+        std::fs::rename(&tmp_path, target).map_err(tag_io("Failed to publish"))
     })();
-    if let Err(e) = publish {
+    if let Err((op, e)) = publish {
         let _ = std::fs::remove_file(&tmp_path);
-        return Err(io_err("Failed to publish", target, e));
+        return Err(io_err(op, target, e));
     }
     Ok(())
 }
@@ -342,14 +371,25 @@ mod unix_error_tests {
         symlink(&target_dir, &link_dir).unwrap();
         assert!(create_private_dir_checked(&link_dir).is_err());
 
-        // Non-regular opened path (directory) rejected by read_regular_file_nofollow.
+        // Non-regular path (directory) rejected before open and by post-open validator.
         assert!(read_regular_file_nofollow(&target_dir).is_err());
+        let dir_handle = File::open(&target_dir).unwrap();
+        assert!(validate_opened_regular(&dir_handle, &target_dir).is_err());
+        assert_eq!(
+            map_open_error(
+                &target_dir,
+                std::io::Error::from(std::io::ErrorKind::NotFound)
+            )
+            .unwrap(),
+            None
+        );
 
-        // Non-searchable parent directory triggers symlink_metadata EACCES in create_private_dir_checked.
+        // Non-searchable parent directory triggers symlink_metadata EACCES in both helpers.
         let locked = tmp.path().join("locked");
         std::fs::create_dir(&locked).unwrap();
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
         assert!(create_private_dir_checked(&locked.join("child")).is_err());
+        assert!(read_regular_file_nofollow(&locked.join("child")).is_err());
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
 
         // Unreadable file triggers open EACCES in read_regular_file_nofollow.
