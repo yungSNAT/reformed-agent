@@ -311,19 +311,6 @@ impl AgentLoop {
 
         let (command, args) = self.resolve_runtime_command_args(Some(&provider_lc));
         if provider_lc == "copilot-acp"
-            && command
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .is_none()
-            && !base_url
-                .as_deref()
-                .map(|u| u.starts_with("acp+tcp://"))
-                .unwrap_or(false)
-        {
-            return Err(());
-        }
-        if provider_lc == "copilot-acp"
             && !base_url
                 .as_deref()
                 .map(|u| u.starts_with("acp+tcp://"))
@@ -384,13 +371,10 @@ impl AgentLoop {
         let now_ms = now_unix_ms();
         let mut persist_snapshot: Option<HashMap<String, RouteLearningStats>> = None;
         let stats = if let Ok(mut map) = self.route_learning.lock() {
-            let mut changed = Self::prune_route_learning_locked(&mut map, now_ms);
+            let changed = Self::prune_route_learning_locked(&mut map, now_ms);
             let out = map
                 .get(key)
                 .and_then(|stats| Self::route_learning_effective_stats(stats, now_ms));
-            if out.is_none() && map.remove(key).is_some() {
-                changed = true;
-            }
             if changed {
                 persist_snapshot = Some(map.clone());
             }
@@ -907,6 +891,32 @@ impl AgentLoop {
             }
         }
 
+        let record_join =
+            |result: Result<ToolResult, tokio::task::JoinError>,
+             results: &mut Vec<ToolResult>,
+             tool_errors: &mut Vec<hermes_core::ToolErrorRecord>| {
+                match result {
+                    Ok(tool_result) => {
+                        if tool_result.is_error {
+                            if let Some(tc) = tool_calls
+                                .iter()
+                                .find(|tc| tc.id == tool_result.tool_call_id)
+                            {
+                                tool_errors.push(hermes_core::ToolErrorRecord {
+                                    tool_name: tc.function.name.clone(),
+                                    error: tool_result.content.clone(),
+                                    turn,
+                                });
+                            }
+                        }
+                        results.push(tool_result);
+                    }
+                    Err(e) => {
+                        tracing::error!("Task join error: {}", e);
+                    }
+                }
+            };
+
         for tc in tool_calls {
             // Skip `delegate_task` when an orchestrator already handled it.
             if orchestrator.is_some() && tc.function.name == "delegate_task" {
@@ -1004,26 +1014,7 @@ impl AgentLoop {
             ));
             if join_set.len() >= tool_concurrency {
                 if let Some(result) = join_set.join_next().await {
-                    match result {
-                        Ok(tool_result) => {
-                            if tool_result.is_error {
-                                let tc = tool_calls
-                                    .iter()
-                                    .find(|tc| tc.id == tool_result.tool_call_id);
-                                if let Some(tc) = tc {
-                                    tool_errors.push(hermes_core::ToolErrorRecord {
-                                        tool_name: tc.function.name.clone(),
-                                        error: tool_result.content.clone(),
-                                        turn,
-                                    });
-                                }
-                            }
-                            results.push(tool_result);
-                        }
-                        Err(e) => {
-                            tracing::error!("Task join error: {}", e);
-                        }
-                    }
+                    record_join(result, &mut results, tool_errors);
                 }
             }
         }
@@ -1044,27 +1035,7 @@ impl AgentLoop {
             results.push(tool_result);
         }
         while let Some(result) = join_set.join_next().await {
-            match result {
-                Ok(tool_result) => {
-                    if tool_result.is_error {
-                        // Record the error but we still add the result to context
-                        let tc = tool_calls
-                            .iter()
-                            .find(|tc| tc.id == tool_result.tool_call_id);
-                        if let Some(tc) = tc {
-                            tool_errors.push(hermes_core::ToolErrorRecord {
-                                tool_name: tc.function.name.clone(),
-                                error: tool_result.content.clone(),
-                                turn,
-                            });
-                        }
-                    }
-                    results.push(tool_result);
-                }
-                Err(e) => {
-                    tracing::error!("Task join error: {}", e);
-                }
-            }
+            record_join(result, &mut results, tool_errors);
         }
 
         // A tool task that panicked returns nothing, but its call still needs
@@ -1142,10 +1113,11 @@ impl AgentLoop {
                 .iter()
                 .filter(|m| matches!(m.role, hermes_core::MessageRole::Tool))
                 .count();
+            let total_messages = snapshot.len();
             tracing::debug!(
                 turn,
                 tool_messages = tool_msg_count,
-                total_messages = snapshot.len(),
+                total_messages,
                 "Background review snapshot captured"
             );
         });
@@ -1172,10 +1144,15 @@ impl AgentLoop {
         cfg
     }
 
-    fn spawn_background_review(&self, turn: u32, ctx: &ContextManager, review_memory_at_end: bool) {
+    fn spawn_background_review(
+        &self,
+        turn: u32,
+        ctx: &ContextManager,
+        review_memory_at_end: bool,
+    ) -> Option<tokio::task::JoinHandle<()>> {
         self.emit_background_review_metrics(turn, ctx);
         if !self.config.background_review_enabled {
-            return;
+            return None;
         }
         let mut review_skills = false;
         if self.config.skill_creation_nudge_interval > 0
@@ -1193,14 +1170,11 @@ impl AgentLoop {
             }
         }
         let review_memory = review_memory_at_end;
-        if !review_memory && !review_skills {
-            return;
-        }
         let prompt: &'static str = match (review_memory, review_skills) {
             (true, true) => COMBINED_REVIEW_PROMPT,
             (true, false) => MEMORY_REVIEW_PROMPT,
             (false, true) => SKILL_REVIEW_PROMPT,
-            _ => return,
+            (false, false) => return None,
         };
         let mut hist = ctx.get_messages().to_vec();
         hist.push(Message::user(prompt));
@@ -1208,7 +1182,7 @@ impl AgentLoop {
         let tools = self.tool_registry.clone();
         let provider = self.llm_provider.clone();
         let review_cb = self.callbacks.background_review_callback.clone();
-        tokio::spawn(async move {
+        Some(tokio::spawn(async move {
             let agent = AgentLoop::new(cfg, tools, provider);
             match agent.run(hist, None).await {
                 Ok(result) => {
@@ -1223,7 +1197,7 @@ impl AgentLoop {
                     tracing::debug!(error = %e, "background memory/skill review failed");
                 }
             }
-        });
+        }))
     }
 
     /// Recover todo-state hints from historical messages at loop start.

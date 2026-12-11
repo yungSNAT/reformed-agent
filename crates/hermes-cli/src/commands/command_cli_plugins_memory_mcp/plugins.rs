@@ -413,11 +413,13 @@ fn run_plugins_interactive_toggle() -> Result<(), AgentError> {
         .map_err(|e| AgentError::Io(format!("Failed to read selection: {}", e)))?;
     let toggle_indices = parse_selection_indices(&toggle_buf, rows.len());
     for idx in toggle_indices {
-        if let Some(path) = rows[idx].path.as_deref() {
-            let target = !rows[idx].enabled;
-            set_plugin_enabled(path, target)?;
-            rows[idx].enabled = target;
-        }
+        let path = rows[idx]
+            .path
+            .as_deref()
+            .expect("filtered to rows with path");
+        let target = !rows[idx].enabled;
+        set_plugin_enabled(path, target)?;
+        rows[idx].enabled = target;
     }
 
     if !provider_indices.is_empty() {
@@ -431,11 +433,13 @@ fn run_plugins_interactive_toggle() -> Result<(), AgentError> {
         if let Some(selected_idx) = selected.first().copied() {
             if provider_indices.contains(&selected_idx) {
                 for idx in provider_indices {
-                    if let Some(path) = rows[idx].path.as_deref() {
-                        let should_enable = idx == selected_idx;
-                        set_plugin_enabled(path, should_enable)?;
-                        rows[idx].enabled = should_enable;
-                    }
+                    let path = rows[idx]
+                        .path
+                        .as_deref()
+                        .expect("filtered to rows with path");
+                    let should_enable = idx == selected_idx;
+                    set_plugin_enabled(path, should_enable)?;
+                    rows[idx].enabled = should_enable;
                 }
             } else {
                 println!(
@@ -600,16 +604,14 @@ fn scan_plugin_security(root: &std::path::Path) -> Vec<String> {
             continue;
         };
         for (ext_re, rules) in risky_file_patterns {
-            if let Ok(re_ext) = Regex::new(ext_re) {
-                if !re_ext.is_match(fname) {
-                    continue;
-                }
-                for (pat, label) in *rules {
-                    if let Ok(re) = Regex::new(pat) {
-                        if re.is_match(&content) {
-                            out.push(format!("{}: {}", rel, label));
-                        }
-                    }
+            let re_ext = Regex::new(ext_re).expect("valid plugin extension regex");
+            if !re_ext.is_match(fname) {
+                continue;
+            }
+            for (pat, label) in *rules {
+                let re = Regex::new(pat).expect("valid plugin security rule regex");
+                if re.is_match(&content) {
+                    out.push(format!("{}: {}", rel, label));
                 }
             }
         }
@@ -681,10 +683,22 @@ async fn stage_plugin(
     let folder = tempfile::Builder::new()
         .prefix(".plugin-fetch-")
         .tempdir_in(parent)
-        .map_err(|e| AgentError::Io(format!("Failed to create a folder in {}: {e}", parent.display())))?;
+        .map_err(|e| {
+            AgentError::Io(format!(
+                "Failed to create a folder in {}: {e}",
+                parent.display()
+            ))
+        })?;
     let dir = folder.path().join("plugin");
     let output = plugin_git(folder.path())
-        .args(["clone", "--depth", "1", "--no-recurse-submodules", "--", source])
+        .args([
+            "clone",
+            "--depth",
+            "1",
+            "--no-recurse-submodules",
+            "--",
+            source,
+        ])
         .arg(&dir)
         .output()
         .await
@@ -723,8 +737,12 @@ async fn staged_commit(dir: &Path) -> Result<String, String> {
 
 /// Move a staged plugin to `target`, which must not exist.
 fn place_plugin(staged: &StagedPlugin, target: &Path) -> Result<(), AgentError> {
-    std::fs::rename(&staged.dir, target)
-        .map_err(|e| AgentError::Io(format!("Failed to move the plugin into {}: {e}", target.display())))
+    std::fs::rename(&staged.dir, target).map_err(|e| {
+        AgentError::Io(format!(
+            "Failed to move the plugin into {}: {e}",
+            target.display()
+        ))
+    })
 }
 
 /// Record a plugin's source, commit and fingerprint, and say exactly what was
@@ -780,7 +798,11 @@ async fn git_checkout_ref(repo_dir: &std::path::Path, git_ref: &str) -> Result<(
         .map_err(|e| e.to_string())?;
     if !fetch.status.success() {
         let err = String::from_utf8_lossy(&fetch.stderr);
-        return Err(format!("git fetch origin {}: {}", shown(git_ref), shown(err.trim())));
+        return Err(format!(
+            "git fetch origin {}: {}",
+            shown(git_ref),
+            shown(err.trim())
+        ));
     }
     // What the fetch brought is in FETCH_HEAD. Check out that commit by its id:
     // a name given to `git checkout` can be a file in the tree instead, which
@@ -788,7 +810,12 @@ async fn git_checkout_ref(repo_dir: &std::path::Path, git_ref: &str) -> Result<(
     let found = plugin_git(repo_dir)
         .arg("-C")
         .arg(repo_dir)
-        .args(["rev-parse", "--verify", "--end-of-options", "FETCH_HEAD^{commit}"])
+        .args([
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            "FETCH_HEAD^{commit}",
+        ])
         .output()
         .await
         .map_err(|e| e.to_string())?;
@@ -810,7 +837,11 @@ async fn git_checkout_ref(repo_dir: &std::path::Path, git_ref: &str) -> Result<(
         .map_err(|e| e.to_string())?;
     if !co.status.success() {
         let err = String::from_utf8_lossy(&co.stderr);
-        return Err(format!("git checkout {}: {}", shown(git_ref), shown(err.trim())));
+        return Err(format!(
+            "git checkout {}: {}",
+            shown(git_ref),
+            shown(err.trim())
+        ));
     }
     Ok(())
 }

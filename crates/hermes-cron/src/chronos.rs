@@ -478,9 +478,6 @@ mod tests {
     use super::*;
     use jsonwebtoken::{encode, EncodingKey, Header};
     use serde_json::json;
-    use std::sync::Mutex;
-
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     struct EnvGuard {
         saved: Vec<(&'static str, Option<String>)>,
@@ -493,14 +490,14 @@ mod tests {
                 .map(|name| (*name, std::env::var(name).ok()))
                 .collect();
             for name in vars {
-                // SAFETY: tests serialize env mutation with ENV_LOCK.
+                // SAFETY: tests serialize env mutation with crate::test_env_lock().
                 unsafe { std::env::remove_var(name) };
             }
             Self { saved }
         }
 
         fn set(&self, name: &str, value: impl AsRef<std::ffi::OsStr>) {
-            // SAFETY: tests serialize env mutation with ENV_LOCK.
+            // SAFETY: tests serialize env mutation with crate::test_env_lock().
             unsafe { std::env::set_var(name, value) };
         }
     }
@@ -510,11 +507,11 @@ mod tests {
             for (name, value) in self.saved.drain(..).rev() {
                 match value {
                     Some(value) => {
-                        // SAFETY: tests serialize env mutation with ENV_LOCK.
+                        // SAFETY: tests serialize env mutation with crate::test_env_lock().
                         unsafe { std::env::set_var(name, value) };
                     }
                     None => {
-                        // SAFETY: tests serialize env mutation with ENV_LOCK.
+                        // SAFETY: tests serialize env mutation with crate::test_env_lock().
                         unsafe { std::env::remove_var(name) };
                     }
                 }
@@ -524,6 +521,7 @@ mod tests {
 
     #[test]
     fn config_reads_upstream_chronos_yaml_shape() {
+        let _lock = crate::test_env_lock();
         let root = Some(json!({
             "cron": {
                 "provider": "chronos",
@@ -553,7 +551,7 @@ mod tests {
 
     #[test]
     fn config_load_honors_managed_scope_overlay() {
-        let _lock = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        let _lock = crate::test_env_lock();
         let env = EnvGuard::new(&[
             "HERMES_HOME",
             "HERMES_MANAGED_DIR",
@@ -818,5 +816,96 @@ cron:
         use base64::engine::general_purpose::URL_SAFE_NO_PAD;
         use base64::Engine;
         URL_SAFE_NO_PAD.encode(raw)
+    }
+
+    #[test]
+    fn yaml_string_renders_bools_and_rejects_blank_or_nested_values() {
+        let root = Some(json!({
+            "chronos": {
+                "enabled": true,
+                "blank": "  ",
+                "nested": {"url": "x"},
+                "list": ["a"]
+            }
+        }));
+        assert_eq!(
+            yaml_string(&root, &["chronos", "enabled"]).as_deref(),
+            Some("true")
+        );
+        assert_eq!(yaml_string(&root, &["chronos", "blank"]), None);
+        assert_eq!(yaml_string(&root, &["chronos", "nested"]), None);
+        assert_eq!(yaml_string(&root, &["chronos", "list"]), None);
+        assert_eq!(yaml_string(&None, &["chronos"]), None);
+    }
+
+    #[test]
+    fn access_token_errors_when_missing_and_env_guard_restores_previous_values() {
+        let _lock = crate::test_env_lock();
+        let env = EnvGuard::new(&[
+            "HERMES_HOME",
+            "HOME",
+            "HERMES_MANAGED_DIR",
+            "TOOL_GATEWAY_USER_TOKEN",
+            "HERMES_CHRONOS_TEST_RESTORE",
+        ]);
+        let home = tempfile::tempdir().unwrap();
+        env.set("HERMES_HOME", home.path());
+        env.set("HOME", home.path());
+
+        let provider = ChronosNasCronProvider::new(ChronosConfig::default());
+        let err = provider.access_token().expect_err("missing access token");
+        assert!(
+            err.to_string().contains("Nous Portal access token"),
+            "{err}"
+        );
+
+        env.set("HERMES_CHRONOS_TEST_RESTORE", "original");
+        {
+            let inner = EnvGuard::new(&["HERMES_CHRONOS_TEST_RESTORE"]);
+            inner.set("HERMES_CHRONOS_TEST_RESTORE", "overridden");
+        }
+        assert_eq!(
+            std::env::var("HERMES_CHRONOS_TEST_RESTORE").as_deref(),
+            Ok("original")
+        );
+    }
+
+    #[tokio::test]
+    async fn fire_verifier_rejects_blank_token_wrong_purpose_and_symmetric_jwk() {
+        let (jwks, sign) = es256_fixture();
+        let config = fire_config("https://portal.example", jwks);
+
+        let err = verify_nas_fire_token("   ", &config)
+            .await
+            .expect_err("blank token");
+        assert!(
+            err.to_string().contains("missing Chronos bearer token"),
+            "{err}"
+        );
+
+        let mut wrong_purpose = fire_claims(Some("https://portal.example"));
+        wrong_purpose["purpose"] = json!("other");
+        let err = verify_nas_fire_token(&sign(wrong_purpose), &config)
+            .await
+            .expect_err("wrong purpose");
+        assert!(
+            err.to_string()
+                .contains("Chronos token missing cron_fire purpose"),
+            "{err}"
+        );
+
+        let oct_jwks = json!({
+            "keys": [{
+                "kty": "oct",
+                "alg": "HS256",
+                "kid": "sym",
+                "k": base64_url("secret")
+            }]
+        })
+        .to_string();
+        let err = decoding_key_for_token(&Some("sym".to_string()), &oct_jwks)
+            .await
+            .expect_err("symmetric jwk");
+        assert!(err.to_string().contains("asymmetric signing keys"), "{err}");
     }
 }

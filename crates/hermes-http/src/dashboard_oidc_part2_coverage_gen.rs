@@ -22,10 +22,11 @@ async fn malformed_provider_urls_fail_before_network_io() {
         return;
     };
 
-    let prefix = match case.as_str() {
-        "discovery" => "OIDC discovery failed:",
-        "overrides" => "invalid authorization_endpoint:",
-        _ => panic!("unexpected environment case: {case}"),
+    let prefix = if case == "discovery" {
+        "OIDC discovery failed:"
+    } else {
+        assert_eq!(case, "overrides");
+        "invalid authorization_endpoint:"
     };
     let response = oidc_login(Query(OidcLoginParams { return_to: None })).await;
     assert!(!response.headers().contains_key(SET_COOKIE));
@@ -41,7 +42,7 @@ async fn malformed_provider_urls_fail_before_network_io() {
             return_to: "/".into(),
             exp: jiff::Timestamp::now().as_second() + 600,
         };
-        let signed = sign_json(&login, SECRET.as_bytes()).unwrap();
+        let signed = sign_json(&login, SECRET.as_bytes());
         let response = oidc_callback(
             callback_params(Some("code"), Some("state")),
             cookie_headers(LOGIN_COOKIE, &signed),
@@ -111,7 +112,7 @@ async fn logout_expires_both_auth_cookies() {
 #[test]
 fn cookie_helpers_preserve_attributes_and_reject_invalid_headers() {
     let payload = json!({"sub": "dashboard-user"});
-    let cookie = sign_cookie(SESSION_COOKIE, &payload, SECRET.as_bytes(), 42, false).unwrap();
+    let cookie = sign_cookie(SESSION_COOKIE, &payload, SECRET.as_bytes(), 42, false);
     let (pair, attributes) = cookie.split_once(';').unwrap();
     assert_eq!(attributes, " Path=/; Max-Age=42; HttpOnly; SameSite=Lax");
     let (name, signed) = pair.split_once('=').unwrap();
@@ -226,12 +227,55 @@ fn asymmetric_key_selection_and_nonce_validation() {
 
     let claims = verify_id_token_with_jwks(&token, &jwks, &config, Some("original-nonce")).unwrap();
     assert_eq!(claims.sub, "dashboard-user");
-    assert!(claims.aud.contains(&config.client_id));
-    assert!(!claims.aud.contains("unlisted-client"));
+    assert!(matches!(
+        &claims.aud,
+        Audience::Many(auds) if auds == &vec!["another-client".to_string(), config.client_id.clone()]
+    ));
     assert_eq!(
         verify_id_token_with_jwks(&token, &jwks, &config, Some("different-nonce")).unwrap_err(),
         "OIDC token nonce mismatch"
     );
     let claims = verify_id_token_with_jwks(&token, &jwks, &config, None).unwrap();
     assert_eq!(claims.nonce.as_deref(), Some("original-nonce"));
+
+    let wrong_aud_token = encode(
+        &header,
+        &json!({
+            "iss": config.issuer,
+            "sub": "dashboard-user",
+            "aud": "different-client",
+            "exp": 4_102_444_800_u64,
+            "nonce": "original-nonce"
+        }),
+        &EncodingKey::from_ec_der(pkcs8.as_ref()),
+    )
+    .unwrap();
+    assert!(
+        verify_id_token_with_jwks(&wrong_aud_token, &jwks, &config, None)
+            .unwrap_err()
+            .starts_with("OIDC token rejected:")
+    );
+}
+
+#[tokio::test]
+async fn discover_oidc_metadata_rejects_issuer_mismatch() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let issuer = format!("http://{}", listener.local_addr().unwrap());
+    let router = axum::Router::new().route(
+        "/.well-known/openid-configuration",
+        axum::routing::get(|| async {
+            axum::Json(json!({
+                "issuer": "https://other-issuer.example",
+                "authorization_endpoint": "https://other-issuer.example/authorize",
+                "token_endpoint": "https://other-issuer.example/token",
+                "jwks_uri": "https://other-issuer.example/jwks",
+            }))
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let err = discover_oidc_metadata(&client, &issuer).await.unwrap_err();
+    assert_eq!(err, "OIDC discovery issuer mismatch");
+    server.abort();
+    let _ = server.await;
 }

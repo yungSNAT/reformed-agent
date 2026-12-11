@@ -269,7 +269,7 @@ mod tests {
             _model: Option<&str>,
             _extra_body: Option<&serde_json::Value>,
         ) -> futures::stream::BoxStream<'static, Result<StreamChunk, AgentError>> {
-            panic!("ScriptedProvider streaming is not used by title tests")
+            Box::pin(futures::stream::empty())
         }
     }
 
@@ -474,5 +474,9 @@ mod tests {
         let calls = provider.recorded();
         let prompt = calls[0].messages[1].content.as_deref().unwrap();
         assert_eq!(prompt, "System: aé\nUser: Draft\nTool: Ready");
+
+        use futures::StreamExt;
+        let mut stream = provider.chat_completion_stream(&[], &[], None, None, None, None);
+        assert!(stream.next().await.is_none());
     }
 }

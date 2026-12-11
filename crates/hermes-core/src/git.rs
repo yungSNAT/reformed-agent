@@ -471,6 +471,13 @@ fn parse_head_branch(head: &Path) -> Option<Vec<u8>> {
 }
 
 fn is_valid_head(head: &Path) -> bool {
+    is_valid_head_with(head, |p| std::fs::read(p))
+}
+
+fn is_valid_head_with(
+    head: &Path,
+    read_head: impl FnOnce(&Path) -> std::io::Result<Vec<u8>>,
+) -> bool {
     let Ok(meta) = std::fs::symlink_metadata(head) else {
         return false;
     };
@@ -482,7 +489,7 @@ fn is_valid_head(head: &Path) -> bool {
     if !meta.is_file() {
         return false;
     }
-    let Ok(bytes) = std::fs::read(head) else {
+    let Ok(bytes) = read_head(head) else {
         return false;
     };
     let first_line = match bytes.iter().position(|&b| b == b'\n') {
@@ -522,14 +529,12 @@ fn is_git_directory(dir: &Path, root: &Path) -> Option<bool> {
 
 fn simplify_windows_verbatim(path: PathBuf) -> PathBuf {
     #[cfg(windows)]
-    {
-        if let Some(s) = path.to_str() {
-            if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
-                return PathBuf::from(format!(r"\\{rest}"));
-            }
-            if let Some(rest) = s.strip_prefix(r"\\?\") {
-                return PathBuf::from(rest);
-            }
+    if let Some(s) = path.to_str() {
+        if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = s.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest);
         }
     }
     path
@@ -547,6 +552,18 @@ fn push_unique_path(paths: &mut Vec<PathBuf>, candidate: PathBuf) {
 
 /// The git and common folders that git's discovery finds from `root`.
 fn find_git_dirs(root: &Path) -> Option<Option<GitDirs>> {
+    find_git_dirs_with(
+        root,
+        |p| std::fs::symlink_metadata(p),
+        |p| std::fs::metadata(p),
+    )
+}
+
+fn find_git_dirs_with(
+    root: &Path,
+    mut symlink_meta: impl FnMut(&Path) -> std::io::Result<std::fs::Metadata>,
+    mut follow_meta: impl FnMut(&Path) -> std::io::Result<std::fs::Metadata>,
+) -> Option<Option<GitDirs>> {
     let root = canonicalize_clean(root).ok()?;
     let mut candidates = Vec::new();
     let git_dir = if let Some(env_dir) = std::env::var_os("GIT_DIR").filter(|d| !d.is_empty()) {
@@ -561,10 +578,10 @@ fn find_git_dirs(root: &Path) -> Option<Option<GitDirs>> {
         let mut found = None;
         for dir in root.ancestors() {
             let dot_git = dir.join(".git");
-            match std::fs::symlink_metadata(&dot_git) {
+            match symlink_meta(&dot_git) {
                 Ok(lmeta) => {
                     let is_sym = lmeta.file_type().is_symlink();
-                    let Ok(meta) = std::fs::metadata(&dot_git) else {
+                    let Ok(meta) = follow_meta(&dot_git) else {
                         if !is_sym {
                             return None;
                         }
@@ -820,8 +837,18 @@ fn gitdir_condition_matches(
     candidates: &[PathBuf],
     icase: bool,
 ) -> bool {
+    gitdir_condition_matches_with_home(raw_pat, config_file, candidates, icase, git_home_dir)
+}
+
+fn gitdir_condition_matches_with_home(
+    raw_pat: &[u8],
+    config_file: &Path,
+    candidates: &[PathBuf],
+    icase: bool,
+    home_dir: impl FnOnce() -> Option<PathBuf>,
+) -> bool {
     let patterns: Vec<Vec<u8>> = if let Some(rest) = raw_pat.strip_prefix(b"~/") {
-        let Some(home) = git_home_dir() else {
+        let Some(home) = home_dir() else {
             return true;
         };
         let mut bases = vec![lexical_normalize(&home)];
@@ -987,9 +1014,7 @@ fn repository_config_names_a_user(git: &std::ffi::OsStr, root: &Path) -> Option<
         if depth > MAX_INCLUDE_DEPTH {
             return None;
         }
-        let Ok(real) = canonicalize_clean(&file) else {
-            return None;
-        };
+        let real = canonicalize_clean(&file).ok()?;
         let parent = lexical_parent(&file);
         if !visited.insert((real.clone(), parent)) {
             continue;
@@ -1045,11 +1070,10 @@ fn repository_config_names_a_user(git: &std::ffi::OsStr, root: &Path) -> Option<
 fn include_path(file: &Path, value: &[u8]) -> Option<PathBuf> {
     if let Some(mut rest) = value.strip_prefix(b"~/") {
         while let Some((&first, tail)) = rest.split_first() {
-            let is_sep = if cfg!(windows) {
-                first == b'/' || first == b'\\'
-            } else {
-                first == b'/'
-            };
+            #[cfg(windows)]
+            let is_sep = first == b'/' || first == b'\\';
+            #[cfg(not(windows))]
+            let is_sep = first == b'/';
             if is_sep {
                 rest = tail;
             } else {
@@ -1307,8 +1331,28 @@ mod tests {
     /// A user name no machine has, so a lookup cannot find a home for it.
     const USER: &str = "r2058-croft";
 
+    fn isolated_git_cmd() -> Command {
+        #[cfg(windows)]
+        const NULL_CONFIG: &str = "NUL";
+        #[cfg(not(windows))]
+        const NULL_CONFIG: &str = "/dev/null";
+        let mut cmd = Command::new("git");
+        for key in [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GIT_COMMON_DIR",
+        ] {
+            cmd.env_remove(key);
+        }
+        cmd.env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", NULL_CONFIG)
+            .env("GIT_TERMINAL_PROMPT", "0");
+        cmd
+    }
+
     fn git(repo: &Path, args: &[&str]) {
-        let output = Command::new("git")
+        let output = isolated_git_cmd()
             .arg("-C")
             .arg(repo)
             .args(args)
@@ -1583,23 +1627,26 @@ mod tests {
     }
 
     fn run_in_child_env(test_name: &str, envs: &[(&str, &std::ffi::OsStr)]) {
-        if std::env::var_os("HERMES_GIT_TEST_CHILD").is_some() {
-            return;
-        }
         let exe = std::env::current_exe().unwrap();
         let mut cmd = Command::new(exe);
         cmd.args(["--exact", test_name, "--nocapture"])
             .env("HERMES_GIT_TEST_CHILD", "1");
+        for key in [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GIT_COMMON_DIR",
+        ] {
+            cmd.env_remove(key);
+        }
         for (k, v) in envs {
             cmd.env(k, v);
         }
-        let output = cmd.output().unwrap();
-        assert!(
-            output.status.success(),
-            "child test {test_name} failed:\nstdout:\n{}\nstderr:\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
+        let output =
+            output_within_timeout(&mut cmd, Duration::from_secs(15)).expect("child test timed out");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let passed = output.status.success() && stdout.contains("1 passed");
+        assert!(passed, "child test {test_name} failed:\n{stdout}");
     }
 
     #[cfg(target_os = "linux")]
@@ -1747,10 +1794,9 @@ int getpwnam_r(const char *name, struct passwd *pwd, char *buf, size_t buflen, s
         let (spy, calls_log, pw_log) = preloaded_git(tmp.path());
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
-        assert!(Command::new("git")
+        assert!(isolated_git_cmd()
             .args(["init", "-q"])
             .current_dir(&repo)
-            .env_remove("GIT_COMMON_DIR")
             .status()
             .unwrap()
             .success());
@@ -2147,15 +2193,13 @@ int getpwnam_r(const char *name, struct passwd *pwd, char *buf, size_t buflen, s
             assert!(
                 workspace_git_with(spy.as_os_str(), repo, LazyFetchGuard::NoPromisorRemote)
                     .is_none(),
-                "expected refusal for {}",
-                repo.display()
+                "expected refusal for {repo:?}"
             );
             assert!(
                 !std::fs::read_to_string(&log)
                     .unwrap_or_default()
                     .contains("--includes"),
-                "git --includes ran on {}",
-                repo.display()
+                "git --includes ran on {repo:?}"
             );
         }
         #[cfg(not(unix))]
@@ -2163,8 +2207,7 @@ int getpwnam_r(const char *name, struct passwd *pwd, char *buf, size_t buflen, s
             let _ = tmp;
             assert!(
                 workspace_git(repo, LazyFetchGuard::NoPromisorRemote).is_none(),
-                "expected refusal for {}",
-                repo.display()
+                "expected refusal for {repo:?}"
             );
         }
     }
@@ -2295,25 +2338,34 @@ int getpwnam_r(const char *name, struct passwd *pwd, char *buf, size_t buflen, s
         );
         assert_refused_without_includes(&b3, tmp.path());
 
-        // B4: reftable (`ref: refs/heads/.invalid`) + `includeIf.onbranch:`
+        // B4: synthetic reftable (`ref: refs/heads/.invalid`) + `includeIf.onbranch:`
         let b4 = tmp.path().join("b4_rt");
-        let rt_ok = Command::new("git")
-            .args(["init", "-q", "--ref-format=reftable", "-b", "main"])
-            .arg(&b4)
-            .output()
-            .is_ok_and(|o| o.status.success());
-        if !rt_ok {
-            new_repo(&b4);
-            std::fs::create_dir_all(b4.join(".git/reftable")).unwrap();
-            std::fs::write(b4.join(".git/HEAD"), "ref: refs/heads/.invalid\n").unwrap();
-            git(&b4, &["config", "extensions.refStorage", "reftable"]);
-        }
+        new_repo(&b4);
         std::fs::write(b4.join("evil4.conf"), &bad_user).unwrap();
         git(
             &b4,
             &["config", "includeIf.onbranch:main.path", "../evil4.conf"],
         );
+        git(&b4, &["config", "extensions.refStorage", "reftable"]);
+        std::fs::create_dir_all(b4.join(".git/reftable")).unwrap();
+        std::fs::write(b4.join(".git/HEAD"), "ref: refs/heads/.invalid\n").unwrap();
         assert_refused_without_includes(&b4, tmp.path());
+
+        // B4 (genuine): real `git init --ref-format=reftable` when installed git supports it.
+        let b4_real = tmp.path().join("b4_rt_real");
+        let rt_ok = isolated_git_cmd()
+            .args(["init", "-q", "--ref-format=reftable", "-b", "main"])
+            .arg(&b4_real)
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if rt_ok {
+            std::fs::write(b4_real.join("evil4.conf"), &bad_user).unwrap();
+            git(
+                &b4_real,
+                &["config", "includeIf.onbranch:main.path", "../evil4.conf"],
+            );
+            assert_refused_without_includes(&b4_real, tmp.path());
+        }
 
         // N8: multiline HEAD decoy inside unsafe parent still stops ancestor walk
         let parent = tmp.path().join("parent_ml");
@@ -2433,9 +2485,12 @@ int getpwnam_r(const char *name, struct passwd *pwd, char *buf, size_t buflen, s
     /// override at work.
     #[test]
     fn no_subcommand_runs_a_program_a_submodule_or_the_repository_names() {
-        if lazy_fetch_guard().is_none() {
-            return;
+        if lazy_fetch_guard().is_some() {
+            assert_no_subcommand_runs_a_program();
         }
+    }
+
+    fn assert_no_subcommand_runs_a_program() {
         let tmp = tempfile::tempdir().unwrap();
         let marker = tmp.path().join("ran");
         let marker_text = marker.to_str().unwrap().replace('\\', "/");
@@ -2561,5 +2616,289 @@ int getpwnam_r(const char *name, struct passwd *pwd, char *buf, size_t buflen, s
             git(&repo, &["config", key, value]);
         }
         every_read_stays_out("gitlink moved");
+    }
+
+    #[test]
+    fn git_helper_edge_cases_cover_paths_home_and_head_parsing() {
+        assert_eq!(lexical_parent(Path::new("standalone.conf")), PathBuf::new());
+        assert_eq!(
+            canonical_parent(Path::new("standalone.conf")),
+            PathBuf::new()
+        );
+        assert!(gitdir_condition_matches_with_home(
+            b"~/repo/",
+            Path::new("config"),
+            &[],
+            false,
+            || None,
+        ));
+        assert!(wildmatch_segment(b"[[:a]", b"a", false));
+
+        assert_eq!(
+            simplify_windows_verbatim(PathBuf::from("plain/path")),
+            PathBuf::from("plain/path")
+        );
+        #[cfg(windows)]
+        {
+            use std::os::windows::ffi::OsStringExt;
+            assert_eq!(
+                simplify_windows_verbatim(PathBuf::from(r"\\?\UNC\server\share\repo")),
+                PathBuf::from(r"\\server\share\repo")
+            );
+            assert_eq!(
+                simplify_windows_verbatim(PathBuf::from(r"\\?\C:\repo")),
+                PathBuf::from(r"C:\repo")
+            );
+            let non_utf8 = PathBuf::from(std::ffi::OsString::from_wide(&[0xD800]));
+            assert_eq!(simplify_windows_verbatim(non_utf8.clone()), non_utf8);
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let no_head = tmp.path().join("missing-head");
+        assert!(!is_valid_head(&no_head));
+        let dir_head = tmp.path().join("dir-head");
+        std::fs::create_dir(&dir_head).unwrap();
+        assert!(!is_valid_head(&dir_head));
+        let no_nl_head = tmp.path().join("HEAD");
+        std::fs::write(&no_nl_head, "ref: refs/heads/main").unwrap();
+        assert!(is_valid_head(&no_nl_head));
+        assert!(!is_valid_head_with(&no_nl_head, |_| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "injected read failure",
+            ))
+        }));
+
+        // Non-symlink `.git` whose follow-metadata call fails must fail closed.
+        let meta_fail_repo = tmp.path().join("meta_fail_repo");
+        new_repo(&meta_fail_repo);
+        assert!(find_git_dirs_with(
+            &meta_fail_repo,
+            |p| std::fs::symlink_metadata(p),
+            |_| {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "injected metadata failure",
+                ))
+            }
+        )
+        .is_none());
+
+        let base = tmp.path().join("config");
+        let home = git_home_dir().expect("home dir");
+        let norm_home = lexical_normalize(&home);
+        assert_eq!(include_path(&base, b"~/"), Some(norm_home.clone()));
+        assert_eq!(include_path(&base, b"~//sub"), Some(norm_home.join("sub")));
+        assert_eq!(include_path(&base, b"~"), Some(norm_home));
+
+        // Missing git binary hits spawn-failure paths in both workspace_git_with and list_config_file.
+        let missing_git = tmp.path().join("missing-git-executable");
+        assert!(
+            workspace_git_with(missing_git.as_os_str(), tmp.path(), LazyFetchGuard::Flag).is_none()
+        );
+        let mut cache = HashMap::new();
+        assert!(list_config_file(missing_git.as_os_str(), &no_nl_head, &mut cache).is_none());
+    }
+
+    #[test]
+    fn repository_config_edge_cases_cover_valueless_keys_depth_detached_and_missing_config() {
+        let tmp = tempfile::tempdir().unwrap();
+
+        // Missing `.git/config` returns Some(false).
+        let no_cfg = tmp.path().join("no_cfg");
+        new_repo(&no_cfg);
+        std::fs::remove_file(no_cfg.join(".git/config")).unwrap();
+        assert_eq!(
+            repository_config_names_a_user(std::ffi::OsStr::new("git"), &no_cfg),
+            Some(false)
+        );
+
+        // Valueless config key, non-path includeIf variable, and detached HEAD onbranch:.
+        let edge = tmp.path().join("edge");
+        new_repo(&edge);
+        std::fs::write(
+            edge.join("evil.conf"),
+            format!("[core]\n\texcludesFile = ~{USER}/x\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            edge.join(".git/config"),
+            "[core]\n\tvalonly\n[includeIf \"gitdir:./\"]\n\tnote = clean\n[includeIf \"onbranch:main\"]\n\tpath = ../evil.conf\n",
+        )
+        .unwrap();
+        std::fs::write(
+            edge.join(".git/HEAD"),
+            "0123456789abcdef0123456789abcdef01234567\n",
+        )
+        .unwrap();
+        assert!(workspace_git(&edge, LazyFetchGuard::NoPromisorRemote).is_some());
+
+        // Include chain exceeding MAX_INCLUDE_DEPTH fails closed.
+        let deep = tmp.path().join("deep");
+        new_repo(&deep);
+        for i in 0..=MAX_INCLUDE_DEPTH {
+            let body = if i < MAX_INCLUDE_DEPTH {
+                format!("[include]\n\tpath = inc{}.conf\n", i + 1)
+            } else {
+                "[core]\n\tbare = false\n".to_string()
+            };
+            std::fs::write(deep.join(format!("inc{i}.conf")), body).unwrap();
+        }
+        git(&deep, &["config", "include.path", "../inc0.conf"]);
+        assert_eq!(
+            repository_config_names_a_user(std::ffi::OsStr::new("git"), &deep),
+            None
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_git_fallback_probe_fake_listing_and_fs_error_paths() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempfile::tempdir().unwrap();
+
+        // Older git without `--no-lazy-fetch` falls back to version check (supported and unsupported).
+        let old_git = tmp.path().join("old-git");
+        write_script(
+            &old_git,
+            "#!/bin/sh\nif [ \"$1\" = \"--no-lazy-fetch\" ]; then exit 1; fi\necho 'git version 2.44.0'\n",
+        );
+        assert_eq!(
+            probe_lazy_fetch_guard(old_git.as_os_str()),
+            Some(LazyFetchGuard::NoPromisorRemote)
+        );
+        let too_old_git = tmp.path().join("too-old-git");
+        write_script(
+            &too_old_git,
+            "#!/bin/sh\nif [ \"$1\" = \"--no-lazy-fetch\" ]; then exit 1; fi\necho 'git version 2.39.0'\n",
+        );
+        assert_eq!(probe_lazy_fetch_guard(too_old_git.as_os_str()), None);
+
+        // Failing `git config --includes` listing returns None.
+        let fail_git = tmp.path().join("fail-git");
+        write_script(&fail_git, "#!/bin/sh\nexit 1\n");
+        assert!(
+            workspace_git_with(fail_git.as_os_str(), tmp.path(), LazyFetchGuard::Flag).is_none()
+        );
+
+        // Valueless dotless key is skipped; local scope user-naming key is refused.
+        let dotless_git = tmp.path().join("dotless-git");
+        write_script(&dotless_git, "#!/bin/sh\nprintf 'local\\0nodot\\0'\n");
+        assert!(
+            workspace_git_with(dotless_git.as_os_str(), tmp.path(), LazyFetchGuard::Flag).is_some()
+        );
+        let user_git = tmp.path().join("user-git");
+        write_script(
+            &user_git,
+            &format!("#!/bin/sh\nprintf 'local\\0core.excludesfile\\n~{USER}/x\\0'\n"),
+        );
+        assert!(
+            workspace_git_with(user_git.as_os_str(), tmp.path(), LazyFetchGuard::Flag).is_none()
+        );
+
+        // Regular file where a directory is expected causes ENOTDIR even as root.
+        let not_a_dir = tmp.path().join("not_a_dir");
+        std::fs::write(&not_a_dir, "not a directory\n").unwrap();
+        assert!(find_git_dirs(&not_a_dir).is_none());
+
+        // Valid symlink `.git` pointing to a real git directory resolves cleanly.
+        let sym_target = tmp.path().join("sym_target");
+        new_repo(&sym_target);
+        let sym_wt = tmp.path().join("sym_wt");
+        std::fs::create_dir(&sym_wt).unwrap();
+        symlink(sym_target.join(".git"), sym_wt.join(".git")).unwrap();
+        assert!(find_git_dirs(&sym_wt).unwrap().is_some());
+
+        // Symlink loops on `.git/config` and on an included config file return None.
+        let loop_cfg = tmp.path().join("loop_cfg");
+        new_repo(&loop_cfg);
+        std::fs::remove_file(loop_cfg.join(".git/config")).unwrap();
+        symlink("config", loop_cfg.join(".git/config")).unwrap();
+        assert_eq!(
+            repository_config_names_a_user(std::ffi::OsStr::new("git"), &loop_cfg),
+            None
+        );
+
+        let loop_inc = tmp.path().join("loop_inc");
+        new_repo(&loop_inc);
+        symlink("loop.conf", loop_inc.join("loop.conf")).unwrap();
+        git(&loop_inc, &["config", "include.path", "../loop.conf"]);
+        assert_eq!(
+            repository_config_names_a_user(std::ffi::OsStr::new("git"), &loop_inc),
+            None
+        );
+    }
+
+    #[test]
+    fn child_env_covers_git_dir_directory_and_home_fallbacks() {
+        if let Some(repo) = std::env::var_os("HERMES_GIT_EDGE_REPO") {
+            let repo = PathBuf::from(repo);
+            let dirs = find_git_dirs(&repo).unwrap().unwrap();
+            assert_eq!(
+                dirs.git_dir,
+                canonicalize_clean(&repo.join(".git")).unwrap()
+            );
+            return;
+        }
+        #[cfg(unix)]
+        if std::env::var_os("HERMES_GIT_EDGE_NO_HOME").is_some() {
+            assert_eq!(git_home_dir(), std::env::home_dir());
+            return;
+        }
+        #[cfg(windows)]
+        if let Some(expected) = std::env::var_os("HERMES_GIT_EDGE_HOME") {
+            let expected = if expected.is_empty() {
+                std::env::home_dir()
+            } else {
+                Some(PathBuf::from(expected))
+            };
+            assert_eq!(git_home_dir(), expected);
+            return;
+        }
+        let test_name = "git::tests::child_env_covers_git_dir_directory_and_home_fallbacks";
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        new_repo(&repo);
+        let dot_git = canonicalize_clean(&repo.join(".git")).unwrap();
+        run_in_child_env(
+            test_name,
+            &[
+                ("HERMES_GIT_EDGE_REPO", repo.as_os_str()),
+                ("GIT_DIR", dot_git.as_os_str()),
+            ],
+        );
+        #[cfg(unix)]
+        run_in_child_env(
+            test_name,
+            &[
+                ("HERMES_GIT_EDGE_NO_HOME", std::ffi::OsStr::new("1")),
+                ("HOME", std::ffi::OsStr::new("")),
+            ],
+        );
+        #[cfg(windows)]
+        {
+            run_in_child_env(
+                test_name,
+                &[
+                    (
+                        "HERMES_GIT_EDGE_HOME",
+                        std::ffi::OsStr::new(r"C:\Users\hermes"),
+                    ),
+                    ("HOME", std::ffi::OsStr::new("")),
+                    ("HOMEDRIVE", std::ffi::OsStr::new("C:")),
+                    ("HOMEPATH", std::ffi::OsStr::new(r"\Users\hermes")),
+                ],
+            );
+            run_in_child_env(
+                test_name,
+                &[
+                    ("HERMES_GIT_EDGE_HOME", std::ffi::OsStr::new("")),
+                    ("HOME", std::ffi::OsStr::new("")),
+                    ("HOMEDRIVE", std::ffi::OsStr::new("")),
+                    ("HOMEPATH", std::ffi::OsStr::new("")),
+                ],
+            );
+        }
     }
 }
