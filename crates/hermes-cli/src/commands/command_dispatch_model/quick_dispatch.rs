@@ -736,6 +736,9 @@ mod quick_dispatch_extra_cov_tests {
     fn quick_dispatch_isolated_edge_cases() {
         let (_, module) = module_path!().split_once("::").unwrap();
         let out = std::process::Command::new(std::env::current_exe().unwrap()) // nosemgrep: rust.lang.security.current-exe.current-exe
+            .env_remove("HERMES_SKILL_GUARD_MODE")
+            .env_remove("HERMES_GUARD_MODE")
+            .env_remove("HERMES_SKILL_LOAD_GUARD_MODE")
             .args([
                 "--ignored",
                 "--exact",
