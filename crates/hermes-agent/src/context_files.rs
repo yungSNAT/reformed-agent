@@ -61,10 +61,9 @@ pub fn scan_context_content(content: &str, filename: &str) -> String {
 
     // Check threat patterns
     for &(pattern, pid) in THREAT_PATTERNS {
-        if let Ok(re) = regex::Regex::new(&format!("(?i){}", pattern)) {
-            if re.is_match(content) {
-                findings.push(pid.to_string());
-            }
+        let re = regex::Regex::new(&format!("(?i){pattern}")).expect("valid threat pattern");
+        if re.is_match(content) {
+            findings.push(pid.to_string());
         }
     }
 
@@ -91,10 +90,6 @@ pub fn load_hermes_context_files(hermes_home: &Path) -> String {
 
 /// Load context files from a specific directory.
 fn load_context_dir(dir: &Path) -> String {
-    if !dir.exists() || !dir.is_dir() {
-        return String::new();
-    }
-
     let mut files: Vec<PathBuf> = match std::fs::read_dir(dir) {
         Ok(entries) => entries
             .flatten()
@@ -301,13 +296,36 @@ mod tests {
 
     #[test]
     fn test_find_git_root() {
-        // This test depends on the actual repo structure
         let cwd = std::env::current_dir().unwrap();
         let root = find_git_root(&cwd);
-        // May or may not find a git root depending on test environment
-        if let Some(r) = root {
-            assert!(r.join(".git").exists());
-        }
+        assert!(root.is_some_and(|r| r.join(".git").exists()));
+        let fs_root = cwd.ancestors().last().unwrap();
+        assert!(find_git_root(fs_root).is_none());
+    }
+
+    #[test]
+    fn context_loaders_handle_empty_oversized_and_invalid_utf8_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("01-empty.md"), "   \n").unwrap();
+        std::fs::write(tmp.path().join("02-bad.md"), [0xff_u8, 0xfe]).unwrap();
+        std::fs::write(
+            tmp.path().join("03-big.md"),
+            "x".repeat(MAX_CONTEXT_FILE_CHARS + 50),
+        )
+        .unwrap();
+        let loaded = load_context_dir(tmp.path());
+        assert!(loaded.contains("[...truncated 03-big.md"));
+
+        let ws_empty = tempfile::tempdir().unwrap();
+        std::fs::write(ws_empty.path().join("AGENTS.md"), [0xff_u8, 0xfe]).unwrap();
+        std::fs::write(ws_empty.path().join(".hermes.md"), "  ").unwrap();
+        std::fs::write(
+            ws_empty.path().join("DESIGN.md"),
+            "y".repeat(MAX_CONTEXT_FILE_CHARS + 50),
+        )
+        .unwrap();
+        let ws_loaded = load_workspace_context(ws_empty.path()).unwrap();
+        assert!(ws_loaded.contains("[...truncated DESIGN.md"));
     }
 
     #[test]

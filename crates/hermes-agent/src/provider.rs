@@ -152,10 +152,7 @@ fn provider_http_client_builder(
 fn http_client_with_idle_timeout(request_timeout: Option<Duration>, idle: Duration) -> Client {
     provider_http_client_builder(request_timeout, idle)
         .build()
-        .unwrap_or_else(|err| {
-            tracing::warn!("failed to build provider HTTP client: {}", err);
-            Client::new()
-        })
+        .expect("provider HTTP client")
 }
 
 pub fn codex_cloudflare_headers(access_token: Option<&str>) -> Vec<(String, String)> {
@@ -303,13 +300,6 @@ fn flatten_multimodal_parts_text(parts: &[Value]) -> String {
         };
         let kind = obj.get("type").and_then(|v| v.as_str()).unwrap_or("");
         match kind {
-            "text" => {
-                if let Some(text) = obj.get("text").and_then(|v| v.as_str()) {
-                    if !text.is_empty() {
-                        lines.push(text.to_string());
-                    }
-                }
-            }
             "image_url" | "input_image" => {
                 let url = obj
                     .get("image_url")
@@ -325,10 +315,12 @@ fn flatten_multimodal_parts_text(parts: &[Value]) -> String {
                 }
             }
             _ => {
-                if let Some(text) = obj.get("text").and_then(|v| v.as_str()) {
-                    if !text.is_empty() {
-                        lines.push(text.to_string());
-                    }
+                if let Some(text) = obj
+                    .get("text")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                {
+                    lines.push(text.to_string());
                 }
             }
         }
@@ -344,13 +336,6 @@ fn anthropic_blocks_from_multimodal_parts(parts: &[Value]) -> Vec<Value> {
         };
         let kind = obj.get("type").and_then(|v| v.as_str()).unwrap_or("");
         match kind {
-            "text" => {
-                if let Some(text) = obj.get("text").and_then(|v| v.as_str()) {
-                    if !text.is_empty() {
-                        blocks.push(serde_json::json!({"type": "text", "text": text}));
-                    }
-                }
-            }
             "image_url" | "input_image" => {
                 let url = obj
                     .get("image_url")
@@ -368,10 +353,12 @@ fn anthropic_blocks_from_multimodal_parts(parts: &[Value]) -> Vec<Value> {
                 }
             }
             _ => {
-                if let Some(text) = obj.get("text").and_then(|v| v.as_str()) {
-                    if !text.is_empty() {
-                        blocks.push(serde_json::json!({"type": "text", "text": text}));
-                    }
+                if let Some(text) = obj
+                    .get("text")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                {
+                    blocks.push(serde_json::json!({"type": "text", "text": text}));
                 }
             }
         }
@@ -395,3 +382,27 @@ include!("provider/openrouter.rs");
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod coverage_extra {
+    use super::*;
+
+    #[test]
+    fn multimodal_parts_edge_cases_and_fallback_types() {
+        assert!(parse_acp_multimodal_parts(&format!("{ACP_MULTIMODAL_PREFIX}[]")).is_none());
+        assert!(parse_acp_multimodal_parts(&format!("{ACP_MULTIMODAL_PREFIX}[{{}}]")).is_none());
+
+        let parts = vec![
+            serde_json::json!(42),
+            serde_json::json!({"type": "text", "text": ""}),
+            serde_json::json!({"type": "custom", "text": "fallback"}),
+            serde_json::json!({"type": "custom", "text": ""}),
+        ];
+        assert_eq!(flatten_multimodal_parts_text(&parts), "fallback");
+        let blocks = anthropic_blocks_from_multimodal_parts(&parts);
+        assert_eq!(
+            blocks,
+            vec![serde_json::json!({"type": "text", "text": "fallback"})]
+        );
+    }
+}
