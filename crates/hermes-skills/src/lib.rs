@@ -8,6 +8,7 @@ pub mod admission;
 mod guard;
 mod hub;
 pub mod index_desc;
+pub mod proposals;
 mod provenance;
 mod skill;
 mod store;
@@ -40,6 +41,10 @@ pub use index_desc::{
     clamp_index_desc_limit, effective_index_desc_limit, truncate_skill_description,
     SkillIndexCache, SkillIndexCacheKey, DEFAULT_INDEX_DESC_LIMIT, MAX_INDEX_DESC_LIMIT,
     MIN_INDEX_DESC_LIMIT,
+};
+pub use proposals::{
+    build_unified_diff, PromotionResult, ProposalApproval, ProposalError, ProposalStatus,
+    SkillProposal, SkillProposalStore,
 };
 pub use provenance::{
     get_current_write_origin, is_background_review, normalize_write_origin,
