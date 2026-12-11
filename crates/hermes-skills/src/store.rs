@@ -1371,6 +1371,11 @@ mod tests {
             .await
             .unwrap();
         assert!(metas.is_empty());
+        store
+            .collect_metas(&root.path().join("missing-dir"), &mut metas)
+            .await
+            .unwrap();
+        assert!(metas.is_empty());
 
         let missing_store = FileSkillStore::new(root.path().join("does-not-exist"));
         assert!(missing_store.load("any").await.unwrap().is_none());

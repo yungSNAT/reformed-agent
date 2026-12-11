@@ -689,9 +689,16 @@ mod unit_tests {
                 let _ = sock.write_all(response.as_bytes()).await;
             }
         });
-        let val = post_token_form(&http, &format!("http://{tok_addr}/token"), &[("a", "b")])
-            .await
-            .unwrap();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(std::io::sink)
+            .finish();
+        let val = tracing::instrument::WithSubscriber::with_subscriber(
+            post_token_form(&http, &format!("http://{tok_addr}/token"), &[("a", "b")]),
+            subscriber,
+        )
+        .await
+        .unwrap();
         tok_task.await.unwrap();
         assert_eq!(val["access_token"], "ok");
 
