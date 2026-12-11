@@ -279,7 +279,7 @@ async fn anthropic_stricter_transport_policies_stay_intact() {
 #[tokio::test]
 async fn format_reqwest_error_falls_back_to_display_for_non_redirect_errors() {
     let err = Client::new()
-        .get("http://[")
+        .get("https://[")
         .send()
         .await
         .expect_err("invalid url fails without redirect");
