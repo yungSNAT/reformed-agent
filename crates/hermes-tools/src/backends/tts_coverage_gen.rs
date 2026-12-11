@@ -339,19 +339,21 @@ fn run_isolated(test: &str, configure: impl FnOnce(&mut std::process::Command, &
 
     let output = command.output().unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         output.status.success() && stdout.contains("1 passed"),
-        "{test}: {}\n{stdout}\n{}",
+        "{test}: {}\n{stdout}\n{stderr}",
         output.status,
-        String::from_utf8_lossy(&output.stderr)
     );
 }
 
 fn execution_failure(error: ToolError) -> String {
-    match error {
-        ToolError::ExecutionFailed(message) => message,
-        other => panic!("expected an execution failure, got {other}"),
-    }
+    assert!(matches!(error, ToolError::ExecutionFailed(_)), "{error}");
+    error
+        .to_string()
+        .strip_prefix("Tool execution failed: ")
+        .expect("ToolError::ExecutionFailed display prefix")
+        .to_string()
 }
 
 #[test]
