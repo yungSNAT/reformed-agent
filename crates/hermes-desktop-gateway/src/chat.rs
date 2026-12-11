@@ -2039,6 +2039,7 @@ mod tests {
             turn_id: "t1".into(),
             slot: None,
             owner: 1,
+            allow_workspace_instructions: false,
             admission: None,
             receipt: String::new(),
         };
