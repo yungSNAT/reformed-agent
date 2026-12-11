@@ -183,6 +183,17 @@ fn parse_dir_records(bytes: &[u8], entries: &mut Vec<PinnedDirEntry>) -> io::Res
     }
 }
 
+fn finish_dir_enum(
+    entries: Vec<PinnedDirEntry>,
+    err: io::Error,
+) -> io::Result<Vec<PinnedDirEntry>> {
+    if err.raw_os_error() == Some(ERROR_NO_MORE_FILES as i32) {
+        Ok(entries)
+    } else {
+        Err(err)
+    }
+}
+
 pub struct PinnedDir {
     handle: File,
     _identity: FileIdentity,
@@ -239,13 +250,9 @@ impl PinnedDir {
     }
 
     pub fn list_entries(&self) -> io::Result<Vec<PinnedDirEntry>> {
-        let enum_handle = nt_open_relative(
-            &self.handle,
-            None,
-            FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
-            FILE_DIRECTORY_FILE,
-        )?
-        .ok_or_else(|| io::Error::new(ErrorKind::NotFound, "pinned directory disappeared"))?;
+        let access = FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+        let enum_handle = nt_open_relative(&self.handle, None, access, FILE_DIRECTORY_FILE)?
+            .ok_or_else(|| io::Error::new(ErrorKind::NotFound, "pinned directory disappeared"))?;
         let mut buf = vec![0u64; 4096];
         let size = size_of_val(buf.as_slice()) as u32;
         let mut class = FileIdBothDirectoryRestartInfo;
@@ -262,11 +269,7 @@ impl PinnedDir {
                 )
             } != 0;
             if !ok {
-                let err = io::Error::last_os_error();
-                if err.raw_os_error() == Some(ERROR_NO_MORE_FILES as i32) {
-                    return Ok(entries);
-                }
-                return Err(err);
+                return finish_dir_enum(entries, io::Error::last_os_error());
             }
             class = FileIdBothDirectoryInfo;
             let bytes: Vec<u8> = buf.iter().flat_map(|w| w.to_ne_bytes()).collect();
@@ -282,5 +285,71 @@ impl PinnedDir {
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes)?;
         Ok(bytes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_junction(link: &Path, target: &Path) {
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .unwrap();
+        assert!(made.status.success());
+    }
+
+    fn open_dir_handle(path: &Path, flags: u32) -> File {
+        OpenOptions::new()
+            .access_mode(DIR_ACCESS)
+            .share_mode(SHARE_ALL)
+            .custom_flags(flags)
+            .open(path)
+            .unwrap()
+    }
+
+    #[test]
+    fn windows_pinned_dir_rejects_reparse_points_and_os_errors() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (base, outside) = (tmp.path().join("base"), tmp.path().join("outside"));
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(base.join("plain"), b"ok").unwrap();
+        let junction = base.join("junc");
+        make_junction(&junction, &outside);
+
+        assert!(PinnedDir::open_existing(Path::new("bad\0path")).is_err());
+        assert!(PinnedDir::open_existing(&junction).is_err());
+
+        let root = PinnedDir::open_existing(&base).unwrap().unwrap();
+        assert!(root.open_child_dir("junc").is_err());
+        assert!(root.read_regular_file("junc").is_err());
+        assert!(root.lock_existing_regular_file("junc").is_err());
+        let bad_name = root.open_child_dir("bad*name").err().unwrap();
+        assert!(bad_name.to_string().contains("NtCreateFile failed"));
+
+        let entries = root.list_entries().unwrap();
+        assert!(entries
+            .iter()
+            .any(|e| e.name == "junc" && e.kind == PinnedEntryKind::Other));
+        drop(root);
+
+        let junc_handle = open_dir_handle(
+            &junction,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+        );
+        assert!(ensure_non_reparse_regular_file(&junc_handle).is_err());
+        drop(junc_handle);
+
+        let dir_handle = open_dir_handle(&outside, FILE_FLAG_BACKUP_SEMANTICS);
+        assert!(ensure_non_reparse_regular_file(&dir_handle).is_err());
+        drop(dir_handle);
+
+        assert!(nt_open_result(0, null_mut()).is_err());
+        assert!(finish_dir_enum(Vec::new(), io::Error::from_raw_os_error(5)).is_err());
+        std::fs::remove_dir(&junction).unwrap();
     }
 }

@@ -297,3 +297,49 @@ async fn forward_to_agent_queues_behind_active_turn_without_overwriting_active()
     assert_eq!(recorded.len(), 2);
     assert!(recorded[1].contains("queued skill"));
 }
+
+#[tokio::test]
+async fn cancelled_turn_cleanup_revokes_approval_when_active_already_cleared() {
+    use hermes_tools::gateway_approval::{self as ga, GatewayApprovalBinding, Resolution};
+
+    let (gw, sessions, _) = setup_fencing_gateway("queue").await;
+    let key = sessions.compose_session_key("test", "cleanup-cleared", "user1");
+    let admitted = sessions
+        .admit_session("test", "cleanup-cleared", "user1", None)
+        .await
+        .unwrap();
+    ga::clear(&key);
+    let binding = GatewayApprovalBinding {
+        session_key: key.clone(),
+        user_id: "user1".into(),
+        generation: Default::default(),
+        notify: ga::notify_with(|_| async { true }),
+    };
+    let (cmd, args) = (
+        "echo deferred-revoke",
+        serde_json::json!({"command": "echo deferred-revoke"}),
+    );
+    assert!(ga::authorise(&binding, cmd, &args).await.is_err());
+    assert_eq!(ga::approve(&key, "user1"), Resolution::Resolved);
+    let mut busy = gw.busy_sessions.write().await;
+    let permit = busy.try_claim_exclusive_turn(&key).unwrap();
+    busy.complete_active(&key, ProcessingOutcome::Cancelled);
+    drop(busy);
+    CancelledTurnCleanup {
+        busy_sessions: Arc::clone(&gw.busy_sessions),
+        session_key: key.clone(),
+        active_cleared: true,
+        approval: Some(ApprovalGrantCleanup {
+            session_manager: Arc::clone(&sessions),
+            generation: admitted.generation,
+            grant_cutoff: std::time::Instant::now(),
+        }),
+        permit: Some(permit),
+    }
+    .run()
+    .await;
+    let compress = gw.busy_sessions.write().await.try_claim_compress(&key);
+    assert!(compress.is_some());
+    assert!(ga::authorise(&binding, cmd, &args).await.is_err());
+    ga::clear(&key);
+}
