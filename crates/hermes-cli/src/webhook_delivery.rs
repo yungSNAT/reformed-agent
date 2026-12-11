@@ -58,10 +58,8 @@ pub async fn deliver_cron_completion_to_webhooks(
         .map_err(|e| AgentError::Io(format!("parse {}: {}", webhooks_json.display(), e)))?;
 
     if store.webhooks.is_empty() {
-        tracing::debug!(
-            "no webhooks in {}; skip HTTP delivery",
-            webhooks_json.display()
-        );
+        let path = webhooks_json.display();
+        tracing::debug!("no webhooks in {path}; skip HTTP delivery");
         return Ok(());
     }
 
@@ -71,12 +69,8 @@ pub async fn deliver_cron_completion_to_webhooks(
                 tracing::info!(url = %w.url, id = %w.id, "cron completion webhook delivered");
             }
             Ok(resp) => {
-                tracing::warn!(
-                    url = %w.url,
-                    id = %w.id,
-                    status = %resp.status(),
-                    "cron completion webhook non-success response"
-                );
+                let status = resp.status();
+                tracing::warn!(url = %w.url, id = %w.id, status = %status, "cron completion webhook non-success response");
             }
             Err(e) => {
                 tracing::warn!(

@@ -350,6 +350,10 @@ mod reasoning_controls_unit_tests {
             Some(serde_json::json!({"reasoning": {"effort": "high", "keep": true}}));
         set_provider_reasoning_effort(&mut cfg, "openrouter", None);
         assert!(cfg.llm_providers["openrouter"].extra_body.is_some());
+        cfg.llm_providers.get_mut("openrouter").unwrap().extra_body =
+            Some(serde_json::json!({"other": 1}));
+        set_provider_reasoning_effort(&mut cfg, "openrouter", None);
+        assert!(cfg.llm_providers["openrouter"].extra_body.is_some());
     }
 
     #[tokio::test]

@@ -38,6 +38,16 @@ async fn reports(home: &Path) {
     }
     handle_cli_insights(1, Some("cli".into())).await.unwrap();
     handle_cli_insights(1, None).await.unwrap();
+
+    write_snapshot(
+        &dir,
+        "canonical",
+        &json!({
+            "session_info": {"session_id": "canonical"},
+            "messages": [{"role": "User", "content": "hi"}]
+        }),
+    );
+    handle_cli_sessions(options("list")).await.unwrap();
 }
 
 #[test]
