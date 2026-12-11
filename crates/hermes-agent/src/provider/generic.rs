@@ -324,6 +324,9 @@ impl GenericProvider {
     }
 
     fn is_connection_recoverable(err: &reqwest::Error) -> bool {
+        if err.is_redirect() {
+            return false;
+        }
         if err.is_connect() || err.is_timeout() || err.is_request() {
             return true;
         }
