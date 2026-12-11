@@ -590,10 +590,8 @@ pub fn run(args: WebsiteArgs) -> Result<i32, String> {
         catalog_rows(&skills, false, &patterns.tag),
         OPTIONAL_TAIL,
     );
-    write_text(
-        &docs.join("reference/optional-skills-catalog.md"),
-        &optional,
-    )?;
+    let optional_path = docs.join("reference/optional-skills-catalog.md");
+    write_text(&optional_path, &optional)?;
     println!("Updated reference/optional-skills-catalog.md");
 
     let sidebar = root.join("website/sidebars.ts");
@@ -605,3 +603,21 @@ pub fn run(args: WebsiteArgs) -> Result<i32, String> {
 #[cfg(test)]
 #[path = "skill_docs_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod extra_tests {
+    use super::*;
+
+    #[test]
+    fn skill_docs_edge_cases_cover_scalar_items_deep_layout_and_unclosed_sidebar() {
+        assert_eq!(items(&Py::Int(7)), vec!["7"]);
+        assert!(rewrite_sidebar("label: 'Skills',\nitems: [\n").is_err());
+        let dir = tempfile::tempdir().unwrap();
+        let deep = dir.path().join("skills/a/b/c/d");
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::write(deep.join("SKILL.md"), "---\nname: x\n---\n").unwrap();
+        assert!(discover(dir.path()).is_err());
+        std::fs::remove_dir_all(dir.path().join("skills")).unwrap();
+        assert!(discover(dir.path()).unwrap().is_empty());
+    }
+}

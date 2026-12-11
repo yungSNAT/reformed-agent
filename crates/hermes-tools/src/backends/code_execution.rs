@@ -20,6 +20,97 @@ impl LocalCodeExecutionBackend {
             default_timeout_secs,
         }
     }
+
+    async fn execute_in(
+        &self,
+        code: &str,
+        language: Option<&str>,
+        timeout: Option<u64>,
+        temp_dir: &std::path::Path,
+        interpreter_override: Option<&str>,
+    ) -> Result<String, ToolError> {
+        let Some(lang) = language else {
+            return Err(ToolError::InvalidParams(
+                "Missing language parameter; Reformed Agent does not default to Python in the Rust-only runtime".into(),
+            ));
+        };
+        let timeout_secs = timeout.unwrap_or(self.default_timeout_secs);
+
+        let (default_interpreter, flag) = match lang {
+            "python" | "python3" => {
+                return Err(ToolError::InvalidParams(
+                    "Python execution is disabled in Reformed Agent's Rust-only runtime".into(),
+                ))
+            }
+            "javascript" | "js" | "node" => ("node", "-e"),
+            "typescript" | "ts" => ("npx", ""),
+            "bash" | "sh" => ("bash", "-c"),
+            other => {
+                return Err(ToolError::InvalidParams(format!(
+                    "Unsupported language: {}",
+                    other
+                )))
+            }
+        };
+        let interpreter = interpreter_override.unwrap_or(default_interpreter);
+
+        let mut cmd = TokioCommand::new(interpreter);
+        if lang == "typescript" {
+            // For TypeScript, write to temp file and run with ts-node
+            let tmp = temp_dir.join(format!("hermes_exec_{}.ts", uuid::Uuid::new_v4()));
+            tokio::fs::write(&tmp, code).await.map_err(|e| {
+                ToolError::ExecutionFailed(format!("Failed to write temp file: {}", e))
+            })?;
+            cmd = TokioCommand::new(interpreter);
+            cmd.arg("ts-node").arg(tmp.to_str().unwrap_or(""));
+        } else {
+            cmd.arg(flag).arg(code);
+        }
+
+        // Model-written code gets the environment without provider keys and
+        // other credentials, except those the user passed through, as the
+        // terminal tool does.
+        let passthrough = crate::tools::env_passthrough::get_all_passthrough();
+        cmd.env_clear().envs(
+            hermes_core::subprocess_env::hermes_subprocess_env_with_passthrough(&passthrough),
+        );
+        apply_code_subprocess_home(&mut cmd);
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        cmd.suppress_windows_console();
+
+        let result = tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), async {
+            let output = cmd.output().await.map_err(|e| {
+                ToolError::ExecutionFailed(format!("Failed to spawn {}: {}", interpreter, e))
+            })?;
+            Ok::<_, ToolError>((
+                output.status.code().unwrap_or(-1),
+                output.stdout,
+                output.stderr,
+            ))
+        })
+        .await;
+
+        match result {
+            Ok(Ok((exit_code, stdout, stderr))) => {
+                let stdout_str = strip_ansi(&String::from_utf8_lossy(&stdout)).into_owned();
+                let stderr_str = strip_ansi(&String::from_utf8_lossy(&stderr)).into_owned();
+                Ok(json!({
+                    "exit_code": exit_code,
+                    "stdout": stdout_str,
+                    "stderr": stderr_str,
+                    "language": lang,
+                })
+                .to_string())
+            }
+            Ok(Err(e)) => Err(e),
+            Err(_) => Err(ToolError::Timeout(format!(
+                "Code execution timed out after {}s",
+                timeout_secs
+            ))),
+        }
+    }
 }
 
 impl Default for LocalCodeExecutionBackend {
@@ -75,89 +166,8 @@ impl CodeExecutionBackend for LocalCodeExecutionBackend {
         language: Option<&str>,
         timeout: Option<u64>,
     ) -> Result<String, ToolError> {
-        let Some(lang) = language else {
-            return Err(ToolError::InvalidParams(
-                "Missing language parameter; Reformed Agent does not default to Python in the Rust-only runtime".into(),
-            ));
-        };
-        let timeout_secs = timeout.unwrap_or(self.default_timeout_secs);
-
-        let (interpreter, flag) = match lang {
-            "python" | "python3" => {
-                return Err(ToolError::InvalidParams(
-                    "Python execution is disabled in Reformed Agent's Rust-only runtime".into(),
-                ))
-            }
-            "javascript" | "js" | "node" => ("node", "-e"),
-            "typescript" | "ts" => ("npx", ""),
-            "bash" | "sh" => ("bash", "-c"),
-            other => {
-                return Err(ToolError::InvalidParams(format!(
-                    "Unsupported language: {}",
-                    other
-                )))
-            }
-        };
-
-        let mut cmd = TokioCommand::new(interpreter);
-        if lang == "typescript" {
-            // For TypeScript, write to temp file and run with ts-node
-            let tmp = std::env::temp_dir().join(format!("hermes_exec_{}.ts", uuid::Uuid::new_v4()));
-            tokio::fs::write(&tmp, code).await.map_err(|e| {
-                ToolError::ExecutionFailed(format!("Failed to write temp file: {}", e))
-            })?;
-            cmd = TokioCommand::new("npx");
-            cmd.arg("ts-node").arg(tmp.to_str().unwrap_or(""));
-        } else {
-            cmd.arg(flag).arg(code);
-        }
-
-        // Model-written code gets the environment without provider keys and
-        // other credentials, except those the user passed through, as the
-        // terminal tool does.
-        let passthrough = crate::tools::env_passthrough::get_all_passthrough();
-        cmd.env_clear().envs(
-            hermes_core::subprocess_env::hermes_subprocess_env_with_passthrough(&passthrough),
-        );
-        apply_code_subprocess_home(&mut cmd);
-        cmd.stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        cmd.suppress_windows_console();
-
-        let result = tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), async {
-            let child = cmd.spawn().map_err(|e| {
-                ToolError::ExecutionFailed(format!("Failed to spawn {}: {}", interpreter, e))
-            })?;
-            let output = child.wait_with_output().await.map_err(|e| {
-                ToolError::ExecutionFailed(format!("Failed to wait for process: {}", e))
-            })?;
-            Ok::<_, ToolError>((
-                output.status.code().unwrap_or(-1),
-                output.stdout,
-                output.stderr,
-            ))
-        })
-        .await;
-
-        match result {
-            Ok(Ok((exit_code, stdout, stderr))) => {
-                let stdout_str = strip_ansi(&String::from_utf8_lossy(&stdout)).into_owned();
-                let stderr_str = strip_ansi(&String::from_utf8_lossy(&stderr)).into_owned();
-                Ok(json!({
-                    "exit_code": exit_code,
-                    "stdout": stdout_str,
-                    "stderr": stderr_str,
-                    "language": lang,
-                })
-                .to_string())
-            }
-            Ok(Err(e)) => Err(e),
-            Err(_) => Err(ToolError::Timeout(format!(
-                "Code execution timed out after {}s",
-                timeout_secs
-            ))),
-        }
+        self.execute_in(code, language, timeout, &std::env::temp_dir(), None)
+            .await
     }
 }
 
@@ -279,6 +289,59 @@ mod tests {
             std::env::remove_var("HERMES_SUBPROCESS_ENV_PASSTHROUGH");
         });
         assert_eq!(seen, "sk-canary");
+    }
+
+    #[test]
+    fn profile_home_fallback_and_spawn_and_temp_write_errors() {
+        let _global_env = test_lock::lock();
+        let real = tempfile::tempdir().expect("real home");
+        let hermes = tempfile::tempdir().expect("hermes home");
+        let blocking_file = hermes.path().join("home");
+        std::fs::write(&blocking_file, b"not a dir").expect("blocking file");
+        let _real_home = EnvGuard::set("HERMES_REAL_HOME", real.path().to_string_lossy().as_ref());
+        let _hermes_home = EnvGuard::set("HERMES_HOME", hermes.path().to_string_lossy().as_ref());
+        let _mode = EnvGuard::set("TERMINAL_HOME_MODE", "profile");
+        assert_eq!(code_subprocess_home(), Some(real.path().to_path_buf()));
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let backend = LocalCodeExecutionBackend::default();
+
+        let bad_tmp = blocking_file.join("nested");
+        let err = runtime
+            .block_on(backend.execute_in(
+                "console.log(1)",
+                Some("typescript"),
+                Some(1),
+                &bad_tmp,
+                None,
+            ))
+            .expect_err("unwritable temp dir should fail");
+        assert!(err.to_string().contains("Failed to write temp file"));
+
+        let err = runtime
+            .block_on(backend.execute_in(
+                "console.log(1)",
+                Some("typescript"),
+                Some(1),
+                real.path(),
+                Some("/nonexistent/hermes-missing-interpreter"),
+            ))
+            .expect_err("missing typescript interpreter should fail to spawn");
+        assert!(err.to_string().contains("Failed to spawn"));
+
+        let err = runtime
+            .block_on(backend.execute_in(
+                "echo hi",
+                Some("bash"),
+                Some(1),
+                real.path(),
+                Some("/nonexistent/hermes-missing-interpreter"),
+            ))
+            .expect_err("missing interpreter should fail to spawn");
+        assert!(err.to_string().contains("Failed to spawn"));
     }
 
     struct EnvGuard {

@@ -41,7 +41,7 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
         with:
           tool: cargo-nextest@0.9.150
           fallback: none
@@ -162,7 +162,7 @@ jobs:
           rustup toolchain install
           rustup component add llvm-tools
       - name: Install cargo-llvm-cov
-        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
         with:
           tool: cargo-llvm-cov@0.9.1
           fallback: none
@@ -268,7 +268,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
           cache: npm
@@ -310,7 +310,7 @@ jobs:
       # The Ink TUI starts this binary when HERMES_TUI_GATEWAY_URL is unset; `cargo test`
       # above built it in target/debug.
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
           cache: npm
@@ -389,7 +389,7 @@ jobs:
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install --component llvm-tools
       - name: Install cargo-llvm-cov
-        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
         with:
           tool: cargo-llvm-cov@0.9.1
           fallback: none
@@ -401,10 +401,25 @@ jobs:
         id: windows_coverage
         shell: pwsh
         run: |
-          cargo llvm-cov --locked --no-fail-fast --no-report `
-            -p hermes-config -p hermes-core -p hermes-environments -p hermes-mcp -p hermes-parity-tools -p hermes-py -p hermes-skills `
-            -p reformed-desktop
+          cargo llvm-cov clean --workspace
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo llvm-cov --locked --no-fail-fast --no-report `
+            -p hermes-config -p hermes-core -p hermes-environments -p hermes-mcp -p hermes-parity-tools -p hermes-py `
+            -p hermes-skills -p hermes-app-runtime -p reformed-desktop
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($suite in @(
+            @{ pkg = 'hermes-tools'; filter = 'git_checkpoint::' },
+            @{ pkg = 'hermes-agent'; filter = 'context_files' },
+            @{ pkg = 'hermes-agent'; filter = 'plugin_provenance' }
+          )) {
+            $out = cargo llvm-cov --locked --no-report -p $suite.pkg --lib -- $suite.filter
+            $rc = $LASTEXITCODE
+            $out | Write-Host
+            if ($rc -ne 0) { exit $rc }
+            if (-not (($out -join "`n") -match 'test result: ok\. [1-9]\d* passed;')) {
+              throw "Filter '$($suite.filter)' in $($suite.pkg) matched 0 tests"
+            }
+          }
           $profdata = Get-ChildItem (Join-Path (rustc --print sysroot) "lib\rustlib") -Recurse -Filter "llvm-profdata.exe" -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
           if ($profdata -and (Test-Path "target\llvm-cov-target")) {
             foreach ($raw in Get-ChildItem "target\llvm-cov-target" -Filter "*.profraw" -File) {
@@ -421,8 +436,8 @@ jobs:
             }
           }
           cargo llvm-cov report --remap-path-prefix --lcov --output-path coverage-rust-windows.lcov `
-            -p hermes-config -p hermes-core -p hermes-environments -p hermes-mcp -p hermes-parity-tools -p hermes-py -p hermes-skills `
-            -p reformed-desktop
+            -p hermes-config -p hermes-core -p hermes-environments -p hermes-mcp -p hermes-parity-tools -p hermes-py `
+            -p hermes-skills -p hermes-app-runtime -p hermes-tools -p hermes-agent -p reformed-desktop
           exit $LASTEXITCODE
       - name: Native documentation tests
         if: ${{ !cancelled() && (steps.windows_coverage.outcome == 'success' || steps.windows_coverage.outcome == 'failure') }}
@@ -448,9 +463,10 @@ jobs:
           path: coverage-rust-windows.lcov
           if-no-files-found: error
           retention-days: 1
-      # Plugin records fold case and meet reparse points on Windows.
+      # Plugin records fold case and meet reparse points on Windows; covered in Native tests
+      # with line coverage above, and kept here as a fallback if that step fails earlier.
       - name: Plugin provenance tests
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.windows_coverage.outcome != 'success' }}
         run: cargo test --locked -p hermes-agent --lib plugin_provenance
       # Compile the full hermes-cli binary test target on Windows and run the
       # portable isolated-profile and redaction suites, failing if a filter matches 0 tests.

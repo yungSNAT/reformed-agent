@@ -28,6 +28,7 @@ fn read_lock_pid_handles_empty_numeric_and_json() {
     let json = dir.path().join("json.lock");
     std::fs::write(&json, "{\"pid\": 42}").unwrap();
     assert_eq!(read_interactive_lock_pid(&json), Some(42));
+    assert_eq!(error_text(AgentError::ToolExecution("x".into())), "other");
 }
 
 #[cfg(unix)]
@@ -133,7 +134,8 @@ fn parse_payload_file_errors() {
         let err = parse_resume_payload_file("nomsg".into(), path).unwrap_err();
         let text = error_text(err);
         assert!(
-            text.starts_with("config:") && text.contains("does not contain a valid `messages` array"),
+            text.starts_with("config:")
+                && text.contains("does not contain a valid `messages` array"),
             "{text}"
         );
     }
@@ -160,7 +162,10 @@ fn parse_payload_file_uses_legacy_metadata_and_resolved_id() {
     assert_eq!(payload.session_id, "fallback");
     assert_eq!(payload.model.as_deref(), Some("gpt-x"));
     assert_eq!(payload.personality.as_deref(), Some("fixture-personality"));
-    assert_eq!(payload.session_start.as_deref(), Some("2026-06-05T09:00:00Z"));
+    assert_eq!(
+        payload.session_start.as_deref(),
+        Some("2026-06-05T09:00:00Z")
+    );
     assert_eq!(payload.system_prompt, None);
     assert_eq!(payload.source_path, path);
     assert_eq!(payload.messages, vec![hermes_core::Message::user("hi")]);

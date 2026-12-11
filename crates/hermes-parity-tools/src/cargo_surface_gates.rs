@@ -214,16 +214,8 @@ pub fn run_audit_cargo_build_surface(args: RepoRootOnlyArgs) -> Result<i32, Stri
     let cli_manifest = repo_root.join("crates/hermes-cli/Cargo.toml");
     let manifest_raw = read_utf8(&cli_manifest)?;
 
-    let meta_res = run_process(
-        &[
-            "cargo".to_string(),
-            "metadata".to_string(),
-            "--format-version=1".to_string(),
-            "--no-deps".to_string(),
-        ],
-        &repo_root,
-        None,
-    )?;
+    let meta_cmd = ["cargo", "metadata", "--format-version=1", "--no-deps"].map(String::from);
+    let meta_res = run_process(&meta_cmd, &repo_root, None)?;
     if !meta_res.ok {
         return Err(format!("cargo metadata failed: {}", meta_res.stderr));
     }
@@ -276,14 +268,12 @@ pub fn run_audit_cargo_build_surface(args: RepoRootOnlyArgs) -> Result<i32, Stri
                 in_gateway = false;
             } else {
                 let mut rest = line;
-                while let Some(start) = rest.find("\"gateway-") {
-                    let after = &rest[start + 9..];
-                    if let Some(end) = after.find('"') {
-                        gateway_feature_count += 1;
-                        rest = &after[end + 1..];
-                    } else {
-                        break;
-                    }
+                while let Some((_, tail)) = rest
+                    .split_once("\"gateway-")
+                    .and_then(|(_, after)| after.split_once('"'))
+                {
+                    gateway_feature_count += 1;
+                    rest = tail;
                 }
             }
         }
@@ -380,10 +370,7 @@ pub fn run_audit_cargo_build_surface(args: RepoRootOnlyArgs) -> Result<i32, Stri
         println!("## cargo tree: {heading}\n");
         println!("```text");
         let out = cargo_tree_block(&repo_root, cmd_args)?;
-        print!("{out}");
-        if !out.ends_with('\n') {
-            println!();
-        }
+        println!("{}", out.strip_suffix('\n').unwrap_or(&out));
         println!("```\n");
     }
 
@@ -503,11 +490,8 @@ pub fn run_openhuman_p0_p1_gate(args: RepoRootOnlyArgs) -> Result<i32, String> {
 
     println!("[gate] static surface checks passed");
     for test_name in required_tests {
-        let code = run_cargo_inherit(
-            &repo_root,
-            &["test", "-p", "hermes-cli", "--lib", test_name],
-            None,
-        )?;
+        let cmd = ["test", "-p", "hermes-cli", "--lib", test_name];
+        let code = run_cargo_inherit(&repo_root, &cmd, None)?;
         if code != 0 {
             return Ok(code);
         }
@@ -571,6 +555,18 @@ mod tests {
         let error = super::cargo_tree_block(root, &["-p", "hermes-cli"]).unwrap_err();
         assert!(error.starts_with("cargo -p hermes-cli failed"), "{error}");
         assert!(error.contains("Cargo.toml"), "{error}");
+        assert!(!super::any_rs_contains(&[root.join("missing")], "x").unwrap());
+        assert_eq!(
+            super::run_openhuman_p0_p1_gate(super::RepoRootOnlyArgs {
+                repo_root: root.to_string_lossy().into_owned(),
+            })
+            .unwrap(),
+            1
+        );
+        assert_eq!(
+            super::run_cargo_inherit(root, &["--version"], Some(root.to_str().unwrap())).unwrap(),
+            0
+        );
     }
 
     #[derive(Parser)]

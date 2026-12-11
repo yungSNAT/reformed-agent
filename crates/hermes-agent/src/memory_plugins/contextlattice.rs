@@ -154,23 +154,29 @@ impl ContextLatticeConfig {
         let path = std::path::Path::new(hermes_home).join("contextlattice.json");
         if let Ok(content) = std::fs::read_to_string(path) {
             if let Ok(raw) = serde_json::from_str::<Value>(&content) {
-                if let Some(url) = raw.get("orchestrator_url").and_then(|v| v.as_str()) {
-                    if !url.is_empty() {
-                        cfg.orchestrator_url = url.to_string();
-                    }
+                if let Some(url) = raw
+                    .get("orchestrator_url")
+                    .and_then(|v| v.as_str())
+                    .filter(|v| !v.is_empty())
+                {
+                    cfg.orchestrator_url = url.to_string();
                 }
-                if let Some(project) = raw.get("project").and_then(|v| v.as_str()) {
-                    if !project.is_empty() {
-                        cfg.project = project.to_string();
-                    }
+                if let Some(project) = raw
+                    .get("project")
+                    .and_then(|v| v.as_str())
+                    .filter(|v| !v.is_empty())
+                {
+                    cfg.project = project.to_string();
                 }
                 if let Some(topic) = raw.get("topic_path").and_then(|v| v.as_str()) {
                     cfg.topic_path = topic.to_string();
                 }
-                if let Some(agent) = raw.get("agent_id").and_then(|v| v.as_str()) {
-                    if !agent.is_empty() {
-                        cfg.agent_id = agent.to_string();
-                    }
+                if let Some(agent) = raw
+                    .get("agent_id")
+                    .and_then(|v| v.as_str())
+                    .filter(|v| !v.is_empty())
+                {
+                    cfg.agent_id = agent.to_string();
                 }
                 if let Some(timeout) = raw.get("timeout_secs").and_then(|v| v.as_f64()) {
                     cfg.timeout_secs = timeout.clamp(1.0, 60.0);
@@ -208,17 +214,21 @@ impl ContextLatticeConfig {
                 if let Some(value) = raw.get("pressure_status_ttl_secs").and_then(|v| v.as_f64()) {
                     cfg.pressure_status_ttl_secs = value.clamp(0.2, 30.0);
                 }
-                if let Some(values) = raw.get("pressure_fast_sources").and_then(|v| v.as_array()) {
-                    let parsed = values
-                        .iter()
-                        .filter_map(|item| item.as_str())
-                        .map(str::trim)
-                        .filter(|item| !item.is_empty())
-                        .map(ToString::to_string)
-                        .collect::<Vec<_>>();
-                    if !parsed.is_empty() {
-                        cfg.pressure_fast_sources = parsed;
-                    }
+                if let Some(parsed) = raw
+                    .get("pressure_fast_sources")
+                    .and_then(|v| v.as_array())
+                    .map(|values| {
+                        values
+                            .iter()
+                            .filter_map(|item| item.as_str())
+                            .map(str::trim)
+                            .filter(|item| !item.is_empty())
+                            .map(ToString::to_string)
+                            .collect::<Vec<_>>()
+                    })
+                    .filter(|p| !p.is_empty())
+                {
+                    cfg.pressure_fast_sources = parsed;
                 }
                 if let Some(value) = raw
                     .get("pressure_force_fast_mode")
@@ -232,10 +242,12 @@ impl ContextLatticeConfig {
                 {
                     cfg.pressure_force_fast_prefetch = value;
                 }
-                if let Some(api_key) = raw.get("api_key").and_then(|v| v.as_str()) {
-                    if !api_key.is_empty() {
-                        cfg.api_key = Some(api_key.to_string());
-                    }
+                if let Some(api_key) = raw
+                    .get("api_key")
+                    .and_then(|v| v.as_str())
+                    .filter(|v| !v.is_empty())
+                {
+                    cfg.api_key = Some(api_key.to_string());
                 }
             }
         }
@@ -898,6 +910,81 @@ mod tests {
         );
         assert_eq!(payload["retrieval_mode"], "fast");
         assert_eq!(payload["sources"], json!(["topic_rollups", "qdrant"]));
+    }
+
+    #[test]
+    fn contextlattice_covers_empty_config_fields_http_edges_and_background_ops() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("contextlattice.json"),
+            r#"{"orchestrator_url":"","project":"","agent_id":"","default_file_name":"","pressure_fast_sources":[],"api_key":""}"#,
+        )
+        .unwrap();
+        let _ = ContextLatticeConfig::load(dir.path().to_str().unwrap());
+        std::fs::write(dir.path().join("contextlattice.json"), "not-json").unwrap();
+        let _ = ContextLatticeConfig::load(dir.path().to_str().unwrap());
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = std::thread::spawn(move || {
+            let responses = [
+                ("500 Error", "boom"),
+                ("200 OK", ""),
+                (
+                    "200 OK",
+                    r#"{"status":{"queue":{"pending_total":0,"cooldown_active":99}}}"#,
+                ),
+                ("200 OK", r#"{"results":[{"summary":"found fact"}]}"#),
+                ("200 OK", r#"{"ok":true}"#),
+                ("200 OK", r#"{"ok":true}"#),
+            ];
+            for (status, body) in responses {
+                let (mut s, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let _ = s.read(&mut buf);
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = s.write_all(resp.as_bytes());
+            }
+        });
+
+        let mut cfg = ContextLatticeConfig::load(dir.path().to_str().unwrap());
+        cfg.orchestrator_url = format!("http://{addr}");
+        cfg.pressure_aware = true;
+        cfg.pressure_pending_threshold = 50;
+        cfg.pressure_cooldown_threshold = 1;
+        assert!(ContextLatticeMemoryPlugin::send_no_body(&cfg, Method::GET, "/a").is_err());
+        assert_eq!(
+            ContextLatticeMemoryPlugin::send_no_body(&cfg, Method::GET, "/b").unwrap(),
+            json!({})
+        );
+        let p = ContextLatticeMemoryPlugin::new();
+        *p.config.lock().unwrap() = Some(cfg.clone());
+        let snap =
+            ContextLatticeMemoryPlugin::queue_pressure_snapshot(&cfg, &p.pressure_cache).unwrap();
+        assert!(snap.pressure_active);
+
+        p.queue_prefetch("query", "sess");
+        for _ in 0..50 {
+            if !p.prefetch_result.lock().unwrap().is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(p.prefetch_result.lock().unwrap().contains("found fact"));
+
+        p.sync_turn("hello user message", "assistant reply", "sess");
+        let write_out = p.handle_tool_call(
+            "contextlattice_write",
+            &json!({"content": "saved", "file_name": "notes.md"}),
+        );
+        assert!(write_out.contains("true"), "{write_out}");
+        srv.join().unwrap();
     }
 }
 
