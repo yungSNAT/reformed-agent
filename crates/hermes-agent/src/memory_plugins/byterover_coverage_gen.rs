@@ -72,6 +72,7 @@ case "$1" in
         case "$3" in
             "manual memory") exit 0 ;;
             "reject curation") printf '  curation rejected  \n' >&2; exit 8 ;;
+            "User: ok_sync"*) capture=turn_ok ;;
             "User: "*) capture=turn ;;
             "[User profile] "*) capture=user ;;
             "[Agent memory] "*) capture=agent ;;
@@ -127,13 +128,17 @@ esac
             command.env_remove("HERMES_BYTEROVER_AUTO_EXTRACT");
         }
 
-        let output = command.output().expect("run isolated ByteRover tests");
+        let output = crate::memory_plugins::config_io::run_command_bounded(
+            &mut command,
+            Duration::from_secs(15),
+        )
+        .expect("run isolated ByteRover tests");
         let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
             output.status.success() && stdout.contains(CHILD_DONE),
-            "isolated case {case} failed ({}):\n{stdout}\n{}",
+            "isolated case {case} failed ({}):\n{stdout}\n{stderr}",
             output.status,
-            String::from_utf8_lossy(&output.stderr),
         );
     }
 
@@ -155,23 +160,20 @@ esac
     #[test]
     #[ignore = "invoked by tests that provide an isolated home and PATH"]
     fn isolated_worker() {
-        let Ok(case) = std::env::var(CHILD_CASE) else {
-            return;
-        };
+        let case = std::env::var(CHILD_CASE).expect("fixture case");
         let home = std::env::var_os("HERMES_HOME").expect("fixture home");
         let home = Path::new(&home);
-        match case.as_str() {
-            "installed" => {
-                assert_eq!(
-                    resolve_brv_path().as_deref(),
-                    Some(text(&home.join("bin/brv")))
-                );
-                check_command_results(home);
-                check_tools_and_prefetch(home);
-                check_curation_hooks(home);
-            }
-            "fallback" => check_home_fallback(home),
-            _ => panic!("unknown fixture case: {case}"),
+        if case == "installed" {
+            assert_eq!(
+                resolve_brv_path().as_deref(),
+                Some(text(&home.join("bin/brv")))
+            );
+            check_command_results(home);
+            check_tools_and_prefetch(home);
+            check_curation_hooks(home);
+        } else {
+            assert_eq!(case, "fallback");
+            check_home_fallback(home);
         }
         println!("{CHILD_DONE}");
     }
@@ -371,6 +373,13 @@ esac
             &active,
             "turn",
             &format!("User: {user}\nAssistant: {assistant}"),
+        );
+        *plugin.turn_count.lock().unwrap() = 5;
+        plugin.sync_turn("ok_sync message long enough", "ok_sync reply", "hooks");
+        assert_capture(
+            &active,
+            "turn_ok",
+            "User: ok_sync message long enough\nAssistant: ok_sync reply",
         );
 
         plugin.on_memory_write("add", "user", "Prefers concise answers");

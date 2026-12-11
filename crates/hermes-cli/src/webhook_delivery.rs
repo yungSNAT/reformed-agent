@@ -97,3 +97,74 @@ pub fn webhook_http_client() -> Result<reqwest::Client, AgentError> {
         .build()
         .map_err(|e| AgentError::Io(format!("webhook HTTP client: {e}")))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hermes_cron::CronJob;
+    use wiremock::matchers::method;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    fn sample_event() -> CronCompletionEvent {
+        let job = CronJob::new("0 * * * *", "ping");
+        CronCompletionEvent::new(&job, "schedule", Err("failed".into()))
+    }
+
+    #[test]
+    fn save_webhook_store_rejects_uncreatable_parent_and_parentless_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let blocker = dir.path().join("blocker");
+        std::fs::write(&blocker, "x").unwrap();
+        assert!(
+            save_webhook_store(&blocker.join("webhooks.json"), &WebhookStore::default()).is_err()
+        );
+        assert!(save_webhook_store(Path::new("/"), &WebhookStore::default()).is_err());
+    }
+
+    #[tokio::test]
+    async fn deliver_handles_empty_non_success_and_transport_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("webhooks.json");
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(2))
+            .build()
+            .unwrap();
+        let event = sample_event();
+
+        save_webhook_store(&path, &WebhookStore::default()).unwrap();
+        deliver_cron_completion_to_webhooks(&path, &event, &client)
+            .await
+            .unwrap();
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let unused_port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let store = WebhookStore {
+            webhooks: vec![
+                WebhookRecord {
+                    id: "fail-status".into(),
+                    url: format!("{}/hook", server.uri()),
+                    created_at: String::new(),
+                },
+                WebhookRecord {
+                    id: "fail-conn".into(),
+                    url: format!("http://127.0.0.1:{unused_port}/hook"),
+                    created_at: String::new(),
+                },
+            ],
+        };
+        save_webhook_store(&path, &store).unwrap();
+        deliver_cron_completion_to_webhooks(&path, &event, &client)
+            .await
+            .unwrap();
+        server.verify().await;
+    }
+}

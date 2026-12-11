@@ -155,10 +155,8 @@ async fn run_cron(
             if !skills.is_empty() {
                 job.skills = Some(skills.clone());
             }
-            if let Some(script) = script {
-                if !script.trim().is_empty() {
-                    job.script = Some(script);
-                }
+            if let Some(script) = script.filter(|s| !s.trim().is_empty()) {
+                job.script = Some(script);
             }
             if no_agent {
                 job.no_agent = true;
@@ -247,11 +245,7 @@ async fn run_cron(
                 };
             }
             if let Some(script) = script {
-                if script.trim().is_empty() {
-                    job.script = None;
-                } else {
-                    job.script = Some(script);
-                }
+                job.script = (!script.trim().is_empty()).then_some(script);
             }
             if no_agent {
                 job.no_agent = true;
@@ -288,50 +282,48 @@ async fn run_cron(
             sched.update_job(&jid, job).await.map_err(cron_cli_error)?;
             println!("Updated job {}", jid);
         }
-        "delete" | "remove" | "pause" | "resume" | "run" | "history" => {
-            let act = action.as_deref().unwrap_or("cron");
+        "delete" | "remove" => {
+            let act = action.as_deref().unwrap_or("delete");
             let jid = resolved_id
                 .ok_or_else(|| AgentError::Config(format!("{}: use <job-id> or --id", act)))?;
-            match act {
-                "delete" | "remove" => {
-                    sched.remove_job(&jid).await.map_err(cron_cli_error)?;
-                    println!("Deleted job {}", jid);
-                }
-                "pause" => {
-                    sched.pause_job(&jid).await.map_err(cron_cli_error)?;
-                    println!("Paused job {}", jid);
-                }
-                "resume" => {
-                    sched.resume_job(&jid).await.map_err(cron_cli_error)?;
-                    println!("Resumed job {}", jid);
-                }
-                "run" => {
-                    let live_sched = build_live_cron_scheduler(&cli, &data_dir)?;
-                    live_sched
-                        .load_persisted_jobs()
-                        .await
-                        .map_err(cron_cli_error)?;
-                    let result = live_sched.run_job(&jid).await.map_err(cron_cli_error)?;
-                    let json = serde_json::to_string_pretty(&result)
-                        .unwrap_or_else(|_| format!("{result:#?}"));
-                    println!("{}", json);
-                }
-                "history" => {
-                    let job = sched
-                        .get_job(&jid)
-                        .await
-                        .ok_or_else(|| AgentError::Config(format!("unknown job id: {}", jid)))?;
-                    let json = serde_json::to_string_pretty(&job)
-                        .map_err(|e| AgentError::Config(e.to_string()))?;
-                    println!("{}", json);
-                }
-                _ => {
-                    return Err(AgentError::Config(format!(
-                        "internal: unexpected cron action '{}'",
-                        act
-                    )));
-                }
-            }
+            sched.remove_job(&jid).await.map_err(cron_cli_error)?;
+            println!("Deleted job {}", jid);
+        }
+        "pause" => {
+            let jid = resolved_id
+                .ok_or_else(|| AgentError::Config("pause: use <job-id> or --id".into()))?;
+            sched.pause_job(&jid).await.map_err(cron_cli_error)?;
+            println!("Paused job {}", jid);
+        }
+        "resume" => {
+            let jid = resolved_id
+                .ok_or_else(|| AgentError::Config("resume: use <job-id> or --id".into()))?;
+            sched.resume_job(&jid).await.map_err(cron_cli_error)?;
+            println!("Resumed job {}", jid);
+        }
+        "run" => {
+            let jid = resolved_id
+                .ok_or_else(|| AgentError::Config("run: use <job-id> or --id".into()))?;
+            let live_sched = build_live_cron_scheduler(&cli, &data_dir)?;
+            live_sched
+                .load_persisted_jobs()
+                .await
+                .map_err(cron_cli_error)?;
+            let result = live_sched.run_job(&jid).await.map_err(cron_cli_error)?;
+            let json =
+                serde_json::to_string_pretty(&result).unwrap_or_else(|_| format!("{result:#?}"));
+            println!("{}", json);
+        }
+        "history" => {
+            let jid = resolved_id
+                .ok_or_else(|| AgentError::Config("history: use <job-id> or --id".into()))?;
+            let job = sched
+                .get_job(&jid)
+                .await
+                .ok_or_else(|| AgentError::Config(format!("unknown job id: {}", jid)))?;
+            let json = serde_json::to_string_pretty(&job)
+                .map_err(|e| AgentError::Config(e.to_string()))?;
+            println!("{}", json);
         }
         "status" => {
             let jobs = sched.list_jobs().await;
@@ -431,7 +423,7 @@ fn save_webhook_subscriptions(
     path: &Path,
     subs: &std::collections::BTreeMap<String, WebhookSubscription>,
 ) -> Result<(), AgentError> {
-    if let Some(parent) = path.parent() {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)
             .map_err(|e| AgentError::Io(format!("mkdir {}: {}", parent.display(), e)))?;
     }
@@ -457,6 +449,18 @@ async fn prompt_line(prompt: impl Into<String>) -> Result<String, AgentError> {
 
 /// Resolve API key for `hermes auth login <provider>`: env → merged config → stdin.
 async fn resolve_llm_login_token(cli: &Cli, provider: &str) -> Result<String, AgentError> {
+    resolve_llm_login_token_with_prompt(cli, provider, prompt_line).await
+}
+
+async fn resolve_llm_login_token_with_prompt<F, Fut>(
+    cli: &Cli,
+    provider: &str,
+    prompt_fn: F,
+) -> Result<String, AgentError>
+where
+    F: FnOnce(String) -> Fut,
+    Fut: std::future::Future<Output = Result<String, AgentError>>,
+{
     if let Some(k) = provider_api_key_from_env(provider) {
         return Ok(k);
     }
@@ -484,7 +488,7 @@ async fn resolve_llm_login_token(cli: &Cli, provider: &str) -> Result<String, Ag
          Set {} (or `hermes secrets set {}`; plaintext fallback: `hermes config set llm.{}.api_key ...`) or paste key now: ",
         provider, fallback_var, provider, provider
     );
-    let pasted = prompt_line(msg).await?;
+    let pasted = prompt_fn(msg).await?;
     if pasted.is_empty() {
         return Err(AgentError::Config(format!(
             "Missing API key for provider '{}'",
@@ -704,12 +708,25 @@ async fn run_webhook(
 
 /// POST each [`CronCompletionEvent`] to every URL in `webhooks.json` (same file as `hermes webhook`).
 async fn run_cron_webhook_delivery_loop(
+    rx: broadcast::Receiver<CronCompletionEvent>,
+    webhooks_json: PathBuf,
+) {
+    run_cron_webhook_delivery_loop_with_client(
+        rx,
+        webhooks_json,
+        hermes_cli::webhook_delivery::webhook_http_client(),
+    )
+    .await;
+}
+
+async fn run_cron_webhook_delivery_loop_with_client(
     mut rx: broadcast::Receiver<CronCompletionEvent>,
     webhooks_json: PathBuf,
+    client_result: Result<reqwest::Client, AgentError>,
 ) {
     use tokio::sync::broadcast::error::RecvError;
 
-    let client = match hermes_cli::webhook_delivery::webhook_http_client() {
+    let client = match client_result {
         Ok(c) => c,
         Err(e) => {
             tracing::error!("cron webhooks: HTTP client build failed: {e}");
@@ -1034,15 +1051,10 @@ _reformed_agent_provider_values() {
     script
 }
 
-async fn run_uninstall(
-    options: hermes_cli::uninstall::UninstallOptions,
-) -> Result<(), AgentError> {
+async fn run_uninstall(options: hermes_cli::uninstall::UninstallOptions) -> Result<(), AgentError> {
     println!(
         "{}",
-        hermes_cli::uninstall::uninstall_home_with_options(
-            &hermes_config::hermes_home(),
-            options,
-        )?
+        hermes_cli::uninstall::uninstall_home_with_options(&hermes_config::hermes_home(), options,)?
     );
     Ok(())
 }
@@ -1061,9 +1073,16 @@ fn uninstall_home(home: &std::path::Path, yes: bool) -> Result<String, AgentErro
 
 /// Handle `hermes lumio [action]`.
 async fn run_lumio(action: Option<String>, model: Option<String>) -> Result<(), AgentError> {
+    run_lumio_with_setup(action, hermes_cli::lumio::setup(model.as_deref(), true)).await
+}
+
+async fn run_lumio_with_setup(
+    action: Option<String>,
+    setup_fut: impl std::future::Future<Output = Result<bool, AgentError>>,
+) -> Result<(), AgentError> {
     match action.as_deref() {
         None | Some("login") => {
-            hermes_cli::lumio::setup(model.as_deref(), true).await?;
+            setup_fut.await?;
         }
         Some("logout") => {
             hermes_cli::lumio::clear_token();
@@ -1122,8 +1141,10 @@ mod cron_owner_cli_tests {
         cfg.platform_toolsets
             .insert("cron".to_string(), vec!["cronjob".to_string()]);
         assert!(resolve_cli_cron_owner(&cfg).is_err());
-        assert!(resolve_cli_cron_owner(&hermes_config::GatewayConfig::default())
-            .unwrap()
-            .is_local_cli());
+        assert!(
+            resolve_cli_cron_owner(&hermes_config::GatewayConfig::default())
+                .unwrap()
+                .is_local_cli()
+        );
     }
 }

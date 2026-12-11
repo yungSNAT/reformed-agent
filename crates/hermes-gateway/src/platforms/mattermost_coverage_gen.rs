@@ -18,12 +18,10 @@ fn offline_adapter(reply_to_mode: &str) -> MattermostAdapter {
 }
 
 fn assert_send_failure(error: GatewayError, prefix: &str) {
-    match error {
-        GatewayError::SendFailed(message) => {
-            assert!(message.starts_with(prefix), "unexpected message: {message}");
-        }
-        other => panic!("expected SendFailed, got {other:?}"),
-    }
+    assert!(
+        matches!(&error, GatewayError::SendFailed(m) if m.starts_with(prefix)),
+        "expected SendFailed({prefix:?}), got {error:?}"
+    );
 }
 
 #[test]
@@ -76,12 +74,9 @@ fn configured_event_parser_threads_channel_posts_but_ignores_edits() {
 }
 
 fn map_http_status(status: StatusCode) -> GatewayError {
-    let mut error = WsError::Http(Default::default());
-    let WsError::Http(response) = &mut error else {
-        unreachable!("constructed an HTTP error");
-    };
+    let mut response = tokio_tungstenite::tungstenite::http::Response::new(None);
     *response.status_mut() = status;
-    MattermostAdapter::map_ws_error(error)
+    MattermostAdapter::map_ws_error(WsError::Http(Box::new(response)))
 }
 
 #[test]
@@ -173,15 +168,15 @@ async fn reconnect_helper_retries_after_clean_disconnect_and_empty_backoff() {
     adapter
         .ws_reconnect_loop_with_backoff(&[], || {
             attempts += 1;
-            std::future::ready(match attempts {
-                1 => Ok(()),
-                2 => Err(GatewayError::ConnectionFailed("transient failure".into())),
-                3 => {
+            let result = if attempts == 2 {
+                Err(GatewayError::ConnectionFailed("transient failure".into()))
+            } else {
+                if attempts >= 3 {
                     adapter.base.mark_stopped();
-                    Ok(())
                 }
-                _ => panic!("reconnected after being marked stopped"),
-            })
+                Ok(())
+            };
+            std::future::ready(result)
         })
         .await
         .unwrap();

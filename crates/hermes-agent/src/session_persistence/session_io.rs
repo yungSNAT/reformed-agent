@@ -10,7 +10,15 @@ impl SessionPersistence {
         system_prompt: Option<&str>,
     ) -> Result<(), AgentError> {
         self.write_session(|tx| {
-            Self::upsert_session(tx, session_id, messages, model, platform, title, system_prompt)
+            Self::upsert_session(
+                tx,
+                session_id,
+                messages,
+                model,
+                platform,
+                title,
+                system_prompt,
+            )
         })
     }
 
@@ -34,7 +42,13 @@ impl SessionPersistence {
         system_prompt: Option<&str>,
     ) -> Result<(), AgentError> {
         self.persist_session_with_capture(
-            session_id, compressed, messages, model, platform, system_prompt, |_, _| Ok(()),
+            session_id,
+            compressed,
+            messages,
+            model,
+            platform,
+            system_prompt,
+            |_, _| Ok(()),
         )
     }
 
@@ -385,20 +399,15 @@ impl SessionPersistence {
                     )));
                 }
             };
-            let candidates = match stmt.query_map(rusqlite::params![current.as_str()], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, Option<String>>(1)?,
-                    row.get::<_, Option<String>>(2)?,
-                ))
-            }) {
-                Ok(candidates) => candidates,
-                Err(e) => {
-                    return Err(AgentError::Io(format!(
-                        "Failed to resolve compression tip: {e}"
-                    )));
-                }
-            };
+            let candidates = stmt
+                .query_map(rusqlite::params![current.as_str()], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                    ))
+                })
+                .map_err(|e| AgentError::Io(format!("Failed to resolve compression tip: {e}")))?;
             let mut next = None;
             for candidate in candidates {
                 let (child_id, model_config, platform) = candidate.map_err(|e| {
