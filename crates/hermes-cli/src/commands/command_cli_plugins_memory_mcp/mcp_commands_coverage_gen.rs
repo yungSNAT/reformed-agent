@@ -1,6 +1,6 @@
 use super::{
-    command_on_path, handle_cli_mcp, SENTRUX_MCP_ARG, SENTRUX_MCP_COMMAND, SENTRUX_MCP_SERVER_NAME,
-    UNREAL_MCP_SERVER_NAME, UNREAL_MCP_URL,
+    command_on_path, handle_cli_mcp, upsert_sentrux_mcp_profile, SENTRUX_MCP_ARG,
+    SENTRUX_MCP_COMMAND, SENTRUX_MCP_SERVER_NAME, UNREAL_MCP_SERVER_NAME, UNREAL_MCP_URL,
 };
 use serde_json::{json, Value};
 use std::fs;
@@ -83,9 +83,7 @@ impl McpSandbox {
 #[tokio::test]
 #[ignore = "run by the MCP coverage tests with an isolated home and stdio"]
 async fn coverage_mcp_child() {
-    let Some(home) = std::env::var_os(CHILD_HOME) else {
-        return;
-    };
+    let home = std::env::var_os(CHILD_HOME).expect("CHILD_HOME must be set");
     assert_eq!(
         hermes_config::hermes_home().canonicalize().unwrap(),
         Path::new(&home).canonicalize().unwrap()
@@ -114,12 +112,12 @@ async fn coverage_mcp_child() {
 
 fn run_child(command: &mut Command) -> Output {
     let output = command.output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         output.status.success(),
-        "MCP test worker failed: {}\nstdout:\n{}\nstderr:\n{}",
-        output.status,
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
+        "MCP test worker failed: {}\nstdout:\n{stdout}\nstderr:\n{stderr}",
+        output.status
     );
     output
 }
@@ -322,6 +320,58 @@ fn mcp_add_list_configure_and_test_without_connecting() {
         ],
     );
     assert_eq!(sandbox.read_json(SERVERS_FILE), servers);
+}
+
+#[test]
+fn mcp_edge_cases_cover_reachable_http_non_object_files_and_yaml_errors() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let sandbox = McpSandbox::new();
+    // Non-object mcp_servers.json during remove (covers servers.as_object_mut() == None).
+    sandbox.write_json(SERVERS_FILE, &json!([]));
+    expect_ok(sandbox.cli(Some("remove")).env(NAME, "worker"), &[]);
+
+    // Non-object mcp_auth.json during remove (covers auth.as_object_mut() == None).
+    sandbox.write_json(
+        SERVERS_FILE,
+        &json!({"worker": {"command": "coverage-worker"}}),
+    );
+    sandbox.write_json(AUTH_FILE, &json!([]));
+    expect_ok(
+        sandbox.cli(Some("remove")).env(NAME, "worker"),
+        &["MCP server 'worker' removed."],
+    );
+
+    // Local ephemeral HTTP server for `mcp test` reachable branch.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_thread = std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut buf = [0u8; 512];
+            let _ = stream.read(&mut buf);
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+        }
+    });
+    let url = format!("http://{addr}/mcp");
+    sandbox.write_json(SERVERS_FILE, &json!({"local_http": {"url": url}}));
+    expect_ok(
+        sandbox.cli(Some("test")).env(NAME, "local_http"),
+        &["Status: 200 OK (reachable)"],
+    );
+    server_thread.join().unwrap();
+
+    // Directory at config.yaml triggers update_yaml_mcp_server error in `mcp add` and `upsert_sentrux_mcp_profile`.
+    let yaml_blocked = McpSandbox::new();
+    fs::create_dir(yaml_blocked.path("config.yaml")).unwrap();
+    expect_error(
+        yaml_blocked
+            .cli(Some("add"))
+            .env(NAME, "worker")
+            .env(COMMAND, "coverage-worker"),
+        "config:",
+    );
+    assert!(upsert_sentrux_mcp_profile(yaml_blocked.root.path()).is_err());
 }
 
 include!("mcp_commands_part2_coverage_gen.rs");

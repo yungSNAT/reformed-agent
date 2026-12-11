@@ -106,11 +106,11 @@ impl PolicyGuardConfig {
         if self.require_admin && self.admin_key.is_none() {
             return Err("HERMES_HTTP_POLICY_REQUIRE_ADMIN is set but HERMES_POLICY_ADMIN_TOKEN (or HERMES_HTTP_POLICY_ADMIN_KEY) is empty");
         }
-        if let Some(ref key) = self.admin_key {
-            let got = header_policy_admin(headers);
-            if got != Some(key.as_ref()) {
-                return Err("missing or invalid X-Hermes-Policy-Admin");
-            }
+        let Some(ref key) = self.admin_key else {
+            return Ok(());
+        };
+        if header_policy_admin(headers) != Some(key.as_ref()) {
+            return Err("missing or invalid X-Hermes-Policy-Admin");
         }
         Ok(())
     }

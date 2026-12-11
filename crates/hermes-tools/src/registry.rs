@@ -1887,4 +1887,60 @@ mod tests {
         assert!(ok.content().contains("recovered"));
         registry.reset_circuit_breaker();
     }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn covers_weak_dropped_default_alias_cycle_and_audit_helpers() {
+        let reg = ToolRegistry::default();
+        let weak = reg.downgrade();
+        drop(reg);
+        assert!(weak.upgrade_for_call().is_err());
+
+        let reg = ToolRegistry::new();
+        let handler = Arc::new(EchoHandler);
+        reg.register(
+            "echo",
+            "test",
+            handler.schema(),
+            handler,
+            Arc::new(|| true),
+            vec![],
+            false,
+            "echo",
+            "t",
+            None,
+        );
+        reg.set_raw_mode_once();
+        let _ = reg.dispatch("echo", serde_json::json!({"text": "hi"}));
+
+        reg.register_toolset_alias("", "test");
+        reg.register_toolset_alias("cycle_a", "cycle_b");
+        reg.register_toolset_alias("cycle_b", "cycle_a");
+        assert!(reg.has_toolset("cycle_a"));
+
+        let audit_no_reason = ToolPolicyDecision {
+            allow: true,
+            reason: None,
+            audited_only: true,
+            mode: ToolPolicyMode::Audit,
+            code: None,
+            simulated: false,
+            would_block: false,
+        };
+        maybe_log_audit("echo", &audit_no_reason);
+
+        let sim_allow = ToolPolicyDecision {
+            allow: true,
+            reason: None,
+            audited_only: false,
+            mode: ToolPolicyMode::Simulate,
+            code: None,
+            simulated: true,
+            would_block: false,
+        };
+        maybe_log_audit("echo", &sim_allow);
+        let annotated = maybe_annotate_audit("{\"ok\":true}".to_string(), &sim_allow);
+        assert!(annotated.contains("simulation: would allow"), "{annotated}");
+
+        assert_eq!(EchoOverride::default().schema().name, "echo");
+    }
 }

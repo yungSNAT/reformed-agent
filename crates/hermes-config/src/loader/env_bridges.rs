@@ -75,19 +75,15 @@ fn set_env_if_missing(name: &str, value: String) {
 
 fn bridge_terminal_config_to_env(terminal: &TerminalConfig) {
     let default = TerminalConfig::default();
-    if terminal.backend != default.backend {
-        set_env_if_missing(
-            "TERMINAL_ENV",
-            match terminal.backend {
-                TerminalBackendType::Local => "local",
-                TerminalBackendType::Docker => "docker",
-                TerminalBackendType::Ssh => "ssh",
-                TerminalBackendType::Daytona => "daytona",
-                TerminalBackendType::Modal => "modal",
-                TerminalBackendType::Singularity => "singularity",
-            }
-            .to_string(),
-        );
+    if let Some(env_val) = match terminal.backend {
+        TerminalBackendType::Local => None,
+        TerminalBackendType::Docker => Some("docker"),
+        TerminalBackendType::Ssh => Some("ssh"),
+        TerminalBackendType::Daytona => Some("daytona"),
+        TerminalBackendType::Modal => Some("modal"),
+        TerminalBackendType::Singularity => Some("singularity"),
+    } {
+        set_env_if_missing("TERMINAL_ENV", env_val.to_string());
     }
     if terminal.timeout != default.timeout {
         set_env_if_missing("TERMINAL_TIMEOUT", terminal.timeout.to_string());
@@ -522,7 +518,10 @@ pub fn apply_env_overrides(config: &mut GatewayConfig) {
                 .map(|v| (env_var, v))
         });
     if let Some((env_var, v)) = openai_env {
-        let entry = config.llm_providers.entry("openai".to_string()).or_default();
+        let entry = config
+            .llm_providers
+            .entry("openai".to_string())
+            .or_default();
         entry.api_key = Some(v);
         entry.api_key_env_source = Some(env_var.to_string());
     }
