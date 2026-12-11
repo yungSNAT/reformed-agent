@@ -1,5 +1,4 @@
 use std::net::{IpAddr, SocketAddr};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -65,7 +64,7 @@ const PUBLIC_IPS: &[&str] = &[
     "2606:2800:220:1:248:1893:25c8:1946",
 ];
 
-fn mk_resource(uri: &str) -> ResourceInfo {
+pub(crate) fn mk_resource(uri: &str) -> ResourceInfo {
     ResourceInfo {
         uri: uri.to_string(),
         name: "res".into(),
@@ -81,7 +80,7 @@ pub(crate) fn redirect_reply(status: &str, location: &str, body: &str) -> String
     )
 }
 
-async fn read_request_head(listener: &TcpListener) -> (tokio::net::TcpStream, String) {
+pub(crate) async fn read_request_head(listener: &TcpListener) -> (tokio::net::TcpStream, String) {
     let (stream, _) = listener.accept().await.unwrap();
     let mut reader = BufReader::new(stream);
     let mut head = String::new();
@@ -302,55 +301,6 @@ async fn dynamic_web_resource_expired_deadline_stops_before_connecting() {
         .await
         .unwrap_err();
     assert!(matches!(err, McpError::ConnectionError(_)), "{err:?}");
-}
-
-fn next_rebind_addr(calls: &AtomicUsize, first: SocketAddr, second: SocketAddr) -> SocketAddr {
-    if calls.fetch_add(1, Ordering::SeqCst) == 0 {
-        first
-    } else {
-        second
-    }
-}
-
-#[tokio::test]
-async fn pinned_resource_client_prevents_dns_rebinding_and_preserves_host_header() {
-    let server_a = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let server_b = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let (addr_a, addr_b) = (
-        server_a.local_addr().unwrap(),
-        server_b.local_addr().unwrap(),
-    );
-    let calls = Arc::new(AtomicUsize::new(0));
-    let pinned = [next_rebind_addr(&calls, addr_a, addr_b)];
-    let client =
-        build_pinned_resource_client(Some(("rebind.example", &pinned)), RESOURCE_CONNECT_TIMEOUT);
-    let raw_url = format!("http://rebind.example:{}/doc", addr_a.port());
-    let (resource, url) = (
-        mk_resource(&raw_url),
-        reqwest::Url::parse(&raw_url).unwrap(),
-    );
-    let limits = ResourceReadLimits {
-        deadline: Instant::now() + Duration::from_secs(5),
-        max_bytes: RESOURCE_MAX_BYTES,
-    };
-    let reply = b"HTTP/1.1 200 OK\r\nContent-Length: 13\r\nConnection: close\r\n\r\nfrom-pinned-a";
-    let (res, ()) = tokio::join!(
-        fetch_bounded_resource_response(&client, url, &resource, limits),
-        async {
-            let (mut stream, head) = read_request_head(&server_a).await;
-            let host = format!("host: rebind.example:{}", addr_a.port());
-            assert!(head.to_ascii_lowercase().contains(&host), "{head}");
-            stream.write_all(reply).await.unwrap();
-        }
-    );
-    assert_eq!(res.unwrap()[0]["text"], "from-pinned-a");
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
-    assert_eq!(next_rebind_addr(&calls, addr_a, addr_b), addr_b);
-    assert!(
-        tokio::time::timeout(Duration::from_millis(150), server_b.accept())
-            .await
-            .is_err()
-    );
 }
 
 #[tokio::test]

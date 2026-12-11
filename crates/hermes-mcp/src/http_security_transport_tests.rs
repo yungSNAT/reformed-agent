@@ -7,15 +7,15 @@ use tokio::net::TcpListener;
 use crate::auth::{McpAuthProvider, OAuthConfig};
 use crate::client::ResourceInfo;
 use crate::http_security::{
-    build_pinned_resource_client, build_same_origin_client, ResourceReadLimits,
-    OAUTH_TOKEN_MAX_BYTES, RESOURCE_CONNECT_TIMEOUT,
+    build_pinned_resource_client, ResourceReadLimits, OAUTH_TOKEN_MAX_BYTES,
+    RESOURCE_CONNECT_TIMEOUT,
 };
 use crate::http_security_tests::{redirect_reply, url_with_userinfo, write_chunked_reply};
 use crate::server::fetch_bounded_resource_response;
 use crate::transport::{HttpSseTransport, HttpTransport, McpTransport};
 use crate::McpError;
 
-async fn accept_http_request(listener: &TcpListener) -> (tokio::net::TcpStream, String) {
+pub(crate) async fn accept_http_request(listener: &TcpListener) -> (tokio::net::TcpStream, String) {
     let (stream, _) = listener.accept().await.unwrap();
     let mut reader = BufReader::new(stream);
     let mut head = String::new();
@@ -93,7 +93,6 @@ async fn http_transport_follows_same_origin_redirects_with_loopback_bearer_token
     let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin_base = format!("http://{}", origin.local_addr().unwrap());
     let mut transport = HttpTransport::new(&format!("{origin_base}/mcp"), Some("tok-123".into()));
-    transport.client = build_same_origin_client(Duration::from_secs(5));
     let ok_json =
         b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
 
@@ -245,10 +244,12 @@ async fn http_transport_and_sse_enforce_chunked_limit_and_timeout() {
             &b""[..],
         ] {
             let (mut s, _) = accept_http_request(&server).await;
-            if !resp.is_empty() {
-                s.write_all(resp).await.unwrap();
-            }
-            tokio::time::sleep(Duration::from_millis(250)).await;
+            tokio::spawn(async move {
+                if !resp.is_empty() {
+                    let _ = s.write_all(resp).await;
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            });
         }
     };
     let run = async {
@@ -257,14 +258,18 @@ async fn http_transport_and_sse_enforce_chunked_limit_and_timeout() {
         let over = http.send(json!({"id": 2})).await;
         assert!(matches!(over, Err(McpError::Protocol { code: -32600, .. })));
         http.call_timeout = Duration::from_millis(80);
-        let body_err = http.send(json!({"id": 3})).await;
-        assert!(matches!(body_err, Err(McpError::ConnectionError(_))));
+        let body_err = http.send(json!({"id": 3})).await.unwrap_err();
+        assert!(
+            matches!(body_err, McpError::ConnectionError(m) if m.contains("response timed out"))
+        );
         let mut sse = HttpSseTransport::new(&url, None);
         sse.sse_read_timeout = Duration::from_millis(80);
-        let sse_err = sse.send(json!({"id": 4})).await;
-        assert!(matches!(sse_err, Err(McpError::ConnectionError(_))));
+        let sse_err = sse.send(json!({"id": 4})).await.unwrap_err();
+        assert!(
+            matches!(sse_err, McpError::ConnectionError(m) if m.contains("response timed out"))
+        );
         let head = http.send(json!({"id": 5})).await.unwrap_err();
-        assert!(matches!(head, McpError::ConnectionError(m) if m.contains("timed out")));
+        assert!(matches!(head, McpError::ConnectionError(m) if m.contains("request timed out")));
     };
     tokio::join!(serve, run);
 }

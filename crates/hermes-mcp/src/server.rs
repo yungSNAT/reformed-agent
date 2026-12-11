@@ -514,6 +514,7 @@ pub(crate) async fn fetch_bounded_resource_response(
         .await
         .map_err(|_| McpError::ConnectionError("resource fetch timed out".to_string()))?
         .map_err(|e| McpError::ConnectionError(e.to_string()))?;
+    let _ = remaining_timeout(limits.deadline)?;
     if !resp.status().is_success() {
         return Err(McpError::Protocol {
             code: resp.status().as_u16() as i64,
@@ -961,9 +962,9 @@ mod tests {
         if let Some(path) = expected_path {
             assert_eq!(line.trim_end(), format!("GET {path} HTTP/1.1"));
         }
-        while line != "\r\n" {
+        loop {
             line.clear();
-            if socket.read_line(&mut line).await.unwrap() == 0 {
+            if socket.read_line(&mut line).await.unwrap() == 0 || line == "\r\n" {
                 break;
             }
         }

@@ -2,13 +2,13 @@ use super::{enforce_message_size, is_event_stream, sse_event_fields, SseResponse
 use crate::http_request_headers::{add_protocol_headers, protocol_owned_header, ParameterHeader};
 use crate::McpError;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
-use reqwest::{Client, StatusCode, Url};
+use reqwest::{StatusCode, Url};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 pub(super) struct ModernHttp {
-    client: Client,
+    client: crate::http_security::ConfiguredHttpClient,
     url: Url,
     auth_token: Option<String>,
     configured_headers: Vec<(String, String)>,
@@ -24,10 +24,7 @@ impl ModernHttp {
             "modern MCP HTTP endpoint",
         )?;
         Ok(Self {
-            client: Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .build()
-                .expect("HTTP client builds as Client::new() does"),
+            client: crate::http_security::ConfiguredHttpClient::new(transport.connect_timeout),
             url,
             auth_token: transport.auth_token.clone(),
             configured_headers: transport.headers.clone(),
@@ -62,6 +59,7 @@ impl ModernHttp {
         enforce_message_size(body.len(), self.max_message_bytes)?;
         let mut response = self
             .client
+            .for_url(&self.url)
             .post(self.url.clone())
             .headers(headers)
             .timeout(self.timeout)

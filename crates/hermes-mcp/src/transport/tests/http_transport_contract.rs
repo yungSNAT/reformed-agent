@@ -6,7 +6,6 @@ async fn legacy_http_start_send_receive_and_close_manage_the_response_slot() {
         let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/mcp", server.local_addr().unwrap());
         let mut transport = HttpTransport::new(&url, Some("fixture-bearer".into()));
-        transport.client = reqwest::Client::builder().no_proxy().build().unwrap();
 
         let (started, head) =
             tokio::join!(transport.start(), answer_once(&server, json_reply("{}")));
@@ -71,7 +70,6 @@ async fn legacy_sse_uses_the_default_post_endpoint_and_recovers_after_a_bad_even
     let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/mcp", server.local_addr().unwrap());
     let mut transport = HttpSseTransport::new(&url, None);
-    transport.client = reqwest::Client::builder().no_proxy().build().unwrap();
     let request = json!({"jsonrpc": "2.0", "id": 7, "method": "ping"});
     let ready = json!({"jsonrpc": "2.0", "method": "notifications/ready"});
     let response = json!({"jsonrpc": "2.0", "id": 7, "result": {}});

@@ -57,9 +57,24 @@ pub(crate) fn authority_has_userinfo(raw: &str, url: &Url) -> bool {
     if !url.username().is_empty() || url.password().is_some() {
         return true;
     }
-    raw.split_once("://")
-        .map(|(_, rest)| &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())])
-        .is_some_and(|authority| authority.contains('@'))
+    let trimmed = raw.trim();
+    if trimmed.bytes().any(|b| b.is_ascii_control() || b == b'\\') {
+        return true;
+    }
+    let rest = match trimmed.split_once(':') {
+        Some((scheme, after)) if !scheme.contains(['/', '?', '#']) => {
+            let Some(after) = after.strip_prefix("//") else {
+                return true;
+            };
+            Some(after)
+        }
+        _ => trimmed.strip_prefix("//"),
+    };
+    let Some(rest) = rest else {
+        return false;
+    };
+    let authority = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
+    authority.is_empty() || authority.contains('@')
 }
 
 pub(crate) fn is_loopback_host(host: &str) -> bool {
@@ -70,9 +85,9 @@ pub(crate) fn is_loopback_host(host: &str) -> bool {
             .is_ok_and(|ip| ip.is_loopback())
 }
 
-/// Validates an administrator-configured HTTP endpoint (transport or OAuth):
-/// requires HTTPS, or HTTP solely for exact `localhost` or loopback IPs (`127/8`, `::1`),
-/// and rejects embedded URL credentials.
+/// Validates a trusted administrator-configured HTTP endpoint (transport or OAuth;
+/// not untrusted remote input): requires HTTPS, or HTTP solely for exact `localhost`
+/// or loopback IPs (`127/8`, `::1`), and rejects embedded URL credentials.
 pub(crate) fn validate_configured_http_url(raw: &str, context: &str) -> Result<Url, McpError> {
     let url = Url::parse(raw).map_err(|_| McpError::Config(format!("Invalid {context} URL")))?;
     let Some(host) = url.host_str() else {
@@ -89,37 +104,106 @@ pub(crate) fn validate_configured_http_url(raw: &str, context: &str) -> Result<U
     Ok(url)
 }
 
-/// Follows up to 10 redirects strictly within the initial URL's origin and
-/// refuses any redirect carrying embedded userinfo.
-pub(crate) fn same_origin_redirects() -> Policy {
-    Policy::custom(|attempt| {
-        let same_origin = attempt
-            .previous()
-            .first()
-            .is_some_and(|first| first.origin() == attempt.url().origin());
-        let no_userinfo = attempt.url().username().is_empty() && attempt.url().password().is_none();
-        if same_origin && no_userinfo && attempt.previous().len() <= MAX_SAME_ORIGIN_REDIRECTS {
-            attempt.follow()
+/// Dual HTTP client for administrator-configured endpoints (`HttpTransport`,
+/// `HttpSseTransport`, `ModernHttp`, and `OAuthConfig`).
+///
+/// Both clients disable automatic redirects (`Policy::none()`). Validated
+/// loopback `http://` targets use `loopback`, which disables environment
+/// proxies (preventing `HTTP_PROXY` from intercepting loopback bearer tokens or
+/// OAuth client secrets) and pins `"localhost"` to loopback (`127.0.0.1`, `::1`).
+/// Configured `https://` targets use `https`, preserving HTTPS proxy support.
+#[derive(Clone)]
+pub(crate) struct ConfiguredHttpClient {
+    https: Client,
+    loopback: Client,
+}
+
+impl ConfiguredHttpClient {
+    pub(crate) fn new(connect_timeout: Duration) -> Self {
+        let https = Client::builder()
+            .redirect(Policy::none())
+            .connect_timeout(connect_timeout)
+            .build()
+            .expect("HTTP client builds as Client::new() does");
+        let loopback_addrs = [
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+            SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 0),
+        ];
+        let loopback = Client::builder()
+            .redirect(Policy::none())
+            .no_proxy()
+            .resolve_to_addrs("localhost", &loopback_addrs)
+            .connect_timeout(connect_timeout)
+            .build()
+            .expect("HTTP client builds as Client::new() does");
+        Self { https, loopback }
+    }
+
+    pub(crate) fn for_url(&self, url: &Url) -> &Client {
+        if url.scheme() == "http" {
+            &self.loopback
         } else {
-            attempt.stop()
+            &self.https
         }
-    })
+    }
 }
 
-pub(crate) fn build_same_origin_client(connect_timeout: Duration) -> Client {
-    Client::builder()
-        .redirect(same_origin_redirects())
-        .connect_timeout(connect_timeout)
-        .build()
-        .expect("HTTP client builds as Client::new() does")
+pub(crate) struct RedirectRequest {
+    pub(crate) url: Url,
+    pub(crate) method: reqwest::Method,
+    pub(crate) body: Option<Vec<u8>>,
+    pub(crate) deadline: Instant,
 }
 
-pub(crate) fn build_no_redirect_client(connect_timeout: Duration) -> Client {
-    Client::builder()
-        .redirect(Policy::none())
-        .connect_timeout(connect_timeout)
-        .build()
-        .expect("HTTP client builds as Client::new() does")
+fn next_same_origin_hop(initial: &Url, current: &Url, resp: &Response) -> Option<Url> {
+    if !matches!(resp.status().as_u16(), 301..=303 | 307 | 308) {
+        return None;
+    }
+    let raw_loc = resp
+        .headers()
+        .get(reqwest::header::LOCATION)?
+        .to_str()
+        .ok()?;
+    let resolved = current.join(raw_loc.trim()).ok()?;
+    if resolved.origin() != initial.origin() || authority_has_userinfo(raw_loc, &resolved) {
+        return None;
+    }
+    Some(resolved)
+}
+
+/// Sends an HTTP request under `deadline`, manually following up to 10 redirects
+/// strictly within the initial origin and rejecting raw `Location` headers with
+/// embedded credentials (including bare `@`, scheme-relative, or empty-authority userinfo).
+pub(crate) async fn send_same_origin_request<F>(
+    mut req: RedirectRequest,
+    mut build: F,
+) -> Result<Response, McpError>
+where
+    F: FnMut(reqwest::Method, &Url, Option<&[u8]>) -> reqwest::RequestBuilder,
+{
+    let initial = req.url.clone();
+    let mut hops = 0usize;
+    loop {
+        let _ = remaining_timeout(req.deadline)?;
+        let builder = build(req.method.clone(), &req.url, req.body.as_deref());
+        let resp = tokio::time::timeout_at(req.deadline, builder.send())
+            .await
+            .map_err(|_| McpError::ConnectionError("HTTP request timed out".to_string()))?
+            .map_err(|e| McpError::ConnectionError(format!("HTTP send failed: {e}")))?;
+        let _ = remaining_timeout(req.deadline)?;
+        if hops == MAX_SAME_ORIGIN_REDIRECTS {
+            return Ok(resp);
+        }
+        let Some(next_url) = next_same_origin_hop(&initial, &req.url, &resp) else {
+            return Ok(resp);
+        };
+        if matches!(resp.status().as_u16(), 301..=303) {
+            req.method = reqwest::Method::GET;
+            req.body = None;
+        }
+        req.url = next_url;
+        hops += 1;
+    }
 }
 
 pub(crate) fn is_http_or_https_uri(uri: &str) -> bool {
@@ -265,10 +349,10 @@ where
     vet_public_socket_addrs(addrs)
 }
 
-pub(crate) fn build_pinned_resource_client(
+pub(crate) fn build_pinned_resource_client_builder(
     pin_domain: Option<(&str, &[SocketAddr])>,
     connect_timeout: Duration,
-) -> Client {
+) -> reqwest::ClientBuilder {
     let mut builder = Client::builder()
         .redirect(Policy::none())
         .no_proxy()
@@ -277,16 +361,24 @@ pub(crate) fn build_pinned_resource_client(
         builder = builder.resolve_to_addrs(domain, addrs);
     }
     builder
+}
+
+#[cfg(test)]
+pub(crate) fn build_pinned_resource_client(
+    pin_domain: Option<(&str, &[SocketAddr])>,
+    connect_timeout: Duration,
+) -> Client {
+    build_pinned_resource_client_builder(pin_domain, connect_timeout)
         .build()
         .expect("HTTP client builds as Client::new() does")
 }
 
-pub(crate) async fn prepare_public_resource_client<F, Fut>(
+pub(crate) async fn prepare_public_resource_builder<F, Fut>(
     raw_uri: &str,
     config: ResourceFetchConfig,
     deadline: Instant,
     resolver: F,
-) -> Result<(Url, Client), McpError>
+) -> Result<(Url, reqwest::ClientBuilder), McpError>
 where
     F: FnOnce(String, u16) -> Fut,
     Fut: std::future::Future<Output = std::io::Result<Vec<SocketAddr>>>,
@@ -300,12 +392,41 @@ where
         }
     };
     let pin_ref = pinned.as_ref().map(|(h, a)| (h.as_str(), a.as_slice()));
-    let client = build_pinned_resource_client(pin_ref, config.connect_timeout);
+    Ok((
+        url,
+        build_pinned_resource_client_builder(pin_ref, config.connect_timeout),
+    ))
+}
+
+pub(crate) async fn prepare_public_resource_client<F, Fut>(
+    raw_uri: &str,
+    config: ResourceFetchConfig,
+    deadline: Instant,
+    resolver: F,
+) -> Result<(Url, Client), McpError>
+where
+    F: FnOnce(String, u16) -> Fut,
+    Fut: std::future::Future<Output = std::io::Result<Vec<SocketAddr>>>,
+{
+    let (url, builder) =
+        prepare_public_resource_builder(raw_uri, config, deadline, resolver).await?;
+    let client = builder
+        .build()
+        .expect("HTTP client builds as Client::new() does");
     Ok((url, client))
 }
 
+fn check_body_deadline(deadline: Instant) -> Result<(), BodyReadError> {
+    if Instant::now() >= deadline {
+        Err(BodyReadError::Timeout)
+    } else {
+        Ok(())
+    }
+}
+
 /// Streams a response body chunk-by-chunk under a shared total deadline,
-/// checking decoded byte counts before appending any chunk.
+/// checking decoded byte counts before appending any chunk and enforcing
+/// `deadline` both before and after each await.
 pub(crate) async fn read_bounded_body(
     response: &mut Response,
     max_bytes: usize,
@@ -313,10 +434,12 @@ pub(crate) async fn read_bounded_body(
 ) -> Result<Vec<u8>, BodyReadError> {
     let mut bytes = Vec::new();
     loop {
+        check_body_deadline(deadline)?;
         let chunk = tokio::time::timeout_at(deadline, response.chunk())
             .await
             .map_err(|_| BodyReadError::Timeout)?
             .map_err(|e| BodyReadError::Transport(e.to_string()))?;
+        check_body_deadline(deadline)?;
         let Some(chunk) = chunk else {
             return Ok(bytes);
         };
@@ -328,18 +451,5 @@ pub(crate) async fn read_bounded_body(
             });
         }
         bytes.extend_from_slice(&chunk);
-    }
-}
-
-/// Reads an error response body up to `max_bytes` under `deadline`, falling
-/// back to `"unknown error"` if reading fails or exceeds the cap.
-pub(crate) async fn read_bounded_error_text(
-    response: &mut Response,
-    max_bytes: usize,
-    deadline: Instant,
-) -> String {
-    match read_bounded_body(response, max_bytes, deadline).await {
-        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
-        Err(_) => "unknown error".to_string(),
     }
 }

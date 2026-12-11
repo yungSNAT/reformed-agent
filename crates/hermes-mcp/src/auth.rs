@@ -12,8 +12,8 @@ use tokio::time::Instant;
 use tracing::{debug, info};
 
 use crate::http_security::{
-    build_no_redirect_client, read_bounded_body, validate_configured_http_url, BodyReadError,
-    OAUTH_CONNECT_TIMEOUT, OAUTH_TOKEN_MAX_BYTES, OAUTH_TOTAL_TIMEOUT,
+    read_bounded_body, remaining_timeout, validate_configured_http_url, BodyReadError,
+    ConfiguredHttpClient, OAUTH_CONNECT_TIMEOUT, OAUTH_TOKEN_MAX_BYTES, OAUTH_TOTAL_TIMEOUT,
 };
 use crate::McpError;
 
@@ -138,7 +138,8 @@ impl OAuthConfig {
         self
     }
 
-    /// Exchange client credentials for an access token.
+    /// Exchange client credentials for an access token against a trusted
+    /// administrator-configured `token_url` (not untrusted remote input).
     ///
     /// Performs the OAuth2 client credentials grant:
     /// ```text
@@ -180,10 +181,12 @@ impl OAuthConfig {
         info!("Fetching OAuth2 access token from {}", url);
         let params = self.build_token_form_params();
         let deadline = Instant::now() + total_timeout;
+        ensure_auth_deadline(deadline)?;
         let mut response = tokio::time::timeout_at(deadline, client.post(url).form(&params).send())
             .await
             .map_err(|_| McpError::Auth("Token request timed out".to_string()))?
             .map_err(|e| McpError::Auth(format!("Token request failed: {}", e)))?;
+        ensure_auth_deadline(deadline)?;
 
         let status = response.status();
         if !status.is_success() {
@@ -202,6 +205,12 @@ impl OAuthConfig {
 
         Ok(token_response.access_token)
     }
+}
+
+fn ensure_auth_deadline(deadline: Instant) -> Result<(), McpError> {
+    remaining_timeout(deadline)
+        .map(|_| ())
+        .map_err(|_| McpError::Auth("Token request timed out".to_string()))
 }
 
 fn map_token_body_err(err: BodyReadError) -> McpError {
@@ -241,8 +250,9 @@ fn default_token_type() -> String {
 impl McpAuthProvider for OAuthConfig {
     async fn get_token(&self) -> Result<String, McpError> {
         debug!("Getting OAuth token via client credentials flow");
-        let client = build_no_redirect_client(OAUTH_CONNECT_TIMEOUT);
-        self.fetch_token(&client).await
+        let url = validate_configured_http_url(&self.token_url, "OAuth token endpoint")?;
+        let clients = ConfiguredHttpClient::new(OAUTH_CONNECT_TIMEOUT);
+        self.fetch_token(clients.for_url(&url)).await
     }
 
     fn provider_type(&self) -> &str {
