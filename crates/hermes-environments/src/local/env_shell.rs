@@ -249,7 +249,7 @@ fn resolve_path(input: &str) -> Result<PathBuf, AgentError> {
 }
 
 use hermes_core::subprocess_env::{
-    is_kanban_env_key, normalize_env_passthrough_name, parse_subprocess_env_passthrough,
+    is_always_strip_env_key, normalize_env_passthrough_name, parse_subprocess_env_passthrough,
     should_strip_subprocess_env_key, SUBPROCESS_ENV_FORCE_PREFIX, SUBPROCESS_ENV_PASSTHROUGH_VAR,
 };
 #[cfg(unix)]
@@ -261,10 +261,10 @@ fn should_strip_subprocess_env(key: &str) -> bool {
     should_strip_subprocess_env_key(key, false)
 }
 
-/// Whether `_HERMES_FORCE_<target>` may put `target` back: a stripped name,
-/// never a kanban worker's binding, which is its own process's alone.
+/// Whether `_HERMES_FORCE_<target>` may put `target` back: a stripped Tier-2 name,
+/// never a Tier-1 secret (kanban worker bindings, 1Password vault credentials, etc.).
 fn is_forceable_subprocess_env(target: &str) -> bool {
-    !target.is_empty() && !is_kanban_env_key(target) && should_strip_subprocess_env(target)
+    !target.is_empty() && !is_always_strip_env_key(target) && should_strip_subprocess_env(target)
 }
 
 fn subprocess_env_passthrough_set(configured: &[String]) -> BTreeSet<String> {
