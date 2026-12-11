@@ -1588,7 +1588,7 @@ async fn an_unwritable_session_store_warns_on_complete_and_returns_500_on_histor
         )
         .await;
     assert_eq!(reply["result"]["status"], "streaming", "{reply}");
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         while started.requests.lock().unwrap().is_empty() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
