@@ -407,18 +407,25 @@ pub(crate) async fn serve_single_media_response(
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let handle = tokio::spawn(async move {
-        let (mut sock, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let (mut sock, _) = tokio::time::timeout_at(deadline, listener.accept())
             .await
             .expect("accept timed out")
             .unwrap();
-        let mut buf = [0u8; 1024];
-        let n = tokio::time::timeout(Duration::from_secs(5), sock.read(&mut buf))
-            .await
-            .expect("read timed out")
-            .unwrap();
+        let mut req = Vec::new();
+        let mut chunk = [0u8; 512];
+        let mut eof = false;
+        while !eof && !req.windows(4).any(|w| w == b"\r\n\r\n") && req.len() < 8192 {
+            let n = tokio::time::timeout_at(deadline, sock.read(&mut chunk))
+                .await
+                .expect("read timed out")
+                .unwrap();
+            eof = n == 0;
+            req.extend_from_slice(&chunk[..n]);
+        }
         let _ = sock.write_all(raw.as_bytes()).await;
         let _ = sock.shutdown().await;
-        String::from_utf8_lossy(&buf[..n]).into_owned()
+        String::from_utf8_lossy(&req).into_owned()
     });
     (addr, handle)
 }

@@ -524,7 +524,7 @@ async fn download_cache_handles_success_and_preserves_files_on_rejection() {
 
 #[tokio::test]
 async fn interrupted_download_preserves_the_cached_file_and_removes_its_partial_update() {
-    use tokio::io::{AsyncBufReadExt, BufReader};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::net::TcpListener;
 
     let root = tempfile::tempdir().unwrap();

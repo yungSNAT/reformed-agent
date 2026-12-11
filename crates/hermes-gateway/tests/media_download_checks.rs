@@ -178,12 +178,17 @@ async fn spawn_chunk_server(
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let handle = tokio::spawn(async move {
-        let (mut s, _) = listener.accept().await.unwrap();
+        let (mut s, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+            .await
+            .expect("accept timed out")
+            .unwrap();
         let mut buf = [0u8; 512];
-        let _ = s.read(&mut buf).await;
+        let _ = tokio::time::timeout(Duration::from_secs(5), s.read(&mut buf)).await;
         let _ = s.write_all(first_chunk).await;
         sent.notify_one();
-        release.notified().await;
+        tokio::time::timeout(Duration::from_secs(5), release.notified())
+            .await
+            .expect("release timed out");
         if let Some(rest) = tail {
             let _ = s.write_all(rest).await;
         }
@@ -210,12 +215,13 @@ async fn wait_for_part_bytes(dir: &std::path::Path, min_len: u64) {
 }
 
 #[tokio::test]
-async fn concurrent_downloads_share_cache_quota() {
+async fn concurrent_downloads_across_instances_share_cache_quota() {
     use std::sync::Arc;
     use tokio::sync::Notify;
 
     let dir = tempfile::tempdir().unwrap();
-    let mc = Arc::new(cache_with_limits(&dir, 16));
+    let mc1 = Arc::new(cache_with_limits(&dir, 16));
+    let mc2 = cache_with_limits(&dir, 16);
     let (sent, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
     let head = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n8\r\n12345678\r\n";
     let (a1, srv1) = spawn_chunk_server(
@@ -232,12 +238,13 @@ async fn concurrent_downloads_share_cache_quota() {
         .mount(&s2_mock)
         .await;
 
-    let mc1 = Arc::clone(&mc);
     let d1 =
         tokio::spawn(async move { mc1.cache_document(&format!("http://{a1}/a"), "a.txt").await });
-    sent.notified().await;
+    tokio::time::timeout(Duration::from_secs(5), sent.notified())
+        .await
+        .expect("sent timed out");
     wait_for_part_bytes(&dir.path().join("documents"), 8).await;
-    let err2 = mc
+    let err2 = mc2
         .cache_document(&format!("{}/b", s2_mock.uri()), "b.txt")
         .await
         .unwrap_err()
@@ -245,7 +252,10 @@ async fn concurrent_downloads_share_cache_quota() {
     assert!(err2.contains("Cache size limit exceeded"), "{err2}");
     release.notify_one();
     assert!(d1.await.unwrap().is_ok());
-    srv1.await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), srv1)
+        .await
+        .expect("srv1 timed out")
+        .unwrap();
     assert_eq!(count_part_files(&dir.path().join("documents")), 0);
 }
 
@@ -266,12 +276,17 @@ async fn cancelled_download_releases_part_and_quota_and_scan_error_propagates() 
             .cache_document(&format!("http://{a1}/c"), "c.txt")
             .await
     });
-    sent.notified().await;
+    tokio::time::timeout(Duration::from_secs(5), sent.notified())
+        .await
+        .expect("sent timed out");
     wait_for_part_bytes(&dir.path().join("documents"), 8).await;
     task.abort();
     assert!(task.await.is_err());
     release.notify_one();
-    srv.await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), srv)
+        .await
+        .expect("srv timed out")
+        .unwrap();
     assert_eq!(count_part_files(&dir.path().join("documents")), 0);
     assert!(mc
         .cache_document_from_bytes(b"0123456789", Some("ok.txt"))
