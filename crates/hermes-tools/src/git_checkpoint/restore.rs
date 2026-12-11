@@ -340,7 +340,7 @@ pub fn restore_checkpoint(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct BlobFingerprint {
+pub(super) struct BlobFingerprint {
     mode: String,
     sha256: [u8; 32],
 }
@@ -375,6 +375,19 @@ fn read_workspace_fingerprint(
         }
         None => Ok(None),
     }
+}
+
+pub(super) fn verify_target_before_write(
+    abs: &Path,
+    rel: &str,
+    target_fp: Option<&BlobFingerprint>,
+    max_file_bytes: u64,
+) -> Result<(), CheckpointError> {
+    let current = read_workspace_fingerprint(abs, rel, max_file_bytes)?;
+    if !workspace_file_matches_fingerprint(target_fp, current.as_ref()) {
+        return Err(CheckpointError::WorkspaceDiverged);
+    }
+    Ok(())
 }
 
 /// Atomically rolls back an interrupted `Pending` revert to `backup` in a single unified
@@ -503,10 +516,7 @@ pub fn rollback_pending_checkpoint(
         check_deadline(deadline)?;
         validate_rel_path_excluding(&info.top, Path::new(&rel), &excluded)?;
         let abs = info.top.join(&rel);
-        let current = read_workspace_fingerprint(&abs, &rel, limits.max_file_bytes)?;
-        if !workspace_file_matches_fingerprint(target_fp.as_ref(), current.as_ref()) {
-            return Err(CheckpointError::WorkspaceDiverged);
-        }
+        verify_target_before_write(&abs, &rel, target_fp.as_ref(), limits.max_file_bytes)?;
         match b_backup {
             Some(b) => {
                 let parent = ensure_parent_dirs_nofollow(&info.top, &rel, &excluded)?;

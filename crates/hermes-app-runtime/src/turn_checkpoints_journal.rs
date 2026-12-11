@@ -133,6 +133,13 @@ impl Drop for SessionLockGuard {
     }
 }
 
+pub(super) fn map_try_lock_error(err: std::fs::TryLockError, path: PathBuf) -> TurnCheckpointError {
+    match err {
+        std::fs::TryLockError::WouldBlock => TurnCheckpointError::OperationInProgress(path),
+        std::fs::TryLockError::Error(io) => TurnCheckpointError::JournalIo(io.to_string()),
+    }
+}
+
 impl SessionLockGuard {
     pub(super) fn acquire(path: PathBuf) -> Result<Self, TurnCheckpointError> {
         ensure_dir_durable(path.parent())?;
@@ -142,10 +149,8 @@ impl SessionLockGuard {
             .create(true)
             .truncate(false)
             .open(&path)?;
-        file.try_lock().map_err(|err| match err {
-            std::fs::TryLockError::WouldBlock => TurnCheckpointError::OperationInProgress(path),
-            std::fs::TryLockError::Error(io) => TurnCheckpointError::JournalIo(io.to_string()),
-        })?;
+        file.try_lock()
+            .map_err(|err| map_try_lock_error(err, path))?;
         Ok(Self { _file: file })
     }
 }
