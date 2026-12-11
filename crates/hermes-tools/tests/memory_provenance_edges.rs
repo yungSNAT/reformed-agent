@@ -395,3 +395,75 @@ async fn default_memory_backend_trait_methods_delegate_personal_and_reject_proje
         .await
         .is_err());
 }
+
+#[tokio::test]
+async fn negative_expected_revision_external_pruning_and_publish_failure_paths() {
+    let personal = tempfile::tempdir().unwrap();
+    let handler = MemoryHandler::with_context_provider(
+        Arc::new(FileMemoryBackend::with_dir(personal.path().to_path_buf())),
+        Arc::new(|| Some(runtime_ctx("sess-neg", 1, "excerpt"))),
+    );
+
+    // Negative JSON number for expected_revision hits Number->as_u64 None branch.
+    assert!(handler
+        .execute(json!({
+            "action": "replace",
+            "target": "memory",
+            "scope": "personal",
+            "memory_id": "m1",
+            "content": "updated",
+            "expected_revision": -1
+        }))
+        .await
+        .is_err());
+
+    // Add 2 entries, then remove one externally from MEMORY.md so reconcile_sidecar drops leftover sidecar meta.
+    let first: Value = serde_json::from_str(
+        &handler
+            .execute(json!({"action": "add", "target": "memory", "scope": "personal", "content": "Keep entry"}))
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let _second: Value = serde_json::from_str(
+        &handler
+            .execute(json!({"action": "add", "target": "memory", "scope": "personal", "content": "Drop entry"}))
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    std::fs::write(personal.path().join("MEMORY.md"), "Keep entry").unwrap();
+    let first_id = first["entry_id"].as_str().unwrap();
+    let traced: Value = serde_json::from_str(
+        &handler
+            .execute(json!({
+                "action": "trace",
+                "scope": "personal",
+                "memory_id": first_id
+            }))
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(traced["entry_id"], first_id);
+
+    // Atomic publish onto a non-empty directory fails rename and cleans up the temp file.
+    let blocker = personal.path().join("non-empty-target");
+    std::fs::create_dir_all(blocker.join("keep")).unwrap();
+    assert!(hermes_tools::backends::memory_scope::write_private_atomic(&blocker, b"data").is_err());
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let ws = tempfile::tempdir().unwrap();
+        let binding = WorkspaceBinding::bind(ws.path()).unwrap();
+        let mem_dir =
+            hermes_tools::backends::memory_scope::ensure_private_project_memory_dir(&binding)
+                .unwrap();
+        std::fs::set_permissions(&mem_dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+        assert!(
+            hermes_tools::backends::memory_scope::existing_project_memory_file(&binding).is_err()
+        );
+        std::fs::set_permissions(&mem_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+}

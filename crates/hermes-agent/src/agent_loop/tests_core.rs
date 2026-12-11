@@ -1903,6 +1903,27 @@ fn test_unknown_personality_name_does_not_add_overlay_block() {
 }
 
 #[test]
+fn test_build_system_prompt_includes_workspace_project_memory_snapshot() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let ws = tempfile::tempdir().expect("workspace");
+    let pm_dir = ws.path().join(".hermes").join("project-memory");
+    std::fs::create_dir_all(&pm_dir).unwrap();
+    std::fs::write(pm_dir.join("MEMORY.md"), "Project invariant alpha").unwrap();
+    let _cwd = EnvVarGuard::set("TERMINAL_CWD", ws.path().to_str().unwrap());
+    let config = AgentConfig {
+        hermes_home: Some(home.path().to_string_lossy().into_owned()),
+        ..AgentConfig::default()
+    };
+    let agent = AgentLoop::new(
+        config,
+        Arc::new(ToolRegistry::new()),
+        Arc::new(DummyProvider),
+    );
+    let prompt = agent.build_system_prompt("", &[], "gpt-4o");
+    assert!(prompt.contains("Project invariant alpha"));
+}
+
+#[test]
 fn test_default_personality_name_does_not_add_overlay_block() {
     // An empty home, so a real SOUL.md cannot replace the default identity.
     let home = tempfile::tempdir().expect("tempdir");

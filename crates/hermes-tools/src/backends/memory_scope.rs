@@ -115,27 +115,17 @@ pub fn ensure_private_project_memory_dir(binding: &WorkspaceBinding) -> Result<P
 /// Reads `path` as UTF-8 only if it is a regular non-symlink file, refusing symlinks and FIFOs
 /// (with `O_NOFOLLOW` on Unix to prevent open-time symlink swaps). Returns `Ok(None)` if absent.
 pub fn read_regular_file_nofollow(path: &Path) -> Result<Option<String>, ToolError> {
-    match std::fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_symlink() => {
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
             return Err(io_err("Refusing symlinked memory file", path, "symlink"));
         }
-        Ok(meta) if !meta.is_file() => {
-            return Err(io_err(
-                "Memory path is not a regular file",
-                path,
-                "invalid type",
-            ));
-        }
-        Ok(_) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(io_err("Failed to inspect memory file", path, e)),
     }
     let mut opts = OpenOptions::new();
     opts.read(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(libc::O_NOFOLLOW);
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
     let mut file = match opts.open(path) {
         Ok(f) => f,
@@ -233,15 +223,17 @@ pub fn write_private_atomic(target: &Path, bytes: &[u8]) -> Result<(), ToolError
     let mut file = opts
         .open(&tmp_path)
         .map_err(|e| io_err("Failed to create temp file", &tmp_path, e))?;
-    if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+    let publish = (|| -> std::io::Result<()> {
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&tmp_path, target)
+    })();
+    if let Err(e) = publish {
         let _ = std::fs::remove_file(&tmp_path);
-        return Err(io_err("Failed to write temp file", &tmp_path, e));
+        return Err(io_err("Failed to publish", target, e));
     }
-    drop(file);
-    std::fs::rename(&tmp_path, target).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp_path);
-        io_err("Failed to publish", target, e)
-    })
+    Ok(())
 }
 
 /// Acquires an exclusive cross-process OS lock file inside `dir`.
@@ -334,4 +326,37 @@ pub fn hex_encode(bytes: &[u8]) -> String {
         let _ = write!(&mut out, "{b:02x}");
     }
     out
+}
+
+#[cfg(all(test, unix))]
+mod unix_error_tests {
+    use super::*;
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    #[test]
+    fn create_private_dir_and_nofollow_read_cover_symlink_dir_and_eacces_branches() {
+        let tmp = tempfile::tempdir().unwrap();
+        let target_dir = tmp.path().join("real");
+        std::fs::create_dir(&target_dir).unwrap();
+        let link_dir = tmp.path().join("link_dir");
+        symlink(&target_dir, &link_dir).unwrap();
+        assert!(create_private_dir_checked(&link_dir).is_err());
+
+        // Non-regular opened path (directory) rejected by read_regular_file_nofollow.
+        assert!(read_regular_file_nofollow(&target_dir).is_err());
+
+        // Non-searchable parent directory triggers symlink_metadata EACCES in create_private_dir_checked.
+        let locked = tmp.path().join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        assert!(create_private_dir_checked(&locked.join("child")).is_err());
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        // Unreadable file triggers open EACCES in read_regular_file_nofollow.
+        let unreadable = tmp.path().join("unreadable.md");
+        std::fs::write(&unreadable, "secret").unwrap();
+        std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000)).unwrap();
+        assert!(read_regular_file_nofollow(&unreadable).is_err());
+        std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
 }

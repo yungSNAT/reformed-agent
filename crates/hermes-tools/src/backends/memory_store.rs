@@ -207,9 +207,8 @@ fn build_provenance(
 }
 
 fn persist_sidecar(dir: &Path, sidecar: &MetaSidecar) -> Result<(), ToolError> {
-    let meta_bytes = serde_json::to_vec_pretty(sidecar).map_err(|e| {
-        ToolError::ExecutionFailed(format!("Failed to serialise memory metadata: {e}"))
-    })?;
+    let meta_bytes =
+        serde_json::to_vec_pretty(sidecar).expect("MetaSidecar JSON serialisation is infallible");
     write_private_atomic(&dir.join(META_SIDECAR_FILE), &meta_bytes)
 }
 

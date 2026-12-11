@@ -1798,4 +1798,35 @@ pub(crate) mod tests {
         assert_eq!(skills.update_skill("s", "c2").await.unwrap().content, "c2");
         skills.delete_skill("s").await.unwrap();
     }
+
+    #[test]
+    fn builtin_memory_tool_exercises_runtime_context_provider() {
+        let home = tempfile::tempdir().expect("temp home");
+        let reg = ToolRegistry::new();
+        {
+            let _global_env = hermes_config::managed_gateway::test_lock::lock();
+            let _lock = lock_env();
+            let _home = EnvGuard::set("HOME", home.path().to_string_lossy().as_ref());
+            let _hermes_home = EnvGuard::remove("HERMES_HOME");
+            let _ultra_home = EnvGuard::remove("REFORMED_AGENT_HOME");
+            register_builtin_tools(
+                &reg,
+                Arc::new(MockTerminalBackend),
+                Arc::new(MockSkillProvider),
+            );
+        }
+        let out = reg.dispatch(
+            "memory",
+            serde_json::json!({
+                "action": "add",
+                "target": "memory",
+                "scope": "personal",
+                "content": "builtin runtime provenance note"
+            }),
+        );
+        assert!(
+            out.contains("entry_id") || out.contains("memory_id"),
+            "{out}"
+        );
+    }
 }
