@@ -147,16 +147,17 @@ pub(super) fn native_suffix_under(source: &Path, base: &Path) -> Option<PathBuf>
 }
 
 /// Preserves native path identity for explicit volume exemptions (no host trimming,
-/// no Unix backslash rewriting, and no blind Windows lowercasing).
-pub(crate) fn host_path_key(raw: &str) -> String {
+/// no Unix backslash rewriting, no blind Windows lowercasing, and no lossy UTF-8 conversion).
+pub(crate) fn host_path_key(raw: &str) -> Option<String> {
     let resolved = resolve_path(Path::new(raw));
+    let key = resolved.to_str()?;
     #[cfg(windows)]
     {
-        resolved.to_string_lossy().replace('\\', "/")
+        Some(key.replace('\\', "/"))
     }
     #[cfg(not(windows))]
     {
-        resolved.to_string_lossy().into_owned()
+        Some(key.to_owned())
     }
 }
 
@@ -305,7 +306,7 @@ pub(crate) fn parse_volume_spec(spec: &str) -> Option<(String, String, bool)> {
     let writable = !mode
         .split(',')
         .any(|opt| opt.trim().eq_ignore_ascii_case("ro"));
-    Some((host_path_key(host), dest.to_owned(), writable))
+    Some((host_path_key(host)?, dest.to_owned(), writable))
 }
 
 pub(crate) fn requested_volumes_map(volumes: &[String]) -> HashMap<(String, String), bool> {
@@ -380,7 +381,10 @@ fn is_explicitly_requested(
     requested: &HashMap<(String, String), bool>,
 ) -> bool {
     exemption_spellings(source).iter().any(|s| {
-        match requested.get(&(host_path_key(s), destination.to_owned())) {
+        let Some(key) = host_path_key(s) else {
+            return false;
+        };
+        match requested.get(&(key, destination.to_owned())) {
             Some(true) => true,
             Some(false) => !writable,
             None => false,

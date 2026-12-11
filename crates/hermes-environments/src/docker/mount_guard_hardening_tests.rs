@@ -159,11 +159,11 @@ fn s12_s13_parent_relative_keys_stay_distinct_and_uppercase_work_tree_refused() 
     );
     assert_eq!(
         host_path_key(&format!("../{missing}")),
-        format!("../{missing}")
+        Some(format!("../{missing}"))
     );
     assert_eq!(
         host_path_key(&format!("/../{missing}")),
-        format!("/{missing}")
+        Some(format!("/{missing}"))
     );
     #[cfg(windows)]
     {
@@ -173,11 +173,11 @@ fn s12_s13_parent_relative_keys_stay_distinct_and_uppercase_work_tree_refused() 
         );
         assert_eq!(
             host_path_key(&format!("Q:../{missing}")),
-            format!("Q:../{missing}")
+            Some(format!("Q:../{missing}"))
         );
         assert_eq!(
             host_path_key(&format!("Q:/../{missing}")),
-            format!("Q:/{missing}")
+            Some(format!("Q:/{missing}"))
         );
     }
 
@@ -298,6 +298,7 @@ fn evidence_gap_mixed_case_aliases_refused_on_case_insensitive_os() {
         let bad_utf16 = OsString::from_wide(&[0xD800]);
         let existing_bad = layout.hermes_root.join("workspace").join(&bad_utf16);
         std::fs::create_dir_all(&existing_bad).unwrap();
+        assert!(std::fs::canonicalize(&existing_bad).is_ok());
         let reason = host_cwd_mount_refusal(&existing_bad).unwrap();
         assert!(reason.contains("outside its work trees"), "{reason}");
         assert_eq!(host_cwd_mount_refusal(&layout.root.join(&bad_utf16)), None);
@@ -353,4 +354,70 @@ fn s14_windows_prefix_matching_equates_mixed_separator_unc_and_verbatim_prefixes
         native_suffix_under(Path::new(r"C:\a"), Path::new(r"\\SERVER\SHARE\a")),
         None
     );
+}
+
+fn assert_non_utf8_alias_refuses_exemption(alias: &Path, fffd_dir: &Path) {
+    let alias_str = alias.to_str().unwrap();
+    let fffd_str = fffd_dir.to_str().unwrap();
+    assert!(host_path_key(alias_str).is_none());
+    assert!(parse_volume_spec(&format!("{alias_str}:/workspace")).is_none());
+    let requested = requested_volumes_map(&[format!("{fffd_str}:/workspace")]);
+    let bind = serde_json::json!([
+        {"Type": "bind", "Source": alias_str, "Destination": "/workspace", "RW": true}
+    ])
+    .to_string();
+    assert!(cwd_bind_refusal(Some(&bind), &requested).is_some());
+}
+
+#[cfg(unix)]
+#[test]
+fn s15_unix_symlink_to_non_utf8_never_collides_with_replacement_char_exemption() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+    use std::os::unix::fs::symlink;
+
+    let _lock = hermes_config::managed_gateway::test_lock::lock();
+    let layout = GuardLayout::new();
+    let _env = layout.bind_env();
+
+    let bad_dir = layout
+        .hermes_root
+        .join(OsString::from_vec(b"d_\xff".to_vec()));
+    let fffd_dir = layout.hermes_root.join("d_\u{fffd}");
+    std::fs::create_dir_all(&bad_dir).unwrap();
+    std::fs::create_dir_all(&fffd_dir).unwrap();
+    let alias = layout.root.join("non-utf8-link");
+    symlink(&bad_dir, &alias).unwrap();
+    assert_non_utf8_alias_refuses_exemption(&alias, &fffd_dir);
+}
+
+#[cfg(windows)]
+#[test]
+fn s15_windows_junction_to_surrogate_never_collides_with_replacement_char_exemption() {
+    use hermes_core::subprocess::CommandNoWindowExt;
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use std::process::Command;
+
+    let _lock = hermes_config::managed_gateway::test_lock::lock();
+    let layout = GuardLayout::new();
+    let _env = layout.bind_env();
+
+    let bad_dir = layout
+        .hermes_root
+        .join(OsString::from_wide(&[b'd' as u16, b'_' as u16, 0xD800]));
+    let fffd_dir = layout.hermes_root.join("d_\u{fffd}");
+    std::fs::create_dir_all(&bad_dir).unwrap();
+    std::fs::create_dir_all(&fffd_dir).unwrap();
+    let alias = layout.root.join("surrogate-junction");
+    let status = Command::new("cmd")
+        .suppress_windows_console()
+        .args(["/C", "mklink", "/J"])
+        .arg(&alias)
+        .arg(&bad_dir)
+        .status()
+        .unwrap();
+    assert!(status.success(), "mklink /J failed: {status}");
+    assert!(std::fs::canonicalize(&alias).is_ok());
+    assert_non_utf8_alias_refuses_exemption(&alias, &fffd_dir);
 }
