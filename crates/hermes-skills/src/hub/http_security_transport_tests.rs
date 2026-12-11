@@ -274,3 +274,120 @@ async fn timeout_overflow_fails_closed_without_panicking() {
         .to_string()
         .contains("Upload request failed: invalid timeout configuration"));
 }
+
+struct FieldCollector(std::sync::Arc<std::sync::Mutex<String>>);
+
+impl tracing::field::Visit for FieldCollector {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        let mut out = self.0.lock().unwrap();
+        out.push_str(&format!("{}={value:?};", field.name()));
+    }
+}
+
+struct CaptureSubscriber(std::sync::Arc<std::sync::Mutex<String>>);
+
+impl tracing::Subscriber for CaptureSubscriber {
+    fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+    fn new_span(&self, span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        span.record(&mut FieldCollector(std::sync::Arc::clone(&self.0)));
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _span: &tracing::span::Id, values: &tracing::span::Record<'_>) {
+        values.record(&mut FieldCollector(std::sync::Arc::clone(&self.0)));
+    }
+    fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        event.record(&mut FieldCollector(std::sync::Arc::clone(&self.0)));
+    }
+    fn enter(&self, _span: &tracing::span::Id) {}
+    fn exit(&self, _span: &tracing::span::Id) {}
+}
+
+#[tokio::test]
+async fn hub_tracing_omits_query_category_skill_id_and_skill_name() {
+    use tracing::instrument::WithSubscriber as _;
+
+    let captured = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let subscriber = CaptureSubscriber(std::sync::Arc::clone(&captured));
+    let client = SkillsHubClient::with_base_url("http://untrusted.example/api/v1", HUB_TEST_KEY);
+    let skill = Skill {
+        name: "sentinel-skill-name".into(),
+        content: "# S".into(),
+        category: Some("sentinel-category".into()),
+        description: None,
+    };
+
+    async {
+        let probe = tracing::debug_span!("probe", k = tracing::field::Empty);
+        probe.record("k", "probe-recorded");
+        probe.follows_from(probe.id());
+        tracing::debug!("probe-event");
+        let _ = client
+            .search_skills("sentinel-query", Some("sentinel-category"))
+            .await;
+        let _ = client
+            .download_skill("sentinel-bad/id?token=sentinel-tok")
+            .await;
+        let _ = client.upload_skill(&skill).await;
+    }
+    .with_subscriber(subscriber)
+    .await;
+
+    let log = captured.lock().unwrap().clone();
+    assert!(log.contains("probe-event") && log.contains("probe-recorded"));
+    for sentinel in [
+        "sentinel-query",
+        "sentinel-category",
+        "sentinel-bad",
+        "sentinel-tok",
+        "sentinel-skill-name",
+        "untrusted.example",
+        HUB_TEST_KEY,
+    ] {
+        assert!(!log.contains(sentinel));
+    }
+}
+
+#[test]
+fn signature_and_trusted_key_errors_redact_inputs_and_reject_colon_floods() {
+    let signing = ed25519_dalek::SigningKey::from_bytes(&[5u8; 32]);
+    let bad_sig = base64::engine::general_purpose::STANDARD.encode([0xabu8; 64]);
+    let sentinel_kid = "evil.example/kid\ninject";
+    let parsed = parse_ed25519_signature(&format!("ed25519:{sentinel_kid}:{bad_sig}")).unwrap();
+    let trusted = vec![TrustedHubKey {
+        key_id: Some("k1".into()),
+        key: signing.verifying_key(),
+    }];
+    let mismatch = verify_skill_signature_with_keys(&sample_skill(), &parsed, &trusted)
+        .unwrap_err()
+        .to_string();
+    assert!(mismatch.contains("No trusted hub key matched the response signature"));
+    assert!(!mismatch.contains("evil.example") && !mismatch.contains('\n'));
+
+    assert!(parse_ed25519_signature(&format!("ed25519:k1:{bad_sig}:extra")).is_err());
+    assert!(parse_ed25519_signature(&":".repeat(10_000)).is_err());
+
+    let bad_b64 = parse_ed25519_signature("ed25519:!!!not-b64!!!")
+        .unwrap_err()
+        .to_string();
+    assert!(bad_b64.ends_with("Invalid base64 signature"));
+
+    let bad_entry = parse_trusted_hub_public_keys("secret-label=bad-entry-data")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        bad_entry.ends_with("Invalid trusted key entry") && !bad_entry.contains("secret-label")
+    );
+
+    let mut invalid_pub = [0u8; 32];
+    invalid_pub[0] = 2;
+    let inv_b64 = base64::engine::general_purpose::STANDARD.encode(invalid_pub);
+    let bad_key = parse_trusted_hub_public_keys(&format!("secret-label={inv_b64}"))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        bad_key.ends_with("Invalid Ed25519 verifying key") && !bad_key.contains("secret-label")
+    );
+}

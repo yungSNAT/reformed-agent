@@ -331,6 +331,10 @@ impl fmt::Debug for SkillsHubClient {
     }
 }
 
+fn jwt_encode_error(_: jsonwebtoken::errors::Error) -> SkillError {
+    SkillError::HubError("JWT encoding failed".to_string())
+}
+
 impl SkillsHubClient {
     /// Create a new hub client.
     pub fn new(api_key: impl Into<String>) -> Self {
@@ -387,11 +391,8 @@ impl SkillsHubClient {
             exp: now + 3600, // 1 hour
         };
 
-        let key = EncodingKey::from_secret(self.api_key.as_bytes()).map_err(|_| {
-            SkillError::HubError("JWT encoding failed: invalid API key".to_string())
-        })?;
-        encode(&Header::default(), &claims, &key)
-            .map_err(|e| SkillError::HubError(format!("JWT encoding failed: {}", e)))
+        let key = EncodingKey::from_secret(self.api_key.as_bytes()).map_err(jwt_encode_error)?;
+        encode(&Header::default(), &claims, &key).map_err(jwt_encode_error)
     }
 
     // -----------------------------------------------------------------------
@@ -399,13 +400,12 @@ impl SkillsHubClient {
     // -----------------------------------------------------------------------
 
     /// Search the hub for skills matching `query`, optionally filtered by category.
-    #[instrument(skip(self))]
+    #[instrument(skip_all)]
     pub async fn search_skills(
         &self,
         query: &str,
         category: Option<&str>,
     ) -> Result<Vec<SkillMeta>, SkillError> {
-        debug!("Searching hub for: {}", query);
         let deadline = compute_deadline(self.request_timeout(), "Search request failed")?;
         let endpoint = build_hub_endpoint(&self.base_url, &["skills", "search"])?;
         let clients = require_clients(&self.clients, "Search request failed")?;
@@ -441,7 +441,7 @@ impl SkillsHubClient {
     /// the skill named by `skill_id` or its newest revision, so a caller must
     /// compare `skill.name`. Even then an older signed revision of the same
     /// skill cannot be told apart, as `Skill` has no version field.
-    #[instrument(skip(self))]
+    #[instrument(skip_all)]
     pub async fn download_skill(&self, skill_id: &str) -> Result<Skill, SkillError> {
         let deadline = compute_deadline(self.request_timeout(), "Download request failed")?;
         validate_skill_id(skill_id)?;
@@ -475,9 +475,8 @@ impl SkillsHubClient {
     }
 
     /// Upload a skill to the hub. Returns the hub-assigned ID on success.
-    #[instrument(skip(self, skill), fields(name = %skill.name))]
+    #[instrument(skip_all)]
     pub async fn upload_skill(&self, skill: &Skill) -> Result<String, SkillError> {
-        debug!("Uploading skill to hub: {}", skill.name);
         let deadline = compute_deadline(self.request_timeout(), "Upload request failed")?;
         let endpoint = build_hub_endpoint(&self.base_url, &["skills"])?;
         let clients = require_clients(&self.clients, "Upload request failed")?;
@@ -569,10 +568,9 @@ fn verify_skill_signature_with_keys(
     }
 
     if checked == 0 {
-        return Err(SkillError::HubError(format!(
-            "No trusted hub key matched signature key_id={:?}",
-            parsed.key_id
-        )));
+        return Err(SkillError::HubError(
+            "No trusted hub key matched the response signature".to_string(),
+        ));
     }
     Err(SkillError::HubError(
         "Skills hub signature verification failed".to_string(),
@@ -600,10 +598,12 @@ fn signed_skill_payload(skill: &Skill) -> Result<Vec<u8>, SkillError> {
 }
 
 fn parse_ed25519_signature(signature: &str) -> Result<ParsedSignature, SkillError> {
-    let parts: Vec<&str> = signature.trim().split(':').collect();
-    let (key_id, sig_b64) = match parts.as_slice() {
-        ["ed25519", sig] => (None, *sig),
-        ["ed25519", key_id, sig] if !key_id.is_empty() => (Some((*key_id).to_string()), *sig),
+    let mut parts = signature.trim().splitn(4, ':');
+    let (key_id, sig_b64) = match (parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some("ed25519"), Some(sig), None, None) => (None, sig),
+        (Some("ed25519"), Some(key_id), Some(sig), None) if !key_id.is_empty() => {
+            (Some(key_id.to_string()), sig)
+        }
         _ => {
             return Err(SkillError::HubError(
                 "Invalid signature format; expected ed25519:<sig> or ed25519:<key_id>:<sig>"
@@ -613,7 +613,7 @@ fn parse_ed25519_signature(signature: &str) -> Result<ParsedSignature, SkillErro
     };
     let sig_bytes = base64::engine::general_purpose::STANDARD
         .decode(sig_b64.as_bytes())
-        .map_err(|e| SkillError::HubError(format!("Invalid base64 signature: {}", e)))?;
+        .map_err(|_| SkillError::HubError("Invalid base64 signature".to_string()))?;
     let sig_arr: [u8; 64] = sig_bytes
         .as_slice()
         .try_into()
@@ -643,15 +643,10 @@ fn parse_trusted_hub_public_keys(raw: &str) -> Result<Vec<TrustedHubKey>, SkillE
         } else {
             (None, entry)
         };
-        let key_bytes = decode_base64_or_hex_32(key_raw).map_err(|e| {
-            SkillError::HubError(format!("Invalid trusted key entry '{}': {}", entry, e))
-        })?;
-        let key = VerifyingKey::from_bytes(&key_bytes).map_err(|e| {
-            SkillError::HubError(format!(
-                "Invalid Ed25519 verifying key for entry '{}': {}",
-                entry, e
-            ))
-        })?;
+        let key_bytes = decode_base64_or_hex_32(key_raw)
+            .map_err(|_| SkillError::HubError("Invalid trusted key entry".to_string()))?;
+        let key = VerifyingKey::from_bytes(&key_bytes)
+            .map_err(|_| SkillError::HubError("Invalid Ed25519 verifying key".to_string()))?;
         out.push(TrustedHubKey { key_id, key });
     }
     debug!(

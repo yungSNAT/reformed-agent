@@ -365,10 +365,17 @@ async fn search_and_download_stay_anonymous_while_upload_uses_hs256_and_preserve
     assert_eq!(seen[1].0, "GET /custom/api/v1/skills/s1 HTTP/1.1");
     assert_eq!(seen[1].1, None);
     assert_eq!(seen[2].0, "POST /custom/api/v1/skills HTTP/1.1");
-    assert!(seen[2]
+    let bearer = seen[2]
         .1
         .as_deref()
-        .is_some_and(|h| h.starts_with("Bearer ")));
+        .unwrap()
+        .strip_prefix("Bearer ")
+        .unwrap();
+    assert_ne!(bearer, HUB_TEST_KEY);
+    let key = jsonwebtoken::DecodingKey::from_secret(HUB_TEST_KEY.as_bytes()).unwrap();
+    let val = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
+    let decoded = jsonwebtoken::decode::<HubClaims>(bearer, &key, &val).unwrap();
+    assert_eq!(decoded.claims.sub, "hermes-agent");
 }
 
 fn spawn_redirect_server(
