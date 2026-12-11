@@ -375,6 +375,34 @@ pub fn relay_dial_url(relay_url: &str) -> Result<String, String> {
     }
 }
 
+/// Validate a redirect hop during a credentialed relay WebSocket dial.
+///
+/// Resolves `location` against `current_url`, enforces TLS-or-loopback on the target hop,
+/// and refuses any `wss://` -> `ws://` downgrade (even to loopback).
+pub fn validate_relay_dial_redirect_hop(
+    current_url: &str,
+    location: &str,
+) -> Result<String, String> {
+    let current = Url::parse(&relay_dial_url(current_url)?)
+        .map_err(|err| format!("invalid relay URL: {err}"))?;
+    let loc = location.trim();
+    if loc.is_empty() {
+        return Err("relay redirect location must not be empty".to_string());
+    }
+    let resolved = current
+        .join(loc)
+        .map_err(|err| format!("invalid relay redirect location: {err}"))?;
+    let validated = relay_dial_url(resolved.as_str())?;
+    let target =
+        Url::parse(&validated).map_err(|err| format!("invalid relay redirect target: {err}"))?;
+    if current.scheme() == "wss" && target.scheme() == "ws" {
+        return Err(
+            "refusing TLS downgrade from wss:// to ws:// on relay WebSocket redirect".to_string(),
+        );
+    }
+    Ok(validated)
+}
+
 /// Convert a validated relay URL into its HTTP(S) media/management base URL.
 pub fn relay_media_base_url(relay_url: &str) -> Result<String, String> {
     let mut url = require_tls_or_loopback_relay_url(relay_url)?;
@@ -773,6 +801,42 @@ mod tests {
             "http://127.0.0.1:8080/relay"
         );
         assert!(relay_media_base_url("ws://relay.example.test/relay").is_err());
+
+        assert_eq!(
+            validate_relay_dial_redirect_hop("wss://relay.example.test/ws", "/v2/ws").unwrap(),
+            "wss://relay.example.test/v2/ws"
+        );
+        assert_eq!(
+            validate_relay_dial_redirect_hop(
+                "wss://relay.example.test/ws",
+                "wss://edge.example.test/ws"
+            )
+            .unwrap(),
+            "wss://edge.example.test/ws"
+        );
+        assert_eq!(
+            validate_relay_dial_redirect_hop("ws://127.0.0.1:8080/ws", "ws://localhost:8081/ws")
+                .unwrap(),
+            "ws://localhost:8081/ws"
+        );
+        assert!(
+            validate_relay_dial_redirect_hop("ws://127.0.0.1:8080/ws", "ws://evil.example/ws")
+                .unwrap_err()
+                .contains("non-loopback")
+        );
+        assert!(validate_relay_dial_redirect_hop(
+            "wss://relay.example.test/ws",
+            "ws://127.0.0.1:8080/ws"
+        )
+        .unwrap_err()
+        .contains("downgrade"));
+        assert!(validate_relay_dial_redirect_hop(
+            "wss://relay.example.test/ws",
+            "https://relay.example.test/ws"
+        )
+        .is_err());
+        assert!(validate_relay_dial_redirect_hop("wss://relay.example.test/ws", "  ").is_err());
+        assert!(validate_relay_dial_redirect_hop("ws://evil.example/ws", "/v2").is_err());
     }
 
     #[tokio::test]

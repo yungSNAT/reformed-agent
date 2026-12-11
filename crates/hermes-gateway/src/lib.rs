@@ -87,8 +87,8 @@ pub use relay::{
     relay_inbound_ack_frame, relay_media_base_url, relay_passthrough_forward_from_frame,
     relay_platform_state_for_close, relay_policy_url, relay_relevance_policy,
     relay_scope_id_from_source, relay_wake_url_from_sources, require_tls_or_loopback_relay_url,
-    RelayCloseDisposition, RelayIdentityProviderConfig, RelayIdentityTokenError,
-    RelayIdentityTokenMode, RelayPassthroughForward, RelayRelevancePolicy,
+    validate_relay_dial_redirect_hop, RelayCloseDisposition, RelayIdentityProviderConfig,
+    RelayIdentityTokenError, RelayIdentityTokenMode, RelayPassthroughForward, RelayRelevancePolicy,
     RELAY_UNAUTHORIZED_CLOSE_CODE,
 };
 pub use sticker_cache::{StickerCache, StickerMeta};
