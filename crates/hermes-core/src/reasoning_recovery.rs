@@ -81,30 +81,6 @@ fn starts_with_phrase(s: &str, phrase: &str) -> bool {
     rest.as_bytes().first().is_none_or(|&b| !is_token_char(b))
 }
 
-const UNSUPPORTED_FOLLOWERS: &str = "\
-    for by in on with at to from of as because due since \
-    when while unless under without here currently supported allowed valid available";
-
-fn suffix_matches(candidate: &str, phrase: &str) -> bool {
-    let Some(rest) = candidate.strip_prefix(phrase) else {
-        return false;
-    };
-    if !rest.as_bytes().first().is_none_or(|&b| !is_token_char(b)) {
-        return false;
-    }
-    if phrase != "unsupported" {
-        return true;
-    }
-    let after_ws = rest.trim_start();
-    after_ws
-        .as_bytes()
-        .first()
-        .is_none_or(|&b| !is_token_char(b))
-        || UNSUPPORTED_FOLLOWERS
-            .split_ascii_whitespace()
-            .any(|word| starts_with_phrase(after_ws, word))
-}
-
 fn push_unique_ladder(out: &mut Vec<&'static str>, candidate: &str) {
     if let Some((_, canonical)) = ladder_index(candidate) {
         if !out.contains(&canonical) {
@@ -283,20 +259,34 @@ const PREFIX_REJECTIONS: &[&str] = &[
     "cannot disable ",
 ];
 
-const SUFFIX_REJECTIONS: &[&str] = &[
+const VERB_SUFFIX_REJECTIONS: &[&str] = &[
     "is not supported",
-    "not supported",
     "is unsupported",
-    "unsupported",
     "is invalid",
-    "does not support",
     "cannot be disabled",
     "is mandatory",
     "is required",
+];
+
+const SAME_LINE_SUFFIX_REJECTIONS: &[&str] = &[
+    "not supported",
+    "unsupported",
+    "does not support",
     "not allowed",
 ];
 
-fn strip_optional_value(s: &str) -> Option<&str> {
+fn matches_suffix(sep: &str, candidate: &str) -> bool {
+    let crossed_newline = sep.bytes().any(|b| b == b'\n' || b == b'\r');
+    VERB_SUFFIX_REJECTIONS
+        .iter()
+        .any(|s| starts_with_phrase(candidate, s))
+        || (!crossed_newline
+            && SAME_LINE_SUFFIX_REJECTIONS
+                .iter()
+                .any(|s| starts_with_phrase(candidate, s)))
+}
+
+fn split_optional_value(s: &str) -> Option<(&str, &str)> {
     let after_ws = s.trim_start_matches([' ', '\t']);
     let (explicit_delim, rest) = if let Some(after_d) = after_ws.strip_prefix([':', '=']) {
         (true, after_d.trim_start_matches([' ', '\t']))
@@ -314,7 +304,9 @@ fn strip_optional_value(s: &str) -> Option<&str> {
         return None;
     }
     let after_val = val_start[val_len..].trim_start_matches(['"', '\'', '`', '\\']);
-    Some(after_val.trim_start())
+    let trimmed = after_val.trim_start();
+    let sep = &after_val[..after_val.len() - trimmed.len()];
+    Some((sep, trimmed))
 }
 
 fn has_reasoning_rejection_evidence(lower: &str) -> bool {
@@ -336,11 +328,10 @@ fn has_reasoning_rejection_evidence(lower: &str) -> bool {
             }
             let after = lower[from..].trim_start_matches(['"', '\'', '`', '\\']);
             let trimmed_after = after.trim_start_matches(|c: char| c.is_whitespace() || c == ':');
-            let after_opt_val = strip_optional_value(after);
-            if SUFFIX_REJECTIONS.iter().any(|s| {
-                suffix_matches(trimmed_after, s)
-                    || after_opt_val.is_some_and(|v| suffix_matches(v, s))
-            }) {
+            let direct_sep = &after[..after.len() - trimmed_after.len()];
+            if matches_suffix(direct_sep, trimmed_after)
+                || split_optional_value(after).is_some_and(|(sep, cand)| matches_suffix(sep, cand))
+            {
                 return true;
             }
         }

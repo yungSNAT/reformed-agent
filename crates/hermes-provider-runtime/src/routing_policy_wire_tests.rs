@@ -358,6 +358,8 @@ async fn dispatch_recovers_assignment_and_newline_effort_rejections_with_clamped
         "reasoning_effort\nis not supported; supported levels: low, high",
         "reasoning_effort=medium\nis not supported; supported levels: low, high",
         "reasoning_effort unsupported at this endpoint; supported levels: low, high",
+        "reasoning_effort unsupported because model fixed; supported levels: low, high",
+        "reasoning_effort unsupported\nUse one of the supported levels: low, high",
     ] {
         let mut budget = ReasoningRejectionBudget::new();
         let seen = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
@@ -397,8 +399,9 @@ async fn dispatch_does_not_clamp_on_cross_line_unrelated_field_rejections() {
     for msg in [
         "request fields: reasoning_effort\nverbosity is not supported; supported levels: low, high",
         "request fields: reasoning_effort verbosity is not supported; supported levels: low, high",
-        "request fields: reasoning_effort\nunsupported verbosity",
-        "request fields: reasoning_effort\nunsupported\nverbosity",
+        "request fields: reasoning_effort\nunsupported verbosity; supported levels: low, high",
+        "request fields: reasoning_effort\nunsupported\nverbosity; supported levels: low, high",
+        "request fields: reasoning_effort=medium\nnot supported: verbosity; supported levels: low, high",
     ] {
         let mut budget = ReasoningRejectionBudget::new();
         let res: Result<String, AgentError> =

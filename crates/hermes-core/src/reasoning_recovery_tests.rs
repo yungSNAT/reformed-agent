@@ -137,25 +137,25 @@ fn classifies_unrelated_and_boundary_mismatch_rejections() {
         (Some("high"), "non_invalid reasoning_effort"),
         (Some("high"), "reasoning_effort is invalidation"),
         (Some("high"), "reasoning_effort unsupported_flag"),
-        (
-            Some("medium"),
-            "request fields: reasoning_effort\nverbosity is not supported; supported levels: low, high",
-        ),
-        (
-            Some("medium"),
-            "request fields: reasoning_effort verbosity is not supported; supported levels: low, high",
-        ),
-        (
-            Some("medium"),
-            "request fields: reasoning_effort\nunsupported verbosity",
-        ),
-        (
-            Some("medium"),
-            "request fields: reasoning_effort\nunsupported\nverbosity",
-        ),
     ] {
         assert_eq!(
             classify_reasoning_rejection(req, msg),
+            ReasoningRejectionKind::Unrelated
+        );
+    }
+}
+
+#[test]
+fn classifies_cross_line_and_label_unrelated_rejections() {
+    for msg in [
+        "request fields: reasoning_effort\nverbosity is not supported; supported levels: low, high",
+        "request fields: reasoning_effort verbosity is not supported; supported levels: low, high",
+        "request fields: reasoning_effort\nunsupported verbosity; supported levels: low, high",
+        "request fields: reasoning_effort\nunsupported\nverbosity; supported levels: low, high",
+        "request fields: reasoning_effort=medium\nnot supported: verbosity; supported levels: low, high",
+    ] {
+        assert_eq!(
+            classify_reasoning_rejection(Some("medium"), msg),
             ReasoningRejectionKind::Unrelated
         );
     }
@@ -197,6 +197,7 @@ fn assignment_and_newline_effort_rejections_classify_and_clamp_to_low() {
         "reasoning_effort=medium\nis not supported; supported levels: low, high",
         "reasoning_effort unsupported at this endpoint; supported levels: low, high",
         "reasoning_effort unsupported because model fixed; supported levels: low, high",
+        "reasoning_effort unsupported\nUse one of the supported levels: low, high",
     ] {
         assert_eq!(
             classify_reasoning_rejection(Some("medium"), msg),
