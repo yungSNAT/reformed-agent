@@ -369,6 +369,9 @@ pub fn scoped_remove(
     sidecar
         .entries
         .retain(|m| !(m.target == target && m.content_index == idx));
+    if !sidecar.retired_entry_ids.iter().any(|id| id == &removed_id) {
+        sidecar.retired_entry_ids.push(removed_id.clone());
+    }
     for m in &mut sidecar.entries {
         if m.target == target && m.content_index > idx {
             m.content_index -= 1;

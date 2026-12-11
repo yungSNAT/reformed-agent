@@ -113,13 +113,12 @@ fn interrupted_remove_between_sidecar_and_markdown_recovers_id_and_count() {
 }
 
 #[test]
-fn interrupted_add_post_markdown_crash_and_legacy_null_hash_recover_cleanly() {
+fn interrupted_add_between_sidecar_and_markdown_recovers_prior_state() {
     let dir = tempfile::tempdir().unwrap();
     let orig_id = seed_confirmed_note(dir.path(), "First note", 4_000);
     let mut sidecar = load_sidecar(dir.path(), MemoryScope::Personal).unwrap();
     let prior = target_entries_snapshot(&sidecar, "memory");
 
-    // Simulate interrupted add: sidecar adds second entry, Markdown write fails.
     sidecar.entries.push(MemoryEntryMeta {
         entry_id: "mem_unwritten_second".to_owned(),
         revision: 1,
@@ -143,24 +142,47 @@ fn interrupted_add_post_markdown_crash_and_legacy_null_hash_recover_cleanly() {
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].entry_id, orig_id);
     assert_eq!(hits[0].freshness.delivery_count, 1);
+}
 
-    // Simulate crash AFTER Markdown publish (before final clean sidecar commit).
+#[test]
+fn post_markdown_crash_with_legacy_append_preserves_committed_revision() {
+    let dir = tempfile::tempdir().unwrap();
+    let orig_id = seed_confirmed_note(dir.path(), "First note", 4_000);
     let mut post_md = load_sidecar(dir.path(), MemoryScope::Personal).unwrap();
-    post_md.entries.retain(|m| m.entry_id == orig_id);
+    let prior = target_entries_snapshot(&post_md, "memory");
     post_md.entries[0].revision = 2;
     post_md.entries[0].content_sha256 = Some(content_hash("Committed text"));
     post_md.recovery = prior;
     persist_sidecar(dir.path(), &post_md).unwrap();
-    write_private_atomic(&dir.path().join("MEMORY.md"), b"Committed text").unwrap();
+    write_private_atomic(
+        &dir.path().join("MEMORY.md"),
+        "Committed text\n§\nUnrelated legacy note".as_bytes(),
+    )
+    .unwrap();
 
     let committed: Value = serde_json::from_str(
         &scoped_trace(dir.path(), None, MemoryScope::Personal, "memory", &orig_id).unwrap(),
     )
     .unwrap();
+    assert_eq!(committed["entry_id"], orig_id);
     assert_eq!(committed["revision"], 2);
     assert_eq!(committed["freshness"]["delivery_count"], 1);
+    let legacy_hits = scoped_search(
+        dir.path(),
+        None,
+        MemoryScope::Personal,
+        "memory",
+        "unrelated",
+    )
+    .unwrap();
+    assert_eq!(legacy_hits.len(), 1);
+    assert_ne!(legacy_hits[0].entry_id, orig_id);
+}
 
-    // Backfill legacy null content_sha256 by content_index.
+#[test]
+fn legacy_null_hash_backfills_by_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let _orig_id = seed_confirmed_note(dir.path(), "Committed text", 4_000);
     let mut legacy = load_sidecar(dir.path(), MemoryScope::Personal).unwrap();
     legacy.entries[0].content_sha256 = None;
     legacy.recovery.clear();

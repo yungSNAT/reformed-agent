@@ -17,6 +17,20 @@ use super::memory_types::{
     DeliveryOutcome, DeliveryRecord, MemoryEntryMeta, MemoryScope, MemorySearchHit,
 };
 
+fn unicode_case_fold(input: &str) -> String {
+    let mut folded = String::with_capacity(input.len());
+    for ch in input.chars() {
+        for lower in ch.to_lowercase() {
+            folded.push(if lower == '\u{03C2}' {
+                '\u{03C3}'
+            } else {
+                lower
+            });
+        }
+    }
+    folded
+}
+
 /// Case-insensitive substring search across `(scope, target)` entries.
 ///
 /// Strictly read-only: never mutates `freshness` or writes to disk.
@@ -27,7 +41,7 @@ pub fn scoped_search(
     target: &str,
     query: &str,
 ) -> Result<Vec<MemorySearchHit>, ToolError> {
-    let needle = query.trim().to_lowercase();
+    let needle = unicode_case_fold(query.trim());
     if needle.is_empty() {
         return Err(ToolError::InvalidParams(
             "Search query cannot be empty.".into(),
@@ -48,7 +62,7 @@ pub fn scoped_search(
     {
         if let Some(content) = entries
             .get(meta.content_index)
-            .filter(|c| c.to_lowercase().contains(&needle))
+            .filter(|c| unicode_case_fold(c).contains(&needle))
         {
             hits.push(MemorySearchHit {
                 entry_id: meta.entry_id.clone(),

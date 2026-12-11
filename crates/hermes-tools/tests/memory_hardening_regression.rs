@@ -176,25 +176,15 @@ async fn s5_standalone_delimiter_line_is_rejected_without_corrupting_trace() {
     let personal = tempfile::tempdir().unwrap();
     let workspace = tempfile::tempdir().unwrap();
     let (backend, handler) = bound_pair(personal.path(), workspace.path());
-
-    let added: Value = serde_json::from_str(
-        &handler
-            .execute(json!({"action": "add", "target": "memory", "scope": "personal", "content": "Section § 4.2 stays intact"}))
-            .await
-            .unwrap(),
-    )
-    .unwrap();
+    let add_req = json!({"action": "add", "target": "memory", "scope": "personal", "content": "Section § 4.2 stays intact"});
+    let added: Value = serde_json::from_str(&handler.execute(add_req).await.unwrap()).unwrap();
     let id = added["entry_id"].as_str().unwrap().to_owned();
+    let ok = DeliveryOutcome::Confirmed {
+        delivered_at_unix_ms: 7_000,
+    };
     assert_eq!(
         backend
-            .record_delivery_scoped(
-                MemoryScope::Personal,
-                "memory",
-                &[id.as_str()],
-                DeliveryOutcome::Confirmed {
-                    delivered_at_unix_ms: 7_000,
-                },
-            )
+            .record_delivery_scoped(MemoryScope::Personal, "memory", &[id.as_str()], ok)
             .unwrap(),
         1
     );
@@ -203,10 +193,11 @@ async fn s5_standalone_delimiter_line_is_rejected_without_corrupting_trace() {
     for bad in ["A\n§\nB", "A\r\n§\r\nB", "§"] {
         assert!(backend.add("memory", bad).await.is_err());
         assert!(backend.replace("memory", "Section", bad).await.is_err());
-        assert!(handler
-            .execute(json!({"action": "replace", "target": "memory", "scope": "personal", "memory_id": id, "content": bad}))
-            .await
-            .is_err());
+        let s_add =
+            json!({"action": "add", "target": "memory", "scope": "personal", "content": bad});
+        let s_rep = json!({"action": "replace", "target": "memory", "scope": "personal", "memory_id": id, "content": bad});
+        assert!(handler.execute(s_add).await.is_err());
+        assert!(handler.execute(s_rep).await.is_err());
     }
     assert_eq!(trace_meta(&handler, "personal", &id).await, trace_before);
     assert_eq!(
@@ -287,18 +278,114 @@ async fn s7_invalid_sidecar_duplicate_ids_and_wrong_scope_fail_closed_unchanged(
 }
 
 #[tokio::test]
-async fn s8_unicode_case_insensitive_search_matches_accented_entries() {
+async fn s8_unicode_case_insensitive_search_matches_accented_and_greek_sigma_entries() {
     let personal = tempfile::tempdir().unwrap();
     let workspace = tempfile::tempdir().unwrap();
     let (backend, handler) = bound_pair(personal.path(), workspace.path());
 
-    handler
-        .execute(json!({"action": "add", "target": "memory", "scope": "personal", "content": "Été plans in Melbourne"}))
-        .await
-        .unwrap();
-    let hits = backend
+    for content in ["Été plans in Melbourne", "Greek note ΟΣΑ", "Greek word ΦΩΣ"] {
+        handler
+            .execute(json!({"action": "add", "target": "memory", "scope": "personal", "content": content}))
+            .await
+            .unwrap();
+    }
+    let ete = backend
         .search_scoped(MemoryScope::Personal, "memory", "été")
         .unwrap();
+    let osa = backend
+        .search_scoped(MemoryScope::Personal, "memory", "ΟΣ")
+        .unwrap();
+    let phos = backend
+        .search_scoped(MemoryScope::Personal, "memory", "φως")
+        .unwrap();
+    assert_eq!(
+        (ete.len(), ete[0].content.as_str()),
+        (1, "Été plans in Melbourne")
+    );
+    assert_eq!((osa.len(), osa[0].content.as_str()), (1, "Greek note ΟΣΑ"));
+    assert_eq!(
+        (phos.len(), phos[0].content.as_str()),
+        (1, "Greek word ΦΩΣ")
+    );
+}
+
+#[tokio::test]
+async fn s10_legacy_readd_after_scoped_replace_keeps_unique_ids_and_valid_sidecar() {
+    let personal = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let (backend, handler) = bound_pair(personal.path(), workspace.path());
+    std::fs::write(personal.path().join("MEMORY.md"), "Legacy note A").unwrap();
+
+    let id_a = backend
+        .search_scoped(MemoryScope::Personal, "memory", "Legacy note A")
+        .unwrap()[0]
+        .entry_id
+        .clone();
+    handler
+        .execute(json!({"action": "replace", "target": "memory", "scope": "personal", "memory_id": id_a, "content": "Updated note B"}))
+        .await
+        .unwrap();
+    backend.add("memory", "Legacy note A").await.unwrap();
+
+    let hits = backend
+        .search_scoped(MemoryScope::Personal, "memory", "note")
+        .unwrap();
+    assert_eq!(hits.len(), 2);
+    assert_ne!(hits[0].entry_id, hits[1].entry_id);
+    assert_eq!(hits[0].entry_id, id_a);
+
+    let outcome = DeliveryOutcome::Confirmed {
+        delivered_at_unix_ms: 11_000,
+    };
+    assert_eq!(
+        backend
+            .record_delivery_scoped(MemoryScope::Personal, "memory", &[id_a.as_str()], outcome)
+            .unwrap(),
+        1
+    );
+    assert_eq!(trace_freshness(&handler, &id_a).await.delivery_count, 1);
+    assert_eq!(
+        trace_freshness(&handler, &hits[1].entry_id)
+            .await
+            .delivery_count,
+        0
+    );
+}
+
+#[tokio::test]
+async fn s11_legacy_readd_after_scoped_remove_never_resurrects_retired_provisional_id() {
+    let personal = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let (backend, handler) = bound_pair(personal.path(), workspace.path());
+    std::fs::write(personal.path().join("MEMORY.md"), "Ephemeral legacy note").unwrap();
+
+    let old_id = backend
+        .search_scoped(MemoryScope::Personal, "memory", "Ephemeral")
+        .unwrap()[0]
+        .entry_id
+        .clone();
+    handler
+        .execute(json!({"action": "remove", "target": "memory", "scope": "personal", "memory_id": old_id}))
+        .await
+        .unwrap();
+    backend
+        .add("memory", "Ephemeral legacy note")
+        .await
+        .unwrap();
+
+    let outcome = DeliveryOutcome::Confirmed {
+        delivered_at_unix_ms: 12_000,
+    };
+    assert_eq!(
+        backend
+            .record_delivery_scoped(MemoryScope::Personal, "memory", &[old_id.as_str()], outcome)
+            .unwrap(),
+        0
+    );
+    let hits = backend
+        .search_scoped(MemoryScope::Personal, "memory", "Ephemeral")
+        .unwrap();
     assert_eq!(hits.len(), 1);
-    assert_eq!(hits[0].content, "Été plans in Melbourne");
+    assert_ne!(hits[0].entry_id, old_id);
+    assert_eq!(hits[0].freshness.delivery_count, 0);
 }

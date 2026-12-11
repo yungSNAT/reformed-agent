@@ -22,6 +22,8 @@ pub(in crate::backends) struct MetaSidecar {
     pub(in crate::backends) entries: Vec<MemoryEntryMeta>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(in crate::backends) recovery: Vec<MemoryEntryMeta>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(in crate::backends) retired_entry_ids: Vec<String>,
 }
 
 impl Default for MetaSidecar {
@@ -30,6 +32,7 @@ impl Default for MetaSidecar {
             version: META_SCHEMA_VERSION,
             entries: Vec::new(),
             recovery: Vec::new(),
+            retired_entry_ids: Vec::new(),
         }
     }
 }
@@ -118,39 +121,36 @@ pub(in crate::backends) fn load_sidecar(
     }
 }
 
-fn digests_match_pool_exact(digests: &[String], pool: &[MemoryEntryMeta]) -> bool {
-    if digests.len() != pool.len() {
-        return false;
-    }
-    let mut used = vec![false; pool.len()];
-    for digest in digests {
-        let Some(pos) = pool.iter().enumerate().position(|(i, meta)| {
-            !used[i] && meta.content_sha256.as_deref() == Some(digest.as_str())
-        }) else {
-            return false;
-        };
-        used[pos] = true;
-    }
-    true
+fn meta_matches_digests(meta: &MemoryEntryMeta, digests: &HashSet<&str>) -> bool {
+    meta.content_sha256
+        .as_deref()
+        .is_some_and(|digest| digests.contains(digest))
 }
 
 fn select_reconcile_pool(
     existing: Vec<MemoryEntryMeta>,
-    recovery: Vec<MemoryEntryMeta>,
+    mut recovery: Vec<MemoryEntryMeta>,
     digests: &[String],
 ) -> (Vec<MemoryEntryMeta>, bool) {
     if recovery.is_empty() {
         return (existing, false);
     }
-    if digests_match_pool_exact(digests, &existing) {
-        return (existing, true);
-    }
-    let mut merged = recovery;
+    let digest_set: HashSet<&str> = digests.iter().map(String::as_str).collect();
+    let mut merged = Vec::with_capacity(existing.len() + recovery.len());
     for meta in existing {
-        if !merged.iter().any(|m| m.entry_id == meta.entry_id) {
-            merged.push(meta);
-        }
+        let rec_pos = recovery.iter().position(|r| r.entry_id == meta.entry_id);
+        let chosen = match rec_pos.map(|pos| recovery.remove(pos)) {
+            Some(rec)
+                if !meta_matches_digests(&meta, &digest_set)
+                    && meta_matches_digests(&rec, &digest_set) =>
+            {
+                rec
+            }
+            _ => meta,
+        };
+        merged.push(chosen);
     }
+    merged.extend(recovery);
     (merged, true)
 }
 
@@ -186,16 +186,33 @@ fn partition_by_target(
     (matching, others)
 }
 
-fn make_provisional_meta(
+fn allocate_provisional_id(
     dir: &Path,
     scope: MemoryScope,
     target: &str,
     digest: &str,
+    start_occurrence: usize,
+    reserved: &mut HashSet<String>,
+) -> String {
+    let mut nonce = start_occurrence;
+    loop {
+        let candidate = provisional_entry_id(dir, scope, target, digest, nonce);
+        if reserved.insert(candidate.clone()) {
+            return candidate;
+        }
+        nonce += 1;
+    }
+}
+
+fn make_provisional_meta(
+    entry_id: String,
+    scope: MemoryScope,
+    target: &str,
+    digest: &str,
     idx: usize,
-    occurrence: usize,
 ) -> MemoryEntryMeta {
     MemoryEntryMeta {
-        entry_id: provisional_entry_id(dir, scope, target, digest, occurrence),
+        entry_id,
         revision: 1,
         scope,
         target: target.to_owned(),
@@ -206,10 +223,61 @@ fn make_provisional_meta(
     }
 }
 
+fn match_existing_entries(
+    existing: &mut Vec<MemoryEntryMeta>,
+    digests: &[String],
+) -> (Vec<Option<MemoryEntryMeta>>, bool) {
+    let mut changed = false;
+    let mut slots = Vec::with_capacity(digests.len());
+    for (idx, digest) in digests.iter().enumerate() {
+        if let Some(mut meta) = take_matching_meta(existing, idx, digest) {
+            if meta.content_index != idx || meta.content_sha256.as_deref() != Some(digest.as_str())
+            {
+                meta.content_index = idx;
+                meta.content_sha256 = Some(digest.clone());
+                changed = true;
+            }
+            slots.push(Some(meta));
+        } else {
+            slots.push(None);
+        }
+    }
+    changed |= !existing.is_empty();
+    (slots, changed)
+}
+
+fn fill_provisional_slots(
+    dir: &Path,
+    scope: MemoryScope,
+    target: &str,
+    digests: &[String],
+    slots: Vec<Option<MemoryEntryMeta>>,
+    reserved: &mut HashSet<String>,
+) -> (Vec<MemoryEntryMeta>, bool) {
+    let mut seen_digests: HashMap<&str, usize> = HashMap::with_capacity(digests.len());
+    let mut matched = Vec::with_capacity(digests.len());
+    let mut created = false;
+    for (idx, (digest, slot)) in digests.iter().zip(slots).enumerate() {
+        let occurrence = *seen_digests
+            .entry(digest.as_str())
+            .and_modify(|n| *n += 1)
+            .or_insert(0);
+        if let Some(meta) = slot {
+            matched.push(meta);
+        } else {
+            created = true;
+            let id = allocate_provisional_id(dir, scope, target, digest, occurrence, reserved);
+            matched.push(make_provisional_meta(id, scope, target, digest, idx));
+        }
+    }
+    (matched, created)
+}
+
 /// Reconciles sidecar metadata against `entries` using `content_sha256` fingerprints,
 /// recovering prior metadata if a previous mutation was interrupted before Markdown
-/// publication, and assigning deterministic provisional IDs when sidecar metadata is absent.
-/// Returns `true` if any sidecar record was created, updated, recovered or removed.
+/// publication, and assigning collision-free deterministic provisional IDs when sidecar
+/// metadata is absent. Returns `true` if any sidecar record was created, updated,
+/// recovered or removed.
 pub(in crate::backends) fn reconcile_sidecar(
     dir: &Path,
     sidecar: &mut MetaSidecar,
@@ -222,33 +290,30 @@ pub(in crate::backends) fn reconcile_sidecar(
     let digests: Vec<String> = entries.iter().map(|c| content_hash(c)).collect();
     let (mut existing, mut changed) =
         select_reconcile_pool(raw_existing, target_recovery, &digests);
-    let mut seen_digests: HashMap<&str, usize> = HashMap::with_capacity(digests.len());
-    let mut matched = Vec::with_capacity(entries.len());
+    let (slots, match_changed) = match_existing_entries(&mut existing, &digests);
+    changed |= match_changed;
 
-    for (idx, digest) in digests.iter().enumerate() {
-        let occurrence = *seen_digests
-            .entry(digest.as_str())
-            .and_modify(|n| *n += 1)
-            .or_insert(0);
-        if let Some(mut meta) = take_matching_meta(&mut existing, idx, digest) {
-            if meta.content_index != idx || meta.content_sha256.as_deref() != Some(digest.as_str())
-            {
-                meta.content_index = idx;
-                meta.content_sha256 = Some(digest.clone());
-                changed = true;
-            }
-            matched.push(meta);
-        } else {
-            changed = true;
-            matched.push(make_provisional_meta(
-                dir, scope, target, digest, idx, occurrence,
-            ));
-        }
-    }
-    changed |= !existing.is_empty();
+    let mut reserved: HashSet<String> = other_targets
+        .iter()
+        .map(|m| m.entry_id.clone())
+        .chain(slots.iter().flatten().map(|m| m.entry_id.clone()))
+        .chain(sidecar.retired_entry_ids.iter().cloned())
+        .collect();
+    let (matched, created) =
+        fill_provisional_slots(dir, scope, target, &digests, slots, &mut reserved);
+    changed |= created;
+
     sidecar.entries = other_targets;
     sidecar.entries.extend(matched);
     sidecar.recovery = other_recovery;
+    let active_ids: HashSet<&str> = sidecar
+        .entries
+        .iter()
+        .map(|m| m.entry_id.as_str())
+        .collect();
+    sidecar
+        .retired_entry_ids
+        .retain(|id| !active_ids.contains(id.as_str()));
     changed
 }
 
