@@ -639,6 +639,19 @@ impl SessionManager {
         (entry.generation == expected?).then(action)
     }
 
+    pub(crate) fn try_with_current_generation<T>(
+        &self,
+        session_key: &str,
+        expected: &SessionGeneration,
+        action: impl FnOnce() -> T,
+    ) -> Result<Option<T>, tokio::sync::TryLockError> {
+        let sessions = self.sessions.try_read()?;
+        Ok(sessions
+            .get(session_key)
+            .filter(|entry| &entry.generation == expected)
+            .map(|_| action()))
+    }
+
     pub(crate) async fn logical_session_id(
         &self,
         session_key: &str,

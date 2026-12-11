@@ -617,26 +617,6 @@ pub fn count_attempt(dir: &Path, path: &Path, record: &mut PendingReply) -> Atte
     count_attempt_with(dir, path, record, set_unix_mode)
 }
 
-#[cfg(windows)]
-fn is_symlink_or_reparse(meta: &std::fs::Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-    meta.file_type().is_symlink() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
-}
-
-#[cfg(not(windows))]
-fn is_symlink_or_reparse(meta: &std::fs::Metadata) -> bool {
-    meta.file_type().is_symlink()
-}
-
-fn is_strict_regular_file(meta: &std::fs::Metadata) -> bool {
-    !is_symlink_or_reparse(meta) && meta.is_file()
-}
-
-fn is_strict_dir(meta: &std::fs::Metadata) -> bool {
-    !is_symlink_or_reparse(meta) && meta.is_dir()
-}
-
 fn canonical_json_prefix(name: &str) -> Option<&str> {
     let stem = name.strip_suffix(".json")?;
     let bytes = stem.as_bytes();
@@ -649,88 +629,110 @@ fn canonical_json_prefix(name: &str) -> Option<&str> {
         .then_some(&stem[..32])
 }
 
-fn read_pending_non_destructive(path: &Path) -> Option<PendingReply> {
-    let read = hermes_config::read_regular_file_no_follow(path).ok()?;
-    serde_json::from_str(&read.content).ok()
-}
-
 #[derive(Clone, Copy)]
 struct RecoveryTarget<'a> {
     prefix: &'a str,
     session_key: &'a str,
 }
 
-fn inspect_recovery_entry(
-    entry: std::io::Result<std::fs::DirEntry>,
+fn inspect_pinned_entry(
+    dir: &hermes_config::pinned_dir::PinnedDir,
+    entry: &hermes_config::pinned_dir::PinnedDirEntry,
     target: RecoveryTarget<'_>,
     is_root: bool,
 ) -> bool {
-    let Some((path, name, meta)) = entry.ok().and_then(|e| {
-        let path = e.path();
-        let name = e.file_name().into_string().ok()?;
-        let meta = std::fs::symlink_metadata(&path).ok()?;
-        Some((path, name, meta))
-    }) else {
+    use hermes_config::pinned_dir::PinnedEntryKind;
+
+    let Some(name) = entry.name.to_str() else {
         return true;
     };
     if is_root && name == ".lock" {
-        return !is_strict_regular_file(&meta);
+        return entry.kind != PinnedEntryKind::RegularFile;
     }
     if is_root && name == "recovering" {
         return false;
     }
-    if !is_strict_regular_file(&meta) {
+    if entry.kind != PinnedEntryKind::RegularFile {
         return true;
     }
-    let Some(file_prefix) = canonical_json_prefix(&name) else {
+    let Some(file_prefix) = canonical_json_prefix(name) else {
         return true;
     };
     if file_prefix == target.prefix {
         return true;
     }
-    read_pending_non_destructive(&path).is_none_or(|r| r.session_key == target.session_key)
+    dir.read_regular_file(name)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<PendingReply>(&bytes).ok())
+        .is_none_or(|record| record.session_key == target.session_key)
 }
 
-fn read_dir_entries(path: &Path) -> std::io::Result<std::fs::ReadDir> {
-    std::fs::read_dir(path)
-}
-
-fn scan_recovery_dir(
-    dir: &Path,
+fn scan_pinned_dir(
+    dir: &hermes_config::pinned_dir::PinnedDir,
     target: RecoveryTarget<'_>,
     is_root: bool,
-    read_dir: fn(&Path) -> std::io::Result<std::fs::ReadDir>,
+    list: fn(
+        &hermes_config::pinned_dir::PinnedDir,
+    ) -> std::io::Result<Vec<hermes_config::pinned_dir::PinnedDirEntry>>,
 ) -> bool {
-    let Ok(entries) = read_dir(dir) else {
+    let Ok(entries) = list(dir) else {
         return true;
     };
     entries
-        .into_iter()
-        .any(|entry| inspect_recovery_entry(entry, target, is_root))
+        .iter()
+        .any(|entry| inspect_pinned_entry(dir, entry, target, is_root))
+}
+
+fn list_pinned_entries(
+    dir: &hermes_config::pinned_dir::PinnedDir,
+) -> std::io::Result<Vec<hermes_config::pinned_dir::PinnedDirEntry>> {
+    dir.list_entries()
+}
+
+fn lock_existing_pinned_dir(
+    dir: &hermes_config::pinned_dir::PinnedDir,
+) -> std::io::Result<Option<std::fs::File>> {
+    dir.lock_existing_regular_file(".lock")
 }
 
 /// Non-destructively report whether `dir` (root or `recovering/`) may hold an
 /// unresolved reply-recovery record for `session_key`.
 ///
-/// Takes the root directory lock once, scans both directories without following
-/// symlinks/reparse points, treats a missing `recovering/` directory as empty,
-/// never deletes or mutates corrupt/ambiguous files, and fails closed (`true`)
-/// on ambiguous records, unsafe paths, lock failure, or enumeration failure.
+/// Read-only and handle-pinned: never creates directories, never calls `chmod`,
+/// treats a missing root or missing `recovering/` directory as clear, opens
+/// `.lock`, `recovering/`, and candidate `.json` files strictly relative to the
+/// pinned directory handle without following symlinks/reparse points, never
+/// deletes or mutates corrupt/ambiguous files, and fails closed (`true`) on
+/// ambiguous records, unsafe paths, lock failure, or enumeration failure.
 ///
 /// Single-writer session ownership: in-process turns are fenced by the session
-/// permit, but releasing the directory lock after this inspection cannot
-/// exclude later writes from an independent external process.
+/// permit, but releasing the lock after this inspection cannot exclude later
+/// writes from an independent external process.
 pub fn has_pending_for_session(dir: &Path, session_key: &str) -> bool {
-    has_pending_for_session_with(dir, session_key, lock_dir, read_dir_entries)
+    has_pending_for_session_with(
+        dir,
+        session_key,
+        lock_existing_pinned_dir,
+        list_pinned_entries,
+    )
 }
 
 pub(crate) fn has_pending_for_session_with(
     dir: &Path,
     session_key: &str,
-    acquire_lock: fn(&Path) -> Option<std::fs::File>,
-    read_dir: fn(&Path) -> std::io::Result<std::fs::ReadDir>,
+    acquire_lock: fn(
+        &hermes_config::pinned_dir::PinnedDir,
+    ) -> std::io::Result<Option<std::fs::File>>,
+    list: fn(
+        &hermes_config::pinned_dir::PinnedDir,
+    ) -> std::io::Result<Vec<hermes_config::pinned_dir::PinnedDirEntry>>,
 ) -> bool {
-    let Some(_lock) = acquire_lock(dir) else {
+    let root = match hermes_config::pinned_dir::PinnedDir::open_existing(dir) {
+        Ok(Some(root)) => root,
+        Ok(None) => return false,
+        Err(_) => return true,
+    };
+    let Ok(_lock) = acquire_lock(&root) else {
         return true;
     };
     let prefix = session_key_prefix(session_key);
@@ -738,14 +740,13 @@ pub(crate) fn has_pending_for_session_with(
         prefix: &prefix,
         session_key,
     };
-    if scan_recovery_dir(dir, target, true, read_dir) {
+    if scan_pinned_dir(&root, target, true, list) {
         return true;
     }
-    let recovering = recovering_dir(dir);
-    match std::fs::symlink_metadata(&recovering) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-        Ok(meta) if is_strict_dir(&meta) => scan_recovery_dir(&recovering, target, false, read_dir),
-        _ => true,
+    match root.open_child_dir("recovering") {
+        Ok(None) => false,
+        Ok(Some(rec)) => scan_pinned_dir(&rec, target, false, list),
+        Err(_) => true,
     }
 }
 

@@ -72,6 +72,7 @@ impl Gateway {
         &self,
         incoming: &IncomingMessage,
         session_key: &str,
+        fence: Option<SessionFenceLease>,
     ) -> Result<Option<PathBuf>, GatewayError> {
         let Some(dir) = self.reply_records_dir() else {
             return Ok(None);
@@ -85,17 +86,30 @@ impl Gateway {
             reply: None,
             attempts: 0,
         };
-        let path = tokio::task::spawn_blocking(move || crate::reply_recovery::write(&dir, &record))
-            .await
-            .map_err(|e| GatewayError::Platform(format!("reply recovery task failed: {e}")))?;
+        let path = tokio::task::spawn_blocking(move || {
+            let _fence = fence;
+            crate::reply_recovery::write(&dir, &record)
+        })
+        .await
+        .map_err(|e| GatewayError::Platform(format!("reply recovery task failed: {e}")))?;
         path.map(Some)
             .ok_or_else(|| GatewayError::Platform("failed to persist reply recovery record".into()))
     }
 
+    #[cfg(test)]
     async fn reply_begin_send(
         &self,
         pending: Option<&PathBuf>,
         reply: &str,
+    ) -> Result<(), GatewayError> {
+        self.reply_begin_send_fenced(pending, reply, None).await
+    }
+
+    async fn reply_begin_send_fenced(
+        &self,
+        pending: Option<&PathBuf>,
+        reply: &str,
+        fence: Option<SessionFenceLease>,
     ) -> Result<(), GatewayError> {
         let Some(dir) = self.reply_records_dir() else {
             return Ok(());
@@ -107,6 +121,7 @@ impl Gateway {
         };
         let reply = reply.to_string();
         let reserved = tokio::task::spawn_blocking(move || {
+            let _fence = fence;
             crate::reply_recovery::begin_send(&dir, &path, &reply)
         })
         .await
@@ -119,12 +134,15 @@ impl Gateway {
         Ok(())
     }
 
-    async fn reply_finish(&self, pending: Option<PathBuf>) {
+    async fn reply_finish(&self, pending: Option<PathBuf>, fence: Option<SessionFenceLease>) {
         let (Some(dir), Some(path)) = (self.reply_records_dir(), pending) else {
             return;
         };
-        let _ =
-            tokio::task::spawn_blocking(move || crate::reply_recovery::finish(&dir, &path)).await;
+        let _ = tokio::task::spawn_blocking(move || {
+            let _fence = fence;
+            crate::reply_recovery::finish(&dir, &path);
+        })
+        .await;
     }
 
     async fn recover_pending_replies_outcome(&self) -> RecoverPassOutcome {

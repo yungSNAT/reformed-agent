@@ -232,12 +232,25 @@ struct ActiveSession {
 #[derive(Debug)]
 pub struct SessionFencePermit {
     session_key: String,
-    _guard: tokio::sync::OwnedMutexGuard<()>,
+    guard: Arc<tokio::sync::OwnedMutexGuard<()>>,
+}
+
+/// Secondary lease keeping a session fence locked while blocking reply-recovery
+/// I/O completes even if the owning permit is dropped on cancellation.
+#[derive(Debug, Clone)]
+pub struct SessionFenceLease {
+    _guard: Arc<tokio::sync::OwnedMutexGuard<()>>,
 }
 
 impl SessionFencePermit {
     pub fn session_key(&self) -> &str {
         &self.session_key
+    }
+
+    pub fn lease(&self) -> SessionFenceLease {
+        SessionFenceLease {
+            _guard: Arc::clone(&self.guard),
+        }
     }
 }
 
@@ -251,12 +264,23 @@ pub struct SessionFenceWaiter {
 
 impl SessionFenceWaiter {
     pub async fn wait(self) -> SessionFencePermit {
-        let guard = self.lock.lock_owned().await;
+        let guard = Arc::new(self.lock.lock_owned().await);
         SessionFencePermit {
             session_key: self.session_key,
-            _guard: guard,
+            guard,
         }
     }
+}
+
+/// Reservation for the front message of a session's `pending` queue while the
+/// outer drain replays it. The message stays queued until explicitly committed
+/// or consumed so cancellation never drops queued work and `/reset` can
+/// invalidate stale pre-reset reservations.
+#[derive(Debug, Clone)]
+pub struct PendingHeadReservation {
+    pub session_key: String,
+    pub token: u64,
+    pub event: Box<MessageEvent>,
 }
 
 /// Result of attempting to admit an agent turn under `BusySessionCoordinator`.
@@ -264,16 +288,19 @@ impl SessionFenceWaiter {
 pub enum TurnAdmission {
     /// Active turn was already running; input was handled (queued/steered/interrupted).
     Handled(BusyMessageDecision),
-    /// Fence permit acquired. When `swapped_event` is `Some`, leftover pending work was
-    /// popped ahead of the incoming event (which was pushed behind it) and `active` is
-    /// left unset so the outer drain replays `swapped_event` under the acquired permit.
+    /// Fence permit acquired. When `reserved_head` is `Some`, leftover pending work
+    /// was reserved at the front of `pending` behind which the incoming event was
+    /// pushed, leaving `active` unset so the outer drain replays it under `permit`.
     Acquired {
         permit: SessionFencePermit,
-        swapped_event: Option<Box<MessageEvent>>,
+        reserved_head: Option<PendingHeadReservation>,
     },
     /// Permit is held while inactive (e.g. `/compress` or drain handoff); caller must
     /// wait outside the coordinator lock, revalidate generation, then retry with the permit.
     Contended(SessionFenceWaiter),
+    /// A reserved replay head was invalidated (e.g. by `/reset`) before commit;
+    /// caller keeps `permit` and must not enter the replacement conversation.
+    Invalidated(SessionFencePermit),
 }
 
 pub struct BusySessionCoordinator {
@@ -281,6 +308,8 @@ pub struct BusySessionCoordinator {
     pending: HashMap<String, VecDeque<MessageEvent>>,
     busy_ack_ts: HashMap<String, Instant>,
     session_locks: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
+    reserved_heads: HashMap<String, u64>,
+    next_reservation_token: u64,
     ack_cooldown: Duration,
 }
 
@@ -297,6 +326,8 @@ impl BusySessionCoordinator {
             pending: HashMap::new(),
             busy_ack_ts: HashMap::new(),
             session_locks: HashMap::new(),
+            reserved_heads: HashMap::new(),
+            next_reservation_token: 0,
             ack_cooldown,
         }
     }
@@ -355,9 +386,63 @@ impl BusySessionCoordinator {
         self.busy_ack_ts.remove(session_key);
     }
 
-    /// Pop the next pending message (leftover steer first, then FIFO) for `session_key`.
-    pub fn pop_next_pending(&mut self, session_key: &str) -> Option<MessageEvent> {
-        self.pop_pending(session_key)
+    fn alloc_reservation_token(&mut self) -> u64 {
+        self.next_reservation_token = self.next_reservation_token.wrapping_add(1).max(1);
+        self.next_reservation_token
+    }
+
+    /// Reserve the front pending message without removing it from `pending`.
+    pub fn reserve_next_pending(&mut self, session_key: &str) -> Option<PendingHeadReservation> {
+        let event = self.pending.get(session_key)?.front()?.clone();
+        let token = self.alloc_reservation_token();
+        self.reserved_heads.insert(session_key.to_string(), token);
+        Some(PendingHeadReservation {
+            session_key: session_key.to_string(),
+            token,
+            event: Box::new(event),
+        })
+    }
+
+    pub fn is_reservation_valid(&self, session_key: &str, token: u64) -> bool {
+        self.reserved_heads.get(session_key) == Some(&token)
+    }
+
+    pub fn is_head_reserved(&self, session_key: &str) -> bool {
+        self.reserved_heads.contains_key(session_key)
+    }
+
+    /// Release a reservation without popping `pending` (used on cancellation).
+    pub fn release_reserved_head(&mut self, session_key: &str, token: u64) -> bool {
+        if self.reserved_heads.get(session_key) == Some(&token) {
+            self.reserved_heads.remove(session_key);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Pop the front pending message only if `token` is still the live reservation.
+    pub fn consume_reserved_head(&mut self, session_key: &str, token: u64) -> Option<MessageEvent> {
+        if self.release_reserved_head(session_key, token) {
+            self.pop_pending(session_key)
+        } else {
+            None
+        }
+    }
+
+    /// Discard queued follow-ups, any undelivered steer on the running turn, and
+    /// any in-flight replay head reservation for a conversation that was reset,
+    /// while leaving an active turn's `active` marker and fence lock intact.
+    pub fn invalidate_pending_on_reset(&mut self, session_key: &str) {
+        self.pending.remove(session_key);
+        self.reserved_heads.remove(session_key);
+        self.busy_ack_ts.remove(session_key);
+        if let Some(active) = self.active.get_mut(session_key) {
+            active.steered = None;
+            if let Some(control) = active.control.as_ref() {
+                let _ = control.take_steer();
+            }
+        }
     }
 
     pub fn finish(
@@ -374,10 +459,10 @@ impl BusySessionCoordinator {
         if self.is_active(session_key) || self.pending_len(session_key) > 0 {
             return None;
         }
-        let guard = self.session_lock(session_key).try_lock_owned().ok()?;
+        let guard = Arc::new(self.session_lock(session_key).try_lock_owned().ok()?);
         Some(SessionFencePermit {
             session_key: session_key.to_string(),
-            _guard: guard,
+            guard,
         })
     }
 
@@ -398,7 +483,7 @@ impl BusySessionCoordinator {
             Ok(guard) => {
                 let permit = SessionFencePermit {
                     session_key: session_key.to_string(),
-                    _guard: guard,
+                    guard: Arc::new(guard),
                 };
                 self.acquire_with_permit(permit, event)
             }
@@ -425,25 +510,71 @@ impl BusySessionCoordinator {
         self.acquire_with_permit(permit, event)
     }
 
-    /// Mark an outer-drain same-key replay active without reacquiring its owned permit
-    /// and without pushing it behind remaining queued messages.
-    pub fn enter_owned_turn_with_permit(
+    /// Atomically verify and pop a reserved replay head and mark the turn active.
+    /// Returns `TurnAdmission::Invalidated` if `/reset` invalidated the reservation.
+    pub fn enter_reserved_turn_with_permit(
         &mut self,
         permit: SessionFencePermit,
-        event: MessageEvent,
-        mode: BusyInputMode,
+        token: u64,
     ) -> TurnAdmission {
         let key = permit.session_key().to_string();
-        if self.is_active(&key) {
-            drop(permit);
-            let decision = self.handle_active_input_at(&key, event, mode, Instant::now());
-            return TurnAdmission::Handled(decision);
+        if !self.is_reservation_valid(&key, token) {
+            return TurnAdmission::Invalidated(permit);
         }
+        if self.is_active(&key) {
+            self.reserved_heads.remove(&key);
+            drop(permit);
+            return TurnAdmission::Handled(BusyMessageDecision {
+                handled: true,
+                queued: true,
+                interrupted: false,
+                steered: false,
+                ack: None,
+            });
+        }
+        let _ = self.consume_reserved_head(&key, token);
         self.mark_active(key, None);
         TurnAdmission::Acquired {
             permit,
-            swapped_event: None,
+            reserved_head: None,
         }
+    }
+
+    /// Attempt to claim an exclusive turn without steering or queueing into an active turn.
+    pub fn try_claim_exclusive_turn(
+        &mut self,
+        session_key: &str,
+    ) -> Result<SessionFencePermit, SessionFenceWaiter> {
+        let lock = self.session_lock(session_key);
+        let Ok(guard) = lock.clone().try_lock_owned() else {
+            return Err(SessionFenceWaiter {
+                session_key: session_key.to_string(),
+                lock,
+            });
+        };
+        let permit = SessionFencePermit {
+            session_key: session_key.to_string(),
+            guard: Arc::new(guard),
+        };
+        self.enter_exclusive_turn_with_permit(permit)
+    }
+
+    /// Mark an exclusive turn active using an already acquired fence permit.
+    pub fn enter_exclusive_turn_with_permit(
+        &mut self,
+        permit: SessionFencePermit,
+    ) -> Result<SessionFencePermit, SessionFenceWaiter> {
+        let key = permit.session_key().to_string();
+        if self.is_active(&key) {
+            drop(permit);
+            let lock = self.session_lock(&key);
+            return Err(SessionFenceWaiter {
+                session_key: key,
+                lock,
+            });
+        }
+        self.mark_active(key, None);
+        Ok(permit)
     }
 
     fn acquire_with_permit(
@@ -454,16 +585,16 @@ impl BusySessionCoordinator {
         let key = permit.session_key().to_string();
         if self.pending_len(&key) > 0 {
             self.queue_event(&key, event);
-            let swapped_event = self.pop_pending(&key).map(Box::new);
+            let reserved_head = self.reserve_next_pending(&key);
             TurnAdmission::Acquired {
                 permit,
-                swapped_event,
+                reserved_head,
             }
         } else {
             self.mark_active(key, None);
             TurnAdmission::Acquired {
                 permit,
-                swapped_event: None,
+                reserved_head: None,
             }
         }
     }
@@ -471,6 +602,7 @@ impl BusySessionCoordinator {
     pub fn reset_session(&mut self, session_key: &str) -> Option<MessageEvent> {
         self.active.remove(session_key);
         self.busy_ack_ts.remove(session_key);
+        self.reserved_heads.remove(session_key);
         if self
             .session_locks
             .get(session_key)

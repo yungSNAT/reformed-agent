@@ -1,78 +1,3 @@
-/// RAII guard that clears active turn state and releases the fence permit if a
-/// caller cancels `route_message` mid-turn.
-struct ActiveTurnGuard {
-    busy_sessions: Arc<RwLock<BusySessionCoordinator>>,
-    session_key: String,
-    permit: Option<SessionFencePermit>,
-    active: bool,
-}
-
-impl ActiveTurnGuard {
-    fn new(
-        busy_sessions: Arc<RwLock<BusySessionCoordinator>>,
-        session_key: String,
-        permit: SessionFencePermit,
-    ) -> Self {
-        Self {
-            busy_sessions,
-            session_key,
-            permit: Some(permit),
-            active: true,
-        }
-    }
-
-    async fn complete(mut self, outcome: ProcessingOutcome) -> SessionFencePermit {
-        self.active = false;
-        let mut busy = self.busy_sessions.write().await;
-        busy.complete_active(&self.session_key, outcome);
-        self.permit
-            .take()
-            .expect("active turn guard holds permit until completion")
-    }
-}
-
-impl Drop for ActiveTurnGuard {
-    fn drop(&mut self) {
-        if !self.active {
-            return;
-        }
-        let permit = self.permit.take();
-        if let Ok(mut busy) = self.busy_sessions.try_write() {
-            busy.complete_active(&self.session_key, ProcessingOutcome::Cancelled);
-            drop(permit);
-            return;
-        }
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            let busy_sessions = Arc::clone(&self.busy_sessions);
-            let session_key = self.session_key.clone();
-            handle.spawn(async move {
-                let mut busy = busy_sessions.write().await;
-                busy.complete_active(&session_key, ProcessingOutcome::Cancelled);
-                drop(permit);
-            });
-        }
-    }
-}
-
-enum RouteStep {
-    Done,
-    SwapReplay(IncomingMessage),
-    CompletedTurn { error: Option<GatewayError> },
-}
-
-enum ClaimedTurn {
-    Handled,
-    SwapReplay(IncomingMessage),
-    Active(ActiveTurnGuard),
-}
-
-#[derive(Clone, Copy)]
-struct TurnClaimRequest<'a> {
-    incoming: &'a IncomingMessage,
-    session_key: &'a str,
-    turn_text: &'a str,
-}
-
 impl Gateway {
     /// DM check → session lookup → agent loop → response.
     pub async fn route_message(&self, incoming: &IncomingMessage) -> Result<(), GatewayError> {
@@ -80,47 +5,71 @@ impl Gateway {
             .await
     }
 
-    async fn pop_next_drain_event(
+    fn build_reserved_replay(&self, reservation: PendingHeadReservation) -> ReservedReplay {
+        let (incoming, sender) = Self::busy_event_to_incoming_with_sender(*reservation.event);
+        let guard = PendingHeadGuard::new(
+            Arc::clone(&self.busy_sessions),
+            reservation.session_key,
+            reservation.token,
+        );
+        ReservedReplay {
+            incoming,
+            sender,
+            guard,
+        }
+    }
+
+    async fn reserve_next_drain_event(
         &self,
-        owned_permit: &Option<SessionFencePermit>,
+        drain: &DrainState,
         drained_turns: usize,
-    ) -> Option<IncomingMessage> {
-        let permit_key = owned_permit.as_ref()?.session_key().to_string();
-        let next = {
+    ) -> Option<ReservedReplay> {
+        let permit_key = drain.owned_permit.as_ref()?.session_key().to_string();
+        let reservation = {
             let mut busy = self.busy_sessions.write().await;
-            busy.pop_next_pending(&permit_key)
+            busy.reserve_next_pending(&permit_key)
         }?;
+        let replay = self.build_reserved_replay(reservation);
         if drained_turns > 0 && drained_turns.is_multiple_of(DRAIN_YIELD_INTERVAL) {
             tokio::task::yield_now().await;
         }
-        Some(Self::busy_event_to_incoming(next))
+        Some(replay)
+    }
+
+    async fn reservation_invalidated(&self, session_key: &str, drain: &DrainState) -> bool {
+        let Some(guard) = drain.active_reservation.as_ref() else {
+            return false;
+        };
+        let busy = self.busy_sessions.read().await;
+        !busy.is_reservation_valid(session_key, guard.token())
     }
 
     /// Route an incoming message with platform-provided sender metadata.
     ///
     /// Runs the per-session drain in the caller's task because `Gateway` has no
     /// owned handle behind `&self`; caller cancellation drops [`ActiveTurnGuard`]
-    /// to clear `active`, preserve leftover steer ahead of queued messages, and
-    /// release the session permit without leaking it.
+    /// and [`PendingHeadGuard`] to clear `active`, preserve queued/steered work,
+    /// revoke unused approval grants, and release the session permit cleanly.
     pub async fn route_message_from_sender(
         &self,
         incoming: &IncomingMessage,
         sender: IncomingSender,
     ) -> Result<(), GatewayError> {
-        let mut current = incoming.clone();
-        let mut owned_permit: Option<SessionFencePermit> = None;
-        let mut replayed = false;
-        let mut drained_turns: usize = 0;
-        let mut first_error: Option<GatewayError> = None;
+        let (mut current, mut current_sender) = (incoming.clone(), sender);
+        let mut drain = DrainState {
+            active_reservation: None,
+            owned_permit: None,
+        };
+        let (mut drained_turns, mut first_error) = (0usize, None::<GatewayError>);
 
         loop {
-            match self
-                .route_message_once_from_sender(&current, sender, replayed, &mut owned_permit)
-                .await
-            {
-                Ok(RouteStep::SwapReplay(next)) => {
-                    current = next;
-                    replayed = true;
+            let step = self
+                .route_message_once_from_sender(&current, current_sender, &mut drain)
+                .await;
+            match step {
+                Ok(RouteStep::SwapReplay(replay)) => {
+                    (current, current_sender) = (replay.incoming, replay.sender);
+                    drain.active_reservation = Some(replay.guard);
                     continue;
                 }
                 Ok(RouteStep::CompletedTurn { error }) => {
@@ -134,13 +83,16 @@ impl Gateway {
                     first_error.get_or_insert(err);
                 }
             }
-            let Some(next) = self.pop_next_drain_event(&owned_permit, drained_turns).await else {
+            if let Some(guard) = drain.active_reservation.take() {
+                guard.consume().await;
+            }
+            let Some(next) = self.reserve_next_drain_event(&drain, drained_turns).await else {
                 break;
             };
-            current = next;
-            replayed = true;
+            (current, current_sender) = (next.incoming, next.sender);
+            drain.active_reservation = Some(next.guard);
         }
-        drop(owned_permit);
+        drop(drain);
         first_error.map_or(Ok(()), Err)
     }
 
@@ -164,8 +116,7 @@ impl Gateway {
             let transition =
                 std::mem::replace(&mut admission.transition, SessionTransition::Existing);
             if !matches!(transition, SessionTransition::Existing) {
-                let incoming = incoming.clone();
-                let session_key = session_key.to_string();
+                let (incoming, session_key) = (incoming.clone(), session_key.to_string());
                 // Once admission commits, the full hook sequence survives a cancelled route.
                 let _ = tokio::spawn(async move {
                     Self::run_admission_lifecycle(&registry, &incoming, &session_key, transition)
@@ -182,17 +133,15 @@ impl Gateway {
         incoming: &IncomingMessage,
         ack: Option<String>,
     ) -> Result<(), GatewayError> {
-        if self.config.display.busy_ack_enabled() {
-            if let Some(ack) = ack {
-                self.send_message_threaded(
-                    &incoming.platform,
-                    &incoming.chat_id,
-                    &ack,
-                    None,
-                    Self::reply_thread_id(incoming),
-                )
-                .await?;
-            }
+        if let Some(ack) = ack.filter(|_| self.config.display.busy_ack_enabled()) {
+            self.send_message_threaded(
+                &incoming.platform,
+                &incoming.chat_id,
+                &ack,
+                None,
+                Self::reply_thread_id(incoming),
+            )
+            .await?;
         }
         Ok(())
     }
@@ -201,15 +150,16 @@ impl Gateway {
         &self,
         req: TurnClaimRequest<'_>,
         permit: Option<SessionFencePermit>,
-        from_owned: bool,
+        reserved_token: Option<u64>,
     ) -> TurnAdmission {
-        let event = Self::incoming_to_busy_event(req.incoming, req.turn_text);
+        let event =
+            Self::incoming_to_busy_event_with_sender(req.incoming, req.turn_text, req.sender);
         let mode = self.busy_input_mode();
         let mut busy = self.busy_sessions.write().await;
-        match permit {
-            Some(permit) if from_owned => busy.enter_owned_turn_with_permit(permit, event, mode),
-            Some(permit) => busy.enter_turn_with_permit(permit, event, mode),
-            None => busy.try_enter_turn(req.session_key, event, mode),
+        match (permit, reserved_token) {
+            (Some(permit), Some(token)) => busy.enter_reserved_turn_with_permit(permit, token),
+            (Some(permit), None) => busy.enter_turn_with_permit(permit, event, mode),
+            (None, _) => busy.try_enter_turn(req.session_key, event, mode),
         }
     }
 
@@ -227,41 +177,74 @@ impl Gateway {
         }
     }
 
+    fn disarm_active_reservation(drain: &mut DrainState) {
+        if let Some(mut guard) = drain.active_reservation.take() {
+            guard.disarm();
+        }
+    }
+
+    async fn resolve_acquired_turn(
+        &self,
+        req: TurnClaimRequest<'_>,
+        drain: &mut DrainState,
+        step: TurnAdmission,
+    ) -> Result<Result<ClaimedTurn, SessionFenceWaiter>, GatewayError> {
+        match step {
+            TurnAdmission::Handled(decision) => {
+                Self::disarm_active_reservation(drain);
+                self.send_busy_ack_if_enabled(req.incoming, decision.ack)
+                    .await?;
+                Ok(Ok(ClaimedTurn::Handled))
+            }
+            TurnAdmission::Invalidated(permit) => {
+                Self::disarm_active_reservation(drain);
+                let _ = drain.owned_permit.get_or_insert(permit);
+                Ok(Ok(ClaimedTurn::Handled))
+            }
+            TurnAdmission::Acquired {
+                permit,
+                reserved_head,
+            } => {
+                if let Some(res) = reserved_head {
+                    let _ = drain.owned_permit.get_or_insert(permit);
+                    return Ok(Ok(ClaimedTurn::SwapReplay(self.build_reserved_replay(res))));
+                }
+                Self::disarm_active_reservation(drain);
+                let guard = ActiveTurnGuard::new(
+                    Arc::clone(&self.busy_sessions),
+                    req.session_key.to_string(),
+                    permit,
+                );
+                Ok(Ok(ClaimedTurn::Active(guard)))
+            }
+            TurnAdmission::Contended(waiter) => Ok(Err(waiter)),
+        }
+    }
+
     async fn claim_turn_for_session(
         &self,
         req: TurnClaimRequest<'_>,
-        owned_permit: &mut Option<SessionFencePermit>,
+        drain: &mut DrainState,
         admission: &mut SessionAdmission,
     ) -> Result<ClaimedTurn, GatewayError> {
-        let mut waited_permit = Self::take_matching_owned_permit(owned_permit, req.session_key);
-        let mut from_owned = waited_permit.is_some();
+        let mut waited_permit =
+            Self::take_matching_owned_permit(&mut drain.owned_permit, req.session_key);
+        let mut reserved_token = waited_permit
+            .is_some()
+            .then(|| {
+                drain
+                    .active_reservation
+                    .as_ref()
+                    .map(PendingHeadGuard::token)
+            })
+            .flatten();
         loop {
             let step = self
-                .step_turn_admission(req, waited_permit.take(), from_owned)
+                .step_turn_admission(req, waited_permit.take(), reserved_token.take())
                 .await;
-            from_owned = false;
-            match step {
-                TurnAdmission::Handled(decision) => {
-                    self.send_busy_ack_if_enabled(req.incoming, decision.ack)
-                        .await?;
-                    return Ok(ClaimedTurn::Handled);
-                }
-                TurnAdmission::Acquired {
-                    permit,
-                    swapped_event,
-                } => {
-                    if let Some(front) = swapped_event {
-                        let _ = owned_permit.get_or_insert(permit);
-                        return Ok(ClaimedTurn::SwapReplay(Self::busy_event_to_incoming(*front)));
-                    }
-                    let guard = ActiveTurnGuard::new(
-                        Arc::clone(&self.busy_sessions),
-                        req.session_key.to_string(),
-                        permit,
-                    );
-                    return Ok(ClaimedTurn::Active(guard));
-                }
-                TurnAdmission::Contended(waiter) => {
+            match self.resolve_acquired_turn(req, drain, step).await? {
+                Ok(claimed) => return Ok(claimed),
+                Err(waiter) => {
                     waited_permit = Some(waiter.wait().await);
                     *admission = self
                         .admit_session_with_lifecycle(req.incoming, req.session_key)
@@ -269,5 +252,113 @@ impl Gateway {
                 }
             }
         }
+    }
+
+    async fn claim_turn_or_approval(
+        &self,
+        req: TurnClaimRequest<'_>,
+        drain: &mut DrainState,
+        admission: &mut SessionAdmission,
+    ) -> Result<ClaimedTurn, GatewayError> {
+        if req.approval_retry {
+            let approval_req = ApprovalTurnRequest {
+                incoming: req.incoming,
+                session_key: req.session_key,
+                generation: &admission.generation,
+            };
+            return Ok(
+                match self
+                    .claim_and_resolve_approval_turn(approval_req, drain)
+                    .await?
+                {
+                    Some(guard) => ClaimedTurn::Active(guard),
+                    None => ClaimedTurn::Handled,
+                },
+            );
+        }
+        self.claim_turn_for_session(req, drain, admission).await
+    }
+
+    async fn claim_exclusive_approval_turn(
+        &self,
+        session_key: &str,
+        owned_permit: &mut Option<SessionFencePermit>,
+    ) -> ActiveTurnGuard {
+        let mut waited_permit = Self::take_matching_owned_permit(owned_permit, session_key);
+        loop {
+            let step = {
+                let mut busy = self.busy_sessions.write().await;
+                match waited_permit.take() {
+                    Some(permit) => busy.enter_exclusive_turn_with_permit(permit),
+                    None => busy.try_claim_exclusive_turn(session_key),
+                }
+            };
+            match step {
+                Ok(permit) => {
+                    return ActiveTurnGuard::new(
+                        Arc::clone(&self.busy_sessions),
+                        session_key.to_string(),
+                        permit,
+                    );
+                }
+                Err(waiter) => {
+                    waited_permit = Some(waiter.wait().await);
+                }
+            }
+        }
+    }
+
+    async fn claim_and_resolve_approval_turn(
+        &self,
+        req: ApprovalTurnRequest<'_>,
+        drain: &mut DrainState,
+    ) -> Result<Option<ActiveTurnGuard>, GatewayError> {
+        let mut turn_guard = self
+            .claim_exclusive_approval_turn(req.session_key, &mut drain.owned_permit)
+            .await;
+        let resolution = self
+            .session_manager
+            .with_current_generation(req.session_key, Some(req.generation.clone()), || {
+                hermes_tools::gateway_approval::approve(req.session_key, &req.incoming.user_id)
+            })
+            .await;
+        if let Some(reply) = Self::approval_rejection_reply(resolution) {
+            let permit = turn_guard.complete(ProcessingOutcome::Cancelled).await;
+            let _ = drain.owned_permit.get_or_insert(permit);
+            self.send_message_threaded(
+                &req.incoming.platform,
+                &req.incoming.chat_id,
+                reply,
+                None,
+                Self::reply_thread_id(req.incoming),
+            )
+            .await?;
+            return Ok(None);
+        }
+        turn_guard.mark_approval_granted(Arc::clone(&self.session_manager), req.generation.clone());
+        Ok(Some(turn_guard))
+    }
+
+    async fn deliver_fenced_turn(
+        &self,
+        turn: TurnDeliveryContext<'_>,
+        turn_guard: &mut ActiveTurnGuard,
+    ) -> Result<(), GatewayError> {
+        let session_key = turn.session_key;
+        let generation = turn.generation.clone();
+        let turn_started = std::time::Instant::now();
+        let result = if self.config.streaming_enabled {
+            self.route_streaming(turn).await
+        } else {
+            self.route_non_streaming(turn).await
+        };
+        // A command approval is good only for the turn that retries it.
+        self.session_manager
+            .with_current_generation(session_key, Some(generation), || {
+                hermes_tools::gateway_approval::end_turn(session_key, turn_started);
+            })
+            .await;
+        turn_guard.clear_approval_grant();
+        result
     }
 }

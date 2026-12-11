@@ -69,6 +69,25 @@ pub(super) fn sent_for(sent: &Mutex<Vec<(String, String)>>, chat_id: &str) -> Ve
         .collect()
 }
 
+#[derive(Default)]
+pub(super) struct FencingPauseHook {
+    pub(super) entered: Notify,
+    pub(super) resume: Notify,
+}
+
+#[async_trait]
+impl HookHandler for FencingPauseHook {
+    fn name(&self) -> &str {
+        "fencing-pause"
+    }
+
+    async fn handle(&self, _event: &HookEvent) -> Result<(), String> {
+        self.entered.notify_one();
+        self.resume.notified().await;
+        Ok(())
+    }
+}
+
 async fn install_pause_handler(
     gw: &Gateway,
     trigger: &'static str,
@@ -177,10 +196,11 @@ async fn compress_refuses_during_last_pop_handoff_window() {
     release.notify_one();
     while {
         let busy = gw.busy_sessions.read().await;
-        busy.is_active(&key) || busy.pending_len(&key) > 0
+        busy.is_active(&key) || !busy.is_head_reserved(&key)
     } {
         tokio::task::yield_now().await;
     }
+    assert_eq!(gw.busy_sessions.read().await.pending_len(&key), 1);
 
     gw.route_message(&chat_msg("chat1", "/compress", false))
         .await

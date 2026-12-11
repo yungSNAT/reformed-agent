@@ -428,10 +428,28 @@ impl Gateway {
         })
     }
 
+    fn approval_rejection_reply(
+        resolution: Option<hermes_tools::gateway_approval::Resolution>,
+    ) -> Option<&'static str> {
+        use hermes_tools::gateway_approval::Resolution;
+        match resolution {
+            None => {
+                Some("The conversation changed. Check the pending command before replying again.")
+            }
+            Some(Resolution::NothingPending) => {
+                Some("No command is waiting for approval in this chat.")
+            }
+            Some(Resolution::NotRequester) => {
+                Some("Only the user who asked for this command can approve or deny it.")
+            }
+            Some(Resolution::Resolved) => None,
+        }
+    }
+
     /// `/approve` and `/deny`: answer the session's pending terminal command
     /// (see `hermes_tools::gateway_approval`). Only the user who asked may
-    /// answer, and only once scope exists here; an approval forwards the turn
-    /// that retries the command.
+    /// answer, and only once scope exists here; `/approve` defers resolution
+    /// until the caller holds the session turn fence exclusively.
     async fn resolve_command_approval(
         &self,
         incoming: &IncomingMessage,
@@ -441,41 +459,21 @@ impl Gateway {
         resolve_all: bool,
     ) -> Result<SlashCommandOutcome, GatewayError> {
         use hermes_tools::approval::ApprovalChoice;
-        use hermes_tools::gateway_approval::{self, Resolution};
+        use hermes_tools::gateway_approval;
 
         let deny = choice == ApprovalChoice::Deny;
         let reply = if !deny && (resolve_all || choice != ApprovalChoice::Once) {
             "Only one-time approval is available here: reply /approve."
+        } else if !deny {
+            return Ok(SlashCommandOutcome::ApproveAndRetry);
         } else {
             let resolution = self
                 .session_manager
                 .with_current_generation(session_key, generation, || {
-                    if deny {
-                        gateway_approval::deny(session_key, &incoming.user_id)
-                    } else {
-                        gateway_approval::approve(session_key, &incoming.user_id)
-                    }
+                    gateway_approval::deny(session_key, &incoming.user_id)
                 })
                 .await;
-            match resolution {
-                None => {
-                    "The conversation changed. Check the pending command before replying again."
-                }
-                Some(Resolution::NothingPending) => {
-                    "No command is waiting for approval in this chat."
-                }
-                Some(Resolution::NotRequester) => {
-                    "Only the user who asked for this command can approve or deny it."
-                }
-                Some(Resolution::Resolved) if deny => "Denied. The command will not run.",
-                // Nothing is sent first: a failed send must not leave a grant
-                // without the turn that uses or revokes it.
-                Some(Resolution::Resolved) => {
-                    return Ok(SlashCommandOutcome::ForwardToAgent {
-                        message: gateway_approval::APPROVED_RETRY_MESSAGE.to_string(),
-                    });
-                }
-            }
+            Self::approval_rejection_reply(resolution).unwrap_or("Denied. The command will not run.")
         };
         self.send_message_threaded(
             &incoming.platform,
@@ -671,6 +669,29 @@ impl Gateway {
         }
     }
 
+    async fn send_compress_refusal_if_current(
+        &self,
+        incoming: &IncomingMessage,
+        session_key: &str,
+        generation: &SessionGeneration,
+    ) -> Result<(), GatewayError> {
+        let is_current = self
+            .session_manager
+            .with_current_generation(session_key, Some(generation.clone()), || ())
+            .await
+            .is_some();
+        if is_current {
+            self.send_message(
+                &incoming.platform,
+                &incoming.chat_id,
+                COMPRESS_BUSY_OR_RECOVERY_REFUSAL,
+                None,
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
     async fn apply_compress_command(
         &self,
         incoming: &IncomingMessage,
@@ -685,22 +706,20 @@ impl Gateway {
             busy.try_claim_compress(session_key)
         };
         let Some(permit) = permit else {
-            self.send_message(
-                &incoming.platform,
-                &incoming.chat_id,
-                COMPRESS_BUSY_OR_RECOVERY_REFUSAL,
-                None,
-            )
-            .await?;
+            self.send_compress_refusal_if_current(incoming, session_key, generation)
+                .await?;
             return Ok(true);
         };
-        let reply = if self.has_unresolved_reply_recovery(session_key).await {
-            Some(COMPRESS_BUSY_OR_RECOVERY_REFUSAL.to_string())
-        } else {
-            self.compress_context(session_key, generation, 24)
-                .await
-                .map(Self::format_compression_outcome)
-        };
+        if self.has_unresolved_reply_recovery(session_key).await {
+            drop(permit);
+            self.send_compress_refusal_if_current(incoming, session_key, generation)
+                .await?;
+            return Ok(true);
+        }
+        let reply = self
+            .compress_context(session_key, generation, 24)
+            .await
+            .map(Self::format_compression_outcome);
         drop(permit);
         if let Some(reply) = reply {
             self.send_message(&incoming.platform, &incoming.chat_id, &reply, None)
@@ -737,6 +756,10 @@ impl Gateway {
                     )
                     .await
                     .map_err(|error| GatewayError::Platform(error.to_owned()))?;
+                self.busy_sessions
+                    .write()
+                    .await
+                    .invalidate_pending_on_reset(session_key);
                 if let Some(registry) = registry {
                     let session_key = session_key.to_owned();
                     let incoming = incoming.clone();
@@ -1176,10 +1199,15 @@ impl Gateway {
                     .await?;
                     return Ok(true);
                 }
-                self.route_non_streaming(
-                    incoming, messages, session_key, browser.cloned(), generation,
-                )
-                    .await?;
+                self.route_non_streaming(TurnDeliveryContext {
+                    incoming,
+                    messages,
+                    session_key,
+                    browser: browser.cloned(),
+                    generation,
+                    fence: None,
+                })
+                .await?;
                 Ok(true)
             }
             GatewayCommandResult::Undo => {

@@ -50,7 +50,8 @@ use crate::session::{
 };
 use crate::session_control::{
     ActiveSessionControl, BusyInputMode, BusySessionCoordinator, MessageEvent, MessageType,
-    ProcessingOutcome, SessionFencePermit, SessionSource, TurnAdmission,
+    PendingHeadReservation, ProcessingOutcome, SessionFenceLease, SessionFencePermit,
+    SessionFenceWaiter, SessionSource, TurnAdmission,
 };
 use crate::stream::{StreamConfig, StreamManager};
 
@@ -369,6 +370,16 @@ struct UsageStats {
 enum SlashCommandOutcome {
     Handled,
     ForwardToAgent { message: String },
+    ApproveAndRetry,
+}
+
+struct TurnDeliveryContext<'a> {
+    incoming: &'a IncomingMessage,
+    messages: Vec<Message>,
+    session_key: &'a str,
+    browser: Option<BrowserLease>,
+    generation: &'a SessionGeneration,
+    fence: Option<SessionFenceLease>,
 }
 
 enum CompressionOutcome {
@@ -530,6 +541,7 @@ struct ReactionLifecyclePlan {
 }
 
 include!("gateway/lifecycle_methods.rs");
+include!("gateway/routing_fence_guards.rs");
 include!("gateway/routing_fence_methods.rs");
 include!("gateway/routing_methods.rs");
 include!("gateway/slash_command_methods.rs");

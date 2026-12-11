@@ -648,30 +648,62 @@ fn has_pending_for_session_blocks_corrupt_ambiguous_and_mismatched_bytes_unchang
 }
 
 #[test]
-fn has_pending_for_session_fails_closed_on_lock_enum_entry_and_unsafe_paths() {
+fn has_pending_for_session_fails_closed_on_missing_or_injected_errors() {
+    use hermes_config::pinned_dir::{PinnedDir, PinnedDirEntry, PinnedEntryKind};
+
     let tmp = tempfile::tempdir().expect("tempdir");
     let dir = records_dir(tmp.path());
     let key = "test:chat-err";
     assert!(!has_pending_for_session(&dir, key));
+    assert!(!dir.exists(), "missing root dir must not be created");
+
+    let file_as_root = tmp.path().join("not-a-dir");
+    std::fs::write(&file_as_root, b"x").unwrap();
+    assert!(has_pending_for_session(&file_as_root, key));
+
+    std::fs::create_dir_all(&dir).unwrap();
+    assert!(!has_pending_for_session(&dir, key));
+    assert!(!lock_path(&dir).exists());
     assert!(has_pending_for_session_with(
         &dir,
         key,
-        |_| None,
-        read_dir_entries
+        |_| Err(std::io::Error::other("lock err")),
+        list_pinned_entries,
     ));
-    assert!(has_pending_for_session_with(&dir, key, lock_dir, |_| Err(
-        std::io::Error::other("enum err")
-    )));
+    assert!(has_pending_for_session_with(
+        &dir,
+        key,
+        lock_existing_pinned_dir,
+        |_| Err(std::io::Error::other("enum err")),
+    ));
+
+    let root = PinnedDir::open_existing(&dir).unwrap().unwrap();
     let target = RecoveryTarget {
         prefix: &session_key_prefix(key),
         session_key: key,
     };
-    assert!(inspect_recovery_entry(
-        Err(std::io::Error::other("entry")),
-        target,
-        true
-    ));
-    assert!(read_pending_non_destructive(&dir).is_none());
+    let bad_lock = PinnedDirEntry {
+        name: ".lock".into(),
+        kind: PinnedEntryKind::Directory,
+    };
+    assert!(inspect_pinned_entry(&root, &bad_lock, target, true));
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        let non_utf8 = PinnedDirEntry {
+            name: std::ffi::OsString::from_vec(b"bad-\xff.json".to_vec()),
+            kind: PinnedEntryKind::RegularFile,
+        };
+        assert!(inspect_pinned_entry(&root, &non_utf8, target, true));
+    }
+}
+
+#[test]
+fn has_pending_for_session_fails_closed_on_unsafe_entries() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let dir = records_dir(tmp.path());
+    let key = "test:chat-err";
+    std::fs::create_dir_all(&dir).unwrap();
 
     let subdir = dir.join("unexpected-subdir");
     std::fs::create_dir(&subdir).unwrap();
@@ -691,7 +723,6 @@ fn has_pending_for_session_fails_closed_on_lock_enum_entry_and_unsafe_paths() {
         assert!(has_pending_for_session(&dir, key));
         std::fs::remove_file(&link).unwrap();
     }
-    std::fs::remove_file(lock_path(&dir)).unwrap();
     std::fs::create_dir(lock_path(&dir)).unwrap();
     assert!(has_pending_for_session(&dir, key));
 }

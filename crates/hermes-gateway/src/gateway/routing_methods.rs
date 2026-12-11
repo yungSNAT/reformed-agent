@@ -3,9 +3,9 @@ impl Gateway {
         &self,
         incoming: &IncomingMessage,
         sender: IncomingSender,
-        replayed: bool,
-        owned_permit: &mut Option<SessionFencePermit>,
+        drain: &mut DrainState,
     ) -> Result<RouteStep, GatewayError> {
+        let replayed = drain.active_reservation.is_some();
         let access_policy = self.platform_access_policy(&incoming.platform).await;
         let is_slash_command = incoming.text.trim_start().starts_with('/');
         if let Some(policy) = access_policy.as_ref() {
@@ -147,6 +147,9 @@ impl Gateway {
             &incoming.chat_id,
             &incoming.user_id,
         );
+        if self.reservation_invalidated(&session_key, drain).await {
+            return Ok(RouteStep::Done);
+        }
         let slash_command = is_slash_command.then(|| {
             let text = Self::normalize_slash_command_text(&incoming.text);
             let result = handle_command(&text);
@@ -174,10 +177,11 @@ impl Gateway {
             .await?;
 
         let mut agent_text_override: Option<String> = None;
+        let mut approval_retry = false;
 
         // Direct slash commands are executed without acquiring a turn permit.
-        // Forwarded prompts (skills, /approve retry, ForwardPrompt) fall through
-        // to the unified turn-claim gate before enrichment or history mutation.
+        // Forwarded prompts fall through to the unified turn-claim gate;
+        // `/approve` claims an exclusive turn before resolving the pending request.
         if let Some((text, result)) = slash_command {
             match self
                 .execute_slash_command(
@@ -194,20 +198,26 @@ impl Gateway {
                 SlashCommandOutcome::ForwardToAgent { message } => {
                     agent_text_override = Some(message);
                 }
+                SlashCommandOutcome::ApproveAndRetry => {
+                    approval_retry = true;
+                }
             }
         }
 
-        let agent_text = agent_text_override.as_deref().unwrap_or(&incoming.text);
-        let turn_guard = match self
-            .claim_turn_for_session(
-                TurnClaimRequest {
-                    incoming,
-                    session_key: &session_key,
-                    turn_text: agent_text,
-                },
-                owned_permit,
-                &mut admission,
-            )
+        let agent_text = if approval_retry {
+            hermes_tools::gateway_approval::APPROVED_RETRY_MESSAGE
+        } else {
+            agent_text_override.as_deref().unwrap_or(&incoming.text)
+        };
+        let req = TurnClaimRequest {
+            incoming,
+            session_key: &session_key,
+            turn_text: agent_text,
+            sender,
+            approval_retry,
+        };
+        let mut turn_guard = match self
+            .claim_turn_or_approval(req, drain, &mut admission)
             .await?
         {
             ClaimedTurn::Handled => return Ok(RouteStep::Done),
@@ -231,7 +241,7 @@ impl Gateway {
             .await
         else {
             let permit = turn_guard.complete(ProcessingOutcome::Cancelled).await;
-            let _ = owned_permit.get_or_insert(permit);
+            let _ = drain.owned_permit.get_or_insert(permit);
             return Ok(RouteStep::Done);
         };
         self.bump_input_usage(&session_key, agent_text.chars().count())
@@ -262,31 +272,16 @@ impl Gateway {
             }
         }
 
-        let turn_started = std::time::Instant::now();
-        let processing_result = if self.config.streaming_enabled {
-            self.route_streaming(
-                incoming,
-                messages,
-                &session_key,
-                admission.browser,
-                &admission.generation,
-            )
-            .await
-        } else {
-            self.route_non_streaming(
-                incoming,
-                messages,
-                &session_key,
-                admission.browser,
-                &admission.generation,
-            )
-            .await
+        let turn_delivery = TurnDeliveryContext {
+            incoming,
+            messages,
+            session_key: &session_key,
+            browser: admission.browser,
+            generation: &admission.generation,
+            fence: Some(turn_guard.permit_lease()),
         };
-        // A command approval is good only for the turn that retries it.
-        self.session_manager
-            .with_current_generation(&session_key, Some(admission.generation), || {
-                hermes_tools::gateway_approval::end_turn(&session_key, turn_started);
-            })
+        let processing_result = self
+            .deliver_fenced_turn(turn_delivery, &mut turn_guard)
             .await;
 
         if let (Some(adapter), Some(message_id), Some(plan)) = (
@@ -331,7 +326,7 @@ impl Gateway {
             ProcessingOutcome::Failure
         };
         let permit = turn_guard.complete(outcome).await;
-        let _ = owned_permit.get_or_insert(permit);
+        let _ = drain.owned_permit.get_or_insert(permit);
         if let Err(error) = &processing_result {
             self.send_processing_error_notification(incoming, error)
                 .await;

@@ -186,7 +186,7 @@ async fn drain_yields_at_32_and_completes_all_33_turns() {
 }
 
 #[tokio::test]
-async fn reset_preserves_live_permit_and_external_active_is_not_overwritten() {
+async fn reset_preserves_live_permit_and_coordinator_edge_paths() {
     let mut coord = BusySessionCoordinator::default();
     let ev = |t: &str| MessageEvent::text(t, SessionSource::new("test", "c1", "dm"));
     let live = coord.try_claim_compress("s1").unwrap();
@@ -202,12 +202,196 @@ async fn reset_preserves_live_permit_and_external_active_is_not_overwritten() {
         coord.enter_turn_with_permit(p1, ev("a"), BusyInputMode::Queue),
         TurnAdmission::Handled(_)
     ));
-    let p2 = coord.try_claim_compress("s2").unwrap();
-    coord.mark_active("s2", None);
+
+    coord.queue_message("s2", ev("queued"));
+    let res = coord.reserve_next_pending("s2").unwrap();
+    let p2 = coord.try_claim_exclusive_turn("s2").unwrap();
+    coord.complete_active("s2", ProcessingOutcome::Success);
     assert!(matches!(
-        coord.enter_owned_turn_with_permit(p2, ev("b"), BusyInputMode::Queue),
+        coord.enter_reserved_turn_with_permit(p2, res.token + 99),
+        TurnAdmission::Invalidated(_)
+    ));
+    let p3 = coord.try_claim_exclusive_turn("s2").unwrap();
+    assert!(matches!(
+        coord.enter_reserved_turn_with_permit(p3, res.token),
         TurnAdmission::Handled(_)
     ));
+    assert!(!coord.release_reserved_head("s2", res.token));
+    assert!(coord.consume_reserved_head("s2", res.token).is_none());
+
+    let ctrl = Arc::new(SteerMockControl {
+        steered: Mutex::new(Some("stale-steer".into())),
+    });
+    coord.attach_control("s2", ctrl.clone());
+    coord.invalidate_pending_on_reset("s2");
+    assert!(ctrl.take_steer().is_none());
+    assert!(coord.try_claim_exclusive_turn("s2").is_err());
+    coord.complete_active("s2", ProcessingOutcome::Success);
+    assert!(coord.try_claim_exclusive_turn("s2").is_ok());
+}
+
+#[tokio::test]
+async fn cancel_during_turn_guard_complete_still_clears_active_and_permit() {
+    let (gw, _, _) = setup_fencing_gateway("queue").await;
+    let key = "test:chat1";
+    let permit = gw
+        .busy_sessions
+        .write()
+        .await
+        .try_claim_exclusive_turn(key)
+        .unwrap();
+    let guard = ActiveTurnGuard::new(Arc::clone(&gw.busy_sessions), key.into(), permit);
+    let busy_read = gw.busy_sessions.read().await;
+    let complete_task =
+        tokio::spawn(async move { guard.complete(ProcessingOutcome::Success).await });
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+    complete_task.abort();
+    assert!(complete_task.await.is_err());
+    drop(busy_read);
+    while gw.busy_sessions.read().await.is_active(key) {
+        tokio::task::yield_now().await;
+    }
+    assert!(gw
+        .busy_sessions
+        .write()
+        .await
+        .try_claim_compress(key)
+        .is_some());
+}
+
+async fn install_recording_pause_handler(
+    gw: &Gateway,
+    calls: Arc<Mutex<Vec<String>>>,
+    entered: Arc<Notify>,
+    release: Arc<Notify>,
+) {
+    gw.set_message_handler(Arc::new(move |msgs| {
+        let (calls, entered, release) = (calls.clone(), entered.clone(), release.clone());
+        Box::pin(async move {
+            let text = latest_user_text(&msgs);
+            calls.lock().unwrap().push(text.clone());
+            if text == "first" {
+                entered.notify_one();
+                release.notified().await;
+            }
+            Ok(format!("ok:{text}"))
+        })
+    }))
+    .await;
+}
+
+#[tokio::test]
+async fn cancel_during_replay_handoff_preserves_queued_event_and_next_turn_drains() {
+    let (gw, _, _) = setup_fencing_gateway("queue").await;
+    let key = "test:chat1";
+    let calls = Arc::new(Mutex::new(Vec::<String>::new()));
+    let (entered, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    install_recording_pause_handler(&gw, calls.clone(), entered.clone(), release.clone()).await;
+
+    let gw_t1 = gw.clone();
+    let t1 = tokio::spawn(async move {
+        gw_t1
+            .route_message(&chat_msg("chat1", "first", false))
+            .await
+    });
+    entered.notified().await;
+    gw.route_message(&chat_msg("chat1", "second", true))
+        .await
+        .unwrap();
+    let dm_hold = gw.dm_manager.write().await;
+    release.notify_one();
+    while {
+        let busy = gw.busy_sessions.read().await;
+        busy.is_active(key) || !busy.is_head_reserved(key)
+    } {
+        tokio::task::yield_now().await;
+    }
+    t1.abort();
+    assert!(t1.await.is_err());
+    drop(dm_hold);
+    assert!(!gw.busy_sessions.read().await.is_head_reserved(key));
+    assert_eq!(gw.busy_sessions.read().await.pending_len(key), 1);
+
+    gw.route_message(&chat_msg("chat1", "third", true))
+        .await
+        .unwrap();
+    assert_eq!(*calls.lock().unwrap(), ["first", "second", "third"]);
+}
+
+#[tokio::test]
+async fn reset_during_replay_handoff_invalidates_reserved_head() {
+    let (gw, _, _) = setup_fencing_gateway("queue").await;
+    let key = "test:chat1";
+    let calls = Arc::new(Mutex::new(Vec::<String>::new()));
+    let (entered, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    install_recording_pause_handler(&gw, calls.clone(), entered.clone(), release.clone()).await;
+
+    let gw_t1 = gw.clone();
+    let t1 = tokio::spawn(async move {
+        gw_t1
+            .route_message(&chat_msg("chat1", "first", false))
+            .await
+    });
+    entered.notified().await;
+    gw.route_message(&chat_msg("chat1", "stale-q", true))
+        .await
+        .unwrap();
+    let dm_hold = gw.dm_manager.write().await;
+    release.notify_one();
+    while !gw.busy_sessions.read().await.is_head_reserved(key) {
+        tokio::task::yield_now().await;
+    }
+    gw.route_message(&chat_msg("chat1", "/reset", false))
+        .await
+        .unwrap();
+    drop(dm_hold);
+    t1.await.unwrap().unwrap();
+    assert_eq!(*calls.lock().unwrap(), ["first"]);
+}
+
+#[test]
+fn guards_dropped_outside_runtime_and_contended_pending_guard_release() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let busy = Arc::new(RwLock::new(BusySessionCoordinator::default()));
+    let permit = rt.block_on(async { busy.write().await.try_claim_exclusive_turn("s").unwrap() });
+    let token = rt.block_on(async {
+        let mut b = busy.write().await;
+        b.queue_message(
+            "s",
+            MessageEvent::text("m", SessionSource::new("t", "c", "dm")),
+        );
+        b.reserve_next_pending("s").unwrap().token
+    });
+    let _read = busy.try_read().unwrap();
+    drop(ActiveTurnGuard::new(Arc::clone(&busy), "s".into(), permit));
+    drop(PendingHeadGuard::new(Arc::clone(&busy), "s".into(), token));
+    drop(_read);
+
+    rt.block_on(async {
+        let busy_read = busy.read().await;
+        drop(PendingHeadGuard::new(Arc::clone(&busy), "s".into(), token));
+        drop(busy_read);
+        while busy.read().await.is_head_reserved("s") {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(busy.read().await.pending_len("s"), 1);
+
+        let mut cfg = GatewayConfig::default();
+        cfg.display.busy_ack_enabled = Some(false);
+        let sessions = Arc::new(SessionManager::new(SessionConfig::default()));
+        let mut dm = DmManager::with_pair_behavior();
+        dm.authorize_user("user1");
+        let gw = Gateway::new(sessions, dm, cfg);
+        let msg = chat_msg("chat1", "q", true);
+        gw.send_busy_ack_if_enabled(&msg, Some("ack".into()))
+            .await
+            .unwrap();
+    });
 }
 
 #[tokio::test]

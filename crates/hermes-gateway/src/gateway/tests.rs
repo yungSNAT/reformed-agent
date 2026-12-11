@@ -1387,6 +1387,7 @@ async fn gateway_reaction_errors_finalize_noop_warning_dedup_and_non_system_comp
 include!("tests/status_profiles.rs");
 include!("tests/reply_recovery.rs");
 
+mod compress_approval_fencing;
 mod compress_drain_fencing;
 mod compress_fencing;
 mod compress_recovery_fencing;
