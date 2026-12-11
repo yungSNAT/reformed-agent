@@ -14,7 +14,7 @@ impl Read for FailingReader {
     }
 }
 
-fn write_tar_gz_with_meta(path: &Path, entries: &[(&str, u32, u64, &[u8])]) {
+pub(super) fn write_tar_gz_with_meta(path: &Path, entries: &[(&str, u32, u64, &[u8])]) {
     let file = std::fs::File::create(path).expect("create archive");
     let enc = flate2::write::GzEncoder::new(file, flate2::Compression::default());
     let mut builder = tar::Builder::new(enc);

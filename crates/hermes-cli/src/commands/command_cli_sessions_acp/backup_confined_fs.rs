@@ -64,6 +64,20 @@ fn validate_confined_rel(rel: &Path) -> Result<(), ConfinedFsError> {
     Ok(())
 }
 
+#[cfg(all(test, unix))]
+pub(super) use imp::verify_entry_identity;
+
+pub(super) fn checked_mtime(secs: u64) -> Result<std::time::SystemTime, ConfinedFsError> {
+    std::time::UNIX_EPOCH
+        .checked_add(std::time::Duration::from_secs(secs))
+        .ok_or_else(|| {
+            ConfinedFsError::Extract(io::Error::new(
+                ErrorKind::InvalidInput,
+                "backup archive mtime out of representable range",
+            ))
+        })
+}
+
 pub(super) fn ensure_confined_dir(root: &Path, rel: &Path) -> Result<(), ConfinedFsError> {
     validate_confined_rel(rel)?;
     imp::ensure_confined_dir(root, rel).map(|_| ())

@@ -18,10 +18,10 @@ mod confined_fs;
 use archive_paths::{
     declared_backup_prefix, format_archive_path_for_display, parse_archive_member,
     resolve_declared_external_backup_entry, ArchiveScope, ParsedArchiveMember,
+    CLI_BACKUP_HERMES_PREFIX,
 };
-pub(super) use archive_paths::{
-    safe_relative_archive_path, CLI_BACKUP_EXTERNAL_PREFIX, CLI_BACKUP_HERMES_PREFIX,
-};
+#[cfg(test)]
+pub(super) use archive_paths::{safe_relative_archive_path, CLI_BACKUP_EXTERNAL_PREFIX};
 use confined_fs::{
     confined_fs_error_to_agent, ensure_confined_dir, write_confined_file, RestoredFileId,
     RestoredFileMeta,
@@ -500,3 +500,7 @@ mod tests;
 #[cfg(test)]
 #[path = "backup_external_restore_hardening_tests.rs"]
 mod hardening_tests;
+
+#[cfg(test)]
+#[path = "backup_external_restore_staging_tests.rs"]
+mod staging_tests;

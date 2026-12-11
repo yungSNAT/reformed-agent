@@ -1,4 +1,4 @@
-use super::{ConfinedFsError, RestoredFileId, RestoredFileMeta, WrittenFileOutcome};
+use super::{checked_mtime, ConfinedFsError, RestoredFileId, RestoredFileMeta, WrittenFileOutcome};
 use std::ffi::{c_void, OsStr};
 use std::fs::{File, Metadata, OpenOptions};
 use std::io::{self, ErrorKind, Read};
@@ -7,7 +7,16 @@ use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, RawHandle};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, UNIX_EPOCH};
+use std::sync::OnceLock;
+use windows_sys::Win32::Foundation::{LocalFree, HLOCAL};
+use windows_sys::Win32::Security::Authorization::{
+    GetSecurityInfo, SetSecurityInfo, SE_FILE_OBJECT,
+};
+use windows_sys::Win32::Security::{
+    GetSecurityDescriptorControl, ACL, DACL_SECURITY_INFORMATION,
+    PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SE_DACL_PROTECTED,
+    UNPROTECTED_DACL_SECURITY_INFORMATION,
+};
 use windows_sys::Win32::Storage::FileSystem::{
     FileDispositionInfo, FileIdInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
     SetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_NORMAL,
@@ -21,6 +30,8 @@ const FILE_READ_ATTRIBUTES: u32 = 0x0000_0080;
 const FILE_WRITE_DATA: u32 = 0x0000_0002;
 const FILE_WRITE_ATTRIBUTES: u32 = 0x0000_0100;
 const DELETE_ACCESS: u32 = 0x0001_0000;
+const READ_CONTROL: u32 = 0x0002_0000;
+const WRITE_DAC: u32 = 0x0004_0000;
 const SYNCHRONIZE: u32 = 0x0010_0000;
 const FILE_SHARE_ALL: u32 = 0x0000_0007;
 const FILE_OPEN: u32 = 1;
@@ -57,41 +68,42 @@ struct IoStatusBlock {
     information: usize,
 }
 
-#[link(name = "ntdll")]
-extern "system" {
-    fn NtCreateFile(
-        file_handle: *mut *mut c_void,
-        desired_access: u32,
-        object_attributes: *const ObjectAttributes,
-        io_status_block: *mut IoStatusBlock,
-        allocation_size: *const i64,
-        file_attributes: u32,
-        share_access: u32,
-        create_disposition: u32,
-        create_options: u32,
-        ea_buffer: *mut c_void,
-        ea_length: u32,
-    ) -> i32;
-    fn NtSetInformationFile(
-        file_handle: *mut c_void,
-        io_status_block: *mut IoStatusBlock,
-        file_information: *const c_void,
-        length: u32,
-        file_information_class: u32,
-    ) -> i32;
+struct NtOpenSpec {
+    desired_access: u32,
+    disposition: u32,
+    options: u32,
+    security_descriptor: *mut c_void,
+}
+
+struct OwnedSecurityDescriptor {
+    sd: PSECURITY_DESCRIPTOR,
+    dacl: *mut ACL,
+    dacl_protected: bool,
+}
+
+impl Drop for OwnedSecurityDescriptor {
+    fn drop(&mut self) {
+        if !self.sd.is_null() {
+            // SAFETY: `self.sd` was allocated by `GetSecurityInfo` and is freed with `LocalFree`.
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+            unsafe {
+                LocalFree(self.sd as HLOCAL);
+            }
+        }
+    }
+}
+
+struct ExistingLeaf {
+    id: RestoredFileId,
+    security: OwnedSecurityDescriptor,
 }
 
 fn is_reparse_or_symlink(meta: &Metadata) -> bool {
     meta.file_type().is_symlink() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
 }
 
-fn nt_create_relative(
-    parent: &File,
-    name: &OsStr,
-    desired_access: u32,
-    disposition: u32,
-    options: u32,
-) -> Result<File, i32> {
+fn nt_create_relative(parent: &File, name: &OsStr, spec: NtOpenSpec) -> Result<File, i32> {
+    let create_fn = nt_create_file_fn().ok_or(-1)?;
     let utf16: Vec<u16> = name.encode_wide().collect();
     let byte_len = u16::try_from(utf16.len().saturating_mul(2)).map_err(|_| -1)?;
     let ustr = UnicodeString {
@@ -104,16 +116,31 @@ fn nt_create_relative(
         root_directory: parent.as_raw_handle(),
         object_name: &ustr,
         attributes: OBJ_CASE_INSENSITIVE,
-        security_descriptor: std::ptr::null_mut(),
+        security_descriptor: spec.security_descriptor,
         security_quality_of_service: std::ptr::null_mut(),
     };
-    let (mut iosb, mut handle) = (IoStatusBlock { status: 0, information: 0 }, std::ptr::null_mut());
-    // SAFETY: stack structs remain live and valid for the duration of `NtCreateFile`.
+    let (mut iosb, mut handle) = (
+        IoStatusBlock {
+            status: 0,
+            information: 0,
+        },
+        std::ptr::null_mut(),
+    );
+    // SAFETY: stack structs and `spec.security_descriptor` remain live for `NtCreateFile`.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let status = unsafe {
-        NtCreateFile(
-            &mut handle, desired_access, &oa, &mut iosb, std::ptr::null(),
-            FILE_ATTRIBUTE_NORMAL, FILE_SHARE_ALL, disposition, options, std::ptr::null_mut(), 0,
+        create_fn(
+            &mut handle,
+            spec.desired_access,
+            &oa,
+            &mut iosb,
+            std::ptr::null(),
+            FILE_ATTRIBUTE_NORMAL,
+            FILE_SHARE_ALL,
+            spec.disposition,
+            spec.options,
+            std::ptr::null_mut(),
+            0,
         )
     };
     if status < 0 || handle.is_null() {
@@ -150,16 +177,13 @@ fn open_volume_root(root: &Path) -> Result<File, ConfinedFsError> {
 }
 
 fn nt_step_dir(parent: &File, name: &OsStr, create: bool) -> Result<File, ConfinedFsError> {
-    let disposition = if create { FILE_OPEN_IF } else { FILE_OPEN };
-    let options = FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT_NT | FILE_SYNCHRONOUS_IO_NONALERT;
-    let dir = nt_create_relative(
-        parent,
-        name,
-        FILE_READ_ATTRIBUTES | SYNCHRONIZE,
-        disposition,
-        options,
-    )
-    .map_err(|status| {
+    let spec = NtOpenSpec {
+        desired_access: FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+        disposition: if create { FILE_OPEN_IF } else { FILE_OPEN },
+        options: FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT_NT | FILE_SYNCHRONOUS_IO_NONALERT,
+        security_descriptor: std::ptr::null_mut(),
+    };
+    let dir = nt_create_relative(parent, name, spec).map_err(|status| {
         ConfinedFsError::CreateDir(io::Error::other(format!(
             "cannot open directory (NTSTATUS 0x{:08x})",
             status as u32
@@ -235,18 +259,85 @@ fn file_identity_from_handle(file: &File) -> Result<RestoredFileId, ConfinedFsEr
     })
 }
 
+fn capture_existing_dacl(file: &File) -> Result<OwnedSecurityDescriptor, ConfinedFsError> {
+    let (mut dacl, mut sd) = (std::ptr::null_mut::<ACL>(), std::ptr::null_mut::<c_void>());
+    // SAFETY: `file` was opened with `READ_CONTROL` and out-pointers are valid writable slots.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let err = unsafe {
+        GetSecurityInfo(
+            file.as_raw_handle() as _,
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut dacl,
+            std::ptr::null_mut(),
+            &mut sd,
+        )
+    };
+    if err != 0 {
+        return Err(ConfinedFsError::Extract(io::Error::from_raw_os_error(
+            err as i32,
+        )));
+    }
+    let mut owned = OwnedSecurityDescriptor {
+        sd,
+        dacl,
+        dacl_protected: false,
+    };
+    let (mut control, mut revision) = (0u16, 0u32);
+    // SAFETY: `owned.sd` is a valid security descriptor allocated by `GetSecurityInfo`.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let ok = unsafe { GetSecurityDescriptorControl(owned.sd, &mut control, &mut revision) };
+    if ok == 0 {
+        return Err(ConfinedFsError::Extract(io::Error::last_os_error()));
+    }
+    owned.dacl_protected = (control & SE_DACL_PROTECTED) != 0;
+    Ok(owned)
+}
+
+fn apply_preserved_dacl(
+    file: &File,
+    preserved: &OwnedSecurityDescriptor,
+) -> Result<(), ConfinedFsError> {
+    let flags = if preserved.dacl_protected {
+        DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION
+    } else {
+        DACL_SECURITY_INFORMATION | UNPROTECTED_DACL_SECURITY_INFORMATION
+    };
+    // SAFETY: `file` has `WRITE_DAC` access and `preserved.dacl` belongs to live `preserved.sd`.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let err = unsafe {
+        SetSecurityInfo(
+            file.as_raw_handle() as _,
+            SE_FILE_OBJECT,
+            flags,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            preserved.dacl,
+            std::ptr::null_mut(),
+        )
+    };
+    if err != 0 {
+        mark_delete_on_close(file);
+        return Err(ConfinedFsError::Extract(io::Error::from_raw_os_error(
+            err as i32,
+        )));
+    }
+    Ok(())
+}
+
 fn inspect_existing_leaf(
     parent: &File,
     leaf: &OsStr,
-) -> Result<Option<RestoredFileId>, ConfinedFsError> {
-    let options = FILE_OPEN_REPARSE_POINT_NT | FILE_SYNCHRONOUS_IO_NONALERT;
-    let existing = match nt_create_relative(
-        parent,
-        leaf,
-        FILE_READ_ATTRIBUTES | SYNCHRONIZE,
-        FILE_OPEN,
-        options,
-    ) {
+) -> Result<Option<ExistingLeaf>, ConfinedFsError> {
+    let spec = NtOpenSpec {
+        desired_access: FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE,
+        disposition: FILE_OPEN,
+        options: FILE_OPEN_REPARSE_POINT_NT | FILE_SYNCHRONOUS_IO_NONALERT,
+        security_descriptor: std::ptr::null_mut(),
+    };
+    let existing = match nt_create_relative(parent, leaf, spec) {
         Ok(file) => file,
         Err(STATUS_OBJECT_NAME_NOT_FOUND) => return Ok(None),
         Err(status) => {
@@ -265,7 +356,9 @@ fn inspect_existing_leaf(
             "backup target is not a regular file",
         )));
     }
-    file_identity_from_handle(&existing).map(Some)
+    let id = file_identity_from_handle(&existing)?;
+    let security = capture_existing_dacl(&existing)?;
+    Ok(Some(ExistingLeaf { id, security }))
 }
 
 fn mark_delete_on_close(file: &File) {
@@ -309,7 +402,7 @@ fn rename_handle_in_same_dir(
         status: 0,
         information: 0,
     };
-    // SAFETY: `file` has `DELETE` access, `parent_dir` is a valid directory handle, and `storage` holds a valid `FILE_RENAME_INFORMATION` buffer.
+    // SAFETY: `file` has `DELETE`, `parent_dir` is a valid dir handle, and `storage` holds `FILE_RENAME_INFORMATION`.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let status = unsafe {
         NtSetInformationFile(
@@ -329,18 +422,34 @@ fn rename_handle_in_same_dir(
     Ok(())
 }
 
-fn create_sibling_temp_file(parent: &File) -> Result<File, ConfinedFsError> {
+fn create_sibling_temp_file(
+    parent: &File,
+    preserved_sd: Option<&OwnedSecurityDescriptor>,
+) -> Result<File, ConfinedFsError> {
     let seq = TEMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
     let name = format!(".hermes-restore-{}-{seq}.tmp", std::process::id());
-    let access =
-        FILE_WRITE_DATA | FILE_WRITE_ATTRIBUTES | FILE_READ_ATTRIBUTES | DELETE_ACCESS | SYNCHRONIZE;
-    let options = FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT_NT | FILE_SYNCHRONOUS_IO_NONALERT;
-    nt_create_relative(parent, OsStr::new(&name), access, FILE_CREATE, options).map_err(|status| {
+    let spec = NtOpenSpec {
+        desired_access: FILE_WRITE_DATA
+            | FILE_WRITE_ATTRIBUTES
+            | FILE_READ_ATTRIBUTES
+            | DELETE_ACCESS
+            | READ_CONTROL
+            | WRITE_DAC
+            | SYNCHRONIZE,
+        disposition: FILE_CREATE,
+        options: FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT_NT | FILE_SYNCHRONOUS_IO_NONALERT,
+        security_descriptor: preserved_sd.map_or(std::ptr::null_mut(), |s| s.sd),
+    };
+    let file = nt_create_relative(parent, OsStr::new(&name), spec).map_err(|status| {
         ConfinedFsError::Extract(io::Error::other(format!(
             "create temp file failed (NTSTATUS 0x{:08x})",
             status as u32
         )))
-    })
+    })?;
+    if let Some(preserved) = preserved_sd {
+        apply_preserved_dacl(&file, preserved)?;
+    }
+    Ok(file)
 }
 
 pub(super) fn write_confined_file(
@@ -354,13 +463,14 @@ pub(super) fn write_confined_file(
         .file_name()
         .ok_or_else(|| ConfinedFsError::Extract(io::Error::other("missing backup file name")))?;
     let parent_dir = ensure_confined_dir(root, parent_rel)?;
-    let previous_id = inspect_existing_leaf(&parent_dir, leaf)?;
-    let mut tmp = create_sibling_temp_file(&parent_dir)?;
+    let existing = inspect_existing_leaf(&parent_dir, leaf)?;
+    let mut tmp =
+        create_sibling_temp_file(&parent_dir, existing.as_ref().map(|entry| &entry.security))?;
     let result = io::copy(reader, &mut tmp)
         .map_err(ConfinedFsError::Extract)
         .and_then(|_| {
             if let Some(secs) = meta.mtime {
-                tmp.set_modified(UNIX_EPOCH + Duration::from_secs(secs))
+                tmp.set_modified(checked_mtime(secs)?)
                     .map_err(ConfinedFsError::Extract)?;
             }
             let current_id = file_identity_from_handle(&tmp)?;
@@ -369,7 +479,7 @@ pub(super) fn write_confined_file(
         });
     match result {
         Ok(current_id) => Ok(WrittenFileOutcome {
-            previous_id,
+            previous_id: existing.map(|entry| entry.id),
             current_id,
         }),
         Err(err) => {
@@ -377,4 +487,54 @@ pub(super) fn write_confined_file(
             Err(err)
         }
     }
+}
+
+// nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+type NtCreateFileFn = unsafe extern "system" fn(
+    *mut *mut c_void,
+    u32,
+    *const ObjectAttributes,
+    *mut IoStatusBlock,
+    *const i64,
+    u32,
+    u32,
+    u32,
+    u32,
+    *mut c_void,
+    u32,
+) -> i32;
+
+fn nt_create_file_fn() -> Option<NtCreateFileFn> {
+    static PROC: OnceLock<Option<NtCreateFileFn>> = OnceLock::new();
+    *PROC.get_or_init(|| {
+        // SAFETY: `ntdll.dll` is loaded in every Windows process and exports `NtCreateFile`.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        let module = unsafe { GetModuleHandleA(c"ntdll.dll".as_ptr().cast::<u8>()) };
+        if module.is_null() {
+            return None;
+        }
+        // SAFETY: `module` is a valid non-null handle to `ntdll.dll`.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        let sym = unsafe { GetProcAddress(module, c"NtCreateFile".as_ptr().cast::<u8>()) };
+        // SAFETY: `NtCreateFile` matches the documented 11-parameter NT syscall signature.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        (!sym.is_null()).then(|| unsafe { std::mem::transmute::<*mut c_void, NtCreateFileFn>(sym) })
+    })
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetModuleHandleA(module_name: *const u8) -> *mut c_void;
+    fn GetProcAddress(module: *mut c_void, proc_name: *const u8) -> *mut c_void;
+}
+
+#[link(name = "ntdll")]
+extern "system" {
+    fn NtSetInformationFile(
+        file_handle: *mut c_void,
+        io_status_block: *mut IoStatusBlock,
+        file_information: *const c_void,
+        length: u32,
+        file_information_class: u32,
+    ) -> i32;
 }
