@@ -218,6 +218,7 @@ impl Chat {
             None => {
                 let id = uuid::Uuid::new_v4().to_string();
                 let session = self.new_session();
+                session.set_allow_workspace_instructions(conn.allows_workspace_instructions());
                 self.lock_sessions()
                     .insert(id.clone(), Arc::clone(&session));
                 if remembered {

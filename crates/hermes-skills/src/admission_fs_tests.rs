@@ -1,8 +1,9 @@
 use std::fs;
 
 use super::{
-    read_and_fingerprint_skill_dir, read_and_fingerprint_skill_under_root, AdmissionError,
-    MAX_SKILL_DIR_COUNT, MAX_SKILL_DIR_DEPTH, MAX_SKILL_TOTAL_ENTRIES,
+    list_anchored_dir_entries, read_anchored_regular_file, read_and_fingerprint_skill_dir,
+    read_and_fingerprint_skill_under_root, AdmissionError, MAX_SKILL_DIR_COUNT,
+    MAX_SKILL_DIR_DEPTH, MAX_SKILL_TOTAL_ENTRIES,
 };
 use crate::guard::MAX_SINGLE_SKILL_FILE_BYTES;
 
@@ -158,4 +159,45 @@ fn windows_handle_anchored_traversal_rejects_junction_reparse_point() {
     let ci_bundle =
         read_and_fingerprint_skill_under_root(&root, &["mixedcase"]).expect("case-insensitive");
     assert_eq!(ci_bundle.file_bytes("SKILL.md"), Some(&b"# ok\n"[..]));
+}
+
+#[test]
+fn anchored_regular_file_and_dir_listing_enforce_bounds_and_segments() {
+    let dir = tempfile::tempdir().unwrap();
+    let spaced = dir.path().join("My App").join(".cursor").join("rules");
+    fs::create_dir_all(&spaced).unwrap();
+    fs::write(spaced.join("b.mdc"), "rule-b").unwrap();
+    fs::write(spaced.join("a.mdc"), "rule-a").unwrap();
+    fs::write(spaced.join("c.mdc"), "rule-c").unwrap();
+    fs::write(spaced.join("big.txt"), "x".repeat(64)).unwrap();
+
+    let got = read_anchored_regular_file(dir.path(), &["My App", ".cursor", "rules"], "a.mdc", 64)
+        .unwrap();
+    assert_eq!(got, b"rule-a");
+
+    assert!(matches!(
+        read_anchored_regular_file(dir.path(), &["My App", ".cursor", "rules"], "big.txt", 16),
+        Err(AdmissionError::BudgetExceeded(_))
+    ));
+    assert!(read_anchored_regular_file(dir.path(), &[], "missing.md", 64).is_err());
+    assert!(matches!(
+        read_anchored_regular_file(dir.path(), &[".."], "a.mdc", 64),
+        Err(AdmissionError::UnsafeFile(_))
+    ));
+    assert!(matches!(
+        read_anchored_regular_file(dir.path(), &[".git"], "config", 64),
+        Err(AdmissionError::UnsafeFile(_))
+    ));
+    assert!(matches!(
+        read_anchored_regular_file(dir.path(), &[], "CON", 64),
+        Err(AdmissionError::UnsafeFile(_))
+    ));
+
+    let listed = list_anchored_dir_entries(dir.path(), &["My App", ".cursor", "rules"], 2).unwrap();
+    assert_eq!(listed, vec!["a.mdc", "b.mdc"]);
+    assert!(list_anchored_dir_entries(dir.path(), &["missing"], 8).is_err());
+    assert!(matches!(
+        list_anchored_dir_entries(dir.path(), &[".."], 8),
+        Err(AdmissionError::UnsafeFile(_))
+    ));
 }

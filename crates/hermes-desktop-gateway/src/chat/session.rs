@@ -11,7 +11,7 @@
 //! holds its own.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use hermes_tools::gateway_approval::{self, SessionGeneration};
@@ -106,6 +106,8 @@ fn release(counter: &AtomicUsize, bytes: usize) {
 pub(super) struct Queued {
     /// The connection that sent it.
     pub(super) owner: u64,
+    /// Whether the prompting connection may read/pin workspace project instructions.
+    pub(super) allow_workspace_instructions: bool,
     pub(super) text: String,
     pub(super) images: Vec<StagedImage>,
     pub(super) admission: Option<Box<Admission>>,
@@ -214,6 +216,8 @@ pub(crate) struct LiveSession {
     /// The key its pending request and grant are kept under: its own, so no other session, nor
     /// a later one for the same stored session, can use them. Cleared when it drops.
     approval_key: String,
+    /// Whether this session may read/pin workspace project instructions (local `host_read` only).
+    allow_workspace_instructions: AtomicBool,
 }
 
 impl LiveSession {
@@ -225,6 +229,7 @@ impl LiveSession {
             model: Mutex::default(),
             approvals: SessionGeneration::default(),
             approval_key: format!("desktop:{}", uuid::Uuid::new_v4().simple()),
+            allow_workspace_instructions: AtomicBool::new(true),
         });
         budget
             .sessions
@@ -249,6 +254,15 @@ impl LiveSession {
     /// Chooses the model for this session's next turns.
     pub(super) fn set_model(&self, model: Option<String>) {
         *self.model.lock().unwrap_or_else(|e| e.into_inner()) = model;
+    }
+
+    pub(super) fn allows_workspace_instructions(&self) -> bool {
+        self.allow_workspace_instructions.load(Ordering::Acquire)
+    }
+
+    pub(super) fn set_allow_workspace_instructions(&self, allow: bool) {
+        self.allow_workspace_instructions
+            .store(allow, Ordering::Release);
     }
 
     /// Chooses `model` once `record` has stored it for the prompts waiting, under the lock
@@ -794,6 +808,7 @@ mod tests {
     fn prompt(text: &str) -> Queued {
         Queued {
             owner: 0,
+            allow_workspace_instructions: false,
             text: text.into(),
             images: Vec::new(),
             admission: None,

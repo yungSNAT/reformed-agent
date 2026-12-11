@@ -34,8 +34,9 @@ pub use canon::{
     canonicalize_subdir,
 };
 pub use fs_verify::{
-    read_and_fingerprint_skill_dir, read_and_fingerprint_skill_under_root, VerifiedSkillBundle,
-    MAX_SKILL_DIR_COUNT, MAX_SKILL_DIR_DEPTH, MAX_SKILL_TOTAL_ENTRIES,
+    list_anchored_dir_entries, read_anchored_regular_file, read_and_fingerprint_skill_dir,
+    read_and_fingerprint_skill_under_root, VerifiedSkillBundle, MAX_SKILL_DIR_COUNT,
+    MAX_SKILL_DIR_DEPTH, MAX_SKILL_TOTAL_ENTRIES,
 };
 
 use canon::{decode_fixed_hex, sha256_hex, NoDupJson};

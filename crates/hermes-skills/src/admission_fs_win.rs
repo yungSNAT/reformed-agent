@@ -9,7 +9,7 @@ use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, RawHandle};
 use std::path::Path;
 
-use super::{read_bounded, WalkBudget};
+use super::{read_bounded, read_bounded_limit, WalkBudget};
 use crate::admission::AdmissionError;
 use crate::guard::MAX_SKILL_FILE_COUNT;
 
@@ -283,17 +283,53 @@ fn parse_dir_info_buffer(
     Ok(())
 }
 
+fn open_anchored_dir_handle(root: &Path, rel_segments: &[&str]) -> Result<File, AdmissionError> {
+    let mut cur = open_root_dir_handle(root)?;
+    for seg in rel_segments {
+        cur = open_relative_handle(&cur, seg, true)?;
+    }
+    Ok(cur)
+}
+
 pub(super) fn walk_root_anchored(
     skills_root: &Path,
     rel_segments: &[&str],
     budget: &mut WalkBudget,
     out: &mut BTreeMap<String, Vec<u8>>,
 ) -> Result<(), AdmissionError> {
-    let mut cur = open_root_dir_handle(skills_root)?;
-    for seg in rel_segments {
-        cur = open_relative_handle(&cur, seg, true)?;
-    }
+    let cur = open_anchored_dir_handle(skills_root, rel_segments)?;
     walk_win_handle(&cur, "", 0, budget, out)
+}
+
+pub(super) fn read_anchored_regular_file(
+    root: &Path,
+    dir_segments: &[&str],
+    file_name: &str,
+    max_bytes: usize,
+) -> Result<Vec<u8>, AdmissionError> {
+    let dir = open_anchored_dir_handle(root, dir_segments)?;
+    let file = open_relative_handle(&dir, file_name, false)?;
+    read_bounded_limit(file, max_bytes)
+}
+
+pub(super) fn list_anchored_dir_entries(
+    root: &Path,
+    dir_segments: &[&str],
+    max_entries: usize,
+) -> Result<Vec<String>, AdmissionError> {
+    let dir = open_anchored_dir_handle(root, dir_segments)?;
+    let mut budget = WalkBudget::default();
+    let entries = enumerate_handle_entries_bounded(&dir, &mut budget)?;
+    let mut names: Vec<String> = entries
+        .into_iter()
+        .filter(|(_, attrs)| {
+            (attrs & FILE_ATTRIBUTE_REPARSE_POINT) == 0 && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0
+        })
+        .map(|(name, _)| name)
+        .collect();
+    names.sort();
+    names.truncate(max_entries);
+    Ok(names)
 }
 
 fn walk_win_handle(

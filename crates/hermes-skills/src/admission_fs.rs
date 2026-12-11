@@ -107,12 +107,19 @@ fn compute_bundle_digest(files: &BTreeMap<String, Vec<u8>>) -> String {
 }
 
 pub(super) fn read_bounded(file: std::fs::File) -> Result<Vec<u8>, AdmissionError> {
+    read_bounded_limit(file, MAX_SINGLE_SKILL_FILE_BYTES)
+}
+
+pub(super) fn read_bounded_limit(
+    file: std::fs::File,
+    max_bytes: usize,
+) -> Result<Vec<u8>, AdmissionError> {
     let mut buf = Vec::new();
-    let cap = (MAX_SINGLE_SKILL_FILE_BYTES as u64).saturating_add(1);
+    let cap = (max_bytes as u64).saturating_add(1);
     file.take(cap).read_to_end(&mut buf)?;
-    if buf.len() > MAX_SINGLE_SKILL_FILE_BYTES {
+    if buf.len() > max_bytes {
         return Err(AdmissionError::BudgetExceeded(
-            "skill file exceeds byte limit".into(),
+            "anchored file exceeds byte limit".into(),
         ));
     }
     Ok(buf)
@@ -123,14 +130,16 @@ pub fn read_and_fingerprint_skill_dir(dir: &Path) -> Result<VerifiedSkillBundle,
     read_and_fingerprint_skill_under_root(dir, &[])
 }
 
-fn validate_rel_segment(seg: &str) -> Result<(), AdmissionError> {
+fn validate_anchored_segment(seg: &str, allow_whitespace: bool) -> Result<(), AdmissionError> {
     if seg.is_empty()
         || seg == "."
         || seg == ".."
         || seg.eq_ignore_ascii_case(".git")
         || seg.ends_with('.')
         || seg.contains(['/', '\\', ':', '\0'])
-        || seg.chars().any(|c| c.is_control() || c.is_whitespace())
+        || seg
+            .chars()
+            .any(|c| c.is_control() || (!allow_whitespace && c.is_whitespace()))
     {
         return Err(AdmissionError::UnsafeFile(format!(
             "invalid relative segment '{seg}'"
@@ -151,6 +160,10 @@ fn validate_rel_segment(seg: &str) -> Result<(), AdmissionError> {
         )));
     }
     Ok(())
+}
+
+fn validate_rel_segment(seg: &str) -> Result<(), AdmissionError> {
+    validate_anchored_segment(seg, false)
 }
 
 /// Anchors traversal to a trusted `skills_root` handle and traverses `rel_segments`
@@ -175,4 +188,32 @@ pub fn read_and_fingerprint_skill_under_root(
         content_sha256,
         files,
     })
+}
+
+/// Anchors traversal at `root`, walks `dir_segments` without following symlinks or reparse points,
+/// and reads `file_name` as a regular file bounded to `max_bytes`.
+pub fn read_anchored_regular_file(
+    root: &Path,
+    dir_segments: &[&str],
+    file_name: &str,
+    max_bytes: usize,
+) -> Result<Vec<u8>, AdmissionError> {
+    for seg in dir_segments {
+        validate_anchored_segment(seg, true)?;
+    }
+    validate_anchored_segment(file_name, true)?;
+    platform::read_anchored_regular_file(root, dir_segments, file_name, max_bytes)
+}
+
+/// Anchors traversal at `root`, walks `dir_segments` without following symlinks or reparse points,
+/// and returns sorted entry names (bounded to `max_entries`) for regular files in that directory.
+pub fn list_anchored_dir_entries(
+    root: &Path,
+    dir_segments: &[&str],
+    max_entries: usize,
+) -> Result<Vec<String>, AdmissionError> {
+    for seg in dir_segments {
+        validate_anchored_segment(seg, true)?;
+    }
+    platform::list_anchored_dir_entries(root, dir_segments, max_entries)
 }

@@ -180,6 +180,10 @@ impl Conn {
         }
     }
 
+    pub(crate) fn allows_workspace_instructions(&self) -> bool {
+        self.host_read && self.origin == Origin::Local
+    }
+
     pub(crate) fn authorize(
         &self,
         method: &str,
@@ -384,6 +388,8 @@ pub struct Chat {
     write_timeout: Duration,
     /// Started as the private child of its local client ([`Chat::with_private_launch`]).
     private_launch: bool,
+    /// Optional explicit workspace directory for project instruction pinning.
+    workspace_dir: Option<PathBuf>,
     replay_epoch: Arc<str>,
     /// Key variables changed since start-up (`model.save_key`, `model.disconnect`,
     /// `reload.env`).
@@ -468,6 +474,7 @@ impl Chat {
             turns: Arc::new(Semaphore::new(MAX_TURNS)),
             write_timeout: WRITE_TIMEOUT,
             private_launch: false,
+            workspace_dir: None,
             replay_epoch: uuid::Uuid::new_v4().simple().to_string().into(),
             keys: model::Keys::at_start_up(&home),
             home,
@@ -554,6 +561,7 @@ impl Chat {
                 } else {
                     queue.push_back(Queued {
                         owner: NO_CONNECTION,
+                        allow_workspace_instructions: false,
                         text: row.text,
                         images: row.images.unwrap_or_default(),
                         admission: admission.map(Box::new),
@@ -602,6 +610,12 @@ impl Chat {
     /// never from anything a client sends.
     pub fn with_private_launch(mut self) -> Self {
         self.private_launch = true;
+        self
+    }
+
+    /// Sets the workspace directory used when local `host_read` sessions pin project instructions.
+    pub fn with_workspace_dir(mut self, dir: PathBuf) -> Self {
+        self.workspace_dir = Some(dir);
         self
     }
 
@@ -691,6 +705,7 @@ impl Chat {
     fn create(&self, conn: &Conn) -> Value {
         let id = uuid::Uuid::new_v4().to_string();
         let session = self.new_session();
+        session.set_allow_workspace_instructions(conn.allows_workspace_instructions());
         session.subscribe(conn.id, &conn.outbox);
         self.lock_sessions().insert(id.clone(), session);
         json!({
@@ -881,6 +896,7 @@ impl Chat {
         );
         let prompt = Queued {
             owner: conn.id,
+            allow_workspace_instructions: conn.allows_workspace_instructions(),
             text,
             images,
             admission: admission.map(Box::new),
@@ -1005,6 +1021,7 @@ impl Chat {
             turn_id: uuid::Uuid::new_v4().simple().to_string(),
             slot: slot.map(Arc::new),
             owner: prompt.owner,
+            allow_workspace_instructions: prompt.allow_workspace_instructions,
             admission: prompt.admission.as_deref().cloned(),
             receipt: prompt.receipt.clone(),
         }
@@ -1276,6 +1293,8 @@ struct Turn {
     slot: Option<Arc<OwnedSemaphorePermit>>,
     /// The connection that prompted the turn.
     owner: u64,
+    /// Whether the prompting connection may read/pin workspace project instructions.
+    allow_workspace_instructions: bool,
     /// Set on the canonical wire.
     admission: Option<Admission>,
     /// Its admission's row in the store.
@@ -1520,14 +1539,23 @@ impl Turn {
         let mut agent_config = hermes_app_runtime::build_agent_config(&config, model);
         agent_config.session_id = Some(self.id.clone());
         agent_config.background_review_enabled = false;
-        let home = chat.home.clone();
-        let agent_config = tokio::task::spawn_blocking(move || {
-            AgentLoop::hydrate_stored_system_prompt_from_hermes_home(&mut agent_config, &home)
-                .map(|()| agent_config)
-        })
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())?;
+        let allow_ctx =
+            self.allow_workspace_instructions && session.allows_workspace_instructions();
+        let agent_config = if allow_ctx {
+            agent_config.workspace_dir = chat.workspace_dir.clone();
+            let home = chat.home.clone();
+            tokio::task::spawn_blocking(move || {
+                AgentLoop::hydrate_stored_system_prompt_from_hermes_home(&mut agent_config, &home)
+                    .map(|()| agent_config)
+            })
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?
+        } else {
+            agent_config.skip_context_files = true;
+            agent_config.workspace_dir = None;
+            agent_config
+        };
         let provider = hermes_provider_runtime::build_provider(&config, model);
         let stop = InterruptController::new();
         let turn_tools = tools::for_turn(chat.gateway_tools(), &config, self, session, &stop);

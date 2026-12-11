@@ -686,9 +686,11 @@ impl AgentLoop {
         if self.config.skip_context_files {
             return None;
         }
-        let cwd = std::env::var("TERMINAL_CWD")
-            .ok()
-            .map(std::path::PathBuf::from)
+        let cwd = self
+            .config
+            .workspace_dir
+            .clone()
+            .or_else(|| std::env::var("TERMINAL_CWD").ok().map(std::path::PathBuf::from))
             .unwrap_or_else(|| {
                 std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."))
             });

@@ -7,7 +7,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::io::FromRawFd;
 use std::path::Path;
 
-use super::{read_bounded, WalkBudget};
+use super::{read_bounded_limit, WalkBudget};
 use crate::admission::AdmissionError;
 use crate::guard::MAX_SKILL_FILE_COUNT;
 
@@ -90,13 +90,8 @@ fn openat_dir_nofollow(parent_fd: libc::c_int, name: &str) -> Result<libc::c_int
     Ok(child_fd)
 }
 
-pub(super) fn walk_root_anchored(
-    skills_root: &Path,
-    rel_segments: &[&str],
-    budget: &mut WalkBudget,
-    out: &mut BTreeMap<String, Vec<u8>>,
-) -> Result<(), AdmissionError> {
-    let mut cur_fd = open_dir_nofollow(skills_root)?;
+fn open_anchored_dir_fd(root: &Path, rel_segments: &[&str]) -> Result<libc::c_int, AdmissionError> {
+    let mut cur_fd = open_dir_nofollow(root)?;
     for seg in rel_segments {
         let next_fd = match openat_dir_nofollow(cur_fd, seg) {
             Ok(fd) => fd,
@@ -112,7 +107,56 @@ pub(super) fn walk_root_anchored(
         unsafe { libc::close(cur_fd) };
         cur_fd = next_fd;
     }
+    Ok(cur_fd)
+}
+
+pub(super) fn walk_root_anchored(
+    skills_root: &Path,
+    rel_segments: &[&str],
+    budget: &mut WalkBudget,
+    out: &mut BTreeMap<String, Vec<u8>>,
+) -> Result<(), AdmissionError> {
+    let cur_fd = open_anchored_dir_fd(skills_root, rel_segments)?;
     walk_dir_fd(cur_fd, "", 0, budget, out)
+}
+
+pub(super) fn read_anchored_regular_file(
+    root: &Path,
+    dir_segments: &[&str],
+    file_name: &str,
+    max_bytes: usize,
+) -> Result<Vec<u8>, AdmissionError> {
+    let dir_fd = open_anchored_dir_fd(root, dir_segments)?;
+    let c_name = CString::new(file_name.as_bytes())
+        .map_err(|_| AdmissionError::UnsafeFile("invalid file segment".into()))?;
+    let res = read_child_regular_file_limit(dir_fd, &c_name, file_name, max_bytes);
+    // SAFETY: dir_fd is an open descriptor owned by this function.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    unsafe { libc::close(dir_fd) };
+    res
+}
+
+pub(super) fn list_anchored_dir_entries(
+    root: &Path,
+    dir_segments: &[&str],
+    max_entries: usize,
+) -> Result<Vec<String>, AdmissionError> {
+    let dir_fd = open_anchored_dir_fd(root, dir_segments)?;
+    // SAFETY: dir_fd is an open directory fd; fdopendir takes ownership on success.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let dirp = unsafe { libc::fdopendir(dir_fd) };
+    if dirp.is_null() {
+        let err = std::io::Error::last_os_error();
+        // SAFETY: fdopendir failed so dir_fd is still owned here.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        unsafe { libc::close(dir_fd) };
+        return Err(AdmissionError::Io(err.to_string()));
+    }
+    let _guard = DirGuard(dirp);
+    let mut budget = WalkBudget::default();
+    let mut names = read_dir_names_bounded(dirp, &mut budget)?;
+    names.truncate(max_entries);
+    Ok(names)
 }
 
 fn check_readdir_errno(err: std::io::Error) -> Result<(), AdmissionError> {
@@ -164,6 +208,20 @@ fn read_child_regular_file(
     c_name: &CString,
     name: &str,
 ) -> Result<Vec<u8>, AdmissionError> {
+    read_child_regular_file_limit(
+        dir_fd,
+        c_name,
+        name,
+        crate::guard::MAX_SINGLE_SKILL_FILE_BYTES,
+    )
+}
+
+fn read_child_regular_file_limit(
+    dir_fd: libc::c_int,
+    c_name: &CString,
+    name: &str,
+    max_bytes: usize,
+) -> Result<Vec<u8>, AdmissionError> {
     // SAFETY: dir_fd is an open directory fd; O_NOFOLLOW | O_NONBLOCK prevents symlink/FIFO blocks.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let file_fd = unsafe {
@@ -184,7 +242,7 @@ fn read_child_regular_file(
             "non-regular file '{name}'"
         )));
     }
-    read_bounded(file)
+    read_bounded_limit(file, max_bytes)
 }
 
 fn fstatat_nofollow(dir_fd: libc::c_int, c_name: &CString) -> Result<libc::stat, AdmissionError> {
