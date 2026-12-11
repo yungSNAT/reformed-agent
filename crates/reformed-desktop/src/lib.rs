@@ -11,5 +11,6 @@ pub mod fonts;
 pub mod instance;
 pub mod onboarding;
 pub mod palette;
+pub mod terminal_pane;
 pub mod token;
 pub mod ui;

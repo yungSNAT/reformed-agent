@@ -54,6 +54,11 @@ mod interrupt_tests;
 mod model;
 mod oneshot;
 pub(crate) mod profiles;
+mod pty_buffer;
+mod pty_manager;
+mod pty_rpc;
+#[cfg(test)]
+mod pty_tests;
 mod relay;
 mod session;
 mod session_list;
@@ -251,6 +256,7 @@ const AREAS: &[&[(&str, Handler)]] = &[
     model::METHODS,
     oneshot::METHODS,
     profiles::METHODS,
+    pty_rpc::METHODS,
     relay::METHODS,
     slash::METHODS,
     host::METHODS,
@@ -394,6 +400,8 @@ pub struct Chat {
     tools: OnceLock<tools::GatewayTools>,
     /// Live revocation generation for connection-level RPC authorization gates.
     revocation_gen: Arc<std::sync::atomic::AtomicU64>,
+    /// Gateway-owned PTY terminal sessions for local native desktop clients.
+    pty: pty_manager::PtyManager,
 }
 
 /// The reply streamed so far and its length in UTF-16 units, the desktop's offsets.
@@ -474,6 +482,7 @@ impl Chat {
             admissions: OnceLock::new(),
             tools: OnceLock::new(),
             revocation_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            pty: pty_manager::PtyManager::default(),
         }
     }
 
