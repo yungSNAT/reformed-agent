@@ -52,11 +52,27 @@ impl From<InboxError> for CronError {
     }
 }
 
+fn commit_acknowledged_item(
+    store: &mut CronInboxStore,
+    scope: &InboxOwnerScope,
+    item: &mut InboxItem,
+) -> Result<(), CronError> {
+    if !store.commit_published_by_id(scope, &item.id)? {
+        return Err(CronError::Persistence(format!(
+            "pending inbox item '{}' disappeared before publish commit",
+            item.id
+        )));
+    }
+    item.status = PublicationStatus::Published;
+    Ok(())
+}
+
 /// Persist an Inbox delivery via two-phase publication:
 /// 1. Fire-validate `owner` and `deliver` (fail closed on ownerless jobs or overrides).
 /// 2. Atomically insert a `Pending` row via [`CronInboxStore::begin_pending_publication`].
-/// 3. Invoke `ack` (if `ack` fails, the row remains durably `Pending` for replay).
-/// 4. Transition the row to `Published` via [`CronInboxStore::commit_published`].
+/// 3. Return immediately if the deduplicated row is already `Published`.
+/// 4. Invoke `ack` (if `ack` fails, the row remains durably `Pending` for replay).
+/// 5. Transition the exact row ID to `Published` via [`CronInboxStore::commit_published_by_id`].
 pub fn publish_inbox_delivery_with_ack<F>(
     config: &InboxDeliveryConfig,
     owner: Option<&CronJobOwner>,
@@ -76,9 +92,11 @@ where
     let scope = InboxOwnerScope::from_validated_owner(&config.profile_id, validated)?;
     let mut store = CronInboxStore::open(&config.db_path, config.limits)?;
     let mut item = store.begin_pending_publication(&scope, req)?;
+    if item.status == PublicationStatus::Published {
+        return Ok(item);
+    }
     ack(&item)?;
-    store.commit_published(&scope, &req.job_id, &req.run_id)?;
-    item.status = PublicationStatus::Published;
+    commit_acknowledged_item(&mut store, &scope, &mut item)?;
     Ok(item)
 }
 
@@ -113,8 +131,7 @@ where
     let mut committed = Vec::with_capacity(pending.len());
     for mut item in pending {
         ack(&item)?;
-        store.commit_published(&scope, &item.job_id, &item.run_id)?;
-        item.status = PublicationStatus::Published;
+        commit_acknowledged_item(&mut store, &scope, &mut item)?;
         committed.push(item);
     }
     Ok(committed)

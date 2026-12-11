@@ -37,7 +37,7 @@ const MAX_STORED_OUTPUT_CHARS: usize = 32_000;
 
 #[async_trait::async_trait]
 trait CronJobExecutor: Send + Sync {
-    async fn run_job(&self, job: &CronJob) -> Result<AgentResult, CronError>;
+    async fn run_job(&self, job: &CronJob, run_id: &str) -> Result<AgentResult, CronError>;
     async fn deliver_error(
         &self,
         job: &CronJob,
@@ -50,8 +50,8 @@ trait CronJobExecutor: Send + Sync {
 
 #[async_trait::async_trait]
 impl CronJobExecutor for CronRunner {
-    async fn run_job(&self, job: &CronJob) -> Result<AgentResult, CronError> {
-        CronRunner::run_job(self, job).await
+    async fn run_job(&self, job: &CronJob, run_id: &str) -> Result<AgentResult, CronError> {
+        CronRunner::run_job_with_run_id(self, job, run_id).await
     }
 
     async fn deliver_error(
@@ -185,6 +185,9 @@ pub enum CronError {
     #[error("Persistence error: {0}")]
     Persistence(String),
 
+    #[error("Delivery error: {0}")]
+    Delivery(String),
+
     #[error("Scheduler error: {0}")]
     Scheduler(String),
 }
@@ -202,6 +205,8 @@ pub struct CronScheduler {
     persistence: Arc<dyn JobPersistence>,
     /// Job runner.
     runner: Arc<dyn CronJobExecutor>,
+    /// Optional concrete runner used for startup durable Inbox replay.
+    inbox_replayer: Option<Arc<CronRunner>>,
     /// Optional broadcast of job completion (e.g. gateway HTTP webhooks).
     completion_tx: Option<broadcast::Sender<CronCompletionEvent>>,
     /// Notification handle to stop the scheduler loop.
@@ -224,7 +229,9 @@ pub struct CronScheduler {
 impl CronScheduler {
     /// Create a new cron scheduler.
     pub fn new(persistence: Arc<dyn JobPersistence>, runner: Arc<CronRunner>) -> Self {
-        Self::new_with_executor(persistence, runner)
+        let mut sched = Self::new_with_executor(persistence, runner.clone());
+        sched.inbox_replayer = Some(runner);
+        sched
     }
 
     fn new_with_executor(
@@ -248,6 +255,7 @@ impl CronScheduler {
             jobs: Arc::new(Mutex::new(HashMap::new())),
             persistence,
             runner,
+            inbox_replayer: None,
             completion_tx: None,
             stop_notify: Arc::new(Notify::new()),
             running: Arc::new(Mutex::new(false)),
@@ -341,12 +349,62 @@ impl CronScheduler {
         runner: Arc<dyn CronJobExecutor>,
         sequential_run_lock: Arc<Mutex<()>>,
         job: CronJob,
+        run_id: &str,
     ) -> Result<AgentResult, CronError> {
         if Self::requires_sequential_run(&job) {
             let _guard = sequential_run_lock.lock().await;
-            runner.run_job(&job).await
+            runner.run_job(&job, run_id).await
         } else {
-            runner.run_job(&job).await
+            runner.run_job(&job, run_id).await
+        }
+    }
+
+    fn scheduled_run_id(job: &CronJob, scheduled_at: Timestamp) -> String {
+        format!(
+            "sched-{}-{}",
+            job.run_count.saturating_add(1),
+            scheduled_at.as_second()
+        )
+    }
+
+    async fn recover_pending_inbox_publications(&self) {
+        let Some(ref runner) = self.inbox_replayer else {
+            return;
+        };
+        let owners: Vec<crate::owner::CronJobOwner> = {
+            let guard = self.jobs.lock().await;
+            guard
+                .values()
+                .filter(|job| {
+                    job.deliver
+                        .as_ref()
+                        .is_some_and(|d| d.target == crate::job::DeliverTarget::Inbox)
+                })
+                .filter_map(|job| job.owner.clone())
+                .collect()
+        };
+        let mut seen = Vec::new();
+        for owner in owners {
+            if seen
+                .iter()
+                .any(|existing| crate::owner::same_owner_identity(existing, &owner))
+            {
+                continue;
+            }
+            seen.push(owner.clone());
+            match runner.replay_pending_inbox_for_owner(&owner) {
+                Ok(0) => {}
+                Ok(replayed) => tracing::info!(
+                    replayed,
+                    platform = %owner.platform,
+                    "replayed pending durable cron inbox publications on startup"
+                ),
+                Err(err) => tracing::warn!(
+                    platform = %owner.platform,
+                    error = %err,
+                    "failed to replay pending durable cron inbox publications on startup"
+                ),
+            }
         }
     }
 
@@ -401,6 +459,7 @@ impl CronScheduler {
         ctx: ScheduledJobFinishContext,
         job: CronJob,
         scheduled_at: Timestamp,
+        run_id: &str,
         run_result: Result<AgentResult, CronError>,
     ) {
         let execution_output = match run_result {
@@ -416,14 +475,19 @@ impl CronScheduler {
                         .map(|s| truncate_chars(&s, MAX_STORED_OUTPUT_CHARS)),
                 )
             }
+            Err(CronError::Delivery(e)) => {
+                tracing::warn!(
+                    "Cron job '{}' execution succeeded but delivery failed (run_id={}): {}",
+                    job.id,
+                    run_id,
+                    e
+                );
+                Self::emit_completion(&ctx.completion_tx, &job, "schedule", Err(e));
+                None
+            }
             Err(e) => {
                 tracing::error!("Cron job '{}' failed: {}", job.id, e);
-                let run_id = format!(
-                    "sched-{}-{}",
-                    job.run_count.saturating_add(1),
-                    scheduled_at.as_second()
-                );
-                Self::deliver_job_error(&ctx.runner, &job, &run_id, &e.to_string()).await;
+                Self::deliver_job_error(&ctx.runner, &job, run_id, &e.to_string()).await;
                 Self::emit_completion(&ctx.completion_tx, &job, "schedule", Err(e.to_string()));
                 None
             }
@@ -538,14 +602,16 @@ impl CronScheduler {
                     managed_provider: None,
                     provider_sync_lock,
                 };
+                let run_id = Self::scheduled_run_id(&job, now);
                 let run_result = Self::execute_with_optional_sequential_guard(
                     runner.clone(),
                     sequential_run_lock,
                     runnable_job,
+                    &run_id,
                 )
                 .await;
 
-                Self::finish_scheduled_job(finish_ctx, job, now, run_result).await;
+                Self::finish_scheduled_job(finish_ctx, job, now, &run_id, run_result).await;
                 Self::clear_running(&running_job_ids, &job_id).await;
             });
         }
@@ -588,6 +654,7 @@ impl CronScheduler {
         drop(running);
 
         tracing::info!("Starting cron scheduler");
+        self.recover_pending_inbox_publications().await;
 
         let jobs = self.jobs.clone();
         let runner = self.runner.clone();
@@ -891,19 +958,29 @@ impl CronScheduler {
         }
 
         tracing::info!("Manually triggering cron job '{}'", id);
+        let run_id = format!("manual-{}", uuid::Uuid::new_v4());
         let outcome: Result<AgentResult, CronError> = async {
             let run_result = Self::execute_with_optional_sequential_guard(
                 self.runner.clone(),
                 self.sequential_run_lock.clone(),
                 runnable_job,
+                &run_id,
             )
             .await;
             match &run_result {
                 Ok(result) => {
                     Self::emit_completion(&self.completion_tx, &job, "manual", Ok(result))
                 }
+                Err(CronError::Delivery(e)) => {
+                    tracing::warn!(
+                        "Cron job '{}' execution succeeded but delivery failed (run_id={}): {}",
+                        job.id,
+                        run_id,
+                        e
+                    );
+                    Self::emit_completion(&self.completion_tx, &job, "manual", Err(e.clone()));
+                }
                 Err(e) => {
-                    let run_id = format!("manual-{}", uuid::Uuid::new_v4());
                     Self::deliver_job_error(&self.runner, &job, &run_id, &e.to_string()).await;
                     Self::emit_completion(&self.completion_tx, &job, "manual", Err(e.to_string()))
                 }
@@ -996,14 +1073,16 @@ impl CronScheduler {
                 managed_provider,
                 provider_sync_lock,
             };
+            let run_id = Self::scheduled_run_id(&job, scheduled_at);
             let run_result = Self::execute_with_optional_sequential_guard(
                 runner.clone(),
                 sequential_run_lock,
                 runnable_job,
+                &run_id,
             )
             .await;
 
-            Self::finish_scheduled_job(finish_ctx, job, scheduled_at, run_result).await;
+            Self::finish_scheduled_job(finish_ctx, job, scheduled_at, &run_id, run_result).await;
             Self::clear_running(&running_job_ids, &job_id).await;
         });
 
@@ -1159,7 +1238,7 @@ mod tests {
 
     #[async_trait::async_trait]
     impl CronJobExecutor for BlockingTestExecutor {
-        async fn run_job(&self, job: &CronJob) -> Result<AgentResult, CronError> {
+        async fn run_job(&self, job: &CronJob, _run_id: &str) -> Result<AgentResult, CronError> {
             self.started.fetch_add(1, Ordering::SeqCst);
             self.started_signal.add_permits(1);
             self.record_prompt(&job.prompt);

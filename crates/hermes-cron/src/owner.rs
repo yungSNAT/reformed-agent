@@ -82,6 +82,13 @@ pub(crate) fn is_known_external_platform(platform: &str) -> bool {
     )
 }
 
+pub(crate) fn same_owner_identity(a: &CronJobOwner, b: &CronJobOwner) -> bool {
+    let same_platform = a.platform.trim().eq_ignore_ascii_case(b.platform.trim());
+    let same_chat = a.chat_id.as_deref().map(str::trim) == b.chat_id.as_deref().map(str::trim);
+    let same_user = a.user_id.as_deref().map(str::trim) == b.user_id.as_deref().map(str::trim);
+    same_platform && same_chat && same_user
+}
+
 /// Prevent generic job updates from assigning ownership to legacy ownerless
 /// jobs, clearing recorded ownership, reassigning identity or widening scope.
 pub fn validate_owner_update(
@@ -99,13 +106,7 @@ pub fn validate_owner_update(
     let new = updated.ok_or_else(|| {
         CronError::InvalidJob("cron job update cannot clear recorded owner".to_string())
     })?;
-    let same_platform = old
-        .platform
-        .trim()
-        .eq_ignore_ascii_case(new.platform.trim());
-    let same_chat = old.chat_id.as_deref().map(str::trim) == new.chat_id.as_deref().map(str::trim);
-    let same_user = old.user_id.as_deref().map(str::trim) == new.user_id.as_deref().map(str::trim);
-    if !same_platform || !same_chat || !same_user {
+    if !same_owner_identity(old, new) {
         return Err(CronError::InvalidJob(
             "cron job update cannot change recorded owner identity".to_string(),
         ));
@@ -218,6 +219,23 @@ pub fn validate_owner_for_delivery<'a>(
     deliver: &DeliverConfig,
 ) -> Result<&'a CronJobOwner, CronError> {
     validate_owner_identity_and_delivery(owner, Some(deliver))
+}
+
+/// Validate that both the job's recorded owner and the supplied delivery owner
+/// are valid for `deliver` and refer to the exact same owner identity.
+pub fn validate_job_owner_for_delivery<'a>(
+    job_owner: Option<&'a CronJobOwner>,
+    supplied_owner: Option<&'a CronJobOwner>,
+    deliver: &DeliverConfig,
+) -> Result<&'a CronJobOwner, CronError> {
+    let recorded = validate_owner_for_delivery(job_owner, deliver)?;
+    let supplied = validate_owner_for_delivery(supplied_owner, deliver)?;
+    if !same_owner_identity(recorded, supplied) {
+        return Err(CronError::InvalidJob(
+            "cron delivery owner does not match job's recorded owner".to_string(),
+        ));
+    }
+    Ok(recorded)
 }
 
 /// Validate a job's recorded owner and compute its effective fire-time tool scope.

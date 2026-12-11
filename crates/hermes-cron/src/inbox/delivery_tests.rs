@@ -16,14 +16,14 @@ use crate::runner::tests::{EnvGuard, MockLlmProvider};
 use crate::runner::CronRunner;
 use crate::scheduler::{CronError, CronScheduler};
 
-fn inbox_deliver() -> DeliverConfig {
+pub(super) fn inbox_deliver() -> DeliverConfig {
     DeliverConfig {
         target: DeliverTarget::Inbox,
         platform: None,
     }
 }
 
-fn tg_owner(chat: &str, user: &str) -> CronJobOwner {
+pub(super) fn tg_owner(chat: &str, user: &str) -> CronJobOwner {
     CronJobOwner {
         platform: "telegram".into(),
         chat_id: Some(chat.into()),
@@ -32,7 +32,11 @@ fn tg_owner(chat: &str, user: &str) -> CronJobOwner {
     }
 }
 
-fn inbox_config_in(dir: &Path, profile_id: &str, limits: InboxLimits) -> InboxDeliveryConfig {
+pub(super) fn inbox_config_in(
+    dir: &Path,
+    profile_id: &str,
+    limits: InboxLimits,
+) -> InboxDeliveryConfig {
     InboxDeliveryConfig {
         db_path: dir.join("inbox.db"),
         profile_id: profile_id.to_string(),
@@ -200,12 +204,13 @@ async fn runner_rejects_ownerless_overrides_and_overflow_on_inbox_delivery() {
         .await
         .is_err());
 
+    let bob_job = CronJob::new("0 9 * * *", "bob ping").with_owner(bob.clone());
     runner
         .deliver_result(&job, "r1", &ok_result, &inbox_deliver(), Some(&alice))
         .await
         .unwrap();
     let err = runner
-        .deliver_error(&job, "r2", "bob boom", &inbox_deliver(), Some(&bob))
+        .deliver_error(&bob_job, "r2", "bob boom", &inbox_deliver(), Some(&bob))
         .await
         .unwrap_err();
     assert!(matches!(err, CronError::Persistence(_)));

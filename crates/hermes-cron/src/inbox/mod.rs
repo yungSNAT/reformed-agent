@@ -267,5 +267,13 @@ pub(crate) fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> String {
 mod store_tests;
 
 #[cfg(test)]
+#[path = "store_edge_tests.rs"]
+mod store_edge_tests;
+
+#[cfg(test)]
 #[path = "delivery_tests.rs"]
 mod delivery_tests;
+
+#[cfg(test)]
+#[path = "delivery_recovery_tests.rs"]
+mod delivery_recovery_tests;

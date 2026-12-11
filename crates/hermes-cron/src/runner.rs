@@ -488,6 +488,8 @@ fn build_cron_skill_prompt(identifiers: &[String]) -> Result<Option<String>, Cro
 type RunTools =
     dyn Fn() -> (Arc<ToolRegistry>, Option<Vec<ToolSchema>>, SharedBrowser) + Send + Sync;
 
+type InboxAckHook = dyn Fn(&crate::inbox::InboxItem) -> Result<(), CronError> + Send + Sync;
+
 /// Executes cron jobs by spinning up a fresh agent loop for each invocation.
 pub struct CronRunner {
     /// LLM provider for agent completions.
@@ -498,6 +500,8 @@ pub struct CronRunner {
     run_tools: Option<Box<RunTools>>,
     /// Optional durable Inbox delivery storage configuration.
     inbox_config: Option<crate::inbox::InboxDeliveryConfig>,
+    /// Optional acknowledgement hook invoked during two-phase Inbox publication/replay.
+    inbox_ack: Option<Arc<InboxAckHook>>,
 }
 
 impl CronRunner {
@@ -508,6 +512,7 @@ impl CronRunner {
             tool_registry,
             run_tools: None,
             inbox_config: None,
+            inbox_ack: None,
         }
     }
 
@@ -517,12 +522,41 @@ impl CronRunner {
         self
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_inbox_ack<F>(mut self, ack: F) -> Self
+    where
+        F: Fn(&crate::inbox::InboxItem) -> Result<(), CronError> + Send + Sync + 'static,
+    {
+        self.inbox_ack = Some(Arc::new(ack));
+        self
+    }
+
     fn resolved_inbox_config(&self) -> crate::inbox::InboxDeliveryConfig {
         self.inbox_config.clone().unwrap_or_else(|| {
             crate::inbox::InboxDeliveryConfig::for_cron_dir(
                 &hermes_config::hermes_home().join("cron"),
             )
         })
+    }
+
+    pub(crate) fn replay_pending_inbox_for_owner(
+        &self,
+        owner: &crate::owner::CronJobOwner,
+    ) -> Result<usize, CronError> {
+        let config = self.resolved_inbox_config();
+        if !config.db_path.exists() {
+            return Ok(0);
+        }
+        let ack = self.inbox_ack.as_deref();
+        let committed = crate::inbox::replay_pending_inbox_publications(
+            &config,
+            Some(owner),
+            |item| match ack {
+                Some(cb) => cb(item),
+                None => Ok(()),
+            },
+        )?;
+        Ok(committed.len())
     }
 
     /// Give each job run its own tools and browser from `run_tools`, so no
@@ -564,6 +598,17 @@ impl CronRunner {
     /// The agent is run with a restricted tool set that excludes the
     /// `cronjob` tool to prevent recursive scheduling.
     pub async fn run_job(&self, job: &CronJob) -> Result<AgentResult, CronError> {
+        let run_id = uuid::Uuid::new_v4().to_string();
+        self.run_job_with_run_id(job, &run_id).await
+    }
+
+    /// Run a cron job under a caller-allocated fire `run_id` so execution result
+    /// delivery and any failure handling share one deterministic run identifier.
+    pub async fn run_job_with_run_id(
+        &self,
+        job: &CronJob,
+        run_id: &str,
+    ) -> Result<AgentResult, CronError> {
         let job_label = job.name.as_deref().unwrap_or(&job.id);
         tracing::info!("Running cron job '{}' ({})", job_label, job.id);
 
@@ -595,7 +640,7 @@ impl CronRunner {
         }
         if job.no_agent {
             let result = self.run_script_only_job(job).await?;
-            self.maybe_deliver_result(job, &result, validated_owner)
+            self.maybe_deliver_result(job, run_id, &result, validated_owner)
                 .await?;
             return Ok(result);
         }
@@ -688,7 +733,7 @@ impl CronRunner {
         };
 
         // Deliver results if configured
-        self.maybe_deliver_result(job, &result, validated_owner)
+        self.maybe_deliver_result(job, run_id, &result, validated_owner)
             .await?;
 
         Ok(result)
@@ -837,13 +882,14 @@ impl CronRunner {
     async fn maybe_deliver_result(
         &self,
         job: &CronJob,
+        run_id: &str,
         result: &AgentResult,
         owner: &crate::owner::CronJobOwner,
     ) -> Result<(), CronError> {
         if let Some(ref deliver) = job.deliver {
-            let run_id = uuid::Uuid::new_v4().to_string();
-            self.deliver_result(job, &run_id, result, deliver, Some(owner))
-                .await?;
+            self.deliver_result(job, run_id, result, deliver, Some(owner))
+                .await
+                .map_err(|err| CronError::Delivery(err.to_string()))?;
         }
         Ok(())
     }
@@ -855,12 +901,22 @@ impl CronRunner {
         req: &crate::inbox::InboxDeliveryRequest,
     ) -> Result<(), CronError> {
         let config = self.resolved_inbox_config();
-        crate::inbox::publish_inbox_delivery(&config, Some(owner), deliver, req)?;
+        let ack = self.inbox_ack.as_deref();
+        crate::inbox::publish_inbox_delivery_with_ack(
+            &config,
+            Some(owner),
+            deliver,
+            req,
+            |item| match ack {
+                Some(cb) => cb(item),
+                None => Ok(()),
+            },
+        )?;
         Ok(())
     }
 
     /// Deliver the agent result to the configured target using the fire-validated
-    /// job owner. Fails closed on missing/invalid ownership or Inbox overrides.
+    /// job owner. Fails closed on missing/invalid/mismatched ownership or Inbox overrides.
     pub(crate) async fn deliver_result(
         &self,
         job: &CronJob,
@@ -869,7 +925,8 @@ impl CronRunner {
         deliver: &DeliverConfig,
         owner: Option<&crate::owner::CronJobOwner>,
     ) -> Result<(), CronError> {
-        let validated_owner = crate::owner::validate_owner_for_delivery(owner, deliver)?;
+        let validated_owner =
+            crate::owner::validate_job_owner_for_delivery(job.owner.as_ref(), owner, deliver)?;
         // Extract the final text from the agent result
         let text = result
             .messages
@@ -947,7 +1004,8 @@ impl CronRunner {
         deliver: &DeliverConfig,
         owner: Option<&crate::owner::CronJobOwner>,
     ) -> Result<(), CronError> {
-        let validated_owner = crate::owner::validate_owner_for_delivery(owner, deliver)?;
+        let validated_owner =
+            crate::owner::validate_job_owner_for_delivery(job.owner.as_ref(), owner, deliver)?;
         let text = format!("Cron job failed:\n{}", error_text.trim());
         match deliver.target {
             DeliverTarget::Origin => {

@@ -38,11 +38,16 @@ CREATE INDEX IF NOT EXISTS idx_cron_inbox_owner_seq
 const SQL_COMMIT_PUBLISHED: &str = "UPDATE cron_inbox SET status = 'published'
     WHERE profile_id = ?1 AND owner_key = ?2 AND job_id = ?3 AND run_id = ?4";
 
+const SQL_COMMIT_PUBLISHED_BY_ID: &str = "UPDATE cron_inbox SET status = 'published'
+    WHERE id = ?1 AND profile_id = ?2 AND owner_key = ?3";
+
 const SQL_OWNER_USAGE: &str = "SELECT COUNT(*), COALESCE(SUM(payload_bytes), 0)
     FROM cron_inbox WHERE profile_id = ?1 AND owner_key = ?2";
 
 const SQL_DELETE_OLDEST_OWNER: &str = "DELETE FROM cron_inbox WHERE seq = (
-    SELECT seq FROM cron_inbox WHERE profile_id = ?1 AND owner_key = ?2 ORDER BY seq ASC LIMIT 1)";
+    SELECT seq FROM cron_inbox
+    WHERE profile_id = ?1 AND owner_key = ?2 AND status = 'published'
+    ORDER BY seq ASC LIMIT 1)";
 
 const SQL_PROFILE_USAGE: &str = "SELECT COUNT(*), COALESCE(SUM(payload_bytes), 0)
     FROM cron_inbox WHERE profile_id = ?1";
@@ -53,21 +58,21 @@ const SQL_PENDING_BY_OWNER: &str = "SELECT id, profile_id, owner_key, job_id, jo
     ORDER BY seq ASC";
 
 const SQL_UNREAD_COUNT: &str = "SELECT COUNT(*) FROM cron_inbox
-    WHERE profile_id = ?1 AND owner_key = ?2 AND unread = 1";
+    WHERE profile_id = ?1 AND owner_key = ?2 AND status = 'published' AND unread = 1";
 
 const SQL_MARK_READ_ID: &str = "UPDATE cron_inbox SET unread = 0, read_at = COALESCE(read_at, ?1)
-    WHERE id = ?2 AND profile_id = ?3 AND owner_key = ?4";
+    WHERE id = ?2 AND profile_id = ?3 AND owner_key = ?4 AND status = 'published'";
 
 const SQL_MARK_READ_RUN: &str = "UPDATE cron_inbox SET unread = 0, read_at = COALESCE(read_at, ?1)
-    WHERE profile_id = ?2 AND owner_key = ?3 AND job_id = ?4 AND run_id = ?5";
+    WHERE profile_id = ?2 AND owner_key = ?3 AND job_id = ?4 AND run_id = ?5 AND status = 'published'";
 
 const SQL_CURSOR_SEQ: &str = "SELECT seq FROM cron_inbox
-    WHERE profile_id = ?1 AND owner_key = ?2 AND id = ?3";
+    WHERE profile_id = ?1 AND owner_key = ?2 AND id = ?3 AND status = 'published'";
 
 const SQL_PAGE_ROWS: &str = "SELECT id, profile_id, owner_key, job_id, job_name, run_id,
     session_id, kind, preview, output, status, unread, delivered_at, read_at
     FROM cron_inbox
-    WHERE profile_id = ?1 AND owner_key = ?2 AND (?3 IS NULL OR seq < ?3)
+    WHERE profile_id = ?1 AND owner_key = ?2 AND status != 'pending' AND (?3 IS NULL OR seq < ?3)
     ORDER BY seq DESC LIMIT ?4";
 
 const SQL_INSERT_ROW: &str = "INSERT INTO cron_inbox (
@@ -106,9 +111,9 @@ impl CronInboxStore {
     }
 
     fn init(conn: Connection, limits: InboxLimits) -> Result<Self, InboxError> {
+        conn.pragma_update(None, "busy_timeout", 5_000_i64)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "FULL")?;
-        conn.pragma_update(None, "busy_timeout", 5_000_i64)?;
         conn.execute_batch(SQL_INIT)?;
         Ok(Self { conn, limits })
     }
@@ -136,6 +141,20 @@ impl CronInboxStore {
         let tx = self.conn.transaction_with_behavior(Immediate)?;
         let args = params![scope.profile_id(), scope.owner_key(), job_id, run_id];
         let updated = tx.execute(SQL_COMMIT_PUBLISHED, args)?;
+        tx.commit()?;
+        Ok(updated > 0)
+    }
+
+    /// Commit a previously created `Pending` publication to `Published` strictly
+    /// by scoped item ID. Returns `false` if the row no longer exists for `scope`.
+    pub fn commit_published_by_id(
+        &mut self,
+        scope: &InboxOwnerScope,
+        item_id: &str,
+    ) -> Result<bool, InboxError> {
+        let tx = self.conn.transaction_with_behavior(Immediate)?;
+        let args = params![item_id, scope.profile_id(), scope.owner_key()];
+        let updated = tx.execute(SQL_COMMIT_PUBLISHED_BY_ID, args)?;
         tx.commit()?;
         Ok(updated > 0)
     }
@@ -187,7 +206,10 @@ impl CronInboxStore {
             if fits_rows && fits_bytes {
                 return Ok(());
             }
-            tx.execute(SQL_DELETE_OLDEST_OWNER, owner_args)?;
+            let deleted = tx.execute(SQL_DELETE_OLDEST_OWNER, owner_args)?;
+            if deleted == 0 {
+                return Err(InboxError::ProfileQuotaExceeded);
+            }
         }
     }
 
@@ -280,8 +302,7 @@ impl CronInboxStore {
     ) -> Result<bool, InboxError> {
         let now = Timestamp::now().to_string();
         let tx = self.conn.transaction_with_behavior(Immediate)?;
-        let (job, run) = (job_id.trim(), run_id.trim());
-        let args = params![now, scope.profile_id(), scope.owner_key(), job, run];
+        let args = params![now, scope.profile_id(), scope.owner_key(), job_id, run_id];
         let changed = tx.execute(SQL_MARK_READ_RUN, args)?;
         tx.commit()?;
         Ok(changed > 0)

@@ -444,7 +444,7 @@ struct RecoveringTestExecutor {
 
 #[async_trait::async_trait]
 impl CronJobExecutor for RecoveringTestExecutor {
-    async fn run_job(&self, _job: &CronJob) -> Result<AgentResult, CronError> {
+    async fn run_job(&self, _job: &CronJob, _run_id: &str) -> Result<AgentResult, CronError> {
         let attempt = self.attempts.fetch_add(1, Ordering::SeqCst);
         if attempt < 2 {
             return Err(CronError::Scheduler("fixture execution failed".into()));

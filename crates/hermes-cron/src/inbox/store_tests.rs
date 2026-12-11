@@ -4,7 +4,7 @@ use rusqlite::Connection;
 
 use super::*;
 
-fn tg_owner(chat: &str, user: &str) -> CronJobOwner {
+pub(super) fn tg_owner(chat: &str, user: &str) -> CronJobOwner {
     CronJobOwner {
         platform: "telegram".into(),
         chat_id: Some(chat.into()),
@@ -13,7 +13,7 @@ fn tg_owner(chat: &str, user: &str) -> CronJobOwner {
     }
 }
 
-fn req(job_id: &str, run_id: &str, output: &str) -> InboxDeliveryRequest {
+pub(super) fn req(job_id: &str, run_id: &str, output: &str) -> InboxDeliveryRequest {
     InboxDeliveryRequest {
         job_id: job_id.into(),
         job_name: Some(format!("job-{job_id}")),
