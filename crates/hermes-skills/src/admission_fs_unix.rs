@@ -173,11 +173,6 @@ pub(super) fn open_verified_chain(
                 let seg = os
                     .to_str()
                     .ok_or_else(|| AdmissionError::UnsafeFile("non-UTF-8 path component".into()))?;
-                if seg == "." || seg == ".." {
-                    return Err(AdmissionError::UnsafeFile(
-                        "parent or dot path component rejected".into(),
-                    ));
-                }
                 let next_fd = openat_dir_nofollow(chain.last().unwrap().0.as_raw_fd(), seg)?;
                 // SAFETY: next_fd is a newly opened valid directory descriptor.
                 // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
@@ -232,11 +227,7 @@ impl AnchoredDirHandle {
         if unsafe { libc::fstatat(dir_fd, c".git".as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) }
             != 0
         {
-            return if std::io::Error::last_os_error().raw_os_error() == Some(libc::ENOENT) {
-                PlatformGitEntry::Absent
-            } else {
-                PlatformGitEntry::Unsafe
-            };
+            return classify_git_stat_errno(std::io::Error::last_os_error().raw_os_error());
         }
         match st.st_mode & libc::S_IFMT {
             libc::S_IFDIR => openat_dir_nofollow(dir_fd, ".git")
@@ -252,6 +243,14 @@ impl AnchoredDirHandle {
     }
 }
 
+fn classify_git_stat_errno(errno: Option<i32>) -> PlatformGitEntry {
+    if errno == Some(libc::ENOENT) {
+        PlatformGitEntry::Absent
+    } else {
+        PlatformGitEntry::Unsafe
+    }
+}
+
 fn list_regular_entries_consuming(
     dir_fd: libc::c_int,
     max_entries: usize,
@@ -264,14 +263,14 @@ fn list_regular_entries_consuming(
     let names = read_dir_names_bounded(guard.0, &mut budget)?;
     let mut regular = Vec::new();
     for name in names {
-        if let Ok(c_name) = CString::new(name.as_bytes()) {
-            if let Ok(st) = fstatat_nofollow(fd, &c_name) {
-                if (st.st_mode & libc::S_IFMT) == libc::S_IFREG {
-                    regular.push(name);
-                    if regular.len() >= max_entries {
-                        break;
-                    }
-                }
+        if CString::new(name.as_bytes())
+            .ok()
+            .and_then(|c_name| fstatat_nofollow(fd, &c_name).ok())
+            .is_some_and(|st| (st.st_mode & libc::S_IFMT) == libc::S_IFREG)
+        {
+            regular.push(name);
+            if regular.len() >= max_entries {
+                break;
             }
         }
     }
@@ -434,3 +433,20 @@ fn walk_dir_fd(
 #[cfg(test)]
 #[path = "admission_fs_unix_tests.rs"]
 mod unix_error_path_tests;
+
+#[cfg(test)]
+mod git_stat_errno_tests {
+    use super::*;
+
+    #[test]
+    fn classify_git_stat_errno_distinguishes_enoent_from_other_errors() {
+        assert!(matches!(
+            classify_git_stat_errno(Some(libc::ENOENT)),
+            PlatformGitEntry::Absent
+        ));
+        assert!(matches!(
+            classify_git_stat_errno(Some(libc::EACCES)),
+            PlatformGitEntry::Unsafe
+        ));
+    }
+}

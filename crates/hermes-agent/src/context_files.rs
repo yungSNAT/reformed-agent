@@ -506,4 +506,73 @@ mod parity_anchor_tests {
         assert!(result.is_some());
         assert!(result.unwrap().contains("Agent instructions here"));
     }
+
+    #[test]
+    fn gitdir_and_worktree_edge_cases_cover_validation_branches() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bad_git = tmp.path().join("bad_git");
+        std::fs::create_dir_all(bad_git.join(".git/objects")).unwrap();
+        std::fs::write(bad_git.join(".git/HEAD"), "not a valid head\n").unwrap();
+        let chain = AnchoredDir::open_verified_chain(&bad_git).unwrap();
+        let last = chain.len() - 1;
+        assert!(!verify_gitdir_handle(
+            &chain[last].open_gitdir_subdir(".git").unwrap(),
+            true
+        ));
+
+        // Multiline, empty, control-char and root-relative gitdir pointers return None.
+        assert!(resolve_worktree_gitdir(&chain, last, b"gitdir: .git\nextra").is_none());
+        assert!(resolve_worktree_gitdir(&chain, last, b"gitdir:   ").is_none());
+        assert!(resolve_worktree_gitdir(&chain, last, b"gitdir: foo\x07bar").is_none());
+        assert!(resolve_worktree_gitdir(&chain, last, b"gitdir: \\foo").is_none());
+
+        // Relative gitdir containing ./ and sub/../real resolves down_segs pop + CurDir.
+        let wt = tmp.path().join("wt_rel");
+        std::fs::create_dir_all(wt.join("sub")).unwrap();
+        std::fs::create_dir_all(wt.join("real")).unwrap();
+        std::fs::write(wt.join("real/HEAD"), "ref: refs/heads/main\n").unwrap();
+        let wt_chain = AnchoredDir::open_verified_chain(&wt).unwrap();
+        let wt_last = wt_chain.len() - 1;
+        let resolved = resolve_worktree_gitdir(&wt_chain, wt_last, b"gitdir: ./sub/../real");
+        assert!(resolved.is_some());
+    }
+
+    #[test]
+    fn aggregate_context_truncation_and_cursor_rules_budget_paths() {
+        let notice_chars = AGGREGATE_TRUNCATION_NOTICE.chars().count();
+        let max_body = MAX_AGGREGATE_WORKSPACE_CONTEXT_CHARS - notice_chars;
+
+        // 1. Existing buffer > max_body_with_notice triggers buf.truncate + second push returns false.
+        let mut agg = AggregateContext::new();
+        assert!(agg.push(&"a".repeat(MAX_AGGREGATE_WORKSPACE_CONTEXT_CHARS - 5)));
+        assert!(!agg.push("overflow piece"));
+        assert!(!agg.push("ignored after truncation"));
+        let out = agg.finish().unwrap();
+        assert!(out.ends_with(AGGREGATE_TRUNCATION_NOTICE));
+
+        // 2. Exact boundary self.chars + sep_chars == max_body_with_notice skips both trim and prefix append.
+        let mut exact = AggregateContext::new();
+        assert!(exact.push(&"b".repeat(max_body - 2)));
+        assert!(!exact.push(&"c".repeat(notice_chars + 10)));
+        assert!(exact
+            .finish()
+            .unwrap()
+            .ends_with(AGGREGATE_TRUNCATION_NOTICE));
+
+        // 3. .cursor without rules/ dir covers open_subdir("rules") else branch.
+        let tmp_no_rules = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp_no_rules.path().join(".cursor")).unwrap();
+        assert!(load_workspace_context(tmp_no_rules.path()).is_none());
+
+        // 4. Multiple large .cursor/rules/*.mdc files hit the aggregate budget break.
+        let tmp_rules = tempfile::tempdir().unwrap();
+        let rules_dir = tmp_rules.path().join(".cursor/rules");
+        std::fs::create_dir_all(&rules_dir).unwrap();
+        let chunk = "x".repeat(MAX_CONTEXT_FILE_CHARS - 10);
+        for i in 0..4 {
+            std::fs::write(rules_dir.join(format!("r{i}.mdc")), &chunk).unwrap();
+        }
+        let ctx = load_workspace_context(tmp_rules.path()).unwrap();
+        assert!(ctx.ends_with(AGGREGATE_TRUNCATION_NOTICE));
+    }
 }

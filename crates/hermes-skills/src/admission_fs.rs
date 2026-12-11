@@ -286,3 +286,14 @@ pub fn list_anchored_dir_entries(
     }
     platform::list_anchored_dir_entries(root, dir_segments, max_entries)
 }
+
+#[cfg(test)]
+mod anchored_dir_relative_tests {
+    use super::*;
+
+    #[test]
+    fn open_verified_chain_resolves_relative_current_dir() {
+        let chain = AnchoredDir::open_verified_chain(Path::new(".")).expect("relative path");
+        assert!(!chain.is_empty());
+    }
+}
