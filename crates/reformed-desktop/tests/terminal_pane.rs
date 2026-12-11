@@ -29,15 +29,16 @@ fn append_output_bounds_retained_text_to_max_bytes() {
     let chunk = "a".repeat(TERMINAL_PANE_MAX_OUTPUT_BYTES + 128);
     state.append_output(&chunk);
     assert!(state.truncated);
-    assert_eq!(state.output.len(), TERMINAL_PANE_MAX_OUTPUT_BYTES);
+    assert_eq!(state.output().len(), TERMINAL_PANE_MAX_OUTPUT_BYTES);
+    state.clear_output();
+    assert!(!state.truncated);
+    assert!(state.output().is_empty());
 }
 
 #[test]
 fn terminal_pane_renders_unsupported_and_truncated_states() {
-    let mut unsupported = TerminalPaneState {
-        unsupported_reason: Some("Windows PTY not supported yet".into()),
-        ..Default::default()
-    };
+    let mut unsupported = TerminalPaneState::default();
+    unsupported.unsupported_reason = Some("Windows PTY not supported yet".into());
     let mut harness = Harness::builder().allow_missing_glyphs().build_ui_state(
         |ui, state: &mut TerminalPaneState| {
             let act = show_terminal_pane(ui, state);
@@ -49,7 +50,7 @@ fn terminal_pane_renders_unsupported_and_truncated_states() {
 
     unsupported.unsupported_reason = None;
     unsupported.truncated = true;
-    unsupported.output = "hello\x1b]52;c;SECRET\x07 world".into();
+    unsupported.append_output("hello\x1b]52;c;SECRET\x07 world");
     unsupported.input_line = "pwd".into();
     let mut harness = Harness::builder().allow_missing_glyphs().build_ui_state(
         |ui, state: &mut TerminalPaneState| {

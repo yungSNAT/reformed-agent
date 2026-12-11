@@ -231,24 +231,30 @@ fn manager_unix_lifecycle_reattach_isolation_and_close() {
         Err(PtyError::OwnerMismatch)
     ));
 
-    // Write, resize, read_since (poll for actual HELLO_PTY output), detach, reattach, close
+    // Write, resize, read_since (poll for actual printf output, not input echo), detach, reattach, close
     mgr.resize(&second.pty_id, &owner, 11, 2, 90, 25).unwrap();
-    mgr.write(&second.pty_id, &owner, 11, 2, b"echo HELLO_PTY\n")
-        .unwrap();
+    mgr.write(
+        &second.pty_id,
+        &owner,
+        11,
+        2,
+        b"printf '%s%s\\n' PTY_ OK_MARKER\n",
+    )
+    .unwrap();
     let mut collected = String::new();
     let mut seq = 0u64;
     for _ in 0..40 {
         let chunk = mgr.read_since(&second.pty_id, &owner, 11, 2, seq).unwrap();
         seq = chunk.next_seq;
         collected.push_str(&String::from_utf8_lossy(&chunk.bytes));
-        if collected.contains("HELLO_PTY") {
+        if collected.contains("PTY_OK_MARKER") {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     assert!(
-        collected.contains("HELLO_PTY"),
-        "expected HELLO_PTY in PTY output, got: {collected:?}"
+        collected.contains("PTY_OK_MARKER"),
+        "expected PTY_OK_MARKER in PTY output, got: {collected:?}"
     );
 
     // Detach revokes access for the detached controller until reattach
@@ -363,137 +369,4 @@ async fn pty_rpc_rejects_webapp_and_invalid_params() {
         .unwrap_err();
         assert_eq!(err.0, 4004, "{method} should return NOT_FOUND");
     }
-}
-
-struct MockBackend {
-    fail_resize: std::sync::atomic::AtomicBool,
-    block_write: Option<Arc<std::sync::Barrier>>,
-    terminated: std::sync::atomic::AtomicBool,
-}
-
-impl super::pty_manager::PtyBackendHandle for MockBackend {
-    fn write_all(&self, _data: &[u8]) -> Result<(), PtyError> {
-        if let Some(barrier) = &self.block_write {
-            barrier.wait();
-            barrier.wait();
-        }
-        Ok(())
-    }
-
-    fn resize(&self, _cols: u16, _rows: u16) -> Result<(), PtyError> {
-        if self.fail_resize.load(std::sync::atomic::Ordering::Acquire) {
-            return Err(PtyError::Io("injected resize failure".into()));
-        }
-        Ok(())
-    }
-
-    fn terminate(&self) {
-        self.terminated
-            .store(true, std::sync::atomic::Ordering::Release);
-    }
-}
-
-#[test]
-fn detach_revokes_access_and_failed_reattach_preserves_prior_owner() {
-    use std::sync::atomic::AtomicBool;
-    let mgr = PtyManager::default();
-    let owner = test_owner("s-mock");
-    let backend = Arc::new(MockBackend {
-        fail_resize: AtomicBool::new(true),
-        block_write: None,
-        terminated: AtomicBool::new(false),
-    });
-    mgr.insert_for_test(
-        "pty_mock".into(),
-        owner.clone(),
-        10,
-        80,
-        24,
-        backend.clone(),
-    );
-
-    // S5: failed resize during reattach must not bump generation or steal ownership
-    let tmp = tempfile::tempdir().unwrap();
-    assert!(matches!(
-        mgr.open_or_attach(owner.clone(), tmp.path(), 100, 30, 11),
-        Err(PtyError::Io(_))
-    ));
-    mgr.write("pty_mock", &owner, 10, 1, b"still-valid")
-        .unwrap();
-
-    // S1: detach revokes write/read/resize/close until reattach
-    mgr.detach("pty_mock", &owner, 10, 1).unwrap();
-    assert!(matches!(
-        mgr.write("pty_mock", &owner, 10, 1, b"nope"),
-        Err(PtyError::StaleAttachment { .. })
-    ));
-    assert!(matches!(
-        mgr.read_since("pty_mock", &owner, 10, 1, 0),
-        Err(PtyError::StaleAttachment { .. })
-    ));
-    assert!(matches!(
-        mgr.resize("pty_mock", &owner, 10, 1, 80, 24),
-        Err(PtyError::StaleAttachment { .. })
-    ));
-    assert!(matches!(
-        mgr.close("pty_mock", &owner, 10, 1),
-        Err(PtyError::StaleAttachment { .. })
-    ));
-
-    // Reattach succeeds once resize succeeds, then detach_conn revokes access
-    backend
-        .fail_resize
-        .store(false, std::sync::atomic::Ordering::Release);
-    let h = mgr
-        .open_or_attach(owner.clone(), tmp.path(), 100, 30, 12)
-        .unwrap();
-    assert_eq!(h.attachment_generation, 2);
-    mgr.detach_conn(12);
-    assert!(matches!(
-        mgr.write("pty_mock", &owner, 12, 2, b"disconnected"),
-        Err(PtyError::StaleAttachment { .. })
-    ));
-}
-
-#[test]
-fn blocking_write_does_not_block_closing_unrelated_pty() {
-    use std::sync::atomic::AtomicBool;
-    let mgr = Arc::new(PtyManager::default());
-    let barrier = Arc::new(std::sync::Barrier::new(2));
-    let owner_a = test_owner("s-a");
-    let owner_b = test_owner("s-b");
-    let backend_a = Arc::new(MockBackend {
-        fail_resize: AtomicBool::new(false),
-        block_write: Some(Arc::clone(&barrier)),
-        terminated: AtomicBool::new(false),
-    });
-    let backend_b = Arc::new(MockBackend {
-        fail_resize: AtomicBool::new(false),
-        block_write: None,
-        terminated: AtomicBool::new(false),
-    });
-    mgr.insert_for_test("pty_a".into(), owner_a.clone(), 1, 80, 24, backend_a);
-    mgr.insert_for_test(
-        "pty_b".into(),
-        owner_b.clone(),
-        2,
-        80,
-        24,
-        backend_b.clone(),
-    );
-
-    let mgr_w = Arc::clone(&mgr);
-    let handle = std::thread::spawn(move || {
-        mgr_w.write("pty_a", &owner_a, 1, 1, b"blocked").unwrap();
-    });
-    // Wait until writer thread is inside backend_a.write_all()
-    barrier.wait();
-    // S2: closing unrelated pty_b must succeed immediately whilst pty_a write is blocked
-    mgr.close("pty_b", &owner_b, 2, 1).unwrap();
-    assert!(backend_b
-        .terminated
-        .load(std::sync::atomic::Ordering::Acquire));
-    // Release blocked writer
-    barrier.wait();
-    handle.join().unwrap();
 }

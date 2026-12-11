@@ -53,13 +53,19 @@ pub fn strip_osc52_sequences(input: &str) -> Cow<'_, str> {
 pub struct TerminalPaneState {
     pub pty_id: Option<String>,
     pub attachment_generation: u64,
-    pub output: String,
+    output: String,
     pub truncated: bool,
     pub input_line: String,
     pub unsupported_reason: Option<String>,
 }
 
 impl TerminalPaneState {
+    /// Returns the currently retained terminal output.
+    #[must_use]
+    pub fn output(&self) -> &str {
+        &self.output
+    }
+
     /// Appends `chunk` to `output` whilst bounding retained text to
     /// [`TERMINAL_PANE_MAX_OUTPUT_BYTES`] on a valid UTF-8 boundary.
     pub fn append_output(&mut self, chunk: &str) {
@@ -72,6 +78,12 @@ impl TerminalPaneState {
             self.output.drain(..cut);
             self.truncated = true;
         }
+    }
+
+    /// Clears all retained terminal output and resets the truncation flag.
+    pub fn clear_output(&mut self) {
+        self.output.clear();
+        self.truncated = false;
     }
 }
 

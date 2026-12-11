@@ -55,6 +55,8 @@ mod model;
 mod oneshot;
 pub(crate) mod profiles;
 mod pty_buffer;
+#[cfg(test)]
+mod pty_concurrency_tests;
 mod pty_manager;
 mod pty_rpc;
 #[cfg(test)]

@@ -101,7 +101,7 @@ impl PtyRingBuffer {
         }
     }
 
-    #[cfg_attr(not(unix), allow(dead_code))]
+    #[cfg(test)]
     #[must_use]
     pub fn next_seq(&self) -> u64 {
         self.next_seq
@@ -116,6 +116,7 @@ impl PtyRingBuffer {
 /// Typed fail-closed errors for gateway-owned PTY lifecycle operations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PtyError {
+    #[cfg_attr(unix, allow(dead_code))]
     Unsupported(String),
     NotFound(String),
     OwnerMismatch,
