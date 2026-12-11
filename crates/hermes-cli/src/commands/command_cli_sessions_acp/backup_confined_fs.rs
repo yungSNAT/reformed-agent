@@ -71,8 +71,28 @@ pub(super) fn publish_verified_stage_entry(
     parent_fd: &std::os::fd::OwnedFd,
     leaf: &std::ffi::OsStr,
     expected: &RestoredFileId,
+    replace_existing: bool,
 ) -> Result<(), ConfinedFsError> {
-    imp::publish_verified_stage_entry(stage_fd, entry_name, parent_fd, leaf, expected)
+    imp::publish_verified_stage_entry(
+        stage_fd,
+        entry_name,
+        parent_fd,
+        leaf,
+        expected,
+        replace_existing,
+    )
+}
+
+#[cfg(all(test, unix))]
+pub(super) fn publish_in_opened_stage_dir(
+    stage_fd: &std::os::fd::OwnedFd,
+    entry_name: &std::ffi::OsStr,
+    parent_fd: &std::os::fd::OwnedFd,
+    leaf: &std::ffi::OsStr,
+    reader: &mut dyn Read,
+    meta: RestoredFileMeta,
+) -> Result<RestoredFileId, ConfinedFsError> {
+    imp::publish_in_opened_stage_dir(stage_fd, entry_name, parent_fd, leaf, reader, meta)
 }
 
 #[cfg(all(test, target_os = "linux"))]

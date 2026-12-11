@@ -105,6 +105,7 @@ fn assert_rejected_publish_preserves_existing_destination(dir: &Path) {
         &parent_fd,
         OsStr::new("target.txt"),
         &expected_id,
+        true,
     );
     drop(pinned_file);
     assert!(matches!(mismatch, Err(ConfinedFsError::Extract(_))));
@@ -213,7 +214,6 @@ fn s17_linux_handles_procfs_fallback_eexist_and_non_fallback_errors() {
     for (rel, body, link_err) in [
         ("no-proc.txt", &b"proc-create-fallback"[..], Some(Errno::NOENT)),
         ("no-proc.txt", &b"proc-replace-fallback"[..], Some(Errno::NOENT)),
-        ("eexist-race.txt", &b"eexist-ok"[..], Some(Errno::EXIST)),
     ] {
         write_confined_file_with_tmpfile_hooks(
             &dir,
@@ -227,9 +227,10 @@ fn s17_linux_handles_procfs_fallback_eexist_and_non_fallback_errors() {
         assert_eq!(std::fs::read(dir.join(rel)).unwrap(), body);
     }
     for (rel, open_err, link_err) in [
+        ("eexist-race.txt", None, Some(Errno::EXIST)),
         ("err1.txt", Some(Errno::NOSPC), None),
         ("err2.txt", None, Some(Errno::IO)),
-        ("eexist-race.txt", None, Some(Errno::IO)),
+        ("no-proc.txt", None, Some(Errno::IO)),
     ] {
         let err = write_confined_file_with_tmpfile_hooks(
             &dir,
@@ -242,6 +243,7 @@ fn s17_linux_handles_procfs_fallback_eexist_and_non_fallback_errors() {
         .unwrap_err();
         assert!(matches!(err, ConfinedFsError::Extract(_)));
     }
+    assert!(!dir.join("eexist-race.txt").exists());
     assert_no_stage_residue(&dir);
 }
 

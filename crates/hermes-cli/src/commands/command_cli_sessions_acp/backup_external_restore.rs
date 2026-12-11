@@ -504,3 +504,6 @@ mod hardening_tests;
 #[cfg(test)]
 #[path = "backup_external_restore_staging_tests.rs"]
 mod staging_tests;
+#[cfg(all(test, unix))]
+#[path = "backup_external_restore_unix_staging_tests.rs"]
+mod unix_staging_tests;
