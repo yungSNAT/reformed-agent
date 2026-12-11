@@ -267,15 +267,7 @@ impl AgentLoop {
 
     /// The `tokens.json` entry that holds `provider`'s OAuth credential.
     fn oauth_store_provider_key(provider: &str) -> Option<&'static str> {
-        Some(match provider {
-            "openai" => "openai",
-            "openai-codex" | "codex" => "openai-codex",
-            "nous" => "nous",
-            "qwen-oauth" => "qwen-oauth",
-            "anthropic" | "claude" | "claude-code" => "anthropic",
-            "google-gemini-cli" | "gemini-cli" | "gemini-oauth" => "google-gemini-cli",
-            _ => return None,
-        })
+        crate::provider_profiles::oauth_store_provider_key(provider)
     }
 
     fn resolve_oauth_store_api_key(&self, provider: &str) -> Option<String> {

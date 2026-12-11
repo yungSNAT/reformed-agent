@@ -260,17 +260,49 @@ pub fn profile_base_url(profile: &str) -> Option<&'static str> {
     }
 }
 
+fn oauth_store_provider_key_normalized(normalized: &str) -> Option<&'static str> {
+    if !matches!(
+        normalized,
+        "openai"
+            | "openai-codex"
+            | "codex"
+            | "nous"
+            | "qwen-oauth"
+            | "qwen-cli"
+            | "qwen-portal"
+            | "anthropic"
+            | "claude"
+            | "claude-code"
+            | "google-gemini-cli"
+            | "gemini-cli"
+            | "gemini-oauth"
+    ) {
+        return None;
+    }
+    let canonical = hermes_core::providers::canonical_provider_id(normalized);
+    hermes_core::providers::OAUTH_CAPABLE_PROVIDERS
+        .iter()
+        .copied()
+        .find(|key| *key == canonical.as_str())
+}
+
+/// Canonical `tokens.json` OAuth store key for `provider`, shared by runtime
+/// provider normalization and OAuth store lookup/refresh.
+pub fn oauth_store_provider_key(provider: &str) -> Option<&'static str> {
+    let normalized = provider.trim().to_ascii_lowercase();
+    oauth_store_provider_key_normalized(&normalized)
+}
+
 /// Canonical runtime name for a provider alias, shared by the primary provider
 /// builder and the agent loop's runtime routes.
 pub fn normalize_runtime_provider_name(provider: &str) -> String {
     let normalized = provider.trim().to_ascii_lowercase();
+    if let Some(canonical) = oauth_store_provider_key_normalized(&normalized) {
+        return canonical.to_string();
+    }
     match normalized.as_str() {
-        "codex" => "openai-codex".to_string(),
-        "claude" | "claude-code" => "anthropic".to_string(),
         "mixture" | "mixture-of-agents" | "mixture_of_agents" => "moa".to_string(),
         "nous_api" | "nousapi" | "nous-portal-api" => "nous-api".to_string(),
-        "qwen-cli" | "qwen-portal" => "qwen-oauth".to_string(),
-        "gemini-cli" | "gemini-oauth" => "google-gemini-cli".to_string(),
         "google" | "google-gemini" | "google-ai-studio" => "gemini".to_string(),
         "google-vertex" | "vertex-ai" | "gcp-vertex" | "vertexai" => {
             crate::vertex::VERTEX_PROVIDER_ID.to_string()
@@ -1135,6 +1167,10 @@ fn remove_key(body: &mut Value, key: &str) {
         obj.remove(key);
     }
 }
+
+#[cfg(test)]
+#[path = "provider_profiles_alias_tests.rs"]
+mod alias_tests;
 
 #[cfg(test)]
 mod tests {

@@ -968,6 +968,52 @@
     }
 
     #[test]
+    fn test_oauth_store_lookup_resolves_qwen_and_gemini_aliases_and_rejects_non_oauth() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let auth_dir = home.path().join("auth");
+        std::fs::create_dir_all(&auth_dir).expect("create auth dir");
+        let entry = |provider, token| {
+            serde_json::json!({
+                "provider": provider,
+                "access_token": token,
+                "token_type": "bearer",
+                "expires_at": "2099-01-01T00:00:00Z"
+            })
+        };
+        let store = serde_json::json!({
+            "qwen-oauth": entry("qwen-oauth", "stored-qwen-oauth-token"),
+            "google-gemini-cli": entry("google-gemini-cli", "stored-gemini-cli-token"),
+        });
+        std::fs::write(auth_dir.join("tokens.json"), store.to_string()).expect("write token store");
+        let agent = AgentLoop::new(
+            AgentConfig {
+                hermes_home: Some(home.path().to_string_lossy().to_string()),
+                ..AgentConfig::default()
+            },
+            Arc::new(ToolRegistry::new()),
+            Arc::new(ReliabilityRoutePrimary),
+        );
+        for (provider, expected) in [
+            ("qwen-oauth", Some("stored-qwen-oauth-token")),
+            ("qwen-cli", Some("stored-qwen-oauth-token")),
+            (" Qwen-Portal ", Some("stored-qwen-oauth-token")),
+            ("google-gemini-cli", Some("stored-gemini-cli-token")),
+            (" Gemini-CLI ", Some("stored-gemini-cli-token")),
+            ("\tGEMINI-OAUTH\n", Some("stored-gemini-cli-token")),
+            ("qwen", None),
+            ("gemini", None),
+            ("nous-api", None),
+            ("unknown", None),
+        ] {
+            assert_eq!(
+                agent.resolve_oauth_store_api_key(provider).as_deref(),
+                expected,
+                "{provider}"
+            );
+        }
+    }
+
+    #[test]
     fn test_runtime_provider_vertex_aliases_build_without_static_key() {
         let agent = AgentLoop::new(
             AgentConfig::default(),
