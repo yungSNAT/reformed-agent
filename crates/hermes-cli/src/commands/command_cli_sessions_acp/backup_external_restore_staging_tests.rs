@@ -63,68 +63,51 @@ impl std::io::Read for FailingStageReader {
 }
 
 #[cfg(unix)]
-fn spawn_stage_tamper_worker(
-    dir: PathBuf,
-    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
-) -> std::thread::JoinHandle<()> {
-    use std::sync::atomic::Ordering;
-    std::thread::spawn(move || {
-        let mut sweeps = 0usize;
-        while sweeps == 0 || !stop.load(Ordering::Relaxed) {
-            sweeps += 1;
-            for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-                if entry
-                    .file_name()
-                    .to_string_lossy()
-                    .starts_with(".hermes-stage-")
-                {
-                    for sub in [entry.path(), entry.path().join("s")] {
-                        for inner in std::fs::read_dir(&sub).into_iter().flatten().flatten() {
-                            let p = inner.path();
-                            if std::fs::remove_file(&p).is_ok() {
-                                let _ = std::fs::write(&p, b"rogue");
-                            }
-                        }
-                    }
-                }
-            }
-            std::thread::yield_now();
-        }
-    })
+fn open_readonly_dir(path: &Path) -> std::os::fd::OwnedFd {
+    use rustix::fs::{Mode, OFlags, CWD};
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    rustix::fs::openat(CWD, path, flags, Mode::empty()).unwrap()
 }
 
 #[cfg(unix)]
 fn assert_rejected_publish_preserves_existing_destination(dir: &Path) {
-    use rustix::fs::{Mode, OFlags, CWD};
     use std::ffi::OsStr;
     use std::os::unix::fs::MetadataExt;
 
     let target = dir.join("target.txt");
-    let rogue = dir.join("rogue.tmp");
     std::fs::write(&target, b"preserved-existing").unwrap();
-    std::fs::write(&rogue, b"rogue").unwrap();
     let before = std::fs::metadata(&target).unwrap();
-    let dir_fd = rustix::fs::openat(
-        CWD,
-        dir,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .unwrap();
-    let mismatch = super::confined_fs::publish_verified_stage_entry(
-        &dir_fd,
-        OsStr::new("rogue.tmp"),
-        &dir_fd,
-        OsStr::new("target.txt"),
-        &RestoredFileId {
-            volume: before.dev(),
-            file_id: u128::from(before.ino()),
-        },
-    );
-    assert!(matches!(mismatch, Err(ConfinedFsError::Extract(_))));
-    assert_eq!(std::fs::read_to_string(&target).unwrap(), "preserved-existing");
-    assert_eq!(std::fs::metadata(&target).unwrap().ino(), before.ino());
 
+    // Simulate interference through a retained handle to the staging directory:
+    // pin the staged fd, swap the entry through a second retained dir handle,
+    // and assert publication rejects before `renameat` with `target.txt` intact.
+    let stage_dir = dir.join("retained-stage");
+    std::fs::create_dir_all(&stage_dir).unwrap();
+    let (parent_fd, stage_fd, tamper_fd) = (
+        open_readonly_dir(dir),
+        open_readonly_dir(&stage_dir),
+        open_readonly_dir(&stage_dir),
+    );
+    let staged_path = stage_dir.join("p-staged");
+    std::fs::write(&staged_path, b"expected-payload").unwrap();
+    let pinned_file = std::fs::File::open(&staged_path).unwrap();
+    let staged_meta = pinned_file.metadata().unwrap();
+    let expected_id = RestoredFileId {
+        volume: staged_meta.dev(),
+        file_id: u128::from(staged_meta.ino()),
+    };
+    rustix::fs::unlinkat(&tamper_fd, "p-staged", rustix::fs::AtFlags::empty()).unwrap();
+    std::fs::write(&staged_path, b"rogue").unwrap();
+
+    let mismatch = super::confined_fs::publish_verified_stage_entry(
+        &stage_fd,
+        OsStr::new("p-staged"),
+        &parent_fd,
+        OsStr::new("target.txt"),
+        &expected_id,
+    );
+    drop(pinned_file);
+    assert!(matches!(mismatch, Err(ConfinedFsError::Extract(_))));
     let read_err = write_confined_file(
         dir,
         Path::new("target.txt"),
@@ -134,7 +117,7 @@ fn assert_rejected_publish_preserves_existing_destination(dir: &Path) {
     assert!(matches!(read_err, Err(ConfinedFsError::Extract(_))));
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "preserved-existing");
     assert_eq!(std::fs::metadata(&target).unwrap().ino(), before.ino());
-    std::fs::remove_file(&rogue).unwrap();
+    std::fs::remove_dir_all(&stage_dir).unwrap();
 }
 
 #[cfg(unix)]
@@ -152,35 +135,114 @@ fn assert_published_file_matches(dir: &Path, rel: &str, body: &str) {
     let live_body = std::fs::read_to_string(&path).unwrap();
     assert_eq!(u128::from(live.ino()), outcome.current_id.file_id);
     assert_eq!(live_body, body);
-    assert_ne!(live_body, "rogue");
 }
 
 #[cfg(unix)]
 #[test]
-fn s11_unix_staged_publish_matches_current_id_under_concurrency_and_rejects_mismatch() {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Arc;
-
+fn s11_unix_staged_publish_rejects_retained_handle_tamper_and_publishes_cleanly() {
     let tmp = tempdir().unwrap();
     let dir = tmp.path().canonicalize().unwrap().join("stage-test");
-    let probe = dir.join(".hermes-stage-probe");
-    std::fs::create_dir_all(&probe).unwrap();
-    std::fs::write(probe.join("payload"), b"seed").unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
     assert_rejected_publish_preserves_existing_destination(&dir);
-
-    let stop = Arc::new(AtomicBool::new(false));
-    let attacker = spawn_stage_tamper_worker(dir.clone(), stop.clone());
     assert_published_file_matches(&dir, "new-target.txt", "brand-new");
-    for idx in 0..25u32 {
+    for idx in 0..10u32 {
         assert_published_file_matches(&dir, "target.txt", &format!("valid-{idx}"));
     }
-    stop.store(true, Ordering::Relaxed);
-    attacker.join().unwrap();
-    std::fs::remove_dir_all(&probe).unwrap();
     assert!(std::fs::read_dir(&dir)
         .unwrap()
         .flatten()
         .all(|e| !e.file_name().to_string_lossy().starts_with(".hermes-stage-")));
+}
+
+#[cfg(target_os = "linux")]
+fn assert_no_stage_residue(dir: &Path) {
+    assert!(std::fs::read_dir(dir)
+        .unwrap()
+        .flatten()
+        .all(|e| !e.file_name().to_string_lossy().starts_with(".hermes-stage-")));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn s17_linux_falls_back_without_tmpfile_for_create_and_replace() {
+    use super::confined_fs::write_confined_file_with_tmpfile_hooks;
+    use rustix::io::Errno;
+    use std::os::unix::fs::MetadataExt;
+
+    let tmp = tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap().join("no-tmpfile-test");
+    std::fs::create_dir_all(&dir).unwrap();
+    let created = write_confined_file_with_tmpfile_hooks(
+        &dir,
+        Path::new("no-tmpfile.txt"),
+        &mut &b"created-via-fallback"[..],
+        RestoredFileMeta::default(),
+        Some(Errno::OPNOTSUPP),
+        None,
+    )
+    .unwrap();
+    assert!(created.previous_id.is_none());
+    assert_eq!(std::fs::read_to_string(dir.join("no-tmpfile.txt")).unwrap(), "created-via-fallback");
+    let replaced = write_confined_file_with_tmpfile_hooks(
+        &dir,
+        Path::new("no-tmpfile.txt"),
+        &mut &b"replaced-via-fallback"[..],
+        RestoredFileMeta::default(),
+        Some(Errno::OPNOTSUPP),
+        None,
+    )
+    .unwrap();
+    assert_eq!(replaced.previous_id, Some(created.current_id));
+    assert_eq!(
+        u128::from(std::fs::metadata(dir.join("no-tmpfile.txt")).unwrap().ino()),
+        replaced.current_id.file_id
+    );
+    assert_eq!(std::fs::read_to_string(dir.join("no-tmpfile.txt")).unwrap(), "replaced-via-fallback");
+    assert_no_stage_residue(&dir);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn s17_linux_handles_procfs_fallback_eexist_and_non_fallback_errors() {
+    use super::confined_fs::write_confined_file_with_tmpfile_hooks;
+    use rustix::io::Errno;
+
+    let tmp = tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap().join("proc-fallback-test");
+    std::fs::create_dir_all(&dir).unwrap();
+    for (rel, body, link_err) in [
+        ("no-proc.txt", &b"proc-create-fallback"[..], Some(Errno::NOENT)),
+        ("no-proc.txt", &b"proc-replace-fallback"[..], Some(Errno::NOENT)),
+        ("eexist-race.txt", &b"eexist-ok"[..], Some(Errno::EXIST)),
+    ] {
+        write_confined_file_with_tmpfile_hooks(
+            &dir,
+            Path::new(rel),
+            &mut &body[..],
+            RestoredFileMeta::default(),
+            None,
+            link_err,
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(dir.join(rel)).unwrap(), body);
+    }
+    for (rel, open_err, link_err) in [
+        ("err1.txt", Some(Errno::NOSPC), None),
+        ("err2.txt", None, Some(Errno::IO)),
+        ("eexist-race.txt", None, Some(Errno::IO)),
+    ] {
+        let err = write_confined_file_with_tmpfile_hooks(
+            &dir,
+            Path::new(rel),
+            &mut &b"fail"[..],
+            RestoredFileMeta::default(),
+            open_err,
+            link_err,
+        )
+        .unwrap_err();
+        assert!(matches!(err, ConfinedFsError::Extract(_)));
+    }
+    assert_no_stage_residue(&dir);
 }
 
 #[cfg(unix)]

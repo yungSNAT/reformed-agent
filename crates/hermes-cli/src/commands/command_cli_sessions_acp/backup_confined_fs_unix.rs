@@ -2,6 +2,8 @@ use super::{checked_mtime, ConfinedFsError, RestoredFileId, RestoredFileMeta, Wr
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, RawMode, CWD};
 use rustix::io::Errno;
 use std::ffi::OsStr;
+#[cfg(target_os = "linux")]
+use std::io::Seek;
 use std::io::{self, Read};
 #[cfg(target_os = "linux")]
 use std::os::fd::AsRawFd;
@@ -118,39 +120,41 @@ fn target_unix_mode(meta: RestoredFileMeta) -> Mode {
     })
 }
 
-/// Private two-level staging directory whose outer gate is locked to `0o000`
-/// once the inner `0o700` descriptor is held open. Prevents untrusted namespace
-/// traversal (including same-UID unprivileged scans) during atomic `renameat`
-/// replacement; `Drop` restores `0o700` via the held outer fd and removes both.
-struct LockedStageDir<'a> {
+/// Owner-only (`0o700`) staging directory inside `parent_fd` holding one
+/// random-named entry for confined publication.
+///
+/// Threat model:
+/// - Component-wise `O_NOFOLLOW` traversal confines restores to declared roots
+///   and refuses symlinks/hardlink-target overwrites.
+/// - Mode `0o700` isolates staged payloads from other unprivileged UIDs; on
+///   Linux filesystems supporting `O_TMPFILE`, payloads stay unlinked during
+///   writes and new files publish directly via `linkat(/proc/self/fd/<fd>)`.
+/// - POSIX/Linux has no handle-pinned atomic `renamefd` syscall for replacing
+///   an existing file, and discretionary permissions cannot isolate a process
+///   from a hostile same-UID peer (which already has write/chmod authority over
+///   the user's destination directory). Pre-rename `(st_dev, st_ino)` identity
+///   verification is defense-in-depth, not a same-UID security boundary.
+struct PrivateStageDir<'a> {
     parent_fd: &'a OwnedFd,
-    outer_name: String,
-    outer_fd: Option<OwnedFd>,
+    dir_name: String,
     stage_fd: Option<OwnedFd>,
     entry_name: String,
 }
 
-impl<'a> LockedStageDir<'a> {
+impl<'a> PrivateStageDir<'a> {
     fn create(parent_fd: &'a OwnedFd) -> Result<Self, ConfinedFsError> {
-        let outer_name = format!(".hermes-stage-{}", uuid::Uuid::new_v4().simple());
+        let dir_name = format!(".hermes-stage-{}", uuid::Uuid::new_v4().simple());
         let entry_name = format!("p-{}", uuid::Uuid::new_v4().simple());
-        rustix::fs::mkdirat(parent_fd, &outer_name, Mode::RWXU).map_err(extract_errno)?;
+        rustix::fs::mkdirat(parent_fd, &dir_name, Mode::RWXU).map_err(extract_errno)?;
         let mut guard = Self {
             parent_fd,
-            outer_name,
-            outer_fd: None,
+            dir_name,
             stage_fd: None,
             entry_name,
         };
-        let rdonly_dir = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-        let outer_fd = rustix::fs::openat(parent_fd, &guard.outer_name, rdonly_dir, Mode::empty())
-            .map_err(extract_errno)?;
-        guard.outer_fd = Some(outer_fd);
-        let outer_ref = guard.outer_fd.as_ref().expect("outer dir opened");
-        rustix::fs::mkdirat(outer_ref, "s", Mode::RWXU).map_err(extract_errno)?;
-        let stage_fd = open_dir_nofollow(outer_ref, OsStr::new("s")).map_err(extract_errno)?;
+        let stage_fd =
+            open_dir_nofollow(parent_fd, OsStr::new(&guard.dir_name)).map_err(extract_errno)?;
         guard.stage_fd = Some(stage_fd);
-        rustix::fs::fchmod(outer_ref, Mode::empty()).map_err(extract_errno)?;
         Ok(guard)
     }
 
@@ -162,7 +166,6 @@ impl<'a> LockedStageDir<'a> {
         OsStr::new(&self.entry_name)
     }
 
-    #[cfg(not(target_os = "linux"))]
     fn create_payload(&self) -> Result<OwnedFd, ConfinedFsError> {
         let flags =
             OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
@@ -176,16 +179,12 @@ impl<'a> LockedStageDir<'a> {
     }
 }
 
-impl Drop for LockedStageDir<'_> {
+impl Drop for PrivateStageDir<'_> {
     fn drop(&mut self) {
         if let Some(ref stage_fd) = self.stage_fd {
             let _ = rustix::fs::unlinkat(stage_fd, &self.entry_name, AtFlags::empty());
         }
-        if let Some(ref outer_fd) = self.outer_fd {
-            let _ = rustix::fs::fchmod(outer_fd, Mode::RWXU);
-            let _ = rustix::fs::unlinkat(outer_fd, "s", AtFlags::REMOVEDIR);
-        }
-        let _ = rustix::fs::unlinkat(self.parent_fd, &self.outer_name, AtFlags::REMOVEDIR);
+        let _ = rustix::fs::unlinkat(self.parent_fd, &self.dir_name, AtFlags::REMOVEDIR);
     }
 }
 
@@ -208,6 +207,8 @@ fn verify_entry_identity(
     Ok(())
 }
 
+/// Verifies the staged entry still matches `expected` strictly BEFORE invoking
+/// `renameat`, so a detected mismatch never mutates the destination leaf.
 pub(super) fn publish_verified_stage_entry(
     stage_fd: &OwnedFd,
     entry_name: &OsStr,
@@ -240,53 +241,13 @@ fn populate_staged_file(
     Ok((file, id))
 }
 
-#[cfg(target_os = "linux")]
-fn link_tmpfile_into(
-    file: &std::fs::File,
-    dir_fd: &OwnedFd,
-    name: &OsStr,
-) -> Result<(), ConfinedFsError> {
-    let proc_fd = format!("/proc/self/fd/{}", file.as_raw_fd());
-    rustix::fs::linkat(CWD, proc_fd, dir_fd, name, AtFlags::SYMLINK_FOLLOW).map_err(extract_errno)
-}
-
-#[cfg(target_os = "linux")]
-fn stage_and_publish(
+fn stage_and_publish_in_private_dir(
     parent_fd: &OwnedFd,
     leaf: &OsStr,
-    previous_id: Option<&RestoredFileId>,
     reader: &mut dyn Read,
     meta: RestoredFileMeta,
 ) -> Result<RestoredFileId, ConfinedFsError> {
-    let tmp_flags = OFlags::TMPFILE | OFlags::WRONLY | OFlags::CLOEXEC;
-    let fd = rustix::fs::openat(parent_fd, ".", tmp_flags, Mode::RUSR | Mode::WUSR)
-        .map_err(extract_errno)?;
-    let (open_file, current_id) = populate_staged_file(fd, reader, meta)?;
-    if previous_id.is_none() {
-        link_tmpfile_into(&open_file, parent_fd, leaf)?;
-    } else {
-        let stage = LockedStageDir::create(parent_fd)?;
-        link_tmpfile_into(&open_file, stage.stage_fd(), stage.entry_name())?;
-        publish_verified_stage_entry(
-            stage.stage_fd(),
-            stage.entry_name(),
-            parent_fd,
-            leaf,
-            &current_id,
-        )?;
-    }
-    Ok(current_id)
-}
-
-#[cfg(not(target_os = "linux"))]
-fn stage_and_publish(
-    parent_fd: &OwnedFd,
-    leaf: &OsStr,
-    _previous_id: Option<&RestoredFileId>,
-    reader: &mut dyn Read,
-    meta: RestoredFileMeta,
-) -> Result<RestoredFileId, ConfinedFsError> {
-    let stage = LockedStageDir::create(parent_fd)?;
+    let stage = PrivateStageDir::create(parent_fd)?;
     let fd = stage.create_payload()?;
     let (_open_file, current_id) = populate_staged_file(fd, reader, meta)?;
     publish_verified_stage_entry(
@@ -299,6 +260,170 @@ fn stage_and_publish(
     Ok(current_id)
 }
 
+#[cfg(target_os = "linux")]
+fn is_tmpfile_fallback_errno(err: Errno) -> bool {
+    matches!(
+        err,
+        Errno::OPNOTSUPP | Errno::ISDIR | Errno::INVAL | Errno::NOENT | Errno::ACCESS | Errno::XDEV
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn default_open_tmpfile(parent_fd: &OwnedFd) -> Result<OwnedFd, Errno> {
+    let flags = OFlags::TMPFILE | OFlags::RDWR | OFlags::CLOEXEC;
+    rustix::fs::openat(parent_fd, ".", flags, Mode::RUSR | Mode::WUSR)
+}
+
+#[cfg(target_os = "linux")]
+fn link_tmpfile_into(file: &std::fs::File, dir_fd: &OwnedFd, name: &OsStr) -> Result<(), Errno> {
+    let proc_fd = format!("/proc/self/fd/{}", file.as_raw_fd());
+    rustix::fs::linkat(CWD, proc_fd, dir_fd, name, AtFlags::SYMLINK_FOLLOW)
+}
+
+#[cfg(target_os = "linux")]
+struct LinuxPublishTarget<'a> {
+    parent_fd: &'a OwnedFd,
+    leaf: &'a OsStr,
+    previous_id: Option<&'a RestoredFileId>,
+    meta: RestoredFileMeta,
+}
+
+#[cfg(target_os = "linux")]
+fn rewind_and_publish_in_private_dir(
+    open_file: &mut std::fs::File,
+    target: LinuxPublishTarget<'_>,
+) -> Result<RestoredFileId, ConfinedFsError> {
+    open_file
+        .seek(io::SeekFrom::Start(0))
+        .map_err(ConfinedFsError::Extract)?;
+    stage_and_publish_in_private_dir(target.parent_fd, target.leaf, open_file, target.meta)
+}
+
+#[cfg(target_os = "linux")]
+fn publish_populated_tmpfile_with(
+    mut open_file: std::fs::File,
+    current_id: RestoredFileId,
+    target: LinuxPublishTarget<'_>,
+    mut link_fn: impl FnMut(&std::fs::File, &OwnedFd, &OsStr) -> Result<(), Errno>,
+) -> Result<RestoredFileId, ConfinedFsError> {
+    if target.previous_id.is_none() {
+        match link_fn(&open_file, target.parent_fd, target.leaf) {
+            Ok(()) => return Ok(current_id),
+            Err(Errno::EXIST) => {}
+            Err(err) if is_tmpfile_fallback_errno(err) => {
+                return rewind_and_publish_in_private_dir(&mut open_file, target);
+            }
+            Err(err) => return Err(extract_errno(err)),
+        }
+    }
+    let stage = PrivateStageDir::create(target.parent_fd)?;
+    match link_fn(&open_file, stage.stage_fd(), stage.entry_name()) {
+        Ok(()) => {
+            publish_verified_stage_entry(
+                stage.stage_fd(),
+                stage.entry_name(),
+                target.parent_fd,
+                target.leaf,
+                &current_id,
+            )?;
+            Ok(current_id)
+        }
+        Err(err) if is_tmpfile_fallback_errno(err) => {
+            drop(stage);
+            rewind_and_publish_in_private_dir(&mut open_file, target)
+        }
+        Err(err) => Err(extract_errno(err)),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn stage_and_publish_linux_with(
+    target: LinuxPublishTarget<'_>,
+    reader: &mut dyn Read,
+    open_tmpfile: impl FnOnce(&OwnedFd) -> Result<OwnedFd, Errno>,
+    link_fn: impl FnMut(&std::fs::File, &OwnedFd, &OsStr) -> Result<(), Errno>,
+) -> Result<RestoredFileId, ConfinedFsError> {
+    match open_tmpfile(target.parent_fd) {
+        Ok(fd) => {
+            let (open_file, current_id) = populate_staged_file(fd, reader, target.meta)?;
+            publish_populated_tmpfile_with(open_file, current_id, target, link_fn)
+        }
+        Err(err) if is_tmpfile_fallback_errno(err) => {
+            stage_and_publish_in_private_dir(target.parent_fd, target.leaf, reader, target.meta)
+        }
+        Err(err) => Err(extract_errno(err)),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn write_confined_file_linux_with(
+    root: &Path,
+    rel: &Path,
+    reader: &mut dyn Read,
+    meta: RestoredFileMeta,
+    open_tmpfile: impl FnOnce(&OwnedFd) -> Result<OwnedFd, Errno>,
+    link_fn: impl FnMut(&std::fs::File, &OwnedFd, &OsStr) -> Result<(), Errno>,
+) -> Result<WrittenFileOutcome, ConfinedFsError> {
+    let parent_rel = rel.parent().unwrap_or(Path::new(""));
+    let leaf = rel
+        .file_name()
+        .ok_or_else(|| ConfinedFsError::Extract(io::Error::other("missing backup file name")))?;
+    let parent_fd = ensure_confined_dir(root, parent_rel)?;
+    let previous_id = inspect_existing_leaf(&parent_fd, leaf)?;
+    let target = LinuxPublishTarget {
+        parent_fd: &parent_fd,
+        leaf,
+        previous_id: previous_id.as_ref(),
+        meta,
+    };
+    let current_id = stage_and_publish_linux_with(target, reader, open_tmpfile, link_fn)?;
+    Ok(WrittenFileOutcome {
+        previous_id,
+        current_id,
+    })
+}
+
+#[cfg(all(test, target_os = "linux"))]
+pub(super) fn write_confined_file_with_tmpfile_hooks(
+    root: &Path,
+    rel: &Path,
+    reader: &mut dyn Read,
+    meta: RestoredFileMeta,
+    open_tmpfile_err: Option<Errno>,
+    mut link_err: Option<Errno>,
+) -> Result<WrittenFileOutcome, ConfinedFsError> {
+    write_confined_file_linux_with(
+        root,
+        rel,
+        reader,
+        meta,
+        |fd| open_tmpfile_err.map_or_else(|| default_open_tmpfile(fd), Err),
+        |file, dir, name| {
+            link_err
+                .take()
+                .map_or_else(|| link_tmpfile_into(file, dir, name), Err)
+        },
+    )
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn write_confined_file(
+    root: &Path,
+    rel: &Path,
+    reader: &mut dyn Read,
+    meta: RestoredFileMeta,
+) -> Result<WrittenFileOutcome, ConfinedFsError> {
+    write_confined_file_linux_with(
+        root,
+        rel,
+        reader,
+        meta,
+        default_open_tmpfile,
+        link_tmpfile_into,
+    )
+}
+
+#[cfg(not(target_os = "linux"))]
 pub(super) fn write_confined_file(
     root: &Path,
     rel: &Path,
@@ -311,7 +436,7 @@ pub(super) fn write_confined_file(
         .ok_or_else(|| ConfinedFsError::Extract(io::Error::other("missing backup file name")))?;
     let parent_fd = ensure_confined_dir(root, parent_rel)?;
     let previous_id = inspect_existing_leaf(&parent_fd, leaf)?;
-    let current_id = stage_and_publish(&parent_fd, leaf, previous_id.as_ref(), reader, meta)?;
+    let current_id = stage_and_publish_in_private_dir(&parent_fd, leaf, reader, meta)?;
     Ok(WrittenFileOutcome {
         previous_id,
         current_id,

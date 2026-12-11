@@ -75,6 +75,26 @@ pub(super) fn publish_verified_stage_entry(
     imp::publish_verified_stage_entry(stage_fd, entry_name, parent_fd, leaf, expected)
 }
 
+#[cfg(all(test, target_os = "linux"))]
+pub(super) fn write_confined_file_with_tmpfile_hooks(
+    root: &Path,
+    rel: &Path,
+    reader: &mut dyn Read,
+    meta: RestoredFileMeta,
+    open_tmpfile_err: Option<rustix::io::Errno>,
+    link_err: Option<rustix::io::Errno>,
+) -> Result<WrittenFileOutcome, ConfinedFsError> {
+    validate_confined_rel(rel)?;
+    imp::write_confined_file_with_tmpfile_hooks(
+        root,
+        rel,
+        reader,
+        meta,
+        open_tmpfile_err,
+        link_err,
+    )
+}
+
 pub(super) fn checked_mtime(secs: u64) -> Result<std::time::SystemTime, ConfinedFsError> {
     std::time::UNIX_EPOCH
         .checked_add(std::time::Duration::from_secs(secs))
