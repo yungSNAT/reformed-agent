@@ -483,6 +483,7 @@ fn scan_security_flags_risky_patterns() {
         format!("{}: eval(", run_py),
         format!("{}: exec(", run_py),
         format!("{}: base64 decode", run_py),
+        "bin.py: contains binary or non-UTF-8 bytes (scanned lossily)".to_string(),
     ];
     for e in &expected {
         assert!(warnings.contains(e), "missing {e:?} in {warnings:?}");
@@ -539,7 +540,13 @@ fn scan_plugin_security_handles_missing_root_and_extra_hosts_and_interactive_tog
     use std::process::{Command, Stdio};
 
     let dir = tempfile::tempdir().unwrap();
-    assert!(scan_plugin_security(&dir.path().join("missing-root")).is_empty());
+    let missing_warnings = scan_plugin_security(&dir.path().join("missing-root"));
+    assert!(
+        missing_warnings
+            .iter()
+            .any(|w| w.contains("root cannot be inspected")),
+        "{missing_warnings:?}"
+    );
 
     let (_, module) = module_path!().split_once("::").unwrap();
     let run_worker = |case: &str, stdin_text: &str| {
