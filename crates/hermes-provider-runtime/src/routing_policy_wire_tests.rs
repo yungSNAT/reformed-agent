@@ -345,7 +345,7 @@ async fn dispatch_omits_rejected_disable_and_ignores_unrelated_supported_lists()
 }
 
 #[tokio::test]
-async fn dispatch_recovers_assignment_syntax_effort_rejection_with_clamped_retry() {
+async fn dispatch_recovers_assignment_and_newline_effort_rejections_with_clamped_retry() {
     let route = authorize_single(openrouter_cand("google/gemini-4"), ZdrPolicy::Allow);
     let policy = retry_policy(
         ZdrPolicy::Allow,
@@ -353,30 +353,32 @@ async fn dispatch_recovers_assignment_syntax_effort_rejection_with_clamped_retry
         Some("medium"),
         &["low", "medium", "high"],
     );
-    let mut budget = ReasoningRejectionBudget::new();
-    let seen = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
-    let seen_ref = seen.clone();
-    let res: Result<String, AgentError> =
-        dispatch_with_authorized_retry(&route, &mut budget, policy, |effort, _| {
-            let list = seen_ref.clone();
-            let eff = effort.map(str::to_owned);
-            async move {
-                list.lock().unwrap().push(eff.clone());
-                if eff.as_deref() == Some("medium") {
-                    Err(AgentError::LlmApi(
-                        "reasoning_effort=medium is not supported; supported levels: low, high"
-                            .into(),
-                    ))
-                } else {
-                    Ok("recovered".into())
+    for rejection in [
+        "reasoning_effort=medium is not supported; supported levels: low, high",
+        "reasoning_effort\nis not supported; supported levels: low, high",
+    ] {
+        let mut budget = ReasoningRejectionBudget::new();
+        let seen = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
+        let seen_ref = seen.clone();
+        let res: Result<String, AgentError> =
+            dispatch_with_authorized_retry(&route, &mut budget, policy, |effort, _| {
+                let list = seen_ref.clone();
+                let eff = effort.map(str::to_owned);
+                async move {
+                    list.lock().unwrap().push(eff.clone());
+                    if eff.as_deref() == Some("medium") {
+                        Err(AgentError::LlmApi(rejection.into()))
+                    } else {
+                        Ok("recovered".into())
+                    }
                 }
-            }
-        })
-        .await;
-    assert_eq!(res.unwrap(), "recovered");
-    assert_eq!(
-        *seen.lock().unwrap(),
-        vec![Some("medium".into()), Some("low".into())]
-    );
-    assert_eq!(budget.sends(), 2);
+            })
+            .await;
+        assert_eq!(res.unwrap(), "recovered");
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![Some("medium".into()), Some("low".into())]
+        );
+        assert_eq!(budget.sends(), 2);
+    }
 }

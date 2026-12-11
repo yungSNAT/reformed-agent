@@ -273,10 +273,13 @@ const SUFFIX_REJECTIONS: &[&str] = &[
 ];
 
 fn strip_optional_value(s: &str) -> &str {
-    let trimmed = s.trim_start_matches([' ', '\t', ':', '=', '"', '\'', '`', '\\']);
+    let trimmed = s.trim_start_matches(|c: char| {
+        c.is_whitespace() || matches!(c, ':' | '=' | '"' | '\'' | '`' | '\\')
+    });
     let after_tok =
         trimmed.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-');
-    after_tok.trim_start_matches([' ', '\t', '"', '\'', '`', '\\'])
+    after_tok
+        .trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '\\'))
 }
 
 fn has_reasoning_rejection_evidence(lower: &str) -> bool {
@@ -297,7 +300,7 @@ fn has_reasoning_rejection_evidence(lower: &str) -> bool {
                 return true;
             }
             let after = lower[from..].trim_start_matches(['"', '\'', '`', '\\']);
-            let trimmed_after = after.trim_start_matches([' ', '\t', ':']);
+            let trimmed_after = after.trim_start_matches(|c: char| c.is_whitespace() || c == ':');
             let after_opt_val = strip_optional_value(after);
             if SUFFIX_REJECTIONS.iter().any(|s| {
                 starts_with_phrase(trimmed_after, s) || starts_with_phrase(after_opt_val, s)

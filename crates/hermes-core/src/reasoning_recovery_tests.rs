@@ -57,6 +57,14 @@ fn parses_vllm_quoted_supported_array_including_nested_escaped_quotes() {
         parse_rejection_supported_efforts(r#"{"supported":["a\\","low"]}"#),
         vec!["low"]
     );
+    assert_eq!(
+        parse_rejection_supported_efforts(r#"{"supported":["a]b","low"]}"#),
+        vec!["low"]
+    );
+    assert_eq!(
+        parse_rejection_supported_efforts(r#"{\"supported\":[\"a]b\",\"low\"]}"#),
+        vec!["low"]
+    );
 }
 
 #[test]
@@ -163,18 +171,22 @@ fn classifies_explicit_effort_and_disable_rejections() {
 }
 
 #[test]
-fn assignment_syntax_effort_rejection_classifies_and_clamps_to_low() {
-    let msg = "reasoning_effort=medium is not supported; supported levels: low, high";
-    assert_eq!(
-        classify_reasoning_rejection(Some("medium"), msg),
-        ReasoningRejectionKind::Effort
-    );
-    let mut budget = ReasoningRejectionBudget::new();
-    assert!(budget.try_begin_send());
-    assert_eq!(
-        budget.on_effort_rejected("medium", msg, &["low", "medium", "high"], true),
-        ReasoningRecoveryAction::RetryEffort("low")
-    );
+fn assignment_and_newline_effort_rejections_classify_and_clamp_to_low() {
+    for msg in [
+        "reasoning_effort=medium is not supported; supported levels: low, high",
+        "reasoning_effort\nis not supported; supported levels: low, high",
+    ] {
+        assert_eq!(
+            classify_reasoning_rejection(Some("medium"), msg),
+            ReasoningRejectionKind::Effort
+        );
+        let mut budget = ReasoningRejectionBudget::new();
+        assert!(budget.try_begin_send());
+        assert_eq!(
+            budget.on_effort_rejected("medium", msg, &["low", "medium", "high"], true),
+            ReasoningRecoveryAction::RetryEffort("low")
+        );
+    }
 }
 
 #[test]
