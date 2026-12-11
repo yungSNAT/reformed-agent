@@ -787,6 +787,32 @@ mod tests {
         assert!(out.status.success() && !acl.contains("(I)"), "{acl}");
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn owner_only_rejects_nul_and_duplicate_paths() {
+        use std::os::windows::ffi::OsStringExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let existing = dir.path().join("dup.txt");
+        drop(owner_only::create_new(&existing).unwrap());
+        assert_eq!(
+            owner_only::create_new(&existing).unwrap_err().kind(),
+            ErrorKind::AlreadyExists
+        );
+        assert_eq!(
+            owner_only::create_dir(dir.path()).unwrap_err().kind(),
+            ErrorKind::AlreadyExists
+        );
+        let nul = PathBuf::from(std::ffi::OsString::from_wide(&[
+            b'a' as u16,
+            0,
+            b'b' as u16,
+        ]));
+        assert_eq!(
+            owner_only::create_new(&nul).unwrap_err().kind(),
+            ErrorKind::InvalidInput
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_linked_images_folder_is_refused() {

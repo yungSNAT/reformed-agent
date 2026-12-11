@@ -74,4 +74,12 @@ async fn a_new_store_keeps_its_key_in_the_real_credential_store() {
             .map(|c| c.access_token),
         Some("real-store".to_string())
     );
+
+    // Moving a store back to a key file exercises OsKeyVault::delete and leaves no entry behind.
+    let path2 = dir.path().join("auth2").join("tokens.json");
+    let _store2 = FileTokenStore::new(&path2).await.unwrap();
+    std::env::set_var("HERMES_TOKEN_STORE_CREDENTIAL_STORE", "off");
+    let _moved = FileTokenStore::new(&path2).await.unwrap();
+    assert!(path2.with_extension("key").exists());
+    assert!(entry(&path2).get_password().is_err());
 }

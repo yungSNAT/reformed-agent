@@ -1006,6 +1006,15 @@ mod tests {
             ),
             Some(PathBuf::from("/home/alice"))
         );
+        #[cfg(not(unix))]
+        {
+            let user = current_username().expect("current username");
+            assert_eq!(lookup_home_for_username(&user), home_dir());
+            assert_eq!(
+                lookup_home_for_username("__hermes_nonexistent_user__"),
+                None
+            );
+        }
     }
 }
 

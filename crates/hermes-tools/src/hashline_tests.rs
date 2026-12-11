@@ -445,6 +445,21 @@ async fn hashline_tool_bridge_enforces_opt_in_and_applies_edits() {
                 .contains("symlink")
         );
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let link_path = tmp.path().join("link.txt");
+        std::os::windows::fs::symlink_file(&file_path, &link_path).unwrap();
+        let opened = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(0x0020_0000)
+            .open(&link_path)
+            .unwrap();
+        assert!(read_opened_regular_file_bounded(opened, "link.txt", 1024)
+            .unwrap_err()
+            .to_string()
+            .contains("reparse point"));
+    }
 
     struct DummyRemoteTerminal;
     #[async_trait::async_trait]
