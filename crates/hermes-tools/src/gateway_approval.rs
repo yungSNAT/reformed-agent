@@ -298,14 +298,39 @@ fn displays_verbatim(text: &str) -> bool {
     true
 }
 
+/// Inspect the live pending request id for `session_key` and `user_id` without
+/// consuming it, so `/approve` can bind to the exact request shown to the user
+/// before waiting on a session fence.
+pub fn pending_request_id(session_key: &str, user_id: &str) -> Result<u64, Resolution> {
+    check_pending(&mut state(), session_key, user_id, Instant::now())
+}
+
 /// `/approve` from `user_id`: the pending request becomes a one-shot grant.
 pub fn approve(session_key: &str, user_id: &str) -> Resolution {
     approve_at(session_key, user_id, Instant::now())
 }
 
-fn approve_at(session_key: &str, user_id: &str, now: Instant) -> Resolution {
+/// `/approve` bound to a specific previously observed pending request `expected_id`.
+/// Returns `Resolution::NothingPending` without mutating state if the request
+/// expired or was replaced by a different command.
+pub fn approve_request(session_key: &str, user_id: &str, expected_id: u64) -> Resolution {
     let mut state = state();
-    match take_pending(&mut state, session_key, user_id, now) {
+    if state
+        .pending
+        .get(session_key)
+        .is_none_or(|request| request.id != expected_id)
+    {
+        return Resolution::NothingPending;
+    }
+    approve_locked(&mut state, session_key, user_id, Instant::now())
+}
+
+fn approve_at(session_key: &str, user_id: &str, now: Instant) -> Resolution {
+    approve_locked(&mut state(), session_key, user_id, now)
+}
+
+fn approve_locked(state: &mut State, session_key: &str, user_id: &str, now: Instant) -> Resolution {
+    match take_pending(state, session_key, user_id, now) {
         Ok(request) => {
             state
                 .grants
@@ -323,12 +348,12 @@ pub fn deny(session_key: &str, user_id: &str) -> Resolution {
         .map_or_else(|resolution| resolution, |_| Resolution::Resolved)
 }
 
-fn take_pending(
+fn check_pending(
     state: &mut State,
     session_key: &str,
     user_id: &str,
     now: Instant,
-) -> Result<Request, Resolution> {
+) -> Result<u64, Resolution> {
     let request = state
         .pending
         .get(session_key)
@@ -340,6 +365,16 @@ fn take_pending(
     if request.user_id != user_id {
         return Err(Resolution::NotRequester);
     }
+    Ok(request.id)
+}
+
+fn take_pending(
+    state: &mut State,
+    session_key: &str,
+    user_id: &str,
+    now: Instant,
+) -> Result<Request, Resolution> {
+    let _ = check_pending(state, session_key, user_id, now)?;
     Ok(state
         .pending
         .remove(session_key)
@@ -688,5 +723,45 @@ mod tests {
             .unwrap_err();
         assert!(err.contains("the conversation has ended"), "{err}");
         clear("t:retire-notify");
+    }
+
+    #[tokio::test]
+    async fn approve_request_binds_strictly_to_observed_pending_id() {
+        let key = "t:bound-request-id";
+        clear(key);
+        assert_eq!(
+            pending_request_id(key, "alice"),
+            Err(Resolution::NothingPending)
+        );
+        let (alice, _) = binding(key, "alice");
+        assert!(authorise(&alice, "rm -rf /tmp/first", &rm("/tmp/first"))
+            .await
+            .is_err());
+        assert_eq!(
+            pending_request_id(key, "bob"),
+            Err(Resolution::NotRequester)
+        );
+        let first_id = pending_request_id(key, "alice").expect("first pending id");
+
+        assert_eq!(deny(key, "alice"), Resolution::Resolved);
+        assert!(authorise(&alice, "rm -rf /tmp/second", &rm("/tmp/second"))
+            .await
+            .is_err());
+        let second_id = pending_request_id(key, "alice").expect("second pending id");
+        assert_ne!(first_id, second_id);
+
+        assert_eq!(
+            approve_request(key, "alice", first_id),
+            Resolution::NothingPending
+        );
+        assert_eq!(pending_request_id(key, "alice"), Ok(second_id));
+        assert_eq!(
+            approve_request(key, "alice", second_id),
+            Resolution::Resolved
+        );
+        assert!(authorise(&alice, "rm -rf /tmp/second", &rm("/tmp/second"))
+            .await
+            .is_ok());
+        clear(key);
     }
 }

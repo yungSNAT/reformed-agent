@@ -11,6 +11,7 @@ impl Gateway {
             Arc::clone(&self.busy_sessions),
             reservation.session_key,
             reservation.token,
+            reservation.origin_generation,
         );
         ReservedReplay {
             incoming,
@@ -42,6 +43,14 @@ impl Gateway {
         };
         let busy = self.busy_sessions.read().await;
         !busy.is_reservation_valid(session_key, guard.token())
+    }
+
+    fn replay_origin_mismatched(admission: &SessionAdmission, drain: &DrainState) -> bool {
+        drain
+            .active_reservation
+            .as_ref()
+            .and_then(PendingHeadGuard::origin_generation)
+            .is_some_and(|origin| origin != &admission.generation)
     }
 
     /// Route an incoming message with platform-provided sender metadata.
@@ -149,17 +158,21 @@ impl Gateway {
     async fn step_turn_admission(
         &self,
         req: TurnClaimRequest<'_>,
-        permit: Option<SessionFencePermit>,
-        reserved_token: Option<u64>,
+        generation: &SessionGeneration,
+        permit_step: (Option<SessionFencePermit>, Option<u64>),
     ) -> TurnAdmission {
         let event =
             Self::incoming_to_busy_event_with_sender(req.incoming, req.turn_text, req.sender);
-        let mode = self.busy_input_mode();
+        let input = TurnInput {
+            event,
+            mode: self.busy_input_mode(),
+            origin_generation: Some(generation.clone()),
+        };
         let mut busy = self.busy_sessions.write().await;
-        match (permit, reserved_token) {
+        match permit_step {
             (Some(permit), Some(token)) => busy.enter_reserved_turn_with_permit(permit, token),
-            (Some(permit), None) => busy.enter_turn_with_permit(permit, event, mode),
-            (None, _) => busy.try_enter_turn(req.session_key, event, mode),
+            (Some(permit), None) => busy.enter_turn_with_permit(permit, input),
+            (None, _) => busy.try_enter_turn(req.session_key, input),
         }
     }
 
@@ -240,7 +253,11 @@ impl Gateway {
             .flatten();
         loop {
             let step = self
-                .step_turn_admission(req, waited_permit.take(), reserved_token.take())
+                .step_turn_admission(
+                    req,
+                    &admission.generation,
+                    (waited_permit.take(), reserved_token.take()),
+                )
                 .await;
             match self.resolve_acquired_turn(req, drain, step).await? {
                 Ok(claimed) => return Ok(claimed),
@@ -260,11 +277,12 @@ impl Gateway {
         drain: &mut DrainState,
         admission: &mut SessionAdmission,
     ) -> Result<ClaimedTurn, GatewayError> {
-        if req.approval_retry {
+        if let Some(expected_request_id) = req.approval_request_id {
             let approval_req = ApprovalTurnRequest {
                 incoming: req.incoming,
                 session_key: req.session_key,
                 generation: &admission.generation,
+                expected_request_id,
             };
             return Ok(
                 match self
@@ -319,7 +337,11 @@ impl Gateway {
         let resolution = self
             .session_manager
             .with_current_generation(req.session_key, Some(req.generation.clone()), || {
-                hermes_tools::gateway_approval::approve(req.session_key, &req.incoming.user_id)
+                hermes_tools::gateway_approval::approve_request(
+                    req.session_key,
+                    &req.incoming.user_id,
+                    req.expected_request_id,
+                )
             })
             .await;
         if let Some(reply) = Self::approval_rejection_reply(resolution) {

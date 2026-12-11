@@ -199,7 +199,14 @@ async fn reset_preserves_live_permit_and_coordinator_edge_paths() {
     let p1 = coord.try_claim_compress("s1").unwrap();
     coord.mark_active("s1", None);
     assert!(matches!(
-        coord.enter_turn_with_permit(p1, ev("a"), BusyInputMode::Queue),
+        coord.enter_turn_with_permit(
+            p1,
+            TurnInput {
+                event: ev("a"),
+                mode: BusyInputMode::Queue,
+                origin_generation: None,
+            },
+        ),
         TurnAdmission::Handled(_)
     ));
 
@@ -369,12 +376,22 @@ fn guards_dropped_outside_runtime_and_contended_pending_guard_release() {
     });
     let _read = busy.try_read().unwrap();
     drop(ActiveTurnGuard::new(Arc::clone(&busy), "s".into(), permit));
-    drop(PendingHeadGuard::new(Arc::clone(&busy), "s".into(), token));
+    drop(PendingHeadGuard::new(
+        Arc::clone(&busy),
+        "s".into(),
+        token,
+        None,
+    ));
     drop(_read);
 
     rt.block_on(async {
         let busy_read = busy.read().await;
-        drop(PendingHeadGuard::new(Arc::clone(&busy), "s".into(), token));
+        drop(PendingHeadGuard::new(
+            Arc::clone(&busy),
+            "s".into(),
+            token,
+            None,
+        ));
         drop(busy_read);
         while busy.read().await.is_head_reserved("s") {
             tokio::task::yield_now().await;
@@ -383,12 +400,12 @@ fn guards_dropped_outside_runtime_and_contended_pending_guard_release() {
 
         let mut cfg = GatewayConfig::default();
         cfg.display.busy_ack_enabled = Some(false);
-        let sessions = Arc::new(SessionManager::new(SessionConfig::default()));
-        let mut dm = DmManager::with_pair_behavior();
-        dm.authorize_user("user1");
-        let gw = Gateway::new(sessions, dm, cfg);
-        let msg = chat_msg("chat1", "q", true);
-        gw.send_busy_ack_if_enabled(&msg, Some("ack".into()))
+        let gw = Gateway::new(
+            Arc::new(SessionManager::new(SessionConfig::default())),
+            DmManager::with_pair_behavior(),
+            cfg,
+        );
+        gw.send_busy_ack_if_enabled(&chat_msg("chat1", "q", true), Some("ack".into()))
             .await
             .unwrap();
     });

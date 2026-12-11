@@ -140,6 +140,7 @@ struct PendingHeadGuard {
     busy_sessions: Arc<RwLock<BusySessionCoordinator>>,
     session_key: String,
     token: u64,
+    origin_generation: Option<SessionGeneration>,
     armed: bool,
 }
 
@@ -148,17 +149,23 @@ impl PendingHeadGuard {
         busy_sessions: Arc<RwLock<BusySessionCoordinator>>,
         session_key: String,
         token: u64,
+        origin_generation: Option<SessionGeneration>,
     ) -> Self {
         Self {
             busy_sessions,
             session_key,
             token,
+            origin_generation,
             armed: true,
         }
     }
 
     fn token(&self) -> u64 {
         self.token
+    }
+
+    fn origin_generation(&self) -> Option<&SessionGeneration> {
+        self.origin_generation.as_ref()
     }
 
     fn disarm(&mut self) {
@@ -224,7 +231,7 @@ struct TurnClaimRequest<'a> {
     session_key: &'a str,
     turn_text: &'a str,
     sender: IncomingSender,
-    approval_retry: bool,
+    approval_request_id: Option<u64>,
 }
 
 #[derive(Clone, Copy)]
@@ -232,4 +239,5 @@ struct ApprovalTurnRequest<'a> {
     incoming: &'a IncomingMessage,
     session_key: &'a str,
     generation: &'a SessionGeneration,
+    expected_request_id: u64,
 }

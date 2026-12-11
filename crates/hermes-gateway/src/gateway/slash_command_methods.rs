@@ -465,7 +465,19 @@ impl Gateway {
         let reply = if !deny && (resolve_all || choice != ApprovalChoice::Once) {
             "Only one-time approval is available here: reply /approve."
         } else if !deny {
-            return Ok(SlashCommandOutcome::ApproveAndRetry);
+            let pending = self
+                .session_manager
+                .with_current_generation(session_key, generation, || {
+                    gateway_approval::pending_request_id(session_key, &incoming.user_id)
+                })
+                .await;
+            match pending {
+                Some(Ok(request_id)) => {
+                    return Ok(SlashCommandOutcome::ApproveAndRetry { request_id });
+                }
+                other => Self::approval_rejection_reply(other.and_then(Result::err))
+                    .expect("non-resolved approval status yields reply"),
+            }
         } else {
             let resolution = self
                 .session_manager
@@ -728,6 +740,48 @@ impl Gateway {
         Ok(true)
     }
 
+    async fn run_committed_reset(
+        &self,
+        incoming: &IncomingMessage,
+        session_key: &str,
+    ) -> Result<(), GatewayError> {
+        let registry = self.hook_registry.read().await.clone();
+        let (old_session, reset_session) = self
+            .session_manager
+            .reset_session_for_command(
+                &incoming.platform,
+                &incoming.chat_id,
+                &incoming.user_id,
+                self.browser_retirer.as_ref(),
+            )
+            .await
+            .map_err(|error| GatewayError::Platform(error.to_owned()))?;
+        let busy_sessions = Arc::clone(&self.busy_sessions);
+        let session_key_owned = session_key.to_owned();
+        let incoming_owned = incoming.clone();
+        // Once reset commits, busy-queue invalidation and reset hooks run in a
+        // spawned task with zero intervening `.await`s so caller cancellation
+        // cannot skip invalidation, while pre-commit waits remain cancellable.
+        let _ = tokio::spawn(async move {
+            busy_sessions
+                .write()
+                .await
+                .invalidate_pending_on_reset(&session_key_owned);
+            if let Some(registry) = registry {
+                Self::run_reset_lifecycle(
+                    &registry,
+                    &incoming_owned,
+                    &session_key_owned,
+                    old_session,
+                    reset_session,
+                )
+                .await;
+            }
+        })
+        .await;
+        Ok(())
+    }
+
     async fn apply_command_result(
         &self,
         incoming: &IncomingMessage,
@@ -745,32 +799,7 @@ impl Gateway {
                 Ok(true)
             }
             GatewayCommandResult::ResetSession(reply) => {
-                let registry = self.hook_registry.read().await.clone();
-                let (old_session, reset_session) = self
-                    .session_manager
-                    .reset_session_for_command(
-                        &incoming.platform,
-                        &incoming.chat_id,
-                        &incoming.user_id,
-                        self.browser_retirer.as_ref(),
-                    )
-                    .await
-                    .map_err(|error| GatewayError::Platform(error.to_owned()))?;
-                self.busy_sessions
-                    .write()
-                    .await
-                    .invalidate_pending_on_reset(session_key);
-                if let Some(registry) = registry {
-                    let session_key = session_key.to_owned();
-                    let incoming = incoming.clone();
-                    // A committed reset owns its complete lifecycle even if
-                    // the adapter request stops waiting for the reply.
-                    if let Err(error) = tokio::spawn(async move {
-                        Self::run_reset_lifecycle(&registry, &incoming, &session_key, old_session, reset_session).await;
-                    }).await {
-                        tracing::warn!(%error, "Gateway reset lifecycle task failed");
-                    }
-                }
+                self.run_committed_reset(incoming, session_key).await?;
                 self.send_message(&incoming.platform, &incoming.chat_id, &reply, None)
                     .await?;
                 Ok(true)

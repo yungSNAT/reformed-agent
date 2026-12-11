@@ -322,3 +322,103 @@ async fn busy_queue_does_not_escalate_human_sender_after_bot_turn() {
     t2.await.unwrap().unwrap();
     assert_eq!(*calls.lock().unwrap(), ["hold-bot"]);
 }
+
+#[tokio::test]
+async fn approve_rejects_replacement_command_arriving_while_waiting_on_fence() {
+    let (gw, sessions, sent) = setup_fencing_gateway("queue").await;
+    let key = sessions.compose_session_key("test", "app-swap", "user1");
+    let _ = sessions
+        .admit_session("test", "app-swap", "user1", None)
+        .await;
+    let calls = Arc::new(Mutex::new(Vec::<String>::new()));
+    let (entered, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    install_hold_handler(&gw, calls.clone(), entered, release).await;
+
+    seed_pending_approval(&key, "user1", "echo first-cmd").await;
+    let permit = gw
+        .busy_sessions
+        .write()
+        .await
+        .try_claim_compress(&key)
+        .unwrap();
+    let gw_a = gw.clone();
+    let blocked = tokio::spawn(async move {
+        gw_a.route_message(&chat_msg("app-swap", "/approve", true))
+            .await
+    });
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(gateway_approval::deny(&key, "user1"), Resolution::Resolved);
+    seed_pending_approval(&key, "user1", "echo second-cmd").await;
+    let second_id = gateway_approval::pending_request_id(&key, "user1").unwrap();
+    drop(permit);
+
+    blocked.await.unwrap().unwrap();
+    assert!(calls.lock().unwrap().is_empty());
+    assert!(sent_for(&sent, "app-swap")[0].contains("No command is waiting"));
+    assert_eq!(
+        gateway_approval::pending_request_id(&key, "user1"),
+        Ok(second_id)
+    );
+    gateway_approval::clear(&key);
+}
+
+#[tokio::test]
+async fn stale_origin_generation_replay_drops_silently() {
+    let (gw, sessions, _) = setup_fencing_gateway("queue").await;
+    let key = sessions.compose_session_key("test", "gen-drop", "user1");
+    let first_gen = sessions
+        .admit_session("test", "gen-drop", "user1", None)
+        .await
+        .unwrap()
+        .generation;
+    let calls = Arc::new(Mutex::new(Vec::<String>::new()));
+    let (entered, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    install_hold_handler(&gw, calls.clone(), entered, release).await;
+
+    gw.busy_sessions.write().await.queue_message_for_generation(
+        &key,
+        Gateway::incoming_to_busy_event(&chat_msg("gen-drop", "stale-gen", true), "stale-gen"),
+        first_gen,
+    );
+    sessions.reset_session(&key).await;
+    gw.route_message(&chat_msg("gen-drop", "fresh-gen", true))
+        .await
+        .unwrap();
+    assert_eq!(*calls.lock().unwrap(), ["fresh-gen"]);
+}
+
+#[tokio::test]
+async fn aborted_reset_still_invalidates_queued_busy_state() {
+    let (gw, sessions, _) = setup_fencing_gateway("queue").await;
+    let key = sessions.compose_session_key("test", "reset-abort", "user1");
+    let pre_reset_gen = sessions
+        .admit_session("test", "reset-abort", "user1", None)
+        .await
+        .unwrap()
+        .generation;
+    gw.busy_sessions.write().await.queue_message(
+        &key,
+        Gateway::incoming_to_busy_event(&chat_msg("reset-abort", "pre-reset", true), "pre-reset"),
+    );
+    let busy_read = gw.busy_sessions.read().await;
+    let gw_r = gw.clone();
+    let reset = tokio::spawn(async move {
+        gw_r.route_message(&chat_msg("reset-abort", "/reset", true))
+            .await
+    });
+    while sessions
+        .with_current_generation(&key, Some(pre_reset_gen.clone()), || ())
+        .await
+        .is_some()
+    {
+        tokio::task::yield_now().await;
+    }
+    reset.abort();
+    assert!(reset.await.is_err());
+    drop(busy_read);
+    while gw.busy_sessions.read().await.pending_len(&key) > 0 {
+        tokio::task::yield_now().await;
+    }
+}

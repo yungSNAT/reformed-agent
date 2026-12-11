@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use hermes_tools::gateway_approval::SessionGeneration;
 use serde_json::Value;
 
 use crate::commands::should_bypass_active_session;
@@ -221,11 +222,17 @@ impl BusyMessageDecision {
 }
 
 #[derive(Clone)]
+struct QueuedEvent {
+    event: MessageEvent,
+    origin_generation: Option<SessionGeneration>,
+}
+
+#[derive(Clone)]
 struct ActiveSession {
     control: Option<Arc<dyn ActiveSessionControl>>,
     started_at: Instant,
     /// The last message passed to the turn as a steer: a leftover goes out as it would have.
-    steered: Option<MessageEvent>,
+    steered: Option<QueuedEvent>,
 }
 
 /// Per-session exclusive fence permit held across an active turn drain or `/compress`.
@@ -272,6 +279,14 @@ impl SessionFenceWaiter {
     }
 }
 
+/// Incoming turn payload plus busy mode and originating conversation generation.
+#[derive(Clone)]
+pub struct TurnInput {
+    pub event: MessageEvent,
+    pub mode: BusyInputMode,
+    pub origin_generation: Option<SessionGeneration>,
+}
+
 /// Reservation for the front message of a session's `pending` queue while the
 /// outer drain replays it. The message stays queued until explicitly committed
 /// or consumed so cancellation never drops queued work and `/reset` can
@@ -281,6 +296,7 @@ pub struct PendingHeadReservation {
     pub session_key: String,
     pub token: u64,
     pub event: Box<MessageEvent>,
+    pub origin_generation: Option<SessionGeneration>,
 }
 
 /// Result of attempting to admit an agent turn under `BusySessionCoordinator`.
@@ -305,7 +321,7 @@ pub enum TurnAdmission {
 
 pub struct BusySessionCoordinator {
     active: HashMap<String, ActiveSession>,
-    pending: HashMap<String, VecDeque<MessageEvent>>,
+    pending: HashMap<String, VecDeque<QueuedEvent>>,
     busy_ack_ts: HashMap<String, Instant>,
     session_locks: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
     reserved_heads: HashMap<String, u64>,
@@ -371,16 +387,16 @@ impl BusySessionCoordinator {
         // the next turn, ahead of anything queued meanwhile, as upstream sends it.
         if let Some(ActiveSession {
             control: Some(control),
-            steered: Some(mut event),
+            steered: Some(mut queued),
             ..
         }) = self.active.remove(session_key)
         {
             if let Some(text) = control.take_steer() {
-                event.text = text;
+                queued.event.text = text;
                 self.pending
                     .entry(session_key.to_string())
                     .or_default()
-                    .push_front(event);
+                    .push_front(queued);
             }
         }
         self.busy_ack_ts.remove(session_key);
@@ -393,13 +409,14 @@ impl BusySessionCoordinator {
 
     /// Reserve the front pending message without removing it from `pending`.
     pub fn reserve_next_pending(&mut self, session_key: &str) -> Option<PendingHeadReservation> {
-        let event = self.pending.get(session_key)?.front()?.clone();
+        let queued = self.pending.get(session_key)?.front()?.clone();
         let token = self.alloc_reservation_token();
         self.reserved_heads.insert(session_key.to_string(), token);
         Some(PendingHeadReservation {
             session_key: session_key.to_string(),
             token,
-            event: Box::new(event),
+            event: Box::new(queued.event),
+            origin_generation: queued.origin_generation,
         })
     }
 
@@ -468,14 +485,14 @@ impl BusySessionCoordinator {
 
     /// Atomically handle active input or claim the per-session turn fence.
     /// Never queues behind compression or overwrites active state.
-    pub fn try_enter_turn(
-        &mut self,
-        session_key: &str,
-        event: MessageEvent,
-        mode: BusyInputMode,
-    ) -> TurnAdmission {
+    pub fn try_enter_turn(&mut self, session_key: &str, input: TurnInput) -> TurnAdmission {
+        let queued = QueuedEvent {
+            event: input.event,
+            origin_generation: input.origin_generation,
+        };
         if self.is_active(session_key) {
-            let decision = self.handle_active_input_at(session_key, event, mode, Instant::now());
+            let decision =
+                self.handle_active_queued_at(session_key, queued, input.mode, Instant::now());
             return TurnAdmission::Handled(decision);
         }
         let lock = self.session_lock(session_key);
@@ -485,7 +502,7 @@ impl BusySessionCoordinator {
                     session_key: session_key.to_string(),
                     guard: Arc::new(guard),
                 };
-                self.acquire_with_permit(permit, event)
+                self.acquire_with_permit(permit, queued)
             }
             Err(_) => TurnAdmission::Contended(SessionFenceWaiter {
                 session_key: session_key.to_string(),
@@ -498,16 +515,19 @@ impl BusySessionCoordinator {
     pub fn enter_turn_with_permit(
         &mut self,
         permit: SessionFencePermit,
-        event: MessageEvent,
-        mode: BusyInputMode,
+        input: TurnInput,
     ) -> TurnAdmission {
         let key = permit.session_key().to_string();
+        let queued = QueuedEvent {
+            event: input.event,
+            origin_generation: input.origin_generation,
+        };
         if self.is_active(&key) {
             drop(permit);
-            let decision = self.handle_active_input_at(&key, event, mode, Instant::now());
+            let decision = self.handle_active_queued_at(&key, queued, input.mode, Instant::now());
             return TurnAdmission::Handled(decision);
         }
-        self.acquire_with_permit(permit, event)
+        self.acquire_with_permit(permit, queued)
     }
 
     /// Atomically verify and pop a reserved replay head and mark the turn active.
@@ -580,11 +600,11 @@ impl BusySessionCoordinator {
     fn acquire_with_permit(
         &mut self,
         permit: SessionFencePermit,
-        event: MessageEvent,
+        queued: QueuedEvent,
     ) -> TurnAdmission {
         let key = permit.session_key().to_string();
         if self.pending_len(&key) > 0 {
-            self.queue_event(&key, event);
+            self.queue_entry(&key, queued);
             let reserved_head = self.reserve_next_pending(&key);
             TurnAdmission::Acquired {
                 permit,
@@ -612,7 +632,7 @@ impl BusySessionCoordinator {
         }
         self.pending
             .remove(session_key)
-            .and_then(|mut queue| queue.pop_front())
+            .and_then(|mut queue| queue.pop_front().map(|q| q.event))
     }
 
     pub fn is_active(&self, session_key: &str) -> bool {
@@ -645,7 +665,7 @@ impl BusySessionCoordinator {
     pub fn pending(&self, session_key: &str) -> Option<&MessageEvent> {
         self.pending
             .get(session_key)
-            .and_then(|queue| queue.front())
+            .and_then(|queue| queue.front().map(|q| &q.event))
     }
 
     pub fn pending_len(&self, session_key: &str) -> usize {
@@ -656,16 +676,37 @@ impl BusySessionCoordinator {
     }
 
     pub fn queue_message(&mut self, session_key: &str, event: MessageEvent) {
-        self.queue_event(session_key, event);
+        self.queue_entry(
+            session_key,
+            QueuedEvent {
+                event,
+                origin_generation: None,
+            },
+        );
+    }
+
+    pub fn queue_message_for_generation(
+        &mut self,
+        session_key: &str,
+        event: MessageEvent,
+        origin_generation: SessionGeneration,
+    ) {
+        self.queue_entry(
+            session_key,
+            QueuedEvent {
+                event,
+                origin_generation: Some(origin_generation),
+            },
+        );
     }
 
     fn pop_pending(&mut self, session_key: &str) -> Option<MessageEvent> {
         let queue = self.pending.get_mut(session_key)?;
-        let event = queue.pop_front();
+        let queued = queue.pop_front();
         if queue.is_empty() {
             self.pending.remove(session_key);
         }
-        event
+        queued.map(|q| q.event)
     }
 
     fn should_ack_at(&mut self, session_key: &str, now: Instant) -> bool {
@@ -680,11 +721,11 @@ impl BusySessionCoordinator {
         should
     }
 
-    fn queue_event(&mut self, session_key: &str, event: MessageEvent) {
+    fn queue_entry(&mut self, session_key: &str, queued: QueuedEvent) {
         self.pending
             .entry(session_key.to_string())
             .or_default()
-            .push_back(event);
+            .push_back(queued);
     }
 
     pub fn handle_busy_message_at(
@@ -697,16 +738,24 @@ impl BusySessionCoordinator {
         if event_bypasses_active_session(&event) {
             return BusyMessageDecision::ignored();
         }
-        self.handle_active_input_at(session_key, event, mode, now)
+        self.handle_active_queued_at(
+            session_key,
+            QueuedEvent {
+                event,
+                origin_generation: None,
+            },
+            mode,
+            now,
+        )
     }
 
     fn queue_with_ack(
         &mut self,
         session_key: &str,
-        event: MessageEvent,
+        queued: QueuedEvent,
         now: Instant,
     ) -> BusyMessageDecision {
-        self.queue_event(session_key, event);
+        self.queue_entry(session_key, queued);
         BusyMessageDecision {
             handled: true,
             queued: true,
@@ -723,24 +772,24 @@ impl BusySessionCoordinator {
         &mut self,
         session_key: &str,
         active: &ActiveSession,
-        event: MessageEvent,
+        queued: QueuedEvent,
         now: Instant,
     ) -> BusyMessageDecision {
         let Some(control) = active.control.as_ref() else {
-            return self.queue_with_ack(session_key, event, now);
+            return self.queue_with_ack(session_key, queued, now);
         };
         // This message redirects the turn rather than stopping it: a steer the
         // turn has not delivered runs first, as upstream keeps it.
         if let (Some(text), Some(mut steered)) =
-            (control.redirect(&event.text), active.steered.clone())
+            (control.redirect(&queued.event.text), active.steered.clone())
         {
-            steered.text = text;
+            steered.event.text = text;
             self.pending
                 .entry(session_key.to_string())
                 .or_default()
                 .push_front(steered);
         }
-        self.queue_event(session_key, event);
+        self.queue_entry(session_key, queued);
         BusyMessageDecision {
             handled: true,
             queued: true,
@@ -752,10 +801,10 @@ impl BusySessionCoordinator {
         }
     }
 
-    fn handle_active_input_at(
+    fn handle_active_queued_at(
         &mut self,
         session_key: &str,
-        event: MessageEvent,
+        queued: QueuedEvent,
         mode: BusyInputMode,
         now: Instant,
     ) -> BusyMessageDecision {
@@ -763,20 +812,20 @@ impl BusySessionCoordinator {
             return BusyMessageDecision::ignored();
         };
         match mode {
-            BusyInputMode::Queue => self.queue_with_ack(session_key, event, now),
+            BusyInputMode::Queue => self.queue_with_ack(session_key, queued, now),
             BusyInputMode::Interrupt => {
-                self.handle_interrupt_input(session_key, &active, event, now)
+                self.handle_interrupt_input(session_key, &active, queued, now)
             }
             BusyInputMode::Steer => {
                 let steered = active
                     .control
                     .as_ref()
-                    .is_some_and(|control| control.steer(&event.text));
+                    .is_some_and(|control| control.steer(&queued.event.text));
                 if !steered {
-                    return self.queue_with_ack(session_key, event, now);
+                    return self.queue_with_ack(session_key, queued, now);
                 }
                 if let Some(active) = self.active.get_mut(session_key) {
-                    active.steered = Some(event);
+                    active.steered = Some(queued);
                 }
                 BusyMessageDecision {
                     handled: true,

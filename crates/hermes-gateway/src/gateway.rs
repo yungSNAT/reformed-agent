@@ -51,7 +51,7 @@ use crate::session::{
 use crate::session_control::{
     ActiveSessionControl, BusyInputMode, BusySessionCoordinator, MessageEvent, MessageType,
     PendingHeadReservation, ProcessingOutcome, SessionFenceLease, SessionFencePermit,
-    SessionFenceWaiter, SessionSource, TurnAdmission,
+    SessionFenceWaiter, SessionSource, TurnAdmission, TurnInput,
 };
 use crate::stream::{StreamConfig, StreamManager};
 
@@ -370,7 +370,7 @@ struct UsageStats {
 enum SlashCommandOutcome {
     Handled,
     ForwardToAgent { message: String },
-    ApproveAndRetry,
+    ApproveAndRetry { request_id: u64 },
 }
 
 struct TurnDeliveryContext<'a> {

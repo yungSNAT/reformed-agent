@@ -175,13 +175,16 @@ impl Gateway {
         let mut admission = self
             .admit_session_with_lifecycle(incoming, &session_key)
             .await?;
+        if Self::replay_origin_mismatched(&admission, drain) {
+            return Ok(RouteStep::Done);
+        }
 
         let mut agent_text_override: Option<String> = None;
-        let mut approval_retry = false;
+        let mut approval_request_id: Option<u64> = None;
 
         // Direct slash commands are executed without acquiring a turn permit.
         // Forwarded prompts fall through to the unified turn-claim gate;
-        // `/approve` claims an exclusive turn before resolving the pending request.
+        // `/approve` claims an exclusive turn before resolving its bound request.
         if let Some((text, result)) = slash_command {
             match self
                 .execute_slash_command(
@@ -198,13 +201,13 @@ impl Gateway {
                 SlashCommandOutcome::ForwardToAgent { message } => {
                     agent_text_override = Some(message);
                 }
-                SlashCommandOutcome::ApproveAndRetry => {
-                    approval_retry = true;
+                SlashCommandOutcome::ApproveAndRetry { request_id } => {
+                    approval_request_id = Some(request_id);
                 }
             }
         }
 
-        let agent_text = if approval_retry {
+        let agent_text = if approval_request_id.is_some() {
             hermes_tools::gateway_approval::APPROVED_RETRY_MESSAGE
         } else {
             agent_text_override.as_deref().unwrap_or(&incoming.text)
@@ -214,7 +217,7 @@ impl Gateway {
             session_key: &session_key,
             turn_text: agent_text,
             sender,
-            approval_retry,
+            approval_request_id,
         };
         let mut turn_guard = match self
             .claim_turn_or_approval(req, drain, &mut admission)
