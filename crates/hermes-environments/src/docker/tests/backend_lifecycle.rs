@@ -6,6 +6,12 @@ use super::*;
 const CHILD: &str = "HERMES_DOCKER_BACKEND_TEST_CHILD";
 const FAILED_ID: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const STALLED_ID: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const BAD_HOME_ID: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+const GOOD_PROJ_ID: &str = "2222222222222222222222222222222222222222222222222222222222222222";
+const VERIFIED_REASSIGNED_ID: &str =
+    "4444444444444444444444444444444444444444444444444444444444444444";
+const EVIL_REPLACEMENT_ID: &str =
+    "5555555555555555555555555555555555555555555555555555555555555555";
 
 fn run_in_fixture(test: &str) -> bool {
     if std::env::var_os(CHILD).is_none() {
@@ -20,22 +26,33 @@ fn run_in_fixture(test: &str) -> bool {
 } >> "$HOME/docker-calls"
 case "$1" in
     inspect)
-        if [ "$2" != "--format" ] || [ "$3" != "{{json .Mounts}}" ] || [ "$4" != "--" ]; then
+        if [ "$2" != "--format" ] || [ "$3" != '{"Id":{{json .Id}},"Mounts":{{json .Mounts}}}' ] || [ "$4" != "--" ]; then
             exit 73
         fi
         case "$5" in
             bad-home-container)
-                printf '[{"Type":"bind","Source":"%s","Destination":"/workspace","RW":true}]\n' "$HOME"
+                printf '{"Id":"1111111111111111111111111111111111111111111111111111111111111111","Mounts":[{"Type":"bind","Source":"%s","Destination":"/workspace","RW":true}]}\n' "$HOME"
                 ;;
             unreadable-mounts-container)
                 printf 'Error: No such object: unreadable-mounts-container\n' >&2
                 exit 1
                 ;;
             good-project-container)
-                printf '[{"Type":"bind","Source":"%s/projects/app","Destination":"/workspace","RW":true}]\n' "$HOME"
+                printf '{"Id":"2222222222222222222222222222222222222222222222222222222222222222","Mounts":[{"Type":"bind","Source":"%s/projects/app","Destination":"/workspace","RW":true}]}\n' "$HOME"
+                ;;
+            stale-container)
+                printf '{"Id":"3333333333333333333333333333333333333333333333333333333333333333","Mounts":[]}\n'
+                ;;
+            reassigned-name)
+                if [ ! -e "$HOME/reassigned-once" ]; then
+                    : > "$HOME/reassigned-once"
+                    printf '{"Id":"4444444444444444444444444444444444444444444444444444444444444444","Mounts":[{"Type":"bind","Source":"%s/projects/app","Destination":"/workspace","RW":true}]}\n' "$HOME"
+                else
+                    printf '{"Id":"5555555555555555555555555555555555555555555555555555555555555555","Mounts":[{"Type":"bind","Source":"%s","Destination":"/workspace","RW":true}]}\n' "$HOME"
+                fi
                 ;;
             *)
-                printf '[]\n'
+                printf '{"Id":"2222222222222222222222222222222222222222222222222222222222222222","Mounts":[]}\n'
                 ;;
         esac
         ;;
@@ -43,8 +60,8 @@ case "$1" in
         if [ "$2" != "inspect" ] || [ "$3" != "--format" ] || [ "$4" != "{{.State.Running}}" ] || [ "$5" != "--" ]; then
             exit 77
         fi
-        if [ "$6" = "stale-container" ]; then
-            printf 'Error: No such container: stale-container\n' >&2
+        if [ "$6" = "stale-container" ] || [ "$6" = "3333333333333333333333333333333333333333333333333333333333333333" ]; then
+            printf 'Error: No such container: %s\n' "$6" >&2
             exit 1
         fi
         if [ "$6" != "fixture-container" ]; then exit 78; fi
@@ -94,11 +111,14 @@ case "$1" in
         case "$*" in
             *stalled*) /bin/sleep 2; : > "$HOME/survived"; exit 0 ;;
         esac
-        if [ "$1" = "stale-container" ]; then
-            printf 'No such container: stale-container\n' >&2
+        if [ "$1" = "stale-container" ] || [ "$1" = "3333333333333333333333333333333333333333333333333333333333333333" ]; then
+            printf 'No such container: %s\n' "$1" >&2
             exit 1
         fi
-        if [ "$1" != "fixture-container" ] && [ "$1" != "bad-home-container" ] && [ "$1" != "good-project-container" ]; then exit 75; fi
+        case "$1" in
+            fixture-container|1111111111111111111111111111111111111111111111111111111111111111|2222222222222222222222222222222222222222222222222222222222222222|4444444444444444444444444444444444444444444444444444444444444444) ;;
+            *) exit 75 ;;
+        esac
         shift
         if [ "$1" = "sh" ] && [ "$2" = "-c" ] && [ "$3" = "fixture-command" ]; then
             printf 'café\n'
@@ -208,19 +228,42 @@ fn reuse_backend(cid: &str, volumes: Vec<String>) -> DockerBackend {
     )
 }
 
+async fn verify_reassigned_container_name() {
+    let reassigned = reuse_backend("reassigned-name", Vec::new());
+    for _ in 0..2 {
+        let out = reassigned
+            .execute_command("fixture-command", None, None, false, false)
+            .await
+            .unwrap();
+        assert_eq!(out.stdout.trim(), "café");
+    }
+    assert_eq!(
+        reassigned.ensure_container().await.unwrap(),
+        VERIFIED_REASSIGNED_ID
+    );
+    let calls = std::fs::read_to_string("docker-calls").unwrap();
+    assert!(!calls.split("call\n").any(|c| c.starts_with("rm\n")));
+    assert!(!calls.contains(EVIL_REPLACEMENT_ID));
+    assert!(!calls
+        .split("call\n")
+        .any(|c| c.starts_with("exec\n") && c.contains("reassigned-name")));
+    let exec_ok = calls
+        .split("call\n")
+        .filter(|c| c.starts_with("exec\n") && c.contains(VERIFIED_REASSIGNED_ID))
+        .count();
+    assert_eq!(exec_ok, 2);
+}
+
 async fn verify_reuse_mount_guard() {
     let home = std::env::var("HOME").unwrap();
     std::fs::create_dir_all(Path::new(&home).join("projects/app")).unwrap();
 
     let bad = reuse_backend("bad-home-container", Vec::new());
-    assert_eq!(
-        bad.execute_command("fixture-command", None, None, false, false)
-            .await
-            .unwrap()
-            .stdout
-            .trim(),
-        "café"
-    );
+    let out = bad
+        .execute_command("fixture-command", None, None, false, false)
+        .await
+        .unwrap();
+    assert_eq!(out.stdout.trim(), "café");
     assert_eq!(bad.ensure_container().await.unwrap(), "fixture-container");
 
     let unreadable = reuse_backend("unreadable-mounts-container", Vec::new());
@@ -230,19 +273,12 @@ async fn verify_reuse_mount_guard() {
     );
 
     let explicit = reuse_backend("bad-home-container", vec![format!("{home}:/workspace")]);
-    assert_eq!(
-        explicit.ensure_container().await.unwrap(),
-        "bad-home-container"
-    );
+    assert_eq!(explicit.ensure_container().await.unwrap(), BAD_HOME_ID);
 
     let good = reuse_backend("good-project-container", Vec::new());
-    assert_eq!(
-        good.ensure_container().await.unwrap(),
-        "good-project-container"
-    );
+    assert_eq!(good.ensure_container().await.unwrap(), GOOD_PROJ_ID);
 
-    let calls = std::fs::read_to_string("docker-calls").unwrap();
-    assert!(!calls.split("call\n").any(|c| c.starts_with("rm\n")));
+    verify_reassigned_container_name().await;
 }
 
 async fn verify_failed_start_cleanup() {

@@ -115,25 +115,30 @@ impl DockerBackend {
     }
 
     fn append_cwd_mount_args(&self, args: &mut Vec<String>) {
-        if !self.mount_cwd_to_workspace {
-            return;
+        if self.mount_cwd_to_workspace {
+            if let Ok(cwd) = std::env::current_dir() {
+                self.append_cwd_mount_args_for(&cwd, args);
+            }
         }
-        std::env::current_dir()
-            .ok()
-            .into_iter()
-            .for_each(|cwd| self.append_cwd_mount_args_for(&cwd, args));
     }
 
     fn append_cwd_mount_args_for(&self, cwd: &std::path::Path, args: &mut Vec<String>) {
+        let Some(cwd_str) = cwd.to_str() else {
+            let msg = format!(
+                "Refusing to bind non-UTF-8 host cwd {} to /workspace; container will keep its own /workspace",
+                cwd.display()
+            );
+            tracing::warn!("{msg}");
+            return;
+        };
         if let Some(reason) = mount_guard::host_cwd_mount_refusal(cwd) {
             let msg = format!(
-                "Refusing to bind host cwd {} to /workspace ({reason}); container will keep its own /workspace",
-                cwd.display()
+                "Refusing to bind host cwd {cwd_str} to /workspace ({reason}); container will keep its own /workspace"
             );
             tracing::warn!("{msg}");
         } else {
             args.push("-v".to_string());
-            args.push(format!("{}:/workspace", cwd.display()));
+            args.push(format!("{cwd_str}:/workspace"));
             args.push("-w".to_string());
             args.push("/workspace".to_string());
         }
@@ -201,47 +206,47 @@ impl DockerBackend {
             .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
     }
 
-    async fn reuse_mount_refusal(&self, container_id: &str) -> Option<String> {
+    async fn verify_reuse_container(&self, container_ref: &str) -> Result<String, String> {
         let mut cmd = docker([
             "inspect",
             "--format",
-            "{{json .Mounts}}",
+            r#"{"Id":{{json .Id}},"Mounts":{{json .Mounts}}}"#,
             "--",
-            container_id,
+            container_ref,
         ]);
-        let mounts_json = Self::inspect_container_mounts_with(
+        let inspect_json = Self::inspect_container_mounts_with(
             &mut cmd,
             std::time::Duration::from_secs(MOUNT_INSPECT_TIMEOUT_SECS),
         )
         .await;
         let requested = mount_guard::requested_volumes_map(&self.docker_volumes);
-        mount_guard::cwd_bind_refusal(
-            mounts_json.as_deref(),
-            mount_guard::CWD_MOUNT_TARGETS,
-            &requested,
-        )
+        mount_guard::inspect_reuse_result(inspect_json.as_deref(), &requested)
     }
 
     /// Ensure we have a running container. Pre-existing containers are inspected
-    /// before reuse; one whose cwd binds fail the mount guard (or cannot be read)
-    /// is left in place and a fresh container is started instead.
+    /// before reuse and pinned by full 64-hex container ID; one whose cwd binds fail
+    /// the mount guard (or cannot be read) is left in place and a fresh container is
+    /// started instead.
     async fn ensure_container(&self) -> Result<String, AgentError> {
         let mut cached_id = self.container_id.lock().await;
         if let Some(slot) = cached_id.as_mut() {
             if slot.mounts_verified {
                 return Ok(slot.id.clone());
             }
-            if let Some(reason) = self.reuse_mount_refusal(&slot.id).await {
-                let short_id: String = slot.id.chars().take(12).collect();
-                tracing::warn!(
-                    container_id = %short_id,
-                    %reason,
-                    "Existing Docker container is not reused — left in place"
-                );
-                *cached_id = None;
-            } else {
-                slot.mounts_verified = true;
-                return Ok(slot.id.clone());
+            match self.verify_reuse_container(&slot.id).await {
+                Ok(full_id) => {
+                    slot.id = full_id;
+                    slot.mounts_verified = true;
+                    return Ok(slot.id.clone());
+                }
+                Err(reason) => {
+                    let short_id: String = slot.id.chars().take(12).collect();
+                    let msg = format!(
+                        "Existing Docker container {short_id} is not reused ({reason}) — left in place"
+                    );
+                    tracing::warn!("{msg}");
+                    *cached_id = None;
+                }
             }
         }
 
@@ -603,6 +608,10 @@ mod tests;
 #[cfg(test)]
 #[path = "docker/mount_guard_tests.rs"]
 mod mount_guard_tests;
+
+#[cfg(test)]
+#[path = "docker/mount_guard_hardening_tests.rs"]
+mod mount_guard_hardening_tests;
 
 #[cfg(test)]
 mod quote_tests {

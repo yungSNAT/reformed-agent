@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use super::mount_guard::{
     cwd_bind_refusal, host_cwd_mount_refusal, parse_volume_spec, requested_volumes_map,
-    resolve_path, CWD_MOUNT_TARGETS,
+    resolve_path,
 };
 
 pub(super) struct SavedEnv(Vec<(&'static str, Option<std::ffi::OsString>)>);
@@ -33,17 +33,17 @@ impl Drop for SavedEnv {
     }
 }
 
-struct GuardLayout {
+pub(super) struct GuardLayout {
     _temp: tempfile::TempDir,
-    root: PathBuf,
-    home: PathBuf,
-    hermes_root: PathBuf,
-    profile: PathBuf,
-    project: PathBuf,
+    pub(super) root: PathBuf,
+    pub(super) home: PathBuf,
+    pub(super) hermes_root: PathBuf,
+    pub(super) profile: PathBuf,
+    pub(super) project: PathBuf,
 }
 
 impl GuardLayout {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().to_path_buf();
         let home = root.join("home");
@@ -63,7 +63,7 @@ impl GuardLayout {
         }
     }
 
-    fn bind_env(&self) -> SavedEnv {
+    pub(super) fn bind_env(&self) -> SavedEnv {
         SavedEnv::set(&[
             ("HOME", Some(&self.home)),
             ("USERPROFILE", Some(&self.home)),
@@ -154,7 +154,7 @@ fn cwd_bind_refusal_fails_closed_on_unreadable_or_unmappable_mounts() {
         Some("[1]"),
     ] {
         assert_eq!(
-            cwd_bind_refusal(bad, CWD_MOUNT_TARGETS, &empty).as_deref(),
+            cwd_bind_refusal(bad, &empty).as_deref(),
             Some("its mounts could not be read")
         );
     }
@@ -167,7 +167,7 @@ fn cwd_bind_refusal_fails_closed_on_unreadable_or_unmappable_mounts() {
             {"Type": "bind", "Source": unmappable, "Destination": "/workspace", "RW": true}
         ])
         .to_string();
-        assert!(cwd_bind_refusal(Some(&json), CWD_MOUNT_TARGETS, &empty)
+        assert!(cwd_bind_refusal(Some(&json), &empty)
             .unwrap()
             .contains("cannot be mapped"));
     }
@@ -184,11 +184,12 @@ fn cwd_bind_refusal_enforces_explicit_volumes_and_desktop_prefixes() {
     let non_cwd_and_vol = serde_json::json!([
         {"Type": "volume", "Source": home_str, "Destination": "/workspace", "RW": true},
         {"Type": "bind", "Source": home_str, "Destination": "/cache", "RW": true},
+        {"Type": "bind", "Source": home_str, "Destination": "/", "RW": true},
         {"Type": "bind", "Source": proj_str, "Destination": "/workspace", "RW": true}
     ])
     .to_string();
     assert_eq!(
-        cwd_bind_refusal(Some(&non_cwd_and_vol), CWD_MOUNT_TARGETS, &HashMap::new()),
+        cwd_bind_refusal(Some(&non_cwd_and_vol), &HashMap::new()),
         None
     );
 
@@ -204,25 +205,19 @@ fn cwd_bind_refusal_enforces_explicit_volumes_and_desktop_prefixes() {
     let req_ro = requested_volumes_map(&[format!("{home_str}:/workspace:ro")]);
     let req_other = requested_volumes_map(&[format!("{home_str}:/elsewhere")]);
 
-    assert_eq!(
-        cwd_bind_refusal(Some(&rw_home), CWD_MOUNT_TARGETS, &req_rw),
-        None
-    );
-    assert_eq!(
-        cwd_bind_refusal(Some(&ro_home), CWD_MOUNT_TARGETS, &req_ro),
-        None
-    );
-    assert!(cwd_bind_refusal(Some(&rw_home), CWD_MOUNT_TARGETS, &req_ro).is_some());
-    assert!(cwd_bind_refusal(Some(&rw_home), CWD_MOUNT_TARGETS, &req_other).is_some());
+    assert_eq!(cwd_bind_refusal(Some(&rw_home), &req_rw), None);
+    assert_eq!(cwd_bind_refusal(Some(&ro_home), &req_ro), None);
+    assert!(cwd_bind_refusal(Some(&rw_home), &req_ro).is_some());
+    assert!(cwd_bind_refusal(Some(&rw_home), &req_other).is_some());
 }
 
-fn to_host_mnt(path: &Path) -> String {
+fn to_desktop_prefix(prefix: &str, path: &Path) -> String {
     let slash = path.to_string_lossy().replace('\\', "/");
     #[cfg(windows)]
     if let Some((drive, rest)) = slash.split_once(':') {
-        return format!("/host_mnt/{}{rest}", drive.to_ascii_lowercase());
+        return format!("{prefix}{}{rest}", drive.to_ascii_lowercase());
     }
-    format!("/host_mnt/{}", slash.trim_start_matches('/'))
+    format!("{prefix}{}", slash.trim_start_matches('/'))
 }
 
 #[test]
@@ -231,24 +226,24 @@ fn cwd_bind_refusal_maps_docker_desktop_prefixes() {
     let layout = GuardLayout::new();
     let _env = layout.bind_env();
 
-    let desktop_proj = to_host_mnt(&layout.project);
+    let desktop_proj = to_desktop_prefix("/host_mnt/", &layout.project);
     let ok_json = serde_json::json!([
         {"Type": "bind", "Source": desktop_proj, "Destination": "/workspace", "RW": true}
     ])
     .to_string();
-    assert_eq!(
-        cwd_bind_refusal(Some(&ok_json), CWD_MOUNT_TARGETS, &HashMap::new()),
-        None
-    );
+    assert_eq!(cwd_bind_refusal(Some(&ok_json), &HashMap::new()), None);
 
-    let desktop_home = to_host_mnt(&layout.home);
-    let desktop_drive = "/run/desktop/mnt/host/c/Users/example";
-    let bad_json = serde_json::json!([
-        {"Type": "bind", "Source": desktop_drive, "Destination": "/host-cwd", "RW": true},
-        {"Type": "bind", "Source": desktop_home, "Destination": "/workspace", "RW": true}
-    ])
-    .to_string();
-    assert!(cwd_bind_refusal(Some(&bad_json), CWD_MOUNT_TARGETS, &HashMap::new()).is_some());
+    for prefix in ["/host_mnt/", "/run/desktop/mnt/host/"] {
+        let desktop_home = to_desktop_prefix(prefix, &layout.home);
+        let bad_json = serde_json::json!([
+            {"Type": "bind", "Source": desktop_home, "Destination": "/workspace", "RW": true}
+        ])
+        .to_string();
+        assert!(
+            cwd_bind_refusal(Some(&bad_json), &HashMap::new()).is_some(),
+            "expected refusal for Desktop prefix {prefix} ({desktop_home})"
+        );
+    }
 }
 
 #[test]

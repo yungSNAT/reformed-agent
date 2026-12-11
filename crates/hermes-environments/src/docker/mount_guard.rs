@@ -3,20 +3,21 @@
 //! Refuses binding a user home, any Hermes / Reformed Agent home, any ancestor
 //! containing one, or profile state inside a Hermes home outside its work trees
 //! at `/workspace` or `/host-cwd*`. Existing containers inspected before reuse
-//! fail closed on unreadable mounts or unmappable Docker Desktop WSL sources.
+//! fail closed on unreadable mounts, missing full IDs, or unmappable Docker Desktop
+//! WSL sources.
 
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
-
-/// Container destinations judged as host-cwd binds when inspecting an existing container.
-pub(crate) const CWD_MOUNT_TARGETS: &[&str] =
-    &["/workspace", "/host-cwd", "/host-cwd-2", "/host-cwd-3"];
 
 const DESKTOP_DRIVE_PREFIXES: &[&str] = &["/run/desktop/mnt/host/", "/host_mnt/"];
 const UNMAPPABLE_PREFIXES: &[&str] = &[
     "/mnt/wsl/docker-desktop-bind-mounts/",
     "/run/desktop/mnt/host/wsl/",
 ];
+
+pub(crate) fn is_cwd_mount_target(dest: &str) -> bool {
+    dest == "/workspace" || dest == "/host-cwd" || dest.starts_with("/host-cwd-")
+}
 
 fn strip_verbatim(path: PathBuf) -> PathBuf {
     #[cfg(windows)]
@@ -28,49 +29,51 @@ fn strip_verbatim(path: PathBuf) -> PathBuf {
     path
 }
 
-fn normalize_lexical(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for comp in path.components() {
-        match comp {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            other => out.push(other.as_os_str()),
-        }
-    }
-    out
-}
-
 pub(crate) fn resolve_path(path: &Path) -> PathBuf {
     if let Ok(canon) = std::fs::canonicalize(path) {
         return strip_verbatim(canon);
     }
-    let mut cur = path.to_path_buf();
-    let mut tail = Vec::new();
-    while let Some(name) = cur.file_name().map(ToOwned::to_owned) {
-        cur.pop();
-        tail.push(name);
-        if let Ok(canon) = std::fs::canonicalize(&cur) {
-            let mut resolved = strip_verbatim(canon);
-            for seg in tail.into_iter().rev() {
-                resolved.push(seg);
+    let mut resolved = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                resolved.pop();
             }
-            return normalize_lexical(&resolved);
+            Component::Normal(part) => {
+                resolved.push(part);
+                if let Ok(canon) = std::fs::canonicalize(&resolved) {
+                    resolved = strip_verbatim(canon);
+                }
+            }
+            other => resolved.push(other.as_os_str()),
         }
     }
-    normalize_lexical(path)
+    resolved
 }
 
+#[cfg(any(windows, target_os = "macos"))]
+fn protection_cmp_path(path: &Path) -> PathBuf {
+    PathBuf::from(path.to_string_lossy().to_lowercase())
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn protection_cmp_path(path: &Path) -> PathBuf {
+    path.to_path_buf()
+}
+
+/// Preserves native path identity for explicit volume exemptions (no host trimming,
+/// no Unix backslash rewriting, and no blind Windows lowercasing).
 pub(crate) fn host_path_key(raw: &str) -> String {
-    let resolved = resolve_path(Path::new(raw.trim()));
-    #[allow(unused_mut)]
-    let mut text = resolved.to_string_lossy().replace('\\', "/");
+    let resolved = resolve_path(Path::new(raw));
     #[cfg(windows)]
     {
-        text.make_ascii_lowercase();
+        resolved.to_string_lossy().replace('\\', "/")
     }
-    text
+    #[cfg(not(windows))]
+    {
+        resolved.to_string_lossy().into_owned()
+    }
 }
 
 fn collect_distinct_paths(raw: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
@@ -102,28 +105,38 @@ fn user_homes() -> Vec<PathBuf> {
     collect_distinct_paths(paths)
 }
 
-fn hermes_homes(users: &[PathBuf]) -> Vec<PathBuf> {
+fn hermes_homes(users: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
     let active = hermes_config::hermes_home();
-    let mut paths = vec![active.clone()];
-    if let Some(root) = profile_root_ancestor(&active) {
-        paths.push(root);
+    let active_resolved = resolve_path(&active);
+    let mut paths = vec![active.clone(), active_resolved.clone()];
+    for candidate in [&active, &active_resolved] {
+        if let Some(root) = profile_root_ancestor(candidate) {
+            paths.push(root);
+        }
     }
     for user in users {
         paths.push(user.join(".reformed-agent"));
         paths.push(user.join(".hermes"));
         paths.push(user.join(".hermes-agent-ultra"));
-        if let Ok(extra) = hermes_config::paths::protected_agent_homes(user) {
-            paths.extend(extra);
-        }
+        let extra = hermes_config::paths::protected_agent_homes(user).map_err(|err| {
+            format!(
+                "protected agent homes under {} could not be enumerated ({err})",
+                user.display()
+            )
+        })?;
+        paths.extend(extra);
     }
-    collect_distinct_paths(paths)
+    Ok(collect_distinct_paths(paths))
 }
 
 fn is_work_tree(rel: &Path) -> bool {
-    let mut parts: Vec<&str> = rel
+    let Some(mut parts) = rel
         .components()
-        .filter_map(|c| c.as_os_str().to_str())
-        .collect();
+        .map(|c| c.as_os_str().to_str())
+        .collect::<Option<Vec<&str>>>()
+    else {
+        return false;
+    };
     if parts.first() == Some(&"profiles") {
         if parts.len() < 2 {
             return false;
@@ -144,21 +157,29 @@ fn is_work_tree(rel: &Path) -> bool {
 /// or `None` when mounting it is permitted.
 pub(crate) fn host_cwd_mount_refusal(host_dir: &Path) -> Option<String> {
     let source = resolve_path(host_dir);
+    let source_cmp = protection_cmp_path(&source);
     let users = user_homes();
-    let hermes = hermes_homes(&users);
+    let hermes = match hermes_homes(&users) {
+        Ok(homes) => homes,
+        Err(reason) => return Some(reason),
+    };
     let groups = [("a Hermes home", &hermes), ("the home directory", &users)];
     for (label, homes) in groups {
-        if let Some(home) = homes.iter().find(|h| **h == source) {
+        if let Some(home) = homes.iter().find(|h| protection_cmp_path(h) == source_cmp) {
             return Some(format!("it is {label} ({})", home.display()));
         }
     }
     for (label, homes) in groups {
-        if let Some(home) = homes.iter().find(|h| h.starts_with(&source)) {
+        if let Some(home) = homes
+            .iter()
+            .find(|h| protection_cmp_path(h).starts_with(&source_cmp))
+        {
             return Some(format!("it contains {label} ({})", home.display()));
         }
     }
     for home in &hermes {
-        if let Ok(rel) = source.strip_prefix(home) {
+        let home_cmp = protection_cmp_path(home);
+        if let Ok(rel) = source_cmp.strip_prefix(&home_cmp) {
             if !is_work_tree(rel) {
                 return Some(format!(
                     "it is inside the Hermes home ({}) outside its work trees",
@@ -170,21 +191,27 @@ pub(crate) fn host_cwd_mount_refusal(host_dir: &Path) -> Option<String> {
     None
 }
 
-/// Parses `host:/container[:mode]` into `(host_path_key, trimmed_dest, writable)`.
+fn is_bind_host_spec(host: &str) -> bool {
+    let bytes = host.as_bytes();
+    let has_win_drive = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+    has_win_drive || matches!(host, "." | ".." | "~") || host.contains('/') || host.contains('\\')
+}
+
+/// Parses `host:/container[:mode]` bind specs into `(host_path_key, trimmed_dest, writable)`.
+/// Bare Docker named volumes (e.g. `home:/workspace`) are excluded.
 pub(crate) fn parse_volume_spec(spec: &str) -> Option<(String, String, bool)> {
-    let trimmed = spec.trim();
-    let bytes = trimmed.as_bytes();
+    let bytes = spec.as_bytes();
     let search_from = if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
         2
     } else {
         0
     };
-    let sep = search_from + trimmed[search_from..].find(":/")?;
-    let host = trimmed[..sep].trim();
-    if host.is_empty() {
+    let sep = search_from + spec[search_from..].find(":/")?;
+    let host = &spec[..sep];
+    if host.is_empty() || !is_bind_host_spec(host) {
         return None;
     }
-    let rest = &trimmed[sep + 1..];
+    let rest = &spec[sep + 1..];
     let (dest_raw, mode) = rest.split_once(':').unwrap_or((rest, ""));
     let dest = dest_raw.trim_end_matches('/');
     if dest.is_empty() {
@@ -207,8 +234,19 @@ pub(crate) fn requested_volumes_map(volumes: &[String]) -> HashMap<(String, Stri
     requested
 }
 
-fn host_spellings(source: &str) -> Option<Vec<String>> {
-    if UNMAPPABLE_PREFIXES.iter().any(|p| source.starts_with(p)) {
+fn is_absolute_host_source(source: &str) -> bool {
+    let bytes = source.as_bytes();
+    source.starts_with('/')
+        || source.starts_with(r"\\")
+        || (bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && matches!(bytes[2], b'/' | b'\\'))
+}
+
+fn protection_spellings(source: &str) -> Option<Vec<String>> {
+    if !is_absolute_host_source(source) || UNMAPPABLE_PREFIXES.iter().any(|p| source.starts_with(p))
+    {
         return None;
     }
     let mut spellings = vec![source.to_owned()];
@@ -218,57 +256,101 @@ fn host_spellings(source: &str) -> Option<Vec<String>> {
             let (drive, tail) = after.split_once('/').unwrap_or((after, ""));
             if drive.len() == 1 && drive.bytes().all(|b| b.is_ascii_alphabetic()) {
                 spellings.push(format!("{}:/{tail}", drive.to_ascii_uppercase()));
+                let wsl = if tail.is_empty() {
+                    format!("/mnt/{}", drive.to_ascii_lowercase())
+                } else {
+                    format!("/mnt/{}/{tail}", drive.to_ascii_lowercase())
+                };
+                spellings.push(wsl);
             }
         }
     }
     Some(spellings)
 }
 
+fn exemption_spellings(source: &str) -> Vec<String> {
+    #[cfg(windows)]
+    {
+        let mut spellings = vec![source.to_owned()];
+        for prefix in DESKTOP_DRIVE_PREFIXES {
+            if let Some(after) = source.strip_prefix(prefix) {
+                let (drive, tail) = after.split_once('/').unwrap_or((after, ""));
+                if drive.len() == 1 && drive.bytes().all(|b| b.is_ascii_alphabetic()) {
+                    spellings.push(format!("{}:/{tail}", drive.to_ascii_uppercase()));
+                }
+            }
+        }
+        spellings
+    }
+    #[cfg(not(windows))]
+    {
+        vec![source.to_owned()]
+    }
+}
+
 fn is_explicitly_requested(
-    spellings: &[String],
+    source: &str,
     destination: &str,
     writable: bool,
     requested: &HashMap<(String, String), bool>,
 ) -> bool {
-    spellings.iter().any(
-        |s| match requested.get(&(host_path_key(s), destination.to_owned())) {
+    exemption_spellings(source).iter().any(|s| {
+        match requested.get(&(host_path_key(s), destination.to_owned())) {
             Some(true) => true,
             Some(false) => !writable,
             None => false,
-        },
-    )
+        }
+    })
+}
+
+fn normalize_container_dest(raw: &str) -> &str {
+    if !raw.starts_with('/') {
+        return "";
+    }
+    let trimmed = raw.trim_end_matches('/');
+    if trimmed.is_empty() {
+        "/"
+    } else {
+        trimmed
+    }
 }
 
 fn check_single_mount(
     mount: &serde_json::Value,
-    targets: &[&str],
     requested: &HashMap<(String, String), bool>,
 ) -> Option<String> {
-    if mount.get("Type").and_then(serde_json::Value::as_str) != Some("bind") {
+    let Some(mount_type) = mount
+        .get("Type")
+        .and_then(serde_json::Value::as_str)
+        .filter(|s| !s.is_empty())
+    else {
+        return Some("its mounts could not be read".to_owned());
+    };
+    if mount_type != "bind" {
         return None;
     }
     let destination = mount
         .get("Destination")
         .and_then(serde_json::Value::as_str)
-        .unwrap_or("")
-        .trim_end_matches('/');
-    if !targets.contains(&destination) {
+        .map(normalize_container_dest)
+        .unwrap_or("");
+    if destination.is_empty() {
+        return Some("its mounts could not be read".to_owned());
+    }
+    if !is_cwd_mount_target(destination) {
         return None;
     }
     let source = mount
         .get("Source")
         .and_then(serde_json::Value::as_str)
         .unwrap_or("");
-    let Some(spellings) = (!source.is_empty())
-        .then(|| host_spellings(source))
-        .flatten()
-    else {
+    let Some(spellings) = protection_spellings(source) else {
         return Some(format!(
             "its {destination} source {source:?} cannot be mapped to a host path"
         ));
     };
     let writable = mount.get("RW").and_then(serde_json::Value::as_bool) != Some(false);
-    if is_explicitly_requested(&spellings, destination, writable, requested) {
+    if is_explicitly_requested(source, destination, writable, requested) {
         return None;
     }
     for spelling in &spellings {
@@ -279,24 +361,59 @@ fn check_single_mount(
     None
 }
 
-/// Why an existing container must not be reused given `docker inspect --format '{{json .Mounts}}'`
-/// output `mounts_json`, or `None` when all binds at `targets` pass the mount guard.
-pub(crate) fn cwd_bind_refusal(
-    mounts_json: Option<&str>,
-    targets: &[&str],
+fn cwd_bind_refusal_value(
+    mounts_val: Option<&serde_json::Value>,
     requested: &HashMap<(String, String), bool>,
 ) -> Option<String> {
-    let parsed = mounts_json.and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok());
-    let Some(mounts) = parsed.as_ref().and_then(serde_json::Value::as_array) else {
+    let Some(mounts) = mounts_val.and_then(serde_json::Value::as_array) else {
         return Some("its mounts could not be read".to_owned());
     };
     if !mounts.iter().all(serde_json::Value::is_object) {
         return Some("its mounts could not be read".to_owned());
     }
     for mount in mounts {
-        if let Some(reason) = check_single_mount(mount, targets, requested) {
+        if let Some(reason) = check_single_mount(mount, requested) {
             return Some(reason);
         }
     }
     None
+}
+
+/// Why an existing container must not be reused given `{{json .Mounts}}` output `mounts_json`,
+/// or `None` when all binds at `/workspace` and `/host-cwd*` pass the mount guard.
+#[cfg(test)]
+pub(crate) fn cwd_bind_refusal(
+    mounts_json: Option<&str>,
+    requested: &HashMap<(String, String), bool>,
+) -> Option<String> {
+    let parsed = mounts_json.and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok());
+    cwd_bind_refusal_value(parsed.as_ref(), requested)
+}
+
+fn is_valid_full_container_id(id: &str) -> bool {
+    id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Validates a combined `{"Id":{{json .Id}},"Mounts":{{json .Mounts}}}` inspect payload.
+/// Returns `Ok(full_64_hex_id)` when both the immutable container ID and all mounts pass.
+pub(crate) fn inspect_reuse_result(
+    inspect_json: Option<&str>,
+    requested: &HashMap<(String, String), bool>,
+) -> Result<String, String> {
+    let parsed = inspect_json.and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok());
+    let Some(obj) = parsed.as_ref().and_then(serde_json::Value::as_object) else {
+        return Err("its mounts could not be read".to_owned());
+    };
+    let Some(full_id) = obj
+        .get("Id")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|id| is_valid_full_container_id(id))
+    else {
+        return Err("its container ID could not be read".to_owned());
+    };
+    if let Some(reason) = cwd_bind_refusal_value(obj.get("Mounts"), requested) {
+        return Err(reason);
+    }
+    Ok(full_id.to_owned())
 }
