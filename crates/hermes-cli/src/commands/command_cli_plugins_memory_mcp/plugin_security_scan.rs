@@ -13,8 +13,8 @@ use std::sync::OnceLock;
 use regex::Regex;
 
 use super::plugin_security_scan_io::{
-    classify_metadata, decode_bounded_text, read_file_checked, rel_display, EntryKind, ScanLimits,
-    ScanOutcome, ScanState, DEFAULT_SCAN_LIMITS,
+    classify_metadata, decode_bounded_text, read_file_checked, rel_display, EntryKind,
+    ManifestIdentity, ScanLimits, ScanOutcome, ScanState, DEFAULT_SCAN_LIMITS,
 };
 
 struct CompiledRule {
@@ -136,28 +136,18 @@ pub(super) fn scan_manifest_with_meta(
     scan_manifest_text(&text, &mut state.outcome);
 }
 
-pub(super) fn find_manifest_skip_index(entries: &[PathBuf]) -> Option<usize> {
-    entries
-        .iter()
-        .position(|p| p.file_name().is_some_and(|n| n == "plugin.yaml"))
-        .or_else(|| {
-            entries.iter().position(|p| {
-                p.file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|s| s.eq_ignore_ascii_case("plugin.yaml"))
-            })
-        })
-}
-
-fn scan_root_manifest(root: &Path, state: &mut ScanState) -> bool {
+fn scan_root_manifest(root: &Path, state: &mut ScanState) -> Option<ManifestIdentity> {
     let manifest = root.join("plugin.yaml");
     let meta = std::fs::symlink_metadata(&manifest);
     if matches!(&meta, Err(err) if err.kind() == std::io::ErrorKind::NotFound) {
-        return false;
+        return None;
     }
-    let resolved = meta.is_ok();
+    let identity = meta
+        .as_ref()
+        .ok()
+        .map(|m| ManifestIdentity::from_entry(&manifest, m));
     scan_manifest_with_meta("plugin.yaml", &manifest, meta, state);
-    resolved
+    identity
 }
 
 pub(super) fn collect_dir_entries(
@@ -165,7 +155,7 @@ pub(super) fn collect_dir_entries(
     dir: &Path,
     entries: std::io::Result<impl Iterator<Item = std::io::Result<PathBuf>>>,
     warnings: &mut Vec<String>,
-) -> Vec<PathBuf> {
+) -> (Vec<PathBuf>, bool) {
     let dir_label = if dir == root {
         "root".to_string()
     } else {
@@ -175,18 +165,22 @@ pub(super) fn collect_dir_entries(
         Ok(iter) => iter,
         Err(err) => {
             warnings.push(format!("{dir_label}: directory cannot be read ({err})"));
-            return Vec::new();
+            return (Vec::new(), true);
         }
     };
+    let mut had_error = false;
     let mut paths = Vec::new();
     for entry in iter {
         match entry {
             Ok(path) => paths.push(path),
-            Err(err) => warnings.push(format!("{dir_label}: directory entry error ({err})")),
+            Err(err) => {
+                had_error = true;
+                warnings.push(format!("{dir_label}: directory entry error ({err})"));
+            }
         }
     }
     paths.sort();
-    paths
+    (paths, had_error)
 }
 
 pub(super) fn walk_entry(ctx: &mut WalkCtx<'_>, path: PathBuf, meta: std::io::Result<Metadata>) {
@@ -225,7 +219,8 @@ pub(super) fn walk_entry(ctx: &mut WalkCtx<'_>, path: PathBuf, meta: std::io::Re
 
 fn walk_dir(ctx: &mut WalkCtx<'_>, dir: &Path) {
     let entries = std::fs::read_dir(dir).map(|rd| rd.map(|e| e.map(|d| d.path())));
-    for path in collect_dir_entries(ctx.root, dir, entries, ctx.warnings) {
+    let (paths, _) = collect_dir_entries(ctx.root, dir, entries, ctx.warnings);
+    for path in paths {
         let meta = std::fs::symlink_metadata(&path);
         walk_entry(ctx, path, meta);
     }
@@ -270,41 +265,55 @@ fn validate_root_dir(root: &Path, warnings: &mut Vec<String>) -> bool {
     }
 }
 
-pub(super) fn inspect_plugin_install_with_limits(
+fn walk_top_entries(
+    ctx: &mut WalkCtx<'_>,
+    top_entries: Vec<PathBuf>,
+    manifest_id: Option<&ManifestIdentity>,
+    had_dir_error: bool,
+) {
+    let block_link_fallback = had_dir_error
+        || top_entries
+            .iter()
+            .any(|p| p.file_name().is_some_and(|n| n == "plugin.yaml"));
+    for path in top_entries {
+        let meta = std::fs::symlink_metadata(&path);
+        if let (Some(id), Ok(entry_meta)) = (manifest_id, &meta) {
+            if id.matches_entry(&path, entry_meta, block_link_fallback) {
+                continue;
+            }
+        }
+        walk_entry(ctx, path, meta);
+    }
+}
+
+pub(super) fn inspect_plugin_install_with_reader<I>(
     root: &Path,
     limits: ScanLimits,
-) -> (Vec<String>, bool) {
+    read_root: impl FnOnce(&Path) -> std::io::Result<I>,
+) -> (Vec<String>, bool)
+where
+    I: Iterator<Item = std::io::Result<PathBuf>>,
+{
     let root: PathBuf = root.components().collect();
     let mut state = ScanState::new(limits);
     if !validate_root_dir(&root, &mut state.outcome.warnings) {
         return state.finish();
     }
 
-    let manifest_resolved = scan_root_manifest(&root, &mut state);
+    let manifest_id = scan_root_manifest(&root, &mut state);
     if state.budget.overflowed {
         return state.finish();
     }
 
-    let root_entries = std::fs::read_dir(&root).map(|rd| rd.map(|e| e.map(|d| d.path())));
-    let top_entries = collect_dir_entries(&root, &root, root_entries, &mut state.outcome.warnings);
-    let manifest_idx = if manifest_resolved {
-        find_manifest_skip_index(&top_entries)
-    } else {
-        None
-    };
-
+    let (top_entries, had_dir_error) =
+        collect_dir_entries(&root, &root, read_root(&root), &mut state.outcome.warnings);
     let mut scripts = Vec::new();
     let mut ctx = WalkCtx {
         root: &root,
         scripts: &mut scripts,
         warnings: &mut state.outcome.warnings,
     };
-    for (idx, path) in top_entries.into_iter().enumerate() {
-        if manifest_idx != Some(idx) {
-            let meta = std::fs::symlink_metadata(&path);
-            walk_entry(&mut ctx, path, meta);
-        }
-    }
+    walk_top_entries(&mut ctx, top_entries, manifest_id.as_ref(), had_dir_error);
     scripts.sort_by(|a, b| a.0.cmp(&b.0));
 
     for (rel, path, len) in scripts {
@@ -315,6 +324,15 @@ pub(super) fn inspect_plugin_install_with_limits(
     }
 
     state.finish()
+}
+
+pub(super) fn inspect_plugin_install_with_limits(
+    root: &Path,
+    limits: ScanLimits,
+) -> (Vec<String>, bool) {
+    inspect_plugin_install_with_reader(root, limits, |dir| {
+        std::fs::read_dir(dir).map(|rd| rd.map(|e| e.map(|d| d.path())))
+    })
 }
 
 pub(super) fn inspect_plugin_install(root: &Path) -> (Vec<String>, bool) {

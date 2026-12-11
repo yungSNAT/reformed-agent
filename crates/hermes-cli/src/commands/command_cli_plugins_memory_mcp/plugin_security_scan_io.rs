@@ -101,6 +101,113 @@ pub(super) fn classify_metadata(meta: &Metadata) -> EntryKind {
     }
 }
 
+#[derive(Debug, Clone)]
+pub(super) struct ManifestIdentity {
+    kind: EntryKind,
+    #[cfg(unix)]
+    dev_ino: (u64, u64),
+    #[cfg(windows)]
+    path: std::path::PathBuf,
+    #[cfg(windows)]
+    win_meta: (u32, u64, u64, u64),
+}
+
+impl ManifestIdentity {
+    pub(super) fn from_entry(path: &Path, meta: &Metadata) -> Self {
+        let _ = path;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            Self {
+                kind: classify_metadata(meta),
+                dev_ino: (meta.dev(), meta.ino()),
+            }
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            Self {
+                kind: classify_metadata(meta),
+                path: path.to_path_buf(),
+                win_meta: (
+                    meta.file_attributes(),
+                    meta.creation_time(),
+                    meta.last_write_time(),
+                    meta.file_size(),
+                ),
+            }
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            Self {
+                kind: classify_metadata(meta),
+            }
+        }
+    }
+
+    pub(super) fn matches_entry(
+        &self,
+        entry_path: &Path,
+        entry_meta: &Metadata,
+        had_dir_error: bool,
+    ) -> bool {
+        let name = entry_path.file_name();
+        if name.is_some_and(|n| n == "plugin.yaml") {
+            return true;
+        }
+        if !name
+            .and_then(|n| n.to_str())
+            .is_some_and(|s| s.eq_ignore_ascii_case("plugin.yaml"))
+        {
+            return false;
+        }
+        if classify_metadata(entry_meta) != self.kind {
+            return false;
+        }
+        self.matches_same_kind(entry_path, entry_meta, had_dir_error)
+    }
+
+    fn matches_same_kind(
+        &self,
+        entry_path: &Path,
+        entry_meta: &Metadata,
+        had_dir_error: bool,
+    ) -> bool {
+        let _ = (entry_path, entry_meta, had_dir_error);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            self.dev_ino == (entry_meta.dev(), entry_meta.ino())
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            if matches!(self.kind, EntryKind::Dir | EntryKind::RegularFile(_)) {
+                matches!(
+                    (
+                        std::fs::canonicalize(&self.path),
+                        std::fs::canonicalize(entry_path)
+                    ),
+                    (Ok(a), Ok(b)) if a == b
+                )
+            } else {
+                !had_dir_error
+                    && self.win_meta
+                        == (
+                            entry_meta.file_attributes(),
+                            entry_meta.creation_time(),
+                            entry_meta.last_write_time(),
+                            entry_meta.file_size(),
+                        )
+            }
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            false
+        }
+    }
+}
+
 fn encode_os_str(os: &std::ffi::OsStr, out: &mut String) {
     #[cfg(unix)]
     {

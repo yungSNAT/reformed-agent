@@ -2,11 +2,12 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use super::plugin_security_scan::{
-    collect_dir_entries, find_manifest_skip_index, inspect_plugin_install,
-    inspect_plugin_install_with_limits, scan_manifest_with_meta, walk_entry, WalkCtx,
+    collect_dir_entries, inspect_plugin_install, inspect_plugin_install_with_limits,
+    scan_manifest_with_meta, walk_entry, WalkCtx,
 };
 use super::plugin_security_scan_io::{
-    check_opened_regular, read_stream_with_budget, ScanLimits, ScanState, DEFAULT_SCAN_LIMITS,
+    check_opened_regular, read_stream_with_budget, ManifestIdentity, ScanLimits, ScanState,
+    DEFAULT_SCAN_LIMITS,
 };
 
 struct ScriptedReader {
@@ -322,15 +323,21 @@ fn helper_regular_file_and_dir_collection_errors_report_warnings() {
     let mut warnings = Vec::new();
     let empty_err: io::Result<std::iter::Empty<io::Result<PathBuf>>> =
         Err(io::Error::other("root denied"));
-    assert!(collect_dir_entries(dir.path(), dir.path(), empty_err, &mut warnings).is_empty());
+    assert_eq!(
+        collect_dir_entries(dir.path(), dir.path(), empty_err, &mut warnings),
+        (Vec::new(), true)
+    );
     let sub = dir.path().join("sub");
     let sub_err: io::Result<std::iter::Empty<io::Result<PathBuf>>> =
         Err(io::Error::other("sub denied"));
-    assert!(collect_dir_entries(dir.path(), &sub, sub_err, &mut warnings).is_empty());
+    assert_eq!(
+        collect_dir_entries(dir.path(), &sub, sub_err, &mut warnings),
+        (Vec::new(), true)
+    );
     let mixed = Ok(vec![Ok(file.clone()), Err(io::Error::other("bad entry"))].into_iter());
     assert_eq!(
         collect_dir_entries(dir.path(), dir.path(), mixed, &mut warnings),
-        vec![file]
+        (vec![file], true)
     );
     assert_has_substrings(
         &warnings,
@@ -343,15 +350,31 @@ fn helper_regular_file_and_dir_collection_errors_report_warnings() {
 }
 
 #[test]
-fn find_manifest_skip_index_prefers_exact_before_case_folded() {
-    let only_upper = vec![PathBuf::from("PLUGIN.YAML")];
-    assert_eq!(find_manifest_skip_index(&only_upper), Some(0));
+fn manifest_identity_matches_exact_and_rejects_unrelated_names_and_kinds() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = dir.path().join("plugin.yaml");
+    std::fs::write(&manifest, "name: demo\n").unwrap();
+    let other_file = dir.path().join("install.sh");
+    std::fs::write(&other_file, "echo ok\n").unwrap();
+    let manifest_meta = std::fs::symlink_metadata(&manifest).unwrap();
+    let other_meta = std::fs::symlink_metadata(&other_file).unwrap();
+    let id = ManifestIdentity::from_entry(&manifest, &manifest_meta);
 
-    let both = vec![PathBuf::from("PLUGIN.YAML"), PathBuf::from("plugin.yaml")];
-    assert_eq!(find_manifest_skip_index(&both), Some(1));
+    assert!(id.matches_entry(&manifest, &manifest_meta, false));
+    assert!(!id.matches_entry(&other_file, &other_meta, false));
 
-    let neither = vec![PathBuf::from("install.sh")];
-    assert_eq!(find_manifest_skip_index(&neither), None);
+    let separate = tempfile::tempdir().unwrap();
+    let upper_dir = separate.path().join("a").join("PLUGIN.YAML");
+    std::fs::create_dir_all(&upper_dir).unwrap();
+    let upper_dir_meta = std::fs::symlink_metadata(&upper_dir).unwrap();
+    assert!(!id.matches_entry(&upper_dir, &upper_dir_meta, true));
+
+    let upper_file_dir = separate.path().join("b");
+    std::fs::create_dir(&upper_file_dir).unwrap();
+    let upper_file = upper_file_dir.join("Plugin.Yaml");
+    std::fs::write(&upper_file, "name: diff\n").unwrap();
+    let upper_file_meta = std::fs::symlink_metadata(&upper_file).unwrap();
+    assert!(!id.matches_entry(&upper_file, &upper_file_meta, true));
 }
 
 #[test]
