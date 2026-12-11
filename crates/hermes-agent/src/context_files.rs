@@ -731,18 +731,20 @@ mod parity_anchor_tests {
 
         // 3. .cursor without rules/ dir covers open_subdir("rules") else branch.
         let tmp_no_rules = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(tmp_no_rules.path().join(".cursor")).unwrap();
-        assert!(load_workspace_context(tmp_no_rules.path()).is_none());
+        let no_rules_root = std::fs::canonicalize(tmp_no_rules.path()).unwrap();
+        std::fs::create_dir_all(no_rules_root.join(".cursor")).unwrap();
+        assert!(load_workspace_context(&no_rules_root).is_none());
 
         // 4. Multiple large .cursor/rules/*.mdc files hit the aggregate budget break.
         let tmp_rules = tempfile::tempdir().unwrap();
-        let rules_dir = tmp_rules.path().join(".cursor/rules");
+        let rules_root = std::fs::canonicalize(tmp_rules.path()).unwrap();
+        let rules_dir = rules_root.join(".cursor/rules");
         std::fs::create_dir_all(&rules_dir).unwrap();
         let chunk = "x".repeat(MAX_CONTEXT_FILE_CHARS - 10);
         for i in 0..4 {
             std::fs::write(rules_dir.join(format!("r{i}.mdc")), &chunk).unwrap();
         }
-        let ctx = load_workspace_context(tmp_rules.path()).unwrap();
+        let ctx = load_workspace_context(&rules_root).unwrap();
         assert!(ctx.ends_with(AGGREGATE_TRUNCATION_NOTICE));
     }
 }
