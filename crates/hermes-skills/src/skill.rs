@@ -603,11 +603,16 @@ mod tests {
         std::fs::set_permissions(&skill_file, std::fs::Permissions::from_mode(0o444)).unwrap();
         let skill_dir = dir.path().join("ro-skill");
         std::fs::set_permissions(&skill_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let probe = skill_dir.join(".write-probe");
+        let write_blocked = std::fs::write(&probe, b"").is_err();
+        let _ = std::fs::remove_file(&probe);
 
         let res = mgr.update_skill("ro-skill", "# Updated\n1. New step").await;
 
         std::fs::set_permissions(&skill_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::set_permissions(&skill_file, std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(res.is_err());
+        if write_blocked {
+            assert!(res.is_err());
+        }
     }
 }

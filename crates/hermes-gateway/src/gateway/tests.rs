@@ -928,13 +928,13 @@ impl PlatformAdapter for ReactionTestAdapter {
         message_id: &str,
         emoji: &str,
     ) -> Result<(), GatewayError> {
-        if chat_id == "fail-reactions" {
-            return Err(GatewayError::SendFailed("reaction add failed".into()));
-        }
         self.reactions
             .lock()
             .unwrap()
             .push(format!("add:{chat_id}:{message_id}:{emoji}"));
+        if chat_id == "fail-reactions" {
+            return Err(GatewayError::SendFailed("reaction add failed".into()));
+        }
         Ok(())
     }
 
@@ -944,13 +944,13 @@ impl PlatformAdapter for ReactionTestAdapter {
         message_id: &str,
         emoji: &str,
     ) -> Result<(), GatewayError> {
-        if chat_id == "fail-reactions" {
-            return Err(GatewayError::SendFailed("reaction remove failed".into()));
-        }
         self.reactions
             .lock()
             .unwrap()
             .push(format!("remove:{chat_id}:{message_id}:{emoji}"));
+        if chat_id == "fail-reactions" {
+            return Err(GatewayError::SendFailed("reaction remove failed".into()));
+        }
         Ok(())
     }
 
@@ -1327,8 +1327,10 @@ async fn gateway_reaction_errors_finalize_noop_warning_dedup_and_non_system_comp
     };
     gw.warn_fail_closed_default_once("discord", &fail_closed)
         .await;
+    assert_eq!(gw.fail_closed_default_warnings.read().await.len(), 1);
     gw.warn_fail_closed_default_once("discord", &fail_closed)
         .await;
+    assert_eq!(gw.fail_closed_default_warnings.read().await.len(), 1);
 
     // Reaction add/remove errors are logged and do not fail routing.
     let incoming = IncomingMessage {
@@ -1341,7 +1343,23 @@ async fn gateway_reaction_errors_finalize_noop_warning_dedup_and_non_system_comp
         is_dm: true,
     };
     assert!(gw.route_message(&incoming).await.is_ok());
-    assert!(reactions.lock().unwrap().is_empty());
+    let recorded_reactions = reactions.lock().unwrap();
+    assert!(
+        recorded_reactions
+            .iter()
+            .any(|r| r.starts_with("add:fail-reactions:1710000000.123:")),
+        "{recorded_reactions:?}"
+    );
+    assert!(
+        recorded_reactions
+            .iter()
+            .any(|r| r.starts_with("remove:fail-reactions:1710000000.123:")),
+        "{recorded_reactions:?}"
+    );
+    assert_eq!(
+        sent.lock().unwrap().as_slice(),
+        &[("fail-reactions".to_string(), "done".to_string())]
+    );
 
     // Compressing a session whose first message is not System exercises the non-system branch.
     let key = session_mgr.compose_session_key("slack", "compress-chat", "user1");

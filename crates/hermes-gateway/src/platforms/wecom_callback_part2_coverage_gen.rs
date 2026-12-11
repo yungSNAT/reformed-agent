@@ -554,9 +554,10 @@ async fn expired_token_none_inbound_tx_and_proxied_image_download() {
     let server = tokio::spawn(async move {
         let (mut sock, _) = listener.accept().await.unwrap();
         let mut buf = [0u8; 1024];
-        let _ = sock.read(&mut buf).await;
+        let n = sock.read(&mut buf).await.unwrap();
         let raw = "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 4\r\nConnection: close\r\n\r\nPNG!";
         let _ = sock.write_all(raw.as_bytes()).await;
+        String::from_utf8_lossy(&buf[..n]).into_owned()
     });
     let mut cfg = make_config("127.0.0.1", 0, vec![app]);
     cfg.proxy = AdapterProxyConfig {
@@ -566,9 +567,25 @@ async fn expired_token_none_inbound_tx_and_proxied_image_download() {
     let mut proxied = WeComCallbackAdapter::new(cfg).expect("proxied");
     proxied.api_base = "http://127.0.0.1:1".into();
     proxied.client = Client::builder().no_proxy().build().unwrap();
-    assert!(proxied
-        .send_image_url("ww_test:u1", "http://93.184.216.34/pic.png", None)
-        .await
-        .is_err());
-    server.await.unwrap();
+    let (send_res, req_res) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let res = proxied
+            .send_image_url("ww_test:u1", "http://93.184.216.34/pic.png", None)
+            .await;
+        let req = server.await.unwrap();
+        (res, req)
+    })
+    .await
+    .expect("proxy exchange timed out");
+    assert!(
+        req_res.contains("pic.png"),
+        "unexpected proxy req: {req_res}"
+    );
+    let err = send_res.unwrap_err().to_string();
+    assert!(
+        err.contains("127.0.0.1:1")
+            || err.contains("WeCom")
+            || err.contains("token")
+            || err.contains("send"),
+        "unexpected downstream error: {err}"
+    );
 }

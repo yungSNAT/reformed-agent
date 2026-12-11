@@ -97,10 +97,15 @@ fn unix_copy_non_file_and_prune_delete_failure() {
     sync_skills(&cfg, true).unwrap();
 
     fs::set_permissions(&skills, fs::Permissions::from_mode(0o555)).unwrap();
+    let probe = skills.join(".write-probe");
+    let write_blocked = fs::write(&probe, b"").is_err();
+    let _ = fs::remove_file(&probe);
     let pruned = remove_pristine_bundled_skills(&cfg, false).unwrap();
     fs::set_permissions(&skills, fs::Permissions::from_mode(0o755)).unwrap();
-    assert_eq!(pruned.skipped.len(), 1);
-    assert!(pruned.skipped[0].reason.contains("delete failed"));
+    if write_blocked {
+        assert_eq!(pruned.skipped.len(), 1);
+        assert!(pruned.skipped[0].reason.contains("delete failed"));
+    }
 }
 
 #[cfg(target_os = "linux")]

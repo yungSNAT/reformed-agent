@@ -1399,8 +1399,13 @@ mod tests {
         };
         store.save(&skill).await.unwrap();
         std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+        let probe = root.path().join(".write-probe");
+        let write_blocked = std::fs::write(&probe, b"").is_err();
+        let _ = std::fs::remove_file(&probe);
         let del_res = store.delete("locked-del").await;
         std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(matches!(del_res, Err(SkillError::Io(_))));
+        if write_blocked {
+            assert!(matches!(del_res, Err(SkillError::Io(_))));
+        }
     }
 }

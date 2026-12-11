@@ -1136,12 +1136,27 @@ mod tests {
             use tokio::io::{AsyncReadExt, AsyncWriteExt};
             let (mut stream, _) = listener.accept().await.unwrap();
             let mut buf = [0u8; 1024];
-            let _ = stream.read(&mut buf).await;
+            let n = stream.read(&mut buf).await.unwrap();
             let resp = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 8\r\n\r\nnot-json";
             stream.write_all(resp).await.unwrap();
+            String::from_utf8_lossy(&buf[..n]).into_owned()
         });
         let bad_json_client = SkillsHubClient::with_base_url(format!("http://{addr}"), "");
-        assert!(bad_json_client.search_skills("test", None).await.is_err());
-        server.await.unwrap();
+        let (search_res, req_res) =
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                let res = bad_json_client.search_skills("test", None).await;
+                let req = server.await.unwrap();
+                (res, req)
+            })
+            .await
+            .expect("hub mock exchange timed out");
+        assert!(req_res.contains("GET "), "unexpected hub req: {req_res}");
+        let err = search_res.unwrap_err().to_string();
+        assert!(
+            err.to_ascii_lowercase().contains("json")
+                || err.to_ascii_lowercase().contains("parse")
+                || err.to_ascii_lowercase().contains("decode"),
+            "unexpected hub parse error: {err}"
+        );
     }
 }

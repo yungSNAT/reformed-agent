@@ -899,9 +899,14 @@ mod tests {
 
         let dir = tempdir().unwrap();
         fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
+        let probe = dir.path().join(".write-probe");
+        let write_blocked = fs::write(&probe, b"").is_err();
+        let _ = fs::remove_file(&probe);
         let err = acquire_usage_lock_with_timeout(dir.path(), Duration::from_millis(5));
         fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(err.is_err());
+        if write_blocked {
+            assert!(err.is_err());
+        }
     }
 
     #[cfg(target_os = "linux")]

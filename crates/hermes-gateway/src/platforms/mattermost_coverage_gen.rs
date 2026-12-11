@@ -364,9 +364,10 @@ async fn send_image_url_downloads_via_proxy_and_resolves_extension() {
     let server = tokio::spawn(async move {
         let (mut sock, _) = listener.accept().await.unwrap();
         let mut buf = [0u8; 1024];
-        let _ = sock.read(&mut buf).await;
+        let n = sock.read(&mut buf).await.unwrap();
         let raw = "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: 4\r\nConnection: close\r\n\r\nJPEG";
         let _ = sock.write_all(raw.as_bytes()).await;
+        String::from_utf8_lossy(&buf[..n]).into_owned()
     });
     let adapter = MattermostAdapter::new(MattermostConfig {
         server_url: INVALID_URL.to_owned(),
@@ -379,9 +380,22 @@ async fn send_image_url_downloads_via_proxy_and_resolves_extension() {
         reply_to_mode: "off".to_owned(),
     })
     .unwrap();
-    assert!(adapter
-        .send_image_url("channel-1", "http://93.184.216.34/pic.jpg", None)
-        .await
-        .is_err());
-    server.await.unwrap();
+    let (send_res, req_res) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let res = adapter
+            .send_image_url("channel-1", "http://93.184.216.34/pic.jpg", None)
+            .await;
+        let req = server.await.unwrap();
+        (res, req)
+    })
+    .await
+    .expect("proxy exchange timed out");
+    assert!(
+        req_res.contains("pic.jpg"),
+        "unexpected proxy req: {req_res}"
+    );
+    let err = send_res.unwrap_err().to_string();
+    assert!(
+        err.contains("Mattermost"),
+        "unexpected downstream error: {err}"
+    );
 }
