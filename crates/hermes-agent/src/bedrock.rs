@@ -95,7 +95,9 @@ impl BedrockProvider {
             base_url: None,
             region: resolve_bedrock_region(),
             model: "anthropic.claude-3-5-sonnet-20241022-v2:0".to_string(),
-            client: Arc::new(Mutex::new(Client::new())),
+            client: Arc::new(Mutex::new(
+                crate::provider::build_same_origin_provider_http_client(None),
+            )),
         }
     }
 
@@ -180,10 +182,15 @@ impl LlmProvider for BedrockProvider {
         )? {
             request = request.header(key, value);
         }
-        let response = request
-            .send()
-            .await
-            .map_err(|err| AgentError::LlmApi(format!("Bedrock Converse request failed: {err}")))?;
+        let response = match request.send().await {
+            Ok(response) => response,
+            Err(err) => {
+                return Err(AgentError::LlmApi(format!(
+                    "Bedrock Converse request failed: {}",
+                    crate::provider::format_reqwest_error(&err)
+                )));
+            }
+        };
         let status = response.status();
         let payload = response
             .text()
@@ -269,21 +276,23 @@ impl LlmProvider for BedrockProvider {
                     return;
                 }
             };
-            let mut request = {
-                let client = provider
-                    .client
-                    .lock()
-                    .map(|c| c.clone())
-                    .unwrap_or_else(|_| Client::new());
-                client.post(url.as_str()).body(body_bytes)
+            let Some(client) = provider.client.lock().ok().map(|guard| guard.clone()) else {
+                yield Err(AgentError::LlmApi(
+                    "Bedrock HTTP client lock poisoned".to_string(),
+                ));
+                return;
             };
+            let mut request = client.post(url.as_str()).body(body_bytes);
             for (key, value) in headers {
                 request = request.header(key, value);
             }
             let response = match request.send().await {
                 Ok(response) => response,
                 Err(err) => {
-                    yield Err(AgentError::LlmApi(format!("Bedrock ConverseStream request failed: {err}")));
+                    yield Err(AgentError::LlmApi(format!(
+                        "Bedrock ConverseStream request failed: {}",
+                        crate::provider::format_reqwest_error(&err)
+                    )));
                     return;
                 }
             };
@@ -475,7 +484,7 @@ async fn fetch_bedrock_catalog_endpoint(
         Ok(headers) => headers,
         Err(_) => return Vec::new(),
     };
-    let client = Client::new();
+    let client = crate::provider::build_same_origin_provider_http_client(None);
     let mut request = client.get(url);
     for (key, value) in headers {
         request = request.header(key, value);
@@ -1021,6 +1030,9 @@ include!("bedrock/auth_sigv4.rs");
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod redirect_guard_tests;
 
 #[cfg(test)]
 mod coverage_extra {
