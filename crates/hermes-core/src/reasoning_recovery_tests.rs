@@ -153,6 +153,8 @@ fn classifies_cross_line_and_label_unrelated_rejections() {
         "request fields: reasoning_effort\nunsupported verbosity; supported levels: low, high",
         "request fields: reasoning_effort\nunsupported\nverbosity; supported levels: low, high",
         "request fields: reasoning_effort=medium\nnot supported: verbosity; supported levels: low, high",
+        "request fields: reasoning_effort=medium unsupported verbosity=verbose; supported levels: low, high",
+        "request fields: reasoning_effort=medium\ndoes not support verbosity; supported levels: low, high",
     ] {
         assert_eq!(
             classify_reasoning_rejection(Some("medium"), msg),
@@ -198,6 +200,7 @@ fn assignment_and_newline_effort_rejections_classify_and_clamp_to_low() {
         "reasoning_effort unsupported at this endpoint; supported levels: low, high",
         "reasoning_effort unsupported because model fixed; supported levels: low, high",
         "reasoning_effort unsupported\nUse one of the supported levels: low, high",
+        "reasoning_effort\ndoes not support medium; supported levels: low, high",
     ] {
         assert_eq!(
             classify_reasoning_rejection(Some("medium"), msg),

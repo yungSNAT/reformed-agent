@@ -275,7 +275,45 @@ const SAME_LINE_SUFFIX_REJECTIONS: &[&str] = &[
     "not allowed",
 ];
 
-fn matches_suffix(sep: &str, candidate: &str) -> bool {
+fn starts_with_field_assignment(s: &str) -> bool {
+    let after_ws = s.trim_start_matches([' ', '\t']);
+    let key_start = after_ws.trim_start_matches(['"', '\'', '`', '\\']);
+    let key_len = key_start
+        .bytes()
+        .take_while(|&b| is_token_char(b) || b == b'.')
+        .count();
+    if key_len == 0 {
+        return false;
+    }
+    let after_key = key_start[key_len..].trim_start_matches(['"', '\'', '`', '\\']);
+    after_key.trim_start_matches([' ', '\t']).starts_with('=')
+}
+
+fn matches_same_line_suffix(candidate: &str, phrase: &str) -> bool {
+    let Some(rest) = candidate.strip_prefix(phrase) else {
+        return false;
+    };
+    rest.as_bytes().first().is_none_or(|&b| !is_token_char(b))
+        && !starts_with_field_assignment(rest)
+}
+
+fn is_cross_line_does_not_support_effort(candidate: &str, requested_lower: &str) -> bool {
+    let Some(rest) = candidate.strip_prefix("does not support") else {
+        return false;
+    };
+    let after_ws = rest.trim_start_matches([' ', '\t', ':', '"', '\'', '`', '\\']);
+    let tok_len = after_ws.bytes().take_while(|&b| is_token_char(b)).count();
+    let tok = &after_ws[..tok_len];
+    rest.as_bytes().first().is_none_or(|&b| !is_token_char(b))
+        && (tok == requested_lower
+            || ladder_index(tok).is_some()
+            || matches!(
+                tok,
+                "disable" | "disabled" | "off" | "reasoning" | "thinking"
+            ))
+}
+
+fn matches_suffix(sep: &str, candidate: &str, requested_lower: &str) -> bool {
     let crossed_newline = sep.bytes().any(|b| b == b'\n' || b == b'\r');
     VERB_SUFFIX_REJECTIONS
         .iter()
@@ -283,7 +321,8 @@ fn matches_suffix(sep: &str, candidate: &str) -> bool {
         || (!crossed_newline
             && SAME_LINE_SUFFIX_REJECTIONS
                 .iter()
-                .any(|s| starts_with_phrase(candidate, s)))
+                .any(|s| matches_same_line_suffix(candidate, s)))
+        || (crossed_newline && is_cross_line_does_not_support_effort(candidate, requested_lower))
 }
 
 fn split_optional_value(s: &str) -> Option<(&str, &str)> {
@@ -309,7 +348,7 @@ fn split_optional_value(s: &str) -> Option<(&str, &str)> {
     Some((sep, trimmed))
 }
 
-fn has_reasoning_rejection_evidence(lower: &str) -> bool {
+fn has_reasoning_rejection_evidence(lower: &str, requested_lower: &str) -> bool {
     let bytes = lower.as_bytes();
     REASONING_SUBJECTS.iter().any(|subject| {
         let mut from = 0;
@@ -329,8 +368,9 @@ fn has_reasoning_rejection_evidence(lower: &str) -> bool {
             let after = lower[from..].trim_start_matches(['"', '\'', '`', '\\']);
             let trimmed_after = after.trim_start_matches(|c: char| c.is_whitespace() || c == ':');
             let direct_sep = &after[..after.len() - trimmed_after.len()];
-            if matches_suffix(direct_sep, trimmed_after)
-                || split_optional_value(after).is_some_and(|(sep, cand)| matches_suffix(sep, cand))
+            if matches_suffix(direct_sep, trimmed_after, requested_lower)
+                || split_optional_value(after)
+                    .is_some_and(|(sep, cand)| matches_suffix(sep, cand, requested_lower))
             {
                 return true;
             }
@@ -353,7 +393,8 @@ pub fn classify_reasoning_rejection(
         return ReasoningRejectionKind::Unrelated;
     };
     let lower = error_msg.to_ascii_lowercase();
-    if !has_reasoning_rejection_evidence(&lower) {
+    let requested_lower = effort.to_ascii_lowercase();
+    if !has_reasoning_rejection_evidence(&lower, &requested_lower) {
         return ReasoningRejectionKind::Unrelated;
     }
     if effort.eq_ignore_ascii_case("none") {
