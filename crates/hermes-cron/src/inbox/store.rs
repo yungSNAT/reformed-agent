@@ -304,23 +304,29 @@ impl CronInboxStore {
     }
 
     /// List distinct owner keys with unacknowledged (`Pending`) publications strictly within
-    /// `profile_id`, preserving per-row decoding errors so corrupt non-TEXT keys never abort
-    /// recovery for unrelated owners.
+    /// `profile_id`, preserving per-row decoding errors (non-TEXT or malformed UTF-8) so corrupt
+    /// keys never abort recovery for unrelated owners.
     pub fn pending_owner_keys_for_profile(
         &self,
         profile_id: &str,
     ) -> Result<Vec<Result<String, InboxError>>, InboxError> {
         let profile = super::validate_segment("profile_id", profile_id)?;
         let mut stmt = self.conn.prepare(SQL_PENDING_OWNERS_BY_PROFILE)?;
-        let rows = stmt.query_map(params![profile], |r| r.get::<_, rusqlite::types::Value>(0))?;
+        let mut rows = stmt.query(params![profile])?;
         let mut out = Vec::new();
-        for row in rows {
-            match row? {
-                rusqlite::types::Value::Text(key) => out.push(Ok(key)),
-                other => out.push(Err(InboxError::Corrupted(format!(
-                    "non-text stored inbox owner_key: {other:?}"
-                )))),
-            }
+        while let Some(row) = rows.next()? {
+            let entry = match row.get_ref(0)? {
+                rusqlite::types::ValueRef::Text(bytes) => {
+                    std::str::from_utf8(bytes).map(str::to_owned).map_err(|_| {
+                        InboxError::Corrupted("invalid utf-8 stored inbox owner_key".into())
+                    })
+                }
+                other => Err(InboxError::Corrupted(format!(
+                    "non-text stored inbox owner_key: {}",
+                    other.data_type()
+                ))),
+            };
+            out.push(entry);
         }
         Ok(out)
     }

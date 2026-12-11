@@ -425,35 +425,20 @@ fn replay_for_profile_isolates_corrupt_and_failed_owners_while_publishing_other_
     );
 }
 
-#[test]
-fn replay_for_profile_isolates_blob_noncanonical_and_commit_failure_owners() {
+fn assert_isolated_corrupt_sql_case(update_sql: &str, expected_pending_left: i64) {
     let dir = tempdir().unwrap();
     let cfg = inbox_config_in(dir.path(), "prof-iso2", InboxLimits::default());
-    let (blob_o, upper_o) = (tg_owner("c-blob", "u-blob"), tg_owner("c-up", "u-up"));
-    let (vanish_o, ok_o) = (tg_owner("c-van", "u-van"), tg_owner("c-ok", "u-ok"));
-    for (o, run_id) in [
-        (&blob_o, "r-blob"),
-        (&upper_o, "r-up"),
-        (&vanish_o, "r-van"),
-        (&ok_o, "r-ok"),
-    ] {
-        seed_pending_owner(&cfg, o, run_id);
-    }
+    let (bad_o, ok_o) = (tg_owner("c-bad", "u-bad"), tg_owner("c-ok", "u-ok"));
+    seed_pending_owner(&cfg, &bad_o, "r-bad");
+    seed_pending_owner(&cfg, &ok_o, "r-ok");
     let raw = Connection::open(&cfg.db_path).unwrap();
-    let q_blob = "UPDATE cron_inbox SET owner_key = X'deadbeef' WHERE run_id = 'r-blob'";
-    let q_up = "UPDATE cron_inbox SET owner_key = 'TELEGRAM:c-up:u-up' WHERE run_id = 'r-up'";
-    raw.execute(q_blob, []).unwrap();
-    raw.execute(q_up, []).unwrap();
+    raw.execute(update_sql, []).unwrap();
 
-    let err = replay_pending_inbox_publications_for_profile(&cfg, |item| {
-        if item.run_id == "r-van" {
-            raw.execute("DELETE FROM cron_inbox WHERE run_id = 'r-van'", [])
-                .unwrap();
-        }
-        Ok(())
-    })
-    .unwrap_err();
-    assert!(matches!(err, CronError::Persistence(_)));
+    let err = replay_pending_inbox_publications_for_profile(&cfg, ok_ack).unwrap_err();
+    assert!(
+        matches!(err, CronError::Persistence(_)),
+        "{update_sql}: {err}"
+    );
 
     let store = CronInboxStore::open(&cfg.db_path, cfg.limits).unwrap();
     let ok_scope = InboxOwnerScope::from_validated_owner("prof-iso2", &ok_o).unwrap();
@@ -466,11 +451,57 @@ fn replay_for_profile_isolates_blob_noncanonical_and_commit_failure_owners() {
         .pending_publications_for_owner(&ok_scope)
         .unwrap()
         .is_empty());
-    let q_pending = "SELECT COUNT(*) FROM cron_inbox WHERE status = 'pending'";
+    let pending: i64 = raw
+        .query_row(
+            "SELECT COUNT(*) FROM cron_inbox WHERE status = 'pending'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(pending, expected_pending_left, "{update_sql}");
+}
+
+#[test]
+fn replay_for_profile_isolates_blob_utf8_noncanonical_commit_fail_and_padded_profile() {
+    assert_isolated_corrupt_sql_case(
+        "UPDATE cron_inbox SET owner_key = X'deadbeef' WHERE run_id = 'r-bad'",
+        1,
+    );
+    assert_isolated_corrupt_sql_case(
+        "UPDATE cron_inbox SET owner_key = CAST(X'fffe' AS TEXT) WHERE run_id = 'r-bad'",
+        1,
+    );
+    assert_isolated_corrupt_sql_case(
+        "UPDATE cron_inbox SET owner_key = 'TELEGRAM:c-bad:u-bad' WHERE run_id = 'r-bad'",
+        1,
+    );
+
+    let dir = tempdir().unwrap();
+    let cfg = inbox_config_in(dir.path(), "prof-van", InboxLimits::default());
+    let (van_o, ok_o) = (tg_owner("c-van", "u-van"), tg_owner("c-ok", "u-ok"));
+    seed_pending_owner(&cfg, &van_o, "r-van");
+    seed_pending_owner(&cfg, &ok_o, "r-ok");
+    let raw = Connection::open(&cfg.db_path).unwrap();
+    let err = replay_pending_inbox_publications_for_profile(&cfg, |item| {
+        if item.run_id == "r-van" {
+            raw.execute("DELETE FROM cron_inbox WHERE run_id = 'r-van'", [])
+                .unwrap();
+        }
+        Ok(())
+    })
+    .unwrap_err();
+    assert!(matches!(err, CronError::Persistence(_)));
+    let store = CronInboxStore::open(&cfg.db_path, cfg.limits).unwrap();
+    let ok_scope = InboxOwnerScope::from_validated_owner("prof-van", &ok_o).unwrap();
+    assert_eq!(store.list_for_owner(&ok_scope, 10).unwrap().len(), 1);
+
+    let padded_dir = tempdir().unwrap();
+    let padded_cfg = inbox_config_in(padded_dir.path(), " prof ", InboxLimits::default());
+    seed_pending_owner(&padded_cfg, &ok_o, "r-pad");
+    let replayed = replay_pending_inbox_publications_for_profile(&padded_cfg, ok_ack).unwrap();
     assert_eq!(
-        raw.query_row(q_pending, [], |r| r.get::<_, i64>(0))
-            .unwrap(),
-        2
+        (replayed.len(), replayed[0].status),
+        (1, PublicationStatus::Published)
     );
 }
 
