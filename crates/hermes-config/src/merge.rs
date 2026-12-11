@@ -241,7 +241,16 @@ mod tests {
             ..GatewayConfig::default()
         };
         yaml_cfg.auxiliary.insert("broken".into(), bad_aux);
-        let merged = merge_configs(&yaml_cfg, &GatewayConfig::default());
+        let mut json_cfg = GatewayConfig::default();
+        json_cfg.llm_providers.insert(
+            "json-only".into(),
+            LlmProviderConfig {
+                api_key: Some("json-key".into()),
+                ..LlmProviderConfig::default()
+            },
+        );
+        let merged = merge_configs(&yaml_cfg, &json_cfg);
         assert_eq!(merged.personality.as_deref(), Some("fallback"));
+        assert!(!merged.llm_providers.contains_key("json-only"));
     }
 }
