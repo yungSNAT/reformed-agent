@@ -97,7 +97,7 @@ fn unix_copy_non_file_and_prune_delete_failure() {
     sync_skills(&cfg, true).unwrap();
 
     fs::set_permissions(&skills, fs::Permissions::from_mode(0o555)).unwrap();
-    let pruned = remove_pristine_bundled_skills(&cfg).unwrap();
+    let pruned = remove_pristine_bundled_skills(&cfg, false).unwrap();
     fs::set_permissions(&skills, fs::Permissions::from_mode(0o755)).unwrap();
     assert_eq!(pruned.skipped.len(), 1);
     assert!(pruned.skipped[0].reason.contains("delete failed"));

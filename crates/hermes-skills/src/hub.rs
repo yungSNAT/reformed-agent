@@ -1116,9 +1116,11 @@ mod tests {
         let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let dead_addr = closed.local_addr().unwrap();
         drop(closed);
-        let dead_client =
-            SkillsHubClient::with_base_url(format!("http://{dead_addr}"), "fixture-key");
-        assert!(dead_client.search("test", None, 5).await.is_err());
+        let dead_client = SkillsHubClient::with_base_url(
+            format!("http://{dead_addr}"),
+            std::process::id().to_string(),
+        );
+        assert!(dead_client.search_skills("test", None).await.is_err());
         assert!(dead_client.download_skill("skill-1").await.is_err());
         let skill = Skill {
             name: "s".to_string(),
@@ -1139,7 +1141,7 @@ mod tests {
             stream.write_all(resp).await.unwrap();
         });
         let bad_json_client = SkillsHubClient::with_base_url(format!("http://{addr}"), "");
-        assert!(bad_json_client.search("test", None, 5).await.is_err());
+        assert!(bad_json_client.search_skills("test", None).await.is_err());
         server.await.unwrap();
     }
 }
