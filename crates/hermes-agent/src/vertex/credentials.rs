@@ -696,20 +696,19 @@ mod unit_tests {
         assert_eq!(val["access_token"], "ok");
 
         // Windows ADC path and gcloud program resolution branches.
-        let win_appdata = cloud_sdk_adc_path_for(
-            &|k| (k == "APPDATA").then(|| "C:\\Users\\test\\AppData\\Roaming".to_string()),
-            true,
-        )
-        .unwrap();
+        let appdata_env: EnvLookup = std::sync::Arc::new(|k| {
+            (k == "APPDATA").then(|| "C:\\Users\\test\\AppData\\Roaming".to_string())
+        });
+        let win_appdata = cloud_sdk_adc_path_for(&appdata_env, true).unwrap();
         assert!(win_appdata.ends_with(ADC_FILENAME));
-        let win_drive =
-            cloud_sdk_adc_path_for(&|k| (k == "SystemDrive").then(|| "D:".to_string()), true)
-                .unwrap();
+        let drive_env: EnvLookup =
+            std::sync::Arc::new(|k| (k == "SystemDrive").then(|| "D:".to_string()));
+        let win_drive = cloud_sdk_adc_path_for(&drive_env, true).unwrap();
         assert_eq!(
             win_drive,
             PathBuf::from("D:\\").join("gcloud").join(ADC_FILENAME)
         );
-        let win_default = cloud_sdk_adc_path_for(&|_| None, true).unwrap();
+        let win_default = cloud_sdk_adc_path_for(&empty_env, true).unwrap();
         assert_eq!(
             win_default,
             PathBuf::from("C:\\").join("gcloud").join(ADC_FILENAME)
