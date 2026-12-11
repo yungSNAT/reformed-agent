@@ -654,5 +654,7 @@ mod checkpoint_http_tests {
         .await
         .expect("checkpoint without api key");
         assert!(no_key_res.is_ok(), "{no_key_res:?}");
+        let reqs = err_server.received_requests().await.unwrap();
+        assert!(!reqs.last().unwrap().headers.contains_key("authorization"));
     }
 }

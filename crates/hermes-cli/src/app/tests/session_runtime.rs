@@ -2669,6 +2669,10 @@ async fn test_app_impl_tail_branches_autopin_process_json_moa_same_model_and_sna
         "HERMES_HOME",
         "HERMES_OBJECTIVE_CONTEXT_AUTOPIN",
         "CONTEXTLATTICE_TOPIC_PATH",
+        "HERMES_MODEL",
+        "HERMES_INFERENCE_MODEL",
+        "HERMES_INFERENCE_PROVIDER",
+        "HERMES_TUI_PROVIDER",
     ]);
     let tmp = tempfile::tempdir().unwrap();
     std::env::set_var("HERMES_HOME", tmp.path());

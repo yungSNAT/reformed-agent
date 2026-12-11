@@ -1757,6 +1757,15 @@ mod gateway_command_cov_tests {
             tracing::subscriber::with_default(subscriber, || {
                 run_sessions_db_auto_maintenance(&cfg);
             });
+            let verify = rusqlite::Connection::open(store.db_path()).unwrap();
+            let remaining: i64 = verify
+                .query_row(
+                    "SELECT COUNT(*) FROM sessions WHERE id = 'expired-gw'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(remaining, 0);
         }
     }
 }
