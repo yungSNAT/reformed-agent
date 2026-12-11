@@ -1,5 +1,5 @@
-//! The system's own UI font, with CJK and emoji fallbacks; no font ships with
-//! the app.
+//! The system's own UI font, with multilingual script and emoji fallbacks;
+//! no font ships with the app.
 
 use std::sync::Arc;
 
@@ -13,7 +13,8 @@ pub const NO_FONT_MESSAGE: &str = "No system font was found, so text may not sho
 
 /// The first family found in each list is loaded, in this order. Colour-only
 /// emoji fonts are left out: egui draws outlines.
-const FALLBACK_CHAINS: [&[&str]; 3] = [
+const FALLBACK_CHAINS: [&[&str]; 9] = [
+    // Primary UI (Latin / Cyrillic / Greek)
     &[
         "Segoe UI",
         "Helvetica Neue",
@@ -24,6 +25,7 @@ const FALLBACK_CHAINS: [&[&str]; 3] = [
         "Liberation Sans",
         "Arial",
     ],
+    // Simplified Chinese & Japanese
     &[
         "Microsoft YaHei",
         "PingFang SC",
@@ -32,6 +34,46 @@ const FALLBACK_CHAINS: [&[&str]; 3] = [
         "Source Han Sans SC",
         "WenQuanYi Micro Hei",
     ],
+    // Traditional Chinese
+    &[
+        "Microsoft JhengHei",
+        "PingFang TC",
+        "Noto Sans CJK TC",
+        "Source Han Sans TC",
+    ],
+    // Korean
+    &[
+        "Malgun Gothic",
+        "Apple SD Gothic Neo",
+        "Noto Sans CJK KR",
+        "Source Han Sans KR",
+        "UnDotum",
+    ],
+    // Thai
+    &[
+        "Leelawadee UI",
+        "Thonburi",
+        "Noto Sans Thai",
+        "Loma",
+        "Garuda",
+    ],
+    // Arabic
+    &["Segoe UI", "Geeza Pro", "Noto Sans Arabic", "DejaVu Sans"],
+    // Devanagari
+    &[
+        "Nirmala UI",
+        "Kohinoor Devanagari",
+        "Noto Sans Devanagari",
+        "Lohit Devanagari",
+    ],
+    // Hebrew
+    &[
+        "Segoe UI",
+        "Arial Hebrew",
+        "Noto Sans Hebrew",
+        "DejaVu Sans",
+    ],
+    // Emoji & symbols
     &[
         "Segoe UI Emoji",
         "Segoe UI Symbol",
@@ -52,8 +94,8 @@ pub fn system_ui_fonts() -> Option<FontDefinitions> {
 /// proportional and monospace text. If the preferred UI family is missing,
 /// try the system sans-serif or another face before the CJK and emoji fonts.
 pub fn ui_font_definitions(database: &Database) -> Option<FontDefinitions> {
-    let [ui, cjk, emoji] = FALLBACK_CHAINS;
-    definitions_from(database, ui, &[cjk, emoji])
+    let [ui, fallbacks @ ..] = FALLBACK_CHAINS;
+    definitions_from(database, ui, &fallbacks)
 }
 
 fn covers_ui_letters(database: &Database, id: fontdb::ID) -> bool {
@@ -248,5 +290,53 @@ mod tests {
             let fonts = ui_font_definitions(&database).unwrap();
             assert_eq!(fonts.families[&FontFamily::Proportional], [name]);
         }
+    }
+
+    #[test]
+    fn multilingual_script_chains_load_each_installed_script_and_skip_missing() {
+        let source = single_face().faces().next().unwrap().clone();
+        let mut database = Database::new();
+        let installed = [
+            "Noto Sans",
+            "Noto Sans CJK TC",
+            "Noto Sans CJK KR",
+            "Noto Sans Thai",
+            "Noto Sans Arabic",
+            "Noto Sans Devanagari",
+            "Noto Sans Hebrew",
+        ];
+        for name in installed {
+            let mut face = source.clone();
+            face.families.truncate(1);
+            face.families[0].0 = name.into();
+            face.post_script_name = name.replace(' ', "");
+            database.push_face_info(face);
+        }
+        let fonts = ui_font_definitions(&database).expect("installed script faces");
+        let loaded = &fonts.families[&FontFamily::Proportional];
+        for name in installed {
+            assert!(
+                loaded.iter().any(|f| f == name),
+                "missing script face {name}"
+            );
+        }
+        assert_eq!(fonts.font_data.len(), installed.len());
+    }
+
+    #[test]
+    fn shared_system_face_across_script_chains_is_loaded_once_bounding_memory() {
+        let source = single_face().faces().next().unwrap().clone();
+        let mut database = Database::new();
+        let mut face = source.clone();
+        face.families.truncate(1);
+        face.families[0].0 = "Segoe UI".into();
+        face.post_script_name = "SegoeUI".into();
+        database.push_face_info(face);
+        // Segoe UI appears in UI, Arabic and Hebrew chains but must be loaded once.
+        let fonts = ui_font_definitions(&database).expect("shared face");
+        assert_eq!(fonts.families[&FontFamily::Proportional], ["Segoe UI"]);
+        assert_eq!(fonts.font_data.len(), 1);
+        // Empty database yields None, proving zero bundled fallback font bytes.
+        assert!(ui_font_definitions(&Database::new()).is_none());
     }
 }
