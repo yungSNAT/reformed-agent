@@ -9,7 +9,7 @@ fn write_tar_gz(path: &Path, entries: &[(&str, tar::EntryType, &[u8])]) {
     for (name, kind, body) in entries {
         let mut header = tar::Header::new_gnu();
         header.set_entry_type(*kind);
-        header.set_mode(0o644);
+        header.set_mode(0o600);
         let data: &[u8] = if kind.is_file() { body } else { &[] };
         header.set_size(data.len() as u64);
         header.set_cksum();
