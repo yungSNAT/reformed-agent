@@ -638,15 +638,13 @@ impl PlatformAdapter for WeComCallbackAdapter {
         };
 
         let file_name = remote_image_file_name(image_url, content_type.as_deref());
-        let suffix = std::path::Path::new(&file_name)
+        let ext = std::path::Path::new(&file_name)
             .extension()
             .and_then(|e| e.to_str())
-            .map(|e| format!(".{e}"))
-            .unwrap_or_else(|| ".png".to_string());
+            .unwrap_or("png");
         let temp_path = std::env::temp_dir().join(format!(
-            "hermes_wecom_callback_img_{}{}",
+            "hermes_wecom_callback_img_{}.{ext}",
             uuid::Uuid::new_v4(),
-            suffix
         ));
         tokio::fs::write(&temp_path, &bytes).await.map_err(|e| {
             GatewayError::SendFailed(format!("Failed to write temp image file: {e}"))

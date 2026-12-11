@@ -409,14 +409,12 @@ esac
         );
 
         plugin.shutdown();
-        if tracing::level_filters::STATIC_MAX_LEVEL >= tracing::level_filters::LevelFilter::DEBUG {
-            wait_for("hook diagnostics", || {
-                let log = fs::read_to_string(&log_path).unwrap();
-                log.contains("ByteRover sync_turn curate failed")
-                    && log.contains("ByteRover memory mirror failed")
-                    && log.contains("ByteRover memory plugin shutdown")
-            });
-        }
+        wait_for("hook diagnostics", || {
+            let log = fs::read_to_string(&log_path).unwrap();
+            log.contains("ByteRover sync_turn curate failed")
+                && log.contains("ByteRover memory mirror failed")
+                && log.contains("ByteRover memory plugin shutdown")
+        });
         assert!(fs::read_dir(skipped).unwrap().next().is_none());
         assert_eq!(plugin.working_dir(), text(&active));
         assert_eq!(plugin.session_id.lock().unwrap().as_str(), "hooks");

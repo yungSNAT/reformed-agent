@@ -525,46 +525,44 @@ impl FileSkillStore {
         let root = self.canonical_root().await?;
         let mut dirs = vec![self.skills_dir.join(&safe_name)];
 
-        if self.skills_dir.exists() {
-            let mut entries = fs::read_dir(&self.skills_dir)
+        let mut entries = fs::read_dir(&self.skills_dir)
+            .await
+            .map_err(|e| SkillError::Io(e.to_string()))?;
+
+        while let Some(entry) = entries
+            .next_entry()
+            .await
+            .map_err(|e| SkillError::Io(e.to_string()))?
+        {
+            let file_name = entry.file_name();
+            let name = file_name.to_string_lossy();
+            if Self::is_hidden_name(&name) {
+                continue;
+            }
+            let path = entry.path();
+            let file_type = entry
+                .file_type()
                 .await
                 .map_err(|e| SkillError::Io(e.to_string()))?;
-
-            while let Some(entry) = entries
-                .next_entry()
+            if !file_type.is_dir() && !file_type.is_symlink() {
+                continue;
+            }
+            let canonical = fs::canonicalize(&path)
+                .await
+                .map_err(|e| SkillError::Io(e.to_string()))?;
+            if !fs::metadata(&canonical)
                 .await
                 .map_err(|e| SkillError::Io(e.to_string()))?
+                .is_dir()
             {
-                let file_name = entry.file_name();
-                let name = file_name.to_string_lossy();
-                if Self::is_hidden_name(&name) {
-                    continue;
-                }
-                let path = entry.path();
-                let file_type = entry
-                    .file_type()
-                    .await
-                    .map_err(|e| SkillError::Io(e.to_string()))?;
-                if !file_type.is_dir() && !file_type.is_symlink() {
-                    continue;
-                }
-                let canonical = fs::canonicalize(&path)
-                    .await
-                    .map_err(|e| SkillError::Io(e.to_string()))?;
-                if !fs::metadata(&canonical)
-                    .await
-                    .map_err(|e| SkillError::Io(e.to_string()))?
-                    .is_dir()
-                {
-                    continue;
-                }
-                if !canonical.starts_with(&root) {
-                    tracing::warn!("Skipping category outside root: {}", path.display());
-                    continue;
-                }
-                let candidate = path.join(&safe_name);
-                dirs.push(candidate);
+                continue;
             }
+            if !canonical.starts_with(&root) {
+                tracing::warn!("Skipping category outside root: {}", path.display());
+                continue;
+            }
+            let candidate = path.join(&safe_name);
+            dirs.push(candidate);
         }
 
         Ok(dirs)
@@ -1141,7 +1139,33 @@ mod tests {
         )
         .unwrap();
 
-        assert!(store.load("sneaky").await.unwrap().is_none());
+        struct EnableAllTrace;
+        impl tracing::Subscriber for EnableAllTrace {
+            fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+                true
+            }
+            fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+                tracing::span::Id::from_u64(1)
+            }
+            fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+            fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+            fn event(&self, _: &tracing::Event<'_>) {}
+            fn enter(&self, _: &tracing::span::Id) {}
+            fn exit(&self, _: &tracing::span::Id) {}
+        }
+
+        assert!(tracing::instrument::WithSubscriber::with_subscriber(
+            async {
+                let span = tracing::info_span!("t", k = tracing::field::Empty);
+                span.record("k", 1u64);
+                span.follows_from(&span);
+                tracing::Instrument::instrument(store.load("sneaky"), span).await
+            },
+            EnableAllTrace,
+        )
+        .await
+        .unwrap()
+        .is_none());
         let metas = store.list().await.unwrap();
         assert!(!metas.iter().any(|m| m.name == "sneaky"));
     }

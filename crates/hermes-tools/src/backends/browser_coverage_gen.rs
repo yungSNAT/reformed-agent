@@ -935,3 +935,18 @@ fn cloud_config_env_edge_cases() {
     std::env::set_var("FIRECRAWL_API_KEY", "fc-key");
     assert!(FirecrawlBrowserConfig::is_configured_from_env());
 }
+
+#[tokio::test]
+async fn prune_old_screenshots_skips_fresh_and_dangling_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let fresh = dir.path().join("browser_screenshot_fresh.png");
+    std::fs::write(&fresh, b"png").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(
+        dir.path().join("missing_target.png"),
+        dir.path().join("browser_screenshot_dangling.png"),
+    )
+    .unwrap();
+    prune_old_screenshots(dir.path()).await;
+    assert!(fresh.exists());
+}

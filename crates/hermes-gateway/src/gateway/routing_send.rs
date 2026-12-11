@@ -558,11 +558,12 @@ impl Gateway {
 
         let mut compressed = Vec::new();
         let mut head_count = 0usize;
-        if let Some(first) = current.first() {
-            if first.role == MessageRole::System {
-                compressed.push(first.clone());
-                head_count = 1;
-            }
+        if current
+            .first()
+            .is_some_and(|first| first.role == MessageRole::System)
+        {
+            compressed.push(current[0].clone());
+            head_count = 1;
         }
         let keep_tail = max_messages.saturating_sub(compressed.len());
         let mut tail: Vec<Message> = current.iter().rev().take(keep_tail).cloned().collect();

@@ -385,12 +385,11 @@ fn rewrite_loopback_url_for_camofox(
     if !matches!(parsed.scheme(), "http" | "https") {
         return (input.to_string(), None);
     }
-    let Some(host) = parsed
+    let host = parsed
         .host_str()
-        .map(|host| host.trim_matches(['[', ']']).to_string())
-    else {
-        return (input.to_string(), None);
-    };
+        .map(|host| host.trim_matches(['[', ']']))
+        .unwrap_or_default()
+        .to_string();
     if !is_loopback_hostname(&host) {
         return (input.to_string(), None);
     }
