@@ -859,7 +859,7 @@ fn cron_platform_delivery_text(event: &CronCompletionEvent) -> Option<String> {
             .as_deref()
             .or(event.assistant_snippet.as_deref())?;
         let trimmed = text.trim();
-        if trimmed.is_empty() || trimmed.trim_start().starts_with("[SILENT]") {
+        if trimmed.is_empty() || hermes_cron::has_silent_control_marker(trimmed) {
             return None;
         }
         return Some(trimmed.to_string());
@@ -1130,6 +1130,9 @@ fn resolve_cli_cron_owner(
 #[cfg(test)]
 #[path = "cron_webhook_coverage_gen.rs"]
 mod coverage_gen;
+#[cfg(test)]
+#[path = "cron_webhook_silent_tests.rs"]
+mod cron_webhook_silent_tests;
 
 #[cfg(test)]
 mod cron_owner_cli_tests {

@@ -17,6 +17,7 @@ pub mod owner;
 pub mod persistence;
 pub mod runner;
 pub mod scheduler;
+pub mod silent;
 pub mod suggestions;
 
 // Re-export primary types
@@ -46,6 +47,7 @@ pub use owner::{
 pub use persistence::{FileJobPersistence, JobPersistence, SqliteJobPersistence};
 pub use runner::{configured_cron_tool_scope, CronRunner, CRON_HARD_DISABLED_TOOLS};
 pub use scheduler::{CronError, CronScheduler, ManagedCronProvider};
+pub use silent::{has_silent_control_marker, SILENT_CONTROL_MARKER};
 pub use suggestions::{
     SuggestionError, SuggestionJobSpec, SuggestionRecord, SuggestionStatus, SuggestionStore,
     MAX_PENDING_SUGGESTIONS,

@@ -940,7 +940,7 @@ impl CronRunner {
                 }
             })
             .unwrap_or_else(|| "(no output)".to_string());
-        if text.trim().is_empty() || text.trim_start().starts_with("[SILENT]") {
+        if text.trim().is_empty() || crate::has_silent_control_marker(&text) {
             tracing::debug!("Suppressing cron delivery due to silent response gate");
             return Ok(());
         }
