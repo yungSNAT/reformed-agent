@@ -151,10 +151,8 @@ impl Verifier for ConfiguredVerifier {
                 score: heur.score,
                 passed: heur.passed,
                 detail: Some(format!(
-                    "{}; llm-judge-unavailable: {}",
-                    heur.detail
-                        .unwrap_or_else(|| "heuristic verdict".to_string()),
-                    e
+                    "{}; llm-judge-unavailable: {e}",
+                    heur.detail.as_deref().unwrap_or("heuristic verdict"),
                 )),
                 metadata: json!({"judge": "fallback_heuristic"}),
             }),

@@ -629,9 +629,8 @@ fn verify_replay_log(path: &Path) -> Result<ReplayVerifySummary, ToolError> {
             )));
         }
     };
-    let Some(raw) = read_log(path)? else {
-        return Ok(ReplayVerifySummary::missing());
-    };
+    let raw = std::fs::read_to_string(path)
+        .map_err(|e| ToolError::ExecutionFailed(format!("read {}: {e}", path.display())))?;
     let mut entries = 0usize;
     let mut parse_errors = 0usize;
     let mut chain_breaks = 0usize;
@@ -1251,5 +1250,78 @@ mod tests {
         assert_eq!(std::fs::read(source).unwrap(), row);
         assert_eq!(std::fs::read(blocked_parent).unwrap(), b"existing file");
         assert!(std::fs::read_dir(blocked_output).unwrap().next().is_none());
+    }
+
+    #[tokio::test]
+    async fn edge_cases_for_paths_focus_verify_export_and_env_guard() {
+        let home = tempfile::tempdir().unwrap();
+        let handler = ReplayTraceControlHandler::with_replay_dir(home.path().to_path_buf());
+
+        // focus without trace_id.
+        let err = handler
+            .execute(json!({"action": "focus"}))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ToolError::InvalidParams(m) if m.contains("trace_id")));
+
+        // default_replay_dir and sanitize_session_id empty.
+        assert!(default_replay_dir().ends_with("replay"));
+        assert_eq!(sanitize_session_id(""), "session");
+
+        // Path resolution branches.
+        let abs_under = home.path().join("custom.jsonl");
+        assert_eq!(
+            resolve_verify_path(
+                home.path(),
+                &json!({"path": abs_under.display().to_string()})
+            )
+            .unwrap(),
+            abs_under
+        );
+        assert_eq!(
+            resolve_verify_path(home.path(), &json!({"path": "sub.jsonl"})).unwrap(),
+            home.path().join("sub.jsonl")
+        );
+        assert!(export_path(home.path(), &json!({}))
+            .unwrap()
+            .ends_with("session-tail.json"));
+        assert!(matches!(
+            export_input_path(home.path(), "   ", "left"),
+            Err(ToolError::InvalidParams(_))
+        ));
+        assert_eq!(
+            safe_path_under_root(home.path(), &abs_under.display().to_string(), "path").unwrap(),
+            abs_under
+        );
+        assert_eq!(
+            safe_path_under_root(home.path(), "rel.jsonl", "path").unwrap(),
+            home.path().join("rel.jsonl")
+        );
+
+        // verify_replay_log stat error (non-NotFound): parent is a regular file.
+        let regular_file = home.path().join("not_a_dir");
+        std::fs::write(&regular_file, "x").unwrap();
+        assert!(matches!(
+            verify_replay_log(&regular_file.join("child.jsonl")),
+            Err(ToolError::ExecutionFailed(m)) if m.starts_with("stat ")
+        ));
+
+        // export_rows with empty path (parent() == None) fails safely on write.
+        assert!(export_rows(&home.path().join("missing.jsonl"), Path::new(""), 5).is_err());
+
+        // EnvGuard restores an existing value on drop.
+        let _lock = ENV_LOCK.lock().expect("env lock");
+        let _outer = EnvGuard::set("HERMES_REPLAY_TEST_VAR", "first");
+        {
+            let _inner = EnvGuard::set("HERMES_REPLAY_TEST_VAR", "second");
+            assert_eq!(
+                std::env::var("HERMES_REPLAY_TEST_VAR").as_deref(),
+                Ok("second")
+            );
+        }
+        assert_eq!(
+            std::env::var("HERMES_REPLAY_TEST_VAR").as_deref(),
+            Ok("first")
+        );
     }
 }

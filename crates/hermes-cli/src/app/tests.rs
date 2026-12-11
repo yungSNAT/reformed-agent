@@ -1375,6 +1375,24 @@ mod tests {
                 );
             }
         }
+        let err_client = reqwest::Client::builder().user_agent("\n").build();
+        assert!(err_client.is_err());
+        app.emit_contextlattice_connectivity_status_with_client(
+            "http://127.0.0.1:8075",
+            "http://127.0.0.1:8075/status",
+            err_client,
+        )
+        .await;
+        let init_err = next_event();
+        assert_eq!(init_err["ui_event"], "lifecycle");
+        assert!(
+            init_err["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("contextlattice client init failed: "),
+            "{init_err}"
+        );
+        assert!(events.try_recv().is_err());
         assert!(events.try_recv().is_err());
 
         std::env::set_var("HERMES_CONTEXTLATTICE_UI_STATUS", "off");
