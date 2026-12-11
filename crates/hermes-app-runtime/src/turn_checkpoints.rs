@@ -18,9 +18,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use hermes_tools::git_checkpoint::{
     capture_checkpoint_preserving, diff_checkpoints, list_session_checkpoints,
     prune_session_checkpoints, restore_checkpoint, rollback_pending_checkpoint,
-    validate_identifier, CheckpointDiffEntry, CheckpointLimits, CheckpointRecord,
+    validate_identifier, CheckpointDiffEntry, CheckpointLimits,
 };
-use serde::{Deserialize, Serialize};
 
 #[cfg(test)]
 #[path = "turn_checkpoints_edge_tests.rs"]
@@ -33,58 +32,16 @@ mod recovery_tests;
 #[cfg(test)]
 #[path = "turn_checkpoints_tests.rs"]
 mod tests;
+#[path = "turn_checkpoints_types.rs"]
+mod types;
 
 pub use journal::TurnCheckpointError;
 use journal::*;
+pub use types::{
+    RecoveryAction, RevertJournal, RevertJournalState, RevertOutcome, TurnCheckpointEntry,
+};
 
 const BACKUP_TURN_PREFIX: &str = "sys-backup-";
-
-/// A recorded per-turn workspace checkpoint paired with the conversation message boundary.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TurnCheckpointEntry {
-    pub turn_id: String,
-    pub message_count: usize,
-    pub record: CheckpointRecord,
-}
-
-/// Crash-recovery state persisted before workspace restore or history truncation begins.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RevertJournalState {
-    Pending,
-    WorkspaceRestored,
-    Completed,
-    Aborted,
-}
-
-/// Durable journal written atomically to disk to coordinate workspace and history revert.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RevertJournal {
-    pub session_id: String,
-    pub target_turn_id: String,
-    pub target_message_count: usize,
-    pub effective_paths: Vec<PathBuf>,
-    pub target_record: CheckpointRecord,
-    pub pre_revert_backup: CheckpointRecord,
-    pub state: RevertJournalState,
-}
-
-/// Result of a completed coordinated revert.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RevertOutcome {
-    pub target_turn_id: String,
-    pub restored_paths: Vec<String>,
-    pub truncated_to_messages: usize,
-    pub pre_revert_backup_ref: String,
-}
-
-/// Action taken when recovering an interrupted revert journal on startup.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RecoveryAction {
-    RolledBackPending { restored_paths: Vec<String> },
-    CompletedHistoryTruncation { message_count: usize },
-    CleanedStaleJournal,
-}
 
 /// Coordinates per-turn Git checkpoints and crash-recoverable workspace + history reverts.
 pub struct TurnCheckpointCoordinator {
