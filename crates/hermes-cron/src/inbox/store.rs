@@ -57,10 +57,10 @@ const SQL_PENDING_BY_OWNER: &str = "SELECT id, profile_id, owner_key, job_id, jo
     FROM cron_inbox WHERE profile_id = ?1 AND owner_key = ?2 AND status = 'pending'
     ORDER BY seq ASC";
 
-const SQL_PENDING_BY_PROFILE: &str = "SELECT id, profile_id, owner_key, job_id, job_name, run_id,
-    session_id, kind, preview, output, status, unread, delivered_at, read_at
-    FROM cron_inbox WHERE profile_id = ?1 AND status = 'pending'
-    ORDER BY seq ASC";
+const SQL_PENDING_OWNERS_BY_PROFILE: &str = "SELECT owner_key FROM cron_inbox
+    WHERE profile_id = ?1 AND status = 'pending'
+    GROUP BY owner_key
+    ORDER BY MIN(seq) ASC";
 
 const SQL_UNREAD_COUNT: &str = "SELECT COUNT(*) FROM cron_inbox
     WHERE profile_id = ?1 AND owner_key = ?2 AND status = 'published' AND unread = 1";
@@ -303,15 +303,16 @@ impl CronInboxStore {
         collect_items(rows)
     }
 
-    /// List unacknowledged (`Pending`) publications strictly within `profile_id`.
-    pub fn pending_publications_for_profile(
+    /// List distinct owner keys with unacknowledged (`Pending`) publications strictly within `profile_id`.
+    pub fn pending_owner_keys_for_profile(
         &self,
         profile_id: &str,
-    ) -> Result<Vec<InboxItem>, InboxError> {
+    ) -> Result<Vec<String>, InboxError> {
         let profile = super::validate_segment("profile_id", profile_id)?;
-        let mut stmt = self.conn.prepare(SQL_PENDING_BY_PROFILE)?;
-        let rows = stmt.query_map(params![profile], row_to_item)?;
-        collect_items(rows)
+        let mut stmt = self.conn.prepare(SQL_PENDING_OWNERS_BY_PROFILE)?;
+        let rows = stmt.query_map(params![profile], |r| r.get::<_, String>(0))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(InboxError::from)
     }
 
     /// Count unread items strictly for `scope`.

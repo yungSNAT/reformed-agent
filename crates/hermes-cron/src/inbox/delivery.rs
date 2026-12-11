@@ -137,9 +137,29 @@ where
     Ok(committed)
 }
 
+fn replay_owner_pending<F>(
+    store: &mut CronInboxStore,
+    profile_id: &str,
+    owner_key: &str,
+    ack: &mut F,
+    committed: &mut Vec<InboxItem>,
+) -> Result<(), CronError>
+where
+    F: FnMut(&InboxItem) -> Result<(), CronError>,
+{
+    let scope = InboxOwnerScope::from_stored_scope(profile_id, owner_key)?;
+    for mut item in store.pending_publications_for_owner(&scope)? {
+        ack(&item)?;
+        commit_acknowledged_item(store, &scope, &mut item)?;
+        committed.push(item);
+    }
+    Ok(())
+}
+
 /// Replay all unacknowledged (`Pending`) Inbox publications strictly within
-/// `config.profile_id` without rerunning any cron job, validating each stored
-/// owner scope and committing strictly by scoped item ID.
+/// `config.profile_id` without rerunning any cron job, isolating each stored
+/// owner scope so a corrupt row or failed acknowledgement never strands other
+/// owners' valid pending rows, and returning any error after processing all owners.
 pub fn replay_pending_inbox_publications_for_profile<F>(
     config: &InboxDeliveryConfig,
     mut ack: F,
@@ -148,13 +168,22 @@ where
     F: FnMut(&InboxItem) -> Result<(), CronError>,
 {
     let mut store = CronInboxStore::open(&config.db_path, config.limits)?;
-    let pending = store.pending_publications_for_profile(&config.profile_id)?;
-    let mut committed = Vec::with_capacity(pending.len());
-    for mut item in pending {
-        let scope = InboxOwnerScope::from_stored_scope(&config.profile_id, &item.owner_key)?;
-        ack(&item)?;
-        commit_acknowledged_item(&mut store, &scope, &mut item)?;
-        committed.push(item);
+    let owner_keys = store.pending_owner_keys_for_profile(&config.profile_id)?;
+    let mut committed = Vec::new();
+    let mut first_err: Option<CronError> = None;
+    for owner_key in owner_keys {
+        if let Err(err) = replay_owner_pending(
+            &mut store,
+            &config.profile_id,
+            &owner_key,
+            &mut ack,
+            &mut committed,
+        ) {
+            first_err.get_or_insert(err);
+        }
     }
-    Ok(committed)
+    match first_err {
+        Some(err) => Err(err),
+        None => Ok(committed),
+    }
 }

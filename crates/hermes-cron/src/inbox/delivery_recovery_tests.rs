@@ -365,6 +365,66 @@ fn replay_for_profile_rejects_corrupted_owner_key_and_try_exists_io_error() {
     ));
 }
 
+fn seed_pending_owner(cfg: &InboxDeliveryConfig, owner: &CronJobOwner, run_id: &str) {
+    let job = CronJob::new("0 9 * * *", run_id).with_owner(owner.clone());
+    let req = InboxDeliveryRequest::for_job(&job, run_id, InboxItemKind::Result, "ok".into());
+    assert!(
+        publish_inbox_delivery_with_ack(cfg, Some(owner), &inbox_deliver(), &req, |_| {
+            Err(CronError::Scheduler("ack crashed".into()))
+        })
+        .is_err()
+    );
+}
+
+#[test]
+fn replay_for_profile_isolates_corrupt_and_failed_owners_while_publishing_other_owners() {
+    let dir = tempdir().unwrap();
+    let cfg = inbox_config_in(dir.path(), "prof-iso", InboxLimits::default());
+    let (bad_key, bad_kind) = (tg_owner("c-key", "u-key"), tg_owner("c-kind", "u-kind"));
+    let (ack_fail, good) = (tg_owner("c-ack", "u-ack"), tg_owner("c-good", "u-good"));
+    for (o, run_id) in [
+        (&bad_key, "r-key"),
+        (&bad_kind, "r-kind"),
+        (&ack_fail, "r-ack"),
+        (&good, "r-good"),
+    ] {
+        seed_pending_owner(&cfg, o, run_id);
+    }
+    let raw = Connection::open(&cfg.db_path).unwrap();
+    let q_key = "UPDATE cron_inbox SET owner_key = 'corrupt' WHERE run_id = 'r-key'";
+    let q_kind = "UPDATE cron_inbox SET kind = 'bogus' WHERE run_id = 'r-kind'";
+    raw.execute(q_key, []).unwrap();
+    raw.execute(q_kind, []).unwrap();
+
+    let err = replay_pending_inbox_publications_for_profile(&cfg, |item| {
+        if item.run_id == "r-ack" {
+            Err(CronError::Scheduler("transient ack failure".into()))
+        } else {
+            Ok(())
+        }
+    })
+    .unwrap_err();
+    assert!(matches!(err, CronError::Persistence(_)));
+
+    let store = CronInboxStore::open(&cfg.db_path, cfg.limits).unwrap();
+    let good_scope = InboxOwnerScope::from_validated_owner("prof-iso", &good).unwrap();
+    let published = store.list_for_owner(&good_scope, 10).unwrap();
+    assert_eq!(
+        (published.len(), published[0].status),
+        (1, PublicationStatus::Published)
+    );
+    assert!(store
+        .pending_publications_for_owner(&good_scope)
+        .unwrap()
+        .is_empty());
+    let q_pending = "SELECT COUNT(*) FROM cron_inbox WHERE status = 'pending'";
+    assert_eq!(
+        raw.query_row(q_pending, [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        3
+    );
+}
+
 #[tokio::test]
 async fn scheduler_skips_inbox_error_delivery_for_persisted_ownerless_job() {
     let dir = tempdir().unwrap();

@@ -179,7 +179,9 @@ fn retry_sqlite_busy_recovers_transient_busy_and_fails_on_exhaustion() {
     assert_eq!(ok, 42);
     assert_eq!(attempts, 2);
 
+    let mut lock_attempts = 0usize;
     let exhausted = store::retry_sqlite_busy::<(), _>(|| {
+        lock_attempts += 1;
         Err(rusqlite::Error::SqliteFailure(
             rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_LOCKED),
             None,
@@ -187,4 +189,17 @@ fn retry_sqlite_busy_recovers_transient_busy_and_fails_on_exhaustion() {
     })
     .unwrap_err();
     assert!(matches!(exhausted, InboxError::Sqlite(_)));
+    assert_eq!(lock_attempts, 16);
+
+    let mut fatal_attempts = 0usize;
+    let non_retryable = store::retry_sqlite_busy::<(), _>(|| {
+        fatal_attempts += 1;
+        Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT),
+            None,
+        ))
+    })
+    .unwrap_err();
+    assert!(matches!(non_retryable, InboxError::Sqlite(_)));
+    assert_eq!(fatal_attempts, 1);
 }
