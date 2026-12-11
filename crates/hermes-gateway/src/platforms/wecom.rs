@@ -808,5 +808,45 @@ mod tests {
         srv.abort();
         res.expect("drop server task timed out")
             .expect("drop server task failed");
+
+        assert!(PlatformAdapter::send_image_url(
+            &adapter,
+            "u1",
+            "file:///nonexistent/img%201.png",
+            None
+        )
+        .await
+        .is_err());
+
+        let proxy_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_addr = proxy_listener.local_addr().unwrap();
+        let proxy_task = tokio::spawn(async move {
+            let (mut sock, _) = proxy_listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = sock.read(&mut buf).await;
+            let raw = "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 4\r\nConnection: close\r\n\r\nPNG!";
+            let _ = sock.write_all(raw.as_bytes()).await;
+        });
+        let mut proxied = WeComAdapter::new(WeComConfig {
+            corp_id: "fixture-company".into(),
+            agent_id: "42".into(),
+            secret: "fixture".into(),
+            proxy: AdapterProxyConfig {
+                http_proxy: Some(format!("http://{proxy_addr}")),
+                socks_proxy: None,
+            },
+        })
+        .unwrap();
+        proxied.api_base = "http://127.0.0.1:1".into();
+        proxied.client = Client::builder().no_proxy().build().unwrap();
+        assert!(PlatformAdapter::send_image_url(
+            &proxied,
+            "u1",
+            "http://93.184.216.34/pic.png",
+            None
+        )
+        .await
+        .is_err());
+        proxy_task.await.unwrap();
     }
 }

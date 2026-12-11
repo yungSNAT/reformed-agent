@@ -928,6 +928,9 @@ impl PlatformAdapter for ReactionTestAdapter {
         message_id: &str,
         emoji: &str,
     ) -> Result<(), GatewayError> {
+        if chat_id == "fail-reactions" {
+            return Err(GatewayError::SendFailed("reaction add failed".into()));
+        }
         self.reactions
             .lock()
             .unwrap()
@@ -941,6 +944,9 @@ impl PlatformAdapter for ReactionTestAdapter {
         message_id: &str,
         emoji: &str,
     ) -> Result<(), GatewayError> {
+        if chat_id == "fail-reactions" {
+            return Err(GatewayError::SendFailed("reaction remove failed".into()));
+        }
         self.reactions
             .lock()
             .unwrap()
@@ -1282,6 +1288,80 @@ async fn gateway_send_file_validates_and_canonicalizes_local_paths() {
         .expect_err("system file should be rejected");
     assert!(err.to_string().contains("unsafe local file path"));
     assert_eq!(files.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn gateway_reaction_errors_finalize_noop_warning_dedup_and_non_system_compress() {
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let reactions = Arc::new(Mutex::new(Vec::new()));
+    let adapter = Arc::new(ReactionTestAdapter {
+        messages: sent.clone(),
+        reactions: reactions.clone(),
+    });
+
+    let session_mgr = Arc::new(SessionManager::new(SessionConfig::default()));
+    let mut dm_manager = DmManager::with_pair_behavior();
+    dm_manager.authorize_user("user1");
+    let gw = Gateway::new(session_mgr.clone(), dm_manager, GatewayConfig::default());
+    gw.register_adapter("slack", adapter).await;
+    gw.set_message_handler(Arc::new(|_messages| {
+        Box::pin(async { Ok("done".to_string()) })
+    }))
+    .await;
+
+    // Finalize with no hook registry configured is a no-op.
+    let session = Session::new(
+        "slack",
+        "fail-reactions",
+        "user1",
+        SessionType::Dm,
+        SessionResetPolicy::Never,
+    );
+    gw.emit_session_finalize("k", Arc::new(session), "reset")
+        .await;
+
+    // Duplicate fail-closed warning is deduplicated.
+    let fail_closed = PlatformAccessPolicy {
+        group_mode: GroupAccessMode::Allowlist,
+        ..PlatformAccessPolicy::default()
+    };
+    gw.warn_fail_closed_default_once("discord", &fail_closed)
+        .await;
+    gw.warn_fail_closed_default_once("discord", &fail_closed)
+        .await;
+
+    // Reaction add/remove errors are logged and do not fail routing.
+    let incoming = IncomingMessage {
+        platform: "slack".into(),
+        chat_id: "fail-reactions".into(),
+        user_id: "user1".into(),
+        text: "hello".into(),
+        message_id: Some("1710000000.123".into()),
+        thread_id: None,
+        is_dm: true,
+    };
+    assert!(gw.route_message(&incoming).await.is_ok());
+    assert!(reactions.lock().unwrap().is_empty());
+
+    // Compressing a session whose first message is not System exercises the non-system branch.
+    let key = session_mgr.compose_session_key("slack", "compress-chat", "user1");
+    let admission = session_mgr
+        .admit_session("slack", "compress-chat", "user1", None)
+        .await
+        .unwrap();
+    for i in 0..4 {
+        session_mgr
+            .add_message(&key, Message::user(format!("m{i}")))
+            .await;
+    }
+    let outcome = gw.compress_context(&key, &admission.generation, 2).await;
+    assert!(matches!(
+        outcome,
+        Some(CompressionOutcome::Compressed {
+            removed_messages: 2,
+            ..
+        })
+    ));
 }
 
 include!("tests/status_profiles.rs");

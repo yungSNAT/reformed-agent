@@ -676,4 +676,33 @@ mod tests {
             server.finish().await;
         }
     }
+
+    #[tokio::test]
+    async fn download_media_url_with_limit_allows_missing_content_length() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = AbortOnDrop(tokio::spawn(async move {
+            let (mut sock, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+                .await
+                .expect("accept timed out")
+                .unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = tokio::time::timeout(Duration::from_secs(5), sock.read(&mut buf)).await;
+            let raw = "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nConnection: close\r\n\r\nPNG!";
+            let _ = sock.write_all(raw.as_bytes()).await;
+            let _ = sock.shutdown().await;
+        }));
+        let adapter =
+            BasePlatformAdapter::new("token").with_proxy(crate::adapter::AdapterProxyConfig {
+                http_proxy: Some(format!("http://{addr}")),
+                socks_proxy: None,
+            });
+        let (bytes, ct) =
+            download_media_url_with_limit(&adapter, "http://93.184.216.34/pic.png", 1024)
+                .await
+                .unwrap();
+        assert_eq!(bytes, b"PNG!");
+        assert_eq!(ct.as_deref(), Some("image/png"));
+        server.finish().await;
+    }
 }

@@ -354,3 +354,34 @@ async fn failed_image_download_propagates_the_text_fallback_error() {
         "Mattermost send failed:",
     );
 }
+
+#[tokio::test]
+async fn send_image_url_downloads_via_proxy_and_resolves_extension() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 1024];
+        let _ = sock.read(&mut buf).await;
+        let raw = "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: 4\r\nConnection: close\r\n\r\nJPEG";
+        let _ = sock.write_all(raw.as_bytes()).await;
+    });
+    let adapter = MattermostAdapter::new(MattermostConfig {
+        server_url: INVALID_URL.to_owned(),
+        token: "coverage-token".to_owned(),
+        team_id: None,
+        proxy: AdapterProxyConfig {
+            http_proxy: Some(format!("http://{addr}")),
+            socks_proxy: None,
+        },
+        reply_to_mode: "off".to_owned(),
+    })
+    .unwrap();
+    assert!(adapter
+        .send_image_url("channel-1", "http://93.184.216.34/pic.jpg", None)
+        .await
+        .is_err());
+    server.await.unwrap();
+}

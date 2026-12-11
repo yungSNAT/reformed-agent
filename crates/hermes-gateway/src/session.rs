@@ -2223,4 +2223,21 @@ mod tests {
         drop(held);
         browsers.close_all().await;
     }
+
+    #[tokio::test]
+    async fn session_context_without_metadata_and_retirer_without_browsers() {
+        let session = Session::new(
+            "telegram",
+            "chat-1",
+            "u1",
+            SessionType::Dm,
+            SessionResetPolicy::Never,
+        );
+        let ctx = SessionContext::new(&session);
+        let prompt = ctx.build_system_prompt();
+        assert!(!prompt.contains("[Context metadata]"));
+
+        let mut guard = SessionBoundary::new(None);
+        guard.wait_for_slot().await.unwrap();
+    }
 }

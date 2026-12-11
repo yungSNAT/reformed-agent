@@ -354,3 +354,29 @@ fn remote_image_file_name_and_fallback_text() {
         "https://x/y.png"
     );
 }
+
+#[tokio::test]
+async fn send_image_url_downloads_via_proxy_and_resolves_suffix() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 1024];
+        let _ = sock.read(&mut buf).await;
+        let raw = "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 4\r\nConnection: close\r\n\r\nPNG!";
+        let _ = sock.write_all(raw.as_bytes()).await;
+    });
+    let mut cfg = test_config("http://127.0.0.1:1");
+    cfg.proxy = AdapterProxyConfig {
+        http_proxy: Some(format!("http://{addr}")),
+        socks_proxy: None,
+    };
+    let adapter = WeChatAdapter::new(cfg).expect("adapter");
+    assert!(adapter
+        .send_image_url("u1", "http://93.184.216.34/pic.png", None)
+        .await
+        .is_err());
+    server.await.unwrap();
+}

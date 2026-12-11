@@ -1094,4 +1094,52 @@ mod tests {
     fn test_default_hub_url() {
         assert_eq!(DEFAULT_HUB_URL, "https://agentskills.io/api/v1");
     }
+
+    #[test]
+    fn clawhub_helpers_cover_non_matching_exact_and_edge_file_refs() {
+        let candidates = clawhub_metas_from_listing(&serde_json::json!({
+            "skills": [{"id": "report", "description": "Match"}]
+        }));
+        let exact = clawhub_meta_from_payload(&serde_json::json!({}), "other").unwrap();
+        let results = clawhub_finalize_search_results("report", candidates, Some(exact), 5);
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].identifier, "report");
+
+        assert!(clawhub_file_refs(&serde_json::json!({})).is_empty());
+        assert!(clawhub_file_refs(&serde_json::json!({"files": [{"path": "  "}]})).is_empty());
+        assert!(clawhub_file_refs(&serde_json::json!({"files": {"  ": "body"}})).is_empty());
+        assert!(clawhub_file_refs(&serde_json::json!({"files": 42})).is_empty());
+    }
+
+    #[tokio::test]
+    async fn hub_client_reports_transport_and_parse_errors() {
+        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dead_addr = closed.local_addr().unwrap();
+        drop(closed);
+        let dead_client =
+            SkillsHubClient::with_base_url(format!("http://{dead_addr}"), "fixture-key");
+        assert!(dead_client.search("test", None, 5).await.is_err());
+        assert!(dead_client.download_skill("skill-1").await.is_err());
+        let skill = Skill {
+            name: "s".to_string(),
+            content: "# S\n".to_string(),
+            category: None,
+            description: None,
+        };
+        assert!(dead_client.upload_skill(&skill).await.is_err());
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf).await;
+            let resp = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 8\r\n\r\nnot-json";
+            stream.write_all(resp).await.unwrap();
+        });
+        let bad_json_client = SkillsHubClient::with_base_url(format!("http://{addr}"), "");
+        assert!(bad_json_client.search("test", None, 5).await.is_err());
+        server.await.unwrap();
+    }
 }

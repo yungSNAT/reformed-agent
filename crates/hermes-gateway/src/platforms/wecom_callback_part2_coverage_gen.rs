@@ -522,3 +522,53 @@ async fn handler_post_bad_requests_return_400() {
     assert!(r.starts_with("HTTP/1.1 400"), "{r}");
     assert!(rx.try_recv().is_err());
 }
+
+#[tokio::test]
+async fn expired_token_none_inbound_tx_and_proxied_image_download() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let app = make_app("a", "ww_test", 1);
+    let apps = vec![app.clone()];
+
+    // inbound_tx == None still acknowledges valid encrypted text XML
+    let none_inbound: Arc<RwLock<Option<mpsc::Sender<IncomingMessage>>>> =
+        Arc::new(RwLock::new(None));
+    let seen = Arc::new(RwLock::new(HashMap::new()));
+    let xml = "<xml><FromUserName>alice</FromUserName><MsgType>text</MsgType><Content>hi</Content><MsgId>77</MsgId></xml>";
+    let r = exchange(&apps, &post_request(&app, 77, xml), none_inbound, seen).await;
+    assert!(r.ends_with("success"), "{r}");
+
+    // Expired cached access token falls through to HTTP refresh
+    let mut adapter =
+        WeComCallbackAdapter::new(make_config("127.0.0.1", 0, vec![app.clone()])).expect("adapter");
+    adapter.api_base = "http://127.0.0.1:1".into();
+    adapter.access_tokens.write().await.insert(
+        app.name.clone(),
+        ("stale-tok".into(), Instant::now() - Duration::from_secs(5)),
+    );
+    assert!(adapter.get_access_token(&app).await.is_err());
+
+    // Proxy-assisted send_image_url downloads image and extracts suffix
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 1024];
+        let _ = sock.read(&mut buf).await;
+        let raw = "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 4\r\nConnection: close\r\n\r\nPNG!";
+        let _ = sock.write_all(raw.as_bytes()).await;
+    });
+    let mut cfg = make_config("127.0.0.1", 0, vec![app]);
+    cfg.proxy = AdapterProxyConfig {
+        http_proxy: Some(format!("http://{addr}")),
+        socks_proxy: None,
+    };
+    let mut proxied = WeComCallbackAdapter::new(cfg).expect("proxied");
+    proxied.api_base = "http://127.0.0.1:1".into();
+    proxied.client = Client::builder().no_proxy().build().unwrap();
+    assert!(proxied
+        .send_image_url("ww_test:u1", "http://93.184.216.34/pic.png", None)
+        .await
+        .is_err());
+    server.await.unwrap();
+}

@@ -489,5 +489,31 @@ mod tests {
         let written = write_temp_image(temp.path(), ".png", b"png").await.unwrap();
         assert!(written.exists());
         let _ = tokio::fs::remove_file(&written).await;
+
+        let proxy_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_addr = proxy_listener.local_addr().unwrap();
+        let proxy_task = tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let (mut sock, _) = proxy_listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = sock.read(&mut buf).await;
+            let raw = "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: 4\r\nConnection: close\r\n\r\nJPEG";
+            let _ = sock.write_all(raw.as_bytes()).await;
+        });
+        let mut proxied = BlueBubblesAdapter::new(BlueBubblesConfig {
+            server_url: "http://127.0.0.1:1".into(),
+            password: concat!("fixture", "-only").into(),
+            proxy: AdapterProxyConfig {
+                http_proxy: Some(format!("http://{proxy_addr}")),
+                socks_proxy: None,
+            },
+        })
+        .unwrap();
+        proxied.client = Client::builder().no_proxy().build().unwrap();
+        assert!(proxied
+            .send_image_url("chat", "http://93.184.216.34/photo.jpg", None)
+            .await
+            .is_err());
+        proxy_task.await.unwrap();
     }
 }

@@ -1336,4 +1336,71 @@ mod tests {
             assert_eq!(loaded.name, "democase");
         }
     }
+
+    #[tokio::test]
+    async fn path_boundary_and_missing_root_edge_cases() {
+        let root = tempdir().unwrap();
+        let outside = tempdir().unwrap();
+        let store = FileSkillStore::new(root.path().to_path_buf());
+
+        assert!(matches!(
+            store.ensure_path_within_root(Path::new("")).await,
+            Err(SkillError::GuardViolation(_))
+        ));
+        assert!(matches!(
+            store
+                .ensure_path_within_root(&outside.path().join("missing-parent/skill"))
+                .await,
+            Err(SkillError::GuardViolation(_))
+        ));
+        assert!(matches!(
+            store.ensure_path_within_root(outside.path()).await,
+            Err(SkillError::GuardViolation(_))
+        ));
+
+        let regular_file = root.path().join("plain.txt");
+        fs::write(&regular_file, "x").await.unwrap();
+        assert!(store
+            .ensure_path_within_root(&regular_file.join(".."))
+            .await
+            .is_ok());
+
+        let mut metas = Vec::new();
+        store
+            .collect_metas(outside.path(), &mut metas)
+            .await
+            .unwrap();
+        assert!(metas.is_empty());
+
+        let missing_store = FileSkillStore::new(root.path().join("does-not-exist"));
+        assert!(missing_store.load("any").await.unwrap().is_none());
+        assert!(missing_store.list().await.unwrap().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unix_symlink_to_file_and_delete_permission_error() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempdir().unwrap();
+        let store = FileSkillStore::new(root.path().to_path_buf());
+        let plain = root.path().join("note.txt");
+        fs::write(&plain, "hello").await.unwrap();
+        std::os::unix::fs::symlink(&plain, root.path().join("link-to-file")).unwrap();
+
+        assert!(store.load("anything").await.unwrap().is_none());
+        assert!(store.list().await.unwrap().is_empty());
+
+        let skill = Skill {
+            name: "locked-del".to_string(),
+            content: "# Locked\n".to_string(),
+            category: None,
+            description: None,
+        };
+        store.save(&skill).await.unwrap();
+        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+        let del_res = store.delete("locked-del").await;
+        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(matches!(del_res, Err(SkillError::Io(_))));
+    }
 }
