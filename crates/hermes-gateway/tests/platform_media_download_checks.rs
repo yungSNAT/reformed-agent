@@ -55,6 +55,9 @@ async fn redirects_to_metadata_addresses_are_refused_before_connecting() {
     let server = MockServer::start().await;
     let targets = [
         "http://169.254.169.254/latest/meta-data/",
+        "http://168.63.129.16/machine/?comp=goalstate",
+        "http://[fd20:ce::254]/computeMetadata/v1/",
+        "http://[fd00:ec2::23]/v1/credentials",
         "http://metadata.google.internal/computeMetadata/v1/",
         "http://metadata.google.internal./computeMetadata/v1/",
         // NAT64 and 6to4 forms of 169.254.169.254.

@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use hermes_core::errors::GatewayError;
 use hermes_tools::tools::url_safety::{
-    build_safe_fetch_client_from_builder, CheckedFetchPolicy, DEFAULT_CONNECT_TIMEOUT,
+    CheckedFetchPolicy, SafeFetchClient, SafeFetchPoolLimits, DEFAULT_CONNECT_TIMEOUT,
 };
 
 // ---------------------------------------------------------------------------
@@ -59,7 +59,7 @@ pub struct BasePlatformAdapter {
     pub running: std::sync::atomic::AtomicBool,
 
     /// Client for media URLs from the agent, built on first use.
-    media_client: OnceLock<Client>,
+    media_client: OnceLock<SafeFetchClient>,
 }
 
 /// Return a non-reversible token descriptor suitable for logs.
@@ -179,18 +179,23 @@ impl BasePlatformAdapter {
         build(self.proxied_client_builder()?)
     }
 
-    /// The client for downloading media URLs from the agent: uses `.no_proxy()`,
+    /// The client for downloading media URLs from the agent: an opaque
+    /// `SafeFetchClient` bound to `HonorPrivateUrlsConfig` with `.no_proxy()`,
     /// manual redirects (`Policy::none()`), `.referer(false)`, bounded connect
-    /// timeout, and connect-time DNS pinning via `SafePublicDnsResolver`.
-    pub fn media_client(&self) -> Result<&Client, GatewayError> {
+    /// timeout, and connect-time DNS pinning.
+    pub fn media_client(&self) -> Result<&SafeFetchClient, GatewayError> {
         if let Some(client) = self.media_client.get() {
             return Ok(client);
         }
         let _ = self.validated_proxies()?;
-        let client = build_safe_fetch_client_from_builder(
-            platform_http_client_builder(),
+        let limits = platform_http_client_limits();
+        let client = SafeFetchClient::with_pool_limits(
             CheckedFetchPolicy::HonorPrivateUrlsConfig,
             DEFAULT_CONNECT_TIMEOUT,
+            SafeFetchPoolLimits {
+                pool_idle_timeout: limits.keepalive_expiry,
+                pool_max_idle_per_host: limits.max_keepalive_connections,
+            },
         )
         .map_err(crate::media::checked_fetch_to_gateway_error)?;
         Ok(self.media_client.get_or_init(|| client))

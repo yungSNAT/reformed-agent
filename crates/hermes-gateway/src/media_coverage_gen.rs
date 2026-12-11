@@ -392,20 +392,16 @@ async fn audio_cache_reuses_local_files_according_to_ttl() {
         return;
     }
 
-    // A numeric host needs no DNS lookup. The HTTPS-only client rejects this
-    // HTTP URL before connecting if a cache lookup falls through to send().
-    // Built at run time: the plain-HTTP literal is the point of the test, not a real endpoint.
-    let url = ["http", "://8.8.8.8/clip.ogg"].concat();
+    std::env::set_var("HERMES_ALLOW_PRIVATE_URLS", "true");
+    let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let closed_addr = closed.local_addr().unwrap();
+    drop(closed);
+    let url = format!("http://{closed_addr}/clip.ogg");
 
     let fixture = tempfile::tempdir().unwrap();
     let mut config = cache_config(fixture.path());
     config.ttl_seconds = 3600;
     let mut cache = MediaCache::new(&config).unwrap();
-    cache.client = reqwest::Client::builder()
-        .https_only(true)
-        .no_proxy()
-        .build()
-        .unwrap();
 
     let audio_dir = fixture.path().join("audio");
     std::fs::write(&audio_dir, b"not a directory").unwrap();
@@ -727,7 +723,7 @@ async fn expired_cached_entry_is_not_reused_when_ttl_elapsed() {
             "http://127.0.0.1:1/stale.png",
             "images",
             "stale.png",
-            cache.client.get("http://127.0.0.1:1/stale.png"),
+            reqwest::Client::new().get("http://127.0.0.1:1/stale.png"),
         )
         .await
         .unwrap_err();

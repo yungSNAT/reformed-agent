@@ -1,10 +1,11 @@
-//! Connect-time DNS-pinning `reqwest::dns::Resolve` and hardened client builders.
+//! Connect-time DNS-pinning `reqwest::dns::Resolve` and opaque safe client.
 //!
 //! Resolves each hostname once per new connection inside [`SafePublicDnsResolver`],
 //! collects every returned IP, and rejects errors, empty answers, metadata hosts,
 //! or any disallowed address before any socket connects.
 
 use std::error::Error as StdError;
+use std::fmt;
 use std::future::Future;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
@@ -33,9 +34,16 @@ pub enum CheckedFetchPolicy {
     /// benchmark exceptions unconditionally.
     StrictPublic,
     /// Gateway media mode: honors explicit `HERMES_ALLOW_PRIVATE_URLS` while
-    /// always blocking metadata/cloud-IMDS/NAT64-local/Teredo addresses and
-    /// disabling QQ benchmark exceptions during DNS resolution.
+    /// always blocking metadata/cloud-IMDS/WireServer/NAT64-local/Teredo
+    /// addresses and disabling QQ benchmark exceptions during DNS resolution.
     HonorPrivateUrlsConfig,
+}
+
+/// Approved connection-pool limits for [`SafeFetchClient::with_pool_limits`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SafeFetchPoolLimits {
+    pub pool_idle_timeout: Duration,
+    pub pool_max_idle_per_host: usize,
 }
 
 pub(crate) fn is_ip_allowed_for_policy(ip: &IpAddr, policy: CheckedFetchPolicy) -> bool {
@@ -83,7 +91,8 @@ impl SafePublicDnsResolver {
         Self::new(CheckedFetchPolicy::StrictPublic)
     }
 
-    pub fn with_lookup<F, Fut>(policy: CheckedFetchPolicy, lookup: F) -> Self
+    #[cfg(test)]
+    pub(crate) fn with_lookup<F, Fut>(policy: CheckedFetchPolicy, lookup: F) -> Self
     where
         F: Fn(String) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = io::Result<Vec<SocketAddr>>> + Send + 'static,
@@ -93,6 +102,7 @@ impl SafePublicDnsResolver {
             lookup: Arc::new(move |host| Box::pin(lookup(host))),
         }
     }
+
     pub(crate) async fn resolve_host(
         &self,
         host: &str,
@@ -130,50 +140,111 @@ impl Resolve for SafePublicDnsResolver {
     }
 }
 
-/// Build a hardened `reqwest::Client` from a base builder with `.no_proxy()`,
-/// `Policy::none()`, `.referer(false)`, bounded connect timeout, and
-/// [`SafePublicDnsResolver`].
-pub fn build_safe_fetch_client_from_builder(
-    builder: ClientBuilder,
+/// Opaque HTTP client bound to its [`CheckedFetchPolicy`].
+///
+/// Constructed exclusively from approved settings so callers cannot attach
+/// `.resolve(...)` DNS overrides, proxies, auto-redirects, or mismatched DNS
+/// policies.
+#[derive(Clone)]
+pub struct SafeFetchClient {
+    client: Client,
     policy: CheckedFetchPolicy,
-    connect_timeout: Duration,
-) -> Result<Client, CheckedFetchError> {
-    build_safe_fetch_client_with_resolver_from_builder(
-        builder,
-        Arc::new(SafePublicDnsResolver::new(policy)),
-        connect_timeout,
-    )
 }
 
-/// Build a hardened `reqwest::Client` using [`SafePublicDnsResolver`].
-pub fn build_safe_fetch_client(
-    policy: CheckedFetchPolicy,
-    connect_timeout: Duration,
-) -> Result<Client, CheckedFetchError> {
-    build_safe_fetch_client_from_builder(Client::builder(), policy, connect_timeout)
+impl fmt::Debug for SafeFetchClient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SafeFetchClient")
+            .field("policy", &self.policy)
+            .finish_non_exhaustive()
+    }
 }
 
-/// Build a hardened `reqwest::Client` with an explicit connect-time DNS resolver.
-pub fn build_safe_fetch_client_with_resolver<R: Resolve + 'static>(
-    resolver: Arc<R>,
-    connect_timeout: Duration,
-) -> Result<Client, CheckedFetchError> {
-    build_safe_fetch_client_with_resolver_from_builder(Client::builder(), resolver, connect_timeout)
-}
+impl SafeFetchClient {
+    /// Build a safe fetch client for `policy` with `.no_proxy()`,
+    /// `Policy::none()`, `.referer(false)`, bounded connect timeout, and
+    /// connect-time DNS pinning.
+    pub fn new(
+        policy: CheckedFetchPolicy,
+        connect_timeout: Duration,
+    ) -> Result<Self, CheckedFetchError> {
+        Self::build_internal(
+            Client::builder(),
+            policy,
+            Arc::new(SafePublicDnsResolver::new(policy)),
+            connect_timeout,
+        )
+    }
 
-fn build_safe_fetch_client_with_resolver_from_builder<R: Resolve + 'static>(
-    builder: ClientBuilder,
-    resolver: Arc<R>,
-    connect_timeout: Duration,
-) -> Result<Client, CheckedFetchError> {
-    builder
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .referer(false)
-        .connect_timeout(connect_timeout)
-        .dns_resolver(resolver)
-        .build()
-        .map_err(|_| CheckedFetchError::ClientBuildFailed)
+    /// Build a strict public-only safe fetch client.
+    pub fn strict(connect_timeout: Duration) -> Result<Self, CheckedFetchError> {
+        Self::new(CheckedFetchPolicy::StrictPublic, connect_timeout)
+    }
+
+    /// Build a safe fetch client with explicit connection-pool limits.
+    pub fn with_pool_limits(
+        policy: CheckedFetchPolicy,
+        connect_timeout: Duration,
+        pool: SafeFetchPoolLimits,
+    ) -> Result<Self, CheckedFetchError> {
+        let builder = Client::builder()
+            .pool_idle_timeout(pool.pool_idle_timeout)
+            .pool_max_idle_per_host(pool.pool_max_idle_per_host);
+        Self::build_internal(
+            builder,
+            policy,
+            Arc::new(SafePublicDnsResolver::new(policy)),
+            connect_timeout,
+        )
+    }
+
+    /// The [`CheckedFetchPolicy`] permanently bound to this client's resolver.
+    pub fn policy(&self) -> CheckedFetchPolicy {
+        self.policy
+    }
+
+    pub(crate) fn inner(&self) -> &Client {
+        &self.client
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_test_resolver<R: Resolve + 'static>(
+        policy: CheckedFetchPolicy,
+        resolver: Arc<R>,
+        connect_timeout: Duration,
+    ) -> Result<Self, CheckedFetchError> {
+        Self::build_internal(Client::builder(), policy, resolver, connect_timeout)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_test_builder(
+        builder: ClientBuilder,
+        policy: CheckedFetchPolicy,
+        connect_timeout: Duration,
+    ) -> Result<Self, CheckedFetchError> {
+        Self::build_internal(
+            builder,
+            policy,
+            Arc::new(SafePublicDnsResolver::new(policy)),
+            connect_timeout,
+        )
+    }
+
+    fn build_internal<R: Resolve + 'static>(
+        builder: ClientBuilder,
+        policy: CheckedFetchPolicy,
+        resolver: Arc<R>,
+        connect_timeout: Duration,
+    ) -> Result<Self, CheckedFetchError> {
+        let client = builder
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .referer(false)
+            .connect_timeout(connect_timeout)
+            .dns_resolver(resolver)
+            .build()
+            .map_err(|_| CheckedFetchError::ClientBuildFailed)?;
+        Ok(Self { client, policy })
+    }
 }
 
 #[cfg(test)]

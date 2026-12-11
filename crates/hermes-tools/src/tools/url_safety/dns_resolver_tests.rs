@@ -58,7 +58,7 @@ async fn strict_resolver_blocks_localhost_metadata_and_dns_errors() {
 }
 
 #[tokio::test]
-async fn strict_resolver_blocks_empty_mixed_embedded_and_qq_and_accepts_public() {
+async fn strict_resolver_blocks_empty_mixed_embedded_cloud_and_qq_and_accepts_public() {
     let bad_sets: &[(&str, &[&str])] = &[
         ("empty.test", &[]),
         ("mixed-v4.test", &["93.184.216.34", "127.0.0.1"]),
@@ -66,7 +66,11 @@ async fn strict_resolver_blocks_empty_mixed_embedded_and_qq_and_accepts_public()
             "mixed-v6.test",
             &["93.184.216.34", "::ffff:169.254.169.254"],
         ),
+        ("azure-wireserver.test", &["93.184.216.34", "168.63.129.16"]),
+        ("gcp-v6-meta.test", &["93.184.216.34", "fd20:ce::254"]),
+        ("eks-pod-id.test", &["93.184.216.34", "fd00:ec2::23"]),
         ("nat64.test", &["64:ff9b::7f00:1"]),
+        ("nat64-wire.test", &["64:ff9b::a83f:8110"]),
         ("nat64-local.test", &["64:ff9b:1::1"]),
         ("sixtofour.test", &["2002:c0a8:101::1"]),
         ("teredo.test", &["2001:0:4136:e378:8000:63bf:3fff:fdd2"]),
@@ -89,7 +93,7 @@ async fn strict_resolver_blocks_empty_mixed_embedded_and_qq_and_accepts_public()
 }
 
 #[tokio::test]
-async fn stateful_strict_resolver_blocks_second_rebound_lookup_and_invalid_client_fails() {
+async fn stateful_strict_resolver_blocks_second_rebound_lookup_and_client_debug() {
     let calls = Arc::new(AtomicUsize::new(0));
     let calls_ref = Arc::clone(&calls);
     let resolver =
@@ -112,7 +116,27 @@ async fn stateful_strict_resolver_blocks_second_rebound_lookup_and_invalid_clien
         .is_err());
     assert_eq!(calls.load(Ordering::SeqCst), 2);
 
-    let err = build_safe_fetch_client_from_builder(
+    let strict_client = SafeFetchClient::strict(DEFAULT_CONNECT_TIMEOUT).unwrap();
+    let strict_clone = strict_client.clone();
+    assert_eq!(strict_clone.policy(), CheckedFetchPolicy::StrictPublic);
+    assert!(format!("{strict_client:?}").contains("StrictPublic"));
+
+    let pool = SafeFetchPoolLimits {
+        pool_idle_timeout: Duration::from_secs(2),
+        pool_max_idle_per_host: 4,
+    };
+    let pool_copy = pool;
+    assert_eq!(pool_copy, pool);
+    assert!(format!("{pool:?}").contains("pool_max_idle_per_host"));
+    let pooled = SafeFetchClient::with_pool_limits(
+        CheckedFetchPolicy::StrictPublic,
+        DEFAULT_CONNECT_TIMEOUT,
+        pool,
+    )
+    .unwrap();
+    assert_eq!(pooled.policy(), CheckedFetchPolicy::StrictPublic);
+
+    let err = SafeFetchClient::from_test_builder(
         Client::builder().user_agent("\r\n"),
         CheckedFetchPolicy::StrictPublic,
         DEFAULT_CONNECT_TIMEOUT,
@@ -133,13 +157,16 @@ async fn check_child_policy_modes() {
     assert!(resolve_name(&gw_allow, "local.test").await.is_ok());
     for blocked in [
         "169.254.169.254",
+        "168.63.129.16",
+        "fd20:ce::254",
+        "fd00:ec2::23",
         "64:ff9b::a9fe:a9fe",
         "64:ff9b:1::1",
         "2001:0::1",
     ] {
         let gw = resolver_returning(
             CheckedFetchPolicy::HonorPrivateUrlsConfig,
-            vec![sock(blocked)],
+            vec![sock("93.184.216.34"), sock(blocked)],
         );
         assert!(resolve_name(&gw, "meta.test").await.is_err(), "{blocked}");
     }
@@ -156,12 +183,12 @@ async fn check_child_proxy_bypass() {
             .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
             .await;
     });
-    let client = build_safe_fetch_client(
+    let client = SafeFetchClient::new(
         CheckedFetchPolicy::HonorPrivateUrlsConfig,
         DEFAULT_CONNECT_TIMEOUT,
     )
     .unwrap();
-    let opts = CheckedGetOptions::gateway_media(Duration::from_secs(5), 64);
+    let opts = CheckedGetOptions::new(Duration::from_secs(5), 64);
     let (body, _) = checked_get_bytes(&client, &format!("http://{origin_addr}/ok"), opts)
         .await
         .unwrap();
@@ -196,9 +223,13 @@ async fn check_child_forced_reconnect_rebinding() {
                 Ok(vec![sock(ip)])
             }
         });
-    let client =
-        build_safe_fetch_client_with_resolver(Arc::new(resolver), DEFAULT_CONNECT_TIMEOUT).unwrap();
-    let opts = CheckedGetOptions::gateway_media(Duration::from_secs(5), 64);
+    let client = SafeFetchClient::with_test_resolver(
+        CheckedFetchPolicy::HonorPrivateUrlsConfig,
+        Arc::new(resolver),
+        DEFAULT_CONNECT_TIMEOUT,
+    )
+    .unwrap();
+    let opts = CheckedGetOptions::new(Duration::from_secs(5), 64);
     let url = format!("http://rebind.test:{}/hop1", rebind_addr.port());
     let err = tokio::time::timeout(Duration::from_secs(3), checked_get(&client, &url, opts))
         .await

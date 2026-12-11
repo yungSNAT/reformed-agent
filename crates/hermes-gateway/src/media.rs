@@ -13,8 +13,8 @@ use tracing::debug;
 
 use hermes_core::errors::GatewayError;
 use hermes_tools::tools::url_safety::{
-    build_safe_fetch_client, checked_get, validate_checked_url, CheckedFetchError,
-    CheckedFetchPolicy, CheckedGetOptions, DEFAULT_CONNECT_TIMEOUT,
+    checked_get, validate_checked_url, CheckedFetchError, CheckedFetchPolicy, CheckedGetOptions,
+    CheckedResponse, SafeFetchClient, DEFAULT_CONNECT_TIMEOUT,
 };
 
 pub const SUPPORTED_DOCUMENT_TYPES: &[(&str, &str)] = &[
@@ -405,12 +405,119 @@ struct PendingCacheSlot {
     dest_path: PathBuf,
     tmp_path: PathBuf,
     safe_name: String,
-    current_size: u64,
 }
 
 enum CacheSlot {
     Hit(PathBuf),
     Miss(PendingCacheSlot),
+}
+
+struct PartFileGuard {
+    path: Option<PathBuf>,
+}
+
+impl PartFileGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path: Some(path) }
+    }
+
+    fn disarm(&mut self) {
+        self.path = None;
+    }
+}
+
+impl Drop for PartFileGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.path.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+#[derive(Default)]
+struct CacheQuota {
+    in_flight: u64,
+    committed_delta: u64,
+}
+
+fn lock_quota(quota: &std::sync::Mutex<CacheQuota>) -> std::sync::MutexGuard<'_, CacheQuota> {
+    quota
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+struct QuotaReservation<'a> {
+    quota: &'a std::sync::Mutex<CacheQuota>,
+    disk_size: u64,
+    start_delta: u64,
+    max_size: u64,
+    reserved: u64,
+}
+
+impl<'a> QuotaReservation<'a> {
+    fn unlimited(quota: &'a std::sync::Mutex<CacheQuota>) -> Self {
+        Self {
+            quota,
+            disk_size: 0,
+            start_delta: 0,
+            max_size: 0,
+            reserved: 0,
+        }
+    }
+
+    fn bounded(
+        quota: &'a std::sync::Mutex<CacheQuota>,
+        disk_size: u64,
+        start_delta: u64,
+        max_size: u64,
+    ) -> Self {
+        Self {
+            quota,
+            disk_size,
+            start_delta,
+            max_size,
+            reserved: 0,
+        }
+    }
+
+    fn reserve(&mut self, delta: u64, name: &str) -> Result<(), GatewayError> {
+        if self.max_size == 0 || delta == 0 {
+            return Ok(());
+        }
+        let mut state = lock_quota(self.quota);
+        let extra = state.committed_delta.saturating_sub(self.start_delta);
+        let base = self.disk_size.saturating_add(extra);
+        let next_total = base.saturating_add(state.in_flight).saturating_add(delta);
+        if next_total > self.max_size {
+            let incoming = self.reserved.saturating_add(delta);
+            let current = base.saturating_add(state.in_flight.saturating_sub(self.reserved));
+            return Err(GatewayError::ConnectionFailed(format!(
+                "Cache size limit exceeded while caching {name} (current={current}, incoming={incoming}, max={})",
+                self.max_size
+            )));
+        }
+        state.in_flight = state.in_flight.saturating_add(delta);
+        self.reserved = self.reserved.saturating_add(delta);
+        Ok(())
+    }
+
+    fn commit(&mut self) {
+        if self.reserved > 0 {
+            let mut state = lock_quota(self.quota);
+            state.committed_delta = state.committed_delta.saturating_add(self.reserved);
+            state.in_flight = state.in_flight.saturating_sub(self.reserved);
+            self.reserved = 0;
+        }
+    }
+}
+
+impl Drop for QuotaReservation<'_> {
+    fn drop(&mut self) {
+        if self.reserved > 0 {
+            let mut state = lock_quota(self.quota);
+            state.in_flight = state.in_flight.saturating_sub(self.reserved);
+        }
+    }
 }
 
 /// Manages local caching of media files downloaded from URLs.
@@ -427,8 +534,11 @@ pub struct MediaCache {
     /// Maximum size of a single downloaded file in bytes (0 = unlimited).
     max_file_size: u64,
 
-    /// HTTP client for downloading files.
-    client: reqwest::Client,
+    /// Hardened HTTP client bound to `HonorPrivateUrlsConfig`.
+    client: SafeFetchClient,
+
+    /// Shared in-flight and post-scan committed byte accounting for `max_size`.
+    quota: std::sync::Mutex<CacheQuota>,
 }
 
 fn cache_err<E: std::fmt::Display>(context: &str) -> impl FnOnce(E) -> GatewayError + '_ {
@@ -457,7 +567,7 @@ impl MediaCache {
             ))
         })?;
 
-        let client = build_safe_fetch_client(
+        let client = SafeFetchClient::new(
             CheckedFetchPolicy::HonorPrivateUrlsConfig,
             DEFAULT_CONNECT_TIMEOUT,
         )
@@ -469,6 +579,7 @@ impl MediaCache {
             ttl_seconds: config.ttl_seconds,
             max_file_size: config.max_file_size,
             client,
+            quota: std::sync::Mutex::new(CacheQuota::default()),
         })
     }
 
@@ -575,6 +686,20 @@ impl MediaCache {
         }))
     }
 
+    async fn begin_quota(&self) -> Result<QuotaReservation<'_>, GatewayError> {
+        if self.max_size == 0 {
+            return Ok(QuotaReservation::unlimited(&self.quota));
+        }
+        let start_delta = lock_quota(&self.quota).committed_delta;
+        let disk_size = self.calculate_cache_size().await?;
+        Ok(QuotaReservation::bounded(
+            &self.quota,
+            disk_size,
+            start_delta,
+            self.max_size,
+        ))
+    }
+
     async fn write_bytes_to_cache(
         &self,
         subdir: &str,
@@ -582,18 +707,8 @@ impl MediaCache {
         display_name: &str,
     ) -> Result<PathBuf, GatewayError> {
         self.validate_max_file_size(data.len() as u64, "inbound media payload")?;
-        if self.max_size > 0 {
-            let current_size = self.calculate_cache_size().await.unwrap_or(0);
-            if current_size.saturating_add(data.len() as u64) > self.max_size {
-                return Err(GatewayError::ConnectionFailed(format!(
-                    "Cache size limit exceeded while caching {} (current={}, incoming={}, max={})",
-                    display_name,
-                    current_size,
-                    data.len(),
-                    self.max_size
-                )));
-            }
-        }
+        let mut quota = self.begin_quota().await?;
+        quota.reserve(data.len() as u64, display_name)?;
 
         let dest_dir = self.cache_dir.join(subdir);
         fs::create_dir_all(&dest_dir)
@@ -605,6 +720,7 @@ impl MediaCache {
         fs::write(&dest_path, data)
             .await
             .map_err(cache_err("Failed to create file"))?;
+        quota.commit();
         Ok(dest_path)
     }
 
@@ -660,11 +776,6 @@ impl MediaCache {
             return Ok(CacheSlot::Hit(dest_path));
         }
 
-        let current_size = if self.max_size > 0 {
-            self.calculate_cache_size().await.unwrap_or(0)
-        } else {
-            0
-        };
         let tmp_path = dest_dir.join(format!(
             ".{}.{}.part",
             safe_name,
@@ -675,16 +786,10 @@ impl MediaCache {
             dest_path,
             tmp_path,
             safe_name,
-            current_size,
         }))
     }
 
     async fn commit_part_file(tmp_path: &Path, dest_path: &Path) -> Result<(), GatewayError> {
-        if fs::try_exists(dest_path).await.unwrap_or(false) {
-            fs::remove_file(dest_path)
-                .await
-                .map_err(cache_err("Failed to replace existing cached file"))?;
-        }
         fs::rename(tmp_path, dest_path)
             .await
             .map_err(cache_err("Failed to move cached file"))?;
@@ -692,33 +797,17 @@ impl MediaCache {
         Ok(())
     }
 
-    fn check_cache_total_limit(
-        &self,
-        slot: &PendingCacheSlot,
-        incoming: u64,
-    ) -> Result<(), String> {
-        if self.max_size > 0 && slot.current_size.saturating_add(incoming) > self.max_size {
-            return Err(format!(
-                "Cache size limit exceeded while caching {} (current={}, incoming={}, max={})",
-                slot.safe_name, slot.current_size, incoming, self.max_size
-            ));
-        }
-        Ok(())
-    }
-
     async fn stream_checked_response_to_part(
         &self,
-        mut response: hermes_tools::tools::url_safety::CheckedResponse,
+        mut response: CheckedResponse,
         slot: &PendingCacheSlot,
+        quota: &mut QuotaReservation<'_>,
     ) -> Result<(), GatewayError> {
         let mut file = fs::File::create(&slot.tmp_path)
             .await
             .map_err(cache_err("Failed to create file"))?;
-        let mut written = 0u64;
         while let Some(chunk) = response.next_chunk().await.map_err(map_body_stream_error)? {
-            written = written.saturating_add(chunk.len() as u64);
-            self.check_cache_total_limit(slot, written)
-                .map_err(GatewayError::ConnectionFailed)?;
+            quota.reserve(chunk.len() as u64, &slot.safe_name)?;
             file.write_all(&chunk)
                 .await
                 .map_err(cache_err("Failed to write file"))?;
@@ -735,9 +824,8 @@ impl MediaCache {
         subdir: &str,
         file_name: &str,
     ) -> Result<PathBuf, GatewayError> {
-        let options =
-            CheckedGetOptions::gateway_media(DEFAULT_MEDIA_DOWNLOAD_TIMEOUT, self.max_file_size);
-        validate_checked_url(url, options).map_err(checked_fetch_to_gateway_error)?;
+        let options = CheckedGetOptions::new(DEFAULT_MEDIA_DOWNLOAD_TIMEOUT, self.max_file_size);
+        validate_checked_url(&self.client, url, options).map_err(checked_fetch_to_gateway_error)?;
         let slot = match self.prepare_cache_slot(subdir, file_name).await? {
             CacheSlot::Hit(path) => return Ok(path),
             CacheSlot::Miss(slot) => slot,
@@ -747,13 +835,13 @@ impl MediaCache {
         let response = checked_get(&self.client, url, options)
             .await
             .map_err(checked_fetch_to_gateway_error)?;
-
-        if let Err(err) = self.stream_checked_response_to_part(response, &slot).await {
-            let _ = fs::remove_file(&slot.tmp_path).await;
-            return Err(err);
-        }
-
+        let mut quota = self.begin_quota().await?;
+        let mut part_guard = PartFileGuard::new(slot.tmp_path.clone());
+        self.stream_checked_response_to_part(response, &slot, &mut quota)
+            .await?;
         Self::commit_part_file(&slot.tmp_path, &slot.dest_path).await?;
+        part_guard.disarm();
+        quota.commit();
         Ok(slot.dest_path)
     }
 
@@ -784,12 +872,13 @@ impl MediaCache {
                 self.validate_max_file_size(content_length, "Content-Length")?;
             }
         }
-        let download_result = self.write_test_response_to_part(response, &slot).await;
-        if let Err(err) = download_result {
-            let _ = fs::remove_file(&slot.tmp_path).await;
-            return Err(err);
-        }
+        let mut quota = self.begin_quota().await?;
+        let mut part_guard = PartFileGuard::new(slot.tmp_path.clone());
+        self.write_test_response_to_part(response, &slot, &mut quota)
+            .await?;
         Self::commit_part_file(&slot.tmp_path, &slot.dest_path).await?;
+        part_guard.disarm();
+        quota.commit();
         Ok(slot.dest_path)
     }
 
@@ -798,6 +887,7 @@ impl MediaCache {
         &self,
         mut response: reqwest::Response,
         slot: &PendingCacheSlot,
+        quota: &mut QuotaReservation<'_>,
     ) -> Result<(), GatewayError> {
         let mut file = fs::File::create(&slot.tmp_path)
             .await
@@ -808,8 +898,7 @@ impl MediaCache {
         })? {
             total = total.saturating_add(chunk.len() as u64);
             self.validate_max_file_size(total, "downloaded body")?;
-            self.check_cache_total_limit(slot, total)
-                .map_err(GatewayError::ConnectionFailed)?;
+            quota.reserve(chunk.len() as u64, &slot.safe_name)?;
             file.write_all(&chunk)
                 .await
                 .map_err(cache_err("Failed to write file"))?;
@@ -896,8 +985,10 @@ impl MediaCache {
                 let path = entry.path();
                 if path.is_dir() {
                     self.calculate_dir_size(&path, total_size).await?;
-                } else if let Ok(metadata) = entry.metadata().await {
-                    *total_size += metadata.len();
+                } else if !path.extension().is_some_and(|ext| ext == "part") {
+                    if let Ok(metadata) = entry.metadata().await {
+                        *total_size += metadata.len();
+                    }
                 }
             }
 

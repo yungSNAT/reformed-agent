@@ -17,8 +17,7 @@ pub use checked_fetch::{
     CheckedResponse, MAX_CHECKED_REDIRECTS,
 };
 pub use dns_resolver::{
-    build_safe_fetch_client, build_safe_fetch_client_from_builder,
-    build_safe_fetch_client_with_resolver, CheckedFetchPolicy, SafePublicDnsResolver,
+    CheckedFetchPolicy, SafeFetchClient, SafeFetchPoolLimits, SafePublicDnsResolver,
     DEFAULT_CONNECT_TIMEOUT,
 };
 
@@ -158,9 +157,17 @@ pub(crate) fn is_blocked_ip(ip: &IpAddr) -> bool {
     }
 }
 
+const ALWAYS_BLOCKED_METADATA_IPV6: [Ipv6Addr; 3] = [
+    Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254), // AWS IMDSv2 IPv6
+    Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0023), // AWS EKS Pod Identity
+    Ipv6Addr::new(0xfd20, 0x00ce, 0, 0, 0, 0, 0, 0x0254), // GCP IPv6 metadata
+];
+
 fn is_always_blocked_ipv4(ip: &Ipv4Addr) -> bool {
     let octets = ip.octets();
-    (octets[0] == 169 && octets[1] == 254) || octets == [100, 100, 100, 200]
+    (octets[0] == 169 && octets[1] == 254)
+        || octets == [100, 100, 100, 200]
+        || octets == [168, 63, 129, 16]
 }
 
 pub(crate) fn is_always_blocked_ip(ip: &IpAddr) -> bool {
@@ -170,9 +177,7 @@ pub(crate) fn is_always_blocked_ip(ip: &IpAddr) -> bool {
             if let Some(v4) = embedded_ipv4(v6) {
                 return is_always_blocked_ipv4(&v4);
             }
-            is_nat64_local_use(v6)
-                || is_teredo(v6)
-                || *v6 == Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254)
+            is_nat64_local_use(v6) || is_teredo(v6) || ALWAYS_BLOCKED_METADATA_IPV6.contains(v6)
         }
     }
 }

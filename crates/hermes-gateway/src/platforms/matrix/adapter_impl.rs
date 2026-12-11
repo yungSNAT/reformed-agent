@@ -350,29 +350,30 @@ mod matrix_plat_b_tests {
     }
 
     #[tokio::test]
-    async fn matrix_send_image_url_fallback_mime_and_invite_join_paths() {
-        // send_image_url with non-image content-type hits mime_from_extension fallback (lines 93, 96).
-        let (proxy_url, proxy_task) = serve_raw_sequence(vec![Some(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 4\r\nConnection: close\r\n\r\nPNG!".into(),
+    async fn matrix_send_image_url_fallback_mime_downloads_directly() {
+        if crate::test_child::run_isolated_in_module(
+            module_path!(),
+            "matrix_send_image_url_fallback_mime_downloads_directly",
+        ) {
+            return;
+        }
+        std::env::set_var("HERMES_ALLOW_PRIVATE_URLS", "true");
+        let (media_url, media_task) = serve_raw_sequence(vec![Some(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 4\r\nConnection: close\r\n\r\nPNG!"
+                .into(),
         )])
         .await;
-        let mut cfg = test_config(closed_local_url());
-        cfg.proxy = AdapterProxyConfig {
-            http_proxy: Some(proxy_url),
-            socks_proxy: None,
-        };
-        let mut adapter = MatrixAdapter::new(cfg).unwrap();
-        adapter.client = Client::builder().no_proxy().build().unwrap();
+        let adapter = MatrixAdapter::new(test_config(closed_local_url())).unwrap();
         let err = adapter
-            .send_image_url("!r:ex", "http://93.184.216.34/pic.png", None)
+            .send_image_url("!r:ex", &format!("{media_url}/pic.png"), None)
             .await
             .unwrap_err();
-        assert!(
-            matches!(err, GatewayError::SendFailed(ref msg) if msg.contains("Matrix upload failed")),
-            "expected Matrix upload failure after mime fallback, got: {err:?}"
-        );
-        proxy_task.finish().await;
+        assert!(matches!(err, GatewayError::SendFailed(ref msg) if msg.contains("Matrix upload failed")));
+        media_task.finish().await;
+    }
 
+    #[tokio::test]
+    async fn matrix_send_image_url_fallback_mime_and_invite_join_paths() {
         // schedule_invite_join: empty room_id, direct invite m.direct error, join error, and timeout.
         let server = MockServer::start().await;
         let dm_path = "/_matrix/client/v3/user/%40bot%3Aexample.org/account_data/m.direct";

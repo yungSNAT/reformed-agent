@@ -9,21 +9,26 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use reqwest::header::{CONTENT_ENCODING, CONTENT_TYPE, LOCATION};
-use reqwest::{Client, Response, StatusCode};
+use reqwest::{Response, StatusCode};
 use tokio::time::Instant;
 use url::Url;
 
-use super::dns_resolver::{is_ip_allowed_for_policy, CheckedFetchPolicy, BLOCKED_DNS_MARKER};
+use super::dns_resolver::{
+    is_ip_allowed_for_policy, CheckedFetchPolicy, SafeFetchClient, BLOCKED_DNS_MARKER,
+};
 use super::{authority_ambiguity, ip_literal, is_metadata_hostname};
 
 /// Maximum number of manual redirects followed by [`checked_get`].
 pub const MAX_CHECKED_REDIRECTS: usize = 5;
 
 /// Options governing a checked GET request and its body download.
+///
+/// The IP/DNS policy is permanently bound to [`SafeFetchClient`] so literal
+/// checks and connect-time DNS resolution can never diverge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CheckedGetOptions {
-    pub policy: CheckedFetchPolicy,
     pub total_timeout: Duration,
+    /// Redirect cap; values above [`MAX_CHECKED_REDIRECTS`] are clamped.
     pub max_redirects: usize,
     /// Inclusive response-byte limit (`0` = unlimited for callers that allow it).
     pub max_bytes: u64,
@@ -31,19 +36,8 @@ pub struct CheckedGetOptions {
 }
 
 impl CheckedGetOptions {
-    pub fn strict_public(total_timeout: Duration, max_bytes: u64) -> Self {
+    pub fn new(total_timeout: Duration, max_bytes: u64) -> Self {
         Self {
-            policy: CheckedFetchPolicy::StrictPublic,
-            total_timeout,
-            max_redirects: MAX_CHECKED_REDIRECTS,
-            max_bytes,
-            enforce_website_policy: true,
-        }
-    }
-
-    pub fn gateway_media(total_timeout: Duration, max_bytes: u64) -> Self {
-        Self {
-            policy: CheckedFetchPolicy::HonorPrivateUrlsConfig,
             total_timeout,
             max_redirects: MAX_CHECKED_REDIRECTS,
             max_bytes,
@@ -139,16 +133,18 @@ fn check_hop_website_policy_at(
     }
 }
 
-/// Validate an initial URL against raw authority, scheme, metadata, IP-literal,
-/// and website policy rules without performing synchronous DNS preflight.
+/// Validate an initial URL against `client.policy()`, raw authority, scheme,
+/// metadata, IP-literal, and website policy rules without sync DNS preflight.
 pub fn validate_checked_url(
+    client: &SafeFetchClient,
     raw: &str,
     options: CheckedGetOptions,
 ) -> Result<Url, CheckedFetchError> {
-    validate_hop_url(raw, options, false)
+    validate_hop_url(client.policy(), raw, options, false)
 }
 
 fn validate_hop_url(
+    policy: CheckedFetchPolicy,
     raw: &str,
     options: CheckedGetOptions,
     is_redirect: bool,
@@ -173,7 +169,7 @@ fn validate_hop_url(
         return Err(CheckedFetchError::Blocked(blocked_msg));
     }
     if let Ok(ip) = IpAddr::from_str(ip_literal(&host)) {
-        if !is_ip_allowed_for_policy(&ip, options.policy) {
+        if !is_ip_allowed_for_policy(&ip, policy) {
             return Err(CheckedFetchError::Blocked(blocked_msg));
         }
     }
@@ -207,6 +203,7 @@ fn raw_location_has_unsafe_authority(current: &Url, loc: &str) -> bool {
 }
 
 fn resolve_redirect_hop(
+    policy: CheckedFetchPolicy,
     current: &Url,
     headers: &reqwest::header::HeaderMap,
     options: CheckedGetOptions,
@@ -237,7 +234,7 @@ fn resolve_redirect_hop(
             "redirect protocol downgrade is not allowed",
         ));
     }
-    validate_hop_url(next.as_str(), options, true)
+    validate_hop_url(policy, next.as_str(), options, true)
 }
 
 fn deadline_after(timeout: Duration) -> Result<Instant, CheckedFetchError> {
@@ -346,13 +343,13 @@ impl CheckedResponse {
             .await
             .map_err(|_| CheckedFetchError::Timeout)?
             .map_err(|_| CheckedFetchError::Transport("body read failed"))?;
+        let _ = remaining_budget(self.deadline)?;
         match next {
             Some(chunk) => {
                 self.received = advance_body_len(self.received, chunk.len(), self.max_bytes)?;
                 Ok(Some(chunk.to_vec()))
             }
             None => {
-                let _ = remaining_budget(self.deadline)?;
                 verify_complete_body(self.expected_len, self.received)?;
                 Ok(None)
             }
@@ -369,31 +366,31 @@ impl CheckedResponse {
     }
 }
 
-/// Perform a checked GET with manual redirect handling, single monotonic
-/// deadline, and early `Content-Length` enforcement.
-///
-/// `client` must be built via [`super::build_safe_fetch_client`] (or one of its
-/// sibling constructors) so `.no_proxy()`, `Policy::none()`, `.referer(false)`,
-/// and connect-time DNS pinning are enforced.
+/// Perform a checked GET with manual redirect handling (clamped to
+/// [`MAX_CHECKED_REDIRECTS`]), single monotonic deadline, and early
+/// `Content-Length` enforcement.
 pub async fn checked_get(
-    client: &Client,
+    client: &SafeFetchClient,
     url: &str,
     options: CheckedGetOptions,
 ) -> Result<CheckedResponse, CheckedFetchError> {
     let deadline = deadline_after(options.total_timeout)?;
-    let mut current = validate_hop_url(url, options, false)?;
+    let policy = client.policy();
+    let max_redirects = options.max_redirects.min(MAX_CHECKED_REDIRECTS);
+    let mut current = validate_hop_url(policy, url, options, false)?;
 
-    for hop in 0..=options.max_redirects {
+    for hop in 0..=max_redirects {
         let _ = remaining_budget(deadline)?;
-        let resp = tokio::time::timeout_at(deadline, client.get(current.as_str()).send())
+        let resp = tokio::time::timeout_at(deadline, client.inner().get(current.as_str()).send())
             .await
             .map_err(|_| CheckedFetchError::Timeout)?
             .map_err(|e| classify_send_error(&e, hop > 0))?;
+        let _ = remaining_budget(deadline)?;
 
         let status = resp.status();
         if matches!(status.as_u16(), 301..=303 | 307 | 308) {
-            if hop < options.max_redirects {
-                current = resolve_redirect_hop(&current, resp.headers(), options)?;
+            if hop < max_redirects {
+                current = resolve_redirect_hop(policy, &current, resp.headers(), options)?;
             }
             continue;
         }
@@ -417,7 +414,7 @@ pub async fn checked_get(
 
 /// Perform a checked GET and return `(body_bytes, content_type)`.
 pub async fn checked_get_bytes(
-    client: &Client,
+    client: &SafeFetchClient,
     url: &str,
     options: CheckedGetOptions,
 ) -> Result<(Vec<u8>, Option<String>), CheckedFetchError> {

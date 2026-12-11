@@ -1,7 +1,5 @@
 use super::*;
-use crate::tools::url_safety::dns_resolver::{
-    build_safe_fetch_client_with_resolver, DEFAULT_CONNECT_TIMEOUT,
-};
+use crate::tools::url_safety::dns_resolver::DEFAULT_CONNECT_TIMEOUT;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::header::{HeaderMap, HeaderValue};
 use std::net::SocketAddr;
@@ -9,8 +7,8 @@ use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-pub(super) fn test_strict_opts(timeout: Duration, max_bytes: u64) -> CheckedGetOptions {
-    let mut opts = CheckedGetOptions::strict_public(timeout, max_bytes);
+pub(super) fn test_opts(timeout: Duration, max_bytes: u64) -> CheckedGetOptions {
+    let mut opts = CheckedGetOptions::new(timeout, max_bytes);
     opts.enforce_website_policy = false;
     opts
 }
@@ -26,8 +24,9 @@ impl Resolve for StaticAddrResolver {
     }
 }
 
-pub(super) fn client_for(addr: SocketAddr) -> Client {
-    build_safe_fetch_client_with_resolver(
+pub(super) fn client_for(addr: SocketAddr) -> SafeFetchClient {
+    SafeFetchClient::with_test_resolver(
+        CheckedFetchPolicy::StrictPublic,
         Arc::new(StaticAddrResolver(addr)),
         DEFAULT_CONNECT_TIMEOUT,
     )
@@ -69,8 +68,9 @@ pub(super) async fn spawn_http_sequence(
 }
 
 #[test]
-fn validate_checked_url_blocks_raw_authority_schemes_metadata_and_private_ips() {
-    let opts = test_strict_opts(Duration::from_secs(5), 1024);
+fn validate_checked_url_blocks_raw_authority_schemes_metadata_and_cloud_ips() {
+    let strict = SafeFetchClient::strict(DEFAULT_CONNECT_TIMEOUT).unwrap();
+    let opts = test_opts(Duration::from_secs(5), 1024);
     let cred = ["http://", "alice", ":", "pw", "@93.184.216.34/secret?k=v"].concat();
     let invalid = [
         "",
@@ -90,19 +90,23 @@ fn validate_checked_url_blocks_raw_authority_schemes_metadata_and_private_ips() 
         "http://metadata.google.internal./latest",
         "http://127.0.0.1/a",
         "http://169.254.169.254/latest",
+        "http://168.63.129.16/machine",
+        "http://[fd20:ce::254]/computeMetadata/v1/",
+        "http://[fd00:ec2::23]/v1/credentials",
         "http://[64:ff9b::7f00:1]/a",
+        "http://[64:ff9b::a83f:8110]/a",
         "http://[2002:c0a8:101::1]/a",
         "http://[2001:0::1]/a",
         cred.as_str(),
     ];
     for raw in invalid {
-        let err = validate_checked_url(raw, opts).unwrap_err();
+        let err = validate_checked_url(&strict, raw, opts).unwrap_err();
         let msg = err.to_string();
         assert!(msg.starts_with("Blocked:"), "{raw:?} -> {msg}");
         assert!(!msg.contains("secret") && !msg.contains("alice") && !msg.contains("169.254"));
     }
-    assert!(validate_checked_url("https://93.184.216.34:443/ok", opts).is_ok());
-    assert!(validate_checked_url("https://[2606:4700:4700::1111]:443/ok", opts).is_ok());
+    assert!(validate_checked_url(&strict, "https://93.184.216.34:443/ok", opts).is_ok());
+    assert!(validate_checked_url(&strict, "https://[2606:4700:4700::1111]:443/ok", opts).is_ok());
 }
 
 #[test]
@@ -119,10 +123,11 @@ fn website_policy_blocks_initial_redirect_and_unreadable_yaml() {
         "HERMES_HOME",
         dir.path().to_str().unwrap(),
     );
-    let opts = CheckedGetOptions::strict_public(Duration::from_secs(5), 1024);
-    assert!(validate_checked_url("https://ok.example.test/", opts).is_ok());
+    let strict = SafeFetchClient::strict(DEFAULT_CONNECT_TIMEOUT).unwrap();
+    let opts = CheckedGetOptions::new(Duration::from_secs(5), 1024);
+    assert!(validate_checked_url(&strict, "https://ok.example.test/", opts).is_ok());
     assert_eq!(
-        validate_checked_url("https://blocked.example.test/x", opts),
+        validate_checked_url(&strict, "https://blocked.example.test/x", opts),
         Err(CheckedFetchError::Blocked(
             "URL matches website access policy"
         ))
@@ -135,7 +140,7 @@ fn website_policy_blocks_initial_redirect_and_unreadable_yaml() {
     );
     std::fs::write(&cfg, "security: [unclosed").unwrap();
     assert_eq!(
-        validate_checked_url("https://ok.example.test/", opts),
+        validate_checked_url(&strict, "https://ok.example.test/", opts),
         Err(CheckedFetchError::Blocked(
             "website policy could not be read"
         ))
@@ -144,11 +149,12 @@ fn website_policy_blocks_initial_redirect_and_unreadable_yaml() {
 
 #[test]
 fn resolve_redirect_hop_validates_location_cardinality_and_encoding() {
-    let opts = test_strict_opts(Duration::from_secs(5), 1024);
+    let opts = test_opts(Duration::from_secs(5), 1024);
+    let policy = CheckedFetchPolicy::StrictPublic;
     let cur = Url::parse("https://fetch.example.test/start").unwrap();
 
     assert_eq!(
-        resolve_redirect_hop(&cur, &HeaderMap::new(), opts),
+        resolve_redirect_hop(policy, &cur, &HeaderMap::new(), opts),
         Err(CheckedFetchError::InvalidRedirect(
             "missing Location header"
         ))
@@ -157,7 +163,7 @@ fn resolve_redirect_hop_validates_location_cardinality_and_encoding() {
     dup.append(LOCATION, HeaderValue::from_static("/a"));
     dup.append(LOCATION, HeaderValue::from_static("/b"));
     assert_eq!(
-        resolve_redirect_hop(&cur, &dup, opts),
+        resolve_redirect_hop(policy, &cur, &dup, opts),
         Err(CheckedFetchError::InvalidRedirect(
             "multiple Location headers"
         ))
@@ -165,7 +171,7 @@ fn resolve_redirect_hop_validates_location_cardinality_and_encoding() {
     let mut bad_utf8 = HeaderMap::new();
     bad_utf8.insert(LOCATION, HeaderValue::from_bytes(b"/\xff").unwrap());
     assert_eq!(
-        resolve_redirect_hop(&cur, &bad_utf8, opts),
+        resolve_redirect_hop(policy, &cur, &bad_utf8, opts),
         Err(CheckedFetchError::InvalidRedirect(
             "non-UTF-8 Location header"
         ))
@@ -180,7 +186,8 @@ fn header_loc(val: &str) -> HeaderMap {
 
 #[test]
 fn resolve_redirect_hop_blocks_unsafe_authority_malformed_and_downgrade() {
-    let opts = test_strict_opts(Duration::from_secs(5), 1024);
+    let opts = test_opts(Duration::from_secs(5), 1024);
+    let policy = CheckedFetchPolicy::StrictPublic;
     let cur = Url::parse("https://fetch.example.test/start").unwrap();
     let cred_loc = ["//", "user", ":", "pw", "@93.184.216.34/x"].concat();
     for bad in [
@@ -192,7 +199,7 @@ fn resolve_redirect_hop_blocks_unsafe_authority_malformed_and_downgrade() {
         "http://93.184.216.34:/x",
         cred_loc.as_str(),
     ] {
-        let err = resolve_redirect_hop(&cur, &header_loc(bad), opts).unwrap_err();
+        let err = resolve_redirect_hop(policy, &cur, &header_loc(bad), opts).unwrap_err();
         assert_eq!(
             err,
             CheckedFetchError::InvalidRedirect("unsafe redirect authority")
@@ -200,19 +207,24 @@ fn resolve_redirect_hop_blocks_unsafe_authority_malformed_and_downgrade() {
         assert!(!err.to_string().contains("evil.test"));
     }
     assert_eq!(
-        resolve_redirect_hop(&cur, &header_loc("http://[::1"), opts),
+        resolve_redirect_hop(policy, &cur, &header_loc("http://[::1"), opts),
         Err(CheckedFetchError::InvalidRedirect(
             "malformed Location header"
         ))
     );
     assert_eq!(
-        resolve_redirect_hop(&cur, &header_loc("http://fetch.example.test/plain"), opts),
+        resolve_redirect_hop(
+            policy,
+            &cur,
+            &header_loc("http://fetch.example.test/plain"),
+            opts
+        ),
         Err(CheckedFetchError::Blocked(
             "redirect protocol downgrade is not allowed"
         ))
     );
     assert_eq!(
-        resolve_redirect_hop(&cur, &header_loc("/next/path"), opts)
+        resolve_redirect_hop(policy, &cur, &header_loc("/next/path"), opts)
             .unwrap()
             .as_str(),
         "https://fetch.example.test/next/path"
@@ -237,7 +249,7 @@ async fn five_redirects_succeed_without_referer() {
             .to_vec(),
     );
     let (addr, seen, srv) = spawn_http_sequence(resps).await;
-    let opts = test_strict_opts(Duration::from_secs(5), 4);
+    let opts = test_opts(Duration::from_secs(5), 4);
     let url = format!("http://fetch.example.test:{}/hop0", addr.port());
     let (body, ct) = checked_get_bytes(&client_for(addr), &url, opts)
         .await
@@ -253,8 +265,9 @@ async fn five_redirects_succeed_without_referer() {
 }
 
 #[tokio::test]
-async fn sixth_redirect_and_non_redirect_3xx_are_rejected() {
-    let opts = test_strict_opts(Duration::from_secs(5), 64);
+async fn sixth_redirect_clamps_high_limit_and_rejects_non_redirect_3xx() {
+    let mut opts = test_opts(Duration::from_secs(5), 64);
+    opts.max_redirects = 20;
     let six: Vec<Vec<u8>> = (0..6)
         .map(|i| {
             format!(
@@ -264,7 +277,7 @@ async fn sixth_redirect_and_non_redirect_3xx_are_rejected() {
             .into_bytes()
         })
         .collect();
-    let (addr, _, srv) = spawn_http_sequence(six).await;
+    let (addr, seen, srv) = spawn_http_sequence(six).await;
     let err = checked_get(
         &client_for(addr),
         &format!("http://fetch.example.test:{}/h0", addr.port()),
@@ -275,6 +288,7 @@ async fn sixth_redirect_and_non_redirect_3xx_are_rejected() {
     .unwrap();
     assert_eq!(err, CheckedFetchError::TooManyRedirects);
     srv.await.unwrap();
+    assert_eq!(seen.lock().await.len(), 6);
 
     let (addr2, _, srv2) = spawn_http_sequence(vec![
         b"HTTP/1.1 300 Multiple Choices\r\nLocation: /other\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"

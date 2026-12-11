@@ -39,6 +39,9 @@ async fn redirects_to_metadata_addresses_are_refused_before_connecting() {
     let server = MockServer::start().await;
     let targets = [
         "http://169.254.169.254/latest/meta-data/",
+        "http://168.63.129.16/machine/?comp=goalstate",
+        "http://[fd20:ce::254]/computeMetadata/v1/",
+        "http://[fd00:ec2::23]/v1/credentials",
         "http://metadata.google.internal/computeMetadata/v1/",
         "http://metadata.google.internal./computeMetadata/v1/",
         // NAT64 and 6to4 forms of 169.254.169.254.
@@ -143,4 +146,145 @@ async fn cache_file_rejects_oversized_content_length_before_body() {
 
     assert!(err.to_string().contains("Content-Length"));
     assert!(!dir.path().join("documents").join("big.pdf").exists());
+}
+
+fn cache_with_limits(dir: &tempfile::TempDir, max_size: u64) -> MediaCache {
+    static ALLOW_PRIVATE: Once = Once::new();
+    ALLOW_PRIVATE.call_once(|| std::env::set_var("HERMES_ALLOW_PRIVATE_URLS", "true"));
+    MediaCache::new(&MediaCacheConfig {
+        cache_dir: dir.path().to_string_lossy().to_string(),
+        max_size,
+        ttl_seconds: 0,
+        max_file_size: 0,
+    })
+    .unwrap()
+}
+
+fn count_part_files(dir: &std::path::Path) -> usize {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|e| e.path().extension().is_some_and(|ext| ext == "part"))
+        .count()
+}
+
+async fn spawn_chunk_server(
+    first_chunk: &'static [u8],
+    tail: Option<&'static [u8]>,
+    sent: std::sync::Arc<tokio::sync::Notify>,
+    release: std::sync::Arc<tokio::sync::Notify>,
+) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let (mut s, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 512];
+        let _ = s.read(&mut buf).await;
+        let _ = s.write_all(first_chunk).await;
+        sent.notify_one();
+        release.notified().await;
+        if let Some(rest) = tail {
+            let _ = s.write_all(rest).await;
+        }
+    });
+    (addr, handle)
+}
+
+async fn wait_for_part_bytes(dir: &std::path::Path, min_len: u64) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        let ready = std::fs::read_dir(dir).ok().is_some_and(|rd| {
+            rd.filter_map(Result::ok).any(|entry| {
+                let path = entry.path();
+                path.extension().is_some_and(|ext| ext == "part")
+                    && std::fs::metadata(&path).is_ok_and(|meta| meta.len() >= min_len)
+            })
+        });
+        if ready {
+            return;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "part file timeout");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test]
+async fn concurrent_downloads_share_cache_quota() {
+    use std::sync::Arc;
+    use tokio::sync::Notify;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mc = Arc::new(cache_with_limits(&dir, 16));
+    let (sent, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let head = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n8\r\n12345678\r\n";
+    let (a1, srv1) = spawn_chunk_server(
+        head,
+        Some(b"2\r\n90\r\n0\r\n\r\n"),
+        Arc::clone(&sent),
+        Arc::clone(&release),
+    )
+    .await;
+    let s2_mock = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/b"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(b"abcdefghij".as_slice()))
+        .mount(&s2_mock)
+        .await;
+
+    let mc1 = Arc::clone(&mc);
+    let d1 =
+        tokio::spawn(async move { mc1.cache_document(&format!("http://{a1}/a"), "a.txt").await });
+    sent.notified().await;
+    wait_for_part_bytes(&dir.path().join("documents"), 8).await;
+    let err2 = mc
+        .cache_document(&format!("{}/b", s2_mock.uri()), "b.txt")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err2.contains("Cache size limit exceeded"), "{err2}");
+    release.notify_one();
+    assert!(d1.await.unwrap().is_ok());
+    srv1.await.unwrap();
+    assert_eq!(count_part_files(&dir.path().join("documents")), 0);
+}
+
+#[tokio::test]
+async fn cancelled_download_releases_part_and_quota_and_scan_error_propagates() {
+    use std::sync::Arc;
+    use tokio::sync::Notify;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mc = Arc::new(cache_with_limits(&dir, 12));
+    let (sent, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let head = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n8\r\n12345678\r\n";
+    let (a1, srv) = spawn_chunk_server(head, None, Arc::clone(&sent), Arc::clone(&release)).await;
+
+    let mc_abort = Arc::clone(&mc);
+    let task = tokio::spawn(async move {
+        mc_abort
+            .cache_document(&format!("http://{a1}/c"), "c.txt")
+            .await
+    });
+    sent.notified().await;
+    wait_for_part_bytes(&dir.path().join("documents"), 8).await;
+    task.abort();
+    assert!(task.await.is_err());
+    release.notify_one();
+    srv.await.unwrap();
+    assert_eq!(count_part_files(&dir.path().join("documents")), 0);
+    assert!(mc
+        .cache_document_from_bytes(b"0123456789", Some("ok.txt"))
+        .await
+        .is_ok());
+
+    let dir2 = tempfile::tempdir().unwrap();
+    let mc2 = cache_with_limits(&dir2, 64);
+    std::fs::remove_dir_all(dir2.path()).unwrap();
+    let scan_err = mc2
+        .cache_document_from_bytes(b"hi", Some("e.txt"))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(scan_err.contains("Failed to read directory"), "{scan_err}");
 }

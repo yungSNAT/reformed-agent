@@ -1,8 +1,6 @@
-use super::tests::{client_for, spawn_http_sequence, test_strict_opts};
+use super::tests::{client_for, spawn_http_sequence, test_opts};
 use super::*;
-use crate::tools::url_safety::dns_resolver::{
-    build_safe_fetch_client_with_resolver, SafePublicDnsResolver, DEFAULT_CONNECT_TIMEOUT,
-};
+use crate::tools::url_safety::dns_resolver::{SafePublicDnsResolver, DEFAULT_CONNECT_TIMEOUT};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -11,7 +9,7 @@ use tokio::net::TcpListener;
 
 #[tokio::test]
 async fn body_caps_reject_oversized_content_length_and_chunked_stream() {
-    let opts = test_strict_opts(Duration::from_secs(5), 4);
+    let opts = test_opts(Duration::from_secs(5), 4);
     let (a1, _, s1) = spawn_http_sequence(vec![
         b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\n12345".to_vec(),
     ])
@@ -56,8 +54,8 @@ async fn body_caps_reject_oversized_content_length_and_chunked_stream() {
 }
 
 #[tokio::test]
-async fn body_truncation_callback_overflow_and_display_variants_are_covered() {
-    let opts = test_strict_opts(Duration::from_secs(5), 0);
+async fn body_truncation_next_chunk_overflow_and_complete_checks() {
+    let opts = test_opts(Duration::from_secs(5), 0);
     let (a1, _, s1) = spawn_http_sequence(vec![
         b"HTTP/1.1 200 OK\r\nContent-Length: 16\r\nConnection: close\r\n\r\nDraft".to_vec(),
     ])
@@ -135,14 +133,14 @@ async fn timeout_overflow_refused_and_blocked_dns_classify_secret_free() {
     let url = format!("http://fetch.example.test:{port}/secret?tok=1");
 
     for timeout in [Duration::MAX, Duration::ZERO] {
-        let err = checked_get(&client, &url, test_strict_opts(timeout, 64))
+        let err = checked_get(&client, &url, test_opts(timeout, 64))
             .await
             .err()
             .unwrap();
         assert_eq!(err, CheckedFetchError::Timeout);
     }
 
-    let err = checked_get(&client, &url, test_strict_opts(Duration::from_secs(5), 64))
+    let err = checked_get(&client, &url, test_opts(Duration::from_secs(5), 64))
         .await
         .err()
         .unwrap();
@@ -152,12 +150,16 @@ async fn timeout_overflow_refused_and_blocked_dns_classify_secret_free() {
     let blocked = SafePublicDnsResolver::with_lookup(CheckedFetchPolicy::StrictPublic, |_| async {
         Ok(vec![SocketAddr::from(([127, 0, 0, 1], 0))])
     });
-    let blocked_client =
-        build_safe_fetch_client_with_resolver(Arc::new(blocked), DEFAULT_CONNECT_TIMEOUT).unwrap();
+    let blocked_client = SafeFetchClient::with_test_resolver(
+        CheckedFetchPolicy::StrictPublic,
+        Arc::new(blocked),
+        DEFAULT_CONNECT_TIMEOUT,
+    )
+    .unwrap();
     let dns_err = checked_get(
         &blocked_client,
         "http://blocked.example.test/x",
-        test_strict_opts(Duration::from_secs(5), 64),
+        test_opts(Duration::from_secs(5), 64),
     )
     .await
     .err()
@@ -169,9 +171,17 @@ async fn timeout_overflow_refused_and_blocked_dns_classify_secret_free() {
 
 #[tokio::test]
 async fn stalled_dns_enforces_connect_and_total_deadlines_with_invoked_resolver() {
-    for (connect_to, total_to) in [
-        (DEFAULT_CONNECT_TIMEOUT, Duration::from_millis(120)),
-        (Duration::from_millis(60), Duration::from_secs(5)),
+    for (connect_to, total_to, outer_bound) in [
+        (
+            DEFAULT_CONNECT_TIMEOUT,
+            Duration::from_millis(120),
+            Duration::from_secs(2),
+        ),
+        (
+            Duration::from_millis(60),
+            Duration::from_secs(5),
+            Duration::from_secs(1),
+        ),
     ] {
         let hits = Arc::new(AtomicUsize::new(0));
         let hits_ref = Arc::clone(&hits);
@@ -180,13 +190,22 @@ async fn stalled_dns_enforces_connect_and_total_deadlines_with_invoked_resolver(
                 hits_ref.fetch_add(1, Ordering::SeqCst);
                 std::future::pending()
             });
-        let client = build_safe_fetch_client_with_resolver(Arc::new(stalled), connect_to).unwrap();
-        let err = checked_get(
-            &client,
-            "http://stalled.example.test/slow",
-            test_strict_opts(total_to, 64),
+        let client = SafeFetchClient::with_test_resolver(
+            CheckedFetchPolicy::StrictPublic,
+            Arc::new(stalled),
+            connect_to,
+        )
+        .unwrap();
+        let err = tokio::time::timeout(
+            outer_bound,
+            checked_get(
+                &client,
+                "http://stalled.example.test/slow",
+                test_opts(total_to, 64),
+            ),
         )
         .await
+        .expect("deadline must fire within outer bound")
         .err()
         .unwrap();
         assert_eq!(err, CheckedFetchError::Timeout);
@@ -213,7 +232,7 @@ async fn slow_valid_chunked_body_exceeds_single_monotonic_deadline() {
     let err = checked_get_bytes(
         &client_for(slow_addr),
         &format!("http://fetch.example.test:{}/slow", slow_addr.port()),
-        test_strict_opts(Duration::from_millis(180), 64),
+        test_opts(Duration::from_millis(180), 64),
     )
     .await
     .unwrap_err();

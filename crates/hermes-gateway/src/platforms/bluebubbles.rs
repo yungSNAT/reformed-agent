@@ -489,56 +489,31 @@ mod tests {
         let written = write_temp_image(temp.path(), ".png", b"png").await.unwrap();
         assert!(written.exists());
         let _ = tokio::fs::remove_file(&written).await;
+    }
 
-        let proxy_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let proxy_addr = proxy_listener.local_addr().unwrap();
-        let proxy_task = tokio::spawn(async move {
-            use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-            let (mut sock, _) = proxy_listener.accept().await.unwrap();
-            let mut reader = BufReader::new(&mut sock);
-            let mut req = String::new();
-            loop {
-                let mut line = String::new();
-                let n = reader.read_line(&mut line).await.unwrap();
-                assert!(n > 0, "unexpected EOF reading proxy headers");
-                req.push_str(&line);
-                if line == "\r\n" {
-                    break;
-                }
-            }
-            let raw = "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: 4\r\nConnection: close\r\n\r\nJPEG";
-            let _ = reader.into_inner().write_all(raw.as_bytes()).await;
-            req
-        });
-        let mut proxied = BlueBubblesAdapter::new(BlueBubblesConfig {
+    #[tokio::test]
+    async fn send_image_url_downloads_directly_and_surfaces_send_error() {
+        if crate::test_child::run_isolated_in_module(
+            module_path!(),
+            "send_image_url_downloads_directly_and_surfaces_send_error",
+        ) {
+            return;
+        }
+        std::env::set_var("HERMES_ALLOW_PRIVATE_URLS", "true");
+        let raw = "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: 4\r\nConnection: close\r\n\r\nJPEG";
+        let (addr, server) = crate::platforms::helpers::serve_single_media_response(raw).await;
+        let adapter = BlueBubblesAdapter::new(BlueBubblesConfig {
             server_url: "http://127.0.0.1:1".into(),
             password: concat!("fixture", "-only").into(),
-            proxy: AdapterProxyConfig {
-                http_proxy: Some(format!("http://{proxy_addr}")),
-                socks_proxy: None,
-            },
+            proxy: AdapterProxyConfig::default(),
         })
         .unwrap();
-        proxied.client = Client::builder().no_proxy().build().unwrap();
-        let (send_res, req_res) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            let res = proxied
-                .send_image_url("chat", "http://93.184.216.34/photo.jpg", None)
-                .await;
-            let req = proxy_task.await.unwrap();
-            (res, req)
-        })
-        .await
-        .expect("proxy exchange timed out");
+        let url = format!("http://{addr}/photo.jpg");
+        let send_res = adapter.send_image_url("chat", &url, None).await;
+        let req_res = server.await.unwrap();
+        assert!(req_res.starts_with("GET /photo.jpg "), "{req_res}");
         assert!(
-            req_res.starts_with("GET http://93.184.216.34/photo.jpg "),
-            "unexpected proxy req: {req_res}"
-        );
-        assert!(
-            matches!(
-                &send_res,
-                Err(GatewayError::SendFailed(msg)) if msg.starts_with("BlueBubbles send failed:")
-            ),
-            "unexpected downstream error: {send_res:?}"
+            matches!(&send_res, Err(GatewayError::SendFailed(msg)) if msg.starts_with("BlueBubbles send failed:"))
         );
     }
 }
