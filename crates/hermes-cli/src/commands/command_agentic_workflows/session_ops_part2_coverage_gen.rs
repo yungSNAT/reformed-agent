@@ -489,4 +489,8 @@ async fn integrations_probe_and_update_command_cover_remaining_branches() {
 
     let repair = render_integrations_repair_steps("openai", true, Some((true, "ok".into())), "ok");
     assert!(repair.contains("- oauth runtime gate: PASS (ok)"));
+
+    handled(handle_walkthrough_command(&mut app, &["start", "quick"]));
+    handled(handle_walkthrough_command(&mut app, &["reset"]));
+    handled(handle_walkthrough_command(&mut app, &["reset"]));
 }

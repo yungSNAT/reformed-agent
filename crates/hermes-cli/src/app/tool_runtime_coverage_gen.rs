@@ -258,6 +258,22 @@ fn cli_runtime_overrides_and_cron_bridge_cover_remaining_branches() {
     drop(runner);
 }
 
+#[tokio::test]
+async fn dropped_tool_registry_falls_back_to_cron_schemas_during_run() {
+    let mut cfg = GatewayConfig::default();
+    cfg.llm_providers
+        .entry("ollama-local".to_string())
+        .or_default()
+        .base_url = Some("http://127.0.0.1:9/v1".to_string());
+    let provider = build_provider(&cfg, "ollama-local:fixture");
+    let runner = {
+        let ephemeral = ToolRegistry::new();
+        build_cron_runner_for_registry(&cfg, provider, &ephemeral)
+    };
+    let job = hermes_cron::CronJob::new("0 * * * *", "ping");
+    let _ = runner.run_job(&job).await;
+}
+
 /// Re-runs one test of this module alone in a child test process with the isolation marker set,
 /// because these tests change process-wide state. Returns true in the parent (which then returns)
 /// once the child passed, and false inside the child, which runs the test body.

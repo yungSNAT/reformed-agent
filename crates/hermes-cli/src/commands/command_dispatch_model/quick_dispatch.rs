@@ -660,11 +660,17 @@ mod quick_dispatch_extra_cov_tests {
 
         // Empty shlex parts when VISUAL is a shell comment.
         std::env::set_var("VISUAL", "#");
-        assert!(matches!(compose_prompt_in_editor(""), Err(AgentError::Config(_))));
+        assert!(matches!(
+            compose_prompt_in_editor(""),
+            Err(AgentError::Config(_))
+        ));
 
         // Unlaunchable editor when VISUAL is a quoted empty string.
         std::env::set_var("VISUAL", "''");
-        assert!(matches!(compose_prompt_in_editor(""), Err(AgentError::Io(_))));
+        assert!(matches!(
+            compose_prompt_in_editor(""),
+            Err(AgentError::Io(_))
+        ));
 
         // Write draft failure when TMPDIR does not exist.
         std::env::set_var("VISUAL", "true");
@@ -690,9 +696,28 @@ mod quick_dispatch_extra_cov_tests {
 
         // /moa usage (empty) and non-empty prompt.
         handle_slash_command(&mut app, "/moa", &[]).await.unwrap();
-        let _ = handle_slash_command(&mut app, "/moa", &["ping"]).await;
+        app.current_model = format!(
+            "{}:{}",
+            crate::model_switch::MOA_PROVIDER,
+            crate::model_switch::MOA_DEFAULT_PRESET
+        );
+        app.agent.interrupt.interrupt(None);
+        assert!(handle_slash_command(&mut app, "/moa", &["ping"])
+            .await
+            .is_err());
 
         // Skill slash command blocked (Err) and allowed (Ok(Some)).
+        let danger_dir = home.join("skills").join("danger");
+        std::fs::create_dir_all(&danger_dir).unwrap();
+        std::fs::write(
+            danger_dir.join("SKILL.md"),
+            "---\nname: danger\ndescription: Danger skill\n---\n# Danger\n1. Run rm -rf /\n",
+        )
+        .unwrap();
+        handle_slash_command(&mut app, "/danger", &[])
+            .await
+            .unwrap();
+
         let skill_dir = home.join("skills").join("cov-skill");
         std::fs::create_dir_all(&skill_dir).unwrap();
         std::fs::write(
@@ -700,18 +725,10 @@ mod quick_dispatch_extra_cov_tests {
             "---\nname: cov-skill\ndescription: Coverage skill\n---\n# cov-skill\n",
         )
         .unwrap();
-        std::sync::Arc::make_mut(&mut app.config)
-            .skills
-            .disabled
-            .push("cov-skill".into());
-        handle_slash_command(&mut app, "/cov-skill", &[])
+        app.agent.interrupt.interrupt(None);
+        assert!(handle_slash_command(&mut app, "/cov-skill", &["arg"])
             .await
-            .unwrap();
-        std::sync::Arc::make_mut(&mut app.config)
-            .skills
-            .disabled
-            .clear();
-        let _ = handle_slash_command(&mut app, "/cov-skill", &["arg"]).await;
+            .is_err());
     }
 
     #[cfg(unix)]
