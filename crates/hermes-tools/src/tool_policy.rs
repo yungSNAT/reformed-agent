@@ -545,17 +545,15 @@ fn command_field_from_params(params: &Value) -> Option<String> {
             }
         }
     }
-    if let Some(args) = obj.get("args").and_then(|v| v.as_array()) {
-        let joined = args
-            .iter()
-            .filter_map(|v| v.as_str())
-            .collect::<Vec<_>>()
-            .join(" ");
-        if !joined.trim().is_empty() {
-            return Some(joined);
-        }
-    }
-    None
+    obj.get("args")
+        .and_then(|v| v.as_array())
+        .map(|args| {
+            args.iter()
+                .filter_map(|v| v.as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .filter(|joined| !joined.trim().is_empty())
 }
 
 static COMMAND_TOOLS: &[&str] = &[

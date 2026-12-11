@@ -1419,6 +1419,25 @@ mod tests {
         .await;
         assert_eq!(all_rs.matches.len(), 3);
 
+        let mut limited = ContentMatches::default();
+        LocalSearchBackend::search_dir_content_depth(
+            &re,
+            tmp.path(),
+            Some("*.rs"),
+            0,
+            1,
+            &mut limited,
+            0,
+        )
+        .await;
+        assert_eq!(limited.matches.len(), 1);
+        assert!(LocalPatchBackend::strategy_unicode_normalized("\u{2018}hi\u{2019}", "").is_none());
+        let patch_err = LocalPatchBackend::new()
+            .patch_file("~otheruser/nonexistent.txt", "a", "b", false)
+            .await
+            .unwrap_err();
+        assert!(patch_err.to_string().contains("Write denied"));
+
         let mut files = Vec::new();
         LocalSearchBackend::search_dir_names_depth("*", tmp.path(), &mut files, MAX_SEARCH_DEPTH)
             .await;

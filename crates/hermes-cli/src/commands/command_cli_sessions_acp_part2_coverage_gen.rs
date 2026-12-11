@@ -611,6 +611,11 @@ async fn sessions_whatsapp_pairing_and_claw_helpers_cover_error_and_fallback_bra
         skipped: vec![item.clone()],
         errors: vec![item],
     });
+    print_claw_migration_result(&crate::claw_migrate::MigrationResult {
+        migrated: Vec::new(),
+        skipped: Vec::new(),
+        errors: Vec::new(),
+    });
 }
 
 #[tokio::test]

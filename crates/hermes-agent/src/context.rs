@@ -175,9 +175,6 @@ impl ContextCompressor {
             }
             let compact = Self::compact_whitespace(content);
             let concise = Self::truncate_item(&compact, MAX_ITEM_CHARS);
-            if concise.is_empty() {
-                continue;
-            }
 
             match msg.role {
                 MessageRole::User
@@ -261,9 +258,6 @@ impl ContextCompressor {
     }
 
     fn truncate_item(input: &str, max_chars: usize) -> String {
-        if input.is_empty() {
-            return String::new();
-        }
         let mut clipped = input.to_string();
         if let Some((idx, _)) = input
             .char_indices()
@@ -1034,6 +1028,40 @@ pub fn load_builtin_memory_snapshot(
     )
 }
 
+/// Loads workspace-scoped project memory from `<workspace_root>/.hermes/project-memory/MEMORY.md`
+/// with strict symlink and path-containment checks. Returns `None` when no workspace is bound,
+/// when the file does not exist or when any path component is a symbolic link.
+pub fn load_project_memory_snapshot(workspace_root: Option<&Path>) -> Option<String> {
+    let root = workspace_root?;
+    let root_meta = std::fs::symlink_metadata(root).ok()?;
+    if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
+        return None;
+    }
+    let mut cur = std::fs::canonicalize(root).ok()?;
+    for seg in [".hermes", "project-memory", "MEMORY.md"] {
+        cur.push(seg);
+        let meta = std::fs::symlink_metadata(&cur).ok()?;
+        if meta.file_type().is_symlink() {
+            return None;
+        }
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut file = opts.open(&cur).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut raw = String::new();
+    std::io::Read::read_to_string(&mut file, &mut raw).ok()?;
+    let entries = dedup_entries(parse_memory_entries(&raw));
+    render_memory_block("project_memory", &entries)
+}
+
 // ---------------------------------------------------------------------------
 // SystemPromptBuilder
 // ---------------------------------------------------------------------------
@@ -1170,3 +1198,38 @@ impl Default for SystemPromptBuilder {
 }
 
 include!("context/tests.rs");
+
+#[cfg(test)]
+mod coverage_extra {
+    use super::*;
+
+    #[test]
+    fn context_misc_paths_and_defaults() {
+        let _ = SystemPromptBuilder::default();
+        let _ = load_soul_md();
+        assert!(resolve_personality("   ", None).is_none());
+        assert!(switch_personality("coder").is_some());
+
+        let before = vec![Message::tool_result("c1", "old")];
+        let after = vec![Message::tool_result("c1", "new")];
+        assert_eq!(replaced_with_calls(&before, &after).len(), 1);
+
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("SOUL.md"), [0xff_u8, 0xfe]).unwrap();
+        assert_eq!(
+            ensure_default_soul_md(tmp.path()).unwrap(),
+            SoulSeedOutcome::Preserved
+        );
+
+        let ctx_file_home = tempfile::tempdir().unwrap();
+        std::fs::write(ctx_file_home.path().join("context"), "not a dir").unwrap();
+        assert!(load_context_files(ctx_file_home.path()).is_empty());
+
+        let ctx_bad_home = tempfile::tempdir().unwrap();
+        let ctx_dir = ctx_bad_home.path().join("context");
+        std::fs::create_dir_all(&ctx_dir).unwrap();
+        std::fs::write(ctx_dir.join("bad.md"), [0xff_u8, 0xfe]).unwrap();
+        std::fs::write(ctx_dir.join("empty.md"), "   ").unwrap();
+        assert!(load_context_files(ctx_bad_home.path()).is_empty());
+    }
+}

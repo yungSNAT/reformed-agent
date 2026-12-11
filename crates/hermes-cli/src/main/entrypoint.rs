@@ -35,6 +35,7 @@ async fn run_main_with_cli(mut cli: Cli) {
             | CliCommand::Audit(_)
             | CliCommand::Migrate(_)
             | CliCommand::ImportAgent(_)
+            | CliCommand::Bench(_)
             | CliCommand::SloRollback(_)
             | CliCommand::SessionEval(_)
             | CliCommand::Policy(_)
@@ -855,6 +856,18 @@ async fn run_main_with_cli(mut cli: Cli) {
             );
             if code != 0 {
                 std::process::exit(code);
+            }
+            return;
+        }
+        CliCommand::Bench(BenchArgs { iterations, json }) => {
+            match hermes_cli::commands::run_offline_bench(iterations)
+                .and_then(|r| hermes_cli::commands::format_bench_report(&r, json))
+            {
+                Ok(rendered) => println!("{rendered}"),
+                Err(err) => {
+                    eprintln!("Error: {err}");
+                    std::process::exit(2);
+                }
             }
             return;
         }

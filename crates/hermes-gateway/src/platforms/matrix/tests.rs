@@ -972,3 +972,18 @@ async fn test_e2ee_share_room_keys_claims_one_time_keys() {
     assert_eq!(claimed, 1);
     assert!(adapter.e2ee.is_room_marked_encrypted("room123"));
 }
+
+#[test]
+fn decrypt_ffi_parse_args_fallback_and_blank_encrypted_body() {
+    assert_eq!(
+        MatrixDecryptFfiConfig::parse_args("[not-json --flag"),
+        vec!["[not-json".to_string(), "--flag".to_string()]
+    );
+    let rendered = MatrixAdapter::render_encrypted_event_body(&serde_json::json!({
+        "content": {
+            "body": "   ",
+            "algorithm": "m.megolm.v1.aes-sha2"
+        }
+    }));
+    assert!(rendered.contains("algorithm=m.megolm.v1.aes-sha2"));
+}

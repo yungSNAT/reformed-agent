@@ -191,6 +191,55 @@ mod coverage_agent_loop_part5 {
                 ))
                 .unwrap();
             assert!(int_res.interrupted);
+
+            // Deep-audit objective guard + objective runtime ledger append failure (both run & run_stream)
+            let ledger_home = tempfile::tempdir().unwrap();
+            std::fs::write(ledger_home.path().join("alpha"), "not-a-dir").unwrap();
+            let deep_reply = [
+                "PATCH_VERIFIED:",
+                "- path=/tmp/a.rs exists_now=true",
+                "- path=/tmp/b.rs exists_now=true",
+                "ANALYTICS_VERIFIED:",
+                "- objective_state=flat metric=+0.00 SOL",
+                "DEEP_AUDIT_VERIFIED:",
+                "- scope_complete=true",
+                "- workstream=ingestion status=complete evidence(file=/tmp/a.rs cmd=rg -n ingest src)",
+                "- workstream=strategy status=complete evidence(file=/tmp/b.rs cmd=sed -n 1,220p src/strategy.rs)",
+                "- workstream=execution status=complete evidence(file=/tmp/c.rs cmd=cargo test -p hermes-agent)",
+                "- file=/tmp/a.rs",
+                "- file=/tmp/b.rs",
+                "- file=/tmp/c.rs",
+                "- file=/tmp/d.rs",
+                "- file=/tmp/e.rs",
+                "- cmd=rg -n objective src",
+                "- cmd=sed -n 1,220p src/main.rs",
+                "- cmd=cargo test -p hermes-agent",
+                "- unknowns=1",
+                "- blockers=none",
+            ]
+            .join("\n");
+            for streaming in [false, true] {
+                let agent = AgentLoop::new(
+                    base_cfg(ledger_home.path()),
+                    Arc::new(ToolRegistry::new()),
+                    QueueProvider::from_responses(vec![Ok(resp(
+                        Some(&deep_reply),
+                        None,
+                        Some("stop"),
+                    ))]),
+                );
+                let msgs = vec![
+                    Message::system("[SESSION_OBJECTIVE] Exponentiate Solana wallet via trading."),
+                    Message::user("deep end-to-end review repo /tmp/algotraderv2_rust and produce complete patch plan"),
+                ];
+                let res = if streaming {
+                    rt.block_on(agent.run_stream(msgs, None, Some(Box::new(|_| {}))))
+                        .unwrap()
+                } else {
+                    rt.block_on(agent.run(msgs, None)).unwrap()
+                };
+                assert!(res.finished_naturally);
+            }
         });
     }
 }

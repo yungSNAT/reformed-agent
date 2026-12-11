@@ -434,5 +434,22 @@ mod unit_tests {
                 .unwrap_err()
                 .contains("published STATE.md but failed"));
         }
+        #[cfg(windows)]
+        {
+            let target = dir.path().join("junction_target");
+            let junction = dir.path().join("junction_link");
+            fs::create_dir_all(&target).unwrap();
+            let status = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&junction)
+                .arg(&target)
+                .stdout(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            assert!(status.success(), "mklink /J failed");
+            assert!(is_symlink_or_reparse(
+                &fs::symlink_metadata(&junction).unwrap()
+            ));
+        }
     }
 }

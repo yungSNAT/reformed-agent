@@ -2566,6 +2566,7 @@ dependencies = [
  "jiff",
  "jsonwebtoken",
  "lazy_static",
+ "libc",
  "regex",
  "reqwest",
  "rusqlite",
@@ -3082,6 +3083,7 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+ "windows-sys 0.61.2",
  "yaml_serde",
 ]
 
