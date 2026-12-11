@@ -217,19 +217,6 @@ fn persist_sidecar(dir: &Path, sidecar: &MetaSidecar) -> Result<(), ToolError> {
     write_private_atomic(&dir.join(META_SIDECAR_FILE), &meta_bytes)
 }
 
-#[cfg(test)]
-mod sidecar_error_tests {
-    use super::sidecar_json_err;
-
-    #[test]
-    fn formats_sidecar_json_error() {
-        let err = serde_json::from_str::<serde_json::Value>("{").unwrap_err();
-        assert!(sidecar_json_err(err)
-            .to_string()
-            .contains("Failed to serialize memory sidecar metadata"));
-    }
-}
-
 fn persist_store(
     dir: &Path,
     target: &str,
@@ -528,4 +515,17 @@ pub fn scoped_trace(
     };
     serde_json::to_string(&trace)
         .map_err(|e| ToolError::ExecutionFailed(format!("Failed to serialise trace: {e}")))
+}
+
+#[cfg(test)]
+mod sidecar_error_tests {
+    use super::sidecar_json_err;
+
+    #[test]
+    fn formats_sidecar_json_error() {
+        let err = serde_json::from_str::<serde_json::Value>("{").unwrap_err();
+        assert!(sidecar_json_err(err)
+            .to_string()
+            .contains("Failed to serialize memory sidecar metadata"));
+    }
 }
