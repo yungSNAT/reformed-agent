@@ -40,8 +40,11 @@ trait CronJobExecutor: Send + Sync {
     async fn run_job(&self, job: &CronJob) -> Result<AgentResult, CronError>;
     async fn deliver_error(
         &self,
+        job: &CronJob,
+        run_id: &str,
         error_text: &str,
         deliver: &crate::job::DeliverConfig,
+        owner: &crate::owner::CronJobOwner,
     ) -> Result<(), CronError>;
 }
 
@@ -53,10 +56,13 @@ impl CronJobExecutor for CronRunner {
 
     async fn deliver_error(
         &self,
+        job: &CronJob,
+        run_id: &str,
         error_text: &str,
         deliver: &crate::job::DeliverConfig,
+        owner: &crate::owner::CronJobOwner,
     ) -> Result<(), CronError> {
-        CronRunner::deliver_error(self, error_text, deliver).await
+        CronRunner::deliver_error(self, job, run_id, error_text, deliver, Some(owner)).await
     }
 }
 
@@ -356,6 +362,41 @@ impl CronScheduler {
         running_job_ids.lock().await.remove(job_id);
     }
 
+    async fn deliver_job_error(
+        runner: &Arc<dyn CronJobExecutor>,
+        job: &CronJob,
+        run_id: &str,
+        error_text: &str,
+    ) {
+        let Some(ref deliver) = job.deliver else {
+            return;
+        };
+        let validated_owner = match crate::owner::validate_owner_for_delivery(
+            job.owner.as_ref(),
+            deliver,
+        ) {
+            Ok(owner) => owner,
+            Err(owner_err) => {
+                tracing::warn!(
+                        "Cron job '{}' skipped error delivery due to invalid owner/delivery boundary: {}",
+                        job.id,
+                        owner_err
+                    );
+                return;
+            }
+        };
+        if let Err(deliver_err) = runner
+            .deliver_error(job, run_id, error_text, deliver, validated_owner)
+            .await
+        {
+            tracing::warn!(
+                "Cron job '{}' failed to deliver error alert: {}",
+                job.id,
+                deliver_err
+            );
+        }
+    }
+
     async fn finish_scheduled_job(
         ctx: ScheduledJobFinishContext,
         job: CronJob,
@@ -377,17 +418,12 @@ impl CronScheduler {
             }
             Err(e) => {
                 tracing::error!("Cron job '{}' failed: {}", job.id, e);
-                if let Some(ref deliver) = job.deliver {
-                    if let Err(deliver_err) =
-                        ctx.runner.deliver_error(&e.to_string(), deliver).await
-                    {
-                        tracing::warn!(
-                            "Cron job '{}' failed to deliver error alert: {}",
-                            job.id,
-                            deliver_err
-                        );
-                    }
-                }
+                let run_id = format!(
+                    "sched-{}-{}",
+                    job.run_count.saturating_add(1),
+                    scheduled_at.as_second()
+                );
+                Self::deliver_job_error(&ctx.runner, &job, &run_id, &e.to_string()).await;
                 Self::emit_completion(&ctx.completion_tx, &job, "schedule", Err(e.to_string()));
                 None
             }
@@ -867,17 +903,8 @@ impl CronScheduler {
                     Self::emit_completion(&self.completion_tx, &job, "manual", Ok(result))
                 }
                 Err(e) => {
-                    if let Some(ref deliver) = job.deliver {
-                        if let Err(deliver_err) =
-                            self.runner.deliver_error(&e.to_string(), deliver).await
-                        {
-                            tracing::warn!(
-                                "Cron job '{}' failed to deliver manual error alert: {}",
-                                job.id,
-                                deliver_err
-                            );
-                        }
-                    }
+                    let run_id = format!("manual-{}", uuid::Uuid::new_v4());
+                    Self::deliver_job_error(&self.runner, &job, &run_id, &e.to_string()).await;
                     Self::emit_completion(&self.completion_tx, &job, "manual", Err(e.to_string()))
                 }
             }
@@ -1153,8 +1180,11 @@ mod tests {
 
         async fn deliver_error(
             &self,
+            _job: &CronJob,
+            _run_id: &str,
             _error_text: &str,
             _deliver: &crate::job::DeliverConfig,
+            _owner: &crate::owner::CronJobOwner,
         ) -> Result<(), CronError> {
             Ok(())
         }
@@ -2028,11 +2058,13 @@ mod tests {
             Arc::new(crate::runner::tests::MockLlmProvider::Success),
             Arc::new(hermes_agent::agent_loop::ToolRegistry::new()),
         );
+        let owner = crate::owner::CronJobOwner::local_cli(vec!["read_file".into()]);
         let delivery = crate::job::DeliverConfig {
             target: crate::job::DeliverTarget::Local,
             platform: None,
         };
-        CronJobExecutor::deliver_error(&runner, "boom", &delivery)
+        let direct_job = CronJob::new("* * * * *", "direct error").with_owner(owner.clone());
+        CronJobExecutor::deliver_error(&runner, &direct_job, "run-1", "boom", &delivery, &owner)
             .await
             .expect("deliver error");
 
@@ -2043,7 +2075,7 @@ mod tests {
         drop(rx);
         sched.set_completion_broadcast(tx);
 
-        let mut job = due_test_job("closed executor job");
+        let mut job = due_test_job("closed executor job").with_owner(owner);
         job.deliver = Some(delivery);
         let id = sched.create_job(job).await.unwrap();
 

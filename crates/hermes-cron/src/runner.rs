@@ -496,6 +496,8 @@ pub struct CronRunner {
     tool_registry: Arc<ToolRegistry>,
     /// When set, each run uses these tools in place of `tool_registry`'s.
     run_tools: Option<Box<RunTools>>,
+    /// Optional durable Inbox delivery storage configuration.
+    inbox_config: Option<crate::inbox::InboxDeliveryConfig>,
 }
 
 impl CronRunner {
@@ -505,7 +507,22 @@ impl CronRunner {
             llm_provider,
             tool_registry,
             run_tools: None,
+            inbox_config: None,
         }
+    }
+
+    /// Configure durable profile Inbox storage and limits for [`DeliverTarget::Inbox`].
+    pub fn with_inbox_config(mut self, config: crate::inbox::InboxDeliveryConfig) -> Self {
+        self.inbox_config = Some(config);
+        self
+    }
+
+    fn resolved_inbox_config(&self) -> crate::inbox::InboxDeliveryConfig {
+        self.inbox_config.clone().unwrap_or_else(|| {
+            crate::inbox::InboxDeliveryConfig::for_cron_dir(
+                &hermes_config::hermes_home().join("cron"),
+            )
+        })
     }
 
     /// Give each job run its own tools and browser from `run_tools`, so no
@@ -553,18 +570,11 @@ impl CronRunner {
         // Fail-closed ownership, delivery and script boundary checks run first
         // before touching workdir, scripts, config, context or model providers.
         let has_script = job.script.as_deref().is_some_and(|s| !s.trim().is_empty());
-        let empty_tools = HashSet::new();
-        crate::owner::validate_and_intersect_owner(
+        let validated_owner = crate::owner::validate_owner_identity_and_delivery(
             job.owner.as_ref(),
-            &empty_tools,
             job.deliver.as_ref(),
         )?;
-        if (job.no_agent || has_script)
-            && !job
-                .owner
-                .as_ref()
-                .is_some_and(crate::owner::CronJobOwner::is_local_cli)
-        {
+        if (job.no_agent || has_script) && !validated_owner.is_local_cli() {
             return Err(CronError::InvalidJob(
                 "cron script execution requires trusted local_cli ownership".to_string(),
             ));
@@ -584,7 +594,10 @@ impl CronRunner {
             }
         }
         if job.no_agent {
-            return self.run_script_only_job(job).await;
+            let result = self.run_script_only_job(job).await?;
+            self.maybe_deliver_result(job, &result, validated_owner)
+                .await?;
+            return Ok(result);
         }
 
         let mut runnable_job = job.clone();
@@ -675,9 +688,8 @@ impl CronRunner {
         };
 
         // Deliver results if configured
-        if let Some(ref deliver) = job.deliver {
-            self.deliver_result(&result, deliver).await;
-        }
+        self.maybe_deliver_result(job, &result, validated_owner)
+            .await?;
 
         Ok(result)
     }
@@ -822,10 +834,42 @@ impl CronRunner {
             .collect()
     }
 
-    /// Deliver the agent result to the configured target.
-    ///
-    /// This is a best-effort delivery; errors are logged but do not fail the job.
-    async fn deliver_result(&self, result: &AgentResult, deliver: &DeliverConfig) {
+    async fn maybe_deliver_result(
+        &self,
+        job: &CronJob,
+        result: &AgentResult,
+        owner: &crate::owner::CronJobOwner,
+    ) -> Result<(), CronError> {
+        if let Some(ref deliver) = job.deliver {
+            let run_id = uuid::Uuid::new_v4().to_string();
+            self.deliver_result(job, &run_id, result, deliver, Some(owner))
+                .await?;
+        }
+        Ok(())
+    }
+
+    fn publish_inbox_request(
+        &self,
+        owner: &crate::owner::CronJobOwner,
+        deliver: &DeliverConfig,
+        req: &crate::inbox::InboxDeliveryRequest,
+    ) -> Result<(), CronError> {
+        let config = self.resolved_inbox_config();
+        crate::inbox::publish_inbox_delivery(&config, Some(owner), deliver, req)?;
+        Ok(())
+    }
+
+    /// Deliver the agent result to the configured target using the fire-validated
+    /// job owner. Fails closed on missing/invalid ownership or Inbox overrides.
+    pub(crate) async fn deliver_result(
+        &self,
+        job: &CronJob,
+        run_id: &str,
+        result: &AgentResult,
+        deliver: &DeliverConfig,
+        owner: Option<&crate::owner::CronJobOwner>,
+    ) -> Result<(), CronError> {
+        let validated_owner = crate::owner::validate_owner_for_delivery(owner, deliver)?;
         // Extract the final text from the agent result
         let text = result
             .messages
@@ -841,7 +885,7 @@ impl CronRunner {
             .unwrap_or_else(|| "(no output)".to_string());
         if text.trim().is_empty() || text.trim_start().starts_with("[SILENT]") {
             tracing::debug!("Suppressing cron delivery due to silent response gate");
-            return;
+            return Ok(());
         }
 
         match deliver.target {
@@ -852,6 +896,15 @@ impl CronRunner {
             DeliverTarget::Local => {
                 // Log locally
                 tracing::info!("Cron job result (local delivery):\n{}", text);
+            }
+            DeliverTarget::Inbox => {
+                let req = crate::inbox::InboxDeliveryRequest::for_job(
+                    job,
+                    run_id,
+                    crate::inbox::InboxItemKind::Result,
+                    text,
+                );
+                self.publish_inbox_request(validated_owner, deliver, &req)?;
             }
             DeliverTarget::Telegram
             | DeliverTarget::Discord
@@ -880,14 +933,21 @@ impl CronRunner {
                 );
             }
         }
+        Ok(())
     }
 
-    /// Deliver an explicit error payload to the configured target.
+    /// Deliver an explicit error payload to the configured target using the
+    /// fire-validated job owner. Fails closed on missing/invalid ownership or
+    /// delivery boundary violations.
     pub async fn deliver_error(
         &self,
+        job: &CronJob,
+        run_id: &str,
         error_text: &str,
         deliver: &DeliverConfig,
+        owner: Option<&crate::owner::CronJobOwner>,
     ) -> Result<(), CronError> {
+        let validated_owner = crate::owner::validate_owner_for_delivery(owner, deliver)?;
         let text = format!("Cron job failed:\n{}", error_text.trim());
         match deliver.target {
             DeliverTarget::Origin => {
@@ -895,6 +955,15 @@ impl CronRunner {
             }
             DeliverTarget::Local => {
                 tracing::warn!("Cron job error (local delivery):\n{}", text);
+            }
+            DeliverTarget::Inbox => {
+                let req = crate::inbox::InboxDeliveryRequest::for_job(
+                    job,
+                    run_id,
+                    crate::inbox::InboxItemKind::Error,
+                    text,
+                );
+                self.publish_inbox_request(validated_owner, deliver, &req)?;
             }
             DeliverTarget::Telegram
             | DeliverTarget::Discord
@@ -1544,19 +1613,19 @@ tools_config:
         assert!(err.to_string().contains("blocked cron skill"));
     }
 
-    pub(super) struct EnvGuard {
+    pub(crate) struct EnvGuard {
         key: &'static str,
         previous: Option<OsString>,
     }
 
     impl EnvGuard {
-        pub(super) fn set(key: &'static str, value: &str) -> Self {
+        pub(crate) fn set(key: &'static str, value: &str) -> Self {
             let previous = std::env::var_os(key);
             std::env::set_var(key, value);
             Self { key, previous }
         }
 
-        pub(super) fn remove(key: &'static str) -> Self {
+        pub(crate) fn remove(key: &'static str) -> Self {
             let previous = std::env::var_os(key);
             std::env::remove_var(key);
             Self { key, previous }

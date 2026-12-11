@@ -62,6 +62,8 @@ pub enum DeliverTarget {
     Origin,
     /// Deliver locally (e.g. write to file, log).
     Local,
+    /// Deliver into the durable owner-scoped profile Inbox.
+    Inbox,
     /// Deliver via Telegram.
     Telegram,
     /// Deliver via Discord.
@@ -263,6 +265,22 @@ impl CronJob {
         if let Some(repeat) = self.repeat {
             if repeat == 0 {
                 return Err("Repeat count must be greater than zero if specified".to_string());
+            }
+        }
+
+        if let Some(ref deliver) = self.deliver {
+            if deliver.target == DeliverTarget::Inbox {
+                if self.owner.is_none() {
+                    return Err("Inbox delivery requires a recorded owner".to_string());
+                }
+                if deliver
+                    .platform
+                    .as_deref()
+                    .map(str::trim)
+                    .is_some_and(|s| !s.is_empty())
+                {
+                    return Err("Inbox delivery does not allow a destination override".to_string());
+                }
             }
         }
 
@@ -759,5 +777,41 @@ mod tests {
             PathBuf::from("C:\\u")
         );
         assert_eq!(user_home_dir_from(|_| None), PathBuf::from("."));
+    }
+
+    #[test]
+    fn test_validate_inbox_delivery_requires_owner_and_forbids_override() {
+        let mut ownerless = CronJob::new("0 9 * * *", "Digest");
+        ownerless.deliver = Some(DeliverConfig {
+            target: DeliverTarget::Inbox,
+            platform: None,
+        });
+        assert!(ownerless
+            .validate()
+            .unwrap_err()
+            .contains("requires a recorded owner"));
+
+        let mut overridden = ownerless.with_owner(crate::owner::CronJobOwner::local_cli(vec![
+            "read_file".into(),
+        ]));
+        overridden.deliver = Some(DeliverConfig {
+            target: DeliverTarget::Inbox,
+            platform: Some("victim-chat".into()),
+        });
+        assert!(overridden
+            .validate()
+            .unwrap_err()
+            .contains("destination override"));
+
+        overridden.deliver = Some(DeliverConfig {
+            target: DeliverTarget::Inbox,
+            platform: None,
+        });
+        assert!(overridden.validate().is_ok());
+
+        let json = serde_json::to_string(&DeliverTarget::Inbox).unwrap();
+        assert_eq!(json, "\"inbox\"");
+        let parsed: DeliverTarget = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed, DeliverTarget::Inbox);
     }
 }
