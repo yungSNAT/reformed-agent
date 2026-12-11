@@ -297,7 +297,11 @@ impl LiveSession {
     ) -> Result<(), String> {
         let mut hub = self.hub();
         record(&model)?;
-        self.set_model(Some(model.clone()));
+        {
+            let mut defaults = self.defaults.lock().unwrap_or_else(|e| e.into_inner());
+            defaults.model = Some(model.clone());
+            defaults.reasoning_effort = None;
+        }
         for queued in &mut hub.queue {
             queued.turn_config.model = Some(model.clone());
             queued.turn_config.reasoning_effort = None;

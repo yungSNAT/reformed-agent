@@ -55,6 +55,22 @@ async fn config_set_model_is_preserved_by_effort_only_defaults_update() {
     assert!(updated["supported_efforts"]
         .as_array()
         .is_some_and(|arr| arr.iter().any(|v| v == "high")));
+
+    // A subsequent legacy `config.set model` clears session reasoning_effort so future
+    // admissions cannot pair the new model with an incompatible effort override.
+    chat.call(
+        &conn,
+        "config.set",
+        json!({ "session_id": sid, "key": "model", "value": "openai:gpt-5.4" }),
+    )
+    .await
+    .unwrap();
+    let after_switch = chat
+        .call(&conn, "session.defaults.get", json!({ "session_id": sid }))
+        .await
+        .unwrap();
+    assert_eq!(after_switch["effective"]["model"], "openai:gpt-5.4");
+    assert!(after_switch["effective"]["reasoning_effort"].is_null());
 }
 
 #[test]
