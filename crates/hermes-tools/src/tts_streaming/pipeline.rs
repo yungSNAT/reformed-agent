@@ -224,21 +224,15 @@ impl TtsStreamingPipeline {
             let mut guard = self.sanitizer.lock().unwrap();
             guard.flush()
         };
-        if !tail.is_empty() {
-            let sentences = {
-                let mut buf = self.buffer.lock().unwrap();
-                buf.push(&tail)
-            };
-            for sentence in sentences {
-                self.emit(&sentence).await?;
-            }
-        }
-        // Then flush any remaining buffered text.
-        let leftover = {
+        let sentences = {
             let mut buf = self.buffer.lock().unwrap();
-            buf.finish()
+            let mut out = buf.push(&tail);
+            if let Some(leftover) = buf.finish() {
+                out.push(leftover);
+            }
+            out
         };
-        if let Some(sentence) = leftover {
+        for sentence in sentences {
             self.emit(&sentence).await?;
         }
         Ok(())
@@ -685,5 +679,71 @@ mod tests {
         let got = sink.snapshot();
         assert_eq!(got.len(), 1);
         assert!(got[0].contains("trickle of text"));
+    }
+
+    #[tokio::test]
+    async fn covers_default_pcm_sink_empty_tts_abort_and_stream_config() {
+        struct MinimalPcmSink;
+        #[async_trait]
+        impl PcmSink for MinimalPcmSink {
+            async fn on_chunk(&self, _sentence: &str, _chunk: Bytes) -> Result<(), ToolError> {
+                Ok(())
+            }
+        }
+
+        let sink = Arc::new(VecSentenceSink::new());
+        let backend = Arc::new(FakeStreamingBackend::with_chunks(vec![vec![
+            Bytes::from_static(b"ok"),
+        ]]));
+        let pipeline = TtsStreamingPipeline::builder()
+            .with_sentence_sink(sink.clone() as Arc<dyn SentenceSink>)
+            .with_pcm_sink(Arc::new(MinimalPcmSink))
+            .with_streaming_backend(backend.clone())
+            .with_stream_config(ElevenLabsStreamConfig::default())
+            .build()
+            .unwrap();
+
+        // poll_force_flush with short buffer -> None branch (line 207).
+        pipeline.poll_force_flush().await.unwrap();
+        // Normal sentence triggers MinimalPcmSink::on_sentence_end default impl (lines 74, 76).
+        pipeline
+            .feed(TextDelta::chunk("This is a complete sentence for audio. "))
+            .await
+            .unwrap();
+        // Empty after markdown strip skips TTS backend (line 277).
+        pipeline
+            .forward_audio(backend, Arc::new(MinimalPcmSink), "---")
+            .await
+            .unwrap();
+        // Buffer leftover, set stop, then finish() -> emit sees stop=true (lines 249-250).
+        pipeline
+            .feed(TextDelta::chunk("trailing text before abort"))
+            .await
+            .unwrap();
+        pipeline.stop_handle().store(true, Ordering::SeqCst);
+        let outcome = pipeline.finish().await.unwrap();
+        assert!(outcome.stats.aborted);
+    }
+
+    #[tokio::test]
+    async fn finish_emits_trailing_sanitised_text_without_delimiter() {
+        let sink = Arc::new(VecSentenceSink::new());
+        let pipeline = TtsStreamingPipeline::builder()
+            .with_sentence_sink(sink.clone() as Arc<dyn SentenceSink>)
+            .build()
+            .unwrap();
+
+        pipeline
+            .feed(TextDelta::chunk(
+                "trailing text without delimiter<think>hidden",
+            ))
+            .await
+            .unwrap();
+        assert!(sink.snapshot().is_empty());
+
+        let outcome = pipeline.finish().await.unwrap();
+        assert!(!outcome.stats.aborted);
+        assert_eq!(outcome.stats.sentences_emitted, 1);
+        assert_eq!(sink.snapshot(), ["trailing text without delimiter"]);
     }
 }

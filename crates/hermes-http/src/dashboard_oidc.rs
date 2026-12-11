@@ -157,7 +157,7 @@ impl DashboardOidcConfig {
         })
     }
 
-    fn session_secret(&self) -> &[u8] {
+    pub(crate) fn session_secret(&self) -> &[u8] {
         &self.session_secret
     }
 }
@@ -188,15 +188,6 @@ pub struct OidcTokenResponse {
 pub enum Audience {
     One(String),
     Many(Vec<String>),
-}
-
-impl Audience {
-    fn contains(&self, expected: &str) -> bool {
-        match self {
-            Self::One(value) => value == expected,
-            Self::Many(values) => values.iter().any(|value| value == expected),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -328,16 +319,13 @@ pub async fn oidc_login(Query(params): Query<OidcLoginParams>) -> Response {
         return_to,
         exp: jiff::Timestamp::now().as_second() + 10 * 60,
     };
-    let login_cookie = match sign_cookie(
+    let login_cookie = sign_cookie(
         LOGIN_COOKIE,
         &login,
         oidc.session_secret(),
         10 * 60,
         oidc.cookie_secure,
-    ) {
-        Ok(cookie) => cookie,
-        Err(err) => return json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({"error": err})),
-    };
+    );
     let auth_url = match build_authorization_url(&oidc, &metadata, &state, &nonce, &pkce.challenge)
     {
         Ok(url) => url,
@@ -439,16 +427,13 @@ pub async fn oidc_callback(
         iss: claims.iss,
         exp: jiff::Timestamp::now().as_second() + oidc.session_ttl_seconds,
     };
-    let session_cookie = match sign_cookie(
+    let session_cookie = sign_cookie(
         SESSION_COOKIE,
         &session,
         oidc.session_secret(),
         oidc.session_ttl_seconds,
         oidc.cookie_secure,
-    ) {
-        Ok(cookie) => cookie,
-        Err(err) => return json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({"error": err})),
-    };
+    );
     let mut response = redirect_with_cookie(&login.return_to, &session_cookie);
     clear_cookie(&mut response, LOGIN_COOKIE);
     response
@@ -610,9 +595,6 @@ pub fn verify_id_token_with_jwks(
     let claims = decode::<DashboardIdTokenClaims>(token, &key, &validation)
         .map_err(|err| format!("OIDC token rejected: {err}"))?
         .claims;
-    if !claims.aud.contains(&config.client_id) {
-        return Err("OIDC token audience mismatch".to_string());
-    }
     if let Some(expected) = expected_nonce {
         if claims.nonce.as_deref() != Some(expected) {
             return Err("OIDC token nonce mismatch".to_string());
@@ -678,23 +660,21 @@ fn sign_cookie<T: Serialize>(
     secret: &[u8],
     max_age_seconds: i64,
     secure: bool,
-) -> Result<String, String> {
-    let value = sign_json(payload, secret)?;
+) -> String {
+    let value = sign_json(payload, secret);
     let secure_attr = if secure { "; Secure" } else { "" };
-    Ok(format!(
+    format!(
         "{name}={value}; Path=/; Max-Age={max_age_seconds}; HttpOnly; SameSite=Lax{secure_attr}"
-    ))
+    )
 }
 
-fn sign_json<T: Serialize>(payload: &T, secret: &[u8]) -> Result<String, String> {
-    let body = serde_json::to_vec(payload)
-        .map_err(|err| format!("cookie payload encode failed: {err}"))?;
+pub(crate) fn sign_json<T: Serialize>(payload: &T, secret: &[u8]) -> String {
+    let body = serde_json::to_vec(payload).expect("OIDC cookie payload is serializable");
     let body_b64 = URL_SAFE_NO_PAD.encode(body);
-    let mut mac = HmacSha256::new_from_slice(secret)
-        .map_err(|err| format!("cookie signer init failed: {err}"))?;
+    let mut mac = HmacSha256::new_from_slice(secret).expect("HMAC-SHA256 accepts any key length");
     mac.update(body_b64.as_bytes());
     let sig = URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes());
-    Ok(format!("{body_b64}.{sig}"))
+    format!("{body_b64}.{sig}")
 }
 
 fn verify_signed_json<T: DeserializeOwned>(value: &str, secret: &[u8]) -> Result<T, String> {
@@ -824,7 +804,7 @@ mod tests {
             iss: cfg.issuer.clone(),
             exp: jiff::Timestamp::now().as_second() + 60,
         };
-        let signed = sign_json(&session, cfg.session_secret()).expect("sign");
+        let signed = sign_json(&session, cfg.session_secret());
         let mut headers = HeaderMap::new();
         headers.insert(
             COOKIE,
