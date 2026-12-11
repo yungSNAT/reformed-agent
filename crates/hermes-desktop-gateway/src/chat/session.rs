@@ -1009,11 +1009,11 @@ mod tests {
             .unwrap();
         live.end_turn();
         let mut slot = Arc::clone(&slots).try_acquire_owned().ok();
-        let next = live.next(&mut slot);
-        assert!(matches!(next, Next::Run(_, _)));
-        if let Next::Run(queued, _) = next {
-            assert_eq!(queued.turn_config.model.as_deref(), Some("openai:gpt-5.4"));
-            assert_eq!(queued.turn_config.settings_revision, 7);
-        }
+        assert!(matches!(
+            live.next(&mut slot),
+            Next::Run(queued, _)
+                if queued.turn_config.model.as_deref() == Some("openai:gpt-5.4")
+                    && queued.turn_config.settings_revision == 7
+        ));
     }
 }
