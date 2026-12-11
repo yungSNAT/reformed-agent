@@ -329,6 +329,15 @@ fn import_records(
     sessions: &Path,
     store: &SessionImport<'_>,
 ) -> Result<HermesHistorySummary, AgentError> {
+    import_records_with_limit(input, sessions, store, MAX_RECORD_BYTES)
+}
+
+fn import_records_with_limit(
+    input: impl Read,
+    sessions: &Path,
+    store: &SessionImport<'_>,
+    max_record_bytes: u64,
+) -> Result<HermesHistorySummary, AgentError> {
     let mut importer = SessionImporter::new(Some((sessions, store)));
     let mut reader = BufReader::new(input);
     let mut bytes = Vec::new();
@@ -337,7 +346,7 @@ fn import_records(
         bytes.clear();
         let read = reader
             .by_ref()
-            .take(MAX_RECORD_BYTES + 1)
+            .take(max_record_bytes + 1)
             .read_until(b'\n', &mut bytes)
             .map_err(io_error)?;
         if read == 0 {
@@ -346,7 +355,7 @@ fn import_records(
         line += 1;
         let invalid =
             |reason: &str| AgentError::Config(format!("Hermes export line {line}: {reason}"));
-        if read as u64 > MAX_RECORD_BYTES {
+        if read as u64 > max_record_bytes {
             return Err(invalid("session exceeds the 64 MiB record limit"));
         }
         if bytes.iter().all(u8::is_ascii_whitespace) {
@@ -510,4 +519,34 @@ pub fn import_hermes_sessions(
         let _ = fs::remove_dir(&profile);
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_device_ports_and_missing_profile_leaf_are_rejected() {
+        assert!(!safe_session_id("com1"));
+        assert!(!safe_session_id("lpt2"));
+        assert!(safe_session_id("com10"));
+        assert_eq!(
+            new_profile_path(Path::new("/")).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+
+    #[test]
+    fn import_records_rejects_oversized_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = dir.path().join("sessions");
+        fs::create_dir(&sessions).unwrap();
+        let store = SessionPersistence::new(dir.path());
+        let err = store
+            .import_sessions(|import| {
+                import_records_with_limit(io::Cursor::new(b"123456789\n"), &sessions, import, 4)
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains("64 MiB record limit"), "{err}");
+    }
 }

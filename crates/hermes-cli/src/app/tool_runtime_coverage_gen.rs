@@ -180,15 +180,10 @@ fn persist_pet_settings_reports_io_failures() {
     std::env::set_var("HERMES_HOME", &bad_home);
     assert_eq!(pet_settings_path(), bad_home.join("pet.json"));
     let err = persist_pet_settings(&PetSettings::default()).expect_err("must fail");
-    match err {
-        AgentError::Io(msg) => {
-            assert!(
-                msg.contains("Failed to create pet settings directory"),
-                "unexpected message: {msg}"
-            );
-        }
-        other => panic!("unexpected error: {other:?}"),
-    }
+    assert!(matches!(
+        err,
+        AgentError::Io(ref msg) if msg.contains("Failed to create pet settings directory")
+    ));
 
     // Write failure: pet.json is a directory.
     let dir = tempfile::tempdir().expect("temp dir");
@@ -196,15 +191,59 @@ fn persist_pet_settings_reports_io_failures() {
     std::env::set_var("HERMES_HOME", dir.path());
     assert_eq!(pet_settings_path(), dir.path().join("pet.json"));
     let err = persist_pet_settings(&PetSettings::default()).expect_err("must fail");
-    match err {
-        AgentError::Io(msg) => {
-            assert!(
-                msg.contains("Failed to persist pet settings"),
-                "unexpected message: {msg}"
-            );
-        }
-        other => panic!("unexpected error: {other:?}"),
+    assert!(matches!(
+        err,
+        AgentError::Io(ref msg) if msg.contains("Failed to persist pet settings")
+    ));
+
+    // Success path + EnvRestore::drop(Some(...)) + provider_oauth_token_from_auth_state.
+    std::fs::remove_dir(dir.path().join("pet.json")).unwrap();
+    persist_pet_settings(&PetSettings::default()).unwrap();
+    {
+        let _nested = EnvRestore::capture(&["HERMES_HOME"]);
+        std::env::set_var("HERMES_HOME", dir.path());
     }
+    std::fs::write(
+        dir.path().join("auth.json"),
+        serde_json::json!({
+            "providers": {
+                "openai": { "tokens": { "access_token": "tok-openai" } }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        provider_oauth_token_from_auth_state("openai").as_deref(),
+        Some("tok-openai")
+    );
+    assert_eq!(provider_oauth_token_from_auth_state("unknown"), None);
+}
+
+#[test]
+fn cli_runtime_overrides_and_cron_bridge_cover_remaining_branches() {
+    let mut cfg = GatewayConfig::default();
+    let cli = <Cli as clap::Parser>::try_parse_from(["reformed", "--personality", "concise"])
+        .expect("parse cli");
+    apply_cli_runtime_overrides(&mut cfg, &cli);
+    assert_eq!(cfg.personality.as_deref(), Some("concise"));
+
+    // bridge_tool_registry_for_cron with empty registry (no MCP gateway registered).
+    let tools = ToolRegistry::new();
+    assert!(hermes_tools::mcp_gateway::scoped_mcp_gateway_handler(
+        &tools,
+        cron_mcp_gateway_scope(&cfg),
+    )
+    .is_none());
+    let _ = bridge_tool_registry_for_cron(&cfg, &tools, hermes_tools::ToolOverrides::new());
+
+    // Weak ToolRegistry dropped before cron run falls back to schemas_for_run.
+    let provider = build_provider(&cfg, "openai:gpt-5.5");
+    let runner = {
+        let ephemeral = ToolRegistry::new();
+        build_cron_runner_for_registry(&cfg, provider, &ephemeral)
+    };
+    drop(runner);
 }
 
 /// Re-runs one test of this module alone in a child test process with the isolation marker set,
@@ -223,11 +262,11 @@ fn run_isolated(test: &str) -> bool {
         .env("HERMES_COVERAGE_GEN_ISOLATED", "1")
         .output()
         .expect("run the isolated test");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
-        "isolated test {name} failed:\n{}\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
+        out.status.success() && stdout.contains("1 passed"),
+        "isolated test {name} failed:\n{stdout}\n{stderr}"
     );
     true
 }

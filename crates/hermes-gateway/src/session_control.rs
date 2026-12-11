@@ -942,4 +942,40 @@ mod tests {
         assert!(!coord.is_active(&key));
         assert!(coord.pending(&key).is_none());
     }
+
+    #[test]
+    fn command_args_defaults_and_coordinator_missing_paths() {
+        let plain = event("hello world", "10");
+        assert_eq!(plain.get_command_args(), "hello world");
+        assert_eq!(command_name_from_text("/@bot"), Some(String::new()));
+
+        struct NoopControl;
+        impl ActiveSessionControl for NoopControl {}
+        let noop = NoopControl;
+        assert!(noop.redirect("stop").is_none());
+        assert!(!noop.steer("hi"));
+        assert!(noop.activity_summary().is_none());
+
+        let mut coord = BusySessionCoordinator::default();
+        assert!(!coord.attach_control("missing", Arc::new(NoopControl)));
+        assert!(!coord.interrupt_active("missing", "stop"));
+        let key = build_session_key(&source("10"));
+        coord.mark_active(&key, None);
+        assert!(!coord.interrupt_active(&key, "stop"));
+
+        struct ToolControl;
+        impl ActiveSessionControl for ToolControl {
+            fn activity_summary(&self) -> Option<AgentActivitySummary> {
+                Some(AgentActivitySummary {
+                    api_call_count: Some(2),
+                    max_iterations: Some(10),
+                    current_tool: Some("search".into()),
+                    ..Default::default()
+                })
+            }
+        }
+        let now = Instant::now();
+        let ack = interrupt_ack(now, Some(&ToolControl), now);
+        assert!(ack.contains("Progress: 2/10.") && ack.contains("Current tool: search."));
+    }
 }
