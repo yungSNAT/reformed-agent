@@ -342,7 +342,7 @@ pub fn is_loopback_relay_host(host: &url::Host<&str>) -> bool {
 /// Gate relay URLs so credentials are only sent over TLS (`https://`/`wss://`) or to loopback
 /// (`http://`/`ws://` on `localhost`, `127.0.0.0/8`, or `::1`).
 pub fn require_tls_or_loopback_relay_url(raw: &str) -> Result<Url, String> {
-    let trimmed = raw.trim().trim_end_matches('/');
+    let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err("relay URL must not be empty".to_string());
     }
@@ -507,3 +507,7 @@ where
 #[cfg(test)]
 #[path = "relay_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "relay_security_tests.rs"]
+mod security_tests;
