@@ -69,11 +69,11 @@ pub(crate) fn enter_with_input(test: &str, input: &[u8]) -> bool {
         .expect("write isolated prompt answers");
     let result = child.wait_with_output().expect("read isolated test output");
     let output = String::from_utf8_lossy(&result.stdout);
+    let stderr = String::from_utf8_lossy(&result.stderr);
     assert!(
         result.status.success() && output.contains(&format!("test {test} ... ok")),
-        "isolated command test exited {}\nstdout: {output}\nstderr: {}",
+        "isolated command test exited {}\nstdout: {output}\nstderr: {stderr}",
         result.status,
-        String::from_utf8_lossy(&result.stderr),
     );
     false
 }

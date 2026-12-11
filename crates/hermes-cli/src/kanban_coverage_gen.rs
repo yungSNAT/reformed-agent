@@ -251,11 +251,11 @@ fn run_contextlattice_case(case: &str, vars: &[(&str, &str)]) {
         .output()
         .expect("run isolated ContextLattice test");
     let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         output.status.success() && stdout.contains(CONTEXTLATTICE_CHECKED),
-        "ContextLattice case {case} did not pass ({})\nstdout:\n{stdout}\nstderr:\n{}",
-        output.status,
-        String::from_utf8_lossy(&output.stderr)
+        "ContextLattice case {case} did not pass ({})\nstdout:\n{stdout}\nstderr:\n{stderr}",
+        output.status
     );
 }
 
