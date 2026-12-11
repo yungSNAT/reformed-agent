@@ -360,6 +360,13 @@ async fn interaction_preflight_seed_autosave_warn_and_quorum_fanout_paths() {
         .mount(&server)
         .await;
 
+    let _tracing = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_writer(std::io::sink)
+            .finish(),
+    );
+
     let home = hermes_home_dir();
     std::env::set_var("HERMES_CONTEXTLATTICE_UI_STATUS", "0");
     std::env::set_var("HERMES_FORCE_RUNTIME_AUTH_REFRESH", "1");
@@ -380,9 +387,11 @@ async fn interaction_preflight_seed_autosave_warn_and_quorum_fanout_paths() {
     std::fs::remove_file(app.state_root.join("sessions.db")).ok();
     std::fs::create_dir_all(app.state_root.join("sessions.db")).unwrap();
 
-    // Pending agent seed dispatched after slash command (97) + forced preflight auth refresh (727-730) + autosave warn (826).
+    // Pending agent seed dispatched after slash command (59 & 97) + forced preflight auth refresh + autosave warn (826).
     app.queue_pending_agent_seed("seeded turn");
     app.handle_input("/help").await.unwrap();
+    app.queue_pending_agent_seed("seeded command turn");
+    app.handle_command("/help").await.unwrap();
 
     // Quorum armed with only 1 distinct model falls back (738).
     let _ = crate::alpha_runtime::set_quorum_policy(
@@ -391,11 +400,12 @@ async fn interaction_preflight_seed_autosave_warn_and_quorum_fanout_paths() {
         Some(vec!["ollama-local:synth-model".to_string()]),
     )
     .unwrap();
+    app.quorum_armed_once = true;
     app.submit_user_message("single voter fallback")
         .await
         .unwrap();
 
-    // Quorum armed with 2 distinct models runs voters, switches to synthesis model (281), warns on autosave (323), sends done (342), returns Ok(true) (737).
+    // Quorum armed with 2 distinct models runs voters, warns on autosave (323), sends done (342), returns Ok(true) (737).
     std::sync::Arc::make_mut(&mut app.config)
         .llm_providers
         .entry("ollama-local".to_string())
@@ -414,6 +424,7 @@ async fn interaction_preflight_seed_autosave_warn_and_quorum_fanout_paths() {
         ]),
     )
     .unwrap();
+    app.quorum_armed_once = true;
     app.submit_user_message("two voter quorum").await.unwrap();
 
     // Empty assistant output from voter hits quorum_fanout.rs:214-215.
@@ -437,5 +448,30 @@ async fn interaction_preflight_seed_autosave_warn_and_quorum_fanout_paths() {
         .or_default()
         .base_url = Some(format!("{}/v1", empty_server.uri()));
     app.try_switch_model("ollama-local:synth-model").unwrap();
+    app.messages.clear();
+    app.quorum_armed_once = true;
     app.submit_user_message("empty voter quorum").await.unwrap();
+
+    // HTTP 401 auth error without refreshable OAuth hits app_impl_interaction.rs:887, 933 and quorum_fanout.rs:167-172.
+    let auth_err_server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(401).set_body_json(serde_json::json!({
+            "error": {"message": "unauthorized fixture"}
+        })))
+        .mount(&auth_err_server)
+        .await;
+    std::sync::Arc::make_mut(&mut app.config)
+        .llm_providers
+        .entry("ollama-local".to_string())
+        .or_default()
+        .base_url = Some(format!("{}/v1", auth_err_server.uri()));
+    app.try_switch_model("ollama-local:synth-model").unwrap();
+    app.quorum_armed_once = false;
+    assert!(app.submit_user_message("auth error turn").await.is_err());
+    app.quorum_armed_once = true;
+    assert!(app
+        .submit_user_message("quorum auth error turn")
+        .await
+        .is_err());
 }

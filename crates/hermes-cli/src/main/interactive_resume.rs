@@ -164,16 +164,15 @@ impl InteractiveSessionLockGuard {
         if hermes_config::env_var_enabled(INTERACTIVE_SESSION_LOCK_BYPASS_ENV) {
             return Ok(None);
         }
+        let parent = hermes_state_root(cli);
+        std::fs::create_dir_all(&parent).map_err(|e| {
+            AgentError::Io(format!(
+                "failed to create lock parent {}: {}",
+                parent.display(),
+                e
+            ))
+        })?;
         let lock_path = interactive_lock_path_for_cli(cli);
-        if let Some(parent) = lock_path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| {
-                AgentError::Io(format!(
-                    "failed to create lock parent {}: {}",
-                    parent.display(),
-                    e
-                ))
-            })?;
-        }
         let own_pid = std::process::id();
         #[cfg(unix)]
         {

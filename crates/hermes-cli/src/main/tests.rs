@@ -221,8 +221,7 @@ mod tests {
         gateway
             .set_message_handler_with_context(Arc::new(move |_messages, context| {
                 let gateway = weak_gateway.upgrade().expect("gateway running");
-                let overrides =
-                    gateway_turn_tool_overrides(&terminal, &gateway, &context);
+                let overrides = gateway_turn_tool_overrides(&terminal, &gateway, &context);
                 tx.send(overrides["browser_snapshot"].clone())
                     .expect("recorded browser handler");
                 Box::pin(async { Ok("fixture response".into()) })
@@ -246,7 +245,11 @@ mod tests {
         let first = turns.try_recv().expect("first chat browser");
         let second = turns.try_recv().expect("second chat browser");
         let snapshot_error = |handler: Arc<dyn hermes_core::ToolHandler>| async move {
-            handler.execute(serde_json::json!({})).await.unwrap_err().to_string()
+            handler
+                .execute(serde_json::json!({}))
+                .await
+                .unwrap_err()
+                .to_string()
         };
         let first_before = snapshot_error(first.clone()).await;
         assert!(first_before.contains("fixture browser"), "{first_before}");
@@ -325,8 +328,7 @@ mod tests {
             DmManager::with_pair_behavior(),
             RuntimeGatewayConfig::default(),
         ));
-        let terminal_backend: Arc<dyn hermes_core::TerminalBackend> =
-            Arc::new(UnreachableTerminal);
+        let terminal_backend: Arc<dyn hermes_core::TerminalBackend> = Arc::new(UnreachableTerminal);
         let releases = BrowserReleaseQueue::start(SessionBrowsers::new(|| {
             hermes_tools::backends::browser::unavailable_browser_backend("no browser here")
         }));
@@ -347,11 +349,8 @@ mod tests {
         // Telegram, one identified sender: the terminal asks. No adapter is
         // registered, so the request cannot be sent and nothing is left to
         // approve.
-        let overrides = gateway_turn_tool_overrides(
-            &terminal_backend,
-            &gateway,
-            &ctx("telegram", "4242"),
-        );
+        let overrides =
+            gateway_turn_tool_overrides(&terminal_backend, &gateway, &ctx("telegram", "4242"));
         let err = overrides["terminal"]
             .execute(serde_json::json!({"command": "git reset --hard HEAD~1"}))
             .await
@@ -363,10 +362,31 @@ mod tests {
             Resolution::NothingPending
         );
 
+        // With an adapter registered, the approval notification sends (`Ok(()) => true`)
+        // and denying the pending request unblocks the tool call with an error.
+        gateway
+            .register_adapter(
+                "telegram",
+                Arc::new(ApiServerAdapter::new(ApiServerConfig::default())),
+            )
+            .await;
+        let terminal_with_adapter = overrides["terminal"].clone();
+        let exec_task = tokio::spawn(async move {
+            terminal_with_adapter
+                .execute(serde_json::json!({"command": "git reset --hard HEAD~1"}))
+                .await
+        });
+        while gateway_approval::deny("telegram:cli-turn", "4242") != Resolution::Resolved {
+            tokio::task::yield_now().await;
+        }
+        assert!(exec_task.await.unwrap().is_err());
+
         let mut without_generation = ctx("telegram", "4242");
         without_generation.session_generation = None;
-        assert!(!gateway_turn_tool_overrides(&terminal_backend, &gateway, &without_generation)
-            .contains_key("terminal"));
+        assert!(
+            !gateway_turn_tool_overrides(&terminal_backend, &gateway, &without_generation)
+                .contains_key("terminal")
+        );
 
         // Anywhere else, or for a sender id shared by many people, the
         // registry's terminal, which refuses outright, stays in place.
@@ -384,17 +404,15 @@ mod tests {
         ]
         .map(|platform| (platform, "4242"))
         .into_iter()
-        .chain(
-            ["1087968824", "136817688", "777000", "unknown"].map(|user| ("telegram", user)),
-        );
+        .chain(["1087968824", "136817688", "777000", "unknown"].map(|user| ("telegram", user)));
         for (platform, user) in refused {
-            let overrides = gateway_turn_tool_overrides(
-                &terminal_backend,
-                &gateway,
-                &ctx(platform, user),
-            );
+            let overrides =
+                gateway_turn_tool_overrides(&terminal_backend, &gateway, &ctx(platform, user));
             assert!(!overrides.contains_key("terminal"), "{platform} {user}");
-            assert!(overrides.contains_key("browser_snapshot"), "{platform} {user}");
+            assert!(
+                overrides.contains_key("browser_snapshot"),
+                "{platform} {user}"
+            );
         }
         releases.drain().await.unwrap();
     }
@@ -556,7 +574,13 @@ mod tests {
 
     #[test]
     fn mask_secret_hides_all_of_a_short_secret_and_its_length() {
-        for raw in ["a", "abcdefgh", "abcdefghi", "abcdefgh1234", "abcdefgh1234567890x"] {
+        for raw in [
+            "a",
+            "abcdefgh",
+            "abcdefghi",
+            "abcdefgh1234",
+            "abcdefgh1234567890x",
+        ] {
             assert_eq!(mask_secret(raw), "********", "{raw:?}");
         }
         assert_eq!(mask_secret(""), "(empty)");
@@ -746,7 +770,11 @@ mod tests {
     }
 
     struct CronDeliveryRecorder(
-        tokio::sync::mpsc::UnboundedSender<(String, String, hermes_core::traits::SendMessageOptions)>,
+        tokio::sync::mpsc::UnboundedSender<(
+            String,
+            String,
+            hermes_core::traits::SendMessageOptions,
+        )>,
     );
 
     #[async_trait::async_trait]
@@ -817,7 +845,8 @@ mod tests {
         let mut job = hermes_cron::CronJob::new("0 * * * *", "check inventory");
         job.name = Some("inventory".into());
         job.deliver = parse_deliver_config("telegram:-1001:42", None);
-        let failed = CronCompletionEvent::new(&job, "schedule", Err("  Fixture runner failed  ".into()));
+        let failed =
+            CronCompletionEvent::new(&job, "schedule", Err("  Fixture runner failed  ".into()));
         let mut local = failed.clone();
         local.deliver = parse_deliver_config("local", None);
         let mut silent = failed.clone();
@@ -839,11 +868,16 @@ mod tests {
         .await
         .expect("delivery loop stops when the last sender closes");
 
-        let (chat, text, options) = deliveries.try_recv().expect("threaded failure notification");
+        let (chat, text, options) = deliveries
+            .try_recv()
+            .expect("threaded failure notification");
         assert_eq!(chat, "-1001");
         assert_eq!(text, "Cron job 'inventory' failed:\nFixture runner failed");
         assert_eq!(options.thread_id.as_deref(), Some("42"));
-        assert_eq!(options.delivery_audit_label.as_deref(), Some(job.id.as_str()));
+        assert_eq!(
+            options.delivery_audit_label.as_deref(),
+            Some(job.id.as_str())
+        );
         assert!(deliveries.try_recv().is_err());
     }
 
@@ -1149,8 +1183,7 @@ mod tests {
         let existing = dir.path().join("out").join("bundle.tar.gz");
         std::fs::create_dir_all(existing.parent().unwrap()).expect("mkdir");
         std::fs::write(&existing, "old").expect("existing");
-        std::fs::set_permissions(&existing, std::fs::Permissions::from_mode(0o644))
-            .expect("chmod");
+        std::fs::set_permissions(&existing, std::fs::Permissions::from_mode(0o644)).expect("chmod");
         let mut held = std::fs::File::open(&existing).expect("hold open");
 
         let path = build_doctor_support_bundle_with_options(&cli, &snapshot, Some(&existing), true)
@@ -1160,7 +1193,11 @@ mod tests {
         let mut seen = Vec::new();
         held.read_to_end(&mut seen).expect("read held");
         assert_eq!(seen, b"old", "the held handle sees the new bundle");
-        let mode = std::fs::metadata(&existing).expect("metadata").permissions().mode() & 0o777;
+        let mode = std::fs::metadata(&existing)
+            .expect("metadata")
+            .permissions()
+            .mode()
+            & 0o777;
         assert_eq!(mode, 0o600);
         let bundle = std::fs::read(&existing).expect("read bundle");
         assert_eq!(&bundle[..2], &[0x1f, 0x8b], "not a gzip file");
@@ -1168,7 +1205,11 @@ mod tests {
         let fresh = dir.path().join("out").join("fresh.tar.gz");
         build_doctor_support_bundle_with_options(&cli, &snapshot, Some(&fresh), true)
             .expect("fresh bundle");
-        let mode = std::fs::metadata(&fresh).expect("metadata").permissions().mode() & 0o777;
+        let mode = std::fs::metadata(&fresh)
+            .expect("metadata")
+            .permissions()
+            .mode()
+            & 0o777;
         assert_eq!(mode, 0o600);
         let names: Vec<_> = std::fs::read_dir(existing.parent().unwrap())
             .expect("list")
@@ -1226,8 +1267,14 @@ mod tests {
         std::fs::create_dir(&taken).expect("mkdir taken");
         std::fs::write(taken.join("keep.txt"), "keep").expect("keep");
         let err = write_doctor_snapshot(&cli, &payload, taken.to_str()).unwrap_err();
-        assert!(err.to_string().contains(&taken.display().to_string()), "{err}");
-        assert_eq!(std::fs::read_to_string(taken.join("keep.txt")).expect("kept"), "keep");
+        assert!(
+            err.to_string().contains(&taken.display().to_string()),
+            "{err}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(taken.join("keep.txt")).expect("kept"),
+            "keep"
+        );
         let names: Vec<_> = std::fs::read_dir(existing.parent().unwrap())
             .expect("list")
             .map(|entry| entry.expect("entry").file_name())
@@ -1474,7 +1521,11 @@ mod tests {
             hermes_tools::unbound_browser(),
         );
         let provider = build_provider(&config, "openai:gpt-live-cron-scope");
-        let runner = Arc::new(build_cron_runner_for_registry(&config, provider, &tool_registry));
+        let runner = Arc::new(build_cron_runner_for_registry(
+            &config,
+            provider,
+            &tool_registry,
+        ));
         let persistence = Arc::new(FileJobPersistence::with_dir(dir.path().join("cron")));
         let scheduler = CronScheduler::new(persistence, runner);
 

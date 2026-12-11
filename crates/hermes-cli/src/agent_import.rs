@@ -393,10 +393,9 @@ impl Importer<'_> {
         };
         let text = text.trim_start_matches('\u{feff}');
         match toml::from_str::<toml::Table>(text) {
-            Ok(table) => match serde_json::to_value(table) {
-                Ok(Value::Object(object)) => object,
-                _ => Map::new(),
-            },
+            Ok(table) => serde_json::to_value(table)
+                .and_then(serde_json::from_value::<Map<String, Value>>)
+                .unwrap_or_default(),
             Err(err) => {
                 let line = err.span().map(|span| {
                     let before = text.get(..span.start).unwrap_or(text);

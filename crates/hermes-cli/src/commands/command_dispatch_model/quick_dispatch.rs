@@ -744,6 +744,38 @@ mod quick_dispatch_extra_cov_tests {
         assert!(handle_slash_command(&mut app, "/cov-skill", &["arg"])
             .await
             .is_err());
+
+        let ok_server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .and(wiremock::matchers::path("/v1/chat/completions"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "id": "cmpl-skill",
+                    "object": "chat.completion",
+                    "choices": [{
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "skill ok"},
+                        "finish_reason": "stop"
+                    }]
+                })),
+            )
+            .mount(&ok_server)
+            .await;
+        std::sync::Arc::make_mut(&mut app.config).streaming.enabled = false;
+        let ollama = std::sync::Arc::make_mut(&mut app.config)
+            .llm_providers
+            .entry("ollama-local".to_string())
+            .or_default();
+        ollama.base_url = Some(format!("{}/v1", ok_server.uri()));
+        ollama.discover_models = false;
+        ollama.models = vec!["cov-model".to_string()];
+        app.try_switch_model("ollama-local:cov-model").unwrap();
+        assert_eq!(
+            handle_slash_command(&mut app, "/cov-skill", &["arg"])
+                .await
+                .unwrap(),
+            CommandResult::Handled
+        );
     }
 
     #[cfg(unix)]

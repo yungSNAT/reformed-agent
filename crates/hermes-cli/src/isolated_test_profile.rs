@@ -84,6 +84,7 @@ fn enter_with_input_and_timeout(test: &str, input: &[u8], timeout: Duration) -> 
     // Preserve LLVM_PROFILE_FILE as an intentional coverage-collection
     // inheritance exception so instrumented runs still record child profiles.
     if let Some(profile) = env::var_os("LLVM_PROFILE_FILE") {
+        let profile = std::path::absolute(&profile).unwrap_or_else(|_| profile.into());
         command.env("LLVM_PROFILE_FILE", profile);
     }
     let mut child = command

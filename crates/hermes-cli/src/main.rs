@@ -69,8 +69,8 @@ use hermes_cli_ui::tool_preview::{
 };
 use hermes_config::{
     gateway_pid_path_in, hermes_home, load_config, load_user_config_file, save_config_yaml,
-    set_user_config_value, state_dir, user_config_field_display, validate_config, ConfigError,
-    GatewayConfig, PlatformConfig, UnauthorizedDmBehavior,
+    set_user_config_value, state_dir, user_config_field_display, validate_config, GatewayConfig,
+    PlatformConfig, UnauthorizedDmBehavior,
 };
 use hermes_core::AgentError;
 use hermes_core::ParseMode;

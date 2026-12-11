@@ -2128,6 +2128,42 @@ mod tests {
             .expect("charge");
         assert!(out.contains("without `--confirm`"));
     }
+
+    #[tokio::test]
+    async fn handle_charge_reports_unconfirmed_when_response_lacks_charge_id() {
+        let _guard = test_env_lock::lock_async().await;
+        let _no_proxy = EnvVarGuard::set("NO_PROXY", "127.0.0.1");
+        let tmp = tempdir().expect("tempdir");
+        let _hermes_home = EnvVarGuard::set("HERMES_HOME", tmp.path());
+        let _home = EnvVarGuard::set("HOME", tmp.path());
+        let _auth_file = EnvVarGuard::set("HERMES_AUTH_FILE", tmp.path().join("auth.json"));
+        let _nous_oauth =
+            EnvVarGuard::set("HERMES_NOUS_OAUTH_FILE", tmp.path().join("nous_oauth.json"));
+        let server = MockServer::start().await;
+        let _portal = EnvVarGuard::set("HERMES_PORTAL_BASE_URL", server.uri());
+        save_nous_auth_state(&sample_state(
+            scoped_jwt(json!(BILLING_MANAGE_SCOPE)),
+            server.uri(),
+        ))
+        .expect("save state");
+        Mock::given(method("POST"))
+            .and(path("/api/billing/charge"))
+            .respond_with(ResponseTemplate::new(202).set_body_json(json!({})))
+            .mount(&server)
+            .await;
+
+        let err = handle_billing_args(&[
+            "charge".into(),
+            "50".into(),
+            "--confirm".into(),
+            "--idempotency-key=key-missing-id".into(),
+        ])
+        .await
+        .unwrap_err();
+        assert!(err
+            .to_string()
+            .contains("Billing charge submission could not be confirmed."));
+    }
 }
 
 #[cfg(test)]
