@@ -81,5 +81,5 @@ async fn a_new_store_keeps_its_key_in_the_real_credential_store() {
     std::env::set_var("HERMES_TOKEN_STORE_CREDENTIAL_STORE", "off");
     let _moved = FileTokenStore::new(&path2).await.unwrap();
     assert!(path2.with_extension("key").exists());
-    assert!(entry(&path2).get_password().is_err());
+    assert!(self::entry(&path2).get_password().is_err());
 }

@@ -408,41 +408,63 @@ jobs:
             -p hermes-skills -p hermes-app-runtime -p reformed-desktop
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           foreach ($suite in @(
-            @{ pkg = 'hermes-desktop-gateway'; filter = 'chat::images::' },
-            @{ pkg = 'hermes-desktop-gateway'; filter = 'attach::tests::' },
-            @{ pkg = 'hermes-desktop-gateway'; filter = 'chat::host::tests::' },
-            @{ pkg = 'hermes-desktop-gateway'; filter = 'chat::slash::tests::' },
-            @{ pkg = 'hermes-desktop-gateway'; filter = 'lib_edge_cases_serve_origin_revoke_attach_ids_and_binary_frames' },
-            @{ pkg = 'hermes-desktop-gateway'; filter = 'webapp::routes::store::tests::' },
-            @{ pkg = 'hermes-tools'; filter = 'git_checkpoint::' },
-            @{ pkg = 'hermes-tools'; filter = 'backends::tts::tests::' },
-            @{ pkg = 'hermes-tools'; filter = 'credential_guard::tests::' },
-            @{ pkg = 'hermes-tools'; filter = 'git_hook_approval::' },
-            @{ pkg = 'hermes-tools'; filter = 'hashline::tests::' },
-            @{ pkg = 'hermes-tools'; filter = 'test_env::tests::' },
-            @{ pkg = 'hermes-tools'; filter = 'tools::raw_trace_control::tests::' },
-            @{ pkg = 'hermes-tools'; filter = 'tools::skills::tests::' },
-            @{ pkg = 'hermes-tools'; filter = 'tools::disk_cleanup::tests::terminal_path_extraction_reads_windows_drive_paths_only' },
-            @{ pkg = 'hermes-tools'; filter = 'tools::dashboard_control::tests::' },
-            @{ pkg = 'hermes-tools'; filter = 'backends::computer_use::tests::' },
-            @{ pkg = 'hermes-tools'; filter = 'backends::file::tests::concurrent_patches_on_one_file_all_apply' },
-            @{ pkg = 'hermes-tools'; filter = 'backends::file::v4a_apply::tests::' },
-            @{ pkg = 'hermes-tools'; filter = 'backends::browser::coverage_gen::browser_environment_cases' },
-            @{ pkg = 'hermes-tools'; filter = 'tools::ultra_features::tests::concurrent_hash_edits_on_one_file_all_apply' },
-            @{ pkg = 'hermes-agent'; filter = 'context_files' },
-            @{ pkg = 'hermes-agent'; filter = 'plugin_provenance' },
-            @{ pkg = 'hermes-agent'; filter = 'context_references::tests::' },
-            @{ pkg = 'hermes-agent'; filter = 'explicit_state::io::unit_tests::' },
-            @{ pkg = 'hermes-agent'; filter = 'memory_plugins::config_io::tests::' },
-            @{ pkg = 'hermes-agent'; filter = 'memory_plugins::honcho::coverage_gen::persist_oauth_replaces_non_object_hosts' },
-            @{ pkg = 'hermes-agent'; filter = 'memory_plugins::tests::' }
+            @{
+              pkg = 'hermes-desktop-gateway'
+              filters = @(
+                'chat::images::',
+                'attach::tests::',
+                'chat::host::tests::',
+                'chat::slash::tests::',
+                'lib_edge_cases_serve_origin_revoke_attach_ids_and_binary_frames',
+                'webapp::routes::store::tests::'
+              )
+            },
+            @{
+              pkg = 'hermes-tools'
+              filters = @(
+                'git_checkpoint::',
+                'backends::tts::tests::',
+                'credential_guard::tests::write_deny_matches_the_stores_whatever_their_case_or_stream_suffix',
+                'credential_guard::tests::windows_device_namespaces_and_dos_device_names_are_detected',
+                'git_hook_approval::',
+                'hashline::tests::',
+                'test_env::tests::',
+                'tools::raw_trace_control::tests::',
+                'tools::skills::tests::',
+                'tools::disk_cleanup::tests::terminal_path_extraction_reads_windows_drive_paths_only',
+                'tools::dashboard_control::tests::',
+                'backends::computer_use::tests::',
+                'backends::file::tests::concurrent_patches_on_one_file_all_apply',
+                'backends::file::v4a_apply::tests::',
+                'backends::browser::coverage_gen::browser_environment_cases',
+                'tools::ultra_features::tests::concurrent_hash_edits_on_one_file_all_apply'
+              )
+            },
+            @{
+              pkg = 'hermes-agent'
+              filters = @(
+                'context_files',
+                'plugin_provenance',
+                'context_references::tests::',
+                'explicit_state::io::unit_tests::',
+                'memory_plugins::config_io::tests::',
+                'memory_plugins::honcho::coverage_gen::persist_oauth_replaces_non_object_hosts',
+                'memory_plugins::tests::'
+              )
+            }
           )) {
-            $out = cargo llvm-cov --locked --no-report -p $suite.pkg --lib -- $suite.filter
+            $out = cargo llvm-cov --locked --no-report -p $suite.pkg --lib -- @($suite.filters)
             $rc = $LASTEXITCODE
             $out | Write-Host
             if ($rc -ne 0) { exit $rc }
-            if (-not (($out -join "`n") -match 'test result: ok\. [1-9]\d* passed;')) {
-              throw "Filter '$($suite.filter)' in $($suite.pkg) matched 0 tests"
+            $joined = $out -join "`n"
+            if (-not ($joined -match 'test result: ok\. [1-9]\d* passed;')) {
+              throw "Package $($suite.pkg) matched 0 tests"
+            }
+            foreach ($f in $suite.filters) {
+              if (-not ($joined -match [regex]::Escape($f))) {
+                throw "Filter '$f' in $($suite.pkg) matched 0 tests"
+              }
             }
           }
           cargo llvm-cov --locked --no-report -p hermes-auth --test real_credential_store -- --ignored
