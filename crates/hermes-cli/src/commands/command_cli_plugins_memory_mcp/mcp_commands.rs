@@ -58,6 +58,60 @@ pub async fn handle_cli_mcp(
                 SENTRUX_MCP_SERVER_NAME
             );
         }
+        "reliquary" | "setup-reliquary" | "reliquary-setup" => {
+            let reliquary_present = upsert_reliquary_mcp_profile(&config_dir)?;
+            let (rel_path, cfg_path) = reliquary_mcp_paths(&config_dir);
+            if reliquary_present {
+                println!(
+                    "Detected '{}' on PATH. Configuring {} MCP profile...",
+                    RELIQUARY_MCP_COMMAND, RELIQUARY_MCP_SERVER_NAME
+                );
+            } else {
+                println!(
+                    "Warning: '{}' is not currently on PATH. Adding MCP config anyway.",
+                    RELIQUARY_MCP_COMMAND
+                );
+                println!(
+                    "Install the standalone reliquary executable, run `reliquary setup`, then run `hermes mcp test {}`.",
+                    RELIQUARY_MCP_SERVER_NAME
+                );
+            }
+
+            println!(
+                "Configured MCP server '{}' in:\n  - {}\n  - {}",
+                RELIQUARY_MCP_SERVER_NAME,
+                mcp_config_path.display(),
+                config_dir.join("config.yaml").display()
+            );
+            println!(
+                "Local paths (not bundled; memory_context_retrieval requires a configured local runtime):\n  - rel: {}\n  - config: {}",
+                rel_path.display(),
+                cfg_path.display()
+            );
+            println!(
+                "Runtime hint: use `/mcp` in-session to confirm, and `hermes mcp test {}` for transport checks.",
+                RELIQUARY_MCP_SERVER_NAME
+            );
+        }
+        "reliquary-status" => {
+            let (binary_on_path, from_json, from_yaml) = reliquary_mcp_status(&config_dir);
+            let (rel_path, cfg_path) = reliquary_mcp_paths(&config_dir);
+            println!(
+                "Reliquary MCP status:\n  - binary_on_path: {}\n  - in_mcp_servers.json: {}\n  - in_config.yaml: {}\n  - rel_path: {}\n  - config_path: {}\n  - parallel_tool_calls: off",
+                yes_no(binary_on_path),
+                yes_no(from_json),
+                yes_no(from_yaml),
+                rel_path.display(),
+                cfg_path.display()
+            );
+        }
+        "reliquary-remove" => {
+            remove_reliquary_mcp_profile(&config_dir)?;
+            println!(
+                "Removed '{}' MCP profile from JSON + YAML config surfaces.",
+                RELIQUARY_MCP_SERVER_NAME
+            );
+        }
         "unreal-engine" | "setup-unreal" | "unreal-setup" => {
             upsert_unreal_mcp_profile(&config_dir)?;
             println!(
@@ -441,7 +495,7 @@ pub async fn handle_cli_mcp(
         other => {
             println!("MCP action '{}' is not recognized.", other);
             println!(
-                "Available actions: list, add, remove, serve, test, configure, login, sentrux, sentrux-status, sentrux-remove, unreal-engine, unreal-engine-status, unreal-engine-remove"
+                "Available actions: list, add, remove, serve, test, configure, login, sentrux, sentrux-status, sentrux-remove, reliquary, reliquary-status, reliquary-remove, unreal-engine, unreal-engine-status, unreal-engine-remove"
             );
         }
     }
@@ -485,6 +539,26 @@ fn sentrux_entry() -> serde_json::Value {
         "args": [SENTRUX_MCP_ARG],
         "enabled": true,
         "supports_parallel_tool_calls": true
+    })
+}
+
+fn reliquary_mcp_paths(config_dir: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    let dir = config_dir.join("reliquary");
+    (dir.join("workspace.rel"), dir.join("reliquary.cfg"))
+}
+
+fn reliquary_mcp_entry(rel_path: &Path, cfg_path: &Path) -> serde_json::Value {
+    serde_json::json!({
+        "command": RELIQUARY_MCP_COMMAND,
+        "args": [
+            "mcp",
+            "--rel",
+            rel_path.to_string_lossy(),
+            "--config",
+            cfg_path.to_string_lossy()
+        ],
+        "enabled": true,
+        "supports_parallel_tool_calls": false
     })
 }
 
@@ -557,6 +631,42 @@ fn upsert_sentrux_mcp_profile(config_dir: &Path) -> Result<bool, hermes_core::Ag
     Ok(command_on_path(SENTRUX_MCP_COMMAND))
 }
 
+fn upsert_reliquary_mcp_profile(config_dir: &Path) -> Result<bool, hermes_core::AgentError> {
+    let mcp_config_path = config_dir.join("mcp_servers.json");
+    let (rel_path, cfg_path) = reliquary_mcp_paths(config_dir);
+    let mut servers: serde_json::Value = if mcp_config_path.exists() {
+        let content = std::fs::read_to_string(&mcp_config_path)
+            .map_err(|e| hermes_core::AgentError::Io(e.to_string()))?;
+        serde_json::from_str(&content).unwrap_or(serde_json::json!({}))
+    } else {
+        serde_json::json!({})
+    };
+    if let Some(obj) = servers.as_object_mut() {
+        obj.insert(
+            RELIQUARY_MCP_SERVER_NAME.to_string(),
+            reliquary_mcp_entry(&rel_path, &cfg_path),
+        );
+    }
+    let json = serde_json::to_string_pretty(&servers)
+        .map_err(|e| hermes_core::AgentError::Config(e.to_string()))?;
+    std::fs::write(&mcp_config_path, json)
+        .map_err(|e| hermes_core::AgentError::Io(e.to_string()))?;
+    update_yaml_mcp_server(
+        config_dir,
+        RELIQUARY_MCP_SERVER_NAME,
+        Some(format!(
+            "{RELIQUARY_MCP_COMMAND} mcp --rel {} --config {}",
+            rel_path.display(),
+            cfg_path.display()
+        )),
+        None,
+        false,
+        None,
+        false,
+    )?;
+    Ok(command_on_path(RELIQUARY_MCP_COMMAND))
+}
+
 fn upsert_unreal_mcp_profile(config_dir: &Path) -> Result<(), hermes_core::AgentError> {
     let mcp_config_path = config_dir.join("mcp_servers.json");
     let mut servers: serde_json::Value = if mcp_config_path.exists() {
@@ -610,6 +720,32 @@ fn remove_sentrux_mcp_profile(config_dir: &Path) -> Result<(), hermes_core::Agen
     )
 }
 
+fn remove_reliquary_mcp_profile(config_dir: &Path) -> Result<(), hermes_core::AgentError> {
+    let mcp_config_path = config_dir.join("mcp_servers.json");
+    if mcp_config_path.exists() {
+        let content = std::fs::read_to_string(&mcp_config_path)
+            .map_err(|e| hermes_core::AgentError::Io(e.to_string()))?;
+        let mut servers: serde_json::Value =
+            serde_json::from_str(&content).unwrap_or(serde_json::json!({}));
+        if let Some(obj) = servers.as_object_mut() {
+            obj.remove(RELIQUARY_MCP_SERVER_NAME);
+        }
+        let json = serde_json::to_string_pretty(&servers)
+            .map_err(|e| hermes_core::AgentError::Config(e.to_string()))?;
+        std::fs::write(&mcp_config_path, json)
+            .map_err(|e| hermes_core::AgentError::Io(e.to_string()))?;
+    }
+    update_yaml_mcp_server(
+        config_dir,
+        RELIQUARY_MCP_SERVER_NAME,
+        None,
+        None,
+        false,
+        None,
+        true,
+    )
+}
+
 fn remove_unreal_mcp_profile(config_dir: &Path) -> Result<(), hermes_core::AgentError> {
     let mcp_config_path = config_dir.join("mcp_servers.json");
     if mcp_config_path.exists() {
@@ -652,6 +788,24 @@ fn sentrux_mcp_status(config_dir: &Path) -> (bool, bool, bool) {
         })
         .unwrap_or(false);
     (command_on_path(SENTRUX_MCP_COMMAND), from_json, from_yaml)
+}
+
+fn reliquary_mcp_status(config_dir: &Path) -> (bool, bool, bool) {
+    let mcp_config_path = config_dir.join("mcp_servers.json");
+    let from_json = std::fs::read_to_string(&mcp_config_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .and_then(|v| v.get(RELIQUARY_MCP_SERVER_NAME).cloned())
+        .is_some();
+    let from_yaml = hermes_config::load_user_config_file(&config_dir.join("config.yaml"))
+        .ok()
+        .map(|cfg| {
+            cfg.mcp_servers
+                .iter()
+                .any(|entry| entry.name == RELIQUARY_MCP_SERVER_NAME)
+        })
+        .unwrap_or(false);
+    (command_on_path(RELIQUARY_MCP_COMMAND), from_json, from_yaml)
 }
 
 fn unreal_mcp_status(config_dir: &Path) -> (bool, bool) {

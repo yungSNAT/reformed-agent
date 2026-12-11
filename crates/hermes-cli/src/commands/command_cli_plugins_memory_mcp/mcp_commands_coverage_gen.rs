@@ -1,6 +1,7 @@
 use super::{
-    command_on_path, handle_cli_mcp, upsert_sentrux_mcp_profile, SENTRUX_MCP_ARG,
-    SENTRUX_MCP_COMMAND, SENTRUX_MCP_SERVER_NAME, UNREAL_MCP_SERVER_NAME, UNREAL_MCP_URL,
+    command_on_path, handle_cli_mcp, upsert_reliquary_mcp_profile, upsert_sentrux_mcp_profile,
+    RELIQUARY_MCP_COMMAND, RELIQUARY_MCP_SERVER_NAME, SENTRUX_MCP_ARG, SENTRUX_MCP_COMMAND,
+    SENTRUX_MCP_SERVER_NAME, UNREAL_MCP_SERVER_NAME, UNREAL_MCP_URL,
 };
 use serde_json::{json, Value};
 use std::fs;
@@ -372,6 +373,7 @@ fn mcp_edge_cases_cover_reachable_http_non_object_files_and_yaml_errors() {
         "config:",
     );
     assert!(upsert_sentrux_mcp_profile(yaml_blocked.root.path()).is_err());
+    assert!(upsert_reliquary_mcp_profile(yaml_blocked.root.path()).is_err());
 }
 
 include!("mcp_commands_part2_coverage_gen.rs");
