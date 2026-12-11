@@ -1111,6 +1111,15 @@ mod tests {
         assert_eq!(converted[0].role, "user");
         assert_eq!(converted[1].role, "assistant");
 
+        let leading_tool = vec![serde_json::json!({
+            "role": "tool",
+            "tool_call_id": "first_tool",
+            "content": "ok"
+        })];
+        let (_system, converted_tool) = convert_messages_to_anthropic(&leading_tool, None);
+        assert_eq!(converted_tool.len(), 1);
+        assert_eq!(converted_tool[0].role, "user");
+
         let mut plain_assistant = vec![AnthropicMessage {
             role: "assistant".to_string(),
             content: AnthropicContent::Text("plain".to_string()),

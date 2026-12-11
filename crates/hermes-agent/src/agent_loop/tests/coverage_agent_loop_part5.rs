@@ -191,6 +191,52 @@ mod coverage_agent_loop_part5 {
                 ))
                 .unwrap();
             assert!(int_res.interrupted);
+
+            // Deep-audit objective guard + objective runtime ledger append failure (both run & run_stream)
+            let ledger_home = tempfile::tempdir().unwrap();
+            std::fs::write(ledger_home.path().join("alpha"), "not-a-dir").unwrap();
+            let deep_reply = "PATCH_VERIFIED:\n\
+                - path=/tmp/a.rs exists_now=true\n\
+                - path=/tmp/b.rs exists_now=true\n\
+                ANALYTICS_VERIFIED:\n\
+                - objective_state=flat metric=+0.00 SOL\n\
+                DEEP_AUDIT_VERIFIED:\n\
+                - scope_complete=true\n\
+                - workstream=ingestion status=complete evidence(file=/tmp/a.rs cmd=rg -n ingest src)\n\
+                - workstream=strategy status=complete evidence(file=/tmp/b.rs cmd=sed -n 1,220p src/strategy.rs)\n\
+                - workstream=execution status=complete evidence(file=/tmp/c.rs cmd=cargo test -p hermes-agent)\n\
+                - file=/tmp/a.rs\n\
+                - file=/tmp/b.rs\n\
+                - file=/tmp/c.rs\n\
+                - file=/tmp/d.rs\n\
+                - file=/tmp/e.rs\n\
+                - cmd=rg -n objective src\n\
+                - cmd=sed -n 1,220p src/main.rs\n\
+                - cmd=cargo test -p hermes-agent\n\
+                - unknowns=1\n\
+                - blockers=none";
+            for streaming in [false, true] {
+                let cfg = base_cfg(ledger_home.path());
+                let provider = QueueProvider::from_responses(vec![Ok(resp(
+                    Some(deep_reply),
+                    None,
+                    Some("stop"),
+                ))]);
+                let agent = AgentLoop::new(cfg, Arc::new(ToolRegistry::new()), provider);
+                let msgs = vec![
+                    Message::system("[SESSION_OBJECTIVE] Exponentiate Solana wallet via trading."),
+                    Message::user(
+                        "deep end-to-end review repo /tmp/algotraderv2_rust and produce complete patch plan",
+                    ),
+                ];
+                let res = if streaming {
+                    rt.block_on(agent.run_stream(msgs, None, Some(Box::new(|_| {}))))
+                        .unwrap()
+                } else {
+                    rt.block_on(agent.run(msgs, None)).unwrap()
+                };
+                assert!(res.finished_naturally);
+            }
         });
     }
 }
