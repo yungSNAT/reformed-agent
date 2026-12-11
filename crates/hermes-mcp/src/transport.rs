@@ -1152,7 +1152,16 @@ fn map_bounded_rpc_body(result: Result<Vec<u8>, BodyReadError>) -> Result<Vec<u8
     })
 }
 
-async fn read_http_sse_post_body(
+fn check_sse_response_deadline(deadline: tokio::time::Instant) -> Result<(), McpError> {
+    if tokio::time::Instant::now() >= deadline {
+        return Err(McpError::ConnectionError(
+            "HTTP response timed out".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) async fn read_http_sse_post_body(
     response: &mut reqwest::Response,
     is_sse: bool,
     max_message_bytes: usize,
@@ -1166,12 +1175,12 @@ async fn read_http_sse_post_body(
     let mut bytes = Vec::new();
     let mut finder = SseResponseFinder::default();
     loop {
-        let _ = remaining_timeout(deadline)?;
+        check_sse_response_deadline(deadline)?;
         let chunk = tokio::time::timeout_at(deadline, response.chunk())
             .await
             .map_err(|_| McpError::ConnectionError("HTTP response timed out".to_string()))?
             .map_err(|e| McpError::ConnectionError(format!("Failed to read response: {}", e)))?;
-        let _ = remaining_timeout(deadline)?;
+        check_sse_response_deadline(deadline)?;
         let Some(chunk) = chunk else {
             return Ok(bytes);
         };

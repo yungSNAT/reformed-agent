@@ -373,21 +373,21 @@ pub(crate) fn build_pinned_resource_client(
         .expect("HTTP client builds as Client::new() does")
 }
 
-pub(crate) async fn prepare_public_resource_builder<F, Fut>(
+pub(crate) async fn prepare_resource_builder_with<F, Fut>(
     raw_uri: &str,
     config: ResourceFetchConfig,
     deadline: Instant,
-    resolver: F,
+    resolve_and_vet: F,
 ) -> Result<(Url, reqwest::ClientBuilder), McpError>
 where
-    F: FnOnce(String, u16) -> Fut,
-    Fut: std::future::Future<Output = std::io::Result<Vec<SocketAddr>>>,
+    F: FnOnce(String, u16, Instant) -> Fut,
+    Fut: std::future::Future<Output = Result<Vec<SocketAddr>, McpError>>,
 {
     let (url, target) = validate_public_https_url(raw_uri)?;
     let pinned = match target {
         PublicTarget::Ip(_) => None,
         PublicTarget::Domain { host, port } => {
-            let addrs = resolve_public_addrs(&host, port, deadline, resolver).await?;
+            let addrs = resolve_and_vet(host.clone(), port, deadline).await?;
             Some((host, addrs))
         }
     };
@@ -409,7 +409,10 @@ where
     Fut: std::future::Future<Output = std::io::Result<Vec<SocketAddr>>>,
 {
     let (url, builder) =
-        prepare_public_resource_builder(raw_uri, config, deadline, resolver).await?;
+        prepare_resource_builder_with(raw_uri, config, deadline, |host, port, dl| async move {
+            resolve_public_addrs(&host, port, dl, resolver).await
+        })
+        .await?;
     let client = builder
         .build()
         .expect("HTTP client builds as Client::new() does");

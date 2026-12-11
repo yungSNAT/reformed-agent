@@ -1,4 +1,3 @@
-use std::ffi::OsString;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -7,51 +6,26 @@ use std::time::Duration;
 use serde_json::json;
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpListener;
-use tokio::sync::Mutex;
 use tokio::time::Instant;
 
 use crate::auth::{McpAuthProvider, OAuthConfig};
 use crate::http_security::{
-    authority_has_userinfo, build_pinned_resource_client, build_pinned_resource_client_builder,
-    prepare_public_resource_builder, read_bounded_body, validate_configured_http_url,
-    BodyReadError, ConfiguredHttpClient, ResourceReadLimits, DEFAULT_RESOURCE_FETCH_CONFIG,
-    OAUTH_TOKEN_MAX_BYTES, RESOURCE_CONNECT_TIMEOUT, RESOURCE_MAX_BYTES,
+    authority_has_userinfo, build_pinned_resource_client, prepare_resource_builder_with,
+    read_bounded_body, validate_configured_http_url, BodyReadError, ConfiguredHttpClient,
+    ResourceReadLimits, DEFAULT_RESOURCE_FETCH_CONFIG, OAUTH_TOKEN_MAX_BYTES,
+    RESOURCE_CONNECT_TIMEOUT, RESOURCE_MAX_BYTES,
 };
 use crate::http_security_tests::{
     mk_resource, read_request_head, redirect_reply, url_with_userinfo,
 };
 use crate::http_security_transport_tests::accept_http_request;
 use crate::server::fetch_bounded_resource_response;
-use crate::transport::{HttpSseTransport, HttpTransport, McpTransport};
+use crate::transport::{read_http_sse_post_body, HttpSseTransport, HttpTransport, McpTransport};
 use crate::McpError;
 
-static PROXY_ENV_LOCK: Mutex<()> = Mutex::const_new(());
-
-struct ScopedProxyEnv {
-    saved: Vec<(&'static str, Option<OsString>)>,
-}
-
-impl ScopedProxyEnv {
-    fn set(pairs: &[(&'static str, &str)]) -> Self {
-        let mut saved = Vec::with_capacity(pairs.len());
-        for (key, val) in pairs {
-            saved.push((*key, std::env::var_os(key)));
-            std::env::set_var(key, val);
-        }
-        Self { saved }
-    }
-}
-
-impl Drop for ScopedProxyEnv {
-    fn drop(&mut self) {
-        for (key, prev) in self.saved.drain(..).rev() {
-            match prev {
-                Some(val) => std::env::set_var(key, val),
-                None => std::env::remove_var(key),
-            }
-        }
-    }
-}
+const PROXY_CHILD_ENV: &str = "HERMES_MCP_PROXY_BYPASS_CHILD";
+const PROXY_TEST_FILTER: &str =
+    "http_security_edge_tests::configured_http_client_bypasses_proxy_for_loopback_and_localhost_but_proxies_https";
 
 fn bare_at_authority(prefix: &str, host_and_path: &str) -> String {
     let mut out = String::from(prefix);
@@ -60,44 +34,9 @@ fn bare_at_authority(prefix: &str, host_and_path: &str) -> String {
     out
 }
 
-fn set_test_proxy_env(proxy_url: &str) -> (ScopedProxyEnv, ScopedProxyEnv) {
-    let outer = ScopedProxyEnv::set(&[("HTTP_PROXY", "http://127.0.0.1:9")]);
-    let inner = ScopedProxyEnv::set(&[
-        ("HTTP_PROXY", proxy_url),
-        ("http_proxy", proxy_url),
-        ("HTTPS_PROXY", proxy_url),
-        ("https_proxy", proxy_url),
-        ("NO_PROXY", ""),
-        ("no_proxy", ""),
-    ]);
-    (outer, inner)
-}
-
-async fn assert_https_connect_via_proxy(clients: &ConfiguredHttpClient, proxy: &TcpListener) {
-    let https_url = reqwest::Url::parse("https://mcp.invalid/api").unwrap();
-    let (https_res, proxy_head) = tokio::join!(
-        clients.for_url(&https_url).get(https_url.clone()).send(),
-        async {
-            let (mut s, head) = read_request_head(proxy).await;
-            s.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
-                .await
-                .unwrap();
-            head
-        }
-    );
-    assert!(https_res.is_err());
-    assert!(proxy_head.starts_with("CONNECT mcp.invalid:443"));
-}
-
-#[tokio::test]
-async fn configured_http_client_bypasses_proxy_for_loopback_and_localhost_but_proxies_https() {
-    let _lock = PROXY_ENV_LOCK.lock().await;
-    let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+async fn run_proxy_bypass_child() {
     let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let proxy_url = format!("http://{}", proxy.local_addr().unwrap());
     let target_port = target.local_addr().unwrap().port();
-    let _env = set_test_proxy_env(&proxy_url);
-
     let clients = ConfiguredHttpClient::new(Duration::from_secs(5));
     let mut transport = HttpTransport::new(
         &format!("http://localhost:{target_port}/mcp"),
@@ -123,12 +62,55 @@ async fn configured_http_client_bypasses_proxy_for_loopback_and_localhost_but_pr
         s.write_all(ok_tok).await.unwrap();
     });
     assert_eq!(tok.unwrap(), "tok");
-    assert!(
-        tokio::time::timeout(Duration::from_millis(80), proxy.accept())
+
+    let https_url = reqwest::Url::parse("https://mcp.invalid/api").unwrap();
+    let https_res = clients
+        .for_url(&https_url)
+        .get(https_url.clone())
+        .send()
+        .await;
+    assert!(https_res.is_err());
+}
+
+#[tokio::test]
+async fn configured_http_client_bypasses_proxy_for_loopback_and_localhost_but_proxies_https() {
+    if std::env::var_os(PROXY_CHILD_ENV).is_some() {
+        run_proxy_bypass_child().await;
+        return;
+    }
+
+    let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy_url = format!("http://{}", proxy.local_addr().unwrap());
+    let exe = std::env::current_exe().unwrap();
+    let mut cmd = tokio::process::Command::new(exe);
+    cmd.args([
+        "--exact",
+        PROXY_TEST_FILTER,
+        "--test-threads=1",
+        "--nocapture",
+    ])
+    .env(PROXY_CHILD_ENV, "1")
+    .env("HTTP_PROXY", &proxy_url)
+    .env("http_proxy", &proxy_url)
+    .env("HTTPS_PROXY", &proxy_url)
+    .env("https_proxy", &proxy_url)
+    .env("NO_PROXY", "")
+    .env("no_proxy", "");
+
+    let (output, proxy_head) = tokio::join!(cmd.output(), async {
+        let (mut s, head) = tokio::time::timeout(Duration::from_secs(5), read_request_head(&proxy))
             .await
-            .is_err()
-    );
-    assert_https_connect_via_proxy(&clients, &proxy).await;
+            .expect("proxy did not receive HTTPS CONNECT within 5s");
+        s.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+            .await
+            .unwrap();
+        head
+    });
+    let output = output.unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stdout}{stderr}");
+    assert!(proxy_head.starts_with("CONNECT mcp.invalid:443"));
 }
 
 #[tokio::test]
@@ -178,11 +160,10 @@ async fn http_sse_stalled_4xx_body_and_stalled_legacy_sse_respect_single_deadlin
 }
 
 #[tokio::test]
-async fn authority_and_raw_location_reject_bare_at_scheme_relative_and_convert_302() {
+async fn authority_validation_rejects_bare_at_backslash_and_control_chars() {
     let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = origin.local_addr().unwrap();
-    let origin_base = format!("http://{addr}");
-    let sse = HttpSseTransport::new(&format!("{origin_base}/mcp"), None);
+    let sse = HttpSseTransport::new(&format!("http://{addr}/mcp"), None);
 
     for bad in [
         bare_at_authority("//", &format!("{addr}/msg")),
@@ -206,8 +187,15 @@ async fn authority_and_raw_location_reject_bare_at_scheme_relative_and_convert_3
         "test"
     )
     .is_err());
+}
 
+#[tokio::test]
+async fn raw_location_redirects_reject_userinfo_variants_and_convert_302_to_get() {
+    let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = origin.local_addr().unwrap();
+    let origin_base = format!("http://{addr}");
     let mut transport = HttpTransport::new(&format!("{origin_base}/mcp"), None);
+
     for loc in [
         url_with_userinfo("http", "", None, &format!("{addr}/moved")),
         bare_at_authority("//", &format!("{addr}/moved")),
@@ -264,6 +252,13 @@ async fn expired_deadline_fails_closed_for_auth_bounded_body_and_sse_post_body()
         .await
         .unwrap_err();
     assert!(matches!(body_err, BodyReadError::Timeout));
+    let sse_post_err = read_http_sse_post_body(&mut resp, true, 64, Instant::now())
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        sse_post_err,
+        McpError::ConnectionError(ref m) if m == "HTTP response timed out"
+    ));
 }
 
 #[tokio::test]
@@ -326,33 +321,31 @@ async fn serve_plain_text(listener: &TcpListener, expected_host: &str, body: &st
 
 #[tokio::test]
 async fn pinned_resource_client_prevents_dns_rebinding_and_preserves_host_header() {
-    let (_, _) = prepare_public_resource_builder(
-        "https://rebind.example/doc",
-        DEFAULT_RESOURCE_FETCH_CONFIG,
-        Instant::now() + Duration::from_secs(5),
-        |_, _| async { Ok(vec!["93.184.216.34:443".parse().unwrap()]) },
-    )
-    .await
-    .unwrap();
-
     let server_a = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let server_b = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let (addr_a, addr_b) = (
         server_a.local_addr().unwrap(),
         server_b.local_addr().unwrap(),
     );
+    let (parsed, builder) = prepare_resource_builder_with(
+        "https://rebind.example/doc",
+        DEFAULT_RESOURCE_FETCH_CONFIG,
+        Instant::now() + Duration::from_secs(5),
+        move |host, port, _| async move {
+            assert_eq!((host.as_str(), port), ("rebind.example", 443));
+            Ok(vec![addr_a])
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(parsed.host_str(), Some("rebind.example"));
+
     let calls = Arc::new(AtomicUsize::new(0));
     let resolver = Arc::new(CountingResolver {
         calls: Arc::clone(&calls),
         fallback: addr_b,
     });
-    let client = build_pinned_resource_client_builder(
-        Some(("rebind.example", &[addr_a])),
-        RESOURCE_CONNECT_TIMEOUT,
-    )
-    .dns_resolver(resolver)
-    .build()
-    .unwrap();
+    let client = builder.dns_resolver(resolver).build().unwrap();
 
     let pinned_url = format!("http://rebind.example:{}/doc", addr_a.port());
     let host_a = format!("host: rebind.example:{}", addr_a.port());
