@@ -501,4 +501,49 @@ async fn session_defaults_rejects_bad_params_unknown_session_and_forgets_on_dele
     let mut padded = Map::new();
     padded.insert("session_id".into(), json!(" padded "));
     assert!(parse_session_id(&padded).is_err());
+
+    // Explicit `--provider` switch flag canonicalises to `provider:model`.
+    assert_eq!(
+        canonicalize_model_patch(FieldPatch::Set("gpt-5.4 --provider openai".into())).unwrap(),
+        FieldPatch::Set("openai:gpt-5.4".into())
+    );
+}
+
+#[tokio::test]
+async fn effort_only_update_on_gateway_default_and_corrupt_defaults_restore_warn() {
+    let home = tempfile::tempdir().unwrap();
+    let chat = test_chat_with_home(home.path(), Some("openai:gpt-5.4"));
+    let conn = new_conn();
+    let sid = chat.call(&conn, "session.create", json!({})).await.unwrap()["session_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Effort-only update with no session model override keeps model unset in SQLite.
+    let updated = chat
+        .call(
+            &conn,
+            "session.defaults.update",
+            json!({ "session_id": sid, "expected_revision": 0, "reasoning_effort": "high" }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(updated["effective"]["reasoning_effort"], "high");
+    assert!(updated["override"]["model"].is_null());
+
+    // Corrupt persisted revision triggers the warning branch on new_session_for without panicking.
+    chat.admissions
+        .get()
+        .unwrap()
+        .with(|db| {
+            db.execute(
+                "INSERT INTO desktop_session_defaults (session_id, model, reasoning_effort, settings_revision, updated_at) \
+                 VALUES ('s-corrupt', NULL, NULL, 'not-an-int', 0)",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let restored = chat.new_session_for("s-corrupt");
+    assert_eq!(restored.defaults().settings_revision, 0);
 }

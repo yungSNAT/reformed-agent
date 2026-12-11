@@ -278,6 +278,12 @@ fn chat_state_defaults_transitions_work_during_streaming_and_filter_stale_runs()
     );
     assert_eq!(chat.defaults().settings_revision, 2);
     assert_eq!(chat.defaults().reasoning_effort.as_deref(), Some("high"));
+
+    // Loaded defaults cannot dispatch an update once disconnected from a Ready session.
+    chat.on_disconnected(1, "gone".into());
+    assert!(chat
+        .request_defaults_update(SessionDefaultsPatch::set_effort(Some("low".into())))
+        .is_none());
 }
 
 fn defaults_bridge_script(

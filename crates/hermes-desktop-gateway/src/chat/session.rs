@@ -994,4 +994,27 @@ mod tests {
         assert!(matches!(live.next(&mut slot), Next::Run(..)));
         assert!(live.state().0, "the next turn runs");
     }
+
+    #[test]
+    fn record_model_switch_updates_queued_prompt_settings_revision() {
+        let live = session();
+        let slots = Arc::new(tokio::sync::Semaphore::new(1));
+        let _ = live.admit(
+            || Arc::clone(&slots).try_acquire_owned().ok(),
+            prompt("running"),
+            ok,
+        );
+        let _ = live.admit(|| None, prompt("queued"), ok);
+        live.choose_model("openai:gpt-5.4".into(), |_| Ok(Some(7)))
+            .unwrap();
+        live.end_turn();
+        let mut slot = Arc::clone(&slots).try_acquire_owned().ok();
+        match live.next(&mut slot) {
+            Next::Run(queued, _) => {
+                assert_eq!(queued.turn_config.model.as_deref(), Some("openai:gpt-5.4"));
+                assert_eq!(queued.turn_config.settings_revision, 7);
+            }
+            _ => panic!("expected queued prompt to run"),
+        }
+    }
 }
