@@ -229,9 +229,8 @@ impl ReasoningRejectionBudget {
     ///
     /// - If `supported` yields a changed level in `wire_permitted` and clamping
     ///   has not yet been tried, retries once with that clamped level.
-    /// - If clamping was already tried (or the error listed no usable changed
-    ///   level while `allow_omit_on_unlisted` is false) and `reasoning_optional`
-    ///   is true, omits reasoning at most once after a failed clamped retry.
+    /// - If clamping was already tried and `reasoning_optional` is true, omits
+    ///   reasoning at most once after a failed clamped retry.
     /// - Malformed or unchanged errors with no prior clamp yield `GiveUp` (0
     ///   retries) so broken payloads never loop.
     pub fn on_effort_rejected(

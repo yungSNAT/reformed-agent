@@ -105,8 +105,6 @@ pub struct RoutingRule {
     #[serde(default)]
     pub order: Vec<String>,
     #[serde(default)]
-    pub require_parameters: bool,
-    #[serde(default)]
     pub free_only: bool,
 }
 
@@ -180,9 +178,113 @@ impl std::fmt::Display for RoutingPolicyError {
 
 impl std::error::Error for RoutingPolicyError {}
 
+fn provider_entry_matches(entry: &str, requested: &str, runtime: &str) -> bool {
+    entry.eq_ignore_ascii_case(requested) || entry.eq_ignore_ascii_case(runtime)
+}
+
 fn provider_matches_list(list: &[String], requested: &str, runtime: &str) -> bool {
     list.iter()
-        .any(|p| p.eq_ignore_ascii_case(requested) || p.eq_ignore_ascii_case(runtime))
+        .any(|p| provider_entry_matches(p, requested, runtime))
+}
+
+fn preferred_provider_rank(
+    route: &AuthorizedRoute,
+    routing_policy: &ProviderRoutingPolicy,
+) -> usize {
+    let order = &routing_policy.effective_rule(&route.candidate.model).order;
+    order
+        .iter()
+        .position(|p| {
+            provider_entry_matches(
+                p,
+                &route.candidate.requested_provider,
+                &route.candidate.runtime_provider,
+            )
+        })
+        .unwrap_or(usize::MAX)
+}
+
+fn authorize_security_gates(
+    candidate: &RouteCandidate,
+    extra_body: Option<&Value>,
+    zdr_policy: ZdrPolicy,
+    cloud_policy: CloudEscalationPolicy,
+) -> Result<(Option<ZdrAdapter>, Option<Value>), AgentError> {
+    let zdr_adapter = validate_zdr_provider(
+        zdr_policy,
+        &candidate.requested_provider,
+        &candidate.runtime_provider,
+        candidate.base_url.as_deref(),
+    )
+    .map_err(AgentError::Config)?;
+    validate_cloud_escalation(
+        cloud_policy,
+        &candidate.requested_provider,
+        &candidate.runtime_provider,
+        candidate.base_url.as_deref(),
+    )
+    .map_err(AgentError::Config)?;
+    let locked_extra_body = match zdr_adapter {
+        Some(adapter) => Some(enforce_zdr_extra_body(adapter, extra_body)?),
+        None => extra_body.cloned(),
+    };
+    Ok((zdr_adapter, locked_extra_body))
+}
+
+fn check_routing_rule(
+    cand: &RouteCandidate,
+    routing_policy: &ProviderRoutingPolicy,
+) -> Result<(), String> {
+    let rule = routing_policy.effective_rule(&cand.model);
+    if !rule.only.is_empty()
+        && !provider_matches_list(&rule.only, &cand.requested_provider, &cand.runtime_provider)
+    {
+        return Err(format!(
+            "route '{}' excluded by routing_policy.only",
+            cand.requested_provider
+        ));
+    }
+    if provider_matches_list(
+        &rule.ignore,
+        &cand.requested_provider,
+        &cand.runtime_provider,
+    ) {
+        return Err(format!(
+            "route '{}' excluded by routing_policy.ignore",
+            cand.requested_provider
+        ));
+    }
+    if rule.free_only && cand.capabilities.is_free != Some(true) {
+        return Err(format!(
+            "route '{}:{}' excluded by free_only",
+            cand.requested_provider, cand.model
+        ));
+    }
+    Ok(())
+}
+
+fn authorize_candidate(
+    cand: &RouteCandidate,
+    zdr_policy: ZdrPolicy,
+    cloud_policy: CloudEscalationPolicy,
+    required: RequiredCapabilities,
+    routing_policy: &ProviderRoutingPolicy,
+) -> Result<AuthorizedRoute, String> {
+    let (zdr_adapter, locked_extra_body) =
+        authorize_security_gates(cand, cand.extra_body.as_ref(), zdr_policy, cloud_policy)
+            .map_err(|err| err.to_string())?;
+    if !required.matches(&cand.capabilities) {
+        return Err(format!(
+            "route '{}:{}' lacks required capabilities",
+            cand.requested_provider, cand.model
+        ));
+    }
+    check_routing_rule(cand, routing_policy)?;
+    Ok(AuthorizedRoute {
+        candidate: cand.clone(),
+        zdr_adapter,
+        locked_extra_body,
+    })
 }
 
 /// Authorise `candidates` against `zdr_policy` and `cloud_policy` FIRST, then
@@ -196,124 +298,66 @@ pub fn authorize_and_filter_candidates(
 ) -> Result<Vec<AuthorizedRoute>, RoutingPolicyError> {
     let mut authorized = Vec::new();
     let mut reasons = Vec::new();
-
     for cand in candidates {
-        // Gate 1: ZDR fail-closed check (never bypassed by capability match).
-        let zdr_adapter = match validate_zdr_provider(
-            zdr_policy,
-            &cand.requested_provider,
-            &cand.runtime_provider,
-            cand.base_url.as_deref(),
-        ) {
-            Ok(adapter) => adapter,
-            Err(err) => {
-                reasons.push(err);
-                continue;
-            }
-        };
-
-        // Gate 2: Cloud escalation fail-closed check.
-        if let Err(err) = validate_cloud_escalation(
-            cloud_policy,
-            &cand.requested_provider,
-            &cand.runtime_provider,
-            cand.base_url.as_deref(),
-        ) {
-            reasons.push(err);
-            continue;
+        match authorize_candidate(cand, zdr_policy, cloud_policy, required, routing_policy) {
+            Ok(route) => authorized.push(route),
+            Err(reason) => reasons.push(reason),
         }
-
-        // Gate 3: Lock ZDR extra_body parameters if ZDR is active.
-        let locked_extra_body = match zdr_adapter {
-            Some(adapter) => match enforce_zdr_extra_body(adapter, cand.extra_body.as_ref()) {
-                Ok(locked) => Some(locked),
-                Err(err) => {
-                    reasons.push(err.to_string());
-                    continue;
-                }
-            },
-            None => cand.extra_body.clone(),
-        };
-
-        // Narrowing 1: Capability match.
-        if !required.matches(&cand.capabilities) {
-            reasons.push(format!(
-                "route '{}:{}' lacks required capabilities",
-                cand.requested_provider, cand.model
-            ));
-            continue;
-        }
-
-        // Narrowing 2: Profile / per-model routing rule.
-        let rule = routing_policy.effective_rule(&cand.model);
-        if !rule.only.is_empty()
-            && !provider_matches_list(&rule.only, &cand.requested_provider, &cand.runtime_provider)
-        {
-            reasons.push(format!(
-                "route '{}' excluded by routing_policy.only",
-                cand.requested_provider
-            ));
-            continue;
-        }
-        if provider_matches_list(
-            &rule.ignore,
-            &cand.requested_provider,
-            &cand.runtime_provider,
-        ) {
-            reasons.push(format!(
-                "route '{}' excluded by routing_policy.ignore",
-                cand.requested_provider
-            ));
-            continue;
-        }
-        if rule.free_only && cand.capabilities.is_free != Some(true) {
-            reasons.push(format!(
-                "route '{}:{}' excluded by free_only",
-                cand.requested_provider, cand.model
-            ));
-            continue;
-        }
-
-        authorized.push(AuthorizedRoute {
-            candidate: cand.clone(),
-            zdr_adapter,
-            locked_extra_body,
-        });
     }
-
     if authorized.is_empty() {
         return Err(RoutingPolicyError::NoEligibleRoute { reasons });
     }
+    authorized.sort_by_key(|route| preferred_provider_rank(route, routing_policy));
+    Ok(authorized)
+}
 
-    // Apply preferred provider ordering stably within the authorised subset.
-    if let Some(first_model) = authorized.first().map(|r| r.candidate.model.clone()) {
-        let order = &routing_policy.effective_rule(&first_model).order;
-        if !order.is_empty() {
-            authorized.sort_by_key(|r| {
-                order
-                    .iter()
-                    .position(|p| {
-                        p.eq_ignore_ascii_case(&r.candidate.requested_provider)
-                            || p.eq_ignore_ascii_case(&r.candidate.runtime_provider)
-                    })
-                    .unwrap_or(usize::MAX)
-            });
+/// Security gates and bounded reasoning-recovery configuration for
+/// [`dispatch_with_authorized_retry`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DispatchRetryPolicy<'a> {
+    pub zdr_policy: ZdrPolicy,
+    pub cloud_policy: CloudEscalationPolicy,
+    pub initial_effort: Option<&'a str>,
+    pub wire_permitted_efforts: &'a [&'a str],
+    pub reasoning_optional: bool,
+}
+
+enum NextDispatch {
+    RetryWithEffort(String),
+    RetryWithoutReasoning,
+    Stop,
+}
+
+fn next_retry_dispatch(
+    budget: &mut ReasoningRejectionBudget,
+    current_effort: Option<&str>,
+    error_msg: &str,
+    policy: DispatchRetryPolicy<'_>,
+) -> NextDispatch {
+    let Some(req_effort) = current_effort else {
+        return NextDispatch::Stop;
+    };
+    match budget.on_effort_rejected(
+        req_effort,
+        error_msg,
+        policy.wire_permitted_efforts,
+        policy.reasoning_optional,
+    ) {
+        ReasoningRecoveryAction::RetryEffort(next) => {
+            NextDispatch::RetryWithEffort(next.to_owned())
+        }
+        ReasoningRecoveryAction::OmitReasoning => NextDispatch::RetryWithoutReasoning,
+        ReasoningRecoveryAction::OmitDisable | ReasoningRecoveryAction::GiveUp => {
+            NextDispatch::Stop
         }
     }
-
-    Ok(authorized)
 }
 
 /// Dispatch a request against `route`, re-validating ZDR and cloud-escalation
 /// gates before EVERY send (initial and any bounded reasoning-effort retry).
-#[allow(clippy::too_many_arguments)]
 pub async fn dispatch_with_authorized_retry<T, F, Fut>(
     route: &AuthorizedRoute,
-    zdr_policy: ZdrPolicy,
-    cloud_policy: CloudEscalationPolicy,
-    initial_effort: Option<&str>,
-    wire_permitted_efforts: &[&str],
-    reasoning_optional: bool,
+    policy: DispatchRetryPolicy<'_>,
     mut send_fn: F,
 ) -> Result<T, AgentError>
 where
@@ -321,53 +365,27 @@ where
     Fut: Future<Output = Result<T, AgentError>>,
 {
     let mut budget = ReasoningRejectionBudget::new();
-    let mut current_effort: Option<String> = initial_effort.map(str::to_owned);
+    let mut current_effort: Option<String> = policy.initial_effort.map(str::to_owned);
 
     loop {
-        // Recheck both security gates before every single dispatch/retry.
-        let adapter = validate_zdr_provider(
-            zdr_policy,
-            &route.candidate.requested_provider,
-            &route.candidate.runtime_provider,
-            route.candidate.base_url.as_deref(),
-        )
-        .map_err(AgentError::Config)?;
-        validate_cloud_escalation(
-            cloud_policy,
-            &route.candidate.requested_provider,
-            &route.candidate.runtime_provider,
-            route.candidate.base_url.as_deref(),
-        )
-        .map_err(AgentError::Config)?;
-        let locked_body = match adapter {
-            Some(ad) => Some(enforce_zdr_extra_body(
-                ad,
-                route.locked_extra_body.as_ref(),
-            )?),
-            None => route.locked_extra_body.clone(),
-        };
-
+        let (_, locked_body) = authorize_security_gates(
+            &route.candidate,
+            route.locked_extra_body.as_ref(),
+            policy.zdr_policy,
+            policy.cloud_policy,
+        )?;
         match send_fn(current_effort.as_deref(), locked_body).await {
             Ok(resp) => return Ok(resp),
             Err(err) => {
-                let Some(req_effort) = current_effort.as_deref() else {
-                    return Err(err);
-                };
-                match budget.on_effort_rejected(
-                    req_effort,
+                match next_retry_dispatch(
+                    &mut budget,
+                    current_effort.as_deref(),
                     &err.to_string(),
-                    wire_permitted_efforts,
-                    reasoning_optional,
+                    policy,
                 ) {
-                    ReasoningRecoveryAction::RetryEffort(next) => {
-                        current_effort = Some(next.to_string());
-                    }
-                    ReasoningRecoveryAction::OmitReasoning => {
-                        current_effort = None;
-                    }
-                    ReasoningRecoveryAction::OmitDisable | ReasoningRecoveryAction::GiveUp => {
-                        return Err(err);
-                    }
+                    NextDispatch::RetryWithEffort(next) => current_effort = Some(next),
+                    NextDispatch::RetryWithoutReasoning => current_effort = None,
+                    NextDispatch::Stop => return Err(err),
                 }
             }
         }
