@@ -12,7 +12,10 @@ use tokio::io::AsyncWriteExt;
 use tracing::debug;
 
 use hermes_core::errors::GatewayError;
-use hermes_tools::tools::url_safety::is_safe_url;
+use hermes_tools::tools::url_safety::{
+    build_safe_fetch_client, checked_get, validate_checked_url, CheckedFetchError,
+    CheckedFetchPolicy, CheckedGetOptions, DEFAULT_CONNECT_TIMEOUT,
+};
 
 pub const SUPPORTED_DOCUMENT_TYPES: &[(&str, &str)] = &[
     (".pdf", "application/pdf"),
@@ -64,6 +67,9 @@ impl CachedMedia {
 /// unusually large platform uploads while keeping ordinary images, voice notes,
 /// and short clips well inside the default.
 pub const DEFAULT_INBOUND_MEDIA_MAX_BYTES: u64 = 128 * 1024 * 1024;
+
+/// Default total timeout for downloading remote media in the gateway.
+pub const DEFAULT_MEDIA_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Configuration for the media cache.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -382,35 +388,29 @@ pub fn validate_media_delivery_path(path: &str) -> Option<PathBuf> {
 // MediaCache
 // ---------------------------------------------------------------------------
 
-/// Refuses a media download URL that fails the shared `url_safety` check.
-pub(crate) fn check_media_url(url: &str) -> Result<(), String> {
-    if is_safe_url(url) {
-        Ok(())
-    } else {
-        Err(format!(
-            "Blocked: '{url}' is invalid, could not be resolved, or targets a private or internal address"
-        ))
+pub(crate) fn checked_fetch_to_gateway_error(err: CheckedFetchError) -> GatewayError {
+    GatewayError::ConnectionFailed(err.to_string())
+}
+
+fn map_body_stream_error(err: CheckedFetchError) -> GatewayError {
+    match err {
+        CheckedFetchError::Transport(reason) => {
+            GatewayError::ConnectionFailed(format!("Failed to read response body: {reason}"))
+        }
+        other => GatewayError::ConnectionFailed(other.to_string()),
     }
 }
 
-/// Follows a redirect only to a URL that passes the same check as the first
-/// URL, so a public host cannot bounce a download onto an internal one, and
-/// within reqwest's default limit.
-///
-/// shortcut: the check resolves the host on the runtime thread, as the check
-/// of the first URL does, and the client resolves it again when it connects,
-/// so a DNS answer that changes in between (rebinding) is not caught.
-pub(crate) fn checked_redirects() -> reqwest::redirect::Policy {
-    reqwest::redirect::Policy::custom(|attempt| {
-        if is_safe_url(attempt.url().as_str()) {
-            reqwest::redirect::Policy::default().redirect(attempt)
-        } else {
-            let target = attempt.url().to_string();
-            attempt.error(format!(
-                "Blocked: redirect to '{target}' is invalid, could not be resolved, or targets a private or internal address"
-            ))
-        }
-    })
+struct PendingCacheSlot {
+    dest_path: PathBuf,
+    tmp_path: PathBuf,
+    safe_name: String,
+    current_size: u64,
+}
+
+enum CacheSlot {
+    Hit(PathBuf),
+    Miss(PendingCacheSlot),
 }
 
 /// Manages local caching of media files downloaded from URLs.
@@ -457,10 +457,11 @@ impl MediaCache {
             ))
         })?;
 
-        let client = reqwest::Client::builder()
-            .redirect(checked_redirects())
-            .build()
-            .map_err(cache_err("Failed to build HTTP client"))?;
+        let client = build_safe_fetch_client(
+            CheckedFetchPolicy::HonorPrivateUrlsConfig,
+            DEFAULT_CONNECT_TIMEOUT,
+        )
+        .map_err(checked_fetch_to_gateway_error)?;
 
         Ok(Self {
             cache_dir,
@@ -617,25 +618,31 @@ impl MediaCache {
         Ok(())
     }
 
-    /// Generic file caching implementation.
-    async fn cache_file(
-        &self,
-        url: &str,
-        subdir: &str,
-        file_name: &str,
-    ) -> Result<PathBuf, GatewayError> {
-        check_media_url(url).map_err(GatewayError::ConnectionFailed)?;
-        self.cache_file_from_request(url, subdir, file_name, self.client.get(url))
+    async fn is_fresh_cache_hit(&self, dest_path: &Path) -> bool {
+        if !dest_path.exists() {
+            return false;
+        }
+        if self.ttl_seconds == 0 {
+            return true;
+        }
+        fs::metadata(dest_path)
             .await
+            .and_then(|m| m.modified())
+            .ok()
+            .is_some_and(|modified| {
+                SystemTime::now()
+                    .duration_since(modified)
+                    .unwrap_or_default()
+                    .as_secs()
+                    < self.ttl_seconds
+            })
     }
 
-    async fn cache_file_from_request(
+    async fn prepare_cache_slot(
         &self,
-        url: &str,
         subdir: &str,
         file_name: &str,
-        request: reqwest::RequestBuilder,
-    ) -> Result<PathBuf, GatewayError> {
+    ) -> Result<CacheSlot, GatewayError> {
         let dest_dir = self.cache_dir.join(subdir);
         fs::create_dir_all(&dest_dir).await.map_err(|e| {
             GatewayError::ConnectionFailed(format!(
@@ -648,48 +655,9 @@ impl MediaCache {
         let dest_path = dest_dir.join(&safe_name);
         ensure_within(&dest_path, &dest_dir, &safe_name)?;
 
-        // If the file already exists and is not expired, return it
-        if dest_path.exists() {
-            if self.ttl_seconds > 0 {
-                if let Ok(modified) = fs::metadata(&dest_path).await.and_then(|m| m.modified()) {
-                    let age = SystemTime::now()
-                        .duration_since(modified)
-                        .unwrap_or_default()
-                        .as_secs();
-                    if age < self.ttl_seconds {
-                        debug!("Cache hit for {}", file_name);
-                        return Ok(dest_path);
-                    }
-                }
-            } else {
-                // No TTL: file is always valid
-                debug!("Cache hit for {}", file_name);
-                return Ok(dest_path);
-            }
-        }
-
-        // Download the file
-        debug!("Downloading {} -> {:?}", url, dest_path);
-        let response = request.send().await.map_err(|e| {
-            // A refused redirect's reason is the error's source.
-            let cause = std::error::Error::source(&e)
-                .map(|cause| format!(": {cause}"))
-                .unwrap_or_default();
-            GatewayError::ConnectionFailed(format!("Failed to download {}: {}{}", url, e, cause))
-        })?;
-
-        if !response.status().is_success() {
-            return Err(GatewayError::ConnectionFailed(format!(
-                "HTTP {} when downloading {}",
-                response.status(),
-                url
-            )));
-        }
-
-        if self.max_file_size > 0 {
-            if let Some(content_length) = response.content_length() {
-                self.validate_max_file_size(content_length, "Content-Length")?;
-            }
+        if self.is_fresh_cache_hit(&dest_path).await {
+            debug!("Cache hit for {}", safe_name);
+            return Ok(CacheSlot::Hit(dest_path));
         }
 
         let current_size = if self.max_size > 0 {
@@ -703,53 +671,152 @@ impl MediaCache {
             uuid::Uuid::new_v4().simple()
         ));
         ensure_within(&tmp_path, &dest_dir, &safe_name)?;
+        Ok(CacheSlot::Miss(PendingCacheSlot {
+            dest_path,
+            tmp_path,
+            safe_name,
+            current_size,
+        }))
+    }
 
-        let download_result: Result<u64, GatewayError> = async {
-            let mut file = fs::File::create(&tmp_path)
-                .await
-                .map_err(cache_err("Failed to create file"))?;
-            let mut response = response;
-            let mut total = 0u64;
-            while let Some(chunk) = response
-                .chunk()
-                .await
-                .map_err(cache_err("Failed to read response body"))?
-            {
-                total = total.saturating_add(chunk.len() as u64);
-                self.validate_max_file_size(total, "downloaded body")?;
-                if self.max_size > 0 && current_size.saturating_add(total) > self.max_size {
-                    return Err(GatewayError::ConnectionFailed(format!(
-                        "Cache size limit exceeded while caching {} (current={}, incoming={}, max={})",
-                        safe_name, current_size, total, self.max_size
-                    )));
-                }
-                file.write_all(&chunk)
-                    .await
-                    .map_err(cache_err("Failed to write file"))?;
-            }
-            file.flush()
-                .await
-                .map_err(cache_err("Failed to flush file"))?;
-            Ok(total)
-        }
-        .await;
-
-        if let Err(err) = download_result {
-            let _ = fs::remove_file(&tmp_path).await;
-            return Err(err);
-        }
-
-        if fs::try_exists(&dest_path).await.unwrap_or(false) {
-            fs::remove_file(&dest_path)
+    async fn commit_part_file(tmp_path: &Path, dest_path: &Path) -> Result<(), GatewayError> {
+        if fs::try_exists(dest_path).await.unwrap_or(false) {
+            fs::remove_file(dest_path)
                 .await
                 .map_err(cache_err("Failed to replace existing cached file"))?;
         }
-        fs::rename(&tmp_path, &dest_path)
+        fs::rename(tmp_path, dest_path)
             .await
             .map_err(cache_err("Failed to move cached file"))?;
+        debug!("Cached media into {:?}", dest_path);
+        Ok(())
+    }
 
-        debug!("Cached {} -> {:?}", url, dest_path);
-        Ok(dest_path)
+    fn check_cache_total_limit(
+        &self,
+        slot: &PendingCacheSlot,
+        incoming: u64,
+    ) -> Result<(), String> {
+        if self.max_size > 0 && slot.current_size.saturating_add(incoming) > self.max_size {
+            return Err(format!(
+                "Cache size limit exceeded while caching {} (current={}, incoming={}, max={})",
+                slot.safe_name, slot.current_size, incoming, self.max_size
+            ));
+        }
+        Ok(())
+    }
+
+    async fn stream_checked_response_to_part(
+        &self,
+        mut response: hermes_tools::tools::url_safety::CheckedResponse,
+        slot: &PendingCacheSlot,
+    ) -> Result<(), GatewayError> {
+        let mut file = fs::File::create(&slot.tmp_path)
+            .await
+            .map_err(cache_err("Failed to create file"))?;
+        let mut written = 0u64;
+        while let Some(chunk) = response.next_chunk().await.map_err(map_body_stream_error)? {
+            written = written.saturating_add(chunk.len() as u64);
+            self.check_cache_total_limit(slot, written)
+                .map_err(GatewayError::ConnectionFailed)?;
+            file.write_all(&chunk)
+                .await
+                .map_err(cache_err("Failed to write file"))?;
+        }
+        file.flush()
+            .await
+            .map_err(cache_err("Failed to flush file"))
+    }
+
+    /// Generic file caching implementation.
+    async fn cache_file(
+        &self,
+        url: &str,
+        subdir: &str,
+        file_name: &str,
+    ) -> Result<PathBuf, GatewayError> {
+        let options =
+            CheckedGetOptions::gateway_media(DEFAULT_MEDIA_DOWNLOAD_TIMEOUT, self.max_file_size);
+        validate_checked_url(url, options).map_err(checked_fetch_to_gateway_error)?;
+        let slot = match self.prepare_cache_slot(subdir, file_name).await? {
+            CacheSlot::Hit(path) => return Ok(path),
+            CacheSlot::Miss(slot) => slot,
+        };
+
+        debug!("Downloading media into {:?}", slot.dest_path);
+        let response = checked_get(&self.client, url, options)
+            .await
+            .map_err(checked_fetch_to_gateway_error)?;
+
+        if let Err(err) = self.stream_checked_response_to_part(response, &slot).await {
+            let _ = fs::remove_file(&slot.tmp_path).await;
+            return Err(err);
+        }
+
+        Self::commit_part_file(&slot.tmp_path, &slot.dest_path).await?;
+        Ok(slot.dest_path)
+    }
+
+    #[cfg(test)]
+    async fn cache_file_from_request(
+        &self,
+        _url: &str,
+        subdir: &str,
+        file_name: &str,
+        request: reqwest::RequestBuilder,
+    ) -> Result<PathBuf, GatewayError> {
+        let slot = match self.prepare_cache_slot(subdir, file_name).await? {
+            CacheSlot::Hit(path) => return Ok(path),
+            CacheSlot::Miss(slot) => slot,
+        };
+        let response = request
+            .send()
+            .await
+            .map_err(|_| GatewayError::ConnectionFailed("Failed to download resource".into()))?;
+        if !response.status().is_success() {
+            return Err(GatewayError::ConnectionFailed(format!(
+                "HTTP {}",
+                response.status()
+            )));
+        }
+        if self.max_file_size > 0 {
+            if let Some(content_length) = response.content_length() {
+                self.validate_max_file_size(content_length, "Content-Length")?;
+            }
+        }
+        let download_result = self.write_test_response_to_part(response, &slot).await;
+        if let Err(err) = download_result {
+            let _ = fs::remove_file(&slot.tmp_path).await;
+            return Err(err);
+        }
+        Self::commit_part_file(&slot.tmp_path, &slot.dest_path).await?;
+        Ok(slot.dest_path)
+    }
+
+    #[cfg(test)]
+    async fn write_test_response_to_part(
+        &self,
+        mut response: reqwest::Response,
+        slot: &PendingCacheSlot,
+    ) -> Result<(), GatewayError> {
+        let mut file = fs::File::create(&slot.tmp_path)
+            .await
+            .map_err(cache_err("Failed to create file"))?;
+        let mut total = 0u64;
+        while let Some(chunk) = response.chunk().await.map_err(|_| {
+            GatewayError::ConnectionFailed("Failed to read response body: body read failed".into())
+        })? {
+            total = total.saturating_add(chunk.len() as u64);
+            self.validate_max_file_size(total, "downloaded body")?;
+            self.check_cache_total_limit(slot, total)
+                .map_err(GatewayError::ConnectionFailed)?;
+            file.write_all(&chunk)
+                .await
+                .map_err(cache_err("Failed to write file"))?;
+        }
+        file.flush()
+            .await
+            .map_err(cache_err("Failed to flush file"))
     }
 
     /// Remove expired cached files based on TTL.

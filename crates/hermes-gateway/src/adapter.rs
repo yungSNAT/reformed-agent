@@ -11,6 +11,9 @@ use reqwest::{Client, ClientBuilder};
 use serde::{Deserialize, Serialize};
 
 use hermes_core::errors::GatewayError;
+use hermes_tools::tools::url_safety::{
+    build_safe_fetch_client_from_builder, CheckedFetchPolicy, DEFAULT_CONNECT_TIMEOUT,
+};
 
 // ---------------------------------------------------------------------------
 // Re-export the PlatformAdapter trait
@@ -176,38 +179,58 @@ impl BasePlatformAdapter {
         build(self.proxied_client_builder()?)
     }
 
-    /// The client for downloading media URLs from the agent: the adapter's
-    /// proxy settings, and a redirect followed only to a URL that passes the
-    /// shared `url_safety` check. The platform API client follows any
-    /// redirect, so it must not fetch these URLs.
+    /// The client for downloading media URLs from the agent: uses `.no_proxy()`,
+    /// manual redirects (`Policy::none()`), `.referer(false)`, bounded connect
+    /// timeout, and connect-time DNS pinning via `SafePublicDnsResolver`.
     pub fn media_client(&self) -> Result<&Client, GatewayError> {
         if let Some(client) = self.media_client.get() {
             return Ok(client);
         }
-        let client = build(
-            self.proxied_client_builder()?
-                .redirect(crate::media::checked_redirects()),
-        )?;
+        let _ = self.validated_proxies()?;
+        let client = build_safe_fetch_client_from_builder(
+            platform_http_client_builder(),
+            CheckedFetchPolicy::HonorPrivateUrlsConfig,
+            DEFAULT_CONNECT_TIMEOUT,
+        )
+        .map_err(crate::media::checked_fetch_to_gateway_error)?;
         Ok(self.media_client.get_or_init(|| client))
+    }
+
+    fn validated_proxies(
+        &self,
+    ) -> Result<(Option<reqwest::Proxy>, Option<reqwest::Proxy>), GatewayError> {
+        let http = self
+            .proxy
+            .http_proxy
+            .as_deref()
+            .map(|url| {
+                reqwest::Proxy::all(url).map_err(|_| {
+                    GatewayError::ConnectionFailed("Invalid HTTP proxy configuration".into())
+                })
+            })
+            .transpose()?;
+        let socks = self
+            .proxy
+            .socks_proxy
+            .as_deref()
+            .map(|url| {
+                reqwest::Proxy::all(url).map_err(|_| {
+                    GatewayError::ConnectionFailed("Invalid SOCKS proxy configuration".into())
+                })
+            })
+            .transpose()?;
+        Ok((http, socks))
     }
 
     pub(crate) fn proxied_client_builder(&self) -> Result<ClientBuilder, GatewayError> {
         let mut builder = platform_http_client_builder();
-
-        if let Some(ref http_proxy) = self.proxy.http_proxy {
-            let proxy = reqwest::Proxy::all(http_proxy).map_err(|e| {
-                GatewayError::ConnectionFailed(format!("Invalid HTTP proxy: {}", e))
-            })?;
+        let (http, socks) = self.validated_proxies()?;
+        if let Some(proxy) = http {
             builder = builder.proxy(proxy);
         }
-
-        if let Some(ref socks_proxy) = self.proxy.socks_proxy {
-            let proxy = reqwest::Proxy::all(socks_proxy).map_err(|e| {
-                GatewayError::ConnectionFailed(format!("Invalid SOCKS proxy: {}", e))
-            })?;
+        if let Some(proxy) = socks {
             builder = builder.proxy(proxy);
         }
-
         Ok(builder)
     }
 

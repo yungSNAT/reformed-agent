@@ -2,6 +2,7 @@
 //!
 //! Common text manipulation utilities used across platform adapters.
 
+use hermes_tools::tools::url_safety::{checked_get_bytes, CheckedFetchError, CheckedGetOptions};
 use regex::Regex;
 
 use crate::adapter::BasePlatformAdapter;
@@ -164,63 +165,44 @@ pub async fn download_media_url(
     download_media_url_with_limit(adapter, url, crate::media::DEFAULT_INBOUND_MEDIA_MAX_BYTES).await
 }
 
+fn map_media_download_error(err: CheckedFetchError) -> String {
+    match err {
+        CheckedFetchError::HttpStatus(status) => format!("status {status}"),
+        CheckedFetchError::ContentLengthExceeded {
+            declared,
+            max_bytes,
+        } => format!("Content-Length {declared} exceeds media cap {max_bytes}"),
+        CheckedFetchError::BodyLimitExceeded {
+            received,
+            max_bytes,
+        } => format!("downloaded body {received} exceeds media cap {max_bytes}"),
+        other => other.to_string(),
+    }
+}
+
+async fn download_media_with_client(
+    client: &reqwest::Client,
+    url: &str,
+    max_bytes: u64,
+) -> Result<(Vec<u8>, Option<String>), String> {
+    let options =
+        CheckedGetOptions::gateway_media(crate::media::DEFAULT_MEDIA_DOWNLOAD_TIMEOUT, max_bytes);
+    let (bytes, content_type) = checked_get_bytes(client, url, options)
+        .await
+        .map_err(map_media_download_error)?;
+    if bytes.is_empty() {
+        return Err("empty body".to_string());
+    }
+    Ok((bytes, content_type))
+}
+
 pub async fn download_media_url_with_limit(
     adapter: &BasePlatformAdapter,
     url: &str,
     max_bytes: u64,
 ) -> Result<(Vec<u8>, Option<String>), String> {
-    crate::media::check_media_url(url)?;
     let client = adapter.media_client().map_err(|e| e.to_string())?;
-    let resp = client.get(url).send().await.map_err(|e| {
-        // A refused redirect's reason is the error's source.
-        let cause = std::error::Error::source(&e)
-            .map(|cause| format!(": {cause}"))
-            .unwrap_or_default();
-        format!("request failed: {e}{cause}")
-    })?;
-    if !resp.status().is_success() {
-        return Err(format!("status {}", resp.status()));
-    }
-
-    if max_bytes > 0 {
-        if let Some(content_length) = resp.content_length() {
-            if content_length > max_bytes {
-                return Err(format!(
-                    "Content-Length {content_length} exceeds media cap {max_bytes}"
-                ));
-            }
-        }
-    }
-
-    let content_type = resp
-        .headers()
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|h| h.to_str().ok())
-        .map(|s| s.to_string());
-
-    let mut resp = resp;
-    let mut bytes = Vec::new();
-    while let Some(chunk) = resp
-        .chunk()
-        .await
-        .map_err(|e| format!("read body failed: {e}"))?
-    {
-        let next_len = bytes
-            .len()
-            .checked_add(chunk.len())
-            .ok_or_else(|| "media body size overflow".to_string())?;
-        if max_bytes > 0 && next_len as u64 > max_bytes {
-            return Err(format!(
-                "downloaded body {next_len} exceeds media cap {max_bytes}"
-            ));
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-
-    if bytes.is_empty() {
-        return Err("empty body".to_string());
-    }
-    Ok((bytes, content_type))
+    download_media_with_client(client, url, max_bytes).await
 }
 
 /// Extract inline images from markdown and HTML.
@@ -611,32 +593,57 @@ mod tests {
         assert_eq!(cleaned, "A ![doc](https://example.com/not-image) B");
     }
 
-    #[tokio::test]
-    async fn test_download_media_url_with_limit_status_cap_and_empty_body() {
+    struct StaticAddrResolver(std::net::SocketAddr);
+    impl reqwest::dns::Resolve for StaticAddrResolver {
+        fn resolve(&self, _name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+            let addr = self.0;
+            Box::pin(async move {
+                let addrs: reqwest::dns::Addrs = Box::new(std::iter::once(addr));
+                Ok(addrs)
+            })
+        }
+    }
+
+    fn test_media_client_for(addr: std::net::SocketAddr) -> reqwest::Client {
+        hermes_tools::tools::url_safety::build_safe_fetch_client_with_resolver(
+            std::sync::Arc::new(StaticAddrResolver(addr)),
+            hermes_tools::tools::url_safety::DEFAULT_CONNECT_TIMEOUT,
+        )
+        .unwrap()
+    }
+
+    async fn spawn_raw_http_once(
+        raw: &'static str,
+    ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
         use std::time::Duration;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        use tokio::net::TcpListener;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let (mut sock, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+                .await
+                .expect("accept timed out")
+                .unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = tokio::time::timeout(Duration::from_secs(5), sock.read(&mut buf)).await;
+            let _ = sock.write_all(raw.as_bytes()).await;
+            let _ = sock.shutdown().await;
+        });
+        (addr, handle)
+    }
 
-        struct AbortOnDrop(tokio::task::JoinHandle<()>);
-        impl AbortOnDrop {
-            async fn finish(mut self) {
-                tokio::time::timeout(Duration::from_secs(5), &mut self.0)
-                    .await
-                    .expect("mock server timed out")
-                    .expect("mock server task panicked");
-            }
-        }
-        impl Drop for AbortOnDrop {
-            fn drop(&mut self) {
-                self.0.abort();
-            }
-        }
-
+    #[tokio::test]
+    async fn test_download_media_url_with_limit_status_cap_and_empty_body() {
         let cases: &[(&str, u64, &str)] = &[
             (
                 "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
                 16,
                 "status 404",
+            ),
+            (
+                "HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\n123456789",
+                4,
+                "Content-Length 9 exceeds media cap 4",
             ),
             (
                 "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n5\r\nhello\r\n0\r\n\r\n",
@@ -651,60 +658,43 @@ mod tests {
         ];
 
         for &(raw_response, max_bytes, expected) in cases {
-            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let addr = listener.local_addr().unwrap();
-            let server = AbortOnDrop(tokio::spawn(async move {
-                let (mut sock, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
-                    .await
-                    .expect("accept timed out")
-                    .unwrap();
-                let mut buf = [0u8; 1024];
-                let _ = tokio::time::timeout(Duration::from_secs(5), sock.read(&mut buf)).await;
-                let _ = sock.write_all(raw_response.as_bytes()).await;
-                let _ = sock.shutdown().await;
-            }));
-            let adapter =
-                BasePlatformAdapter::new("token").with_proxy(crate::adapter::AdapterProxyConfig {
-                    http_proxy: Some(format!("http://{addr}")),
-                    socks_proxy: None,
-                });
-            let err =
-                download_media_url_with_limit(&adapter, "http://93.184.216.34/pic.png", max_bytes)
-                    .await
-                    .unwrap_err();
+            let (addr, server) = spawn_raw_http_once(raw_response).await;
+            let client = test_media_client_for(addr);
+            let url = format!(
+                "http://media.example.test:{}/pic.png?secret=tok",
+                addr.port()
+            );
+            let err = download_media_with_client(&client, &url, max_bytes)
+                .await
+                .unwrap_err();
             assert!(err.contains(expected), "expected {expected:?} in {err:?}");
-            server.finish().await;
+            assert!(!err.contains("secret=tok"), "secret leaked: {err:?}");
+            server.await.unwrap();
         }
     }
 
     #[tokio::test]
-    async fn download_media_url_with_limit_allows_missing_content_length() {
-        use std::time::Duration;
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        use tokio::net::TcpListener;
-
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            let (mut sock, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
-                .await
-                .expect("accept timed out")
-                .unwrap();
-            let mut buf = [0u8; 1024];
-            let _ = tokio::time::timeout(Duration::from_secs(5), sock.read(&mut buf)).await;
-            let raw = "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nConnection: close\r\n\r\nPNG!";
-            let _ = sock.write_all(raw.as_bytes()).await;
-            let _ = sock.shutdown().await;
-        });
-        let adapter =
+    async fn download_media_url_with_limit_rejects_invalid_proxy_config() {
+        let bad_proxy =
             BasePlatformAdapter::new("token").with_proxy(crate::adapter::AdapterProxyConfig {
-                http_proxy: Some(format!("http://{addr}")),
+                http_proxy: Some("http://[::1".into()),
                 socks_proxy: None,
             });
-        let (bytes, ct) =
-            download_media_url_with_limit(&adapter, "http://93.184.216.34/pic.png", 1024)
-                .await
-                .unwrap();
+        let err = download_media_url_with_limit(&bad_proxy, "http://93.184.216.34/pic.png", 16)
+            .await
+            .unwrap_err();
+        assert!(err.contains("Invalid HTTP proxy"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn download_media_url_with_limit_allows_missing_content_length() {
+        let raw = "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nConnection: close\r\n\r\nPNG!";
+        let (addr, server) = spawn_raw_http_once(raw).await;
+        let client = test_media_client_for(addr);
+        let url = format!("http://media.example.test:{}/pic.png", addr.port());
+        let (bytes, ct) = download_media_with_client(&client, &url, 1024)
+            .await
+            .unwrap();
         assert_eq!(bytes, b"PNG!");
         assert_eq!(ct.as_deref(), Some("image/png"));
         server.await.unwrap();

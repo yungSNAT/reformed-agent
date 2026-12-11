@@ -40,6 +40,7 @@ async fn redirects_to_metadata_addresses_are_refused_before_connecting() {
     let targets = [
         "http://169.254.169.254/latest/meta-data/",
         "http://metadata.google.internal/computeMetadata/v1/",
+        "http://metadata.google.internal./computeMetadata/v1/",
         // NAT64 and 6to4 forms of 169.254.169.254.
         "http://[64:ff9b::a9fe:a9fe]/latest/meta-data/",
         "http://[2002:a9fe:a9fe::1]/latest/meta-data/",
@@ -64,7 +65,8 @@ async fn redirects_to_metadata_addresses_are_refused_before_connecting() {
             Ok(Ok(path)) => panic!("{url} was cached at {}", path.display()),
             Err(_) => panic!("{url} was followed to an unreachable host"),
         };
-        assert!(err.contains("Blocked: redirect to"), "{url}: {err}");
+        assert!(err.contains("Blocked: redirect"), "{url}: {err}");
+        assert!(!err.contains("169.254.169.254") && !err.contains("metadata.google.internal"));
     }
     assert!(!dir.path().join("images/meta.png").exists());
 }
@@ -92,13 +94,13 @@ async fn redirects_to_allowed_addresses_are_followed() {
 }
 
 #[tokio::test]
-async fn redirect_limit_matches_reqwests_default_of_10() {
+async fn redirect_limit_caps_at_five_hops() {
     let server = MockServer::start().await;
-    for i in 0..11 {
+    for i in 0..6 {
         redirect_to(&server, &format!("/r{i}"), &format!("/r{}", i + 1)).await;
     }
     Mock::given(method("GET"))
-        .and(path("/r11"))
+        .and(path("/r6"))
         .respond_with(
             ResponseTemplate::new(200)
                 .insert_header("content-type", "image/png")
@@ -109,19 +111,19 @@ async fn redirect_limit_matches_reqwests_default_of_10() {
 
     let dir = tempfile::tempdir().unwrap();
     let cache = cache(&dir, 0);
-    // /r1 reaches /r11 in 10 redirects; /r0 needs 11.
+    // /r1 reaches /r6 in 5 redirects; /r0 needs 6.
     let cached = cache
-        .cache_image(&format!("{}/r1", server.uri()), "ten.png")
+        .cache_image(&format!("{}/r1", server.uri()), "five.png")
         .await
         .unwrap();
     assert_eq!(std::fs::read(cached).unwrap(), PNG);
 
     let err = cache
-        .cache_image(&format!("{}/r0", server.uri()), "eleven.png")
+        .cache_image(&format!("{}/r0", server.uri()), "six.png")
         .await
         .unwrap_err();
     assert!(err.to_string().contains("too many redirects"), "{err}");
-    assert!(!dir.path().join("images/eleven.png").exists());
+    assert!(!dir.path().join("images/six.png").exists());
 }
 
 #[tokio::test]

@@ -56,6 +56,7 @@ async fn redirects_to_metadata_addresses_are_refused_before_connecting() {
     let targets = [
         "http://169.254.169.254/latest/meta-data/",
         "http://metadata.google.internal/computeMetadata/v1/",
+        "http://metadata.google.internal./computeMetadata/v1/",
         // NAT64 and 6to4 forms of 169.254.169.254.
         "http://[64:ff9b::a9fe:a9fe]/latest/meta-data/",
         "http://[2002:a9fe:a9fe::1]/latest/meta-data/",
@@ -79,7 +80,8 @@ async fn redirects_to_metadata_addresses_are_refused_before_connecting() {
             Ok(Ok(_)) => panic!("{url} was downloaded"),
             Err(_) => panic!("{url} was not refused before connecting"),
         };
-        assert!(err.contains("Blocked: redirect to"), "{url}: {err}");
+        assert!(err.contains("Blocked: redirect"), "{url}: {err}");
+        assert!(!err.contains("169.254.169.254") && !err.contains("metadata.google.internal"));
     }
 }
 
@@ -128,48 +130,50 @@ async fn oversized_bodies_are_refused() {
 }
 
 #[tokio::test]
-async fn redirects_through_the_adapters_proxy_are_checked() {
-    // The mock server is the adapter's HTTP proxy, so requests for the public
-    // address 8.8.8.8 reach it in absolute form and never leave the machine.
+async fn media_downloads_bypass_adapter_proxy_while_platform_api_client_retains_it() {
     let proxy = MockServer::start().await;
-    redirect_to(&proxy, "/start", "http://169.254.169.254/latest/meta-data/").await;
+    serve_png(&proxy, "/api-ping").await;
+    let media_server = MockServer::start().await;
     redirect_to(
-        &proxy,
-        "/named",
-        "http://metadata.google.internal/computeMetadata/v1/",
+        &media_server,
+        "/meta",
+        "http://169.254.169.254/latest/meta-data/",
     )
     .await;
-    serve_png(&proxy, "/real.png").await;
+    serve_png(&media_server, "/real.png").await;
+
     let adapter = adapter().with_proxy(AdapterProxyConfig {
         http_proxy: Some(proxy.uri()),
         socks_proxy: None,
     });
 
-    let (bytes, _) = download(&adapter, "http://8.8.8.8/real.png", 1024)
+    // Platform API client still routes through the configured proxy.
+    let api_resp = adapter
+        .build_client()
+        .expect("api client")
+        .get("http://8.8.8.8/api-ping")
+        .send()
         .await
-        .expect("download through the proxy");
-    assert_eq!(bytes, PNG);
-    for start in ["/start", "/named"] {
-        let url = format!("http://8.8.8.8{start}");
-        let result =
-            tokio::time::timeout(Duration::from_secs(5), download(&adapter, &url, 0)).await;
-        let err = match result {
-            Ok(Err(err)) => err,
-            Ok(Ok(_)) => panic!("{url} was downloaded"),
-            Err(_) => panic!("{url} was not refused before connecting"),
-        };
-        assert!(err.contains("Blocked: redirect to"), "{url}: {err}");
-    }
+        .expect("api request through proxy");
+    assert!(api_resp.status().is_success());
+    assert_eq!(proxy.received_requests().await.unwrap().len(), 1);
 
-    // Every request went through the proxy, and none to a refused hop.
-    let requests = proxy.received_requests().await.expect("request recording");
-    let urls: Vec<String> = requests.iter().map(|r| r.url.to_string()).collect();
-    assert_eq!(
-        urls,
-        [
-            "http://8.8.8.8/real.png",
-            "http://8.8.8.8/start",
-            "http://8.8.8.8/named"
-        ],
-    );
+    // Media client bypasses the proxy completely and connects directly.
+    let (bytes, _) = download(&adapter, &format!("{}/real.png", media_server.uri()), 1024)
+        .await
+        .expect("direct media download");
+    assert_eq!(bytes, PNG);
+
+    let err = tokio::time::timeout(
+        Duration::from_secs(5),
+        download(&adapter, &format!("{}/meta", media_server.uri()), 0),
+    )
+    .await
+    .expect("blocked before connecting")
+    .expect_err("metadata redirect blocked");
+    assert!(err.contains("Blocked: redirect"), "{err}");
+    assert!(!err.contains("169.254.169.254"), "{err}");
+
+    // Zero media requests reached the proxy trap.
+    assert_eq!(proxy.received_requests().await.unwrap().len(), 1);
 }

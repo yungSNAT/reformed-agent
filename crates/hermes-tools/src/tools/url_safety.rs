@@ -10,6 +10,18 @@ use url::Url;
 
 use hermes_core::{tool_schema, JsonSchema, ToolError, ToolHandler, ToolSchema};
 
+mod checked_fetch;
+mod dns_resolver;
+pub use checked_fetch::{
+    checked_get, checked_get_bytes, validate_checked_url, CheckedFetchError, CheckedGetOptions,
+    CheckedResponse, MAX_CHECKED_REDIRECTS,
+};
+pub use dns_resolver::{
+    build_safe_fetch_client, build_safe_fetch_client_from_builder,
+    build_safe_fetch_client_with_resolver, CheckedFetchPolicy, SafePublicDnsResolver,
+    DEFAULT_CONNECT_TIMEOUT,
+};
+
 const METADATA_HOSTNAMES: [&str; 3] = [
     "metadata.google.internal",
     "metadata.goog",
@@ -50,7 +62,7 @@ fn config_allow_private_urls() -> bool {
         })
 }
 
-fn global_allow_private_urls() -> bool {
+pub(crate) fn global_allow_private_urls() -> bool {
     let mut guard = ALLOW_PRIVATE_URLS_CACHE
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -151,7 +163,7 @@ fn is_always_blocked_ipv4(ip: &Ipv4Addr) -> bool {
     (octets[0] == 169 && octets[1] == 254) || octets == [100, 100, 100, 200]
 }
 
-fn is_always_blocked_ip(ip: &IpAddr) -> bool {
+pub(crate) fn is_always_blocked_ip(ip: &IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => is_always_blocked_ipv4(v4),
         IpAddr::V6(v6) => {
@@ -165,8 +177,9 @@ fn is_always_blocked_ip(ip: &IpAddr) -> bool {
     }
 }
 
-fn is_metadata_hostname(host: &str) -> bool {
-    METADATA_HOSTNAMES.contains(&host)
+pub(crate) fn is_metadata_hostname(host: &str) -> bool {
+    let trimmed = host.trim_end_matches('.');
+    METADATA_HOSTNAMES.contains(&trimmed)
 }
 
 fn qq_multimedia_benchmark_exception(host: &str, scheme: &str, ip: &IpAddr) -> bool {
@@ -266,7 +279,7 @@ pub(crate) fn authority_ambiguity(url: &str, floor: bool) -> Option<&'static str
 }
 
 /// `Url::host_str` keeps the brackets of an IPv6 literal (`[::1]`).
-fn ip_literal(host: &str) -> &str {
+pub(crate) fn ip_literal(host: &str) -> &str {
     host.strip_prefix('[')
         .and_then(|h| h.strip_suffix(']'))
         .unwrap_or(host)
@@ -438,13 +451,13 @@ impl ToolHandler for UrlSafetyHandler {
 mod tests {
     use super::*;
 
-    struct EnvVarGuard {
+    pub(super) struct EnvVarGuard {
         key: &'static str,
         old: Option<String>,
     }
 
     impl EnvVarGuard {
-        fn set(key: &'static str, value: &str) -> Self {
+        pub(super) fn set(key: &'static str, value: &str) -> Self {
             let old = std::env::var(key).ok();
             std::env::set_var(key, value);
             reset_allow_private_cache_for_tests();
