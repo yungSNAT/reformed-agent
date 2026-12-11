@@ -445,3 +445,10 @@ fn the_clock_is_cold_only_after_a_known_touch_ages_past_its_ttl() {
         "the tier is a marker setting; automatic caches keep their own lifetime"
     );
 }
+
+#[test]
+fn archive_edge_cases_cover_shallow_path_and_exhausted_attempts() {
+    assert!(!is_real_archive_dir(Path::new("/")));
+    let dir = tempfile::tempdir().unwrap();
+    assert!(write_archive_attempts(dir.path(), "s", "tool", "call", "body", 0).is_none());
+}

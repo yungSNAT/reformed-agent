@@ -421,13 +421,9 @@ pub fn run(args: SharedDiffBacklogArgs) -> Result<i32, String> {
             Py::List(entries.iter().map(Entry::report).collect()),
         ),
     ]);
-    write_reports(
-        &root,
-        &args.out_json,
-        &args.out_md,
-        py::dumps(&report, Some(2), true) + "\n",
-        render_markdown(&generated, &entries, &summary),
-    )?;
+    let json = py::dumps(&report, Some(2), true) + "\n";
+    let md = render_markdown(&generated, &entries, &summary);
+    write_reports(&root, &args.out_json, &args.out_md, json, md)?;
     println!("{}", py::dumps(&summary_json, None, true));
     Ok(0)
 }
