@@ -210,11 +210,23 @@ impl AnchoredDirHandle {
         &self,
         max_entries: usize,
     ) -> Result<Vec<String>, AdmissionError> {
-        let dup = self
-            .0
-            .try_clone()
-            .map_err(|e| AdmissionError::Io(e.to_string()))?;
-        list_regular_entries_consuming(dup.into_raw_fd(), max_entries)
+        // Open a fresh file description anchored at this directory inode so repeated listings
+        // start at offset 0 instead of sharing the descriptor offset via dup/try_clone.
+        // SAFETY: self.0 is an open directory descriptor; c"." is NUL-terminated.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        let fd = unsafe {
+            libc::openat(
+                self.0.as_raw_fd(),
+                c".".as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+            )
+        };
+        if fd < 0 {
+            return Err(AdmissionError::Io(
+                std::io::Error::last_os_error().to_string(),
+            ));
+        }
+        list_regular_entries_consuming(fd, max_entries)
     }
 
     pub(super) fn inspect_git_entry(&self) -> PlatformGitEntry {
@@ -263,15 +275,15 @@ fn list_regular_entries_consuming(
     let names = read_dir_names_bounded(guard.0, &mut budget)?;
     let mut regular = Vec::new();
     for name in names {
+        if regular.len() >= max_entries {
+            break;
+        }
         if CString::new(name.as_bytes())
             .ok()
             .and_then(|c_name| fstatat_nofollow(fd, &c_name).ok())
             .is_some_and(|st| (st.st_mode & libc::S_IFMT) == libc::S_IFREG)
         {
             regular.push(name);
-            if regular.len() >= max_entries {
-                break;
-            }
         }
     }
     Ok(regular)

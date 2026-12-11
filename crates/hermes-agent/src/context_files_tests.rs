@@ -66,18 +66,17 @@ fn test_truncate_context_short_and_long() {
 #[test]
 fn test_verified_worktree_gitfile_and_bogus_git_rejection() {
     let (_tmp, root) = canon_temp();
-    // Real repo + worktree gitfile (relative gitdir)
-    let real_git = root
-        .join("main_repo")
-        .join(".git")
-        .join("worktrees")
-        .join("wt");
+    // Real repo + worktree gitfile (relative gitdir with commondir -> main_repo/.git/objects)
+    let main_git = root.join("main_repo").join(".git");
+    let real_git = main_git.join("worktrees").join("wt");
+    std::fs::create_dir_all(main_git.join("objects")).unwrap();
     std::fs::create_dir_all(&real_git).unwrap();
     std::fs::write(
         real_git.join("HEAD"),
         "0123456789abcdef0123456789abcdef01234567\n",
     )
     .unwrap();
+    std::fs::write(real_git.join("commondir"), "../..\n").unwrap();
     let wt = root.join("wt");
     let sub = wt.join("nested");
     std::fs::create_dir_all(&sub).unwrap();

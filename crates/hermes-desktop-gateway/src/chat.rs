@@ -1504,12 +1504,28 @@ impl Turn {
         }
         let reply = hermes_app_runtime::assistant_reply_from_result(&result);
         let id = self.id.clone();
+        let allow_ctx =
+            self.allow_workspace_instructions && session.allows_workspace_instructions();
         let unsaved = self
             .chat
             .write_store(move |store| {
-                store
-                    .persist_agent_result(&id, &result, Some(&model), Some("desktop"))
-                    .map_err(|e| e.to_string())
+                if allow_ctx {
+                    store
+                        .persist_agent_result(&id, &result, Some(&model), Some("desktop"))
+                        .map_err(|e| e.to_string())
+                } else {
+                    // Restricted turns must not overwrite a session's pinned privileged system prompt.
+                    store
+                        .persist_session_after_compression(
+                            &id,
+                            &result.compressed_transcripts,
+                            &result.messages,
+                            Some(&model),
+                            Some("desktop"),
+                            None,
+                        )
+                        .map_err(|e| e.to_string())
+                }
             })
             .await
             .and_then(|saved| saved)

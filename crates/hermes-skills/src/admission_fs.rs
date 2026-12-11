@@ -296,4 +296,21 @@ mod anchored_dir_relative_tests {
         let chain = AnchoredDir::open_verified_chain(Path::new(".")).expect("relative path");
         assert!(!chain.is_empty());
     }
+
+    #[test]
+    fn list_regular_entries_repeatable_and_honours_zero_limit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        std::fs::write(root.join("alpha.txt"), "a").unwrap();
+        std::fs::write(root.join("beta.txt"), "b").unwrap();
+        let chain = AnchoredDir::open_verified_chain(&root).unwrap();
+        let dir = chain.last().unwrap();
+
+        let first = dir.list_regular_entries(10).unwrap();
+        let second = dir.list_regular_entries(10).unwrap();
+        assert_eq!(first, vec!["alpha.txt", "beta.txt"]);
+        assert_eq!(second, first);
+        assert_eq!(dir.list_regular_entries(1).unwrap(), vec!["alpha.txt"]);
+        assert!(dir.list_regular_entries(0).unwrap().is_empty());
+    }
 }

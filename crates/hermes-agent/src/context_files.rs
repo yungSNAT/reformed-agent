@@ -207,44 +207,143 @@ fn verify_gitdir_handle(git_dir: &AnchoredDir, require_objects: bool) -> bool {
     !require_objects || git_dir.open_subdir("objects").is_ok()
 }
 
-fn resolve_worktree_gitdir(chain: &[AnchoredDir], idx: usize, raw: &[u8]) -> Option<AnchoredDir> {
+fn parse_single_line_path_text(raw: &[u8]) -> Option<&str> {
     let text = std::str::from_utf8(raw).ok()?;
     let trimmed = text.trim();
-    if trimmed.contains('\n') || trimmed.contains('\r') {
+    if trimmed.is_empty()
+        || trimmed.contains('\n')
+        || trimmed.contains('\r')
+        || trimmed.chars().any(char::is_control)
+    {
         return None;
     }
-    let target = trimmed.strip_prefix("gitdir:")?.trim();
-    if target.is_empty() || target.chars().any(char::is_control) {
-        return None;
-    }
-    let path = Path::new(target);
-    if path.is_absolute() {
-        let mut opened = AnchoredDir::open_verified_chain(path).ok()?;
-        return opened.pop();
-    }
+    Some(trimmed)
+}
+
+fn walk_relative_anchored(
+    chain: &[AnchoredDir],
+    idx: usize,
+    rel: &Path,
+) -> Option<(usize, Vec<AnchoredDir>)> {
     let mut base_idx = idx;
-    let mut down_segs: Vec<&str> = Vec::new();
-    for comp in path.components() {
+    let mut descended: Vec<AnchoredDir> = Vec::new();
+    for comp in rel.components() {
         match comp {
             Component::CurDir => {}
             Component::ParentDir => {
-                if !down_segs.is_empty() {
-                    down_segs.pop();
-                } else {
+                if descended.pop().is_none() {
                     base_idx = base_idx.checked_sub(1)?;
                 }
             }
-            Component::Normal(os) => down_segs.push(os.to_str()?),
+            Component::Normal(os) => {
+                let seg = os.to_str()?;
+                let parent = descended.last().unwrap_or(&chain[base_idx]);
+                descended.push(parent.open_gitdir_subdir(seg).ok()?);
+            }
             Component::RootDir | Component::Prefix(_) => return None,
         }
     }
-    let mut iter = down_segs.into_iter();
-    let first = iter.next()?;
-    let mut cur = chain[base_idx].open_gitdir_subdir(first).ok()?;
-    for seg in iter {
-        cur = cur.open_gitdir_subdir(seg).ok()?;
+    Some((base_idx, descended))
+}
+
+fn has_objects_at_relative(
+    chain: &[AnchoredDir],
+    base_idx: usize,
+    descended: &[AnchoredDir],
+    rel: &Path,
+) -> bool {
+    let mut cur_base = base_idx;
+    let mut cur_desc_len = descended.len();
+    let mut extra: Vec<AnchoredDir> = Vec::new();
+    for comp in rel.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if extra.pop().is_none() {
+                    if let Some(next_len) = cur_desc_len.checked_sub(1) {
+                        cur_desc_len = next_len;
+                    } else if let Some(next_base) = cur_base.checked_sub(1) {
+                        cur_base = next_base;
+                    } else {
+                        return false;
+                    }
+                }
+            }
+            Component::Normal(os) => {
+                let Some(seg) = os.to_str() else {
+                    return false;
+                };
+                let parent = extra
+                    .last()
+                    .or_else(|| cur_desc_len.checked_sub(1).map(|i| &descended[i]))
+                    .unwrap_or(&chain[cur_base]);
+                let Ok(next) = parent.open_gitdir_subdir(seg) else {
+                    return false;
+                };
+                extra.push(next);
+            }
+            Component::RootDir | Component::Prefix(_) => return false,
+        }
     }
-    Some(cur)
+    let target = extra
+        .last()
+        .or_else(|| cur_desc_len.checked_sub(1).map(|i| &descended[i]))
+        .unwrap_or(&chain[cur_base]);
+    target.open_subdir("objects").is_ok()
+}
+
+fn verify_worktree_gitdir(
+    chain: &[AnchoredDir],
+    base_idx: usize,
+    descended: &[AnchoredDir],
+) -> bool {
+    let git_dir = descended.last().unwrap_or(&chain[base_idx]);
+    if !verify_gitdir_handle(git_dir, false) {
+        return false;
+    }
+    if git_dir.open_subdir("objects").is_ok() {
+        return true;
+    }
+    let Ok(common_raw) = git_dir.read_regular_file("commondir", 4096) else {
+        return false;
+    };
+    let Some(common_target) = parse_single_line_path_text(&common_raw) else {
+        return false;
+    };
+    let common_path = Path::new(common_target);
+    if common_path.is_absolute() {
+        return AnchoredDir::open_verified_chain(common_path)
+            .ok()
+            .and_then(|opened| opened.last().map(|d| d.open_subdir("objects").is_ok()))
+            .unwrap_or(false);
+    }
+    has_objects_at_relative(chain, base_idx, descended, common_path)
+}
+
+fn resolve_and_verify_worktree_gitdir(chain: &[AnchoredDir], idx: usize, raw: &[u8]) -> bool {
+    let Some(trimmed) = parse_single_line_path_text(raw) else {
+        return false;
+    };
+    let Some(target) = trimmed.strip_prefix("gitdir:").map(str::trim) else {
+        return false;
+    };
+    if target.is_empty() {
+        return false;
+    }
+    let path = Path::new(target);
+    if path.is_absolute() {
+        let Ok(opened) = AnchoredDir::open_verified_chain(path) else {
+            return false;
+        };
+        return !opened.is_empty() && verify_worktree_gitdir(&opened, opened.len() - 1, &[]);
+    }
+    let Some((base_idx, descended)) = walk_relative_anchored(chain, idx, path) else {
+        return false;
+    };
+    if base_idx == idx && descended.is_empty() {
+        return false;
+    }
+    verify_worktree_gitdir(chain, base_idx, &descended)
 }
 
 fn inspect_git_boundary(chain: &[AnchoredDir], idx: usize) -> GitBoundary {
@@ -258,10 +357,13 @@ fn inspect_git_boundary(chain: &[AnchoredDir], idx: usize) -> GitBoundary {
                 GitBoundary::UnsafeOrMalformed
             }
         }
-        GitEntry::RegularFile(bytes) => match resolve_worktree_gitdir(chain, idx, &bytes) {
-            Some(git_dir) if verify_gitdir_handle(&git_dir, false) => GitBoundary::ValidRepo,
-            _ => GitBoundary::UnsafeOrMalformed,
-        },
+        GitEntry::RegularFile(bytes) => {
+            if resolve_and_verify_worktree_gitdir(chain, idx, &bytes) {
+                GitBoundary::ValidRepo
+            } else {
+                GitBoundary::UnsafeOrMalformed
+            }
+        }
     }
 }
 
@@ -510,7 +612,8 @@ mod parity_anchor_tests {
     #[test]
     fn gitdir_and_worktree_edge_cases_cover_validation_branches() {
         let tmp = tempfile::tempdir().unwrap();
-        let bad_git = tmp.path().join("bad_git");
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let bad_git = root.join("bad_git");
         std::fs::create_dir_all(bad_git.join(".git/objects")).unwrap();
         std::fs::write(bad_git.join(".git/HEAD"), "not a valid head\n").unwrap();
         let chain = AnchoredDir::open_verified_chain(&bad_git).unwrap();
@@ -520,21 +623,88 @@ mod parity_anchor_tests {
             true
         ));
 
-        // Multiline, empty, control-char and root-relative gitdir pointers return None.
-        assert!(resolve_worktree_gitdir(&chain, last, b"gitdir: .git\nextra").is_none());
-        assert!(resolve_worktree_gitdir(&chain, last, b"gitdir:   ").is_none());
-        assert!(resolve_worktree_gitdir(&chain, last, b"gitdir: foo\x07bar").is_none());
-        assert!(resolve_worktree_gitdir(&chain, last, b"gitdir: \\foo").is_none());
+        // Multiline, empty, control-char, self-dot and root-relative gitdir pointers return false.
+        assert!(!resolve_and_verify_worktree_gitdir(
+            &chain,
+            last,
+            b"gitdir: .git\nextra"
+        ));
+        assert!(!resolve_and_verify_worktree_gitdir(
+            &chain,
+            last,
+            b"gitdir:   "
+        ));
+        assert!(!resolve_and_verify_worktree_gitdir(
+            &chain,
+            last,
+            b"gitdir: foo\x07bar"
+        ));
+        assert!(!resolve_and_verify_worktree_gitdir(
+            &chain,
+            last,
+            b"gitdir: ."
+        ));
+        assert!(!resolve_and_verify_worktree_gitdir(
+            &chain,
+            last,
+            b"gitdir: \\foo"
+        ));
 
-        // Relative gitdir containing ./ and sub/../real resolves down_segs pop + CurDir.
-        let wt = tmp.path().join("wt_rel");
+        // HEAD-only worktree gitdir without objects/ or commondir is rejected.
+        let wt = root.join("wt_rel");
         std::fs::create_dir_all(wt.join("sub")).unwrap();
         std::fs::create_dir_all(wt.join("real")).unwrap();
         std::fs::write(wt.join("real/HEAD"), "ref: refs/heads/main\n").unwrap();
         let wt_chain = AnchoredDir::open_verified_chain(&wt).unwrap();
         let wt_last = wt_chain.len() - 1;
-        let resolved = resolve_worktree_gitdir(&wt_chain, wt_last, b"gitdir: ./sub/../real");
-        assert!(resolved.is_some());
+        assert!(!resolve_and_verify_worktree_gitdir(
+            &wt_chain,
+            wt_last,
+            b"gitdir: ./sub/../real"
+        ));
+
+        // Adding objects/ makes it a valid submodule-style gitdir.
+        std::fs::create_dir_all(wt.join("real/objects")).unwrap();
+        assert!(resolve_and_verify_worktree_gitdir(
+            &wt_chain,
+            wt_last,
+            b"gitdir: ./sub/../real"
+        ));
+
+        // Linked worktree layout: HEAD + commondir: ../.. pointing to main repo's objects/.
+        let main_git = root.join("main_repo/.git");
+        let linked_meta = main_git.join("worktrees/feat");
+        let linked_wt = root.join("linked_wt");
+        std::fs::create_dir_all(main_git.join("objects")).unwrap();
+        std::fs::create_dir_all(&linked_meta).unwrap();
+        std::fs::create_dir_all(&linked_wt).unwrap();
+        std::fs::write(linked_meta.join("HEAD"), "ref: refs/heads/feat\n").unwrap();
+        std::fs::write(linked_meta.join("commondir"), "../..\n").unwrap();
+        let linked_chain = AnchoredDir::open_verified_chain(&linked_wt).unwrap();
+        let linked_last = linked_chain.len() - 1;
+        assert!(resolve_and_verify_worktree_gitdir(
+            &linked_chain,
+            linked_last,
+            b"gitdir: ../main_repo/.git/worktrees/feat"
+        ));
+        // Absolute gitdir with relative commondir also validates.
+        let abs_gitdir = format!("gitdir: {}\n", linked_meta.display());
+        assert!(resolve_and_verify_worktree_gitdir(
+            &linked_chain,
+            linked_last,
+            abs_gitdir.as_bytes()
+        ));
+
+        // Symlinked intermediate directory cannot be bypassed via `link/../real`.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(wt.join("sub"), wt.join("sym_sub")).unwrap();
+            assert!(!resolve_and_verify_worktree_gitdir(
+                &wt_chain,
+                wt_last,
+                b"gitdir: ./sym_sub/../real"
+            ));
+        }
     }
 
     #[test]

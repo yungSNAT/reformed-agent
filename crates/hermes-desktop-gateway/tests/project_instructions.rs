@@ -226,8 +226,10 @@ async fn local_host_read_session_pins_instructions_across_edit_and_restart_while
         );
     }
 
-    // 4. Restart as privileged local gateway and resume the restricted-creator session:
-    //    persisted denial prevents privilege escalation across restart.
+    // 4. Restart as privileged local gateway:
+    //    (a) resuming the restricted-creator session still denies workspace instructions;
+    //    (b) resuming the earlier privileged session still retains its pinned V1 prompt
+    //        (the restricted turn in step 3 did not overwrite `sessions.system_prompt`).
     let (gw_priv_after, h4) = start_gateway(home.path(), &ws, true).await;
     let _ = rpc_and_wait_turn(
         gw_priv_after,
@@ -235,10 +237,11 @@ async fn local_host_read_session_pins_instructions_across_edit_and_restart_while
         "priv resume restricted",
     )
     .await;
+    let _ = rpc_and_wait_turn(gw_priv_after, Some(&sid), "priv resume after downgrade").await;
     stop_gateway(h4).await;
     {
         let prompts = seen.lock().unwrap();
-        assert_eq!(prompts.len(), 5);
+        assert_eq!(prompts.len(), 6);
         assert!(
             !prompts[4].contains("EDITED_V2_RULE"),
             "privileged resume of restricted session escalated to V2"
@@ -246,6 +249,14 @@ async fn local_host_read_session_pins_instructions_across_edit_and_restart_while
         assert!(
             !prompts[4].contains("PINNED_V1_RULE"),
             "privileged resume of restricted session escalated to V1"
+        );
+        assert!(
+            prompts[5].contains("PINNED_V1_RULE"),
+            "restricted turn overwrote privileged session's pinned V1 prompt"
+        );
+        assert!(
+            !prompts[5].contains("EDITED_V2_RULE"),
+            "privileged resume after downgrade re-read edited V2 rule"
         );
     }
 }
