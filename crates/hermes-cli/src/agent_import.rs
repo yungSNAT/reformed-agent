@@ -2765,12 +2765,55 @@ mod cursor_import_tests {
                 .count()
                 >= 2
         );
+
+        // Empty .cursor directory without mcp.json hits Ok(None), and rules/ exercises
+        // non-markdown ignore, YAML sequence globs, invalid glob types, unclosed frontmatter
+        // and plain markdown without frontmatter.
+        let variant_src = tmp.path().join("c-variants");
+        let variant_home = tmp.path().join("c-variants-home");
+        std::fs::create_dir_all(variant_src.join("rules")).unwrap();
+        std::fs::create_dir_all(&variant_home).unwrap();
+        std::fs::write(variant_src.join("rules").join("ignore.txt"), "ignored\n").unwrap();
+        std::fs::write(
+            variant_src.join("rules").join("seq.mdc"),
+            "---\nglobs:\n  - \"**/*.rs\"\n  - \"   \"\n  - \"**/*.toml\"\n---\nSequence rule.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            variant_src.join("rules").join("numglob.mdc"),
+            "---\nglobs: 42\n---\nNumeric glob rule.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            variant_src.join("rules").join("unclosed.mdc"),
+            "---\nglobs: \"**/*.rs\"\nUnclosed fence rule.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            variant_src.join("rules").join("plain.md"),
+            "Plain rule without frontmatter.\n",
+        )
+        .unwrap();
+        let variant_res = import_agent(&AgentImportRequest {
+            agent: SourceAgent::Cursor,
+            source: &variant_src,
+            home: &variant_home,
+            apply: true,
+        });
+        assert!(!variant_res.failed, "{:?}", variant_res.lines);
+        let vmem =
+            std::fs::read_to_string(variant_home.join("memories").join("MEMORY.md")).unwrap();
+        assert!(vmem.contains("[cursor-rule scope: globs=**/*.rs, **/*.toml] Sequence rule."));
+        assert!(vmem.contains("Numeric glob rule."));
+        assert!(vmem.contains("Unclosed fence rule."));
+        assert!(vmem.contains("Plain rule without frontmatter."));
     }
 
     #[cfg(unix)]
     #[test]
     fn cursor_importer_refuses_symlinked_mcp_rules_and_skills() {
-        use std::os::unix::fs::symlink;
+        use crate::source_tree::tests::BETWEEN;
+        use std::os::unix::fs::{symlink, PermissionsExt};
         let tmp = tempfile::tempdir().unwrap();
         let outside = tmp.path().join("outside");
         let src = tmp.path().join(".cursor");
@@ -2811,5 +2854,108 @@ mod cursor_import_tests {
         assert!(!home.join("config.yaml").exists());
         assert!(!home.join("memories").join("MEMORY.md").exists());
         assert!(!home.join("skills").join("cursor-imports").exists());
+
+        // Inside a real rules/ directory: symlink skipped, vanished file errors, FIFO errors.
+        let special_src = tmp.path().join("c-special");
+        let special_home = tmp.path().join("c-special-home");
+        let rules_dir = special_src.join("rules");
+        std::fs::create_dir_all(&rules_dir).unwrap();
+        std::fs::create_dir_all(&special_home).unwrap();
+        symlink(
+            outside.join("rules").join("leak.mdc"),
+            rules_dir.join("link.mdc"),
+        )
+        .unwrap();
+        let vanish = rules_dir.join("vanish.mdc");
+        std::fs::write(&vanish, "vanishing rule\n").unwrap();
+        let fifo = rules_dir.join("pipe.mdc");
+        let mkfifo_status = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .expect("mkfifo runs");
+        assert!(mkfifo_status.success());
+        BETWEEN.with(|between| {
+            *between.borrow_mut() = Some(Box::new(move |name: &std::ffi::OsStr| {
+                if name == "vanish.mdc" {
+                    let _ = std::fs::remove_file(&vanish);
+                }
+            }));
+        });
+        let special_res = import_agent(&AgentImportRequest {
+            agent: SourceAgent::Cursor,
+            source: &special_src,
+            home: &special_home,
+            apply: false,
+        });
+        BETWEEN.with(|between| *between.borrow_mut() = None);
+        assert!(special_res.failed, "{:?}", special_res.lines);
+        assert!(special_res
+            .lines
+            .iter()
+            .any(|l| l.contains("rules/link.mdc") && l.contains("it is a link")));
+        assert!(special_res
+            .lines
+            .iter()
+            .any(|l| l.contains("rules/vanish.mdc") && l.contains("it went away")));
+        assert!(special_res
+            .lines
+            .iter()
+            .any(|l| l.contains("rules/pipe.mdc") && l.contains("not a regular file")));
+
+        // Unreadable source folder (0o000), non-searchable source (0o444) and non-searchable
+        // rules folder (0o444) cover SourceDir::open and entry EACCES error branches.
+        let unreadable = tmp.path().join("c-unreadable");
+        std::fs::create_dir_all(&unreadable).unwrap();
+        std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let r_unreadable = import_agent(&AgentImportRequest {
+            agent: SourceAgent::Cursor,
+            source: &unreadable,
+            home: &special_home,
+            apply: false,
+        });
+        std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(r_unreadable.failed, "{:?}", r_unreadable.lines);
+        assert!(r_unreadable
+            .lines
+            .iter()
+            .any(|l| l.contains("could not open source folder")));
+
+        let nosearch_root = tmp.path().join("c-nosearch-root");
+        std::fs::create_dir_all(&nosearch_root).unwrap();
+        std::fs::set_permissions(&nosearch_root, std::fs::Permissions::from_mode(0o444)).unwrap();
+        let r_nosearch_root = import_agent(&AgentImportRequest {
+            agent: SourceAgent::Cursor,
+            source: &nosearch_root,
+            home: &special_home,
+            apply: false,
+        });
+        std::fs::set_permissions(&nosearch_root, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(r_nosearch_root.failed, "{:?}", r_nosearch_root.lines);
+        assert!(
+            r_nosearch_root
+                .lines
+                .iter()
+                .filter(|l| l.contains("could not read it"))
+                .count()
+                >= 3
+        );
+
+        let nosearch_rules = tmp.path().join("c-nosearch-rules");
+        let nr_dir = nosearch_rules.join("rules");
+        std::fs::create_dir_all(&nr_dir).unwrap();
+        std::fs::write(nr_dir.join("a.mdc"), "rule\n").unwrap();
+        std::fs::set_permissions(&nr_dir, std::fs::Permissions::from_mode(0o444)).unwrap();
+        let r_nosearch_rules = import_agent(&AgentImportRequest {
+            agent: SourceAgent::Cursor,
+            source: &nosearch_rules,
+            home: &special_home,
+            apply: false,
+        });
+        std::fs::set_permissions(&nr_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(r_nosearch_rules.failed, "{:?}", r_nosearch_rules.lines);
+        assert!(r_nosearch_rules
+            .lines
+            .iter()
+            .any(|l| l.contains("rules") && l.contains("could not read it")));
     }
 }
