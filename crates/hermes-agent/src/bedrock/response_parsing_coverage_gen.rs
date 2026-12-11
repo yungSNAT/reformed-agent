@@ -4,6 +4,10 @@ mod bedrock {
             use super::super::super::super::*;
 
             fn llm_msg(err: AgentError) -> String {
+                assert!(
+                    matches!(err, AgentError::LlmApi(_)),
+                    "unexpected error variant: {err:?}"
+                );
                 err.to_string()
             }
 
@@ -252,17 +256,6 @@ mod bedrock {
                 );
                 let chunks = expect_ok(bedrock_stream_event_to_chunks(&value));
                 assert_eq!(chunks.len(), 1);
-
-                // contentBlockDelta without delta hits the non-delta fallthrough in both parsers.
-                let delta_no_body = serde_json::json!({
-                    "contentBlockDelta": {"contentBlockIndex": 0}
-                });
-                assert!(expect_ok(bedrock_stream_event_to_chunks(&delta_no_body)).is_empty());
-                let resp = expect_ok(parse_bedrock_stream_events(
-                    &serde_json::json!({"stream": [delta_no_body]}),
-                    "m",
-                ));
-                assert!(resp.message.tool_calls.is_none());
                 assert_eq!(chunks[0].finish_reason.as_deref(), Some("stop"));
             }
 
@@ -383,6 +376,24 @@ mod bedrock {
 
                 let msg = llm_msg(expect_err(parse_aws_event_stream_headers(&[1, b'a', 42])));
                 assert!(msg.contains("Unsupported Bedrock event stream header value type: 42"));
+            }
+
+            #[test]
+            fn content_block_delta_without_delta_or_input_is_ignored() {
+                let events = serde_json::json!([
+                    {"contentBlockDelta": {}},
+                    {"contentBlockDelta": {"delta": {"toolUse": {}}}}
+                ]);
+                let resp = expect_ok(parse_bedrock_stream_events(&events, "m"));
+                assert_eq!(resp.model, "m");
+                let chunks = expect_ok(bedrock_stream_event_to_chunks(&serde_json::json!({
+                    "contentBlockDelta": {}
+                })));
+                assert!(chunks.is_empty());
+                let chunks = expect_ok(bedrock_stream_event_to_chunks(&serde_json::json!({
+                    "contentBlockDelta": {"delta": {}}
+                })));
+                assert!(chunks.is_empty());
             }
         }
     }

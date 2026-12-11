@@ -285,7 +285,7 @@ fn sigv4_signing_key(secret: &[u8], date: &[u8], region: &[u8], service: &[u8]) 
 }
 
 fn hmac_sha256(key: &[u8], value: &[u8]) -> Vec<u8> {
-    let mut mac = HmacSha256::new_from_slice(key).expect("HMAC-SHA256 accepts any key length");
+    let mut mac = HmacSha256::new_from_slice(key).expect("HMAC accepts keys of any length");
     mac.update(value);
     mac.finalize().into_bytes().to_vec()
 }

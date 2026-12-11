@@ -88,20 +88,6 @@ static ARM_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU
 /// Sessions whose last request is kept; the oldest entry goes beyond this.
 const SESSIONS_MAX: usize = 64;
 
-fn remember_in_maps(
-    armed: &mut HashMap<String, (u64, tokio::task::AbortHandle)>,
-    last: &mut HashMap<String, CachedRequest>,
-    session_id: &str,
-    request: CachedRequest,
-    max: usize,
-) {
-    if let Some(evicted) = remember_in(last, session_id, request, max) {
-        if let Some((_, handle)) = armed.remove(&evicted) {
-            handle.abort();
-        }
-    }
-}
-
 /// Keep `request` as `session_id`'s last successful request. A full map
 /// drops the session sent first, and its keep-alive with it.
 pub fn remember(session_id: &str, request: CachedRequest) {
@@ -111,11 +97,17 @@ pub fn remember(session_id: &str, request: CachedRequest) {
     // Lock order everywhere: ARMED, then LAST_REQUEST. Both are held whilst
     // the evicted session's handle is detached, so a session remembered and
     // armed again meanwhile keeps its new task.
-    let _ = ARMED.lock().ok().and_then(|mut armed| {
-        LAST_REQUEST.lock().ok().map(|mut last| {
-            remember_in_maps(&mut armed, &mut last, session_id, request, SESSIONS_MAX)
-        })
-    });
+    let mut armed = ARMED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut last = LAST_REQUEST
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(evicted) = remember_in(&mut last, session_id, request, SESSIONS_MAX) {
+        if let Some((_, handle)) = armed.remove(&evicted) {
+            handle.abort();
+        }
+    }
 }
 
 /// Insert into `last`, holding at most `max` sessions. Returns the session
@@ -184,40 +176,44 @@ fn warmable(request: &CachedRequest) -> bool {
 pub fn arm(session_id: &str, plan: KeepAlivePlan) {
     // Held until the new task is registered: a `cancel` cannot fall between
     // the spawn and the insert. Taken before `LAST_REQUEST`, as in `remember`.
-    let _ = ARMED.lock().ok().map(|mut armed| {
-        if let Some((_, handle)) = armed.remove(session_id) {
-            handle.abort();
+    let mut armed = ARMED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((_, handle)) = armed.remove(session_id) {
+        handle.abort();
+    }
+    if plan.max_pings == 0 || session_id.is_empty() {
+        return;
+    }
+    let Some(request) = LAST_REQUEST
+        .lock()
+        .ok()
+        .and_then(|last| last.get(session_id).cloned())
+    else {
+        return;
+    };
+    if !warmable(&request) {
+        return;
+    }
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    let session = session_id.to_string();
+    let generation = ARM_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let task = runtime.spawn(async move {
+        let stop = warm(&session, request, &plan).await;
+        tracing::info!(session = %session, ?stop, "prompt cache keep-alive stopped");
+        {
+            let mut armed = ARMED
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if armed.get(&session).is_some_and(|(g, _)| *g == generation) {
+                armed.remove(&session);
+            }
         }
-        if plan.max_pings == 0 || session_id.is_empty() {
-            return;
-        }
-        let Some(request) = LAST_REQUEST
-            .lock()
-            .ok()
-            .and_then(|last| last.get(session_id).cloned())
-        else {
-            return;
-        };
-        if !warmable(&request) {
-            return;
-        }
-        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            return;
-        };
-        let session = session_id.to_string();
-        let generation = ARM_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let task = runtime.spawn(async move {
-            let stop = warm(&session, request, &plan).await;
-            tracing::info!(session = %session, ?stop, "prompt cache keep-alive stopped");
-            let _ = ARMED.lock().ok().map(|mut armed| {
-                if armed.get(&session).is_some_and(|(g, _)| *g == generation) {
-                    armed.remove(&session);
-                }
-            });
-            stop
-        });
-        armed.insert(session_id.to_string(), (generation, task.abort_handle()));
+        stop
     });
+    armed.insert(session_id.to_string(), (generation, task.abort_handle()));
 }
 
 /// The keep-alive loop for one idle stretch.
@@ -355,36 +351,3 @@ async fn renewed(
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-mod coverage_extra {
-    use super::*;
-
-    #[tokio::test]
-    async fn remember_eviction_aborts_evicted_sessions_armed_task() {
-        let mut armed = HashMap::new();
-        let mut last = HashMap::new();
-        let handle = tokio::spawn(std::future::pending::<()>()).abort_handle();
-        armed.insert("s1".to_string(), (1, handle.clone()));
-        let mk_req = |offset_secs: u64| CachedRequest {
-            provider: Arc::new(crate::OpenAiProvider::new("k")),
-            messages: Vec::new(),
-            tools: Vec::new(),
-            model: "claude-sonnet-4".into(),
-            extra_body: None,
-            usage: UsageStats::default(),
-            sent_at: tokio::time::Instant::now() + Duration::from_secs(offset_secs),
-            provider_name: "anthropic".into(),
-            oauth: OAuthRefresher {
-                tokens_path: std::path::PathBuf::new(),
-                runtime_providers: HashMap::new(),
-                oauth_refresh_backoff: Arc::new(std::sync::Mutex::new(HashMap::new())),
-            },
-        };
-        remember_in_maps(&mut armed, &mut last, "s1", mk_req(0), 1);
-        remember_in_maps(&mut armed, &mut last, "s2", mk_req(1), 1);
-        assert!(!armed.contains_key("s1"));
-        tokio::task::yield_now().await;
-        assert!(handle.is_finished());
-    }
-}

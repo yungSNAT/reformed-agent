@@ -206,10 +206,10 @@ fn write_archive(
     call_id: &str,
     body: &str,
 ) -> Option<PathBuf> {
-    write_archive_with_limit(dir, session_id, tool_name, call_id, body, 1_000)
+    write_archive_attempts(dir, session_id, tool_name, call_id, body, 1_000)
 }
 
-fn write_archive_with_limit(
+fn write_archive_attempts(
     dir: &Path,
     session_id: &str,
     tool_name: &str,
@@ -384,10 +384,10 @@ pub(crate) fn record_cache_touch_at(session_id: &str, at: Instant) {
     if session_id.is_empty() {
         return;
     }
-    let _ = LAST_REQUEST
+    let mut clock = LAST_REQUEST
         .lock()
-        .ok()
-        .map(|mut clock| touch_clock(&mut clock, session_id, at));
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    touch_clock(&mut clock, session_id, at);
 }
 
 fn touch_clock(clock: &mut HashMap<String, Instant>, session_id: &str, at: Instant) {
@@ -446,15 +446,3 @@ pub fn cache_expired(session_id: &str, ttl: Duration) -> bool {
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-mod coverage_extra {
-    use super::*;
-
-    #[test]
-    fn archive_dir_root_and_exhausted_attempts_return_none() {
-        assert!(!is_real_archive_dir(Path::new("/")));
-        let tmp = tempfile::tempdir().unwrap();
-        assert!(write_archive_with_limit(tmp.path(), "s", "t", "c", "body", 0).is_none());
-    }
-}

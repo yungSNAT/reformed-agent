@@ -512,9 +512,9 @@ async fn post_token_form(
         if !retryable || attempt >= TOKEN_ENDPOINT_ATTEMPTS {
             return Err(token_endpoint_error(status, &body));
         }
-        let status_code = status.as_u16();
         tracing::warn!(
-            "Google token endpoint returned HTTP {status_code} (attempt {attempt} of {TOKEN_ENDPOINT_ATTEMPTS}); retrying"
+            "Google token endpoint returned HTTP {} (attempt {attempt} of {TOKEN_ENDPOINT_ATTEMPTS}); retrying",
+            status.as_u16()
         );
         tokio::time::sleep(backoff_delay(attempt)).await;
         attempt += 1;
@@ -603,73 +603,97 @@ fn string_field(info: &Value, field: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-mod coverage_extra {
+mod unit_tests {
     use super::*;
-    use std::sync::Arc;
+    use serde_json::json;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
 
-    #[tokio::test]
-    async fn vertex_credentials_metadata_errors_and_parsers() {
-        assert!(authorized_user_from_info(&serde_json::json!({})).is_err());
-
-        let empty_env: EnvLookup = Arc::new(|_| None);
+    #[test]
+    fn credential_parsers_and_adc_detection_edge_cases() {
+        assert!(authorized_user_from_info(&json!({})).is_err());
+        let empty_env: EnvLookup = std::sync::Arc::new(|_| None);
         let _ = has_local_adc(&empty_env);
-
         assert_eq!(
-            token_endpoint_error(
-                StatusCode::BAD_REQUEST,
-                &serde_json::json!({"error": "invalid_grant"})
-            ),
+            token_endpoint_error(StatusCode::BAD_REQUEST, &json!({"error": "invalid_grant"})),
             "token endpoint rejected the request: invalid_grant"
         );
         assert_eq!(
-            token_endpoint_error(StatusCode::INTERNAL_SERVER_ERROR, &serde_json::json!({})),
-            "token endpoint returned HTTP 500"
+            token_endpoint_error(StatusCode::BAD_GATEWAY, &json!({})),
+            "token endpoint returned HTTP 502"
         );
-        let tok = parse_access_token(&serde_json::json!({"access_token": "abc"})).unwrap();
+        let tok = parse_access_token(&json!({"access_token": "abc"})).unwrap();
+        assert_eq!(tok.value, "abc");
         assert!(tok.expires_at.is_none());
+    }
 
-        let http = Client::builder().no_proxy().build().unwrap();
-        let dead_port = {
-            let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            l.local_addr().unwrap().port()
+    #[tokio::test(start_paused = true)]
+    async fn metadata_and_token_endpoint_retry_and_body_error_paths() {
+        let http = Client::new();
+        // Reserve and drop a local port so connections fail immediately.
+        let closed_addr = {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            listener.local_addr().unwrap()
         };
-        let ip = format!("127.0.0.1:{dead_port}");
-        let env: EnvLookup = Arc::new(move |key| match key {
+        let ip = closed_addr.to_string();
+        let env: EnvLookup = std::sync::Arc::new(move |key| match key {
             "GCE_METADATA_IP" => Some(ip.clone()),
-            "GCE_METADATA_DETECT_RETRIES" => Some("2".into()),
-            "GCE_METADATA_TIMEOUT" => Some("1".into()),
+            "GCE_METADATA_DETECT_RETRIES" => Some("2".to_string()),
             _ => None,
         });
         let _ = metadata_server_available(&env, &http).await.unwrap();
 
         let err = metadata_get(
             &http,
-            &format!("http://127.0.0.1:{dead_port}/"),
+            &format!("http://{closed_addr}/computeMetadata/v1/project/project-id"),
             Duration::from_secs(1),
         )
         .await
         .unwrap_err();
-        assert!(err.contains("metadata server is unavailable"));
+        assert!(err.contains("metadata server is unavailable"), "{err}");
 
-        // Truncated chunked response with Metadata-Flavor: Google triggers response.text() error
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut buf = [0u8; 2048];
-            let _ = socket.read(&mut buf).await;
-            let _ = socket
+        // Truncated HTTP response triggers response.text() error.
+        let trunc_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let trunc_addr = trunc_listener.local_addr().unwrap();
+        let trunc_task = tokio::spawn(async move {
+            let (mut sock, _) = trunc_listener.accept().await.unwrap();
+            let mut buf = [0u8; 256];
+            let _ = sock.read(&mut buf).await;
+            let _ = sock
                 .write_all(
-                    b"HTTP/1.1 200 OK\r\nMetadata-Flavor: Google\r\ntransfer-encoding: chunked\r\n\r\n20\r\ntrunc",
+                    b"HTTP/1.1 200 OK\r\nMetadata-Flavor: Google\r\nContent-Length: 100\r\n\r\nhi",
                 )
                 .await;
-            let _ = socket.shutdown().await;
         });
-        let read_err = metadata_get(&http, &format!("http://{addr}/"), Duration::from_secs(2))
+        let body_err = metadata_get(
+            &http,
+            &format!("http://{trunc_addr}/computeMetadata/v1/project/project-id"),
+            Duration::from_secs(2),
+        )
+        .await
+        .unwrap_err();
+        trunc_task.await.unwrap();
+        assert!(body_err.contains("could not read"), "{body_err}");
+
+        // Token endpoint 500 followed by 200 hits retry warning path.
+        let tok_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let tok_addr = tok_listener.local_addr().unwrap();
+        let tok_task = tokio::spawn(async move {
+            for response in [
+                "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 2\r\n\r\n{}",
+                "HTTP/1.1 200 OK\r\nContent-Length: 21\r\n\r\n{\"access_token\":\"ok\"}",
+            ] {
+                let (mut sock, _) = tok_listener.accept().await.unwrap();
+                let mut buf = [0u8; 512];
+                let _ = sock.read(&mut buf).await;
+                let _ = sock.write_all(response.as_bytes()).await;
+            }
+        });
+        let val = post_token_form(&http, &format!("http://{tok_addr}/token"), &[("a", "b")])
             .await
-            .unwrap_err();
-        assert!(read_err.contains("could not read the Compute Engine metadata response"));
+            .unwrap();
+        tok_task.await.unwrap();
+        assert_eq!(val["access_token"], "ok");
 
         // Windows ADC path and gcloud program resolution branches.
         let appdata_env: EnvLookup = std::sync::Arc::new(|k| {

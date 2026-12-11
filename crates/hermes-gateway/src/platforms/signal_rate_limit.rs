@@ -317,4 +317,25 @@ mod tests {
         let second = get_scheduler();
         assert!(!Arc::ptr_eq(&first, &second));
     }
+
+    #[tokio::test]
+    async fn edge_cases_cover_zero_wait_sleep_refill_zero_rate_and_format_wait() {
+        let mut scheduler = SignalAttachmentScheduler {
+            capacity: 5.0,
+            tokens: 0.0,
+            refill_rate: 1000.0,
+            last_refill: Instant::now(),
+        };
+        assert_eq!(scheduler.estimate_wait(0), 0.0);
+        scheduler.report_rpc_duration(Duration::ZERO, 0);
+        let waited = scheduler.acquire(1).await.expect("acquire after refill");
+        assert!(waited > 0.0);
+
+        scheduler.refill_rate = 0.0;
+        assert!(scheduler.state().refill_seconds_per_token.is_infinite());
+
+        assert_eq!(format_wait(-5.0), "0s");
+        assert_eq!(format_wait(30.0), "30s");
+        assert_eq!(format_wait(120.0), "2 min");
+    }
 }
