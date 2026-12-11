@@ -727,6 +727,19 @@ mod quick_dispatch_extra_cov_tests {
             "---\nname: cov-skill\ndescription: Coverage skill\n---\n# cov-skill\n",
         )
         .unwrap();
+        std::sync::Arc::make_mut(&mut app.config)
+            .skills
+            .disabled
+            .push("cov-skill".into());
+        let msg_count_disabled = app.messages.len();
+        handle_slash_command(&mut app, "/cov-skill", &[])
+            .await
+            .unwrap();
+        assert_eq!(app.messages.len(), msg_count_disabled);
+        std::sync::Arc::make_mut(&mut app.config)
+            .skills
+            .disabled
+            .clear();
         app.agent.interrupt.interrupt(None);
         assert!(handle_slash_command(&mut app, "/cov-skill", &["arg"])
             .await
@@ -755,7 +768,8 @@ mod quick_dispatch_extra_cov_tests {
         assert!(
             stdout.contains("running 1 test")
                 && stdout.contains("1 passed; 0 failed")
-                && stdout.contains("Skill command blocked:"),
+                && stdout.contains("Skill command blocked:")
+                && stdout.contains("Unknown command: /cov-skill"),
             "{stdout}\n{stderr}"
         );
     }
