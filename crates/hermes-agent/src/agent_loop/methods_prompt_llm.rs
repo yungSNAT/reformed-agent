@@ -240,6 +240,15 @@ impl AgentLoop {
             if let Some(block) = user_block {
                 builder = builder.with_block(&block);
             }
+            let workspace_root = std::env::var("TERMINAL_CWD")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .map(std::path::PathBuf::from);
+            if let Some(project_block) =
+                crate::context::load_project_memory_snapshot(workspace_root.as_deref())
+            {
+                builder = builder.with_block(&project_block);
+            }
         }
 
         let mem_block = self.memory_system_prompt();

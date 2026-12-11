@@ -157,6 +157,13 @@ pub use backends::image_gen::{
     OpenRouterCompatImageProviderKind, XaiImageGenBackend, XaiImageGenConfig,
 };
 pub use backends::memory::FileMemoryBackend;
+pub use backends::memory_scope::{
+    ensure_private_project_memory_dir, existing_project_memory_file, ProvenanceKey,
+    WorkspaceBinding, PROVENANCE_HMAC_VERSION,
+};
+pub use backends::memory_store::{
+    MemoryContext, MemoryEntryMeta, MemoryProvenance, MemoryScope, MemorySelector, MemoryTrace,
+};
 pub use backends::messaging::SignalMessagingBackend;
 pub use backends::session_search::SqliteSessionSearchBackend;
 pub use backends::spotify::{SpotifyRuntimeCredentials, SpotifyWebApiBackend};

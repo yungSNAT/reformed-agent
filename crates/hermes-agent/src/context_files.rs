@@ -96,10 +96,9 @@ pub fn scan_context_content(content: &str, filename: &str) -> String {
     }
 
     for &(pattern, pid) in THREAT_PATTERNS {
-        if let Ok(re) = regex::Regex::new(&format!("(?i){}", pattern)) {
-            if re.is_match(content) {
-                findings.push(pid.to_string());
-            }
+        let re = regex::Regex::new(&format!("(?i){pattern}")).expect("valid threat pattern");
+        if re.is_match(content) {
+            findings.push(pid.to_string());
         }
     }
 
@@ -126,10 +125,6 @@ pub fn load_hermes_context_files(hermes_home: &Path) -> String {
 
 /// Load context files from a specific directory.
 fn load_context_dir(dir: &Path) -> String {
-    if !dir.exists() || !dir.is_dir() {
-        return String::new();
-    }
-
     let mut files: Vec<PathBuf> = match std::fs::read_dir(dir) {
         Ok(entries) => entries
             .flatten()
@@ -600,11 +595,38 @@ mod parity_anchor_tests {
     use super::*;
 
     #[test]
+    fn context_loaders_handle_empty_oversized_and_invalid_utf8_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("01-empty.md"), "   \n").unwrap();
+        std::fs::write(tmp.path().join("02-bad.md"), [0xff_u8, 0xfe]).unwrap();
+        std::fs::write(
+            tmp.path().join("03-big.md"),
+            "x".repeat(MAX_CONTEXT_FILE_CHARS + 50),
+        )
+        .unwrap();
+        let loaded = load_context_dir(tmp.path());
+        assert!(loaded.contains("[...truncated 03-big.md"));
+
+        let ws_empty = tempfile::tempdir().unwrap();
+        let ws_root = std::fs::canonicalize(ws_empty.path()).unwrap();
+        std::fs::write(ws_root.join("AGENTS.md"), [0xff_u8, 0xfe]).unwrap();
+        std::fs::write(ws_root.join(".hermes.md"), "  ").unwrap();
+        std::fs::write(
+            ws_root.join("DESIGN.md"),
+            "y".repeat(MAX_CONTEXT_FILE_CHARS + 50),
+        )
+        .unwrap();
+        let ws_loaded = load_workspace_context(&ws_root).unwrap();
+        assert!(ws_loaded.contains("[...truncated DESIGN.md"));
+    }
+
+    #[test]
     fn test_load_workspace_context() {
         let tmp = tempfile::tempdir().unwrap();
-        std::fs::write(tmp.path().join("AGENTS.md"), "Agent instructions here").unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        std::fs::write(root.join("AGENTS.md"), "Agent instructions here").unwrap();
 
-        let result = load_workspace_context(tmp.path());
+        let result = load_workspace_context(&root);
         assert!(result.is_some());
         assert!(result.unwrap().contains("Agent instructions here"));
     }

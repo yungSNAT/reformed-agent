@@ -706,6 +706,49 @@ mod tests {
     }
 
     #[test]
+    fn test_load_project_memory_snapshot_is_workspace_isolated() {
+        let ws_a = tempfile::tempdir().unwrap();
+        let ws_b = tempfile::tempdir().unwrap();
+        assert!(load_project_memory_snapshot(None).is_none());
+        assert!(load_project_memory_snapshot(Some(ws_b.path())).is_none());
+
+        let pm = ws_a.path().join(".hermes").join("project-memory");
+        std::fs::create_dir_all(&pm).unwrap();
+        std::fs::write(pm.join("MEMORY.md"), "Workspace A invariant").unwrap();
+
+        let snap_a = load_project_memory_snapshot(Some(ws_a.path())).unwrap();
+        assert!(snap_a.contains("Workspace A invariant"));
+        assert!(load_project_memory_snapshot(Some(ws_b.path())).is_none());
+
+        // Regular file as workspace root returns None.
+        let file_root = ws_b.path().join("not_a_dir");
+        std::fs::write(&file_root, "x").unwrap();
+        assert!(load_project_memory_snapshot(Some(&file_root)).is_none());
+
+        // Directory in place of MEMORY.md returns None.
+        let ws_dir_mem = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(
+            ws_dir_mem
+                .path()
+                .join(".hermes")
+                .join("project-memory")
+                .join("MEMORY.md"),
+        )
+        .unwrap();
+        assert!(load_project_memory_snapshot(Some(ws_dir_mem.path())).is_none());
+
+        // Symlinked MEMORY.md returns None.
+        #[cfg(unix)]
+        {
+            let ws_link = tempfile::tempdir().unwrap();
+            let pm_link = ws_link.path().join(".hermes").join("project-memory");
+            std::fs::create_dir_all(&pm_link).unwrap();
+            std::os::unix::fs::symlink(pm.join("MEMORY.md"), pm_link.join("MEMORY.md")).unwrap();
+            assert!(load_project_memory_snapshot(Some(ws_link.path())).is_none());
+        }
+    }
+
+    #[test]
     fn test_persona_snapshot_coder() {
         let p = builtin_persona("coder").unwrap();
         assert!(p.contains("`coder` persona"));
