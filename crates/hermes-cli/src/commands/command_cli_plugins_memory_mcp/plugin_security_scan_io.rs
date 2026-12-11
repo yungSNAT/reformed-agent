@@ -101,43 +101,60 @@ pub(super) fn classify_metadata(meta: &Metadata) -> EntryKind {
     }
 }
 
-pub(super) fn rel_display(root: &Path, path: &Path) -> String {
-    let rel = path.strip_prefix(root).unwrap_or(path);
-    if let Some(valid) = rel.to_str() {
-        return valid.to_owned();
-    }
+fn encode_os_str(os: &std::ffi::OsStr, out: &mut String) {
     #[cfg(unix)]
     {
         use std::fmt::Write as _;
         use std::os::unix::ffi::OsStrExt;
-        let mut out = String::new();
-        for chunk in rel.as_os_str().as_bytes().utf8_chunks() {
-            out.push_str(chunk.valid());
+        for chunk in os.as_bytes().utf8_chunks() {
+            for ch in chunk.valid().chars() {
+                if ch == '%' {
+                    out.push_str("%25");
+                } else {
+                    out.push(ch);
+                }
+            }
             for &byte in chunk.invalid() {
-                let _ = write!(out, "\\x{byte:02x}");
+                let _ = write!(out, "%{byte:02x}");
             }
         }
-        out
     }
     #[cfg(windows)]
     {
         use std::fmt::Write as _;
         use std::os::windows::ffi::OsStrExt;
-        let mut out = String::new();
-        for decoded in std::char::decode_utf16(rel.as_os_str().encode_wide()) {
+        for decoded in std::char::decode_utf16(os.encode_wide()) {
             match decoded {
+                Ok('%') => out.push_str("%25"),
                 Ok(ch) => out.push(ch),
                 Err(err) => {
-                    let _ = write!(out, "\\u{{{:04x}}}", err.unpaired_surrogate());
+                    let _ = write!(out, "%u{:04x}", err.unpaired_surrogate());
                 }
             }
         }
-        out
     }
     #[cfg(not(any(unix, windows)))]
     {
-        rel.display().to_string()
+        for ch in os.to_string_lossy().chars() {
+            if ch == '%' {
+                out.push_str("%25");
+            } else {
+                out.push(ch);
+            }
+        }
     }
+}
+
+pub(super) fn rel_display(root: &Path, path: &Path) -> String {
+    let rel = path.strip_prefix(root).unwrap_or(path);
+    let mut out = String::new();
+    for (idx, comp) in rel.components().enumerate() {
+        if idx > 0 {
+            out.push(std::path::MAIN_SEPARATOR);
+        }
+        encode_os_str(comp.as_os_str(), &mut out);
+    }
+    out
 }
 
 pub(super) fn check_opened_regular(meta: &Metadata) -> std::io::Result<()> {

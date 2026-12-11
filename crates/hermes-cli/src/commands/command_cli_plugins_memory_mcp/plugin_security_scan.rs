@@ -136,36 +136,28 @@ pub(super) fn scan_manifest_with_meta(
     scan_manifest_text(&text, &mut state.outcome);
 }
 
-fn find_manifest_index(entries: &[PathBuf]) -> Option<usize> {
-    let exact = entries
+pub(super) fn find_manifest_skip_index(entries: &[PathBuf]) -> Option<usize> {
+    entries
         .iter()
-        .position(|p| p.file_name().is_some_and(|n| n == "plugin.yaml"));
-    #[cfg(any(windows, target_os = "macos"))]
-    {
-        exact.or_else(|| {
+        .position(|p| p.file_name().is_some_and(|n| n == "plugin.yaml"))
+        .or_else(|| {
             entries.iter().position(|p| {
                 p.file_name()
                     .and_then(|n| n.to_str())
                     .is_some_and(|s| s.eq_ignore_ascii_case("plugin.yaml"))
             })
         })
-    }
-    #[cfg(not(any(windows, target_os = "macos")))]
-    {
-        exact
-    }
 }
 
-fn scan_root_manifest(
-    root: &Path,
-    top_entries: &[PathBuf],
-    state: &mut ScanState,
-) -> Option<usize> {
-    let idx = find_manifest_index(top_entries)?;
-    let manifest = &top_entries[idx];
-    let rel = rel_display(root, manifest);
-    scan_manifest_with_meta(&rel, manifest, std::fs::symlink_metadata(manifest), state);
-    Some(idx)
+fn scan_root_manifest(root: &Path, state: &mut ScanState) -> bool {
+    let manifest = root.join("plugin.yaml");
+    let meta = std::fs::symlink_metadata(&manifest);
+    if matches!(&meta, Err(err) if err.kind() == std::io::ErrorKind::NotFound) {
+        return false;
+    }
+    let resolved = meta.is_ok();
+    scan_manifest_with_meta("plugin.yaml", &manifest, meta, state);
+    resolved
 }
 
 pub(super) fn collect_dir_entries(
@@ -288,12 +280,18 @@ pub(super) fn inspect_plugin_install_with_limits(
         return state.finish();
     }
 
-    let root_entries = std::fs::read_dir(&root).map(|rd| rd.map(|e| e.map(|d| d.path())));
-    let top_entries = collect_dir_entries(&root, &root, root_entries, &mut state.outcome.warnings);
-    let manifest_idx = scan_root_manifest(&root, &top_entries, &mut state);
+    let manifest_resolved = scan_root_manifest(&root, &mut state);
     if state.budget.overflowed {
         return state.finish();
     }
+
+    let root_entries = std::fs::read_dir(&root).map(|rd| rd.map(|e| e.map(|d| d.path())));
+    let top_entries = collect_dir_entries(&root, &root, root_entries, &mut state.outcome.warnings);
+    let manifest_idx = if manifest_resolved {
+        find_manifest_skip_index(&top_entries)
+    } else {
+        None
+    };
 
     let mut scripts = Vec::new();
     let mut ctx = WalkCtx {

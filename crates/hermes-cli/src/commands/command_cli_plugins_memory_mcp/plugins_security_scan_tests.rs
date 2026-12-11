@@ -2,8 +2,8 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use super::plugin_security_scan::{
-    collect_dir_entries, inspect_plugin_install, inspect_plugin_install_with_limits,
-    scan_manifest_with_meta, walk_entry, WalkCtx,
+    collect_dir_entries, find_manifest_skip_index, inspect_plugin_install,
+    inspect_plugin_install_with_limits, scan_manifest_with_meta, walk_entry, WalkCtx,
 };
 use super::plugin_security_scan_io::{
     check_opened_regular, read_stream_with_budget, ScanLimits, ScanState, DEFAULT_SCAN_LIMITS,
@@ -340,6 +340,18 @@ fn helper_regular_file_and_dir_collection_errors_report_warnings() {
             "directory entry error",
         ],
     );
+}
+
+#[test]
+fn find_manifest_skip_index_prefers_exact_before_case_folded() {
+    let only_upper = vec![PathBuf::from("PLUGIN.YAML")];
+    assert_eq!(find_manifest_skip_index(&only_upper), Some(0));
+
+    let both = vec![PathBuf::from("PLUGIN.YAML"), PathBuf::from("plugin.yaml")];
+    assert_eq!(find_manifest_skip_index(&both), Some(1));
+
+    let neither = vec![PathBuf::from("install.sh")];
+    assert_eq!(find_manifest_skip_index(&neither), None);
 }
 
 #[test]
