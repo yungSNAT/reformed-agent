@@ -354,7 +354,8 @@ async fn macos_pty_low_level_helpers_and_eof_modes() {
     assert_eq!(val, 42);
     assert!(retry_on_eintr(|| Err::<(), _>(io::Error::other("err"))).is_err());
 
-    assert!(poll_retrying(&mut [], -2).is_err());
+    // On macOS, negative poll() timeouts behave as INFTIM (wait forever) rather than EINVAL.
+    poll_retrying(&mut [], 0).unwrap();
     assert!(set_cloexec(-1).is_err());
     assert!(set_nonblocking(-1).is_err());
 
