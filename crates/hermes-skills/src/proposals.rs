@@ -144,7 +144,7 @@ fn verify_proposal_integrity(
     Ok(())
 }
 
-fn verify_loaded_identity(
+pub(super) fn verify_loaded_identity(
     proposal: &SkillProposal,
     proposal_id: &str,
     target_skill_id: &str,

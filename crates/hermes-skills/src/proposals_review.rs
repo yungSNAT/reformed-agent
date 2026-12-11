@@ -8,7 +8,9 @@ use super::fs_ops::{acquire_skill_mutation_lock_at, list_dir_entries_at};
 use super::types::{
     validate_id, PromotionResult, ProposalApproval, ProposalError, ProposalStatus, SkillProposal,
 };
-use super::{consumption_status, verify_proposal_integrity, SkillProposalStore};
+use super::{
+    consumption_status, verify_loaded_identity, verify_proposal_integrity, SkillProposalStore,
+};
 
 const PROPOSAL_REVISION_DOMAIN: &[u8] = b"hermes.skill_proposal.rev.v1\0";
 
@@ -233,11 +235,7 @@ impl SkillProposalStore {
         )?;
         let mut proposal = self.load_proposal(&proposal_id)?;
         verify_proposal_integrity(&proposal, &proposal_id)?;
-        if proposal.target_skill_id != target_skill_id {
-            return Err(ProposalError::ApprovalMismatch(
-                "persisted target_skill_id changed before rejection".into(),
-            ));
-        }
+        verify_loaded_identity(&proposal, &proposal_id, &target_skill_id)?;
         if proposal.status != ProposalStatus::Pending {
             return Err(ProposalError::NotPending(proposal.status));
         }

@@ -169,3 +169,76 @@ fn lazy_pagination_cross_root_consumption_and_separator_escaping() {
         Err(ProposalError::NotPending(ProposalStatus::Applied))
     ));
 }
+
+#[test]
+fn proposals_review_utf8_cap_non_pending_entries_and_reject_edges() {
+    let tmp = tempfile::tempdir().unwrap();
+    let skills = tmp.path().join("skills");
+    let staging = tmp.path().join("staging");
+    let store = SkillProposalStore::new(skills.clone(), staging.clone()).unwrap();
+
+    // Multibyte UTF-8 diff triggers char-boundary cap rollback (`end -= 1`).
+    let mb_skill = "---\nname: demo\ndescription: éééééééé\n---\n\n# éééé\n";
+    let p_mb = store.stage_proposal("p-mb", "skill-mb", mb_skill).unwrap();
+    let rev_mb = compute_proposal_revision_sha256(&p_mb);
+    let mb_off = p_mb.unified_diff.find('é').unwrap();
+    let detail = store
+        .get_pending_chunk("p-mb", Some(&rev_mb), mb_off - 1, 2)
+        .unwrap();
+    assert!(detail.truncated);
+    assert_eq!(detail.unified_diff.len(), 1);
+
+    // Non-.json file, subdirectory and already-rejected proposal are skipped by list_pending_page.
+    std::fs::create_dir_all(staging.join("ignored-subdir")).unwrap();
+    std::fs::write(staging.join("README.txt"), "ignore me").unwrap();
+    let p_rej = store
+        .stage_proposal("p-rej", "skill-rej", SKILL_V1)
+        .unwrap();
+    let rev_rej = compute_proposal_revision_sha256(&p_rej);
+    store.reject_proposal_checked("p-rej", &rev_rej).unwrap();
+    let page = store.list_pending_page(10, None).unwrap();
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].proposal_id, "p-mb");
+
+    // Holding a corrupt/blocked locks file causes reject_proposal_checked to fail lock acquisition.
+    let bad_skills = tmp.path().join("bad-skills");
+    let bad_staging = tmp.path().join("bad-staging");
+    let bad_store = SkillProposalStore::new(bad_skills.clone(), bad_staging.clone()).unwrap();
+    let p_lock = bad_store
+        .stage_proposal("p-lock", "skill-lock", SKILL_V1)
+        .unwrap();
+    let rev_lock = compute_proposal_revision_sha256(&p_lock);
+    let locks_path = bad_skills.join(".skill-locks");
+    if locks_path.exists() {
+        let _ = std::fs::remove_dir_all(&locks_path);
+    }
+    std::fs::write(&locks_path, "not-a-directory").unwrap();
+    assert!(bad_store
+        .reject_proposal_checked("p-lock", &rev_lock)
+        .is_err());
+
+    // Lock busy returns Err(LockBusy) via acquire_skill_mutation_lock_at.
+    let toctou_skills = tmp.path().join("toctou-skills");
+    let toctou_staging = tmp.path().join("toctou-staging");
+    let toctou_store =
+        SkillProposalStore::new(toctou_skills.clone(), toctou_staging.clone()).unwrap();
+    let p_race = toctou_store
+        .stage_proposal("p-toctou", "skill-a", SKILL_V1)
+        .unwrap();
+    let rev_race = compute_proposal_revision_sha256(&p_race);
+    let lock_dir = toctou_skills.join(".skill-locks");
+    std::fs::create_dir_all(&lock_dir).unwrap();
+    let lock_file = std::fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(lock_dir.join("skill-a.lock"))
+        .unwrap();
+    lock_file.lock().unwrap();
+    assert!(matches!(
+        toctou_store.reject_proposal_checked("p-toctou", &rev_race),
+        Err(ProposalError::LockBusy(_))
+    ));
+    lock_file.unlock().unwrap();
+}

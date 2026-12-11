@@ -305,3 +305,69 @@ async fn concurrent_approve_vs_reject_race_allows_exactly_one_winner() {
         "exactly one of concurrent approve/reject must win: approve={res_a:?}, reject={res_r:?}"
     );
 }
+
+#[tokio::test]
+async fn proposals_rpc_param_validation_cursor_and_error_mapping() {
+    let home = tempfile::tempdir().unwrap();
+    let store = SkillProposalStore::new(
+        home.path().join("skills"),
+        home.path().join("skill-proposals"),
+    )
+    .unwrap();
+    let p1 = store.stage_proposal("p-1", "skill-1", SAFE_SKILL).unwrap();
+    let _p2 = store.stage_proposal("p-2", "skill-2", SAFE_SKILL).unwrap();
+    let _ = compute_proposal_revision_sha256(&p1);
+    let chat = test_chat(home.path());
+    let native = local_native_conn();
+
+    // Negative integer hits opt_usize Number -> None error path.
+    let neg_err = chat
+        .call(&native, "skills.proposals.list", json!({ "limit": -1 }))
+        .await
+        .unwrap_err();
+    assert_eq!(neg_err.0, 4000);
+
+    // String cursor succeeds; non-string cursor fails with INVALID_PARAMS.
+    let page2 = chat
+        .call(
+            &native,
+            "skills.proposals.list",
+            json!({ "limit": 1, "cursor": "p-1" }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(page2["items"].as_array().unwrap().len(), 1);
+    assert_eq!(page2["items"][0]["proposal_id"], "p-2");
+    let bad_cursor = chat
+        .call(&native, "skills.proposals.list", json!({ "cursor": 123 }))
+        .await
+        .unwrap_err();
+    assert_eq!(bad_cursor.0, 4000);
+
+    // Non-string expected_revision_sha256 fails with INVALID_PARAMS.
+    let bad_rev = chat
+        .call(
+            &native,
+            "skills.proposals.get",
+            json!({ "proposal_id": "p-1", "expected_revision_sha256": 123 }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(bad_rev.0, 4000);
+
+    // Error mapping covers InvalidIdentifier and GuardRejected.
+    assert_eq!(
+        super::map_proposal_error(hermes_skills::ProposalError::InvalidIdentifier(
+            "bad".into()
+        ))
+        .0,
+        crate::chat::INVALID_PARAMS
+    );
+    assert_eq!(
+        super::map_proposal_error(hermes_skills::ProposalError::GuardRejected(
+            "blocked".into()
+        ))
+        .0,
+        super::GUARD_BLOCKED
+    );
+}
