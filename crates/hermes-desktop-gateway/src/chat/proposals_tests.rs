@@ -251,36 +251,54 @@ async fn skills_proposals_rpc_enforces_local_native_scope_and_revision_fencing()
         .unwrap_err();
     assert_eq!(drift_err.0, 4090);
     assert_eq!(std::fs::read_to_string(&live_file).unwrap(), external_edit);
+}
 
-    // Concurrent approve vs reject race: exactly one succeeds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_approve_vs_reject_race_allows_exactly_one_winner() {
+    let home = tempfile::tempdir().unwrap();
+    let store = SkillProposalStore::new(
+        home.path().join("skills"),
+        home.path().join("skill-proposals"),
+    )
+    .unwrap();
     let p_race = store
         .stage_proposal("p-race", "skill-race", SAFE_SKILL)
         .unwrap();
     let rev_race = compute_proposal_revision_sha256(&p_race);
+    let chat = test_chat(home.path());
+    let barrier = Arc::new(tokio::sync::Barrier::new(2));
+
     let c1 = Arc::clone(&chat);
-    let c2 = Arc::clone(&chat);
-    let n1 = native.clone();
-    let n2 = native.clone();
+    let b1 = Arc::clone(&barrier);
+    let n1 = local_native_conn();
     let r1 = rev_race.clone();
-    let r2 = rev_race.clone();
-    let (res_a, res_r) = tokio::join!(
-        async move {
-            c1.call(
-                &n1,
-                "skills.proposals.approve",
-                json!({ "proposal_id": "p-race", "expected_revision_sha256": r1 }),
-            )
-            .await
-        },
-        async move {
-            c2.call(
-                &n2,
-                "skills.proposals.reject",
-                json!({ "proposal_id": "p-race", "expected_revision_sha256": r2 }),
-            )
-            .await
-        }
-    );
+    let t_approve = tokio::spawn(async move {
+        b1.wait().await;
+        c1.call(
+            &n1,
+            "skills.proposals.approve",
+            json!({ "proposal_id": "p-race", "expected_revision_sha256": r1 }),
+        )
+        .await
+    });
+
+    let c2 = Arc::clone(&chat);
+    let b2 = Arc::clone(&barrier);
+    let n2 = local_native_conn();
+    let r2 = rev_race;
+    let t_reject = tokio::spawn(async move {
+        b2.wait().await;
+        c2.call(
+            &n2,
+            "skills.proposals.reject",
+            json!({ "proposal_id": "p-race", "expected_revision_sha256": r2 }),
+        )
+        .await
+    });
+
+    let (res_a, res_r) = tokio::join!(t_approve, t_reject);
+    let res_a = res_a.unwrap();
+    let res_r = res_r.unwrap();
     assert_eq!(
         usize::from(res_a.is_ok()) + usize::from(res_r.is_ok()),
         1,

@@ -249,10 +249,12 @@ impl SkillProposalStore {
             });
         }
         if let Some(status) = consumption_status(lock.locks_dir(), &proposal)? {
+            lock.locks_dir().sync_all()?;
             return Err(ProposalError::NotPending(status));
         }
         proposal.status = ProposalStatus::Rejected;
         self.persist_proposal_update(&proposal_id, &proposal)?;
+        lock.locks_dir().sync_all()?;
         Ok(proposal)
     }
 

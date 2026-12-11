@@ -110,7 +110,13 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
 }
 
 fn home(ui: &mut Ui, state: &mut AppState) {
-    ui.heading(TITLE);
+    ui.horizontal(|ui| {
+        ui.heading(TITLE);
+        if button(ui, "Proposals").clicked() {
+            go(state, Screen::Proposals);
+            state.actions.push(UiAction::RefreshProposals);
+        }
+    });
     ui.horizontal_wrapped(|ui| {
         let (name, next) = match state.theme {
             ThemePreference::System => ("Match system", ThemePreference::Light),
@@ -124,10 +130,6 @@ fn home(ui: &mut Ui, state: &mut AppState) {
         focus_once(state, &about);
         if about.clicked() {
             go(state, Screen::About);
-        }
-        if button(ui, "Proposals").clicked() {
-            go(state, Screen::Proposals);
-            state.actions.push(UiAction::RefreshProposals);
         }
         if let Some(status) = &state.engine_status {
             ui.label(format!("Engine: {} ({})", status.label(), status.detail()));

@@ -130,11 +130,15 @@ fn lazy_pagination_cross_root_consumption_and_separator_escaping() {
     assert!(p_sep.unified_diff.contains("\\u{2028}"));
     assert!(p_sep.unified_diff.contains("\\u{2029}"));
 
-    // Lazy pagination with limit=1 does not load or fail on a corrupt record sorted after p-01.
+    // Stage p-02 so limit=1 lookahead (limit+1 = 2) stops before corrupt p-99.json.
+    store_a
+        .stage_proposal("p-02", "skill-sep-two", SKILL_V1)
+        .unwrap();
     std::fs::write(staging_a.join("p-99.json"), "{not-valid-json").unwrap();
     let lazy_page = store_a.list_pending_page(1, None).unwrap();
     assert_eq!(lazy_page.items.len(), 1);
     assert_eq!(lazy_page.items[0].proposal_id, "p-01");
+    assert_eq!(lazy_page.next_cursor.as_deref(), Some("p-01"));
     std::fs::remove_file(staging_a.join("p-99.json")).unwrap();
 
     // Second staging root with same proposal still marked Pending is hidden/refused once first
