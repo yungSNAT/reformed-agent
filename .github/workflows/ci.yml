@@ -4,8 +4,9 @@ on:
   push:
     branches: ["main", "master"]
   pull_request:
-    # ready_for_review starts the builds that drafts skip.
-    types: [opened, synchronize, reopened, ready_for_review]
+    # Core Ubuntu and Windows checks run on drafts too; ready-only cross/macOS jobs
+    # live in ci-ready.yml so promoting a draft does not cancel or repeat this workflow.
+    types: [opened, synchronize, reopened]
   workflow_dispatch:
 
 permissions:
@@ -16,84 +17,6 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Classifies changed files on pull requests so scarce macOS runners can skip
-  # unrelated legs and use debug builds on ordinary PRs. Pushes, manual runs
-  # and diff failures fail open (all outputs 'true').
-  changes:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      release_sensitive: ${{ steps.classify.outputs.release_sensitive }}
-      desktop_gateway: ${{ steps.classify.outputs.desktop_gateway }}
-      desktop: ${{ steps.classify.outputs.desktop }}
-    steps:
-      - name: Checkout
-        if: github.event_name == 'pull_request'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 2
-          persist-credentials: false
-      - name: Classify changed paths
-        id: classify
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          emit_all_true() {
-            {
-              echo "release_sensitive=true"
-              echo "desktop_gateway=true"
-              echo "desktop=true"
-            } >> "$GITHUB_OUTPUT"
-          }
-
-          if [ "${GITHUB_EVENT_NAME}" != "pull_request" ]; then
-            emit_all_true
-            exit 0
-          fi
-
-          tmp=$(mktemp)
-          trap 'rm -f "$tmp"' EXIT
-          if ! git rev-parse --verify --quiet HEAD^2 >/dev/null || ! git diff --name-only --no-renames -z HEAD^1 HEAD > "$tmp"; then
-            emit_all_true
-            exit 0
-          fi
-
-          release_sensitive=false
-          desktop_gateway=false
-          desktop=false
-
-          while IFS= read -r -d '' f; do
-            [ -n "$f" ] || continue
-            case "$f" in
-              Cargo.toml|*/Cargo.toml|Cargo.lock|*/Cargo.lock|rust-toolchain*|.cargo/*|third_party/*|build.rs|*/build.rs|.github/workflows/ci.yml)
-                release_sensitive=true
-                ;;
-            esac
-            case "$f" in
-              Cargo.toml | Cargo.lock | rust-toolchain* | .cargo/* | third_party/* | .github/workflows/ci.yml | \
-              crates/hermes-desktop-gateway/* | crates/hermes-agent/* | crates/hermes-app-runtime/* | \
-              crates/hermes-auth/* | crates/hermes-config/* | crates/hermes-core/* | \
-              crates/hermes-environments/* | crates/hermes-intelligence/* | crates/hermes-provider-runtime/* | \
-              crates/hermes-skills/* | crates/hermes-tool-planning/* | crates/hermes-tools/*)
-                desktop_gateway=true
-                desktop=true
-                ;;
-              ui-tui/*)
-                desktop_gateway=true
-                ;;
-              packaging/desktop/* | crates/reformed-desktop/*)
-                desktop=true
-                ;;
-            esac
-          done < "$tmp"
-
-          {
-            echo "release_sensitive=$release_sensitive"
-            echo "desktop_gateway=$desktop_gateway"
-            echo "desktop=$desktop"
-          } >> "$GITHUB_OUTPUT"
-
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -305,7 +228,7 @@ jobs:
   # whilst test code runs. A Codecov outage must not block merges.
   codecov:
     name: upload coverage to Codecov
-    needs: [coverage, windows-test, macos-test]
+    needs: [coverage, windows-test]
     if: >-
       !cancelled() && needs.coverage.result == 'success' && needs.windows-test.result == 'success' &&
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
@@ -326,14 +249,10 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: coverage-rust-windows
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: needs.macos-test.result == 'success'
-        with:
-          name: coverage-rust-macos
       - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           use_oidc: true
-          files: coverage-rust.lcov,coverage-rust-windows.lcov${{ needs.macos-test.result == 'success' && ',coverage-rust-macos.lcov,coverage-rust-macos-reply.lcov' || '' }}
+          files: coverage-rust.lcov,coverage-rust-windows.lcov
           disable_search: true
           fail_ci_if_error: true
 
@@ -366,190 +285,11 @@ jobs:
       - name: Tests
         run: npm test
 
-  cross-build:
-    needs: [changes]
-    # Branch protection requires each target by name. Skipping the matrix
-    # leaves those checks pending even on documentation changes.
-    if: >-
-      !cancelled() &&
-      (github.event_name != 'pull_request' || !github.event.pull_request.draft)
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    strategy:
-      matrix:
-        target:
-          - x86_64-unknown-linux-gnu
-          - aarch64-unknown-linux-gnu
-          - x86_64-unknown-linux-musl
-          - x86_64-pc-windows-gnu
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install the pinned Rust toolchain
-        run: rustup toolchain install
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Install cross
-        run: |
-          if ! command -v cross >/dev/null 2>&1; then
-            cargo install cross --locked --git https://github.com/cross-rs/cross --rev a9301e91f72bba3850460512685f6b16062015ff
-          fi
-      # Ordinary PRs disable full LTO to validate cross-linking faster; main, manual runs
-      # and release-sensitive PRs keep full release LTO.
-      - name: Cross build hermes
-        env:
-          FULL_LTO: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.release_sensitive == 'true' }}
-        run: |
-          if [ "$FULL_LTO" = "true" ]; then
-            cross build --locked --release --target ${{ matrix.target }} -p hermes-cli
-          else
-            cross build --locked --release --config profile.release.lto=false --target ${{ matrix.target }} -p hermes-cli
-          fi
-
-  macos-build:
-    needs: [changes]
-    # Both macOS targets are required by name, as in cross-build.
-    if: >-
-      !cancelled() &&
-      (github.event_name != 'pull_request' || !github.event.pull_request.draft)
-    strategy:
-      matrix:
-        include:
-          - runner: macos-latest
-            target: aarch64-apple-darwin
-          - runner: macos-latest
-            target: x86_64-apple-darwin
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install the pinned Rust toolchain
-        run: |
-          rustup toolchain install
-          rustup target add x86_64-apple-darwin
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      # Ordinary PRs run a debug build to validate linking without spending
-      # ~35 minutes on LTO; pushes, manual runs and release-sensitive PRs keep --release.
-      - name: Build hermes
-        if: matrix.target == 'aarch64-apple-darwin'
-        env:
-          BUILD_RELEASE: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.release_sensitive == 'true' }}
-        run: |
-          if [ "$BUILD_RELEASE" = "true" ]; then
-            cargo build --locked --release --target ${{ matrix.target }} -p hermes-cli
-          else
-            cargo build --locked --target ${{ matrix.target }} -p hermes-cli
-          fi
-      # The x86_64 leg cross-compiles on an arm64 runner and runs nothing, so a
-      # type check catches its target-specific errors; release.yml builds the
-      # shipped x86_64 binary.
-      - name: Check hermes
-        if: matrix.target == 'x86_64-apple-darwin'
-        run: cargo check --locked --target ${{ matrix.target }} -p hermes-cli
-      # macOS temp folders sit behind the /var -> /private/var link, which the
-      # own-home refusal must resolve; the Ubuntu job has no such link.
-      - name: Linked-home refusal tests
-        if: matrix.target == 'aarch64-apple-darwin'
-        run: |
-          cargo test --locked -p hermes-config --lib check_implicit_home
-          cargo test --locked -p hermes-cli -p hermes-http -p hermes-eval --test linked_home
-          cargo test --locked -p hermes-cli --lib backup_command
-
-  # Process, environment and path behaviour that differs on macOS, such as the
-  # write guard's /private/var/folders allowance; the macOS jobs above only
-  # build.
-  macos-test:
-    # Drafts skip this job, as they skip macos-build.
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    runs-on: macos-latest
-    timeout-minutes: 30
-    env:
-      HERMES_NO_BROWSER: "1"
-      # Write one raw profile per process and build so parallel tests cannot corrupt .profraw files.
-      LLVM_PROFILE_FILE_NAME: reformed-agent-%p-%m.profraw
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install the pinned Rust toolchain
-        run: rustup toolchain install --component llvm-tools
-      - name: Install cargo-llvm-cov
-        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
-        with:
-          tool: cargo-llvm-cov@0.9.1
-          fallback: none
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Webhook launchd lifecycle
-        timeout-minutes: 3
-        env:
-          HERMES_TEST_LAUNCHD_LIFECYCLE: '1'
-        run: python3 -m unittest discover -s tests -p test_upstream_webhook_launchd.py -v
-      - name: Write guard tests
-        run: cargo test --locked -p hermes-tools --lib credential_guard
-      # One thread: these tests write scripts and run them, and a fork from a parallel
-      # test in the same process can make an exec fail with 'Text file busy'.
-      - name: Update tests
-        run: cargo test --locked -p hermes-cli --lib update::tests -- --test-threads=1
-      - name: Reply recovery tests with line coverage
-        if: ${{ !cancelled() }}
-        run: >-
-          cargo llvm-cov --locked --remap-path-prefix --lcov --output-path coverage-rust-macos-reply.lcov
-          -p hermes-gateway --lib -- reply_recovery
-      - name: Native tests with line coverage
-        id: macos_coverage
-        if: ${{ !cancelled() }}
-        env:
-          REFORMED_TEST_REQUIRE_LIVE_REFUSING_MEMBER: '1'
-        run: >-
-          cargo llvm-cov --locked --no-fail-fast --remap-path-prefix --lcov --output-path coverage-rust-macos.lcov
-          -p hermes-config -p hermes-environments -p hermes-mcp -p reformed-desktop -p hermes-upstream-sync
-      - name: Native documentation tests
-        if: ${{ !cancelled() && (steps.macos_coverage.outcome == 'success' || steps.macos_coverage.outcome == 'failure') }}
-        env:
-          REFORMED_TEST_REQUIRE_LIVE_REFUSING_MEMBER: '1'
-        run: cargo test --locked --no-fail-fast --doc -p hermes-environments -p hermes-mcp
-      # The login keychain of a hosted runner is unlocked and the test binary made the item it
-      # reads, so no access dialog appears; the time limit ends the step if one ever does.
-      - name: Token store key in Keychain
-        if: ${{ !cancelled() }}
-        timeout-minutes: 5
-        run: cargo test --locked -p hermes-auth --test real_credential_store -- --ignored
-      - name: Keep the macOS coverage reports
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: coverage-rust-macos
-          path: |
-            coverage-rust-macos.lcov
-            coverage-rust-macos-reply.lcov
-          if-no-files-found: error
-          retention-days: 1
-      # Plugin records fold case and meet other name rules on macOS volumes.
-      - name: Plugin provenance tests
-        if: ${{ !cancelled() }}
-        run: cargo test --locked -p hermes-agent --lib plugin_provenance
-
   desktop-gateway:
-    needs: [changes]
-    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
-        # Drafts and PRs outside the desktop-gateway dependency graph leave out the macOS leg.
-        runner: ${{ fromJSON((github.event_name != 'pull_request' || (!github.event.pull_request.draft && (needs.changes.result != 'success' || needs.changes.outputs.desktop_gateway == 'true'))) && '["ubuntu-latest", "windows-latest", "macos-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
+        runner: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
@@ -586,13 +326,10 @@ jobs:
           npm test -- src/__tests__/gatewayClient.test.ts
 
   desktop:
-    needs: [changes]
-    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
-        # Drafts and PRs outside the desktop dependency graph leave out the macOS leg.
-        runner: ${{ fromJSON((github.event_name != 'pull_request' || (!github.event.pull_request.draft && (needs.changes.result != 'success' || needs.changes.outputs.desktop == 'true'))) && '["ubuntu-latest", "windows-latest", "macos-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
+        runner: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     env:
