@@ -1249,8 +1249,7 @@ impl McpTransport for HttpTransport {
         let max_message_bytes = self
             .max_message_bytes
             .unwrap_or_else(max_message_bytes_from_env);
-        let payload =
-            serde_json::to_vec(&message).map_err(|e| McpError::Serialization(e.to_string()))?;
+        let payload = serde_json::to_vec(&message)?;
         let mut response = send_same_origin_request(
             RedirectRequest {
                 url,
@@ -1464,8 +1463,7 @@ impl HttpSseTransport {
         deadline: tokio::time::Instant,
     ) -> Result<reqwest::Response, McpError> {
         let post_url = validate_configured_http_url(&self.post_url(), "MCP HTTP endpoint")?;
-        let payload =
-            serde_json::to_vec(message).map_err(|e| McpError::Serialization(e.to_string()))?;
+        let payload = serde_json::to_vec(message)?;
         send_same_origin_request(
             RedirectRequest {
                 url: post_url,

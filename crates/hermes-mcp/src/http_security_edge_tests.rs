@@ -89,24 +89,31 @@ async fn configured_http_client_bypasses_proxy_for_loopback_and_localhost_but_pr
         "--test-threads=1",
         "--nocapture",
     ])
-    .env(PROXY_CHILD_ENV, "1")
-    .env("HTTP_PROXY", &proxy_url)
-    .env("http_proxy", &proxy_url)
-    .env("HTTPS_PROXY", &proxy_url)
-    .env("https_proxy", &proxy_url)
-    .env("NO_PROXY", "")
-    .env("no_proxy", "");
+    .kill_on_drop(true)
+    .envs([
+        (PROXY_CHILD_ENV, "1"),
+        ("HTTP_PROXY", proxy_url.as_str()),
+        ("http_proxy", proxy_url.as_str()),
+        ("HTTPS_PROXY", proxy_url.as_str()),
+        ("https_proxy", proxy_url.as_str()),
+        ("NO_PROXY", ""),
+        ("no_proxy", ""),
+    ]);
 
-    let (output, proxy_head) = tokio::join!(cmd.output(), async {
-        let (mut s, head) = tokio::time::timeout(Duration::from_secs(5), read_request_head(&proxy))
-            .await
-            .expect("proxy did not receive HTTPS CONNECT within 5s");
-        s.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
-            .await
-            .unwrap();
-        head
-    });
-    let output = output.unwrap();
+    let (output, proxy_head) = tokio::join!(
+        tokio::time::timeout(Duration::from_secs(5), cmd.output()),
+        async {
+            let (mut s, head) =
+                tokio::time::timeout(Duration::from_secs(5), read_request_head(&proxy))
+                    .await
+                    .expect("proxy did not receive HTTPS CONNECT within 5s");
+            s.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+                .await
+                .unwrap();
+            head
+        }
+    );
+    let output = output.unwrap().unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stdout}{stderr}");
@@ -374,6 +381,11 @@ async fn http_probe_refused_sse_post_eof_overflow_and_error_body_cap() {
     let mut t_dead = HttpTransport::new(&dead_url, None);
     assert!(matches!(
         t_dead.start().await,
+        Err(McpError::ConnectionError(_))
+    ));
+    let mut sse_dead = HttpSseTransport::new(&dead_url, None);
+    assert!(matches!(
+        sse_dead.start().await,
         Err(McpError::ConnectionError(_))
     ));
 
