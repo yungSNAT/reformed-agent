@@ -43,11 +43,18 @@ fn parses_vllm_quoted_supported_array_and_rejects_malformed_or_negated_elements(
     );
     for rejected in [
         "values not supported: ['max', 'high']",
+        r#"{"supported": []}"#,
+        r#"{"supported": ["low",]}"#,
+        r#"\"supported\": [\"low]"#,
         r#"{"supported": ["low""#,
+        r#"{"supported": ["low]}"#,
+        r#"{"supported": ["low" "high"]}"#,
         r#""supported" = ["low"]"#,
         r#"{"supported_levels": ["low"]}"#,
         r#"{"supported": "low"}"#,
         r#"{"supported": ["not high"]}"#,
+        r#"{"supported": ["not, 'high', please"]}"#,
+        r#"{"supported": ["a\", \"high"]}"#,
         r#"{"supported": [high]}"#,
         "supported: [\"low\"]",
         "supported levels are low, high",
@@ -57,7 +64,12 @@ fn parses_vllm_quoted_supported_array_and_rejects_malformed_or_negated_elements(
     let mut budget = ReasoningRejectionBudget::new();
     assert!(budget.try_begin_send());
     assert_eq!(
-        budget.on_effort_rejected("xhigh", r#"{"supported":["not high"]}"#, &["high"], true),
+        budget.on_effort_rejected(
+            "xhigh",
+            r#"{"supported":["not, 'high', please"]}"#,
+            &["high"],
+            true
+        ),
         ReasoningRecoveryAction::GiveUp
     );
     assert_eq!(budget.sends(), 1);
@@ -74,7 +86,7 @@ fn unclosed_repeated_supported_arrays_fail_fast_in_linear_time() {
 #[test]
 fn classifies_effort_disable_and_unrelated_rejections() {
     assert_eq!(
-        classify_reasoning_rejection(None, r#"{"supported":["low"]}"#),
+        classify_reasoning_rejection(None, r#"{"message":"invalid reasoning_effort"}"#),
         ReasoningRejectionKind::Unrelated
     );
     assert_eq!(
@@ -82,7 +94,24 @@ fn classifies_effort_disable_and_unrelated_rejections() {
         ReasoningRejectionKind::Unrelated
     );
     assert_eq!(
-        classify_reasoning_rejection(Some("xhigh"), r#"{"supported":["low","high"]}"#),
+        classify_reasoning_rejection(
+            Some("high"),
+            "invalid temperature=2.5 (request echoed reasoning_effort=high)"
+        ),
+        ReasoningRejectionKind::Unrelated
+    );
+    assert_eq!(
+        classify_reasoning_rejection(
+            Some("none"),
+            r#"{"error":{"message":"invalid verbosity","supported":["low","high"]}}"#
+        ),
+        ReasoningRejectionKind::Unrelated
+    );
+    assert_eq!(
+        classify_reasoning_rejection(
+            Some("xhigh"),
+            r#"{"error":{"message":"invalid reasoning_effort","supported":["low","high"]}}"#
+        ),
         ReasoningRejectionKind::Effort
     );
     assert_eq!(
@@ -90,7 +119,10 @@ fn classifies_effort_disable_and_unrelated_rejections() {
         ReasoningRejectionKind::Effort
     );
     assert_eq!(
-        classify_reasoning_rejection(Some("none"), r#"{"supported":["low"]}"#),
+        classify_reasoning_rejection(
+            Some("none"),
+            r#"{"error":{"message":"invalid reasoning_effort","supported":["low"]}}"#
+        ),
         ReasoningRejectionKind::Disable
     );
     assert_eq!(

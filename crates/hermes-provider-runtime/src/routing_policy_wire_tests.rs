@@ -168,15 +168,16 @@ async fn wire_dispatch_malformed_error_does_not_retry() {
     server.verify().await;
 }
 
+const EFFORT_REFUSAL_BODY: &str =
+    r#"{"error":{"message":"invalid reasoning_effort","supported":["low","high"]}}"#;
+
 #[tokio::test]
 async fn wire_dispatch_zdr_three_refusals_preserves_lock_and_caps_fallback_budget() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/v1/chat/completions"))
         .and(body_string_contains(r#""zdr":true"#))
-        .respond_with(
-            ResponseTemplate::new(400).set_body_string(r#"{"error":{"supported":["low","high"]}}"#),
-        )
+        .respond_with(ResponseTemplate::new(400).set_body_string(EFFORT_REFUSAL_BODY))
         .expect(3)
         .mount(&server)
         .await;
@@ -205,54 +206,122 @@ async fn wire_dispatch_zdr_three_refusals_preserves_lock_and_caps_fallback_budge
 }
 
 #[tokio::test]
-async fn dispatch_stops_on_unrelated_config_error_after_clamp() {
-    let route = authorize_single(openrouter_cand("google/gemini-4"), ZdrPolicy::Allow);
+async fn wire_dispatch_partial_budget_allows_one_primary_and_two_fallback_sends() {
+    let primary_srv = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(400).set_body_string("malformed error body"))
+        .expect(1)
+        .mount(&primary_srv)
+        .await;
+
+    let fallback_srv = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(400).set_body_string(EFFORT_REFUSAL_BODY))
+        .expect(2)
+        .mount(&fallback_srv)
+        .await;
+
     let mut budget = ReasoningRejectionBudget::new();
-    let calls = Arc::new(AtomicUsize::new(0));
-    let calls_ref = calls.clone();
+    let primary = authorize_single(ollama_cand(&primary_srv.uri()), ZdrPolicy::Allow);
+    let fallback = authorize_single(ollama_cand(&fallback_srv.uri()), ZdrPolicy::Allow);
+    let policy = retry_policy(
+        ZdrPolicy::Allow,
+        CloudEscalationPolicy::Never,
+        Some("xhigh"),
+        &["low", "medium", "high"],
+    );
+
+    let (res1, sends1) =
+        dispatch_to_mock(&primary, &mut budget, policy, *primary_srv.address()).await;
+    assert!(res1.is_err());
+    assert_eq!(sends1, 1);
+
+    let (res2, sends2) =
+        dispatch_to_mock(&fallback, &mut budget, policy, *fallback_srv.address()).await;
+    assert!(res2.is_err());
+    assert_eq!(sends2, 2);
+    assert_eq!(budget.sends(), 3);
+    primary_srv.verify().await;
+    fallback_srv.verify().await;
+}
+
+#[tokio::test]
+async fn dispatch_stops_on_unrelated_config_and_temperature_errors_after_clamp() {
+    let route = authorize_single(openrouter_cand("google/gemini-4"), ZdrPolicy::Allow);
     let policy = retry_policy(
         ZdrPolicy::Allow,
         CloudEscalationPolicy::Allow,
         Some("xhigh"),
         &["low", "high"],
     );
-    let res: Result<String, AgentError> =
-        dispatch_with_authorized_retry(&route, &mut budget, policy, |_effort, _| {
-            let n = calls_ref.fetch_add(1, Ordering::SeqCst);
-            async move {
-                if n == 0 {
-                    Err(AgentError::LlmApi(r#"{"supported":["low","high"]}"#.into()))
+
+    for (is_config, msg) in [
+        (true, "proxy config error"),
+        (
+            false,
+            "invalid temperature=2.5 (request echoed reasoning_effort=high)",
+        ),
+    ] {
+        let mut budget = ReasoningRejectionBudget::new();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_ref = calls.clone();
+        let res: Result<String, AgentError> =
+            dispatch_with_authorized_retry(&route, &mut budget, policy, |_effort, _| {
+                let n = calls_ref.fetch_add(1, Ordering::SeqCst);
+                let tail_err = if is_config {
+                    AgentError::Config(msg.into())
                 } else {
-                    Err(AgentError::Config("proxy config error".into()))
+                    AgentError::LlmApi(msg.into())
+                };
+                async move {
+                    if n == 0 {
+                        Err(AgentError::LlmApi(EFFORT_REFUSAL_BODY.into()))
+                    } else {
+                        Err(tail_err)
+                    }
                 }
-            }
-        })
-        .await;
-    assert!(matches!(res, Err(AgentError::Config(_))));
-    assert_eq!(calls.load(Ordering::SeqCst), 2);
+            })
+            .await;
+        assert!(res.unwrap_err().to_string().contains(msg));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
 }
 
 #[tokio::test]
-async fn dispatch_omits_rejected_disable_instead_of_clamping_to_low() {
+async fn dispatch_omits_rejected_disable_and_ignores_unrelated_supported_lists() {
     let route = authorize_single(openrouter_cand("google/gemini-4"), ZdrPolicy::Allow);
-    let mut budget = ReasoningRejectionBudget::new();
-    let seen = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
-    let seen_ref = seen.clone();
     let policy = retry_policy(
         ZdrPolicy::Allow,
         CloudEscalationPolicy::Allow,
         Some("none"),
         &["low", "high"],
     );
+
+    // Unrelated parameter advertising low/high must not trigger disable omission.
+    let mut unrelated_budget = ReasoningRejectionBudget::new();
+    let unrelated_err = r#"{"error":{"message":"invalid verbosity","supported":["low","high"]}}"#;
+    let res_unrel: Result<String, AgentError> =
+        dispatch_with_authorized_retry(&route, &mut unrelated_budget, policy, |_, _| async move {
+            Err(AgentError::LlmApi(unrelated_err.into()))
+        })
+        .await;
+    assert!(res_unrel.unwrap_err().to_string().contains("verbosity"));
+    assert_eq!(unrelated_budget.sends(), 1);
+
+    // Genuine reasoning_effort disable rejection omits disable (None), never clamping to "low".
+    let mut budget = ReasoningRejectionBudget::new();
+    let seen = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
+    let seen_ref = seen.clone();
     let res: Result<String, AgentError> =
         dispatch_with_authorized_retry(&route, &mut budget, policy, |effort, _| {
             let list = seen_ref.clone();
             let eff = effort.map(str::to_owned);
             async move {
-                let mut guard = list.lock().unwrap();
-                guard.push(eff.clone());
+                list.lock().unwrap().push(eff.clone());
                 if eff.is_some() {
-                    Err(AgentError::LlmApi(r#"{"supported":["low"]}"#.into()))
+                    Err(AgentError::LlmApi(EFFORT_REFUSAL_BODY.into()))
                 } else {
                     Ok("recovered".into())
                 }

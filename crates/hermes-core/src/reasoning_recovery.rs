@@ -73,27 +73,51 @@ fn parse_comma_separated_efforts(segment: &str) -> Vec<&'static str> {
     out
 }
 
-fn unquote_array_element(raw: &str) -> Option<&str> {
-    let trimmed = raw.trim();
-    for (open, close) in [(r#"\""#, r#"\""#), ("\"", "\""), ("'", "'")] {
-        if let Some(inner) = trimmed
-            .strip_prefix(open)
-            .and_then(|s| s.strip_suffix(close))
-        {
-            return Some(inner);
+fn next_quoted_element(rest: &str) -> Option<(&str, &str)> {
+    let trimmed = rest.trim_start_matches([' ', '\t', '\r', '\n']);
+    if let Some(body) = trimmed.strip_prefix(r#"\""#) {
+        let end = body.find(r#"\""#)?;
+        return Some((&body[..end], &body[end + 2..]));
+    }
+    let quote = *trimmed.as_bytes().first()?;
+    if quote != b'"' && quote != b'\'' {
+        return None;
+    }
+    let bytes = trimmed.as_bytes();
+    let mut i = 1;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' {
+            i += 2;
+            continue;
         }
+        if bytes[i] == quote {
+            return Some((&trimmed[1..i], &trimmed[i + 1..]));
+        }
+        i += 1;
     }
     None
 }
 
 fn parse_quoted_array_efforts(segment: &str) -> Vec<&'static str> {
     let mut out = Vec::new();
-    for part in segment.split(',') {
-        if let Some(inner) = unquote_array_element(part) {
-            push_unique_ladder(&mut out, inner.trim());
-        }
+    let mut rest = segment.trim();
+    if rest.is_empty() {
+        return out;
     }
-    out
+    loop {
+        let Some((elem, after)) = next_quoted_element(rest) else {
+            return Vec::new();
+        };
+        push_unique_ladder(&mut out, elem.trim());
+        let trailing = after.trim_start_matches([' ', '\t', '\r', '\n']);
+        if trailing.is_empty() {
+            return out;
+        }
+        let Some(next) = trailing.strip_prefix(',') else {
+            return Vec::new();
+        };
+        rest = next;
+    }
 }
 
 /// Extract the value list following `supported level(s):` (never `unsupported`).
@@ -175,7 +199,72 @@ pub fn parse_rejection_supported_efforts(error_msg: &str) -> Vec<&'static str> {
     Vec::new()
 }
 
+const REASONING_SUBJECTS: &[&str] = &[
+    "reasoning_effort",
+    "reasoning.effort",
+    "reasoning effort",
+    "reasoning",
+    "thinking",
+];
+
+const PREFIX_REJECTIONS: &[&str] = &[
+    "invalid ",
+    "unsupported ",
+    "unknown ",
+    "invalid value for ",
+    "unsupported value for ",
+    "cannot disable ",
+];
+
+const SUFFIX_REJECTIONS: &[&str] = &[
+    "is not supported",
+    "not supported",
+    "is unsupported",
+    "unsupported",
+    "is invalid",
+    "does not support",
+    "cannot be disabled",
+    "is mandatory",
+    "is required",
+    "not allowed",
+];
+
+fn strip_leading_quote_and_token(s: &str) -> &str {
+    let trimmed = s.trim_start_matches([' ', '\t', ':', '"', '\'']);
+    let after_tok =
+        trimmed.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    after_tok.trim_start_matches([' ', '\t', '"', '\''])
+}
+
+fn has_reasoning_rejection_evidence(lower: &str) -> bool {
+    REASONING_SUBJECTS.iter().any(|subject| {
+        let mut from = 0;
+        while let Some(rel) = lower[from..].find(subject) {
+            let pos = from + rel;
+            from = pos + subject.len();
+            let before = lower[..pos].trim_end_matches(['"', '\'']);
+            if PREFIX_REJECTIONS.iter().any(|p| before.ends_with(p)) {
+                return true;
+            }
+            let after = lower[from..].trim_start_matches(['"', '\'']);
+            let trimmed_after = after.trim_start();
+            let after_opt_val = strip_leading_quote_and_token(after);
+            if SUFFIX_REJECTIONS
+                .iter()
+                .any(|s| trimmed_after.starts_with(s) || after_opt_val.starts_with(s))
+            {
+                return true;
+            }
+        }
+        false
+    })
+}
+
 /// Classify a provider error message given `requested_effort`.
+///
+/// Requires explicit reasoning-specific rejection evidence so incidental
+/// mentions of `reasoning_effort` or unrelated `supported` parameter lists
+/// never trigger recovery.
 #[must_use]
 pub fn classify_reasoning_rejection(
     requested_effort: Option<&str>,
@@ -185,10 +274,7 @@ pub fn classify_reasoning_rejection(
         return ReasoningRejectionKind::Unrelated;
     };
     let lower = error_msg.to_ascii_lowercase();
-    let is_reasoning_error = !parse_rejection_supported_efforts(error_msg).is_empty()
-        || lower.contains("reasoning_effort")
-        || (lower.contains("reasoning") && lower.contains("disabled"));
-    if !is_reasoning_error {
+    if !has_reasoning_rejection_evidence(&lower) {
         return ReasoningRejectionKind::Unrelated;
     }
     if effort.eq_ignore_ascii_case("none") {
