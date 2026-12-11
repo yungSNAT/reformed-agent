@@ -263,3 +263,73 @@ fn hermes_home_guard_restores_previous_value() {
         Some(dir.path().as_os_str().to_os_string())
     );
 }
+
+#[tokio::test]
+async fn app_construction_raw_mode_run_loop_pending_notes_and_process_poll() {
+    if run_isolated("app_construction_raw_mode_run_loop_pending_notes_and_process_poll") {
+        return;
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let _home = HermesHomeGuard::set(dir.path());
+    std::env::set_var("HERMES_RTK_RAW", "1");
+
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let closed_port = closed.local_addr().unwrap().port();
+    drop(closed);
+    std::fs::write(
+        dir.path().join("config.yaml"),
+        format!(
+            "model: openai:gpt-5.5\nllm_providers:\n  openai:\n    base_url: http://127.0.0.1:{closed_port}\n    api_key: fixture-key\n"
+        ),
+    )
+    .unwrap();
+
+    let mut app = make_app().await;
+
+    // `App::run` sleeps while `self.running` is true (app_impl_interaction.rs:11).
+    app.running = true;
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(120), app.run())
+            .await
+            .is_err()
+    );
+    app.running = false;
+
+    // `submit_user_message` drains `pending_system_notes` before running agent (ui_state.rs:52-53).
+    app.queue_next_turn_system_note("coverage-system-note".to_string());
+    let _ = app.submit_user_message("hello").await;
+    assert!(app.pending_system_notes.is_empty());
+    assert!(app.messages.iter().any(|m| {
+        m.role == hermes_core::MessageRole::System
+            && m.content.as_deref() == Some("coverage-system-note")
+    }));
+
+    // Non-JSON response from empty tool registry returns false (objective_runtime.rs:233).
+    app.tool_registry = Arc::new(ToolRegistry::new());
+    assert!(!app.process_session_is_running("missing-session").await);
+
+    // Poisoned plugin_manager and memory_manager mutexes hit early-return guards (167, 184, 199, 254).
+    let pm = Arc::new(std::sync::Mutex::new(hermes_agent::PluginManager::new()));
+    let mm = Arc::new(std::sync::Mutex::new(
+        hermes_agent::memory_manager::MemoryManager::new(),
+    ));
+    let pm_poison = Arc::clone(&pm);
+    let mm_poison = Arc::clone(&mm);
+    let _ = std::thread::spawn(move || {
+        let _p = pm_poison.lock().unwrap();
+        let _m = mm_poison.lock().unwrap();
+        panic!("poison plugin and memory managers");
+    })
+    .join();
+    let mut owned_agent = app
+        .agent
+        .clone_with_tool_registry(Arc::new(AgentToolRegistry::new()));
+    owned_agent.plugin_manager = Some(pm);
+    owned_agent.memory_manager = Some(mm);
+    app.agent = Arc::new(owned_agent);
+    app.invoke_session_lifecycle_hook(HookType::OnSessionReset, "s1");
+    app.notify_memory_session_end(&[]);
+    app.invoke_interrupted_session_end_hook("quit");
+    app.notify_memory_session_switch("s2", "s1", true);
+}

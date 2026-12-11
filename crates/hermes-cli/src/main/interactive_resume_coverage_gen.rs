@@ -488,3 +488,28 @@ fn extract_objective_from_system_messages() {
     assert_eq!(extract_session_objective(&none), None);
     assert_eq!(extract_session_objective(&[]), None);
 }
+
+#[cfg(unix)]
+#[test]
+fn reap_interactive_orphan_falls_back_to_sigkill_and_lock_drop_ignores_missing_file() {
+    let mut child = std::process::Command::new("/bin/sh")
+        .args(["-c", "trap '' TERM; sleep 10"])
+        .spawn()
+        .expect("spawn sigterm-ignoring shell");
+    std::thread::sleep(std::time::Duration::from_millis(80));
+    let _ = reap_interactive_orphan(child.id());
+    let _ = child.wait();
+
+    let dir = tempfile::tempdir().unwrap();
+    let cli = <Cli as clap::Parser>::try_parse_from([
+        "reformed",
+        "-C",
+        &dir.path().display().to_string(),
+    ])
+    .unwrap();
+    let guard = InteractiveSessionLockGuard::acquire(&cli)
+        .unwrap()
+        .expect("lock acquired");
+    std::fs::remove_file(&guard.lock_path).unwrap();
+    drop(guard);
+}

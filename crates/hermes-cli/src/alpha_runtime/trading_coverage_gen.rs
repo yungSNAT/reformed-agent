@@ -19,10 +19,14 @@ fn spec_for(id: &str, path: &std::path::Path) -> TradingProjectSpec {
 fn expand_home_handles_tilde_and_plain_paths() {
     assert_eq!(expand_home("/abs/path"), "/abs/path");
     let expanded = expand_home("~/some/dir");
-    if let Some(home) = std::env::var_os("HOME") {
+    #[cfg(unix)]
+    {
+        let home = std::env::var_os("HOME").expect("HOME env var");
         let expected = std::path::PathBuf::from(home).join("some/dir");
         assert_eq!(expanded, expected.to_string_lossy().to_string());
     }
+    #[cfg(not(unix))]
+    let _ = expanded;
 }
 
 #[test]

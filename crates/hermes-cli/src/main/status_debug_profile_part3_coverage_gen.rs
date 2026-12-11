@@ -609,3 +609,25 @@ async fn dashboard_auto_open_and_logs_follow_ctrl_c_subprocess() {
     report_tail_wait_status(Err(std::io::Error::other("wait failed")));
     report_tail_wait_status(Ok(std::process::Command::new("true").status().unwrap()));
 }
+
+#[test]
+fn status_empty_profiles_log_boundary_and_parentless_aliases_cover_edges() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("profiles")).unwrap();
+    let cli = <Cli as clap::Parser>::try_parse_from([
+        "reformed",
+        "-C",
+        &dir.path().display().to_string(),
+    ])
+    .unwrap();
+    run_status(cli).unwrap();
+
+    // Truncated log cut right on a newline boundary (on_boundary == true, line 338).
+    let log_file = dir.path().join("boundary.log");
+    std::fs::write(&log_file, "abcde\nfghij").unwrap();
+    let snap = capture_debug_log_snapshot(&log_file, 10, 5);
+    assert!(snap.tail_text.contains("fghij"));
+
+    // Parentless root path exercises `path.parent()` None branch (line 743).
+    assert!(save_profile_aliases(Path::new("/"), &std::collections::BTreeMap::new()).is_err());
+}

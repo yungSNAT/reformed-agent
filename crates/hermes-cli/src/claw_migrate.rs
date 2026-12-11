@@ -689,13 +689,12 @@ mod tests {
 
         let result = migrate_into(&source, &home);
         std::fs::set_permissions(&skills, std::fs::Permissions::from_mode(0o755)).unwrap();
-        if unreadable {
-            let report = items(&result);
-            assert!(
-                result.errors.iter().any(|item| item.kind == "skills"),
-                "{report}"
-            );
-        }
+        assert!(unreadable, "chmod 0o000 must block reads for non-root");
+        let report = items(&result);
+        assert!(
+            result.errors.iter().any(|item| item.kind == "skills"),
+            "{report}"
+        );
     }
 
     #[cfg(unix)]
@@ -716,21 +715,20 @@ mod tests {
 
         let result = migrate_into(&source, &home);
         std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o755)).unwrap();
-        if unreadable {
-            let report = items(&result);
-            assert!(result.migrated.is_empty(), "{report}");
-            assert!(!report.contains("Source file not found"), "{report}");
-            for kind in [
-                "personality:SOUL.md",
-                "skills",
-                "api-keys",
-                "config:config.yaml",
-            ] {
-                assert!(
-                    result.errors.iter().any(|item| item.kind == kind),
-                    "no error for {kind}: {report}"
-                );
-            }
+        assert!(unreadable, "chmod 0o000 must block reads for non-root");
+        let report = items(&result);
+        assert!(result.migrated.is_empty(), "{report}");
+        assert!(!report.contains("Source file not found"), "{report}");
+        for kind in [
+            "personality:SOUL.md",
+            "skills",
+            "api-keys",
+            "config:config.yaml",
+        ] {
+            assert!(
+                result.errors.iter().any(|item| item.kind == kind),
+                "no error for {kind}: {report}"
+            );
         }
     }
 
@@ -808,19 +806,18 @@ mod tests {
             result
         };
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
-        if unreadable {
-            for result in [named, searched] {
-                let report = items(&result);
-                assert!(!report.contains("not found"), "{report}");
-                assert!(
-                    result.errors.iter().any(|item| item.kind == "source"
-                        && item
-                            .reason
-                            .as_deref()
-                            .is_some_and(|reason| reason.contains("could not look up"))),
-                    "{report}"
-                );
-            }
+        assert!(unreadable, "chmod 0o000 must block reads for non-root");
+        for result in [named, searched] {
+            let report = items(&result);
+            assert!(!report.contains("not found"), "{report}");
+            assert!(
+                result.errors.iter().any(|item| item.kind == "source"
+                    && item
+                        .reason
+                        .as_deref()
+                        .is_some_and(|reason| reason.contains("could not look up"))),
+                "{report}"
+            );
         }
     }
 
@@ -960,16 +957,16 @@ mod tests {
         let unreadable = std::fs::read(&session).is_err();
 
         let result = migrate_into(&source, &home);
-        if unreadable {
-            let report = items(&result);
-            assert!(
-                result
-                    .errors
-                    .iter()
-                    .any(|item| item.kind == "session:u.json"),
-                "{report}"
-            );
-        }
+        std::fs::set_permissions(&session, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(unreadable, "chmod 0o000 must block reads for non-root");
+        let report = items(&result);
+        assert!(
+            result
+                .errors
+                .iter()
+                .any(|item| item.kind == "session:u.json"),
+            "{report}"
+        );
     }
 
     #[cfg(unix)]
