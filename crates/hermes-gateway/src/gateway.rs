@@ -530,6 +530,7 @@ struct ReactionLifecyclePlan {
 }
 
 include!("gateway/lifecycle_methods.rs");
+include!("gateway/routing_fence_methods.rs");
 include!("gateway/routing_methods.rs");
 include!("gateway/slash_command_methods.rs");
 
