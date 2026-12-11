@@ -350,6 +350,15 @@ fn standalone_dispatch_covers_remaining_entrypoint_arms() {
         let mut no_home = entrypoint_command(["import-agent", "openclaw"], root.path());
         no_home.env_remove("HOME").env_remove("USERPROFILE");
         run_child_expect_exit(no_home, false);
+        assert_eq!(
+            run_import_agent_with(
+                hermes_cli::agent_import::SourceAgent::Codex,
+                None,
+                false,
+                |_| None,
+            ),
+            1
+        );
     }
 
     // Failure dispatch arms: setup --portal (closed port), serve (invalid host),

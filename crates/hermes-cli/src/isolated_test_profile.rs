@@ -276,10 +276,9 @@ mod tests {
     fn timed_out_isolated_child_is_killed_with_diagnostics() {
         const TEST: &str =
             "isolated_test_profile::tests::timed_out_isolated_child_is_killed_with_diagnostics";
-        if env::var(CHILD_TEST).is_ok_and(|child| child == TEST) {
-            sleep_for_timeout_child(std::time::Duration::from_secs(30));
-        }
-        sleep_for_timeout_child(std::time::Duration::ZERO);
+        let is_child = env::var(CHILD_TEST).is_ok_and(|child| child == TEST);
+        let delay = if is_child { 30 } else { 0 };
+        sleep_for_timeout_child(std::time::Duration::from_secs(delay));
 
         let err = std::panic::catch_unwind(|| {
             enter_with_input_and_timeout(TEST, b"", std::time::Duration::from_millis(250));

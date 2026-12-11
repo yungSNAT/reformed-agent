@@ -847,23 +847,14 @@ async fn run_main_with_cli(mut cli: Cli) {
             source,
             apply,
         }) => {
-            use hermes_cli::agent_import::{default_source_dir, import_agent, AgentImportRequest};
-            let Some(source) = source.or_else(|| default_source_dir(agent)) else {
-                eprintln!("Error: no home folder found; name the agent's folder with --source.");
-                std::process::exit(1);
-            };
-            let home = hermes_config::hermes_home();
-            let report = import_agent(&AgentImportRequest {
+            let code = run_import_agent_with(
                 agent,
-                source: &source,
-                home: &home,
+                source,
                 apply,
-            });
-            for line in &report.lines {
-                println!("{line}");
-            }
-            if report.failed {
-                std::process::exit(1);
+                hermes_cli::agent_import::default_source_dir,
+            );
+            if code != 0 {
+                std::process::exit(code);
             }
             return;
         }
@@ -1106,6 +1097,30 @@ fn init_tracing(verbose: bool, interactive_tui: bool) {
         std::env::set_var("RUST_LOG", default);
     }
     init_telemetry_from_env("hermes-cli", default);
+}
+
+fn run_import_agent_with(
+    agent: hermes_cli::agent_import::SourceAgent,
+    source: Option<std::path::PathBuf>,
+    apply: bool,
+    default_dir: impl FnOnce(hermes_cli::agent_import::SourceAgent) -> Option<std::path::PathBuf>,
+) -> i32 {
+    use hermes_cli::agent_import::{import_agent, AgentImportRequest};
+    let Some(source) = source.or_else(|| default_dir(agent)) else {
+        eprintln!("Error: no home folder found; name the agent's folder with --source.");
+        return 1;
+    };
+    let home = hermes_config::hermes_home();
+    let report = import_agent(&AgentImportRequest {
+        agent,
+        source: &source,
+        home: &home,
+        apply,
+    });
+    for line in &report.lines {
+        println!("{line}");
+    }
+    i32::from(report.failed)
 }
 
 #[cfg(test)]
