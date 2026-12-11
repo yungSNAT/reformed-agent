@@ -268,10 +268,10 @@ mod tests {
             }
             let result = command.output().expect("run isolated dashboard fixture");
             let stdout = String::from_utf8_lossy(&result.stdout);
+            let stderr = String::from_utf8_lossy(&result.stderr);
             assert!(
                 result.status.success() && stdout.contains(&format!("test {test} ... ok")),
-                "{stdout}\n{}",
-                String::from_utf8_lossy(&result.stderr),
+                "{stdout}\n{stderr}",
             );
             return;
         }
@@ -366,9 +366,11 @@ mod tests {
             false,
         )
         .expect_err("non-local should fail");
-        match err {
-            ToolError::InvalidParams(msg) => assert!(msg.contains("non-localhost")),
-            other => panic!("unexpected error: {other:?}"),
-        }
+        assert!(matches!(
+            err,
+            ToolError::InvalidParams(ref msg) if msg.contains("non-localhost")
+        ));
+        assert_eq!(normalize_port(None).unwrap(), 8080);
+        assert_eq!(dashboard_url("0.0.0.0", 8080), "http://127.0.0.1:8080/");
     }
 }

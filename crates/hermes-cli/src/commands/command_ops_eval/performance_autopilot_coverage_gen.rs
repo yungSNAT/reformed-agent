@@ -259,6 +259,26 @@ async fn contextlattice_preflight_against_mock_servers() {
             .starts_with("search_request_failed"));
         assert_eq!(payload["status"]["queue"]["pendingTotal"], 0);
     }
+
+    // HTTP client construction failure preserves failed-preflight error report.
+    {
+        let _guard = EnvGuard::set("CONTEXTLATTICE_ORCHESTRATOR_URL", "http://127.0.0.1:8075");
+        let sec = contextlattice_preflight_section_with_client::<&str>(Err(
+            "simulated client init failure",
+        ))
+        .await;
+        assert_eq!(
+            sec["command"],
+            "GET http://127.0.0.1:8075/health + POST http://127.0.0.1:8075/memory/search"
+        );
+        assert_eq!(sec["exit_code"], -1);
+        assert_eq!(sec["ok"], false);
+        assert_eq!(sec["stdout_tail"], "");
+        assert_eq!(
+            sec["stderr_tail"],
+            "ContextLattice HTTP client build failed: simulated client init failure"
+        );
+    }
 }
 
 #[test]

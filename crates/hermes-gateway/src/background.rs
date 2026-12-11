@@ -4,7 +4,6 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 /// Status of a background task.
@@ -29,7 +28,6 @@ pub struct BackgroundTask {
 /// Manages background tasks.
 pub struct BackgroundTaskManager {
     tasks: Arc<Mutex<HashMap<String, BackgroundTask>>>,
-    handles: Arc<Mutex<HashMap<String, JoinHandle<()>>>>,
     max_concurrent: usize,
 }
 
@@ -37,37 +35,13 @@ impl BackgroundTaskManager {
     pub fn new(max_concurrent: usize) -> Self {
         Self {
             tasks: Arc::new(Mutex::new(HashMap::new())),
-            handles: Arc::new(Mutex::new(HashMap::new())),
             max_concurrent,
         }
     }
 
     /// Submit a new background task.
     pub fn submit(&self, prompt: String) -> Result<String, String> {
-        let tasks = self.tasks.lock().unwrap();
-        let running_count = tasks
-            .values()
-            .filter(|t| t.status == TaskStatus::Running)
-            .count();
-        if running_count >= self.max_concurrent {
-            return Err(format!(
-                "Maximum concurrent background tasks ({}) reached. Wait for a task to complete.",
-                self.max_concurrent
-            ));
-        }
-        drop(tasks);
-
-        let id = Uuid::new_v4().to_string();
-        let task = BackgroundTask {
-            id: id.clone(),
-            prompt,
-            status: TaskStatus::Running,
-            result: None,
-            created_at: jiff::Timestamp::now(),
-        };
-
-        self.tasks.lock().unwrap().insert(id.clone(), task);
-        Ok(id)
+        self.submit_with_id(Uuid::new_v4().to_string(), prompt)
     }
 
     /// Submit a background task with a caller-chosen id (e.g. Python-shaped `bg_…` / `btw_…`).
@@ -121,10 +95,6 @@ impl BackgroundTaskManager {
         if let Some(task) = tasks.get_mut(id) {
             if task.status == TaskStatus::Running {
                 task.status = TaskStatus::Cancelled;
-                drop(tasks);
-                if let Some(handle) = self.handles.lock().unwrap().remove(id) {
-                    handle.abort();
-                }
                 return true;
             }
         }
@@ -202,5 +172,24 @@ mod tests {
         mgr.submit("task 1".to_string()).unwrap();
         mgr.submit("task 2".to_string()).unwrap();
         assert_eq!(mgr.list_tasks().len(), 2);
+    }
+
+    #[test]
+    fn test_submit_with_id_duplicate_and_cleanup() {
+        let mgr = BackgroundTaskManager::new(3);
+        let id = mgr
+            .submit_with_id("bg_1".to_string(), "p1".to_string())
+            .unwrap();
+        assert_eq!(
+            mgr.submit_with_id("bg_1".to_string(), "dup".to_string()),
+            Err("Task id already exists".to_string())
+        );
+        let running = mgr
+            .submit_with_id("bg_2".to_string(), "p2".to_string())
+            .unwrap();
+        mgr.complete(&id, "ok".to_string());
+        mgr.cleanup(jiff::SignedDuration::from_secs(-60));
+        assert_eq!(mgr.get_status(&id), None);
+        assert_eq!(mgr.get_status(&running), Some(TaskStatus::Running));
     }
 }
