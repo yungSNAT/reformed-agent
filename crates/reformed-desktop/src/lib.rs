@@ -11,5 +11,6 @@ pub mod fonts;
 pub mod instance;
 pub mod onboarding;
 pub mod palette;
+pub mod proposal_review;
 pub mod token;
 pub mod ui;

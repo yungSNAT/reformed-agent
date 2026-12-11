@@ -35,11 +35,19 @@ use crate::guard::{SkillGuard, MAX_SINGLE_SKILL_FILE_BYTES};
 mod edge_tests;
 #[path = "proposals_fs.rs"]
 mod fs_ops;
+#[path = "proposals_review.rs"]
+mod review;
 #[cfg(test)]
 #[path = "proposals_tests.rs"]
 mod tests;
 #[path = "proposals_types.rs"]
 mod types;
+
+pub use review::{
+    compute_proposal_revision_sha256, ProposalDetail, ProposalPage, ProposalSummary,
+    DEFAULT_PROPOSAL_DIFF_MAX_BYTES, DEFAULT_PROPOSAL_PAGE_LIMIT, MAX_PROPOSAL_DIFF_MAX_BYTES,
+    MAX_PROPOSAL_PAGE_LIMIT,
+};
 
 pub(crate) use fs_ops::acquire_skill_mutation_lock;
 use fs_ops::{

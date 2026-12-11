@@ -54,6 +54,7 @@ mod interrupt_tests;
 mod model;
 mod oneshot;
 pub(crate) mod profiles;
+mod proposals;
 mod relay;
 mod session;
 mod session_list;
@@ -251,6 +252,7 @@ const AREAS: &[&[(&str, Handler)]] = &[
     model::METHODS,
     oneshot::METHODS,
     profiles::METHODS,
+    proposals::METHODS,
     relay::METHODS,
     slash::METHODS,
     host::METHODS,
