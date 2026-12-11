@@ -1,4 +1,7 @@
 use super::{checked_mtime, ConfinedFsError, RestoredFileId, RestoredFileMeta, WrittenFileOutcome};
+#[path = "backup_confined_fs_win_acl.rs"]
+mod acl;
+use acl::{apply_preserved_dacl, capture_existing_dacl, OwnedSecurityDescriptor};
 use std::ffi::{c_void, OsStr};
 use std::fs::{File, Metadata, OpenOptions};
 use std::io::{self, ErrorKind, Read};
@@ -8,15 +11,6 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, RawHandle};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
-use windows_sys::Win32::Foundation::{LocalFree, HLOCAL};
-use windows_sys::Win32::Security::Authorization::{
-    GetSecurityInfo, SetSecurityInfo, SE_FILE_OBJECT,
-};
-use windows_sys::Win32::Security::{
-    GetSecurityDescriptorControl, ACL, DACL_SECURITY_INFORMATION,
-    PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SE_DACL_PROTECTED,
-    UNPROTECTED_DACL_SECURITY_INFORMATION,
-};
 use windows_sys::Win32::Storage::FileSystem::{
     FileDispositionInfo, FileIdInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
     SetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_NORMAL,
@@ -73,24 +67,6 @@ struct NtOpenSpec {
     disposition: u32,
     options: u32,
     security_descriptor: *mut c_void,
-}
-
-struct OwnedSecurityDescriptor {
-    sd: PSECURITY_DESCRIPTOR,
-    dacl: *mut ACL,
-    dacl_protected: bool,
-}
-
-impl Drop for OwnedSecurityDescriptor {
-    fn drop(&mut self) {
-        if !self.sd.is_null() {
-            // SAFETY: `self.sd` was allocated by `GetSecurityInfo` and is freed with `LocalFree`.
-            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-            unsafe {
-                LocalFree(self.sd as HLOCAL);
-            }
-        }
-    }
 }
 
 struct ExistingLeaf {
@@ -259,74 +235,6 @@ fn file_identity_from_handle(file: &File) -> Result<RestoredFileId, ConfinedFsEr
     })
 }
 
-fn capture_existing_dacl(file: &File) -> Result<OwnedSecurityDescriptor, ConfinedFsError> {
-    let (mut dacl, mut sd) = (std::ptr::null_mut::<ACL>(), std::ptr::null_mut::<c_void>());
-    // SAFETY: `file` was opened with `READ_CONTROL` and out-pointers are valid writable slots.
-    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let err = unsafe {
-        GetSecurityInfo(
-            file.as_raw_handle() as _,
-            SE_FILE_OBJECT,
-            DACL_SECURITY_INFORMATION,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            &mut dacl,
-            std::ptr::null_mut(),
-            &mut sd,
-        )
-    };
-    if err != 0 {
-        return Err(ConfinedFsError::Extract(io::Error::from_raw_os_error(
-            err as i32,
-        )));
-    }
-    let mut owned = OwnedSecurityDescriptor {
-        sd,
-        dacl,
-        dacl_protected: false,
-    };
-    let (mut control, mut revision) = (0u16, 0u32);
-    // SAFETY: `owned.sd` is a valid security descriptor allocated by `GetSecurityInfo`.
-    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let ok = unsafe { GetSecurityDescriptorControl(owned.sd, &mut control, &mut revision) };
-    if ok == 0 {
-        return Err(ConfinedFsError::Extract(io::Error::last_os_error()));
-    }
-    owned.dacl_protected = (control & SE_DACL_PROTECTED) != 0;
-    Ok(owned)
-}
-
-fn apply_preserved_dacl(
-    file: &File,
-    preserved: &OwnedSecurityDescriptor,
-) -> Result<(), ConfinedFsError> {
-    let flags = if preserved.dacl_protected {
-        DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION
-    } else {
-        DACL_SECURITY_INFORMATION | UNPROTECTED_DACL_SECURITY_INFORMATION
-    };
-    // SAFETY: `file` has `WRITE_DAC` access and `preserved.dacl` belongs to live `preserved.sd`.
-    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let err = unsafe {
-        SetSecurityInfo(
-            file.as_raw_handle() as _,
-            SE_FILE_OBJECT,
-            flags,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            preserved.dacl,
-            std::ptr::null_mut(),
-        )
-    };
-    if err != 0 {
-        mark_delete_on_close(file);
-        return Err(ConfinedFsError::Extract(io::Error::from_raw_os_error(
-            err as i32,
-        )));
-    }
-    Ok(())
-}
-
 fn inspect_existing_leaf(
     parent: &File,
     leaf: &OsStr,
@@ -447,7 +355,10 @@ fn create_sibling_temp_file(
         )))
     })?;
     if let Some(preserved) = preserved_sd {
-        apply_preserved_dacl(&file, preserved)?;
+        if let Err(err) = apply_preserved_dacl(&file, preserved) {
+            mark_delete_on_close(&file);
+            return Err(err);
+        }
     }
     Ok(file)
 }

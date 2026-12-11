@@ -3,10 +3,10 @@ use rustix::fs::{AtFlags, FileType, Mode, OFlags, RawMode, CWD};
 use rustix::io::Errno;
 use std::ffi::OsStr;
 use std::io::{self, Read};
+#[cfg(target_os = "linux")]
+use std::os::fd::AsRawFd;
 use std::os::fd::OwnedFd;
 use std::path::{Component, Path};
-
-const STAGE_ENTRY_NAME: &str = "payload";
 
 fn create_dir_errno(err: Errno) -> ConfinedFsError {
     ConfinedFsError::CreateDir(err.into())
@@ -118,23 +118,39 @@ fn target_unix_mode(meta: RestoredFileMeta) -> Mode {
     })
 }
 
-struct PrivateStageDir<'a> {
+/// Private two-level staging directory whose outer gate is locked to `0o000`
+/// once the inner `0o700` descriptor is held open. Prevents untrusted namespace
+/// traversal (including same-UID unprivileged scans) during atomic `renameat`
+/// replacement; `Drop` restores `0o700` via the held outer fd and removes both.
+struct LockedStageDir<'a> {
     parent_fd: &'a OwnedFd,
-    dir_name: String,
+    outer_name: String,
+    outer_fd: Option<OwnedFd>,
     stage_fd: Option<OwnedFd>,
+    entry_name: String,
 }
 
-impl<'a> PrivateStageDir<'a> {
+impl<'a> LockedStageDir<'a> {
     fn create(parent_fd: &'a OwnedFd) -> Result<Self, ConfinedFsError> {
-        let dir_name = format!(".hermes-stage-{}", uuid::Uuid::new_v4().simple());
-        rustix::fs::mkdirat(parent_fd, &dir_name, Mode::RWXU).map_err(extract_errno)?;
+        let outer_name = format!(".hermes-stage-{}", uuid::Uuid::new_v4().simple());
+        let entry_name = format!("p-{}", uuid::Uuid::new_v4().simple());
+        rustix::fs::mkdirat(parent_fd, &outer_name, Mode::RWXU).map_err(extract_errno)?;
         let mut guard = Self {
             parent_fd,
-            dir_name,
+            outer_name,
+            outer_fd: None,
             stage_fd: None,
+            entry_name,
         };
-        let fd = open_dir_nofollow(parent_fd, OsStr::new(&guard.dir_name)).map_err(extract_errno)?;
-        guard.stage_fd = Some(fd);
+        let rdonly_dir = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let outer_fd = rustix::fs::openat(parent_fd, &guard.outer_name, rdonly_dir, Mode::empty())
+            .map_err(extract_errno)?;
+        guard.outer_fd = Some(outer_fd);
+        let outer_ref = guard.outer_fd.as_ref().expect("outer dir opened");
+        rustix::fs::mkdirat(outer_ref, "s", Mode::RWXU).map_err(extract_errno)?;
+        let stage_fd = open_dir_nofollow(outer_ref, OsStr::new("s")).map_err(extract_errno)?;
+        guard.stage_fd = Some(stage_fd);
+        rustix::fs::fchmod(outer_ref, Mode::empty()).map_err(extract_errno)?;
         Ok(guard)
     }
 
@@ -142,12 +158,17 @@ impl<'a> PrivateStageDir<'a> {
         self.stage_fd.as_ref().expect("stage dir opened")
     }
 
+    fn entry_name(&self) -> &OsStr {
+        OsStr::new(&self.entry_name)
+    }
+
+    #[cfg(not(target_os = "linux"))]
     fn create_payload(&self) -> Result<OwnedFd, ConfinedFsError> {
         let flags =
             OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         rustix::fs::openat(
             self.stage_fd(),
-            STAGE_ENTRY_NAME,
+            self.entry_name(),
             flags,
             Mode::RUSR | Mode::WUSR,
         )
@@ -155,16 +176,20 @@ impl<'a> PrivateStageDir<'a> {
     }
 }
 
-impl Drop for PrivateStageDir<'_> {
+impl Drop for LockedStageDir<'_> {
     fn drop(&mut self) {
         if let Some(ref stage_fd) = self.stage_fd {
-            let _ = rustix::fs::unlinkat(stage_fd, STAGE_ENTRY_NAME, AtFlags::empty());
+            let _ = rustix::fs::unlinkat(stage_fd, &self.entry_name, AtFlags::empty());
         }
-        let _ = rustix::fs::unlinkat(self.parent_fd, &self.dir_name, AtFlags::REMOVEDIR);
+        if let Some(ref outer_fd) = self.outer_fd {
+            let _ = rustix::fs::fchmod(outer_fd, Mode::RWXU);
+            let _ = rustix::fs::unlinkat(outer_fd, "s", AtFlags::REMOVEDIR);
+        }
+        let _ = rustix::fs::unlinkat(self.parent_fd, &self.outer_name, AtFlags::REMOVEDIR);
     }
 }
 
-pub(super) fn verify_entry_identity(
+fn verify_entry_identity(
     dir_fd: &OwnedFd,
     name: &OsStr,
     expected: &RestoredFileId,
@@ -177,10 +202,21 @@ pub(super) fn verify_entry_identity(
     };
     if actual != *expected {
         return Err(ConfinedFsError::Extract(io::Error::other(
-            "staged backup file identity changed during publish",
+            "staged backup file identity changed before publish",
         )));
     }
     Ok(())
+}
+
+pub(super) fn publish_verified_stage_entry(
+    stage_fd: &OwnedFd,
+    entry_name: &OsStr,
+    parent_fd: &OwnedFd,
+    leaf: &OsStr,
+    expected: &RestoredFileId,
+) -> Result<(), ConfinedFsError> {
+    verify_entry_identity(stage_fd, entry_name, expected)?;
+    rustix::fs::renameat(stage_fd, entry_name, parent_fd, leaf).map_err(extract_errno)
 }
 
 fn populate_staged_file(
@@ -204,6 +240,65 @@ fn populate_staged_file(
     Ok((file, id))
 }
 
+#[cfg(target_os = "linux")]
+fn link_tmpfile_into(
+    file: &std::fs::File,
+    dir_fd: &OwnedFd,
+    name: &OsStr,
+) -> Result<(), ConfinedFsError> {
+    let proc_fd = format!("/proc/self/fd/{}", file.as_raw_fd());
+    rustix::fs::linkat(CWD, proc_fd, dir_fd, name, AtFlags::SYMLINK_FOLLOW).map_err(extract_errno)
+}
+
+#[cfg(target_os = "linux")]
+fn stage_and_publish(
+    parent_fd: &OwnedFd,
+    leaf: &OsStr,
+    previous_id: Option<&RestoredFileId>,
+    reader: &mut dyn Read,
+    meta: RestoredFileMeta,
+) -> Result<RestoredFileId, ConfinedFsError> {
+    let tmp_flags = OFlags::TMPFILE | OFlags::WRONLY | OFlags::CLOEXEC;
+    let fd = rustix::fs::openat(parent_fd, ".", tmp_flags, Mode::RUSR | Mode::WUSR)
+        .map_err(extract_errno)?;
+    let (open_file, current_id) = populate_staged_file(fd, reader, meta)?;
+    if previous_id.is_none() {
+        link_tmpfile_into(&open_file, parent_fd, leaf)?;
+    } else {
+        let stage = LockedStageDir::create(parent_fd)?;
+        link_tmpfile_into(&open_file, stage.stage_fd(), stage.entry_name())?;
+        publish_verified_stage_entry(
+            stage.stage_fd(),
+            stage.entry_name(),
+            parent_fd,
+            leaf,
+            &current_id,
+        )?;
+    }
+    Ok(current_id)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn stage_and_publish(
+    parent_fd: &OwnedFd,
+    leaf: &OsStr,
+    _previous_id: Option<&RestoredFileId>,
+    reader: &mut dyn Read,
+    meta: RestoredFileMeta,
+) -> Result<RestoredFileId, ConfinedFsError> {
+    let stage = LockedStageDir::create(parent_fd)?;
+    let fd = stage.create_payload()?;
+    let (_open_file, current_id) = populate_staged_file(fd, reader, meta)?;
+    publish_verified_stage_entry(
+        stage.stage_fd(),
+        stage.entry_name(),
+        parent_fd,
+        leaf,
+        &current_id,
+    )?;
+    Ok(current_id)
+}
+
 pub(super) fn write_confined_file(
     root: &Path,
     rel: &Path,
@@ -216,13 +311,7 @@ pub(super) fn write_confined_file(
         .ok_or_else(|| ConfinedFsError::Extract(io::Error::other("missing backup file name")))?;
     let parent_fd = ensure_confined_dir(root, parent_rel)?;
     let previous_id = inspect_existing_leaf(&parent_fd, leaf)?;
-    let stage = PrivateStageDir::create(&parent_fd)?;
-    let fd = stage.create_payload()?;
-    let (_open_file, current_id) = populate_staged_file(fd, reader, meta)?;
-    verify_entry_identity(stage.stage_fd(), OsStr::new(STAGE_ENTRY_NAME), &current_id)?;
-    rustix::fs::renameat(stage.stage_fd(), STAGE_ENTRY_NAME, &parent_fd, leaf)
-        .map_err(extract_errno)?;
-    verify_entry_identity(&parent_fd, leaf, &current_id)?;
+    let current_id = stage_and_publish(&parent_fd, leaf, previous_id.as_ref(), reader, meta)?;
     Ok(WrittenFileOutcome {
         previous_id,
         current_id,

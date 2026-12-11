@@ -65,7 +65,15 @@ fn validate_confined_rel(rel: &Path) -> Result<(), ConfinedFsError> {
 }
 
 #[cfg(all(test, unix))]
-pub(super) use imp::verify_entry_identity;
+pub(super) fn publish_verified_stage_entry(
+    stage_fd: &std::os::fd::OwnedFd,
+    entry_name: &std::ffi::OsStr,
+    parent_fd: &std::os::fd::OwnedFd,
+    leaf: &std::ffi::OsStr,
+    expected: &RestoredFileId,
+) -> Result<(), ConfinedFsError> {
+    imp::publish_verified_stage_entry(stage_fd, entry_name, parent_fd, leaf, expected)
+}
 
 pub(super) fn checked_mtime(secs: u64) -> Result<std::time::SystemTime, ConfinedFsError> {
     std::time::UNIX_EPOCH

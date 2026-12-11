@@ -147,7 +147,10 @@ fn s7_hardlinked_target_is_replaced_without_modifying_outside_file_and_cleans_fa
     let leftover: Vec<_> = std::fs::read_dir(&hermes)
         .unwrap()
         .flatten()
-        .filter(|e| e.file_name().to_string_lossy().contains(".hermes-restore-"))
+        .filter(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            name.contains(".hermes-restore-") || name.contains(".hermes-stage-")
+        })
         .collect();
     assert!(leftover.is_empty(), "temp file leaked: {leftover:?}");
 }

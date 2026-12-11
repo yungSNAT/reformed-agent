@@ -53,6 +53,16 @@ fn s13_i3_mtime_overflow_fails_without_residue_and_128bit_upper_bits_stay_distin
 }
 
 #[cfg(unix)]
+struct FailingStageReader;
+
+#[cfg(unix)]
+impl std::io::Read for FailingStageReader {
+    fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+        Err(std::io::Error::other("simulated archive read failure"))
+    }
+}
+
+#[cfg(unix)]
 fn spawn_stage_tamper_worker(
     dir: PathBuf,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -68,9 +78,13 @@ fn spawn_stage_tamper_worker(
                     .to_string_lossy()
                     .starts_with(".hermes-stage-")
                 {
-                    let p = entry.path().join("payload");
-                    if std::fs::remove_file(&p).is_ok() {
-                        let _ = std::fs::write(&p, b"rogue");
+                    for sub in [entry.path(), entry.path().join("s")] {
+                        for inner in std::fs::read_dir(&sub).into_iter().flatten().flatten() {
+                            let p = inner.path();
+                            if std::fs::remove_file(&p).is_ok() {
+                                let _ = std::fs::write(&p, b"rogue");
+                            }
+                        }
                     }
                 }
             }
@@ -80,14 +94,16 @@ fn spawn_stage_tamper_worker(
 }
 
 #[cfg(unix)]
-fn assert_verify_entry_identity_rejects_mismatch(dir: &Path) {
+fn assert_rejected_publish_preserves_existing_destination(dir: &Path) {
     use rustix::fs::{Mode, OFlags, CWD};
     use std::ffi::OsStr;
     use std::os::unix::fs::MetadataExt;
 
-    std::fs::write(dir.join("a"), b"one").unwrap();
-    std::fs::write(dir.join("b"), b"two").unwrap();
-    let meta_b = std::fs::metadata(dir.join("b")).unwrap();
+    let target = dir.join("target.txt");
+    let rogue = dir.join("rogue.tmp");
+    std::fs::write(&target, b"preserved-existing").unwrap();
+    std::fs::write(&rogue, b"rogue").unwrap();
+    let before = std::fs::metadata(&target).unwrap();
     let dir_fd = rustix::fs::openat(
         CWD,
         dir,
@@ -95,21 +111,53 @@ fn assert_verify_entry_identity_rejects_mismatch(dir: &Path) {
         Mode::empty(),
     )
     .unwrap();
-    let mismatch = super::confined_fs::verify_entry_identity(
+    let mismatch = super::confined_fs::publish_verified_stage_entry(
         &dir_fd,
-        OsStr::new("a"),
+        OsStr::new("rogue.tmp"),
+        &dir_fd,
+        OsStr::new("target.txt"),
         &RestoredFileId {
-            volume: meta_b.dev(),
-            file_id: u128::from(meta_b.ino()),
+            volume: before.dev(),
+            file_id: u128::from(before.ino()),
         },
     );
     assert!(matches!(mismatch, Err(ConfinedFsError::Extract(_))));
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "preserved-existing");
+    assert_eq!(std::fs::metadata(&target).unwrap().ino(), before.ino());
+
+    let read_err = write_confined_file(
+        dir,
+        Path::new("target.txt"),
+        &mut FailingStageReader,
+        RestoredFileMeta::default(),
+    );
+    assert!(matches!(read_err, Err(ConfinedFsError::Extract(_))));
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "preserved-existing");
+    assert_eq!(std::fs::metadata(&target).unwrap().ino(), before.ino());
+    std::fs::remove_file(&rogue).unwrap();
+}
+
+#[cfg(unix)]
+fn assert_published_file_matches(dir: &Path, rel: &str, body: &str) {
+    use std::os::unix::fs::MetadataExt;
+    let outcome = write_confined_file(
+        dir,
+        Path::new(rel),
+        &mut body.as_bytes(),
+        RestoredFileMeta::default(),
+    )
+    .unwrap();
+    let path = dir.join(rel);
+    let live = std::fs::metadata(&path).unwrap();
+    let live_body = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(u128::from(live.ino()), outcome.current_id.file_id);
+    assert_eq!(live_body, body);
+    assert_ne!(live_body, "rogue");
 }
 
 #[cfg(unix)]
 #[test]
 fn s11_unix_staged_publish_matches_current_id_under_concurrency_and_rejects_mismatch() {
-    use std::os::unix::fs::MetadataExt;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
 
@@ -118,31 +166,16 @@ fn s11_unix_staged_publish_matches_current_id_under_concurrency_and_rejects_mism
     let probe = dir.join(".hermes-stage-probe");
     std::fs::create_dir_all(&probe).unwrap();
     std::fs::write(probe.join("payload"), b"seed").unwrap();
-    assert_verify_entry_identity_rejects_mismatch(&dir);
+    assert_rejected_publish_preserves_existing_destination(&dir);
 
     let stop = Arc::new(AtomicBool::new(false));
     let attacker = spawn_stage_tamper_worker(dir.clone(), stop.clone());
-    let mut succeeded = 0usize;
+    assert_published_file_matches(&dir, "new-target.txt", "brand-new");
     for idx in 0..25u32 {
-        let body = format!("valid-{idx}");
-        if let Ok(outcome) = write_confined_file(
-            &dir,
-            Path::new("target.txt"),
-            &mut body.as_bytes(),
-            RestoredFileMeta::default(),
-        ) {
-            succeeded += 1;
-            let live = std::fs::metadata(dir.join("target.txt")).unwrap();
-            assert_eq!(u128::from(live.ino()), outcome.current_id.file_id);
-            assert_ne!(
-                std::fs::read_to_string(dir.join("target.txt")).unwrap(),
-                "rogue"
-            );
-        }
+        assert_published_file_matches(&dir, "target.txt", &format!("valid-{idx}"));
     }
     stop.store(true, Ordering::Relaxed);
     attacker.join().unwrap();
-    assert!(succeeded > 0);
     std::fs::remove_dir_all(&probe).unwrap();
     assert!(std::fs::read_dir(&dir)
         .unwrap()
@@ -220,11 +253,15 @@ fn s15_linux_restores_beneath_search_only_ancestor_directory() {
     let mut archive = open_tar_gz(&archive_path);
     let report = restore_backup_archive_with_roots(&mut archive, &hermes, &roots).unwrap();
     assert_eq!(report.restored, 1);
-    assert_eq!(std::fs::read_to_string(hermes.join("ok.txt")).unwrap(), "traversed");
+    assert_eq!(
+        std::fs::read_to_string(hermes.join("ok.txt")).unwrap(),
+        "traversed"
+    );
 }
 
 #[cfg(windows)]
 mod win_acl_helpers {
+    use super::{open_tar_gz, restore_backup_archive_with_roots, write_tar_gz, ExternalRestoreRoots};
     use std::ffi::{c_void, OsStr};
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::fs::OpenOptionsExt;
@@ -239,6 +276,7 @@ mod win_acl_helpers {
     use windows_sys::Win32::Security::{
         GetSecurityDescriptorDacl, ACL, DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
         PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+        UNPROTECTED_DACL_SECURITY_INFORMATION,
     };
     use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
 
@@ -296,7 +334,10 @@ mod win_acl_helpers {
             )
         };
         assert_ne!(ok_dacl, 0);
-        let res = (wide_ptr_to_string_and_free(sid_ptr), wide_ptr_to_string_and_free(dacl_ptr));
+        let res = (
+            wide_ptr_to_string_and_free(sid_ptr),
+            wide_ptr_to_string_and_free(dacl_ptr),
+        );
         // SAFETY: `sd` was allocated by `GetSecurityInfo`.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         unsafe {
@@ -305,7 +346,7 @@ mod win_acl_helpers {
         res
     }
 
-    pub(super) fn apply_sddl_protected_dacl(path: &Path, sddl: &str) {
+    pub(super) fn apply_sddl_dacl(path: &Path, sddl: &str, protected: bool) {
         const READ_CONTROL: u32 = 0x0002_0000;
         const WRITE_DAC: u32 = 0x0004_0000;
         let wide: Vec<u16> = OsStr::new(sddl).encode_wide().chain([0]).collect();
@@ -324,18 +365,25 @@ mod win_acl_helpers {
         let (mut present, mut defaulted, mut dacl) = (0i32, 0i32, std::ptr::null_mut::<ACL>());
         // SAFETY: `sd` is a valid security descriptor from `ConvertStringSecurityDescriptorToSecurityDescriptorW`.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        assert_ne!(unsafe { GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut defaulted) }, 0);
+        let got = unsafe { GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut defaulted) };
+        assert_ne!(got, 0);
+        let flags = DACL_SECURITY_INFORMATION
+            | if protected {
+                PROTECTED_DACL_SECURITY_INFORMATION
+            } else {
+                UNPROTECTED_DACL_SECURITY_INFORMATION
+            };
         let file = std::fs::OpenOptions::new()
             .access_mode(READ_CONTROL | WRITE_DAC)
             .open(path)
             .unwrap();
-        // SAFETY: `file` has `WRITE_DAC` and `dacl` lives inside `sd`.
+        // SAFETY: `file` has `READ_CONTROL | WRITE_DAC` and `dacl` lives inside `sd`.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let err = unsafe {
             SetSecurityInfo(
                 file.as_raw_handle() as _,
                 SE_FILE_OBJECT,
-                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                flags,
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
                 dacl,
@@ -348,6 +396,19 @@ mod win_acl_helpers {
             LocalFree(sd as HLOCAL);
         }
         assert_eq!(err, 0);
+    }
+
+    pub(super) fn replace_ov_auth_file(tmp_dir: &Path, home: &Path, hermes: &Path, payload: &[u8]) {
+        let ov = home.join(".openviking");
+        let archive_path = tmp_dir.join("acl.tar.gz");
+        write_tar_gz(
+            &archive_path,
+            &[("external/.openviking/auth.json", tar::EntryType::Regular, payload)],
+        );
+        let roots = ExternalRestoreRoots::from_declared_paths(home, hermes, [ov]);
+        let mut archive = open_tar_gz(&archive_path);
+        let report = restore_backup_archive_with_roots(&mut archive, hermes, &roots).unwrap();
+        assert_eq!((report.restored, report.restored_external), (1, 1));
     }
 }
 
@@ -364,23 +425,39 @@ fn s12_windows_replacement_preserves_narrower_existing_acl() {
 
     let (owner_sid, parent_dacl) = win_acl_helpers::read_dacl_and_owner_sddl(&ov);
     let narrow_sddl = format!("D:P(A;;FA;;;{owner_sid})");
-    win_acl_helpers::apply_sddl_protected_dacl(&target, &narrow_sddl);
+    win_acl_helpers::apply_sddl_dacl(&target, &narrow_sddl, true);
     let (_, before_dacl) = win_acl_helpers::read_dacl_and_owner_sddl(&target);
     assert_ne!(before_dacl, parent_dacl);
     assert!(before_dacl.starts_with("D:P"), "expected protected DACL, got {before_dacl}");
     assert!(!before_dacl.contains(";ID;"), "expected no inherited ACEs, got {before_dacl}");
 
-    let archive_path = tmp.path().join("acl.tar.gz");
-    write_tar_gz(
-        &archive_path,
-        &[("external/.openviking/auth.json", tar::EntryType::Regular, b"new-secret")],
-    );
-    let roots = ExternalRestoreRoots::from_declared_paths(&home, &hermes, [ov]);
-    let mut archive = open_tar_gz(&archive_path);
-    let report = restore_backup_archive_with_roots(&mut archive, &hermes, &roots).unwrap();
-    assert_eq!((report.restored, report.restored_external), (1, 1));
+    win_acl_helpers::replace_ov_auth_file(tmp.path(), &home, &hermes, b"new-secret");
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "new-secret");
+    let (_, after_dacl) = win_acl_helpers::read_dacl_and_owner_sddl(&target);
+    assert_eq!(after_dacl, before_dacl);
+}
 
+#[cfg(windows)]
+#[test]
+fn s12_windows_replacement_preserves_unprotected_explicit_restrictive_acl() {
+    let tmp = tempdir().unwrap();
+    let (home, hermes) = (tmp.path().join("home"), tmp.path().join("home/.hermes"));
+    let ov = home.join(".openviking");
+    std::fs::create_dir_all(&hermes).unwrap();
+    std::fs::create_dir_all(&ov).unwrap();
+    let target = ov.join("auth.json");
+    std::fs::write(&target, b"old-unprotected").unwrap();
+
+    let (_, parent_dacl) = win_acl_helpers::read_dacl_and_owner_sddl(&ov);
+    win_acl_helpers::apply_sddl_dacl(&target, "D:(D;;FR;;;BG)", false);
+    let (_, before_dacl) = win_acl_helpers::read_dacl_and_owner_sddl(&target);
+    assert_ne!(before_dacl, parent_dacl);
+    assert!(!before_dacl.starts_with("D:P"), "expected unprotected DACL, got {before_dacl}");
+    assert!(before_dacl.contains(";ID;"), "expected inherited ACEs, got {before_dacl}");
+    assert!(before_dacl.contains("(D;;FR;;;BG)"), "expected explicit deny ACE, got {before_dacl}");
+
+    win_acl_helpers::replace_ov_auth_file(tmp.path(), &home, &hermes, b"new-unprotected");
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "new-unprotected");
     let (_, after_dacl) = win_acl_helpers::read_dacl_and_owner_sddl(&target);
     assert_eq!(after_dacl, before_dacl);
 }
