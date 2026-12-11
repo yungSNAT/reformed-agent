@@ -997,10 +997,14 @@ impl Chat {
                             break None;
                         }
                         // The prompt was accepted, so it waits for a slot rather than failing.
-                        Next::Wait => match Arc::clone(&chat.turns).acquire_owned().await {
-                            Ok(permit) => slot = Some(permit),
-                            Err(_) => break None,
-                        },
+                        Next::Wait => {
+                            slot = Some(
+                                Arc::clone(&chat.turns)
+                                    .acquire_owned()
+                                    .await
+                                    .expect("turns semaphore is never closed"),
+                            )
+                        }
                     }
                 };
                 let Some((prompt, slot)) = next.take() else {
@@ -1232,12 +1236,12 @@ fn keep_words(rows: &mut [Message]) {
         .rev()
         .filter(|row| row.role == MessageRole::User)
     {
-        let parts = row
+        if let Some(parts) = row
             .content
             .as_deref()
             .and_then(|content| content.trim().strip_prefix(PARTS_PREFIX))
-            .and_then(|json| serde_json::from_str::<Vec<Value>>(json).ok());
-        if let Some(parts) = parts {
+            .and_then(|json| serde_json::from_str::<Vec<Value>>(json).ok())
+        {
             let text: Vec<&str> = parts
                 .iter()
                 .filter(|part| part["type"] == "text")
@@ -1490,10 +1494,9 @@ impl Turn {
             }
         };
         if sent_images {
-            keep_words(&mut result.messages);
-            for replaced in &mut result.compressed_transcripts {
-                keep_words(replaced);
-            }
+            std::iter::once(&mut result.messages)
+                .chain(&mut result.compressed_transcripts)
+                .for_each(|rows| keep_words(rows));
         }
         let stopped = result.interrupted;
         if stopped {
@@ -1936,5 +1939,125 @@ mod tests {
         assert!(!valid_session_id("../state"));
         assert!(!valid_session_id("a b"));
         assert!(!valid_session_id(&"a".repeat(MAX_SESSION_ID + 1)));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn attach_events_since_and_partial_error_edge_cases() {
+        let home = tempfile::tempdir().unwrap();
+        let chat = chat_in(home.path());
+        let (outbox, _events) = tokio::sync::mpsc::unbounded_channel();
+        let conn = Conn::new(1, outbox, false);
+        let id = chat.create(&conn)["session_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // events_since with absent session_id and non-string session_id.
+        let empty = chat
+            .call(&conn, "session.events.since", json!({}))
+            .await
+            .unwrap();
+        assert_eq!(empty["events"], json!([]));
+        let bad = chat
+            .call(&conn, "session.events.since", json!({"session_id": 123}))
+            .await
+            .unwrap_err();
+        assert_eq!(bad.0, INVALID_PARAMS);
+
+        // file.attach on multi-threaded runtime with explicit name.
+        let attached = chat
+            .call(
+                &conn,
+                "file.attach",
+                json!({
+                    "session_id": id,
+                    "name": "note.txt",
+                    "data_url": "data:text/plain;base64,SGVsbG8="
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(attached["attached"], true);
+        if let Some(path) = attached["path"].as_str() {
+            let _ = std::fs::remove_file(path);
+        }
+
+        // image.attach_bytes on multi-threaded runtime: too large, full session bytes, write failure.
+        let huge = "A".repeat((MAX_IMAGE_BYTES / 3 + 1) * 4);
+        let err = chat
+            .call(
+                &conn,
+                "image.attach_bytes",
+                json!({"session_id": id, "content_base64": huge}),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.0, IMAGE_TOO_LARGE);
+
+        let session = chat.lock_sessions().get(&id).cloned().unwrap();
+        let filler = StagedImage {
+            path: home.path().join("filler.png"),
+            mime: "image/png",
+            bytes: MAX_STAGED_BYTES,
+        };
+        assert!(session.stage_image(filler).is_ok());
+        let err = chat
+            .call(
+                &conn,
+                "image.attach_bytes",
+                json!({"session_id": id, "content_base64": "iVBORw0KGgoB"}),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.0, IMAGE_TOO_LARGE);
+
+        let write_home = tempfile::tempdir().unwrap();
+        let write_chat = chat_in(write_home.path());
+        let wid = write_chat.create(&conn)["session_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        std::fs::write(write_home.path().join("images"), "not-a-dir").unwrap();
+        let err = write_chat
+            .call(
+                &conn,
+                "image.attach_bytes",
+                json!({"session_id": wid, "content_base64": "iVBORw0KGgoB"}),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.0, IMAGE_WRITE_FAILED);
+
+        // Partial streamed text is persisted on a failed turn.
+        let streamed = Arc::new(Mutex::new(Streamed {
+            text: "partial".into(),
+            units: 7,
+        }));
+        let turn = Turn {
+            chat: Arc::clone(&chat),
+            id: id.clone(),
+            turn_id: "t1".into(),
+            slot: None,
+            owner: 1,
+            admission: None,
+            receipt: String::new(),
+        };
+        assert!(turn
+            .ask("hello".into(), Vec::new(), &session, &streamed)
+            .await
+            .is_err());
+        let saved = chat.history(&id).unwrap().unwrap();
+        assert!(
+            saved
+                .iter()
+                .any(|m| m["role"] == "user" && m["content"] == "hello"),
+            "user message not persisted: {saved:?}"
+        );
+        assert!(
+            saved
+                .iter()
+                .any(|m| m["role"] == "assistant" && m["content"] == "partial"),
+            "partial assistant message not persisted: {saved:?}"
+        );
     }
 }

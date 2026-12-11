@@ -76,10 +76,8 @@ impl Budget {
         };
         idle.sort_by_key(|(touched, _)| *touched);
         for (_, session) in idle {
-            if let Ok(mut hub) = session.hub.try_lock() {
-                if !hub.busy {
-                    hub.clear_log(self);
-                }
+            if let Some(mut hub) = session.hub.try_lock().ok().filter(|h| !h.busy) {
+                hub.clear_log(self);
             }
             if reserve(&self.log, size, PROCESS_LOG_BYTES) {
                 return true;
@@ -375,9 +373,7 @@ impl LiveSession {
         hub.log.push_back((seq, Arc::clone(text)));
         hub.log_bytes += size;
         while hub.log.len() > LOG_EVENTS || hub.log_bytes > LOG_BYTES {
-            let Some((old, text)) = hub.log.pop_front() else {
-                break;
-            };
+            let (old, text) = hub.log.pop_front().expect("log is non-empty");
             hub.log_bytes -= text.len();
             release(&budget.log, text.len());
             hub.evicted_through = hub.evicted_through.max(old);
@@ -500,9 +496,7 @@ impl LiveSession {
             hub.between_turns = true;
             return Next::Wait;
         };
-        let Some(mut prompt) = hub.queue.pop_front() else {
-            unreachable!("the queue was not empty");
-        };
+        let mut prompt = hub.queue.pop_front().expect("the queue was not empty");
         hub.queue_bytes -= prompt.size();
         release(&self.budget.queue, prompt.size());
         hub.generation += 1;
@@ -848,10 +842,11 @@ mod tests {
         );
         let freed = Arc::new(tokio::sync::Semaphore::new(1));
         let mut slot = Arc::clone(&freed).try_acquire_owned().ok();
-        let Next::Run(first, _) = live.next(&mut slot) else {
-            panic!("a slot was given");
-        };
-        assert_eq!((first.text.as_str(), live.state().2), ("q0", 2));
+        assert!(matches!(
+            live.next(&mut slot),
+            Next::Run(ref first, _) if first.text == "q0"
+        ));
+        assert_eq!(live.state().2, 2);
         assert!(live.state().0, "the next turn runs once it has a slot");
         loop {
             let mut slot = Arc::clone(&freed).try_acquire_owned().ok();
@@ -956,5 +951,24 @@ mod tests {
         let mut slot = Arc::clone(&slots).try_acquire_owned().ok();
         assert!(matches!(live.next(&mut slot), Next::Run(..)));
         assert!(live.state().0, "the next turn runs");
+    }
+
+    #[test]
+    fn reclaim_clears_multiple_idle_sessions_until_enough_bytes_are_free() {
+        let budget = Arc::new(Budget::default());
+        let first = LiveSession::new(Arc::clone(&budget));
+        let second = LiveSession::new(Arc::clone(&budget));
+        let third = LiveSession::new(Arc::clone(&budget));
+        first.publish(json!({"a": 1}), None);
+        second.publish(json!({"b": 2}), None);
+        let held = budget.log.load(Ordering::Acquire);
+        budget
+            .log
+            .fetch_add(PROCESS_LOG_BYTES - held, Ordering::AcqRel);
+        // Bigger than either single idle log, so reclaim must clear both.
+        let big = "x".repeat(40);
+        third.publish(json!({"c": big}), None);
+        assert!(first.events_since(0).truncated);
+        assert!(second.events_since(0).truncated);
     }
 }
