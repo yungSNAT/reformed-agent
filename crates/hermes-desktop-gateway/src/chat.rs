@@ -191,11 +191,18 @@ impl Conn {
 
         match self.auth_gate.authorize(method, params) {
             Ok(_) => Ok(()),
-            Err(RpcAuthError::MissingSessionId(_))
+            Err(RpcAuthError::MissingSessionId(_) | RpcAuthError::InvalidSessionId { .. })
                 if self.auth_gate.caller().allowed_sessions.is_none()
                     && !self.canonical
                     && method == "session.events.since"
-                    && matches!(params.get("session_id"), None | Some(Value::Null)) =>
+                    && matches!(
+                        params.get("session_id"),
+                        None | Some(Value::Null) | Some(Value::String(_))
+                    )
+                    && params
+                        .get("session_id")
+                        .and_then(Value::as_str)
+                        .is_none_or(str::is_empty) =>
             {
                 Ok(())
             }
@@ -1991,17 +1998,61 @@ mod tests {
             .unwrap()
             .to_string();
 
-        // events_since with absent session_id and non-string session_id.
-        let empty = chat
-            .call(&conn, "session.events.since", json!({}))
-            .await
-            .unwrap();
-        assert_eq!(empty["events"], json!([]));
+        // events_since with absent, null, empty, and non-string session_id across caller modes.
+        for payload in [
+            json!({}),
+            json!({"session_id": null}),
+            json!({"session_id": ""}),
+        ] {
+            let empty = chat
+                .call(&conn, "session.events.since", payload)
+                .await
+                .unwrap();
+            assert_eq!(empty["events"], json!([]));
+        }
         let bad = chat
             .call(&conn, "session.events.since", json!({"session_id": 123}))
             .await
             .unwrap_err();
         assert_eq!(bad.0, INVALID_PARAMS);
+        let (canon_tx, _) = tokio::sync::mpsc::unbounded_channel();
+        let canon_conn = Conn::new(2, canon_tx, true);
+        assert!(chat
+            .call(&canon_conn, "session.events.since", json!({}))
+            .await
+            .is_err());
+        let (rest_tx, _) = tokio::sync::mpsc::unbounded_channel();
+        let mut restricted_caller =
+            crate::rpc_authorize::RpcCallerPolicy::for_gateway_connection(true, 0);
+        restricted_caller.allowed_sessions = Some(std::collections::BTreeSet::from([id.clone()]));
+        let restricted_conn = Conn::with_gate(
+            3,
+            rest_tx,
+            false,
+            crate::rpc_authorize::RpcAuthGate::new(
+                restricted_caller,
+                Arc::default(),
+                Arc::new(|| 0),
+            ),
+        );
+        assert!(chat
+            .call(&restricted_conn, "session.events.since", json!({}))
+            .await
+            .is_err());
+        let (noscope_tx, _) = tokio::sync::mpsc::unbounded_channel();
+        let mut noscope_caller =
+            crate::rpc_authorize::RpcCallerPolicy::for_gateway_connection(true, 0);
+        noscope_caller.scopes.clear();
+        let noscope_conn = Conn::with_gate(
+            4,
+            noscope_tx,
+            false,
+            crate::rpc_authorize::RpcAuthGate::new(noscope_caller, Arc::default(), Arc::new(|| 0)),
+        );
+        assert!(chat
+            .call(&noscope_conn, "session.events.since", json!({}))
+            .await
+            .is_err());
 
         // file.attach on multi-threaded runtime with explicit name.
         let attached = chat
