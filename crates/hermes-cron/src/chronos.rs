@@ -23,9 +23,9 @@ mod http;
 use crate::job::{CronJob, JobStatus};
 use crate::scheduler::{CronError, ManagedCronProvider};
 use http::{
-    build_portal_endpoint, ensure_2xx, fetch_jwks, looks_like_http_url, read_bounded_body,
-    require_clients, send_under_deadline, ChronosHttpClients, PORTAL_CONNECT_CAP,
-    PORTAL_LIST_MAX_BYTES,
+    build_portal_endpoint, compute_deadline, ensure_2xx, fetch_jwks, looks_like_http_url,
+    read_bounded_body, require_clients, send_under_deadline, validate_configured_url,
+    ChronosHttpClients, PORTAL_CONNECT_CAP, PORTAL_LIST_MAX_BYTES,
 };
 
 const DEFAULT_TIMEOUT_SECONDS: u64 = 15;
@@ -81,7 +81,7 @@ impl ChronosConfig {
     pub fn load() -> Self {
         let yaml = load_config_yaml();
         let provider = env_or_yaml("HERMES_CRON_PROVIDER", &yaml, &["cron", "provider"]);
-        let portal_url = env_or_yaml(
+        let portal_url = env_or_yaml_raw(
             "HERMES_CHRONOS_PORTAL_URL",
             &yaml,
             &["cron", "chronos", "portal_url"],
@@ -96,7 +96,7 @@ impl ChronosConfig {
             &yaml,
             &["cron", "chronos", "expected_audience"],
         );
-        let nas_jwks_url = env_or_yaml(
+        let nas_jwks_url = env_or_yaml_raw(
             "HERMES_CHRONOS_NAS_JWKS_URL",
             &yaml,
             &["cron", "chronos", "nas_jwks_url"],
@@ -128,10 +128,17 @@ impl ChronosConfig {
     }
 
     pub fn can_provision(&self) -> bool {
+        self.can_provision_with(peek_nous_access_token)
+    }
+
+    pub(crate) fn can_provision_with<F>(&self, peek_token: F) -> bool
+    where
+        F: FnOnce() -> Option<String>,
+    {
         self.provider_enabled()
-            && !self.portal_url.trim().is_empty()
+            && validate_configured_url(&self.portal_url, "Chronos provision failed").is_ok()
             && !self.callback_url.trim().is_empty()
-            && peek_nous_access_token().is_some()
+            && peek_token().is_some()
     }
 
     /// The portal URL is the fire token's required issuer, so verification
@@ -162,6 +169,25 @@ fn yaml_string(root: &Option<Value>, path: &[&str]) -> Option<String> {
         Value::Bool(value) => Some(value.to_string()),
         _ => None,
     }
+}
+
+fn yaml_raw_string(root: &Option<Value>, path: &[&str]) -> Option<String> {
+    let mut cursor = root.as_ref()?;
+    for key in path {
+        cursor = cursor.get(*key)?;
+    }
+    match cursor {
+        Value::String(value) if !value.trim().is_empty() => Some(value.clone()),
+        _ => None,
+    }
+}
+
+fn env_or_yaml_raw(env: &str, yaml: &Option<Value>, path: &[&str]) -> String {
+    std::env::var(env)
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| yaml_raw_string(yaml, path))
+        .unwrap_or_default()
 }
 
 fn env_or_yaml(env: &str, yaml: &Option<Value>, path: &[&str]) -> String {
@@ -196,6 +222,8 @@ pub struct ChronosNasCronProvider {
     test_token: Option<String>,
     #[cfg(test)]
     test_timeout: Option<Duration>,
+    #[cfg(test)]
+    test_peek_count: Option<std::sync::Arc<std::sync::atomic::AtomicUsize>>,
 }
 
 impl fmt::Debug for ChronosNasCronProvider {
@@ -222,6 +250,8 @@ impl ChronosNasCronProvider {
             test_token: None,
             #[cfg(test)]
             test_timeout: None,
+            #[cfg(test)]
+            test_peek_count: None,
         }
     }
 
@@ -237,7 +267,26 @@ impl ChronosNasCronProvider {
             clients,
             test_token,
             test_timeout,
+            test_peek_count: None,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_counted_peek(
+        mut self,
+        counter: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ) -> Self {
+        self.test_peek_count = Some(counter);
+        self
+    }
+
+    fn peek_token(&self) -> Option<String> {
+        #[cfg(test)]
+        if let Some(counter) = &self.test_peek_count {
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            return self.test_token.clone();
+        }
+        peek_nous_access_token()
     }
 
     pub fn config(&self) -> &ChronosConfig {
@@ -292,7 +341,7 @@ impl ChronosNasCronProvider {
         fire_at: &str,
         dedup_key: &str,
     ) -> Result<(), CronError> {
-        let deadline = Instant::now() + self.request_timeout();
+        let deadline = compute_deadline(self.request_timeout(), "Chronos provision failed")?;
         let body = serde_json::json!({
             "job_id": job_id,
             "fire_at": fire_at,
@@ -311,7 +360,7 @@ impl ChronosNasCronProvider {
     }
 
     async fn cancel_one(&self, job_id: &str) -> Result<(), CronError> {
-        let deadline = Instant::now() + self.request_timeout();
+        let deadline = compute_deadline(self.request_timeout(), "Chronos cancel failed")?;
         let body = serde_json::json!({ "job_id": job_id });
         let op = PortalOp {
             method: reqwest::Method::POST,
@@ -325,7 +374,7 @@ impl ChronosNasCronProvider {
     }
 
     async fn list_armed(&self) -> Result<BTreeMap<String, String>, CronError> {
-        let deadline = Instant::now() + self.request_timeout();
+        let deadline = compute_deadline(self.request_timeout(), "Chronos list failed")?;
         let op = PortalOp {
             method: reqwest::Method::GET,
             segments: LIST_SEGMENTS,
@@ -358,7 +407,7 @@ impl ManagedCronProvider for ChronosNasCronProvider {
     }
 
     fn is_available(&self) -> bool {
-        self.config.can_provision()
+        self.config.can_provision_with(|| self.peek_token())
     }
 
     async fn reconcile(&self, jobs: Vec<CronJob>) -> Result<(), CronError> {
@@ -411,13 +460,13 @@ impl ManagedCronProvider for ChronosNasCronProvider {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 struct ChronosListResponse {
     #[serde(default)]
     armed: Vec<ChronosArmedJob>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 struct ChronosArmedJob {
     #[serde(default)]
     job_id: Option<String>,
@@ -425,7 +474,7 @@ struct ChronosArmedJob {
     fire_at: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct ChronosFireClaims {
     #[serde(default)]
     pub purpose: Option<String>,
@@ -437,6 +486,18 @@ pub struct ChronosFireClaims {
     pub exp: Option<u64>,
     #[serde(default)]
     pub nbf: Option<u64>,
+}
+
+impl fmt::Debug for ChronosFireClaims {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ChronosFireClaims")
+            .field("purpose", &self.purpose)
+            .field("iss_present", &self.iss.is_some())
+            .field("aud_present", &self.aud.is_some())
+            .field("exp", &self.exp)
+            .field("nbf", &self.nbf)
+            .finish()
+    }
 }
 
 pub async fn verify_nas_fire_token(
@@ -455,7 +516,7 @@ pub async fn verify_nas_fire_token(
     }
 
     let header = decode_header(token)
-        .map_err(|err| CronError::Scheduler(format!("Chronos token header invalid: {err}")))?;
+        .map_err(|_| CronError::Scheduler("Chronos token header invalid".to_string()))?;
     if !matches!(
         header.alg,
         Algorithm::RS256
@@ -487,7 +548,7 @@ pub async fn verify_nas_fire_token(
     validation.required_spec_claims.insert("iss".to_string());
 
     let data = decode::<ChronosFireClaims>(token, &key, &validation)
-        .map_err(|err| CronError::Scheduler(format!("Chronos token rejected: {err}")))?;
+        .map_err(|_| CronError::Scheduler("Chronos token rejected".to_string()))?;
     if data.claims.purpose.as_deref() != Some(FIRE_PURPOSE) {
         return Err(CronError::Scheduler(
             "Chronos token missing cron_fire purpose".to_string(),
@@ -550,7 +611,7 @@ async fn decoding_key_for_token(
 fn select_jwk<'a>(set: &'a JwkSet, kid: &Option<String>) -> Result<&'a Jwk, CronError> {
     let jwk = if let Some(kid) = kid {
         set.find(kid).ok_or_else(|| {
-            CronError::Scheduler(format!("Chronos JWKS did not contain kid {kid}"))
+            CronError::Scheduler("Chronos JWKS did not contain matching kid".to_string())
         })?
     } else if set.keys.len() == 1 {
         &set.keys[0]
@@ -594,12 +655,12 @@ mod tests {
     use jsonwebtoken::{encode, EncodingKey, Header};
     use serde_json::json;
 
-    struct EnvGuard {
+    pub(super) struct EnvGuard {
         saved: Vec<(&'static str, Option<String>)>,
     }
 
     impl EnvGuard {
-        fn new(vars: &[&'static str]) -> Self {
+        pub(super) fn new(vars: &[&'static str]) -> Self {
             let saved = vars
                 .iter()
                 .map(|name| (*name, std::env::var(name).ok()))
@@ -611,7 +672,7 @@ mod tests {
             Self { saved }
         }
 
-        fn set(&self, name: &str, value: impl AsRef<std::ffi::OsStr>) {
+        pub(super) fn set(&self, name: &str, value: impl AsRef<std::ffi::OsStr>) {
             // SAFETY: tests serialize env mutation with crate::test_env_lock().
             unsafe { std::env::set_var(name, value) };
         }
@@ -734,9 +795,9 @@ cron:
                 "Chronos token has no kid and JWKS has multiple keys",
             ),
             (
-                Some("missing"),
+                Some("https://evil.example/kid\ninject"),
                 key_set.clone(),
-                "Chronos JWKS did not contain kid missing",
+                "Chronos JWKS did not contain matching kid",
             ),
             (Some("fixture"), key_set, "Chronos JWKS key invalid:"),
             (

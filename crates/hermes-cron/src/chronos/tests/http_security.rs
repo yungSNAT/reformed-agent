@@ -267,6 +267,14 @@ fn debug_redacts_configured_urls_and_clamps_zero_timeout() {
         "{:?}",
         validate_configured_url(&config.portal_url, "Chronos list failed").unwrap()
     );
+    let claims = ChronosFireClaims {
+        purpose: Some("cron_fire".into()),
+        iss: Some("https://secret-portal.example/private".into()),
+        aud: Some(serde_json::json!("secret-aud-value")),
+        exp: Some(123),
+        nbf: None,
+    };
+    let debug_claims = format!("{claims:?}");
     for needle in [
         "secret-portal.example",
         "secret-callback.example",
@@ -276,9 +284,11 @@ fn debug_redacts_configured_urls_and_clamps_zero_timeout() {
         assert!(!debug_cfg.contains(needle));
         assert!(!debug_provider.contains(needle));
         assert!(!debug_endpoint.contains(needle));
+        assert!(!debug_claims.contains(needle));
     }
     assert!(debug_clients.contains("ChronosHttpClients"));
     assert!(debug_endpoint.contains("ValidatedEndpoint"));
+    assert!(debug_claims.contains("ChronosFireClaims"));
 }
 
 #[test]

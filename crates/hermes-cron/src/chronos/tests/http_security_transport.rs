@@ -21,10 +21,13 @@ use super::*;
 const PROXY_CHILD_ENV: &str = "HERMES_CHRONOS_PROXY_TEST_CHILD";
 const PROXY_FIXTURE_TOKEN: &str = "chronos-proxy-fixture-token";
 
-struct StalledResolver;
+struct StalledResolver {
+    calls: Arc<AtomicUsize>,
+}
 
 impl Resolve for StalledResolver {
     fn resolve(&self, _name: Name) -> Resolving {
+        self.calls.fetch_add(1, Ordering::SeqCst);
         Box::pin(std::future::pending())
     }
 }
@@ -139,8 +142,14 @@ async fn transport_errors_and_client_timeouts_classify_cleanly() {
 
 #[tokio::test]
 async fn stalled_dns_respects_monotonic_deadline_without_leaking_host() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let resolver = Arc::new(StalledResolver {
+        calls: Arc::clone(&calls),
+    });
     let stalled = ChronosHttpClients::from_builders(
-        https_client_builder(Duration::from_secs(5)).dns_resolver(Arc::new(StalledResolver)),
+        https_client_builder(Duration::from_secs(5))
+            .no_proxy()
+            .dns_resolver(resolver),
         loopback_client_builder(Duration::from_secs(5)),
     );
     let jwks_err = fetch_jwks_with_limits(
@@ -157,6 +166,7 @@ async fn stalled_dns_respects_monotonic_deadline_without_leaking_host() {
         "Scheduler error: Chronos JWKS fetch failed: request timed out"
     );
     assert!(!jwks_err.contains("stalled.invalid"));
+    assert!(calls.load(Ordering::SeqCst) >= 1);
 
     let provider = provider_with_clients(
         "https://stalled.invalid".into(),
@@ -167,6 +177,7 @@ async fn stalled_dns_respects_monotonic_deadline_without_leaking_host() {
         provider.list_armed().await.unwrap_err().to_string(),
         "Scheduler error: Chronos list failed: request timed out"
     );
+    assert!(calls.load(Ordering::SeqCst) >= 2);
 }
 
 fn spawn_slow_chunk_and_pin_server(listener: TcpListener) -> tokio::task::JoinHandle<()> {
@@ -177,10 +188,17 @@ fn spawn_slow_chunk_and_pin_server(listener: TcpListener) -> tokio::task::JoinHa
             let _ = consume_request_headers(&mut s1).await;
             let hdr = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
             s1.write_all(hdr.as_bytes()).await.unwrap();
-            for _ in 0..5 {
+            for chunk in jwks.as_bytes().chunks(24) {
                 tokio::time::sleep(Duration::from_millis(45)).await;
-                let _ = s1.write_all(b"1\r\n \r\n").await;
+                let frame = [
+                    format!("{:x}\r\n", chunk.len()).into_bytes(),
+                    chunk.to_vec(),
+                    b"\r\n".to_vec(),
+                ]
+                .concat();
+                let _ = s1.write_all(&frame).await;
             }
+            let _ = s1.write_all(b"0\r\n\r\n").await;
             let (mut s2, _) = listener.accept().await.unwrap();
             let _ = consume_request_headers(&mut s2).await;
             let reply = format!(
@@ -352,7 +370,8 @@ fn build_proxy_child_command(
     )
     .unwrap();
     let proxy_url = format!("http://{proxy_addr}");
-    let mut cmd = tokio::process::Command::new(std::env::current_exe().unwrap());
+    let exe = std::env::current_exe().unwrap(); // nosemgrep: rust.lang.security.current-exe.current-exe
+    let mut cmd = tokio::process::Command::new(exe);
     cmd.env_clear()
         .env(PROXY_CHILD_ENV, proxy_addr.to_string())
         .env("HTTP_PROXY", &proxy_url)

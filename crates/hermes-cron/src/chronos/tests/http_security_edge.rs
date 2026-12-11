@@ -291,3 +291,148 @@ async fn truncated_bodies_and_bad_json_fail_closed_without_body_echo() {
     assert!(!parse_err.contains("secret-parse-body-err"));
     server.await.unwrap();
 }
+
+#[test]
+fn env_and_yaml_raw_loaders_preserve_whitespace_and_retain_blank_fallback() {
+    let _lock = crate::test_env_lock();
+    let yaml = Some(json!({
+        "cron": {
+            "chronos": {
+                "portal_url": " https://yaml-portal.example\n",
+                "nas_jwks_url": "  ",
+                "num_field": 42
+            }
+        }
+    }));
+    assert_eq!(
+        yaml_raw_string(&yaml, &["cron", "chronos", "portal_url"]).as_deref(),
+        Some(" https://yaml-portal.example\n")
+    );
+    assert_eq!(
+        yaml_raw_string(&yaml, &["cron", "chronos", "nas_jwks_url"]),
+        None
+    );
+    assert_eq!(
+        yaml_raw_string(&yaml, &["cron", "chronos", "num_field"]),
+        None
+    );
+    assert_eq!(yaml_raw_string(&None, &["cron"]), None);
+    assert_eq!(yaml_raw_string(&yaml, &["cron", "missing"]), None);
+
+    let env = super::tests::EnvGuard::new(&[
+        "HERMES_HOME",
+        "HERMES_MANAGED_DIR",
+        "HERMES_CRON_PROVIDER",
+        "HERMES_CHRONOS_PORTAL_URL",
+        "HERMES_CHRONOS_NAS_JWKS_URL",
+    ]);
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(
+        home.path().join("config.yaml"),
+        "cron:\n  provider: chronos\n  chronos:\n    portal_url: \" https://yaml-portal.example \"\n    nas_jwks_url: \" https://yaml-jwks.example\\n\"\n",
+    )
+    .unwrap();
+    env.set("HERMES_HOME", home.path());
+    env.set("HERMES_CHRONOS_PORTAL_URL", "   ");
+    env.set("HERMES_CHRONOS_NAS_JWKS_URL", " https://env-jwks.example\n");
+
+    let cfg = ChronosConfig::load();
+    assert_eq!(cfg.portal_url, " https://yaml-portal.example ");
+    assert_eq!(cfg.nas_jwks_url, " https://env-jwks.example\n");
+    assert!(!cfg.can_provision());
+}
+
+#[tokio::test]
+async fn public_reconcile_and_cancel_gate_credential_peek_on_url_validation() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    let peeks = Arc::new(AtomicUsize::new(0));
+    let invalid_cfg = ChronosConfig {
+        provider: "chronos".into(),
+        portal_url: " http://untrusted.example ".into(),
+        callback_url: CALLBACK.into(),
+        ..ChronosConfig::default()
+    };
+    let invalid = ChronosNasCronProvider::new(invalid_cfg).with_counted_peek(Arc::clone(&peeks));
+    assert!(!invalid.is_available());
+    invalid.reconcile(Vec::new()).await.unwrap();
+    invalid.cancel("j1").await.unwrap();
+    assert_eq!(peeks.load(Ordering::SeqCst), 0);
+
+    let valid_cfg = ChronosConfig {
+        provider: "chronos".into(),
+        portal_url: "https://portal.example".into(),
+        callback_url: CALLBACK.into(),
+        ..ChronosConfig::default()
+    };
+    let valid = ChronosNasCronProvider::new(valid_cfg).with_counted_peek(Arc::clone(&peeks));
+    assert!(!valid.is_available());
+    assert_eq!(peeks.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn timeout_overflow_and_hostile_jwt_diagnostics_fail_closed() {
+    let overflow_provider = ChronosNasCronProvider::new(ChronosConfig {
+        provider: "chronos".into(),
+        portal_url: "https://portal.example".into(),
+        callback_url: CALLBACK.into(),
+        request_timeout_seconds: u64::MAX,
+        ..ChronosConfig::default()
+    });
+    assert!(overflow_provider
+        .list_armed()
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("Chronos list failed: invalid timeout configuration"));
+    assert!(overflow_provider
+        .provision("j1", "2030-01-01T00:00:00Z", "k")
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("Chronos provision failed: invalid timeout configuration"));
+    assert!(overflow_provider
+        .cancel_one("j1")
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("Chronos cancel failed: invalid timeout configuration"));
+
+    let clients = ChronosHttpClients::new(Duration::from_secs(1));
+    let jwks_ovf = super::http::fetch_jwks_with_limits(
+        "https://portal.example/jwks",
+        &clients,
+        Duration::MAX,
+        JWKS_MAX_BYTES,
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(jwks_ovf.contains("Chronos JWKS fetch failed: invalid timeout configuration"));
+
+    let cfg = ChronosConfig {
+        provider: "chronos".into(),
+        portal_url: "https://portal.example".into(),
+        expected_audience: "aud".into(),
+        nas_jwks_url: sample_jwks_json(),
+        ..ChronosConfig::default()
+    };
+    let hdr_err = verify_nas_fire_token("not-a-jwt", &cfg)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert_eq!(hdr_err, "Scheduler error: Chronos token header invalid");
+    let kid_err = decoding_key_for_token(
+        &Some("https://evil.example/kid\ninject".into()),
+        &sample_jwks_json(),
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    assert_eq!(
+        kid_err,
+        "Scheduler error: Chronos JWKS did not contain matching kid"
+    );
+    assert!(!kid_err.contains("evil.example") && !kid_err.contains('\n'));
+}

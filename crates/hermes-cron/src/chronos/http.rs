@@ -318,6 +318,12 @@ pub(crate) fn build_portal_endpoint(
     })
 }
 
+pub(crate) fn compute_deadline(timeout: Duration, op_failed: &str) -> Result<Instant, CronError> {
+    Instant::now()
+        .checked_add(timeout)
+        .ok_or_else(|| CronError::Scheduler(format!("{op_failed}: invalid timeout configuration")))
+}
+
 pub(crate) fn remaining_budget(deadline: Instant, op_failed: &str) -> Result<Duration, CronError> {
     let now = Instant::now();
     if now >= deadline {
@@ -398,6 +404,7 @@ pub(crate) async fn read_bounded_body(
             .map_err(|_| CronError::Scheduler(format!("{op_failed}: request timed out")))?
             .map_err(|_| CronError::Scheduler(format!("{op_failed}: response body truncated")))?;
         let Some(chunk) = next else {
+            let _ = remaining_budget(deadline, op_failed)?;
             return Ok(body);
         };
         if checked_next_body_len(body.len(), chunk.len(), max_bytes).is_none() {
@@ -416,7 +423,7 @@ pub(crate) async fn fetch_jwks_with_limits(
     max_bytes: usize,
 ) -> Result<JwkSet, CronError> {
     let op_failed = "Chronos JWKS fetch failed";
-    let deadline = Instant::now() + total_timeout;
+    let deadline = compute_deadline(total_timeout, op_failed)?;
     let endpoint = validate_configured_url(raw_url, op_failed)?;
     let clients = require_clients(clients, op_failed)?;
     let request = clients.for_endpoint(&endpoint).get(endpoint.url);
