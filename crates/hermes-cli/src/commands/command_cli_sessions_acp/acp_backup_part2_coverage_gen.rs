@@ -28,9 +28,16 @@ fn restore_creates_directories_skips_links_and_counts_external_files() {
         ],
     );
 
+    std::fs::create_dir_all(&home).unwrap();
+    let roots =
+        ExternalRestoreRoots::from_declared_paths(&home, &hermes, [home.join("provider")]);
     assert_eq!(
-        restore_backup_archive(&mut archive, &hermes, &home).unwrap(),
-        (4, 2)
+        restore_backup_archive_with_roots(&mut archive, &hermes, &roots).unwrap(),
+        RestoreReport {
+            restored: 4,
+            restored_external: 2,
+            skipped_external: Vec::new(),
+        }
     );
     assert!(hermes.join("empty").is_dir());
     assert!(std::fs::symlink_metadata(hermes.join("conf/alias")).is_err());

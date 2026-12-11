@@ -191,20 +191,44 @@ mod tests {
 
     #[test]
     fn backup_restore_target_rejects_absolute_and_parent_paths() {
-        let hermes = Path::new("/tmp/hermes");
-        let home = Path::new("/tmp/home");
+        let tmp = tempdir().expect("tempdir");
+        let home = tmp.path().join("home");
+        let hermes = home.join(".hermes");
+        std::fs::create_dir_all(&hermes).expect("hermes");
+        let home_resolved = home.canonicalize().expect("home canonical");
+        let hermes_resolved = hermes.canonicalize().expect("hermes canonical");
+        let roots =
+            ExternalRestoreRoots::from_declared_paths(&home, &hermes, [home.join(".openviking")]);
 
-        assert!(restore_archive_entry_target(Path::new("../escape"), hermes, home).is_none());
         assert!(
-            restore_archive_entry_target(Path::new("external/../escape"), hermes, home).is_none()
+            restore_archive_entry_target(Path::new("../escape"), &hermes, &roots, false).is_none()
+        );
+        assert!(restore_archive_entry_target(
+            Path::new("external/../escape"),
+            &hermes,
+            &roots,
+            false
+        )
+        .is_none());
+        assert!(restore_archive_entry_target(
+            Path::new("external/.ssh/authorized_keys"),
+            &hermes,
+            &roots,
+            false
+        )
+        .is_none());
+        assert_eq!(
+            restore_archive_entry_target(Path::new("hermes/config.yaml"), &hermes, &roots, false),
+            Some((hermes_resolved.join("config.yaml"), false))
         );
         assert_eq!(
-            restore_archive_entry_target(Path::new("hermes/config.yaml"), hermes, home),
-            Some(hermes.join("config.yaml"))
-        );
-        assert_eq!(
-            restore_archive_entry_target(Path::new("external/.openviking/auth.json"), hermes, home),
-            Some(home.join(".openviking/auth.json"))
+            restore_archive_entry_target(
+                Path::new("external/.openviking/auth.json"),
+                &hermes,
+                &roots,
+                false
+            ),
+            Some((home_resolved.join(".openviking/auth.json"), true))
         );
     }
 
@@ -344,6 +368,50 @@ mod tests {
                 0o600
             );
         }
+    }
+
+    #[tokio::test]
+    async fn cli_import_skips_undeclared_external_files_and_restores_hermes() {
+        let _guard = test_env_lock::lock_async().await;
+        let tmp = tempdir().expect("tempdir");
+        let hermes_home = tmp.path().join("hermes-home");
+        std::fs::create_dir_all(&hermes_home).expect("hermes home");
+        let _home_guard = TempHomeGuard::new(&hermes_home);
+        let archive = tmp.path().join("undeclared-external.tar.gz");
+        {
+            let file = std::fs::File::create(&archive).expect("create");
+            let enc = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+            let mut tar = tar::Builder::new(enc);
+            for (name, body) in [
+                ("hermes/config.yaml", b"model: safe\n".as_slice()),
+                (
+                    "external/.reformed-undeclared-test-9a2f/payload.txt",
+                    b"blocked".as_slice(),
+                ),
+            ] {
+                let mut header = tar::Header::new_gnu();
+                header.set_entry_type(tar::EntryType::Regular);
+                header.set_mode(0o644);
+                header.set_size(body.len() as u64);
+                header.set_cksum();
+                tar.append_data(&mut header, name, body).expect("append");
+            }
+            tar.into_inner()
+                .and_then(flate2::write::GzEncoder::finish)
+                .expect("finish");
+        }
+
+        handle_cli_import(archive.to_string_lossy().to_string())
+            .await
+            .expect("import");
+        assert_eq!(
+            std::fs::read_to_string(hermes_home.join("config.yaml")).expect("config"),
+            "model: safe\n"
+        );
+        let real_home = dirs::home_dir().expect("home_dir");
+        assert!(!real_home
+            .join(".reformed-undeclared-test-9a2f/payload.txt")
+            .exists());
     }
 
     #[test]

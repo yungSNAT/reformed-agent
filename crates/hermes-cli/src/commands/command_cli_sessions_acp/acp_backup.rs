@@ -596,239 +596,19 @@ pub async fn handle_cli_acp(
     Ok(())
 }
 
-const CLI_BACKUP_HERMES_PREFIX: &str = "hermes";
-const CLI_BACKUP_EXTERNAL_PREFIX: &str = "external";
+#[path = "backup_external_restore.rs"]
+mod backup_external_restore;
 
-fn backup_secret_like_file(path: &Path) -> bool {
-    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-        return false;
-    };
-    matches!(name, ".env" | "auth.json" | "state.db")
-        || path
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .is_some_and(|ext| matches!(ext, "env" | "json" | "conf"))
-}
-
-fn safe_relative_archive_path(path: &Path) -> Option<PathBuf> {
-    let mut out = PathBuf::new();
-    for component in path.components() {
-        match component {
-            std::path::Component::Normal(part) => out.push(part),
-            std::path::Component::CurDir => {}
-            _ => return None,
-        }
-    }
-    if out.as_os_str().is_empty() {
-        None
-    } else {
-        Some(out)
-    }
-}
-
-fn backup_collect_regular_files(base: &Path) -> Vec<PathBuf> {
-    let Ok(meta) = std::fs::symlink_metadata(base) else {
-        return Vec::new();
-    };
-    if meta.file_type().is_symlink() {
-        return Vec::new();
-    }
-    if meta.is_file() {
-        return vec![base.to_path_buf()];
-    }
-    if !meta.is_dir() {
-        return Vec::new();
-    }
-
-    let mut files = Vec::new();
-    let Ok(entries) = std::fs::read_dir(base) else {
-        return files;
-    };
-    for (path, meta) in entries.flatten().filter_map(|entry| {
-        let path = entry.path();
-        std::fs::symlink_metadata(&path)
-            .ok()
-            .map(|meta| (path, meta))
-    }) {
-        if meta.file_type().is_symlink() {
-            continue;
-        }
-        if meta.is_dir() {
-            files.extend(backup_collect_regular_files(&path));
-        } else if meta.is_file() {
-            files.push(path);
-        }
-    }
-    files
-}
-
-/// Archives `hermes_dir` as `hermes/`, leaving out `state-snapshots`: up to 20 local copies of
-/// the home's state that `/backup snapshot` keeps, which would make each archive about 20 times
-/// larger, and the archive is itself a copy of that state.
-fn append_home<W: std::io::Write>(
-    tar: &mut tar::Builder<W>,
-    hermes_dir: &Path,
-) -> std::io::Result<()> {
-    tar.append_dir(CLI_BACKUP_HERMES_PREFIX, hermes_dir)?;
-    for entry in std::fs::read_dir(hermes_dir)? {
-        let entry = entry?;
-        if entry.file_name() == "state-snapshots" {
-            continue;
-        }
-        let name = Path::new(CLI_BACKUP_HERMES_PREFIX).join(entry.file_name());
-        match entry.path().is_dir() {
-            true => tar.append_dir_all(&name, entry.path())?,
-            false => tar.append_path_with_name(entry.path(), &name)?,
-        }
-    }
-    Ok(())
-}
-
-fn collect_memory_provider_external_backup_files(
-    hermes_dir: &Path,
-    home_dir: &Path,
-) -> Vec<(PathBuf, PathBuf)> {
-    let declared_paths: Vec<PathBuf> = hermes_agent::memory_plugins::discover_available_providers()
-        .into_iter()
-        .flat_map(|provider| provider.backup_paths())
-        .collect();
-    collect_external_backup_files_from_paths(declared_paths, hermes_dir, home_dir)
-}
-
-fn resolve_external_backup_entry(
-    file: &Path,
-    home_resolved: &Path,
-    seen: &mut HashSet<PathBuf>,
-) -> Option<(PathBuf, PathBuf)> {
-    let file_resolved = file.canonicalize().ok()?;
-    if !seen.insert(file_resolved.clone()) {
-        return None;
-    }
-    let rel_to_home = file_resolved.strip_prefix(home_resolved).ok()?;
-    let mut archive_path = PathBuf::from(CLI_BACKUP_EXTERNAL_PREFIX);
-    archive_path.push(rel_to_home);
-    Some((file_resolved, archive_path))
-}
-
-fn collect_external_backup_files_from_paths(
-    declared_paths: impl IntoIterator<Item = PathBuf>,
-    hermes_dir: &Path,
-    home_dir: &Path,
-) -> Vec<(PathBuf, PathBuf)> {
-    let Ok(home_resolved) = home_dir.canonicalize() else {
-        return Vec::new();
-    };
-    let hermes_resolved = hermes_dir.canonicalize().ok();
-    let mut out = Vec::new();
-    let mut seen = HashSet::new();
-
-    for declared in declared_paths {
-        let Ok(resolved) = declared.canonicalize() else {
-            continue;
-        };
-        if !resolved.starts_with(&home_resolved) {
-            continue;
-        }
-        if hermes_resolved
-            .as_ref()
-            .is_some_and(|hermes| resolved.starts_with(hermes))
-        {
-            continue;
-        }
-        for file in backup_collect_regular_files(&resolved) {
-            if let Some(entry) = resolve_external_backup_entry(&file, &home_resolved, &mut seen) {
-                out.push(entry);
-            }
-        }
-    }
-
-    out
-}
-
-fn restore_archive_entry_target(
-    member: &Path,
-    hermes_dir: &Path,
-    home_dir: &Path,
-) -> Option<PathBuf> {
-    let safe = safe_relative_archive_path(member)?;
-    let mut components = safe.components();
-    let first = components.next()?.as_os_str().to_string_lossy().to_string();
-    let rel: PathBuf = components.as_path().to_path_buf();
-    if rel.as_os_str().is_empty() {
-        return None;
-    }
-    // The desktop gateway's waiting prompts are not restored: they would run again.
-    let store = |path: &Path| {
-        path.to_str()
-            .is_some_and(hermes_desktop_gateway::chat::is_admissions_file)
-    };
-    match first.as_str() {
-        CLI_BACKUP_EXTERNAL_PREFIX => Some(home_dir.join(rel)),
-        CLI_BACKUP_HERMES_PREFIX => (!store(&rel)).then(|| hermes_dir.join(rel)),
-        _ => (!store(&safe)).then(|| hermes_dir.join(safe)),
-    }
-}
-
-fn restore_backup_archive(
-    archive: &mut tar::Archive<flate2::read::GzDecoder<std::fs::File>>,
-    hermes_dir: &Path,
-    home_dir: &Path,
-) -> Result<(usize, usize), hermes_core::AgentError> {
-    std::fs::create_dir_all(hermes_dir).map_err(|e| hermes_core::AgentError::Io(e.to_string()))?;
-    let mut restored = 0usize;
-    let mut restored_external = 0usize;
-
-    let entries = archive
-        .entries()
-        .map_err(|e| hermes_core::AgentError::Io(format!("Read archive error: {}", e)))?;
-    for entry in entries {
-        let mut entry = entry
-            .map_err(|e| hermes_core::AgentError::Io(format!("Archive entry error: {}", e)))?;
-        let entry_path = entry
-            .path()
-            .map_err(|e| hermes_core::AgentError::Io(format!("Archive path error: {}", e)))?
-            .into_owned();
-        let Some(target) = restore_archive_entry_target(&entry_path, hermes_dir, home_dir) else {
-            continue;
-        };
-        let is_external = safe_relative_archive_path(&entry_path)
-            .and_then(|p| p.components().next().map(|c| c.as_os_str().to_owned()))
-            .is_some_and(|first| first == CLI_BACKUP_EXTERNAL_PREFIX);
-        let entry_type = entry.header().entry_type();
-
-        if entry_type.is_dir() {
-            std::fs::create_dir_all(&target)
-                .map_err(|e| hermes_core::AgentError::Io(format!("Create dir error: {}", e)))?;
-            continue;
-        }
-        if !(entry_type.is_file() || entry_type == tar::EntryType::Regular) {
-            continue;
-        }
-        let parent = target.parent().expect("backup target has parent directory");
-        std::fs::create_dir_all(parent)
-            .map_err(|e| hermes_core::AgentError::Io(format!("Create dir error: {}", e)))?;
-        entry
-            .unpack(&target)
-            .map_err(|e| hermes_core::AgentError::Io(format!("Extract error: {}", e)))?;
-        if is_external {
-            restored_external += 1;
-            if backup_secret_like_file(&target) {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    if let Ok(mut permissions) = std::fs::metadata(&target).map(|m| m.permissions())
-                    {
-                        permissions.set_mode(0o600);
-                        let _ = std::fs::set_permissions(&target, permissions);
-                    }
-                }
-            }
-        }
-        restored += 1;
-    }
-
-    Ok((restored, restored_external))
-}
+use backup_external_restore::{
+    append_home, collect_memory_provider_external_backup_files, restore_backup_archive,
+};
+#[cfg(test)]
+use backup_external_restore::{
+    backup_collect_regular_files, backup_secret_like_file,
+    collect_external_backup_files_from_paths, resolve_external_backup_entry,
+    restore_archive_entry_target, restore_backup_archive_with_roots, safe_relative_archive_path,
+    ExternalRestoreRoots, RestoreReport, CLI_BACKUP_EXTERNAL_PREFIX,
+};
 
 /// Handle `hermes backup [output]`.
 pub async fn handle_cli_backup(output: Option<String>) -> Result<(), hermes_core::AgentError> {
@@ -905,7 +685,7 @@ pub async fn handle_cli_import(path: String) -> Result<(), hermes_core::AgentErr
 
     let archive_path = path.clone();
     let restore_dir = hermes_dir.clone();
-    let (restored, restored_external) = tokio::task::spawn_blocking(move || {
+    let report = tokio::task::spawn_blocking(move || {
         let file = std::fs::File::open(&archive_path).map_err(|e| {
             hermes_core::AgentError::Io(format!("Cannot open {}: {}", archive_path, e))
         })?;
@@ -919,14 +699,23 @@ pub async fn handle_cli_import(path: String) -> Result<(), hermes_core::AgentErr
 
     println!(
         "Import complete. {} files restored to {}",
-        restored,
+        report.restored,
         hermes_dir.display()
     );
-    if restored_external > 0 {
+    if report.restored_external > 0 {
         println!(
             "Restored {} memory-provider file(s) outside HERMES_HOME.",
-            restored_external
+            report.restored_external
         );
+    }
+    if !report.skipped_external.is_empty() {
+        println!(
+            "Skipped {} external archive file(s) outside installed memory providers' backup_paths():",
+            report.skipped_external.len()
+        );
+        for skipped in &report.skipped_external {
+            println!("  - {}", skipped);
+        }
     }
     Ok(())
 }
