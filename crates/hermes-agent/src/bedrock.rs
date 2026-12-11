@@ -276,10 +276,13 @@ impl LlmProvider for BedrockProvider {
                     return;
                 }
             };
-            let mut request = {
-                let client = provider.client.lock().expect("bedrock client lock").clone();
-                client.post(url.as_str()).body(body_bytes)
+            let Some(client) = provider.client.lock().ok().map(|guard| guard.clone()) else {
+                yield Err(AgentError::LlmApi(
+                    "Bedrock HTTP client lock poisoned".to_string(),
+                ));
+                return;
             };
+            let mut request = client.post(url.as_str()).body(body_bytes);
             for (key, value) in headers {
                 request = request.header(key, value);
             }

@@ -142,7 +142,7 @@ async fn anthropic_same_origin_307_and_308_preserve_api_key_and_custom_headers()
 
 #[tokio::test]
 async fn anthropic_cross_origin_307_and_308_fail_closed_with_zero_foreign_requests() {
-    for status in [307_u16, 308_u16] {
+    for status in [301_u16, 302_u16, 303_u16, 307_u16, 308_u16] {
         let first = MockServer::start().await;
         let second = MockServer::start().await;
         mount_post_redirect(
@@ -152,7 +152,7 @@ async fn anthropic_cross_origin_307_and_308_fail_closed_with_zero_foreign_reques
             format!("{}/v1/messages?leak=secret-query", second.uri()),
         )
         .await;
-        Mock::given(method("POST"))
+        Mock::given(wiremock::matchers::any())
             .respond_with(ResponseTemplate::new(200).set_body_json(anthropic_ok_body()))
             .mount(&second)
             .await;
@@ -182,8 +182,7 @@ async fn anthropic_cross_origin_307_and_308_fail_closed_with_zero_foreign_reques
     }
 }
 
-#[tokio::test]
-async fn anthropic_cross_origin_chain_and_rebuild_preserve_guard() {
+async fn start_two_hop_cross_origin_chain() -> (MockServer, MockServer) {
     let first = MockServer::start().await;
     let second = MockServer::start().await;
     mount_post_redirect(
@@ -200,10 +199,14 @@ async fn anthropic_cross_origin_chain_and_rebuild_preserve_guard() {
         format!("{}/v1/messages", second.uri()),
     )
     .await;
+    (first, second)
+}
 
+#[tokio::test]
+async fn anthropic_cross_origin_chain_and_rebuild_preserve_guard() {
+    let (first, second) = start_two_hop_cross_origin_chain().await;
     let provider = AnthropicProvider::new("sentinel-api-key")
         .with_base_url(first.uri())
-        .with_optional_request_timeout_seconds(Some(30.0))
         .with_transport_policy(HttpTransportPolicy::Default)
         .expect("default stays upgraded to SameOriginRedirect");
     provider.refresh_client("redirect-guard-test");
@@ -213,6 +216,37 @@ async fn anthropic_cross_origin_chain_and_rebuild_preserve_guard() {
         .expect_err("chain leaving initial origin must fail closed");
     assert!(err.to_string().contains(CROSS_ORIGIN_REDIRECT_ERR_PREFIX));
     assert_eq!(first.received_requests().await.expect("first").len(), 2);
+    assert!(second.received_requests().await.expect("second").is_empty());
+}
+
+#[tokio::test]
+async fn anthropic_timeout_and_failed_refresh_preserve_redirect_guard() {
+    let (first, second) = start_two_hop_cross_origin_chain().await;
+    let provider = AnthropicProvider::new("sentinel-api-key")
+        .with_base_url(first.uri())
+        .with_optional_request_timeout_seconds(Some(30.0));
+    let err = send_anthropic(&provider, "hi")
+        .await
+        .expect_err("timeout rebuild must keep SameOriginRedirect without resetting policy");
+    assert!(err.to_string().contains(CROSS_ORIGIN_REDIRECT_ERR_PREFIX));
+    assert_eq!(first.received_requests().await.expect("first").len(), 2);
+    assert!(second.received_requests().await.expect("second").is_empty());
+
+    let shared_client = Arc::clone(&provider.client);
+    let _ = std::thread::spawn(move || {
+        let _guard = shared_client.lock().expect("lock before poison");
+        panic!("intentional poison to make refresh skip replacement");
+    })
+    .join();
+    provider.refresh_client("failed-refresh-keeps-guard");
+
+    let err_after = send_anthropic(&provider, "hi")
+        .await
+        .expect_err("failed refresh must retain guarded client");
+    assert!(err_after
+        .to_string()
+        .contains(CROSS_ORIGIN_REDIRECT_ERR_PREFIX));
+    assert_eq!(first.received_requests().await.expect("first").len(), 4);
     assert!(second.received_requests().await.expect("second").is_empty());
 }
 

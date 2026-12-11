@@ -136,28 +136,28 @@ async fn bedrock_same_origin_307_redirect_succeeds() {
     assert_eq!(server.received_requests().await.expect("requests").len(), 2);
 }
 
+async fn mount_redirect(server: &MockServer, verb: &str, status: u16, location: String) {
+    Mock::given(method(verb))
+        .respond_with(ResponseTemplate::new(status).insert_header("location", location))
+        .mount(server)
+        .await;
+}
+
 #[tokio::test]
 #[allow(clippy::await_holding_lock)]
 async fn bedrock_stream_and_catalog_refuse_cross_origin_redirect() {
     let _lock = super::tests::bedrock_env_lock().lock().await;
     let _env = sigv4_env_guard();
 
-    let first = MockServer::start().await;
-    let second = MockServer::start().await;
-    Mock::given(method("POST"))
-        .respond_with(
-            ResponseTemplate::new(308)
-                .insert_header("location", format!("{}/stream", second.uri())),
-        )
-        .mount(&first)
-        .await;
-    Mock::given(method("GET"))
-        .respond_with(
-            ResponseTemplate::new(307)
-                .insert_header("location", format!("{}/foundation-models", second.uri())),
-        )
-        .mount(&first)
-        .await;
+    let (first, second) = (MockServer::start().await, MockServer::start().await);
+    mount_redirect(&first, "POST", 308, format!("{}/stream", second.uri())).await;
+    mount_redirect(
+        &first,
+        "GET",
+        307,
+        format!("{}/foundation-models", second.uri()),
+    )
+    .await;
 
     let provider = BedrockProvider::new()
         .with_region("us-east-1")
@@ -183,5 +183,46 @@ async fn bedrock_stream_and_catalog_refuse_cross_origin_redirect() {
     });
     let ids = discover_bedrock_model_ids_from_base(&first.uri(), "us-east-1", Some(&auth)).await;
     assert!(ids.is_empty());
+    let first_reqs = first.received_requests().await.expect("first");
+    assert!(first_reqs
+        .iter()
+        .any(|req| req.method == "GET" && req.headers.contains_key("authorization")));
     assert!(second.received_requests().await.expect("second").is_empty());
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn bedrock_stream_poisoned_client_lock_yields_single_error_and_zero_requests() {
+    let _lock = super::tests::bedrock_env_lock().lock().await;
+    let _env = sigv4_env_guard();
+
+    let server = MockServer::start().await;
+    let provider = BedrockProvider::new()
+        .with_region("us-east-1")
+        .with_base_url(server.uri());
+    let shared_client = Arc::clone(&provider.client);
+    let _ = std::thread::spawn(move || {
+        let _guard = shared_client.lock().expect("lock before poison");
+        panic!("intentional poison for bedrock client mutex");
+    })
+    .join();
+
+    let mut stream =
+        provider.chat_completion_stream(&[Message::user("hi")], &[], None, None, None, None);
+    let err = stream
+        .next()
+        .await
+        .expect("stream yields single lock error")
+        .expect_err("poisoned client lock must yield error");
+    assert!(matches!(err, AgentError::LlmApi(_)), "{err}");
+    assert!(err.to_string().contains("poisoned"), "{err}");
+    assert!(
+        stream.next().await.is_none(),
+        "stream must end after lock error"
+    );
+    assert!(server
+        .received_requests()
+        .await
+        .expect("requests")
+        .is_empty());
 }
