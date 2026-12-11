@@ -2,9 +2,13 @@
 
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
+use reformed_desktop::app::{
+    apply_proposal_outcome, proposal_get_rpc_params, proposal_mutation_rpc_params,
+    ProposalRpcOutcome,
+};
 use reformed_desktop::proposal_review::{
-    show_proposal_review_panel, ProposalDetailView, ProposalReviewAction, ProposalReviewState,
-    ProposalSummaryItem,
+    sanitize_plain_text, show_proposal_review_panel, ProposalDetailView, ProposalReviewAction,
+    ProposalReviewState, ProposalSummaryItem,
 };
 
 struct PanelHarnessState {
@@ -19,25 +23,35 @@ fn render_panel(ui: &mut eframe::egui::Ui, state: &mut PanelHarnessState) {
 }
 
 #[test]
-fn plain_text_proposal_panel_emits_select_load_more_approve_and_reject_actions() {
+fn plain_text_proposal_panel_gates_approve_on_full_diff_and_sanitizes_output() {
     let item = ProposalSummaryItem {
         proposal_id: "p-01".into(),
         target_skill_id: "skill-a".into(),
-        revision_sha256: "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789".into(),
+        // Intentionally multibyte to verify safe char-boundary prefixing never panics.
+        revision_sha256: "éééééééééééé0123456789".into(),
         original_sha256: None,
         proposed_sha256: "1111".into(),
     };
+    let raw_diff = "--- /dev/null\n+++ b/SKILL.md\n+<script>alert(1)</script>\u{202E}rlo\u{2066}iso\u{2028}ls\u{2029}ps";
+    let expected_diff = sanitize_plain_text(raw_diff);
+    assert!(expected_diff.contains("<script>alert(1)</script>"));
+    assert!(expected_diff.contains("\\u{202e}"));
+    assert!(expected_diff.contains("\\u{2066}"));
+    assert!(expected_diff.contains("\\u{2028}"));
+    assert!(expected_diff.contains("\\u{2029}"));
+
     let state = PanelHarnessState {
         review: ProposalReviewState {
             items: vec![item.clone()],
             next_cursor: Some("p-01".into()),
             selected: Some(ProposalDetailView {
                 summary: item.clone(),
-                unified_diff: "--- /dev/null\n+++ b/SKILL.md\n+<script>alert(1)</script>".into(),
+                unified_diff: raw_diff.into(),
                 truncated: true,
+                next_offset: Some(64),
             }),
             busy: false,
-            last_error: Some("stale revision".into()),
+            last_error: Some("stale\u{202E}err\u{2028}line".into()),
         },
         last_action: None,
     };
@@ -48,31 +62,50 @@ fn plain_text_proposal_panel_emits_select_load_more_approve_and_reject_actions()
     harness.run();
 
     assert!(harness
-        .query_by_label("Diff truncated to safe preview limit.")
+        .query_by_label("Diff truncated — load full diff before approving.")
         .is_some());
     assert!(harness
-        .query_by_label("Proposal error: stale revision")
+        .query_by_label("Proposal error: stale\\u{202e}err\\u{2028}line")
         .is_some());
+    assert!(harness.query_by_label(expected_diff.as_str()).is_some());
 
-    harness.get_by_label("skill-a (p-01)").click();
+    // Approve MUST stay disabled while truncated; clicking it emits no Approve action.
+    harness.get_by_label("Approve").click();
+    harness.run();
+    assert_eq!(harness.state().last_action, None);
+
+    // Load more diff emits LoadMoreDiff against the exact same revision & offset.
+    harness.get_by_label("Load more diff").click();
     harness.run();
     assert_eq!(
         harness.state().last_action,
-        Some(ProposalReviewAction::Select {
+        Some(ProposalReviewAction::LoadMoreDiff {
+            proposal_id: "p-01".into(),
+            revision_sha256: item.revision_sha256.clone(),
+            offset: 64,
+        })
+    );
+
+    // Reject remains available even while truncated.
+    harness.get_by_label("Reject").click();
+    harness.run();
+    assert_eq!(
+        harness.state().last_action,
+        Some(ProposalReviewAction::Reject {
             proposal_id: "p-01".into(),
             revision_sha256: item.revision_sha256.clone(),
         })
     );
 
-    harness.get_by_label("Load more").click();
+    // Once the full diff is loaded (truncated == false), Approve becomes enabled and fires.
+    assert!(harness.state_mut().review.append_diff_chunk(
+        &item.revision_sha256,
+        "\n+end",
+        false,
+        None
+    ));
+    harness.state_mut().last_action = None;
     harness.run();
-    assert_eq!(
-        harness.state().last_action,
-        Some(ProposalReviewAction::LoadMore {
-            cursor: "p-01".into()
-        })
-    );
-
     harness.get_by_label("Approve").click();
     harness.run();
     assert_eq!(
@@ -82,16 +115,65 @@ fn plain_text_proposal_panel_emits_select_load_more_approve_and_reject_actions()
             revision_sha256: item.revision_sha256.clone(),
         })
     );
+}
 
-    harness.get_by_label("Reject").click();
-    harness.run();
-    assert_eq!(
-        harness.state().last_action,
-        Some(ProposalReviewAction::Reject {
-            proposal_id: "p-01".into(),
-            revision_sha256: item.revision_sha256,
-        })
-    );
+#[test]
+fn late_rpc_outcome_cannot_overwrite_newer_selection_and_params_bind_revision() {
+    let params = proposal_get_rpc_params("p-1", "rev-1", 128);
+    assert_eq!(params["expected_revision_sha256"], "rev-1");
+    assert_eq!(params["diff_offset"], 128);
+    let mut_params = proposal_mutation_rpc_params("p-1", "rev-1");
+    assert_eq!(mut_params["expected_revision_sha256"], "rev-1");
+
+    let item_a = ProposalSummaryItem {
+        proposal_id: "p-a".into(),
+        target_skill_id: "skill-a".into(),
+        revision_sha256: "rev-a".into(),
+        original_sha256: None,
+        proposed_sha256: "ha".into(),
+    };
+    let item_b = ProposalSummaryItem {
+        proposal_id: "p-b".into(),
+        target_skill_id: "skill-b".into(),
+        revision_sha256: "rev-b".into(),
+        original_sha256: None,
+        proposed_sha256: "hb".into(),
+    };
+    let mut state = ProposalReviewState::default();
+    // Newer selection B (seq 2) lands first.
+    assert!(apply_proposal_outcome(
+        &mut state,
+        2,
+        ProposalRpcOutcome::Get {
+            req_seq: 2,
+            append_diff: false,
+            expected_revision_sha256: Some("rev-b".into()),
+            result: Ok(ProposalDetailView {
+                summary: item_b.clone(),
+                unified_diff: "+b".into(),
+                truncated: false,
+                next_offset: None,
+            }),
+        },
+    ));
+    // Late out-of-order response for older selection A (seq 1) is dropped.
+    assert!(!apply_proposal_outcome(
+        &mut state,
+        2,
+        ProposalRpcOutcome::Get {
+            req_seq: 1,
+            append_diff: false,
+            expected_revision_sha256: Some("rev-a".into()),
+            result: Ok(ProposalDetailView {
+                summary: item_a,
+                unified_diff: "+a".into(),
+                truncated: false,
+                next_offset: None,
+            }),
+        },
+    ));
+    assert_eq!(state.selected.as_ref().unwrap().summary.proposal_id, "p-b");
+    assert!(!state.append_diff_chunk("rev-a", "+stale", false, None));
 }
 
 #[test]

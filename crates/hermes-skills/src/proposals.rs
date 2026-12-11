@@ -64,7 +64,7 @@ pub use types::{
     SkillProposal,
 };
 
-fn consumption_status(
+pub(crate) fn consumption_status(
     locks_dir: &File,
     proposal: &SkillProposal,
 ) -> Result<Option<ProposalStatus>, ProposalError> {
@@ -294,6 +294,16 @@ impl SkillProposalStore {
             &bytes,
         )?;
         Ok(proposal)
+    }
+
+    pub(crate) fn observed_consumption_status(
+        &self,
+        proposal: &SkillProposal,
+    ) -> Result<Option<ProposalStatus>, ProposalError> {
+        let Some(locks_dir) = open_subdir_at(&self.skills_root_dir, LOCKS_SUBDIR, false)? else {
+            return Ok(None);
+        };
+        consumption_status(&locks_dir, proposal)
     }
 
     /// Lists all currently pending proposals after verifying complete byte-faithful diff integrity.

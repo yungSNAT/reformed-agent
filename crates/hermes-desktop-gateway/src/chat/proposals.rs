@@ -142,16 +142,19 @@ impl Chat {
         };
         let max_bytes = opt_usize(params, "max_diff_bytes", DEFAULT_PROPOSAL_DIFF_MAX_BYTES)?
             .clamp(1, MAX_PROPOSAL_DIFF_MAX_BYTES);
+        let diff_offset = opt_usize(params, "diff_offset", 0)?;
         let detail = blocking(|| {
             let store = self.open_proposal_store()?;
             store
-                .get_pending(proposal_id, expected_rev, max_bytes)
+                .get_pending_chunk(proposal_id, expected_rev, diff_offset, max_bytes)
                 .map_err(map_proposal_error)
         })?;
         Ok(json!({
             "summary": detail.summary,
             "unified_diff": detail.unified_diff,
             "truncated": detail.truncated,
+            "next_offset": detail.next_offset,
+            "total_diff_bytes": detail.total_diff_bytes,
         }))
     }
 

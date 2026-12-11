@@ -50,6 +50,24 @@ fn revision_sha256_pagination_diff_cap_and_checked_approve_reject() {
     let detail_cap = store.get_pending("p-01", Some(&rev1), 16).unwrap();
     assert!(detail_cap.truncated);
     assert!(detail_cap.unified_diff.len() <= 16);
+    assert_eq!(detail_cap.next_offset, Some(detail_cap.unified_diff.len()));
+    assert_eq!(detail_cap.total_diff_bytes, detail_full.unified_diff.len());
+
+    // Chunked retrieval against the same revision reassembles the full diff losslessly.
+    let mut assembled = detail_cap.unified_diff.clone();
+    let mut next = detail_cap.next_offset;
+    while let Some(offset) = next {
+        let chunk = store
+            .get_pending_chunk("p-01", Some(&rev1), offset, 32)
+            .unwrap();
+        assembled.push_str(&chunk.unified_diff);
+        next = chunk.next_offset;
+    }
+    assert_eq!(assembled, detail_full.unified_diff);
+    assert!(matches!(
+        store.get_pending_chunk("p-01", Some(&rev1), detail_full.total_diff_bytes + 1, 32),
+        Err(ProposalError::InvalidIdentifier(_))
+    ));
 
     assert!(matches!(
         store.get_pending("p-01", Some("wrong-rev"), 1024),
@@ -93,4 +111,57 @@ fn revision_sha256_pagination_diff_cap_and_checked_approve_reject() {
         Err(ProposalError::NotPending(ProposalStatus::Applied))
     ));
     let _ = p3;
+}
+
+#[test]
+fn lazy_pagination_cross_root_consumption_and_separator_escaping() {
+    let base = tempfile::tempdir().unwrap();
+    let skills = base.path().join("skills");
+    let staging_a = base.path().join("staging-a");
+    let staging_b = base.path().join("staging-b");
+    let store_a = SkillProposalStore::new(skills.clone(), staging_a.clone()).unwrap();
+    let store_b = SkillProposalStore::new(skills, staging_b).unwrap();
+
+    // U+2028 / U+2029 separators are escaped visibly in generated unified diffs.
+    let sep_skill = "---\nname: sep-demo\ndescription: sep\n---\n\nline\u{2028}break\u{2029}end\n";
+    let p_sep = store_a
+        .stage_proposal("p-01", "skill-sep", sep_skill)
+        .unwrap();
+    assert!(p_sep.unified_diff.contains("\\u{2028}"));
+    assert!(p_sep.unified_diff.contains("\\u{2029}"));
+
+    // Lazy pagination with limit=1 does not load or fail on a corrupt record sorted after p-01.
+    std::fs::write(staging_a.join("p-99.json"), "{not-valid-json").unwrap();
+    let lazy_page = store_a.list_pending_page(1, None).unwrap();
+    assert_eq!(lazy_page.items.len(), 1);
+    assert_eq!(lazy_page.items[0].proposal_id, "p-01");
+    std::fs::remove_file(staging_a.join("p-99.json")).unwrap();
+
+    // Second staging root with same proposal still marked Pending is hidden/refused once first
+    // root consumes the approval marker.
+    let p_a = store_a
+        .stage_proposal("p-shared", "skill-shared", SKILL_V1)
+        .unwrap();
+    let p_b = store_b
+        .stage_proposal("p-shared", "skill-shared", SKILL_V1)
+        .unwrap();
+    let rev = compute_proposal_revision_sha256(&p_a);
+    assert_eq!(rev, compute_proposal_revision_sha256(&p_b));
+    store_a
+        .approve_proposal_by_revision("p-shared", &rev)
+        .unwrap();
+
+    let page_b = store_b.list_pending_page(10, None).unwrap();
+    assert!(
+        !page_b.items.iter().any(|i| i.proposal_id == "p-shared"),
+        "consumed proposal leaked in second staging root listing"
+    );
+    assert!(matches!(
+        store_b.get_pending("p-shared", Some(&rev), 1024),
+        Err(ProposalError::NotPending(ProposalStatus::Applied))
+    ));
+    assert!(matches!(
+        store_b.reject_proposal_checked("p-shared", &rev),
+        Err(ProposalError::NotPending(ProposalStatus::Applied))
+    ));
 }

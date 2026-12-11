@@ -20,6 +20,7 @@ pub enum Screen {
     #[default]
     Home,
     About,
+    Proposals,
 }
 
 /// User action emitted during UI painting and executed off-paint by the shell.
@@ -30,6 +31,8 @@ pub enum UiAction {
     Reconnect,
     RestartEngine,
     VerifyProvider(ProviderVerificationInput),
+    RefreshProposals,
+    ProposalReview(crate::proposal_review::ProposalReviewAction),
 }
 
 #[derive(Debug, Default)]
@@ -47,6 +50,8 @@ pub struct AppState {
     pub composer: String,
     /// First-run provider onboarding modal state machine (Desktop D3c).
     pub onboarding: OnboardingFlow,
+    /// Pending skill proposal review panel state (PR M2).
+    pub proposals: crate::proposal_review::ProposalReviewState,
     /// Off-paint actions requested by the user on the current frame.
     pub actions: Vec<UiAction>,
     /// The screen changed; its first button takes keyboard focus.
@@ -99,6 +104,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         match state.screen {
             Screen::Home => home(ui, state),
             Screen::About => about(ui, state),
+            Screen::Proposals => proposals(ui, state),
         }
     });
 }
@@ -118,6 +124,10 @@ fn home(ui: &mut Ui, state: &mut AppState) {
         focus_once(state, &about);
         if about.clicked() {
             go(state, Screen::About);
+        }
+        if button(ui, "Proposals").clicked() {
+            go(state, Screen::Proposals);
+            state.actions.push(UiAction::RefreshProposals);
         }
         if let Some(status) = &state.engine_status {
             ui.label(format!("Engine: {} ({})", status.label(), status.detail()));
@@ -241,6 +251,22 @@ fn composer_pane(ui: &mut Ui, state: &mut AppState) {
         chat_ready,
     ) {
         state.actions.push(UiAction::Submit(text));
+    }
+}
+
+fn proposals(ui: &mut Ui, state: &mut AppState) {
+    ui.horizontal(|ui| {
+        let back = button(ui, "Back");
+        focus_once(state, &back);
+        if back.clicked() {
+            go(state, Screen::Home);
+        }
+        if button(ui, "Refresh").clicked() {
+            state.actions.push(UiAction::RefreshProposals);
+        }
+    });
+    if let Some(action) = crate::proposal_review::show_proposal_review_panel(ui, &state.proposals) {
+        state.actions.push(UiAction::ProposalReview(action));
     }
 }
 

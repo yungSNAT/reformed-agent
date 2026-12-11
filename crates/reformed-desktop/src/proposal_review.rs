@@ -23,6 +23,7 @@ pub struct ProposalDetailView {
     pub summary: ProposalSummaryItem,
     pub unified_diff: String,
     pub truncated: bool,
+    pub next_offset: Option<usize>,
 }
 
 /// View state for the skill proposal review panel.
@@ -35,6 +36,58 @@ pub struct ProposalReviewState {
     pub last_error: Option<String>,
 }
 
+impl ProposalReviewState {
+    /// Appends a diff continuation chunk only if the currently selected proposal still matches
+    /// `revision_sha256`, ignoring late chunks from an older selection.
+    pub fn append_diff_chunk(
+        &mut self,
+        revision_sha256: &str,
+        chunk: &str,
+        truncated: bool,
+        next_offset: Option<usize>,
+    ) -> bool {
+        let Some(selected) = self.selected.as_mut() else {
+            return false;
+        };
+        if selected.summary.revision_sha256 != revision_sha256 {
+            return false;
+        }
+        selected.unified_diff.push_str(chunk);
+        selected.truncated = truncated;
+        selected.next_offset = next_offset;
+        true
+    }
+}
+
+/// Escapes invisible/bidi control characters and Unicode line/paragraph separators (U+2028/U+2029)
+/// so untrusted proposal diffs and error strings render strictly as visible plain text.
+#[must_use]
+pub fn sanitize_plain_text(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        let unsafe_ch = (ch.is_control() && ch != '\n' && ch != '\t')
+            || matches!(
+                ch,
+                '\u{00AD}'
+                    | '\u{034F}'
+                    | '\u{061C}'
+                    | '\u{180E}'
+                    | '\u{200B}'..='\u{200F}'
+                    | '\u{2028}'
+                    | '\u{2029}'
+                    | '\u{202A}'..='\u{202E}'
+                    | '\u{2060}'..='\u{2069}'
+                    | '\u{FEFF}'
+            );
+        if unsafe_ch {
+            out.push_str(&format!("\\u{{{:04x}}}", ch as u32));
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 /// User action emitted by [`show_proposal_review_panel`]; executed off-paint by the bridge.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProposalReviewAction {
@@ -44,6 +97,11 @@ pub enum ProposalReviewAction {
     },
     LoadMore {
         cursor: String,
+    },
+    LoadMoreDiff {
+        proposal_id: String,
+        revision_sha256: String,
+        offset: usize,
     },
     Approve {
         proposal_id: String,
@@ -64,7 +122,7 @@ pub fn show_proposal_review_panel(
     ui.heading("Pending Skill Proposals");
 
     if let Some(err) = &state.last_error {
-        ui.label(format!("Proposal error: {err}"));
+        ui.label(format!("Proposal error: {}", sanitize_plain_text(err)));
     }
 
     if state.items.is_empty() {
@@ -98,29 +156,43 @@ pub fn show_proposal_review_panel(
 
     if let Some(detail) = &state.selected {
         ui.separator();
+        let rev_prefix: String = detail.summary.revision_sha256.chars().take(12).collect();
         ui.label(format!(
             "Skill: {} | Proposal: {} | Revision: {}",
-            detail.summary.target_skill_id,
-            detail.summary.proposal_id,
-            &detail.summary.revision_sha256[..detail.summary.revision_sha256.len().min(12)]
+            sanitize_plain_text(&detail.summary.target_skill_id),
+            sanitize_plain_text(&detail.summary.proposal_id),
+            sanitize_plain_text(&rev_prefix),
         ));
         if detail.truncated {
-            ui.label("Diff truncated to safe preview limit.");
+            ui.label("Diff truncated — load full diff before approving.");
+            if let Some(offset) = detail.next_offset {
+                if ui
+                    .add_enabled(!state.busy, egui::Button::new("Load more diff"))
+                    .clicked()
+                {
+                    action = Some(ProposalReviewAction::LoadMoreDiff {
+                        proposal_id: detail.summary.proposal_id.clone(),
+                        revision_sha256: detail.summary.revision_sha256.clone(),
+                        offset,
+                    });
+                }
+            }
         }
+        let safe_diff = sanitize_plain_text(&detail.unified_diff);
         egui::ScrollArea::vertical()
             .id_salt("proposal_plain_diff")
             .max_height(240.0)
             .show(ui, |ui| {
                 // Strictly plain monospace text: never parse Markdown or HTML.
-                ui.add(
-                    egui::Label::new(RichText::new(&detail.unified_diff).monospace())
-                        .selectable(true),
-                );
+                ui.add(egui::Label::new(RichText::new(safe_diff).monospace()).selectable(true));
             });
         ui.horizontal(|ui| {
             let approve_btn = egui::Button::new(RichText::new("Approve").color(palette::PLATINUM))
                 .fill(palette::TYRIAN_PURPLE);
-            if ui.add_enabled(!state.busy, approve_btn).clicked() {
+            if ui
+                .add_enabled(!state.busy && !detail.truncated, approve_btn)
+                .clicked()
+            {
                 action = Some(ProposalReviewAction::Approve {
                     proposal_id: detail.summary.proposal_id.clone(),
                     revision_sha256: detail.summary.revision_sha256.clone(),

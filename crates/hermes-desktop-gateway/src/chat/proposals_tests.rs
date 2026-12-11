@@ -150,4 +150,140 @@ async fn skills_proposals_rpc_enforces_local_native_scope_and_revision_fencing()
         .await
         .unwrap_err();
     assert_eq!(bad.0, 4000);
+
+    // Independent denial matrix:
+    // (a) scoped nonlocal caller (Webapp origin, host_input=true) -> NOT_AVAILABLE
+    let (tx_a, _rx_a) = tokio::sync::mpsc::unbounded_channel();
+    let mut scoped_nonlocal = Conn::with_gate(
+        10,
+        tx_a,
+        false,
+        RpcAuthGate::for_gateway_connection(true, Arc::new(AtomicU64::new(1))),
+    );
+    scoped_nonlocal.origin = Origin::Webapp;
+    scoped_nonlocal.host_input = true;
+    assert_eq!(
+        chat.call(&scoped_nonlocal, "skills.proposals.list", json!({}))
+            .await
+            .unwrap_err()
+            .0,
+        crate::chat::host::NOT_AVAILABLE
+    );
+
+    // (b) scoped local caller without host_input -> NOT_AVAILABLE
+    let (tx_b, _rx_b) = tokio::sync::mpsc::unbounded_channel();
+    let mut scoped_no_host = Conn::with_gate(
+        11,
+        tx_b,
+        false,
+        RpcAuthGate::for_gateway_connection(true, Arc::new(AtomicU64::new(1))),
+    );
+    scoped_no_host.origin = Origin::Local;
+    scoped_no_host.host_input = false;
+    assert_eq!(
+        chat.call(&scoped_no_host, "skills.proposals.list", json!({}))
+            .await
+            .unwrap_err()
+            .0,
+        crate::chat::host::NOT_AVAILABLE
+    );
+
+    // (c) unscoped local host caller (missing SkillProposalManage) -> -32003
+    let (tx_c, _rx_c) = tokio::sync::mpsc::unbounded_channel();
+    let mut unscoped_local = Conn::with_gate(
+        12,
+        tx_c,
+        false,
+        RpcAuthGate::for_gateway_connection(false, Arc::new(AtomicU64::new(1))),
+    );
+    unscoped_local.origin = Origin::Local;
+    unscoped_local.host_input = true;
+    assert_eq!(
+        chat.call(&unscoped_local, "skills.proposals.list", json!({}))
+            .await
+            .unwrap_err()
+            .0,
+        -32003
+    );
+
+    // Live-file drift after `get`: modifying live SKILL.md causes approve to fail and leaves
+    // the live file untouched.
+    let live_dir = home.path().join("skills").join("skill-drift");
+    std::fs::create_dir_all(&live_dir).unwrap();
+    let live_file = live_dir.join("SKILL.md");
+    std::fs::write(&live_file, SAFE_SKILL).unwrap();
+    let p_drift = store
+        .stage_proposal(
+            "p-drift",
+            "skill-drift",
+            "---\nname: rpc-demo\ndescription: Updated\n---\n\n# Demo\n\nUpdated.\n",
+        )
+        .unwrap();
+    let rev_drift = compute_proposal_revision_sha256(&p_drift);
+    let first_chunk = chat
+        .call(
+            &native,
+            "skills.proposals.get",
+            json!({ "proposal_id": "p-drift", "expected_revision_sha256": rev_drift, "max_diff_bytes": 20 }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(first_chunk["truncated"], true);
+    let next_off = first_chunk["next_offset"].as_u64().unwrap();
+    let second_chunk = chat
+        .call(
+            &native,
+            "skills.proposals.get",
+            json!({ "proposal_id": "p-drift", "expected_revision_sha256": rev_drift, "diff_offset": next_off, "max_diff_bytes": 4096 }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(second_chunk["truncated"], false);
+    let external_edit = "---\nname: rpc-demo\ndescription: External\n---\n\n# External\n";
+    std::fs::write(&live_file, external_edit).unwrap();
+    let drift_err = chat
+        .call(
+            &native,
+            "skills.proposals.approve",
+            json!({ "proposal_id": "p-drift", "expected_revision_sha256": rev_drift }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(drift_err.0, 4090);
+    assert_eq!(std::fs::read_to_string(&live_file).unwrap(), external_edit);
+
+    // Concurrent approve vs reject race: exactly one succeeds.
+    let p_race = store
+        .stage_proposal("p-race", "skill-race", SAFE_SKILL)
+        .unwrap();
+    let rev_race = compute_proposal_revision_sha256(&p_race);
+    let c1 = Arc::clone(&chat);
+    let c2 = Arc::clone(&chat);
+    let n1 = native.clone();
+    let n2 = native.clone();
+    let r1 = rev_race.clone();
+    let r2 = rev_race.clone();
+    let (res_a, res_r) = tokio::join!(
+        async move {
+            c1.call(
+                &n1,
+                "skills.proposals.approve",
+                json!({ "proposal_id": "p-race", "expected_revision_sha256": r1 }),
+            )
+            .await
+        },
+        async move {
+            c2.call(
+                &n2,
+                "skills.proposals.reject",
+                json!({ "proposal_id": "p-race", "expected_revision_sha256": r2 }),
+            )
+            .await
+        }
+    );
+    assert_eq!(
+        usize::from(res_a.is_ok()) + usize::from(res_r.is_ok()),
+        1,
+        "exactly one of concurrent approve/reject must win: approve={res_a:?}, reject={res_r:?}"
+    );
 }
