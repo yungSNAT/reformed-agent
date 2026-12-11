@@ -422,9 +422,9 @@ impl AnchoredDirHandle {
         if (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0 {
             PlatformGitEntry::Directory(Self(file))
         } else {
-            read_bounded_limit(file, 4096)
-                .ok()
-                .filter(|_| is_file)
+            is_file
+                .then(|| read_bounded_limit(file, 4096).ok())
+                .flatten()
                 .map_or(PlatformGitEntry::Unsafe, PlatformGitEntry::RegularFile)
         }
     }

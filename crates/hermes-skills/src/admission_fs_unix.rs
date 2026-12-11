@@ -468,7 +468,9 @@ mod git_stat_errno_tests {
         let file_path = tmp.path().join("plain.txt");
         std::fs::write(&file_path, "x").unwrap();
         let file = std::fs::File::open(&file_path).unwrap();
-        let err = AnchoredDirHandle(file).list_regular_entries(8).unwrap_err();
+        let err = AnchoredDirHandle(file.into())
+            .list_regular_entries(8)
+            .unwrap_err();
         assert!(matches!(err, AdmissionError::Io(_)));
     }
 }
