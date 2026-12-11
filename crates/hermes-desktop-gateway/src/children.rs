@@ -1234,4 +1234,38 @@ mod tests {
             .await
             .unwrap();
     }
+
+    #[tokio::test]
+    async fn a_dropped_child_socket_ends_the_writer_task() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let child = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            drop(socket);
+        });
+        let children = Arc::new(Children {
+            config: ChildGateways::new(PathBuf::from("unused")),
+            root: PathBuf::from("unused"),
+            state: Mutex::default(),
+        });
+        let lease = Lease {
+            children,
+            name: "dropped".into(),
+            port,
+            token: "t".into(),
+        };
+        let (outbox, _events) = mpsc::unbounded_channel();
+        let conn = Conn::new(1, outbox, false);
+        let link = within("link dial", Link::dial(lease, &conn)).await.unwrap();
+        within("child drop", child).await.unwrap();
+        let payload = "x".repeat(65_536);
+        within("writer task to close channel", async {
+            while link.to_child.send(payload.clone()).is_ok() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await;
+        assert!(link.to_child.is_closed());
+    }
 }
