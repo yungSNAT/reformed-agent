@@ -293,18 +293,24 @@ impl LiveSession {
     pub(super) fn choose_model(
         &self,
         model: String,
-        record: impl FnOnce(&str) -> Result<(), String>,
+        record: impl FnOnce(&str) -> Result<Option<u64>, String>,
     ) -> Result<(), String> {
         let mut hub = self.hub();
-        record(&model)?;
+        let new_rev = record(&model)?;
         {
             let mut defaults = self.defaults.lock().unwrap_or_else(|e| e.into_inner());
             defaults.model = Some(model.clone());
             defaults.reasoning_effort = None;
+            if let Some(rev) = new_rev {
+                defaults.settings_revision = rev;
+            }
         }
         for queued in &mut hub.queue {
             queued.turn_config.model = Some(model.clone());
             queued.turn_config.reasoning_effort = None;
+            if let Some(rev) = new_rev {
+                queued.turn_config.settings_revision = rev;
+            }
         }
         Ok(())
     }

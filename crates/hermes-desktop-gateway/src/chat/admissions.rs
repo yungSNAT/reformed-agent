@@ -445,20 +445,43 @@ impl Admissions {
     /// Session `session_id`'s waiting prompts run on `model` (none: the gateway's) and clear
     /// any prior reasoning-effort override so queued turns never pair a new model with an
     /// incompatible effort level.
-    pub(super) fn choose(&self, session_id: &str, model: Option<&str>) -> Result<(), String> {
+    pub(super) fn choose(
+        &self,
+        session_id: &str,
+        model: Option<&str>,
+    ) -> Result<Option<u64>, String> {
         self.with(|db| {
             let tx = db.unchecked_transaction()?;
             tx.execute(
-                "UPDATE desktop_admissions SET model = ?2, reasoning_effort = NULL
-                 WHERE session_id = ?1 AND status = 'queued'",
-                params![session_id, model],
-            )?;
-            tx.execute(
-                "UPDATE desktop_session_defaults SET reasoning_effort = NULL
+                "UPDATE desktop_session_defaults
+                 SET reasoning_effort = NULL, settings_revision = settings_revision + 1
                  WHERE session_id = ?1",
                 params![session_id],
             )?;
-            tx.commit()
+            let new_rev: Option<u64> = tx
+                .query_row(
+                    "SELECT settings_revision FROM desktop_session_defaults WHERE session_id = ?1",
+                    params![session_id],
+                    |r| r.get::<_, i64>(0),
+                )
+                .optional()?
+                .map(|v| v.max(0) as u64);
+            if let Some(rev) = new_rev {
+                tx.execute(
+                    "UPDATE desktop_admissions
+                     SET model = ?2, reasoning_effort = NULL, settings_revision = ?3
+                     WHERE session_id = ?1 AND status = 'queued'",
+                    params![session_id, model, rev as i64],
+                )?;
+            } else {
+                tx.execute(
+                    "UPDATE desktop_admissions SET model = ?2, reasoning_effort = NULL
+                     WHERE session_id = ?1 AND status = 'queued'",
+                    params![session_id, model],
+                )?;
+            }
+            tx.commit()?;
+            Ok(new_rev)
         })
     }
 

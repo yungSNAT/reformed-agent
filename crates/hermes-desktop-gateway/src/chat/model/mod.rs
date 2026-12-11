@@ -670,7 +670,7 @@ impl Chat {
             session.choose_model(chosen_for, |model| {
                 self.admissions
                     .get()
-                    .map_or(Ok(()), |store| store.choose(&session_id, Some(model)))
+                    .map_or(Ok(None), |store| store.choose(&session_id, Some(model)))
             })
         });
         if let Err(error) = recorded {

@@ -31,6 +31,16 @@ async fn config_set_model_is_preserved_by_effort_only_defaults_update() {
     let conn = legacy_conn();
     let created = chat.call(&conn, "session.create", json!({})).await.unwrap();
     let sid = created["session_id"].as_str().unwrap().to_owned();
+    hermes_agent::SessionPersistence::new(home.path())
+        .persist_session(
+            &sid,
+            &[hermes_core::Message::user("hello")],
+            Some("openai:gpt-5.4"),
+            Some("desktop"),
+            None,
+            None,
+        )
+        .unwrap();
 
     // Legacy `config.set model` updates in-memory session model without writing desktop_session_defaults.
     chat.call(
@@ -71,10 +81,36 @@ async fn config_set_model_is_preserved_by_effort_only_defaults_update() {
         .unwrap();
     assert_eq!(after_switch["effective"]["model"], "openai:gpt-5.4");
     assert!(after_switch["effective"]["reasoning_effort"].is_null());
+    assert_eq!(after_switch["settings_revision"], 2);
+
+    // A stale expected_revision from before `config.set model` must be rejected.
+    let stale_err = chat
+        .call(
+            &conn,
+            "session.defaults.update",
+            json!({ "session_id": sid, "expected_revision": 1, "reasoning_effort": "high" }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(stale_err.0, crate::chat::defaults::REVISION_CONFLICT);
+
+    // Gateway restart after `config.set model` must restore the cleared reasoning_effort.
+    drop(chat);
+    let restarted = chat_with_home(home.path(), Some("openai:gpt-5.4"));
+    restarted
+        .call(&conn, "session.resume", json!({ "session_id": sid }))
+        .await
+        .unwrap();
+    let after_restart = restarted
+        .call(&conn, "session.defaults.get", json!({ "session_id": sid }))
+        .await
+        .unwrap();
+    assert!(after_restart["effective"]["reasoning_effort"].is_null());
+    assert_eq!(after_restart["settings_revision"], 2);
 
     // A subsequent model-only `session.defaults.update` (FieldPatch::Keep for effort)
     // must not resurrect the old persisted effort from desktop_session_defaults.
-    let after_model_only = chat
+    let after_model_only = restarted
         .call(
             &conn,
             "session.defaults.update",
