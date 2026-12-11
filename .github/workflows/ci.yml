@@ -403,7 +403,13 @@ jobs:
         run: |
           cargo llvm-cov --locked --no-fail-fast --no-report `
             -p hermes-config -p hermes-core -p hermes-environments -p hermes-mcp -p hermes-parity-tools -p hermes-py `
-            -p reformed-desktop
+            -p hermes-skills -p hermes-app-runtime -p reformed-desktop
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo llvm-cov --locked --no-clean --no-report -p hermes-tools --lib -- git_checkpoint::
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo llvm-cov --locked --no-clean --no-report -p hermes-agent --lib -- context_files
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo llvm-cov --locked --no-clean --no-report -p hermes-agent --lib -- plugin_provenance
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $profdata = Get-ChildItem (Join-Path (rustc --print sysroot) "lib\rustlib") -Recurse -Filter "llvm-profdata.exe" -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
           if ($profdata -and (Test-Path "target\llvm-cov-target")) {
@@ -422,7 +428,7 @@ jobs:
           }
           cargo llvm-cov report --remap-path-prefix --lcov --output-path coverage-rust-windows.lcov `
             -p hermes-config -p hermes-core -p hermes-environments -p hermes-mcp -p hermes-parity-tools -p hermes-py `
-            -p reformed-desktop
+            -p hermes-skills -p hermes-app-runtime -p hermes-tools -p hermes-agent -p reformed-desktop
           exit $LASTEXITCODE
       - name: Native documentation tests
         if: ${{ !cancelled() && (steps.windows_coverage.outcome == 'success' || steps.windows_coverage.outcome == 'failure') }}
@@ -448,10 +454,7 @@ jobs:
           path: coverage-rust-windows.lcov
           if-no-files-found: error
           retention-days: 1
-      # Plugin records fold case and meet reparse points on Windows.
-      - name: Plugin provenance tests
-        if: ${{ !cancelled() }}
-        run: cargo test --locked -p hermes-agent --lib plugin_provenance
+      # Plugin records fold case and meet reparse points on Windows; covered in Native tests with line coverage above.
       # Compile the full hermes-cli binary test target on Windows and run the
       # portable isolated-profile and redaction suites, failing if a filter matches 0 tests.
       - name: Windows CLI binary unit tests
