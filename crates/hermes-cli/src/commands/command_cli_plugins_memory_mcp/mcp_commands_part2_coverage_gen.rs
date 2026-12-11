@@ -231,7 +231,7 @@ fn reliquary_mcp_profile_roundtrip_and_path_detection() {
             "binary_on_path: no",
             "in_mcp_servers.json: yes",
             "in_config.yaml: yes",
-            "parallel_tool_calls: off",
+            "preset_parallel_tool_calls: off",
         ],
     );
 
@@ -287,25 +287,61 @@ fn reliquary_mcp_profile_roundtrip_and_path_detection() {
         )
     );
 
-    // Removal cleans both JSON and YAML; removing again without JSON still succeeds.
+    // Delete JSON while YAML still contains Reliquary (I2), verify status and YAML cleanup.
+    fs::remove_file(sandbox.path(SERVERS_FILE)).unwrap();
+    expect_ok(
+        &mut sandbox.cli(Some("reliquary-status")),
+        &["in_mcp_servers.json: no", "in_config.yaml: yes"],
+    );
+    expect_ok(&mut sandbox.cli(Some("reliquary-remove")), &["Removed"]);
+    assert!(!sandbox.path(SERVERS_FILE).exists());
+    assert!(sandbox.yaml_servers().is_empty());
+
+    // Re-add then remove with both JSON and YAML present.
+    expect_ok(&mut sandbox.cli(Some("reliquary")), &["Configured MCP server"]);
     expect_ok(&mut sandbox.cli(Some("reliquary-remove")), &["Removed"]);
     assert!(sandbox.read_json(SERVERS_FILE).get(RELIQUARY_MCP_SERVER_NAME).is_none());
     assert!(sandbox.yaml_servers().is_empty());
 
-    fs::remove_file(sandbox.path(SERVERS_FILE)).unwrap();
+    // Malformed JSON and non-object JSON roots are rejected without overwriting files (S1),
+    // and status reports "error" rather than "no" for corrupt files (S4).
+    for bad in ["{truncated", "[]"] {
+        fs::write(sandbox.path(SERVERS_FILE), bad).unwrap();
+        expect_error(&mut sandbox.cli(Some("reliquary")), "config:");
+        expect_error(&mut sandbox.cli(Some("reliquary-remove")), "config:");
+        assert_eq!(fs::read_to_string(sandbox.path(SERVERS_FILE)).unwrap(), bad);
+    }
     expect_ok(
         &mut sandbox.cli(Some("reliquary-status")),
-        &["in_mcp_servers.json: no", "in_config.yaml: no"],
+        &["in_mcp_servers.json: error", "in_config.yaml: no"],
     );
-    expect_ok(&mut sandbox.cli(Some("reliquary-remove")), &["Removed"]);
-    assert!(!sandbox.path(SERVERS_FILE).exists());
+    fs::remove_file(sandbox.path(SERVERS_FILE)).unwrap();
+    fs::write(sandbox.path("config.yaml"), "mcp_servers: [unclosed").unwrap();
+    expect_ok(
+        &mut sandbox.cli(Some("reliquary-status")),
+        &["in_mcp_servers.json: no", "in_config.yaml: error"],
+    );
+
+    // Paths containing whitespace fail closed because config.yaml splits commands on whitespace (Q1).
+    let spaced_home = sandbox.path("home with spaces");
+    fs::create_dir_all(&spaced_home).unwrap();
+    assert!(upsert_reliquary_mcp_profile(&spaced_home).is_err());
+    // Missing config directory exercises the JSON write error path cleanly on all OSes.
+    assert!(upsert_reliquary_mcp_profile(&sandbox.path("missing-parent")).is_err());
 }
 
 #[test]
 fn mcp_config_reads_report_io_errors() {
     let sandbox = McpSandbox::new();
     fs::create_dir(sandbox.path(SERVERS_FILE)).unwrap();
-    for action in ["add", "remove", "sentrux", "reliquary", "unreal-engine"] {
+    for action in [
+        "add",
+        "remove",
+        "sentrux",
+        "reliquary",
+        "reliquary-remove",
+        "unreal-engine",
+    ] {
         expect_error(
             sandbox
                 .cli(Some(action))

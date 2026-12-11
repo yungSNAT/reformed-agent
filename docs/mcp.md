@@ -220,4 +220,4 @@ reformed mcp reliquary-status
 reformed mcp reliquary-remove
 ```
 
-This configures `reliquary mcp --rel <hermes_home>/reliquary/workspace.rel --config <hermes_home>/reliquary/reliquary.cfg` in both JSON and YAML config surfaces with `supports_parallel_tool_calls: false` to respect owner file leases. Install the standalone `reliquary` executable and run `reliquary setup` first; `memory_context_retrieval` requires a configured local `reliquary.cfg` runtime.
+This configures `reliquary mcp --rel <hermes_home>/reliquary/workspace.rel --config <hermes_home>/reliquary/reliquary.cfg` in both JSON and YAML config surfaces with `supports_parallel_tool_calls: false` to respect owner file leases. Install the standalone `reliquary` executable and run `reliquary setup` first; `memory_context_retrieval` requires a configured local `reliquary.cfg` runtime. The CLI preset fails closed when `<hermes_home>` contains whitespace because `config.yaml` splits command strings on whitespace; configure `mcp_servers.json` directly if your home path contains spaces.
