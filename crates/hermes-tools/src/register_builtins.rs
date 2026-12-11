@@ -1757,4 +1757,45 @@ pub(crate) mod tests {
             "Rust browser backend intentionally has no Python supervisor close tool"
         );
     }
+
+    #[tokio::test]
+    async fn configured_spotify_and_homeassistant_and_mock_backends_work() {
+        {
+            let _lock = lock_env();
+            let home = tempfile::tempdir().expect("temp home");
+            let _home = EnvGuard::set("HOME", home.path().to_string_lossy().as_ref());
+            let _sp = EnvGuard::set("HERMES_SPOTIFY_ACCESS_TOKEN", "test-spotify-token");
+            let _ha_url = EnvGuard::set("HASS_URL", "http://127.0.0.1:8123");
+            let _ha_tok = EnvGuard::set("HASS_TOKEN", "test-ha-token");
+            let names = registered_names();
+            assert!(names.iter().any(|n| n == "ha_list_entities"));
+        }
+
+        let term = MockTerminalBackend;
+        assert_eq!(
+            term.execute_command("echo", None, None, false, false)
+                .await
+                .unwrap()
+                .exit_code,
+            0
+        );
+        assert!(term.read_file("a", None, None).await.unwrap().is_empty());
+        term.write_file("a", "b").await.unwrap();
+        assert!(!term.file_exists("a").await.unwrap());
+        assert_eq!(term.list_processes().await.unwrap(), serde_json::json!([]));
+
+        let skills = MockSkillProvider;
+        assert_eq!(
+            skills
+                .create_skill("s", "c", Some("cat"))
+                .await
+                .unwrap()
+                .name,
+            "s"
+        );
+        assert!(skills.get_skill("s").await.unwrap().is_none());
+        assert!(skills.list_skills().await.unwrap().is_empty());
+        assert_eq!(skills.update_skill("s", "c2").await.unwrap().content, "c2");
+        skills.delete_skill("s").await.unwrap();
+    }
 }

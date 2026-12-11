@@ -316,4 +316,28 @@ mod tests {
         let out2 = b.push("This is a reasonably long sentence. ");
         assert!(out2.is_empty(), "markdown-normalised dedup should fire");
     }
+
+    #[test]
+    fn finish_force_flush_and_dedup_window_eviction_edges() {
+        let mut b = SentenceBuffer::new(SentenceBufferConfig {
+            min_sentence_len: 5,
+            long_flush_len: 10,
+            dedup_window: 2,
+        });
+        assert_eq!(b.push("First sentence here. ").len(), 1);
+        assert_eq!(b.push("Second sentence here. ").len(), 1);
+        assert_eq!(b.push("Third sentence here. ").len(), 1);
+
+        // Blank-only force_flush returns None.
+        let _ = b.push(&" ".repeat(12));
+        assert!(b.force_flush().is_none());
+
+        // Duplicate force_flush returns None.
+        let _ = b.push("Third sentence here");
+        assert!(b.force_flush().is_none());
+
+        // Markdown-only text strips to empty in admit() -> finish() returns None.
+        let _ = b.push("---");
+        assert!(b.finish().is_none());
+    }
 }

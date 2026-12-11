@@ -5765,6 +5765,7 @@ dependencies = [
  "getrandom 0.4.3",
  "hermes-config",
  "hermes-desktop-gateway",
+ "libc",
  "serde",
  "serde_json",
  "skrifa",
