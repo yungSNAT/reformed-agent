@@ -298,7 +298,8 @@ impl Gateway {
         else {
             return Ok(None);
         };
-        self.bump_input_usage(&session_key, agent_text.chars().count()).await;
+        self.bump_input_usage(&session_key, agent_text.chars().count())
+            .await;
 
         let reaction_plan = Self::reaction_lifecycle_plan(incoming, access_policy.as_ref());
         let reaction_adapter = if reaction_plan.is_some() {
@@ -331,11 +332,23 @@ impl Gateway {
             busy.mark_active(&session_key, None);
         }
         let processing_result = if self.config.streaming_enabled {
-            self.route_streaming(incoming, messages, &session_key, admission.browser, &admission.generation)
-                .await
+            self.route_streaming(
+                incoming,
+                messages,
+                &session_key,
+                admission.browser,
+                &admission.generation,
+            )
+            .await
         } else {
-            self.route_non_streaming(incoming, messages, &session_key, admission.browser, &admission.generation)
-                .await
+            self.route_non_streaming(
+                incoming,
+                messages,
+                &session_key,
+                admission.browser,
+                &admission.generation,
+            )
+            .await
         };
         // A command approval is good only for the turn that retries it.
         self.session_manager
@@ -416,10 +429,7 @@ impl Gateway {
         incoming: &IncomingMessage,
         original_error: &GatewayError,
     ) -> bool {
-        let mut detail: String = original_error.to_string().chars().take(300).collect();
-        if detail.trim().is_empty() {
-            detail = "no details available".to_string();
-        }
+        let detail: String = original_error.to_string().chars().take(300).collect();
         let notice = format!(
             "Sorry, I encountered an error ({}).\n{}\nTry again or use /reset to start a fresh session.",
             Self::gateway_error_variant_name(original_error),

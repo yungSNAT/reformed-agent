@@ -516,3 +516,66 @@ fn recovery_keeps_a_record_with_a_non_utf8_file_name_in_place() {
     assert!(recovering(&dir).is_empty());
     assert_eq!(std::fs::read(&path).expect("retained record"), stored);
 }
+
+#[cfg(unix)]
+#[test]
+fn recovery_handles_permission_and_path_error_edges() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    fn noop_chmod(_: &Path, _: u32) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let rec = record("s1", "1-1");
+    assert!(!write_at_with(Path::new(""), &rec, set_unix_mode));
+
+    let as_dir = tmp.path().join("record-dir.json");
+    std::fs::create_dir_all(&as_dir).unwrap();
+    assert!(!write_at_with(&as_dir, &rec, set_unix_mode));
+
+    // Deterministic filesystem-type and path-limit error fixtures that fail even as root.
+    let blocking_file = tmp.path().join("blocking-file");
+    std::fs::write(&blocking_file, b"x").unwrap();
+    assert!(!private_dir_with(&blocking_file, set_unix_mode));
+    assert!(!private_dir_with(
+        &blocking_file.join("leaf"),
+        set_unix_mode
+    ));
+    assert!(lock_dir_with(&blocking_file, noop_chmod).is_none());
+    assert!(!write_at_with(
+        &blocking_file.join("r.json"),
+        &rec,
+        noop_chmod
+    ));
+    assert!(json_files(&blocking_file).is_empty());
+
+    let dangling = tmp.path().join("dangling");
+    symlink(tmp.path().join("missing-target"), &dangling).unwrap();
+    assert!(!private_dir_with(&dangling.join("leaf"), set_unix_mode));
+    assert!(!private_dir_with(Path::new(""), set_unix_mode));
+
+    let long_name = "a".repeat(250);
+    assert!(!write_at_with(
+        &tmp.path().join(long_name),
+        &rec,
+        set_unix_mode
+    ));
+
+    // Permission-only error edges (lock stat/open and read_dir on an unreadable dir)
+    // are bypassed by root; probe whether chmod(0555) is enforced before asserting them.
+    let ro = tmp.path().join("ro");
+    std::fs::create_dir_all(&ro).unwrap();
+    std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
+    if std::fs::File::create(ro.join(".probe")).is_err() {
+        assert!(lock_dir_with(&ro, noop_chmod).is_none());
+
+        let no_perm = tmp.path().join("no_perm");
+        std::fs::create_dir_all(&no_perm).unwrap();
+        std::fs::set_permissions(&no_perm, std::fs::Permissions::from_mode(0o000)).unwrap();
+        assert!(lock_dir_with(&no_perm, noop_chmod).is_none());
+        assert!(json_files(&no_perm).is_empty());
+        let _ = std::fs::set_permissions(&no_perm, std::fs::Permissions::from_mode(0o700));
+    }
+    let _ = std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o700));
+}

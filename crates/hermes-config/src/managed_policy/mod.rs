@@ -23,6 +23,7 @@ mod tests_platform;
 
 pub use effective::{
     apply_managed_policy, is_provider_allowed, remote_access_allowed, telemetry_allowed,
+    zero_data_retention_required,
 };
 pub use loader::{
     default_managed_policy_path, load_managed_policy, load_managed_policy_with, PolicyFs,

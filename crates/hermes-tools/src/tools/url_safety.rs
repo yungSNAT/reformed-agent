@@ -36,20 +36,18 @@ fn config_allow_private_urls() -> bool {
 
 #[cfg(not(test))]
 fn config_allow_private_urls() -> bool {
-    match hermes_config::load_config_keeping_env(None) {
-        Ok(cfg) => {
-            if cfg.security.allow_private_urls {
-                return true;
-            }
-            cfg.tools_config
-                .per_tool
-                .get("browser")
-                .and_then(|v| v.get("allow_private_urls"))
-                .and_then(Value::as_bool)
-                .unwrap_or(false)
-        }
-        Err(_) => false,
-    }
+    hermes_config::load_config_keeping_env(None)
+        .ok()
+        .is_some_and(|cfg| {
+            cfg.security.allow_private_urls
+                || cfg
+                    .tools_config
+                    .per_tool
+                    .get("browser")
+                    .and_then(|v| v.get("allow_private_urls"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+        })
 }
 
 fn global_allow_private_urls() -> bool {
@@ -98,10 +96,6 @@ fn is_blocked_ipv4(ip: &Ipv4Addr) -> bool {
         || is_benchmark_ipv4(ip)
         || ip.is_multicast()
         || ip.is_broadcast()
-}
-
-fn mapped_ipv4(ip: &Ipv6Addr) -> Option<Ipv4Addr> {
-    ip.to_ipv4_mapped()
 }
 
 /// The IPv4 address an IPv6 address delivers to: IPv4-mapped and
@@ -181,22 +175,15 @@ fn qq_multimedia_benchmark_exception(host: &str, scheme: &str, ip: &IpAddr) -> b
     }
     match ip {
         IpAddr::V4(v4) => is_benchmark_ipv4(v4),
-        IpAddr::V6(v6) => mapped_ipv4(v6).as_ref().is_some_and(is_benchmark_ipv4),
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().as_ref().is_some_and(is_benchmark_ipv4),
     }
 }
 
 fn resolve_host_ips(host: &str, port: u16) -> Result<Vec<IpAddr>, std::io::Error> {
-    let ips: Vec<IpAddr> = (host, port)
+    Ok((host, port)
         .to_socket_addrs()?
         .map(|addr| addr.ip())
-        .collect();
-    if ips.is_empty() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::NotFound,
-            "host resolved to no addresses",
-        ));
-    }
-    Ok(ips)
+        .collect())
 }
 
 fn ip_allowed(host: &str, scheme: &str, ip: &IpAddr, allow_private_urls: bool) -> bool {
@@ -304,10 +291,10 @@ where
         return false;
     }
 
-    let Some(host) = parsed.host_str() else {
-        return false;
-    };
-    let host = host.to_ascii_lowercase();
+    let host = parsed
+        .host_str()
+        .expect("http(s) URL has a host")
+        .to_ascii_lowercase();
     if is_metadata_hostname(&host) {
         return false;
     }
@@ -375,13 +362,17 @@ pub fn is_always_blocked_url(url: &str) -> bool {
 /// resolved address on the request would close that.
 pub async fn ensure_url_fetch_allowed(url: &str) -> Result<(), ToolError> {
     let owned = url.to_string();
-    tokio::task::spawn_blocking(move || check_url_fetch_allowed(&owned))
-        .await
-        .unwrap_or_else(|e| {
-            Err(ToolError::ExecutionFailed(format!(
-                "Blocked: URL check did not complete: {e}"
-            )))
-        })
+    map_url_check_join(tokio::task::spawn_blocking(move || check_url_fetch_allowed(&owned)).await)
+}
+
+fn map_url_check_join(
+    res: Result<Result<(), ToolError>, tokio::task::JoinError>,
+) -> Result<(), ToolError> {
+    res.unwrap_or_else(|e| {
+        Err(ToolError::ExecutionFailed(format!(
+            "Blocked: URL check did not complete: {e}"
+        )))
+    })
 }
 
 fn check_url_fetch_allowed(url: &str) -> Result<(), ToolError> {
@@ -1043,5 +1034,31 @@ mod tests {
         .unwrap();
         assert_eq!(http_blocked["safe"], false);
         assert_eq!(http_blocked["reason"], "blocked_by_website_policy");
+
+        // Unreadable website policy fails closed.
+        std::fs::write(tmp.path().join("config.yaml"), ":::invalid: [yaml").unwrap();
+        let err = check_website_blocklist("https://1.1.1.1/ok").unwrap_err();
+        assert!(err.to_string().contains("could not be read"), "{err}");
+
+        // EnvVarGuard restores previous value on drop.
+        {
+            let _nested = EnvVarGuard::set("HERMES_HOME", tmp.path().to_str().unwrap());
+        }
+    }
+
+    #[tokio::test]
+    async fn edge_cases_for_bool_ipv6_exception_resolver_and_join_error() {
+        assert_eq!(parse_bool_like("maybe"), None);
+        assert!(qq_multimedia_benchmark_exception(
+            QQ_MULTIMEDIA_HOST,
+            "https",
+            &IpAddr::V6("::ffff:198.18.0.1".parse().unwrap())
+        ));
+        let ips = resolve_host_ips("127.0.0.1", 80).unwrap();
+        assert_eq!(ips, vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]);
+
+        let join_err = tokio::spawn(async { panic!("boom") }).await;
+        let mapped = map_url_check_join(join_err.map(|_: ()| Ok(()))).unwrap_err();
+        assert!(mapped.to_string().contains("did not complete"), "{mapped}");
     }
 }
