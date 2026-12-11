@@ -361,11 +361,9 @@ async fn connect_mcp_with_timeout(
 ) {
     let discovery = manager.connect_all_parallel(servers);
     if tokio::time::timeout(timeout, discovery).await.is_err() {
-        tracing::warn!(
-            "MCP discovery timed out after {}s; continuing with {:?}",
-            timeout.as_secs(),
-            manager.connected_servers()
-        );
+        let secs = timeout.as_secs();
+        let connected = manager.connected_servers();
+        tracing::warn!("MCP discovery timed out after {secs}s; continuing with {connected:?}");
     }
 }
 
