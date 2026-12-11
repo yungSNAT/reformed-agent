@@ -1,5 +1,6 @@
 use super::{
-    normalize_runtime_provider_name, oauth_store_provider_key, provider_base_url_from_env,
+    canonical_store_provider_id, normalize_runtime_provider_name, provider_base_url_from_env,
+    CANONICAL_STORE_PROVIDER_IDS,
 };
 use hermes_core::providers::{canonical_provider_id, OAUTH_CAPABLE_PROVIDERS};
 
@@ -26,7 +27,8 @@ impl Drop for ScopedEnv {
 }
 
 #[test]
-fn oauth_store_provider_key_matches_admitted_aliases_with_canonical_parity() {
+fn canonical_store_provider_id_matches_admitted_aliases_with_canonical_parity() {
+    assert_eq!(CANONICAL_STORE_PROVIDER_IDS, OAUTH_CAPABLE_PROVIDERS);
     let cases = [
         ("openai", "openai"),
         (" OpenAI ", "openai"),
@@ -52,14 +54,14 @@ fn oauth_store_provider_key_matches_admitted_aliases_with_canonical_parity() {
     ];
     for (raw, expected) in cases {
         assert!(OAUTH_CAPABLE_PROVIDERS.contains(&expected), "{expected}");
-        assert_eq!(oauth_store_provider_key(raw), Some(expected), "{raw}");
+        assert_eq!(canonical_store_provider_id(raw), Some(expected), "{raw}");
         assert_eq!(normalize_runtime_provider_name(raw), expected, "{raw}");
         assert_eq!(canonical_provider_id(raw), expected, "{raw}");
     }
 }
 
 #[test]
-fn oauth_store_provider_key_rejects_non_oauth_and_profile_only_spellings() {
+fn canonical_store_provider_id_rejects_non_oauth_and_profile_only_spellings() {
     let cases = [
         ("qwen", "qwen"),
         (" QWEN ", "qwen"),
@@ -82,7 +84,7 @@ fn oauth_store_provider_key_rejects_non_oauth_and_profile_only_spellings() {
         ("  \t\n ", ""),
     ];
     for (raw, expected_runtime) in cases {
-        assert_eq!(oauth_store_provider_key(raw), None, "{raw}");
+        assert_eq!(canonical_store_provider_id(raw), None, "{raw}");
         assert_eq!(
             normalize_runtime_provider_name(raw),
             expected_runtime,

@@ -267,7 +267,7 @@ impl AgentLoop {
 
     /// The `tokens.json` entry that holds `provider`'s OAuth credential.
     fn oauth_store_provider_key(provider: &str) -> Option<&'static str> {
-        crate::provider_profiles::oauth_store_provider_key(provider)
+        crate::provider_profiles::canonical_store_provider_id(provider)
     }
 
     fn resolve_oauth_store_api_key(&self, provider: &str) -> Option<String> {

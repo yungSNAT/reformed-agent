@@ -260,7 +260,16 @@ pub fn profile_base_url(profile: &str) -> Option<&'static str> {
     }
 }
 
-fn oauth_store_provider_key_normalized(normalized: &str) -> Option<&'static str> {
+pub(crate) const CANONICAL_STORE_PROVIDER_IDS: &[&str] = &[
+    "openai",
+    "anthropic",
+    "nous",
+    "openai-codex",
+    "qwen-oauth",
+    "google-gemini-cli",
+];
+
+fn canonical_store_provider_id_normalized(normalized: &str) -> Option<&'static str> {
     if !matches!(
         normalized,
         "openai"
@@ -280,24 +289,24 @@ fn oauth_store_provider_key_normalized(normalized: &str) -> Option<&'static str>
         return None;
     }
     let canonical = hermes_core::providers::canonical_provider_id(normalized);
-    hermes_core::providers::OAUTH_CAPABLE_PROVIDERS
+    CANONICAL_STORE_PROVIDER_IDS
         .iter()
         .copied()
-        .find(|key| *key == canonical.as_str())
+        .find(|id| *id == canonical.as_str())
 }
 
-/// Canonical `tokens.json` OAuth store key for `provider`, shared by runtime
-/// provider normalization and OAuth store lookup/refresh.
-pub fn oauth_store_provider_key(provider: &str) -> Option<&'static str> {
+/// Canonical provider identifier for the local credential store, shared by
+/// runtime provider normalization and store lookup/refresh.
+pub fn canonical_store_provider_id(provider: &str) -> Option<&'static str> {
     let normalized = provider.trim().to_ascii_lowercase();
-    oauth_store_provider_key_normalized(&normalized)
+    canonical_store_provider_id_normalized(&normalized)
 }
 
 /// Canonical runtime name for a provider alias, shared by the primary provider
 /// builder and the agent loop's runtime routes.
 pub fn normalize_runtime_provider_name(provider: &str) -> String {
     let normalized = provider.trim().to_ascii_lowercase();
-    if let Some(canonical) = oauth_store_provider_key_normalized(&normalized) {
+    if let Some(canonical) = canonical_store_provider_id_normalized(&normalized) {
         return canonical.to_string();
     }
     match normalized.as_str() {
