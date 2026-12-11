@@ -1,6 +1,9 @@
 use std::fs;
 
-use super::{ProposalApproval, ProposalError, ProposalStatus, SkillProposal, SkillProposalStore};
+use super::{
+    acquire_skill_mutation_lock, approval_consumption_key, ProposalApproval, ProposalError,
+    ProposalStatus, SkillProposal, SkillProposalStore, LOCKS_SUBDIR, MAX_PROPOSAL_RECORD_BYTES,
+};
 use crate::guard::MAX_SINGLE_SKILL_FILE_BYTES;
 
 const VALID_SKILL_V1: &str = "---\nname: demo-skill\ndescription: v1\n---\n# Demo\nStep 1.\n";
@@ -251,4 +254,183 @@ fn list_pending_skips_subdirectories_in_staging_root() {
     let store = SkillProposalStore::new(skills, staging.clone()).unwrap();
     fs::create_dir_all(staging.join("nested.json")).unwrap();
     assert!(store.list_pending().unwrap().is_empty());
+}
+
+#[test]
+fn covers_proposal_store_lock_budget_and_promotion_error_branches() {
+    let base = tempfile::tempdir().unwrap();
+    let skills = base.path().join("skills");
+    let staging = base.path().join("staging");
+    let store = SkillProposalStore::new(skills.clone(), staging.clone()).unwrap();
+
+    // 1. LockBusy propagation on reject_proposal and recover_interrupted_promotion.
+    let p_lock = store
+        .stage_proposal("p-lock", "lock-target", VALID_SKILL_V1)
+        .unwrap();
+    {
+        let _held = acquire_skill_mutation_lock(&skills, "lock-target").unwrap();
+        assert!(matches!(
+            store.reject_proposal(&p_lock.proposal_id),
+            Err(ProposalError::LockBusy(_))
+        ));
+        assert!(matches!(
+            store.recover_interrupted_promotion(&p_lock.proposal_id),
+            Err(ProposalError::LockBusy(_))
+        ));
+    }
+
+    // 2. claim_consumption_marker covers Indeterminate, Applied, and non-AlreadyExists errors.
+    let mut p_rec = store
+        .stage_proposal("p-rec", "rec-target", VALID_SKILL_V1)
+        .unwrap();
+    let lock_rec = acquire_skill_mutation_lock(&skills, "rec-target").unwrap();
+    let existing_marker = skills.join(LOCKS_SUBDIR).join("consumed-existing.used");
+    fs::write(&existing_marker, "used").unwrap();
+    assert!(matches!(
+        store.claim_consumption_marker(
+            lock_rec.locks_dir(),
+            "p-rec",
+            &mut p_rec,
+            "consumed-existing.used",
+            "applied-none.done"
+        ),
+        Err(ProposalError::NotPending(ProposalStatus::Indeterminate))
+    ));
+    let applied_file = skills.join(LOCKS_SUBDIR).join("applied-hit.done");
+    fs::write(&applied_file, "ok").unwrap();
+    assert!(matches!(
+        store.claim_consumption_marker(
+            lock_rec.locks_dir(),
+            "p-rec",
+            &mut p_rec,
+            "consumed-existing.used",
+            "applied-hit.done"
+        ),
+        Err(ProposalError::NotPending(ProposalStatus::Applied))
+    ));
+    assert!(matches!(
+        store.claim_consumption_marker(
+            lock_rec.locks_dir(),
+            "p-rec",
+            &mut p_rec,
+            "missing/bad-marker.used",
+            "applied-none.done"
+        ),
+        Err(ProposalError::Io(_))
+    ));
+    drop(lock_rec);
+
+    // 3. persist_proposal_update rejects records exceeding MAX_PROPOSAL_RECORD_BYTES.
+    let mut oversized = p_rec.clone();
+    oversized.unified_diff = "x".repeat(MAX_PROPOSAL_RECORD_BYTES + 64);
+    assert!(matches!(
+        store.persist_proposal_update("p-rec", &oversized),
+        Err(ProposalError::BudgetExceeded(_))
+    ));
+    // persist_proposal_update propagates write error when proposal target is a directory.
+    fs::create_dir_all(staging.join("dir-prop.json")).unwrap();
+    assert!(store.persist_proposal_update("dir-prop", &p_lock).is_err());
+
+    // 4. reject_if_categorised_skill_exists propagates UnsafeFile on non-regular SKILL.md.
+    fs::create_dir_all(skills.join("cat-a").join("cat-target").join("SKILL.md")).unwrap();
+    assert!(matches!(
+        store.stage_proposal("p-cat-err", "cat-target", VALID_SKILL_V1),
+        Err(ProposalError::UnsafeFile(_))
+    ));
+
+    // 5. Pre-existing applied-<key>.done without consumed-<key>.used fails applied marker write.
+    let p_app = store
+        .stage_proposal("p-app-dup", "app-dup-target", VALID_SKILL_V1)
+        .unwrap();
+    let key = approval_consumption_key(
+        &p_app.proposal_id,
+        &p_app.target_skill_id,
+        p_app.original_sha256.as_deref(),
+        &p_app.proposed_sha256,
+    );
+    fs::create_dir_all(skills.join(LOCKS_SUBDIR)).unwrap();
+    fs::write(
+        skills
+            .join(LOCKS_SUBDIR)
+            .join(format!("applied-{key}.done")),
+        "preexisting",
+    )
+    .unwrap();
+    let approval = ProposalApproval {
+        proposal_id: p_app.proposal_id.clone(),
+        target_skill_id: p_app.target_skill_id.clone(),
+        original_sha256: p_app.original_sha256.clone(),
+        proposed_sha256: p_app.proposed_sha256.clone(),
+    };
+    assert!(matches!(
+        store.approve_and_promote(&approval),
+        Err(ProposalError::AlreadyExists(_))
+    ));
+
+    // 6. Promotion write_atomic_replace_contained_at failure and marker non-AlreadyExists error.
+    // SAFETY: geteuid has no safety preconditions.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    #[cfg(unix)]
+    if unsafe { libc::geteuid() } != 0 {
+        use std::os::unix::fs::PermissionsExt;
+        // Read-only target skill dir fails SKILL.md atomic replace during approve_and_promote.
+        let ro_skill = skills.join("ro-skill");
+        fs::create_dir_all(&ro_skill).unwrap();
+        fs::write(ro_skill.join("SKILL.md"), VALID_SKILL_V1).unwrap();
+        let p_ro = store
+            .stage_proposal("p-ro-skill", "ro-skill", VALID_SKILL_V2)
+            .unwrap();
+        fs::set_permissions(&ro_skill, fs::Permissions::from_mode(0o500)).unwrap();
+        let appr_ro = ProposalApproval {
+            proposal_id: p_ro.proposal_id.clone(),
+            target_skill_id: p_ro.target_skill_id.clone(),
+            original_sha256: p_ro.original_sha256.clone(),
+            proposed_sha256: p_ro.proposed_sha256.clone(),
+        };
+        assert!(matches!(
+            store.approve_and_promote(&appr_ro),
+            Err(ProposalError::Io(_))
+        ));
+        fs::set_permissions(&ro_skill, fs::Permissions::from_mode(0o700)).unwrap();
+
+        // Read-only .skill-locks dir (with existing lock file) fails marker write with EACCES.
+        let p_merr = store
+            .stage_proposal("p-merr", "merr-skill", VALID_SKILL_V1)
+            .unwrap();
+        let locks_dir = skills.join(LOCKS_SUBDIR);
+        fs::write(locks_dir.join("merr-skill.lock"), "").unwrap();
+        fs::set_permissions(&locks_dir, fs::Permissions::from_mode(0o500)).unwrap();
+        let appr_merr = ProposalApproval {
+            proposal_id: p_merr.proposal_id.clone(),
+            target_skill_id: p_merr.target_skill_id.clone(),
+            original_sha256: p_merr.original_sha256.clone(),
+            proposed_sha256: p_merr.proposed_sha256.clone(),
+        };
+        assert!(matches!(
+            store.approve_and_promote(&appr_merr),
+            Err(ProposalError::Io(_))
+        ));
+        fs::set_permissions(&locks_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let win_skill = skills.join("win-locked-skill");
+        fs::create_dir_all(&win_skill).unwrap();
+        let skill_md = win_skill.join("SKILL.md");
+        fs::write(&skill_md, VALID_SKILL_V1).unwrap();
+        let p_wl = store
+            .stage_proposal("p-win-lock", "win-locked-skill", VALID_SKILL_V2)
+            .unwrap();
+        let _holder = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0x0000_0001)
+            .open(&skill_md)
+            .unwrap();
+        assert!(matches!(
+            store.approve_and_promote(&approval_for(&p_wl)),
+            Err(ProposalError::Io(_))
+        ));
+    }
 }

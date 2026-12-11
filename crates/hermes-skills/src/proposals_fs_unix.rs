@@ -19,12 +19,14 @@ use sys::{
     verify_or_reconcile_regular_file, verify_owner_only, verify_owner_only_regular_file, DirGuard,
 };
 
+pub(super) fn open_or_create_subdir(root_dir: &File, sub: &str) -> Result<File, ProposalError> {
+    open_subdir_at(root_dir, sub, true)?
+        .ok_or_else(|| ProposalError::Io("failed to open target subdir".into()))
+}
+
 fn open_opt_subdir(root_dir: &File, rel_dir: Option<&str>) -> Result<Option<File>, ProposalError> {
     rel_dir
-        .map(|sub| {
-            open_subdir_at(root_dir, sub, true)?
-                .ok_or_else(|| ProposalError::Io("failed to open target subdir".into()))
-        })
+        .map(|sub| open_or_create_subdir(root_dir, sub))
         .transpose()
 }
 
@@ -173,27 +175,22 @@ pub(super) fn acquire_skill_mutation_lock_at(
     }
     verify_owner_only_regular_file(&file, &lock_name)?;
     let lock_path = skills_root_display.join(LOCKS_SUBDIR).join(lock_name);
-    file.try_lock().map_err(|err| match err {
-        std::fs::TryLockError::WouldBlock => ProposalError::LockBusy(lock_path),
-        std::fs::TryLockError::Error(io) => ProposalError::Io(io.to_string()),
-    })?;
+    file.try_lock()
+        .map_err(|err| super::map_try_lock_error(err, lock_path))?;
     Ok(SkillMutationLock::from_locked_file(file, locks_dir))
 }
 
-pub(super) fn list_dir_entries_at(dir: &File) -> Result<Vec<(String, bool)>, ProposalError> {
-    let c_dot = CString::new(".").expect("literal dot");
-    // SAFETY: dir is a valid open directory fd; openat(".") creates an independent file description & cursor.
-    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let scan_fd = unsafe {
-        libc::openat(
-            dir.as_raw_fd(),
-            c_dot.as_ptr(),
-            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
-        )
-    };
-    if scan_fd < 0 {
-        return Err(last_io_err());
+fn check_readdir_end(err: std::io::Error) -> Result<(), ProposalError> {
+    if err.raw_os_error().unwrap_or(0) != 0 {
+        return Err(ProposalError::Io(err.to_string()));
     }
+    Ok(())
+}
+
+fn read_dir_entries_from_fd(
+    scan_fd: i32,
+    dir: &File,
+) -> Result<Vec<(String, bool)>, ProposalError> {
     // SAFETY: scan_fd is valid; fdopendir takes ownership on success.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let dirp = unsafe { libc::fdopendir(scan_fd) };
@@ -212,10 +209,7 @@ pub(super) fn list_dir_entries_at(dir: &File) -> Result<Vec<(String, bool)>, Pro
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let entry = unsafe { libc::readdir(dirp) };
         if entry.is_null() {
-            let err = std::io::Error::last_os_error();
-            if err.raw_os_error().unwrap_or(0) != 0 {
-                return Err(ProposalError::Io(err.to_string()));
-            }
+            check_readdir_end(std::io::Error::last_os_error())?;
             break;
         }
         // SAFETY: entry is non-null and d_name is NUL-terminated.
@@ -232,6 +226,23 @@ pub(super) fn list_dir_entries_at(dir: &File) -> Result<Vec<(String, bool)>, Pro
         entries.push((name.to_owned(), is_dir));
     }
     Ok(entries)
+}
+
+pub(super) fn list_dir_entries_at(dir: &File) -> Result<Vec<(String, bool)>, ProposalError> {
+    let c_dot = CString::new(".").expect("literal dot");
+    // SAFETY: dir is a valid open directory fd; openat(".") creates an independent file description & cursor.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let scan_fd = unsafe {
+        libc::openat(
+            dir.as_raw_fd(),
+            c_dot.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+        )
+    };
+    if scan_fd < 0 {
+        return Err(last_io_err());
+    }
+    read_dir_entries_from_fd(scan_fd, dir)
 }
 
 pub(super) fn open_regular_nofollow_contained_at(
@@ -283,6 +294,20 @@ pub(super) fn open_regular_nofollow_contained_at(
     Ok(Some(file))
 }
 
+fn write_and_sync_temp_fd(
+    dir: &File,
+    c_tmp: &CString,
+    mut file: File,
+    bytes: &[u8],
+) -> Result<File, ProposalError> {
+    if let Err(err) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+        drop(file);
+        unlinkat_quiet(dir, c_tmp.as_c_str());
+        return Err(ProposalError::Io(err.to_string()));
+    }
+    Ok(file)
+}
+
 fn write_temp_in_dir(dir: &File, bytes: &[u8]) -> Result<(CString, File), ProposalError> {
     let tmp_name = next_temp_name();
     let c_tmp = to_cstring(&tmp_name)?;
@@ -301,12 +326,8 @@ fn write_temp_in_dir(dir: &File, bytes: &[u8]) -> Result<(CString, File), Propos
     }
     // SAFETY: fd is a freshly opened valid descriptor.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let mut file = unsafe { File::from_raw_fd(fd) };
-    if let Err(err) = file.write_all(bytes).and_then(|()| file.sync_all()) {
-        drop(file);
-        unlinkat_quiet(dir, c_tmp.as_c_str());
-        return Err(ProposalError::Io(err.to_string()));
-    }
+    let file = unsafe { File::from_raw_fd(fd) };
+    let file = write_and_sync_temp_fd(dir, &c_tmp, file, bytes)?;
     Ok((c_tmp, file))
 }
 
@@ -324,6 +345,27 @@ fn verify_temp_identity(dir: &File, c_tmp: &CString, tmp_file: &File) -> Result<
         ));
     }
     Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn classify_tmpfile_linkat_err(
+    err: std::io::Error,
+    already_exists_id: &str,
+) -> Option<Result<(), ProposalError>> {
+    match err.raw_os_error() {
+        Some(libc::EEXIST) => Some(Err(ProposalError::AlreadyExists(
+            already_exists_id.to_owned(),
+        ))),
+        Some(libc::ENOENT | libc::EACCES | libc::EPERM | libc::EXDEV) => None,
+        _ => Some(Err(ProposalError::Io(err.to_string()))),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn write_and_sync_anon(file: &mut File, bytes: &[u8]) -> Result<(), ProposalError> {
+    file.write_all(bytes)
+        .and_then(|()| file.sync_all())
+        .map_err(|err| ProposalError::Io(err.to_string()))
 }
 
 #[cfg(target_os = "linux")]
@@ -350,8 +392,8 @@ fn try_link_anonymous_tmpfile(
     // SAFETY: fd is a freshly opened anonymous file descriptor.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let mut file = unsafe { File::from_raw_fd(fd) };
-    if let Err(err) = file.write_all(bytes).and_then(|()| file.sync_all()) {
-        return Some(Err(ProposalError::Io(err.to_string())));
+    if let Err(err) = write_and_sync_anon(&mut file, bytes) {
+        return Some(Err(err));
     }
     let proc_path = CString::new(format!("/proc/self/fd/{}", file.as_raw_fd())).ok()?;
     // SAFETY: proc_path refers to our open unlinked fd; linkat atomically links without a staging name.
@@ -372,14 +414,7 @@ fn try_link_anonymous_tmpfile(
                 .map_err(|e| ProposalError::Io(e.to_string())),
         );
     }
-    let err = std::io::Error::last_os_error();
-    match err.raw_os_error() {
-        Some(libc::EEXIST) => Some(Err(ProposalError::AlreadyExists(
-            already_exists_id.to_owned(),
-        ))),
-        Some(libc::ENOENT | libc::EACCES | libc::EPERM | libc::EXDEV) => None,
-        _ => Some(Err(ProposalError::Io(err.to_string()))),
-    }
+    classify_tmpfile_linkat_err(std::io::Error::last_os_error(), already_exists_id)
 }
 
 pub(super) fn write_atomic_no_replace_at(

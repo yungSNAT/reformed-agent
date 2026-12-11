@@ -109,10 +109,13 @@ fn covers_unix_proposal_fs_error_paths() {
         ));
 
         // Simulate crash immediately after linkat and before unlinkat (nlink == 2 with .prop-<hex>.tmp):
-        // reading the published marker/record MUST reconcile/unlink the orphaned temp alias and succeed.
+        // reading the published marker/record MUST reconcile/unlink the orphaned temp alias and succeed,
+        // while leaving an unrelated .prop-<hex>.tmp (different inode) untouched.
         let crash_marker = root.join("consumed-crash.used");
         let orphan_tmp = root.join(".prop-0123456789abcdef0123456789abcdef.tmp");
+        let other_tmp = root.join(".prop-ffffffffffffffffffffffffffffffff.tmp");
         fs::write(&crash_marker, "digest").unwrap();
+        fs::write(&other_tmp, "unrelated").unwrap();
         fs::hard_link(&crash_marker, &orphan_tmp).unwrap();
         assert_eq!(fs::metadata(&crash_marker).unwrap().nlink(), 2);
         let recovered = open_regular_nofollow_contained_at(&root_dir, &["consumed-crash.used"])
@@ -120,6 +123,8 @@ fn covers_unix_proposal_fs_error_paths() {
             .expect("marker exists");
         assert_eq!(recovered.metadata().unwrap().nlink(), 1);
         assert!(!orphan_tmp.exists());
+        assert!(other_tmp.exists());
+        fs::remove_file(&other_tmp).unwrap();
     }
 
     // Privilege-aware read-only directory tests (root/CAP_DAC_OVERRIDE bypasses 0o500).
@@ -139,8 +144,88 @@ fn covers_unix_proposal_fs_error_paths() {
             write_temp_in_dir(&ro_fd, b"x"),
             Err(ProposalError::Io(_))
         ));
+        // On Linux, O_TMPFILE returns None on read-only dir and falls back to linkat (which errors).
+        assert!(matches!(
+            write_atomic_no_replace_at(&ro_fd, None, "fallback.txt", "id-ro", b"x"),
+            Err(ProposalError::Io(_))
+        ));
+
+        // Non-searchable dir (0o000) triggers EACCES in open_subdir_at and open_regular_nofollow_contained_at.
+        let ns_dir = base.path().join("nosearch");
+        fs::create_dir(&ns_dir).unwrap();
+        fs::write(ns_dir.join("file.md"), "v1").unwrap();
+        fs::set_permissions(&ns_dir, fs::Permissions::from_mode(0o400)).unwrap();
+        let ns_fd = open_dir_nofollow(&ns_dir).unwrap();
+        assert!(matches!(
+            open_subdir_at(&ns_fd, "sub", false),
+            Err(ProposalError::Io(_))
+        ));
+        assert!(matches!(
+            open_regular_nofollow_contained_at(&ns_fd, &["file.md"]),
+            Err(ProposalError::Io(_))
+        ));
+        fs::set_permissions(&ns_dir, fs::Permissions::from_mode(0o700)).unwrap();
         fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o700)).unwrap();
     }
+
+    // Pipe/regular fd triggers real openat(".") ENOTDIR, fdopendir ENOTDIR, check_readdir_end error,
+    // write_and_sync_temp_fd failure, non-UTF-8 entry skipping, and linkat/renameat ENOENT failures.
+    let reg_fd = File::open(&reg).unwrap();
+    assert!(matches!(
+        list_dir_entries_at(&reg_fd),
+        Err(ProposalError::Io(_))
+    ));
+    // SAFETY: reg_fd is an open valid file descriptor; dup returns a new descriptor owned by read_dir_entries_from_fd.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let dup_reg = unsafe { libc::dup(reg_fd.as_raw_fd()) };
+    assert!(dup_reg >= 0);
+    assert!(matches!(
+        read_dir_entries_from_fd(dup_reg, &root_dir),
+        Err(ProposalError::Io(_))
+    ));
+    assert!(matches!(
+        check_readdir_end(std::io::Error::from_raw_os_error(libc::EIO)),
+        Err(ProposalError::Io(_))
+    ));
+    let ro_tmp = File::open(&reg).unwrap();
+    let c_ro_tmp = to_cstring("nonexistent-tmp").unwrap();
+    assert!(matches!(
+        write_and_sync_temp_fd(&root_dir, &c_ro_tmp, ro_tmp, b"fail"),
+        Err(ProposalError::Io(_))
+    ));
+    #[cfg(target_os = "linux")]
+    {
+        use std::ffi::OsStr;
+        let bad_name = OsStr::from_bytes(b"bad\xffutf8.txt");
+        let bad_path = root.join(bad_name);
+        fs::write(&bad_path, "x").unwrap();
+        let entries_with_bad = list_dir_entries_at(&root_dir).unwrap();
+        assert!(!entries_with_bad.iter().any(|(n, _)| n.contains("utf8")));
+        let _ = fs::remove_file(&bad_path);
+
+        let mut ro_anon = File::open(&reg).unwrap();
+        assert!(matches!(
+            write_and_sync_anon(&mut ro_anon, b"fail"),
+            Err(ProposalError::Io(_))
+        ));
+        assert!(
+            classify_tmpfile_linkat_err(std::io::Error::from_raw_os_error(libc::EXDEV), "id")
+                .is_none()
+        );
+        assert!(matches!(
+            classify_tmpfile_linkat_err(std::io::Error::from_raw_os_error(libc::EIO), "id"),
+            Some(Err(ProposalError::Io(_)))
+        ));
+    }
+    let c_missing_dir = to_cstring("no-such-dir/dest.txt").unwrap();
+    assert!(matches!(
+        write_atomic_no_replace_linkat(&root_dir, &c_missing_dir, "id-bad", b"x"),
+        Err(ProposalError::Io(_))
+    ));
+    assert!(matches!(
+        write_atomic_replace_contained_at(&root_dir, &canon, None, "no-such-dir/dest.txt", b"x"),
+        Err(ProposalError::Io(_))
+    ));
 
     // Cover linkat fallback (success + AlreadyExists), rel_dir writes, verify_temp_identity
     // mismatch, and list_subdir_names_at skipping non-directory entries.

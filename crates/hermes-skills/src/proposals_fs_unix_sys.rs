@@ -120,9 +120,8 @@ pub(super) fn verify_or_reconcile_regular_file(
             if is_dir || entry_name == leaf || !is_owned_temp_name(&entry_name) {
                 continue;
             }
-            let Ok(c_entry) = to_cstring(&entry_name) else {
-                continue;
-            };
+            let c_entry = CString::new(entry_name.as_bytes())
+                .expect("directory entry name cannot contain interior NUL");
             if let Some(st) = fstatat_nofollow(dir, c_entry.as_c_str()) {
                 if (st.st_mode & libc::S_IFMT) == libc::S_IFREG
                     && st.st_dev as u64 == meta.dev()

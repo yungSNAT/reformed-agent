@@ -70,6 +70,13 @@ fn flush_dir_handle(dir: &File) -> Result<(), ProposalError> {
     dir.sync_all().map_err(|e| ProposalError::Io(e.to_string()))
 }
 
+fn checked_final_path_len(written: u32, cap: usize) -> Result<usize, ProposalError> {
+    if written == 0 || written as usize >= cap {
+        return Err(last_io_err());
+    }
+    Ok(written as usize)
+}
+
 fn final_path_from_handle(handle: &File) -> Result<PathBuf, ProposalError> {
     // SAFETY: handle is an open file handle; passing null/0 queries required UTF-16 buffer length.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
@@ -81,10 +88,8 @@ fn final_path_from_handle(handle: &File) -> Result<PathBuf, ProposalError> {
             VOLUME_NAME_DOS,
         )
     };
-    if needed == 0 {
-        return Err(last_io_err());
-    }
-    let mut buf = vec![0u16; needed as usize + 1];
+    let needed = checked_final_path_len(needed, usize::MAX)?;
+    let mut buf = vec![0u16; needed + 1];
     // SAFETY: handle is valid; buf has room for `buf.len()` UTF-16 code units.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let written = unsafe {
@@ -95,11 +100,9 @@ fn final_path_from_handle(handle: &File) -> Result<PathBuf, ProposalError> {
             VOLUME_NAME_DOS,
         )
     };
-    if written == 0 || written as usize >= buf.len() {
-        return Err(last_io_err());
-    }
+    let written = checked_final_path_len(written, buf.len())?;
     Ok(PathBuf::from(std::ffi::OsString::from_wide(
-        &buf[..written as usize],
+        &buf[..written],
     )))
 }
 
@@ -264,7 +267,7 @@ fn nt_set_relative_target(
     }
 }
 
-fn open_or_create_subdir(root_dir: &File, sub: &str) -> Result<File, ProposalError> {
+pub(super) fn open_or_create_subdir(root_dir: &File, sub: &str) -> Result<File, ProposalError> {
     let dir = nt_create_relative(root_dir, sub, DIR_ACCESS, FILE_OPEN_IF, true)?
         .ok_or_else(|| ProposalError::Io("failed to open target subdir".into()))?;
     flush_dir_handle(root_dir)?;
@@ -277,6 +280,14 @@ fn open_opt_subdir(root_dir: &File, rel_dir: Option<&str>) -> Result<Option<File
         .transpose()
 }
 
+fn write_and_sync_temp_handle(tmp: &mut File, bytes: &[u8]) -> Result<(), ProposalError> {
+    if let Err(err) = tmp.write_all(bytes).and_then(|()| tmp.sync_all()) {
+        mark_handle_for_delete(tmp);
+        return Err(ProposalError::Io(err.to_string()));
+    }
+    Ok(())
+}
+
 fn create_and_sync_temp(target_dir: &File, bytes: &[u8]) -> Result<File, ProposalError> {
     let tmp_name = next_temp_name();
     let mut tmp = nt_create_relative(
@@ -287,10 +298,7 @@ fn create_and_sync_temp(target_dir: &File, bytes: &[u8]) -> Result<File, Proposa
         false,
     )?
     .ok_or_else(|| ProposalError::Io("failed to create temp file".into()))?;
-    if let Err(err) = tmp.write_all(bytes).and_then(|()| tmp.sync_all()) {
-        mark_handle_for_delete(&tmp);
-        return Err(ProposalError::Io(err.to_string()));
-    }
+    write_and_sync_temp_handle(&mut tmp, bytes)?;
     Ok(tmp)
 }
 
@@ -329,11 +337,85 @@ pub(super) fn acquire_skill_mutation_lock_at(
     )?
     .ok_or_else(|| ProposalError::Io("failed to open lock file".into()))?;
     let lock_path = skills_root_display.join(LOCKS_SUBDIR).join(lock_name);
-    file.try_lock().map_err(|err| match err {
-        std::fs::TryLockError::WouldBlock => ProposalError::LockBusy(lock_path),
-        std::fs::TryLockError::Error(io) => ProposalError::Io(io.to_string()),
-    })?;
+    file.try_lock()
+        .map_err(|err| super::map_try_lock_error(err, lock_path))?;
     Ok(SkillMutationLock::from_locked_file(file, locks_dir))
+}
+
+fn read_dir_info_batch(
+    scan_dir: &File,
+    first: bool,
+    words: &mut [u64],
+) -> Result<bool, ProposalError> {
+    let info_class = if first {
+        FileFullDirectoryRestartInfo
+    } else {
+        FileFullDirectoryInfo
+    };
+    let buf_bytes = words.len() * 8;
+    // SAFETY: scan_dir is an independent open directory handle; words is 8-byte aligned and buf_bytes long.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            scan_dir.as_raw_handle() as HANDLE,
+            info_class,
+            words.as_mut_ptr().cast::<c_void>(),
+            buf_bytes as u32,
+        )
+    };
+    if ok == 0 {
+        // SAFETY: GetLastError has no safety preconditions.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        let code = unsafe { GetLastError() };
+        if code == ERROR_NO_MORE_FILES {
+            return Ok(false);
+        }
+        return Err(ProposalError::Io(
+            std::io::Error::from_raw_os_error(code as i32).to_string(),
+        ));
+    }
+    Ok(true)
+}
+
+fn parse_dir_info_buffer(
+    buf: &[u8],
+    entries: &mut Vec<(String, bool)>,
+) -> Result<(), ProposalError> {
+    let mut offset = 0usize;
+    loop {
+        if offset + DIR_INFO_HEADER_BYTES > buf.len() {
+            break;
+        }
+        let next = u32::from_le_bytes(buf[offset..offset + 4].try_into().unwrap()) as usize;
+        let attrs = u32::from_le_bytes(buf[offset + 56..offset + 60].try_into().unwrap());
+        let name_len =
+            u32::from_le_bytes(buf[offset + 60..offset + 64].try_into().unwrap()) as usize;
+        let start = offset + DIR_INFO_HEADER_BYTES;
+        let end = start.saturating_add(name_len);
+        if end > buf.len() || !name_len.is_multiple_of(2) {
+            return Err(ProposalError::UnsafeFile(
+                "malformed directory entry".into(),
+            ));
+        }
+        let units: Vec<u16> = buf[start..end]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&c| u16::from_le_bytes(c))
+            .collect();
+        if let Ok(name) = String::from_utf16(&units) {
+            if name != "." && name != ".." {
+                let is_dir = (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0
+                    && (attrs & FILE_ATTRIBUTE_REPARSE_POINT) == 0;
+                entries.push((name, is_dir));
+            }
+        }
+        if next == 0 {
+            break;
+        }
+        offset = offset.saturating_add(next);
+    }
+    Ok(())
 }
 
 pub(super) fn list_dir_entries_at(dir: &File) -> Result<Vec<(String, bool)>, ProposalError> {
@@ -349,72 +431,13 @@ pub(super) fn list_dir_entries_at(dir: &File) -> Result<Vec<(String, bool)>, Pro
     let mut words = vec![0u64; 2048];
     let buf_bytes = words.len() * 8;
     let mut first = true;
-    loop {
-        let info_class = if first {
-            FileFullDirectoryRestartInfo
-        } else {
-            FileFullDirectoryInfo
-        };
+    while read_dir_info_batch(&scan_dir, first, &mut words)? {
         first = false;
-        // SAFETY: scan_dir is an independent open directory handle; words is 8-byte aligned and buf_bytes long.
-        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        let ok = unsafe {
-            GetFileInformationByHandleEx(
-                scan_dir.as_raw_handle() as HANDLE,
-                info_class,
-                words.as_mut_ptr().cast::<c_void>(),
-                buf_bytes as u32,
-            )
-        };
-        if ok == 0 {
-            // SAFETY: GetLastError has no safety preconditions.
-            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-            let code = unsafe { GetLastError() };
-            if code == ERROR_NO_MORE_FILES {
-                break;
-            }
-            return Err(ProposalError::Io(
-                std::io::Error::from_raw_os_error(code as i32).to_string(),
-            ));
-        }
         let ptr = words.as_ptr().cast::<u8>();
         // SAFETY: words has buf_bytes readable bytes populated by GetFileInformationByHandleEx.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let buf = unsafe { std::slice::from_raw_parts(ptr, buf_bytes) };
-        let mut offset = 0usize;
-        loop {
-            if offset + DIR_INFO_HEADER_BYTES > buf.len() {
-                break;
-            }
-            let next = u32::from_le_bytes(buf[offset..offset + 4].try_into().unwrap()) as usize;
-            let attrs = u32::from_le_bytes(buf[offset + 56..offset + 60].try_into().unwrap());
-            let name_len =
-                u32::from_le_bytes(buf[offset + 60..offset + 64].try_into().unwrap()) as usize;
-            let start = offset + DIR_INFO_HEADER_BYTES;
-            let end = start.saturating_add(name_len);
-            if end > buf.len() || !name_len.is_multiple_of(2) {
-                return Err(ProposalError::UnsafeFile(
-                    "malformed directory entry".into(),
-                ));
-            }
-            let units: Vec<u16> = buf[start..end]
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|&c| u16::from_le_bytes(c))
-                .collect();
-            if let Ok(name) = String::from_utf16(&units) {
-                if name != "." && name != ".." {
-                    let is_dir = (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0
-                        && (attrs & FILE_ATTRIBUTE_REPARSE_POINT) == 0;
-                    entries.push((name, is_dir));
-                }
-            }
-            if next == 0 {
-                break;
-            }
-            offset = offset.saturating_add(next);
-        }
+        parse_dir_info_buffer(buf, &mut entries)?;
     }
     Ok(entries)
 }
@@ -533,3 +556,7 @@ pub(super) fn same_sync_boundary(_anchor: &Path, candidate: &Path) -> Result<boo
 pub(super) fn sync_dir_exact(dir: &Path) -> Result<(), std::io::Error> {
     open_dir_sync_handle(dir)?.sync_all()
 }
+
+#[cfg(test)]
+#[path = "proposals_fs_win_tests.rs"]
+mod win_error_path_tests;

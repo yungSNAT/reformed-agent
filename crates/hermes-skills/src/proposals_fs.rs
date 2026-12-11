@@ -81,6 +81,18 @@ pub(super) fn open_subdir_at(
     platform::open_subdir_at(parent, sub, create)
 }
 
+/// Opens or creates a non-symlink child directory relative to `parent`.
+pub(super) fn open_or_create_subdir(parent: &File, sub: &str) -> Result<File, ProposalError> {
+    platform::open_or_create_subdir(parent, sub)
+}
+
+pub(super) fn map_try_lock_error(err: std::fs::TryLockError, lock_path: PathBuf) -> ProposalError {
+    match err {
+        std::fs::TryLockError::WouldBlock => ProposalError::LockBusy(lock_path),
+        std::fs::TryLockError::Error(io) => ProposalError::Io(io.to_string()),
+    }
+}
+
 /// Acquires the globally exclusive OS-kernel mutation lock for `skill_id` using a retained root handle.
 pub(super) fn acquire_skill_mutation_lock_at(
     skills_dir: &File,
@@ -211,6 +223,27 @@ fn sync_ancestor_chain(abs_dir: &Path) -> Result<(), std::io::Error> {
     )
 }
 
+fn sync_parent_if_same_boundary(
+    level: &Path,
+    parent: &Path,
+    same_boundary: impl Fn(&Path, &Path) -> Result<bool, std::io::Error>,
+    sync_fn: impl Fn(&Path) -> Result<(), std::io::Error>,
+) -> Result<(), std::io::Error> {
+    if same_boundary(level, parent)? {
+        sync_fn(parent)?;
+    }
+    Ok(())
+}
+
+fn sync_level_parent(level: &Path, parent: &Path) -> Result<(), std::io::Error> {
+    sync_parent_if_same_boundary(
+        level,
+        parent,
+        platform::same_sync_boundary,
+        platform::sync_dir_exact,
+    )
+}
+
 pub(super) fn ensure_dir_durable(dir: Option<&Path>) -> Result<(), std::io::Error> {
     let Some(dir) = dir else {
         return Ok(());
@@ -240,9 +273,7 @@ pub(super) fn ensure_dir_durable(dir: Option<&Path>) -> Result<(), std::io::Erro
             Err(err) => return Err(err),
         }
         let parent = parent_dir_for_sync(&level);
-        if platform::same_sync_boundary(&level, parent)? {
-            platform::sync_dir_exact(parent)?;
-        }
+        sync_level_parent(&level, parent)?;
     }
     let canon = std::fs::canonicalize(&abs)?;
     sync_ancestor_chain(&canon)
@@ -331,6 +362,18 @@ mod ancestor_sync_tests {
         sync_ancestor_chain_with(Path::new("leaf"), |_, _| Ok(true), |_| Ok(())).unwrap();
         sync_ancestor_chain_with(&abs, |_, _| Ok(false), |_| Ok(())).unwrap();
         sync_ancestor_chain_with(Path::new("a/b"), |_, _| Ok(true), |_| Ok(())).unwrap();
+        sync_parent_if_same_boundary(
+            Path::new("a/b"),
+            Path::new("a"),
+            |_, _| Ok(false),
+            |_| panic!("must not sync outside boundary"),
+        )
+        .unwrap();
+        let io_lock = map_try_lock_error(
+            std::fs::TryLockError::Error(std::io::Error::other("lock io")),
+            PathBuf::from("x.lock"),
+        );
+        assert!(matches!(io_lock, ProposalError::Io(_)));
         ensure_dir_durable(Some(Path::new(""))).unwrap();
     }
 }
