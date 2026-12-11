@@ -663,9 +663,10 @@ pub(crate) fn prepare_tui_charge_key(input: &str) -> Option<String> {
 }
 
 fn announce_charge_key(key: &str) -> Result<(), AgentError> {
-    use std::io::{self, Write};
+    announce_charge_key_to(&mut std::io::stderr().lock(), key)
+}
 
-    let mut output = io::stderr().lock();
+fn announce_charge_key_to(output: &mut impl std::io::Write, key: &str) -> Result<(), AgentError> {
     writeln!(output, "Billing charge idempotency key: {key}")
         .and_then(|()| output.flush())
         .map_err(|_| {

@@ -79,9 +79,11 @@ type SaveConfig = fn(&Path, &hermes_config::GatewayConfig) -> Result<(), String>
 
 /// Plans, or with `apply` performs, the import and reports each item.
 pub fn import_agent(request: &AgentImportRequest<'_>) -> AgentImportReport {
-    import_with(request, |path, config| {
-        hermes_config::save_config_yaml(path, config).map_err(|err| err.to_string())
-    })
+    import_with(request, default_save_config)
+}
+
+fn default_save_config(path: &Path, config: &hermes_config::GatewayConfig) -> Result<(), String> {
+    hermes_config::save_config_yaml(path, config).map_err(|err| err.to_string())
 }
 
 fn import_with(request: &AgentImportRequest<'_>, save_config: SaveConfig) -> AgentImportReport {
@@ -691,13 +693,7 @@ impl Importer<'_> {
         }
         // Checked with the reader the runtime uses, so a bad entry cannot
         // make it ignore every launch record.
-        let records_text = match serde_json::to_string_pretty(&records) {
-            Ok(text) => text,
-            Err(err) => {
-                self.record(Status::Error, "MCP servers", err.to_string());
-                return;
-            }
-        };
+        let records_text = serde_json::to_string_pretty(&records).unwrap_or_default();
         if let Err(err) = crate::mcp_config::parse_mcp_config_json(&records_text) {
             self.record(
                 Status::Error,
@@ -1030,6 +1026,12 @@ pub(crate) fn open_regular(path: &Path) -> std::io::Result<std::fs::File> {
     if !std::fs::metadata(path)?.is_file() {
         return Err(not_regular());
     }
+    #[cfg(all(test, unix))]
+    tests::BETWEEN_OPEN_REGULAR.with(|hook| {
+        if let Some(hook) = &*hook.borrow() {
+            hook(path);
+        }
+    });
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -1360,11 +1362,11 @@ fn read_records(path: &Path) -> Result<Value, String> {
         Err(err) => return Err(format!("could not read it: {err}")),
     };
     crate::mcp_config::parse_mcp_config_json(&text)?;
-    match serde_json::from_str::<Value>(&text) {
-        Ok(Value::Null) => Ok(Value::Object(Map::new())),
-        Ok(value) => Ok(value),
-        Err(err) => Err(err.to_string()),
-    }
+    let value: Value = serde_json::from_str(&text).map_err(|err| err.to_string())?;
+    Ok(match value {
+        Value::Null => Value::Object(Map::new()),
+        value => value,
+    })
 }
 
 fn record_names(records: &Value) -> HashSet<&str> {
@@ -1392,6 +1394,15 @@ fn add_record(records: &mut Value, name: &str, mut record: Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    type OpenRegularHook = Option<Box<dyn Fn(&Path)>>;
+
+    #[cfg(unix)]
+    thread_local! {
+        pub(super) static BETWEEN_OPEN_REGULAR: std::cell::RefCell<OpenRegularHook> =
+            std::cell::RefCell::new(None);
+    }
 
     #[test]
     fn markdown_becomes_prefixed_entries_without_code_or_tables() {
@@ -1860,19 +1871,18 @@ enabled = false
         });
         mode(&codex.join("memories"), 0o755);
         mode(&codex.join("skills/locked/notes.md"), 0o644);
-        if !unreadable {
-            return; // running as root: permissions do not stop reads
+        if unreadable {
+            let text = report.lines.join("\n");
+            assert!(report.failed, "{text}");
+            for expected in [
+                "error        memories: could not read it: ",
+                "error        skill locked: could not check it for credentials: ",
+            ] {
+                assert!(text.contains(expected), "missing {expected:?} in\n{text}");
+            }
+            assert!(!text.contains("no memories folder"), "{text}");
+            assert!(!home.join("skills/codex-imports/locked").exists());
         }
-        let text = report.lines.join("\n");
-        assert!(report.failed, "{text}");
-        for expected in [
-            "error        memories: could not read it: ",
-            "error        skill locked: could not check it for credentials: ",
-        ] {
-            assert!(text.contains(expected), "missing {expected:?} in\n{text}");
-        }
-        assert!(!text.contains("no memories folder"), "{text}");
-        assert!(!home.join("skills/codex-imports/locked").exists());
     }
 
     #[test]
@@ -2191,90 +2201,97 @@ enabled = false
 
         let report = import_agent(&claude_request(&source, &home, true));
         std::fs::set_permissions(&skills, std::fs::Permissions::from_mode(0o755)).unwrap();
-        if !unreadable {
-            return; // running as root: permissions do not stop reads
+        if unreadable {
+            let text = report.lines.join("\n");
+            assert!(report.failed, "{text}");
+            assert!(
+                text.contains("error        skills: could not read it: "),
+                "{text}"
+            );
+            assert!(!text.contains("no skills folder"), "{text}");
         }
-        let text = report.lines.join("\n");
-        assert!(report.failed, "{text}");
-        assert!(
-            text.contains("error        skills: could not read it: "),
-            "{text}"
-        );
-        assert!(!text.contains("no skills folder"), "{text}");
     }
 
     #[cfg(unix)]
     #[test]
     fn a_fifo_in_the_source_is_an_error_not_a_hang() {
-        use super::fifo_fixture::{make_fifo, run_unblocking};
-        let root = tempfile::tempdir().expect("temp root");
-        let codex = root.path().join(".codex");
-        let home = root.path().join("home");
-        std::fs::create_dir_all(codex.join("skills/piped")).unwrap();
-        std::fs::create_dir_all(&home).unwrap();
-        std::fs::write(codex.join("skills/piped/SKILL.md"), "piped\n").unwrap();
-        let fifos = vec![
-            codex.join("config.toml"),
-            codex.join("AGENTS.md"),
-            codex.join("skills/piped/pipe"),
-        ];
-        for fifo in &fifos {
-            make_fifo(fifo);
-        }
+        use super::fifo_fixture::{make_fifo, run_in_bounded_subprocess};
+        run_in_bounded_subprocess(
+            module_path!(),
+            "a_fifo_in_the_source_is_an_error_not_a_hang",
+            || {
+                let root = tempfile::tempdir().expect("temp root");
+                let codex = root.path().join(".codex");
+                let home = root.path().join("home");
+                std::fs::create_dir_all(codex.join("skills/piped")).unwrap();
+                std::fs::create_dir_all(&home).unwrap();
+                std::fs::write(codex.join("skills/piped/SKILL.md"), "piped\n").unwrap();
+                let fifos = [
+                    codex.join("config.toml"),
+                    codex.join("AGENTS.md"),
+                    codex.join("skills/piped/pipe"),
+                ];
+                for fifo in &fifos {
+                    make_fifo(fifo);
+                }
 
-        let (source, target) = (codex.clone(), home.clone());
-        let report = run_unblocking(fifos, move || {
-            import_agent(&AgentImportRequest {
-                agent: SourceAgent::Codex,
-                source: &source,
-                home: &target,
-                apply: true,
-            })
-        })
-        .unwrap();
-        let text = report.lines.join("\n");
-        assert!(report.failed, "{text}");
-        for expected in [
-            "error        config.toml: ",
-            "error        AGENTS.md: ",
-            "error        skill piped: ",
-        ] {
-            assert!(text.contains(expected), "missing {expected:?} in\n{text}");
-        }
-        assert!(!home.join("skills/codex-imports/piped").exists());
+                let report = import_agent(&AgentImportRequest {
+                    agent: SourceAgent::Codex,
+                    source: &codex,
+                    home: &home,
+                    apply: true,
+                });
+                let text = report.lines.join("\n");
+                assert!(report.failed, "{text}");
+                for expected in [
+                    "error        config.toml: ",
+                    "error        AGENTS.md: ",
+                    "error        skill piped: ",
+                ] {
+                    assert!(text.contains(expected), "missing {expected:?} in\n{text}");
+                }
+                assert!(!home.join("skills/codex-imports/piped").exists());
+            },
+        );
     }
 
     #[cfg(unix)]
     #[test]
     fn a_fifo_named_as_a_memory_or_a_skill_marker_is_an_error_not_skipped() {
-        use super::fifo_fixture::make_fifo;
-        let root = tempfile::tempdir().expect("temp root");
-        let codex = root.path().join(".codex");
-        let home = root.path().join("home");
-        std::fs::create_dir_all(codex.join("memories")).unwrap();
-        std::fs::create_dir_all(codex.join("skills/odd")).unwrap();
-        std::fs::create_dir_all(codex.join("skills/nested/SKILL.md")).unwrap();
-        std::fs::create_dir_all(&home).unwrap();
-        make_fifo(&codex.join("memories/notes.md"));
-        make_fifo(&codex.join("skills/odd/SKILL.md"));
-        make_fifo(&codex.join("skills/stray"));
+        use super::fifo_fixture::{make_fifo, run_in_bounded_subprocess};
+        run_in_bounded_subprocess(
+            module_path!(),
+            "a_fifo_named_as_a_memory_or_a_skill_marker_is_an_error_not_skipped",
+            || {
+                let root = tempfile::tempdir().expect("temp root");
+                let codex = root.path().join(".codex");
+                let home = root.path().join("home");
+                std::fs::create_dir_all(codex.join("memories")).unwrap();
+                std::fs::create_dir_all(codex.join("skills/odd")).unwrap();
+                std::fs::create_dir_all(codex.join("skills/nested/SKILL.md")).unwrap();
+                std::fs::create_dir_all(&home).unwrap();
+                make_fifo(&codex.join("memories/notes.md"));
+                make_fifo(&codex.join("skills/odd/SKILL.md"));
+                make_fifo(&codex.join("skills/stray"));
 
-        let report = import_agent(&AgentImportRequest {
-            agent: SourceAgent::Codex,
-            source: &codex,
-            home: &home,
-            apply: true,
-        });
-        let text = report.lines.join("\n");
-        assert!(report.failed, "{text}");
-        for expected in [
-            "error        memories/notes.md: ",
-            "error        skill odd: ",
-            "error        skill nested: ",
-            "error        skill stray: ",
-        ] {
-            assert!(text.contains(expected), "missing {expected:?} in\n{text}");
-        }
+                let report = import_agent(&AgentImportRequest {
+                    agent: SourceAgent::Codex,
+                    source: &codex,
+                    home: &home,
+                    apply: true,
+                });
+                let text = report.lines.join("\n");
+                assert!(report.failed, "{text}");
+                for expected in [
+                    "error        memories/notes.md: ",
+                    "error        skill odd: ",
+                    "error        skill nested: ",
+                    "error        skill stray: ",
+                ] {
+                    assert!(text.contains(expected), "missing {expected:?} in\n{text}");
+                }
+            },
+        );
     }
 
     #[cfg(unix)]
@@ -2414,18 +2431,17 @@ enabled = false
         });
         mode(&codex.join("memories"), 0o755);
         mode(&codex.join("skills/shut"), 0o755);
-        if !unreadable {
-            return; // running as root: permissions do not stop reads
+        if unreadable {
+            let text = report.lines.join("\n");
+            assert!(report.failed, "{text}");
+            for expected in [
+                "error        memories: could not read it: ",
+                "error        skills: could not read it: ",
+            ] {
+                assert!(text.contains(expected), "missing {expected:?} in\n{text}");
+            }
+            assert!(!text.contains("no folder with a SKILL.md"), "{text}");
         }
-        let text = report.lines.join("\n");
-        assert!(report.failed, "{text}");
-        for expected in [
-            "error        memories: could not read it: ",
-            "error        skills: could not read it: ",
-        ] {
-            assert!(text.contains(expected), "missing {expected:?} in\n{text}");
-        }
-        assert!(!text.contains("no folder with a SKILL.md"), "{text}");
     }
 
     #[test]
@@ -2505,14 +2521,17 @@ env_http_headers = { ghp_fixtureKey09 = "REGION", X-Team = "ghp_fixtureKey11" }
     }
 }
 
-/// Runs a command whose source holds FIFOs, for tests: when it has not
-/// finished within 10 s, it is blocked on one, so each FIFO is opened for
-/// writing and closed until it ends, and that is reported as an error.
+/// Runs FIFO regression cases inside bounded, independently terminable
+/// subprocesses so a blocking-open regression is killed and reaped instead of
+/// hanging the test suite.
 #[cfg(all(test, unix))]
 pub(crate) mod fifo_fixture {
     use std::os::unix::ffi::OsStrExt;
-    use std::path::{Path, PathBuf};
-    use std::time::Duration;
+    use std::path::Path;
+    use std::process::{Child, Command, Output, Stdio};
+    use std::time::{Duration, Instant};
+
+    const SUBPROCESS_ENV: &str = "HERMES_TEST_FIFO_SUBPROCESS";
 
     pub(crate) fn make_fifo(path: &Path) {
         let name = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
@@ -2520,35 +2539,145 @@ pub(crate) mod fifo_fixture {
         assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0, "mkfifo");
     }
 
-    pub(crate) fn run_unblocking<T: Send + 'static>(
-        fifos: Vec<PathBuf>,
-        run: impl FnOnce() -> T + Send + 'static,
-    ) -> Result<T, String> {
-        use std::os::unix::fs::OpenOptionsExt;
-        let (done, finished) = std::sync::mpsc::channel();
-        let worker = std::thread::spawn(move || {
-            let value = run();
-            let _ = done.send(());
-            value
-        });
-        let mut blocked = false;
-        while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
-            finished.recv_timeout(Duration::from_secs(10))
-        {
-            blocked = true;
-            for fifo in &fifos {
-                let _ = std::fs::OpenOptions::new()
-                    .write(true)
-                    .custom_flags(libc::O_NONBLOCK)
-                    .open(fifo);
+    fn wait_bounded(mut child: Child, timeout: Duration) -> (bool, Output) {
+        let deadline = Instant::now() + timeout;
+        let timed_out = loop {
+            if child.try_wait().expect("poll fifo subprocess").is_some() {
+                break false;
             }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                break true;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let output = child.wait_with_output().expect("reap fifo subprocess");
+        (timed_out, output)
+    }
+
+    pub(crate) fn run_in_bounded_subprocess(module: &str, test_name: &str, body: impl FnOnce()) {
+        let (_, mod_tail) = module.split_once("::").expect("test module path");
+        let full_name = format!("{mod_tail}::{test_name}");
+        if std::env::var_os(SUBPROCESS_ENV).as_deref()
+            == Some(std::ffi::OsStr::new(full_name.as_str()))
+        {
+            body();
+            return;
         }
-        let value = worker.join().unwrap();
-        if blocked {
-            Err("it blocked reading a FIFO".to_string())
-        } else {
-            Ok(value)
-        }
+        let exe = std::env::args_os().next().expect("test executable");
+        let child = Command::new(exe)
+            .args(["--exact", full_name.as_str(), "--nocapture"])
+            .env(SUBPROCESS_ENV, &full_name)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn fifo regression subprocess");
+        let (timed_out, out) = wait_bounded(child, Duration::from_secs(10));
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !timed_out && out.status.success() && stdout.contains("1 passed; 0 failed"),
+            "{full_name}: timed out = {timed_out}, status = {}\nstdout:\n{stdout}\nstderr:\n{stderr}",
+            out.status
+        );
+    }
+
+    #[test]
+    fn wait_bounded_kills_and_reaps_timed_out_child() {
+        let child = Command::new("sleep")
+            .arg("30")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn sleep");
+        let (timed_out, out) = wait_bounded(child, Duration::from_millis(20));
+        assert!(timed_out, "expected child to time out");
+        assert!(!out.status.success(), "killed child should not succeed");
+    }
+}
+
+#[cfg(all(test, unix))]
+mod extra_toctou_and_toml_tests {
+    use super::*;
+
+    #[test]
+    fn toml_nan_falls_back_to_empty_map() {
+        let root = tempfile::tempdir().unwrap();
+        let codex = root.path().join(".codex");
+        let home = root.path().join("home");
+        std::fs::create_dir_all(&codex).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(codex.join("config.toml"), "x = nan\n").unwrap();
+        let report = import_agent(&AgentImportRequest {
+            agent: SourceAgent::Codex,
+            source: &codex,
+            home: &home,
+            apply: false,
+        });
+        assert!(!report.failed, "{:#?}", report.lines);
+    }
+
+    #[test]
+    fn open_regular_rejects_fifo_swapped_after_initial_stat() {
+        fifo_fixture::run_in_bounded_subprocess(
+            module_path!(),
+            "open_regular_rejects_fifo_swapped_after_initial_stat",
+            || {
+                let root = tempfile::tempdir().unwrap();
+                let target = root.path().join("swap.txt");
+                std::fs::write(&target, "hi").unwrap();
+                let swap_path = target.clone();
+                tests::BETWEEN_OPEN_REGULAR.with(|hook| {
+                    *hook.borrow_mut() = Some(Box::new(move |_: &Path| {
+                        let _ = std::fs::remove_file(&swap_path);
+                        fifo_fixture::make_fifo(&swap_path);
+                    }))
+                });
+                let res = open_regular(&target);
+                tests::BETWEEN_OPEN_REGULAR.with(|hook| *hook.borrow_mut() = None);
+                assert!(res.is_err());
+            },
+        );
+    }
+
+    #[test]
+    fn memory_and_skill_removed_before_stat_report_went_away() {
+        use crate::source_tree::tests::BETWEEN;
+        let root = tempfile::tempdir().unwrap();
+        let codex = root.path().join(".codex");
+        let home = root.path().join("home");
+        std::fs::create_dir_all(codex.join("memories")).unwrap();
+        std::fs::create_dir_all(codex.join("skills/a")).unwrap();
+        std::fs::create_dir_all(codex.join("skills/b")).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(codex.join("memories/a.md"), "- a\n").unwrap();
+        let mem_b = codex.join("memories/b.md");
+        std::fs::write(&mem_b, "- b\n").unwrap();
+        std::fs::write(codex.join("skills/a/SKILL.md"), "a").unwrap();
+        let skill_b = codex.join("skills/b");
+        std::fs::write(skill_b.join("SKILL.md"), "b").unwrap();
+
+        BETWEEN.with(|between| {
+            *between.borrow_mut() = Some(Box::new(move |name: &std::ffi::OsStr| {
+                if name == "a.md" {
+                    let _ = std::fs::remove_file(&mem_b);
+                } else if name == "a" {
+                    let _ = std::fs::remove_dir_all(&skill_b);
+                }
+            }))
+        });
+        let report = import_agent(&AgentImportRequest {
+            agent: SourceAgent::Codex,
+            source: &codex,
+            home: &home,
+            apply: false,
+        });
+        BETWEEN.with(|between| *between.borrow_mut() = None);
+        let text = report.lines.join("\n");
+        assert!(text.contains("memories/b.md"), "{text}");
+        assert!(text.contains("skill b"), "{text}");
+        assert!(text.contains("it went away while it was read"), "{text}");
     }
 }
 

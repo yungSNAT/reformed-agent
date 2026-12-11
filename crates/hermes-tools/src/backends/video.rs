@@ -153,24 +153,21 @@ pub(crate) fn video_to_base64_data_url(
     Ok(format!("data:{mime};base64,{encoded}"))
 }
 
-#[async_trait]
-impl VideoBackend for VisionFrameSamplingVideoBackend {
-    async fn analyze_video(
+impl VisionFrameSamplingVideoBackend {
+    async fn analyze_video_in(
         &self,
         video_url: &str,
         question: &str,
         max_frames: usize,
+        temp_root: &Path,
     ) -> Result<String, ToolError> {
-        let work_dir = std::env::temp_dir().join(format!(
+        let work_dir = temp_root.join(format!(
             "hermes-video-analyze-{}",
             uuid::Uuid::new_v4().simple()
         ));
-        tokio::fs::create_dir_all(&work_dir).await.map_err(|e| {
-            ToolError::ExecutionFailed(format!("failed to create temp work dir: {e}"))
-        })?;
         let frames_dir = work_dir.join("frames");
         tokio::fs::create_dir_all(&frames_dir).await.map_err(|e| {
-            ToolError::ExecutionFailed(format!("failed to create temp frame dir: {e}"))
+            ToolError::ExecutionFailed(format!("failed to create temp work dir: {e}"))
         })?;
 
         let result = async {
@@ -214,6 +211,19 @@ impl VideoBackend for VisionFrameSamplingVideoBackend {
     }
 }
 
+#[async_trait]
+impl VideoBackend for VisionFrameSamplingVideoBackend {
+    async fn analyze_video(
+        &self,
+        video_url: &str,
+        question: &str,
+        max_frames: usize,
+    ) -> Result<String, ToolError> {
+        self.analyze_video_in(video_url, question, max_frames, &std::env::temp_dir())
+            .await
+    }
+}
+
 #[cfg(all(test, unix))]
 #[path = "video_sampling_tests.rs"]
 mod sampling_tests;
@@ -234,7 +244,9 @@ mod tests {
                 _image_url: &str,
                 _question: &str,
             ) -> Result<String, ToolError> {
-                panic!("source validation must finish before vision analysis");
+                Err(ToolError::ExecutionFailed(
+                    "source validation must finish before vision analysis".into(),
+                ))
             }
         }
 
@@ -401,5 +413,28 @@ mod tests {
         assert!(video_to_base64_data_url(&webm, Some("video/webm"))
             .unwrap()
             .starts_with("data:video/webm;base64,"));
+
+        let missing = tmp.path().join("missing.mp4");
+        assert!(video_to_base64_data_url(&missing, None)
+            .unwrap_err()
+            .to_string()
+            .contains("failed to read video"));
+    }
+
+    #[tokio::test]
+    async fn analyze_video_reports_temp_dir_creation_error_and_unused_vision_errors() {
+        let backend = source_validation_backend();
+        assert!(backend.vision_backend.analyze("", "").await.is_err());
+
+        let tmp = tempfile::tempdir().unwrap();
+        let blocking = tmp.path().join("file");
+        std::fs::write(&blocking, b"not a dir").unwrap();
+        let res = backend
+            .analyze_video_in("clip.mp4", "what?", 2, &blocking.join("sub"))
+            .await;
+        assert!(res
+            .unwrap_err()
+            .to_string()
+            .contains("failed to create temp work dir"));
     }
 }

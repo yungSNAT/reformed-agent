@@ -55,7 +55,7 @@ pub fn list_profiles(config_dir: &Path) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::list_profiles;
+    use super::{list_profiles, profile_home};
 
     #[test]
     fn list_profiles_returns_saved_names_after_profiles_are_created() {
@@ -69,5 +69,18 @@ mod tests {
         let mut names = list_profiles(home.path());
         names.sort_unstable();
         assert_eq!(names, ["review", "work"]);
+    }
+
+    #[test]
+    fn profile_home_resolves_root_when_current_home_is_nested_under_profiles() {
+        let _guard = crate::test_env_lock::lock();
+        let prev = std::env::var_os("HERMES_HOME");
+        let root = tempfile::tempdir().unwrap();
+        let nested = root.path().join("profiles").join("work");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::env::set_var("HERMES_HOME", &nested);
+        let resolved = profile_home("default");
+        crate::test_env_lock::restore_var("HERMES_HOME", prev);
+        assert_eq!(resolved.unwrap(), root.path());
     }
 }
