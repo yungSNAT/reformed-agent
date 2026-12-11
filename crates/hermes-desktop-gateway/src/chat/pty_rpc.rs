@@ -78,7 +78,7 @@ fn opt_u16(params: &Map<String, Value>, key: &str, default: u16) -> Result<u16, 
     }
 }
 
-fn map_pty_error(err: PtyError) -> RpcError {
+pub(super) fn map_pty_error(err: PtyError) -> RpcError {
     match err {
         PtyError::Unsupported(msg) => (PTY_UNSUPPORTED, msg),
         PtyError::NotFound(msg) => (NOT_FOUND, msg),

@@ -5,8 +5,8 @@ use serde_json::{json, Map, Value};
 use tokio::sync::mpsc;
 
 use super::pty_buffer::{
-    PtyError, PtyOwner, PtyRingBuffer, GATEWAY_PTY_MAX_TOTAL_BYTES, PTY_MAX_WRITE_BYTES,
-    PTY_RING_MAX_BYTES,
+    DisconnectedConns, PtyError, PtyOwner, PtyRingBuffer, GATEWAY_PTY_MAX_TOTAL_BYTES,
+    PTY_MAX_WRITE_BYTES, PTY_RING_MAX_BYTES,
 };
 use super::pty_manager::PtyManager;
 use super::{Chat, Conn, Origin, Request};
@@ -369,4 +369,68 @@ async fn pty_rpc_rejects_webapp_and_invalid_params() {
         .unwrap_err();
         assert_eq!(err.0, 4004, "{method} should return NOT_FOUND");
     }
+
+    // Invalid attachment_generation (non-u64) triggers req_u64 error path.
+    let write_handler = super::pty_rpc::METHODS
+        .iter()
+        .find(|(name, _)| *name == "terminal.write")
+        .unwrap()
+        .1;
+    let bad_gen =
+        json!({"session_id": "s1", "pty_id": "p1", "attachment_generation": "bad", "data": "x"})
+            .as_object()
+            .unwrap()
+            .clone();
+    let err = write_handler(Request {
+        chat: Arc::clone(&chat),
+        conn: local.clone(),
+        params: bad_gen,
+    })
+    .await
+    .unwrap_err();
+    assert_eq!(err.0, super::INVALID_PARAMS);
+
+    // Exercise every map_pty_error variant.
+    assert_eq!(
+        super::pty_rpc::map_pty_error(PtyError::Unsupported("u".into())).0,
+        5010
+    );
+    assert_eq!(
+        super::pty_rpc::map_pty_error(PtyError::NotFound("n".into())).0,
+        4004
+    );
+    assert_eq!(
+        super::pty_rpc::map_pty_error(PtyError::OwnerMismatch).0,
+        -32003
+    );
+    assert_eq!(
+        super::pty_rpc::map_pty_error(PtyError::StaleAttachment {
+            expected: 2,
+            actual: 1
+        })
+        .0,
+        4090
+    );
+    assert_eq!(
+        super::pty_rpc::map_pty_error(PtyError::BudgetExceeded("b".into())).0,
+        4029
+    );
+    assert_eq!(
+        super::pty_rpc::map_pty_error(PtyError::InvalidParams("i".into())).0,
+        super::INVALID_PARAMS
+    );
+    assert_eq!(
+        super::pty_rpc::map_pty_error(PtyError::Io("io".into())).0,
+        5001
+    );
+}
+
+#[test]
+fn disconnected_conns_evicts_oldest_entries_above_capacity() {
+    let mut tracked = DisconnectedConns::default();
+    for id in 0..4100u64 {
+        tracked.record(id);
+    }
+    assert!(!tracked.contains(0));
+    assert!(tracked.contains(4099));
 }

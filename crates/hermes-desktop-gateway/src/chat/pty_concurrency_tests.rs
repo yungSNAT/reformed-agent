@@ -180,3 +180,62 @@ fn blocking_write_does_not_block_unrelated_close_and_aborts_on_detach_alone() {
     handle.join().expect("writer thread did not panic");
     assert!(matches!(write_res, Err(PtyError::StaleAttachment { .. })));
 }
+
+#[test]
+fn manager_edge_paths_pending_budget_closed_empty_write_and_disconnect_during_spawn() {
+    let mgr = PtyManager::new(64, 64);
+    let tmp = tempfile::tempdir().unwrap();
+    let o1 = owner("s-edge-1");
+    let o2 = owner("s-edge-2");
+    let b1 = Arc::new(MockBackend {
+        fail_resize: AtomicBool::new(false),
+        never_writable: false,
+        started_tx: None,
+        terminated: AtomicBool::new(false),
+    });
+
+    // Empty write on valid active attachment returns Ok(()).
+    mgr.insert_for_test("pty_1".into(), o1.clone(), 10, 80, 24, b1);
+    mgr.write("pty_1", &o1, 10, 1, b"").unwrap();
+
+    // Pending open blocks duplicate concurrent open for same owner.
+    mgr.mark_pending_for_test(o2.clone());
+    assert!(matches!(
+        mgr.open_or_attach(o2.clone(), tmp.path(), 80, 24, 11),
+        Err(PtyError::InvalidParams(_))
+    ));
+
+    // Budget exceeded rejects additional PTY beyond max_total_bytes.
+    let o3 = owner("s-edge-3");
+    assert!(matches!(
+        mgr.open_or_attach(o3.clone(), tmp.path(), 80, 24, 11),
+        Err(PtyError::BudgetExceeded(_))
+    ));
+
+    // Marked closed session rejects reattach with NotFound.
+    mgr.mark_closed_for_test("pty_1");
+    assert!(matches!(
+        mgr.open_or_attach(o1.clone(), tmp.path(), 80, 24, 11),
+        Err(PtyError::NotFound(_))
+    ));
+
+    // Disconnect racing with spawn terminates the new backend and returns StaleAttachment.
+    let mgr2 = PtyManager::new(1024, 64);
+    let o4 = owner("s-race");
+    let spawned_backend = Arc::new(MockBackend {
+        fail_resize: AtomicBool::new(false),
+        never_writable: false,
+        started_tx: None,
+        terminated: AtomicBool::new(false),
+    });
+    let spawned_clone = Arc::clone(&spawned_backend);
+    let err = mgr2
+        .open_or_attach_with_spawner(o4, 80, 24, 77, |_| {
+            mgr2.detach_conn(77);
+            Ok(spawned_clone)
+        })
+        .unwrap_err();
+    assert!(matches!(err, PtyError::StaleAttachment { .. }));
+    assert!(spawned_backend.terminated.load(Ordering::Acquire));
+    assert_eq!(mgr2.entry_count(), 0);
+}

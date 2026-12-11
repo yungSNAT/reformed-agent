@@ -1,92 +1,251 @@
-//! Unix native PTY backend with coordinated child reaping, `EINTR`-safe shutdown wake,
-//! non-blocking write primitives and deterministic reader-thread teardown (PR M4).
+//! Unix native PTY backend using stdlib `Command` + `OwnedFd` + `std::io::pipe`
+//! with coordinated child reaping, non-blocking writes and deterministic reader teardown (PR M4).
 
-use std::ffi::CString;
-use std::os::unix::io::RawFd;
+use std::ffi::{CStr, CString};
+use std::io::{self, ErrorKind, PipeReader, PipeWriter, Write};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::process::CommandExt;
 use std::path::Path;
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
 use super::pty_buffer::{PtyError, PtyRingBuffer};
 use super::pty_manager::PtyBackendHandle;
-use super::pty_unix_open::{
-    close_fds, make_pipe_cloexec, normalize_fd_above_2, open_pty_cloexec, set_nonblock,
-    write_child_errno_and_exit,
-};
 
-struct ChildState {
-    pid: libc::pid_t,
-    reaped: bool,
+#[cfg(not(target_os = "linux"))]
+static PTSNAME_LOCK: Mutex<()> = Mutex::new(());
+
+pub(super) fn io_err(err: io::Error) -> PtyError {
+    PtyError::Io(err.to_string())
 }
 
-fn reap_child_blocking(pid: libc::pid_t) {
-    let mut status: libc::c_int = 0;
-    loop {
-        // SAFETY: waiting on un-reaped child pid owned by this PTY handle.
+pub(super) fn check_syscall(rc: libc::c_int) -> Result<libc::c_int, PtyError> {
+    if rc < 0 {
+        Err(io_err(io::Error::last_os_error()))
+    } else {
+        Ok(rc)
+    }
+}
+
+pub(super) fn set_nonblock(fd: RawFd) -> Result<(), PtyError> {
+    // SAFETY: reading and updating O_NONBLOCK flag on an open descriptor.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let flags = check_syscall(unsafe { libc::fcntl(fd, libc::F_GETFL) })?;
+    // SAFETY: applying O_NONBLOCK flag bit on an open descriptor.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    check_syscall(unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) })?;
+    Ok(())
+}
+
+pub(super) fn set_winsize(fd: RawFd, cols: u16, rows: u16) -> Result<(), PtyError> {
+    let ws = libc::winsize {
+        ws_row: rows,
+        ws_col: cols,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    // SAFETY: valid PTY master fd and winsize struct pointer.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    check_syscall(unsafe { libc::ioctl(fd, libc::TIOCSWINSZ as _, &ws) })?;
+    Ok(())
+}
+
+pub(super) fn slave_pty_path(master_fd: RawFd) -> Result<CString, PtyError> {
+    #[cfg(target_os = "linux")]
+    {
+        let mut buf = [0 as libc::c_char; 256];
+        // SAFETY: valid master_fd and stack buffer for thread-safe ptsname_r.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        let rc = unsafe { libc::waitpid(pid, &mut status, 0) };
-        if rc >= 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
-            break;
+        let rc = unsafe { libc::ptsname_r(master_fd, buf.as_mut_ptr(), buf.len()) };
+        if rc != 0 {
+            return Err(io_err(io::Error::from_raw_os_error(rc)));
         }
+        // SAFETY: ptsname_r NUL-terminates buf on success.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        Ok(unsafe { CStr::from_ptr(buf.as_ptr()) }.to_owned())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _guard = PTSNAME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // SAFETY: ptsname serialized under PTSNAME_LOCK and immediately copied.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        let ptr = unsafe { libc::ptsname(master_fd) };
+        if ptr.is_null() {
+            return Err(io_err(io::Error::last_os_error()));
+        }
+        // SAFETY: non-null NUL-terminated string from ptsname under lock.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        Ok(unsafe { CStr::from_ptr(ptr) }.to_owned())
     }
 }
 
-fn kill_and_reap_state(state: &Mutex<ChildState>) {
-    let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
-    if guard.reaped {
-        return;
+/// Opens a Unix PTY master/slave pair with atomic `O_CLOEXEC` on both descriptors and
+/// `O_NONBLOCK` on the master descriptor, then sets initial window dimensions.
+pub(super) fn open_pty_cloexec(cols: u16, rows: u16) -> Result<(OwnedFd, OwnedFd), PtyError> {
+    // SAFETY: posix_openpt with O_CLOEXEC and O_NONBLOCK opens a new master PTY atomically.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let raw_master = check_syscall(unsafe {
+        libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC | libc::O_NONBLOCK)
+    })?;
+    // SAFETY: raw_master is a newly opened, owned descriptor.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let master = unsafe { OwnedFd::from_raw_fd(raw_master) };
+    // SAFETY: grantpt/unlockpt on owned master PTY descriptor.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    check_syscall(unsafe { libc::grantpt(master.as_raw_fd()) })?;
+    // SAFETY: unlockpt on owned master PTY descriptor.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    check_syscall(unsafe { libc::unlockpt(master.as_raw_fd()) })?;
+    let slave_path = slave_pty_path(master.as_raw_fd())?;
+    // SAFETY: opening slave PTY device with O_NOCTTY | O_CLOEXEC.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let raw_slave = check_syscall(unsafe {
+        libc::open(
+            slave_path.as_ptr(),
+            libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC,
+        )
+    })?;
+    // SAFETY: raw_slave is a newly opened, owned descriptor.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let slave = unsafe { OwnedFd::from_raw_fd(raw_slave) };
+    set_winsize(master.as_raw_fd(), cols, rows)?;
+    Ok((master, slave))
+}
+
+pub(super) fn run_child_pty_setup(
+    setsid_fn: impl FnOnce() -> libc::pid_t,
+    ctty_fn: impl FnOnce(libc::c_int) -> libc::c_int,
+) -> io::Result<()> {
+    if setsid_fn() < 0 || ctty_fn(libc::STDIN_FILENO) < 0 {
+        return Err(io::Error::last_os_error());
     }
-    let pid = guard.pid;
-    // SAFETY: terminating un-reaped child process group (with direct pid fallback).
+    Ok(())
+}
+
+pub(super) fn configure_child_pty() -> io::Result<()> {
+    run_child_pty_setup(
+        // SAFETY: setsid is async-signal-safe before exec in child process.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        || unsafe { libc::setsid() },
+        // SAFETY: TIOCSCTTY on fd 0 is async-signal-safe before exec in child process.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        |fd| unsafe { libc::ioctl(fd, libc::TIOCSCTTY as _, 0) },
+    )
+}
+
+pub(super) fn kill_and_reap(child_slot: &Mutex<Option<Child>>) {
+    let mut guard = child_slot.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut child) = guard.take() else {
+        return;
+    };
+    let pid = child.id() as libc::pid_t;
+    // SAFETY: terminating un-reaped child process group while still owned under lock.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     unsafe {
         libc::killpg(pid, libc::SIGHUP);
         libc::killpg(pid, libc::SIGKILL);
-        libc::kill(pid, libc::SIGKILL);
     }
-    reap_child_blocking(pid);
-    guard.reaped = true;
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
-fn read_child_startup_error(read_fd: RawFd) -> Result<Option<i32>, PtyError> {
-    let mut buf = [0u8; 4];
-    let mut off = 0;
-    loop {
-        // SAFETY: reading child startup status from owned pipe read end.
-        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        let n = unsafe { libc::read(read_fd, buf[off..].as_mut_ptr().cast(), buf.len() - off) };
-        if n == 0 {
-            return Ok(if off == 0 {
-                None
-            } else {
-                Some(if off == 4 {
-                    i32::from_ne_bytes(buf)
-                } else {
-                    libc::EIO
-                })
-            });
-        }
-        if n > 0 {
-            off += n as usize;
-            if off == buf.len() {
-                return Ok(Some(i32::from_ne_bytes(buf)));
-            }
-            continue;
-        }
-        let err = std::io::Error::last_os_error();
-        if err.raw_os_error() != Some(libc::EINTR) {
-            return Err(PtyError::Io(format!(
-                "startup error pipe read failed: {err}"
-            )));
-        }
+pub(super) fn spawn_with_child_cleanup<T>(
+    child: &Mutex<Option<Child>>,
+    spawn_fn: impl FnOnce() -> io::Result<T>,
+) -> Result<T, PtyError> {
+    spawn_fn().map_err(|err| {
+        kill_and_reap(child);
+        PtyError::Io(format!("failed to spawn PTY reader thread: {err}"))
+    })
+}
+
+pub(super) fn classify_poll_writable(
+    prc: libc::c_int,
+    last_err: impl FnOnce() -> io::Error,
+) -> Result<bool, PtyError> {
+    if prc == 0 {
+        return Ok(false);
     }
+    if prc < 0 {
+        let err = last_err();
+        if err.kind() == ErrorKind::Interrupted {
+            return Ok(false);
+        }
+        return Err(io_err(err));
+    }
+    Ok(true)
+}
+
+pub(super) fn classify_nonblock_write(
+    n: isize,
+    last_err: impl FnOnce() -> io::Error,
+) -> Result<usize, PtyError> {
+    if n > 0 {
+        return Ok(n as usize);
+    }
+    let err = last_err();
+    if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) {
+        return Ok(0);
+    }
+    Err(io_err(err))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum ReaderPoll {
+    Read,
+    Retry,
+    Stop,
+}
+
+pub(super) fn classify_reader_poll(
+    prc: libc::c_int,
+    revents: [libc::c_short; 2],
+    last_err: impl FnOnce() -> io::Error,
+) -> ReaderPoll {
+    if prc < 0 {
+        return if last_err().kind() == ErrorKind::Interrupted {
+            ReaderPoll::Retry
+        } else {
+            ReaderPoll::Stop
+        };
+    }
+    if revents[1] != 0 {
+        return ReaderPoll::Stop;
+    }
+    if (revents[0] & libc::POLLIN) != 0 {
+        return ReaderPoll::Read;
+    }
+    ReaderPoll::Stop
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum ReadStep {
+    Data(usize),
+    Retry,
+    Stop,
+}
+
+pub(super) fn classify_read_step(n: isize, last_err: impl FnOnce() -> io::Error) -> ReadStep {
+    if n > 0 {
+        return ReadStep::Data(n as usize);
+    }
+    if n < 0
+        && matches!(
+            last_err().kind(),
+            ErrorKind::Interrupted | ErrorKind::WouldBlock
+        )
+    {
+        return ReadStep::Retry;
+    }
+    ReadStep::Stop
 }
 
 struct UnixPtyHandle {
-    child: Arc<Mutex<ChildState>>,
-    master_fd: RawFd,
-    shutdown_tx: RawFd,
+    child: Arc<Mutex<Option<Child>>>,
+    master: OwnedFd,
+    shutdown_tx: PipeWriter,
     terminated: AtomicBool,
     reader_join: Mutex<Option<JoinHandle<()>>>,
 }
@@ -94,7 +253,6 @@ struct UnixPtyHandle {
 impl Drop for UnixPtyHandle {
     fn drop(&mut self) {
         self.terminate();
-        close_fds(&[self.master_fd, self.shutdown_tx]);
     }
 }
 
@@ -107,24 +265,14 @@ impl PtyBackendHandle for UnixPtyHandle {
             });
         }
         let mut pfd = libc::pollfd {
-            fd: self.master_fd,
+            fd: self.master.as_raw_fd(),
             events: libc::POLLOUT,
             revents: 0,
         };
         // SAFETY: valid single pollfd pointer with bounded timeout.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let prc = unsafe { libc::poll(&mut pfd, 1, timeout_ms as libc::c_int) };
-        if prc == 0 {
-            return Ok(false);
-        }
-        if prc < 0 {
-            let err = std::io::Error::last_os_error();
-            if err.raw_os_error() == Some(libc::EINTR) {
-                return Ok(false);
-            }
-            return Err(PtyError::Io(err.to_string()));
-        }
-        Ok(true)
+        classify_poll_writable(prc, io::Error::last_os_error)
     }
 
     fn try_write_nonblock(&self, data: &[u8]) -> Result<usize, PtyError> {
@@ -134,52 +282,20 @@ impl PtyBackendHandle for UnixPtyHandle {
                 actual: 0,
             });
         }
-        // SAFETY: single non-blocking write to O_NONBLOCK master_fd.
+        // SAFETY: single non-blocking write to O_NONBLOCK master PTY fd.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        let n = unsafe { libc::write(self.master_fd, data.as_ptr().cast(), data.len()) };
-        if n > 0 {
-            return Ok(n as usize);
-        }
-        let err = std::io::Error::last_os_error();
-        if matches!(
-            err.kind(),
-            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
-        ) {
-            return Ok(0);
-        }
-        Err(PtyError::Io(err.to_string()))
+        let n = unsafe { libc::write(self.master.as_raw_fd(), data.as_ptr().cast(), data.len()) };
+        classify_nonblock_write(n, io::Error::last_os_error)
     }
 
     fn resize(&self, cols: u16, rows: u16) -> Result<(), PtyError> {
-        let ws = libc::winsize {
-            ws_row: rows,
-            ws_col: cols,
-            ws_xpixel: 0,
-            ws_ypixel: 0,
-        };
-        // SAFETY: valid master_fd and winsize pointer.
-        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        if unsafe { libc::ioctl(self.master_fd, libc::TIOCSWINSZ as _, &ws) } != 0 {
-            return Err(PtyError::Io(std::io::Error::last_os_error().to_string()));
-        }
-        Ok(())
+        set_winsize(self.master.as_raw_fd(), cols, rows)
     }
 
     fn terminate(&self) {
         if !self.terminated.swap(true, Ordering::AcqRel) {
-            let wake = [1u8; 1];
-            loop {
-                // SAFETY: non-blocking EINTR-safe wake byte to owned shutdown_tx pipe.
-                // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-                let n = unsafe { libc::write(self.shutdown_tx, wake.as_ptr().cast(), wake.len()) };
-                if n > 0 {
-                    break;
-                }
-                if std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
-                    break;
-                }
-            }
-            kill_and_reap_state(&self.child);
+            let _ = (&self.shutdown_tx).write(&[1u8]);
+            kill_and_reap(&self.child);
             if let Some(handle) = self
                 .reader_join
                 .lock()
@@ -192,75 +308,77 @@ impl PtyBackendHandle for UnixPtyHandle {
     }
 }
 
-fn run_reader_loop(
-    reader_fd: RawFd,
-    shutdown_rx: RawFd,
-    child: Arc<Mutex<ChildState>>,
+pub(super) fn step_reader_once(
+    pfds: &mut [libc::pollfd; 2],
+    buf: &mut [u8],
+    ring: &Mutex<PtyRingBuffer>,
+    poll_fn: impl FnOnce(&mut [libc::pollfd; 2]) -> (libc::c_int, io::Error),
+    read_fn: impl FnOnce(&mut [u8]) -> (isize, io::Error),
+) -> bool {
+    pfds[0].revents = 0;
+    pfds[1].revents = 0;
+    let (prc, poll_err) = poll_fn(pfds);
+    match classify_reader_poll(prc, [pfds[0].revents, pfds[1].revents], || poll_err) {
+        ReaderPoll::Retry => true,
+        ReaderPoll::Stop => false,
+        ReaderPoll::Read => {
+            let (n, read_err) = read_fn(buf);
+            match classify_read_step(n, || read_err) {
+                ReadStep::Data(len) => {
+                    ring.lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push(&buf[..len]);
+                    true
+                }
+                ReadStep::Retry => true,
+                ReadStep::Stop => false,
+            }
+        }
+    }
+}
+
+pub(super) fn run_reader_loop(
+    reader_fd: OwnedFd,
+    shutdown_rx: PipeReader,
+    child: Arc<Mutex<Option<Child>>>,
     ring: Arc<Mutex<PtyRingBuffer>>,
 ) {
     let mut buf = [0u8; 4096];
     let mut pfds = [
         libc::pollfd {
-            fd: reader_fd,
+            fd: reader_fd.as_raw_fd(),
             events: libc::POLLIN,
             revents: 0,
         },
         libc::pollfd {
-            fd: shutdown_rx,
+            fd: shutdown_rx.as_raw_fd(),
             events: libc::POLLIN,
             revents: 0,
         },
     ];
-    loop {
-        pfds[0].revents = 0;
-        pfds[1].revents = 0;
-        // SAFETY: valid two-element pollfd array.
-        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        let prc = unsafe { libc::poll(pfds.as_mut_ptr(), 2, -1) };
-        if prc < 0 {
-            if std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
-                continue;
-            }
-            break;
-        }
-        if pfds[1].revents != 0 {
-            break;
-        }
-        if (pfds[0].revents & libc::POLLIN) != 0 {
+    while step_reader_once(
+        &mut pfds,
+        &mut buf,
+        &ring,
+        |p| {
+            // SAFETY: valid two-element pollfd array referencing owned open descriptors.
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+            let prc = unsafe { libc::poll(p.as_mut_ptr(), 2, -1) };
+            (prc, io::Error::last_os_error())
+        },
+        |b| {
             // SAFETY: reading from owned reader_fd.
             // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-            let n = unsafe { libc::read(reader_fd, buf.as_mut_ptr().cast(), buf.len()) };
-            if n > 0 {
-                ring.lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .push(&buf[..n as usize]);
-                continue;
-            }
-            if n < 0
-                && matches!(
-                    std::io::Error::last_os_error().kind(),
-                    std::io::ErrorKind::Interrupted | std::io::ErrorKind::WouldBlock
-                )
-            {
-                continue;
-            }
-            break;
-        }
-        if (pfds[0].revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL)) != 0 {
-            break;
-        }
-    }
-    close_fds(&[reader_fd, shutdown_rx]);
+            let n = unsafe { libc::read(reader_fd.as_raw_fd(), b.as_mut_ptr().cast(), b.len()) };
+            (n, io::Error::last_os_error())
+        },
+    ) {}
+    drop(reader_fd);
+    drop(shutdown_rx);
     let mut guard = child.lock().unwrap_or_else(|e| e.into_inner());
-    if !guard.reaped {
-        let mut status: libc::c_int = 0;
-        // SAFETY: coordinated non-blocking reap under ChildState mutex.
-        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        let rc = unsafe { libc::waitpid(guard.pid, &mut status, libc::WNOHANG) };
-        if rc > 0
-            || (rc < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD))
-        {
-            guard.reaped = true;
+    if let Some(c) = guard.as_mut() {
+        if matches!(c.try_wait(), Ok(Some(_))) {
+            *guard = None;
         }
     }
 }
@@ -282,134 +400,38 @@ pub(super) fn spawn_native_pty(
         Some(s) => s.to_owned(),
         None => std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_owned()),
     };
-    let c_shell = CString::new(shell)
-        .map_err(|_| PtyError::InvalidParams("SHELL contains NUL byte".into()))?;
-    let c_dir = CString::new(workspace_root.to_string_lossy().as_bytes())
-        .map_err(|_| PtyError::InvalidParams("workspace path contains NUL byte".into()))?;
+    let (master, slave) = open_pty_cloexec(cols, rows)?;
+    let reader_fd = master.try_clone().map_err(io_err)?;
+    let (shutdown_rx, shutdown_tx) = io::pipe().map_err(io_err)?;
+    set_nonblock(shutdown_tx.as_raw_fd())?;
+    let slave_out = slave.try_clone().map_err(io_err)?;
+    let slave_err = slave.try_clone().map_err(io_err)?;
 
-    let (master_fd, slave_fd) = open_pty_cloexec(cols, rows)?;
-    let err_pipe = match make_pipe_cloexec() {
-        Ok(fds) => fds,
-        Err(err) => {
-            close_fds(&[master_fd, slave_fd]);
-            return Err(err);
-        }
-    };
-
-    #[cfg(not(any(
-        target_os = "linux",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd"
-    )))]
-    let fork_guard = super::pty_unix_open::FORK_LOCK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    // SAFETY: standard fork/setsid/dup2/execv into allocated PTY slave.
+    let mut cmd = Command::new(&shell);
+    cmd.current_dir(workspace_root)
+        .stdin(Stdio::from(slave))
+        .stdout(Stdio::from(slave_out))
+        .stderr(Stdio::from(slave_err));
+    // SAFETY: configure_child_pty calls only async-signal-safe setsid and TIOCSCTTY.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let pid = unsafe { libc::fork() };
-    #[cfg(not(any(
-        target_os = "linux",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd"
-    )))]
-    drop(fork_guard);
-
-    if pid < 0 {
-        let err = std::io::Error::last_os_error().to_string();
-        close_fds(&[master_fd, slave_fd, err_pipe[0], err_pipe[1]]);
-        return Err(PtyError::Io(err));
+    unsafe {
+        cmd.pre_exec(configure_child_pty);
     }
-    if pid == 0 {
-        // SAFETY: child process normalizes fds > 2, attaches controlling PTY and execs shell.
-        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        unsafe {
-            close_fds(&[master_fd, err_pipe[0]]);
-            let err_write = normalize_fd_above_2(err_pipe[1], err_pipe[1]);
-            let slave_fd = normalize_fd_above_2(slave_fd, err_write);
-            if libc::setsid() < 0 || libc::ioctl(slave_fd, libc::TIOCSCTTY as _, 0) < 0 {
-                write_child_errno_and_exit(err_write, 126);
-            }
-            for target_fd in [0, 1, 2] {
-                if libc::dup2(slave_fd, target_fd) < 0 {
-                    write_child_errno_and_exit(err_write, 126);
-                }
-            }
-            libc::close(slave_fd);
-            if libc::chdir(c_dir.as_ptr()) != 0 {
-                write_child_errno_and_exit(err_write, 126);
-            }
-            let argv = [c_shell.as_ptr(), std::ptr::null()];
-            libc::execv(c_shell.as_ptr(), argv.as_ptr());
-            write_child_errno_and_exit(err_write, 127);
-        }
-    }
-
-    let child = Arc::new(Mutex::new(ChildState { pid, reaped: false }));
-    close_fds(&[slave_fd, err_pipe[1]]);
-    let startup_res = read_child_startup_error(err_pipe[0]);
-    close_fds(&[err_pipe[0]]);
-    match startup_res {
-        Ok(None) => {}
-        Ok(Some(errno)) => {
-            close_fds(&[master_fd]);
-            kill_and_reap_state(&child);
-            return Err(PtyError::Io(format!(
-                "PTY child startup failed: {}",
-                std::io::Error::from_raw_os_error(errno)
-            )));
-        }
-        Err(err) => {
-            close_fds(&[master_fd]);
-            kill_and_reap_state(&child);
-            return Err(err);
-        }
-    }
-
-    // SAFETY: atomic CLOEXEC duplicate of master_fd for reader thread.
-    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let reader_fd = unsafe { libc::fcntl(master_fd, libc::F_DUPFD_CLOEXEC, 0) };
-    if reader_fd < 0 {
-        let err = std::io::Error::last_os_error().to_string();
-        close_fds(&[master_fd]);
-        kill_and_reap_state(&child);
-        return Err(PtyError::Io(err));
-    }
-    let shutdown_pipe = match make_pipe_cloexec().and_then(|fds| {
-        if let Err(e) = set_nonblock(fds[1]) {
-            close_fds(&fds);
-            return Err(e);
-        }
-        Ok(fds)
-    }) {
-        Ok(fds) => fds,
-        Err(err) => {
-            close_fds(&[reader_fd, master_fd]);
-            kill_and_reap_state(&child);
-            return Err(err);
-        }
-    };
-
-    let (shutdown_rx, shutdown_tx) = (shutdown_pipe[0], shutdown_pipe[1]);
+    let child_proc = cmd
+        .spawn()
+        .map_err(|err| PtyError::Io(format!("PTY child startup failed: {err}")))?;
+    let pid = child_proc.id();
+    let child = Arc::new(Mutex::new(Some(child_proc)));
     let child_for_reader = Arc::clone(&child);
-    let reader_join = match std::thread::Builder::new()
-        .name(format!("pty-reader-{pid}"))
-        .spawn(move || run_reader_loop(reader_fd, shutdown_rx, child_for_reader, ring))
-    {
-        Ok(handle) => handle,
-        Err(err) => {
-            close_fds(&[reader_fd, shutdown_rx, shutdown_tx, master_fd]);
-            kill_and_reap_state(&child);
-            return Err(PtyError::Io(format!(
-                "failed to spawn PTY reader thread: {err}"
-            )));
-        }
-    };
+    let reader_join = spawn_with_child_cleanup(&child, || {
+        std::thread::Builder::new()
+            .name(format!("pty-reader-{pid}"))
+            .spawn(move || run_reader_loop(reader_fd, shutdown_rx, child_for_reader, ring))
+    })?;
 
     Ok(Arc::new(UnixPtyHandle {
         child,
-        master_fd,
+        master,
         shutdown_tx,
         terminated: AtomicBool::new(false),
         reader_join: Mutex::new(Some(reader_join)),

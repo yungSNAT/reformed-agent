@@ -63,8 +63,8 @@ mod pty_rpc;
 mod pty_tests;
 #[cfg(unix)]
 mod pty_unix;
-#[cfg(unix)]
-mod pty_unix_open;
+#[cfg(all(test, unix))]
+mod pty_unix_tests;
 mod relay;
 mod session;
 mod session_list;

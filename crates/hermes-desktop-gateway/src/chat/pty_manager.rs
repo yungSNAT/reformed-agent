@@ -77,9 +77,31 @@ impl PtyManager {
         lock_unpoison(&self.disconnected).contains(conn_id)
     }
 
+    fn ensure_connected(&self, conn_id: u64, expected: u64) -> Result<(), PtyError> {
+        if self.is_disconnected(conn_id) {
+            return Err(PtyError::StaleAttachment {
+                expected,
+                actual: 1,
+            });
+        }
+        Ok(())
+    }
+
     #[cfg(test)]
     pub(super) fn entry_count(&self) -> usize {
         lock_unpoison(&self.registry).entries.len()
+    }
+
+    #[cfg(test)]
+    pub(super) fn mark_pending_for_test(&self, owner: PtyOwner) {
+        lock_unpoison(&self.registry).pending_opens.insert(owner);
+    }
+
+    #[cfg(test)]
+    pub(super) fn mark_closed_for_test(&self, pty_id: &str) {
+        if let Some(session) = lock_unpoison(&self.registry).entries.get(pty_id).cloned() {
+            lock_unpoison(&session.meta).closed = true;
+        }
     }
 
     #[cfg(test)]
@@ -139,7 +161,9 @@ impl PtyManager {
         rows: u16,
         conn_id: u64,
     ) -> Result<PtyHandle, PtyError> {
-        self.open_or_attach_inner(owner, workspace_root, cols, rows, conn_id, None)
+        self.open_or_attach_with_spawner(owner, cols, rows, conn_id, |ring| {
+            spawn_native_pty(workspace_root, cols, rows, ring, None)
+        })
     }
 
     #[cfg(all(test, unix))]
@@ -152,25 +176,21 @@ impl PtyManager {
         conn_id: u64,
         shell_override: Option<&str>,
     ) -> Result<PtyHandle, PtyError> {
-        self.open_or_attach_inner(owner, workspace_root, cols, rows, conn_id, shell_override)
+        self.open_or_attach_with_spawner(owner, cols, rows, conn_id, |ring| {
+            spawn_native_pty(workspace_root, cols, rows, ring, shell_override)
+        })
     }
 
-    fn open_or_attach_inner(
+    pub(super) fn open_or_attach_with_spawner(
         &self,
         owner: PtyOwner,
-        workspace_root: &Path,
         cols: u16,
         rows: u16,
         conn_id: u64,
-        shell_override: Option<&str>,
+        spawner: impl FnOnce(Arc<Mutex<PtyRingBuffer>>) -> Result<Arc<dyn PtyBackendHandle>, PtyError>,
     ) -> Result<PtyHandle, PtyError> {
         Self::validate_dimensions(cols, rows)?;
-        if self.is_disconnected(conn_id) {
-            return Err(PtyError::StaleAttachment {
-                expected: 0,
-                actual: 1,
-            });
-        }
+        self.ensure_connected(conn_id, 0)?;
         let existing = {
             let mut reg = lock_unpoison(&self.registry);
             if let Some((pty_id, session)) = reg
@@ -206,19 +226,9 @@ impl PtyManager {
             if meta.closed {
                 return Err(PtyError::NotFound(pty_id));
             }
-            if self.is_disconnected(conn_id) {
-                return Err(PtyError::StaleAttachment {
-                    expected: meta.attachment_generation,
-                    actual: 1,
-                });
-            }
+            self.ensure_connected(conn_id, meta.attachment_generation)?;
             session.backend.resize(cols, rows)?;
-            if self.is_disconnected(conn_id) {
-                return Err(PtyError::StaleAttachment {
-                    expected: meta.attachment_generation,
-                    actual: 1,
-                });
-            }
+            self.ensure_connected(conn_id, meta.attachment_generation)?;
             meta.attachment_generation = meta.attachment_generation.saturating_add(1);
             meta.attached_conn = Some(conn_id);
             meta.cols = cols;
@@ -239,13 +249,7 @@ impl PtyManager {
             armed: true,
         };
         let ring = Arc::new(Mutex::new(PtyRingBuffer::new(self.per_pty_bytes)));
-        let backend = spawn_native_pty(
-            workspace_root,
-            cols,
-            rows,
-            Arc::clone(&ring),
-            shell_override,
-        )?;
+        let backend = spawner(Arc::clone(&ring))?;
         let pty_id = format!("pty_{}", uuid::Uuid::new_v4().simple());
 
         let disconnected = {
