@@ -51,11 +51,11 @@ fn isolated_env_case(
             .output()
             .unwrap();
         let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
             output.status.success() && stdout.contains("1 passed"),
-            "{test} ({case}): {}\n{stdout}\n{}",
+            "{test} ({case}): {}\n{stdout}\n{stderr}",
             output.status,
-            String::from_utf8_lossy(&output.stderr)
         );
     }
     None
@@ -170,11 +170,13 @@ async fn absent_or_invalid_oidc_configuration_is_reported() {
             "oidc",
             Some("HERMES_DASHBOARD_OIDC_ISSUER is required for dashboard OIDC"),
         ),
-        "short" => (
-            "oidc",
-            Some("HERMES_DASHBOARD_SESSION_SECRET must be at least 16 bytes"),
-        ),
-        _ => panic!("unexpected environment case: {case}"),
+        other => {
+            assert_eq!(other, "short");
+            (
+                "oidc",
+                Some("HERMES_DASHBOARD_SESSION_SECRET must be at least 16 bytes"),
+            )
+        }
     };
     let status = response_json(auth_status(HeaderMap::new()).await, StatusCode::OK).await;
     assert_eq!(
@@ -257,7 +259,7 @@ async fn configured_status_and_login_use_signed_cookies() {
         iss: ISSUER_URL.into(),
         exp: jiff::Timestamp::now().as_second() + 900,
     };
-    let signed = sign_json(&session, SECRET.as_bytes()).unwrap();
+    let signed = sign_json(&session, SECRET.as_bytes());
     let response = auth_status(cookie_headers(SESSION_COOKIE, &signed)).await;
     assert_eq!(
         response_json(response, StatusCode::OK).await,
@@ -291,7 +293,7 @@ async fn configured_status_and_login_use_signed_cookies() {
     );
 
     session.exp = 0;
-    let expired = sign_json(&session, SECRET.as_bytes()).unwrap();
+    let expired = sign_json(&session, SECRET.as_bytes());
     let headers = cookie_headers(SESSION_COOKIE, &expired);
     assert_eq!(
         verify_session_from_headers(&headers, &config).unwrap_err(),
@@ -361,7 +363,7 @@ async fn configured_status_and_login_use_signed_cookies() {
         .starts_with("OIDC token exchange failed:"));
 
     login.exp = 0;
-    let expired_login = sign_json(&login, SECRET.as_bytes()).unwrap();
+    let expired_login = sign_json(&login, SECRET.as_bytes());
     for (headers, state, error) in [
         (
             cookie_headers("other_cookie", "not-a-login-cookie"),

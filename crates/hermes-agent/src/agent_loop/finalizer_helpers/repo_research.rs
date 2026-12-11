@@ -142,15 +142,14 @@ fn finalizer_repo_research_plan_requires_retry(
         return true;
     }
 
+    if repo_research_command_count(assistant_text) < REPO_RESEARCH_MIN_COMMANDS {
+        return true;
+    }
     if repo_research_workstream_evidence_lines(assistant_text) < REPO_RESEARCH_MIN_WORKSTREAMS {
         return true;
     }
     if extract_explicit_evidence_paths(assistant_text).len() < REPO_RESEARCH_MIN_UNIQUE_FILES {
         return true;
     }
-    if repo_research_command_count(assistant_text) < REPO_RESEARCH_MIN_COMMANDS {
-        return true;
-    }
     assistant_references_missing_evidence_paths(assistant_text)
 }
-

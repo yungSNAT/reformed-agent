@@ -66,14 +66,7 @@ impl AgentLoop {
             if !result.changed {
                 continue;
             }
-            match serde_json::to_string(&result.args) {
-                Ok(serialized) => tc.function.arguments = serialized,
-                Err(err) => tracing::warn!(
-                    tool = tc.function.name,
-                    error = %err,
-                    "Plugin tool request middleware returned non-serializable arguments"
-                ),
-            }
+            tc.function.arguments = result.args.to_string();
         }
     }
 
@@ -357,6 +350,12 @@ impl AgentLoop {
     /// shortcut: the scan holds the index lock, so a sibling sharing this
     /// index that locks it on a worker (repo map, LSP note) waits for the scan.
     /// Scanning outside the lock and swapping the result in would remove that.
+    fn log_code_index_refresh_result(result: Result<(), tokio::task::JoinError>) {
+        if let Err(err) = result {
+            tracing::warn!(error = %err, "code index refresh task failed");
+        }
+    }
+
     async fn refresh_code_index(&self) {
         let Some(idx) = self.code_index.clone() else {
             return;
@@ -366,9 +365,7 @@ impl AgentLoop {
                 idx.ensure_fresh();
             }
         });
-        if let Err(err) = refresh.await {
-            tracing::warn!(error = %err, "code index refresh task failed");
-        }
+        Self::log_code_index_refresh_result(refresh.await);
     }
 
     fn code_index_repo_map_block(&self) -> Option<String> {

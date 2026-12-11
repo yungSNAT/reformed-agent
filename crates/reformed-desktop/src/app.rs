@@ -111,6 +111,42 @@ impl DesktopApp {
         app.with_onboarding(crate::onboarding::detect_initial_onboarding(home))
     }
 
+    /// Builds the desktop app in either owned-ephemeral or attached-shared gateway mode.
+    pub fn build_for_mode(
+        ctx: &egui::Context,
+        fonts: Option<egui::FontDefinitions>,
+        home: &Path,
+        attach_gateway: bool,
+        exit_after_first_frame: bool,
+    ) -> Self {
+        if attach_gateway {
+            let provider = Arc::new(crate::engine::LocalSocketProvider::new(home.to_path_buf()));
+            Self::build_attached(ctx, fonts, home, provider, exit_after_first_frame)
+        } else {
+            Self::build(ctx, fonts, home, exit_after_first_frame)
+        }
+    }
+
+    /// Builds the desktop app attached to an existing shared persistent gateway without
+    /// spawning or taking process ownership of it.
+    pub fn build_attached(
+        ctx: &egui::Context,
+        fonts: Option<egui::FontDefinitions>,
+        home: &Path,
+        provider: Arc<dyn crate::engine::SharedProvider>,
+        exit_after_first_frame: bool,
+    ) -> Self {
+        let wake_ctx = ctx.clone();
+        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || wake_ctx.request_repaint());
+        let mut app = Self::new(ui::setup(ctx, fonts), exit_after_first_frame);
+        app.wake = Some(Arc::clone(&wake));
+        if exit_after_first_frame {
+            return app;
+        }
+        app.with_bridge(bridge::Bridge::attach_shared(provider, wake))
+            .with_onboarding(crate::onboarding::detect_initial_onboarding(home))
+    }
+
     /// Builds the desktop app from an optional resolved engine config.
     pub fn build_from(
         ctx: &egui::Context,
