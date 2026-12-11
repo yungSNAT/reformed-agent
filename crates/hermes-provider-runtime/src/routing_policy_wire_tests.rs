@@ -382,3 +382,28 @@ async fn dispatch_recovers_assignment_and_newline_effort_rejections_with_clamped
         assert_eq!(budget.sends(), 2);
     }
 }
+
+#[tokio::test]
+async fn dispatch_does_not_clamp_on_cross_line_unrelated_field_rejections() {
+    let route = authorize_single(openrouter_cand("google/gemini-4"), ZdrPolicy::Allow);
+    let policy = retry_policy(
+        ZdrPolicy::Allow,
+        CloudEscalationPolicy::Allow,
+        Some("medium"),
+        &["low", "medium", "high"],
+    );
+    for msg in [
+        "request fields: reasoning_effort\nverbosity is not supported; supported levels: low, high",
+        "request fields: reasoning_effort\nunsupported verbosity",
+    ] {
+        let mut budget = ReasoningRejectionBudget::new();
+        let res: Result<String, AgentError> =
+            dispatch_with_authorized_retry(&route, &mut budget, policy, |_, _| async move {
+                Err(AgentError::LlmApi(msg.into()))
+            })
+            .await;
+        let err = res.unwrap_err();
+        assert!(matches!(err, AgentError::LlmApi(ref detail) if detail == msg));
+        assert_eq!(budget.sends(), 1);
+    }
+}

@@ -137,6 +137,18 @@ fn classifies_unrelated_and_boundary_mismatch_rejections() {
         (Some("high"), "non_invalid reasoning_effort"),
         (Some("high"), "reasoning_effort is invalidation"),
         (Some("high"), "reasoning_effort unsupported_flag"),
+        (
+            Some("medium"),
+            "request fields: reasoning_effort\nverbosity is not supported; supported levels: low, high",
+        ),
+        (
+            Some("medium"),
+            "request fields: reasoning_effort verbosity is not supported; supported levels: low, high",
+        ),
+        (
+            Some("medium"),
+            "request fields: reasoning_effort\nunsupported verbosity",
+        ),
     ] {
         assert_eq!(
             classify_reasoning_rejection(req, msg),
@@ -152,6 +164,9 @@ fn classifies_explicit_effort_and_disable_rejections() {
         r#"{"message":"invalid \"reasoning_effort\""}"#,
         "reasoning_effort unsupported",
         "reasoning_effort: unsupported",
+        "reasoning_effort unsupported for this model",
+        r#"reasoning_effort "medium" is not supported"#,
+        "reasoning_effort medium is not supported",
     ] {
         assert_eq!(
             classify_reasoning_rejection(Some("xhigh"), msg),

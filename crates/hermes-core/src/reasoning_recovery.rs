@@ -81,6 +81,26 @@ fn starts_with_phrase(s: &str, phrase: &str) -> bool {
     rest.as_bytes().first().is_none_or(|&b| !is_token_char(b))
 }
 
+fn suffix_matches(candidate: &str, phrase: &str) -> bool {
+    let Some(rest) = candidate.strip_prefix(phrase) else {
+        return false;
+    };
+    if !rest.as_bytes().first().is_none_or(|&b| !is_token_char(b)) {
+        return false;
+    }
+    if phrase != "unsupported" {
+        return true;
+    }
+    let after_ws = rest.trim_start_matches([' ', '\t']);
+    after_ws
+        .as_bytes()
+        .first()
+        .is_none_or(|&b| !is_token_char(b))
+        || ["for", "by", "in", "on", "with"]
+            .iter()
+            .any(|prep| starts_with_phrase(after_ws, prep))
+}
+
 fn push_unique_ladder(out: &mut Vec<&'static str>, candidate: &str) {
     if let Some((_, canonical)) = ladder_index(candidate) {
         if !out.contains(&canonical) {
@@ -272,14 +292,25 @@ const SUFFIX_REJECTIONS: &[&str] = &[
     "not allowed",
 ];
 
-fn strip_optional_value(s: &str) -> &str {
-    let trimmed = s.trim_start_matches(|c: char| {
-        c.is_whitespace() || matches!(c, ':' | '=' | '"' | '\'' | '`' | '\\')
-    });
-    let after_tok =
-        trimmed.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-');
-    after_tok
-        .trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '\\'))
+fn strip_optional_value(s: &str) -> Option<&str> {
+    let after_ws = s.trim_start_matches([' ', '\t']);
+    let (explicit_delim, rest) = if let Some(after_d) = after_ws.strip_prefix([':', '=']) {
+        (true, after_d.trim_start_matches([' ', '\t']))
+    } else {
+        (false, after_ws)
+    };
+    let quoted = rest.starts_with(['"', '\'', '`', '\\']);
+    let val_start = rest.trim_start_matches(['"', '\'', '`', '\\']);
+    let val_len = val_start.bytes().take_while(|&b| is_token_char(b)).count();
+    if val_len == 0 {
+        return None;
+    }
+    let token = &val_start[..val_len];
+    if !explicit_delim && !quoted && ladder_index(token).is_none() {
+        return None;
+    }
+    let after_val = val_start[val_len..].trim_start_matches(['"', '\'', '`', '\\']);
+    Some(after_val.trim_start_matches([' ', '\t']))
 }
 
 fn has_reasoning_rejection_evidence(lower: &str) -> bool {
@@ -303,7 +334,8 @@ fn has_reasoning_rejection_evidence(lower: &str) -> bool {
             let trimmed_after = after.trim_start_matches(|c: char| c.is_whitespace() || c == ':');
             let after_opt_val = strip_optional_value(after);
             if SUFFIX_REJECTIONS.iter().any(|s| {
-                starts_with_phrase(trimmed_after, s) || starts_with_phrase(after_opt_val, s)
+                suffix_matches(trimmed_after, s)
+                    || after_opt_val.is_some_and(|v| suffix_matches(v, s))
             }) {
                 return true;
             }
