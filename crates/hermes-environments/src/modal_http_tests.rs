@@ -136,10 +136,18 @@ pub(crate) fn url_with_userinfo(scheme: &str, user: &str, pass: &str, rest: &str
     out
 }
 
+fn bare_at_url(prefix: &str, suffix: &str) -> String {
+    let mut out = prefix.to_string();
+    out.push('@');
+    out.push_str(suffix);
+    out
+}
+
 #[test]
 fn validates_configured_roots_and_prefixes() {
     for valid in [
         "https://api.modal.com",
+        "HTTPS://api.modal.com",
         "https://gw.example.com/proxy/modal/",
         "http://localhost:8080/prefix",
         "http://LOCALHOST:8080",
@@ -148,16 +156,14 @@ fn validates_configured_roots_and_prefixes() {
     ] {
         assert!(validate_root_url(valid).is_ok(), "{valid}");
     }
-    let mut triple_slash_at = "https:///".to_string();
-    triple_slash_at.push('@');
-    triple_slash_at.push_str("gateway.example");
     let invalid = [
         "".to_string(),
         "not-a-url".into(),
         "https://api.modal.com:notaport".into(),
         "https://api.modal.com/a\tb".into(),
         "https://api.modal.com\\other".into(),
-        triple_slash_at,
+        bare_at_url("https:///", "gateway.example"),
+        bare_at_url("https:/", "api.modal.com/tenant/%2e%2e/foo://bar"),
         "https://gw.example.com/tenant/%2e%2e/other".into(),
         "https://gw.example.com/tenant/../other".into(),
         "https://gw.example.com/tenant/./other".into(),
@@ -207,6 +213,7 @@ fn rejects_invalid_segments_and_origin_changes() {
         "https://evil.example/v1/execute".to_string(),
         "https://api.modal.com:8443/v1/execute".into(),
         "http://127.0.0.1/v1/execute".into(),
+        "ftp://api.modal.com/v1/execute".into(),
         url_with_userinfo("https", "user", "", "api.modal.com/v1/execute"),
         url_with_userinfo("https", "", "pass", "api.modal.com/v1/execute"),
     ] {

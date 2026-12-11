@@ -103,9 +103,14 @@ fn validate_raw_root(trimmed: &str) -> Result<(), AgentError> {
             "Modal endpoint URL must not contain control characters or backslashes".into(),
         ));
     }
-    let Some((_, after_scheme)) = trimmed.split_once("://") else {
+    let Some((scheme, after_scheme)) = trimmed.split_once("://") else {
         return Err(AgentError::Config("Invalid Modal endpoint URL".into()));
     };
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return Err(AgentError::Config(
+            "Modal endpoint URL must use http:// or https://".into(),
+        ));
+    }
     let (authority, rest) = match after_scheme.find(['/', '?', '#']) {
         Some(idx) => (&after_scheme[..idx], &after_scheme[idx..]),
         None => (after_scheme, ""),
