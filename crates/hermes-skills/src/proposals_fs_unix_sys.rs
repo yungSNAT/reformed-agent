@@ -122,13 +122,12 @@ pub(super) fn verify_or_reconcile_regular_file(
             }
             let c_entry = CString::new(entry_name.as_bytes())
                 .expect("directory entry name cannot contain interior NUL");
-            if let Some(st) = fstatat_nofollow(dir, c_entry.as_c_str()) {
-                if (st.st_mode & libc::S_IFMT) == libc::S_IFREG
+            if fstatat_nofollow(dir, c_entry.as_c_str()).is_some_and(|st| {
+                (st.st_mode & libc::S_IFMT) == libc::S_IFREG
                     && st.st_dev as u64 == meta.dev()
                     && st.st_ino as u64 == meta.ino()
-                {
-                    to_unlink.push(c_entry);
-                }
+            }) {
+                to_unlink.push(c_entry);
             }
         }
         if !to_unlink.is_empty() {

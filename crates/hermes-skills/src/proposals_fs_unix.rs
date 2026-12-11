@@ -369,12 +369,12 @@ fn write_and_sync_anon(file: &mut File, bytes: &[u8]) -> Result<(), ProposalErro
 }
 
 #[cfg(target_os = "linux")]
-fn try_link_anonymous_tmpfile(
+fn link_anonymous_tmpfile_inner(
     target_dir: &File,
     c_dest: &CString,
     already_exists_id: &str,
     bytes: &[u8],
-) -> Option<Result<(), ProposalError>> {
+) -> Result<Option<()>, ProposalError> {
     let c_dot = CString::new(".").expect("literal dot");
     // SAFETY: target_dir is an open directory fd; O_TMPFILE creates an unlinked anonymous inode.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
@@ -387,15 +387,14 @@ fn try_link_anonymous_tmpfile(
         )
     };
     if fd < 0 {
-        return None;
+        return Ok(None);
     }
     // SAFETY: fd is a freshly opened anonymous file descriptor.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let mut file = unsafe { File::from_raw_fd(fd) };
-    if let Err(err) = write_and_sync_anon(&mut file, bytes) {
-        return Some(Err(err));
-    }
-    let proc_path = CString::new(format!("/proc/self/fd/{}", file.as_raw_fd())).ok()?;
+    write_and_sync_anon(&mut file, bytes)?;
+    let proc_path = CString::new(format!("/proc/self/fd/{}", file.as_raw_fd()))
+        .expect("decimal fd contains no NUL");
     // SAFETY: proc_path refers to our open unlinked fd; linkat atomically links without a staging name.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let rc = unsafe {
@@ -408,13 +407,22 @@ fn try_link_anonymous_tmpfile(
         )
     };
     if rc == 0 {
-        return Some(
-            target_dir
-                .sync_all()
-                .map_err(|e| ProposalError::Io(e.to_string())),
-        );
+        target_dir
+            .sync_all()
+            .map_err(|e| ProposalError::Io(e.to_string()))?;
+        return Ok(Some(()));
     }
-    classify_tmpfile_linkat_err(std::io::Error::last_os_error(), already_exists_id)
+    classify_tmpfile_linkat_err(std::io::Error::last_os_error(), already_exists_id).transpose()
+}
+
+#[cfg(target_os = "linux")]
+fn try_link_anonymous_tmpfile(
+    target_dir: &File,
+    c_dest: &CString,
+    already_exists_id: &str,
+    bytes: &[u8],
+) -> Option<Result<(), ProposalError>> {
+    link_anonymous_tmpfile_inner(target_dir, c_dest, already_exists_id, bytes).transpose()
 }
 
 pub(super) fn write_atomic_no_replace_at(

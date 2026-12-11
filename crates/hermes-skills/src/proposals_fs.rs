@@ -362,13 +362,26 @@ mod ancestor_sync_tests {
         sync_ancestor_chain_with(Path::new("leaf"), |_, _| Ok(true), |_| Ok(())).unwrap();
         sync_ancestor_chain_with(&abs, |_, _| Ok(false), |_| Ok(())).unwrap();
         sync_ancestor_chain_with(Path::new("a/b"), |_, _| Ok(true), |_| Ok(())).unwrap();
+        let synced = std::cell::Cell::new(0usize);
+        let record_sync = |_: &Path| {
+            synced.set(synced.get() + 1);
+            Ok(())
+        };
+        sync_parent_if_same_boundary(
+            Path::new("a/b"),
+            Path::new("a"),
+            |_, _| Ok(true),
+            record_sync,
+        )
+        .unwrap();
         sync_parent_if_same_boundary(
             Path::new("a/b"),
             Path::new("a"),
             |_, _| Ok(false),
-            |_| panic!("must not sync outside boundary"),
+            record_sync,
         )
         .unwrap();
+        assert_eq!(synced.get(), 1);
         let io_lock = map_try_lock_error(
             std::fs::TryLockError::Error(std::io::Error::other("lock io")),
             PathBuf::from("x.lock"),
