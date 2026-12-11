@@ -1,9 +1,14 @@
 use std::time::Duration;
 
+use reqwest::Url;
 use tokio::net::TcpListener;
 
 use super::ManagedModalBackend;
-use crate::modal_http::tests::{assert_no_request, serve_once, serve_stalled, url_with_userinfo};
+use crate::modal::ModalBackend;
+use crate::modal_http::tests::{
+    assert_no_request, serve_once, serve_stalled, serve_truncated_eof, url_with_userinfo, EnvGuard,
+};
+use crate::modal_http::ModalHttpClient;
 use hermes_config::managed_gateway::ManagedToolGatewayConfig;
 use hermes_core::{AgentError, TerminalBackend};
 
@@ -150,7 +155,7 @@ async fn managed_modal_rejects_invalid_roots_and_traversal_ids_before_network() 
     }
 
     let mut traversal = managed_backend(&valid_origin, "secret");
-    for bad_id in ["../admin", "ws/escape", "."] {
+    for bad_id in ["../admin", ".\t.", "ws/escape", "%2e%2e", "."] {
         traversal.workspace_id = Some(bad_id.into());
         assert!(matches!(
             traversal.destroy_workspace().await,
@@ -158,6 +163,122 @@ async fn managed_modal_rejects_invalid_roots_and_traversal_ids_before_network() 
         ));
     }
     assert_no_request(&listener).await;
+}
+
+#[tokio::test]
+async fn ensure_workspace_rejects_invalid_returned_ids_without_poisoning_state() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let mut backend = managed_backend(&origin, "tok");
+    let server = tokio::spawn(async move {
+        serve_once(&listener, "200 OK", "", r#"{"id":".\t."}"#).await;
+        serve_once(&listener, "200 OK", "", r#"{"id":"a/b"}"#).await;
+        serve_once(&listener, "200 OK", "", r#"{"id":"ws-clean"}"#).await;
+    });
+
+    assert!(matches!(
+        backend.ensure_workspace().await,
+        Err(AgentError::Config(_))
+    ));
+    assert!(backend.workspace_id().is_none());
+    assert!(matches!(
+        backend.ensure_workspace().await,
+        Err(AgentError::Config(_))
+    ));
+    assert!(backend.workspace_id().is_none());
+    assert_eq!(backend.ensure_workspace().await.unwrap(), "ws-clean");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn truncated_error_body_eof_preserves_http_status_and_delete_warning_contract() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let mut managed = managed_backend(&origin, "tok");
+    managed.workspace_id = Some("ws-eof".into());
+    let direct_modal = ModalBackend::new(Some("demo".into()), Some("tok".into()), 20, 64)
+        .with_api_root_for_test(&origin);
+    let server = tokio::spawn(async move {
+        serve_truncated_eof(&listener, "500 Internal Server Error", "partial").await;
+        serve_truncated_eof(&listener, "500 Internal Server Error", "partial").await;
+        serve_truncated_eof(&listener, "500 Internal Server Error", "partial").await;
+    });
+
+    let err = managed
+        .execute_command("ls", None, None, false, false)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, AgentError::Io(_)) && err.to_string().contains("500"),
+        "{err}"
+    );
+    managed.destroy_workspace().await.unwrap();
+    assert!(managed.workspace_id().is_none());
+
+    let modal_err = direct_modal
+        .execute_command("ls", None, None, false, false)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(modal_err, AgentError::Io(_)) && modal_err.to_string().contains("500"),
+        "{modal_err}"
+    );
+    server.await.unwrap();
+}
+
+fn build_clients_under_proxy(
+    proxy_url: &str,
+    target_url: &str,
+) -> (ModalBackend, ManagedModalBackend, ModalHttpClient) {
+    let _lock = hermes_config::managed_gateway::test_lock::lock();
+    let _g1 = EnvGuard::set("HTTP_PROXY", Some(proxy_url));
+    let _g2 = EnvGuard::set("http_proxy", Some(proxy_url));
+    let _g3 = EnvGuard::set("HTTPS_PROXY", Some(proxy_url));
+    let _g4 = EnvGuard::set("https_proxy", Some(proxy_url));
+    let _g5 = EnvGuard::set("NO_PROXY", Some(""));
+    let _g6 = EnvGuard::set("no_proxy", Some(""));
+    let modal = ModalBackend::new(Some("demo".into()), Some("m-tok".into()), 20, 64)
+        .with_api_root_for_test(target_url);
+    let managed = managed_backend(target_url, "n-tok");
+    (modal, managed, ModalHttpClient::new())
+}
+
+#[tokio::test]
+async fn loopback_http_bypasses_http_proxy_while_https_retains_proxy_support() {
+    let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy_url = format!("http://{}", proxy.local_addr().unwrap());
+    let target_url = format!("http://{}", target.local_addr().unwrap());
+    let (modal, mut managed, raw_client) = build_clients_under_proxy(&proxy_url, &target_url);
+
+    let target_task = tokio::spawn(async move {
+        let exec = r#"{"exit_code":0,"stdout":"ok","stderr":""}"#;
+        serve_once(&target, "200 OK", "", exec).await;
+        serve_once(&target, "200 OK", "", r#"{"id":"ws-direct"}"#).await;
+    });
+    let out = modal
+        .execute_command("echo ok", None, None, false, false)
+        .await
+        .unwrap();
+    assert_eq!(out.stdout, "ok");
+    assert_eq!(managed.ensure_workspace().await.unwrap(), "ws-direct");
+    target_task.await.unwrap();
+    assert_no_request(&proxy).await;
+
+    let proxy_task =
+        tokio::spawn(async move { serve_once(&proxy, "502 Bad Gateway", "", "").await });
+    let https_url = Url::parse("https://modal.invalid/v1/workspaces").unwrap();
+    assert!(raw_client
+        .for_url(&https_url)
+        .get(https_url)
+        .send()
+        .await
+        .is_err());
+    let connect = proxy_task.await.unwrap();
+    assert_eq!(
+        (connect.method.as_str(), connect.target.as_str()),
+        ("CONNECT", "modal.invalid:443")
+    );
 }
 
 #[tokio::test]

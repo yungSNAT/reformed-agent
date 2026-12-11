@@ -18,11 +18,11 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
-use reqwest::{Client, Method, RequestBuilder};
+use reqwest::{Method, RequestBuilder};
 
 use crate::modal_http::{
-    self, build_modal_http_client, build_request, parse_json, read_error_body, send_request,
-    ModalRequestSpec, MODAL_API_ROOT,
+    self, build_request, parse_json, read_error_body, send_request, validate_path_segment,
+    ModalHttpClient, ModalRequestSpec, MODAL_API_ROOT,
 };
 use crate::shell::quote_path;
 use hermes_config::managed_gateway::{
@@ -85,7 +85,7 @@ pub struct ManagedModalBackend {
     gpu_type: Option<String>,
     default_timeout: u64,
     max_output_size: usize,
-    client: Client,
+    client: ModalHttpClient,
     #[cfg(test)]
     direct_root_override: Option<String>,
     #[cfg(test)]
@@ -103,7 +103,7 @@ impl ManagedModalBackend {
             gpu_type: None,
             default_timeout: 300,
             max_output_size: 1_048_576,
-            client: build_modal_http_client(),
+            client: ModalHttpClient::new(),
             #[cfg(test)]
             direct_root_override: None,
             #[cfg(test)]
@@ -123,7 +123,7 @@ impl ManagedModalBackend {
             gpu_type: None,
             default_timeout: 300,
             max_output_size: 1_048_576,
-            client: build_modal_http_client(),
+            client: ModalHttpClient::new(),
             #[cfg(test)]
             direct_root_override: None,
             #[cfg(test)]
@@ -260,6 +260,7 @@ impl ManagedModalBackend {
         let data: serde_json::Value = parse_json(resp, "Modal workspace response").await?;
 
         let id = data["id"].as_str().unwrap_or("unknown").to_string();
+        validate_path_segment(&id)?;
 
         self.workspace_id = Some(id.clone());
         tracing::info!(

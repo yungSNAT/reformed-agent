@@ -22,11 +22,33 @@ pub(crate) struct ModalRequestSpec<'a> {
     pub(crate) timeout: Duration,
 }
 
-pub(crate) fn build_modal_http_client() -> Client {
-    Client::builder()
-        .redirect(Policy::none())
-        .build()
-        .expect("initialise Modal HTTP client")
+#[derive(Debug)]
+pub(crate) struct ModalHttpClient {
+    https: Client,
+    loopback: Client,
+}
+
+impl ModalHttpClient {
+    pub(crate) fn new() -> Self {
+        let https = Client::builder()
+            .redirect(Policy::none())
+            .build()
+            .expect("initialise Modal HTTPS client");
+        let loopback = Client::builder()
+            .redirect(Policy::none())
+            .no_proxy()
+            .build()
+            .expect("initialise Modal loopback HTTP client");
+        Self { https, loopback }
+    }
+
+    pub(crate) fn for_url(&self, url: &Url) -> &Client {
+        if url.scheme() == "http" {
+            &self.loopback
+        } else {
+            &self.https
+        }
+    }
 }
 
 pub(crate) fn request_timeout(base_secs: u64) -> Duration {
@@ -53,21 +75,60 @@ pub(crate) fn validate_configured_endpoint(url: &Url) -> Result<(), AgentError> 
     Ok(())
 }
 
-fn authority_has_at(raw: &str) -> bool {
-    raw.split_once("://")
-        .and_then(|(_, rest)| rest.split(['/', '?', '#']).next())
-        .is_some_and(|authority| authority.contains('@'))
+fn is_dot_segment(segment: &str) -> bool {
+    segment.eq_ignore_ascii_case(".")
+        || segment.eq_ignore_ascii_case("..")
+        || segment.eq_ignore_ascii_case("%2e")
+        || segment.eq_ignore_ascii_case(".%2e")
+        || segment.eq_ignore_ascii_case("%2e.")
+        || segment.eq_ignore_ascii_case("%2e%2e")
+}
+
+pub(crate) fn validate_path_segment(segment: &str) -> Result<(), AgentError> {
+    if segment.is_empty()
+        || segment.bytes().any(|b| b.is_ascii_control())
+        || segment.contains(['/', '\\', '?', '#'])
+        || is_dot_segment(segment)
+    {
+        return Err(AgentError::Config(
+            "Invalid Modal endpoint path segment".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_raw_root(trimmed: &str) -> Result<(), AgentError> {
+    if trimmed.bytes().any(|b| b.is_ascii_control()) || trimmed.contains('\\') {
+        return Err(AgentError::Config(
+            "Modal endpoint URL must not contain control characters or backslashes".into(),
+        ));
+    }
+    let Some((_, after_scheme)) = trimmed.split_once("://") else {
+        return Err(AgentError::Config("Invalid Modal endpoint URL".into()));
+    };
+    let (authority, rest) = match after_scheme.find(['/', '?', '#']) {
+        Some(idx) => (&after_scheme[..idx], &after_scheme[idx..]),
+        None => (after_scheme, ""),
+    };
+    if authority.is_empty() || authority.contains('@') {
+        return Err(AgentError::Config(
+            "Modal endpoint URL requires an explicit authority without user information".into(),
+        ));
+    }
+    let raw_path = rest.split_once(['?', '#']).map_or(rest, |(path, _)| path);
+    if raw_path.split('/').any(is_dot_segment) {
+        return Err(AgentError::Config(
+            "Modal endpoint root URL must not contain dot path segments".into(),
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn validate_root_url(raw: &str) -> Result<Url, AgentError> {
     let trimmed = raw.trim();
+    validate_raw_root(trimmed)?;
     let url =
         Url::parse(trimmed).map_err(|_| AgentError::Config("Invalid Modal endpoint URL".into()))?;
-    if authority_has_at(trimmed) {
-        return Err(AgentError::Config(
-            "Modal endpoint URL must not include user information".into(),
-        ));
-    }
     validate_configured_endpoint(&url)?;
     if url.query().is_some() || url.fragment().is_some() {
         return Err(AgentError::Config(
@@ -100,14 +161,7 @@ pub(crate) fn build_endpoint_url(
             .expect("validated Modal endpoint URL");
         path.pop_if_empty();
         for segment in segments {
-            if segment.is_empty()
-                || matches!(*segment, "." | "..")
-                || segment.contains(['/', '\\', '?', '#'])
-            {
-                return Err(AgentError::Config(
-                    "Invalid Modal endpoint path segment".into(),
-                ));
-            }
+            validate_path_segment(segment)?;
             path.push(segment);
         }
     }
@@ -119,11 +173,12 @@ pub(crate) fn build_endpoint_url(
 }
 
 pub(crate) fn build_request(
-    client: &Client,
+    client: &ModalHttpClient,
     spec: &ModalRequestSpec<'_>,
 ) -> Result<RequestBuilder, AgentError> {
     let url = build_endpoint_url(spec.root, spec.segments, spec.query)?;
     let mut req = client
+        .for_url(&url)
         .request(spec.method.clone(), url)
         .timeout(spec.timeout);
     if let Some(token) = spec.bearer {
@@ -150,9 +205,11 @@ pub(crate) async fn send_request(
 }
 
 pub(crate) async fn read_error_body(resp: Response, operation: &str) -> Result<String, AgentError> {
-    resp.text()
-        .await
-        .map_err(|err| map_http_error(operation, err))
+    match resp.text().await {
+        Ok(text) => Ok(text),
+        Err(err) if err.is_timeout() => Err(map_http_error(operation, err)),
+        Err(_) => Ok(String::new()),
+    }
 }
 
 pub(crate) async fn parse_json<T: DeserializeOwned>(

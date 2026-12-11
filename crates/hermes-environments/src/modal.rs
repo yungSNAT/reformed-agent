@@ -3,10 +3,10 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
-use reqwest::{Client, Method, RequestBuilder, StatusCode};
+use reqwest::{Method, RequestBuilder, StatusCode};
 
 use crate::modal_http::{
-    self, build_modal_http_client, build_request, parse_json, read_error_body, send_request,
+    self, build_request, parse_json, read_error_body, send_request, ModalHttpClient,
     ModalRequestSpec, MODAL_API_ROOT,
 };
 use hermes_core::{AgentError, CommandOutput, TerminalBackend};
@@ -53,7 +53,7 @@ pub struct ModalBackend {
     /// Maximum output size in bytes.
     max_output_size: usize,
     /// HTTP client.
-    client: Client,
+    client: ModalHttpClient,
     #[cfg(test)]
     test_request_timeout: Option<Duration>,
 }
@@ -78,7 +78,7 @@ impl ModalBackend {
             gpu: GpuType::None,
             default_timeout,
             max_output_size,
-            client: build_modal_http_client(),
+            client: ModalHttpClient::new(),
             #[cfg(test)]
             test_request_timeout: None,
         }

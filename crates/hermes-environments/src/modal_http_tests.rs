@@ -6,11 +6,12 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
 
 use super::{
-    build_endpoint_url, request_timeout, validate_final_url, validate_root_url, TIMEOUT_BUFFER_SECS,
+    build_endpoint_url, build_request, request_timeout, validate_final_url, validate_root_url,
+    ModalHttpClient, ModalRequestSpec, TIMEOUT_BUFFER_SECS,
 };
 use crate::modal::{GpuType, ModalBackend};
 use hermes_core::{AgentError, TerminalBackend};
-use reqwest::Url;
+use reqwest::{Method, Url};
 
 pub(crate) struct CapturedRequest {
     pub(crate) method: String,
@@ -93,6 +94,27 @@ pub(crate) async fn serve_stalled(
     .expect("stalled stub deadline")
 }
 
+pub(crate) async fn serve_truncated_eof(
+    listener: &TcpListener,
+    status: &str,
+    partial: &str,
+) -> CapturedRequest {
+    timeout(Duration::from_secs(5), async {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut stream = BufReader::new(socket);
+        let req = read_request(&mut stream).await;
+        let head = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{partial}",
+            partial.len() + 64
+        );
+        stream.get_mut().write_all(head.as_bytes()).await.unwrap();
+        stream.get_mut().flush().await.unwrap();
+        req
+    })
+    .await
+    .expect("truncated stub deadline")
+}
+
 pub(crate) async fn assert_no_request(listener: &TcpListener) {
     assert!(
         timeout(Duration::from_millis(150), listener.accept())
@@ -126,9 +148,22 @@ fn validates_configured_roots_and_prefixes() {
     ] {
         assert!(validate_root_url(valid).is_ok(), "{valid}");
     }
+    let mut triple_slash_at = "https:///".to_string();
+    triple_slash_at.push('@');
+    triple_slash_at.push_str("gateway.example");
     let invalid = [
         "".to_string(),
         "not-a-url".into(),
+        "https://api.modal.com:notaport".into(),
+        "https://api.modal.com/a\tb".into(),
+        "https://api.modal.com\\other".into(),
+        triple_slash_at,
+        "https://gw.example.com/tenant/%2e%2e/other".into(),
+        "https://gw.example.com/tenant/../other".into(),
+        "https://gw.example.com/tenant/./other".into(),
+        "https://gw.example.com/tenant/%2E/other".into(),
+        "https://gw.example.com/tenant/.%2e/other".into(),
+        "https://gw.example.com/tenant/%2e./other".into(),
         "http://api.modal.com".into(),
         "http://sub.localhost:8080".into(),
         "http://localhost.:8080".into(),
@@ -143,16 +178,13 @@ fn validates_configured_roots_and_prefixes() {
         "https://api.modal.com?q=1".into(),
         "https://api.modal.com#frag".into(),
     ];
-    for candidate in &invalid {
-        assert!(
-            matches!(validate_root_url(candidate), Err(AgentError::Config(_))),
-            "{candidate}"
-        );
-    }
+    assert!(invalid
+        .iter()
+        .all(|u| matches!(validate_root_url(u), Err(AgentError::Config(_)))));
 }
 
 #[test]
-fn rejects_invalid_segments_origin_changes_and_saturates_timeout() {
+fn rejects_invalid_segments_and_origin_changes() {
     let joined = build_endpoint_url(
         "https://gw.example.com/tenant/a/",
         &["v1", "workspaces"],
@@ -163,14 +195,12 @@ fn rejects_invalid_segments_origin_changes_and_saturates_timeout() {
         joined.as_str(),
         "https://gw.example.com/tenant/a/v1/workspaces"
     );
-    for bad_seg in ["", ".", "..", "a/b", "a\\b", "a?b", "a#b"] {
-        assert!(
-            matches!(
-                build_endpoint_url("https://api.modal.com", &["v1", bad_seg], &[]),
-                Err(AgentError::Config(_))
-            ),
-            "{bad_seg}"
-        );
+    for bad_seg in [
+        "", ".", "..", ".\t.", "ws\n1", "%2e", "%2E%2e", ".%2e", "%2e.", "a/b", "a\\b", "a?b",
+        "a#b",
+    ] {
+        let res = build_endpoint_url("https://api.modal.com", &["v1", bad_seg], &[]);
+        assert!(matches!(res, Err(AgentError::Config(_))), "{bad_seg}");
     }
     let root = Url::parse("https://api.modal.com").unwrap();
     for changed in [
@@ -181,14 +211,30 @@ fn rejects_invalid_segments_origin_changes_and_saturates_timeout() {
         url_with_userinfo("https", "", "pass", "api.modal.com/v1/execute"),
     ] {
         let candidate = Url::parse(&changed).unwrap();
-        assert!(
-            matches!(
-                validate_final_url(&root, &candidate),
-                Err(AgentError::Config(_))
-            ),
-            "{changed}"
-        );
+        assert!(matches!(
+            validate_final_url(&root, &candidate),
+            Err(AgentError::Config(_))
+        ));
     }
+}
+
+#[test]
+fn builds_https_request_and_saturates_timeout() {
+    let built = build_request(
+        &ModalHttpClient::new(),
+        &ModalRequestSpec {
+            method: Method::POST,
+            root: "https://api.modal.com",
+            segments: &["v1", "execute"],
+            query: &[],
+            bearer: Some("tok"),
+            timeout: request_timeout(5),
+        },
+    )
+    .unwrap()
+    .build()
+    .unwrap();
+    assert_eq!(built.url().as_str(), "https://api.modal.com/v1/execute");
     assert_eq!(request_timeout(0), Duration::from_secs(TIMEOUT_BUFFER_SECS));
     assert_eq!(request_timeout(u64::MAX), Duration::from_secs(u64::MAX));
 }
@@ -268,32 +314,35 @@ async fn modal_backend_handles_file_operations_and_prefix() {
     );
 }
 
-struct ModalTokenGuard(Option<String>);
+pub(crate) struct EnvGuard {
+    key: &'static str,
+    previous: Option<std::ffi::OsString>,
+}
 
-impl ModalTokenGuard {
-    fn set(value: Option<&str>) -> Self {
-        let prev = std::env::var("MODAL_API_TOKEN").ok();
+impl EnvGuard {
+    pub(crate) fn set(key: &'static str, value: Option<&str>) -> Self {
+        let previous = std::env::var_os(key);
         match value {
-            Some(v) => std::env::set_var("MODAL_API_TOKEN", v),
-            None => std::env::remove_var("MODAL_API_TOKEN"),
+            Some(v) => std::env::set_var(key, v),
+            None => std::env::remove_var(key),
         }
-        Self(prev)
+        Self { key, previous }
     }
 }
 
-impl Drop for ModalTokenGuard {
+impl Drop for EnvGuard {
     fn drop(&mut self) {
-        match &self.0 {
-            Some(v) => std::env::set_var("MODAL_API_TOKEN", v),
-            None => std::env::remove_var("MODAL_API_TOKEN"),
+        match &self.previous {
+            Some(v) => std::env::set_var(self.key, v),
+            None => std::env::remove_var(self.key),
         }
     }
 }
 
 fn backend_without_token(root: String) -> ModalBackend {
     let _env_lock = hermes_config::managed_gateway::test_lock::lock();
-    let _outer = ModalTokenGuard::set(Some("env-tok"));
-    let _inner = ModalTokenGuard::set(None);
+    let _outer = EnvGuard::set("MODAL_API_TOKEN", Some("env-tok"));
+    let _inner = EnvGuard::set("MODAL_API_TOKEN", None);
     ModalBackend::new(Some("demo".into()), None, 20, 64).with_api_root_for_test(root)
 }
 
