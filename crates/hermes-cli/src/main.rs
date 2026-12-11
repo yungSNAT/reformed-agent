@@ -46,9 +46,9 @@ use hermes_cli::cli::{
     DashboardArgs, DebugArgs, DoctorArgs, DumpArgs, EliteCheckArgs, GatewayArgs, ImportAgentArgs,
     ImportArgs, ImportHermesSessionsArgs, IncidentPackArgs, InsightsArgs, KanbanArgs, LoginArgs,
     LogoutArgs, LogsArgs, LumioArgs, McpArgs, MemoryArgs, MigrateArgs, ModelArgs, PairingArgs,
-    PluginsArgs, PortalArgs, ProfileArgs, ResumeArgs, RotateProvenanceKeyArgs, RouteAutotuneArgs,
-    RouteHealthArgs, RouteLearningArgs, SecretsArgs, SessionsArgs, SetupArgs, SkillsArgs,
-    SystemsArgs, TeamsPipelineArgs, ToolsArgs, UninstallArgs, UpArgs, UpdateArgs,
+    PluginsArgs, PolicyArgs, PortalArgs, ProfileArgs, ResumeArgs, RotateProvenanceKeyArgs,
+    RouteAutotuneArgs, RouteHealthArgs, RouteLearningArgs, SecretsArgs, SessionsArgs, SetupArgs,
+    SkillsArgs, SystemsArgs, TeamsPipelineArgs, ToolsArgs, UninstallArgs, UpArgs, UpdateArgs,
     VerifyProvenanceArgs, WebhookArgs, WhatsappArgs,
 };
 use hermes_cli::commands::render_qr_to_terminal;

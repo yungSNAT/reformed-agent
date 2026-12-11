@@ -47,3 +47,12 @@ pub fn telemetry_allowed(policy: Option<&ManagedPolicy>, requested: bool) -> boo
     let permitted = policy.and_then(|p| p.limits.telemetry).unwrap_or(true);
     requested && permitted
 }
+
+/// Returns effective Zero Data Retention requirement (policy `true` cannot be overridden).
+#[must_use]
+pub fn zero_data_retention_required(policy: Option<&ManagedPolicy>, requested: bool) -> bool {
+    let mandated = policy
+        .and_then(|p| p.limits.require_zero_data_retention)
+        .unwrap_or(false);
+    requested || mandated
+}

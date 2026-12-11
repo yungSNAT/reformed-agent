@@ -262,14 +262,10 @@ impl TelegramAdapter {
             .enumerate()
             .map(|(index, name)| (name, index))
             .collect::<HashMap<_, _>>();
-        let mut seen = HashSet::new();
         let mut commands = all_commands()
             .into_iter()
             .filter_map(|info| {
                 let command = Self::sanitize_bot_command_name(info.name)?;
-                if !seen.insert(command.clone()) {
-                    return None;
-                }
                 Some(TelegramBotCommand {
                     command,
                     description: truncate_chars(info.description.trim(), 256),
@@ -317,5 +313,4 @@ impl TelegramAdapter {
 
         Ok(commands.len())
     }
-
 }

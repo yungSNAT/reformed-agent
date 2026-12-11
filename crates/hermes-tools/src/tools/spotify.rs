@@ -1389,6 +1389,73 @@ mod tests {
             "https://evil.example/open.spotify.com/track/abc123"
         );
     }
+
+    #[tokio::test]
+    async fn handlers_reject_invalid_ids_and_uris() {
+        struct UnusedBackend;
+        #[async_trait]
+        impl SpotifyBackend for UnusedBackend {
+            async fn call(&self, _request: SpotifyApiRequest) -> Result<Value, ToolError> {
+                Ok(json!({}))
+            }
+        }
+        let backend: Arc<dyn SpotifyBackend> = Arc::new(UnusedBackend);
+        let cases = [
+            (
+                SpotifyTool::Playback,
+                json!({"action": "play", "context_uri": "spotify:track:123/album/"}),
+            ),
+            (SpotifyTool::Devices, json!({"action": "transfer"})),
+            (SpotifyTool::Queue, json!({"action": "add"})),
+            (
+                SpotifyTool::Playlists,
+                json!({"action": "get", "playlist_id": "spotify:track:abc"}),
+            ),
+            (
+                SpotifyTool::Playlists,
+                json!({"action": "add_items", "playlist_id": "spotify:track:abc", "uris": ["spotify:track:1"]}),
+            ),
+            (
+                SpotifyTool::Playlists,
+                json!({"action": "add_items", "playlist_id": "pl1", "uris": ["spotify:track:1"], "position": "bad"}),
+            ),
+            (
+                SpotifyTool::Playlists,
+                json!({"action": "remove_items", "playlist_id": "spotify:track:abc", "uris": ["spotify:track:1"]}),
+            ),
+            (
+                SpotifyTool::Playlists,
+                json!({"action": "update_details", "playlist_id": "spotify:track:abc"}),
+            ),
+            (
+                SpotifyTool::Albums,
+                json!({"action": "get", "album_id": "spotify:track:abc"}),
+            ),
+            (
+                SpotifyTool::Library,
+                json!({"action": "save", "uris": ["spotify:album:abc"]}),
+            ),
+        ];
+        for (tool, params) in cases {
+            let err = SpotifyHandler::new(tool, backend.clone())
+                .execute(params.clone())
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(err, ToolError::InvalidParams(_)),
+                "{params}: {err:?}"
+            );
+        }
+        // Also cover valid context_uri and position branches.
+        assert!(SpotifyHandler::new(SpotifyTool::Playback, backend.clone())
+            .execute(json!({"action": "play", "context_uri": "spotify:album:123"}))
+            .await
+            .is_ok());
+        assert!(SpotifyHandler::new(SpotifyTool::Playlists, backend)
+            .execute(json!({"action": "add_items", "playlist_id": "pl1", "uris": ["spotify:track:1"], "position": 0}))
+            .await
+            .is_ok());
+    }
 }
 
 #[cfg(test)]

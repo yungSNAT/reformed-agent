@@ -27,3 +27,25 @@ impl ToolHandler for OsvCheckHandler {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn osv_check_validates_package_and_returns_result() {
+        let handler = OsvCheckHandler;
+        assert_eq!(handler.schema().name, "osv_check");
+        assert!(matches!(
+            handler.execute(json!({})).await,
+            Err(ToolError::InvalidParams(_))
+        ));
+        let out = handler
+            .execute(json!({"package": "serde"}))
+            .await
+            .expect("osv check");
+        let parsed: Value = serde_json::from_str(&out).expect("json");
+        assert_eq!(parsed["package"], "serde");
+        assert_eq!(parsed["vulnerabilities"], json!([]));
+    }
+}
