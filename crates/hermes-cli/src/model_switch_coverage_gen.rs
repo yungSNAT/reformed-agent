@@ -152,7 +152,7 @@ fn configured_api_key_prefers_named_environment_then_uses_the_inline_key() {
     provider.api_key = Some(" \t ".to_string());
     assert_eq!(resolve_configured_api_key(&provider), None);
 
-    env.remove(NAMED);
+    env::remove_var(NAMED);
     assert_eq!(resolve_configured_api_key(&provider), None);
 }
 

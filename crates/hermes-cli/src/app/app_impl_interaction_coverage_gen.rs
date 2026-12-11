@@ -290,7 +290,7 @@ async fn app_construction_raw_mode_run_loop_pending_notes_and_process_poll() {
     // `App::run` sleeps while `self.running` is true (app_impl_interaction.rs:11).
     app.running = true;
     assert!(
-        tokio::time::timeout(std::time::Duration::from_millis(120), app.run())
+        tokio::time::timeout(std::time::Duration::from_millis(120), app.run_interactive(),)
             .await
             .is_err()
     );

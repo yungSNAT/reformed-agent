@@ -336,7 +336,7 @@ mod tests {
             std::env::remove_var("HOME");
             assert_eq!(
                 super::expand_tilde_path("~/custom-att"),
-                PathBuf::from("~/custom-att")
+                std::path::PathBuf::from("~/custom-att")
             );
             return;
         }
