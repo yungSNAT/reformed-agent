@@ -228,10 +228,59 @@ struct ActiveSession {
     steered: Option<MessageEvent>,
 }
 
+/// Per-session exclusive fence permit held across an active turn drain or `/compress`.
+#[derive(Debug)]
+pub struct SessionFencePermit {
+    session_key: String,
+    _guard: tokio::sync::OwnedMutexGuard<()>,
+}
+
+impl SessionFencePermit {
+    pub fn session_key(&self) -> &str {
+        &self.session_key
+    }
+}
+
+/// Waiter returned when a session fence permit is currently held without an active turn
+/// (for example during `/compress` or a drain handoff window).
+#[derive(Debug)]
+pub struct SessionFenceWaiter {
+    session_key: String,
+    lock: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl SessionFenceWaiter {
+    pub async fn wait(self) -> SessionFencePermit {
+        let guard = self.lock.lock_owned().await;
+        SessionFencePermit {
+            session_key: self.session_key,
+            _guard: guard,
+        }
+    }
+}
+
+/// Result of attempting to admit an agent turn under `BusySessionCoordinator`.
+#[derive(Debug)]
+pub enum TurnAdmission {
+    /// Active turn was already running; input was handled (queued/steered/interrupted).
+    Handled(BusyMessageDecision),
+    /// Fence permit acquired. When `swapped_event` is `Some`, leftover pending work was
+    /// popped ahead of the incoming event (which was pushed behind it) and `active` is
+    /// left unset so the outer drain replays `swapped_event` under the acquired permit.
+    Acquired {
+        permit: SessionFencePermit,
+        swapped_event: Option<Box<MessageEvent>>,
+    },
+    /// Permit is held while inactive (e.g. `/compress` or drain handoff); caller must
+    /// wait outside the coordinator lock, revalidate generation, then retry with the permit.
+    Contended(SessionFenceWaiter),
+}
+
 pub struct BusySessionCoordinator {
     active: HashMap<String, ActiveSession>,
     pending: HashMap<String, VecDeque<MessageEvent>>,
     busy_ack_ts: HashMap<String, Instant>,
+    session_locks: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
     ack_cooldown: Duration,
 }
 
@@ -247,8 +296,17 @@ impl BusySessionCoordinator {
             active: HashMap::new(),
             pending: HashMap::new(),
             busy_ack_ts: HashMap::new(),
+            session_locks: HashMap::new(),
             ack_cooldown,
         }
+    }
+
+    fn session_lock(&mut self, session_key: &str) -> Arc<tokio::sync::Mutex<()>> {
+        Arc::clone(
+            self.session_locks
+                .entry(session_key.to_string())
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+        )
     }
 
     pub fn mark_active_at(
@@ -275,11 +333,9 @@ impl BusySessionCoordinator {
         self.mark_active_at(session_key, control, Instant::now());
     }
 
-    pub fn finish(
-        &mut self,
-        session_key: &str,
-        _outcome: ProcessingOutcome,
-    ) -> Option<MessageEvent> {
+    /// Clear active state after a turn completes or is cancelled, moving any undelivered
+    /// steer to the front of `pending` without popping the queue.
+    pub fn complete_active(&mut self, session_key: &str, _outcome: ProcessingOutcome) {
         // A steer accepted after the turn's last tool result was never delivered: it becomes
         // the next turn, ahead of anything queued meanwhile, as upstream sends it.
         if let Some(ActiveSession {
@@ -297,12 +353,131 @@ impl BusySessionCoordinator {
             }
         }
         self.busy_ack_ts.remove(session_key);
+    }
+
+    /// Pop the next pending message (leftover steer first, then FIFO) for `session_key`.
+    pub fn pop_next_pending(&mut self, session_key: &str) -> Option<MessageEvent> {
         self.pop_pending(session_key)
+    }
+
+    pub fn finish(
+        &mut self,
+        session_key: &str,
+        outcome: ProcessingOutcome,
+    ) -> Option<MessageEvent> {
+        self.complete_active(session_key, outcome);
+        self.pop_pending(session_key)
+    }
+
+    /// Atomically claim the per-session fence for `/compress` only when inactive and idle.
+    pub fn try_claim_compress(&mut self, session_key: &str) -> Option<SessionFencePermit> {
+        if self.is_active(session_key) || self.pending_len(session_key) > 0 {
+            return None;
+        }
+        let guard = self.session_lock(session_key).try_lock_owned().ok()?;
+        Some(SessionFencePermit {
+            session_key: session_key.to_string(),
+            _guard: guard,
+        })
+    }
+
+    /// Atomically handle active input or claim the per-session turn fence.
+    /// Never queues behind compression or overwrites active state.
+    pub fn try_enter_turn(
+        &mut self,
+        session_key: &str,
+        event: MessageEvent,
+        mode: BusyInputMode,
+    ) -> TurnAdmission {
+        if self.is_active(session_key) {
+            let decision = self.handle_active_input_at(session_key, event, mode, Instant::now());
+            return TurnAdmission::Handled(decision);
+        }
+        let lock = self.session_lock(session_key);
+        match lock.clone().try_lock_owned() {
+            Ok(guard) => {
+                let permit = SessionFencePermit {
+                    session_key: session_key.to_string(),
+                    _guard: guard,
+                };
+                self.acquire_with_permit(permit, event)
+            }
+            Err(_) => TurnAdmission::Contended(SessionFenceWaiter {
+                session_key: session_key.to_string(),
+                lock,
+            }),
+        }
+    }
+
+    /// Enter a turn using a permit acquired after waiting outside the coordinator lock.
+    pub fn enter_turn_with_permit(
+        &mut self,
+        permit: SessionFencePermit,
+        event: MessageEvent,
+        mode: BusyInputMode,
+    ) -> TurnAdmission {
+        let key = permit.session_key().to_string();
+        if self.is_active(&key) {
+            drop(permit);
+            let decision = self.handle_active_input_at(&key, event, mode, Instant::now());
+            return TurnAdmission::Handled(decision);
+        }
+        self.acquire_with_permit(permit, event)
+    }
+
+    /// Mark an outer-drain same-key replay active without reacquiring its owned permit
+    /// and without pushing it behind remaining queued messages.
+    pub fn enter_owned_turn_with_permit(
+        &mut self,
+        permit: SessionFencePermit,
+        event: MessageEvent,
+        mode: BusyInputMode,
+    ) -> TurnAdmission {
+        let key = permit.session_key().to_string();
+        if self.is_active(&key) {
+            drop(permit);
+            let decision = self.handle_active_input_at(&key, event, mode, Instant::now());
+            return TurnAdmission::Handled(decision);
+        }
+        self.mark_active(key, None);
+        TurnAdmission::Acquired {
+            permit,
+            swapped_event: None,
+        }
+    }
+
+    fn acquire_with_permit(
+        &mut self,
+        permit: SessionFencePermit,
+        event: MessageEvent,
+    ) -> TurnAdmission {
+        let key = permit.session_key().to_string();
+        if self.pending_len(&key) > 0 {
+            self.queue_event(&key, event);
+            let swapped_event = self.pop_pending(&key).map(Box::new);
+            TurnAdmission::Acquired {
+                permit,
+                swapped_event,
+            }
+        } else {
+            self.mark_active(key, None);
+            TurnAdmission::Acquired {
+                permit,
+                swapped_event: None,
+            }
+        }
     }
 
     pub fn reset_session(&mut self, session_key: &str) -> Option<MessageEvent> {
         self.active.remove(session_key);
         self.busy_ack_ts.remove(session_key);
+        if self
+            .session_locks
+            .get(session_key)
+            .is_some_and(|lock| Arc::strong_count(lock) == 1)
+        {
+            self.session_locks.remove(session_key);
+        }
         self.pending
             .remove(session_key)
             .and_then(|mut queue| queue.pop_front())
@@ -387,96 +562,98 @@ impl BusySessionCoordinator {
         mode: BusyInputMode,
         now: Instant,
     ) -> BusyMessageDecision {
-        let Some(active) = self.active.get(session_key).cloned() else {
-            return BusyMessageDecision::ignored();
-        };
-
         if event_bypasses_active_session(&event) {
             return BusyMessageDecision::ignored();
         }
+        self.handle_active_input_at(session_key, event, mode, now)
+    }
 
+    fn queue_with_ack(
+        &mut self,
+        session_key: &str,
+        event: MessageEvent,
+        now: Instant,
+    ) -> BusyMessageDecision {
+        self.queue_event(session_key, event);
+        BusyMessageDecision {
+            handled: true,
+            queued: true,
+            interrupted: false,
+            steered: false,
+            ack: self.should_ack_at(session_key, now).then(|| {
+                "Queued for the next turn. I will respond once the current task finishes."
+                    .to_string()
+            }),
+        }
+    }
+
+    fn handle_interrupt_input(
+        &mut self,
+        session_key: &str,
+        active: &ActiveSession,
+        event: MessageEvent,
+        now: Instant,
+    ) -> BusyMessageDecision {
+        let Some(control) = active.control.as_ref() else {
+            return self.queue_with_ack(session_key, event, now);
+        };
+        // This message redirects the turn rather than stopping it: a steer the
+        // turn has not delivered runs first, as upstream keeps it.
+        if let (Some(text), Some(mut steered)) =
+            (control.redirect(&event.text), active.steered.clone())
+        {
+            steered.text = text;
+            self.pending
+                .entry(session_key.to_string())
+                .or_default()
+                .push_front(steered);
+        }
+        self.queue_event(session_key, event);
+        BusyMessageDecision {
+            handled: true,
+            queued: true,
+            interrupted: true,
+            steered: false,
+            ack: self
+                .should_ack_at(session_key, now)
+                .then(|| interrupt_ack(active.started_at, active.control.as_deref(), now)),
+        }
+    }
+
+    fn handle_active_input_at(
+        &mut self,
+        session_key: &str,
+        event: MessageEvent,
+        mode: BusyInputMode,
+        now: Instant,
+    ) -> BusyMessageDecision {
+        let Some(active) = self.active.get(session_key).cloned() else {
+            return BusyMessageDecision::ignored();
+        };
         match mode {
-            BusyInputMode::Queue => {
-                self.queue_event(session_key, event);
-                BusyMessageDecision {
-                    handled: true,
-                    queued: true,
-                    interrupted: false,
-                    steered: false,
-                    ack: self.should_ack_at(session_key, now).then(|| {
-                        "Queued for the next turn. I will respond once the current task finishes."
-                            .to_string()
-                    }),
-                }
-            }
+            BusyInputMode::Queue => self.queue_with_ack(session_key, event, now),
             BusyInputMode::Interrupt => {
-                if let Some(control) = active.control.as_ref() {
-                    // This message redirects the turn rather than stopping it: a steer the
-                    // turn has not delivered runs first, as upstream keeps it.
-                    if let (Some(text), Some(mut steered)) =
-                        (control.redirect(&event.text), active.steered.clone())
-                    {
-                        steered.text = text;
-                        self.pending
-                            .entry(session_key.to_string())
-                            .or_default()
-                            .push_front(steered);
-                    }
-                    self.queue_event(session_key, event);
-                    BusyMessageDecision {
-                        handled: true,
-                        queued: true,
-                        interrupted: true,
-                        steered: false,
-                        ack: self.should_ack_at(session_key, now).then(|| {
-                            interrupt_ack(active.started_at, active.control.as_deref(), now)
-                        }),
-                    }
-                } else {
-                    self.queue_event(session_key, event);
-                    BusyMessageDecision {
-                        handled: true,
-                        queued: true,
-                        interrupted: false,
-                        steered: false,
-                        ack: self.should_ack_at(session_key, now).then(|| {
-                            "Queued for the next turn. I will respond once the current task finishes."
-                                .to_string()
-                        }),
-                    }
-                }
+                self.handle_interrupt_input(session_key, &active, event, now)
             }
             BusyInputMode::Steer => {
                 let steered = active
                     .control
                     .as_ref()
-                    .map(|control| control.steer(&event.text))
-                    .unwrap_or(false);
-                if steered {
-                    if let Some(active) = self.active.get_mut(session_key) {
-                        active.steered = Some(event);
-                    }
-                    BusyMessageDecision {
-                        handled: true,
-                        queued: false,
-                        interrupted: false,
-                        steered: true,
-                        ack: self.should_ack_at(session_key, now).then(|| {
-                            "Steered the running task with your latest message.".to_string()
-                        }),
-                    }
-                } else {
-                    self.queue_event(session_key, event);
-                    BusyMessageDecision {
-                        handled: true,
-                        queued: true,
-                        interrupted: false,
-                        steered: false,
-                        ack: self.should_ack_at(session_key, now).then(|| {
-                            "Queued for the next turn. I will respond once the current task finishes."
-                                .to_string()
-                        }),
-                    }
+                    .is_some_and(|control| control.steer(&event.text));
+                if !steered {
+                    return self.queue_with_ack(session_key, event, now);
+                }
+                if let Some(active) = self.active.get_mut(session_key) {
+                    active.steered = Some(event);
+                }
+                BusyMessageDecision {
+                    handled: true,
+                    queued: false,
+                    interrupted: false,
+                    steered: true,
+                    ack: self
+                        .should_ack_at(session_key, now)
+                        .then(|| "Steered the running task with your latest message.".to_string()),
                 }
             }
         }

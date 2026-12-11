@@ -1,3 +1,78 @@
+/// RAII guard that clears active turn state and releases the fence permit if a
+/// caller cancels `route_message` mid-turn.
+struct ActiveTurnGuard {
+    busy_sessions: Arc<RwLock<BusySessionCoordinator>>,
+    session_key: String,
+    permit: Option<SessionFencePermit>,
+    active: bool,
+}
+
+impl ActiveTurnGuard {
+    fn new(
+        busy_sessions: Arc<RwLock<BusySessionCoordinator>>,
+        session_key: String,
+        permit: SessionFencePermit,
+    ) -> Self {
+        Self {
+            busy_sessions,
+            session_key,
+            permit: Some(permit),
+            active: true,
+        }
+    }
+
+    async fn complete(mut self, outcome: ProcessingOutcome) -> SessionFencePermit {
+        self.active = false;
+        let mut busy = self.busy_sessions.write().await;
+        busy.complete_active(&self.session_key, outcome);
+        self.permit
+            .take()
+            .expect("active turn guard holds permit until completion")
+    }
+}
+
+impl Drop for ActiveTurnGuard {
+    fn drop(&mut self) {
+        if !self.active {
+            return;
+        }
+        let permit = self.permit.take();
+        if let Ok(mut busy) = self.busy_sessions.try_write() {
+            busy.complete_active(&self.session_key, ProcessingOutcome::Cancelled);
+            drop(permit);
+            return;
+        }
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let busy_sessions = Arc::clone(&self.busy_sessions);
+            let session_key = self.session_key.clone();
+            handle.spawn(async move {
+                let mut busy = busy_sessions.write().await;
+                busy.complete_active(&session_key, ProcessingOutcome::Cancelled);
+                drop(permit);
+            });
+        }
+    }
+}
+
+enum RouteStep {
+    Done,
+    SwapReplay(IncomingMessage),
+    CompletedTurn { error: Option<GatewayError> },
+}
+
+enum ClaimedTurn {
+    Handled,
+    SwapReplay(IncomingMessage),
+    Active(ActiveTurnGuard),
+}
+
+#[derive(Clone, Copy)]
+struct TurnClaimRequest<'a> {
+    incoming: &'a IncomingMessage,
+    session_key: &'a str,
+    turn_text: &'a str,
+}
+
 impl Gateway {
     /// DM check → session lookup → agent loop → response.
     pub async fn route_message(&self, incoming: &IncomingMessage) -> Result<(), GatewayError> {
@@ -6,31 +81,194 @@ impl Gateway {
     }
 
     /// Route an incoming message with platform-provided sender metadata.
+    ///
+    /// Runs the per-session drain in the caller's task because `Gateway` has no
+    /// owned handle behind `&self`; caller cancellation drops [`ActiveTurnGuard`]
+    /// to clear `active`, preserve leftover steer ahead of queued messages, and
+    /// release the session permit without leaking it.
+    async fn pop_next_drain_event(
+        &self,
+        owned_permit: &Option<SessionFencePermit>,
+        drained_turns: usize,
+    ) -> Option<IncomingMessage> {
+        let permit_key = owned_permit.as_ref()?.session_key().to_string();
+        let next = {
+            let mut busy = self.busy_sessions.write().await;
+            busy.pop_next_pending(&permit_key)
+        }?;
+        if drained_turns > 0 && drained_turns.is_multiple_of(DRAIN_YIELD_INTERVAL) {
+            tokio::task::yield_now().await;
+        }
+        Some(Self::busy_event_to_incoming(next))
+    }
+
     pub async fn route_message_from_sender(
         &self,
         incoming: &IncomingMessage,
         sender: IncomingSender,
     ) -> Result<(), GatewayError> {
         let mut current = incoming.clone();
-        for drain_depth in 0..32 {
+        let mut owned_permit: Option<SessionFencePermit> = None;
+        let mut replayed = false;
+        let mut drained_turns: usize = 0;
+        let mut first_error: Option<GatewayError> = None;
+
+        loop {
             match self
-                .route_message_once_from_sender(&current, sender, drain_depth > 0)
-                .await?
+                .route_message_once_from_sender(&current, sender, replayed, &mut owned_permit)
+                .await
             {
-                Some(next) => {
+                Ok(RouteStep::SwapReplay(next)) => {
                     current = next;
+                    replayed = true;
+                    continue;
                 }
-                None => return Ok(()),
+                Ok(RouteStep::CompletedTurn { error }) => {
+                    if let Some(err) = error {
+                        first_error.get_or_insert(err);
+                    }
+                    drained_turns += 1;
+                }
+                Ok(RouteStep::Done) => {}
+                Err(err) => {
+                    first_error.get_or_insert(err);
+                }
             }
-            if drain_depth == 31 {
-                warn!(
-                    platform = current.platform,
-                    chat_id = current.chat_id,
-                    "busy-session drain depth reached safety cap"
-                );
+            let Some(next) = self.pop_next_drain_event(&owned_permit, drained_turns).await else {
+                break;
+            };
+            current = next;
+            replayed = true;
+        }
+        drop(owned_permit);
+        first_error.map_or(Ok(()), Err)
+    }
+
+    async fn admit_session_with_lifecycle(
+        &self,
+        incoming: &IncomingMessage,
+        session_key: &str,
+    ) -> Result<SessionAdmission, GatewayError> {
+        let registry = self.hook_registry.read().await.clone();
+        let mut admission = self
+            .session_manager
+            .admit_session(
+                &incoming.platform,
+                &incoming.chat_id,
+                &incoming.user_id,
+                self.browser_retirer.as_ref(),
+            )
+            .await
+            .map_err(|error| GatewayError::Platform(error.to_owned()))?;
+        if let Some(registry) = registry {
+            let transition =
+                std::mem::replace(&mut admission.transition, SessionTransition::Existing);
+            if !matches!(transition, SessionTransition::Existing) {
+                let incoming = incoming.clone();
+                let session_key = session_key.to_string();
+                // Once admission commits, the full hook sequence survives a cancelled route.
+                let _ = tokio::spawn(async move {
+                    Self::run_admission_lifecycle(&registry, &incoming, &session_key, transition)
+                        .await;
+                })
+                .await;
+            }
+        }
+        Ok(admission)
+    }
+
+    async fn send_busy_ack_if_enabled(
+        &self,
+        incoming: &IncomingMessage,
+        ack: Option<String>,
+    ) -> Result<(), GatewayError> {
+        if self.config.display.busy_ack_enabled() {
+            if let Some(ack) = ack {
+                self.send_message_threaded(
+                    &incoming.platform,
+                    &incoming.chat_id,
+                    &ack,
+                    None,
+                    Self::reply_thread_id(incoming),
+                )
+                .await?;
             }
         }
         Ok(())
+    }
+
+    async fn step_turn_admission(
+        &self,
+        req: TurnClaimRequest<'_>,
+        permit: Option<SessionFencePermit>,
+        from_owned: bool,
+    ) -> TurnAdmission {
+        let event = Self::incoming_to_busy_event(req.incoming, req.turn_text);
+        let mode = self.busy_input_mode();
+        let mut busy = self.busy_sessions.write().await;
+        match permit {
+            Some(permit) if from_owned => busy.enter_owned_turn_with_permit(permit, event, mode),
+            Some(permit) => busy.enter_turn_with_permit(permit, event, mode),
+            None => busy.try_enter_turn(req.session_key, event, mode),
+        }
+    }
+
+    fn take_matching_owned_permit(
+        owned_permit: &mut Option<SessionFencePermit>,
+        session_key: &str,
+    ) -> Option<SessionFencePermit> {
+        if owned_permit
+            .as_ref()
+            .is_some_and(|p| p.session_key() == session_key)
+        {
+            owned_permit.take()
+        } else {
+            None
+        }
+    }
+
+    async fn claim_turn_for_session(
+        &self,
+        req: TurnClaimRequest<'_>,
+        owned_permit: &mut Option<SessionFencePermit>,
+        admission: &mut SessionAdmission,
+    ) -> Result<ClaimedTurn, GatewayError> {
+        let mut waited_permit = Self::take_matching_owned_permit(owned_permit, req.session_key);
+        let mut from_owned = waited_permit.is_some();
+        loop {
+            let step = self
+                .step_turn_admission(req, waited_permit.take(), from_owned)
+                .await;
+            from_owned = false;
+            match step {
+                TurnAdmission::Handled(decision) => {
+                    self.send_busy_ack_if_enabled(req.incoming, decision.ack)
+                        .await?;
+                    return Ok(ClaimedTurn::Handled);
+                }
+                TurnAdmission::Acquired {
+                    permit,
+                    swapped_event,
+                } => {
+                    if let Some(front) = swapped_event {
+                        let _ = owned_permit.get_or_insert(permit);
+                        return Ok(ClaimedTurn::SwapReplay(Self::busy_event_to_incoming(*front)));
+                    }
+                    let guard = ActiveTurnGuard::new(
+                        Arc::clone(&self.busy_sessions),
+                        req.session_key.to_string(),
+                        permit,
+                    );
+                    return Ok(ClaimedTurn::Active(guard));
+                }
+                TurnAdmission::Contended(waiter) => {
+                    waited_permit = Some(waiter.wait().await);
+                    *admission = self
+                        .admit_session_with_lifecycle(req.incoming, req.session_key)
+                        .await?;
+                }
+            }
+        }
     }
 
     async fn route_message_once_from_sender(
@@ -38,7 +276,8 @@ impl Gateway {
         incoming: &IncomingMessage,
         sender: IncomingSender,
         replayed: bool,
-    ) -> Result<Option<IncomingMessage>, GatewayError> {
+        owned_permit: &mut Option<SessionFencePermit>,
+    ) -> Result<RouteStep, GatewayError> {
         let access_policy = self.platform_access_policy(&incoming.platform).await;
         let is_slash_command = incoming.text.trim_start().starts_with('/');
         if let Some(policy) = access_policy.as_ref() {
@@ -60,7 +299,7 @@ impl Gateway {
                         chat_id = incoming.chat_id,
                         "Group message denied: channel is ignored by platform policy"
                     );
-                    return Ok(None);
+                    return Ok(RouteStep::Done);
                 }
                 if !policy.is_channel_allowed(&incoming.chat_id) {
                     debug!(
@@ -68,7 +307,7 @@ impl Gateway {
                         chat_id = incoming.chat_id,
                         "Group message denied: channel not in platform allowlist"
                     );
-                    return Ok(None);
+                    return Ok(RouteStep::Done);
                 }
                 match policy.group_mode {
                     GroupAccessMode::Disabled => {
@@ -77,7 +316,7 @@ impl Gateway {
                             user_id = incoming.user_id,
                             "Group traffic denied by platform policy"
                         );
-                        return Ok(None);
+                        return Ok(RouteStep::Done);
                     }
                     GroupAccessMode::Allowlist => {
                         if !bypasses_user_allowlist
@@ -91,7 +330,7 @@ impl Gateway {
                                 user_id = incoming.user_id,
                                 "Group message denied: user not in allowlist"
                             );
-                            return Ok(None);
+                            return Ok(RouteStep::Done);
                         }
                     }
                     GroupAccessMode::Open => {}
@@ -110,13 +349,14 @@ impl Gateway {
                     user_id = incoming.user_id,
                     "Slash command denied: user not in platform allowlist"
                 );
-                return Ok(None);
+                return Ok(RouteStep::Done);
             }
         }
 
         // Recorded before the mute check, so a message dropped whilst muted is
         // still suppressed if the platform redelivers it after the unmute.
-        if self.should_suppress_duplicate(incoming).await {
+        // Replayed messages from the busy queue were already accepted once.
+        if !replayed && self.should_suppress_duplicate(incoming).await {
             // Outside the macro, which evaluates fields only when logging.
             let message_id = incoming.message_id.as_deref().unwrap_or_default();
             debug!(
@@ -125,7 +365,7 @@ impl Gateway {
                 message_id,
                 "Duplicate platform message redelivery suppressed"
             );
-            return Ok(None);
+            return Ok(RouteStep::Done);
         }
 
         // A muted chat drops fresh ordinary messages before any reply (the DM
@@ -141,7 +381,7 @@ impl Gateway {
             )
         {
             debug!(chat = %mute_key, "Message dropped: chat is muted");
-            return Ok(None);
+            return Ok(RouteStep::Done);
         }
 
         // 1. Check DM authorization if this is a direct message
@@ -161,7 +401,7 @@ impl Gateway {
                         self.send_message(&incoming.platform, &incoming.chat_id, &msg, None)
                             .await?;
                     }
-                    return Ok(None);
+                    return Ok(RouteStep::Done);
                 }
                 DmDecision::Deny => {
                     debug!(
@@ -169,7 +409,7 @@ impl Gateway {
                         platform = incoming.platform,
                         "DM denied for unauthorized user"
                     );
-                    return Ok(None);
+                    return Ok(RouteStep::Done);
                 }
             }
         }
@@ -195,72 +435,21 @@ impl Gateway {
                 // policy admission first can discard the same session twice.
                 self.execute_slash_command(incoming, &session_key, &text, result, None, None)
                     .await?;
-                return Ok(None);
+                return Ok(RouteStep::Done);
             }
             command => command,
         };
 
         // 2. Get or create session
-        let registry = self.hook_registry.read().await.clone();
-        let admission = self
-            .session_manager
-            .admit_session(
-                &incoming.platform,
-                &incoming.chat_id,
-                &incoming.user_id,
-                self.browser_retirer.as_ref(),
-            )
-            .await
-            .map_err(|error| GatewayError::Platform(error.to_owned()))?;
-        if let Some(registry) = registry {
-            let transition = admission.transition;
-            if !matches!(transition, SessionTransition::Existing) {
-                let incoming = incoming.clone();
-                let session_key = session_key.clone();
-                // Once admission commits, the full hook sequence survives a cancelled route.
-                if let Err(error) = tokio::spawn(async move {
-                    Self::run_admission_lifecycle(&registry, &incoming, &session_key, transition)
-                        .await;
-                })
-                .await
-                {
-                    tracing::warn!(%error, "Gateway admission lifecycle task failed");
-                }
-            }
-        }
+        let mut admission = self
+            .admit_session_with_lifecycle(incoming, &session_key)
+            .await?;
 
         let mut agent_text_override: Option<String> = None;
 
-        if !is_slash_command {
-            let decision = {
-                let mut busy = self.busy_sessions.write().await;
-                busy.handle_busy_message(
-                    &session_key,
-                    Self::incoming_to_busy_event(incoming, incoming.text.clone()),
-                    self.busy_input_mode(),
-                )
-            };
-            if decision.handled {
-                if self.config.display.busy_ack_enabled() {
-                    if let Some(ack) = decision.ack {
-                        self.send_message_threaded(
-                            &incoming.platform,
-                            &incoming.chat_id,
-                            &ack,
-                            None,
-                            Self::reply_thread_id(incoming),
-                        )
-                        .await?;
-                    }
-                }
-                return Ok(None);
-            }
-        }
-
-        // Slash commands are executed directly by the gateway command runtime.
-        // Installed skill commands are the exception: after built-ins and quick
-        // commands decline them, they are converted into a normal agent turn
-        // containing the resolved SKILL.md content.
+        // Direct slash commands are executed without acquiring a turn permit.
+        // Forwarded prompts (skills, /approve retry, ForwardPrompt) fall through
+        // to the unified turn-claim gate before enrichment or history mutation.
         if let Some((text, result)) = slash_command {
             match self
                 .execute_slash_command(
@@ -273,7 +462,7 @@ impl Gateway {
                 )
                 .await?
             {
-                SlashCommandOutcome::Handled => return Ok(None),
+                SlashCommandOutcome::Handled => return Ok(RouteStep::Done),
                 SlashCommandOutcome::ForwardToAgent { message } => {
                     agent_text_override = Some(message);
                 }
@@ -281,6 +470,23 @@ impl Gateway {
         }
 
         let agent_text = agent_text_override.as_deref().unwrap_or(&incoming.text);
+        let turn_guard = match self
+            .claim_turn_for_session(
+                TurnClaimRequest {
+                    incoming,
+                    session_key: &session_key,
+                    turn_text: agent_text,
+                },
+                owned_permit,
+                &mut admission,
+            )
+            .await?
+        {
+            ClaimedTurn::Handled => return Ok(RouteStep::Done),
+            ClaimedTurn::SwapReplay(next) => return Ok(RouteStep::SwapReplay(next)),
+            ClaimedTurn::Active(guard) => guard,
+        };
+
         let enriched_text =
             self.enrich_message_with_transcription(&self.enrich_message_with_vision(agent_text));
         self.maybe_apply_smart_model_routing(&session_key, &enriched_text)
@@ -296,7 +502,9 @@ impl Gateway {
             })
             .await
         else {
-            return Ok(None);
+            let permit = turn_guard.complete(ProcessingOutcome::Cancelled).await;
+            let _ = owned_permit.get_or_insert(permit);
+            return Ok(RouteStep::Done);
         };
         self.bump_input_usage(&session_key, agent_text.chars().count())
             .await;
@@ -327,10 +535,6 @@ impl Gateway {
         }
 
         let turn_started = std::time::Instant::now();
-        {
-            let mut busy = self.busy_sessions.write().await;
-            busy.mark_active(&session_key, None);
-        }
         let processing_result = if self.config.streaming_enabled {
             self.route_streaming(
                 incoming,
@@ -393,24 +597,20 @@ impl Gateway {
             }
         }
 
-        let pending = {
-            let mut busy = self.busy_sessions.write().await;
-            busy.finish(
-                &session_key,
-                if processing_result.is_ok() {
-                    ProcessingOutcome::Success
-                } else {
-                    ProcessingOutcome::Failure
-                },
-            )
-            .map(Self::busy_event_to_incoming)
+        let outcome = if processing_result.is_ok() {
+            ProcessingOutcome::Success
+        } else {
+            ProcessingOutcome::Failure
         };
+        let permit = turn_guard.complete(outcome).await;
+        let _ = owned_permit.get_or_insert(permit);
         if let Err(error) = &processing_result {
             self.send_processing_error_notification(incoming, error)
                 .await;
         }
-        processing_result?;
-        Ok(pending)
+        Ok(RouteStep::CompletedTurn {
+            error: processing_result.err(),
+        })
     }
 
     async fn warn_fail_closed_default_once(&self, platform: &str, policy: &PlatformAccessPolicy) {

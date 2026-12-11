@@ -45,14 +45,19 @@ use crate::dm::{DmDecision, DmManager};
 use crate::hooks::{HookEvent, HookRegistry};
 use crate::media::validate_media_delivery_path;
 use crate::platforms::helpers::{extract_inline_images, extract_media_markers};
-use crate::session::{Session, SessionGeneration, SessionManager, SessionTransition};
+use crate::session::{
+    Session, SessionAdmission, SessionGeneration, SessionManager, SessionTransition,
+};
 use crate::session_control::{
     ActiveSessionControl, BusyInputMode, BusySessionCoordinator, MessageEvent, MessageType,
-    ProcessingOutcome, SessionSource,
+    ProcessingOutcome, SessionFencePermit, SessionSource, TurnAdmission,
 };
 use crate::stream::{StreamConfig, StreamManager};
 
 const DEFAULT_MESSAGE_DEDUP_CAPACITY: usize = 4096;
+const DRAIN_YIELD_INTERVAL: usize = 32;
+const COMPRESS_BUSY_OR_RECOVERY_REFUSAL: &str =
+    "Session busy or reply recovery unresolved. Retry /compress later.";
 
 // ---------------------------------------------------------------------------
 // GatewayConfig

@@ -648,6 +648,67 @@ impl Gateway {
         Ok(())
     }
 
+    fn format_compression_outcome(outcome: CompressionOutcome) -> String {
+        match outcome {
+            CompressionOutcome::HistoryChanged => {
+                "Conversation changed during compression. Run `/compress` again.".to_string()
+            }
+            CompressionOutcome::Unchanged => {
+                "📦 Context compressed. Removed 0 old messages.".to_string()
+            }
+            CompressionOutcome::Compressed {
+                removed_messages,
+                summary_warning,
+            } => {
+                let mut reply =
+                    format!("📦 Context compressed. Removed {removed_messages} old messages.");
+                if let Some(warning) = summary_warning {
+                    reply.push_str("\n\n");
+                    reply.push_str(&warning);
+                }
+                reply
+            }
+        }
+    }
+
+    async fn apply_compress_command(
+        &self,
+        incoming: &IncomingMessage,
+        session_key: &str,
+        generation: Option<&SessionGeneration>,
+    ) -> Result<bool, GatewayError> {
+        let Some(generation) = generation else {
+            return Ok(true);
+        };
+        let permit = {
+            let mut busy = self.busy_sessions.write().await;
+            busy.try_claim_compress(session_key)
+        };
+        let Some(permit) = permit else {
+            self.send_message(
+                &incoming.platform,
+                &incoming.chat_id,
+                COMPRESS_BUSY_OR_RECOVERY_REFUSAL,
+                None,
+            )
+            .await?;
+            return Ok(true);
+        };
+        let reply = if self.has_unresolved_reply_recovery(session_key).await {
+            Some(COMPRESS_BUSY_OR_RECOVERY_REFUSAL.to_string())
+        } else {
+            self.compress_context(session_key, generation, 24)
+                .await
+                .map(Self::format_compression_outcome)
+        };
+        drop(permit);
+        if let Some(reply) = reply {
+            self.send_message(&incoming.platform, &incoming.chat_id, &reply, None)
+                .await?;
+        }
+        Ok(true)
+    }
+
     async fn apply_command_result(
         &self,
         incoming: &IncomingMessage,
@@ -829,29 +890,8 @@ impl Gateway {
                 Ok(true)
             }
             GatewayCommandResult::CompressContext(_) => {
-                let Some(generation) = generation.as_ref() else {
-                    return Ok(true);
-                };
-                let reply = match self.compress_context(session_key, generation, 24).await {
-                    None => return Ok(true),
-                    Some(CompressionOutcome::HistoryChanged) => {
-                        "Conversation changed during compression. Run `/compress` again.".to_string()
-                    }
-                    Some(CompressionOutcome::Unchanged) => {
-                        "📦 Context compressed. Removed 0 old messages.".to_string()
-                    }
-                    Some(CompressionOutcome::Compressed { removed_messages, summary_warning }) => {
-                        let mut reply = format!("📦 Context compressed. Removed {removed_messages} old messages.");
-                        if let Some(warning) = summary_warning {
-                            reply.push_str("\n\n");
-                            reply.push_str(&warning);
-                        }
-                        reply
-                    }
-                };
-                self.send_message(&incoming.platform, &incoming.chat_id, &reply, None)
-                    .await?;
-                Ok(true)
+                self.apply_compress_command(incoming, session_key, generation.as_ref())
+                    .await
             }
             GatewayCommandResult::ShowInsights(text) => {
                 self.send_message(&incoming.platform, &incoming.chat_id, &text, None)

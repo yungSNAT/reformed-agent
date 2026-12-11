@@ -111,9 +111,14 @@ pub fn this_process() -> String {
     .clone()
 }
 
-fn turn_record_path(dir: &Path, session_key: &str) -> PathBuf {
+/// First 16 SHA-256 bytes of `session_key` encoded as 32 lowercase hex digits.
+pub fn session_key_prefix(session_key: &str) -> String {
     let digest = Sha256::digest(session_key.as_bytes());
-    let session: String = digest.iter().take(16).map(|b| format!("{b:02x}")).collect();
+    digest.iter().take(16).map(|b| format!("{b:02x}")).collect()
+}
+
+fn turn_record_path(dir: &Path, session_key: &str) -> PathBuf {
+    let session = session_key_prefix(session_key);
     let writer: String = this_process()
         .chars()
         .filter(char::is_ascii_alphanumeric)
@@ -610,6 +615,138 @@ fn count_attempt_with(
 /// snapshots never overshoot [`MAX_SEND_ATTEMPTS`].
 pub fn count_attempt(dir: &Path, path: &Path, record: &mut PendingReply) -> AttemptOutcome {
     count_attempt_with(dir, path, record, set_unix_mode)
+}
+
+#[cfg(windows)]
+fn is_symlink_or_reparse(meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    meta.file_type().is_symlink() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+}
+
+#[cfg(not(windows))]
+fn is_symlink_or_reparse(meta: &std::fs::Metadata) -> bool {
+    meta.file_type().is_symlink()
+}
+
+fn is_strict_regular_file(meta: &std::fs::Metadata) -> bool {
+    !is_symlink_or_reparse(meta) && meta.is_file()
+}
+
+fn is_strict_dir(meta: &std::fs::Metadata) -> bool {
+    !is_symlink_or_reparse(meta) && meta.is_dir()
+}
+
+fn canonical_json_prefix(name: &str) -> Option<&str> {
+    let stem = name.strip_suffix(".json")?;
+    let bytes = stem.as_bytes();
+    if bytes.len() <= 33 || bytes[32] != b'-' {
+        return None;
+    }
+    bytes[..32]
+        .iter()
+        .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        .then_some(&stem[..32])
+}
+
+fn read_pending_non_destructive(path: &Path) -> Option<PendingReply> {
+    let read = hermes_config::read_regular_file_no_follow(path).ok()?;
+    serde_json::from_str(&read.content).ok()
+}
+
+#[derive(Clone, Copy)]
+struct RecoveryTarget<'a> {
+    prefix: &'a str,
+    session_key: &'a str,
+}
+
+fn inspect_recovery_entry(
+    entry: std::io::Result<std::fs::DirEntry>,
+    target: RecoveryTarget<'_>,
+    is_root: bool,
+) -> bool {
+    let Some((path, name, meta)) = entry.ok().and_then(|e| {
+        let path = e.path();
+        let name = e.file_name().into_string().ok()?;
+        let meta = std::fs::symlink_metadata(&path).ok()?;
+        Some((path, name, meta))
+    }) else {
+        return true;
+    };
+    if is_root && name == ".lock" {
+        return !is_strict_regular_file(&meta);
+    }
+    if is_root && name == "recovering" {
+        return false;
+    }
+    if !is_strict_regular_file(&meta) {
+        return true;
+    }
+    let Some(file_prefix) = canonical_json_prefix(&name) else {
+        return true;
+    };
+    if file_prefix == target.prefix {
+        return true;
+    }
+    read_pending_non_destructive(&path).is_none_or(|r| r.session_key == target.session_key)
+}
+
+fn read_dir_entries(path: &Path) -> std::io::Result<std::fs::ReadDir> {
+    std::fs::read_dir(path)
+}
+
+fn scan_recovery_dir(
+    dir: &Path,
+    target: RecoveryTarget<'_>,
+    is_root: bool,
+    read_dir: fn(&Path) -> std::io::Result<std::fs::ReadDir>,
+) -> bool {
+    let Ok(entries) = read_dir(dir) else {
+        return true;
+    };
+    entries
+        .into_iter()
+        .any(|entry| inspect_recovery_entry(entry, target, is_root))
+}
+
+/// Non-destructively report whether `dir` (root or `recovering/`) may hold an
+/// unresolved reply-recovery record for `session_key`.
+///
+/// Takes the root directory lock once, scans both directories without following
+/// symlinks/reparse points, treats a missing `recovering/` directory as empty,
+/// never deletes or mutates corrupt/ambiguous files, and fails closed (`true`)
+/// on ambiguous records, unsafe paths, lock failure, or enumeration failure.
+///
+/// Single-writer session ownership: in-process turns are fenced by the session
+/// permit, but releasing the directory lock after this inspection cannot
+/// exclude later writes from an independent external process.
+pub fn has_pending_for_session(dir: &Path, session_key: &str) -> bool {
+    has_pending_for_session_with(dir, session_key, lock_dir, read_dir_entries)
+}
+
+pub(crate) fn has_pending_for_session_with(
+    dir: &Path,
+    session_key: &str,
+    acquire_lock: fn(&Path) -> Option<std::fs::File>,
+    read_dir: fn(&Path) -> std::io::Result<std::fs::ReadDir>,
+) -> bool {
+    let Some(_lock) = acquire_lock(dir) else {
+        return true;
+    };
+    let prefix = session_key_prefix(session_key);
+    let target = RecoveryTarget {
+        prefix: &prefix,
+        session_key,
+    };
+    if scan_recovery_dir(dir, target, true, read_dir) {
+        return true;
+    }
+    let recovering = recovering_dir(dir);
+    match std::fs::symlink_metadata(&recovering) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Ok(meta) if is_strict_dir(&meta) => scan_recovery_dir(&recovering, target, false, read_dir),
+        _ => true,
+    }
 }
 
 #[cfg(test)]

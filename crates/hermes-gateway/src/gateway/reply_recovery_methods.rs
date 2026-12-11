@@ -36,6 +36,18 @@ impl Gateway {
         self.reply_records.get().map(|(dir, _)| dir.clone())
     }
 
+    async fn has_unresolved_reply_recovery(&self, session_key: &str) -> bool {
+        let Some(dir) = self.reply_records_dir() else {
+            return false;
+        };
+        let key = session_key.to_string();
+        tokio::task::spawn_blocking(move || {
+            crate::reply_recovery::has_pending_for_session(&dir, &key)
+        })
+        .await
+        .unwrap_or(true)
+    }
+
     /// Keep a record of each turn in flight under `hermes_home`, so a
     /// restart can send what it would otherwise lose (see
     /// [`crate::reply_recovery`]). Off until called; the first call wins.
