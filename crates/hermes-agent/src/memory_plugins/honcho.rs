@@ -1579,5 +1579,12 @@ fn generated_runtime_peer_id(config: &HonchoConfig, prefix: &str, runtime_id: &s
 include!("honcho/profile_tests.rs");
 
 #[cfg(test)]
+#[test]
+fn config_refresh_lock_handles_parentless_invalid_path() {
+    let lock = ConfigRefreshLock::acquire(Path::new("bad\0name"));
+    assert!(lock.file.is_none());
+}
+
+#[cfg(test)]
 #[path = "honcho_coverage_gen.rs"]
 mod coverage_gen;

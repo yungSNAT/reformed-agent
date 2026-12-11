@@ -412,6 +412,7 @@ jobs:
               pkg = 'hermes-desktop-gateway'
               filters = @(
                 'chat::images::',
+                'chat::model::tests_reload::',
                 'attach::tests::',
                 'chat::host::tests::',
                 'chat::slash::tests::',
@@ -426,6 +427,8 @@ jobs:
                 'backends::tts::tests::',
                 'credential_guard::tests::write_deny_matches_the_stores_whatever_their_case_or_stream_suffix',
                 'credential_guard::tests::windows_device_namespaces_and_dos_device_names_are_detected',
+                'credential_guard::tests::write_deny_refuses_a_protected_file_through_the_loopback_share',
+                'credential_guard::tests::covers_credential_guard_edge_helpers',
                 'git_hook_approval::',
                 'hashline::tests::',
                 'test_env::tests::',
@@ -449,6 +452,8 @@ jobs:
                 'explicit_state::io::unit_tests::',
                 'memory_plugins::config_io::tests::',
                 'memory_plugins::honcho::coverage_gen::persist_oauth_replaces_non_object_hosts',
+                'memory_plugins::honcho::coverage_gen::config_refresh_lock_acquires_and_fails_gracefully',
+                'memory_plugins::honcho::config_refresh_lock_handles_parentless_invalid_path',
                 'memory_plugins::tests::'
               )
             }

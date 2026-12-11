@@ -57,38 +57,38 @@ fn text<'a>(params: &'a Map<String, Value>, key: &str, max: usize) -> Result<&'a
 }
 
 async fn shell_exec(req: Request) -> Result<Value, RpcError> {
-    admit(&req.conn, HOST_SERVES)?;
     #[cfg(unix)]
     {
+        admit(&req.conn, HOST_SERVES)?;
         unix::shell_exec(req).await
     }
     #[cfg(not(unix))]
     {
-        Err((NOT_AVAILABLE, NOT_ON_THIS_HOST.into()))
+        Err(admit(&req.conn, HOST_SERVES).unwrap_err())
     }
 }
 
 async fn cli_exec(req: Request) -> Result<Value, RpcError> {
-    admit(&req.conn, HOST_SERVES)?;
     #[cfg(unix)]
     {
+        admit(&req.conn, HOST_SERVES)?;
         unix::cli_exec(req).await
     }
     #[cfg(not(unix))]
     {
-        Err((NOT_AVAILABLE, NOT_ON_THIS_HOST.into()))
+        Err(admit(&req.conn, HOST_SERVES).unwrap_err())
     }
 }
 
 async fn complete_path(req: Request) -> Result<Value, RpcError> {
-    admit(&req.conn, HOST_SERVES)?;
     #[cfg(unix)]
     {
+        admit(&req.conn, HOST_SERVES)?;
         unix::complete_path(req).await
     }
     #[cfg(not(unix))]
     {
-        Err((NOT_AVAILABLE, NOT_ON_THIS_HOST.into()))
+        Err(admit(&req.conn, HOST_SERVES).unwrap_err())
     }
 }
 
