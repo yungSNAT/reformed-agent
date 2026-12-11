@@ -103,12 +103,6 @@ pub enum HttpTransportPolicy {
     LocalOnly,
 }
 
-pub(crate) fn build_provider_http_client(request_timeout: Option<Duration>) -> Client {
-    provider_http_client_builder(request_timeout, STREAM_IDLE_TIMEOUT)
-        .build()
-        .unwrap_or_default()
-}
-
 pub(crate) fn build_same_origin_provider_http_client(request_timeout: Option<Duration>) -> Client {
     provider_http_client_builder(request_timeout, STREAM_IDLE_TIMEOUT)
         .redirect(redirect_guard::same_origin_redirect_policy())
@@ -400,6 +394,15 @@ mod tests;
 
 #[cfg(test)]
 mod redirect_guard_tests;
+
+#[cfg(test)]
+mod redirect_test_helpers;
+
+#[cfg(test)]
+mod generic_redirect_tests;
+
+#[cfg(test)]
+mod codex_redirect_tests;
 
 #[cfg(test)]
 mod coverage_extra {

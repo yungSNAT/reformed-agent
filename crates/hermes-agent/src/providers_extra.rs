@@ -468,6 +468,7 @@ impl CopilotProvider {
     pub fn with_transport_policy(self, policy: HttpTransportPolicy) -> Result<Self, AgentError> {
         Ok(Self {
             inner: self.inner.with_transport_policy(policy)?,
+            responses: self.responses.with_transport_policy(policy)?,
             ..self
         })
     }

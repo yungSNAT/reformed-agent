@@ -1,8 +1,8 @@
 //! Same-origin HTTP redirect enforcement for provider clients.
 //!
-//! Prevents credential headers (`x-api-key`, `x-amz-security-token`, custom
-//! `extra_headers`) and request bodies from crossing origins on 307/308
-//! redirects.
+//! Prevents credential headers (`Authorization`, `ChatGPT-Account-ID`, `x-api-key`,
+//! `x-amz-security-token`, custom `extra_headers`) and request bodies from crossing
+//! origins on HTTP redirects.
 
 pub(crate) const CROSS_ORIGIN_REDIRECT_ERR_PREFIX: &str = "Refused cross-origin redirect";
 pub(crate) const CROSS_ORIGIN_REDIRECT_ERR_LOWER: &str = "refused cross-origin redirect";
