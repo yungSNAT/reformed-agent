@@ -123,20 +123,43 @@ fn s6_s7_no_guessed_desktop_exemption_and_wsl_drive_refusal() {
         {"Type": "bind", "Source": "/host_mnt/data", "Destination": "/workspace", "RW": true}
     ])
     .to_string();
-    assert!(cwd_bind_refusal(Some(&host_mnt_bind), &req_data).is_some());
+    let s6_reason = cwd_bind_refusal(Some(&host_mnt_bind), &req_data).unwrap();
+    assert!(s6_reason.contains("the home directory"), "{s6_reason}");
     drop(_s6);
 
-    let _s7 = SavedEnv::set(&[("HERMES_REAL_HOME", Some(Path::new("/mnt/c/Users/me")))]);
+    let _s7 = SavedEnv::set(&[("HERMES_REAL_HOME", Some(Path::new("/mnt/q/Users/me")))]);
     let wsl_bind = serde_json::json!([
-        {"Type": "bind", "Source": "/run/desktop/mnt/host/c/Users/me", "Destination": "/workspace", "RW": true}
+        {"Type": "bind", "Source": "/run/desktop/mnt/host/q/Users/me", "Destination": "/workspace", "RW": true}
     ])
     .to_string();
     let wsl_root_bind = serde_json::json!([
-        {"Type": "bind", "Source": "/run/desktop/mnt/host/c", "Destination": "/workspace", "RW": true}
+        {"Type": "bind", "Source": "/run/desktop/mnt/host/q", "Destination": "/workspace", "RW": true}
     ])
     .to_string();
-    assert!(cwd_bind_refusal(Some(&wsl_bind), &HashMap::new()).is_some());
-    assert!(cwd_bind_refusal(Some(&wsl_root_bind), &HashMap::new()).is_some());
+    let wsl_reason = cwd_bind_refusal(Some(&wsl_bind), &HashMap::new()).unwrap();
+    assert!(wsl_reason.contains("the home directory"), "{wsl_reason}");
+    let wsl_root_reason = cwd_bind_refusal(Some(&wsl_root_bind), &HashMap::new()).unwrap();
+    assert!(
+        wsl_root_reason.contains("contains a Hermes home") && wsl_root_reason.contains("Users"),
+        "{wsl_root_reason}"
+    );
+}
+
+#[test]
+fn s12_s13_parent_relative_keys_stay_distinct_and_uppercase_work_tree_refused() {
+    let _lock = hermes_config::managed_gateway::test_lock::lock();
+    let layout = GuardLayout::new();
+    let _env = layout.bind_env();
+
+    // S12: leading `..` on a missing parent-relative path never collapses onto existing child `src`.
+    assert_ne!(host_path_key("../src"), host_path_key("src"));
+    assert_eq!(host_path_key("../src"), "../src");
+    assert!(host_path_key("/../nonexistent-root-parent").ends_with("nonexistent-root-parent"));
+
+    // S13: differently-cased work-tree directory names stay refused (never exempted via lowercasing).
+    let upper_ws = layout.hermes_root.join("WORKSPACE");
+    let reason = host_cwd_mount_refusal(&upper_ws).unwrap();
+    assert!(reason.contains("outside its work trees"), "{reason}");
 }
 
 #[test]
@@ -172,6 +195,11 @@ fn s8_s9_and_symlinked_profile_fail_closed_on_unix() {
         .join(OsString::from_vec(vec![0xff]))
         .join("workspace");
     assert!(host_cwd_mount_refusal(&bad_utf8_tree).is_some());
+    let bad_utf8_under_ws = layout
+        .hermes_root
+        .join("workspace")
+        .join(OsString::from_vec(vec![0xff]));
+    assert!(host_cwd_mount_refusal(&bad_utf8_under_ws).is_some());
 
     let other_home = layout.root.join("other-home");
     std::fs::create_dir_all(&other_home).unwrap();
@@ -235,4 +263,16 @@ fn evidence_gap_mixed_case_aliases_refused_on_case_insensitive_os() {
 
     assert!(host_cwd_mount_refusal(&layout.root.join("CASEHOME")).is_some());
     assert!(host_cwd_mount_refusal(&layout.root.join("CASEHERMES/SESSIONS")).is_some());
+
+    #[cfg(windows)]
+    {
+        use std::ffi::OsString;
+        use std::os::windows::ffi::OsStringExt;
+        let bad_utf16 = OsString::from_wide(&[0xD800]);
+        assert!(
+            host_cwd_mount_refusal(&layout.hermes_root.join("workspace").join(&bad_utf16))
+                .is_some()
+        );
+        assert_eq!(host_cwd_mount_refusal(&layout.root.join(&bad_utf16)), None);
+    }
 }

@@ -29,6 +29,18 @@ fn strip_verbatim(path: PathBuf) -> PathBuf {
     path
 }
 
+fn pop_or_push_parent(resolved: &mut PathBuf) {
+    match resolved.components().next_back() {
+        Some(Component::Normal(_)) => {
+            resolved.pop();
+        }
+        Some(Component::RootDir | Component::Prefix(_)) => {}
+        None | Some(Component::ParentDir | Component::CurDir) => {
+            resolved.push(Component::ParentDir);
+        }
+    }
+}
+
 pub(crate) fn resolve_path(path: &Path) -> PathBuf {
     if let Ok(canon) = std::fs::canonicalize(path) {
         return strip_verbatim(canon);
@@ -37,9 +49,7 @@ pub(crate) fn resolve_path(path: &Path) -> PathBuf {
     for comp in path.components() {
         match comp {
             Component::CurDir => {}
-            Component::ParentDir => {
-                resolved.pop();
-            }
+            Component::ParentDir => pop_or_push_parent(&mut resolved),
             Component::Normal(part) => {
                 resolved.push(part);
                 if let Ok(canon) = std::fs::canonicalize(&resolved) {
@@ -52,14 +62,32 @@ pub(crate) fn resolve_path(path: &Path) -> PathBuf {
     resolved
 }
 
-#[cfg(any(windows, target_os = "macos"))]
-fn protection_cmp_path(path: &Path) -> PathBuf {
-    PathBuf::from(path.to_string_lossy().to_lowercase())
+fn components_match_protection(a: Component<'_>, b: Component<'_>) -> bool {
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        a.as_os_str()
+            .to_str()
+            .zip(b.as_os_str().to_str())
+            .map_or_else(
+                || a.as_os_str() == b.as_os_str(),
+                |(lhs, rhs)| lhs.to_lowercase() == rhs.to_lowercase(),
+            )
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        a == b
+    }
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
-fn protection_cmp_path(path: &Path) -> PathBuf {
-    path.to_path_buf()
+fn native_suffix_under(source: &Path, base: &Path) -> Option<PathBuf> {
+    let mut src = source.components();
+    for base_comp in base.components() {
+        let src_comp = src.next()?;
+        if !components_match_protection(src_comp, base_comp) {
+            return None;
+        }
+    }
+    Some(src.collect())
 }
 
 /// Preserves native path identity for explicit volume exemptions (no host trimming,
@@ -157,7 +185,6 @@ fn is_work_tree(rel: &Path) -> bool {
 /// or `None` when mounting it is permitted.
 pub(crate) fn host_cwd_mount_refusal(host_dir: &Path) -> Option<String> {
     let source = resolve_path(host_dir);
-    let source_cmp = protection_cmp_path(&source);
     let users = user_homes();
     let hermes = match hermes_homes(&users) {
         Ok(homes) => homes,
@@ -165,22 +192,24 @@ pub(crate) fn host_cwd_mount_refusal(host_dir: &Path) -> Option<String> {
     };
     let groups = [("a Hermes home", &hermes), ("the home directory", &users)];
     for (label, homes) in groups {
-        if let Some(home) = homes.iter().find(|h| protection_cmp_path(h) == source_cmp) {
+        if let Some(home) = homes
+            .iter()
+            .find(|h| native_suffix_under(&source, h).is_some_and(|r| r.as_os_str().is_empty()))
+        {
             return Some(format!("it is {label} ({})", home.display()));
         }
     }
     for (label, homes) in groups {
         if let Some(home) = homes
             .iter()
-            .find(|h| protection_cmp_path(h).starts_with(&source_cmp))
+            .find(|h| native_suffix_under(h, &source).is_some())
         {
             return Some(format!("it contains {label} ({})", home.display()));
         }
     }
     for home in &hermes {
-        let home_cmp = protection_cmp_path(home);
-        if let Ok(rel) = source_cmp.strip_prefix(&home_cmp) {
-            if !is_work_tree(rel) {
+        if let Some(rel) = native_suffix_under(&source, home) {
+            if !is_work_tree(&rel) {
                 return Some(format!(
                     "it is inside the Hermes home ({}) outside its work trees",
                     home.display()

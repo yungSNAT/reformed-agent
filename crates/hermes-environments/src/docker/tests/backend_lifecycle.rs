@@ -392,9 +392,9 @@ async fn verify_docker_backend() {
     assert_eq!(
         calls,
         concat!(
-            "call\ninspect\n--format\n{{json .Mounts}}\n--\nstale-container\n",
-            "call\nexec\n-d\n-it\n-w\n/fixture work\n--\nstale-container\nsh\n-c\nfixture-command\n",
-            "call\ncontainer\ninspect\n--format\n{{.State.Running}}\n--\nstale-container\n",
+            "call\ninspect\n--format\n{\"Id\":{{json .Id}},\"Mounts\":{{json .Mounts}}}\n--\nstale-container\n",
+            "call\nexec\n-d\n-it\n-w\n/fixture work\n--\n3333333333333333333333333333333333333333333333333333333333333333\nsh\n-c\nfixture-command\n",
+            "call\ncontainer\ninspect\n--format\n{{.State.Running}}\n--\n3333333333333333333333333333333333333333333333333333333333333333\n",
             "call\nrun\n-d\n--tty\n--\nfixture-image\ntail\n-f\n/dev/null\n",
             "call\nexec\n-d\n-it\n-w\n/fixture work\n--\nfixture-container\nsh\n-c\nfixture-command\n",
             "call\nexec\n--\nfixture-container\nsh\n-c\nordinary-failure\n",
