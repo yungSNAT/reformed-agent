@@ -1,6 +1,6 @@
 use super::*;
 
-fn build(vars: &[(&str, &str)], inherit_credentials: bool) -> BTreeMap<String, String> {
+pub(super) fn build(vars: &[(&str, &str)], inherit_credentials: bool) -> BTreeMap<String, String> {
     hermes_subprocess_env_from(
         vars.iter()
             .map(|(key, value)| ((*key).to_string(), (*value).to_string())),

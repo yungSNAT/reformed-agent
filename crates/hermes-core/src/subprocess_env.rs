@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub const SUBPROCESS_ENV_FORCE_PREFIX: &str = "_HERMES_FORCE_";
 pub const SUBPROCESS_ENV_PASSTHROUGH_VAR: &str = "HERMES_SUBPROCESS_ENV_PASSTHROUGH";
+pub const SUBPROCESS_ENV_FORCE_TARGETS_VAR: &str = "HERMES_SUBPROCESS_FORCE_TARGETS";
 
 /// Prefix of a kanban worker's binding variables, which no child may receive
 /// through a passthrough list or a force override.
@@ -62,10 +63,34 @@ pub fn is_always_strip_env_key(key: &str) -> bool {
         || matches_any_env_key(key, SUBPROCESS_ALWAYS_STRIP_KEYS)
 }
 
-/// Case-folded Tier-1 check for passthrough lists so a lowercased name cannot
-/// tunnel a Tier-1 secret on Windows or remote execution backends.
+/// Whether `key` is a subprocess-env control variable (`_HERMES_FORCE_*`,
+/// `HERMES_SUBPROCESS_ENV_PASSTHROUGH`, or `HERMES_SUBPROCESS_FORCE_TARGETS`).
+fn is_subprocess_env_control_key(key: &str) -> bool {
+    env_key_starts_with(key, SUBPROCESS_ENV_FORCE_PREFIX)
+        || env_key_eq(key, SUBPROCESS_ENV_PASSTHROUGH_VAR)
+        || env_key_eq(key, SUBPROCESS_ENV_FORCE_TARGETS_VAR)
+}
+
+fn is_subprocess_env_control_key_ascii_folded(key: &str) -> bool {
+    env_key_starts_with_ascii_folded(key, SUBPROCESS_ENV_FORCE_PREFIX)
+        || key.eq_ignore_ascii_case(SUBPROCESS_ENV_PASSTHROUGH_VAR)
+        || key.eq_ignore_ascii_case(SUBPROCESS_ENV_FORCE_TARGETS_VAR)
+}
+
+/// Whether `_HERMES_FORCE_<target>` may put `target` back into a child env:
+/// only a stripped Tier-2 key, never a Tier-1 secret or control variable.
+pub fn is_forceable_subprocess_env_key(target: &str) -> bool {
+    !target.is_empty()
+        && !is_always_strip_env_key(target)
+        && !is_subprocess_env_control_key(target)
+        && should_strip_subprocess_env_key(target, false)
+}
+
+/// Case-folded Tier-1 and control-var check for passthrough lists so a lowercased
+/// or wrapper name cannot tunnel a Tier-1 secret or override sentinel.
 fn is_passthrough_forbidden_key(key: &str) -> bool {
-    env_key_starts_with_ascii_folded(key, KANBAN_BINDING_ENV_PREFIX)
+    is_subprocess_env_control_key_ascii_folded(key)
+        || env_key_starts_with_ascii_folded(key, KANBAN_BINDING_ENV_PREFIX)
         || env_key_starts_with_ascii_folded(key, OP_SESSION_ENV_PREFIX)
         || SUBPROCESS_ALWAYS_STRIP_KEYS
             .iter()
@@ -120,10 +145,7 @@ pub fn hermes_subprocess_env_with_passthrough(
             continue;
         };
         if let Some(target) = key.strip_prefix(SUBPROCESS_ENV_FORCE_PREFIX) {
-            if !target.is_empty()
-                && !is_always_strip_env_key(target)
-                && should_strip_subprocess_env_key(target, false)
-            {
+            if is_forceable_subprocess_env_key(target) {
                 env.insert(target.to_string(), value.to_string());
             }
         }
@@ -278,8 +300,7 @@ pub fn should_strip_subprocess_env_key(key: &str, inherit_credentials: bool) -> 
             .iter()
             .any(|prefix| env_key_starts_with(key, prefix))
         || (!inherit_credentials && matches_any_env_key(key, SUBPROCESS_ENV_BLOCKLIST_EXACT))
-        || env_key_starts_with(key, SUBPROCESS_ENV_FORCE_PREFIX)
-        || env_key_eq(key, SUBPROCESS_ENV_PASSTHROUGH_VAR)
+        || is_subprocess_env_control_key(key)
 }
 
 #[cfg(unix)]

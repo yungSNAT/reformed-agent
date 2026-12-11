@@ -249,22 +249,25 @@ fn resolve_path(input: &str) -> Result<PathBuf, AgentError> {
 }
 
 use hermes_core::subprocess_env::{
-    is_always_strip_env_key, normalize_env_passthrough_name, parse_subprocess_env_passthrough,
-    should_strip_subprocess_env_key, SUBPROCESS_ENV_FORCE_PREFIX, SUBPROCESS_ENV_PASSTHROUGH_VAR,
+    is_forceable_subprocess_env_key, normalize_env_passthrough_name,
+    parse_subprocess_env_passthrough, should_strip_subprocess_env_key, SUBPROCESS_ENV_FORCE_PREFIX,
+    SUBPROCESS_ENV_FORCE_TARGETS_VAR, SUBPROCESS_ENV_PASSTHROUGH_VAR,
 };
 #[cfg(unix)]
 use hermes_core::subprocess_env::{
-    normalize_subprocess_path, SUBPROCESS_ENV_BLOCKLIST_EXACT, SUBPROCESS_ENV_BLOCKLIST_PREFIXES,
+    is_always_strip_env_key, normalize_subprocess_path, OP_SESSION_ENV_PREFIX,
+    SUBPROCESS_ALWAYS_STRIP_KEYS, SUBPROCESS_ENV_BLOCKLIST_EXACT,
+    SUBPROCESS_ENV_BLOCKLIST_PREFIXES,
 };
 
 fn should_strip_subprocess_env(key: &str) -> bool {
     should_strip_subprocess_env_key(key, false)
 }
 
-/// Whether `_HERMES_FORCE_<target>` may put `target` back: a stripped Tier-2 name,
-/// never a Tier-1 secret (kanban worker bindings, 1Password vault credentials, etc.).
+/// Whether `_HERMES_FORCE_<target>` may put `target` back: delegates to the shared
+/// `hermes-core` predicate so both backends enforce identical Tier-1 and control-var guards.
 fn is_forceable_subprocess_env(target: &str) -> bool {
-    !target.is_empty() && !is_always_strip_env_key(target) && should_strip_subprocess_env(target)
+    is_forceable_subprocess_env_key(target)
 }
 
 fn subprocess_env_passthrough_set(configured: &[String]) -> BTreeSet<String> {
@@ -284,6 +287,27 @@ fn is_subprocess_env_passthrough(key: &str, passthrough: &BTreeSet<String>) -> b
     passthrough.contains(key)
 }
 
+#[cfg(unix)]
+fn append_shell_prefix_cleanup(snippet: &mut String) {
+    snippet.push_str("for __hermes_env in $(env | sed 's/=.*//'); do case \"$__hermes_env\" in ");
+    snippet.push_str(OP_SESSION_ENV_PREFIX);
+    snippet.push_str("*|");
+    snippet.push_str(SUBPROCESS_ENV_FORCE_PREFIX);
+    snippet.push_str("*) unset \"$__hermes_env\" ;; ");
+    for (idx, prefix) in SUBPROCESS_ENV_BLOCKLIST_PREFIXES
+        .iter()
+        .filter(|prefix| **prefix != OP_SESSION_ENV_PREFIX)
+        .enumerate()
+    {
+        if idx > 0 {
+            snippet.push('|');
+        }
+        snippet.push_str(prefix);
+        snippet.push('*');
+    }
+    snippet.push_str(") case \" ${HERMES_SUBPROCESS_FORCE_TARGETS:-} ${HERMES_SUBPROCESS_ENV_PASSTHROUGH:-} \" in *\" $__hermes_env \"*) ;; *) unset \"$__hermes_env\" ;; esac ;; esac; done; unset __hermes_env; ");
+}
+
 // Shell init files and the in-shell cleanup run only on Unix; see
 // `with_login_profile_sources`.
 #[cfg(unix)]
@@ -301,23 +325,29 @@ fn shell_env_cleanup_snippet(configured_passthrough: &[String]) -> String {
         snippet.push_str(&configured_passthrough);
         snippet.push_str("\"; ");
     }
-    snippet.push_str("for __hermes_env in $(env | sed 's/=.*//'); do case \"$__hermes_env\" in ");
-    for (idx, prefix) in SUBPROCESS_ENV_BLOCKLIST_PREFIXES.iter().enumerate() {
-        if idx > 0 {
-            snippet.push('|');
-        }
-        snippet.push_str(prefix);
-        snippet.push('*');
+    // Unconditionally unset every Tier-1 secret (including 1Password vault keys and
+    // kanban bindings, while preserving HERMES_KANBAN_WORKER_SCOPE) regardless of
+    // HERMES_SUBPROCESS_ENV_PASSTHROUGH or HERMES_SUBPROCESS_FORCE_TARGETS.
+    snippet.push_str("unset");
+    for key in SUBPROCESS_ALWAYS_STRIP_KEYS {
+        snippet.push(' ');
+        snippet.push_str(key);
     }
-    snippet.push_str(") case \" ${HERMES_SUBPROCESS_FORCE_TARGETS:-} ${HERMES_SUBPROCESS_ENV_PASSTHROUGH:-} \" in *\" $__hermes_env \"*) ;; *) unset \"$__hermes_env\" ;; esac ;; esac; done; unset __hermes_env; ");
-    for key in SUBPROCESS_ENV_BLOCKLIST_EXACT {
+    snippet.push_str("; ");
+    append_shell_prefix_cleanup(&mut snippet);
+    for key in SUBPROCESS_ENV_BLOCKLIST_EXACT
+        .iter()
+        .filter(|key| !is_always_strip_env_key(key))
+    {
         snippet.push_str("case \" ${HERMES_SUBPROCESS_FORCE_TARGETS:-} ${HERMES_SUBPROCESS_ENV_PASSTHROUGH:-} \" in *\" ");
         snippet.push_str(key);
         snippet.push_str(" \"*) ;; *) unset ");
         snippet.push_str(key);
         snippet.push_str(" ;; esac; ");
     }
-    snippet.push_str("unset HERMES_SUBPROCESS_FORCE_TARGETS; ");
+    snippet.push_str("unset ");
+    snippet.push_str(SUBPROCESS_ENV_FORCE_TARGETS_VAR);
+    snippet.push_str("; ");
     snippet
 }
 
@@ -537,9 +567,9 @@ fn scrub_subprocess_env(cmd: &mut TokioCommand, configured_passthrough: &[String
         })
         .collect();
     if forced_targets.is_empty() {
-        cmd.env_remove("HERMES_SUBPROCESS_FORCE_TARGETS");
+        cmd.env_remove(SUBPROCESS_ENV_FORCE_TARGETS_VAR);
     } else {
-        cmd.env("HERMES_SUBPROCESS_FORCE_TARGETS", forced_targets.join(" "));
+        cmd.env(SUBPROCESS_ENV_FORCE_TARGETS_VAR, forced_targets.join(" "));
     }
     if passthrough.is_empty() {
         cmd.env_remove(SUBPROCESS_ENV_PASSTHROUGH_VAR);

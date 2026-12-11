@@ -1,12 +1,5 @@
+use super::tests::build as build_env;
 use super::*;
-
-fn build_env(vars: &[(&str, &str)], inherit_credentials: bool) -> BTreeMap<String, String> {
-    hermes_subprocess_env_from(
-        vars.iter()
-            .map(|(key, value)| ((*key).to_string(), (*value).to_string())),
-        inherit_credentials,
-    )
-}
 
 #[test]
 fn onepassword_credentials_are_tier1_while_lookalike_names_pass() {
@@ -65,6 +58,13 @@ fn passthrough_refuses_onepassword_and_tier1_in_any_case_but_keeps_lookalike_and
         "gh_token",
         "HERMES_DASHBOARD_SESSION_TOKEN",
         "TELEGRAM_BOT_TOKEN",
+        "_HERMES_FORCE_OP_CONNECT_TOKEN",
+        "_hermes_force_op_connect_token",
+        "_HERMES_FORCE_OPENAI_API_KEY",
+        "HERMES_SUBPROCESS_ENV_PASSTHROUGH",
+        "hermes_subprocess_env_passthrough",
+        "HERMES_SUBPROCESS_FORCE_TARGETS",
+        "hermes_subprocess_force_targets",
     ] {
         assert_eq!(
             normalize_env_passthrough_name(refused),
@@ -91,6 +91,8 @@ fn windows_mixed_case_onepassword_credentials_are_withheld() {
             ("Op_Connect_Token", "mixed-connect"),
             ("op_connect_host", "https://connect.invalid"),
             ("Op_Service_Account_Token", "mixed-sa"),
+            ("_hermes_force_op_connect_token", "mixed-force-wrap"),
+            ("Hermes_Subprocess_Force_Targets", "OP_SESSION_my"),
             ("op_sessionx", "keep-lookalike"),
         ],
         true,
@@ -100,9 +102,20 @@ fn windows_mixed_case_onepassword_credentials_are_withheld() {
         "Op_Connect_Token",
         "op_connect_host",
         "Op_Service_Account_Token",
+        "_hermes_force_op_connect_token",
+        "Hermes_Subprocess_Force_Targets",
     ] {
         assert!(!env.contains_key(withheld), "{withheld} leaked on Windows");
     }
+    assert!(!is_forceable_subprocess_env_key(
+        "_hermes_force_op_connect_token"
+    ));
+    assert!(!is_forceable_subprocess_env_key(
+        "Hermes_Subprocess_Env_Passthrough"
+    ));
+    assert!(!is_forceable_subprocess_env_key(
+        "Hermes_Subprocess_Force_Targets"
+    ));
     assert_eq!(
         env.get("op_sessionx").map(String::as_str),
         Some("keep-lookalike")
@@ -158,4 +171,64 @@ fn with_passthrough_and_force_never_leak_onepassword_or_tier1_secrets() {
         env.get("OPENAI_API_KEY").map(String::as_str),
         Some("forced-tier2")
     );
+}
+
+fn assert_control_vars_and_sentinels_stripped() {
+    let passthrough = BTreeSet::from([
+        "_HERMES_FORCE_OP_CONNECT_TOKEN".to_string(),
+        SUBPROCESS_ENV_PASSTHROUGH_VAR.to_string(),
+        SUBPROCESS_ENV_FORCE_TARGETS_VAR.to_string(),
+    ]);
+    let env = hermes_subprocess_env_with_passthrough(&passthrough);
+    for forbidden in [
+        "OP_CONNECT_TOKEN",
+        "_HERMES_FORCE_OP_CONNECT_TOKEN",
+        "_HERMES_FORCE__HERMES_FORCE_OP_CONNECT_TOKEN",
+        SUBPROCESS_ENV_PASSTHROUGH_VAR,
+        SUBPROCESS_ENV_FORCE_TARGETS_VAR,
+    ] {
+        assert!(!env.contains_key(forbidden), "{forbidden} leaked");
+    }
+    assert!(env
+        .values()
+        .all(|val| val != "sentinel-wrap" && val != "sentinel-doubled"));
+}
+
+#[test]
+fn control_vars_and_doubled_force_prefix_never_leak_override_sentinels() {
+    use std::ffi::OsStr;
+
+    const CHILD_FLAG: &str = "HERMES_SUBPROCESS_ENV_CONTROL_GUARD_CHILD";
+    if std::env::var_os(CHILD_FLAG).is_none() {
+        let qualified = concat!(
+            module_path!(),
+            "::control_vars_and_doubled_force_prefix_never_leak_override_sentinels"
+        );
+        let (_, test_name) = qualified.split_once("::").unwrap();
+        let envs: &[(&str, &OsStr)] = &[
+            ("_HERMES_FORCE_OP_CONNECT_TOKEN", OsStr::new("sentinel-wrap")),
+            (
+                "_HERMES_FORCE__HERMES_FORCE_OP_CONNECT_TOKEN",
+                OsStr::new("sentinel-doubled"),
+            ),
+            (
+                "_HERMES_FORCE_HERMES_SUBPROCESS_ENV_PASSTHROUGH",
+                OsStr::new("OP_SESSION_work"),
+            ),
+            (
+                "_HERMES_FORCE_HERMES_SUBPROCESS_FORCE_TARGETS",
+                OsStr::new("OP_SESSION_work"),
+            ),
+            (SUBPROCESS_ENV_FORCE_TARGETS_VAR, OsStr::new("OP_SESSION_work")),
+            (
+                SUBPROCESS_ENV_PASSTHROUGH_VAR,
+                OsStr::new(
+                    "_HERMES_FORCE_OP_CONNECT_TOKEN,HERMES_SUBPROCESS_ENV_PASSTHROUGH,HERMES_SUBPROCESS_FORCE_TARGETS",
+                ),
+            ),
+        ];
+        super::tests::run_in_child_env(test_name, CHILD_FLAG, envs);
+        return;
+    }
+    assert_control_vars_and_sentinels_stripped();
 }
