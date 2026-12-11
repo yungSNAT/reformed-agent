@@ -22,6 +22,9 @@ use hermes_tools::git_checkpoint::{
 };
 use serde::{Deserialize, Serialize};
 
+#[cfg(test)]
+#[path = "turn_checkpoints_edge_tests.rs"]
+mod edge_tests;
 #[path = "turn_checkpoints_journal.rs"]
 mod journal;
 #[cfg(test)]
