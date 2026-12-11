@@ -1383,18 +1383,17 @@ mod tests {
         }
         {
             let guard = env_lock();
-            let prev = std::env::var("EMAIL_AUTHSERV_ID").ok();
             let restore_guard = EnvGuard {
                 original: vec![("EMAIL_AUTHSERV_ID", Some("restore.example.com".into()))],
                 _guard: guard,
             };
             drop(restore_guard);
             let _guard2 = env_lock();
-            if let Some(v) = prev {
-                std::env::set_var("EMAIL_AUTHSERV_ID", v);
-            } else {
-                std::env::remove_var("EMAIL_AUTHSERV_ID");
-            }
+            assert_eq!(
+                std::env::var("EMAIL_AUTHSERV_ID").as_deref(),
+                Ok("restore.example.com")
+            );
+            std::env::remove_var("EMAIL_AUTHSERV_ID");
         }
 
         // extract_email_address & domains_aligned & verify_sender_authentication
@@ -1439,8 +1438,8 @@ mod tests {
         .is_none());
 
         // read_unseen_imap_messages EOF (Ok(0)) & read Err
-        let fixture_pw =
-            std::env::var("HERMES_TEST_IMAP_FIXTURE").unwrap_or_else(|_| "fixture".to_string());
+        let fixture_pw = std::env::var("HERMES_TEST_IMAP_FIXTURE")
+            .unwrap_or_else(|_| std::process::id().to_string());
         let mut empty_stream = std::io::Cursor::new(Vec::<u8>::new());
         assert!(read_unseen_imap_messages(&mut empty_stream, "u", &fixture_pw, &policy).is_err());
 
@@ -1458,6 +1457,7 @@ mod tests {
                 Ok(())
             }
         }
+        std::io::Write::flush(&mut ErrStream).unwrap();
         assert!(read_unseen_imap_messages(&mut ErrStream, "u", &fixture_pw, &policy).is_err());
 
         // imap_fetch_unseen TCP connect succeeds, peer closes before TLS handshake
@@ -1501,9 +1501,7 @@ mod tests {
         adapter.stop().await.unwrap();
         assert!(!adapter.is_running());
 
-        let aborted = tokio::spawn(async {
-            std::future::pending::<()>().await;
-        });
+        let aborted = tokio::spawn(std::future::pending::<()>());
         aborted.abort();
         let join_err = aborted.await.unwrap_err();
         assert!(matches!(

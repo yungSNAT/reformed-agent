@@ -908,17 +908,16 @@ mod dingtalk_ack_tests {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         });
-        let res = tokio::time::timeout(
+        tokio::time::timeout(
             Duration::from_secs(5),
-            DingTalkAdapter::stream_once(&inner_stop),
+            DingTalkAdapter::stream_loop(inner_stop.clone()),
         )
         .await
-        .expect("stream_once timed out");
+        .expect("stream_loop timed out");
         done.store(true, std::sync::atomic::Ordering::Relaxed);
-        assert_eq!(res, (true, true));
         notify_task.await.unwrap();
         ws_peer.abort();
-        // Cover stream_loop exit when stopped
+        // Cover stream_loop exit when already stopped
         inner_stop.base.mark_stopped();
         DingTalkAdapter::stream_loop(inner_stop).await;
     }

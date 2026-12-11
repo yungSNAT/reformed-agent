@@ -1337,7 +1337,7 @@ mod cov_tests {
                 .unwrap();
             handle_connection(stream, peer, runtime).await.unwrap();
         });
-        let resp = match tokio::time::timeout(timeout_dur, async {
+        let resp = tokio::time::timeout(timeout_dur, async {
             let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
             client.write_all(request).await.unwrap();
             let mut resp = Vec::new();
@@ -1345,20 +1345,11 @@ mod cov_tests {
             resp
         })
         .await
-        {
-            Ok(resp) => resp,
-            Err(elapsed) => {
-                server.abort();
-                panic!("roundtrip_http client I/O timed out: {elapsed}");
-            }
-        };
-        match tokio::time::timeout(timeout_dur, &mut server).await {
-            Ok(res) => res.unwrap(),
-            Err(elapsed) => {
-                server.abort();
-                panic!("roundtrip_http server task timed out: {elapsed}");
-            }
-        }
+        .expect("roundtrip_http client I/O timed out");
+        tokio::time::timeout(timeout_dur, &mut server)
+            .await
+            .expect("roundtrip_http server task timed out")
+            .unwrap();
         String::from_utf8_lossy(&resp).into_owned()
     }
 

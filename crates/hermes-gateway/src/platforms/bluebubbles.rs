@@ -486,5 +486,8 @@ mod tests {
                 .await
                 .is_err()
         );
+        let written = write_temp_image(temp.path(), ".png", b"png").await.unwrap();
+        assert!(written.exists());
+        let _ = tokio::fs::remove_file(&written).await;
     }
 }
