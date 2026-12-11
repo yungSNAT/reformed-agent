@@ -164,7 +164,7 @@ Measured in the same 12 December 2026 session against [itsflownium/mercury-herme
 | --- | ---: | ---: | ---: | --- |
 | Download, `.tar.gz` bytes | 19,111,557 | 111,834,063 | 5.9 | Reformed Agent |
 | Installed bytes, extracted `.tar.gz` | 43,238,136 | 271,535,217 | 6.3 | Reformed Agent |
-| Files installed | 1 | 2,979 | 2,979 | Reformed Agent |
+| Files installed | 1 | 2,979 | 2,979.0 | Reformed Agent |
 | Distinct external recursive shared libraries | 3 (0 GUI/audio) | 69 (26 GUI/audio) | 23.0 | Reformed Agent |
 | Gateway start to first HTTP 200, cold, median (range), s | 0.1465 (0.1226 to 0.1881) | 0.5396 (0.4633 to 0.8294) | 3.7 | Reformed Agent |
 | Gateway start to first HTTP 200, warm, median (range), s | 0.0265 (0.0252 to 0.0523) | 0.0662 (0.0584 to 0.0804) | 2.5 | Reformed Agent |
