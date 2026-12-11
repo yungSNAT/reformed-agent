@@ -410,7 +410,8 @@ jobs:
           foreach ($suite in @(
             @{ pkg = 'hermes-tools'; filter = 'git_checkpoint::' },
             @{ pkg = 'hermes-agent'; filter = 'context_files' },
-            @{ pkg = 'hermes-agent'; filter = 'plugin_provenance' }
+            @{ pkg = 'hermes-agent'; filter = 'plugin_provenance' },
+            @{ pkg = 'hermes-desktop-gateway'; filter = 'chat::pty' }
           )) {
             $out = cargo llvm-cov --locked --no-report -p $suite.pkg --lib -- $suite.filter
             $rc = $LASTEXITCODE
@@ -437,7 +438,7 @@ jobs:
           }
           cargo llvm-cov report --remap-path-prefix --lcov --output-path coverage-rust-windows.lcov `
             -p hermes-config -p hermes-core -p hermes-environments -p hermes-mcp -p hermes-parity-tools -p hermes-py `
-            -p hermes-skills -p hermes-app-runtime -p hermes-tools -p hermes-agent -p reformed-desktop
+            -p hermes-skills -p hermes-app-runtime -p hermes-tools -p hermes-agent -p hermes-desktop-gateway -p reformed-desktop
           exit $LASTEXITCODE
       - name: Native documentation tests
         if: ${{ !cancelled() && (steps.windows_coverage.outcome == 'success' || steps.windows_coverage.outcome == 'failure') }}
