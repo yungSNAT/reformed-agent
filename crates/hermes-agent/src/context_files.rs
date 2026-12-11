@@ -492,3 +492,18 @@ fn truncate_context(content: &str, max_chars: usize, filename: &str) -> String {
         &content[tail_start..]
     )
 }
+
+#[cfg(test)]
+mod parity_anchor_tests {
+    use super::*;
+
+    #[test]
+    fn test_load_workspace_context() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("AGENTS.md"), "Agent instructions here").unwrap();
+
+        let result = load_workspace_context(tmp.path());
+        assert!(result.is_some());
+        assert!(result.unwrap().contains("Agent instructions here"));
+    }
+}
