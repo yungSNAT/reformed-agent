@@ -81,6 +81,10 @@ fn starts_with_phrase(s: &str, phrase: &str) -> bool {
     rest.as_bytes().first().is_none_or(|&b| !is_token_char(b))
 }
 
+const UNSUPPORTED_FOLLOWERS: &str = "\
+    for by in on with at to from of as because due since \
+    when while unless under without here currently supported allowed valid available";
+
 fn suffix_matches(candidate: &str, phrase: &str) -> bool {
     let Some(rest) = candidate.strip_prefix(phrase) else {
         return false;
@@ -91,14 +95,14 @@ fn suffix_matches(candidate: &str, phrase: &str) -> bool {
     if phrase != "unsupported" {
         return true;
     }
-    let after_ws = rest.trim_start_matches([' ', '\t']);
+    let after_ws = rest.trim_start();
     after_ws
         .as_bytes()
         .first()
         .is_none_or(|&b| !is_token_char(b))
-        || ["for", "by", "in", "on", "with"]
-            .iter()
-            .any(|prep| starts_with_phrase(after_ws, prep))
+        || UNSUPPORTED_FOLLOWERS
+            .split_ascii_whitespace()
+            .any(|word| starts_with_phrase(after_ws, word))
 }
 
 fn push_unique_ladder(out: &mut Vec<&'static str>, candidate: &str) {
@@ -310,7 +314,7 @@ fn strip_optional_value(s: &str) -> Option<&str> {
         return None;
     }
     let after_val = val_start[val_len..].trim_start_matches(['"', '\'', '`', '\\']);
-    Some(after_val.trim_start_matches([' ', '\t']))
+    Some(after_val.trim_start())
 }
 
 fn has_reasoning_rejection_evidence(lower: &str) -> bool {

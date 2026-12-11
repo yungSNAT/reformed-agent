@@ -149,6 +149,10 @@ fn classifies_unrelated_and_boundary_mismatch_rejections() {
             Some("medium"),
             "request fields: reasoning_effort\nunsupported verbosity",
         ),
+        (
+            Some("medium"),
+            "request fields: reasoning_effort\nunsupported\nverbosity",
+        ),
     ] {
         assert_eq!(
             classify_reasoning_rejection(req, msg),
@@ -190,6 +194,9 @@ fn assignment_and_newline_effort_rejections_classify_and_clamp_to_low() {
     for msg in [
         "reasoning_effort=medium is not supported; supported levels: low, high",
         "reasoning_effort\nis not supported; supported levels: low, high",
+        "reasoning_effort=medium\nis not supported; supported levels: low, high",
+        "reasoning_effort unsupported at this endpoint; supported levels: low, high",
+        "reasoning_effort unsupported because model fixed; supported levels: low, high",
     ] {
         assert_eq!(
             classify_reasoning_rejection(Some("medium"), msg),
