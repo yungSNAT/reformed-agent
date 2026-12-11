@@ -2,11 +2,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use hermes_tools::git_checkpoint::{CheckpointLimits, DiffStatus};
+use hermes_tools::git_checkpoint::{CheckpointError, CheckpointLimits, DiffStatus};
 
 use super::{
-    ensure_dir_durable, load_existing_index_if_present, remove_journal_durable, RecoveryAction,
-    RevertJournal, RevertJournalState, TurnCheckpointCoordinator, TurnCheckpointError,
+    ensure_dir_durable, is_guaranteed_pre_mutation_error, load_existing_index_if_present,
+    remove_journal_durable, validate_journal_against_persisted_index, write_index_atomic,
+    PersistedRevertBinding, RecoveryAction, RevertJournal, RevertJournalState,
+    TurnCheckpointCoordinator, TurnCheckpointError,
 };
 
 pub(super) fn bind_pending_journal_for_test(
@@ -440,4 +442,93 @@ fn enforces_guards_locks_ownership_and_crash_recovery() {
         load_existing_index_if_present(&c2.manifest_path(), "other-sess", zero_repo.path()),
         Err(TurnCheckpointError::JournalOwnershipMismatch(_))
     ));
+    // Directory path as index / journal / parent triggers non-NotFound IO errors.
+    assert!(matches!(
+        load_existing_index_if_present(zero_journals.path(), "sess-edge", zero_repo.path()),
+        Err(TurnCheckpointError::JournalIo(_))
+    ));
+    assert!(remove_journal_durable(zero_journals.path()).is_err());
+    let blocker_file = zero_journals.path().join("blocker");
+    fs::write(&blocker_file, "x").expect("blocker");
+    assert!(ensure_dir_durable(Some(&blocker_file.join("nested"))).is_err());
+    assert!(is_guaranteed_pre_mutation_error(
+        &CheckpointError::WorkspaceDiverged
+    ));
+    assert!(!is_guaranteed_pre_mutation_error(&CheckpointError::Io(
+        std::io::Error::other("disk")
+    )));
+    // Pre-mutation drift rejection cleans journal & active_revert without mutating workspace.
+    fs::write(zero_repo.path().join("a.txt"), "drift").expect("drift");
+    let drift_err = c2
+        .revert_to_turn(
+            "t2",
+            0,
+            Some("4b825dc642cb6eb9a060e54bf8d69288fbee4904"),
+            Some(&[PathBuf::from("a.txt")]),
+            |_| Ok(()),
+        )
+        .expect_err("empty-tree OID must trigger WorkspaceDiverged");
+    assert!(matches!(drift_err, TurnCheckpointError::Checkpoint(_)));
+    assert!(!c2.journal_path().exists());
+    // validate_journal_against_persisted_index edge branches: missing turn, record mismatch,
+    // and lagging-journal crash windows (WorkspaceRestored/Pending and Completed/WorkspaceRestored).
+    let mut j = RevertJournal {
+        session_id: "sess-edge".into(),
+        target_turn_id: "missing-turn".into(),
+        target_message_count: 1,
+        effective_paths: vec![],
+        target_record: c2.entries()[0].record.clone(),
+        pre_revert_backup: c2.entries()[1].record.clone(),
+        state: RevertJournalState::Pending,
+    };
+    assert!(validate_journal_against_persisted_index(
+        &c2.manifest_path(),
+        "sess-edge",
+        zero_repo.path(),
+        &j,
+    )
+    .is_err());
+    j.target_turn_id = "t1".into();
+    j.target_record.commit_oid = "deadbeef".into();
+    assert!(validate_journal_against_persisted_index(
+        &c2.manifest_path(),
+        "sess-edge",
+        zero_repo.path(),
+        &j,
+    )
+    .is_err());
+    j.target_record = c2.entries()[0].record.clone();
+    for (idx_stage, j_stage) in [
+        (
+            RevertJournalState::WorkspaceRestored,
+            RevertJournalState::Pending,
+        ),
+        (
+            RevertJournalState::Completed,
+            RevertJournalState::WorkspaceRestored,
+        ),
+    ] {
+        let mut idx =
+            load_existing_index_if_present(&c2.manifest_path(), "sess-edge", zero_repo.path())
+                .unwrap()
+                .unwrap();
+        idx.active_revert = Some(PersistedRevertBinding {
+            target_turn_id: "t1".into(),
+            backup_ref_name: j.pre_revert_backup.ref_name.clone(),
+            backup_commit_oid: j.pre_revert_backup.commit_oid.clone(),
+            backup_tree_oid: j.pre_revert_backup.tree_oid.clone(),
+            effective_paths: vec![],
+            stage: idx_stage,
+        });
+        write_index_atomic(&c2.manifest_path(), &idx).expect("write idx");
+        j.state = j_stage;
+        let (_, _, eff) = validate_journal_against_persisted_index(
+            &c2.manifest_path(),
+            "sess-edge",
+            zero_repo.path(),
+            &j,
+        )
+        .expect("lagging crash window accepted");
+        assert_eq!(eff, idx_stage);
+    }
 }
