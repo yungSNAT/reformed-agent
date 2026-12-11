@@ -24,6 +24,18 @@ impl ScopedEnv {
     }
 }
 
+#[test]
+fn scoped_env_restores_existing_value() {
+    const KEY: &str = "HERMES_VOICE_COV_SCOPED_RESTORE";
+    std::env::set_var(KEY, "original");
+    {
+        let _guard = ScopedEnv::new(&[KEY]);
+        assert!(std::env::var(KEY).is_err());
+    }
+    assert_eq!(std::env::var(KEY).as_deref(), Ok("original"));
+    std::env::remove_var(KEY);
+}
+
 impl Drop for ScopedEnv {
     fn drop(&mut self) {
         for (key, value) in &self.saved {

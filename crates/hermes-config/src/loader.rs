@@ -667,44 +667,8 @@ fn open_regular_file_no_follow(
     })?;
     #[cfg(windows)]
     {
-        use crate::file_identity::HandleKind;
-        let no_identity = || {
-            ConfigError::ParseError(format!(
-                "could not read handle identity of {}",
-                display_path.display()
-            ))
-        };
-        let (handle_id, kind) = crate::file_identity::file_identity_and_kind_from_file(&file)
-            .ok_or_else(no_identity)?;
-        let file = match kind {
-            HandleKind::LinkOrDir => {
-                return Err(ConfigError::ParseError(format!(
-                    "refusing to follow symlink at {}",
-                    display_path.display()
-                )))
-            }
-            HandleKind::Regular => file,
-            // A cloud placeholder or deduplicated file redirects nowhere, but
-            // only its filter can supply the content: read it through a plain
-            // open of the same file.
-            HandleKind::OtherReparse => {
-                let plain = std::fs::File::open(open_path).map_err(io_to_config_error)?;
-                if crate::file_identity_from_file(&plain) != Some(handle_id) {
-                    return Err(ConfigError::ParseError(format!(
-                        "target file changed concurrently at {}",
-                        display_path.display()
-                    )));
-                }
-                plain
-            }
-        };
-        if !file.metadata().map_err(io_to_config_error)?.is_file() {
-            return Err(ConfigError::ParseError(format!(
-                "refusing non-regular file at {}",
-                display_path.display()
-            )));
-        }
-        Ok((file, handle_id))
+        let id_and_kind = crate::file_identity::file_identity_and_kind_from_file(&file);
+        finalize_windows_handle(file, open_path, display_path, id_and_kind)
     }
     #[cfg(unix)]
     {
@@ -715,14 +679,54 @@ fn open_regular_file_no_follow(
                 display_path.display()
             )));
         }
-        let handle_id = crate::file_identity_from_file(&file).ok_or_else(|| {
-            ConfigError::ParseError(format!(
-                "could not read handle identity of {}",
-                display_path.display()
-            ))
-        })?;
+        let handle_id = crate::file_identity::file_identity_from_metadata(&fmeta);
         Ok((file, handle_id))
     }
+}
+
+#[cfg(windows)]
+fn finalize_windows_handle(
+    file: std::fs::File,
+    open_path: &Path,
+    display_path: &Path,
+    id_and_kind: Option<(crate::FileIdentity, crate::file_identity::HandleKind)>,
+) -> Result<(std::fs::File, crate::FileIdentity), ConfigError> {
+    use crate::file_identity::HandleKind;
+    let (handle_id, kind) = id_and_kind.ok_or_else(|| {
+        ConfigError::ParseError(format!(
+            "could not read handle identity of {}",
+            display_path.display()
+        ))
+    })?;
+    let file = match kind {
+        HandleKind::LinkOrDir => {
+            return Err(ConfigError::ParseError(format!(
+                "refusing to follow symlink at {}",
+                display_path.display()
+            )))
+        }
+        HandleKind::Regular => file,
+        // A cloud placeholder or deduplicated file redirects nowhere, but
+        // only its filter can supply the content: read it through a plain
+        // open of the same file.
+        HandleKind::OtherReparse => {
+            let plain = std::fs::File::open(open_path).map_err(io_to_config_error)?;
+            if crate::file_identity_from_file(&plain) != Some(handle_id) {
+                return Err(ConfigError::ParseError(format!(
+                    "target file changed concurrently at {}",
+                    display_path.display()
+                )));
+            }
+            plain
+        }
+    };
+    if !file.metadata().map_err(io_to_config_error)?.is_file() {
+        return Err(ConfigError::ParseError(format!(
+            "refusing non-regular file at {}",
+            display_path.display()
+        )));
+    }
+    Ok((file, handle_id))
 }
 
 fn verify_no_follow_target(
@@ -838,14 +842,11 @@ fn atomic_write_bytes_with_mode(
                 if !existing.file_type().is_symlink() {
                     // The umask may have cleared bits the target has.
                     let existing_mode = existing.permissions().mode() & 0o777;
-                    if let Err(err) =
-                        file.set_permissions(std::fs::Permissions::from_mode(existing_mode))
-                    {
-                        tracing::warn!(
-                            "could not keep mode {existing_mode:o} for {}: {err}",
-                            target.display()
-                        );
-                    }
+                    warn_keep_mode_failure(
+                        file.set_permissions(std::fs::Permissions::from_mode(existing_mode)),
+                        existing_mode,
+                        target,
+                    );
                 }
             }
         }
@@ -857,30 +858,8 @@ fn atomic_write_bytes_with_mode(
             // The rename below skips ReplaceFileW, which could follow a link,
             // so give the new file the replaced file's access list here.
             #[cfg(windows)]
-            {
-                if held.is_none() {
-                    held = open_access_list(target).map_err(|err| {
-                        ConfigError::ParseError(format!(
-                            "could not keep the access list of {}: {err}",
-                            path.display()
-                        ))
-                    })?;
-                }
-                if let Some(existing) = &held {
-                    copy_dacl(existing, &tmp_path).map_err(|err| {
-                        ConfigError::ParseError(format!(
-                            "could not keep the access list of {}: {err}",
-                            path.display()
-                        ))
-                    })?;
-                }
-            }
-            if std::fs::canonicalize(target_parent(path)).ok().as_ref() != Some(real_parent) {
-                return Err(ConfigError::ParseError(format!(
-                    "parent directory changed concurrently for {}",
-                    path.display()
-                )));
-            }
+            preserve_access_list(target, &tmp_path, &mut held, path)?;
+            verify_parent_unchanged(path, real_parent)?;
             check_no_follow_leaf(target, expected_id, expected_id.is_some())?;
             // FAT derives a file's ID from its directory slot, so the read
             // file renamed away and a new file in its slot would match above;
@@ -958,7 +937,48 @@ fn create_temp_file(
     options.open(tmp_path)
 }
 
+fn verify_parent_unchanged(path: &Path, real_parent: &Path) -> Result<(), ConfigError> {
+    if std::fs::canonicalize(target_parent(path)).ok().as_deref() != Some(real_parent) {
+        return Err(ConfigError::ParseError(format!(
+            "parent directory changed concurrently for {}",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn preserve_access_list(
+    target: &Path,
+    tmp_path: &Path,
+    held: &mut Option<std::fs::File>,
+    display_path: &Path,
+) -> Result<(), ConfigError> {
+    let wrap = |err| {
+        ConfigError::ParseError(format!(
+            "could not keep the access list of {}: {err}",
+            display_path.display()
+        ))
+    };
+    if held.is_none() {
+        *held = open_access_list(target).map_err(wrap)?;
+    }
+    if let Some(existing) = held.as_ref() {
+        copy_dacl(existing, tmp_path).map_err(wrap)?;
+    }
+    Ok(())
+}
+
 fn replace_temp_file(tmp_path: &Path, path: &Path, plain_rename: bool) -> Result<(), ConfigError> {
+    replace_temp_file_with(tmp_path, path, plain_rename, |a, b| std::fs::rename(a, b))
+}
+
+fn replace_temp_file_with(
+    tmp_path: &Path,
+    path: &Path,
+    plain_rename: bool,
+    rename_fn: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+) -> Result<(), ConfigError> {
     #[cfg(windows)]
     if !plain_rename
         && std::fs::symlink_metadata(path)
@@ -967,7 +987,7 @@ fn replace_temp_file(tmp_path: &Path, path: &Path, plain_rename: bool) -> Result
     {
         return Ok(());
     }
-    match std::fs::rename(tmp_path, path) {
+    match rename_fn(tmp_path, path) {
         Ok(()) => Ok(()),
         Err(err) if !plain_rename && is_cross_device_rename_error(&err) => {
             std::fs::copy(tmp_path, path).map_err(io_to_config_error)?;
@@ -1027,25 +1047,51 @@ fn open_access_list(path: &Path) -> std::io::Result<Option<std::fs::File>> {
     }
 }
 
+#[cfg(windows)]
+fn dacl_inheritance_flag(
+    descriptor: windows_sys::Win32::Security::PSECURITY_DESCRIPTOR,
+) -> std::io::Result<u32> {
+    use windows_sys::Win32::Security::{
+        GetSecurityDescriptorControl, PROTECTED_DACL_SECURITY_INFORMATION, SE_DACL_PROTECTED,
+        UNPROTECTED_DACL_SECURITY_INFORMATION,
+    };
+    let (mut control, mut revision) = (0u16, 0u32);
+    // SAFETY: `descriptor` is a live security descriptor buffer.
+    if unsafe { GetSecurityDescriptorControl(descriptor, &mut control, &mut revision) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(if control & SE_DACL_PROTECTED != 0 {
+        PROTECTED_DACL_SECURITY_INFORMATION
+    } else {
+        UNPROTECTED_DACL_SECURITY_INFORMATION
+    })
+}
+
 /// Give the file at `to` the DACL of `from`, keeping its protection from
 /// inheritance, as `ReplaceFileW` would. A volume without access lists (FAT)
 /// reports a null DACL, which leaves nothing to keep.
 #[cfg(windows)]
 fn copy_dacl(from: &std::fs::File, to: &Path) -> std::io::Result<()> {
-    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_OPEN_REPARSE_POINT, READ_CONTROL, WRITE_DAC,
+    };
+    let target = std::fs::OpenOptions::new()
+        .access_mode(WRITE_DAC | READ_CONTROL)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(to)?;
+    copy_dacl_between(from, &target)
+}
+
+#[cfg(windows)]
+fn copy_dacl_between(from: &std::fs::File, target: &std::fs::File) -> std::io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
     use std::ptr::null_mut;
     use windows_sys::Win32::Foundation::{LocalFree, ERROR_SUCCESS};
     use windows_sys::Win32::Security::Authorization::{
         GetSecurityInfo, SetSecurityInfo, SE_FILE_OBJECT,
     };
-    use windows_sys::Win32::Security::{
-        GetSecurityDescriptorControl, ACL, DACL_SECURITY_INFORMATION,
-        PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SE_DACL_PROTECTED,
-        UNPROTECTED_DACL_SECURITY_INFORMATION,
-    };
-    use windows_sys::Win32::Storage::FileSystem::{
-        FILE_FLAG_OPEN_REPARSE_POINT, READ_CONTROL, WRITE_DAC,
-    };
+    use windows_sys::Win32::Security::{ACL, DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
 
     let mut dacl: *mut ACL = null_mut();
     let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
@@ -1066,24 +1112,8 @@ fn copy_dacl(from: &std::fs::File, to: &Path) -> std::io::Result<()> {
     if status != ERROR_SUCCESS {
         return Err(std::io::Error::from_raw_os_error(status as i32));
     }
-    let result = (|| {
-        if dacl.is_null() {
-            return Ok(());
-        }
-        let (mut control, mut revision) = (0u16, 0u32);
-        // SAFETY: `descriptor` came from GetSecurityInfo and is still live.
-        if unsafe { GetSecurityDescriptorControl(descriptor, &mut control, &mut revision) } == 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        let inheritance = if control & SE_DACL_PROTECTED != 0 {
-            PROTECTED_DACL_SECURITY_INFORMATION
-        } else {
-            UNPROTECTED_DACL_SECURITY_INFORMATION
-        };
-        let target = std::fs::OpenOptions::new()
-            .access_mode(WRITE_DAC | READ_CONTROL)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(to)?;
+    let result = apply_non_null_dacl(dacl, |dacl| {
+        let inheritance = dacl_inheritance_flag(descriptor)?;
         // SAFETY: the handle is open with WRITE_DAC; `dacl` points into the
         // live descriptor.
         let status = unsafe {
@@ -1102,10 +1132,21 @@ fn copy_dacl(from: &std::fs::File, to: &Path) -> std::io::Result<()> {
         } else {
             Err(std::io::Error::from_raw_os_error(status as i32))
         }
-    })();
+    });
     // SAFETY: GetSecurityInfo allocated the descriptor with LocalAlloc.
     unsafe { LocalFree(descriptor.cast()) };
     result
+}
+
+#[cfg(windows)]
+fn apply_non_null_dacl<T>(
+    dacl: *mut T,
+    apply: impl FnOnce(*mut T) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    if dacl.is_null() {
+        return Ok(());
+    }
+    apply(dacl)
 }
 
 fn is_cross_device_rename_error(err: &std::io::Error) -> bool {
@@ -1478,11 +1519,10 @@ pub fn managed_scope_dir() -> Option<PathBuf> {
     #[cfg(not(test))]
     {
         let path = PathBuf::from(DEFAULT_MANAGED_SCOPE_DIR);
-        if path.is_dir() {
-            return Some(path);
-        }
+        path.is_dir().then_some(path)
     }
 
+    #[cfg(test)]
     None
 }
 
@@ -1526,8 +1566,7 @@ fn load_managed_config_overlay_with_sources(
 ) -> Option<(serde_json::Value, std::collections::HashMap<String, String>)> {
     let (yaml, env_sources) = load_managed_config_yaml_value()?;
     match serde_json::to_value(yaml) {
-        Ok(value) if value.is_object() => Some((value, env_sources)),
-        Ok(_) => None,
+        Ok(value) => Some((value, env_sources)),
         Err(err) => {
             tracing::warn!("managed scope: failed to convert config overlay: {err}");
             None
@@ -1726,14 +1765,26 @@ pub fn load_config_keeping_env(home_dir: Option<&str>) -> Result<GatewayConfig, 
 
     // Literal credentials in the config files are secrets the process now
     // holds; redaction and the tool registry match them exactly.
-    match serde_json::to_value(&config) {
-        Ok(value) => hermes_core::secret_values::register_json("config", &value),
-        Err(_) => tracing::warn!(
-            "the configuration could not be scanned for secret values; only their shapes are redacted"
-        ),
-    }
+    register_config_secrets(serde_json::to_value(&config));
 
     Ok(config)
+}
+
+#[cfg(unix)]
+fn warn_keep_mode_failure(result: std::io::Result<()>, existing_mode: u32, target: &Path) {
+    if let Err(err) = result {
+        let target = target.display();
+        tracing::warn!("could not keep mode {existing_mode:o} for {target}: {err}");
+    }
+}
+
+fn register_config_secrets(serialized: Result<serde_json::Value, serde_json::Error>) {
+    match serialized {
+        Ok(value) => hermes_core::secret_values::register_json("config", &value),
+        Err(err) => tracing::warn!(
+            "the configuration could not be scanned for secret values ({err}); only their shapes are redacted"
+        ),
+    }
 }
 
 fn apply_managed_config_overlay(

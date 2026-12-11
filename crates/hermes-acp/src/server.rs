@@ -1278,4 +1278,48 @@ mod tests {
             .permission_store()
             .resolve("req-a", PermissionOutcome::Denied));
     }
+
+    #[tokio::test]
+    async fn server_accessors_mcp_config_parse_error_and_unserialisable_output() {
+        let session_manager = Arc::new(SessionManager::new());
+        let event_sink = Arc::new(EventSink::default());
+        let permission_store = Arc::new(PermissionStore::new());
+        let handler = Arc::new(HermesAcpHandler::new(
+            session_manager.clone(),
+            event_sink.clone(),
+            permission_store.clone(),
+        ));
+        let server = AcpServer::with_components(
+            handler,
+            session_manager.clone(),
+            event_sink.clone(),
+            permission_store,
+        );
+        assert!(Arc::ptr_eq(server.event_sink(), &event_sink));
+        assert!(Arc::ptr_eq(server.session_manager(), &session_manager));
+
+        let mcp_cfg = generate_mcp_server_config("/usr/bin/hermes");
+        assert_eq!(mcp_cfg["hermes"]["command"], "/usr/bin/hermes");
+        assert_eq!(
+            mcp_cfg["hermes"]["args"],
+            serde_json::json!(["mcp", "serve"])
+        );
+
+        let input = b"   \nnot-json\n";
+        let mut output = Vec::new();
+        server.run_on(&input[..], &mut output).await.unwrap();
+        let line = String::from_utf8(output).unwrap();
+        let response: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
+        assert_eq!(response["error"]["code"], -32700);
+
+        struct FailingSerialize;
+        impl serde::Serialize for FailingSerialize {
+            fn serialize<S: serde::Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
+                Err(serde::ser::Error::custom("unserialisable"))
+            }
+        }
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        send(&tx, &FailingSerialize);
+        assert!(rx.try_recv().is_err());
+    }
 }

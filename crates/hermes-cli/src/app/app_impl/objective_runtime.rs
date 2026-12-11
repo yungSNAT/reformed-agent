@@ -3,18 +3,16 @@ impl App {
         shared: &Arc<StdMutex<Option<StreamHandle>>>,
         payload: serde_json::Value,
     ) {
-        if let Ok(guard) = shared.lock() {
-            if let Some(handle) = guard.clone() {
-                handle.send_chunk(hermes_core::StreamChunk {
-                    delta: Some(hermes_core::StreamDelta {
-                        content: None,
-                        tool_calls: None,
-                        extra: Some(payload),
-                    }),
-                    finish_reason: None,
-                    usage: None,
-                });
-            }
+        if let Ok(Some(handle)) = shared.lock().map(|guard| guard.clone()) {
+            handle.send_chunk(hermes_core::StreamChunk {
+                delta: Some(hermes_core::StreamDelta {
+                    content: None,
+                    tool_calls: None,
+                    extra: Some(payload),
+                }),
+                finish_reason: None,
+                usage: None,
+            });
         }
     }
 
@@ -352,7 +350,6 @@ impl App {
             reason
         )
     }
-
 }
 
 #[cfg(test)]

@@ -444,6 +444,8 @@ include!("gateway/profile_overlay.rs");
 // Gateway
 // ---------------------------------------------------------------------------
 
+type ReplyRecordsState = (PathBuf, fn(u32) -> bool);
+
 /// Central orchestrator for all platform adapters.
 ///
 /// The `Gateway` owns a collection of named `PlatformAdapter` instances,
@@ -489,8 +491,7 @@ pub struct Gateway {
     /// Active gateway sessions plus queued/steered busy follow-ups.
     busy_sessions: Arc<RwLock<BusySessionCoordinator>>,
     /// Where turns in flight are recorded for recovery after a restart.
-    reply_records: std::sync::OnceLock<PathBuf>,
-    reply_writer_alive: std::sync::OnceLock<fn(u32) -> bool>,
+    reply_records: std::sync::OnceLock<ReplyRecordsState>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

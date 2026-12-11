@@ -179,6 +179,15 @@ async fn strict_run_reports_the_first_bad_task_in_dataset_order() {
         ..RunnerConfig::default()
     });
 
+    let passing = runner
+        .run(
+            Arc::new(FixtureAdapter { ids: &["passed"] }),
+            Arc::clone(&rollout),
+        )
+        .await
+        .unwrap();
+    assert_eq!(passing.metrics.passed, 1);
+
     let error = runner
         .run(Arc::clone(&adapter), Arc::clone(&rollout))
         .await

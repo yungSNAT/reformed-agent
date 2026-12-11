@@ -575,11 +575,13 @@ impl McpClient {
         {
             return model.to_string();
         }
-        if let Some(model) = params.get("model").and_then(Value::as_str) {
-            let trimmed = model.trim();
-            if !trimmed.is_empty() {
-                return trimmed.to_string();
-            }
+        if let Some(model) = params
+            .get("model")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+        {
+            return model.to_string();
         }
         params
             .get("modelPreferences")
@@ -842,22 +844,20 @@ impl McpClient {
         if let Some(text) = block.get("text").and_then(Value::as_str) {
             return text.to_string();
         }
-        if let Some(content) = block.get("content") {
-            if let Some(text) = content.as_str() {
-                return text.to_string();
-            }
-            if let Some(text) = content.get("text").and_then(Value::as_str) {
-                return text.to_string();
-            }
-            if let Some(items) = content.as_array() {
-                return items
-                    .iter()
-                    .filter_map(|item| item.get("text").and_then(Value::as_str))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-            }
+        match block.get("content") {
+            Some(Value::String(text)) => text.clone(),
+            Some(Value::Object(map)) => map
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            Some(Value::Array(items)) => items
+                .iter()
+                .filter_map(|item| item.get("text").and_then(Value::as_str))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            _ => String::new(),
         }
-        String::new()
     }
 
     // -----------------------------------------------------------------------

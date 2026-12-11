@@ -914,7 +914,15 @@ fn run_is_live(jobs_dir: &Path, run: &str) -> bool {
 }
 
 fn task_json(board: &KanbanBoard, task: &KanbanTask) -> Value {
-    let mut value = serde_json::to_value(task).unwrap_or(Value::Null);
+    enrich_task_json(serde_json::to_value(task), board, task)
+}
+
+fn enrich_task_json(
+    serialized: serde_json::Result<Value>,
+    board: &KanbanBoard,
+    task: &KanbanTask,
+) -> Value {
+    let mut value = serialized.unwrap_or(Value::Null);
     if let Some(map) = value.as_object_mut() {
         map.insert("board".to_string(), json!(board.id));
         let open: Vec<Value> = unsatisfied_parents(board, task)

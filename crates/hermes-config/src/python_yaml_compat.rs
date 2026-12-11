@@ -1099,13 +1099,15 @@ session_reset:
   at_hour: 4
 "#;
         let cfg = parse_fixture(raw);
-        match cfg.session.reset_policy {
-            crate::session::SessionResetPolicy::Both { daily, idle } => {
-                assert_eq!(daily.at_hour, 4);
-                assert_eq!(idle.timeout_minutes, 1440);
+        assert_eq!(
+            cfg.session.reset_policy,
+            crate::session::SessionResetPolicy::Both {
+                daily: crate::session::DailyReset { at_hour: 4 },
+                idle: crate::session::IdleReset {
+                    timeout_minutes: 1440
+                },
             }
-            other => panic!("expected Both, got {:?}", other),
-        }
+        );
     }
 
     #[test]
@@ -1313,6 +1315,41 @@ fallback_model:
                 .get("nous")
                 .and_then(|p| p.api_key_env.as_deref()),
             Some("NOUS_API_KEY")
+        );
+    }
+
+    #[test]
+    fn non_mapping_llm_provider_entries_and_blank_fallback_provider_are_ignored() {
+        let mut root: Value = serde_yaml::from_str(
+            r#"
+llm_providers:
+  p1: not-a-mapping
+model:
+  provider: p1
+  default: m1
+  base_url: https://example.invalid/v1
+custom_providers:
+  - name: p1
+    base_url: https://example.invalid/v2
+providers:
+  p1:
+    base_url: https://example.invalid/v3
+fallback_model:
+  provider: p1
+  model: m2
+  base_url: https://example.invalid/v4
+"#,
+        )
+        .unwrap();
+        let map = root.as_mapping_mut().expect("mapping");
+        normalize_config_yaml_root(map);
+        merge_fallback_provider_metadata(map, "   ", &Mapping::new());
+        assert_eq!(
+            map.get(key("llm_providers"))
+                .and_then(Value::as_mapping)
+                .and_then(|m| m.get(key("p1")))
+                .and_then(Value::as_str),
+            Some("not-a-mapping")
         );
     }
 }
