@@ -457,18 +457,27 @@ jobs:
             $rc = $LASTEXITCODE
             $out | Write-Host
             if ($rc -ne 0) { exit $rc }
-            $joined = $out -join "`n"
-            if (-not ($joined -match 'test result: ok\. [1-9]\d* passed;')) {
-              throw "Package $($suite.pkg) matched 0 tests"
+            $passed = @(
+              $out | ForEach-Object {
+                if ($_ -cmatch '^test (\S+) \.\.\. ok$') { $Matches[1] }
+              }
+            )
+            if ($passed.Count -eq 0) {
+              throw "Package $($suite.pkg) ran 0 passing tests"
             }
             foreach ($f in $suite.filters) {
-              if (-not ($joined -match [regex]::Escape($f))) {
-                throw "Filter '$f' in $($suite.pkg) matched 0 tests"
+              if (-not ($passed | Where-Object { $_ -cmatch [regex]::Escape($f) })) {
+                throw "Filter '$f' in $($suite.pkg) matched 0 passing tests"
               }
             }
           }
-          cargo llvm-cov --locked --no-report -p hermes-auth --test real_credential_store -- --ignored
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $credOut = cargo llvm-cov --locked --no-report -p hermes-auth --test real_credential_store -- --ignored
+          $credRc = $LASTEXITCODE
+          $credOut | Write-Host
+          if ($credRc -ne 0) { exit $credRc }
+          if (-not ($credOut | Where-Object { $_ -cmatch '^test a_new_store_keeps_its_key_in_the_real_credential_store \.\.\. ok$' })) {
+            throw "real_credential_store did not run a_new_store_keeps_its_key_in_the_real_credential_store"
+          }
           $profdata = Get-ChildItem (Join-Path (rustc --print sysroot) "lib\rustlib") -Recurse -Filter "llvm-profdata.exe" -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
           if ($profdata -and (Test-Path "target\llvm-cov-target")) {
             foreach ($raw in Get-ChildItem "target\llvm-cov-target" -Filter "*.profraw" -File) {
