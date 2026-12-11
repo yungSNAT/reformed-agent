@@ -42,17 +42,18 @@ pub fn scoped_search(
 
     let mut hits = Vec::new();
     for meta in sidecar.entries.iter().filter(|m| m.target == target) {
-        if let Some(content) = entries.get(meta.content_index) {
-            if content.to_ascii_lowercase().contains(&needle) {
-                hits.push(MemorySearchHit {
-                    entry_id: meta.entry_id.clone(),
-                    revision: meta.revision,
-                    scope: meta.scope,
-                    target: meta.target.clone(),
-                    content: content.clone(),
-                    freshness: meta.freshness,
-                });
-            }
+        if let Some(content) = entries
+            .get(meta.content_index)
+            .filter(|c| c.to_ascii_lowercase().contains(&needle))
+        {
+            hits.push(MemorySearchHit {
+                entry_id: meta.entry_id.clone(),
+                revision: meta.revision,
+                scope: meta.scope,
+                target: meta.target.clone(),
+                content: content.clone(),
+                freshness: meta.freshness,
+            });
         }
     }
     Ok(hits)
