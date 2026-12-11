@@ -178,3 +178,58 @@ fn covers_coordinator_error_propagation_and_rollback_edge_paths() {
         fs::set_permissions(j_ro.path(), fs::Permissions::from_mode(0o700)).expect("rw j");
     }
 }
+
+#[test]
+fn failed_index_persist_at_retention_limit_does_not_prune_oldest_ref() {
+    let repo = tempfile::tempdir().expect("repo");
+    init_git_repo(repo.path());
+    let journals = tempfile::tempdir().expect("journals");
+    let limits = CheckpointLimits {
+        max_retained_turns: 2,
+        ..CheckpointLimits::default()
+    };
+    let mut coord =
+        TurnCheckpointCoordinator::new(repo.path(), journals.path(), "sess-retain", limits)
+            .expect("coord");
+
+    fs::write(repo.path().join("notes.txt"), "v1\n").expect("v1");
+    let t1 = coord
+        .capture_turn_checkpoint("turn-1", 1, &[PathBuf::from("notes.txt")])
+        .expect("t1")
+        .clone();
+    fs::write(repo.path().join("notes.txt"), "v2\n").expect("v2");
+    let t2 = coord
+        .capture_turn_checkpoint("turn-2", 2, &[PathBuf::from("notes.txt")])
+        .expect("t2")
+        .clone();
+
+    // Inject an index persistence failure when capturing at the retention limit.
+    coord.fail_next_index_persist();
+    fs::write(repo.path().join("notes.txt"), "v3\n").expect("v3");
+    let err = coord
+        .capture_turn_checkpoint("turn-3", 3, &[PathBuf::from("notes.txt")])
+        .expect_err("injected index write failure must fail capture");
+    assert!(matches!(err, TurnCheckpointError::JournalIo(_)));
+
+    // Previous index and oldest Git ref must remain intact so turn-1 is still restorable.
+    let ids: Vec<&str> = coord.entries().iter().map(|e| e.turn_id.as_str()).collect();
+    assert_eq!(ids, vec!["turn-1", "turn-2"]);
+    let refs_after_fail = coord.list_persisted_refs().expect("refs after fail");
+    assert!(
+        refs_after_fail.contains(&t1.record.ref_name),
+        "turn-1 ref was pruned before index persisted: {refs_after_fail:?}"
+    );
+    assert!(refs_after_fail.contains(&t2.record.ref_name));
+
+    // Once index persistence succeeds on retry, pruning removes turn-1's ref.
+    let t3 = coord
+        .capture_turn_checkpoint("turn-3", 3, &[PathBuf::from("notes.txt")])
+        .expect("t3 retry")
+        .clone();
+    let ids_after: Vec<&str> = coord.entries().iter().map(|e| e.turn_id.as_str()).collect();
+    assert_eq!(ids_after, vec!["turn-2", "turn-3"]);
+    let refs_after_ok = coord.list_persisted_refs().expect("refs after ok");
+    assert!(!refs_after_ok.contains(&t1.record.ref_name));
+    assert!(refs_after_ok.contains(&t2.record.ref_name));
+    assert!(refs_after_ok.contains(&t3.record.ref_name));
+}

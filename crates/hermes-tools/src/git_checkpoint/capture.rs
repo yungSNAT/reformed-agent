@@ -368,6 +368,28 @@ pub fn list_session_checkpoints(
     list_refs_chronological(&info.top, hooks_dir.path(), session, deadline)
 }
 
+/// Prunes excess hidden checkpoint refs for `session_id` beyond `limits.max_retained_turns`
+/// whilst preserving every ref listed in `keep_refs`.
+pub fn prune_session_checkpoints(
+    worktree_root: &Path,
+    session_id: &str,
+    keep_refs: &[&str],
+    limits: &CheckpointLimits,
+) -> Result<(), CheckpointError> {
+    let deadline = Instant::now() + limits.command_timeout;
+    let session = validate_identifier(session_id)?;
+    let hooks_dir = empty_hooks_dir()?;
+    let info = resolve_worktree_info(worktree_root, hooks_dir.path(), deadline)?;
+    prune_session_refs(
+        &info.top,
+        hooks_dir.path(),
+        session,
+        keep_refs,
+        limits,
+        deadline,
+    )
+}
+
 fn list_refs_chronological(
     top: &Path,
     hooks_dir: &Path,

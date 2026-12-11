@@ -18,7 +18,8 @@ mod tests_edge;
 mod tests_security;
 
 pub use capture::{
-    capture_checkpoint, capture_checkpoint_preserving, list_session_checkpoints, CheckpointRecord,
+    capture_checkpoint, capture_checkpoint_preserving, list_session_checkpoints,
+    prune_session_checkpoints, CheckpointRecord,
 };
 pub use diff::{diff_checkpoints, CheckpointDiffEntry, DiffStatus};
 pub use limits::{

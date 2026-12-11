@@ -16,9 +16,9 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use hermes_tools::git_checkpoint::{
-    capture_checkpoint_preserving, diff_checkpoints, list_session_checkpoints, restore_checkpoint,
-    rollback_pending_checkpoint, validate_identifier, CheckpointDiffEntry, CheckpointLimits,
-    CheckpointRecord,
+    capture_checkpoint_preserving, diff_checkpoints, list_session_checkpoints,
+    prune_session_checkpoints, restore_checkpoint, rollback_pending_checkpoint,
+    validate_identifier, CheckpointDiffEntry, CheckpointLimits, CheckpointRecord,
 };
 use serde::{Deserialize, Serialize};
 
@@ -94,6 +94,8 @@ pub struct TurnCheckpointCoordinator {
     limits: CheckpointLimits,
     entries: Vec<TurnCheckpointEntry>,
     revert_seq: u64,
+    #[cfg(test)]
+    fail_next_index_persist: std::cell::Cell<bool>,
 }
 
 impl TurnCheckpointCoordinator {
@@ -114,7 +116,14 @@ impl TurnCheckpointCoordinator {
             limits,
             entries: Vec::new(),
             revert_seq: 0,
+            #[cfg(test)]
+            fail_next_index_persist: std::cell::Cell::new(false),
         })
+    }
+
+    #[cfg(test)]
+    pub(super) fn fail_next_index_persist(&self) {
+        self.fail_next_index_persist.set(true);
     }
 
     #[must_use]
@@ -144,6 +153,12 @@ impl TurnCheckpointCoordinator {
         &self,
         active_revert: Option<PersistedRevertBinding>,
     ) -> Result<(), TurnCheckpointError> {
+        #[cfg(test)]
+        if self.fail_next_index_persist.replace(false) {
+            return Err(TurnCheckpointError::JournalIo(
+                "injected index persistence failure".into(),
+            ));
+        }
         let index = PersistedCheckpointIndex {
             session_id: self.session_id.clone(),
             worktree_root: self.worktree_root.clone(),
@@ -202,16 +217,11 @@ impl TurnCheckpointCoordinator {
                 });
             }
         }
-        let keep_existing = self.limits.max_retained_turns.saturating_sub(1);
-        let start = self.entries.len().saturating_sub(keep_existing);
-        let preserve_refs: Vec<&str> = if self.limits.max_retained_turns == 0 {
-            Vec::new()
-        } else {
-            self.entries[start..]
-                .iter()
-                .map(|e| e.record.ref_name.as_str())
-                .collect()
-        };
+        let preserve_refs: Vec<&str> = self
+            .entries
+            .iter()
+            .map(|e| e.record.ref_name.as_str())
+            .collect();
         let record = capture_checkpoint_preserving(
             &self.worktree_root,
             &self.session_id,
@@ -234,6 +244,19 @@ impl TurnCheckpointCoordinator {
         if let Err(err) = self.persist_index(None) {
             self.entries = prev_entries;
             return Err(err);
+        }
+        if self.limits.max_retained_turns > 0 {
+            let retained_refs: Vec<&str> = self
+                .entries
+                .iter()
+                .map(|e| e.record.ref_name.as_str())
+                .collect();
+            let _ = prune_session_checkpoints(
+                &self.worktree_root,
+                &self.session_id,
+                &retained_refs,
+                &self.limits,
+            );
         }
         Ok(self.entries.last().expect("entry was just pushed"))
     }
