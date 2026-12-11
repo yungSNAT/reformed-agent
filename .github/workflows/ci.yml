@@ -436,6 +436,7 @@ jobs:
             }
           }
           cargo llvm-cov report --remap-path-prefix --lcov --output-path coverage-rust-windows.lcov `
+            --ignore-filename-regex '(^|[/\\])tests[/\\]|[/\\](tests\.rs|[0-9a-zA-Z_-]+[_-]tests\.rs)$' `
             -p hermes-config -p hermes-core -p hermes-environments -p hermes-mcp -p hermes-parity-tools -p hermes-py `
             -p hermes-skills -p hermes-app-runtime -p hermes-tools -p hermes-agent -p reformed-desktop
           exit $LASTEXITCODE
