@@ -778,7 +778,11 @@ mod parity_anchor_tests {
             linked_last,
             missing_abs.as_bytes()
         ));
-        // Direct guard checks in has_objects_at_relative: rooted path and (on Unix) non-UTF-8 segment.
+        // Direct guard checks in walk_relative_anchored and has_objects_at_relative: rooted path and (on Unix) non-UTF-8 segment.
+        assert!(
+            walk_relative_anchored(&linked_chain, linked_last, Path::new("/abs_not_relative"))
+                .is_none()
+        );
         assert!(!has_objects_at_relative(
             &linked_chain,
             linked_last,
