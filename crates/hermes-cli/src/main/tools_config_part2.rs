@@ -340,7 +340,7 @@ async fn run_optional_setup_sections(
                 hermes_cli::commands::MemorySetupCliOptions::yes_only(false),
             )
             .await?;
-        } else if idx == 3 {
+        } else {
             println!("\nOpening sentrux MCP setup...");
             hermes_cli::commands::handle_cli_mcp(
                 Some("sentrux-setup".to_string()),
@@ -374,11 +374,18 @@ mod tools_config_cov_tests {
         assert_eq!(format_catalog_cache_badge(true, None), "signed-cache");
 
         print_model_provider_catalog(&[]);
-        print_model_provider_catalog(&[hermes_cli::model_switch::ProviderCatalogEntry {
-            provider: "custom-unknown-provider".into(),
-            models: vec!["m1".into()],
-            total_models: 5,
-        }]);
+        print_model_provider_catalog(&[
+            hermes_cli::model_switch::ProviderCatalogEntry {
+                provider: "custom-unknown-provider".into(),
+                models: vec!["m1".into()],
+                total_models: 5,
+            },
+            hermes_cli::model_switch::ProviderCatalogEntry {
+                provider: String::new(),
+                models: vec!["m1".into()],
+                total_models: 1,
+            },
+        ]);
 
         let rendered = render_computer_use_health_report(&serde_json::json!({
             "overall": "ok",
@@ -433,9 +440,9 @@ mod tools_config_cov_tests {
 
         let (_, module) = module_path!().split_once("::").unwrap();
         for (mode, stdin_bytes) in [
-            ("tools-cancel", "q\n"),
-            ("optional-cancel", "q\n"),
-            ("optional-gateway", "1\n\nq\n"),
+            ("tools-cancel", b"q\n".as_slice()),
+            ("optional-cancel", b"\xff".as_slice()),
+            ("optional-gateway", b"1\n\nq\n".as_slice()),
         ] {
             let home = tempfile::tempdir().unwrap();
             let hermes_dir = home.path().join(".hermes");
@@ -465,7 +472,7 @@ mod tools_config_cov_tests {
             }
             let (status, stdout, stderr) = crate::test_subprocess_helpers::run_bounded(
                 &mut cmd,
-                Some(stdin_bytes.as_bytes()),
+                Some(stdin_bytes),
                 std::time::Duration::from_secs(15),
                 &format!("mode={mode}"),
             );

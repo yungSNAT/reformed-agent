@@ -657,6 +657,14 @@ async fn run_debug(
     Ok(())
 }
 
+fn report_tail_wait_status(status: std::io::Result<std::process::ExitStatus>) {
+    match status {
+        Ok(s) if !s.success() => eprintln!("tail exited with status: {s}"),
+        Err(e) => eprintln!("Error waiting for tail: {e}"),
+        Ok(_) => {}
+    }
+}
+
 async fn run_logs(cli: Cli, lines: u32, follow: bool) -> Result<(), AgentError> {
     let config_dir = cli
         .config_dir
@@ -680,13 +688,7 @@ async fn run_logs(cli: Cli, lines: u32, follow: bool) -> Result<(), AgentError> 
             .map_err(|e| AgentError::Io(format!("Failed to tail log file: {}", e)))?;
 
         tokio::select! {
-            status = child.wait() => {
-                match status {
-                    Ok(s) if !s.success() => eprintln!("tail exited with status: {s}"),
-                    Err(e) => eprintln!("Error waiting for tail: {e}"),
-                    Ok(_) => {}
-                }
-            }
+            status = child.wait() => report_tail_wait_status(status),
             _ = tokio::signal::ctrl_c() => {
                 child.kill().await.ok();
                 println!("\nStopped tailing logs.");

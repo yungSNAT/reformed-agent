@@ -245,10 +245,8 @@ mod test_subprocess_helpers {
                 None => thread::sleep(Duration::from_millis(25)),
             }
         };
-        let stdout = drain_pipe(stdout_rx, "stdout")
-            .unwrap_or_else(|e| panic!("{label}: stdout drain failed: {e}"));
-        let stderr = drain_pipe(stderr_rx, "stderr")
-            .unwrap_or_else(|e| panic!("{label}: stderr drain failed: {e}"));
+        let stdout = drain_pipe(stdout_rx, "stdout").expect("stdout drain failed");
+        let stderr = drain_pipe(stderr_rx, "stderr").expect("stderr drain failed");
         (status, stdout, stderr)
     }
 
@@ -274,6 +272,39 @@ mod test_subprocess_helpers {
             }
         }
         wait_bounded(child, timeout, label, stdout_rx, stderr_rx)
+    }
+
+    #[test]
+    fn subprocess_helpers_cover_drain_and_timeout_paths() {
+        let (_tx, timeout_rx) = mpsc::channel();
+        assert_eq!(
+            drain_pipe(timeout_rx, "stdout").unwrap_err().kind(),
+            io::ErrorKind::TimedOut
+        );
+        let (tx, disc_rx) = mpsc::channel();
+        drop(tx);
+        assert_eq!(
+            drain_pipe(disc_rx, "stderr").unwrap_err().kind(),
+            io::ErrorKind::BrokenPipe
+        );
+
+        #[cfg(unix)]
+        {
+            let child = Command::new("sh")
+                .args(["-c", "sleep 5"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            let (tx1, rx1) = mpsc::channel();
+            let (tx2, rx2) = mpsc::channel();
+            drop((tx1, tx2));
+            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                wait_bounded(child, Duration::from_millis(10), "timeout-test", rx1, rx2)
+            }));
+            assert!(res.is_err());
+        }
     }
 }
 

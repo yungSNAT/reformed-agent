@@ -35,6 +35,34 @@ fn spawn_sidecar(
     feature = "gateway-bluebubbles",
     feature = "gateway-email",
     feature = "gateway-sms",
+    feature = "gateway-homeassistant",
+))]
+fn log_adapter_init_result<A, E: std::fmt::Display>(
+    label: &str,
+    result: Result<A, E>,
+) -> Option<A> {
+    match result {
+        Ok(adapter) => Some(adapter),
+        Err(e) => {
+            println!("{label} enabled but failed to initialize: {e}");
+            None
+        }
+    }
+}
+
+#[cfg(any(
+    feature = "gateway-discord",
+    feature = "gateway-slack",
+    feature = "gateway-matrix",
+    feature = "gateway-mattermost",
+    feature = "gateway-signal",
+    feature = "gateway-whatsapp",
+    feature = "gateway-feishu",
+    feature = "gateway-wecom",
+    feature = "gateway-qqbot",
+    feature = "gateway-bluebubbles",
+    feature = "gateway-email",
+    feature = "gateway-sms",
 ))]
 async fn register_or_log_adapter<A, E>(
     gateway: &Gateway,
@@ -45,9 +73,8 @@ async fn register_or_log_adapter<A, E>(
     A: hermes_gateway::PlatformAdapter + 'static,
     E: std::fmt::Display,
 {
-    match result {
-        Ok(adapter) => gateway.register_adapter(name, Arc::new(adapter)).await,
-        Err(e) => println!("{label} enabled but failed to initialize: {e}"),
+    if let Some(adapter) = log_adapter_init_result(label, result) {
+        gateway.register_adapter(name, Arc::new(adapter)).await;
     }
 }
 
@@ -200,9 +227,8 @@ async fn register_gateway_adapters(
                 .register_adapter("telegram", telegram_adapter.clone())
                 .await;
             let gw_clone = gateway.clone();
-            spawn_sidecar(sidecar_tasks, async move {
-                telegram_adapter.poll_gateway(&gw_clone).await;
-            });
+            let fut = async move { telegram_adapter.poll_gateway(&gw_clone).await };
+            spawn_sidecar(sidecar_tasks, fut);
         } else {
             println!(
                 "Telegram is enabled but token is missing; skipping telegram adapter.\n  Fix: run `reformed auth login telegram` or set `platforms.telegram.token` in config.yaml."
@@ -675,20 +701,17 @@ async fn register_gateway_adapters(
             println!(
                 "HomeAssistant is enabled but the token (HASS_TOKEN) is missing; skipping homeassistant adapter."
             );
-        } else {
-            match HomeAssistantAdapter::new(ha_cfg) {
-                Ok(adapter) => {
-                    let adapter = Arc::new(adapter);
-                    let (tx, rx) = mpsc::channel::<GatewayIncomingMessage>(512);
-                    adapter.set_inbound_sender(tx).await;
-                    gateway.register_adapter("homeassistant", adapter).await;
-                    spawn_sidecar(
-                        sidecar_tasks,
-                        run_gateway_incoming_loop(gateway.clone(), rx, "homeassistant"),
-                    );
-                }
-                Err(e) => println!("HomeAssistant enabled but failed to initialize: {}", e),
-            }
+        } else if let Some(adapter) =
+            log_adapter_init_result("HomeAssistant", HomeAssistantAdapter::new(ha_cfg))
+        {
+            let adapter = Arc::new(adapter);
+            let (tx, rx) = mpsc::channel::<GatewayIncomingMessage>(512);
+            adapter.set_inbound_sender(tx).await;
+            gateway.register_adapter("homeassistant", adapter).await;
+            spawn_sidecar(
+                sidecar_tasks,
+                run_gateway_incoming_loop(gateway.clone(), rx, "homeassistant"),
+            );
         }
     }
 
@@ -788,6 +811,36 @@ mod gateway_adapters_cov_tests {
                 Err("init failed"),
             )
             .await;
+        }
+
+        #[cfg(feature = "gateway-wecom-callback")]
+        {
+            let mut wecom_cfg = hermes_config::GatewayConfig::default();
+            let mut extra = std::collections::HashMap::new();
+            extra.insert("corp_id".into(), serde_json::json!("corp"));
+            extra.insert("corp_secret".into(), serde_json::json!("secret"));
+            extra.insert("agent_id".into(), serde_json::json!("1000001"));
+            extra.insert("token".into(), serde_json::json!("tok"));
+            extra.insert("encoding_aes_key".into(), serde_json::json!("short"));
+            wecom_cfg.platforms.insert(
+                "wecom_callback".into(),
+                PlatformConfig {
+                    enabled: true,
+                    extra,
+                    ..Default::default()
+                },
+            );
+            let sessions = Arc::new(SessionManager::new(Default::default()));
+            let dm = DmManager::new(
+                HashSet::new(),
+                HashSet::new(),
+                UnauthorizedDmBehavior::Ignore,
+            );
+            let gw = Arc::new(Gateway::new(sessions, dm, RuntimeGatewayConfig::default()));
+            let mut sidecars = Vec::new();
+            register_gateway_adapters(&wecom_cfg, gw, &mut sidecars)
+                .await
+                .unwrap();
         }
     }
 }

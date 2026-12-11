@@ -1054,16 +1054,16 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
                 stored_provider_secret_in_vault = true;
             } else if selected_provider == "anthropic" {
                 let imported = discover_existing_anthropic_oauth()?;
-                let (state, source_label) = if let Some(imported) = imported {
+                let (source_label, state) = if let Some(imported) = imported {
                     println!(
                         "  ✓ Detected existing Anthropic OAuth session: {}",
                         imported.source_path.display()
                     );
-                    (imported.state, imported.source)
+                    (imported.source, imported.state)
                 } else {
                     (
-                        login_anthropic_oauth(AnthropicOAuthLoginOptions::default()).await?,
                         "hermes_pkce".to_string(),
+                        login_anthropic_oauth(AnthropicOAuthLoginOptions::default()).await?,
                     )
                 };
                 let auth_state = serde_json::json!({
@@ -1515,16 +1515,10 @@ mod setup_flow_cov_tests {
                 .unwrap()
                 + 1
         };
-        let run_child = |mode: &str,
-                         stdin_bytes: &str,
-                         extra_env: &[(&str, &str)],
-                         pre_setup: Option<&dyn Fn(&Path)>| {
+        let run_child = |mode: &str, stdin_bytes: &str, extra_env: &[(&str, &str)]| {
             let home = tempfile::tempdir().unwrap();
             let config_dir = home.path().join(".hermes");
             std::fs::create_dir_all(&config_dir).unwrap();
-            if let Some(f) = pre_setup {
-                f(&config_dir);
-            }
             let mut cmd = std::process::Command::new(std::env::current_exe().unwrap()); // nosemgrep: rust.lang.security.current-exe.current-exe
             cmd.arg("--exact")
                 .arg(format!(
@@ -1571,12 +1565,11 @@ mod setup_flow_cov_tests {
                 "HERMES_SETUP_IMPORT_ENV_PATH",
                 legacy_file.to_str().unwrap(),
             )],
-            None,
         );
 
         for provider in ["openai-codex", "openai", "anthropic"] {
             let input = format!("1\n{}\ny\n", provider_idx(provider));
-            run_child("run-err", &input, &[], None);
+            run_child("run-err", &input, &[]);
         }
 
         let openrouter_idx = provider_idx("openrouter");
@@ -1629,11 +1622,10 @@ mod setup_flow_cov_tests {
                 while reader.read_line(&mut line)? > 0 {
                     captured.push_str(&line);
                     if !sent_custom && line.contains("Custom model ID") {
-                        if let Some(num) = line.trim().split(')').next() {
-                            writeln!(stdin, "{num}\nopenrouter:custom-1")?;
-                            stdin.flush()?;
-                            sent_custom = true;
-                        }
+                        let num = line.trim().split(')').next().unwrap();
+                        writeln!(stdin, "{num}\nopenrouter:custom-1")?;
+                        stdin.flush()?;
+                        sent_custom = true;
                     }
                     line.clear();
                 }

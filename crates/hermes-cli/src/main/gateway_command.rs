@@ -299,99 +299,16 @@ async fn run_gateway(
                 hermes_tools::unbound_browser(),
             );
             let clarify_dispatcher = ClarifyDispatcher::new();
-            let tool_registry_for_msg = tool_registry.clone();
-            let tool_registry_for_stream = tool_registry.clone();
-            let terminal_for_msg = terminal_backend.clone();
-            let terminal_for_stream = terminal_backend;
-            let clarify_for_msg = clarify_dispatcher.clone();
-            let clarify_for_stream = clarify_dispatcher.clone();
-            let config_arc = Arc::new(config.clone());
-            let config_arc_stream = config_arc.clone();
-            let gateway_for_review = gateway.clone();
-            let gateway_for_review_stream = gateway.clone();
+            let (msg_handler, stream_handler) = build_gateway_message_handlers(
+                Arc::new(config.clone()),
+                tool_registry.clone(),
+                terminal_backend,
+                gateway.clone(),
+                clarify_dispatcher.clone(),
+            );
+            gateway.set_message_handler_with_context(msg_handler).await;
             gateway
-                .set_message_handler_with_context(Arc::new(move |messages, ctx| {
-                    let config = config_arc.clone();
-                    let runtime_tools = tool_registry_for_msg.clone();
-                    let terminal_backend = terminal_for_msg.clone();
-                    let gateway_for_review = gateway_for_review.clone();
-                    let clarify = clarify_for_msg.clone();
-                    Box::pin(async move {
-                        if let Some(reply) =
-                            maybe_respond_pending_clarify(&clarify, &messages).await
-                        {
-                            return Ok(reply);
-                        }
-                        let (tool_schemas, agent, effective_model) = prepare_gateway_agent_turn(
-                            config.as_ref(),
-                            &runtime_tools,
-                            &terminal_backend,
-                            &gateway_for_review,
-                            &ctx,
-                            false,
-                        )
-                        .await;
-                        let result = agent
-                            .run(messages, Some(tool_schemas))
-                            .await
-                            .map_err(|e| hermes_gateway::GatewayError::Platform(e.to_string()))?;
-                        ctx.add_session_spent_usd(result.session_cost_usd);
-                        persist_gateway_result(
-                            ctx.home.as_deref().or(config.home_dir.as_deref()),
-                            &ctx.session_key,
-                            &result,
-                            &effective_model,
-                            &ctx.platform,
-                        );
-                        Ok(extract_last_assistant_reply(&result.messages))
-                    })
-                }))
-                .await;
-            gateway
-                .set_streaming_handler_with_context(Arc::new(move |messages, ctx, on_chunk| {
-                    let config = config_arc_stream.clone();
-                    let runtime_tools = tool_registry_for_stream.clone();
-                    let terminal_backend = terminal_for_stream.clone();
-                    let gateway_for_review = gateway_for_review_stream.clone();
-                    let clarify = clarify_for_stream.clone();
-                    Box::pin(async move {
-                        if let Some(reply) =
-                            maybe_respond_pending_clarify(&clarify, &messages).await
-                        {
-                            return Ok(reply);
-                        }
-                        let (tool_schemas, agent, effective_model) = prepare_gateway_agent_turn(
-                            config.as_ref(),
-                            &runtime_tools,
-                            &terminal_backend,
-                            &gateway_for_review,
-                            &ctx,
-                            true,
-                        )
-                        .await;
-                        let emit = on_chunk.clone();
-                        let ui_state = Arc::new(Mutex::new((false, false))); // (muted, needs_break)
-                        let ui_state_cb = ui_state.clone();
-                        let stream_cb: Box<dyn Fn(StreamChunk) + Send + Sync> =
-                            Box::new(move |chunk: StreamChunk| {
-                                handle_gateway_stream_chunk(chunk, &ui_state_cb, &*emit);
-                            });
-
-                        let result = agent
-                            .run_stream(messages, Some(tool_schemas), Some(stream_cb))
-                            .await
-                            .map_err(|e| hermes_gateway::GatewayError::Platform(e.to_string()))?;
-                        ctx.add_session_spent_usd(result.session_cost_usd);
-                        persist_gateway_result(
-                            ctx.home.as_deref().or(config.home_dir.as_deref()),
-                            &ctx.session_key,
-                            &result,
-                            &effective_model,
-                            &ctx.platform,
-                        );
-                        Ok(extract_last_assistant_reply(&result.messages))
-                    })
-                }))
+                .set_streaming_handler_with_context(stream_handler)
                 .await;
 
             // Cron: same on-disk dir as `reformed cron` + real LLM/tools as the gateway agent.
@@ -1448,6 +1365,111 @@ fn handle_gateway_stream_chunk(
     }
 }
 
+fn gateway_turn_err(e: impl std::fmt::Display) -> hermes_gateway::GatewayError {
+    hermes_gateway::GatewayError::Platform(e.to_string())
+}
+
+fn build_gateway_message_handlers(
+    config: Arc<GatewayConfig>,
+    tool_registry: Arc<ToolRegistry>,
+    terminal_backend: Arc<dyn hermes_core::TerminalBackend>,
+    gateway: Arc<Gateway>,
+    clarify_dispatcher: ClarifyDispatcher,
+) -> (
+    hermes_gateway::gateway::MessageHandlerWithContext,
+    hermes_gateway::gateway::StreamingMessageHandlerWithContext,
+) {
+    let tool_registry_for_msg = tool_registry.clone();
+    let tool_registry_for_stream = tool_registry;
+    let terminal_for_msg = terminal_backend.clone();
+    let terminal_for_stream = terminal_backend;
+    let clarify_for_msg = clarify_dispatcher.clone();
+    let clarify_for_stream = clarify_dispatcher;
+    let config_arc = config.clone();
+    let config_arc_stream = config;
+    let gateway_for_review = gateway.clone();
+    let gateway_for_review_stream = gateway;
+    let msg_handler: hermes_gateway::gateway::MessageHandlerWithContext =
+        Arc::new(move |messages, ctx| {
+            let config = config_arc.clone();
+            let runtime_tools = tool_registry_for_msg.clone();
+            let terminal_backend = terminal_for_msg.clone();
+            let gateway_for_review = gateway_for_review.clone();
+            let clarify = clarify_for_msg.clone();
+            Box::pin(async move {
+                if let Some(reply) = maybe_respond_pending_clarify(&clarify, &messages).await {
+                    return Ok(reply);
+                }
+                let (tool_schemas, agent, effective_model) = prepare_gateway_agent_turn(
+                    config.as_ref(),
+                    &runtime_tools,
+                    &terminal_backend,
+                    &gateway_for_review,
+                    &ctx,
+                    false,
+                )
+                .await;
+                let result = agent
+                    .run(messages, Some(tool_schemas))
+                    .await
+                    .map_err(gateway_turn_err)?;
+                ctx.add_session_spent_usd(result.session_cost_usd);
+                persist_gateway_result(
+                    ctx.home.as_deref().or(config.home_dir.as_deref()),
+                    &ctx.session_key,
+                    &result,
+                    &effective_model,
+                    &ctx.platform,
+                );
+                Ok(extract_last_assistant_reply(&result.messages))
+            })
+        });
+    let stream_handler: hermes_gateway::gateway::StreamingMessageHandlerWithContext =
+        Arc::new(move |messages, ctx, on_chunk| {
+            let config = config_arc_stream.clone();
+            let runtime_tools = tool_registry_for_stream.clone();
+            let terminal_backend = terminal_for_stream.clone();
+            let gateway_for_review = gateway_for_review_stream.clone();
+            let clarify = clarify_for_stream.clone();
+            Box::pin(async move {
+                if let Some(reply) = maybe_respond_pending_clarify(&clarify, &messages).await {
+                    return Ok(reply);
+                }
+                let (tool_schemas, agent, effective_model) = prepare_gateway_agent_turn(
+                    config.as_ref(),
+                    &runtime_tools,
+                    &terminal_backend,
+                    &gateway_for_review,
+                    &ctx,
+                    true,
+                )
+                .await;
+                let emit = on_chunk.clone();
+                let ui_state = Arc::new(Mutex::new((false, false))); // (muted, needs_break)
+                let ui_state_cb = ui_state.clone();
+                let stream_cb: Box<dyn Fn(StreamChunk) + Send + Sync> =
+                    Box::new(move |chunk: StreamChunk| {
+                        handle_gateway_stream_chunk(chunk, &ui_state_cb, &*emit);
+                    });
+
+                let result = agent
+                    .run_stream(messages, Some(tool_schemas), Some(stream_cb))
+                    .await
+                    .map_err(gateway_turn_err)?;
+                ctx.add_session_spent_usd(result.session_cost_usd);
+                persist_gateway_result(
+                    ctx.home.as_deref().or(config.home_dir.as_deref()),
+                    &ctx.session_key,
+                    &result,
+                    &effective_model,
+                    &ctx.platform,
+                );
+                Ok(extract_last_assistant_reply(&result.messages))
+            })
+        });
+    (msg_handler, stream_handler)
+}
+
 #[cfg(test)]
 #[path = "gateway_command_coverage_gen.rs"]
 mod coverage_gen_main_gateway_command;
@@ -1552,6 +1574,55 @@ mod gateway_command_cov_tests {
         };
         let cbs = build_gateway_agent_callbacks(&GatewayConfig::default(), &gw, &ctx);
         (cbs.status_callback.unwrap())("info", "   ");
+        (cbs.on_tool_start.unwrap())("read_file", &serde_json::json!({"path": "a.txt"}));
+        let mut ctx_off = ctx.clone();
+        ctx_off.tool_progress = Some("off".into());
+        let cbs_off = build_gateway_agent_callbacks(&GatewayConfig::default(), &gw, &ctx_off);
+        (cbs_off.on_tool_start.unwrap())("read_file", &serde_json::json!({"path": "a.txt"}));
+
+        let tools = Arc::new(ToolRegistry::new());
+        let term = build_terminal_backend(&GatewayConfig::default());
+        let _ =
+            prepare_gateway_agent_turn(&GatewayConfig::default(), &tools, &term, &gw, &ctx, false)
+                .await;
+        assert!(gateway_turn_err("boom").to_string().contains("boom"));
+
+        let clarify_h = ClarifyDispatcher::new();
+        let (msg_handler, stream_handler) = build_gateway_message_handlers(
+            Arc::new(GatewayConfig::default()),
+            tools,
+            term,
+            gw.clone(),
+            clarify_h.clone(),
+        );
+        let noop: Arc<dyn Fn(String) + Send + Sync> = Arc::new(|_| {});
+        noop(String::new());
+        for is_stream in [false, true] {
+            let backend =
+                hermes_gateway::tool_backends::ChannelClarifyBackend::new(clarify_h.clone());
+            let ask = tokio::spawn(async move {
+                use hermes_tools::ClarifyBackend;
+                backend.ask("q?", None).await
+            });
+            while clarify_h.pending().await == 0 {
+                tokio::task::yield_now().await;
+            }
+            let reply = if is_stream {
+                stream_handler(
+                    vec![hermes_core::Message::user("ans")],
+                    ctx.clone(),
+                    noop.clone(),
+                )
+                .await
+                .unwrap()
+            } else {
+                msg_handler(vec![hermes_core::Message::user("ans")], ctx.clone())
+                    .await
+                    .unwrap()
+            };
+            assert!(reply.contains("Clarification received"));
+            let _ = ask.await.unwrap().unwrap();
+        }
 
         // Stream chunk helper (mute_post_response + stream_break)
         let ui_state = Mutex::new((false, false));
@@ -1600,6 +1671,22 @@ mod gateway_command_cov_tests {
             &ui_state,
             &emit,
         );
-        assert_eq!(*emitted.lock().unwrap(), vec!["\n\n", "after-break"]);
+        handle_gateway_stream_chunk(
+            StreamChunk {
+                delta: Some(hermes_core::StreamDelta {
+                    content: Some("plain".into()),
+                    tool_calls: None,
+                    extra: Some(serde_json::json!({"control": "noop"})),
+                }),
+                finish_reason: None,
+                usage: None,
+            },
+            &ui_state,
+            &emit,
+        );
+        assert_eq!(
+            *emitted.lock().unwrap(),
+            vec!["\n\n", "after-break", "plain"]
+        );
     }
 }

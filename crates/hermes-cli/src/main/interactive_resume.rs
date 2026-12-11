@@ -354,10 +354,10 @@ fn load_resume_payload(
                 .filter(|(_, p)| p != &payload.source_path)
                 .and_then(|(id, p)| parse_resume_payload_file(id, p).ok())
         {
+            let fallback_id = &fallback_payload.session_id;
+            let fallback_source = fallback_payload.source_path.display();
             tracing::info!(
-                "resume latest selected non-empty snapshot {} from {}",
-                fallback_payload.session_id,
-                fallback_payload.source_path.display()
+                "resume latest selected non-empty snapshot {fallback_id} from {fallback_source}"
             );
             payload = fallback_payload;
         }
@@ -904,16 +904,10 @@ mod interactive_resume_cov_tests {
             let ro = dir.path().join("ro");
             std::fs::create_dir_all(&ro).unwrap();
             std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
-            let enforced = std::fs::File::create(ro.join(".probe")).is_err();
-            let res = if enforced {
-                Some(InteractiveSessionLockGuard::acquire(&cli_with_dir(&ro)))
-            } else {
-                None
-            };
+            let ok = std::fs::File::create(ro.join(".probe")).is_ok()
+                || InteractiveSessionLockGuard::acquire(&cli_with_dir(&ro)).is_err();
             std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755)).unwrap();
-            if let Some(res) = res {
-                assert!(res.is_err());
-            }
+            assert!(ok);
         }
 
         let ok_dir = dir.path().join("ok");
@@ -955,7 +949,8 @@ mod interactive_resume_cov_tests {
                 });
                 assert!(reap_interactive_orphan(pid));
                 let _ = waiter.join();
-            } else if mode == "reap-holder" {
+            } else {
+                assert_eq!(mode, "reap-holder");
                 let mut child = std::process::Command::new("/bin/sh")
                     .args(["-c", "sleep 30"])
                     .stdin(std::process::Stdio::null())

@@ -542,7 +542,8 @@ async fn dashboard_auto_open_and_logs_follow_ctrl_c_subprocess() {
                 run_dashboard(cli, "0.0.0.0".into(), port, false, true),
             )
             .await;
-        } else if mode == "logs-ctrl-c" {
+        } else {
+            assert_eq!(mode, "logs-ctrl-c");
             let log_dir = tmp.path().join("logs");
             std::fs::create_dir_all(&log_dir).unwrap();
             std::fs::write(log_dir.join("hermes.log"), "hello\n").unwrap();
@@ -604,4 +605,7 @@ async fn dashboard_auto_open_and_logs_follow_ctrl_c_subprocess() {
             "mode={mode} failed ({status}):\nstdout:\n{stdout}\nstderr:\n{stderr}"
         );
     }
+
+    report_tail_wait_status(Err(std::io::Error::other("wait failed")));
+    report_tail_wait_status(Ok(std::process::Command::new("true").status().unwrap()));
 }
