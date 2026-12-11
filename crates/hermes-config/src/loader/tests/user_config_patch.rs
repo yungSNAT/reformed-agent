@@ -81,6 +81,12 @@ fn config_set_handles_blank_files_and_preserves_bytes_on_validation_error() {
     assert!(
         matches!(blank, ConfigError::ValidationError(message) if message.contains("must not be empty"))
     );
+    for dotted in [".", ".."] {
+        let err = set_user_config_value(dir.path(), dotted, "1").unwrap_err();
+        assert!(
+            matches!(err, ConfigError::ValidationError(message) if message.contains("must not be empty"))
+        );
+    }
     let invalid = set_user_config_value(dir.path(), "max_turns", "-2").unwrap_err();
     assert!(matches!(invalid, ConfigError::ParseError(message) if message.contains("u32")));
     assert_eq!(std::fs::read(&path).unwrap(), before);

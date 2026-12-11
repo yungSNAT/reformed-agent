@@ -13,42 +13,44 @@ pub(crate) async fn lock_async() -> MutexGuard<'static, ()> {
     LOCK.lock().await
 }
 
-/// Restore an environment variable to its captured value, or remove it if unset.
+/// Restores an environment variable to its previous state.
 pub(crate) fn restore_var(key: &str, prev: Option<std::ffi::OsString>) {
-    match prev {
-        Some(val) => std::env::set_var(key, val),
-        None => std::env::remove_var(key),
+    if let Some(val) = prev {
+        std::env::set_var(key, val);
+    } else {
+        std::env::remove_var(key);
     }
 }
 
-/// Panic-safe RAII guard that restores captured environment variables on drop.
-pub(crate) struct EnvGuard(Vec<(&'static str, Option<std::ffi::OsString>)>);
+/// Panic-safe RAII guard that captures and restores environment variables on drop.
+pub(crate) struct EnvGuard {
+    saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
+}
 
 impl EnvGuard {
     pub(crate) fn capture(keys: &[&'static str]) -> Self {
-        Self(keys.iter().map(|&k| (k, std::env::var_os(k))).collect())
+        let saved = keys
+            .iter()
+            .map(|&key| (key, std::env::var_os(key)))
+            .collect();
+        Self { saved }
     }
 }
 
 impl Drop for EnvGuard {
     fn drop(&mut self) {
-        for (k, v) in self.0.drain(..) {
-            restore_var(k, v);
+        for (key, prev) in self.saved.drain(..).rev() {
+            restore_var(key, prev);
         }
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn restore_var_handles_some_and_none() {
-        let _guard = lock();
-        const KEY: &str = "HERMES_TEST_RESTORE_VAR_HELPER";
-        restore_var(KEY, Some("restored".into()));
-        assert_eq!(std::env::var(KEY).ok().as_deref(), Some("restored"));
-        restore_var(KEY, None);
-        assert!(std::env::var_os(KEY).is_none());
-    }
+#[test]
+fn restore_var_sets_and_removes() {
+    let _guard = lock();
+    let key = "HERMES_TEST_RESTORE_VAR_COVERAGE";
+    restore_var(key, Some(std::ffi::OsString::from("1")));
+    assert_eq!(std::env::var(key).as_deref(), Ok("1"));
+    restore_var(key, None);
+    assert!(std::env::var_os(key).is_none());
 }

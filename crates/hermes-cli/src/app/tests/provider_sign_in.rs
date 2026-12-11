@@ -219,3 +219,30 @@ async fn runtime_sign_in_reports_a_refused_device_request() {
     assert!(warning.contains("403"));
     assert!(crate::auth::read_nous_auth_state().unwrap().is_none());
 }
+
+#[tokio::test]
+async fn force_auth_refresh_relogins_nous_when_credentials_missing() {
+    if !crate::isolated_test_profile::enter(
+        "app::tests::force_auth_refresh_relogins_nous_when_credentials_missing",
+    ) {
+        return;
+    }
+    let portal = nous_sign_in_portal().await;
+    let refreshed = nous_fixture_jwt("relogged", 3600);
+    Mock::given(method("POST"))
+        .and(path("/api/oauth/token"))
+        .and(refresh_form_with_token("fixture-renewal"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "access_token": refreshed,
+            "refresh_token": "next-renewal",
+            "expires_in": 3600,
+        })))
+        .expect(1)
+        .mount(&portal)
+        .await;
+
+    let mut app = build_minimal_test_app_with_memory(hermes_home_dir(), false);
+    app.current_model = "nous:fixture".into();
+    assert!(app.force_auth_refresh_after_error().await);
+    assert_eq!(std::env::var("NOUS_API_KEY").unwrap(), refreshed);
+}
