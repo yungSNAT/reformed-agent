@@ -422,3 +422,31 @@ impl Chat {
         snapshot
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::sync::mpsc;
+
+    #[test]
+    fn canonical_profile_refusal_eviction_and_missing_history() {
+        let other: Map<String, Value> = serde_json::from_value(json!({"profile": "work"})).unwrap();
+        assert!(refuse_profile(&other).is_some());
+
+        let dir = tempfile::tempdir().unwrap();
+        let chat = Chat::new(hermes_config::load_config(dir.path().to_str()).unwrap());
+        let (outbox, _rx) = mpsc::unbounded_channel();
+        let conn = Conn::new(1, outbox, true);
+        for i in 0..=CREATE_RECORDS {
+            let mut params = Map::new();
+            params.insert(
+                "request_id".into(),
+                json!(format!("req-id-00000000000000-{i}")),
+            );
+            assert!(chat.canonical_create(&params, &conn).is_ok());
+        }
+        let mut bad = Map::new();
+        bad.insert("session_id".into(), json!(""));
+        assert!(chat.canonical_resume(&bad, &conn).is_err());
+    }
+}

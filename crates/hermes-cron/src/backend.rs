@@ -766,4 +766,24 @@ mod tests {
             assert!(err.to_string().contains("relative path"), "{script}: {err}");
         }
     }
+
+    #[tokio::test]
+    async fn null_inputs_already_exists_error_and_missing_update_are_handled() {
+        assert_eq!(normalize_context_from_refs(&Value::Null).unwrap(), None);
+        assert_eq!(normalize_workdir_value(&Value::Null).unwrap(), None);
+        assert!(matches!(
+            cron_err_to_tool(CronError::JobAlreadyExists("dup-1".into())),
+            ToolError::ExecutionFailed(msg) if msg.contains("cron job already exists: dup-1")
+        ));
+
+        let backend = make_backend();
+        let err = backend
+            .update("missing-id", None, None, None, None, None, None, None)
+            .await
+            .expect_err("missing job");
+        assert!(matches!(
+            err,
+            ToolError::ExecutionFailed(msg) if msg.contains("cron job not found: missing-id")
+        ));
+    }
 }

@@ -103,6 +103,69 @@ async fn run_auth_with_gemini_login(
         Output = Result<hermes_cli::auth::GeminiRuntimeCredentials, AgentError>,
     >,
 ) -> Result<(), AgentError> {
+    run_auth_with_hooks(
+        cli,
+        AuthRunContext {
+            action,
+            provider,
+            target,
+            auth_type,
+            label,
+            api_key,
+            qr,
+            gemini_login,
+            copilot_login: hermes_cli::copilot_auth::start_copilot_device_flow(),
+            codex_device_login: login_openai_codex_device_code(CodexDeviceCodeOptions::default()),
+            openai_device_login: login_openai_device_code(CodexDeviceCodeOptions::default()),
+            qqbot_qr_login: |host: String, create_path: String, poll_path: String| async move {
+                qqbot_qr_login_flow(&host, &create_path, &poll_path, 600).await
+            },
+        },
+    )
+    .await
+}
+
+struct AuthRunContext<G, C, D, O, F> {
+    action: Option<String>,
+    provider: Option<String>,
+    target: Option<String>,
+    auth_type: Option<String>,
+    label: Option<String>,
+    api_key: Option<String>,
+    qr: bool,
+    gemini_login: G,
+    copilot_login: C,
+    codex_device_login: D,
+    openai_device_login: O,
+    qqbot_qr_login: F,
+}
+
+async fn run_auth_with_hooks<G, C, D, O, F, Q>(
+    cli: Cli,
+    ctx: AuthRunContext<G, C, D, O, F>,
+) -> Result<(), AgentError>
+where
+    G: std::future::Future<Output = Result<hermes_cli::auth::GeminiRuntimeCredentials, AgentError>>,
+    C: std::future::Future<Output = Result<String, AgentError>>,
+    D: std::future::Future<Output = Result<hermes_cli::auth::CodexAuthState, AgentError>>,
+    O: std::future::Future<Output = Result<hermes_cli::auth::CodexAuthState, AgentError>>,
+    F: FnOnce(String, String, String) -> Q,
+    Q: std::future::Future<Output = Result<(String, String, String), AgentError>>,
+{
+    let AuthRunContext {
+        action,
+        provider,
+        target,
+        auth_type,
+        label,
+        api_key,
+        qr,
+        gemini_login,
+        copilot_login,
+        codex_device_login,
+        openai_device_login,
+        qqbot_qr_login,
+    } = ctx;
     let provider = resolve_auth_provider(provider);
     let auth_store_path = secret_vault_path_for_cli(&cli);
     let token_store = FileTokenStore::new(&auth_store_path).await?;
@@ -153,8 +216,7 @@ async fn run_auth_with_gemini_login(
                             );
                             imported.state
                         } else {
-                            login_openai_codex_device_code(CodexDeviceCodeOptions::default())
-                                .await?
+                            codex_device_login.await?
                         };
                         let auth_path = save_codex_auth_state(&state)?;
                         let expires_at = state
@@ -205,7 +267,7 @@ async fn run_auth_with_gemini_login(
                             );
                             imported.state
                         } else {
-                            login_openai_device_code(CodexDeviceCodeOptions::default()).await?
+                            openai_device_login.await?
                         };
                         let auth_path = save_openai_auth_state(&state)?;
                         let expires_at = state
@@ -485,13 +547,7 @@ async fn run_auth_with_gemini_login(
                 )));
             };
             let removed = entries.remove(index);
-            if entries.is_empty() {
-                pool_store.providers.remove(&provider);
-                token_store.remove(&provider).await?;
-                if provider_supports_oauth(&provider) {
-                    let _ = clear_provider_auth_state_async(&provider).await?;
-                }
-            } else if let Some(next) = entries.first() {
+            if let Some(next) = entries.first() {
                 manager
                     .save_credential(OAuthCredential {
                         provider: provider.clone(),
@@ -502,6 +558,12 @@ async fn run_auth_with_gemini_login(
                         expires_at: None,
                     })
                     .await?;
+            } else {
+                pool_store.providers.remove(&provider);
+                token_store.remove(&provider).await?;
+                if provider_supports_oauth(&provider) {
+                    let _ = clear_provider_auth_state_async(&provider).await?;
+                }
             }
             save_auth_pool_store(&pool_path, &pool_store)?;
             println!(
@@ -626,12 +688,13 @@ async fn run_auth_with_gemini_login(
                         serde_json::Value::String(qr_base_url.clone()),
                     );
                 }
-                save_persisted_weixin_account(
+                let saved = save_persisted_weixin_account(
                     &account_id,
                     &token,
                     Some(qr_base_url.as_str()),
                     Some(qr_user_id.as_str()),
-                )?;
+                );
+                saved?;
                 validate_config(&disk).map_err(|e| AgentError::Config(e.to_string()))?;
                 save_config_yaml(&cfg_path, &disk)
                     .map_err(|e| AgentError::Config(e.to_string()))?;
@@ -665,7 +728,7 @@ async fn run_auth_with_gemini_login(
                 let (app_id, client_secret, user_openid) = if qr_preferred {
                     let portal_host = qqbot_portal_host_from_disk(&disk);
                     let (create_path, poll_path) = qqbot_onboard_endpoints_from_disk(&disk);
-                    match qqbot_qr_login_flow(&portal_host, &create_path, &poll_path, 600).await {
+                    match qqbot_qr_login(portal_host, create_path, poll_path).await {
                         Ok(tuple) => tuple,
                         Err(e) => {
                             println!(
@@ -900,7 +963,7 @@ async fn run_auth_with_gemini_login(
                 return Ok(());
             }
             if provider == "copilot" || provider == "github-copilot" {
-                let access_token = hermes_cli::copilot_auth::start_copilot_device_flow().await?;
+                let access_token = copilot_login.await?;
                 manager
                     .save_credential(OAuthCredential {
                         provider: "copilot".to_string(),
@@ -1083,15 +1146,8 @@ async fn run_auth_with_gemini_login(
                 let env_present = provider_api_key_from_env(&provider).is_some();
                 let store_present = token_store.get(&provider).await.is_some();
                 let auth_state_present = read_valid_nous_auth_state()?.is_some();
-                let (has_token, source) = if env_present {
-                    (true, "env")
-                } else if store_present {
-                    (true, "token_store")
-                } else if auth_state_present {
-                    (true, "auth_json")
-                } else {
-                    (false, "none")
-                };
+                let (has_token, source) =
+                    credential_source(env_present, store_present, auth_state_present);
                 println!(
                     "Auth status: provider='{}', credential_present={}, source={}, oauth_state_present={}",
                     provider, has_token, source, auth_state_present
@@ -1103,15 +1159,8 @@ async fn run_auth_with_gemini_login(
                 let auth_state_present = read_provider_auth_state(&provider)?.is_some();
                 let store_present = token_store.get(&provider).await.is_some();
                 let env_present = provider_api_key_from_env(&provider).is_some();
-                let (has_token, source) = if env_present {
-                    (true, "env")
-                } else if store_present {
-                    (true, "token_store")
-                } else if auth_state_present {
-                    (true, "auth_json")
-                } else {
-                    (false, "none")
-                };
+                let (has_token, source) =
+                    credential_source(env_present, store_present, auth_state_present);
                 println!(
                     "Qwen OAuth: logged_in={} auth_file={} source={} expires_at_ms={}",
                     qwen_status.logged_in,
@@ -1139,15 +1188,8 @@ async fn run_auth_with_gemini_login(
                 let auth_state_present = read_provider_auth_state(&provider)?.is_some();
                 let store_present = token_store.get(&provider).await.is_some();
                 let env_present = provider_api_key_from_env(&provider).is_some();
-                let (has_token, source) = if env_present {
-                    (true, "env")
-                } else if store_present {
-                    (true, "token_store")
-                } else if auth_state_present {
-                    (true, "auth_json")
-                } else {
-                    (false, "none")
-                };
+                let (has_token, source) =
+                    credential_source(env_present, store_present, auth_state_present);
                 println!(
                     "Google Gemini OAuth: logged_in={} auth_file={} source={} expires_at_ms={}",
                     google_status.logged_in,
@@ -1181,15 +1223,8 @@ async fn run_auth_with_gemini_login(
                 let auth_state_present = read_provider_auth_state(&provider)?.is_some();
                 let store_present = token_store.get(&provider).await.is_some();
                 let env_present = provider_api_key_from_env(&provider).is_some();
-                let (has_token, source) = if env_present {
-                    (true, "env")
-                } else if store_present {
-                    (true, "token_store")
-                } else if auth_state_present {
-                    (true, "auth_json")
-                } else {
-                    (false, "none")
-                };
+                let (has_token, source) =
+                    credential_source(env_present, store_present, auth_state_present);
                 println!(
                     "Anthropic OAuth: logged_in={} source={} expires_at_ms={}",
                     anthropic_status.logged_in,
@@ -1218,15 +1253,8 @@ async fn run_auth_with_gemini_login(
             } else {
                 false
             };
-            let (has_token, source) = if env_present {
-                (true, "env")
-            } else if store_present {
-                (true, "token_store")
-            } else if auth_state_present {
-                (true, "auth_json")
-            } else {
-                (false, "none")
-            };
+            let (has_token, source) =
+                credential_source(env_present, store_present, auth_state_present);
             println!(
                 "Auth status: provider='{}', credential_present={}, source={}, oauth_state_present={}",
                 provider, has_token, source, auth_state_present

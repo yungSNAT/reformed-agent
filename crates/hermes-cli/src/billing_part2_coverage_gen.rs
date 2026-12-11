@@ -106,10 +106,8 @@ async fn non_charge_redirects_are_followed() {
         .expect(1)
         .mount(&server)
         .await;
-    let client = match NousBillingClient::from_state(&sample_state("access", server.uri())) {
-        Ok(client) => client,
-        Err(err) => panic!("client: {err}"),
-    };
+    let client =
+        NousBillingClient::from_state(&sample_state("access", server.uri())).expect("client");
     let payload = client.get_charge_status("redir").await.expect("status");
     assert_eq!(payload, json!({"status": "pending"}));
 }
@@ -313,13 +311,14 @@ fn run_isolated(test: &str) -> bool {
     let out = std::process::Command::new(std::env::current_exe().expect("test binary")) // nosemgrep: rust.lang.security.current-exe.current-exe
         .args([name, "--exact", "--test-threads=1", "--nocapture"])
         .env("HERMES_COVERAGE_GEN_ISOLATED", "1")
+        .env("HERMES_NO_BROWSER", "1")
         .output()
         .expect("run the isolated test");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
-        "isolated test {name} failed:\n{}\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
+        out.status.success() && stdout.contains("1 passed"),
+        "isolated test {name} failed:\n{stdout}\n{stderr}"
     );
     true
 }

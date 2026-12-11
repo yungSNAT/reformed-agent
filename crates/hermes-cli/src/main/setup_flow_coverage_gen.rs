@@ -32,7 +32,13 @@ fn discover_setup_env_sources_orders_the_isolated_legacy_profiles() {
     std::env::set_var("HERMES_PYTHON_HOME", python.parent().unwrap());
     assert_eq!(
         discover_setup_env_sources(),
-        [explicit, python.clone(), first.clone(), second.clone(), claw.clone()]
+        [
+            explicit,
+            python.clone(),
+            first.clone(),
+            second.clone(),
+            claw.clone()
+        ]
     );
 
     std::env::set_var("HERMES_SETUP_IMPORT_ENV_PATH", &python);
