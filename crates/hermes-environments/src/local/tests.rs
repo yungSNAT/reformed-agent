@@ -1122,44 +1122,6 @@ fn force_prefix_never_reinjects_a_kanban_binding() {
     assert_eq!(env("HERMES_SUBPROCESS_FORCE_TARGETS"), Some(None));
 }
 
-/// Tier-1 secrets (including 1Password vault credentials) cannot be forced or
-/// passed through to a terminal child, whilst look-alikes such as `OP_SESSIONX`
-/// stay untouched and Tier-2 keys remain forceable.
-#[test]
-fn force_prefix_and_passthrough_never_reinject_onepassword_or_tier1_secrets() {
-    let _lock = lock_env();
-    let _op_session = EnvGuard::set("OP_SESSION_my", "secret-session");
-    let _op_connect = EnvGuard::set("OP_CONNECT_TOKEN", "secret-connect");
-    let _op_lookalike = EnvGuard::set("OP_SESSIONX", "keep-lookalike");
-    let _force_session = EnvGuard::set("_HERMES_FORCE_OP_SESSION_my", "forced-session");
-    let _force_connect = EnvGuard::set("_HERMES_FORCE_OP_CONNECT_TOKEN", "forced-connect");
-    let _force_tier2 = EnvGuard::set("_HERMES_FORCE_OPENAI_API_KEY", "forced-openai");
-    let mut cmd = TokioCommand::new("true");
-    scrub_subprocess_env(
-        &mut cmd,
-        &[
-            "OP_SESSION_my".to_owned(),
-            "OP_CONNECT_TOKEN".to_owned(),
-            "OP_SESSIONX".to_owned(),
-        ],
-    );
-    let env = |name: &str| {
-        cmd.as_std()
-            .get_envs()
-            .find(|(key, _)| *key == name)
-            .map(|(_, value)| value.map(|value| value.to_string_lossy().into_owned()))
-    };
-    assert_eq!(env("OP_SESSION_my"), Some(None));
-    assert_eq!(env("OP_CONNECT_TOKEN"), Some(None));
-    assert_eq!(env("OP_SESSIONX"), None, "look-alike must stay inherited");
-    assert_eq!(env("_HERMES_FORCE_OP_SESSION_my"), Some(None));
-    assert_eq!(env("_HERMES_FORCE_OP_CONNECT_TOKEN"), Some(None));
-    assert_eq!(
-        env("OPENAI_API_KEY"),
-        Some(Some("forced-openai".to_owned()))
-    );
-}
-
 // Shell init files are sourced only on Unix; see `with_login_profile_sources`.
 #[cfg(unix)]
 #[test]

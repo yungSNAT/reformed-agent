@@ -881,3 +881,7 @@ mod named_home_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "env_shell_force_tests.rs"]
+mod env_shell_force_tests;

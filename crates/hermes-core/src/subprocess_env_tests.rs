@@ -8,22 +8,20 @@ fn build(vars: &[(&str, &str)], inherit_credentials: bool) -> BTreeMap<String, S
     )
 }
 
-/// A value no UTF-8 string can hold: a lone 0xFF byte on Unix, a lone
-/// surrogate on Windows.
-fn not_utf8(prefix: &str) -> std::ffi::OsString {
+fn invalid_utf8_os(prefix: &str) -> std::ffi::OsString {
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStringExt;
-        let mut bytes = prefix.as_bytes().to_vec();
-        bytes.push(0xff);
-        std::ffi::OsString::from_vec(bytes)
+        std::ffi::OsString::from_vec([prefix.as_bytes(), &[0xff]].concat())
     }
     #[cfg(windows)]
     {
         use std::os::windows::ffi::OsStringExt;
-        let mut wide: Vec<u16> = prefix.encode_utf16().collect();
-        wide.push(0xD800);
-        std::ffi::OsString::from_wide(&wide)
+        let units: Vec<u16> = prefix
+            .encode_utf16()
+            .chain(std::iter::once(0xD800))
+            .collect();
+        std::ffi::OsString::from_wide(&units)
     }
 }
 
@@ -57,8 +55,8 @@ fn a_variable_that_is_not_utf8_is_skipped_not_fatal() {
         "subprocess_env::tests::a_variable_that_is_not_utf8_is_skipped_not_fatal",
         &[
             ("REFORMED_TEST_GOOD".into(), "kept".into()),
-            ("REFORMED_TEST_BAD_VALUE".into(), not_utf8("x")),
-            (not_utf8("REFORMED_TEST_BAD_NAME"), "x".into()),
+            ("REFORMED_TEST_BAD_VALUE".into(), invalid_utf8_os("x")),
+            (invalid_utf8_os("REFORMED_TEST_BAD_NAME"), "x".into()),
         ],
     ));
 }
