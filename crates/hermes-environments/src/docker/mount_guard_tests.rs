@@ -250,3 +250,39 @@ fn cwd_bind_refusal_maps_docker_desktop_prefixes() {
     .to_string();
     assert!(cwd_bind_refusal(Some(&bad_json), CWD_MOUNT_TARGETS, &HashMap::new()).is_some());
 }
+
+#[test]
+fn append_cwd_mount_args_refuses_home_and_normalizes_leading_curdir() {
+    let _lock = hermes_config::managed_gateway::test_lock::lock();
+    let layout = GuardLayout::new();
+    let _env = layout.bind_env();
+
+    assert_eq!(
+        resolve_path(Path::new("./nonexistent-docker-guard-dir/sub/..")),
+        PathBuf::from("nonexistent-docker-guard-dir")
+    );
+
+    let docker = super::DockerBackend::new(
+        None,
+        Some("ubuntu:22.04".into()),
+        true,
+        false,
+        None,
+        None,
+        None,
+        false,
+        None,
+        Vec::new(),
+        Vec::new(),
+        30,
+        4096,
+    );
+    let mut refused_args = Vec::new();
+    docker.append_cwd_mount_args_for(&layout.home, &mut refused_args);
+    assert!(refused_args.is_empty());
+
+    let mut ok_args = Vec::new();
+    docker.append_cwd_mount_args_for(&layout.project, &mut ok_args);
+    assert_eq!(ok_args[0], "-v");
+    assert_eq!(ok_args[2], "-w");
+}

@@ -118,19 +118,24 @@ impl DockerBackend {
         if !self.mount_cwd_to_workspace {
             return;
         }
-        if let Ok(cwd) = std::env::current_dir() {
-            if let Some(reason) = mount_guard::host_cwd_mount_refusal(&cwd) {
-                tracing::warn!(
-                    cwd = %cwd.display(),
-                    %reason,
-                    "Refusing to bind host cwd to /workspace; container will keep its own /workspace"
-                );
-            } else {
-                args.push("-v".to_string());
-                args.push(format!("{}:/workspace", cwd.display()));
-                args.push("-w".to_string());
-                args.push("/workspace".to_string());
-            }
+        std::env::current_dir()
+            .ok()
+            .into_iter()
+            .for_each(|cwd| self.append_cwd_mount_args_for(&cwd, args));
+    }
+
+    fn append_cwd_mount_args_for(&self, cwd: &std::path::Path, args: &mut Vec<String>) {
+        if let Some(reason) = mount_guard::host_cwd_mount_refusal(cwd) {
+            tracing::warn!(
+                cwd = %cwd.display(),
+                %reason,
+                "Refusing to bind host cwd to /workspace; container will keep its own /workspace"
+            );
+        } else {
+            args.push("-v".to_string());
+            args.push(format!("{}:/workspace", cwd.display()));
+            args.push("-w".to_string());
+            args.push("/workspace".to_string());
         }
     }
 
