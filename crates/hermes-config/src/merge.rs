@@ -229,4 +229,20 @@ mod tests {
             reset
         );
     }
+
+    #[test]
+    fn merge_configs_falls_back_to_yaml_when_merged_value_cannot_deserialize() {
+        let mut bad = GatewayConfig::default();
+        bad.llm_providers.insert(
+            "broken".into(),
+            crate::config::LlmProviderConfig {
+                request_timeout_seconds: Some(f64::NAN),
+                ..Default::default()
+            },
+        );
+        let mut yaml_cfg = bad.clone();
+        yaml_cfg.personality = Some("fallback".into());
+        let merged = merge_configs(&yaml_cfg, &bad);
+        assert_eq!(merged.personality.as_deref(), Some("fallback"));
+    }
 }
