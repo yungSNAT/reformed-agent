@@ -1,6 +1,9 @@
+use std::borrow::Cow;
+
 use egui_kittest::Harness;
 use reformed_desktop::terminal_pane::{
     show_terminal_pane, strip_osc52_sequences, TerminalPaneAction, TerminalPaneState,
+    TERMINAL_PANE_MAX_OUTPUT_BYTES,
 };
 
 #[test]
@@ -15,7 +18,18 @@ fn strip_osc52_removes_bel_st_and_unterminated_sequences() {
     assert_eq!(strip_osc52_sequences(unterminated), "safe");
 
     let plain = "plain text without osc52";
-    assert_eq!(strip_osc52_sequences(plain), plain);
+    let fast = strip_osc52_sequences(plain);
+    assert!(matches!(fast, Cow::Borrowed(_)));
+    assert_eq!(fast, plain);
+}
+
+#[test]
+fn append_output_bounds_retained_text_to_max_bytes() {
+    let mut state = TerminalPaneState::default();
+    let chunk = "a".repeat(TERMINAL_PANE_MAX_OUTPUT_BYTES + 128);
+    state.append_output(&chunk);
+    assert!(state.truncated);
+    assert_eq!(state.output.len(), TERMINAL_PANE_MAX_OUTPUT_BYTES);
 }
 
 #[test]

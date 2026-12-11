@@ -43,15 +43,17 @@ fn require_local_native(conn: &Conn) -> Result<(), RpcError> {
     }
 }
 
+const MAX_ID_LEN: usize = 256;
+
 fn req_str<'a>(params: &'a Map<String, Value>, key: &str) -> Result<&'a str, RpcError> {
     params
         .get(key)
         .and_then(Value::as_str)
-        .filter(|s| !s.is_empty() && *s == s.trim())
+        .filter(|s| !s.is_empty() && s.len() <= MAX_ID_LEN && *s == s.trim())
         .ok_or_else(|| {
             (
                 INVALID_PARAMS,
-                format!("{key} must be a non-empty canonical string"),
+                format!("{key} must be a non-empty canonical string (<= {MAX_ID_LEN} bytes)"),
             )
         })
 }
@@ -129,7 +131,7 @@ impl Chat {
             .ok_or_else(|| (INVALID_PARAMS, "data must be a string".into()))?;
         blocking(|| {
             self.pty
-                .write(pty_id, &owner, generation, data.as_bytes())
+                .write(pty_id, &owner, conn.id, generation, data.as_bytes())
                 .map_err(map_pty_error)
         })?;
         Ok(json!({ "ok": true }))
@@ -144,7 +146,7 @@ impl Chat {
         let rows = opt_u16(params, "rows", 24)?;
         blocking(|| {
             self.pty
-                .resize(pty_id, &owner, generation, cols, rows)
+                .resize(pty_id, &owner, conn.id, generation, cols, rows)
                 .map_err(map_pty_error)
         })?;
         Ok(json!({ "ok": true, "cols": cols, "rows": rows }))
@@ -162,7 +164,7 @@ impl Chat {
         let since_seq = req_u64(params, "since_seq")?;
         let chunk = blocking(|| {
             self.pty
-                .read_since(pty_id, &owner, generation, since_seq)
+                .read_since(pty_id, &owner, conn.id, generation, since_seq)
                 .map_err(map_pty_error)
         })?;
         Ok(json!({
@@ -179,7 +181,7 @@ impl Chat {
         let generation = req_u64(params, "attachment_generation")?;
         blocking(|| {
             self.pty
-                .detach(pty_id, &owner, generation)
+                .detach(pty_id, &owner, conn.id, generation)
                 .map_err(map_pty_error)
         })?;
         Ok(json!({ "ok": true }))
@@ -192,7 +194,7 @@ impl Chat {
         let generation = req_u64(params, "attachment_generation")?;
         blocking(|| {
             self.pty
-                .close(pty_id, &owner, generation)
+                .close(pty_id, &owner, conn.id, generation)
                 .map_err(map_pty_error)
         })?;
         Ok(json!({ "ok": true }))

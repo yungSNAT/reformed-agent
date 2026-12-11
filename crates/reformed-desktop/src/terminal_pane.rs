@@ -1,14 +1,22 @@
 //! Safe desktop terminal pane renderer with mandatory OSC 52 clipboard sequence stripping (PR M4).
 
+use std::borrow::Cow;
+
 use eframe::egui::{self, RichText, Ui};
 
 use crate::palette;
 
+/// Maximum retained output bytes in [`TerminalPaneState::output`] (matches the 256 KiB PTY ring).
+pub const TERMINAL_PANE_MAX_OUTPUT_BYTES: usize = 256 * 1024;
+
 /// Strips all OSC 52 clipboard escape sequences (`ESC ] 52 ; ... BEL` or `ESC ] 52 ; ... ESC \`,
 /// including unterminated OSC 52 tails) so untrusted terminal output can never read or write the
-/// host clipboard.
+/// host clipboard. Returns a borrowed slice when no OSC 52 prefix is present.
 #[must_use]
-pub fn strip_osc52_sequences(input: &str) -> String {
+pub fn strip_osc52_sequences(input: &str) -> Cow<'_, str> {
+    if !input.contains("\x1b]52;") {
+        return Cow::Borrowed(input);
+    }
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -37,7 +45,7 @@ pub fn strip_osc52_sequences(input: &str) -> String {
         out.push(bytes[i]);
         i += 1;
     }
-    String::from_utf8_lossy(&out).into_owned()
+    Cow::Owned(String::from_utf8_lossy(&out).into_owned())
 }
 
 /// View state for the embedded desktop terminal pane.
@@ -49,6 +57,22 @@ pub struct TerminalPaneState {
     pub truncated: bool,
     pub input_line: String,
     pub unsupported_reason: Option<String>,
+}
+
+impl TerminalPaneState {
+    /// Appends `chunk` to `output` whilst bounding retained text to
+    /// [`TERMINAL_PANE_MAX_OUTPUT_BYTES`] on a valid UTF-8 boundary.
+    pub fn append_output(&mut self, chunk: &str) {
+        self.output.push_str(chunk);
+        if self.output.len() > TERMINAL_PANE_MAX_OUTPUT_BYTES {
+            let mut cut = self.output.len() - TERMINAL_PANE_MAX_OUTPUT_BYTES;
+            while cut < self.output.len() && !self.output.is_char_boundary(cut) {
+                cut += 1;
+            }
+            self.output.drain(..cut);
+            self.truncated = true;
+        }
+    }
 }
 
 /// Actions emitted by [`show_terminal_pane`].
@@ -81,7 +105,9 @@ pub fn show_terminal_pane(
         .id_salt("desktop_pty_output")
         .max_height(220.0)
         .show(ui, |ui| {
-            ui.add(egui::Label::new(RichText::new(safe_output).monospace()).selectable(true));
+            ui.add(
+                egui::Label::new(RichText::new(safe_output.as_ref()).monospace()).selectable(true),
+            );
         });
 
     ui.horizontal(|ui| {

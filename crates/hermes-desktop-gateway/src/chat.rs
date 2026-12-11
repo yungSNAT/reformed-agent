@@ -59,6 +59,8 @@ mod pty_manager;
 mod pty_rpc;
 #[cfg(test)]
 mod pty_tests;
+#[cfg(unix)]
+mod pty_unix;
 mod relay;
 mod session;
 mod session_list;
@@ -587,6 +589,7 @@ impl Chat {
 
     /// Stops streaming to connection `id`, which has closed.
     pub(crate) fn disconnect(&self, id: u64) {
+        self.pty.detach_conn(id);
         let sessions: Vec<Arc<LiveSession>> = self.lock_sessions().values().cloned().collect();
         for session in sessions {
             session.unsubscribe(id);
