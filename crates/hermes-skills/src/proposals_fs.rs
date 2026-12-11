@@ -235,19 +235,13 @@ pub(super) fn ensure_dir_durable(dir: Option<&Path>) -> Result<(), std::io::Erro
     missing.reverse();
     for level in missing {
         match platform::create_dir_private(&level) {
-            Ok(()) => {
-                let parent = parent_dir_for_sync(&level);
-                if platform::same_sync_boundary(&level, parent)? {
-                    platform::sync_dir_exact(parent)?;
-                }
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-                let parent = parent_dir_for_sync(&level);
-                if platform::same_sync_boundary(&level, parent)? {
-                    platform::sync_dir_exact(parent)?;
-                }
-            }
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(err) => return Err(err),
+        }
+        let parent = parent_dir_for_sync(&level);
+        if platform::same_sync_boundary(&level, parent)? {
+            platform::sync_dir_exact(parent)?;
         }
     }
     let canon = std::fs::canonicalize(&abs)?;

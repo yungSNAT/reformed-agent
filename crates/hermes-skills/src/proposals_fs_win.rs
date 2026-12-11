@@ -495,18 +495,13 @@ pub(super) fn write_atomic_replace_contained_at(
         false,
     )?);
     let tmp = create_and_sync_temp(target_dir, bytes)?;
-    let mut last_status = None;
     for attempt in 0..8 {
         match nt_set_relative_target(&tmp, target_dir, file_name, true) {
-            Ok(()) => {
-                last_status = None;
-                break;
-            }
+            Ok(()) => break,
             Err(status)
                 if matches!(status, STATUS_ACCESS_DENIED | STATUS_SHARING_VIOLATION)
                     && attempt < 7 =>
             {
-                last_status = Some(status);
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
             Err(status) => {
@@ -517,13 +512,6 @@ pub(super) fn write_atomic_replace_contained_at(
                 ));
             }
         }
-    }
-    if let Some(status) = last_status {
-        mark_handle_for_delete(&tmp);
-        return Err(nt_status_err(
-            "NtSetInformationFile(FileRenameInformation)",
-            status,
-        ));
     }
     tmp.sync_all()?;
     flush_dir_handle(target_dir)?;
