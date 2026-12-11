@@ -1524,3 +1524,7 @@ mod tests {
         exfil::force_patterns();
     }
 }
+
+#[cfg(test)]
+#[path = "guard_coverage_gen.rs"]
+mod coverage_gen;

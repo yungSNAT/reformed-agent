@@ -1602,11 +1602,18 @@ mod cov_tests {
             400
         );
         assert_eq!(
-            api_jobs_action_response(sched, "valid-id", "unknown", None)
+            api_jobs_action_response(sched.clone(), "valid-id", "unknown", None)
                 .await
                 .0
                 .code,
             400
+        );
+        assert_eq!(
+            api_jobs_action_response(sched, "01234567-89ab", "unknown", None)
+                .await
+                .0
+                .code,
+            404
         );
 
         // read_http_request > 2 MiB guard

@@ -552,6 +552,7 @@ fn recovery_handles_permission_and_path_error_edges() {
 
     let dangling = tmp.path().join("dangling");
     symlink(tmp.path().join("missing-target"), &dangling).unwrap();
+    assert!(!private_dir_with(&dangling, set_unix_mode));
     assert!(!private_dir_with(&dangling.join("leaf"), set_unix_mode));
     assert!(!private_dir_with(Path::new(""), set_unix_mode));
 

@@ -1492,3 +1492,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "sync_coverage_gen.rs"]
+mod coverage_gen;
