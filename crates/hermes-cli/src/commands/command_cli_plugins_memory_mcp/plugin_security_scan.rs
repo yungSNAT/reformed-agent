@@ -434,27 +434,25 @@ fn walk_dir(
             continue;
         }
         let rel = rel_display(root, &path);
-        let Some(kind) = inspect_entry_meta(&rel, std::fs::symlink_metadata(&path), warnings)
-        else {
-            continue;
-        };
-        match kind {
-            EntryKind::LinkOrReparse => {
-                warnings.push(format!("{rel}: skipped symlink or reparse point"));
-            }
-            EntryKind::Dir => {
-                if !is_pruned_dir_name(name) {
-                    walk_dir(root, &path, scripts, warnings);
+        if let Some(kind) = inspect_entry_meta(&rel, std::fs::symlink_metadata(&path), warnings) {
+            match kind {
+                EntryKind::LinkOrReparse => {
+                    warnings.push(format!("{rel}: skipped symlink or reparse point"));
                 }
-            }
-            EntryKind::RegularFile(len) => {
-                let name_str = name.to_string_lossy();
-                if name != ".DS_Store" && script_ext_regex().is_match(&name_str) {
-                    scripts.push((rel, path, len));
+                EntryKind::Dir => {
+                    if !is_pruned_dir_name(name) {
+                        walk_dir(root, &path, scripts, warnings);
+                    }
                 }
-            }
-            EntryKind::Other => {
-                warnings.push(format!("{rel}: skipped non-regular file"));
+                EntryKind::RegularFile(len) => {
+                    let name_str = name.to_string_lossy();
+                    if name != ".DS_Store" && script_ext_regex().is_match(&name_str) {
+                        scripts.push((rel, path, len));
+                    }
+                }
+                EntryKind::Other => {
+                    warnings.push(format!("{rel}: skipped non-regular file"));
+                }
             }
         }
     }
