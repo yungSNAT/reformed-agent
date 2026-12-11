@@ -710,10 +710,10 @@ mod tests {
 
     #[test]
     fn whatsapp_non_numeric_variants_and_blank_chat_match() {
-        let variants = DmPolicy::user_variants_for_platform("whatsapp", "alice@s.whatsapp.net");
+        let variants = DmManager::user_variants_for_platform("whatsapp", "alice@s.whatsapp.net");
         assert!(variants.contains("alice"));
 
         let set: HashSet<String> = ["*".to_string()].into_iter().collect();
-        assert!(!DmPolicy::chat_matches_any("   ", &set));
+        assert!(!DmManager::chat_matches_any("   ", &set));
     }
 }

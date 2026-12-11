@@ -2231,10 +2231,10 @@ mod tests {
             "chat-1",
             "u1",
             SessionType::Dm,
-            SessionResetPolicy::Never,
+            SessionResetPolicy::None,
         );
         let ctx = SessionContext::new(&session);
-        let prompt = ctx.build_system_prompt();
+        let prompt = ctx.build_session_context_prompt();
         assert!(!prompt.contains("[Context metadata]"));
 
         let mut guard = SessionBoundary::new(None);

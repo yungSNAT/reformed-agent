@@ -1314,8 +1314,8 @@ async fn gateway_reaction_errors_finalize_noop_warning_dedup_and_non_system_comp
         "slack",
         "fail-reactions",
         "user1",
-        SessionType::Dm,
-        SessionResetPolicy::Never,
+        crate::session::SessionType::Dm,
+        hermes_config::SessionResetPolicy::None,
     );
     gw.emit_session_finalize("k", Arc::new(session), "reset")
         .await;
