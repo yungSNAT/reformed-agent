@@ -604,5 +604,6 @@ fn run_config_check_reports_validation_errors() {
         &dir.path().display().to_string(),
     ])
     .unwrap();
-    run_config(cli, Some("check".into()), None, None).unwrap();
+    let err = run_config(cli, Some("check".into()), None, None).unwrap_err();
+    assert!(err.to_string().contains("max_turns"), "{err}");
 }
