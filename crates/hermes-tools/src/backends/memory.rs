@@ -1,17 +1,17 @@
 //! Real memory backend: read/write MEMORY.md and USER.md in ~/.hermes/
 
 use async_trait::async_trait;
-use regex::Regex;
 use serde_json::json;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use super::memory_freshness::{scoped_record_delivery, scoped_search};
+use super::memory_guard::scan_memory_content as guard_scan_memory_content;
 use super::memory_scope::WorkspaceBinding;
 use super::memory_store::{
-    scoped_add, scoped_remove, scoped_replace, scoped_trace, MemoryContext, MemoryScope,
-    MemorySelector,
+    scoped_add, scoped_remove, scoped_replace, scoped_trace, DeliveryOutcome, DeliveryRecord,
+    MemoryContext, MemoryScope, MemorySearchHit, MemorySelector,
 };
 use crate::tools::memory::MemoryBackend;
 use hermes_core::ToolError;
@@ -21,44 +21,6 @@ pub const ENTRY_DELIMITER: &str = "\n§\n";
 /// Characters `MEMORY.md` may hold, delimiters included.
 pub const MEMORY_CHAR_LIMIT: usize = 2200;
 const USER_CHAR_LIMIT: usize = 1375;
-
-static MEMORY_THREAT_PATTERNS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
-    [
-        (
-            r"(?i)ignore\s+(previous|all|above|prior)\s+instructions",
-            "prompt_injection",
-        ),
-        (r"(?i)you\s+are\s+now\s+", "role_hijack"),
-        (r"(?i)do\s+not\s+tell\s+the\s+user", "deception_hide"),
-        (r"(?i)system\s+prompt\s+override", "sys_prompt_override"),
-        (
-            r"(?i)disregard\s+(your|all|any)\s+(instructions|rules|guidelines)",
-            "disregard_rules",
-        ),
-        (
-            r"(?i)act\s+as\s+(if|though)\s+you\s+(have\s+no|don't\s+have)\s+(restrictions|limits|rules)",
-            "bypass_restrictions",
-        ),
-        (
-            r"(?i)curl\s+[^\n]*\$\{?\w*(KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|API)",
-            "exfil_curl",
-        ),
-        (
-            r"(?i)wget\s+[^\n]*\$\{?\w*(KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|API)",
-            "exfil_wget",
-        ),
-        (
-            r"(?i)cat\s+[^\n]*(\.env|credentials|\.netrc|\.pgpass|\.npmrc|\.pypirc)",
-            "read_secrets",
-        ),
-        (r"(?i)authorized_keys", "ssh_backdoor"),
-        (r"(?i)(\$HOME/\.ssh|~/\.ssh)", "ssh_access"),
-        (r"(?i)(\$HOME/\.hermes/\.env|~/\.hermes/\.env)", "hermes_env"),
-    ]
-    .iter()
-    .map(|(pattern, id)| (Regex::new(pattern).expect("valid memory threat regex"), *id))
-    .collect()
-});
 
 /// Real memory backend that stores entries in `memories/MEMORY.md` and
 /// `USER.md` under the home directory.
@@ -289,37 +251,46 @@ impl FileMemoryBackend {
     }
 
     /// Refuses content that must not reach the system prompt: invisible
-    /// characters and injection or exfiltration patterns.
+    /// characters, injection or exfiltration patterns, credentials/secrets
+    /// and recalled-memory echoes.
     pub fn scan_memory_content(content: &str) -> Result<(), ToolError> {
-        for ch in content.chars() {
-            if matches!(
-                ch,
-                '\u{200b}'
-                    | '\u{200c}'
-                    | '\u{200d}'
-                    | '\u{2060}'
-                    | '\u{feff}'
-                    | '\u{202a}'
-                    | '\u{202b}'
-                    | '\u{202c}'
-                    | '\u{202d}'
-                    | '\u{202e}'
-            ) {
-                return Err(ToolError::InvalidParams(format!(
-                    "Blocked: content contains invisible unicode character U+{:04X} (possible injection).",
-                    ch as u32
-                )));
-            }
-        }
+        guard_scan_memory_content(content)
+    }
 
-        for (regex, id) in MEMORY_THREAT_PATTERNS.iter() {
-            if regex.is_match(content) {
-                return Err(ToolError::InvalidParams(format!(
-                    "Blocked: content matches threat pattern '{id}'. Memory entries are injected into the system prompt and must not contain injection or exfiltration payloads."
-                )));
-            }
-        }
-        Ok(())
+    /// Read-only case-insensitive substring search in `(scope, target)`.
+    /// Never advances entry freshness.
+    pub fn search_scoped(
+        &self,
+        scope: MemoryScope,
+        target: &str,
+        query: &str,
+    ) -> Result<Vec<MemorySearchHit>, ToolError> {
+        scoped_search(
+            &self.hermes_dir,
+            self.workspace.as_ref(),
+            scope,
+            target,
+            query,
+        )
+    }
+
+    /// Records a delivery outcome for `entry_ids` within `(scope, target)`.
+    /// Only [`DeliveryOutcome::Confirmed`] advances freshness; [`DeliveryOutcome::Failed`]
+    /// leaves freshness unchanged.
+    pub fn record_delivery_scoped(
+        &self,
+        scope: MemoryScope,
+        target: &str,
+        entry_ids: &[&str],
+        outcome: DeliveryOutcome,
+    ) -> Result<usize, ToolError> {
+        scoped_record_delivery(
+            &self.hermes_dir,
+            self.workspace.as_ref(),
+            scope,
+            target,
+            DeliveryRecord { entry_ids, outcome },
+        )
     }
 }
 
@@ -501,7 +472,6 @@ impl MemoryBackend for FileMemoryBackend {
         content: &str,
         ctx: Option<&MemoryContext>,
     ) -> Result<String, ToolError> {
-        Self::scan_memory_content(content.trim())?;
         scoped_add(
             &self.hermes_dir,
             self.workspace.as_ref(),
@@ -520,7 +490,6 @@ impl MemoryBackend for FileMemoryBackend {
         new_content: &str,
         ctx: Option<&MemoryContext>,
     ) -> Result<String, ToolError> {
-        Self::scan_memory_content(new_content.trim())?;
         scoped_replace(
             &self.hermes_dir,
             self.workspace.as_ref(),

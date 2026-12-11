@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::memory::{ENTRY_DELIMITER, MEMORY_CHAR_LIMIT};
+use super::memory_guard::scan_memory_content;
 use super::memory_scope::{
     acquire_store_lock, ensure_private_project_memory_dir, hex_encode, read_regular_file_nofollow,
     write_private_atomic, ProvenanceKey, WorkspaceBinding, PROVENANCE_HMAC_VERSION,
@@ -19,13 +20,14 @@ const META_SIDECAR_FILE: &str = "memory_meta.v1.json";
 const META_SCHEMA_VERSION: u8 = 1;
 
 pub use super::memory_types::{
-    MemoryContext, MemoryEntryMeta, MemoryProvenance, MemoryScope, MemorySelector, MemoryTrace,
+    DeliveryOutcome, DeliveryRecord, MemoryContext, MemoryEntryMeta, MemoryFreshness,
+    MemoryProvenance, MemoryScope, MemorySearchHit, MemorySelector, MemoryTrace,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct MetaSidecar {
+pub(super) struct MetaSidecar {
     version: u8,
-    entries: Vec<MemoryEntryMeta>,
+    pub(super) entries: Vec<MemoryEntryMeta>,
 }
 
 impl Default for MetaSidecar {
@@ -37,7 +39,7 @@ impl Default for MetaSidecar {
     }
 }
 
-fn resolve_scope_dir(
+pub(super) fn resolve_scope_dir(
     personal_dir: &Path,
     workspace: Option<&WorkspaceBinding>,
     scope: MemoryScope,
@@ -61,7 +63,7 @@ fn resolve_scope_dir(
     }
 }
 
-fn target_file(dir: &Path, target: &str) -> Result<PathBuf, ToolError> {
+pub(super) fn target_file(dir: &Path, target: &str) -> Result<PathBuf, ToolError> {
     match target {
         "memory" => Ok(dir.join("MEMORY.md")),
         "user" => Ok(dir.join("USER.md")),
@@ -83,7 +85,7 @@ fn content_hash(content: &str) -> String {
     hex_encode(&Sha256::digest(content.as_bytes()))
 }
 
-fn read_entries(path: &Path) -> Result<Vec<String>, ToolError> {
+pub(super) fn read_entries(path: &Path) -> Result<Vec<String>, ToolError> {
     match read_regular_file_nofollow(path)? {
         Some(raw) => Ok(raw
             .split(ENTRY_DELIMITER)
@@ -95,7 +97,7 @@ fn read_entries(path: &Path) -> Result<Vec<String>, ToolError> {
     }
 }
 
-fn load_sidecar(dir: &Path) -> Result<MetaSidecar, ToolError> {
+pub(super) fn load_sidecar(dir: &Path) -> Result<MetaSidecar, ToolError> {
     let path = dir.join(META_SIDECAR_FILE);
     match read_regular_file_nofollow(&path)? {
         Some(raw) => {
@@ -121,7 +123,7 @@ fn load_sidecar(dir: &Path) -> Result<MetaSidecar, ToolError> {
 /// Reconciles sidecar metadata against `entries` using `content_sha256` fingerprints so external
 /// edits, reorders or interrupted writes never misattribute provenance to a different entry.
 /// Returns `true` if any sidecar record was created, updated or removed.
-fn reconcile_sidecar(
+pub(super) fn reconcile_sidecar(
     sidecar: &mut MetaSidecar,
     entries: &[String],
     scope: MemoryScope,
@@ -166,6 +168,7 @@ fn reconcile_sidecar(
                 content_index: idx,
                 content_sha256: Some(digest),
                 provenance: None,
+                freshness: MemoryFreshness::default(),
             });
         }
     }
@@ -212,7 +215,7 @@ fn sidecar_json_err(err: serde_json::Error) -> ToolError {
     ))
 }
 
-fn persist_sidecar(dir: &Path, sidecar: &MetaSidecar) -> Result<(), ToolError> {
+pub(super) fn persist_sidecar(dir: &Path, sidecar: &MetaSidecar) -> Result<(), ToolError> {
     let meta_bytes = serde_json::to_vec_pretty(sidecar).map_err(sidecar_json_err)?;
     write_private_atomic(&dir.join(META_SIDECAR_FILE), &meta_bytes)
 }
@@ -244,6 +247,7 @@ pub fn scoped_add(
     if trimmed.is_empty() {
         return Err(ToolError::InvalidParams("Content cannot be empty.".into()));
     }
+    scan_memory_content(trimmed)?;
     let dir = resolve_scope_dir(personal_dir, workspace, scope, target)?;
     let _lock = acquire_store_lock(&dir)?;
     let file_path = target_file(&dir, target)?;
@@ -299,6 +303,7 @@ pub fn scoped_add(
         content_index: idx,
         content_sha256: Some(content_hash(trimmed)),
         provenance,
+        freshness: MemoryFreshness::default(),
     });
     persist_store(&dir, target, &entries, &sidecar)?;
 
@@ -365,6 +370,7 @@ pub fn scoped_replace(
     if trimmed.is_empty() {
         return Err(ToolError::InvalidParams("Content cannot be empty.".into()));
     }
+    scan_memory_content(trimmed)?;
     let dir = resolve_scope_dir(personal_dir, workspace, scope, target)?;
     let _lock = acquire_store_lock(&dir)?;
     let file_path = target_file(&dir, target)?;
@@ -512,6 +518,7 @@ pub fn scoped_trace(
         scope: meta.scope,
         target: meta.target.clone(),
         provenance: meta.provenance.clone(),
+        freshness: meta.freshness,
     };
     serde_json::to_string(&trace)
         .map_err(|e| ToolError::ExecutionFailed(format!("Failed to serialise trace: {e}")))

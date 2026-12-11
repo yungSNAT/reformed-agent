@@ -14,6 +14,8 @@ pub mod file;
 pub mod homeassistant;
 pub mod image_gen;
 pub mod memory;
+pub mod memory_freshness;
+pub mod memory_guard;
 pub mod memory_scope;
 pub mod memory_store;
 pub mod memory_types;
