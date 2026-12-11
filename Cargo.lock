@@ -2566,6 +2566,7 @@ dependencies = [
  "jiff",
  "jsonwebtoken",
  "lazy_static",
+ "libc",
  "regex",
  "reqwest",
  "rusqlite",
