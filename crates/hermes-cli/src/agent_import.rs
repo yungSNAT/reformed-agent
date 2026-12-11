@@ -2861,6 +2861,7 @@ mod cursor_import_tests {
         let rules_dir = special_src.join("rules");
         std::fs::create_dir_all(&rules_dir).unwrap();
         std::fs::create_dir_all(&special_home).unwrap();
+        std::fs::write(rules_dir.join("a_trigger.mdc"), "trigger rule\n").unwrap();
         symlink(
             outside.join("rules").join("leak.mdc"),
             rules_dir.join("link.mdc"),
@@ -2874,9 +2875,10 @@ mod cursor_import_tests {
             .status()
             .expect("mkfifo runs");
         assert!(mkfifo_status.success());
+        // Delete vanish.mdc while opening a_trigger.mdc so statat(vanish.mdc) returns Ok(None).
         BETWEEN.with(|between| {
             *between.borrow_mut() = Some(Box::new(move |name: &std::ffi::OsStr| {
-                if name == "vanish.mdc" {
+                if name == "a_trigger.mdc" {
                     let _ = std::fs::remove_file(&vanish);
                 }
             }));
