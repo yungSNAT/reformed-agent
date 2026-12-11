@@ -3397,21 +3397,23 @@ mod tests {
 
     #[test]
     fn github_repo_comes_from_the_origin_remote() {
-        let tmp = tempfile::tempdir().unwrap();
-        git(tmp.path(), &["init", "-q"]);
-        git(
-            tmp.path(),
-            &[
-                "remote",
-                "add",
-                "origin",
-                "https://github.com/croft/manor.git",
-            ],
-        );
-        assert_eq!(
-            github_repo_from_remote(tmp.path()).unwrap(),
-            ("croft".to_string(), "manor".to_string())
-        );
+        crate::test_env::with_env(&[], || {
+            let tmp = tempfile::tempdir().unwrap();
+            git(tmp.path(), &["init", "-q"]);
+            git(
+                tmp.path(),
+                &[
+                    "remote",
+                    "add",
+                    "origin",
+                    "https://github.com/croft/manor.git",
+                ],
+            );
+            assert_eq!(
+                github_repo_from_remote(tmp.path()).unwrap(),
+                ("croft".to_string(), "manor".to_string())
+            );
+        });
     }
 
     /// A config key naming a FIFO makes git wait for a writer that never
@@ -3419,23 +3421,25 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn github_repo_lookup_gives_up_on_a_git_call_that_hangs() {
-        let tmp = tempfile::tempdir().unwrap();
-        let repo = tmp.path().join("repo");
-        fs::create_dir_all(&repo).unwrap();
-        git(&repo, &["init", "-q"]);
-        let fifo = tmp.path().join("fifo");
-        assert!(std::process::Command::new("mkfifo")
-            .arg(&fifo)
-            .status()
-            .unwrap()
-            .success());
-        git(&repo, &["config", "include.path", fifo.to_str().unwrap()]);
+        crate::test_env::with_env(&[], || {
+            let tmp = tempfile::tempdir().unwrap();
+            let repo = tmp.path().join("repo");
+            fs::create_dir_all(&repo).unwrap();
+            git(&repo, &["init", "-q"]);
+            let fifo = tmp.path().join("fifo");
+            assert!(std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success());
+            git(&repo, &["config", "include.path", fifo.to_str().unwrap()]);
 
-        let (done, finished) = std::sync::mpsc::channel();
-        std::thread::spawn(move || done.send(github_repo_from_remote(&repo).is_err()));
-        assert!(finished
-            .recv_timeout(Duration::from_secs(20))
-            .expect("the remote lookup hung"));
+            let (done, finished) = std::sync::mpsc::channel();
+            std::thread::spawn(move || done.send(github_repo_from_remote(&repo).is_err()));
+            assert!(finished
+                .recv_timeout(Duration::from_secs(20))
+                .expect("the remote lookup hung"));
+        });
     }
 
     #[test]

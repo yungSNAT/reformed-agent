@@ -306,4 +306,41 @@ pub(crate) mod tests {
         assert_ne!(err.kind(), io::ErrorKind::NotFound, "{err}");
         assert!(dir.entry("SKILL.md").unwrap().is_none());
     }
+
+    #[test]
+    fn socket_or_fifo_swapped_in_between_class_and_open_becomes_other() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = SourceDir::open(tmp.path()).unwrap();
+
+        let sock = tmp.path().join("swapped.sock");
+        std::fs::write(&sock, "regular").unwrap();
+        let sock_path = sock.clone();
+        let listener = std::cell::RefCell::new(None);
+        BETWEEN.with(|between| {
+            *between.borrow_mut() = Some(Box::new(move |_: &OsStr| {
+                let _ = std::fs::remove_file(&sock_path);
+                let _ = listener
+                    .borrow_mut()
+                    .insert(std::os::unix::net::UnixListener::bind(&sock_path).ok());
+            }))
+        });
+        let sock_entry = dir.entry("swapped.sock").unwrap();
+        BETWEEN.with(|between| *between.borrow_mut() = None);
+        assert!(matches!(sock_entry, Some(Entry::Other)));
+
+        let fifo = tmp.path().join("swapped.fifo");
+        std::fs::write(&fifo, "regular").unwrap();
+        let fifo_path = fifo.clone();
+        BETWEEN.with(|between| {
+            *between.borrow_mut() = Some(Box::new(move |_: &OsStr| {
+                let _ = std::fs::remove_file(&fifo_path);
+                let _ = std::process::Command::new("mkfifo")
+                    .arg(&fifo_path)
+                    .status();
+            }))
+        });
+        let fifo_entry = dir.entry("swapped.fifo").unwrap();
+        BETWEEN.with(|between| *between.borrow_mut() = None);
+        assert!(matches!(fifo_entry, Some(Entry::Other)));
+    }
 }

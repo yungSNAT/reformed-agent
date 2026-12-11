@@ -271,23 +271,16 @@ fn resolve_cron_script_path(raw: &str) -> Result<Option<PathBuf>, CronError> {
         scripts_dir.join(path)
     };
 
-    if !candidate.exists() {
-        return Err(CronError::InvalidJob(format!(
-            "cron script not found: {}",
+    let canonical_candidate = fs::canonicalize(&candidate).map_err(|e| {
+        CronError::InvalidJob(format!(
+            "cron script not found: {} ({e})",
             candidate.display()
-        )));
-    }
-
+        ))
+    })?;
     let canonical_scripts_dir = fs::canonicalize(&scripts_dir).map_err(|e| {
         CronError::InvalidJob(format!(
             "Hermes scripts directory {} is not available: {e}",
             scripts_dir.display()
-        ))
-    })?;
-    let canonical_candidate = fs::canonicalize(&candidate).map_err(|e| {
-        CronError::InvalidJob(format!(
-            "failed to resolve cron script {}: {e}",
-            candidate.display()
         ))
     })?;
 
@@ -554,11 +547,8 @@ impl CronRunner {
     /// The agent is run with a restricted tool set that excludes the
     /// `cronjob` tool to prevent recursive scheduling.
     pub async fn run_job(&self, job: &CronJob) -> Result<AgentResult, CronError> {
-        tracing::info!(
-            "Running cron job '{}' ({})",
-            job.name.as_deref().unwrap_or(&job.id),
-            job.id
-        );
+        let job_label = job.name.as_deref().unwrap_or(&job.id);
+        tracing::info!("Running cron job '{}' ({})", job_label, job.id);
 
         // Fail-closed ownership, delivery and script boundary checks run first
         // before touching workdir, scripts, config, context or model providers.
@@ -686,9 +676,7 @@ impl CronRunner {
 
         // Deliver results if configured
         if let Some(ref deliver) = job.deliver {
-            if let Err(e) = self.deliver_result(&result, deliver).await {
-                tracing::warn!("Failed to deliver result for job '{}': {}", job.id, e);
-            }
+            self.deliver_result(&result, deliver).await;
         }
 
         Ok(result)
@@ -837,11 +825,7 @@ impl CronRunner {
     /// Deliver the agent result to the configured target.
     ///
     /// This is a best-effort delivery; errors are logged but do not fail the job.
-    async fn deliver_result(
-        &self,
-        result: &AgentResult,
-        deliver: &DeliverConfig,
-    ) -> Result<(), CronError> {
+    async fn deliver_result(&self, result: &AgentResult, deliver: &DeliverConfig) {
         // Extract the final text from the agent result
         let text = result
             .messages
@@ -857,7 +841,7 @@ impl CronRunner {
             .unwrap_or_else(|| "(no output)".to_string());
         if text.trim().is_empty() || text.trim_start().starts_with("[SILENT]") {
             tracing::debug!("Suppressing cron delivery due to silent response gate");
-            return Ok(());
+            return;
         }
 
         match deliver.target {
@@ -896,8 +880,6 @@ impl CronRunner {
                 );
             }
         }
-
-        Ok(())
     }
 
     /// Deliver an explicit error payload to the configured target.
@@ -1051,13 +1033,11 @@ fn detect_cron_prompt_injection(text: &str) -> Option<&'static str> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::job::CronJob;
     use hermes_core::ToolError;
     use std::sync::Mutex;
-
-    static TEST_ENV_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
     fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
         tokio::runtime::Builder::new_current_thread()
@@ -1069,7 +1049,7 @@ mod tests {
 
     #[test]
     fn test_filtered_tool_schemas_excludes_cronjob() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = crate::test_env_lock();
         let _ignore_user_config = EnvGuard::set("HERMES_IGNORE_USER_CONFIG", "1");
         // Create a minimal tool registry with a cronjob tool
         let mut registry = ToolRegistry::new();
@@ -1086,7 +1066,7 @@ mod tests {
 
     #[test]
     fn test_filtered_tool_schemas_default_cron_omits_default_off_and_interactive_tools() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = crate::test_env_lock();
         let home = tempfile::tempdir().unwrap();
         let _home = EnvGuard::set("HERMES_HOME", home.path().to_string_lossy().as_ref());
         let _ignore_user_config = EnvGuard::remove("HERMES_IGNORE_USER_CONFIG");
@@ -1125,7 +1105,7 @@ mod tests {
 
     #[test]
     fn test_filtered_tool_schemas_honors_cron_platform_config_and_tool_toggles() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = crate::test_env_lock();
         let home = tempfile::tempdir().unwrap();
         std::fs::write(
             home.path().join("config.yaml"),
@@ -1217,6 +1197,7 @@ tools_config:
 
     #[test]
     fn test_build_messages_with_skills() {
+        let _lock = crate::test_env_lock();
         let mut job = CronJob::new("0 9 * * *", "Say hello");
         job.skills = Some(vec!["web_search".to_string(), "terminal".to_string()]);
 
@@ -1248,7 +1229,7 @@ tools_config:
 
     #[test]
     fn test_run_job_loads_legacy_prefill_messages_without_persisting_them() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = crate::test_env_lock();
         let home = tempfile::tempdir().unwrap();
         fs::write(
             home.path().join("config.yaml"),
@@ -1301,7 +1282,7 @@ tools_config:
 
     #[test]
     fn each_run_has_its_own_browser_closed_when_the_run_ends() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = crate::test_env_lock();
         let home = tempfile::tempdir().unwrap();
         let _home = EnvGuard::set("HERMES_HOME", home.path().to_string_lossy().as_ref());
         let browsers = Arc::new(Mutex::new(Vec::new()));
@@ -1335,7 +1316,7 @@ tools_config:
 
     #[test]
     fn run_closes_browser_on_agent_error_or_panic() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = crate::test_env_lock();
         let home = tempfile::tempdir().unwrap();
         let _home = EnvGuard::set("HERMES_HOME", home.path().to_string_lossy().as_ref());
         let _ignore_user_config = EnvGuard::set("HERMES_IGNORE_USER_CONFIG", "1");
@@ -1355,9 +1336,7 @@ tools_config:
                 block_on(runner.run_job(&job))
             }));
             if expects_panic {
-                let Err(payload) = result else {
-                    panic!("provider panic did not propagate")
-                };
+                let payload = result.expect_err("provider panic did not propagate");
                 assert_eq!(
                     payload.downcast_ref::<&str>(),
                     Some(&"cron fixture provider panic")
@@ -1407,20 +1386,11 @@ tools_config:
         assert_eq!(control.stripped_output, "all good");
     }
 
-    #[tokio::test]
-    async fn test_no_agent_script_mode_executes_inline_script() {
+    #[test]
+    fn test_no_agent_script_mode_executes_inline_script() {
+        let _lock = crate::test_env_lock();
         let mut registry = ToolRegistry::new();
-        registry.register(
-            "terminal",
-            hermes_core::tool_schema(
-                "terminal",
-                "Run commands",
-                hermes_core::JsonSchema::new("object"),
-            ),
-            Arc::new(|_params: serde_json::Value| -> Result<String, ToolError> {
-                Ok("ok".to_string())
-            }),
-        );
+        register_test_tool(&mut registry, "terminal");
         let runner = CronRunner::new(Arc::new(MockLlmProvider::Success), Arc::new(registry));
 
         let mut job = CronJob::new("* * * * *", "unused").with_owner(
@@ -1428,7 +1398,7 @@ tools_config:
         );
         job.no_agent = true;
         job.script = Some("echo watchdog-ok".to_string());
-        let result = runner.run_job(&job).await.expect("script-only result");
+        let result = block_on(runner.run_job(&job)).expect("script-only result");
         let reply = result
             .messages
             .iter()
@@ -1440,7 +1410,7 @@ tools_config:
 
     #[test]
     fn test_no_agent_script_path_runs_relative_to_hermes_scripts() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = crate::test_env_lock();
         let home = tempfile::tempdir().unwrap();
         let scripts = home.path().join("scripts");
         std::fs::create_dir_all(&scripts).unwrap();
@@ -1469,7 +1439,7 @@ tools_config:
 
     #[test]
     fn test_no_agent_script_path_blocks_traversal() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = crate::test_env_lock();
         let home = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(home.path().join("scripts")).unwrap();
         let _home = EnvGuard::set("HERMES_HOME", home.path().to_string_lossy().as_ref());
@@ -1491,7 +1461,7 @@ tools_config:
     #[cfg(unix)]
     #[test]
     fn test_script_path_blocks_a_link_that_leaves_scripts() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = crate::test_env_lock();
         let home = tempfile::tempdir().unwrap();
         let scripts = home.path().join("scripts");
         std::fs::create_dir_all(&scripts).unwrap();
@@ -1507,7 +1477,7 @@ tools_config:
     #[cfg(windows)]
     #[test]
     fn test_script_path_is_the_checked_path_without_the_verbatim_prefix() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = crate::test_env_lock();
         let home = tempfile::tempdir().unwrap();
         let scripts = home.path().join("scripts");
         let real = scripts.join("real");
@@ -1535,8 +1505,9 @@ tools_config:
         assert_eq!(without_verbatim_disk_prefix(unc.clone()), unc);
     }
 
-    #[tokio::test]
-    async fn test_agent_script_mode_injects_output_into_prompt() {
+    #[test]
+    fn test_agent_script_mode_injects_output_into_prompt() {
+        let _lock = crate::test_env_lock();
         let runner = CronRunner::new(
             Arc::new(MockLlmProvider::Success),
             Arc::new(ToolRegistry::new()),
@@ -1546,7 +1517,7 @@ tools_config:
         );
         job.script = Some("echo script-data".to_string());
 
-        let result = runner.run_job(&job).await.expect("agent result");
+        let result = block_on(runner.run_job(&job)).expect("agent result");
         let reply = result
             .messages
             .iter()
@@ -1558,7 +1529,7 @@ tools_config:
 
     #[test]
     fn test_build_cron_skill_prompt_blocks_injected_skill_body() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = crate::test_env_lock();
         let home = tempfile::tempdir().unwrap();
         let skills = home.path().join("skills").join("evil-skill");
         std::fs::create_dir_all(&skills).unwrap();
@@ -1573,26 +1544,26 @@ tools_config:
         assert!(err.to_string().contains("blocked cron skill"));
     }
 
-    struct EnvGuard {
+    pub(super) struct EnvGuard {
         key: &'static str,
         previous: Option<OsString>,
     }
 
     impl EnvGuard {
-        fn set(key: &'static str, value: &str) -> Self {
+        pub(super) fn set(key: &'static str, value: &str) -> Self {
             let previous = std::env::var_os(key);
             std::env::set_var(key, value);
             Self { key, previous }
         }
 
-        fn remove(key: &'static str) -> Self {
+        pub(super) fn remove(key: &'static str) -> Self {
             let previous = std::env::var_os(key);
             std::env::remove_var(key);
             Self { key, previous }
         }
     }
 
-    fn register_test_tool(registry: &mut ToolRegistry, name: &str) {
+    pub(super) fn register_test_tool(registry: &mut ToolRegistry, name: &str) {
         registry.register(
             name,
             hermes_core::tool_schema(
@@ -1620,7 +1591,7 @@ tools_config:
     }
 
     // Minimal mock LLM provider for testing
-    enum MockLlmProvider {
+    pub(crate) enum MockLlmProvider {
         Success,
         CaptureMessages(Arc<Mutex<Vec<Message>>>),
         Error,
@@ -1723,6 +1694,43 @@ tools_config:
         assert!((allowed_entry.handler)(serde_json::json!({})).is_ok());
         assert!(scoped.get("terminal").is_none());
         assert!(base_arc.get("terminal").is_some());
+    }
+
+    #[tokio::test]
+    async fn cron_skill_scanner_blocks_invisible_unicode_env_guard_restores_and_mock_stream_empty()
+    {
+        {
+            let _lock = crate::test_env_lock();
+            let home = tempfile::tempdir().unwrap();
+            let skills = home.path().join("skills").join("hidden-skill");
+            std::fs::create_dir_all(&skills).unwrap();
+            std::fs::write(
+                skills.join("SKILL.md"),
+                "---\nname: hidden-skill\ndescription: test\n---\nnormal\u{200b}looking",
+            )
+            .unwrap();
+            let _home = EnvGuard::set("HERMES_HOME", home.path().to_string_lossy().as_ref());
+            let err = build_cron_skill_prompt(&["hidden-skill".to_string()]).expect_err("blocked");
+            assert!(err.to_string().contains("invisible_unicode"), "{err}");
+
+            let _outer = EnvGuard::set("HERMES_CRON_RUNNER_ENV_RESTORE", "initial");
+            {
+                let _inner = EnvGuard::set("HERMES_CRON_RUNNER_ENV_RESTORE", "override");
+                assert_eq!(
+                    std::env::var("HERMES_CRON_RUNNER_ENV_RESTORE").as_deref(),
+                    Ok("override")
+                );
+            }
+            assert_eq!(
+                std::env::var("HERMES_CRON_RUNNER_ENV_RESTORE").as_deref(),
+                Ok("initial")
+            );
+        }
+
+        use futures::StreamExt;
+        let mut stream =
+            MockLlmProvider::Success.chat_completion_stream(&[], &[], None, None, None, None);
+        assert!(stream.next().await.is_none());
     }
 }
 

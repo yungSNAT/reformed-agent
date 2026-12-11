@@ -225,6 +225,18 @@ mod tests {
         assert_eq!(execution_result(TEST, true, PASSED), Ok(()));
         assert!(execution_result("carry::tests::missing", true, PASSED).is_err());
         assert!(execution_result(TEST, false, PASSED).is_err());
+        assert_eq!(
+            execution_result(TEST, false, "compile error"),
+            Err("Cargo test failed before a libtest result")
+        );
+        for bad in [
+            r#"{"version": 2}"#,
+            r#"{"version": 1, "required": "nope"}"#,
+            r#"{"version": 1, "required": []}"#,
+            r#"{"version": 1, "required": [{"id": " "}]}"#,
+        ] {
+            assert!(registry(&py::loads(bad).unwrap()).is_err());
+        }
         assert!(execution_result(TEST, true, &PASSED.repeat(2)).is_err());
         assert!(execution_result(TEST, true, "an incidental 1 passed message").is_err());
     }

@@ -206,6 +206,17 @@ fn write_archive(
     call_id: &str,
     body: &str,
 ) -> Option<PathBuf> {
+    write_archive_attempts(dir, session_id, tool_name, call_id, body, 1_000)
+}
+
+fn write_archive_attempts(
+    dir: &Path,
+    session_id: &str,
+    tool_name: &str,
+    call_id: &str,
+    body: &str,
+    max_attempts: usize,
+) -> Option<PathBuf> {
     let stamp = jiff::Timestamp::now().strftime("%Y%m%dT%H%M%SZ");
     let digest = Sha256::digest(call_id.as_bytes());
     let short: String = digest.iter().take(4).map(|b| format!("{b:02x}")).collect();
@@ -215,7 +226,7 @@ fn write_archive(
         safe_name_part(tool_name)
     );
     // A resumed history can repeat a call id: take the first free name.
-    for n in 0..1_000 {
+    for n in 0..max_attempts {
         let name = if n == 0 {
             format!("{stem}.txt")
         } else {
@@ -373,9 +384,9 @@ pub(crate) fn record_cache_touch_at(session_id: &str, at: Instant) {
     if session_id.is_empty() {
         return;
     }
-    let Ok(mut clock) = LAST_REQUEST.lock() else {
-        return;
-    };
+    let mut clock = LAST_REQUEST
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     touch_clock(&mut clock, session_id, at);
 }
 
