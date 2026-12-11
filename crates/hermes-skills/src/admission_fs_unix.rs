@@ -3,9 +3,9 @@
 
 use std::collections::BTreeMap;
 use std::ffi::{CStr, CString};
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::io::FromRawFd;
-use std::path::Path;
+use std::path::{Component, Path};
 
 use super::{read_bounded_limit, WalkBudget};
 use crate::admission::AdmissionError;
@@ -150,17 +150,141 @@ fn open_dir_stream(fd: libc::c_int) -> Result<DirGuard, AdmissionError> {
     Ok(DirGuard(dirp))
 }
 
+pub(super) struct AnchoredDirHandle(OwnedFd);
+
+pub(super) enum PlatformGitEntry {
+    Absent,
+    Directory(AnchoredDirHandle),
+    RegularFile(Vec<u8>),
+    Unsafe,
+}
+
+pub(super) fn open_verified_chain(
+    abs_path: &Path,
+) -> Result<Vec<AnchoredDirHandle>, AdmissionError> {
+    let root_fd = open_dir_nofollow(Path::new("/"))?;
+    // SAFETY: root_fd is a newly opened valid directory descriptor.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let mut chain = vec![AnchoredDirHandle(unsafe { OwnedFd::from_raw_fd(root_fd) })];
+    for comp in abs_path.components() {
+        match comp {
+            Component::RootDir | Component::CurDir => {}
+            Component::Normal(os) => {
+                let seg = os
+                    .to_str()
+                    .ok_or_else(|| AdmissionError::UnsafeFile("non-UTF-8 path component".into()))?;
+                if seg == "." || seg == ".." {
+                    return Err(AdmissionError::UnsafeFile(
+                        "parent or dot path component rejected".into(),
+                    ));
+                }
+                let next_fd = openat_dir_nofollow(chain.last().unwrap().0.as_raw_fd(), seg)?;
+                // SAFETY: next_fd is a newly opened valid directory descriptor.
+                // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+                chain.push(AnchoredDirHandle(unsafe { OwnedFd::from_raw_fd(next_fd) }));
+            }
+            Component::ParentDir | Component::Prefix(_) => {
+                return Err(AdmissionError::UnsafeFile(
+                    "parent or unsupported path component rejected".into(),
+                ));
+            }
+        }
+    }
+    Ok(chain)
+}
+
+impl AnchoredDirHandle {
+    pub(super) fn open_subdir(&self, name: &str) -> Result<Self, AdmissionError> {
+        let fd = openat_dir_nofollow(self.0.as_raw_fd(), name)?;
+        // SAFETY: fd is a newly opened valid directory descriptor.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        Ok(Self(unsafe { OwnedFd::from_raw_fd(fd) }))
+    }
+
+    pub(super) fn read_regular_file(
+        &self,
+        name: &str,
+        max_bytes: usize,
+    ) -> Result<Vec<u8>, AdmissionError> {
+        let c_name = CString::new(name.as_bytes())
+            .map_err(|_| AdmissionError::UnsafeFile("invalid file segment".into()))?;
+        read_child_regular_file_limit(self.0.as_raw_fd(), &c_name, name, max_bytes)
+    }
+
+    pub(super) fn list_regular_entries(
+        &self,
+        max_entries: usize,
+    ) -> Result<Vec<String>, AdmissionError> {
+        let dup = self
+            .0
+            .try_clone()
+            .map_err(|e| AdmissionError::Io(e.to_string()))?;
+        list_regular_entries_consuming(dup.into_raw_fd(), max_entries)
+    }
+
+    pub(super) fn inspect_git_entry(&self) -> PlatformGitEntry {
+        let dir_fd = self.0.as_raw_fd();
+        // SAFETY: zeroed libc::stat is populated by fstatat before reading.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: dir_fd is an open directory descriptor; c".git" is NUL-terminated.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        if unsafe { libc::fstatat(dir_fd, c".git".as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) }
+            != 0
+        {
+            return if std::io::Error::last_os_error().raw_os_error() == Some(libc::ENOENT) {
+                PlatformGitEntry::Absent
+            } else {
+                PlatformGitEntry::Unsafe
+            };
+        }
+        match st.st_mode & libc::S_IFMT {
+            libc::S_IFDIR => openat_dir_nofollow(dir_fd, ".git")
+                // SAFETY: fd is newly opened by openat_dir_nofollow.
+                // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+                .map(|fd| PlatformGitEntry::Directory(Self(unsafe { OwnedFd::from_raw_fd(fd) })))
+                .unwrap_or(PlatformGitEntry::Unsafe),
+            libc::S_IFREG => read_child_regular_file_limit(dir_fd, c".git", ".git", 4096)
+                .map(PlatformGitEntry::RegularFile)
+                .unwrap_or(PlatformGitEntry::Unsafe),
+            _ => PlatformGitEntry::Unsafe,
+        }
+    }
+}
+
+fn list_regular_entries_consuming(
+    dir_fd: libc::c_int,
+    max_entries: usize,
+) -> Result<Vec<String>, AdmissionError> {
+    let guard = open_dir_stream(dir_fd)?;
+    // SAFETY: guard.0 is a valid open DIR* for the duration of this function.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let fd = unsafe { libc::dirfd(guard.0) };
+    let mut budget = WalkBudget::default();
+    let names = read_dir_names_bounded(guard.0, &mut budget)?;
+    let mut regular = Vec::new();
+    for name in names {
+        if let Ok(c_name) = CString::new(name.as_bytes()) {
+            if let Ok(st) = fstatat_nofollow(fd, &c_name) {
+                if (st.st_mode & libc::S_IFMT) == libc::S_IFREG {
+                    regular.push(name);
+                    if regular.len() >= max_entries {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    Ok(regular)
+}
+
 pub(super) fn list_anchored_dir_entries(
     root: &Path,
     dir_segments: &[&str],
     max_entries: usize,
 ) -> Result<Vec<String>, AdmissionError> {
     let dir_fd = open_anchored_dir_fd(root, dir_segments)?;
-    let guard = open_dir_stream(dir_fd)?;
-    let mut budget = WalkBudget::default();
-    let mut names = read_dir_names_bounded(guard.0, &mut budget)?;
-    names.truncate(max_entries);
-    Ok(names)
+    list_regular_entries_consuming(dir_fd, max_entries)
 }
 
 fn check_readdir_errno(err: std::io::Error) -> Result<(), AdmissionError> {
@@ -222,7 +346,7 @@ fn read_child_regular_file(
 
 fn read_child_regular_file_limit(
     dir_fd: libc::c_int,
-    c_name: &CString,
+    c_name: &CStr,
     name: &str,
     max_bytes: usize,
 ) -> Result<Vec<u8>, AdmissionError> {
@@ -308,107 +432,5 @@ fn walk_dir_fd(
 }
 
 #[cfg(test)]
-mod unix_error_path_tests {
-    use super::*;
-    use std::os::unix::ffi::OsStrExt;
-    use std::os::unix::fs::symlink;
-
-    #[test]
-    fn covers_unix_open_readdir_fstatat_and_special_file_errors() {
-        let base = tempfile::tempdir().unwrap();
-        let missing = base.path().join("does-not-exist");
-        assert!(matches!(
-            open_dir_nofollow(&missing),
-            Err(AdmissionError::Io(_))
-        ));
-
-        let reg = base.path().join("file.txt");
-        std::fs::write(&reg, "x").unwrap();
-        assert!(matches!(
-            open_dir_nofollow(&reg),
-            Err(AdmissionError::UnsafeFile(_))
-        ));
-
-        let root = base.path().join("root");
-        std::fs::create_dir(&root).unwrap();
-        let mut budget = WalkBudget::default();
-        let mut out = BTreeMap::new();
-        assert!(matches!(
-            walk_root_anchored(&root, &["missing-seg"], &mut budget, &mut out),
-            Err(AdmissionError::Io(_))
-        ));
-
-        assert!(matches!(
-            check_readdir_errno(std::io::Error::from_raw_os_error(libc::EIO)),
-            Err(AdmissionError::Io(_))
-        ));
-
-        // Non-UTF-8 filename inside skill dir rejected.
-        let non_utf8_dir = base.path().join("non-utf8");
-        std::fs::create_dir(&non_utf8_dir).unwrap();
-        let bad_name = std::ffi::OsStr::from_bytes(b"bad\xff.txt");
-        std::fs::write(non_utf8_dir.join(bad_name), "x").unwrap();
-        let mut b2 = WalkBudget::default();
-        let mut o2 = BTreeMap::new();
-        assert!(matches!(
-            walk_root_anchored(&non_utf8_dir, &[], &mut b2, &mut o2),
-            Err(AdmissionError::UnsafeFile(_))
-        ));
-
-        // Symlink inside skill dir rejected as non-regular entry.
-        let sym_dir = base.path().join("sym-dir");
-        std::fs::create_dir(&sym_dir).unwrap();
-        symlink(&reg, sym_dir.join("link.txt")).unwrap();
-        let mut b3 = WalkBudget::default();
-        let mut o3 = BTreeMap::new();
-        assert!(matches!(
-            walk_root_anchored(&sym_dir, &[], &mut b3, &mut o3),
-            Err(AdmissionError::UnsafeFile(_))
-        ));
-
-        // Too many files (> MAX_SKILL_FILE_COUNT) rejected.
-        let many_dir = base.path().join("many");
-        std::fs::create_dir(&many_dir).unwrap();
-        for i in 0..=MAX_SKILL_FILE_COUNT {
-            std::fs::write(many_dir.join(format!("f{i:03}.txt")), "x").unwrap();
-        }
-        let mut b4 = WalkBudget::default();
-        let mut o4 = BTreeMap::new();
-        assert!(matches!(
-            walk_root_anchored(&many_dir, &[], &mut b4, &mut o4),
-            Err(AdmissionError::BudgetExceeded(_))
-        ));
-
-        // Direct defensive error paths (invalid fd / FIFO).
-        let c_name = CString::new("x").unwrap();
-        assert!(matches!(
-            read_child_regular_file(-1, &c_name, "x"),
-            Err(AdmissionError::UnsafeFile(_))
-        ));
-        assert!(matches!(
-            fstatat_nofollow(-1, &c_name),
-            Err(AdmissionError::Io(_))
-        ));
-        let mut b5 = WalkBudget::default();
-        let mut o5 = BTreeMap::new();
-        assert!(matches!(
-            walk_dir_fd(-1, "", 0, &mut b5, &mut o5),
-            Err(AdmissionError::Io(_))
-        ));
-
-        let fifo_dir = base.path().join("fifo");
-        std::fs::create_dir(&fifo_dir).unwrap();
-        let fifo_path = fifo_dir.join("pipe");
-        let c_fifo = CString::new(fifo_path.as_os_str().as_bytes()).unwrap();
-        // SAFETY: valid NUL-terminated path in tempdir.
-        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        assert_eq!(unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) }, 0);
-        let dir_fd = open_dir_nofollow(&fifo_dir).unwrap();
-        let c_pipe = CString::new("pipe").unwrap();
-        let res = read_child_regular_file(dir_fd, &c_pipe, "pipe");
-        // SAFETY: dir_fd is an open fd owned by this test.
-        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        unsafe { libc::close(dir_fd) };
-        assert!(matches!(res, Err(AdmissionError::UnsafeFile(_))));
-    }
-}
+#[path = "admission_fs_unix_tests.rs"]
+mod unix_error_path_tests;

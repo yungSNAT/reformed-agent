@@ -70,7 +70,11 @@ fn write_config(home: &Path, llm_addr: SocketAddr) {
     .unwrap();
 }
 
-async fn start_gateway(home: &Path, workspace: &Path, private_launch: bool) -> SocketAddr {
+async fn start_gateway(
+    home: &Path,
+    workspace: &Path,
+    private_launch: bool,
+) -> (SocketAddr, tokio::task::JoinHandle<std::io::Result<()>>) {
     let cfg = hermes_config::load_config(home.to_str()).unwrap();
     let mut chat =
         hermes_desktop_gateway::Chat::new(cfg).with_workspace_dir(workspace.to_path_buf());
@@ -79,12 +83,17 @@ async fn start_gateway(home: &Path, workspace: &Path, private_launch: bool) -> S
     }
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    tokio::spawn(hermes_desktop_gateway::serve(
+    let handle = tokio::spawn(hermes_desktop_gateway::serve(
         listener,
         TOKEN.to_string(),
         chat,
     ));
-    addr
+    (addr, handle)
+}
+
+async fn stop_gateway(handle: tokio::task::JoinHandle<std::io::Result<()>>) {
+    handle.abort();
+    let _ = handle.await;
 }
 
 async fn rpc_and_wait_turn(addr: SocketAddr, session_id: Option<&str>, prompt: &str) -> String {
@@ -150,16 +159,19 @@ async fn rpc_and_wait_turn(addr: SocketAddr, session_id: Option<&str>, prompt: &
 async fn local_host_read_session_pins_instructions_across_edit_and_restart_while_restricted_excludes(
 ) {
     let home = tempfile::tempdir().unwrap();
-    let ws = tempfile::tempdir().unwrap();
-    std::fs::create_dir(ws.path().join(".git")).unwrap();
-    std::fs::write(ws.path().join("AGENTS.md"), "PINNED_V1_RULE").unwrap();
+    let ws_tmp = tempfile::tempdir().unwrap();
+    let ws = std::fs::canonicalize(ws_tmp.path()).unwrap();
+    std::fs::create_dir_all(ws.join(".git").join("objects")).unwrap();
+    std::fs::write(ws.join(".git").join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    std::fs::write(ws.join("AGENTS.md"), "PINNED_V1_RULE").unwrap();
 
     let (llm_addr, seen) = start_mock_llm().await;
     write_config(home.path(), llm_addr);
 
     // 1. Permitted local private-launch gateway (host_read = true): Turn 1 pins V1 rule.
-    let gw1 = start_gateway(home.path(), ws.path(), true).await;
+    let (gw1, h1) = start_gateway(home.path(), &ws, true).await;
     let sid = rpc_and_wait_turn(gw1, None, "turn 1").await;
+    stop_gateway(h1).await;
     {
         let prompts = seen.lock().unwrap();
         assert_eq!(prompts.len(), 1);
@@ -170,9 +182,10 @@ async fn local_host_read_session_pins_instructions_across_edit_and_restart_while
     }
 
     // 2. Edit AGENTS.md on disk and restart gateway: Turn 2 still uses pinned V1 rule.
-    std::fs::write(ws.path().join("AGENTS.md"), "EDITED_V2_RULE").unwrap();
-    let gw2 = start_gateway(home.path(), ws.path(), true).await;
+    std::fs::write(ws.join("AGENTS.md"), "EDITED_V2_RULE").unwrap();
+    let (gw2, h2) = start_gateway(home.path(), &ws, true).await;
     let _ = rpc_and_wait_turn(gw2, Some(&sid), "turn 2").await;
+    stop_gateway(h2).await;
     {
         let prompts = seen.lock().unwrap();
         assert_eq!(prompts.len(), 2);
@@ -188,9 +201,10 @@ async fn local_host_read_session_pins_instructions_across_edit_and_restart_while
 
     // 3. Restricted / capability-downgraded gateway (private_launch = false => host_read = false):
     //    neither a fresh session nor resuming the earlier session injects workspace instructions.
-    let gw_restricted = start_gateway(home.path(), ws.path(), false).await;
-    let _ = rpc_and_wait_turn(gw_restricted, None, "restricted fresh").await;
+    let (gw_restricted, h3) = start_gateway(home.path(), &ws, false).await;
+    let sid_restricted = rpc_and_wait_turn(gw_restricted, None, "restricted fresh").await;
     let _ = rpc_and_wait_turn(gw_restricted, Some(&sid), "restricted downgrade").await;
+    stop_gateway(h3).await;
     {
         let prompts = seen.lock().unwrap();
         assert_eq!(prompts.len(), 4);
@@ -209,6 +223,29 @@ async fn local_host_read_session_pins_instructions_across_edit_and_restart_while
         assert!(
             !prompts[3].contains("EDITED_V2_RULE"),
             "downgraded connection leaked V2"
+        );
+    }
+
+    // 4. Restart as privileged local gateway and resume the restricted-creator session:
+    //    persisted denial prevents privilege escalation across restart.
+    let (gw_priv_after, h4) = start_gateway(home.path(), &ws, true).await;
+    let _ = rpc_and_wait_turn(
+        gw_priv_after,
+        Some(&sid_restricted),
+        "priv resume restricted",
+    )
+    .await;
+    stop_gateway(h4).await;
+    {
+        let prompts = seen.lock().unwrap();
+        assert_eq!(prompts.len(), 5);
+        assert!(
+            !prompts[4].contains("EDITED_V2_RULE"),
+            "privileged resume of restricted session escalated to V2"
+        );
+        assert!(
+            !prompts[4].contains("PINNED_V1_RULE"),
+            "privileged resume of restricted session escalated to V1"
         );
     }
 }

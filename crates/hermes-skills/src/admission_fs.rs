@@ -125,11 +125,15 @@ pub fn read_and_fingerprint_skill_dir(dir: &Path) -> Result<VerifiedSkillBundle,
     read_and_fingerprint_skill_under_root(dir, &[])
 }
 
-fn validate_anchored_segment(seg: &str, allow_whitespace: bool) -> Result<(), AdmissionError> {
+fn validate_segment_inner(
+    seg: &str,
+    allow_whitespace: bool,
+    allow_dot_git: bool,
+) -> Result<(), AdmissionError> {
     if seg.is_empty()
         || seg == "."
         || seg == ".."
-        || seg.eq_ignore_ascii_case(".git")
+        || (!allow_dot_git && seg.eq_ignore_ascii_case(".git"))
         || seg.ends_with('.')
         || seg.contains(['/', '\\', ':', '\0'])
         || seg
@@ -155,6 +159,10 @@ fn validate_anchored_segment(seg: &str, allow_whitespace: bool) -> Result<(), Ad
         )));
     }
     Ok(())
+}
+
+fn validate_anchored_segment(seg: &str, allow_whitespace: bool) -> Result<(), AdmissionError> {
+    validate_segment_inner(seg, allow_whitespace, false)
 }
 
 fn validate_rel_segment(seg: &str) -> Result<(), AdmissionError> {
@@ -183,6 +191,72 @@ pub fn read_and_fingerprint_skill_under_root(
         content_sha256,
         files,
     })
+}
+
+/// Result of inspecting an immediate `.git` entry relative to a verified [`AnchoredDir`] handle.
+pub enum GitEntry {
+    Absent,
+    Directory(AnchoredDir),
+    RegularFile(Vec<u8>),
+    Unsafe,
+}
+
+/// Verified, handle-pinned directory opened component-by-component without following symlinks
+/// or Windows reparse points.
+pub struct AnchoredDir(platform::AnchoredDirHandle);
+
+impl AnchoredDir {
+    /// Walks every component of `path` from the filesystem root or Windows volume root without
+    /// following any symlink or reparse point, returning the chain of verified handles from root
+    /// down to `path` (non-empty; last element is `path`).
+    pub fn open_verified_chain(path: &Path) -> Result<Vec<Self>, AdmissionError> {
+        let abs = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            std::env::current_dir()?.join(path)
+        };
+        platform::open_verified_chain(&abs).map(|handles| handles.into_iter().map(Self).collect())
+    }
+
+    /// Opens an immediate child directory `name` relative to this handle without following links.
+    /// Rejects `.git`; use [`Self::open_gitdir_subdir`] when resolving a verified worktree gitdir.
+    pub fn open_subdir(&self, name: &str) -> Result<Self, AdmissionError> {
+        validate_anchored_segment(name, true)?;
+        self.0.open_subdir(name).map(Self)
+    }
+
+    /// Opens an immediate child directory `name` while permitting `.git` segments for verified
+    /// Git worktree gitdir resolution.
+    pub fn open_gitdir_subdir(&self, name: &str) -> Result<Self, AdmissionError> {
+        validate_segment_inner(name, true, true)?;
+        self.0.open_subdir(name).map(Self)
+    }
+
+    /// Reads an immediate regular child file `name` bounded to `max_bytes` via this handle.
+    pub fn read_regular_file(
+        &self,
+        name: &str,
+        max_bytes: usize,
+    ) -> Result<Vec<u8>, AdmissionError> {
+        validate_anchored_segment(name, true)?;
+        self.0.read_regular_file(name, max_bytes)
+    }
+
+    /// Lists sorted immediate regular non-symlink entry names in this directory (capped at `max_entries`).
+    pub fn list_regular_entries(&self, max_entries: usize) -> Result<Vec<String>, AdmissionError> {
+        self.0.list_regular_entries(max_entries)
+    }
+
+    /// Inspects an immediate `.git` entry relative to this handle without following symlinks or
+    /// reparse points.
+    pub fn inspect_git_entry(&self) -> GitEntry {
+        match self.0.inspect_git_entry() {
+            platform::PlatformGitEntry::Absent => GitEntry::Absent,
+            platform::PlatformGitEntry::Directory(h) => GitEntry::Directory(Self(h)),
+            platform::PlatformGitEntry::RegularFile(b) => GitEntry::RegularFile(b),
+            platform::PlatformGitEntry::Unsafe => GitEntry::Unsafe,
+        }
+    }
 }
 
 /// Anchors traversal at `root`, walks `dir_segments` without following symlinks or reparse points,

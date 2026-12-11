@@ -7,7 +7,7 @@ use std::fs::{File, OpenOptions};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, RawHandle};
-use std::path::Path;
+use std::path::{Component, Path, PathBuf, Prefix};
 
 use super::{read_bounded_limit, WalkBudget};
 use crate::admission::AdmissionError;
@@ -33,6 +33,7 @@ const FILE_FULL_DIRECTORY_INFO: i32 = 14;
 const FILE_FULL_DIRECTORY_RESTART_INFO: i32 = 15;
 const ERROR_NO_MORE_FILES: i32 = 18;
 const DIR_INFO_HEADER_BYTES: usize = 68;
+const STATUS_OBJECT_NAME_NOT_FOUND: u32 = 0xC000_0034;
 
 #[repr(C)]
 struct UnicodeString {
@@ -114,10 +115,11 @@ fn open_root_dir_handle(path: &Path) -> Result<File, AdmissionError> {
     Ok(file)
 }
 
-fn open_relative_handle(parent: &File, name: &str, want_dir: bool) -> Result<File, AdmissionError> {
+fn open_relative_raw(parent: &File, name: &str, kind_flag: u32) -> Result<File, i32> {
     let utf16: Vec<u16> = std::ffi::OsStr::new(name).encode_wide().collect();
-    let byte_len = u16::try_from(utf16.len().saturating_mul(2))
-        .map_err(|_| AdmissionError::UnsafeFile("entry name too long".into()))?;
+    let Ok(byte_len) = u16::try_from(utf16.len().saturating_mul(2)) else {
+        return Err(-1);
+    };
     let ustr = UnicodeString {
         length: byte_len,
         maximum_length: byte_len,
@@ -136,11 +138,6 @@ fn open_relative_handle(parent: &File, name: &str, want_dir: bool) -> Result<Fil
         information: 0,
     };
     let mut handle: *mut c_void = std::ptr::null_mut();
-    let kind_flag = if want_dir {
-        FILE_DIRECTORY_FILE
-    } else {
-        FILE_NON_DIRECTORY_FILE
-    };
     let options = FILE_OPEN_REPARSE_POINT_NT | FILE_SYNCHRONOUS_IO_NONALERT | kind_flag;
     // SAFETY: all pointers reference valid stack values for the duration of NtCreateFile.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
@@ -160,14 +157,25 @@ fn open_relative_handle(parent: &File, name: &str, want_dir: bool) -> Result<Fil
         )
     };
     if status < 0 || handle.is_null() {
-        return Err(AdmissionError::UnsafeFile(format!(
-            "cannot open relative handle '{name}' (NTSTATUS 0x{:08x})",
-            status as u32
-        )));
+        return Err(status);
     }
     // SAFETY: handle is a valid kernel handle newly opened by NtCreateFile.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let file = unsafe { File::from_raw_handle(handle as RawHandle) };
+    Ok(unsafe { File::from_raw_handle(handle as RawHandle) })
+}
+
+fn open_relative_handle(parent: &File, name: &str, want_dir: bool) -> Result<File, AdmissionError> {
+    let kind_flag = if want_dir {
+        FILE_DIRECTORY_FILE
+    } else {
+        FILE_NON_DIRECTORY_FILE
+    };
+    let file = open_relative_raw(parent, name, kind_flag).map_err(|status| {
+        AdmissionError::UnsafeFile(format!(
+            "cannot open relative handle '{name}' (NTSTATUS 0x{:08x})",
+            status as u32
+        ))
+    })?;
     let meta = file.metadata()?;
     let is_reparse = (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
     let type_ok = if want_dir {
@@ -312,14 +320,122 @@ pub(super) fn read_anchored_regular_file(
     read_bounded_limit(file, max_bytes)
 }
 
-pub(super) fn list_anchored_dir_entries(
-    root: &Path,
-    dir_segments: &[&str],
+pub(super) struct AnchoredDirHandle(File);
+
+pub(super) enum PlatformGitEntry {
+    Absent,
+    Directory(AnchoredDirHandle),
+    RegularFile(Vec<u8>),
+    Unsafe,
+}
+
+fn split_windows_root_and_segments(
+    abs_path: &Path,
+) -> Result<(PathBuf, Vec<String>), AdmissionError> {
+    let mut root: Option<PathBuf> = None;
+    let mut segs = Vec::new();
+    for comp in abs_path.components() {
+        match comp {
+            Component::Prefix(p) => match p.kind() {
+                Prefix::Disk(drive) | Prefix::VerbatimDisk(drive) => {
+                    root = Some(PathBuf::from(format!("{}:\\", drive as char)));
+                }
+                _ => {
+                    return Err(AdmissionError::UnsafeFile(
+                        "unsupported Windows path prefix".into(),
+                    ));
+                }
+            },
+            Component::RootDir | Component::CurDir => {}
+            Component::Normal(os) => {
+                let s = os
+                    .to_str()
+                    .ok_or_else(|| AdmissionError::UnsafeFile("non-UTF-8 path component".into()))?;
+                if s == "." || s == ".." {
+                    return Err(AdmissionError::UnsafeFile(
+                        "parent or dot path component rejected".into(),
+                    ));
+                }
+                segs.push(s.to_owned());
+            }
+            Component::ParentDir => {
+                return Err(AdmissionError::UnsafeFile(
+                    "parent path traversal component rejected".into(),
+                ));
+            }
+        }
+    }
+    let root =
+        root.ok_or_else(|| AdmissionError::UnsafeFile("missing Windows drive root".into()))?;
+    Ok((root, segs))
+}
+
+pub(super) fn open_verified_chain(
+    abs_path: &Path,
+) -> Result<Vec<AnchoredDirHandle>, AdmissionError> {
+    let (root, segs) = split_windows_root_and_segments(abs_path)?;
+    let mut chain = vec![AnchoredDirHandle(open_root_dir_handle(&root)?)];
+    for seg in segs {
+        let next = open_relative_handle(&chain.last().unwrap().0, &seg, true)?;
+        chain.push(AnchoredDirHandle(next));
+    }
+    Ok(chain)
+}
+
+impl AnchoredDirHandle {
+    pub(super) fn open_subdir(&self, name: &str) -> Result<Self, AdmissionError> {
+        open_relative_handle(&self.0, name, true).map(Self)
+    }
+
+    pub(super) fn read_regular_file(
+        &self,
+        name: &str,
+        max_bytes: usize,
+    ) -> Result<Vec<u8>, AdmissionError> {
+        let file = open_relative_handle(&self.0, name, false)?;
+        read_bounded_limit(file, max_bytes)
+    }
+
+    pub(super) fn list_regular_entries(
+        &self,
+        max_entries: usize,
+    ) -> Result<Vec<String>, AdmissionError> {
+        list_regular_entries_from_handle(&self.0, max_entries)
+    }
+
+    pub(super) fn inspect_git_entry(&self) -> PlatformGitEntry {
+        let file = match open_relative_raw(&self.0, ".git", 0) {
+            Ok(f) => f,
+            Err(status) if (status as u32) == STATUS_OBJECT_NAME_NOT_FOUND => {
+                return PlatformGitEntry::Absent;
+            }
+            Err(_) => return PlatformGitEntry::Unsafe,
+        };
+        let Ok(meta) = file.metadata() else {
+            return PlatformGitEntry::Unsafe;
+        };
+        let attrs = meta.file_attributes();
+        if (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            return PlatformGitEntry::Unsafe;
+        }
+        if (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0 {
+            return PlatformGitEntry::Directory(Self(file));
+        }
+        if meta.file_type().is_file() {
+            return read_bounded_limit(file, 4096)
+                .map(PlatformGitEntry::RegularFile)
+                .unwrap_or(PlatformGitEntry::Unsafe);
+        }
+        PlatformGitEntry::Unsafe
+    }
+}
+
+fn list_regular_entries_from_handle(
+    dir: &File,
     max_entries: usize,
 ) -> Result<Vec<String>, AdmissionError> {
-    let dir = open_anchored_dir_handle(root, dir_segments)?;
     let mut budget = WalkBudget::default();
-    let entries = enumerate_handle_entries_bounded(&dir, &mut budget)?;
+    let entries = enumerate_handle_entries_bounded(dir, &mut budget)?;
     let mut names: Vec<String> = entries
         .into_iter()
         .filter(|(_, attrs)| {
@@ -330,6 +446,15 @@ pub(super) fn list_anchored_dir_entries(
     names.sort();
     names.truncate(max_entries);
     Ok(names)
+}
+
+pub(super) fn list_anchored_dir_entries(
+    root: &Path,
+    dir_segments: &[&str],
+    max_entries: usize,
+) -> Result<Vec<String>, AdmissionError> {
+    let dir = open_anchored_dir_handle(root, dir_segments)?;
+    list_regular_entries_from_handle(&dir, max_entries)
 }
 
 fn walk_win_handle(

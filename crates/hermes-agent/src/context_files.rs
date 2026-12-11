@@ -6,22 +6,23 @@
 //!
 //! Workspace precedence (one kind wins; empty files are skipped):
 //! 1. Nearest `.hermes.md` or `HERMES.md` walking from the workspace up to the
-//!    nearest Git root (or the workspace itself outside a Git repository).
+//!    nearest verified Git root (or the workspace itself outside a Git repository).
 //! 2. Every `AGENTS.md` / `agents.md` from the Git root down to the workspace
 //!    (root first), where an `AGENTS.override.md` / `agents.override.md` beside
 //!    it replaces that directory's `AGENTS.md`.
 //! 3. Backward-compatible `DESIGN.md` / `design.md` in the workspace.
 //! 4. `CLAUDE.md` in the workspace.
-//! 5. `.cursorrules` and/or `.cursor/rules/*.mdc` (sorted, at most 32) in the
-//!    workspace.
+//! 5. `.cursorrules` and/or `.cursor/rules/*.mdc` (sorted, at most 32 attempted reads)
+//!    in the workspace.
 //!
-//! All workspace reads are anchored to the canonicalized project boundary using
-//! handle-relative no-follow kernel operations (`openat` + `O_NOFOLLOW` on Unix,
-//! `NtCreateFile` + `FILE_OPEN_REPARSE_POINT` on Windows), rejecting symlinks,
-//! NTFS junctions, non-regular files and parent-directory escapes outside Git.
+//! All workspace discovery and file reads walk from the filesystem/volume root
+//! component-by-component without following symlinks or Windows reparse points and
+//! retain verified directory handles (`AnchoredDir`) through Git verification,
+//! directory enumeration and bounded file reads.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
+use hermes_skills::{AnchoredDir, GitEntry};
 use tracing::{debug, warn};
 
 #[cfg(test)]
@@ -32,9 +33,11 @@ mod tests;
 const MAX_CONTEXT_FILE_CHARS: usize = 20_000;
 /// Maximum aggregate characters across concatenated workspace instruction layers.
 const MAX_AGGREGATE_WORKSPACE_CONTEXT_CHARS: usize = 60_000;
+/// Fixed-width notice appended when aggregate workspace context reaches the cap.
+const AGGREGATE_TRUNCATION_NOTICE: &str = "\n\n[...truncated workspace context]";
 /// Maximum raw bytes read from a single workspace context file before UTF-8 decode.
 const MAX_CONTEXT_FILE_READ_BYTES: usize = 1024 * 1024;
-/// Maximum `.cursor/rules/*.mdc` files loaded from a workspace.
+/// Maximum `.cursor/rules/*.mdc` files attempted from a workspace.
 const MAX_CURSOR_RULE_FILES: usize = 32;
 /// Maximum directory entries scanned when discovering `.cursor/rules/*.mdc`.
 const MAX_CURSOR_RULE_SCAN: usize = 256;
@@ -68,8 +71,22 @@ const INVISIBLE_CHARS: &[char] = &[
     '\u{202d}', '\u{202e}',
 ];
 
+fn safe_notice_label(raw: &str) -> &str {
+    if !raw.is_empty()
+        && raw.len() <= 64
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        raw
+    } else {
+        "workspace-instruction"
+    }
+}
+
 /// Scan context file content for prompt injection. Returns sanitized content.
 pub fn scan_context_content(content: &str, filename: &str) -> String {
+    let label = safe_notice_label(filename);
     let mut findings = Vec::new();
 
     for &ch in INVISIBLE_CHARS {
@@ -87,10 +104,10 @@ pub fn scan_context_content(content: &str, filename: &str) -> String {
     }
 
     if !findings.is_empty() {
-        warn!("Context file {} blocked: {}", filename, findings.join(", "));
+        warn!("Context file {} blocked: {}", label, findings.join(", "));
         return format!(
             "[BLOCKED: {} contained potential prompt injection ({}). Content not loaded.]",
-            filename,
+            label,
             findings.join(", ")
         );
     }
@@ -156,194 +173,301 @@ fn load_context_dir(dir: &Path) -> String {
     parts.join("\n\n")
 }
 
-/// Load workspace-level project instruction files with strict containment and
-/// upstream kind precedence.
-///
-/// Inside a Git repository (including worktrees), traversal is bounded by the
-/// canonicalized Git root. Outside a Git repository, only `working_dir` itself
-/// is read so parent folders never leak in. Symlinks and reparse points are
-/// rejected at every path component.
-fn is_symlink_or_reparse(meta: &std::fs::Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
-        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
-            return true;
-        }
-    }
-    false
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GitBoundary {
+    ValidRepo,
+    Absent,
+    UnsafeOrMalformed,
 }
 
-pub fn load_workspace_context(working_dir: &Path) -> Option<String> {
-    let leaf_meta = std::fs::symlink_metadata(working_dir).ok()?;
-    if is_symlink_or_reparse(&leaf_meta) || !leaf_meta.file_type().is_dir() {
+fn is_valid_git_head(bytes: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return false;
+    };
+    let line = text.trim();
+    if line.is_empty() || line.contains('\n') || line.contains('\r') {
+        return false;
+    }
+    if let Some(target) = line.strip_prefix("ref:") {
+        let ref_path = target.trim();
+        return ref_path.starts_with("refs/")
+            && !ref_path.contains("..")
+            && !ref_path.chars().any(char::is_control);
+    }
+    (line.len() == 40 || line.len() == 64) && line.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn verify_gitdir_handle(git_dir: &AnchoredDir, require_objects: bool) -> bool {
+    let Ok(head) = git_dir.read_regular_file("HEAD", 4096) else {
+        return false;
+    };
+    if !is_valid_git_head(&head) {
+        return false;
+    }
+    !require_objects || git_dir.open_subdir("objects").is_ok()
+}
+
+fn resolve_worktree_gitdir(chain: &[AnchoredDir], idx: usize, raw: &[u8]) -> Option<AnchoredDir> {
+    let text = std::str::from_utf8(raw).ok()?;
+    let trimmed = text.trim();
+    if trimmed.contains('\n') || trimmed.contains('\r') {
         return None;
     }
-    let canonical_work = std::fs::canonicalize(working_dir).ok()?;
-    let boundary_root = find_git_root(&canonical_work).unwrap_or_else(|| canonical_work.clone());
-    let rel_work_segments = relative_segments(&boundary_root, &canonical_work)?;
+    let target = trimmed.strip_prefix("gitdir:")?.trim();
+    if target.is_empty() || target.chars().any(char::is_control) {
+        return None;
+    }
+    let path = Path::new(target);
+    if path.is_absolute() {
+        let mut opened = AnchoredDir::open_verified_chain(path).ok()?;
+        return opened.pop();
+    }
+    let mut base_idx = idx;
+    let mut down_segs: Vec<&str> = Vec::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !down_segs.is_empty() {
+                    down_segs.pop();
+                } else {
+                    base_idx = base_idx.checked_sub(1)?;
+                }
+            }
+            Component::Normal(os) => down_segs.push(os.to_str()?),
+            Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    let mut iter = down_segs.into_iter();
+    let first = iter.next()?;
+    let mut cur = chain[base_idx].open_gitdir_subdir(first).ok()?;
+    for seg in iter {
+        cur = cur.open_gitdir_subdir(seg).ok()?;
+    }
+    Some(cur)
+}
 
-    // 1. Nearest .hermes.md / HERMES.md from workspace up to boundary root.
-    for depth in (0..=rel_work_segments.len()).rev() {
-        let dir_segs: Vec<&str> = rel_work_segments[..depth]
-            .iter()
-            .map(String::as_str)
-            .collect();
-        if let Some(content) = read_first_candidate(&boundary_root, &dir_segs, HERMES_CONTEXT_NAMES)
-        {
-            return Some(bound_aggregate(content));
+fn inspect_git_boundary(chain: &[AnchoredDir], idx: usize) -> GitBoundary {
+    match chain[idx].inspect_git_entry() {
+        GitEntry::Absent => GitBoundary::Absent,
+        GitEntry::Unsafe => GitBoundary::UnsafeOrMalformed,
+        GitEntry::Directory(git_dir) => {
+            if verify_gitdir_handle(&git_dir, true) {
+                GitBoundary::ValidRepo
+            } else {
+                GitBoundary::UnsafeOrMalformed
+            }
+        }
+        GitEntry::RegularFile(bytes) => match resolve_worktree_gitdir(chain, idx, &bytes) {
+            Some(git_dir) if verify_gitdir_handle(&git_dir, false) => GitBoundary::ValidRepo,
+            _ => GitBoundary::UnsafeOrMalformed,
+        },
+    }
+}
+
+fn find_verified_boundary_index(chain: &[AnchoredDir]) -> usize {
+    let leaf = chain.len() - 1;
+    for idx in (0..=leaf).rev() {
+        match inspect_git_boundary(chain, idx) {
+            GitBoundary::ValidRepo => return idx,
+            GitBoundary::UnsafeOrMalformed => return leaf,
+            GitBoundary::Absent => {}
+        }
+    }
+    leaf
+}
+
+struct AggregateContext {
+    buf: String,
+    chars: usize,
+    truncated: bool,
+}
+
+impl AggregateContext {
+    fn new() -> Self {
+        Self {
+            buf: String::new(),
+            chars: 0,
+            truncated: false,
+        }
+    }
+
+    fn truncate_to_chars(s: &str, max_chars: usize) -> &str {
+        let cut = s
+            .char_indices()
+            .nth(max_chars)
+            .map_or(s.len(), |(idx, _)| idx);
+        &s[..cut]
+    }
+
+    /// Appends `piece`, reserving budget for separators and the truncation notice so
+    /// total output never exceeds [`MAX_AGGREGATE_WORKSPACE_CONTEXT_CHARS`].
+    /// Returns `false` once the aggregate budget is full so callers stop early.
+    fn push(&mut self, piece: &str) -> bool {
+        if self.truncated {
+            return false;
+        }
+        let notice_chars = AGGREGATE_TRUNCATION_NOTICE.chars().count();
+        let max_body_with_notice = MAX_AGGREGATE_WORKSPACE_CONTEXT_CHARS - notice_chars;
+        let sep_chars = if self.buf.is_empty() { 0 } else { 2 };
+        let piece_chars = piece.chars().count();
+        if self.chars + sep_chars + piece_chars <= MAX_AGGREGATE_WORKSPACE_CONTEXT_CHARS {
+            if sep_chars > 0 {
+                self.buf.push_str("\n\n");
+            }
+            self.buf.push_str(piece);
+            self.chars += sep_chars + piece_chars;
+            return self.chars < MAX_AGGREGATE_WORKSPACE_CONTEXT_CHARS;
+        }
+        if self.chars > max_body_with_notice {
+            let cut = self
+                .buf
+                .char_indices()
+                .nth(max_body_with_notice)
+                .map_or(self.buf.len(), |(idx, _)| idx);
+            self.buf.truncate(cut);
+            self.chars = max_body_with_notice;
+        } else if self.chars + sep_chars < max_body_with_notice {
+            if sep_chars > 0 {
+                self.buf.push_str("\n\n");
+                self.chars += sep_chars;
+            }
+            let room = max_body_with_notice - self.chars;
+            let prefix = Self::truncate_to_chars(piece, room);
+            self.buf.push_str(prefix);
+            self.chars += prefix.chars().count();
+        }
+        self.buf.push_str(AGGREGATE_TRUNCATION_NOTICE);
+        self.chars += notice_chars;
+        self.truncated = true;
+        false
+    }
+
+    fn finish(self) -> Option<String> {
+        if self.buf.is_empty() {
+            return None;
+        }
+        Some(scan_context_content(&self.buf, "workspace-context"))
+    }
+}
+
+/// Load workspace-level project instruction files with strict handle-anchored containment
+/// and upstream kind precedence.
+///
+/// Walks `working_dir` component-by-component from the filesystem root without following
+/// symlinks or Windows reparse points, retaining verified directory handles for Git boundary
+/// verification, enumeration and bounded reads.
+pub fn load_workspace_context(working_dir: &Path) -> Option<String> {
+    let chain = AnchoredDir::open_verified_chain(working_dir).ok()?;
+    let boundary_idx = find_verified_boundary_index(&chain);
+    let layers = &chain[boundary_idx..];
+    let workspace = layers.last()?;
+
+    // 1. Nearest .hermes.md / HERMES.md from workspace up to verified boundary.
+    for dir in layers.iter().rev() {
+        if let Some(content) = read_first_candidate(dir, HERMES_CONTEXT_NAMES, "HERMES.md") {
+            let mut agg = AggregateContext::new();
+            let _ = agg.push(&content);
+            return agg.finish();
         }
     }
 
     // 2. Root-to-workspace AGENTS.md cascade with per-directory AGENTS.override.md replacement.
-    let mut agents_layers = Vec::new();
-    for depth in 0..=rel_work_segments.len() {
-        let dir_segs: Vec<&str> = rel_work_segments[..depth]
-            .iter()
-            .map(String::as_str)
-            .collect();
+    let mut agents = AggregateContext::new();
+    for dir in layers {
         if let Some(content) =
-            read_first_candidate(&boundary_root, &dir_segs, AGENTS_OVERRIDE_NAMES)
-                .or_else(|| read_first_candidate(&boundary_root, &dir_segs, AGENTS_NAMES))
+            read_first_candidate(dir, AGENTS_OVERRIDE_NAMES, "AGENTS.override.md")
+                .or_else(|| read_first_candidate(dir, AGENTS_NAMES, "AGENTS.md"))
         {
-            agents_layers.push(content);
+            if !agents.push(&content) {
+                break;
+            }
         }
     }
-    if !agents_layers.is_empty() {
-        return Some(bound_aggregate(agents_layers.join("\n\n")));
+    if let Some(done) = agents.finish() {
+        return Some(done);
     }
 
-    let work_segs: Vec<&str> = rel_work_segments.iter().map(String::as_str).collect();
-
     // 3. Backward-compatible DESIGN.md / design.md in workspace.
-    if let Some(content) = read_first_candidate(&boundary_root, &work_segs, DESIGN_NAMES) {
-        return Some(bound_aggregate(content));
+    if let Some(content) = read_first_candidate(workspace, DESIGN_NAMES, "DESIGN.md") {
+        let mut agg = AggregateContext::new();
+        let _ = agg.push(&content);
+        return agg.finish();
     }
 
     // 4. CLAUDE.md in workspace.
-    if let Some(content) = read_first_candidate(&boundary_root, &work_segs, &["CLAUDE.md"]) {
-        return Some(bound_aggregate(content));
+    if let Some(content) = read_first_candidate(workspace, &["CLAUDE.md"], "CLAUDE.md") {
+        let mut agg = AggregateContext::new();
+        let _ = agg.push(&content);
+        return agg.finish();
     }
 
-    // 5. .cursorrules and/or .cursor/rules/*.mdc (sorted, max 32) in workspace.
-    let mut cursor_parts = Vec::new();
-    if let Some(content) = read_first_candidate(&boundary_root, &work_segs, &[".cursorrules"]) {
-        cursor_parts.push(content);
+    // 5. .cursorrules and/or .cursor/rules/*.mdc (sorted, max 32 attempted reads) in workspace.
+    let mut cursor = AggregateContext::new();
+    let mut room_left = true;
+    if let Some(content) = read_first_candidate(workspace, &[".cursorrules"], "cursorrules") {
+        room_left = cursor.push(&content);
     }
-    let mut rules_segs = work_segs;
-    rules_segs.push(".cursor");
-    rules_segs.push("rules");
-    if let Ok(entries) =
-        hermes_skills::list_anchored_dir_entries(&boundary_root, &rules_segs, MAX_CURSOR_RULE_SCAN)
-    {
-        let mut mdc_loaded = 0usize;
-        for name in entries {
-            if mdc_loaded >= MAX_CURSOR_RULE_FILES {
-                break;
-            }
-            if !name.ends_with(".mdc") {
-                continue;
-            }
-            if let Some(content) = read_contained_file(&boundary_root, &rules_segs, &name) {
-                cursor_parts.push(content);
-                mdc_loaded += 1;
+    if room_left {
+        if let Ok(cursor_dir) = workspace.open_subdir(".cursor") {
+            if let Ok(rules_dir) = cursor_dir.open_subdir("rules") {
+                if let Ok(entries) = rules_dir.list_regular_entries(MAX_CURSOR_RULE_SCAN) {
+                    let mut mdc_attempted = 0usize;
+                    for name in entries {
+                        if !name.ends_with(".mdc") {
+                            continue;
+                        }
+                        if mdc_attempted >= MAX_CURSOR_RULE_FILES {
+                            break;
+                        }
+                        mdc_attempted += 1;
+                        if let Some(content) = read_handle_file(&rules_dir, &name, "cursor-rule") {
+                            if !cursor.push(&content) {
+                                break;
+                            }
+                        }
+                    }
+                }
             }
         }
     }
-    if !cursor_parts.is_empty() {
-        return Some(bound_aggregate(cursor_parts.join("\n\n")));
-    }
-
-    None
+    cursor.finish()
 }
 
-fn relative_segments(root: &Path, child: &Path) -> Option<Vec<String>> {
-    child
-        .strip_prefix(root)
-        .ok()?
-        .components()
-        .map(|c| c.as_os_str().to_str().map(str::to_owned))
-        .collect()
-}
-
-fn read_first_candidate(root: &Path, dir_segs: &[&str], names: &[&str]) -> Option<String> {
+fn read_first_candidate(dir: &AnchoredDir, names: &[&str], label: &str) -> Option<String> {
     for &name in names {
-        if let Some(content) = read_contained_file(root, dir_segs, name) {
+        if let Some(content) = read_handle_file(dir, name, label) {
             return Some(content);
         }
     }
     None
 }
 
-fn read_contained_file(root: &Path, dir_segs: &[&str], filename: &str) -> Option<String> {
-    let bytes = hermes_skills::read_anchored_regular_file(
-        root,
-        dir_segs,
-        filename,
-        MAX_CONTEXT_FILE_READ_BYTES,
-    )
-    .ok()?;
+fn read_handle_file(dir: &AnchoredDir, filename: &str, label: &str) -> Option<String> {
+    let bytes = dir
+        .read_regular_file(filename, MAX_CONTEXT_FILE_READ_BYTES)
+        .ok()?;
     let raw = String::from_utf8(bytes).ok()?;
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
     }
-    debug!("Loaded workspace context file {filename}");
-    Some(sanitize_and_bound(trimmed, filename))
+    debug!("Loaded workspace context file {label}");
+    Some(sanitize_and_bound(trimmed, label))
 }
 
-fn sanitize_and_bound(trimmed: &str, filename: &str) -> String {
-    let scanned = scan_context_content(trimmed, filename);
+fn sanitize_and_bound(trimmed: &str, label: &str) -> String {
+    let scanned = scan_context_content(trimmed, label);
     if scanned.chars().count() > MAX_CONTEXT_FILE_CHARS {
-        truncate_context(&scanned, MAX_CONTEXT_FILE_CHARS, filename)
+        truncate_context(&scanned, MAX_CONTEXT_FILE_CHARS, label)
     } else {
         scanned
     }
 }
 
-fn bound_aggregate(content: String) -> String {
-    let total_chars = content.chars().count();
-    if total_chars <= MAX_AGGREGATE_WORKSPACE_CONTEXT_CHARS {
-        return content;
-    }
-    let keep_bytes = content
-        .char_indices()
-        .nth(MAX_AGGREGATE_WORKSPACE_CONTEXT_CHARS)
-        .map_or(content.len(), |(idx, _)| idx);
-    format!(
-        "{}\n\n[...truncated workspace context: {} chars total]",
-        &content[..keep_bytes],
-        total_chars
-    )
-}
-
-/// Find the nearest Git repository root (supporting worktrees where `.git` is a
-/// regular file) by walking up from `start` without following symlinked `.git`.
-fn find_git_root(start: &Path) -> Option<PathBuf> {
-    let mut current = start.to_path_buf();
-    loop {
-        let dot_git = current.join(".git");
-        if let Ok(meta) = std::fs::symlink_metadata(&dot_git) {
-            let ft = meta.file_type();
-            if !is_symlink_or_reparse(&meta) && (ft.is_dir() || ft.is_file()) {
-                return Some(current);
-            }
-        }
-        match current.parent() {
-            Some(parent) if parent != current => {
-                current = parent.to_path_buf();
-            }
-            _ => return None,
-        }
-    }
-}
-
 /// Truncate content preserving head and tail portions on UTF-8 char boundaries.
 fn truncate_context(content: &str, max_chars: usize, filename: &str) -> String {
+    let label = safe_notice_label(filename);
     let total_chars = content.chars().count();
     let head_chars = (max_chars as f64 * TRUNCATE_HEAD_RATIO) as usize;
     let tail_chars = (max_chars as f64 * TRUNCATE_TAIL_RATIO) as usize;
@@ -359,9 +483,11 @@ fn truncate_context(content: &str, max_chars: usize, filename: &str) -> String {
         .map_or(content.len(), |(idx, _)| idx);
 
     format!(
-        "{}\n\n[...truncated {}: {} chars total]\n\n{}",
+        "{}\n\n[...truncated {}: kept {}+{} of {} chars...]\n\n{}",
         &content[..head_end],
-        filename,
+        label,
+        head_chars,
+        tail_chars,
         total_chars,
         &content[tail_start..]
     )

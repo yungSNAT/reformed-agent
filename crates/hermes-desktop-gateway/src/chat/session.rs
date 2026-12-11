@@ -229,7 +229,7 @@ impl LiveSession {
             model: Mutex::default(),
             approvals: SessionGeneration::default(),
             approval_key: format!("desktop:{}", uuid::Uuid::new_v4().simple()),
-            allow_workspace_instructions: AtomicBool::new(true),
+            allow_workspace_instructions: AtomicBool::new(false),
         });
         budget
             .sessions

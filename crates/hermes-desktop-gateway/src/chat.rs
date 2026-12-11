@@ -569,7 +569,7 @@ impl Chat {
                     });
                 }
             }
-            let session = self.new_session();
+            let session = self.restore_session(&id);
             session.set_model(model);
             let waiting = session.recover(admitted, generation, unknown, queue);
             self.lock_sessions()
@@ -582,6 +582,25 @@ impl Chat {
 
     fn new_session(&self) -> Arc<LiveSession> {
         LiveSession::new(Arc::clone(&self.budget))
+    }
+
+    fn new_session_with_policy(&self, id: &str, allow: bool) -> Arc<LiveSession> {
+        let session = self.new_session();
+        session.set_allow_workspace_instructions(allow);
+        if let Some(store) = self.admissions.get() {
+            store.set_workspace_policy(id, allow);
+        }
+        session
+    }
+
+    fn restore_session(&self, id: &str) -> Arc<LiveSession> {
+        let allow = self
+            .admissions
+            .get()
+            .is_some_and(|store| store.workspace_policy(id));
+        let session = self.new_session();
+        session.set_allow_workspace_instructions(allow);
+        session
     }
 
     /// Stops streaming to connection `id`, which has closed.
@@ -704,8 +723,7 @@ impl Chat {
 
     fn create(&self, conn: &Conn) -> Value {
         let id = uuid::Uuid::new_v4().to_string();
-        let session = self.new_session();
-        session.set_allow_workspace_instructions(conn.allows_workspace_instructions());
+        let session = self.new_session_with_policy(&id, conn.allows_workspace_instructions());
         session.subscribe(conn.id, &conn.outbox);
         self.lock_sessions().insert(id.clone(), session);
         json!({

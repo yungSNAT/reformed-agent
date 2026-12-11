@@ -2,8 +2,8 @@ use std::fs;
 
 use super::{
     list_anchored_dir_entries, read_anchored_regular_file, read_and_fingerprint_skill_dir,
-    read_and_fingerprint_skill_under_root, AdmissionError, MAX_SKILL_DIR_COUNT,
-    MAX_SKILL_DIR_DEPTH, MAX_SKILL_TOTAL_ENTRIES,
+    read_and_fingerprint_skill_under_root, AdmissionError, AnchoredDir, GitEntry,
+    MAX_SKILL_DIR_COUNT, MAX_SKILL_DIR_DEPTH, MAX_SKILL_TOTAL_ENTRIES,
 };
 use crate::guard::MAX_SINGLE_SKILL_FILE_BYTES;
 
@@ -199,5 +199,53 @@ fn anchored_regular_file_and_dir_listing_enforce_bounds_and_segments() {
     assert!(matches!(
         list_anchored_dir_entries(dir.path(), &[".."], 8),
         Err(AdmissionError::UnsafeFile(_))
+    ));
+}
+
+#[test]
+fn anchored_dir_chain_verifies_components_filters_regular_files_and_inspects_git() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = fs::canonicalize(tmp.path()).unwrap();
+    let sub = base.join("ws").join("sub");
+    fs::create_dir_all(sub.join("nested_dir")).unwrap();
+    fs::write(sub.join("a.mdc"), "alpha").unwrap();
+    fs::write(sub.join("b.mdc"), "beta").unwrap();
+
+    // ParentDir component is rejected.
+    let parent_path = std::path::PathBuf::from(format!(
+        "{}{}..{}sub",
+        sub.display(),
+        std::path::MAIN_SEPARATOR,
+        std::path::MAIN_SEPARATOR
+    ));
+    let parent_res = AnchoredDir::open_verified_chain(&parent_path);
+    assert!(
+        matches!(parent_res, Err(AdmissionError::UnsafeFile(_))),
+        "expected UnsafeFile for {:?}, got {:?}",
+        parent_path,
+        parent_res.err()
+    );
+
+    let chain = AnchoredDir::open_verified_chain(&sub).unwrap();
+    let leaf = chain.last().unwrap();
+    assert_eq!(leaf.read_regular_file("a.mdc", 64).unwrap(), b"alpha");
+    // list_regular_entries excludes subdirectories and sorts regular files.
+    assert_eq!(
+        leaf.list_regular_entries(10).unwrap(),
+        vec!["a.mdc", "b.mdc"]
+    );
+    assert!(leaf.open_subdir("nested_dir").is_ok());
+    assert!(matches!(leaf.inspect_git_entry(), GitEntry::Absent));
+
+    // Directory .git entry + worktree regular file .git entry + open_gitdir_subdir.
+    fs::create_dir(sub.join(".git")).unwrap();
+    assert!(matches!(leaf.inspect_git_entry(), GitEntry::Directory(_)));
+    assert!(leaf.open_gitdir_subdir(".git").is_ok());
+    fs::remove_dir(sub.join(".git")).unwrap();
+
+    fs::write(sub.join(".git"), "gitdir: ../real\n").unwrap();
+    assert!(matches!(
+        leaf.inspect_git_entry(),
+        GitEntry::RegularFile(ref b) if b == b"gitdir: ../real\n"
     ));
 }

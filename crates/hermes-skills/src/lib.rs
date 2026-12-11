@@ -21,9 +21,9 @@ pub use admission::{
     list_anchored_dir_entries, load_skill_admission_policy, load_skill_admission_policy_with,
     parse_skill_admission_policy, read_anchored_regular_file, read_and_fingerprint_skill_dir,
     read_and_fingerprint_skill_under_root, sign_provenance_attestation, AdmissionCache,
-    AdmissionDecision, AdmissionError, SkillAdmissionPolicy, SkillProvenanceAttestation,
-    SkillProvenancePin, SkillRevocation, VerifiedSkillBundle, VerifiedSkillProvenance,
-    MAX_SKILL_DIR_COUNT, MAX_SKILL_DIR_DEPTH, MAX_SKILL_TOTAL_ENTRIES,
+    AdmissionDecision, AdmissionError, AnchoredDir, GitEntry, SkillAdmissionPolicy,
+    SkillProvenanceAttestation, SkillProvenancePin, SkillRevocation, VerifiedSkillBundle,
+    VerifiedSkillProvenance, MAX_SKILL_DIR_COUNT, MAX_SKILL_DIR_DEPTH, MAX_SKILL_TOTAL_ENTRIES,
     SKILL_ADMISSION_SCHEMA_VERSION,
 };
 pub use guard::{
