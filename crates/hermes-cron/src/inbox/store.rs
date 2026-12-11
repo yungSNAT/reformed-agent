@@ -57,6 +57,11 @@ const SQL_PENDING_BY_OWNER: &str = "SELECT id, profile_id, owner_key, job_id, jo
     FROM cron_inbox WHERE profile_id = ?1 AND owner_key = ?2 AND status = 'pending'
     ORDER BY seq ASC";
 
+const SQL_PENDING_BY_PROFILE: &str = "SELECT id, profile_id, owner_key, job_id, job_name, run_id,
+    session_id, kind, preview, output, status, unread, delivered_at, read_at
+    FROM cron_inbox WHERE profile_id = ?1 AND status = 'pending'
+    ORDER BY seq ASC";
+
 const SQL_UNREAD_COUNT: &str = "SELECT COUNT(*) FROM cron_inbox
     WHERE profile_id = ?1 AND owner_key = ?2 AND status = 'published' AND unread = 1";
 
@@ -98,6 +103,30 @@ pub(super) fn ensure_parent_dir(path: &Path) -> Result<(), InboxError> {
     Ok(())
 }
 
+fn is_sqlite_busy(err: &rusqlite::Error) -> bool {
+    matches!(
+        err.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+    )
+}
+
+pub(super) fn retry_sqlite_busy<T, F>(mut op: F) -> Result<T, InboxError>
+where
+    F: FnMut() -> rusqlite::Result<T>,
+{
+    let mut attempt = 0u64;
+    loop {
+        match op() {
+            Ok(val) => return Ok(val),
+            Err(err) if is_sqlite_busy(&err) && attempt < 15 => {
+                attempt += 1;
+                std::thread::sleep(std::time::Duration::from_millis(5 * attempt));
+            }
+            Err(err) => return Err(InboxError::Sqlite(err)),
+        }
+    }
+}
+
 impl CronInboxStore {
     /// Open (or create) a durable Inbox SQLite database at `path`.
     pub fn open(path: &Path, limits: InboxLimits) -> Result<Self, InboxError> {
@@ -110,11 +139,15 @@ impl CronInboxStore {
         Self::init(Connection::open_in_memory()?, limits)
     }
 
-    fn init(conn: Connection, limits: InboxLimits) -> Result<Self, InboxError> {
+    fn init(mut conn: Connection, limits: InboxLimits) -> Result<Self, InboxError> {
         conn.pragma_update(None, "busy_timeout", 5_000_i64)?;
-        conn.pragma_update(None, "journal_mode", "WAL")?;
-        conn.pragma_update(None, "synchronous", "FULL")?;
-        conn.execute_batch(SQL_INIT)?;
+        retry_sqlite_busy(|| {
+            conn.pragma_update(None, "journal_mode", "WAL")?;
+            conn.pragma_update(None, "synchronous", "FULL")?;
+            let tx = conn.transaction_with_behavior(Immediate)?;
+            tx.execute_batch(SQL_INIT)?;
+            tx.commit()
+        })?;
         Ok(Self { conn, limits })
     }
 
@@ -267,6 +300,17 @@ impl CronInboxStore {
         let mut stmt = self.conn.prepare(SQL_PENDING_BY_OWNER)?;
         let args = params![scope.profile_id(), scope.owner_key()];
         let rows = stmt.query_map(args, row_to_item)?;
+        collect_items(rows)
+    }
+
+    /// List unacknowledged (`Pending`) publications strictly within `profile_id`.
+    pub fn pending_publications_for_profile(
+        &self,
+        profile_id: &str,
+    ) -> Result<Vec<InboxItem>, InboxError> {
+        let profile = super::validate_segment("profile_id", profile_id)?;
+        let mut stmt = self.conn.prepare(SQL_PENDING_BY_PROFILE)?;
+        let rows = stmt.query_map(params![profile], row_to_item)?;
         collect_items(rows)
     }
 

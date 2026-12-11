@@ -20,10 +20,13 @@ fn pending_rows_are_never_pruned_at_owner_capacity_and_still_commit() {
         store.record_delivery(&alice, &req("job-b", "run-b", "published-b")),
         Err(InboxError::ProfileQuotaExceeded)
     ));
-    assert_eq!(
-        store.pending_publications_for_owner(&alice).unwrap().len(),
-        1
-    );
+    let bob = InboxOwnerScope::from_validated_owner("p1", &tg_owner("c2", "bob")).unwrap();
+    let other_prof = InboxOwnerScope::from_validated_owner("p2", &tg_owner("c1", "alice")).unwrap();
+    assert!(!store.commit_published_by_id(&bob, &a.id).unwrap());
+    assert!(!store.commit_published_by_id(&other_prof, &a.id).unwrap());
+    let still_pending = store.pending_publications_for_owner(&alice).unwrap();
+    assert_eq!(still_pending.len(), 1);
+    assert_eq!(still_pending[0].status, PublicationStatus::Pending);
     assert!(store.commit_published_by_id(&alice, &a.id).unwrap());
     assert_eq!(store.list_for_owner(&alice, 10).unwrap()[0].id, a.id);
 
@@ -156,4 +159,32 @@ fn concurrent_first_open_without_initial_connection_succeeds() {
         .unwrap();
         assert_eq!(store.list_for_owner(&scope, 20).unwrap().len(), 5);
     }
+}
+
+#[test]
+fn retry_sqlite_busy_recovers_transient_busy_and_fails_on_exhaustion() {
+    let mut attempts = 0usize;
+    let ok = store::retry_sqlite_busy(|| {
+        attempts += 1;
+        if attempts == 1 {
+            Err(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+                None,
+            ))
+        } else {
+            Ok(42usize)
+        }
+    })
+    .unwrap();
+    assert_eq!(ok, 42);
+    assert_eq!(attempts, 2);
+
+    let exhausted = store::retry_sqlite_busy::<(), _>(|| {
+        Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_LOCKED),
+            None,
+        ))
+    })
+    .unwrap_err();
+    assert!(matches!(exhausted, InboxError::Sqlite(_)));
 }

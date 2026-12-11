@@ -371,39 +371,19 @@ impl CronScheduler {
         let Some(ref runner) = self.inbox_replayer else {
             return;
         };
-        let owners: Vec<crate::owner::CronJobOwner> = {
-            let guard = self.jobs.lock().await;
-            guard
-                .values()
-                .filter(|job| {
-                    job.deliver
-                        .as_ref()
-                        .is_some_and(|d| d.target == crate::job::DeliverTarget::Inbox)
-                })
-                .filter_map(|job| job.owner.clone())
-                .collect()
-        };
-        let mut seen = Vec::new();
-        for owner in owners {
-            if seen
-                .iter()
-                .any(|existing| crate::owner::same_owner_identity(existing, &owner))
-            {
-                continue;
+        match runner.replay_pending_inbox() {
+            Ok(0) => {}
+            Ok(replayed) => {
+                let msg = format!(
+                    "replayed {replayed} pending durable cron inbox publications on startup"
+                );
+                tracing::info!("{msg}");
             }
-            seen.push(owner.clone());
-            match runner.replay_pending_inbox_for_owner(&owner) {
-                Ok(0) => {}
-                Ok(replayed) => tracing::info!(
-                    replayed,
-                    platform = %owner.platform,
-                    "replayed pending durable cron inbox publications on startup"
-                ),
-                Err(err) => tracing::warn!(
-                    platform = %owner.platform,
-                    error = %err,
-                    "failed to replay pending durable cron inbox publications on startup"
-                ),
+            Err(err) => {
+                let msg = format!(
+                    "failed to replay pending durable cron inbox publications on startup: {err}"
+                );
+                tracing::warn!("{msg}");
             }
         }
     }
@@ -435,11 +415,11 @@ impl CronScheduler {
         ) {
             Ok(owner) => owner,
             Err(owner_err) => {
-                tracing::warn!(
-                        "Cron job '{}' skipped error delivery due to invalid owner/delivery boundary: {}",
-                        job.id,
-                        owner_err
-                    );
+                let msg = format!(
+                    "Cron job '{}' skipped error delivery due to invalid owner/delivery boundary: {}",
+                    job.id, owner_err
+                );
+                tracing::warn!("{msg}");
                 return;
             }
         };
@@ -447,11 +427,11 @@ impl CronScheduler {
             .deliver_error(job, run_id, error_text, deliver, validated_owner)
             .await
         {
-            tracing::warn!(
+            let msg = format!(
                 "Cron job '{}' failed to deliver error alert: {}",
-                job.id,
-                deliver_err
+                job.id, deliver_err
             );
+            tracing::warn!("{msg}");
         }
     }
 
@@ -476,12 +456,11 @@ impl CronScheduler {
                 )
             }
             Err(CronError::Delivery(e)) => {
-                tracing::warn!(
+                let msg = format!(
                     "Cron job '{}' execution succeeded but delivery failed (run_id={}): {}",
-                    job.id,
-                    run_id,
-                    e
+                    job.id, run_id, e
                 );
+                tracing::warn!("{msg}");
                 Self::emit_completion(&ctx.completion_tx, &job, "schedule", Err(e));
                 None
             }
@@ -972,12 +951,11 @@ impl CronScheduler {
                     Self::emit_completion(&self.completion_tx, &job, "manual", Ok(result))
                 }
                 Err(CronError::Delivery(e)) => {
-                    tracing::warn!(
+                    let msg = format!(
                         "Cron job '{}' execution succeeded but delivery failed (run_id={}): {}",
-                        job.id,
-                        run_id,
-                        e
+                        job.id, run_id, e
                     );
+                    tracing::warn!("{msg}");
                     Self::emit_completion(&self.completion_tx, &job, "manual", Err(e.clone()));
                 }
                 Err(e) => {

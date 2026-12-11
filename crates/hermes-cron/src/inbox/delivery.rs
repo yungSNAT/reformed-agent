@@ -136,3 +136,25 @@ where
     }
     Ok(committed)
 }
+
+/// Replay all unacknowledged (`Pending`) Inbox publications strictly within
+/// `config.profile_id` without rerunning any cron job, validating each stored
+/// owner scope and committing strictly by scoped item ID.
+pub fn replay_pending_inbox_publications_for_profile<F>(
+    config: &InboxDeliveryConfig,
+    mut ack: F,
+) -> Result<Vec<InboxItem>, CronError>
+where
+    F: FnMut(&InboxItem) -> Result<(), CronError>,
+{
+    let mut store = CronInboxStore::open(&config.db_path, config.limits)?;
+    let pending = store.pending_publications_for_profile(&config.profile_id)?;
+    let mut committed = Vec::with_capacity(pending.len());
+    for mut item in pending {
+        let scope = InboxOwnerScope::from_stored_scope(&config.profile_id, &item.owner_key)?;
+        ack(&item)?;
+        commit_acknowledged_item(&mut store, &scope, &mut item)?;
+        committed.push(item);
+    }
+    Ok(committed)
+}

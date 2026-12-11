@@ -33,8 +33,9 @@ pub use cli_support::{cron_scheduler_for_data_dir, MinimalCronLlm};
 pub use completion::CronCompletionEvent;
 pub use inbox::{
     publish_inbox_delivery, publish_inbox_delivery_with_ack, replay_pending_inbox_publications,
-    CronInboxStore, InboxDeliveryConfig, InboxDeliveryRequest, InboxError, InboxItem,
-    InboxItemKind, InboxLimits, InboxOwnerScope, InboxPage, PublicationStatus,
+    replay_pending_inbox_publications_for_profile, CronInboxStore, InboxDeliveryConfig,
+    InboxDeliveryRequest, InboxError, InboxItem, InboxItemKind, InboxLimits, InboxOwnerScope,
+    InboxPage, PublicationStatus,
 };
 pub use job::{CronJob, DeliverConfig, DeliverTarget, JobStatus, ModelConfig};
 pub use owner::{

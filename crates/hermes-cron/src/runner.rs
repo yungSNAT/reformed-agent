@@ -539,18 +539,18 @@ impl CronRunner {
         })
     }
 
-    pub(crate) fn replay_pending_inbox_for_owner(
-        &self,
-        owner: &crate::owner::CronJobOwner,
-    ) -> Result<usize, CronError> {
+    pub(crate) fn replay_pending_inbox(&self) -> Result<usize, CronError> {
         let config = self.resolved_inbox_config();
-        if !config.db_path.exists() {
+        let exists = config
+            .db_path
+            .try_exists()
+            .map_err(crate::inbox::InboxError::Io)?;
+        if !exists {
             return Ok(0);
         }
         let ack = self.inbox_ack.as_deref();
-        let committed = crate::inbox::replay_pending_inbox_publications(
+        let committed = crate::inbox::replay_pending_inbox_publications_for_profile(
             &config,
-            Some(owner),
             |item| match ack {
                 Some(cb) => cb(item),
                 None => Ok(()),

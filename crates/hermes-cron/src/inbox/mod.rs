@@ -16,7 +16,7 @@ use crate::owner::{is_known_external_platform, CronJobOwner, LOCAL_CLI_OWNER_PLA
 
 pub use delivery::{
     publish_inbox_delivery, publish_inbox_delivery_with_ack, replay_pending_inbox_publications,
-    InboxDeliveryConfig,
+    replay_pending_inbox_publications_for_profile, InboxDeliveryConfig,
 };
 pub use store::CronInboxStore;
 
@@ -139,6 +139,28 @@ impl InboxOwnerScope {
             profile_id: profile,
             owner_key,
         })
+    }
+
+    pub(crate) fn from_stored_scope(profile_id: &str, owner_key: &str) -> Result<Self, InboxError> {
+        let owner = if owner_key == LOCAL_CLI_OWNER_PLATFORM {
+            CronJobOwner::local_cli(Vec::new())
+        } else {
+            let mut parts = owner_key.split(':');
+            let (Some(platform), Some(chat), Some(user), None) =
+                (parts.next(), parts.next(), parts.next(), parts.next())
+            else {
+                return Err(InboxError::Corrupted(format!(
+                    "invalid stored inbox owner_key '{owner_key}'"
+                )));
+            };
+            CronJobOwner {
+                platform: platform.to_string(),
+                chat_id: Some(chat.to_string()),
+                user_id: Some(user.to_string()),
+                tool_scope: Vec::new(),
+            }
+        };
+        Self::from_validated_owner(profile_id, &owner)
     }
 
     #[must_use]

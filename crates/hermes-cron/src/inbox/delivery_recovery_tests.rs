@@ -10,7 +10,7 @@ use tempfile::tempdir;
 use tokio::sync::broadcast;
 use tokio::time::Duration;
 
-use super::delivery_tests::{inbox_config_in, inbox_deliver, tg_owner};
+use super::delivery_tests::{inbox_config_in, inbox_deliver, ok_ack, tg_owner};
 use super::*;
 use crate::job::CronJob;
 use crate::owner::CronJobOwner;
@@ -263,4 +263,132 @@ fn assert_replayed_visible(
         .iter()
         .all(|i| i.kind == InboxItemKind::Result && i.status == PublicationStatus::Published));
     assert_eq!(store.unread_count_for_owner(scope).unwrap(), 2);
+}
+
+#[tokio::test]
+async fn scheduler_restart_replays_orphaned_pending_rows_with_zero_jobs() {
+    let dir = tempdir().unwrap();
+    let cfg = inbox_config_in(dir.path(), "prof-orphan", InboxLimits::default());
+    let other_cfg = inbox_config_in(dir.path(), "prof-other", InboxLimits::default());
+    let local_owner = CronJobOwner::local_cli(vec!["read_file".into()]);
+    let ext_owner = tg_owner("chat-o", "user-o");
+    let local_job = CronJob::new("0 9 * * *", "local").with_owner(local_owner.clone());
+    let ext_job = CronJob::new("0 9 * * *", "ext").with_owner(ext_owner.clone());
+    let req_local =
+        InboxDeliveryRequest::for_job(&local_job, "r-local", InboxItemKind::Result, "l".into());
+    let req_ext =
+        InboxDeliveryRequest::for_job(&ext_job, "r-ext", InboxItemKind::Result, "e".into());
+
+    for (c, o, r) in [
+        (&cfg, &local_owner, &req_local),
+        (&cfg, &ext_owner, &req_ext),
+        (&other_cfg, &ext_owner, &req_ext),
+    ] {
+        assert!(
+            publish_inbox_delivery_with_ack(c, Some(o), &inbox_deliver(), r, |_| {
+                Err(CronError::Scheduler("ack crashed".into()))
+            })
+            .is_err()
+        );
+    }
+
+    // Empty persistence directory: zero loaded jobs; MockLlmProvider::Panic guarantees no execution.
+    let runner = Arc::new(
+        CronRunner::new(
+            Arc::new(MockLlmProvider::Panic),
+            Arc::new(ToolRegistry::new()),
+        )
+        .with_inbox_config(cfg.clone()),
+    );
+    restart_scheduler_with_runner(dir.path(), runner).await;
+    assert_orphan_replay_isolation(&cfg, &local_owner, &ext_owner);
+}
+
+fn assert_orphan_replay_isolation(
+    cfg: &InboxDeliveryConfig,
+    local_owner: &CronJobOwner,
+    ext_owner: &CronJobOwner,
+) {
+    let store = CronInboxStore::open(&cfg.db_path, cfg.limits).unwrap();
+    for o in [local_owner, ext_owner] {
+        let scope = InboxOwnerScope::from_validated_owner("prof-orphan", o).unwrap();
+        assert!(store
+            .pending_publications_for_owner(&scope)
+            .unwrap()
+            .is_empty());
+        let visible = store.list_for_owner(&scope, 10).unwrap();
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].status, PublicationStatus::Published);
+    }
+    let other_scope = InboxOwnerScope::from_validated_owner("prof-other", ext_owner).unwrap();
+    assert_eq!(
+        store
+            .pending_publications_for_owner(&other_scope)
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn replay_for_profile_rejects_corrupted_owner_key_and_try_exists_io_error() {
+    let dir = tempdir().unwrap();
+    let cfg = inbox_config_in(dir.path(), "prof-bad", InboxLimits::default());
+    let owner = tg_owner("chat-b", "user-b");
+    let job = CronJob::new("0 9 * * *", "bad").with_owner(owner.clone());
+    let req = InboxDeliveryRequest::for_job(&job, "r-bad", InboxItemKind::Result, "x".into());
+    assert!(
+        publish_inbox_delivery_with_ack(&cfg, Some(&owner), &inbox_deliver(), &req, |_| {
+            Err(CronError::Scheduler("ack failed".into()))
+        })
+        .is_err()
+    );
+    let raw = Connection::open(&cfg.db_path).unwrap();
+    raw.execute("UPDATE cron_inbox SET owner_key = 'corrupt'", [])
+        .unwrap();
+    let corrupt_err = replay_pending_inbox_publications_for_profile(&cfg, ok_ack).unwrap_err();
+    assert!(matches!(corrupt_err, CronError::Persistence(_)));
+
+    let bad_cfg = InboxDeliveryConfig {
+        db_path: std::path::PathBuf::from("bad\0inbox.db"),
+        profile_id: "prof-bad".into(),
+        limits: InboxLimits::default(),
+    };
+    let bad_runner = CronRunner::new(
+        Arc::new(MockLlmProvider::Success),
+        Arc::new(ToolRegistry::new()),
+    )
+    .with_inbox_config(bad_cfg);
+    assert!(matches!(
+        bad_runner.replay_pending_inbox(),
+        Err(CronError::Persistence(_))
+    ));
+}
+
+#[tokio::test]
+async fn scheduler_skips_inbox_error_delivery_for_persisted_ownerless_job() {
+    let dir = tempdir().unwrap();
+    let cfg = inbox_config_in(dir.path(), "prof-legacy", InboxLimits::default());
+    let persistence = Arc::new(FileJobPersistence::with_dir(dir.path().to_path_buf()));
+    let mut legacy = CronJob::new("0 9 * * *", "legacy inbox");
+    legacy.deliver = Some(inbox_deliver());
+    let legacy_id = legacy.id.clone();
+    crate::persistence::JobPersistence::save_job(persistence.as_ref(), &legacy)
+        .await
+        .unwrap();
+
+    let runner = Arc::new(
+        CronRunner::new(
+            Arc::new(MockLlmProvider::Error),
+            Arc::new(ToolRegistry::new()),
+        )
+        .with_inbox_config(cfg.clone()),
+    );
+    let sched = CronScheduler::new(persistence, runner);
+    sched.load_persisted_jobs().await.unwrap();
+    assert!(matches!(
+        sched.run_job(&legacy_id).await,
+        Err(CronError::InvalidJob(_))
+    ));
+    assert!(!cfg.db_path.exists());
 }

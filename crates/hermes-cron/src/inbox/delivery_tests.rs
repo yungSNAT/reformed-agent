@@ -44,7 +44,7 @@ pub(super) fn inbox_config_in(
     }
 }
 
-fn ok_ack(item: &InboxItem) -> Result<(), CronError> {
+pub(super) fn ok_ack(item: &InboxItem) -> Result<(), CronError> {
     assert_eq!(item.status, PublicationStatus::Pending);
     Ok(())
 }
