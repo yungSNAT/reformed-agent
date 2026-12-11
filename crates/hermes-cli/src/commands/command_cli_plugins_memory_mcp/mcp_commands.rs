@@ -631,9 +631,11 @@ fn upsert_sentrux_mcp_profile(config_dir: &Path) -> Result<bool, hermes_core::Ag
     Ok(command_on_path(SENTRUX_MCP_COMMAND))
 }
 
+type RawMcpServersObject = (String, serde_json::Map<String, serde_json::Value>);
+
 fn read_mcp_servers_object(
     mcp_config_path: &Path,
-) -> Result<Option<(String, serde_json::Map<String, serde_json::Value>)>, hermes_core::AgentError> {
+) -> Result<Option<RawMcpServersObject>, hermes_core::AgentError> {
     let content = match std::fs::read_to_string(mcp_config_path) {
         Ok(raw) => raw,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
