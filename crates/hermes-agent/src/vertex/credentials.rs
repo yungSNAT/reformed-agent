@@ -301,39 +301,40 @@ pub(super) fn has_local_adc(env: &EnvLookup) -> bool {
 
 /// `_cloud_sdk.get_application_default_credentials_path`.
 fn cloud_sdk_adc_path(env: &EnvLookup) -> Option<PathBuf> {
+    cloud_sdk_adc_path_for(env, cfg!(windows))
+}
+
+fn cloud_sdk_adc_path_for(env: &EnvLookup, is_windows: bool) -> Option<PathBuf> {
     let config_dir = match env("CLOUDSDK_CONFIG") {
         Some(dir) => PathBuf::from(dir),
-        None => {
-            #[cfg(windows)]
-            {
-                match env("APPDATA") {
-                    Some(appdata) => PathBuf::from(appdata).join("gcloud"),
-                    None => {
-                        let drive = env("SystemDrive").unwrap_or_else(|| "C:".to_string());
-                        PathBuf::from(format!("{drive}\\")).join("gcloud")
-                    }
-                }
+        None if is_windows => match env("APPDATA") {
+            Some(appdata) => PathBuf::from(appdata).join("gcloud"),
+            None => {
+                let drive = env("SystemDrive").unwrap_or_else(|| "C:".to_string());
+                PathBuf::from(format!("{drive}\\")).join("gcloud")
             }
-            #[cfg(not(windows))]
-            {
-                env("HOME")
-                    .map(PathBuf::from)
-                    .or_else(dirs::home_dir)?
-                    .join(".config")
-                    .join("gcloud")
-            }
-        }
+        },
+        None => env("HOME")
+            .map(PathBuf::from)
+            .or_else(dirs::home_dir)?
+            .join(".config")
+            .join("gcloud"),
     };
     Some(config_dir.join(ADC_FILENAME))
+}
+
+fn gcloud_program(is_windows: bool) -> &'static str {
+    if is_windows {
+        "gcloud.cmd"
+    } else {
+        "gcloud"
+    }
 }
 
 /// `_cloud_sdk.get_project_id`: the active gcloud project, or `None` when
 /// gcloud is missing or has no project set.
 async fn gcloud_config_project() -> Option<String> {
-    #[cfg(windows)]
-    let program = "gcloud.cmd";
-    #[cfg(not(windows))]
-    let program = "gcloud";
+    let program = gcloud_program(cfg!(windows));
     let output = tokio::process::Command::new(program)
         .args(["config", "get", "project"])
         .stdin(std::process::Stdio::null())
@@ -669,5 +670,27 @@ mod coverage_extra {
             .await
             .unwrap_err();
         assert!(read_err.contains("could not read the Compute Engine metadata response"));
+
+        // Windows ADC path and gcloud program resolution branches.
+        let appdata_env: EnvLookup = std::sync::Arc::new(|k| {
+            (k == "APPDATA").then(|| "C:\\Users\\test\\AppData\\Roaming".to_string())
+        });
+        let win_appdata = cloud_sdk_adc_path_for(&appdata_env, true).unwrap();
+        assert!(win_appdata.ends_with(ADC_FILENAME));
+        let drive_env: EnvLookup =
+            std::sync::Arc::new(|k| (k == "SystemDrive").then(|| "D:".to_string()));
+        let win_drive = cloud_sdk_adc_path_for(&drive_env, true).unwrap();
+        assert_eq!(
+            win_drive,
+            PathBuf::from("D:\\").join("gcloud").join(ADC_FILENAME)
+        );
+        let empty_env: EnvLookup = std::sync::Arc::new(|_| None);
+        let win_default = cloud_sdk_adc_path_for(&empty_env, true).unwrap();
+        assert_eq!(
+            win_default,
+            PathBuf::from("C:\\").join("gcloud").join(ADC_FILENAME)
+        );
+        assert_eq!(gcloud_program(true), "gcloud.cmd");
+        assert_eq!(gcloud_program(false), "gcloud");
     }
 }
