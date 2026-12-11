@@ -1135,11 +1135,41 @@ mod tests {
         let server = tokio::spawn(async move {
             use tokio::io::{AsyncReadExt, AsyncWriteExt};
             let (mut stream, _) = listener.accept().await.unwrap();
-            let mut buf = [0u8; 1024];
-            let n = stream.read(&mut buf).await.unwrap();
+            let mut req_buf = Vec::new();
+            let mut chunk = [0u8; 1024];
+            let mut header_end = None;
+            let mut content_len = 0usize;
+            loop {
+                let n = stream.read(&mut chunk).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                req_buf.extend_from_slice(&chunk[..n]);
+                if header_end.is_none() {
+                    if let Some(pos) = req_buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let end = pos + 4;
+                        header_end = Some(end);
+                        let headers = String::from_utf8_lossy(&req_buf[..end]);
+                        for line in headers.lines() {
+                            if let Some(v) = line
+                                .split_once(':')
+                                .filter(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+                                .and_then(|(_, v)| v.trim().parse::<usize>().ok())
+                            {
+                                content_len = v;
+                            }
+                        }
+                    }
+                }
+                if let Some(end) = header_end {
+                    if req_buf.len() >= end + content_len {
+                        break;
+                    }
+                }
+            }
             let resp = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 8\r\n\r\nnot-json";
             stream.write_all(resp).await.unwrap();
-            String::from_utf8_lossy(&buf[..n]).into_owned()
+            String::from_utf8_lossy(&req_buf).into_owned()
         });
         let bad_json_client = SkillsHubClient::with_base_url(format!("http://{addr}"), "");
         let (search_res, req_res) =
@@ -1150,13 +1180,20 @@ mod tests {
             })
             .await
             .expect("hub mock exchange timed out");
-        assert!(req_res.contains("GET "), "unexpected hub req: {req_res}");
-        let err = search_res.unwrap_err().to_string();
         assert!(
-            err.to_ascii_lowercase().contains("json")
-                || err.to_ascii_lowercase().contains("parse")
-                || err.to_ascii_lowercase().contains("decode"),
-            "unexpected hub parse error: {err}"
+            req_res.starts_with("POST /skills/search "),
+            "unexpected hub req: {req_res}"
+        );
+        assert!(
+            req_res.contains("\"query\":\"test\""),
+            "missing query payload in hub req: {req_res}"
+        );
+        assert!(
+            matches!(
+                &search_res,
+                Err(SkillError::HubError(msg)) if msg.starts_with("Failed to parse search response:")
+            ),
+            "unexpected hub parse error: {search_res:?}"
         );
     }
 }

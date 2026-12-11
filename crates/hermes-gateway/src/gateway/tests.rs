@@ -1343,19 +1343,21 @@ async fn gateway_reaction_errors_finalize_noop_warning_dedup_and_non_system_comp
         is_dm: true,
     };
     assert!(gw.route_message(&incoming).await.is_ok());
-    let recorded_reactions = reactions.lock().unwrap();
-    assert!(
-        recorded_reactions
-            .iter()
-            .any(|r| r.starts_with("add:fail-reactions:1710000000.123:")),
-        "{recorded_reactions:?}"
-    );
-    assert!(
-        recorded_reactions
-            .iter()
-            .any(|r| r.starts_with("remove:fail-reactions:1710000000.123:")),
-        "{recorded_reactions:?}"
-    );
+    {
+        let recorded_reactions = reactions.lock().unwrap();
+        assert!(
+            recorded_reactions
+                .iter()
+                .any(|r| r.starts_with("add:fail-reactions:1710000000.123:")),
+            "{recorded_reactions:?}"
+        );
+        assert!(
+            recorded_reactions
+                .iter()
+                .any(|r| r.starts_with("remove:fail-reactions:1710000000.123:")),
+            "{recorded_reactions:?}"
+        );
+    }
     assert_eq!(
         sent.lock().unwrap().as_slice(),
         &[("fail-reactions".to_string(), "done".to_string())]

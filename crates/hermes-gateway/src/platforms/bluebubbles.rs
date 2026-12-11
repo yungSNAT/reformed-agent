@@ -495,11 +495,18 @@ mod tests {
         let proxy_task = tokio::spawn(async move {
             use tokio::io::{AsyncReadExt, AsyncWriteExt};
             let (mut sock, _) = proxy_listener.accept().await.unwrap();
-            let mut buf = [0u8; 1024];
-            let n = sock.read(&mut buf).await.unwrap();
+            let mut req_buf = Vec::new();
+            let mut chunk = [0u8; 1024];
+            while !req_buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = sock.read(&mut chunk).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                req_buf.extend_from_slice(&chunk[..n]);
+            }
             let raw = "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: 4\r\nConnection: close\r\n\r\nJPEG";
             let _ = sock.write_all(raw.as_bytes()).await;
-            String::from_utf8_lossy(&buf[..n]).into_owned()
+            String::from_utf8_lossy(&req_buf).into_owned()
         });
         let mut proxied = BlueBubblesAdapter::new(BlueBubblesConfig {
             server_url: "http://127.0.0.1:1".into(),
@@ -521,13 +528,15 @@ mod tests {
         .await
         .expect("proxy exchange timed out");
         assert!(
-            req_res.contains("photo.jpg"),
+            req_res.starts_with("GET http://93.184.216.34/photo.jpg "),
             "unexpected proxy req: {req_res}"
         );
-        let err = send_res.unwrap_err().to_string();
         assert!(
-            err.contains("127.0.0.1:1") || err.contains("BlueBubbles") || err.contains("send"),
-            "unexpected downstream error: {err}"
+            matches!(
+                &send_res,
+                Err(GatewayError::SendFailed(msg)) if msg.starts_with("BlueBubbles send failed:")
+            ),
+            "unexpected downstream error: {send_res:?}"
         );
     }
 }
