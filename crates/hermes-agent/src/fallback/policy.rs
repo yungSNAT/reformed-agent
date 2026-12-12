@@ -163,6 +163,12 @@ impl FallbackCandidate {
     pub fn dedup_key(&self) -> (String, String) {
         model_dedup_key(&self.provider, &self.model)
     }
+
+    /// Explicitly provider-qualified model specification (`<provider>:<model>`).
+    #[must_use]
+    pub fn qualified_spec(&self) -> String {
+        format!("{}:{}", self.provider, self.model)
+    }
 }
 
 /// Why a fallback candidate was excluded by [`FallbackPolicy`].

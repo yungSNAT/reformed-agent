@@ -219,6 +219,51 @@ impl AgentLoop {
         }
     }
 
+    fn turn_route_guard_candidate(
+        &self,
+        cand: &crate::fallback::FallbackCandidate,
+        reason: &str,
+    ) -> TurnRuntimeRoute {
+        let pri = self.primary_runtime_snapshot();
+        let mut sig = pri.to_signature();
+        sig.provider = Some(cand.provider.clone());
+        sig.model = cand.model.clone();
+        let pri_provider = pri.provider.as_deref().unwrap_or("openai");
+        let same_primary = crate::fallback::runtime_provider_identity(&cand.provider)
+            == crate::fallback::runtime_provider_identity(pri_provider);
+        TurnRuntimeRoute {
+            model: cand.model.clone(),
+            provider: Some(cand.provider.clone()),
+            base_url: None,
+            api_key_env: None,
+            api_mode: None,
+            command: None,
+            args: Vec::new(),
+            credential_pool: same_primary
+                .then(|| self.primary_credential_pool.clone())
+                .flatten(),
+            credential_pool_fallback: same_primary,
+            route_label: None,
+            routing_reason: Some(reason.to_string()),
+            signature: sig,
+        }
+    }
+
+    fn turn_route_cost_guard_candidate(
+        &self,
+        cand: &crate::fallback::FallbackCandidate,
+    ) -> TurnRuntimeRoute {
+        self.turn_route_guard_candidate(cand, "cost_guard")
+    }
+
+    fn turn_route_reliability_guard_candidate(
+        &self,
+        cand: &crate::fallback::FallbackCandidate,
+    ) -> TurnRuntimeRoute {
+        self.turn_route_guard_candidate(cand, "reliability_guard")
+    }
+
+    #[cfg(test)]
     fn turn_route_cost_guard(&self, model: String) -> TurnRuntimeRoute {
         let pri = self.primary_runtime_snapshot();
         let mut sig = pri.to_signature();
@@ -239,6 +284,7 @@ impl AgentLoop {
         }
     }
 
+    #[cfg(test)]
     fn turn_route_reliability_guard(&self, model: String) -> TurnRuntimeRoute {
         let pri = self.primary_runtime_snapshot();
         let mut sig = pri.to_signature();
@@ -540,7 +586,7 @@ impl AgentLoop {
         active_model: &str,
         route: Option<&TurnRuntimeRoute>,
         reqs: &crate::fallback::FallbackRequestRequirements,
-    ) -> Option<String> {
+    ) -> Option<crate::fallback::FallbackCandidate> {
         let default_provider = self.config.provider.as_deref().unwrap_or("openai");
         let active_spec = self.parse_model_spec_for_loop(default_provider, active_model);
         let active_provider = route
@@ -548,9 +594,11 @@ impl AgentLoop {
             .map(str::trim)
             .filter(|p| !p.is_empty())
             .map(str::to_string)
-            .unwrap_or(active_spec.provider);
+            .unwrap_or_else(|| active_spec.provider.clone());
         let active_key =
             crate::fallback::model_dedup_key(active_provider.as_str(), &active_spec.model);
+        let active_spec_key =
+            crate::fallback::model_dedup_key(&active_spec.provider, &active_spec.model);
         let known = self.known_runtime_provider_names();
         let mut raw = Vec::new();
         if let Some(ref degrade) = self.config.cost_guard_degrade_model {
@@ -574,6 +622,7 @@ impl AgentLoop {
                 raw.push(cand);
             }
         }
+        raw.retain(|cand| cand.dedup_key() != active_spec_key);
         let (accepted, _) = crate::fallback::filter_fallback_candidates(
             raw,
             &active_key,
@@ -581,7 +630,7 @@ impl AgentLoop {
             &self.fallback_policy,
             self.fallback_lookup(),
         );
-        accepted.into_iter().next().map(|cand| cand.raw)
+        accepted.into_iter().next()
     }
 
     #[cfg(test)]
@@ -591,6 +640,7 @@ impl AgentLoop {
             requires_vision: false,
         };
         self.resolve_cost_degrade_model_for(self.config.model.as_str(), None, &plain)
+            .map(|cand| cand.qualified_spec())
     }
 
     const BUILTIN_DEGRADE_MODEL: &'static str = "openai:gpt-4o-mini";
@@ -622,7 +672,7 @@ impl AgentLoop {
         active_model: &str,
         route: Option<&TurnRuntimeRoute>,
         reqs: &crate::fallback::FallbackRequestRequirements,
-    ) -> Option<String> {
+    ) -> Option<crate::fallback::FallbackCandidate> {
         let default_provider = self.config.provider.as_deref().unwrap_or("openai");
         let active_spec = self.parse_model_spec_for_loop(default_provider, active_model);
         let active_provider = route
@@ -634,7 +684,6 @@ impl AgentLoop {
         self.resolve_policy_failover_candidates(active_model, active_provider.as_str(), reqs)
             .into_iter()
             .next()
-            .map(|cand| cand.raw)
     }
 
     #[cfg(test)]
@@ -648,6 +697,7 @@ impl AgentLoop {
             requires_vision: false,
         };
         self.resolve_reliability_degrade_model_for(active_model, route, &plain)
+            .map(|cand| cand.qualified_spec())
     }
 
     #[cfg(test)]

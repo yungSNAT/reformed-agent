@@ -161,12 +161,15 @@ impl AgentLoop {
         let active_spec = self.parse_model_spec_for_loop(active_provider, active_model);
         let active_key =
             crate::fallback::model_dedup_key(active_provider, &active_spec.model);
+        let active_spec_key =
+            crate::fallback::model_dedup_key(&active_spec.provider, &active_spec.model);
         let mut raw = self.collect_configured_fallback_candidates(active_provider);
         if let Some(dynamic) =
             self.resolve_dynamic_failover_candidate(active_model, active_provider)
         {
             raw.push(dynamic);
         }
+        raw.retain(|cand| cand.dedup_key() != active_spec_key);
         let (accepted, rejected) = crate::fallback::filter_fallback_candidates(
             raw,
             &active_key,

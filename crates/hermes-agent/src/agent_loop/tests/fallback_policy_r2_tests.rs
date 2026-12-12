@@ -150,19 +150,64 @@ fn degrade_resolvers_apply_ordered_list_requirements_and_skip_active() {
     assert_eq!(
         agent
             .resolve_cost_degrade_model_for("openai:gpt-5.4", None, &vision_reqs)
+            .map(|c| c.qualified_spec())
             .as_deref(),
         Some("openai:gpt-5.4-mini")
     );
     assert_eq!(
         agent
             .resolve_reliability_degrade_model_for("openai:gpt-5.4", None, &vision_reqs)
+            .map(|c| c.qualified_spec())
             .as_deref(),
         Some("openai:gpt-5.4-mini")
     );
 }
 
 #[test]
+fn degrade_resolvers_preserve_routed_provider_identity_for_unqualified_fallback() {
+    let _lock = super::tests::env_test_lock();
+    let _no_tp = super::tests::EnvVarGuard::remove("HERMES_TOOL_PAYLOAD_FALLBACK_MODEL");
+    let mut cfg = AgentConfig {
+        model: "openai:gpt-5.4".into(),
+        provider: Some("openai".into()),
+        cost_guard_degrade_model: Some("claude-3-5-haiku".into()),
+        ..AgentConfig::default()
+    };
+    cfg.retry.fallback_models = vec!["claude-3-5-haiku".into()];
+    let agent = AgentLoop::new(
+        cfg,
+        Arc::new(ToolRegistry::new()),
+        Arc::new(ScriptedProvider::new(Vec::new())),
+    )
+    .with_primary_credential_pool(Arc::new(CredentialPool::single("openai-primary-key")));
+    let mut active_route = agent.turn_route_reliability_guard("claude-sonnet-4-6".into());
+    active_route.provider = Some("anthropic".into());
+    let plain = FallbackRequestRequirements {
+        requires_tools: false,
+        requires_vision: false,
+    };
+    let cost_c = agent
+        .resolve_cost_degrade_model_for("claude-sonnet-4-6", Some(&active_route), &plain)
+        .expect("cost degrade candidate");
+    let rel_c = agent
+        .resolve_reliability_degrade_model_for("claude-sonnet-4-6", Some(&active_route), &plain)
+        .expect("reliability degrade candidate");
+    let cost_r = agent.turn_route_cost_guard_candidate(&cost_c);
+    let rel_r = agent.turn_route_reliability_guard_candidate(&rel_c);
+    for (cand, route) in [(&cost_c, &cost_r), (&rel_c, &rel_r)] {
+        assert_eq!(cand.qualified_spec(), "anthropic:claude-3-5-haiku");
+        assert_eq!(route.provider.as_deref(), Some("anthropic"));
+        assert_eq!(route.model, "claude-3-5-haiku");
+        assert_eq!(route.signature.provider.as_deref(), Some("anthropic"));
+        assert_eq!(route.signature.model, "claude-3-5-haiku");
+        assert!(route.credential_pool.is_none());
+    }
+}
+
+#[test]
 fn degrade_resolvers_reject_unknown_singleton_under_always_reject() {
+    let _lock = super::tests::env_test_lock();
+    let _no_tp = super::tests::EnvVarGuard::remove("HERMES_TOOL_PAYLOAD_FALLBACK_MODEL");
     let mut cfg = AgentConfig {
         model: "nous:primary-model".into(),
         provider: Some("nous".into()),
@@ -194,18 +239,21 @@ fn degrade_resolvers_reject_unknown_singleton_under_always_reject() {
 #[test]
 fn eager_failover_resumes_primary_retries_when_no_fallback_candidate_builds() {
     let _lock = super::tests::env_test_lock();
-    let _no_ds_key = super::tests::EnvVarGuard::remove("DEEPSEEK_API_KEY");
-    let _no_ds_url = super::tests::EnvVarGuard::remove("DEEPSEEK_BASE_URL");
+    let _no_tp = super::tests::EnvVarGuard::remove("HERMES_TOOL_PAYLOAD_FALLBACK_MODEL");
     run_async(async {
+        let home = tempfile::tempdir().unwrap();
         let mut cfg = AgentConfig {
             model: "nous:primary-model".into(),
             provider: Some("nous".into()),
+            hermes_home: Some(home.path().to_string_lossy().into_owned()),
+            isolated: true,
+            code_index_enabled: false,
             ..AgentConfig::default()
         };
         cfg.retry.max_retries = 1;
         cfg.retry.base_delay_ms = 1;
         cfg.retry.max_delay_ms = 5;
-        cfg.retry.fallback_models = vec!["deepseek:deepseek-chat".into()];
+        cfg.retry.fallback_models = vec!["unbuildable-test-provider:model".into()];
         let primary = Arc::new(ScriptedProvider::new(vec![
             Err(AgentError::LlmApi("429 rate limit".into())),
             ok_reply("primary-recovered-on-retry", "primary-model"),
@@ -255,6 +303,7 @@ fn anthropic_oauth_test_config(
 #[test]
 fn shared_oauth_replay_tracker_limits_refreshes_per_credential_identity() {
     let _lock = super::tests::env_test_lock();
+    let _no_tp = super::tests::EnvVarGuard::remove("HERMES_TOOL_PAYLOAD_FALLBACK_MODEL");
     let _anth_env = clear_anthropic_env();
     run_async(async {
         let home = seed_anthropic_oauth_home();

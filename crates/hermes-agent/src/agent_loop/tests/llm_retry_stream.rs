@@ -2464,10 +2464,14 @@
             });
             let mut cfg = AgentConfig {
                 model: "primary-model".to_string(),
+                provider: Some("custom".to_string()),
                 ..AgentConfig::default()
             };
             let _home = isolate_route_learning_home(&mut cfg);
-            let agent = AgentLoop::new(cfg, Arc::new(ToolRegistry::new()), provider.clone());
+            let agent = AgentLoop::new(cfg, Arc::new(ToolRegistry::new()), provider.clone())
+                .with_fallback_policy(
+                    crate::fallback::FallbackPolicy::default().with_allow_tool_stripping(true),
+                );
             let route = routed.then(|| {
                 let mut route = agent.turn_route_cost_guard("routed-model".to_string());
                 route.provider = Some("no-such-provider-for-this-test".to_string());
