@@ -103,6 +103,23 @@ release with the new names it is `reformed-agent-linux-x86_64.tar.gz`:
 gh attestation verify hermes-linux-x86_64.tar.gz --repo yungSNAT/reformed-agent
 ```
 
+### Desktop app
+
+From v0.23.0, download the desktop installer for your platform from
+[Releases](https://github.com/yungSNAT/reformed-agent/releases) and check it
+against `SHA256SUMS`. Use the MSI on Windows x86_64, the DMG on Apple silicon
+or the AppImage on Linux x86_64.
+
+On Linux, the AppImage needs `libxkbcommon-x11` to open a window under X11.
+If it reports a missing `libxkbcommon-x11.so` on Debian or Ubuntu, run
+`sudo apt install libxkbcommon-x11-0`. Then launch the app from the download
+directory.
+
+```bash
+chmod +x reformed-desktop-linux-x86_64.AppImage
+./reformed-desktop-linux-x86_64.AppImage
+```
+
 ### Upgrading an existing install
 
 Before installing the renamed distribution, stop any running gateway with your
