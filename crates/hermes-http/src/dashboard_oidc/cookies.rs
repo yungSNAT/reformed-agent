@@ -89,17 +89,20 @@ pub(super) fn cookie_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a
 
 pub(super) fn clear_cookie(response: &mut Response, name: &str) {
     let cookie = format!("{name}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax");
-    if let Ok(value) = HeaderValue::from_str(&cookie) {
+    if let Ok(mut value) = HeaderValue::from_str(&cookie) {
+        value.set_sensitive(true);
         response.headers_mut().append(SET_COOKIE, value);
     }
 }
 
 pub(super) fn redirect_with_cookie(location: &str, cookie: &str) -> Response {
     let mut response = (StatusCode::FOUND, "").into_response();
-    if let Ok(value) = HeaderValue::from_str(location) {
+    if let Ok(mut value) = HeaderValue::from_str(location) {
+        value.set_sensitive(true);
         response.headers_mut().insert(LOCATION, value);
     }
-    if let Ok(value) = HeaderValue::from_str(cookie) {
+    if let Ok(mut value) = HeaderValue::from_str(cookie) {
+        value.set_sensitive(true);
         response.headers_mut().append(SET_COOKIE, value);
     }
     response

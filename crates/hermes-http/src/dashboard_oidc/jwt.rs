@@ -46,7 +46,7 @@ fn validate_jwk_for_algorithm(
         }
     }
     if let Some(ops) = jwk.common.key_operations.as_ref() {
-        if !ops.contains(&KeyOperations::Verify) {
+        if ops.as_slice() != [KeyOperations::Verify] {
             return Err("OIDC signing key does not permit verification".to_string());
         }
     }
@@ -94,10 +94,10 @@ pub(super) fn select_jwk<'a>(
     Ok(jwk)
 }
 
-fn has_additional_audience(aud: &Audience, client_id: &str) -> bool {
+fn audience_matches_client(aud: &Audience, client_id: &str) -> bool {
     match aud {
-        Audience::One(_) => false,
-        Audience::Many(auds) => auds.len() > 1 || auds.iter().any(|entry| entry != client_id),
+        Audience::One(entry) => entry == client_id,
+        Audience::Many(auds) => !auds.is_empty() && auds.iter().all(|entry| entry == client_id),
     }
 }
 
@@ -110,19 +110,23 @@ fn validate_claims(
     if claims.sub.trim().is_empty() {
         return Err("OIDC token subject is empty".to_string());
     }
+    if !audience_matches_client(&claims.aud, &config.client_id) {
+        return Err("OIDC token contains untrusted audience".to_string());
+    }
     match claims.azp.as_deref() {
         Some(azp) if azp != config.client_id => {
             return Err("OIDC token authorized party mismatch".to_string());
         }
-        None if has_additional_audience(&claims.aud, &config.client_id) => {
+        None if matches!(&claims.aud, Audience::Many(auds) if auds.len() > 1) => {
             return Err("OIDC token authorized party required".to_string());
         }
         _ => {}
     }
-    if let Some(iat) = claims.iat {
-        if iat > now_secs.saturating_add(CLOCK_SKEW_LEEWAY_SECONDS) {
-            return Err("OIDC token issued in the future".to_string());
-        }
+    let Some(iat) = claims.iat else {
+        return Err("OIDC token is missing issued-at claim".to_string());
+    };
+    if iat > now_secs.saturating_add(CLOCK_SKEW_LEEWAY_SECONDS) {
+        return Err("OIDC token issued in the future".to_string());
     }
     if let Some(expected) = expected_nonce {
         if claims.nonce.as_deref() != Some(expected) {

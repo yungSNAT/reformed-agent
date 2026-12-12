@@ -1,14 +1,15 @@
 use std::collections::HashSet;
+use std::ffi::OsString;
 
-use axum::http::header::COOKIE;
-use axum::http::{HeaderMap, HeaderValue};
+use axum::http::header::{COOKIE, LOCATION, SET_COOKIE};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use hmac::Mac;
 use serde_json::{json, Value};
 
-use super::config::parse_bool_flag;
-use super::cookies::{sign_json, verify_signed_json};
+use super::config::{oidc_public_status, parse_allowlist_os, parse_bool_flag};
+use super::cookies::{clear_cookie, redirect_with_cookie, sign_json, verify_signed_json};
 use super::validate::{
     discovery_url_for_issuer, parse_allowed_origin, sanitize_return_to, validate_endpoint_url,
     validate_issuer_url, validate_override_triple, validate_provider_metadata,
@@ -54,7 +55,6 @@ fn signed_session_cookie_round_trips_and_checks_issuer() {
         verify_session_from_headers(&headers, &cfg).unwrap().sub,
         "user-1"
     );
-
     cfg.issuer = "https://other-issuer.example".to_string();
     assert_eq!(
         verify_session_from_headers(&headers, &cfg).unwrap_err(),
@@ -92,13 +92,17 @@ fn signed_cookie_rejects_malformed_signature_body_and_payload() {
 }
 
 #[test]
-fn authorization_url_and_return_to_enforce_pkce_and_reject_injections() {
+fn authorization_url_enforces_pkce_and_rejects_param_collisions() {
     let cfg = sample_config();
-    let ep = validate_endpoint_url("https://issuer.example/authorize", "authorization_endpoint")
-        .unwrap();
+    let ep = validate_endpoint_url(
+        "https://issuer.example/authorize?prompt=login",
+        "authorization_endpoint",
+    )
+    .unwrap();
     let nonce = Uuid::new_v4().simple().to_string();
-    let url = build_authorization_url(&cfg, &ep, "state-1", &nonce, "challenge-1");
+    let url = build_authorization_url(&cfg, &ep, "state-1", &nonce, "challenge-1").unwrap();
     for needle in [
+        "prompt=login",
         "response_type=code",
         "client_id=hermes-dashboard",
         "code_challenge=challenge-1",
@@ -107,6 +111,21 @@ fn authorization_url_and_return_to_enforce_pkce_and_reject_injections() {
     ] {
         assert!(url.contains(needle));
     }
+    for colliding in [
+        "https://issuer.example/authorize?state=evil",
+        "https://issuer.example/authorize?%73tate=evil",
+        "https://issuer.example/authorize?code_challenge=evil",
+    ] {
+        let bad_ep = validate_endpoint_url(colliding, "authorization_endpoint").unwrap();
+        assert_eq!(
+            build_authorization_url(&cfg, &bad_ep, "s", &nonce, "c").unwrap_err(),
+            "OIDC authorization_endpoint URL contains a reserved query parameter"
+        );
+    }
+}
+
+#[test]
+fn return_to_and_session_ttl_overflow_fail_closed() {
     assert_eq!(sanitize_return_to(Some("/dashboard")), "/dashboard");
     assert_eq!(
         sanitize_return_to(Some("/dashboard?tab=chat")),
@@ -127,12 +146,29 @@ fn authorization_url_and_return_to_enforce_pkce_and_reject_injections() {
     ] {
         assert_eq!(sanitize_return_to(rejected), "/");
     }
+
+    let mut cfg = sample_config();
+    cfg.session_ttl_seconds = i64::MAX;
+    let claims = DashboardIdTokenClaims {
+        iss: cfg.issuer.clone(),
+        sub: "u1".into(),
+        aud: Audience::One(cfg.client_id.clone()),
+        exp: 4_102_444_800,
+        iat: Some(1_700_000_000),
+        nbf: None,
+        azp: None,
+        nonce: None,
+        email: None,
+        email_verified: None,
+        name: None,
+    };
+    let resp = build_session_redirect(&cfg, claims, "/");
+    assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
 }
 
 #[test]
 fn raw_url_validation_rejects_credentials_and_malformed_authority() {
-    let mut with_creds = String::from("https://");
-    with_creds.push_str("alice:secret");
+    let mut with_creds = String::from("https://alice:secret");
     with_creds.push('@');
     with_creds.push_str("issuer.example");
     let mut empty_userinfo = String::from("http://");
@@ -144,6 +180,9 @@ fn raw_url_validation_rejects_credentials_and_malformed_authority() {
             "OIDC issuer URL must not contain credentials"
         );
     }
+    let mut triple_slash_at = String::from("https:///");
+    triple_slash_at.push('@');
+    triple_slash_at.push_str("issuer.example:0443/a");
     for invalid in [
         "",
         " https://issuer.example",
@@ -151,6 +190,9 @@ fn raw_url_validation_rejects_credentials_and_malformed_authority() {
         "https://issuer.example\r\n",
         "https://issuer.example\\path",
         "http:/localhost:8080",
+        "https://",
+        &triple_slash_at,
+        "https://%6cocalhost",
         "https://[::1",
         "http://[::1]extra",
         "http://[::1]:0",
@@ -163,6 +205,25 @@ fn raw_url_validation_rejects_credentials_and_malformed_authority() {
     ] {
         assert_eq!(
             validate_issuer_url(invalid).unwrap_err(),
+            "OIDC issuer URL is invalid"
+        );
+    }
+}
+
+#[test]
+fn raw_url_validation_rejects_non_canonical_loopback_aliases() {
+    for alias in [
+        "https://127.1",
+        "https://127.0.0.2",
+        "https://[::0:1]",
+        "https://[::ffff:127.0.0.1]",
+        "https://localhost.",
+        "http://127.1:8080",
+        "http://[::ffff:127.0.0.1]:8080",
+        "http://localhost.:8080",
+    ] {
+        assert_eq!(
+            validate_issuer_url(alias).unwrap_err(),
             "OIDC issuer URL is invalid"
         );
     }
@@ -190,13 +251,7 @@ fn raw_url_validation_rejects_disallowed_components_and_schemes() {
 
 #[test]
 fn loopback_and_discovery_path_and_allowed_origin_rules_hold() {
-    for non_loopback_http in [
-        "http://issuer.example",
-        "http://127.1:8080",
-        "http://[::ffff:127.0.0.1]:8080",
-        "http://localhost.:8080",
-        "http://0.0.0.0:8080",
-    ] {
+    for non_loopback_http in ["http://issuer.example", "http://0.0.0.0:8080"] {
         assert_eq!(
             validate_issuer_url(non_loopback_http).unwrap_err(),
             "OIDC issuer URL must use HTTPS outside loopback"
@@ -227,7 +282,7 @@ fn loopback_and_discovery_path_and_allowed_origin_rules_hold() {
 }
 
 #[test]
-fn override_triple_rejects_partial_and_https_to_http_downgrade() {
+fn override_triple_enforces_completeness_https_and_query_rules() {
     let issuer = validate_issuer_url("https://issuer.example").unwrap();
     let empty = HashSet::new();
     assert!(validate_override_triple(&issuer, &empty, None, None, None)
@@ -246,35 +301,45 @@ fn override_triple_rejects_partial_and_https_to_http_downgrade() {
         "https://auth.partner.example".to_string(),
         "http://127.0.0.1:9000".to_string(),
     ]);
-    let downgrade = validate_override_triple(
-        &issuer,
-        &allowed,
-        Some("https://auth.partner.example/a"),
-        Some("http://127.0.0.1:9000/t"),
-        Some("https://issuer.example/j"),
+    assert_eq!(
+        validate_override_triple(
+            &issuer,
+            &allowed,
+            Some("https://auth.partner.example/a"),
+            Some("http://127.0.0.1:9000/t"),
+            Some("https://issuer.example/j"),
+        )
+        .unwrap_err(),
+        "OIDC token_endpoint URL must use HTTPS"
     );
     assert_eq!(
-        downgrade.unwrap_err(),
-        "OIDC token_endpoint URL must use HTTPS"
+        validate_override_triple(
+            &issuer,
+            &empty,
+            Some("https://issuer.example/a?redirect_uri=https://evil.example"),
+            Some("https://issuer.example/t"),
+            Some("https://issuer.example/j"),
+        )
+        .unwrap_err(),
+        "OIDC authorization_endpoint URL contains a reserved query parameter"
     );
 }
 
 #[test]
-fn cross_origin_allowlist_and_exact_metadata_issuer_rules_hold() {
+fn override_triple_enforces_cross_origin_allowlist() {
     let issuer = validate_issuer_url("https://issuer.example").unwrap();
     let empty = HashSet::new();
-    let unapproved = validate_override_triple(
-        &issuer,
-        &empty,
-        Some("https://auth.partner.example/a"),
-        Some("https://issuer.example/t"),
-        Some("https://issuer.example/j"),
-    );
     assert_eq!(
-        unapproved.unwrap_err(),
+        validate_override_triple(
+            &issuer,
+            &empty,
+            Some("https://auth.partner.example/a"),
+            Some("https://issuer.example/t"),
+            Some("https://issuer.example/j"),
+        )
+        .unwrap_err(),
         "OIDC authorization_endpoint origin is not allowed"
     );
-
     let allowed = HashSet::from(["https://auth.partner.example".to_string()]);
     let ok = validate_override_triple(
         &issuer,
@@ -287,7 +352,11 @@ fn cross_origin_allowlist_and_exact_metadata_issuer_rules_hold() {
     .unwrap();
     assert_eq!(ok.token.url.as_str(), "https://auth.partner.example/t");
     assert!(format!("{ok:?}").contains("ValidatedMetadata"));
+}
 
+#[test]
+fn metadata_issuer_and_auth_query_validation_fail_closed() {
+    let empty = HashSet::new();
     let meta = OidcProviderMetadata {
         issuer: "https://issuer.example".to_string(),
         authorization_endpoint: "https://issuer.example/a".to_string(),
@@ -298,18 +367,90 @@ fn cross_origin_allowlist_and_exact_metadata_issuer_rules_hold() {
         validate_provider_metadata(&meta, "https://issuer.example/", &empty).unwrap_err(),
         "OIDC discovery issuer mismatch"
     );
+    let bad_auth_meta = OidcProviderMetadata {
+        authorization_endpoint: "https://issuer.example/a?state=evil".to_string(),
+        ..meta
+    };
+    assert_eq!(
+        validate_provider_metadata(&bad_auth_meta, "https://issuer.example", &empty).unwrap_err(),
+        "OIDC authorization_endpoint URL contains a reserved query parameter"
+    );
 }
 
 #[test]
-fn debug_formatting_redacts_secrets_and_bool_parser_works() {
+fn allowlist_env_parser_fails_closed() {
+    assert!(parse_allowlist_os("K", None).unwrap().is_empty());
+    assert!(
+        parse_allowlist_os("K", Some(OsString::from("A@EX.COM, b@ex.com")))
+            .unwrap()
+            .contains("a@ex.com")
+    );
+    for bad in ["", "   ", " , , "] {
+        assert_eq!(
+            parse_allowlist_os("K", Some(OsString::from(bad))).unwrap_err(),
+            "K must contain at least one entry when set"
+        );
+    }
+    #[cfg(windows)]
+    let bad_utf8 = {
+        use std::os::windows::ffi::OsStringExt;
+        OsString::from_wide(&[0xD800])
+    };
+    #[cfg(unix)]
+    let bad_utf8 = {
+        use std::os::unix::ffi::OsStringExt;
+        OsString::from_vec(vec![0xff])
+    };
+    assert_eq!(
+        parse_allowlist_os("K", Some(bad_utf8)).unwrap_err(),
+        "K must be valid UTF-8"
+    );
+}
+
+#[test]
+fn debug_status_and_sensitive_headers_redact_secrets_and_queries() {
     assert_eq!(parse_bool_flag("yes"), Some(true));
     assert_eq!(parse_bool_flag("off"), Some(false));
     assert_eq!(parse_bool_flag("maybe"), None);
 
-    let cfg_dbg = format!("{:?}", sample_config());
-    assert!(!cfg_dbg.contains("super-secret-client-canary"));
-    assert!(!cfg_dbg.contains("session-canary"));
+    let mut cfg = sample_config();
+    cfg.redirect_uri = "https://app.example/cb?tok=redirect-query-canary".into();
+    let cfg_dbg = format!("{cfg:?}");
+    let status = oidc_public_status(&cfg).to_string();
+    for secret in [
+        "super-secret-client-canary",
+        "session-canary",
+        "redirect-query-canary",
+    ] {
+        assert!(!cfg_dbg.contains(secret));
+        assert!(!status.contains(secret));
+    }
 
+    let meta = OidcProviderMetadata {
+        issuer: "https://issuer.example".into(),
+        authorization_endpoint: "https://issuer.example/a?k=auth-q-canary".into(),
+        token_endpoint: "https://issuer.example/t?k=tok-q-canary".into(),
+        jwks_uri: "https://issuer.example/j?k=jwks-q-canary".into(),
+    };
+    let meta_dbg = format!("{meta:?}");
+    for q in ["auth-q-canary", "tok-q-canary", "jwks-q-canary"] {
+        assert!(!meta_dbg.contains(q));
+    }
+
+    let mut resp = redirect_with_cookie(
+        "https://issuer.example/a?state=loc-state-canary",
+        "hermes_dashboard_session=cookie-secret-canary; HttpOnly",
+    );
+    clear_cookie(&mut resp, LOGIN_COOKIE);
+    assert!(resp.headers()[LOCATION].is_sensitive());
+    assert!(resp.headers()[SET_COOKIE].is_sensitive());
+    let resp_dbg = format!("{resp:?}");
+    assert!(!resp_dbg.contains("loc-state-canary"));
+    assert!(!resp_dbg.contains("cookie-secret-canary"));
+}
+
+#[test]
+fn token_callback_and_endpoint_debug_redact_fields() {
     let tok_resp = OidcTokenResponse {
         id_token: "id-token-canary".into(),
         access_token: Some("access-token-canary".into()),
@@ -325,7 +466,6 @@ fn debug_formatting_redacts_secrets_and_bool_parser_works() {
     ] {
         assert!(!tok_dbg.contains(needle));
     }
-
     let cb = OidcCallbackParams {
         code: Some("code-canary".into()),
         state: Some("state-canary".into()),
@@ -336,7 +476,6 @@ fn debug_formatting_redacts_secrets_and_bool_parser_works() {
     for needle in ["code-canary", "state-canary", "err-canary", "desc-canary"] {
         assert!(!cb_dbg.contains(needle));
     }
-
     let ep = validate_endpoint_url(
         "https://issuer.example/authorize?secret=ep-query-canary",
         "authorization_endpoint",

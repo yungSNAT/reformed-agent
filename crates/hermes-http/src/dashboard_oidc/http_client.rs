@@ -36,6 +36,8 @@ pub(super) struct OidcHttpPolicy {
     pub(super) force_no_proxy: bool,
     #[cfg(test)]
     pub(super) post_eof_pause: Option<Duration>,
+    #[cfg(test)]
+    pub(super) first_chunk_seen: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl Default for OidcHttpPolicy {
@@ -52,6 +54,8 @@ impl Default for OidcHttpPolicy {
             force_no_proxy: false,
             #[cfg(test)]
             post_eof_pause: None,
+            #[cfg(test)]
+            first_chunk_seen: None,
         }
     }
 }
@@ -160,11 +164,11 @@ async fn execute_bounded_json<T: DeserializeOwned>(
     #[allow(unused_variables)] policy: &OidcHttpPolicy,
     deadline: Instant,
 ) -> Result<T, String> {
-    let mut response = tokio::time::timeout_at(deadline, request.send())
+    let result = tokio::time::timeout_at(deadline, request.send())
         .await
-        .map_err(|_| format!("OIDC {op} timed out"))?
-        .map_err(|err| classify_transport_error(op, &err))?;
+        .map_err(|_| format!("OIDC {op} timed out"))?;
     remaining_budget(deadline, op)?;
+    let mut response = result.map_err(|err| classify_transport_error(op, &err))?;
     let status = response.status();
     if status.is_redirection() {
         return Err(format!(
@@ -195,20 +199,23 @@ async fn read_bounded_body(
     let mut body = Vec::new();
     let mut total: usize = 0;
     loop {
-        let maybe_chunk = tokio::time::timeout_at(deadline, response.chunk())
+        let result = tokio::time::timeout_at(deadline, response.chunk())
             .await
-            .map_err(|_| format!("OIDC {op} timed out"))?
-            .map_err(|err| classify_transport_error(op, &err))?;
+            .map_err(|_| format!("OIDC {op} timed out"))?;
         #[cfg(test)]
-        if maybe_chunk.is_none() {
+        if matches!(&result, Ok(None)) {
             if let Some(pause) = policy.post_eof_pause {
                 tokio::time::sleep(pause).await;
             }
         }
         remaining_budget(deadline, op)?;
-        let Some(chunk) = maybe_chunk else {
+        let Some(chunk) = result.map_err(|err| classify_transport_error(op, &err))? else {
             return Ok(body);
         };
+        #[cfg(test)]
+        if let Some(seen) = policy.first_chunk_seen.as_ref() {
+            seen.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
         let next = total
             .checked_add(chunk.len())
             .filter(|&len| len <= max_bytes)

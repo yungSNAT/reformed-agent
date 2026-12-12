@@ -88,6 +88,7 @@ async fn loopback_exchange(
             "iss": provider.issuer, "sub": "fixture-user", "aud": LOOPBACK_CLIENT,
             "email": "reader@example.test", "email_verified": true,
             "name": "Fixture Reader", "nonce": nonce,
+            "iat": jiff::Timestamp::now().as_second(),
             "exp": jiff::Timestamp::now().as_second() + 300,
         }),
         &provider.signing_key,

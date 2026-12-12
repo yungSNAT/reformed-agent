@@ -2,7 +2,6 @@
 
 use std::collections::HashSet;
 use std::fmt;
-use std::net::{Ipv4Addr, Ipv6Addr};
 
 use url::{Host, Url};
 
@@ -55,12 +54,35 @@ fn validate_raw_port(port_str: &str, label: &str) -> Result<u16, String> {
         .map_err(|_| format!("OIDC {label} URL is invalid"))
 }
 
-fn parse_raw_authority<'a>(raw: &'a str, label: &str) -> Result<(&'a str, Option<u16>), String> {
-    let (_, rest) = raw
+const RESERVED_AUTH_QUERY_PARAMS: [&str; 8] = [
+    "response_type",
+    "client_id",
+    "redirect_uri",
+    "scope",
+    "state",
+    "nonce",
+    "code_challenge",
+    "code_challenge_method",
+];
+
+fn parse_raw_authority<'a>(
+    raw: &'a str,
+    label: &str,
+) -> Result<(&'a str, &'a str, Option<u16>), String> {
+    let (scheme, rest) = raw
         .split_once("://")
         .ok_or_else(|| format!("OIDC {label} URL is invalid"))?;
+    if !matches!(scheme, "http" | "https") {
+        return Err(format!("OIDC {label} URL must use HTTPS or loopback HTTP"));
+    }
+    if rest.starts_with('/') {
+        return Err(format!("OIDC {label} URL is invalid"));
+    }
     let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let authority = &rest[..end];
+    if authority.is_empty() || authority.contains('%') {
+        return Err(format!("OIDC {label} URL is invalid"));
+    }
     if authority.contains('@') {
         return Err(format!("OIDC {label} URL must not contain credentials"));
     }
@@ -71,17 +93,17 @@ fn parse_raw_authority<'a>(raw: &'a str, label: &str) -> Result<(&'a str, Option
         let host = &authority[..=close];
         let tail = &authority[close + 1..];
         if tail.is_empty() {
-            return Ok((host, None));
+            return Ok((scheme, host, None));
         }
         let port_str = tail
             .strip_prefix(':')
             .ok_or_else(|| format!("OIDC {label} URL is invalid"))?;
-        return Ok((host, Some(validate_raw_port(port_str, label)?)));
+        return Ok((scheme, host, Some(validate_raw_port(port_str, label)?)));
     }
     if let Some((host, port_str)) = authority.split_once(':') {
-        return Ok((host, Some(validate_raw_port(port_str, label)?)));
+        return Ok((scheme, host, Some(validate_raw_port(port_str, label)?)));
     }
-    Ok((authority, None))
+    Ok((scheme, authority, None))
 }
 
 fn parse_validated_url(
@@ -90,32 +112,51 @@ fn parse_validated_url(
     allow_query: bool,
 ) -> Result<ValidatedEndpoint, String> {
     reject_raw_url_chars(raw, label)?;
-    let (raw_host, raw_port) = parse_raw_authority(raw, label)?;
+    let (scheme, raw_host, raw_port) = parse_raw_authority(raw, label)?;
     let url = Url::parse(raw).map_err(|_| format!("OIDC {label} URL is invalid"))?;
     if url.fragment().is_some() || (!allow_query && url.query().is_some()) {
         return Err(format!("OIDC {label} URL contains a disallowed component"));
     }
-    let scheme = url.scheme();
-    if scheme != "https" && scheme != "http" {
-        return Err(format!("OIDC {label} URL must use HTTPS or loopback HTTP"));
+    let is_localhost_domain = raw_host.eq_ignore_ascii_case("localhost");
+    let is_canonical_loopback =
+        raw_host == "127.0.0.1" || raw_host == "[::1]" || is_localhost_domain;
+    let parsed_is_loopback = matches!(url.host(), Some(Host::Ipv4(ip)) if ip.is_loopback())
+        || matches!(
+            url.host(),
+            Some(Host::Ipv6(ip))
+                if ip.is_loopback() || ip.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+        )
+        || matches!(
+            url.host(),
+            Some(Host::Domain(domain))
+                if domain.eq_ignore_ascii_case("localhost")
+                    || domain.eq_ignore_ascii_case("localhost.")
+        );
+    if parsed_is_loopback && !is_canonical_loopback {
+        return Err(format!("OIDC {label} URL is invalid"));
     }
-    let is_ipv4_loopback =
-        raw_host == "127.0.0.1" && url.host() == Some(Host::Ipv4(Ipv4Addr::LOCALHOST));
-    let is_ipv6_loopback =
-        raw_host == "[::1]" && url.host() == Some(Host::Ipv6(Ipv6Addr::LOCALHOST));
-    let is_localhost_domain = raw_host.eq_ignore_ascii_case("localhost")
-        && matches!(url.host(), Some(Host::Domain(domain)) if domain.eq_ignore_ascii_case("localhost"));
-    let is_loopback = is_ipv4_loopback || is_ipv6_loopback || is_localhost_domain;
-    if scheme == "http" && !is_loopback {
+    if scheme == "http" && !parsed_is_loopback {
         return Err(format!("OIDC {label} URL must use HTTPS outside loopback"));
     }
     let port = raw_port.unwrap_or(if scheme == "http" { 80 } else { 443 });
     Ok(ValidatedEndpoint {
         url,
-        is_loopback,
+        is_loopback: parsed_is_loopback,
         is_localhost_domain,
         port,
     })
+}
+
+pub(super) fn validate_authorization_query(url: &Url) -> Result<(), String> {
+    if url
+        .query_pairs()
+        .any(|(name, _)| RESERVED_AUTH_QUERY_PARAMS.contains(&name.as_ref()))
+    {
+        return Err(
+            "OIDC authorization_endpoint URL contains a reserved query parameter".to_string(),
+        );
+    }
+    Ok(())
 }
 
 pub(super) fn validate_issuer_url(raw: &str) -> Result<ValidatedEndpoint, String> {
@@ -156,6 +197,9 @@ pub(super) fn validate_endpoint_against_issuer(
     let issuer_origin = issuer.url.origin().ascii_serialization();
     if endpoint_origin != issuer_origin && !allowed_origins.contains(&endpoint_origin) {
         return Err(format!("OIDC {label} origin is not allowed"));
+    }
+    if label == "authorization_endpoint" {
+        validate_authorization_query(&endpoint.url)?;
     }
     Ok(endpoint)
 }

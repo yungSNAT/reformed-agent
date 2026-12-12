@@ -1,4 +1,4 @@
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine;
 use jsonwebtoken::jwk::JwkSet;
 use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
@@ -50,6 +50,33 @@ fn generate_p384_pair() -> (Vec<u8>, Value) {
     (pkcs8.as_ref().to_vec(), jwk)
 }
 
+fn generate_rsa2048_pair(kid: &str) -> (EncodingKey, Value) {
+    use aws_lc_rs::encoding::{AsDer, Pkcs8V1Der};
+    use aws_lc_rs::rsa::{KeyPair as RsaKeyPair, KeySize};
+    use aws_lc_rs::signature::KeyPair;
+
+    let pair = RsaKeyPair::generate(KeySize::Rsa2048).expect("generate RSA-2048 key");
+    let der: Pkcs8V1Der<'static> = pair.as_der().expect("export RSA PKCS#8 DER");
+    let pem = format!(
+        "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+        STANDARD.encode(der.as_ref())
+    );
+    let pk = pair.public_key();
+    let jwk = json!({
+        "kty": "RSA",
+        "kid": kid,
+        "use": "sig",
+        "key_ops": ["verify"],
+        "alg": "RS256",
+        "n": URL_SAFE_NO_PAD.encode(pk.modulus().big_endian_without_leading_zero()),
+        "e": URL_SAFE_NO_PAD.encode(pk.exponent().big_endian_without_leading_zero()),
+    });
+    (
+        EncodingKey::from_rsa_pem(pem.as_bytes()).expect("parse RSA PEM"),
+        jwk,
+    )
+}
+
 fn rsa_jwk(kid: &str, extra: Value) -> Value {
     let mut obj = json!({"kty": "RSA", "kid": kid, "n": "AQAB", "e": "AQAB"});
     for (k, v) in extra.as_object().unwrap() {
@@ -68,6 +95,8 @@ fn multi_alg_jwks() -> JwkSet {
             rsa_jwk("r512", json!({"alg": "RS512"})),
             rsa_jwk("enc", json!({"use": "enc"})),
             rsa_jwk("sign-only", json!({"key_ops": ["sign"]})),
+            rsa_jwk("dup-ops", json!({"key_ops": ["verify", "verify"]})),
+            rsa_jwk("mixed-ops", json!({"key_ops": ["verify", "encrypt"]})),
             rsa_jwk("dup", json!({})),
             rsa_jwk("dup", json!({})),
             p384,
@@ -117,10 +146,12 @@ fn jwk_selection_enforces_use_key_ops_alg_and_curve_compatibility() {
         select_jwk(&jwks, Some("enc"), Algorithm::RS256).unwrap_err(),
         "OIDC signing key use is not signature"
     );
-    assert_eq!(
-        select_jwk(&jwks, Some("sign-only"), Algorithm::RS256).unwrap_err(),
-        "OIDC signing key does not permit verification"
-    );
+    for bad_ops in ["sign-only", "dup-ops", "mixed-ops"] {
+        assert_eq!(
+            select_jwk(&jwks, Some(bad_ops), Algorithm::RS256).unwrap_err(),
+            "OIDC signing key does not permit verification"
+        );
+    }
     assert_eq!(
         select_jwk(&jwks, Some("r384"), Algorithm::RS256).unwrap_err(),
         "OIDC signing key algorithm mismatch"
@@ -152,14 +183,15 @@ fn jwt_verifier_enforces_time_claims_subject_and_exact_issuer() {
     }));
     assert!(verify_id_token_with_jwks_at(&valid, &jwks, &cfg, Some("n1"), now).is_ok());
 
-    let mistyped_nbf = sign(json!({
-        "iss": cfg.issuer, "sub": "user-1", "aud": cfg.client_id,
-        "exp": 4_102_444_800_u64, "nbf": "4102444800", "nonce": "n1"
-    }));
-    assert_eq!(
-        verify_id_token_with_jwks(&mistyped_nbf, &jwks, &cfg, Some("n1")).unwrap_err(),
-        "OIDC token rejected"
-    );
+    for missing_iat in [
+        json!({"iss": cfg.issuer, "sub": "user-1", "aud": cfg.client_id, "exp": 4_102_444_800_u64}),
+        json!({"iss": cfg.issuer, "sub": "user-1", "aud": cfg.client_id, "exp": 4_102_444_800_u64, "iat": null}),
+    ] {
+        assert_eq!(
+            verify_id_token_with_jwks_at(&sign(missing_iat), &jwks, &cfg, None, now).unwrap_err(),
+            "OIDC token is missing issued-at claim"
+        );
+    }
     let future_iat = sign(json!({
         "iss": cfg.issuer, "sub": "user-1", "aud": cfg.client_id,
         "exp": 4_102_444_800_u64, "iat": now + 120
@@ -169,7 +201,8 @@ fn jwt_verifier_enforces_time_claims_subject_and_exact_issuer() {
         "OIDC token issued in the future"
     );
     let blank_sub = sign(json!({
-        "iss": cfg.issuer, "sub": "   ", "aud": cfg.client_id, "exp": 4_102_444_800_u64
+        "iss": cfg.issuer, "sub": "   ", "aud": cfg.client_id,
+        "exp": 4_102_444_800_u64, "iat": now
     }));
     assert_eq!(
         verify_id_token_with_jwks_at(&blank_sub, &jwks, &cfg, None, now).unwrap_err(),
@@ -183,7 +216,7 @@ fn jwt_verifier_enforces_time_claims_subject_and_exact_issuer() {
 }
 
 #[test]
-fn jwt_verifier_enforces_azp_and_rejects_malformed_headers_and_keys() {
+fn jwt_verifier_enforces_aud_and_azp() {
     let cfg = sample_config();
     let (pkcs8, jwk) = generate_p256_pair();
     let jwks: JwkSet = serde_json::from_value(json!({"keys": [jwk]})).unwrap();
@@ -191,27 +224,43 @@ fn jwt_verifier_enforces_azp_and_rejects_malformed_headers_and_keys() {
     let sign = |claims: Value| encode(&Header::new(Algorithm::ES256), &claims, &key).unwrap();
     let now = 2_000_000_000_u64;
 
-    let single_many_aud = sign(json!({
-        "iss": cfg.issuer, "sub": "user-1", "aud": [cfg.client_id], "exp": 4_102_444_800_u64
+    let single_many = sign(json!({
+        "iss": cfg.issuer, "sub": "u1", "aud": [cfg.client_id], "iat": now, "exp": 4_102_444_800_u64
     }));
-    assert!(verify_id_token_with_jwks_at(&single_many_aud, &jwks, &cfg, None, now).is_ok());
-
-    let multi_no_azp = sign(json!({
-        "iss": cfg.issuer, "sub": "user-1", "aud": ["other", cfg.client_id], "exp": 4_102_444_800_u64
+    assert!(verify_id_token_with_jwks_at(&single_many, &jwks, &cfg, None, now).is_ok());
+    let extra_aud_with_azp = sign(json!({
+        "iss": cfg.issuer, "sub": "u1", "aud": ["other", cfg.client_id],
+        "azp": cfg.client_id, "iat": now, "exp": 4_102_444_800_u64
     }));
     assert_eq!(
-        verify_id_token_with_jwks_at(&multi_no_azp, &jwks, &cfg, None, now).unwrap_err(),
+        verify_id_token_with_jwks_at(&extra_aud_with_azp, &jwks, &cfg, None, now).unwrap_err(),
+        "OIDC token contains untrusted audience"
+    );
+    let dup_aud_no_azp = sign(json!({
+        "iss": cfg.issuer, "sub": "u1", "aud": [cfg.client_id, cfg.client_id],
+        "iat": now, "exp": 4_102_444_800_u64
+    }));
+    assert_eq!(
+        verify_id_token_with_jwks_at(&dup_aud_no_azp, &jwks, &cfg, None, now).unwrap_err(),
         "OIDC token authorized party required"
     );
     let bad_azp = sign(json!({
-        "iss": cfg.issuer, "sub": "user-1", "aud": cfg.client_id, "azp": "wrong", "exp": 4_102_444_800_u64
+        "iss": cfg.issuer, "sub": "u1", "aud": cfg.client_id, "azp": "wrong",
+        "iat": now, "exp": 4_102_444_800_u64
     }));
     assert_eq!(
         verify_id_token_with_jwks_at(&bad_azp, &jwks, &cfg, None, now).unwrap_err(),
         "OIDC token authorized party mismatch"
     );
+}
+
+#[test]
+fn jwt_verifier_rejects_malformed_headers_keys_and_accepts_es384() {
+    let cfg = sample_config();
+    let (p384_der, p384_jwk) = generate_p384_pair();
+    let jwks384: JwkSet = serde_json::from_value(json!({"keys": [p384_jwk]})).unwrap();
     assert_eq!(
-        verify_id_token_with_jwks("not-a-jwt", &jwks, &cfg, None).unwrap_err(),
+        verify_id_token_with_jwks("not-a-jwt", &jwks384, &cfg, None).unwrap_err(),
         "OIDC token header invalid"
     );
     let bad_jwk_set: JwkSet =
@@ -225,27 +274,70 @@ fn jwt_verifier_enforces_azp_and_rejects_malformed_headers_and_keys() {
         verify_id_token_with_jwks(&fake_rs256, &bad_jwk_set, &cfg, None).unwrap_err(),
         "OIDC signing key is invalid"
     );
-}
-
-#[test]
-fn jwt_verifier_accepts_signed_es384_token() {
-    let cfg = sample_config();
-    let (p384_der, p384_jwk) = generate_p384_pair();
-    let jwks384: JwkSet = serde_json::from_value(json!({"keys": [p384_jwk]})).unwrap();
     let mut h384 = Header::new(Algorithm::ES384);
     h384.kid = Some("k384".into());
+    let now = 2_000_000_000_u64;
     let tok384 = encode(
         &h384,
-        &json!({"iss": cfg.issuer, "sub": "u384", "aud": cfg.client_id, "exp": 4_102_444_800_u64}),
+        &json!({
+            "iss": cfg.issuer, "sub": "u384", "aud": cfg.client_id,
+            "iat": now, "exp": 4_102_444_800_u64
+        }),
         &EncodingKey::from_ec_der(&p384_der),
     )
     .unwrap();
     assert_eq!(
-        verify_id_token_with_jwks(&tok384, &jwks384, &cfg, None)
+        verify_id_token_with_jwks_at(&tok384, &jwks384, &cfg, None, now)
             .unwrap()
             .sub,
         "u384"
     );
+}
+
+#[test]
+fn jwt_verifier_verifies_real_rs256_and_rejects_wrong_key_expired_and_nbf() {
+    let cfg = sample_config();
+    let (rsa_key, rsa_jwk) = generate_rsa2048_pair("rsa-1");
+    let (wrong_key, _) = generate_rsa2048_pair("rsa-1");
+    let jwks: JwkSet = serde_json::from_value(json!({"keys": [rsa_jwk]})).unwrap();
+    let mut header = Header::new(Algorithm::RS256);
+    header.kid = Some("rsa-1".into());
+    let now = 2_000_000_000_u64;
+    let sign = |key: &EncodingKey, claims: Value| encode(&header, &claims, key).unwrap();
+
+    let ok_tok = sign(
+        &rsa_key,
+        json!({"iss": cfg.issuer, "sub": "rsa-user", "aud": cfg.client_id, "iat": now, "exp": 4_102_444_800_u64}),
+    );
+    assert_eq!(
+        verify_id_token_with_jwks_at(&ok_tok, &jwks, &cfg, None, now)
+            .unwrap()
+            .sub,
+        "rsa-user"
+    );
+    for (key, claims) in [
+        (
+            &wrong_key,
+            json!({"iss": cfg.issuer, "sub": "u", "aud": cfg.client_id, "iat": now, "exp": 4_102_444_800_u64}),
+        ),
+        (
+            &rsa_key,
+            json!({"iss": cfg.issuer, "sub": "u", "aud": cfg.client_id, "iat": 1_000_000_000_u64, "exp": 1_000_000_100_u64}),
+        ),
+        (
+            &rsa_key,
+            json!({"iss": cfg.issuer, "sub": "u", "aud": cfg.client_id, "iat": now, "nbf": 4_102_444_700_u64, "exp": 4_102_444_800_u64}),
+        ),
+        (
+            &rsa_key,
+            json!({"iss": cfg.issuer, "sub": "u", "aud": cfg.client_id, "iat": "123", "exp": 4_102_444_800_u64}),
+        ),
+    ] {
+        assert_eq!(
+            verify_id_token_with_jwks_at(&sign(key, claims), &jwks, &cfg, None, now).unwrap_err(),
+            "OIDC token rejected"
+        );
+    }
 }
 
 #[test]
@@ -257,7 +349,7 @@ fn allowlist_requires_verified_email_for_email_and_domain_rules() {
         sub: "user-1".to_string(),
         aud: Audience::One(cfg.client_id.clone()),
         exp: 4_102_444_800,
-        iat: None,
+        iat: Some(1_700_000_000),
         nbf: None,
         azp: None,
         nonce: Some("nonce".to_string()),

@@ -34,9 +34,9 @@ use self::http_client::{
 };
 use self::jwt::claim_allowed;
 use self::validate::{
-    discovery_url_for_issuer, sanitize_return_to, validate_callback_param, validate_endpoint_url,
-    validate_issuer_url, validate_override_triple, validate_provider_metadata, ValidatedEndpoint,
-    ValidatedMetadata,
+    discovery_url_for_issuer, sanitize_return_to, validate_authorization_query,
+    validate_callback_param, validate_endpoint_url, validate_issuer_url, validate_override_triple,
+    validate_provider_metadata, ValidatedEndpoint, ValidatedMetadata,
 };
 
 pub use self::config::{
@@ -146,19 +146,13 @@ pub async fn oidc_login(Query(params): Query<OidcLoginParams>) -> Response {
     oidc_login_with_policy(&oidc, &params, &OidcHttpPolicy::default()).await
 }
 
-async fn oidc_login_with_policy(
+async fn prepare_login_redirect(
     oidc: &DashboardOidcConfig,
     params: &OidcLoginParams,
     policy: &OidcHttpPolicy,
-) -> Response {
-    let deadline = match compute_deadline(policy.total_timeout) {
-        Ok(deadline) => deadline,
-        Err(err) => return json_response(StatusCode::SERVICE_UNAVAILABLE, json!({"error": err})),
-    };
-    let metadata = match resolve_metadata(oidc, policy, deadline).await {
-        Ok(metadata) => metadata,
-        Err(err) => return json_response(StatusCode::SERVICE_UNAVAILABLE, json!({"error": err})),
-    };
+) -> Result<(String, String), String> {
+    let deadline = compute_deadline(policy.total_timeout)?;
+    let metadata = resolve_metadata(oidc, policy, deadline).await?;
     let pkce = hermes_auth::generate_pkce_pair();
     let state = Uuid::new_v4().to_string();
     let nonce = Uuid::new_v4().to_string();
@@ -182,8 +176,20 @@ async fn oidc_login_with_policy(
         &state,
         &nonce,
         &pkce.challenge,
-    );
-    redirect_with_cookie(&auth_url, &login_cookie)
+    )
+    .expect("authorization endpoint query validated");
+    Ok((auth_url, login_cookie))
+}
+
+async fn oidc_login_with_policy(
+    oidc: &DashboardOidcConfig,
+    params: &OidcLoginParams,
+    policy: &OidcHttpPolicy,
+) -> Response {
+    match prepare_login_redirect(oidc, params, policy).await {
+        Ok((auth_url, login_cookie)) => redirect_with_cookie(&auth_url, &login_cookie),
+        Err(err) => json_response(StatusCode::SERVICE_UNAVAILABLE, json!({"error": err})),
+    }
 }
 
 fn validate_callback_login(
@@ -241,12 +247,25 @@ fn build_session_redirect(
     claims: DashboardIdTokenClaims,
     return_to: &str,
 ) -> Response {
+    let Some(exp) = (oidc.session_ttl_seconds > 0)
+        .then(|| {
+            jiff::Timestamp::now()
+                .as_second()
+                .checked_add(oidc.session_ttl_seconds)
+        })
+        .flatten()
+    else {
+        return json_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({"error": "OIDC session TTL is invalid"}),
+        );
+    };
     let session = DashboardSessionClaims {
         sub: claims.sub,
         email: claims.email,
         name: claims.name,
         iss: claims.iss,
-        exp: jiff::Timestamp::now().as_second() + oidc.session_ttl_seconds,
+        exp,
     };
     let session_cookie = sign_cookie(
         SESSION_COOKIE,
@@ -373,7 +392,8 @@ fn build_authorization_url(
     state: &str,
     nonce: &str,
     code_challenge: &str,
-) -> String {
+) -> Result<String, String> {
+    validate_authorization_query(&endpoint.url)?;
     let mut url = endpoint.url.clone();
     url.query_pairs_mut()
         .append_pair("response_type", "code")
@@ -384,7 +404,7 @@ fn build_authorization_url(
         .append_pair("nonce", nonce)
         .append_pair("code_challenge", code_challenge)
         .append_pair("code_challenge_method", "S256");
-    url.to_string()
+    Ok(url.to_string())
 }
 
 async fn exchange_code(

@@ -237,8 +237,9 @@ fn asymmetric_key_selection_and_nonce_validation() {
         &json!({
             "iss": config.issuer,
             "sub": "dashboard-user",
-            "aud": ["another-client", config.client_id],
+            "aud": [config.client_id],
             "azp": config.client_id,
+            "iat": 1_700_000_000_u64,
             "exp": 4_102_444_800_u64,
             "nonce": "original-nonce"
         }),
@@ -250,7 +251,7 @@ fn asymmetric_key_selection_and_nonce_validation() {
     assert_eq!(claims.sub, "dashboard-user");
     assert!(matches!(
         &claims.aud,
-        Audience::Many(auds) if auds == &vec!["another-client".to_string(), config.client_id.clone()]
+        Audience::Many(auds) if auds == &vec![config.client_id.clone()]
     ));
     assert_eq!(
         verify_id_token_with_jwks(&token, &jwks, &config, Some("different-nonce")).unwrap_err(),
@@ -258,6 +259,26 @@ fn asymmetric_key_selection_and_nonce_validation() {
     );
     let claims = verify_id_token_with_jwks(&token, &jwks, &config, None).unwrap();
     assert_eq!(claims.nonce.as_deref(), Some("original-nonce"));
+
+    let extra_aud_token = encode(
+        &header,
+        &json!({
+            "iss": config.issuer,
+            "sub": "dashboard-user",
+            "aud": ["another-client", config.client_id],
+            "azp": config.client_id,
+            "iat": 1_700_000_000_u64,
+            "exp": 4_102_444_800_u64,
+            "nonce": "original-nonce"
+        }),
+        &EncodingKey::from_ec_der(pkcs8.as_ref()),
+    )
+    .unwrap();
+    assert_eq!(
+        verify_id_token_with_jwks(&extra_aud_token, &jwks, &config, Some("original-nonce"))
+            .unwrap_err(),
+        "OIDC token contains untrusted audience"
+    );
 
     let wrong_aud_token = encode(
         &header,

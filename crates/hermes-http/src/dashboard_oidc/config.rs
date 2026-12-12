@@ -1,6 +1,7 @@
 //! Environment configuration and redacted status/Debug formatting for dashboard OIDC.
 
 use std::collections::HashSet;
+use std::ffi::OsString;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -10,12 +11,30 @@ use super::validate::{
     parse_allowed_origin, validate_endpoint_url, validate_issuer_url, validate_override_triple,
 };
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct OidcProviderMetadata {
     pub issuer: String,
     pub authorization_endpoint: String,
     pub token_endpoint: String,
     pub jwks_uri: String,
+}
+
+fn redact_url_query(raw: &str) -> &str {
+    raw.split(['?', '#']).next().unwrap_or("")
+}
+
+impl fmt::Debug for OidcProviderMetadata {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OidcProviderMetadata")
+            .field("issuer", &redact_url_query(&self.issuer))
+            .field(
+                "authorization_endpoint",
+                &redact_url_query(&self.authorization_endpoint),
+            )
+            .field("token_endpoint", &redact_url_query(&self.token_endpoint))
+            .field("jwks_uri", &redact_url_query(&self.jwks_uri))
+            .finish()
+    }
 }
 
 #[derive(Clone, Deserialize)]
@@ -88,6 +107,7 @@ pub struct DashboardSessionClaims {
 }
 
 pub(super) const DEFAULT_SESSION_TTL_SECONDS: i64 = 8 * 60 * 60;
+const MAX_SESSION_TTL_SECONDS: i64 = 365 * 24 * 60 * 60;
 const DEFAULT_REDIRECT_URI: &str = "http://127.0.0.1:8787/auth/oidc/callback";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -180,27 +200,20 @@ pub struct DashboardOidcConfig {
 
 impl fmt::Debug for DashboardOidcConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let redacted_secret = self.client_secret.as_ref().map(|_| "<redacted>");
+        let redirect = redact_url_query(&self.redirect_uri);
         f.debug_struct("DashboardOidcConfig")
             .field("issuer", &self.issuer)
             .field("client_id", &self.client_id)
-            .field(
-                "client_secret",
-                &self.client_secret.as_ref().map(|_| "<redacted>"),
-            )
-            .field("redirect_uri", &self.redirect_uri)
+            .field("client_secret", &redacted_secret)
+            .field("redirect_uri", &redirect)
             .field("scopes", &self.scopes)
             .field("allowed_email_count", &self.allowed_emails.len())
             .field("allowed_domain_count", &self.allowed_domains.len())
-            .field(
-                "allowed_endpoint_origin_count",
-                &self.allowed_endpoint_origins.len(),
-            )
+            .field("allowed_origin_count", &self.allowed_endpoint_origins.len())
             .field("session_ttl_seconds", &self.session_ttl_seconds)
-            .field(
-                "authorization_endpoint_configured",
-                &self.authorization_endpoint.is_some(),
-            )
-            .field("token_endpoint_configured", &self.token_endpoint.is_some())
+            .field("auth_ep_configured", &self.authorization_endpoint.is_some())
+            .field("token_ep_configured", &self.token_endpoint.is_some())
             .field("jwks_uri_configured", &self.jwks_uri.is_some())
             .field("cookie_secure", &self.cookie_secure)
             .field("session_secret", &"<redacted>")
@@ -265,12 +278,12 @@ impl DashboardOidcConfig {
             redirect_uri: endpoints.redirect_uri,
             scopes: parse_list_env("HERMES_DASHBOARD_OIDC_SCOPES")
                 .unwrap_or_else(|| vec!["openid".into(), "email".into(), "profile".into()]),
-            allowed_emails: lowercase_set_env("HERMES_DASHBOARD_OIDC_ALLOWED_EMAILS"),
-            allowed_domains: lowercase_set_env("HERMES_DASHBOARD_OIDC_ALLOWED_DOMAINS"),
+            allowed_emails: parse_allowlist_env("HERMES_DASHBOARD_OIDC_ALLOWED_EMAILS")?,
+            allowed_domains: parse_allowlist_env("HERMES_DASHBOARD_OIDC_ALLOWED_DOMAINS")?,
             allowed_endpoint_origins: endpoints.allowed_endpoint_origins,
             session_ttl_seconds: env_trim("HERMES_DASHBOARD_SESSION_TTL_SECONDS")
                 .and_then(|value| value.parse::<i64>().ok())
-                .filter(|value| *value > 0)
+                .filter(|value| *value > 0 && *value <= MAX_SESSION_TTL_SECONDS)
                 .unwrap_or(DEFAULT_SESSION_TTL_SECONDS),
             authorization_endpoint: endpoints.authorization_endpoint,
             token_endpoint: endpoints.token_endpoint,
@@ -289,7 +302,7 @@ pub(super) fn oidc_public_status(config: &DashboardOidcConfig) -> Value {
     json!({
         "issuer": config.issuer,
         "client_id_configured": !config.client_id.is_empty(),
-        "redirect_uri": config.redirect_uri,
+        "redirect_uri": redact_url_query(&config.redirect_uri),
         "scopes": config.scopes,
         "allowed_email_count": config.allowed_emails.len(),
         "allowed_domain_count": config.allowed_domains.len(),
@@ -337,12 +350,30 @@ fn parse_list_env(key: &str) -> Option<Vec<String>> {
     (!values.is_empty()).then_some(values)
 }
 
-fn lowercase_set_env(key: &str) -> HashSet<String> {
-    parse_list_env(key)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|value| value.to_ascii_lowercase())
-        .collect()
+pub(super) fn parse_allowlist_os(
+    key: &str,
+    raw_os: Option<OsString>,
+) -> Result<HashSet<String>, String> {
+    let Some(raw_os) = raw_os else {
+        return Ok(HashSet::new());
+    };
+    let raw = raw_os
+        .into_string()
+        .map_err(|_| format!("{key} must be valid UTF-8"))?;
+    let values: HashSet<String> = raw
+        .split([',', ' '])
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    if values.is_empty() {
+        return Err(format!("{key} must contain at least one entry when set"));
+    }
+    Ok(values)
+}
+
+fn parse_allowlist_env(key: &str) -> Result<HashSet<String>, String> {
+    parse_allowlist_os(key, std::env::var_os(key))
 }
 
 fn parse_allowed_origins_env(key: &str) -> Result<HashSet<String>, String> {
