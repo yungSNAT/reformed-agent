@@ -174,8 +174,18 @@ jobs:
       # software drivers; every other test ignores the display.
       - name: Install a virtual display
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends xvfb libegl1 libgl1-mesa-dri libxkbcommon-x11-0 mesa-vulkan-drivers
+          retry_apt() {
+            local label="$1"; shift
+            for attempt in 1 2 3; do
+              if "$@"; then return 0; fi
+              echo "::warning::${label} failed (attempt ${attempt}/3)" >&2
+              if [ "$attempt" -lt 3 ]; then sleep $((attempt * 5)); fi
+            done
+            echo "::error::${label} failed after 3 attempts" >&2
+            return 1
+          }
+          retry_apt "apt-get update" sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update -qq
+          retry_apt "apt-get install xvfb" sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y -qq --no-install-recommends xvfb libegl1 libgl1-mesa-dri libxkbcommon-x11-0 mesa-vulkan-drivers
       - name: Run the tests with line coverage
         id: measure_coverage
         shell: bash
@@ -348,8 +358,18 @@ jobs:
       - name: Install a virtual display
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends xvfb libegl1 libgl1-mesa-dri libxkbcommon-x11-0 mesa-vulkan-drivers
+          retry_apt() {
+            local label="$1"; shift
+            for attempt in 1 2 3; do
+              if "$@"; then return 0; fi
+              echo "::warning::${label} failed (attempt ${attempt}/3)" >&2
+              if [ "$attempt" -lt 3 ]; then sleep $((attempt * 5)); fi
+            done
+            echo "::error::${label} failed after 3 attempts" >&2
+            return 1
+          }
+          retry_apt "apt-get update" sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update -qq
+          retry_apt "apt-get install xvfb" sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y -qq --no-install-recommends xvfb libegl1 libgl1-mesa-dri libxkbcommon-x11-0 mesa-vulkan-drivers
       - name: Desktop app tests
         env:
           REFORMED_TEST_REQUIRE_DISPLAY: '1'

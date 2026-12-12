@@ -19,8 +19,7 @@ pub const DEFAULT_PREVIEW_SIZE_CHARS: usize = 2_000;
 const BUDGET_ENFORCEMENT_TOOL: &str = "__budget_enforcement__";
 
 #[cfg(test)]
-pub(crate) static STORAGE_ENV_LOCK: std::sync::LazyLock<std::sync::Mutex<()>> =
-    std::sync::LazyLock::new(|| std::sync::Mutex::new(()));
+pub(crate) use crate::approval::TEST_ENV_LOCK as STORAGE_ENV_LOCK;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Preview {
