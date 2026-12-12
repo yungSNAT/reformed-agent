@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
-use hermes_core::mcp::McpStdioMode;
+use hermes_core::mcp::{McpStdioMode, McpToolFamilies};
 use hermes_core::{
     normalize_schema_definitions_refs, JsonSchema, ToolError, ToolHandler, ToolSchema,
 };
@@ -43,7 +43,7 @@ pub struct ResourceInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     /// MIME type of the resource content (e.g. "text/plain", "application/json").
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, alias = "mimeType", skip_serializing_if = "Option::is_none")]
     pub mime_type: Option<String>,
 }
 
@@ -169,6 +169,7 @@ pub struct PromptResult {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PromptMessage {
     pub role: String,
+    #[serde(deserialize_with = "utilities::prompt_text")]
     pub content: String,
 }
 
@@ -218,6 +219,9 @@ pub struct McpDiscoveryReport {
 /// - **HTTP**: Connect to a remote MCP server via HTTP/SSE
 #[derive(Clone, Serialize, Deserialize)]
 pub struct McpServerConfig {
+    /// Opt in to advertised resource and prompt operations for this server.
+    #[serde(default, skip_serializing_if = "McpToolFamilies::is_empty")]
+    pub tools: McpToolFamilies,
     /// Command to execute for stdio-based servers (e.g. "npx", "python").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
@@ -269,6 +273,7 @@ pub struct McpServerConfig {
 impl std::fmt::Debug for McpServerConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("McpServerConfig")
+            .field("tools", &self.tools)
             .field("command", &self.command)
             .field("args", &self.args)
             .field("env", &self.env.keys().collect::<Vec<_>>())
@@ -302,6 +307,7 @@ impl std::fmt::Debug for McpServerConfig {
 impl PartialEq for McpServerConfig {
     fn eq(&self, other: &Self) -> bool {
         self.command == other.command
+            && self.tools == other.tools
             && self.args == other.args
             && self.env == other.env
             && self.stdio_mode == other.stdio_mode
@@ -325,6 +331,7 @@ impl McpServerConfig {
     /// Create a stdio-based config (local process).
     pub fn stdio(command: impl Into<String>, args: Vec<String>) -> Self {
         Self {
+            tools: McpToolFamilies::default(),
             command: Some(command.into()),
             args,
             env: HashMap::new(),
@@ -345,6 +352,7 @@ impl McpServerConfig {
     /// Create an HTTP-based config (remote server).
     pub fn http(url: impl Into<String>) -> Self {
         Self {
+            tools: McpToolFamilies::default(),
             command: None,
             args: Vec::new(),
             env: HashMap::new(),
@@ -759,6 +767,8 @@ pub struct McpClient {
     transport: Option<Box<dyn McpTransport>>,
     /// Cached list of tools discovered from this server.
     tools: Vec<ToolSchema>,
+    /// Replaced on every successful handshake, including automatic recovery.
+    capabilities: Value,
     /// Cached list of resources discovered from this server.
     resources: Vec<ResourceInfo>,
     /// JSON-RPC request ID counter.
@@ -782,9 +792,14 @@ pub struct McpClient {
     /// Whether this connection uses the current per-request protocol.
     modern_stdio: bool,
     modern_http: bool,
+    /// A cancelled stdio write can leave a partial frame on the pipe.
+    reconnect_stdio: bool,
     /// Bound on `connect`, from building the transport to tool discovery.
     pub(crate) connect_timeout: Duration,
 }
+
+mod utilities;
+use utilities::Utility;
 
 include!("client/client_impl.rs");
 mod listing;

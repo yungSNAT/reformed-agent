@@ -47,13 +47,16 @@ jobs:
           issue_body="$queue_dir/issue.md"
           jq -er --arg marker "$marker" --arg run "$GITHUB_SERVER_URL/$GH_REPO/actions/runs/$run_id" '
             if (.commits | type) != "array" then error("Missing upstream commit queue") else . end
-            | [.commits[] | select(.disposition == "pending")] | reverse as $pending
+            | [.commits[] | select(
+                if (.needs_review | type) == "boolean" then .needs_review
+                else error("Missing upstream review decision") end
+              )] | reverse as $review
             | $marker, "",
-              "Pending NousResearch/hermes-agent commits in the latest successful Parity Audit: \($pending | length).",
-              "", "Download **parity-audit-artifacts** from the [audit run](\($run)) for the complete queue (`docs/parity/upstream-missing-queue.md`).",
+              "The latest successful Parity Audit flags \($review | length) upstream commits for review.",
+              "", "Download **parity-audit-artifacts** from the [audit run](\($run)) for the complete queue in `docs/parity/upstream-missing-queue.json`. Filter on `needs_review` to include changes awaiting a Rust port decision.",
               "", "For an applicable change, link the upstream commit in a Reformed pull request and add a test for the affected Rust behaviour.",
-              (if ($pending | length) > 0 then "", "### Most recent pending commits", "",
-                ($pending[:25][] |
+              (if ($review | length) > 0 then "", "### Most recent commits needing review", "",
+                ($review[:25][] |
                   if (.sha | test("^[0-9a-f]{40}$")) then
                     (.subject[:200] | gsub("[[:cntrl:]`]"; " ") | gsub("@"; "＠")) as $subject
                     | "- [\(.sha[:12])](https://github.com/NousResearch/hermes-agent/commit/\(.sha)) `\($subject)`"

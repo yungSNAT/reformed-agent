@@ -21,6 +21,12 @@ Reformed Agent owns session lifecycle in the Rust runtime. This document maps th
 - Gateway busy queues drain FIFO follow-up turns and expose lifecycle hooks for reset/finalize observers.
 - Session persistence uses atomic replacement and maintenance pruning so stale files do not corrupt active sessions.
 
+## Paused goals
+
+Use `/goal pause` to stop working towards the current goal. You can add a reason, such as `/goal pause Waiting for review`. Run `/goal` to see the reason and the commands for continuing.
+
+Sending a message leaves the goal paused. Run `/goal resume` to continue or `/goal <new objective>` to replace it. When you reopen an older session, the CLI checks the saved goal against its current status. If it cannot verify that status, it keeps the saved text and shows a warning.
+
 ## Contract Tests
 
 The lifecycle contract is covered by Rust tests, including:

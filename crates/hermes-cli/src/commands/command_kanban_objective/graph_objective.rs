@@ -301,6 +301,26 @@ fn handle_image_command(app: &mut App, args: &[&str]) -> Result<CommandResult, A
     Ok(CommandResult::Handled)
 }
 
+use crate::alpha_runtime::PAUSED_GOAL_HINT;
+
+fn emit_objective_lifecycle(
+    app: &mut App,
+    title: &str,
+    contract: &crate::alpha_runtime::ObjectiveContract,
+) {
+    let status = canonical_objective_lifecycle_status(&contract.lifecycle_status);
+    let mut out = format!("{title}\n{}\n", "-".repeat(title.len()));
+    if status == "paused" {
+        let _ = writeln!(out, "{PAUSED_GOAL_HINT}");
+    }
+    let _ = writeln!(out, "objective_id={}", contract.id);
+    let _ = writeln!(out, "status={status}");
+    let _ = writeln!(out, "reason={}", contract.status_reason);
+    let _ = writeln!(out, "objective_injected={}", yes_no(objective_lifecycle_is_active(&status)));
+    let _ = writeln!(out, "behavior_mode={}", canonical_objective_behavior_mode(&contract.behavior_mode));
+    emit_command_output(app, out.trim_end());
+}
+
 fn apply_objective_lifecycle_update(
     app: &mut App,
     raw_status: &str,
@@ -330,19 +350,7 @@ fn apply_objective_lifecycle_update(
             status, updated.status_reason
         ),
     });
-    let mut out = String::new();
-    out.push_str("Objective lifecycle updated\n");
-    out.push_str("-------------------------\n");
-    let _ = writeln!(out, "objective_id={}", updated.id);
-    let _ = writeln!(out, "status={}", status);
-    let _ = writeln!(out, "reason={}", updated.status_reason);
-    let _ = writeln!(out, "objective_injected={}", yes_no(objective_injected));
-    let _ = writeln!(
-        out,
-        "behavior_mode={}",
-        canonical_objective_behavior_mode(&updated.behavior_mode)
-    );
-    emit_command_output(app, out.trim_end());
+    emit_objective_lifecycle(app, "Objective lifecycle updated", &updated);
     Ok(CommandResult::Handled)
 }
 
@@ -563,21 +571,7 @@ fn handle_objective_command(app: &mut App, args: &[&str]) -> Result<CommandResul
                     );
                     return Ok(CommandResult::Handled);
                 };
-                let status = canonical_objective_lifecycle_status(&contract.lifecycle_status);
-                let objective_injected = objective_lifecycle_is_active(&status);
-                let mut out = String::new();
-                out.push_str("Objective lifecycle\n");
-                out.push_str("-------------------\n");
-                let _ = writeln!(out, "objective_id={}", contract.id);
-                let _ = writeln!(out, "status={}", status);
-                let _ = writeln!(out, "reason={}", contract.status_reason);
-                let _ = writeln!(out, "objective_injected={}", yes_no(objective_injected));
-                let _ = writeln!(
-                    out,
-                    "behavior_mode={}",
-                    canonical_objective_behavior_mode(&contract.behavior_mode)
-                );
-                emit_command_output(app, out.trim_end());
+                emit_objective_lifecycle(app, "Objective lifecycle", &contract);
                 return Ok(CommandResult::Handled);
             }
             if sub == "list" {
@@ -1257,15 +1251,17 @@ fn handle_objective_command(app: &mut App, args: &[&str]) -> Result<CommandResul
 
         if cmd == "status" || cmd == "show" {
             let mut out = String::new();
-            match app.session_objective.as_deref() {
-                Some(v) => {
-                    let _ = writeln!(out, "Current objective:\n{}", v);
-                }
-                None => {
-                    let _ = writeln!(out, "No session objective set.");
-                }
+            let contract = load_objective_contract()?;
+            if let Some(paused) = contract.as_ref().filter(|c| {
+                canonical_objective_lifecycle_status(&c.lifecycle_status) == "paused"
+            }) {
+                let _ = writeln!(out, "{PAUSED_GOAL_HINT}\n{}", paused.objective_text);
+            } else if let Some(objective) = &app.session_objective {
+                let _ = writeln!(out, "Current objective:\n{objective}");
+            } else {
+                let _ = writeln!(out, "No session objective set.");
             }
-            if let Some(contract) = load_objective_contract()? {
+            if let Some(contract) = contract {
                 let _ = writeln!(out, "\nObjective contract");
                 let _ = writeln!(out, "------------------");
                 let _ = writeln!(out, "{}", summarize_objective_contract(&contract));
@@ -1406,12 +1402,17 @@ fn handle_objective_command(app: &mut App, args: &[&str]) -> Result<CommandResul
     }
 
     if args.is_empty() {
-        let msg = match app.session_objective.as_deref() {
-            Some(v) => format!(
-                "Current objective:\n{}\n\nUse `/objective clear` to remove, `/objective <text>` to replace, or `/objective status` for contract details.",
-                v
-            ),
-            None => format!("No objective set.\n{}", objective_usage),
+        let msg = match load_objective_contract()? {
+            Some(c) if canonical_objective_lifecycle_status(&c.lifecycle_status) == "paused" => {
+                format!("{PAUSED_GOAL_HINT}\n{}\n{}", c.objective_text, c.status_reason)
+            }
+            _ => match app.session_objective.as_deref() {
+                Some(v) => format!(
+                    "Current objective:\n{}\n\nUse `/objective clear` to remove, `/objective <text>` to replace, or `/objective status` for contract details.",
+                    v
+                ),
+                None => format!("No objective set.\n{}", objective_usage),
+            },
         };
         emit_command_output(app, msg);
         return Ok(CommandResult::Handled);

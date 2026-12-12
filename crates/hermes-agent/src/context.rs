@@ -18,6 +18,7 @@ pub mod tool_result_prune;
 
 /// Number of recent messages to preserve during compression.
 const DEFAULT_RECENT_MESSAGES: usize = 4;
+const DEFAULT_CONTEXT_CHARS: usize = 200_000;
 const SUMMARY_NAME: &str = "reformed_context_summary";
 const MEMORY_ENTRY_DELIMITER: &str = "\n§\n";
 const MEMORY_CHAR_LIMIT: usize = 2200;
@@ -65,10 +66,12 @@ impl ContextCompressor {
     /// - Messages between the system prompt block and the kept block are
     ///   condensed into a single system message whose content is a truncated
     ///   plain-text summary.
-    /// - The kept block is the last `recent_messages_count` messages, kept
+    /// - The kept block includes the last `recent_messages_count` messages, kept
     ///   as-is. When a kept tool result's calling assistant message comes
     ///   earlier, the kept block starts at that message instead, as providers
     ///   reject a tool result without its call.
+    /// - Earlier visible parts of the latest reply are kept with their tool
+    ///   rounds when they fit the optional part of the context budget.
     /// - When the kept block does not start with a user message, the latest
     ///   user message before it is kept too (and also summarised), as
     ///   providers such as z.ai reject a history with no user message before
@@ -83,6 +86,15 @@ impl ContextCompressor {
 
     /// Prioritise excerpts that mention the requested phrase, if any.
     pub fn compress_with_focus(&self, messages: &[Message], focus: &str) -> Vec<Message> {
+        self.compress_with_budget(messages, DEFAULT_CONTEXT_CHARS, focus)
+    }
+
+    fn compress_with_budget(
+        &self,
+        messages: &[Message],
+        budget: usize,
+        focus: &str,
+    ) -> Vec<Message> {
         if messages.is_empty() {
             return messages.to_vec();
         }
@@ -98,27 +110,31 @@ impl ContextCompressor {
         //    never overlapping with the system block. It moves further back
         //    while a kept tool result still waits for its calling assistant
         //    message; if that message is missing, nothing is compressed.
-        let target_start = messages
-            .len()
-            .saturating_sub(self.recent_messages_count)
-            .max(system_end);
-        let mut recent_start = messages.len();
-        let mut awaiting_call: HashSet<&str> = HashSet::new();
-        while recent_start > system_end
-            && (recent_start > target_start || !awaiting_call.is_empty())
-        {
-            recent_start -= 1;
-            let message = &messages[recent_start];
-            if message.role == MessageRole::Tool {
-                if let Some(id) = message.tool_call_id.as_deref() {
-                    awaiting_call.insert(id);
+        let turns = &messages[system_end..];
+        let cut = turns.len().saturating_sub(self.recent_messages_count);
+        let required = paired_tail_start(turns, cut, cut);
+        let fixed = content_bytes(&messages[..system_end]) + content_bytes(&turns[required..]);
+        let extra = (budget / 5).min(budget.saturating_sub(fixed));
+        let target = reply_start(turns, required, extra);
+        if target < required {
+            let start = paired_tail_start(turns, target, required);
+            if start < required {
+                // The summary and the restored prompt also occupy the window.
+                let extended = Self::compress_at(messages, system_end, system_end + start, focus);
+                if content_bytes(&extended) <= budget {
+                    return extended;
                 }
             }
-            for call in message.tool_calls.iter().flatten() {
-                awaiting_call.remove(call.id.as_str());
-            }
         }
+        Self::compress_at(messages, system_end, system_end + required, focus)
+    }
 
+    fn compress_at(
+        messages: &[Message],
+        system_end: usize,
+        recent_start: usize,
+        focus: &str,
+    ) -> Vec<Message> {
         // 3. The "middle" block: everything between system_end and recent_start.
         //    Its latest user message is also kept unless the recent block
         //    starts with one. If nothing else is in the middle block, there is
@@ -346,6 +362,90 @@ impl Default for ContextCompressor {
     }
 }
 
+fn content_bytes(messages: &[Message]) -> usize {
+    messages
+        .iter()
+        .filter_map(|m| m.content.as_deref())
+        .map(str::len)
+        .sum()
+}
+
+fn has_visible_text(row: &Message) -> bool {
+    row.content.as_deref().is_some_and(|s| !s.trim().is_empty())
+        || row.anthropic_content_blocks.iter().flatten().any(|block| {
+            block["type"] == "text" && block["text"].as_str().is_some_and(|s| !s.trim().is_empty())
+        })
+}
+
+/// Walk back through the latest reply, stopping at a new turn or a summary.
+/// Charge only extra rows, including call arguments and structured content.
+fn reply_start(messages: &[Message], cut: usize, budget: usize) -> usize {
+    if budget == 0 || cut == 0 || cut == messages.len() {
+        return cut;
+    }
+    // Upstream caps optional history at 20% of the window or 25k tokens
+    // with 1.5x slack. Use 4 bytes per token, as in the rough estimator.
+    // A bounded writer stops even a huge tool result from allocating a second copy.
+    let mut buffer = vec![0; budget.min(150_000)];
+    let mut remaining = buffer.as_mut_slice();
+    let mut start = cut;
+    let mut seen_reply = false;
+    let mut follow_up = false;
+    for (i, row) in messages.iter().enumerate().rev() {
+        match row.role {
+            MessageRole::System => break,
+            MessageRole::User if seen_reply || follow_up => break,
+            MessageRole::User => follow_up = true,
+            MessageRole::Assistant if seen_reply => {
+                // A provider may emit the prose and its tool calls in separate rows.
+                let next = &messages[i + 1];
+                if next.role == MessageRole::Assistant
+                    && (next.tool_calls.as_ref().is_none_or(Vec::is_empty)
+                        || has_visible_text(next))
+                {
+                    break;
+                }
+            }
+            _ => {}
+        }
+        if i < cut && serde_json::to_writer(&mut remaining, row).is_err() {
+            break;
+        }
+        if row.role == MessageRole::Assistant && has_visible_text(row) {
+            seen_reply = true;
+            start = start.min(i);
+        }
+    }
+    start
+}
+
+/// Choose the earliest complete suffix between the desired and mandatory
+/// cuts. Walk further back only when a mandatory result still needs its call.
+fn paired_tail_start(messages: &[Message], desired: usize, mandatory: usize) -> usize {
+    if desired == messages.len() {
+        return desired;
+    }
+    let mut awaiting = HashSet::new();
+    let mut start = None;
+    for (i, row) in messages.iter().enumerate().rev() {
+        if i < desired && start.is_some() {
+            break;
+        }
+        if row.role == MessageRole::Tool {
+            if let Some(id) = row.tool_call_id.as_deref() {
+                awaiting.insert(id);
+            }
+        }
+        for call in row.tool_calls.iter().flatten() {
+            awaiting.remove(call.id.as_str());
+        }
+        if i <= mandatory && awaiting.is_empty() {
+            start = Some(i);
+        }
+    }
+    start.unwrap_or(0)
+}
+
 // ---------------------------------------------------------------------------
 // ContextManager
 // ---------------------------------------------------------------------------
@@ -428,7 +528,7 @@ impl ContextManager {
 
     /// Create a context manager with default budget (200k chars).
     pub fn default_budget() -> Self {
-        Self::new(200_000)
+        Self::new(DEFAULT_CONTEXT_CHARS)
     }
 
     /// Create a context manager with a custom compressor.
@@ -488,44 +588,45 @@ impl ContextManager {
     /// Older messages are removed from the middle until the total fits.
     pub fn truncate_to_budget(&mut self, budget: &BudgetConfig) {
         let max_chars = budget.max_aggregate_chars.min(self.max_context_chars);
-        let total_chars: usize = self
-            .messages
-            .iter()
-            .map(|m| m.content.as_deref().map(|c| c.len()).unwrap_or(0))
-            .sum();
-
-        if total_chars <= max_chars {
+        let mut total = self.total_chars();
+        if total <= max_chars {
             return;
         }
 
-        // Identify system messages (to preserve) and the last user message
-        let system_end = self
-            .messages
-            .iter()
-            .take_while(|m| m.role == MessageRole::System)
-            .count();
-
-        // Keep removing oldest non-system messages until we're under budget
-        loop {
-            let current_total: usize = self
-                .messages
+        let protected = self.protected_head.min(self.messages.len());
+        let head = protected
+            + self.messages[protected..]
                 .iter()
-                .map(|m| m.content.as_deref().map(|c| c.len()).unwrap_or(0))
-                .sum();
-
-            if current_total <= max_chars {
-                break;
+                .take_while(|m| m.role == MessageRole::System)
+                .count();
+        let turns = &self.messages[head..];
+        let mandatory = turns.len().saturating_sub(2);
+        let mut cut = 0;
+        let mut prompt_bytes = 0;
+        while cut < mandatory && total > max_chars {
+            let bytes = turns[cut].content.as_deref().map_or(0, str::len);
+            if turns[cut].role == MessageRole::User {
+                prompt_bytes = bytes;
+            } else {
+                total -= bytes;
             }
-
-            // Find the first removable message (after system messages, not the last one)
-            if self.messages.len() <= system_end + 2 {
-                // Can't remove any more without losing essential context
-                break;
+            cut += 1;
+            // A suffix beginning with an answer still needs its prompt.
+            if turns[cut].role == MessageRole::User {
+                total -= prompt_bytes;
             }
-
-            // Remove the oldest non-system message
-            let remove_idx = system_end;
-            self.messages.remove(remove_idx);
+        }
+        let start = paired_tail_start(turns, cut, mandatory);
+        // An assistant suffix still needs its prompt, even when a later
+        // follow-up is already in the kept rows.
+        let prompt = turns[..start]
+            .iter()
+            .rposition(|m| m.role == MessageRole::User);
+        if let Some(i) = prompt.filter(|_| turns[start].role != MessageRole::User) {
+            self.messages.drain(head + i + 1..head + start);
+            self.messages.drain(head..head + i);
+        } else {
+            self.messages.drain(head..head + start);
         }
     }
 
@@ -561,7 +662,12 @@ impl ContextManager {
     /// keep the replaced messages as a compressed transcript.
     pub fn compress_now(&mut self) {
         let head = self.protected_head.min(self.messages.len());
-        let tail = self.compressor.compress(&self.messages[head..]);
+        let tail = self.compressor.compress_with_budget(
+            &self.messages[head..],
+            self.max_context_chars
+                .saturating_sub(content_bytes(&self.messages[..head])),
+            "",
+        );
         if tail != self.messages[head..] {
             let mut compressed = self.messages[..head].to_vec();
             compressed.extend(tail);
@@ -644,10 +750,7 @@ impl ContextManager {
 
     /// Calculate the total character count of all message content.
     pub fn total_chars(&self) -> usize {
-        self.messages
-            .iter()
-            .map(|m| m.content.as_deref().map(|c| c.len()).unwrap_or(0))
-            .sum()
+        content_bytes(&self.messages)
     }
 
     /// Configured maximum context character budget (same units as [`Self::total_chars`]).

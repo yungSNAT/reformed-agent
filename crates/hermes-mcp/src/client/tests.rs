@@ -16,6 +16,7 @@ use tempfile::TempDir;
 
 mod manager_contract;
 mod security_w2_tests;
+mod utility_tools;
 
 struct FakeTransport {
     responses: VecDeque<serde_json::Value>,

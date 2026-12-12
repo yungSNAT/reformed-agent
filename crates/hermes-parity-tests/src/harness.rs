@@ -198,6 +198,10 @@ fn extract_shortstat_count(stat_line: &str, marker: &str) -> u64 {
 /// Execute one logical op and return JSON [`Value`] for comparison.
 pub fn dispatch_case(op: &str, input: &Value) -> Result<Value, String> {
     match op {
+        "get_model_context_length" => {
+            let model = input["model"].as_str().ok_or("missing input.model")?;
+            Ok(hermes_intelligence::model_metadata::get_model_context_length(model).into())
+        }
         "normalize_model_name" => {
             let model = input
                 .get("model")
@@ -375,6 +379,14 @@ mod tests {
             Err(ParityError::Mismatch { case, msg, .. })
                 if case == "empty_commit_hash" && msg.contains("Empty commit hash")
         ));
+    }
+
+    #[test]
+    fn context_length_needs_a_model_id() {
+        assert_eq!(
+            dispatch_case("get_model_context_length", &json!({"model": 12})),
+            Err("missing input.model".to_string())
+        );
     }
 
     #[test]

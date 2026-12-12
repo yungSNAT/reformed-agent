@@ -3,6 +3,13 @@
   "description": "Golden JSON parity modules (all entries are active with fixtures under fixtures/).",
   "modules": [
     {
+      "id": "model_metadata",
+      "status": "active",
+      "python": "agent/model_metadata.py",
+      "rust": "hermes_intelligence::model_metadata::get_model_context_length",
+      "fixture_dirs": ["model_metadata"]
+    },
+    {
       "id": "anthropic_adapter",
       "status": "active",
       "python": "agent/anthropic_adapter.py",

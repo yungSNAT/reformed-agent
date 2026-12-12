@@ -73,11 +73,19 @@ struct MissionBoardContext<'a> {
 fn format_mission_board(ctx: &MissionBoardContext<'_>) -> String {
     let mut out = String::new();
     out.push_str("Mission Control\n\n");
-    out.push_str(&format!(
-        "session_objective: {}\n",
-        ctx.session_objective
-            .unwrap_or("(none; use /objective <text>)")
-    ));
+    if let Some(paused) = ctx.objective.filter(|c| {
+        canonical_objective_lifecycle_status(&c.lifecycle_status) == "paused"
+    }) {
+        out.push_str(&format!("session_objective: {PAUSED_GOAL_HINT}\n"));
+        if !paused.status_reason.trim().is_empty() {
+            out.push_str(&format!("reason: {}\n", paused.status_reason.trim()));
+        }
+    } else {
+        out.push_str(&format!(
+            "session_objective: {}\n",
+            ctx.session_objective.unwrap_or("(none; use /objective <text>)")
+        ));
+    }
     out.push_str(&format!("model: {}\n", ctx.current_model));
     out.push_str(&format!(
         "reasoning_policy_recommendation: {}\n\n",

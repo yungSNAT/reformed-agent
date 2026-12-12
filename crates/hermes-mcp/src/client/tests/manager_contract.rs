@@ -514,6 +514,7 @@ async fn registered_mcp_tool_handler_enforces_exact_names_schema_approval_and_ze
         McpServerConfig::stdio("fake", vec![]),
     )));
     let broken_handler = super::super::RegisteredMcpToolHandler {
+        utility: None,
         client: broken_client,
         server_name: "broken".into(),
         original_tool_name: "bad\u{200B}_tool".into(),

@@ -469,6 +469,51 @@ fn resolve_rejects_path_like_ids() {
 }
 
 #[test]
+fn resuming_a_snapshot_keeps_an_unverified_goal_and_reports_the_problem() {
+    let mut messages = vec![hermes_core::Message::system(
+        "[SESSION_OBJECTIVE] Review draft",
+    )];
+    assert_eq!(reconcile_saved_goal(&mut messages, Ok(None)), None);
+    let notice = reconcile_saved_goal(
+        &mut messages,
+        Err(AgentError::Config("malformed contract".into())),
+    )
+    .expect("a visible status warning");
+    assert!(notice.contains("/goal status"));
+    assert_eq!(
+        extract_session_objective(&messages).as_deref(),
+        Some("Review draft")
+    );
+}
+
+#[test]
+fn resuming_a_snapshot_cannot_reactivate_an_inactive_goal() {
+    for state in ["paused", "unmet", "complete", "budget_limited"] {
+        let mut messages = vec![
+            hermes_core::Message::system("  [SESSION_OBJECTIVE]  Review draft  "),
+            hermes_core::Message::user("[SESSION_OBJECTIVE] Review draft"),
+            hermes_core::Message::system("Keep replies short."),
+            hermes_core::Message::system("[SESSION_OBJECTIVE] Other task"),
+        ];
+        assert!(!discard_inactive_goal(
+            &mut messages,
+            "Review draft",
+            "active"
+        ));
+        assert!(!discard_inactive_goal(&mut messages, "Third task", state));
+        assert_eq!(messages.len(), 4);
+        assert!(discard_inactive_goal(&mut messages, "review draft", state));
+        assert_eq!(messages.len(), 3);
+        assert_eq!(messages[0].role, MessageRole::User);
+        assert_eq!(messages[1].content.as_deref(), Some("Keep replies short."));
+        assert_eq!(
+            extract_session_objective(&messages).as_deref(),
+            Some("Other task")
+        );
+    }
+}
+
+#[test]
 fn extract_objective_from_system_messages() {
     let messages = vec![
         hermes_core::Message::user("[SESSION_OBJECTIVE] not me".to_string()),

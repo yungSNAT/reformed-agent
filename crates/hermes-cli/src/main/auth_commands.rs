@@ -840,6 +840,7 @@ async fn run_auth_verify(
 mod coverage_close_auth_commands {
     use super::*;
 
+    #[cfg(unix)]
     fn fixture_nous_jwt() -> String {
         let header = base64::engine::general_purpose::URL_SAFE_NO_PAD
             .encode(br#"{"alg":"HS256","typ":"JWT"}"#);

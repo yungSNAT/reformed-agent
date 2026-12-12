@@ -2,7 +2,7 @@ struct ManagedMcpClient {
     client: SharedMcpClient,
     config: McpServerConfig,
     transport_type: String,
-    cached_tools: Vec<ToolSchema>,
+    tool_count: usize,
     cached_resources: Vec<ResourceInfo>,
     registered_tools: Vec<String>,
     available: Arc<AtomicBool>,
@@ -98,6 +98,7 @@ fn make_managed_client(
     tool_registry: &ToolRegistry,
 ) -> ManagedMcpClient {
     let cached_tools = client.cached_tools().to_vec();
+    let families = client.enabled_families();
     let cached_resources = client.cached_resources().to_vec();
     let transport_type = transport_type_for_config(&client.config).to_string();
     let config = client.config.clone();
@@ -109,6 +110,7 @@ fn make_managed_client(
         &config,
         Arc::clone(&shared_client),
         &cached_tools,
+        families,
         Arc::clone(&available),
     );
     let keepalive_shutdown = Arc::new(AtomicBool::new(false));
@@ -123,7 +125,7 @@ fn make_managed_client(
         client: shared_client,
         config,
         transport_type,
-        cached_tools,
+        tool_count: registered_tools.len(),
         cached_resources,
         registered_tools,
         available,
@@ -146,6 +148,7 @@ fn register_mcp_tools_in_registry(
     config: &McpServerConfig,
     client: SharedMcpClient,
     tools: &[ToolSchema],
+    families: McpToolFamilies,
     available: Arc<AtomicBool>,
 ) -> Vec<String> {
     let toolset_name = mcp_toolset_name(server_name);
@@ -157,23 +160,32 @@ fn register_mcp_tools_in_registry(
 
     let mut seen = HashSet::new();
     let mut registered = Vec::new();
-    for tool in tools {
+    let utilities = Utility::ALL
+        .into_iter()
+        .filter(|u| u.enabled(families))
+        .map(|u| (u.schema(server_name), Some(u)));
+    for (tool, utility) in tools.iter().cloned().map(|t| (t, None)).chain(utilities) {
         let registered_name = mcp_registered_tool_name(server_name, &tool.name);
+        // Register native tools first, including names that normalise to a utility.
+        if utility.is_some() && registry.get_tool(&registered_name).is_some() {
+            continue;
+        }
         if !seen.insert(registered_name.clone()) {
             warn!("Skipping duplicate MCP tool '{registered_name}' on '{server_name}'");
             continue;
         }
 
-        let mut schema = tool.clone();
-        schema.name = registered_name.clone();
+        let mut schema = tool;
+        let original_name = std::mem::replace(&mut schema.name, registered_name.clone());
         if schema.description.trim().is_empty() {
-            schema.description = format!("MCP tool '{}' from server '{}'", tool.name, server_name);
+            schema.description = format!("MCP tool '{original_name}' from server '{server_name}'");
         }
         let param_schema = serde_json::to_value(&schema.parameters).map_err(|e| e.to_string());
         let handler = Arc::new(RegisteredMcpToolHandler {
             client: Arc::clone(&client),
+            utility,
             server_name: server_name.to_string(),
-            original_tool_name: tool.name.clone(),
+            original_tool_name: original_name.clone(),
             schema: schema.clone(),
             param_schema,
             available: Arc::clone(&available),
@@ -187,11 +199,23 @@ fn register_mcp_tools_in_registry(
             handler,
             {
                 let available = Arc::clone(&available);
-                Arc::new(move || available.load(Ordering::SeqCst))
+                let client = Arc::clone(&client);
+                Arc::new(move || {
+                    if !available.load(Ordering::SeqCst) {
+                        return false;
+                    }
+                    // Recheck withdrawn capabilities after automatic recovery.
+                    // Never wait for an in-flight call under the registry lock.
+                    utility.is_none_or(|u| {
+                        client
+                            .try_lock()
+                            .map_or(true, |c| c.reconnect_stdio || c.utility_available(u))
+                    })
+                })
             },
             Vec::new(),
             true,
-            format!("MCP tool '{}' from server '{}'", tool.name, server_name),
+            format!("MCP tool '{original_name}' from server '{server_name}'"),
             "mcp",
             None,
         );
@@ -232,7 +256,7 @@ fn existing_report(name: String, existing: &ManagedMcpClient) -> McpDiscoveryRep
         name,
         connected: existing.is_connected(),
         transport_type: existing.transport_type.clone(),
-        tool_count: existing.cached_tools.len(),
+        tool_count: existing.tool_count,
         error: None,
     }
 }
@@ -454,20 +478,20 @@ impl McpManager {
         joined: Result<ConnectOutcome, tokio::task::JoinError>,
     ) -> (usize, McpDiscoveryReport) {
         match joined {
-            Ok((index, report, Some(client))) => {
+            Ok((index, mut report, Some(client))) => {
                 if let Some(existing) = self.clients.get(&report.name) {
                     // Dropping the client drops its transport, which kills
                     // a stdio server.
                     return (index, existing_report(report.name, existing));
                 }
+                let managed =
+                    make_managed_client(&report.name, client, self.tool_registry.as_ref());
+                report.tool_count = managed.tool_count;
                 debug!(
                     "Discovered {} tools from MCP server '{}'",
                     report.tool_count, report.name
                 );
-                self.clients.insert(
-                    report.name.clone(),
-                    make_managed_client(&report.name, client, self.tool_registry.as_ref()),
-                );
+                self.clients.insert(report.name.clone(), managed);
                 (index, report)
             }
             Ok((index, report, None)) => (index, report),
@@ -526,23 +550,22 @@ impl McpManager {
             .clients
             .get_mut(server_name)
             .ok_or_else(|| McpError::ServerNotFound(server_name.to_string()))?;
-        let tools = {
-            let mut client = managed.client.lock().await;
-            client.list_tools().await?
-        };
+        let mut client = managed.client.lock().await;
+        let tools = client.list_tools().await?;
         deregister_mcp_tools(
             self.tool_registry.as_ref(),
             std::mem::take(&mut managed.registered_tools),
         );
-        managed.cached_tools = tools.clone();
         managed.registered_tools = register_mcp_tools_in_registry(
             self.tool_registry.as_ref(),
             server_name,
             &managed.config,
             Arc::clone(&managed.client),
             &tools,
+            client.enabled_families(),
             Arc::clone(&managed.available),
         );
+        managed.tool_count = managed.registered_tools.len();
         Ok(tools)
     }
 
@@ -591,16 +614,13 @@ impl McpManager {
         new_client.connect().await?;
         let tools = new_client.cached_tools().to_vec();
         let resources = new_client.cached_resources().to_vec();
-        {
-            let mut client = managed.client.lock().await;
-            *client = new_client;
-        }
+        let mut client = managed.client.lock().await;
+        *client = new_client;
         deregister_mcp_tools(
             self.tool_registry.as_ref(),
             std::mem::take(&mut managed.registered_tools),
         );
         managed.config = reconnect_config;
-        managed.cached_tools = tools.clone();
         managed.cached_resources = resources;
         managed.connected_at = Instant::now();
         managed.available.store(true, Ordering::SeqCst);
@@ -610,13 +630,14 @@ impl McpManager {
             &managed.config,
             Arc::clone(&managed.client),
             &tools,
+            client.enabled_families(),
             Arc::clone(&managed.available),
         );
+        managed.tool_count = managed.registered_tools.len();
 
         if let Some(err) = outcome_unknown {
             return Err(err);
         }
-        let mut client = managed.client.lock().await;
         client.call_tool(tool_name, args).await
     }
 
@@ -658,30 +679,7 @@ impl McpManager {
             "Handling tools/list_changed notification from '{}'",
             server_name
         );
-        let managed = self
-            .clients
-            .get_mut(server_name)
-            .ok_or_else(|| McpError::ServerNotFound(server_name.to_string()))?;
-        let tools = {
-            let mut client = managed.client.lock().await;
-            client.list_tools().await?
-        };
-        let tool_count = tools.len();
-        debug!("Re-discovered {tool_count} tools from server '{server_name}'");
-        deregister_mcp_tools(
-            self.tool_registry.as_ref(),
-            std::mem::take(&mut managed.registered_tools),
-        );
-        managed.cached_tools = tools.clone();
-        managed.registered_tools = register_mcp_tools_in_registry(
-            self.tool_registry.as_ref(),
-            server_name,
-            &managed.config,
-            Arc::clone(&managed.client),
-            &tools,
-            Arc::clone(&managed.available),
-        );
-        Ok(tools)
+        self.discover_tools(server_name).await
     }
 
     /// Get a reference to the tool registry.
@@ -762,7 +760,7 @@ impl McpManager {
                 let status = McpServerStatus {
                     name: name.clone(),
                     connected: client.is_connected(),
-                    tool_count: client.cached_tools.len(),
+                    tool_count: client.tool_count,
                     resource_count: client.cached_resources.len(),
                     transport_type: client.transport_type.clone(),
                     uptime_secs: Some(client.connected_at.elapsed().as_secs()),
@@ -790,9 +788,13 @@ impl McpManager {
             Ok(tools) => {
                 let resources = {
                     let mut client = managed.client.lock().await;
+                    managed.tool_count = tools.len()
+                        + Utility::ALL
+                            .iter()
+                            .filter(|&&u| client.utility_available(u))
+                            .count();
                     client.list_resources().await.unwrap_or_default()
                 };
-                managed.cached_tools = tools.clone();
                 managed.cached_resources = resources.clone();
 
                 Ok(McpProbeResult {

@@ -400,7 +400,7 @@ fn format_mission_board_renders_objective_and_oauth_rows() {
         expires_at: "2026-01-03T00:00:00Z".to_string(),
         status: "ok".to_string(),
     }];
-    let rendered = format_mission_board(&MissionBoardContext {
+    let context = MissionBoardContext {
         current_model: "fixture-model",
         session_objective: Some("ship parity"),
         ctx_status: &status,
@@ -410,9 +410,24 @@ fn format_mission_board_renders_objective_and_oauth_rows() {
         runtime: &runtime,
         provider_rows: &[],
         oauth_rows: &oauth,
-    });
+    };
+    let rendered = format_mission_board(&context);
+    assert!(!rendered.contains("/goal resume"));
     assert!(rendered.contains("updated_at: 2026-01-02T00:00:00Z"));
     assert!(rendered.contains("provider=openai expires_at=2026-01-03T00:00:00Z status=ok"));
+
+    let paused = ObjectiveContract {
+        lifecycle_status: "paused".into(),
+        status_reason: "Waiting for review. ".repeat(12),
+        ..contract.clone()
+    };
+    let rendered = format_mission_board(&MissionBoardContext {
+        session_objective: None,
+        objective: Some(&paused),
+        ..context
+    });
+    assert!(rendered.find("/goal resume").unwrap() < rendered.find("Waiting for review").unwrap());
+    assert!(!rendered.contains("none; use /objective"));
 }
 
 #[tokio::test]

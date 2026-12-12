@@ -280,6 +280,58 @@
     }
 
     #[tokio::test]
+    async fn paused_goal_names_the_resume_command_before_the_reason() {
+        let _guard = test_env_lock::lock_async().await;
+        let tmp = tempdir().unwrap();
+        let _home_guard = TempHomeGuard::new(tmp.path());
+        let mut app = build_test_app_with_stream(tmp.path()).await;
+        let reason = "Waiting for review. ".repeat(12);
+        handle_slash_command(&mut app, "/goal", &["Review", "the", "draft"])
+            .await
+            .unwrap();
+        for args in [
+            &["pause", reason.trim()][..],
+            &["pause"],
+            &[],
+            &["status"],
+            &["lifecycle"],
+        ] {
+            app.ui_messages.clear();
+            handle_slash_command(&mut app, "/goal", args).await.unwrap();
+            let output = latest_ui_assistant_text(&app);
+            let hint = output.find("/goal resume").expect("resume hint");
+            assert!(hint < output.find("Waiting for review").expect("pause reason"));
+            assert!(output.contains("/goal <new objective>"));
+            assert!(!output.contains("No objective set"));
+            assert!(app.session_objective.is_none());
+        }
+        // Another client may pause the shared goal after this one cached it.
+        app.set_session_objective(Some("Review the draft".into()));
+        app.ui_messages.clear();
+        handle_slash_command(&mut app, "/goal", &[]).await.unwrap();
+        let cached = latest_ui_assistant_text(&app);
+        assert!(cached.contains("/goal resume") && cached.contains("Waiting for review"));
+        handle_slash_command(&mut app, "/goal", &["resume"])
+            .await
+            .unwrap();
+        assert_eq!(app.session_objective.as_deref(), Some("Review the draft"));
+        let active = latest_ui_assistant_text(&app);
+        assert!(!active.contains("/goal resume"));
+        assert!(!active.contains("Waiting for review"));
+
+        handle_slash_command(&mut app, "/goal", &["pause", "blocked"])
+            .await
+            .unwrap();
+        handle_slash_command(&mut app, "/goal", &["Write", "the", "summary"])
+            .await
+            .unwrap();
+        let updated = load_objective_contract().unwrap().unwrap();
+        assert_eq!(app.session_objective.as_deref(), Some("Write the summary"));
+        assert_eq!(updated.lifecycle_status, "active");
+        assert!(updated.status_reason.is_empty());
+    }
+
+    #[tokio::test]
     async fn objective_wait_pid_and_unwait_update_contract() {
         let _guard = test_env_lock::lock_async().await;
         let tmp = tempdir().expect("tempdir");

@@ -275,6 +275,16 @@ mod test_subprocess_helpers {
     }
 
     #[test]
+    fn bounded_subprocess_collects_output_and_exit_status() {
+        let name = "test_subprocess_helpers::bounded_subprocess_collects_output_and_exit_status";
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--list", "--exact", name]);
+        let (status, out, err) = run_bounded(&mut cmd, None, Duration::from_secs(10), "list tests");
+        assert!(status.success(), "{err}");
+        assert!(out.contains(name), "{out}");
+    }
+
+    #[test]
     fn subprocess_helpers_cover_drain_and_timeout_paths() {
         let (_tx, timeout_rx) = mpsc::channel();
         assert_eq!(

@@ -1,16 +1,33 @@
 ---
 sidebar_position: 8
 title: "MCP Config Reference"
-description: "Reference for Hermes Agent MCP configuration keys, filtering semantics, and utility-tool policy"
+description: "Set up MCP resource and prompt tools in Reformed Agent and compare the Hermes Agent configuration format."
 ---
 
 # MCP Config Reference
 
-This page is the compact reference companion to the main MCP docs.
+## Reformed Agent
 
-For conceptual guidance, see:
-- [MCP (Model Context Protocol)](/docs/user-guide/features/mcp)
-- [Use MCP with Hermes](/docs/guides/use-mcp-with-hermes)
+In your profile’s `config.yaml`, add each server as a list entry with a `name`.
+Replace the example URL with your server’s endpoint.
+
+```yaml
+mcp_servers:
+  - name: docs
+    url: https://docs.example.org/mcp
+    tools:
+      resources: true
+      prompts: true
+```
+
+Both switches default to `false`. Each works independently and requires the
+server to advertise the matching capability. For the server named `docs`,
+`resources` adds `mcp_docs_list_resources` and `mcp_docs_read_resource`.
+`prompts` adds `mcp_docs_list_prompts` and `mcp_docs_get_prompt`.
+
+These switches leave the server’s native tools available. Reformed Agent
+rejects `include` and `exclude` under `tools`. The examples below use the
+upstream [Hermes Agent format](/docs/user-guide/features/mcp).
 
 ## Root config shape
 

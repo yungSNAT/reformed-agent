@@ -26,13 +26,18 @@ impl McpClient {
             let remaining = timeout
                 .checked_sub(started.elapsed())
                 .ok_or_else(timed_out)?;
-            let mut page = if self.uses_modern_protocol() {
-                // Keep the transport's cancellation and partial-write handling.
-                self.send_modern_request(method, params, remaining).await?
-            } else {
-                tokio::time::timeout(remaining, self.send_legacy_request(method, params))
-                    .await
-                    .map_err(|_| timed_out())??
+            let mut page = match self.timed_request(method, params, remaining).await {
+                // Some servers offer native tools without advertising them.
+                // Only the first page of an unadvertised method is optional.
+                Err(McpError::MethodNotFound(_))
+                    if method == "tools/list"
+                        && seen.is_empty()
+                        && self.capabilities["tools"].is_null()
+                        && !self.enabled_families().is_empty() =>
+                {
+                    return Ok(items);
+                }
+                other => other?,
             };
             let values = page.get_mut(field).ok_or_else(|| {
                 McpError::Serialization(format!("MCP {method} response missing {field}"))

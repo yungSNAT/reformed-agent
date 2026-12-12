@@ -28,6 +28,25 @@ use crate::provider::{
 use crate::rate_limit::RateLimitTracker;
 use crate::sse_buffer::SseEvents;
 
+mod stream;
+use stream::{ResponseStream, Update};
+
+fn identifier(value: &Value) -> Option<&str> {
+    value.as_str().filter(|s| !s.trim().is_empty())
+}
+
+fn text_chunk(text: String) -> StreamChunk {
+    StreamChunk {
+        delta: Some(StreamDelta {
+            content: Some(text),
+            tool_calls: None,
+            extra: None,
+        }),
+        finish_reason: None,
+        usage: None,
+    }
+}
+
 const CODEX_RESPONSES_BETA_HEADER: &str = "responses=2026-02-06";
 
 fn request_timeout_duration(seconds: Option<f64>) -> Option<Duration> {
@@ -387,33 +406,58 @@ impl CodexProvider {
                     "message" => {
                         if let Some(content) = item.get("content").and_then(|c| c.as_array()) {
                             for block in content {
-                                if let Some(text) = block.get("text").and_then(|t| t.as_str()) {
+                                if let Some(text) = block
+                                    .get("text")
+                                    .or_else(|| block.get("refusal"))
+                                    .and_then(Value::as_str)
+                                {
                                     content_text.push_str(text);
                                 }
                             }
                         }
                     }
+                    "function_call" if json["status"] == "incomplete" => continue,
                     "function_call" => {
-                        let id = item
-                            .get("call_id")
-                            .and_then(|i| i.as_str())
-                            .unwrap_or("")
-                            .to_string();
-                        let name = item
-                            .get("name")
-                            .and_then(|n| n.as_str())
-                            .unwrap_or("")
-                            .to_string();
-                        let arguments = item
-                            .get("arguments")
-                            .and_then(|a| a.as_str())
-                            .unwrap_or("{}")
-                            .to_string();
+                        if json.get("status").is_some_and(|s| s != "completed") {
+                            return Err(AgentError::LlmApi(
+                                "Unfinished Responses tool call".into(),
+                            ));
+                        }
+                        let (Some(id), Some(name)) =
+                            (identifier(&item["call_id"]), identifier(&item["name"]))
+                        else {
+                            return Err(AgentError::LlmApi(
+                                "Incomplete Responses tool identity".into(),
+                            ));
+                        };
+                        if tool_calls.iter().any(|call| call.id == id) {
+                            return Err(AgentError::LlmApi("Duplicate Responses call ID".into()));
+                        }
+                        // Do not let generic argument repair turn a truncated call into
+                        // a different, executable request. Keep valid JSON byte for byte.
+                        let arguments = match item.get("arguments") {
+                            None => "{}",
+                            Some(Value::String(s)) if s.trim().is_empty() => "{}",
+                            Some(Value::String(s))
+                                if s.trim_start().starts_with('{')
+                                    && serde_json::from_str::<serde::de::IgnoredAny>(s).is_ok() =>
+                            {
+                                s
+                            }
+                            _ => {
+                                return Err(AgentError::LlmApi(
+                                    "Invalid Responses tool arguments".into(),
+                                ))
+                            }
+                        };
                         let extra_content =
                             item.get("extra_content").filter(|v| !v.is_null()).cloned();
                         tool_calls.push(ToolCall {
-                            id,
-                            function: FunctionCall { name, arguments },
+                            id: id.to_owned(),
+                            function: FunctionCall {
+                                name: name.to_owned(),
+                                arguments: arguments.to_owned(),
+                            },
                             extra_content,
                         });
                     }
@@ -472,9 +516,9 @@ impl CodexProvider {
 
         for line in event_block.lines() {
             let line = line.trim();
-            if let Some(et) = line.strip_prefix("event: ") {
+            if let Some(et) = line.strip_prefix("event:") {
                 event_type = et.trim().to_string();
-            } else if let Some(d) = line.strip_prefix("data: ") {
+            } else if let Some(d) = line.strip_prefix("data:") {
                 event_data.push_str(d.trim());
             }
         }
@@ -484,6 +528,12 @@ impl CodexProvider {
         }
 
         let json: Value = serde_json::from_str(&event_data).ok()?;
+        if !json.is_object() {
+            return None;
+        }
+        if event_type.is_empty() {
+            event_type = json["type"].as_str()?.to_owned();
+        }
         Some((event_type, json))
     }
 
@@ -492,60 +542,25 @@ impl CodexProvider {
         resp: reqwest::Response,
         effective_model: &str,
     ) -> Result<LlmResponse, AgentError> {
-        let mut events = SseEvents::open(resp).await?;
-        let mut content_text = String::new();
-        let mut completed_response: Option<Value> = None;
-
-        while let Some(event_block) = events.next().await {
-            let event_block = event_block?;
-            let Some((event_type, json)) = Self::parse_sse_event_block(&event_block) else {
-                continue;
-            };
-
-            match event_type.as_str() {
-                "response.output_text.delta" => {
-                    if let Some(delta) = json.get("delta").and_then(|d| d.as_str()) {
-                        content_text.push_str(delta);
+        let mut stream = ResponseStream::new(SseEvents::open(resp).await?);
+        let mut text = String::new();
+        loop {
+            match stream.next().await? {
+                Update::Text(delta) => text.push_str(&delta),
+                Update::Finished(mut response) => {
+                    if !text.is_empty() {
+                        if let Some(tail) = response.message.content.take() {
+                            text.push_str(&tail);
+                        }
+                        response.message.content = Some(text);
                     }
+                    if response.model == "unknown" {
+                        response.model = effective_model.to_owned();
+                    }
+                    return Ok(*response);
                 }
-                "response.completed" => {
-                    completed_response = json.get("response").cloned();
-                }
-                "response.failed" => {
-                    return Err(AgentError::LlmApi(format!("response failed: {json}")));
-                }
-                _ => {}
             }
         }
-
-        if let Some(parsed) = completed_response
-            .and_then(|response| Self::parse_response(&response).ok())
-            .filter(|parsed| {
-                parsed.message.content.is_some() || parsed.message.tool_calls.is_some()
-            })
-        {
-            return Ok(parsed);
-        }
-
-        Ok(LlmResponse {
-            message: Message {
-                role: MessageRole::Assistant,
-                content: if content_text.is_empty() {
-                    None
-                } else {
-                    Some(content_text)
-                },
-                tool_calls: None,
-                tool_call_id: None,
-                name: None,
-                reasoning_content: None,
-                anthropic_content_blocks: None,
-                cache_control: None,
-            },
-            usage: None,
-            model: effective_model.to_string(),
-            finish_reason: Some("stop".to_string()),
-        })
     }
 }
 
@@ -681,71 +696,48 @@ impl LlmProvider for CodexProvider {
             provider.update_rate_limit(resp.headers());
             mark_if_rate_limited(provider.credential_pool.as_deref(), &api_key, resp.status(), resp.headers());
 
-            let mut events = match SseEvents::open(resp).await {
-                Ok(events) => events,
+            let mut stream = match SseEvents::open(resp).await {
+                Ok(events) => ResponseStream::new(events),
                 Err(e) => {
                     yield Err(e);
                     return;
                 }
             };
-
-            while let Some(event_block) = events.next().await {
-                let event_block = match event_block {
-                    Ok(block) => block,
-                    Err(e) => {
-                        yield Err(e);
+            loop {
+                match stream.next().await {
+                    Err(err) => {
+                        yield Err(err);
                         return;
                     }
-                };
-                let Some((event_type, json)) = CodexProvider::parse_sse_event_block(&event_block) else {
-                    continue;
-                };
-
-                match event_type.as_str() {
-                    "response.output_text.delta" => {
-                        if let Some(delta) = json.get("delta").and_then(|d| d.as_str()) {
-                            yield Ok(StreamChunk {
-                                delta: Some(StreamDelta {
-                                    content: Some(delta.to_string()),
-                                    tool_calls: None,
-                                    extra: None,
+                    Ok(Update::Text(text)) => {
+                        yield Ok(text_chunk(text));
+                    }
+                    Ok(Update::Finished(response)) => {
+                        if let Some(text) = response.message.content {
+                            yield Ok(text_chunk(text));
+                        }
+                        if let Some(calls) = response.message.tool_calls {
+                            let calls = calls.into_iter().enumerate().map(|(index, call)| ToolCallDelta {
+                                index: index as u32,
+                                id: Some(call.id),
+                                function: Some(FunctionCallDelta {
+                                    name: Some(call.function.name),
+                                    arguments: Some(call.function.arguments),
                                 }),
+                            }).collect();
+                            yield Ok(StreamChunk {
+                                delta: Some(StreamDelta { content: None, tool_calls: Some(calls), extra: None }),
                                 finish_reason: None,
                                 usage: None,
                             });
                         }
-                    }
-                    "response.function_call_arguments.delta" => {
-                        let call_id = json.get("call_id").and_then(|i| i.as_str()).map(|s| s.to_string());
-                        let name = json.get("name").and_then(|n| n.as_str()).map(|s| s.to_string());
-                        let args_delta = json.get("delta").and_then(|d| d.as_str()).map(|s| s.to_string());
-                        yield Ok(StreamChunk {
-                            delta: Some(StreamDelta {
-                                content: None,
-                                tool_calls: Some(vec![ToolCallDelta {
-                                    index: 0,
-                                    id: call_id,
-                                    function: Some(FunctionCallDelta {
-                                        name,
-                                        arguments: args_delta,
-                                    }),
-                                }]),
-                                extra: None,
-                            }),
-                            finish_reason: None,
-                            usage: None,
-                        });
-                    }
-                    "response.completed" => {
-                        let usage = json.get("response").and_then(|r| r.get("usage")).map(responses_usage);
                         yield Ok(StreamChunk {
                             delta: None,
-                            finish_reason: Some("stop".to_string()),
-                            usage,
+                            finish_reason: response.finish_reason,
+                            usage: response.usage,
                         });
                         return;
                     }
-                    _ => {}
                 }
             }
         }
@@ -1185,3 +1177,6 @@ mod tests {
 #[cfg(test)]
 #[path = "api_bridge_coverage_gen.rs"]
 mod coverage_gen;
+
+#[cfg(test)]
+mod stream_tests;

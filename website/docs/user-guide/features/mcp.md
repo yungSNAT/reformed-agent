@@ -6,6 +6,9 @@ description: "Connect Hermes Agent to external tool servers via MCP — and cont
 
 # MCP (Model Context Protocol)
 
+For Reformed Agent, use the [Rust configuration example](/docs/reference/mcp-config-reference#reformed-agent).
+The examples below use the Hermes Agent format.
+
 MCP lets Hermes Agent connect to external tool servers so the agent can use tools that live outside Hermes itself — GitHub, databases, file systems, browser stacks, internal APIs, and more.
 
 If you have ever wanted Hermes to use a tool that already exists somewhere else, MCP is usually the cleanest way to do it.
