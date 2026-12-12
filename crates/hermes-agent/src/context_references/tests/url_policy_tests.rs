@@ -4,12 +4,12 @@ use std::str::FromStr;
 use reqwest::header::{HeaderMap, HeaderValue, LOCATION};
 use url::Url;
 
-use crate::context_references::format_url_fetch_warning;
 use crate::context_references::url_fetch::resolve_redirect_hop;
 use crate::context_references::url_policy::{
     is_blocked_hostname, is_blocked_ip, raw_location_is_unsafe, validate_hop_url,
     validate_raw_http_url, UrlFetchError, BLOCKED_REDIRECT_MSG, BLOCKED_URL_MSG,
 };
+use crate::context_references::{format_url_fetch_warning, sanitize_html_to_text};
 
 #[test]
 fn ipv4_denylist_blocks_private_cloud_metadata_and_reserved_ranges() {
@@ -333,4 +333,24 @@ fn url_fetch_error_display_debug_and_warnings_are_secret_free() {
     }
     let w503 = format_url_fetch_warning(UrlFetchError::HttpStatus(503));
     assert_eq!(w503, "@url: failed to fetch URL (HTTP 503)");
+}
+
+#[test]
+fn sanitize_html_preserves_custom_elements_and_document_order() {
+    for (html, expected) in [
+        ("<script-widget>ok</script-widget>", "ok"),
+        ("<style-widget>ok</style-widget>", "ok"),
+        ("<style>/* <script> */</style><p>visible</p>", "visible"),
+        (
+            "<script>var s = \"<style>\";</script><p>visible</p>",
+            "visible",
+        ),
+        (
+            "<script type=\"module\">x</script><style media=\"all\">y</style><p>ok</p>",
+            "ok",
+        ),
+        ("<script/src=x>y</script><p>ok</p>", "ok"),
+    ] {
+        assert_eq!(sanitize_html_to_text(html), expected);
+    }
 }
