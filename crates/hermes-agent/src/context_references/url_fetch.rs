@@ -22,22 +22,30 @@ use super::url_policy::{
 
 pub(super) const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 pub(super) const MAX_REDIRECTS: usize = 5;
-pub(super) const BLOCKED_DNS_MARKER: &str = "hermes-context-url-blocked-dns";
+
+#[derive(Debug)]
+struct BlockedDnsError;
+
+impl fmt::Display for BlockedDnsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("blocked DNS resolution")
+    }
+}
+
+impl StdError for BlockedDnsError {}
 
 type LookupFuture = Pin<Box<dyn Future<Output = io::Result<Vec<SocketAddr>>> + Send>>;
 type LookupFn = Arc<dyn Fn(String) -> LookupFuture + Send + Sync>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct UrlFetchOptions {
-    pub(super) total_timeout: Duration,
     pub(super) max_redirects: usize,
     pub(super) max_bytes: u64,
 }
 
 impl UrlFetchOptions {
-    pub(super) fn new(total_timeout: Duration, max_bytes: u64) -> Self {
+    pub(super) fn new(max_bytes: u64) -> Self {
         Self {
-            total_timeout,
             max_redirects: MAX_REDIRECTS,
             max_bytes,
         }
@@ -51,8 +59,8 @@ fn default_lookup(host: String) -> LookupFuture {
     })
 }
 
-fn blocked_dns_err(kind: io::ErrorKind) -> Box<dyn StdError + Send + Sync> {
-    Box::new(io::Error::new(kind, BLOCKED_DNS_MARKER))
+fn blocked_dns_err() -> Box<dyn StdError + Send + Sync> {
+    Box::new(BlockedDnsError)
 }
 
 pub(super) struct PublicOnlyDnsResolver {
@@ -89,13 +97,13 @@ impl PublicOnlyDnsResolver {
         host: &str,
     ) -> Result<Vec<SocketAddr>, Box<dyn StdError + Send + Sync>> {
         if is_blocked_hostname(host) {
-            return Err(blocked_dns_err(io::ErrorKind::PermissionDenied));
+            return Err(blocked_dns_err());
         }
         let addrs = (self.lookup)(host.to_ascii_lowercase())
             .await
-            .map_err(|_| blocked_dns_err(io::ErrorKind::Other))?;
+            .map_err(|_| blocked_dns_err())?;
         if addrs.is_empty() || !addrs.iter().all(|addr| !is_blocked_ip(&addr.ip())) {
-            return Err(blocked_dns_err(io::ErrorKind::PermissionDenied));
+            return Err(blocked_dns_err());
         }
         Ok(addrs)
     }
@@ -173,6 +181,7 @@ impl UrlFetchClient {
     }
 }
 
+#[cfg(test)]
 pub(super) fn deadline_after(timeout: Duration) -> Result<Instant, UrlFetchError> {
     Instant::now()
         .checked_add(timeout)
@@ -190,7 +199,7 @@ pub(super) fn remaining_budget(deadline: Instant) -> Result<Duration, UrlFetchEr
 fn error_has_blocked_dns(err: &(dyn StdError + 'static)) -> bool {
     let mut current: Option<&(dyn StdError + 'static)> = Some(err);
     while let Some(source) = current {
-        if source.to_string().contains(BLOCKED_DNS_MARKER) {
+        if source.downcast_ref::<BlockedDnsError>().is_some() {
             return true;
         }
         current = source.source();
@@ -281,11 +290,11 @@ async fn read_bounded_body(
     let mut received = 0u64;
     loop {
         let _ = remaining_budget(deadline)?;
-        let next = tokio::time::timeout_at(deadline, response.chunk())
+        let next_res = tokio::time::timeout_at(deadline, response.chunk())
             .await
-            .map_err(|_| UrlFetchError::Timeout)?
-            .map_err(|_| UrlFetchError::BodyReadFailed)?;
+            .map_err(|_| UrlFetchError::Timeout)?;
         let _ = remaining_budget(deadline)?;
+        let next = next_res.map_err(|_| UrlFetchError::BodyReadFailed)?;
         match next {
             Some(chunk) => {
                 received = advance_body_len(received, chunk.len(), max_bytes)?;
@@ -299,22 +308,34 @@ async fn read_bounded_body(
     }
 }
 
+#[cfg(test)]
 pub(super) async fn fetch_url_bytes(
     client: &UrlFetchClient,
     raw_url: &str,
     options: UrlFetchOptions,
+    timeout: Duration,
 ) -> Result<Vec<u8>, UrlFetchError> {
-    let deadline = deadline_after(options.total_timeout)?;
+    let deadline = deadline_after(timeout)?;
+    fetch_url_bytes_until(client, raw_url, options, deadline).await
+}
+
+pub(super) async fn fetch_url_bytes_until(
+    client: &UrlFetchClient,
+    raw_url: &str,
+    options: UrlFetchOptions,
+    deadline: Instant,
+) -> Result<Vec<u8>, UrlFetchError> {
     let max_redirects = options.max_redirects.min(MAX_REDIRECTS);
     let mut current = validate_hop_url(raw_url, false)?;
 
     for hop in 0..=max_redirects {
         let _ = remaining_budget(deadline)?;
-        let resp = tokio::time::timeout_at(deadline, client.client.get(current.as_str()).send())
-            .await
-            .map_err(|_| UrlFetchError::Timeout)?
-            .map_err(|e| classify_send_error(&e, hop > 0))?;
+        let send_res =
+            tokio::time::timeout_at(deadline, client.client.get(current.as_str()).send())
+                .await
+                .map_err(|_| UrlFetchError::Timeout)?;
         let _ = remaining_budget(deadline)?;
+        let resp = send_res.map_err(|e| classify_send_error(&e, hop > 0))?;
 
         let status = resp.status();
         if matches!(status.as_u16(), 301..=303 | 307 | 308) {

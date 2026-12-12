@@ -23,9 +23,13 @@ fn ipv4_denylist_blocks_private_cloud_metadata_and_reserved_ranges() {
         "169.254.169.254",
         "172.16.0.1",
         "192.0.0.1",
+        "192.0.2.1",
+        "192.88.99.1",
         "192.168.1.1",
         "198.18.0.1",
         "198.19.255.254",
+        "198.51.100.1",
+        "203.0.113.1",
         "224.0.0.1",
         "240.0.0.1",
         "255.255.255.255",
@@ -39,20 +43,32 @@ fn ipv4_denylist_blocks_private_cloud_metadata_and_reserved_ranges() {
 }
 
 #[test]
-fn ipv6_denylist_blocks_mapped_nat64_6to4_teredo_and_cloud_metadata() {
+fn ipv6_denylist_blocks_non_global_doc_reserved_and_embedded_forms() {
     let blocked = [
         "::",
         "::1",
         "::ffff:127.0.0.1",
+        "::ffff:192.0.2.1",
         "::ffff:168.63.129.16",
         "::ffff:169.254.169.254",
         "::ffff:100.100.100.200",
         "::127.0.0.1",
-        "::ffff:0:127.0.0.1",
+        "::ffff:0:198.51.100.1",
         "64:ff9b::169.254.169.254",
+        "64:ff9b::198.51.100.1",
         "64:ff9b:1::1",
         "2002:7f00:0001::1",
+        "2002:cb00:7101::1",
         "2001:0::1",
+        "2001:2::1",
+        "2001:10::1",
+        "2001:20::1",
+        "2001:30::1",
+        "2001:db8::1",
+        "3fff::1",
+        "3fff:0fff::1",
+        "4000::1",
+        "5f00::1",
         "fe80::1",
         "fec0::1",
         "fc00::1",
@@ -60,18 +76,18 @@ fn ipv6_denylist_blocks_mapped_nat64_6to4_teredo_and_cloud_metadata() {
         "fd00:ec2::23",
         "fd20:ce::254",
         "100::1",
-        "2001:2::1",
         "ff02::1",
     ];
     for raw in blocked {
         assert!(is_blocked_ip(&IpAddr::from_str(raw).unwrap()));
     }
-    let public_v6 = IpAddr::from_str("2606:2800:220:1:248:1893:25c8:1946").unwrap();
-    assert!(!is_blocked_ip(&public_v6));
+    for raw in ["2606:2800:220:1:248:1893:25c8:1946", "3fff:1000::1"] {
+        assert!(!is_blocked_ip(&IpAddr::from_str(raw).unwrap()));
+    }
 }
 
 #[test]
-fn hostname_and_ip_literal_obfuscations_are_blocked() {
+fn metadata_and_local_hostnames_are_blocked() {
     for host in [
         "",
         ".",
@@ -92,9 +108,11 @@ fn hostname_and_ip_literal_obfuscations_are_blocked() {
     ] {
         assert!(is_blocked_hostname(host));
     }
-    assert!(!is_blocked_hostname("example.com"));
-    assert!(!is_blocked_hostname("fetch.example.test"));
+    assert!(!is_blocked_hostname("example.com") && !is_blocked_hostname("fetch.example.test"));
+}
 
+#[test]
+fn obfuscated_and_non_global_ip_literals_are_blocked() {
     for obfuscated in [
         "http://2130706433/",
         "http://0x7f000001/",
@@ -102,6 +120,13 @@ fn hostname_and_ip_literal_obfuscations_are_blocked() {
         "http://127.1/",
         "http://168.63.129.16/metadata",
         "http://198.18.0.1/bench",
+        "http://192.0.2.1/doc",
+        "http://198.51.100.1/doc",
+        "http://203.0.113.1/doc",
+        "http://[2001:db8::1]/doc",
+        "http://[3fff::1]/doc",
+        "http://[5f00::1]/srv6",
+        "http://[4000::1]/reserved",
         "http://[::ffff:7f00:1]/",
         "http://[fd00:ec2::254]/latest/meta-data/",
         "http://[fd00:ec2::23]/v1/credentials",
@@ -246,11 +271,39 @@ fn resolve_redirect_hop_rejects_missing_multi_downgrade_and_blocked() {
     }
 }
 
+fn assert_error_redacts_canaries(err: UrlFetchError, canaries: &[&str]) {
+    let disp = err.to_string();
+    let dbg = format!("{err:?}");
+    let warn = format_url_fetch_warning(err);
+    assert!(!disp.is_empty() && !dbg.is_empty() && warn.starts_with("@url: "));
+    for canary in canaries {
+        assert!(!disp.contains(canary) && !dbg.contains(canary) && !warn.contains(canary));
+    }
+}
+
 #[test]
 fn url_fetch_error_display_debug_and_warnings_are_secret_free() {
-    let cases = [
-        UrlFetchError::Blocked(BLOCKED_URL_MSG),
-        UrlFetchError::InvalidRedirect("missing Location header"),
+    let base = Url::parse("https://fetch.example.test/start").unwrap();
+    let user_url = [
+        "https://",
+        "CANARY_U",
+        ":",
+        "CANARY_P",
+        "@fetch.example.test/x",
+    ]
+    .concat();
+    let loc_hdr = header_with_location(HeaderValue::from_static("//evil.test/CANARY_LOC"));
+    let canaries = [
+        "CANARY_PATH",
+        "CANARY_Q",
+        "CANARY_U",
+        "CANARY_P",
+        "CANARY_LOC",
+    ];
+    for err in [
+        validate_hop_url("http://127.0.0.1/CANARY_PATH?k=CANARY_Q", false).unwrap_err(),
+        validate_hop_url(&user_url, false).unwrap_err(),
+        resolve_redirect_hop(&base, &loc_hdr).unwrap_err(),
         UrlFetchError::TooManyRedirects,
         UrlFetchError::Timeout,
         UrlFetchError::HttpStatus(404),
@@ -266,16 +319,9 @@ fn url_fetch_error_display_debug_and_warnings_are_secret_free() {
         UrlFetchError::ClientBuildFailed,
         UrlFetchError::ConnectFailed,
         UrlFetchError::BodyReadFailed,
-    ];
-    for err in cases {
-        let disp = err.to_string();
-        let dbg = format!("{err:?}");
-        let warn = format_url_fetch_warning(err);
-        assert!(!disp.is_empty() && !dbg.is_empty());
-        assert!(warn.starts_with("@url: "));
+    ] {
+        assert_error_redacts_canaries(err, &canaries);
     }
-    assert_eq!(
-        format_url_fetch_warning(UrlFetchError::HttpStatus(503)),
-        "@url: failed to fetch URL (HTTP 503)"
-    );
+    let w503 = format_url_fetch_warning(UrlFetchError::HttpStatus(503));
+    assert_eq!(w503, "@url: failed to fetch URL (HTTP 503)");
 }

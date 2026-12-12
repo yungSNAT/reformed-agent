@@ -79,7 +79,12 @@ pub(in crate::context_references) async fn spawn_http_sequence(
 async fn dns_resolver_rejects_empty_error_metadata_and_loopback() {
     let default_resolver = PublicOnlyDnsResolver::new();
     assert!(format!("{default_resolver:?}").contains("PublicOnlyDnsResolver"));
-    assert!(default_resolver.resolve_host("127.0.0.1").await.is_err());
+    let loopback_err = default_resolver
+        .resolve_host("127.0.0.1")
+        .await
+        .unwrap_err();
+    assert!(loopback_err.to_string().contains("blocked DNS"));
+    assert!(format!("{loopback_err:?}").contains("BlockedDnsError"));
     assert!(default_resolver
         .resolve_host("metadata.goog")
         .await
@@ -98,28 +103,24 @@ async fn dns_resolver_rejects_empty_error_metadata_and_loopback() {
 
 #[tokio::test]
 async fn dns_resolver_rejects_mixed_answers_and_accepts_pure_public() {
-    let mixed_sets: Vec<Vec<IpAddr>> = vec![
-        vec![
-            "93.184.216.34".parse().unwrap(),
-            "127.0.0.1".parse().unwrap(),
-        ],
-        vec![
-            "93.184.216.34".parse().unwrap(),
-            "168.63.129.16".parse().unwrap(),
-        ],
-        vec![
-            "93.184.216.34".parse().unwrap(),
-            "fd00:ec2::254".parse().unwrap(),
-        ],
-        vec![
-            "93.184.216.34".parse().unwrap(),
-            "198.18.0.1".parse().unwrap(),
-        ],
+    let bad_ips = [
+        "127.0.0.1",
+        "168.63.129.16",
+        "192.0.2.1",
+        "198.51.100.1",
+        "203.0.113.1",
+        "198.18.0.1",
+        "fd00:ec2::254",
+        "2001:db8::1",
+        "3fff::1",
+        "5f00::1",
+        "4000::1",
     ];
-    for ips in mixed_sets {
-        let resolver = PublicOnlyDnsResolver::with_lookup(move |_| {
-            let addrs = ips.iter().map(|ip| SocketAddr::new(*ip, 0)).collect();
-            async move { Ok(addrs) }
+    for raw in bad_ips {
+        let bad: IpAddr = raw.parse().unwrap();
+        let pub_ip: IpAddr = "93.184.216.34".parse().unwrap();
+        let resolver = PublicOnlyDnsResolver::with_lookup(move |_| async move {
+            Ok(vec![SocketAddr::new(pub_ip, 0), SocketAddr::new(bad, 0)])
         });
         assert!(resolver
             .resolve_host("multimedia.nt.qq.com.cn")
@@ -139,6 +140,46 @@ async fn dns_resolver_rejects_mixed_answers_and_accepts_pure_public() {
     );
 }
 
+struct PublicResolveOkBridge(PublicOnlyDnsResolver, SocketAddr);
+
+impl Resolve for PublicResolveOkBridge {
+    fn resolve(&self, name: Name) -> Resolving {
+        let fut = self.0.resolve(name);
+        let local = self.1;
+        Box::pin(async move {
+            let mut addrs = fut.await?;
+            assert_eq!(addrs.next().unwrap().ip(), IpAddr::from([93, 184, 216, 34]));
+            Ok(Box::new(std::iter::once(local)) as Addrs)
+        })
+    }
+}
+
+#[tokio::test]
+async fn resolve_trait_returns_vetted_public_addrs() {
+    let (addr, _, srv) = spawn_http_sequence(vec![
+        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_vec(),
+    ])
+    .await;
+    let inner = PublicOnlyDnsResolver::with_lookup(|_| async {
+        Ok(vec![SocketAddr::from(([93, 184, 216, 34], 0))])
+    });
+    let client = UrlFetchClient::with_test_resolver(
+        Arc::new(PublicResolveOkBridge(inner, addr)),
+        DEFAULT_CONNECT_TIMEOUT,
+    )
+    .unwrap();
+    let body = fetch_url_bytes(
+        &client,
+        &format!("http://public.example.test:{}/ok", addr.port()),
+        UrlFetchOptions::new(64),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert_eq!(body, b"ok");
+    srv.await.unwrap();
+}
+
 #[tokio::test]
 async fn five_redirects_succeed_preserving_host_without_referer() {
     let mut five_hops: Vec<Vec<u8>> = (1..=MAX_REDIRECTS)
@@ -153,7 +194,8 @@ async fn five_redirects_succeed_preserving_host_without_referer() {
     let body = fetch_url_bytes(
         &client_for(a1),
         &format!("http://fetch.example.test:{}/start", a1.port()),
-        UrlFetchOptions::new(Duration::from_secs(5), 64),
+        UrlFetchOptions::new(64),
+        Duration::from_secs(5),
     )
     .await
     .unwrap();
@@ -178,12 +220,13 @@ async fn sixth_redirect_is_rejected_even_with_higher_option() {
         })
         .collect();
     let (a2, _, s2) = spawn_http_sequence(six_hops).await;
-    let mut over_opts = UrlFetchOptions::new(Duration::from_secs(5), 64);
+    let mut over_opts = UrlFetchOptions::new(64);
     over_opts.max_redirects = 20;
     let err = fetch_url_bytes(
         &client_for(a2),
         &format!("http://fetch.example.test:{}/h0", a2.port()),
         over_opts,
+        Duration::from_secs(5),
     )
     .await
     .unwrap_err();
@@ -191,40 +234,60 @@ async fn sixth_redirect_is_rejected_even_with_higher_option() {
     s2.await.unwrap();
 }
 
+fn redir_resp(status: &str, location: &str) -> Vec<u8> {
+    format!("HTTP/1.1 {status}\r\nLocation: {location}\r\nConnection: close\r\n\r\n").into_bytes()
+}
+
+fn forbidden_redirect_cases(addr: SocketAddr) -> Vec<(Vec<u8>, UrlFetchError, &'static str)> {
+    let p = addr.port();
+    let abs = |code, tag| {
+        (
+            redir_resp(code, &format!("http://{addr}/{tag}")),
+            UrlFetchError::Blocked(BLOCKED_REDIRECT_MSG),
+            tag,
+        )
+    };
+    let net = |code, tag| {
+        (
+            redir_resp(code, &format!("//127.0.0.1:{p}/{tag}")),
+            UrlFetchError::InvalidRedirect("unsafe redirect authority"),
+            tag,
+        )
+    };
+    vec![
+        abs("307 Temporary Redirect", "CANARY_307A"),
+        net("307 Temporary Redirect", "CANARY_307N"),
+        abs("308 Permanent Redirect", "CANARY_308A"),
+        net("308 Permanent Redirect", "CANARY_308N"),
+        (
+            redir_resp("300 Multiple Choices", "/ignored"),
+            UrlFetchError::HttpStatus(300),
+            "CANARY_300",
+        ),
+    ]
+}
+
 #[tokio::test]
 async fn redirect_307_308_and_non_2xx_never_hit_forbidden_target() {
     let trap = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let trap_addr = trap.local_addr().unwrap();
-    let responses = vec![
-        format!("HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{trap_addr}/CANARY_307\r\nConnection: close\r\n\r\n").into_bytes(),
-        format!("HTTP/1.1 308 Permanent Redirect\r\nLocation: //127.0.0.1:{}/CANARY_308\r\nConnection: close\r\n\r\n", trap_addr.port()).into_bytes(),
-        b"HTTP/1.1 300 Multiple Choices\r\nLocation: /ignored\r\nConnection: close\r\n\r\n".to_vec(),
-    ];
+    let cases = forbidden_redirect_cases(trap.local_addr().unwrap());
+    let responses = cases.iter().map(|(raw, _, _)| raw.clone()).collect();
     let (a1, _, s1) = spawn_http_sequence(responses).await;
     let client = client_for(a1);
-    let opts = UrlFetchOptions::new(Duration::from_secs(5), 64);
     let base = format!("http://fetch.example.test:{}", a1.port());
-
-    let e307 = fetch_url_bytes(&client, &format!("{base}/1"), opts.clone())
+    let five = Duration::from_secs(5);
+    for (idx, (_, expected, canary)) in cases.into_iter().enumerate() {
+        let err = fetch_url_bytes(
+            &client,
+            &format!("{base}/{idx}"),
+            UrlFetchOptions::new(64),
+            five,
+        )
         .await
         .unwrap_err();
-    assert_eq!(e307, UrlFetchError::Blocked(BLOCKED_REDIRECT_MSG));
-    assert!(!e307.to_string().contains("CANARY_307"));
-
-    let e308 = fetch_url_bytes(&client, &format!("{base}/2"), opts.clone())
-        .await
-        .unwrap_err();
-    assert_eq!(
-        e308,
-        UrlFetchError::InvalidRedirect("unsafe redirect authority")
-    );
-    assert!(!e308.to_string().contains("CANARY_308"));
-
-    let e300 = fetch_url_bytes(&client, &format!("{base}/3"), opts)
-        .await
-        .unwrap_err();
-    assert_eq!(e300, UrlFetchError::HttpStatus(300));
-
+        assert_eq!(err, expected);
+        assert!(!err.to_string().contains(canary) && !format!("{err:?}").contains(canary));
+    }
     s1.await.unwrap();
     assert!(
         tokio::time::timeout(Duration::from_millis(50), trap.accept())
@@ -235,7 +298,7 @@ async fn redirect_307_308_and_non_2xx_never_hit_forbidden_target() {
 
 #[tokio::test]
 async fn byte_caps_and_content_encoding_are_enforced() {
-    let opts = UrlFetchOptions::new(Duration::from_secs(5), 4);
+    let opts = UrlFetchOptions::new(4);
     assert_eq!(opts, opts.clone());
     assert!(!format!("{opts:?}").is_empty());
     let responses = vec![
@@ -247,37 +310,27 @@ async fn byte_caps_and_content_encoding_are_enforced() {
     let (addr, _, srv) = spawn_http_sequence(responses).await;
     let client = client_for(addr);
     let base = format!("http://fetch.example.test:{}", addr.port());
-
+    let five = Duration::from_secs(5);
+    let r1 = fetch_url_bytes(&client, &format!("{base}/exact"), opts.clone(), five).await;
+    assert_eq!(r1.unwrap(), b"1234");
+    let r2 = fetch_url_bytes(&client, &format!("{base}/cl"), opts.clone(), five).await;
     assert_eq!(
-        fetch_url_bytes(&client, &format!("{base}/exact"), opts.clone())
-            .await
-            .unwrap(),
-        b"1234"
-    );
-    assert_eq!(
-        fetch_url_bytes(&client, &format!("{base}/cl"), opts.clone())
-            .await
-            .unwrap_err(),
-        UrlFetchError::ContentLengthExceeded {
+        r2,
+        Err(UrlFetchError::ContentLengthExceeded {
             declared: 5,
             max_bytes: 4
-        }
+        })
     );
+    let r3 = fetch_url_bytes(&client, &format!("{base}/ch"), opts.clone(), five).await;
     assert_eq!(
-        fetch_url_bytes(&client, &format!("{base}/ch"), opts.clone())
-            .await
-            .unwrap_err(),
-        UrlFetchError::BodyLimitExceeded {
+        r3,
+        Err(UrlFetchError::BodyLimitExceeded {
             received: 5,
             max_bytes: 4
-        }
+        })
     );
-    assert_eq!(
-        fetch_url_bytes(&client, &format!("{base}/enc"), opts)
-            .await
-            .unwrap(),
-        b"ok"
-    );
+    let r4 = fetch_url_bytes(&client, &format!("{base}/enc"), opts, five).await;
+    assert_eq!(r4.unwrap(), b"ok");
     srv.await.unwrap();
 }
 
@@ -291,7 +344,8 @@ async fn invalid_chunked_body_returns_body_read_failed() {
     let err = fetch_url_bytes(
         &client_for(addr),
         &format!("http://fetch.example.test:{}/bad", addr.port()),
-        UrlFetchOptions::new(Duration::from_secs(5), 64),
+        UrlFetchOptions::new(64),
+        Duration::from_secs(5),
     )
     .await
     .unwrap_err();
@@ -342,7 +396,8 @@ async fn blocked_dns_on_initial_and_redirect_hop_classifies_secret_free() {
     let err = fetch_url_bytes(
         &blocked_client,
         "http://blocked.example.test/CANARY_DNS",
-        UrlFetchOptions::new(Duration::from_secs(5), 64),
+        UrlFetchOptions::new(64),
+        Duration::from_secs(5),
     )
     .await
     .unwrap_err();
@@ -361,7 +416,8 @@ async fn blocked_dns_on_initial_and_redirect_hop_classifies_secret_free() {
     let err2 = fetch_url_bytes(
         &client,
         &format!("http://start.example.test:{}/go", a1.port()),
-        UrlFetchOptions::new(Duration::from_secs(5), 64),
+        UrlFetchOptions::new(64),
+        Duration::from_secs(5),
     )
     .await
     .unwrap_err();

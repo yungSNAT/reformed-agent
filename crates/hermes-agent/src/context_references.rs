@@ -482,8 +482,13 @@ async fn expand_git_reference(
     (None, Some(block))
 }
 
+fn default_url_fetch_client() -> Result<url_fetch::UrlFetchClient, url_policy::UrlFetchError> {
+    url_fetch::UrlFetchClient::new(url_fetch::DEFAULT_CONNECT_TIMEOUT)
+}
+
 struct UrlExpansionBudget {
     client: Option<url_fetch::UrlFetchClient>,
+    client_builder: fn() -> Result<url_fetch::UrlFetchClient, url_policy::UrlFetchError>,
     remaining_refs: usize,
     remaining_chars: usize,
     max_body_bytes: u64,
@@ -499,6 +504,7 @@ impl UrlExpansionBudget {
     fn default_budget() -> Self {
         Self {
             client: None,
+            client_builder: default_url_fetch_client,
             remaining_refs: MAX_URL_REFS_PER_MESSAGE,
             remaining_chars: MAX_TOTAL_URL_CHARS,
             max_body_bytes: MAX_URL_BODY_BYTES,
@@ -511,24 +517,25 @@ impl UrlExpansionBudget {
         }
     }
 
-    fn next_fetch_timeout(&mut self) -> Option<Duration> {
-        let deadline = match self.aggregate_deadline {
+    fn next_fetch_deadline(&mut self) -> Option<tokio::time::Instant> {
+        let now = tokio::time::Instant::now();
+        let aggregate = match self.aggregate_deadline {
             Some(existing) => existing,
             None => {
-                let d = tokio::time::Instant::now().checked_add(self.aggregate_timeout)?;
+                let d = now.checked_add(self.aggregate_timeout)?;
                 self.aggregate_deadline = Some(d);
                 d
             }
         };
-        let remaining = url_fetch::remaining_budget(deadline).ok()?;
-        Some(remaining.min(self.per_url_timeout))
+        let per_url = now.checked_add(self.per_url_timeout)?;
+        let deadline = aggregate.min(per_url);
+        url_fetch::remaining_budget(deadline).ok()?;
+        Some(deadline)
     }
 
     fn get_client(&mut self) -> Result<&url_fetch::UrlFetchClient, url_policy::UrlFetchError> {
         if self.client.is_none() {
-            self.client = Some(url_fetch::UrlFetchClient::new(
-                url_fetch::DEFAULT_CONNECT_TIMEOUT,
-            )?);
+            self.client = Some((self.client_builder)()?);
         }
         Ok(self.client.as_ref().expect("URL fetch client initialized"))
     }
@@ -563,11 +570,11 @@ fn format_url_fetch_warning(err: url_policy::UrlFetchError) -> String {
 async fn fetch_url_for_budget(
     reference: &ContextReference,
     budget: &mut UrlExpansionBudget,
-    timeout: Duration,
+    deadline: tokio::time::Instant,
 ) -> Result<Vec<u8>, url_policy::UrlFetchError> {
     let client = budget.get_client()?.clone();
-    let opts = url_fetch::UrlFetchOptions::new(timeout, budget.max_body_bytes);
-    url_fetch::fetch_url_bytes(&client, &reference.target, opts).await
+    let opts = url_fetch::UrlFetchOptions::new(budget.max_body_bytes);
+    url_fetch::fetch_url_bytes_until(&client, &reference.target, opts, deadline).await
 }
 
 fn warn_once(flag: &mut bool, message: String) -> Option<String> {
@@ -597,12 +604,12 @@ async fn expand_url_reference_with_budget(
     if reference.target.is_empty() || reference.target.chars().all(char::is_whitespace) {
         return (Some("@url: empty URL".to_string()), None);
     }
-    let Some(timeout) = budget.next_fetch_timeout() else {
+    let Some(deadline) = budget.next_fetch_deadline() else {
         let msg =
             "@url: skipped remaining URL references (aggregate URL timeout reached)".to_string();
         return (warn_once(&mut budget.timeout_warned, msg), None);
     };
-    let bytes = match fetch_url_for_budget(reference, budget, timeout).await {
+    let bytes = match fetch_url_for_budget(reference, budget, deadline).await {
         Ok(v) => v,
         Err(err) => return (Some(format_url_fetch_warning(err)), None),
     };
@@ -632,9 +639,9 @@ fn sanitize_html_to_text(body: &str) -> String {
 
 fn sanitize_html_to_text_limited(body: &str, max_chars: usize) -> String {
     let no_script =
-        cached_regex(&SCRIPT_RE, r"(?is)<script[^>]*>.*?</script>").replace_all(body, " ");
+        cached_regex(&SCRIPT_RE, r"(?is)<script[^>]*>.*?</script\s*>").replace_all(body, " ");
     let no_style =
-        cached_regex(&STYLE_RE, r"(?is)<style[^>]*>.*?</style>").replace_all(&no_script, " ");
+        cached_regex(&STYLE_RE, r"(?is)<style[^>]*>.*?</style\s*>").replace_all(&no_script, " ");
     let stripped = cached_regex(&HTML_TAG_RE, r"(?is)<[^>]+>").replace_all(&no_style, " ");
     let normalized = cached_regex(&WHITESPACE_RE, r"\s+").replace_all(stripped.trim(), " ");
     normalized.chars().take(max_chars).collect::<String>()

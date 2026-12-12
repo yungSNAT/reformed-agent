@@ -329,7 +329,9 @@ async fn url_reference_fetches_from_mock_server() {
 #[test]
 fn sanitize_html_strips_and_truncates() {
     assert_eq!(
-        sanitize_html_to_text("<script>a()</script><style>b{}</style><p>Hi \n\n <i>there</i></p>"),
+        sanitize_html_to_text(
+            "<script>a()</script ><style>b{}</style\t\n><p>Hi \n\n <i>there</i></p>"
+        ),
         "Hi there"
     );
     let long = "a".repeat(MAX_URL_CHARS + 500);

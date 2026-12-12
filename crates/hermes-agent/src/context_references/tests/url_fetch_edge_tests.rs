@@ -1,6 +1,6 @@
 use std::net::SocketAddr;
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -20,6 +20,23 @@ use crate::context_references::{
 };
 
 const PROXY_SUBPROCESS_ENV: &str = "HERMES_CONTEXT_URL_PROXY_TRAP_CHILD";
+const PROXY_CHILD_DONE: &str = "HERMES_CONTEXT_URL_PROXY_CHILD_DONE";
+
+async fn drain_http_headers(sock: &mut tokio::net::TcpStream) {
+    let mut req = Vec::new();
+    let mut chunk = [0u8; 512];
+    let mut eof = false;
+    while !eof && !req.windows(4).any(|w| w == b"\r\n\r\n") && req.len() < 8192 {
+        let n = tokio::time::timeout(Duration::from_secs(5), sock.read(&mut chunk))
+            .await
+            .unwrap()
+            .unwrap();
+        eof = n == 0;
+        req.extend_from_slice(&chunk[..n]);
+    }
+    let done = req.windows(4).any(|w| w == b"\r\n\r\n");
+    assert!(done, "incomplete HTTP headers");
+}
 
 #[tokio::test]
 async fn timeout_bounds_and_connect_error_are_secret_free() {
@@ -27,11 +44,12 @@ async fn timeout_bounds_and_connect_error_are_secret_free() {
     let closed_port = closed.local_addr().unwrap().port();
     drop(closed);
     let closed_client = client_for(SocketAddr::from(([127, 0, 0, 1], closed_port)));
-    let url = format!("http://fetch.example.test:{closed_port}/s?tok=CANARY_CONN");
+    let url =
+        format!("http://fetch.example.test:{closed_port}/blocked-dns-resolution?tok=CANARY_CONN");
 
     for timeout in [Duration::MAX, Duration::ZERO] {
         assert_eq!(
-            fetch_url_bytes(&closed_client, &url, UrlFetchOptions::new(timeout, 64))
+            fetch_url_bytes(&closed_client, &url, UrlFetchOptions::new(64), timeout)
                 .await
                 .unwrap_err(),
             UrlFetchError::Timeout
@@ -40,12 +58,14 @@ async fn timeout_bounds_and_connect_error_are_secret_free() {
     let conn_err = fetch_url_bytes(
         &closed_client,
         &url,
-        UrlFetchOptions::new(Duration::from_secs(5), 64),
+        UrlFetchOptions::new(64),
+        Duration::from_secs(5),
     )
     .await
     .unwrap_err();
     assert_eq!(conn_err, UrlFetchError::ConnectFailed);
     assert!(!conn_err.to_string().contains("CANARY_CONN"));
+    assert!(!format!("{conn_err:?}").contains("CANARY_CONN"));
 }
 
 #[tokio::test]
@@ -74,7 +94,8 @@ async fn stalled_dns_enforces_connect_and_total_deadlines() {
             fetch_url_bytes(
                 &client,
                 "http://stalled.example.test/slow",
-                UrlFetchOptions::new(total_to, 64),
+                UrlFetchOptions::new(64),
+                total_to,
             ),
         )
         .await
@@ -89,25 +110,36 @@ async fn stalled_dns_enforces_connect_and_total_deadlines() {
 async fn slow_chunked_body_and_late_eof_time_out() {
     let slow_srv = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let slow_addr = slow_srv.local_addr().unwrap();
+    let first_sent = Arc::new(AtomicBool::new(false));
+    let first_sent_srv = Arc::clone(&first_sent);
     let srv_task = tokio::spawn(async move {
-        let (mut sock, _) = slow_srv.accept().await.unwrap();
-        let mut buf = [0u8; 512];
-        let _ = sock.read(&mut buf).await;
+        let (mut sock, _) = tokio::time::timeout(Duration::from_secs(5), slow_srv.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        drain_http_headers(&mut sock).await;
         let head =
             b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n1\r\na\r\n";
-        let _ = sock.write_all(head).await;
-        tokio::time::sleep(Duration::from_millis(220)).await;
+        sock.write_all(head).await.unwrap();
+        sock.flush().await.unwrap();
+        first_sent_srv.store(true, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(260)).await;
         let _ = sock.write_all(b"0\r\n\r\n").await;
     });
     let err = fetch_url_bytes(
         &client_for(slow_addr),
         &format!("http://fetch.example.test:{}/late-eof", slow_addr.port()),
-        UrlFetchOptions::new(Duration::from_millis(120), 64),
+        UrlFetchOptions::new(64),
+        Duration::from_millis(160),
     )
     .await
     .unwrap_err();
     assert_eq!(err, UrlFetchError::Timeout);
-    srv_task.await.unwrap();
+    assert!(first_sent.load(Ordering::SeqCst));
+    tokio::time::timeout(Duration::from_secs(5), srv_task)
+        .await
+        .unwrap()
+        .unwrap();
 }
 
 #[tokio::test]
@@ -117,19 +149,25 @@ async fn cancelled_fetch_aborts_cleanly() {
     let connected = Arc::new(Notify::new());
     let connected_srv = Arc::clone(&connected);
     let cancel_task = tokio::spawn(async move {
-        let (mut sock, _) = cancel_srv.accept().await.unwrap();
-        let mut buf = [0u8; 512];
-        let _ = sock.read(&mut buf).await;
+        let (mut sock, _) = tokio::time::timeout(Duration::from_secs(5), cancel_srv.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        drain_http_headers(&mut sock).await;
         connected_srv.notify_one();
         let mut hold = [0u8; 8];
-        let _ = tokio::time::timeout(Duration::from_secs(2), sock.read(&mut hold)).await;
+        let closed = tokio::time::timeout(Duration::from_secs(2), sock.read(&mut hold))
+            .await
+            .expect("server did not observe prompt close");
+        assert!(matches!(closed, Ok(0) | Err(_)));
     });
     let client = client_for(cancel_addr);
     let fetch_task = tokio::spawn(async move {
         fetch_url_bytes(
             &client,
             &format!("http://fetch.example.test:{}/hang", cancel_addr.port()),
-            UrlFetchOptions::new(Duration::from_secs(10), 64),
+            UrlFetchOptions::new(64),
+            Duration::from_secs(10),
         )
         .await
     });
@@ -137,7 +175,7 @@ async fn cancelled_fetch_aborts_cleanly() {
         .await
         .unwrap();
     fetch_task.abort();
-    assert!(fetch_task.await.is_err());
+    assert!(fetch_task.await.unwrap_err().is_cancelled());
     tokio::time::timeout(Duration::from_secs(2), cancel_task)
         .await
         .unwrap()
@@ -179,8 +217,9 @@ async fn forced_reconnect_dns_rebinding_makes_zero_hits_to_forbidden_target() {
         UrlFetchClient::with_test_resolver(Arc::clone(&resolver), DEFAULT_CONNECT_TIMEOUT).unwrap();
     let err = fetch_url_bytes(
         &client,
-        &format!("http://rebind.example.test:{}/start", hop1_addr.port()),
-        UrlFetchOptions::new(Duration::from_secs(5), 64),
+        "http://rebind.example.test/start",
+        UrlFetchOptions::new(64),
+        Duration::from_secs(5),
     )
     .await
     .unwrap_err();
@@ -202,7 +241,8 @@ async fn run_proxy_trap_child() {
     let body = fetch_url_bytes(
         &client_for(ok_addr),
         &format!("http://fetch.example.test:{}/ok", ok_addr.port()),
-        UrlFetchOptions::new(Duration::from_secs(5), 64),
+        UrlFetchOptions::new(64),
+        Duration::from_secs(5),
     )
     .await
     .unwrap();
@@ -215,11 +255,13 @@ async fn run_proxy_trap_child() {
     let err = fetch_url_bytes(
         &client_for(closed_addr),
         &format!("https://fetch.example.test:{}/tls", closed_addr.port()),
-        UrlFetchOptions::new(Duration::from_secs(5), 64),
+        UrlFetchOptions::new(64),
+        Duration::from_secs(5),
     )
     .await
     .unwrap_err();
     assert_eq!(err, UrlFetchError::ConnectFailed);
+    println!("{PROXY_CHILD_DONE}");
 }
 
 #[tokio::test]
@@ -258,7 +300,8 @@ async fn proxy_env_vars_are_ignored_in_isolated_subprocess() {
         .await
         .unwrap()
         .unwrap();
-    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success() && stdout.contains(PROXY_CHILD_DONE));
     assert!(
         tokio::time::timeout(Duration::from_millis(50), trap.accept())
             .await
@@ -266,18 +309,23 @@ async fn proxy_env_vars_are_ignored_in_isolated_subprocess() {
     );
 }
 
+fn ok_html_response(body: &str) -> Vec<u8> {
+    format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+    .into_bytes()
+}
+
 #[tokio::test]
 async fn aggregate_url_ref_cap_and_secret_canary_redaction() {
-    let responses = (0..MAX_URL_REFS_PER_MESSAGE)
-        .map(|i| {
-            let body = format!("<p>item-{i}</p>");
-            format!(
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            )
-            .into_bytes()
-        })
+    let mut responses: Vec<Vec<u8>> = (0..(MAX_URL_REFS_PER_MESSAGE - 1))
+        .map(|i| ok_html_response(&format!("<p>item-{i}</p>")))
         .collect();
+    responses.push(
+        b"HTTP/1.1 404 Not Found\r\nContent-Length: 17\r\nConnection: close\r\n\r\nCANARY_404_SECRET"
+            .to_vec(),
+    );
     let (addr, seen, srv) = spawn_http_sequence(responses).await;
     let port = addr.port();
     let msg = (0..(MAX_URL_REFS_PER_MESSAGE + 2))
@@ -295,13 +343,24 @@ async fn aggregate_url_ref_cap_and_secret_canary_redaction() {
     let res = preprocess_with_url_budget(&msg, target, budget).await;
     srv.await.unwrap();
     assert_eq!(seen.lock().await.len(), MAX_URL_REFS_PER_MESSAGE);
-    assert_eq!(res.warnings.len(), 1);
-    assert!(res.warnings[0].contains("limit of 5 per message reached"));
-    assert!(!res.message.contains("CANARY_P"));
-    assert!(!res.message.contains("CANARY_K"));
-    assert!(!res.message.contains("fetch.example.test"));
-    assert!(res.message.contains("🌐 URL context ("));
-    assert!(res.message.contains("item-0"));
+    assert_eq!(res.warnings.len(), 2);
+    assert!(res
+        .warnings
+        .iter()
+        .any(|w| w == "@url: failed to fetch URL (HTTP 404)"));
+    assert!(res
+        .warnings
+        .iter()
+        .any(|w| w.contains("limit of 5 per message reached")));
+    for canary in [
+        "CANARY_P",
+        "CANARY_K",
+        "CANARY_404_SECRET",
+        "fetch.example.test",
+    ] {
+        assert!(!res.message.contains(canary) && res.warnings.iter().all(|w| !w.contains(canary)));
+    }
+    assert!(res.message.contains("🌐 URL context (") && res.message.contains("item-0"));
 }
 
 #[tokio::test]
@@ -327,8 +386,7 @@ async fn aggregate_url_char_budget_and_timeout_budget_stop_further_fetches() {
     let res = preprocess_with_url_budget(&msg, target, budget).await;
     srv.await.unwrap();
     assert_eq!(seen.lock().await.len(), 2);
-    assert!(res.message.contains("1234567890"));
-    assert!(res.message.contains("ABCDE"));
+    assert!(res.message.contains("1234567890") && res.message.contains("ABCDE"));
     assert!(!res.message.contains("FGHIJ"));
     assert_eq!(res.warnings.len(), 1);
     assert!(res.warnings[0].contains("aggregate URL character budget reached"));
@@ -348,4 +406,23 @@ async fn aggregate_url_char_budget_and_timeout_budget_stop_further_fetches() {
     .await;
     assert_eq!(res2.warnings.len(), 1);
     assert!(res2.warnings[0].contains("aggregate URL timeout reached"));
+}
+
+#[tokio::test]
+async fn url_client_build_error_surfaces_secret_free_warning() {
+    let mut bad_client = UrlExpansionBudget::default_budget();
+    bad_client.client_builder = || Err(UrlFetchError::ClientBuildFailed);
+    let target = PreprocessTarget {
+        cwd: Path::new("."),
+        context_length: 100_000,
+        allowed_root: None,
+    };
+    let res = preprocess_with_url_budget(
+        "@url:http://fetch.example.test/CANARY_BUILD_FAIL",
+        target,
+        bad_client,
+    )
+    .await;
+    assert_eq!(res.warnings, vec!["@url: failed to build HTTP client"]);
+    assert!(!res.message.contains("CANARY_BUILD_FAIL"));
 }
