@@ -13,5 +13,6 @@ pub mod onboarding;
 pub mod palette;
 pub mod proposal_review;
 pub mod session_controls;
+pub mod terminal_pane;
 pub mod token;
 pub mod ui;

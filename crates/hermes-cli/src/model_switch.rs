@@ -1601,6 +1601,19 @@ mod tests {
             provider_model_ids_for_config("custom-empty", &cfg).await,
             vec!["fallback-model".to_string()]
         );
+        cfg.llm_providers.insert(
+            "custom-static".into(),
+            LlmProviderConfig {
+                base_url: Some(format!("{}/empty", server.uri())),
+                discover_models: false,
+                models: vec!["static-model".into()],
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            provider_model_ids_for_config("custom-static", &cfg).await,
+            vec!["static-model".to_string()]
+        );
 
         persist_provider_catalog_cache("gmi", &[]);
         let _gmi_env = test_env_lock::EnvGuard::capture(&["GMI_BASE_URL", "GMI_API_KEY"]);

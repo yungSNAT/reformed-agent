@@ -56,6 +56,17 @@ mod model;
 mod oneshot;
 pub(crate) mod profiles;
 mod proposals;
+mod pty_buffer;
+#[cfg(test)]
+mod pty_concurrency_tests;
+mod pty_manager;
+mod pty_rpc;
+#[cfg(test)]
+mod pty_tests;
+#[cfg(unix)]
+mod pty_unix;
+#[cfg(all(test, unix))]
+mod pty_unix_tests;
 mod relay;
 mod session;
 mod session_list;
@@ -310,6 +321,7 @@ const AREAS: &[&[(&str, Handler)]] = &[
     oneshot::METHODS,
     profiles::METHODS,
     proposals::METHODS,
+    pty_rpc::METHODS,
     relay::METHODS,
     slash::METHODS,
     host::METHODS,
@@ -453,6 +465,8 @@ pub struct Chat {
     tools: OnceLock<tools::GatewayTools>,
     /// Live revocation generation for connection-level RPC authorization gates.
     revocation_gen: Arc<std::sync::atomic::AtomicU64>,
+    /// Gateway-owned PTY terminal sessions for local native desktop clients.
+    pty: pty_manager::PtyManager,
 }
 
 /// The reply streamed so far and its length in UTF-16 units, the desktop's offsets.
@@ -533,6 +547,7 @@ impl Chat {
             admissions: OnceLock::new(),
             tools: OnceLock::new(),
             revocation_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            pty: pty_manager::PtyManager::default(),
         }
     }
 
@@ -664,6 +679,7 @@ impl Chat {
 
     /// Stops streaming to connection `id`, which has closed.
     pub(crate) fn disconnect(&self, id: u64) {
+        self.pty.detach_conn(id);
         let sessions: Vec<Arc<LiveSession>> = self.lock_sessions().values().cloned().collect();
         for session in sessions {
             session.unsubscribe(id);

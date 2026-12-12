@@ -87,6 +87,12 @@ pub const METHOD_POLICIES: &[MethodPolicy] = &[
     // Host command execution
     p!("shell.exec", S::HostExec, NO_SID),
     p!("cli.exec", S::HostExec, NO_SID),
+    p!("terminal.open", S::HostExec, REQ_SID),
+    p!("terminal.write", S::HostExec, REQ_SID),
+    p!("terminal.resize", S::HostExec, REQ_SID),
+    p!("terminal.read_since", S::HostExec, REQ_SID),
+    p!("terminal.detach", S::HostExec, REQ_SID),
+    p!("terminal.close", S::HostExec, REQ_SID),
     // Configuration & provider management
     p!("config.get", S::ConfigRead, NO_SID),
     p!("config.set", S::ConfigManage, OPT_SID),

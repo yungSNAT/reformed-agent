@@ -384,7 +384,7 @@ mod headless_report_tests {
         // Add tool activity so report["ok"] == true and prints PASS.
         std::fs::write(
             sessions.join("s2.json"),
-            r#"{"messages":[{"role":"user","content":"hi"},{"role":"tool","content":"ran"},{"role":"assistant","content":"ok"}]}"#,
+            r#"{"messages":[{"role":"user","content":"hi"},{"role":"tool","content":"tool_call ran"},{"role":"assistant","content":"ok"}]}"#,
         )
         .unwrap();
         run_session_eval_cli(SessionEvalOptions {

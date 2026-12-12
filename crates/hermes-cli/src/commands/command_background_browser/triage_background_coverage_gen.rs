@@ -180,6 +180,11 @@ fn relaxed_mode_and_subconscious_scoring() {
     let expected = 3.0 + overlap.min(2.5);
     assert!((score_subconscious_task(&prompt) - expected).abs() < 1e-10);
     assert!((score_subconscious_task(&prompt.to_ascii_lowercase()) - expected).abs() < 1e-10);
+
+    // Corrupt objective contract so utility_terms_from_contract() returns Err (line 345).
+    let contract_path = crate::alpha_runtime::alpha_state_dir().join("objective_contract.json");
+    fs::write(&contract_path, "{invalid json").expect("corrupt contract");
+    assert!((score_subconscious_task("verify wallet") - 3.0).abs() < 1e-10);
 }
 
 #[tokio::test]
