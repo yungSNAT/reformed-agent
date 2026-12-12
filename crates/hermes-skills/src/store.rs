@@ -804,6 +804,8 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, SkillError::Io(_)));
+        let saved = store.load(&skill.name).await.unwrap().unwrap();
+        assert_eq!(saved.content, skill.content);
     }
 
     #[tokio::test]
