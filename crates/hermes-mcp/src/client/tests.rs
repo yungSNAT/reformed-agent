@@ -91,6 +91,59 @@ impl McpTransport for FakeTransport {
 }
 
 #[tokio::test]
+async fn discovery_follows_opaque_cursors_and_preserves_complete_caches_on_error() {
+    for modern in [false, true] {
+        let mut client = McpClient::new(McpServerConfig::stdio("fake", Vec::new()));
+        client.modern_stdio = modern;
+        client.connected = true;
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let pages = [
+            json!({"tools": [], "nextCursor": "a +/?="}),
+            json!({"tools": [{"name":"later", "inputSchema":{"type":"object"}}]}),
+            json!({"resources": [], "nextCursor": "b"}),
+            json!({"resources": [{"name":"report", "uri":"test://report"}]}),
+            json!({"prompts": [{"name":"first"}], "nextCursor":"c"}),
+            json!({"prompts": [{"name":"second"}]}),
+            json!({"tools": [], "nextCursor":"loop"}),
+            json!({"tools": [], "nextCursor":"loop"}),
+            json!({"resources": [], "nextCursor":"late"}),
+            json!({"resources": [] , "nextCursor": 9}),
+            json!({"tools": [], "nextCursor":"missing"}),
+            json!({"invalid": []}),
+        ];
+        let responses = pages
+            .into_iter()
+            .enumerate()
+            .map(|(i, mut page)| {
+                if modern {
+                    page["resultType"] = json!("complete");
+                }
+                json!({"jsonrpc": "2.0", "id": i + 1, "result": page})
+            })
+            .collect();
+        client.transport = Some(Box::new(FakeTransport::new_with_sent(
+            responses,
+            Arc::new(AtomicBool::new(false)),
+            sent.clone(),
+        )));
+        assert_eq!(client.list_tools().await.unwrap()[0].name, "later");
+        assert_eq!(sent.lock().unwrap()[1]["params"]["cursor"], "a +/?=");
+        assert_eq!(client.list_resources().await.unwrap()[0].name, "report");
+        assert_eq!(client.list_prompts().await.unwrap()[1].name, "second");
+        assert!(client
+            .list_tools()
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("repeated cursor"));
+        assert!(client.list_resources().await.is_err());
+        assert_eq!(client.resources[0].name, "report");
+        assert!(client.list_tools().await.is_err());
+        assert_eq!(client.tools[0].name, "later");
+    }
+}
+
+#[tokio::test]
 async fn standard_stdio_discovers_then_sends_metadata_without_reverse_requests() {
     let mut config = McpServerConfig::stdio("fake", Vec::new());
     config.stdio_mode = Some(McpStdioMode::StandardStdio);

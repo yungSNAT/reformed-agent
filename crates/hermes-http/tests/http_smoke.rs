@@ -83,9 +83,18 @@ async fn metrics_prometheus_has_counters() {
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        res.headers()["content-type"],
+        "text/plain; version=0.0.4; charset=utf-8"
+    );
     let body = res.into_body().collect().await.unwrap().to_bytes();
     let s = String::from_utf8(body.to_vec()).unwrap();
-    assert!(s.contains("hermes_llm_requests_total"));
+    assert!(s.contains("# TYPE hermes_llm_requests_total counter\n"));
+    assert!(s.lines().any(|l| l
+        .strip_prefix("hermes_llm_requests_total ")
+        .is_some_and(|n| n.parse::<u64>().is_ok())));
+    assert!(!s.contains("hermes_tool_calls_total"));
+    assert!(!s.contains("hermes_prompt_cache_hits"));
 }
 
 #[tokio::test]

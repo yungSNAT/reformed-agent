@@ -156,8 +156,9 @@ For an older verified archive with a different root executable, pass
 `--archive-member NAME` to the shell installer or `-ArchiveMember NAME.exe`
 to the PowerShell installer. Both install it as `reformed`. Set
 `HERMES_HOME` before requesting setup with an older binary.
-Docker Compose mounts the selected host directory into both services. Select
-an existing directory before running `docker compose up`.
+Docker Compose mounts one existing profile into the gateway. Its dashboard command
+enables the local API before starting that same gateway. Select the profile before
+running `docker compose up`.
 
 If you use ContextLattice, copy the project name from an existing checkpoint
 and set `HERMES_CONTEXTLATTICE_CHECKPOINT_PROJECT` to that exact value before restarting. The

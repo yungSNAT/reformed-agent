@@ -1,0 +1,175 @@
+//! Coordination between independent CLI, app and gateway schedulers.
+//! Lock the local map before the store. Never wait for a run lease under either.
+use super::{is_valid_context_job_ref, CronError, CronJob, JobPersistence};
+use std::collections::{HashMap, HashSet};
+use std::fs::{File, TryLockError};
+use std::ops::{Deref, DerefMut};
+use std::path::Path;
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::Duration;
+use tokio::sync::{Mutex, MutexGuard};
+
+pub(super) type Running = Arc<StdMutex<HashSet<String>>>;
+type Jobs = HashMap<String, CronJob>;
+
+pub(super) struct Snapshot<'a> {
+    jobs: MutexGuard<'a, Jobs>,
+    _store: Option<File>,
+}
+
+impl Deref for Snapshot<'_> {
+    type Target = Jobs;
+    fn deref(&self) -> &Jobs {
+        &self.jobs
+    }
+}
+impl DerefMut for Snapshot<'_> {
+    fn deref_mut(&mut self) -> &mut Jobs {
+        &mut self.jobs
+    }
+}
+
+fn storage_error(e: impl std::fmt::Display) -> CronError {
+    CronError::Persistence(e.to_string())
+}
+
+async fn open_lock(path: &Path) -> Result<File, CronError> {
+    let file = tokio::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path)
+        .await
+        .map_err(storage_error)?;
+    Ok(file.into_std().await)
+}
+
+async fn lock_file(dir: &Path, name: &str) -> Result<File, CronError> {
+    tokio::fs::create_dir_all(dir)
+        .await
+        .map_err(storage_error)?;
+    let file = open_lock(&dir.join(name)).await?;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(TryLockError::WouldBlock) => tokio::time::sleep(Duration::from_millis(5)).await,
+            Err(TryLockError::Error(e)) => return Err(storage_error(e)),
+        }
+    }
+}
+
+pub(super) async fn store_lock(
+    store: &dyn JobPersistence,
+    name: &str,
+) -> Result<Option<File>, CronError> {
+    let Some(dir) = store.coordination_dir() else {
+        return Ok(None);
+    };
+    tokio::time::timeout(Duration::from_secs(10), lock_file(&dir, name))
+        .await
+        .map_err(|_| storage_error(format!("timed out waiting for cron {name}")))?
+        .map(Some)
+}
+
+pub(super) async fn save_revision(
+    store: &dyn JobPersistence,
+    job: &mut CronJob,
+) -> Result<(), CronError> {
+    job.revision = job
+        .revision
+        .checked_add(1)
+        .ok_or_else(|| storage_error("job revision overflow"))?;
+    store.save_job(job).await.map_err(storage_error)
+}
+
+pub(super) async fn snapshot<'a>(
+    jobs: &'a Mutex<Jobs>,
+    store: &dyn JobPersistence,
+    load: bool,
+) -> Result<Snapshot<'a>, CronError> {
+    let mut jobs = jobs.lock().await;
+    let lock = store_lock(store, "store.lock").await?;
+    if load || lock.is_some() {
+        let records = store.load_jobs().await.map_err(storage_error)?;
+        *jobs = records.into_iter().map(|j| (j.id.clone(), j)).collect();
+    }
+    Ok(Snapshot { jobs, _store: lock })
+}
+
+/// Both the local reservation and the OS lock follow the execution future, even on cancellation.
+pub(super) struct RunLease {
+    running: Running,
+    id: String,
+    _file: Option<File>,
+}
+
+impl Drop for RunLease {
+    fn drop(&mut self) {
+        self.running.lock().unwrap().remove(&self.id);
+    }
+}
+
+impl RunLease {
+    pub(super) async fn claim(
+        running: &Running,
+        store: &dyn JobPersistence,
+        id: &str,
+    ) -> Result<Option<Self>, CronError> {
+        let file = if let Some(dir) = store.coordination_dir() {
+            if !is_valid_context_job_ref(id) {
+                return Err(CronError::InvalidJob("invalid cron job identifier".into()));
+            }
+            let file = open_lock(&dir.join(format!("job-{id}.lock"))).await?;
+            match file.try_lock() {
+                Ok(()) => Some(file),
+                Err(TryLockError::WouldBlock) => return Ok(None),
+                Err(TryLockError::Error(e)) => return Err(storage_error(e)),
+            }
+        } else {
+            None
+        };
+        if !running.lock().unwrap().insert(id.to_owned()) {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            running: running.clone(),
+            id: id.to_owned(),
+            _file: file,
+        }))
+    }
+
+    pub(super) async fn scheduled(
+        running: &Running,
+        store: &dyn JobPersistence,
+        job: &mut CronJob,
+    ) -> Result<Option<Self>, CronError> {
+        let Some(lease) = Self::claim(running, store, &job.id).await? else {
+            return Ok(None);
+        };
+        if lease._file.is_some() {
+            // A free lease plus a persisted claim means the last process stopped
+            // before recording the result. Do not repeat a possible external effect.
+            let mut next = job.clone();
+            let interrupted = next
+                .scheduled_claim
+                .take()
+                .is_some_and(|due| Some(due) == next.next_run);
+            if interrupted {
+                next.mark_failed();
+            } else {
+                // A changed next_run denotes a separately scheduled occurrence.
+                next.scheduled_claim = Some(next.next_run.ok_or_else(|| {
+                    CronError::InvalidJob("scheduled job has no next run".into())
+                })?);
+            }
+            save_revision(store, &mut next).await?;
+            *job = next;
+            if interrupted {
+                tracing::warn!(job_id=%job.id, "interrupted scheduled run needs manual review");
+                return Ok(None);
+            }
+        }
+        Ok(Some(lease))
+    }
+}
