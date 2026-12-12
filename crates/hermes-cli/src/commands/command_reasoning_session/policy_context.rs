@@ -269,6 +269,11 @@ fn handle_context_command(app: &mut App, args: &[&str]) -> Result<CommandResult,
             } else {
                 "enabled"
             };
+            let cache_hint = if app.agent.prompt_cache_expiring() {
+                "\nprompt cache: estimated expiry within 30s. Compressing now can discard a warm prefix. Wait to retain it."
+            } else {
+                ""
+            };
             emit_command_output(
                 app,
                 format!(
@@ -276,7 +281,7 @@ fn handle_context_command(app: &mut App, args: &[&str]) -> Result<CommandResult,
                      model: {}\n\
                      transcript_messages: {}\n\
                      approx_tokens: {}\n\
-                     context_files: {}\n\
+                     context_files: {}{cache_hint}\n\
                      hint: run `/context breakdown` for per-message footprint or `/context compress` for immediate compaction",
                     app.current_model,
                     transcript.len(),

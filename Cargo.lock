@@ -2930,6 +2930,7 @@ dependencies = [
  "http-body-util",
  "jiff",
  "jsonwebtoken",
+ "pkcs8",
  "reqwest",
  "serde",
  "serde_json",

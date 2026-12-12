@@ -22,10 +22,7 @@ traffic is explicitly routed through an allowlisted path.
 ```text
 Docker network: internal, no internet
 
-  reformed  <-->  dashboard
-          |
-          v
-      gateway
+  gateway (includes the local dashboard)
           |
           v
 
@@ -40,8 +37,8 @@ Use two Docker networks:
 - `egress`: bridge network with outbound access; attach only services that need
   platform APIs, model APIs, or update endpoints.
 
-The gateway can be dual-homed so it can receive platform traffic and still talk
-to the internal Hermes runtime.
+The dashboard runs inside the gateway and listens on its loopback interface.
+It does not require a second service.
 
 ## Compose Override
 
@@ -61,13 +58,6 @@ services:
     networks:
       - internal
       - egress
-    ports:
-      - "127.0.0.1:9119:9119"
-
-  dashboard:
-    network_mode: ""
-    networks:
-      - internal
 ```
 
 ## Egress Proxy
@@ -85,12 +75,7 @@ services:
     environment:
       - HTTP_PROXY=http://egress-proxy:3128
       - HTTPS_PROXY=http://egress-proxy:3128
-      - NO_PROXY=localhost,127.0.0.1,reformed-agent-dashboard
-
-  dashboard:
-    network_mode: ""
-    networks:
-      - internal
+      - NO_PROXY=localhost,127.0.0.1
 
   egress-proxy:
     image: ubuntu/squid:6.10-24.04_edge
@@ -130,7 +115,7 @@ docker --context orbstack compose exec gateway \
   && echo "FAIL: egress not blocked" || echo "OK: egress blocked"
 
 docker --context orbstack compose exec gateway \
-  curl -sf --max-time 5 http://reformed-agent-dashboard:9119/health \
+  curl -sf --max-time 5 http://127.0.0.1:9119/health \
   && echo "OK: internal reachable" || echo "FAIL: dashboard unreachable"
 
 docker --context orbstack compose exec gateway \

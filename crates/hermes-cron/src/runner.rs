@@ -803,6 +803,7 @@ impl CronRunner {
             command.env("TERMINAL_CWD", workdir);
         }
 
+        command.kill_on_drop(true);
         let timeout_secs = script_timeout_secs(job);
         let output = timeout(StdDuration::from_secs(timeout_secs), command.output())
             .await

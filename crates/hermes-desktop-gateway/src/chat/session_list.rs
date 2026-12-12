@@ -50,7 +50,36 @@ use serde_json::{json, Map, Value};
 use super::history::{visible_words, MAX_TITLE_CHARS};
 use super::{valid_session_id, Handler, Request, RpcError, INVALID_PARAMS};
 
-pub(super) const METHODS: &[(&str, Handler)] = &[("session.list", |r| Box::pin(list(r)))];
+pub(super) const METHODS: &[(&str, Handler)] = &[
+    ("session.list", |r| Box::pin(list(r))),
+    ("session.most_recent", |r| Box::pin(most_recent(r))),
+];
+
+async fn most_recent(req: Request) -> Result<Value, RpcError> {
+    tokio::task::yield_now().await;
+    let Request { chat, conn, .. } = req;
+    tokio::task::spawn_blocking(move || {
+        let allowed = conn.auth_gate.caller().allowed_sessions.as_ref();
+        let id = SessionPersistence::new(chat.home())
+            .most_recent_interactive_session(|id| {
+                valid_session_id(id) && allowed.is_none_or(|ids| ids.contains(id))
+            })
+            .map_err(|_| {
+                (
+                    READ_FAILED,
+                    "the sessions database cannot be read".to_string(),
+                )
+            })?;
+        Ok(json!({"session_id": id}))
+    })
+    .await
+    .unwrap_or_else(|_| {
+        Err((
+            READ_FAILED,
+            "session.most_recent stopped unexpectedly".into(),
+        ))
+    })
+}
 
 /// Upstream's code for a read that stopped unexpectedly or a store that cannot be read.
 const READ_FAILED: i64 = 5000;
