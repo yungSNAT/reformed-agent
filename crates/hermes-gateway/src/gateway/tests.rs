@@ -1440,6 +1440,10 @@ async fn gateway_blocked_skill_and_audit_write_failure() {
 include!("tests/status_profiles.rs");
 include!("tests/reply_recovery.rs");
 
+mod compress_approval_fencing;
+mod compress_drain_fencing;
+mod compress_fencing;
+mod compress_recovery_fencing;
 mod hook_lifecycle;
 mod routing_contract;
 mod runtime_controls;

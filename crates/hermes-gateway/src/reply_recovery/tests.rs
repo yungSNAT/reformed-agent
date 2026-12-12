@@ -580,3 +580,149 @@ fn recovery_handles_permission_and_path_error_edges() {
     }
     let _ = std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o700));
 }
+
+#[test]
+fn has_pending_for_session_covers_root_recovering_and_unrelated_keys() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let dir = records_dir(tmp.path());
+    let (key, other_key) = ("test:chat-a", "test:chat-b");
+    assert!(!has_pending_for_session(&dir, key));
+
+    let other_root = write(&dir, &record(other_key, &this_process())).expect("other root");
+    assert!(!has_pending_for_session(&dir, key));
+    let other_stopped = write(&dir, &record(other_key, "1-1")).expect("other stopped");
+    assert_eq!(take_over(&dir, never_alive), 1);
+    assert!(!other_stopped.exists());
+    assert!(!has_pending_for_session(&dir, key));
+
+    let own_root = write(&dir, &record(key, &this_process())).expect("own root");
+    assert!(has_pending_for_session(&dir, key));
+    finish(&dir, &own_root);
+    assert!(!has_pending_for_session(&dir, key));
+
+    let own_stopped = write(&dir, &record(key, "1-1")).expect("own stopped");
+    assert_eq!(take_over(&dir, never_alive), 1);
+    assert!(!own_stopped.exists());
+    assert!(has_pending_for_session(&dir, key));
+    for (p, r) in recovering(&dir) {
+        if r.session_key == key {
+            mark_delivered(&dir, &p);
+        }
+    }
+    assert!(!has_pending_for_session(&dir, key));
+    finish(&dir, &other_root);
+}
+
+#[test]
+fn has_pending_for_session_blocks_corrupt_ambiguous_and_mismatched_bytes_unchanged() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let dir = records_dir(tmp.path());
+    let (key, other_key) = ("test:chat-a", "test:chat-b");
+    let prefix = session_key_prefix(key);
+    let other_prefix = session_key_prefix(other_key);
+    assert!(!has_pending_for_session(&dir, key));
+    std::fs::create_dir_all(recovering_dir(&dir)).unwrap();
+
+    let raw = b"{broken-bytes-must-stay";
+    for path in [
+        dir.join(format!("{prefix}-99-0.json")),
+        recovering_dir(&dir).join(format!("{prefix}-99-0-99.json")),
+        dir.join("ambiguous.json"),
+        dir.join("stale.tmp"),
+        dir.join(format!("{other_prefix}-99-1.json")),
+    ] {
+        std::fs::write(&path, raw).unwrap();
+        assert!(has_pending_for_session(&dir, key));
+        assert_eq!(std::fs::read(&path).unwrap(), raw);
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    let mismatched = dir.join(format!("{other_prefix}-99-0.json"));
+    std::fs::write(
+        &mismatched,
+        serde_json::to_vec(&record(key, "1-1")).unwrap(),
+    )
+    .unwrap();
+    assert!(has_pending_for_session(&dir, key));
+    std::fs::remove_file(&mismatched).unwrap();
+}
+
+#[test]
+fn has_pending_for_session_fails_closed_on_missing_or_injected_errors() {
+    use hermes_config::pinned_dir::{PinnedDir, PinnedDirEntry, PinnedEntryKind};
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let dir = records_dir(tmp.path());
+    let key = "test:chat-err";
+    assert!(!has_pending_for_session(&dir, key));
+    assert!(!dir.exists(), "missing root dir must not be created");
+
+    let file_as_root = tmp.path().join("not-a-dir");
+    std::fs::write(&file_as_root, b"x").unwrap();
+    assert!(has_pending_for_session(&file_as_root, key));
+
+    std::fs::create_dir_all(&dir).unwrap();
+    assert!(!has_pending_for_session(&dir, key));
+    assert!(!lock_path(&dir).exists());
+    assert!(has_pending_for_session_with(
+        &dir,
+        key,
+        |_| Err(std::io::Error::other("lock err")),
+        list_pinned_entries,
+    ));
+    assert!(has_pending_for_session_with(
+        &dir,
+        key,
+        lock_existing_pinned_dir,
+        |_| Err(std::io::Error::other("enum err")),
+    ));
+
+    let root = PinnedDir::open_existing(&dir).unwrap().unwrap();
+    let target = RecoveryTarget {
+        prefix: &session_key_prefix(key),
+        session_key: key,
+    };
+    let bad_lock = PinnedDirEntry {
+        name: ".lock".into(),
+        kind: PinnedEntryKind::Directory,
+    };
+    assert!(inspect_pinned_entry(&root, &bad_lock, target, true));
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        let non_utf8 = PinnedDirEntry {
+            name: std::ffi::OsString::from_vec(b"bad-\xff.json".to_vec()),
+            kind: PinnedEntryKind::RegularFile,
+        };
+        assert!(inspect_pinned_entry(&root, &non_utf8, target, true));
+    }
+}
+
+#[test]
+fn has_pending_for_session_fails_closed_on_unsafe_entries() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let dir = records_dir(tmp.path());
+    let key = "test:chat-err";
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let subdir = dir.join("unexpected-subdir");
+    std::fs::create_dir(&subdir).unwrap();
+    assert!(has_pending_for_session(&dir, key));
+    std::fs::remove_dir(&subdir).unwrap();
+
+    std::fs::write(recovering_dir(&dir), b"not-a-dir").unwrap();
+    assert!(has_pending_for_session(&dir, key));
+    std::fs::remove_file(recovering_dir(&dir)).unwrap();
+
+    #[cfg(unix)]
+    {
+        let outside = tmp.path().join("outside.json");
+        std::fs::write(&outside, b"{}").unwrap();
+        let link = dir.join(format!("{}-1-0.json", session_key_prefix("other")));
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        assert!(has_pending_for_session(&dir, key));
+        std::fs::remove_file(&link).unwrap();
+    }
+    std::fs::create_dir(lock_path(&dir)).unwrap();
+    assert!(has_pending_for_session(&dir, key));
+}

@@ -59,7 +59,7 @@ pub use agent_cache::{
 pub use session_control::{
     build_session_key, ActiveSessionControl, AgentActivitySummary, BusyInputMode,
     BusyMessageDecision, BusySessionCoordinator, MessageEvent, MessageType, ProcessingOutcome,
-    SessionSource,
+    SessionFencePermit, SessionFenceWaiter, SessionSource, TurnAdmission,
 };
 
 // Re-export session management
