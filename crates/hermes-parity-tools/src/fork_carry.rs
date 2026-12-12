@@ -219,14 +219,14 @@ pub fn run(args: ForkCarryArgs) -> Result<i32, String> {
             }
         }
     }
+    for gap in &registry.uncovered {
+        println!("- UNCOVERED {}: {}", gap.id, gap.reason);
+    }
     for check in &registry.ci_required {
         println!(
             "- CI REQUIRED {} ({} {}, not run locally)",
             check.id, check.workflow, check.test
         );
-    }
-    for gap in &registry.uncovered {
-        println!("- UNCOVERED {}: {}", gap.id, gap.reason);
     }
     println!(
         "\n{passed}/{} required contracts passed. {} known gaps.",
