@@ -31,6 +31,10 @@ use crate::sse_buffer::SseEvents;
 mod stream;
 use stream::{ResponseStream, Update};
 
+fn identifier(value: &Value) -> Option<&str> {
+    value.as_str().filter(|s| !s.trim().is_empty())
+}
+
 fn text_chunk(text: String) -> StreamChunk {
     StreamChunk {
         delta: Some(StreamDelta {
@@ -412,27 +416,48 @@ impl CodexProvider {
                             }
                         }
                     }
+                    "function_call" if json["status"] == "incomplete" => continue,
                     "function_call" => {
-                        let id = item
-                            .get("call_id")
-                            .and_then(|i| i.as_str())
-                            .unwrap_or("")
-                            .to_string();
-                        let name = item
-                            .get("name")
-                            .and_then(|n| n.as_str())
-                            .unwrap_or("")
-                            .to_string();
-                        let arguments = item
-                            .get("arguments")
-                            .and_then(|a| a.as_str())
-                            .unwrap_or("{}")
-                            .to_string();
+                        if json.get("status").is_some_and(|s| s != "completed") {
+                            return Err(AgentError::LlmApi(
+                                "Unfinished Responses tool call".into(),
+                            ));
+                        }
+                        let (Some(id), Some(name)) =
+                            (identifier(&item["call_id"]), identifier(&item["name"]))
+                        else {
+                            return Err(AgentError::LlmApi(
+                                "Incomplete Responses tool identity".into(),
+                            ));
+                        };
+                        if tool_calls.iter().any(|call| call.id == id) {
+                            return Err(AgentError::LlmApi("Duplicate Responses call ID".into()));
+                        }
+                        // Do not let generic argument repair turn a truncated call into
+                        // a different, executable request. Keep valid JSON byte for byte.
+                        let arguments = match item.get("arguments") {
+                            None => "{}",
+                            Some(Value::String(s)) if s.trim().is_empty() => "{}",
+                            Some(Value::String(s))
+                                if s.trim_start().starts_with('{')
+                                    && serde_json::from_str::<serde::de::IgnoredAny>(s).is_ok() =>
+                            {
+                                s
+                            }
+                            _ => {
+                                return Err(AgentError::LlmApi(
+                                    "Invalid Responses tool arguments".into(),
+                                ))
+                            }
+                        };
                         let extra_content =
                             item.get("extra_content").filter(|v| !v.is_null()).cloned();
                         tool_calls.push(ToolCall {
-                            id,
-                            function: FunctionCall { name, arguments },
+                            id: id.to_owned(),
+                            function: FunctionCall {
+                                name: name.to_owned(),
+                                arguments: arguments.to_owned(),
+                            },
                             extra_content,
                         });
                     }

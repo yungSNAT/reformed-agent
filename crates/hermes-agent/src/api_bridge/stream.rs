@@ -1,6 +1,6 @@
 //! Assemble Responses events once for both incremental and collected replies.
 //! Argument fragments are provisional until the server finishes the response.
-use super::{AgentError, CodexProvider, LlmResponse, SseEvents, Value};
+use super::{identifier, AgentError, CodexProvider, LlmResponse, SseEvents, Value};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 
@@ -9,11 +9,18 @@ pub(super) enum Update {
     Finished(Box<LlmResponse>),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    Added,
+    Done,
+    Summary,
+}
+
 struct Call {
     index: Option<u64>,
     item: Value,
     aliases: HashSet<String>,
-    confirmed: bool,
+    stage: Stage,
 }
 
 impl Call {
@@ -26,10 +33,6 @@ impl Call {
     }
 }
 
-fn identifier(value: &Value) -> Option<&str> {
-    value.as_str().filter(|s| !s.trim().is_empty())
-}
-
 pub(super) struct ResponseStream {
     events: SseEvents,
     calls: Vec<Call>,
@@ -37,6 +40,7 @@ pub(super) struct ResponseStream {
     message_indices: HashMap<String, u64>,
     next_index: u64,
     saw_arguments: bool,
+    ambiguous_calls: bool,
 }
 
 impl ResponseStream {
@@ -48,6 +52,7 @@ impl ResponseStream {
             message_indices: HashMap::new(),
             next_index: 0,
             saw_arguments: false,
+            ambiguous_calls: false,
         }
     }
 
@@ -81,13 +86,13 @@ impl ResponseStream {
                     aliases: HashSet::new(),
                     item: json!({"type":"function_call", "id":event["item_id"],
                         "call_id":event["call_id"], "name":event["name"], "arguments":""}),
-                    confirmed: false,
+                    stage: Stage::Added,
                 });
                 self.calls.last_mut().unwrap()
             }
             None => return,
         };
-        if call.confirmed {
+        if call.stage != Stage::Added {
             return;
         }
         call.remember(&event["item_id"]);
@@ -107,7 +112,12 @@ impl ResponseStream {
         }
     }
 
-    fn record(&mut self, mut item: Value, index: Option<u64>, confirmed: bool) {
+    fn record(&mut self, mut item: Value, index: Option<u64>, stage: Stage) {
+        // Some backends send null or a blank string until the ID is known.
+        if !item["call_id"].is_null() && !item["call_id"].is_string() {
+            self.ambiguous_calls = true;
+            return;
+        }
         let id = identifier(&item["call_id"]);
         // A stable call ID wins over an item ID or position. A provider may
         // rotate item IDs and announce several aliases for a single call.
@@ -118,11 +128,23 @@ impl ResponseStream {
         });
         if let Some(i) = pos {
             let call = &mut self.calls[i];
-            if !confirmed {
+            if stage == Stage::Added {
                 call.remember(&item["id"]);
                 if let Some(id) = id {
                     call.item["call_id"] = Value::String(id.to_owned());
                 }
+                return;
+            }
+            // The summary can repeat a settled item. Two final entries in
+            // the same batch cannot share a tool result.
+            if stage == call.stage
+                || (call.stage == Stage::Done
+                    && ["name", "arguments"].iter().any(|&field| {
+                        matches!((identifier(&call.item[field]), identifier(&item[field])),
+                            (Some(a), Some(b)) if a.trim() != b.trim())
+                    }))
+            {
+                self.ambiguous_calls = true;
                 return;
             }
             if id.is_none() {
@@ -130,20 +152,22 @@ impl ResponseStream {
             }
             // A sparse terminal item can omit previously settled fields.
             for field in ["arguments", "name"] {
-                if item.get(field).is_none() && call.item.get(field).is_some() {
+                let blank_args = field == "arguments"
+                    && item[field].as_str().is_some_and(|s| s.trim().is_empty());
+                if (item.get(field).is_none() || blank_args) && call.item.get(field).is_some() {
                     item[field] = call.item[field].take();
                 }
             }
             let old = std::mem::replace(&mut call.item, item);
             call.remember(&old["id"]);
             call.index = index.or(call.index);
-            call.confirmed = true;
+            call.stage = stage;
         } else {
             self.calls.push(Call {
                 index,
                 item,
                 aliases: HashSet::new(),
-                confirmed,
+                stage,
             });
         }
     }
@@ -186,6 +210,10 @@ impl ResponseStream {
 
     fn finish(&mut self, mut response: Value, incomplete: bool) -> Result<Update, AgentError> {
         if !response.is_object()
+            || (!incomplete
+                && self.calls.is_empty()
+                && self.delivered.values().all(String::is_empty)
+                && response.as_object().is_some_and(|r| r.is_empty()))
             || !(response["output"].is_null() || response["output"].is_array())
             || response
                 .get("status")
@@ -197,7 +225,7 @@ impl ResponseStream {
         if let Value::Array(items) = response["output"].take() {
             for (i, item) in items.into_iter().enumerate() {
                 match item["type"].as_str() {
-                    Some("function_call") => self.record(item, None, true),
+                    Some("function_call") => self.record(item, None, Stage::Summary),
                     Some("message") => text.push_str(&self.message_tail(&item, i as u64)),
                     _ => {}
                 }
@@ -205,28 +233,12 @@ impl ResponseStream {
         }
         if incomplete {
             self.calls.clear();
+        } else if self.ambiguous_calls {
+            return Err(AgentError::LlmApi("Ambiguous Responses tool calls".into()));
         } else if self.calls.iter().all(|c| c.index.is_some()) {
             self.calls.sort_by_key(|c| c.index);
         }
-        let mut items = Vec::with_capacity(self.calls.len());
-        for call in self.calls.drain(..) {
-            let mut item = call.item;
-            if identifier(&item["name"]).is_none() || identifier(&item["call_id"]).is_none() {
-                return Err(AgentError::LlmApi(
-                    "Incomplete Responses tool identity".into(),
-                ));
-            }
-            if item.get("arguments").is_some_and(|v| !v.is_string()) {
-                return Err(AgentError::LlmApi(
-                    "Invalid Responses tool arguments".into(),
-                ));
-            }
-            if identifier(&item["arguments"]).is_none() {
-                item["arguments"] = json!("{}");
-            }
-            items.push(item);
-        }
-        response["output"] = Value::Array(items);
+        response["output"] = Value::Array(self.calls.drain(..).map(|call| call.item).collect());
         response["status"] = json!(if incomplete {
             "incomplete"
         } else {
@@ -265,12 +277,12 @@ impl ResponseStream {
                     }
                 }
                 "response.output_item.added" if event["item"]["type"] == "function_call" => {
-                    self.record(event["item"].take(), index, false);
+                    self.record(event["item"].take(), index, Stage::Added);
                 }
                 "response.function_call_arguments.delta" => self.arguments(&event, false),
                 "response.function_call_arguments.done" => self.arguments(&event, true),
                 "response.output_item.done" if event["item"]["type"] == "function_call" => {
-                    self.record(event["item"].take(), index, true);
+                    self.record(event["item"].take(), index, Stage::Done);
                 }
                 "response.output_item.done" if event["item"]["type"] == "message" => {
                     let tail = self.message_tail(&event["item"], position);

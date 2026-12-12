@@ -159,6 +159,126 @@ async fn failed_or_cut_streams_never_dispatch_a_pending_call() {
 }
 
 #[tokio::test]
+async fn malformed_completions_fail_before_dispatching_any_calls() {
+    let call = json!({"type":"function_call","call_id":"one","name":"lookup","arguments":"{}"});
+    let done = json!({"type":"response.output_item.done","item":call});
+    let broken = json!({"type":"function_call","call_id":"two","name":"lookup","arguments":"{"});
+    for events in [
+        vec![json!({"type":"response.completed","response":{}})],
+        vec![done.clone(), done.clone(), completed()],
+        vec![
+            done.clone(),
+            json!({"type":"response.output_item.done","item":broken}),
+            completed(),
+        ],
+        vec![json!({"type":"response.completed","response":{"output":[call, call]}})],
+        vec![json!({"type":"response.completed","response":{"output":[call, broken]}})],
+        vec![
+            added(0, "a", "one"),
+            json!({"type":"response.function_call_arguments.delta","item_id":"a","delta":"{\"x\":"}),
+            completed(),
+        ],
+    ] {
+        let (_server, provider) = fixture(&events).await;
+        assert!(collected(&provider).await.is_err(), "{events:?}");
+        let chunks = streamed(&provider).await;
+        assert!(matches!(chunks.as_slice(), [Err(_)]), "{events:?}");
+    }
+}
+
+#[test]
+fn plain_responses_validate_the_whole_batch_and_preserve_argument_bytes() {
+    let raw = r#" {"z":18446744073709551617,"a":2} "#;
+    let mut call = json!({"type":"function_call","call_id":"one","name":"lookup","arguments":raw});
+    let parse = |items: Value| CodexProvider::parse_response(&json!({"output":items}));
+    let valid = parse(json!([call])).unwrap();
+    assert_eq!(valid.message.tool_calls.unwrap()[0].function.arguments, raw);
+    assert!(parse(json!([call, call])).is_err());
+    for invalid in [
+        json!("truncated"),
+        json!("{"),
+        json!("[]"),
+        json!("null"),
+        json!(null),
+    ] {
+        call["arguments"] = invalid;
+        assert!(parse(json!([call])).is_err());
+    }
+    call["arguments"] = json!("{}");
+    for key in ["name", "call_id"] {
+        let mut missing = call.clone();
+        missing[key] = json!(" ");
+        assert!(parse(json!([missing])).is_err());
+    }
+    let incomplete = CodexProvider::parse_response(&json!({
+        "status":"incomplete", "output":[call, {"type":"message","content":[{"text":"partial"}]}]
+    }))
+    .unwrap();
+    assert_eq!(incomplete.message.content.as_deref(), Some("partial"));
+    assert!(incomplete.message.tool_calls.is_none());
+    for status in ["in_progress", "failed", "cancelled"] {
+        assert!(CodexProvider::parse_response(&json!({
+            "status":status, "output":[call]
+        }))
+        .is_err());
+    }
+}
+
+#[tokio::test]
+async fn final_summary_must_agree_with_the_completed_call() {
+    let call =
+        json!({"type":"function_call","id":"a","call_id":"one","name":"lookup","arguments":"{}"});
+    let done = json!({"type":"response.output_item.done","item":call});
+    for (key, replacement) in [
+        ("call_id", json!(42)),
+        ("name", json!("different")),
+        ("arguments", json!("{\"key\":1}")),
+    ] {
+        let mut item = call.clone();
+        item[key] = replacement;
+        let (_server, provider) = fixture(&[
+            done.clone(),
+            json!({"type":"response.completed","response":{"output":[item]}}),
+        ])
+        .await;
+        assert!(collected(&provider).await.is_err(), "{key}");
+        assert!(matches!(streamed(&provider).await.as_slice(), [Err(_)]));
+    }
+    let (_server, provider) = fixture(&[
+        json!({"type":"response.output_item.done","item":{
+            "type":"function_call","id":"a","call_id":"one","name":"lookup","arguments":"{\"key\":1}"}}),
+        json!({"type":"response.completed","response":{"output":[{
+            "type":"function_call","id":"a","call_id":null,"arguments":" "}]}}),
+    ]).await;
+    let calls = collected(&provider)
+        .await
+        .unwrap()
+        .message
+        .tool_calls
+        .unwrap();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].id, "one");
+    assert_eq!(calls[0].function.arguments, r#"{"key":1}"#);
+}
+
+#[tokio::test]
+async fn incomplete_streams_keep_partial_text_even_with_duplicate_calls() {
+    let call = json!({"type":"function_call","call_id":"one","name":"lookup","arguments":"{}"});
+    let done = json!({"type":"response.output_item.done","item":call});
+    let (_server, provider) = fixture(&[
+        done.clone(),
+        done,
+        json!({"type":"response.incomplete","response":{"output":[call,call,
+            {"type":"message","content":[{"text":"partial"}]}]}}),
+    ])
+    .await;
+    let reply = collected(&provider).await.unwrap();
+    assert_eq!(reply.message.content.as_deref(), Some("partial"));
+    assert!(reply.message.tool_calls.is_none());
+    assert_eq!(reply.finish_reason.as_deref(), Some("length"));
+}
+
+#[tokio::test]
 async fn rotated_item_ids_and_repeated_declarations_settle_only_once() {
     let (_server, provider) = fixture(&[
         added(0, "a", "one"),
