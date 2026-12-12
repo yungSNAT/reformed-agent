@@ -14,7 +14,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::credentials::post_token_form;
 use super::http_client::{client_build_error, compute_deadline, TestPause, VertexHttpPolicy};
-use super::metadata::{metadata_get, metadata_project_id, metadata_server_available};
+use super::metadata::{metadata_get, metadata_server_available};
 use super::validate::{validate_metadata_host_authority, validate_oauth_endpoint_url};
 use super::*;
 
@@ -59,19 +59,25 @@ fn expected_request_len(req: &[u8]) -> Option<usize> {
 }
 
 pub(super) async fn drain_http_request(sock: &mut tokio::net::TcpStream) -> Vec<u8> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     let mut req = Vec::new();
-    let mut buf = [0u8; 64];
+    let mut buf = [0u8; 256];
     loop {
-        let n = sock.read(&mut buf).await.unwrap();
+        let n = tokio::time::timeout_at(deadline, sock.read(&mut buf))
+            .await
+            .expect("HTTP request drain timed out")
+            .unwrap();
         req.extend_from_slice(&buf[..n]);
-        if n == 0 || expected_request_len(&req).is_some_and(|need| req.len() >= need) {
-            break;
+        if expected_request_len(&req).is_some_and(|need| req.len() >= need) {
+            return req;
         }
+        assert!(n > 0, "incomplete HTTP request before EOF");
     }
-    req
 }
 
-async fn spawn_raw_http_once(response: Vec<u8>) -> (String, tokio::task::JoinHandle<()>) {
+pub(super) async fn spawn_raw_http_once(
+    response: Vec<u8>,
+) -> (String, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let handle = tokio::spawn(async move {
@@ -502,24 +508,4 @@ async fn loopback_oauth_and_metadata_host_bypass_proxy_in_subprocess() {
     assert_eq!(proxy_hits.load(Ordering::SeqCst), 1);
     let _ = tok_srv.await;
     let _ = meta_srv.await;
-}
-
-#[tokio::test]
-async fn metadata_project_id_rejects_whitespace_padded_values() {
-    for (body, expected) in [
-        ("valid-proj\n", Some("valid-proj")),
-        (" padded-proj\n", None),
-        ("padded-proj \r\n", None),
-    ] {
-        let resp = format!(
-            "HTTP/1.1 200 OK\r\nMetadata-Flavor: Google\r\nContent-Length: {}\r\n\r\n{body}",
-            body.len()
-        );
-        let (addr, srv) = spawn_raw_http_once(resp.into_bytes()).await;
-        let root = validate_metadata_host_authority(&addr, "GCE_METADATA_HOST").unwrap();
-        let got =
-            metadata_project_id(&root, Duration::from_secs(2), &VertexHttpPolicy::default()).await;
-        assert_eq!(got.as_deref(), expected);
-        let _ = srv.await;
-    }
 }

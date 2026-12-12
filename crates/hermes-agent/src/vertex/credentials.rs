@@ -47,7 +47,7 @@ pub(super) struct MintError {
 }
 
 impl MintError {
-    fn transient(message: String) -> Self {
+    pub(super) fn transient(message: String) -> Self {
         Self {
             message,
             permanent_rejection: false,
@@ -407,9 +407,12 @@ pub(super) async fn post_token_form(
             || !sleep_bounded_backoff(attempt, policy, deadline).await
         {
             let code = known_oauth_error_code(&body);
+            let permanent_rejection = !retryable
+                && resp.status.is_client_error()
+                && matches!(code, Some("invalid_grant" | "invalid_client"));
             return Err(MintError {
                 message: format_token_endpoint_error(resp.status, code),
-                permanent_rejection: matches!(code, Some("invalid_grant" | "invalid_client")),
+                permanent_rejection,
             });
         }
         tracing::warn!(

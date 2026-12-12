@@ -12,11 +12,12 @@ use tracing_subscriber::layer::SubscriberExt;
 use wiremock::matchers::{body_string_contains, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-use super::concurrency_tests::{auth_for_adc, write_adc_file, CaptureLayer};
+use super::concurrency_tests::{
+    auth_for_adc, auth_for_adc_with_waiter, write_adc_file, CaptureLayer,
+};
 use super::hardening_tests::drain_http_request;
 use super::http_client::VertexHttpPolicy;
 use super::metadata::{metadata_get, metadata_server_available};
-use super::single_flight::{await_in_flight, InFlightLeaderGuard, SourceSlot};
 use super::validate::validate_metadata_host_authority;
 use super::*;
 
@@ -82,7 +83,7 @@ async fn mtls_failure_logs_and_auth_error_redact_canaries() {
     assert!(!mtls_msg.contains("mtls-secret-canary") && !logs.contains("mtls-secret-canary"));
 }
 
-async fn spawn_gated_two_step_token_server(
+pub(super) async fn spawn_gated_two_step_token_server(
     entered: Arc<Notify>,
     release: Arc<Notify>,
     responses: [&'static str; 2],
@@ -115,7 +116,11 @@ async fn spawn_gated_two_step_token_server(
 #[tokio::test]
 async fn competing_failed_refreshes_coalesce_to_single_request() {
     let dir = tempfile::tempdir().unwrap();
-    let (entered, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let (entered, release, waiter_reg) = (
+        Arc::new(Notify::new()),
+        Arc::new(Notify::new()),
+        Arc::new(Notify::new()),
+    );
     let err_resp =
         "HTTP/1.1 400 Bad Request\r\nContent-Length: 25\r\n\r\n{\"error\":\"invalid_grant\"}";
     let ok_resp = "HTTP/1.1 200 OK\r\nContent-Length: 47\r\n\r\n{\"access_token\":\"ya29.retry\",\"expires_in\":3600}";
@@ -126,17 +131,21 @@ async fn competing_failed_refreshes_coalesce_to_single_request() {
     )
     .await;
     let adc = write_adc_file(dir.path(), "adc.json", "rt-fail-coal");
-    let auth = auth_for_adc(adc, &url, None);
+    let auth = auth_for_adc_with_waiter(adc, &url, Arc::clone(&waiter_reg));
     let (a1, a2) = (Arc::clone(&auth), Arc::clone(&auth));
     let t1 = tokio::spawn(async move { a1.access().await });
     tokio::time::timeout(Duration::from_secs(5), entered.notified())
         .await
         .unwrap();
     let t2 = tokio::spawn(async move { a2.access().await });
-    tokio::time::sleep(Duration::from_millis(30)).await;
+    tokio::time::timeout(Duration::from_secs(5), waiter_reg.notified())
+        .await
+        .unwrap();
     release.notify_one();
-    assert!(t1.await.unwrap().is_err());
-    assert!(t2.await.unwrap().is_err());
+    let e1 = t1.await.unwrap().err().unwrap().to_string();
+    let e2 = t2.await.unwrap().err().unwrap().to_string();
+    assert_eq!(e1, e2);
+    assert!(e1.contains("invalid_grant"));
     assert_eq!(hits.load(Ordering::SeqCst), 1);
     assert_eq!(auth.access().await.unwrap().token, "ya29.retry");
     assert_eq!(hits.load(Ordering::SeqCst), 2);
@@ -149,7 +158,11 @@ async fn competing_failed_refreshes_coalesce_to_single_request() {
 #[tokio::test]
 async fn cancelled_refresh_leader_hands_off_to_waiting_caller() {
     let dir = tempfile::tempdir().unwrap();
-    let (entered, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let (entered, release, waiter_reg) = (
+        Arc::new(Notify::new()),
+        Arc::new(Notify::new()),
+        Arc::new(Notify::new()),
+    );
     let ok_resp = "HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\n{\"access_token\":\"ya29.takeover\",\"expires_in\":3600}";
     let (url, hits, srv) = spawn_gated_two_step_token_server(
         Arc::clone(&entered),
@@ -158,14 +171,16 @@ async fn cancelled_refresh_leader_hands_off_to_waiting_caller() {
     )
     .await;
     let adc = write_adc_file(dir.path(), "adc.json", "rt-handoff");
-    let auth = auth_for_adc(adc, &url, None);
+    let auth = auth_for_adc_with_waiter(adc, &url, Arc::clone(&waiter_reg));
     let (a1, a2) = (Arc::clone(&auth), Arc::clone(&auth));
     let t1 = tokio::spawn(async move { a1.access().await });
     tokio::time::timeout(Duration::from_secs(5), entered.notified())
         .await
         .unwrap();
     let t2 = tokio::spawn(async move { a2.access().await });
-    tokio::time::sleep(Duration::from_millis(30)).await;
+    tokio::time::timeout(Duration::from_secs(5), waiter_reg.notified())
+        .await
+        .unwrap();
     t1.abort();
     assert!(t1.await.is_err());
     release.notify_one();
@@ -448,14 +463,4 @@ async fn closed_port_metadata_get_backoff_is_bounded() {
         .await
         .unwrap_err();
     assert!(err.contains("transport error"));
-}
-
-#[tokio::test]
-async fn await_in_flight_returns_immediately_when_outcome_already_published() {
-    let slot = SourceSlot::default();
-    let flight = SourceSlot::new_in_flight();
-    let _ = InFlightLeaderGuard::new(&slot, Arc::clone(&flight))
-        .finish(Err("already-done".to_string()));
-    let got = await_in_flight(&flight).await.unwrap().err().unwrap();
-    assert_eq!(got, "already-done");
 }

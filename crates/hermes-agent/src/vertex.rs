@@ -21,6 +21,8 @@ mod hardening_tests;
 #[cfg(test)]
 mod retry_reload_tests;
 #[cfg(test)]
+mod single_flight_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod validate_tests;
@@ -36,10 +38,11 @@ use hermes_core::{AgentError, LlmProvider, LlmResponse, Message, StreamChunk, To
 use serde_json::Value;
 
 use crate::provider::GenericProvider;
-use credentials::{GoogleCredentials, GOOGLE_OAUTH2_TOKEN_ENDPOINT};
+use credentials::{GoogleCredentials, MintError, GOOGLE_OAUTH2_TOKEN_ENDPOINT};
 use http_client::VertexHttpPolicy;
 use single_flight::{
-    await_in_flight, lock_unpoisoned, InFlightLeaderGuard, RefreshRole, SourceSlot,
+    await_in_flight, lock_unpoisoned, InFlightLeaderGuard, RefreshRole, SharedMintedToken,
+    SourceSlot,
 };
 use validate::{
     build_base_url_for_origin, build_vertex_base_url, raw_env_value, validate_oauth_endpoint_url,
@@ -69,7 +72,6 @@ pub fn has_vertex_credentials() -> bool {
 
 /// A fresh access token and the base URL it is valid for. Not `Debug`, so the
 /// token cannot reach a log through formatting.
-#[derive(Clone)]
 pub(crate) struct VertexAccess {
     token: String,
     base_url: String,
@@ -163,26 +165,19 @@ impl VertexAuth {
         )
     }
 
-    fn try_cached_access(
+    fn build_access(
         &self,
-        slot: &SourceSlot,
         source: &CredentialSource,
-    ) -> Result<Option<VertexAccess>, String> {
-        let guard = lock_unpoisoned(&slot.state);
-        let Some(entry) = guard.as_ref() else {
-            return Ok(None);
-        };
-        let Some(token) = entry.token.as_ref().filter(|tok| tok.is_reusable()) else {
-            return Ok(None);
-        };
-        let project_id = self.resolve_project_id(entry.project_id.as_deref())?;
+        shared: SharedMintedToken,
+    ) -> Result<VertexAccess, String> {
+        let project_id = self.resolve_project_id(shared.embedded_project.as_deref())?;
         let base_url = self.base_url(&project_id, &self.region())?;
-        Ok(Some(VertexAccess {
-            token: token.value.clone(),
+        Ok(VertexAccess {
+            token: shared.token,
             base_url,
             source: source.clone(),
-            generation: token.generation,
-        }))
+            generation: shared.generation,
+        })
     }
 
     fn resolve_project_id(&self, embedded: Option<&str>) -> Result<String, String> {
@@ -229,60 +224,37 @@ impl VertexAuth {
         }
     }
 
-    async fn mint_and_commit(
+    async fn mint_with_guard(
         &self,
         slot: &SourceSlot,
         source: &CredentialSource,
-    ) -> Result<VertexAccess, String> {
-        let existing = lock_unpoisoned(&slot.state).as_ref().and_then(|entry| {
-            entry
-                .credentials
-                .clone()
-                .map(|creds| (creds, entry.project_id.clone()))
-        });
-        let (creds, embedded_project) = match existing {
+        guard: InFlightLeaderGuard<'_>,
+    ) -> Result<SharedMintedToken, String> {
+        let (creds, embedded_project) = match slot.cached_credentials() {
             Some(pair) => pair,
-            None => self.load_source_credentials(source).await?,
+            None => match self.load_source_credentials(source).await {
+                Ok(pair) => pair,
+                Err(msg) => return Err(guard.fail_and_finish(MintError::transient(msg))),
+            },
         };
-        let project_id = self.resolve_project_id(embedded_project.as_deref())?;
-        let base_url = self.base_url(&project_id, &self.region())?;
-        let minted = match creds
+        let project_id = match self.resolve_project_id(embedded_project.as_deref()) {
+            Ok(id) => id,
+            Err(msg) => return Err(guard.fail_and_finish(MintError::transient(msg))),
+        };
+        if let Err(msg) = self.base_url(&project_id, &self.region()) {
+            return Err(guard.fail_and_finish(MintError::transient(msg)));
+        }
+        match creds
             .mint(&self.google_token_endpoint, &self.http_policy)
             .await
         {
-            Ok(minted) => minted,
-            Err(err) => {
-                slot.record_mint_failure(&err);
-                return Err(err.message);
+            Ok(minted) => {
+                tracing::debug!("minted a Vertex AI access token");
+                let final_creds = minted.updated_credentials.unwrap_or(creds);
+                Ok(guard.commit_and_finish(final_creds, embedded_project, minted.token))
             }
-        };
-        tracing::debug!("minted a Vertex AI access token");
-        let final_creds = minted.updated_credentials.unwrap_or(creds);
-        let token_value = minted.token.value.clone();
-        let next_gen = slot.commit_token(final_creds, embedded_project, minted.token);
-        Ok(VertexAccess {
-            token: token_value,
-            base_url,
-            source: source.clone(),
-            generation: next_gen,
-        })
-    }
-
-    fn acquire_refresh_role(
-        &self,
-        slot: &SourceSlot,
-        source: &CredentialSource,
-    ) -> Result<RefreshRole, String> {
-        let mut active = lock_unpoisoned(&slot.in_flight);
-        if let Some(cached) = self.try_cached_access(slot, source)? {
-            return Ok(RefreshRole::Cached(cached));
+            Err(err) => Err(guard.fail_and_finish(err)),
         }
-        if let Some(existing) = active.as_ref() {
-            return Ok(RefreshRole::Waiter(Arc::clone(existing)));
-        }
-        let flight = SourceSlot::new_in_flight();
-        *active = Some(Arc::clone(&flight));
-        Ok(RefreshRole::Leader(flight))
     }
 
     async fn fresh_access(
@@ -291,16 +263,16 @@ impl VertexAuth {
         source: &CredentialSource,
     ) -> Result<VertexAccess, String> {
         loop {
-            match self.acquire_refresh_role(slot, source)? {
-                RefreshRole::Cached(access) => return Ok(access),
+            match slot.acquire_role(&self.http_policy) {
+                RefreshRole::Cached(shared) => return self.build_access(source, shared),
                 RefreshRole::Leader(flight) => {
                     let guard = InFlightLeaderGuard::new(slot, flight);
-                    let res = self.mint_and_commit(slot, source).await;
-                    return guard.finish(res);
+                    let shared = self.mint_with_guard(slot, source, guard).await?;
+                    return self.build_access(source, shared);
                 }
                 RefreshRole::Waiter(flight) => {
                     if let Some(res) = await_in_flight(&flight).await {
-                        return res;
+                        return self.build_access(source, res?);
                     }
                 }
             }
@@ -312,13 +284,7 @@ impl VertexAuth {
         let Some(slot) = lock_unpoisoned(&self.sources).get(source).cloned() else {
             return;
         };
-        let mut guard = lock_unpoisoned(&slot.state);
-        if let Some(entry) = guard
-            .as_mut()
-            .filter(|e| e.token.as_ref().is_some_and(|t| t.generation == generation))
-        {
-            entry.token = None;
-        }
+        slot.invalidate_generation(generation);
     }
 }
 

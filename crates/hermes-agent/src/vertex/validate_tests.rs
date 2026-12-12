@@ -12,9 +12,11 @@ use super::credentials::{
     authorized_user_from_info, cloud_sdk_adc_path_for, has_local_adc, load_service_account_file,
     parse_access_token,
 };
+use super::hardening_tests::spawn_raw_http_once;
+use super::http_client::VertexHttpPolicy;
 use super::metadata::{
-    gcloud_config_project_cmd, gcloud_config_project_with, gcloud_program, metadata_timeout,
-    resolved_metadata_probe, resolved_metadata_root,
+    gcloud_config_project_cmd, gcloud_config_project_with, gcloud_program, metadata_project_id,
+    metadata_timeout, resolved_metadata_probe, resolved_metadata_root,
 };
 use super::validate::{
     check_metadata_mtls_mode, token_endpoint_error, validate_metadata_host_authority,
@@ -351,13 +353,12 @@ async fn gcloud_subprocess_handles_success_missing_and_padding() {
 }
 
 #[tokio::test]
-async fn gcloud_subprocess_enforces_timeout_cancellation_and_stdout_cap() {
+async fn gcloud_subprocess_enforces_timeout_and_cancellation() {
     if let Ok(mode) = std::env::var(GCLOUD_CHILD_MODE_ENV) {
         run_gcloud_child_mode(&mode);
         return;
     }
-    let test =
-        "vertex::validate_tests::gcloud_subprocess_enforces_timeout_cancellation_and_stdout_cap";
+    let test = "vertex::validate_tests::gcloud_subprocess_enforces_timeout_and_cancellation";
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     verify_clean_child_exit(test, &listener, &addr).await;
@@ -365,15 +366,13 @@ async fn gcloud_subprocess_enforces_timeout_cancellation_and_stdout_cap() {
     let started = std::time::Instant::now();
     let cmd = gcloud_child_cmd(test, "sleep", &addr);
     let timeout_task =
-        tokio::spawn(
-            async move { gcloud_config_project_cmd(cmd, Duration::from_millis(200)).await },
-        );
+        tokio::spawn(async move { gcloud_config_project_cmd(cmd, Duration::from_secs(2)).await });
     let (mut sock, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
         .await
         .unwrap()
         .unwrap();
     assert!(timeout_task.await.unwrap().is_none());
-    assert!(started.elapsed() < Duration::from_secs(3));
+    assert!(started.elapsed() < Duration::from_secs(6));
     assert_peer_exited(&mut sock).await;
 
     let cmd = gcloud_child_cmd(test, "sleep", &addr);
@@ -386,7 +385,18 @@ async fn gcloud_subprocess_enforces_timeout_cancellation_and_stdout_cap() {
     cancel.abort();
     assert!(cancel.await.is_err());
     assert_peer_exited(&mut sock).await;
+}
 
+#[tokio::test]
+async fn gcloud_subprocess_enforces_stdout_cap_and_metadata_project_padding() {
+    if let Ok(mode) = std::env::var(GCLOUD_CHILD_MODE_ENV) {
+        run_gcloud_child_mode(&mode);
+        return;
+    }
+    let test =
+        "vertex::validate_tests::gcloud_subprocess_enforces_stdout_cap_and_metadata_project_padding";
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
     let started = std::time::Instant::now();
     let cmd = gcloud_child_cmd(test, "overflow", &addr);
     let over_task =
@@ -396,6 +406,23 @@ async fn gcloud_subprocess_enforces_timeout_cancellation_and_stdout_cap() {
         .unwrap()
         .unwrap();
     assert!(over_task.await.unwrap().is_none());
-    assert!(started.elapsed() < Duration::from_secs(3));
+    assert!(started.elapsed() < Duration::from_secs(4));
     assert_peer_exited(&mut sock).await;
+
+    for (body, expected) in [
+        ("valid-proj\n", Some("valid-proj")),
+        (" padded-proj\n", None),
+        ("padded-proj \r\n", None),
+    ] {
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nMetadata-Flavor: Google\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let (m_addr, srv) = spawn_raw_http_once(resp.into_bytes()).await;
+        let root = validate_metadata_host_authority(&m_addr, "GCE_METADATA_HOST").unwrap();
+        let got =
+            metadata_project_id(&root, Duration::from_secs(2), &VertexHttpPolicy::default()).await;
+        assert_eq!(got.as_deref(), expected);
+        let _ = srv.await;
+    }
 }

@@ -52,6 +52,8 @@ pub(super) struct VertexHttpPolicy {
     pub(super) test_pause: Option<TestPause>,
     #[cfg(test)]
     pub(super) gce_product_name_override: Option<bool>,
+    #[cfg(test)]
+    pub(super) waiter_registered: Option<std::sync::Arc<tokio::sync::Notify>>,
 }
 
 impl Default for VertexHttpPolicy {
@@ -73,6 +75,8 @@ impl Default for VertexHttpPolicy {
             test_pause: None,
             #[cfg(test)]
             gce_product_name_override: None,
+            #[cfg(test)]
+            waiter_registered: None,
         }
     }
 }

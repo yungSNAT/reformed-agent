@@ -86,6 +86,23 @@ pub(super) fn auth_for_adc(
     Arc::new(auth)
 }
 
+pub(super) fn auth_for_adc_with_waiter(
+    adc_path: String,
+    token_url: &str,
+    waiter: Arc<Notify>,
+) -> Arc<VertexAuth> {
+    let vars: HashMap<String, String> = HashMap::from([
+        ("NO_GCE_CHECK".into(), "true".into()),
+        ("GOOGLE_APPLICATION_CREDENTIALS".into(), adc_path),
+        ("GOOGLE_CLOUD_PROJECT".into(), "proj-conc".into()),
+    ]);
+    let mut auth = VertexAuth::with_env(Arc::new(move |k| vars.get(k).cloned()));
+    auth.google_token_endpoint = validate_oauth_endpoint_url(token_url).unwrap();
+    auth.http_policy.backoff_base = Duration::from_millis(5);
+    auth.http_policy.waiter_registered = Some(waiter);
+    Arc::new(auth)
+}
+
 #[tokio::test]
 async fn competing_refreshes_on_same_source_coalesce_to_one_token_request() {
     let dir = tempfile::tempdir().unwrap();
@@ -93,20 +110,18 @@ async fn competing_refreshes_on_same_source_coalesce_to_one_token_request() {
     let addr = listener.local_addr().unwrap();
     let hits = Arc::new(AtomicUsize::new(0));
     let hits_ref = Arc::clone(&hits);
-    let entered = Arc::new(Notify::new());
-    let release = Arc::new(Notify::new());
+    let (entered, release, waiter_reg) = (
+        Arc::new(Notify::new()),
+        Arc::new(Notify::new()),
+        Arc::new(Notify::new()),
+    );
     let (entered_tx, release_rx) = (Arc::clone(&entered), Arc::clone(&release));
     let srv = tokio::spawn(async move {
-        let (mut sock, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
-            .await
-            .unwrap()
-            .unwrap();
+        let (mut sock, _) = wait_5s(listener.accept()).await.unwrap();
         hits_ref.fetch_add(1, Ordering::SeqCst);
         let _ = drain_http_request(&mut sock).await;
         entered_tx.notify_one();
-        tokio::time::timeout(Duration::from_secs(5), release_rx.notified())
-            .await
-            .unwrap();
+        wait_5s(release_rx.notified()).await;
         let body = r#"{"access_token":"ya29.coalesced","expires_in":3600}"#;
         let resp = format!(
             "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
@@ -114,24 +129,22 @@ async fn competing_refreshes_on_same_source_coalesce_to_one_token_request() {
         );
         let _ = sock.write_all(resp.as_bytes()).await;
     });
-
     let adc = write_adc_file(dir.path(), "adc.json", "rt-coalesce");
-    let auth = auth_for_adc(adc, &format!("http://{addr}/token"), None);
+    let auth = auth_for_adc_with_waiter(
+        adc,
+        &format!("http://{addr}/token"),
+        Arc::clone(&waiter_reg),
+    );
     let (a1, a2) = (Arc::clone(&auth), Arc::clone(&auth));
     let t1 = tokio::spawn(async move { a1.access().await.unwrap().token });
-    tokio::time::timeout(Duration::from_secs(5), entered.notified())
-        .await
-        .unwrap();
+    wait_5s(entered.notified()).await;
     let t2 = tokio::spawn(async move { a2.access().await.unwrap().token });
-    tokio::time::sleep(Duration::from_millis(30)).await;
+    wait_5s(waiter_reg.notified()).await;
     release.notify_one();
-    assert_eq!(t1.await.unwrap(), "ya29.coalesced");
-    assert_eq!(t2.await.unwrap(), "ya29.coalesced");
+    assert_eq!(wait_5s(t1).await.unwrap(), "ya29.coalesced");
+    assert_eq!(wait_5s(t2).await.unwrap(), "ya29.coalesced");
     assert_eq!(hits.load(Ordering::SeqCst), 1);
-    tokio::time::timeout(Duration::from_secs(5), srv)
-        .await
-        .unwrap()
-        .unwrap();
+    wait_5s(srv).await.unwrap();
 }
 
 async fn spawn_parallel_token_server(
@@ -401,10 +414,10 @@ async fn spawn_truncated_sse_server() -> (
     let stop = Arc::new(Notify::new());
     let (hits_ref, stop_ref) = (Arc::clone(&hits), Arc::clone(&stop));
     let handle = tokio::spawn(async move {
-        loop {
+        for _ in 0..2 {
             let (mut sock, _) = tokio::select! {
                 _ = stop_ref.notified() => break,
-                res = listener.accept() => res.unwrap(),
+                res = wait_5s(listener.accept()) => res.unwrap(),
             };
             hits_ref.fetch_add(1, Ordering::SeqCst);
             let _ = drain_http_request(&mut sock).await;
@@ -439,17 +452,16 @@ async fn stream_after_first_chunk_never_retries_on_midstream_abort() {
     let adc = write_adc_file(dir.path(), "adc.json", "rt-midstream");
     let auth = auth_for_adc(adc, &format!("{}/token", tok_srv.uri()), Some(api_url));
     let provider = VertexProvider::with_auth(auth, "google/gemini-2.5-flash");
-    let items: Vec<_> = provider
-        .chat_completion_stream(&[Message::user("hi")], &[], None, None, None, None)
-        .collect()
-        .await;
+    let items: Vec<_> = wait_5s(
+        provider
+            .chat_completion_stream(&[Message::user("hi")], &[], None, None, None, None)
+            .collect(),
+    )
+    .await;
     assert_eq!(items.len(), 2);
     assert!(items[0].is_ok());
     assert!(items[1].is_err());
     stop.notify_one();
-    tokio::time::timeout(Duration::from_secs(5), api_srv)
-        .await
-        .unwrap()
-        .unwrap();
+    wait_5s(api_srv).await.unwrap();
     assert_eq!(hits.load(Ordering::SeqCst), 1);
 }
