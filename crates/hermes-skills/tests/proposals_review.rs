@@ -38,7 +38,11 @@ fn revision_sha256_pagination_diff_cap_and_checked_approve_reject() {
     assert_eq!(page2.items[0].proposal_id, "p-03");
     assert!(page2.next_cursor.is_none());
 
-    // get_pending checks expected_revision_sha256 and caps diff bytes cleanly.
+    // get_pending checks expected_revision_sha256 (optional or exact) and caps diff bytes cleanly.
+    let detail_unpinned = store
+        .get_pending("p-01", None, DEFAULT_PROPOSAL_DIFF_MAX_BYTES)
+        .unwrap();
+    assert_eq!(detail_unpinned.summary.revision_sha256, rev1);
     let detail_full = store
         .get_pending("p-01", Some(&rev1), DEFAULT_PROPOSAL_DIFF_MAX_BYTES)
         .unwrap();

@@ -93,6 +93,19 @@ fn plain_text_proposal_panel_gates_approve_on_full_diff_and_sanitizes_output() {
         })
     );
 
+    // Truncated detail with no next_offset shows truncation notice without a Load more button.
+    harness.state_mut().review.selected = Some(ProposalDetailView {
+        summary: item.clone(),
+        unified_diff: raw_diff.into(),
+        truncated: true,
+        next_offset: None,
+    });
+    harness.run();
+    assert!(harness
+        .query_by_label("Diff truncated — load full diff before approving.")
+        .is_some());
+    assert!(harness.query_by_label("Load more diff").is_none());
+
     assert!(harness.state_mut().review.append_diff_chunk(
         &item.revision_sha256,
         "\n+end",
