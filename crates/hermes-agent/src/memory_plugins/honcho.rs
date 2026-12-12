@@ -253,13 +253,17 @@ impl HonchoConfig {
     }
 
     fn from_config_file(hermes_home: &str) -> Self {
+        Self::load_config(hermes_home, dirs::home_dir().as_deref())
+    }
+
+    fn load_config(hermes_home: &str, user_home: Option<&Path>) -> Self {
         let mut config = Self::from_env();
         let host = active_host();
         config.host = host.clone();
         config.config_path = Self::config_path(hermes_home);
         config.workspace_id = host.clone();
         config.ai_peer = host.clone();
-        for config_path in honcho_config_load_paths(hermes_home) {
+        for config_path in honcho_config_load_paths(hermes_home, user_home) {
             let Ok(content) = std::fs::read_to_string(&config_path) else {
                 continue;
             };
@@ -518,9 +522,9 @@ fn honcho_host_block<'a>(raw: &'a Value, host: &str) -> Option<&'a Value> {
     legacy_profile_host_key(host).and_then(|legacy| hosts.get(&legacy))
 }
 
-fn honcho_config_load_paths(hermes_home: &str) -> Vec<std::path::PathBuf> {
+fn honcho_config_load_paths(hermes_home: &str, user_home: Option<&Path>) -> Vec<PathBuf> {
     let mut paths = Vec::new();
-    if let Some(home) = dirs::home_dir() {
+    if let Some(home) = user_home {
         paths.push(home.join(".honcho").join("config.json"));
         paths.push(home.join(".hermes").join("honcho.json"));
     }
