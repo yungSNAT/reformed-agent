@@ -1,7 +1,9 @@
 //! Tests for the home a snapshot command resolves and for what a restore checks first.
 
 use super::state_tests::state_of;
-use super::tests::{created_id, fake_snapshot, read_row, sqlite_with_row, write, MARKER};
+#[cfg(unix)]
+use super::tests::{created_id, read_row, MARKER};
+use super::tests::{fake_snapshot, sqlite_with_row, write};
 use super::*;
 use tempfile::tempdir;
 
@@ -139,6 +141,10 @@ fn manifest_text_is_printed_without_control_characters() {
     let listed = snapshot(home, &["list"]);
     assert!(listed.ends_with("  ?]0;x?red"), "{listed:?}");
     let refused = restore(home, "s").unwrap_err();
+    // Windows rejects control characters before checking the list of state files.
+    #[cfg(windows)]
+    assert_eq!(refused, "refused unsafe path '?]0;x?.json'");
+    #[cfg(not(windows))]
     assert_eq!(
         refused,
         "'?]0;x?.json' is not a state file a snapshot holds"

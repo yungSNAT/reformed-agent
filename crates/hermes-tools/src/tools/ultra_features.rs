@@ -2727,9 +2727,11 @@ fn shell_quote(input: &str) -> String {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     use crate::test_env::with_env;
 
     /// Drives one edit family at `path` (a relative path) to change `Thing`.
+    #[cfg(unix)]
     async fn edit_with(
         family: &str,
         path: &str,
