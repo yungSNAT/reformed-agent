@@ -1054,6 +1054,17 @@ impl Gateway {
         let adapter = self.get_adapter(platform).await.ok_or_else(|| {
             GatewayError::Platform(format!("No adapter registered for platform: {}", platform))
         })?;
+        Self::send_via_adapter(adapter, platform, chat_id, text, parse_mode, options).await
+    }
+
+    async fn send_via_adapter(
+        adapter: Arc<dyn PlatformAdapter>,
+        platform: &str,
+        chat_id: &str,
+        text: &str,
+        parse_mode: Option<ParseMode>,
+        options: SendMessageOptions,
+    ) -> Result<(), GatewayError> {
         // Tool previews can quote attachment syntax. Keep them in the status path, since
         // native media sends bypass the adapter's non-conversational handling.
         if options.non_conversational {

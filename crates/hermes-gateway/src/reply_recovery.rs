@@ -15,7 +15,8 @@
 //! Each send attempt is recorded under a cross-process lock before the send is
 //! made (starting with the live turn's own send; crashes after recording an
 //! attempt consume that attempt). Failed recovery sends are retried in the same
-//! process, and a record is dropped once [`MAX_SEND_ATTEMPTS`] attempts have
+//! process. A platform absent at startup waits for a later restart without
+//! spending attempts. A record is dropped once [`MAX_SEND_ATTEMPTS`] attempts have
 //! been recorded. Delivery is at least once, never exactly once: a process that
 //! stops after a send but before the record is deleted sends it again on the
 //! next start within the cap. None is lost short of the cap.
@@ -41,7 +42,7 @@ pub enum AttemptOutcome {
     Reserved,
     /// Record already reached [`MAX_SEND_ATTEMPTS`] and was removed.
     Exhausted,
-    /// Record was already removed, unreadable, or a symlink.
+    /// Record was removed, replaced, unreadable, or a symlink.
     Missing,
     /// Locking or persisting the attempt count failed; record stays on disk.
     WriteFailed,
@@ -562,23 +563,26 @@ pub fn recovering(dir: &Path) -> Vec<(PathBuf, PendingReply)> {
     recovering_unlocked(dir)
 }
 
-fn held_for_others_unlocked(dir: &Path) -> usize {
-    let me = this_process();
-    json_files(dir)
-        .iter()
-        .filter_map(|path| read(path))
-        .filter(|record| record.process != me)
-        .count()
-}
-
 /// Number of records waiting in `recovering/` plus records held for other
 /// writers when `recovering/` can be used.
 pub fn pending_count(dir: &Path) -> usize {
+    pending_count_for(dir, |_| true)
+}
+
+pub(crate) fn pending_count_for(dir: &Path, available: impl Fn(&str) -> bool) -> usize {
     let Some(_lock) = lock_dir(dir) else {
         return 0;
     };
-    let in_recovering = recovering_unlocked(dir).len();
-    let held = held_for_others_unlocked(dir);
+    let in_recovering = recovering_unlocked(dir)
+        .iter()
+        .filter(|(_, record)| available(&record.platform))
+        .count();
+    let me = this_process();
+    let held = json_files(dir)
+        .iter()
+        .filter_map(|path| read(path))
+        .filter(|record| record.process != me && available(&record.platform))
+        .count();
     let can_take_over = if held > 0 {
         private_dir_with(&recovering_dir(dir), set_unix_mode)
     } else {
@@ -599,6 +603,15 @@ fn count_attempt_with(
     let Some(mut current) = read(path) else {
         return AttemptOutcome::Missing;
     };
+    // Another recovery can advance the count. A different reply must never
+    // inherit the adapter selected for this snapshot.
+    if current.attempts < record.attempts {
+        return AttemptOutcome::Missing;
+    }
+    record.attempts = current.attempts;
+    if current != *record {
+        return AttemptOutcome::Missing;
+    }
     if current.attempts >= MAX_SEND_ATTEMPTS {
         let _ = std::fs::remove_file(path);
         *record = current;

@@ -17,6 +17,23 @@ fn never_alive(_pid: u32) -> bool {
 }
 
 #[test]
+fn a_replaced_reply_cannot_use_the_adapter_pinned_for_the_previous_row() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = records_dir(tmp.path());
+    write(&dir, &record("original", "1-1")).unwrap();
+    assert_eq!(take_over(&dir, never_alive), 1);
+    let (path, mut snapshot) = recovering(&dir).pop().unwrap();
+    let mut other = snapshot.clone();
+    other.platform = "other".into();
+    assert!(write_at_with(&path, &other, set_unix_mode));
+    assert_eq!(
+        count_attempt(&dir, &path, &mut snapshot),
+        AttemptOutcome::Missing
+    );
+    assert_eq!(read(&path), Some(other));
+}
+
+#[test]
 fn a_start_takes_over_only_records_that_stopped_processes_left() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let dir = records_dir(tmp.path());

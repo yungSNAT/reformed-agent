@@ -460,7 +460,13 @@ include!("gateway/profile_overlay.rs");
 // Gateway
 // ---------------------------------------------------------------------------
 
-type ReplyRecordsState = (PathBuf, fn(u32) -> bool);
+type ReplyRoutes = HashMap<String, std::sync::Weak<dyn PlatformAdapter>>;
+
+struct ReplyRecordsState {
+    dir: PathBuf,
+    process_alive: fn(u32) -> bool,
+    routes: tokio::sync::Mutex<Option<ReplyRoutes>>,
+}
 
 /// Central orchestrator for all platform adapters.
 ///

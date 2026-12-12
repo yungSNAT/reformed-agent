@@ -249,6 +249,98 @@ async fn a_turn_with_no_handler_leaves_no_record() {
 }
 
 #[tokio::test]
+async fn recovery_parks_only_missing_routes_without_spending_an_attempt() {
+    use crate::reply_recovery::{records_dir, recovering, write, PendingReply};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = records_dir(tmp.path());
+    let parked = PendingReply {
+        session_key: "other:waiting".into(),
+        platform: "other".into(),
+        chat_id: "original chat".into(),
+        thread_id: Some("original thread".into()),
+        process: "4242-1".into(),
+        reply: Some("saved answer".into()),
+        attempts: 1,
+    };
+    write(&dir, &parked).unwrap();
+    left_by_an_earlier_process(tmp.path(), "test:ready", Some("ready answer"));
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let gw = recovery_gateway(
+        tmp.path(),
+        Arc::new(TestAdapter {
+            messages: sent.clone(),
+        }),
+    )
+    .await;
+    let recovered = tokio::time::timeout(
+        Duration::from_secs(3),
+        gw.recover_pending_replies_with_retries(Duration::from_millis(2)),
+    )
+    .await
+    .expect("an unavailable route must not keep the retry loop alive");
+    assert_eq!(recovered, 1);
+    assert_eq!(sent.lock().unwrap().len(), 1);
+    let waiting = recovering(&dir);
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].1, parked);
+
+    // A late registration cannot prove ownership of an earlier conversation.
+    let sends = Arc::new(Mutex::new(Vec::new()));
+    let adapter = Arc::new(ThreadOptionTestAdapter {
+        sends: sends.clone(),
+    });
+    gw.register_adapter("other", adapter.clone()).await;
+    assert_eq!(gw.recover_pending_replies().await, 0);
+    assert!(sends.lock().unwrap().is_empty());
+    drop(gw);
+
+    let next = recovery_gateway(tmp.path(), adapter.clone()).await;
+    next.register_adapter("other", adapter).await;
+    assert_eq!(next.recover_pending_replies().await, 1);
+    assert_eq!(next.recover_pending_replies().await, 0);
+    assert_eq!(
+        *sends.lock().unwrap(),
+        [(
+            "original chat".into(),
+            parked.recovery_text(),
+            parked.thread_id,
+            true
+        )]
+    );
+    assert!(record_files(tmp.path()).is_empty());
+}
+
+#[tokio::test]
+async fn recovery_never_retargets_a_retry_to_a_replacement_adapter() {
+    let tmp = tempfile::tempdir().unwrap();
+    left_by_an_earlier_process(tmp.path(), "test:retry", Some("original answer"));
+    let attempts = Arc::new(Mutex::new(Vec::new()));
+    let first = Arc::new(FailThenOkAdapter {
+        succeed_first: Mutex::new(0),
+        fail_remaining: Mutex::new(1),
+        messages: attempts.clone(),
+    });
+    let gw = recovery_gateway(tmp.path(), first.clone()).await;
+    assert_eq!(gw.recover_pending_replies().await, 0);
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    gw.register_adapter(
+        "test",
+        Arc::new(TestAdapter {
+            messages: sent.clone(),
+        }),
+    )
+    .await;
+    assert_eq!(gw.recover_pending_replies().await, 0);
+    assert!(sent.lock().unwrap().is_empty());
+    assert_eq!(attempts.lock().unwrap().len(), 1);
+    gw.register_adapter("test", first).await;
+    assert_eq!(gw.recover_pending_replies().await, 1);
+    assert_eq!(attempts.lock().unwrap().len(), 2);
+    assert!(record_files(tmp.path()).is_empty());
+}
+
+#[tokio::test]
 async fn a_reply_that_cannot_be_sent_is_retried_in_the_same_process_up_to_the_cap() {
     let tmp = tempfile::tempdir().expect("tempdir");
     left_by_an_earlier_process(tmp.path(), "test:stuck", Some("stuck answer"));
@@ -562,6 +654,107 @@ async fn an_original_live_send_is_counted_toward_the_three_attempt_cap() {
     assert!(record_files(tmp.path()).is_empty());
 }
 
+struct SlowFailAdapter {
+    calls: Mutex<Vec<(String, String)>>,
+    entered: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+    hold_first: std::sync::atomic::AtomicBool,
+}
+
+#[async_trait]
+impl PlatformAdapter for SlowFailAdapter {
+    async fn start(&self) -> Result<(), GatewayError> {
+        Ok(())
+    }
+    async fn stop(&self) -> Result<(), GatewayError> {
+        Ok(())
+    }
+    async fn send_message(
+        &self,
+        chat_id: &str,
+        text: &str,
+        _parse_mode: Option<ParseMode>,
+    ) -> Result<(), GatewayError> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push((chat_id.to_string(), text.to_string()));
+        if self
+            .hold_first
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            self.entered.notify_one();
+            self.release.notified().await;
+        }
+        Err(GatewayError::Platform("offline".into()))
+    }
+    async fn edit_message(
+        &self,
+        _chat_id: &str,
+        _message_id: &str,
+        _text: &str,
+    ) -> Result<(), GatewayError> {
+        Ok(())
+    }
+    async fn send_file(
+        &self,
+        _chat_id: &str,
+        _file_path: &str,
+        _caption: Option<&str>,
+    ) -> Result<(), GatewayError> {
+        Ok(())
+    }
+    async fn send_image_url(
+        &self,
+        _chat_id: &str,
+        _image_url: &str,
+        _caption: Option<&str>,
+    ) -> Result<(), GatewayError> {
+        Ok(())
+    }
+    fn is_running(&self) -> bool {
+        true
+    }
+    fn platform_name(&self) -> &str {
+        "test"
+    }
+}
+
+fn slow_failure() -> Arc<SlowFailAdapter> {
+    Arc::new(SlowFailAdapter {
+        calls: Mutex::new(Vec::new()),
+        entered: tokio::sync::Notify::new(),
+        release: tokio::sync::Notify::new(),
+        hold_first: std::sync::atomic::AtomicBool::new(true),
+    })
+}
+
+#[tokio::test]
+async fn recovery_rechecks_each_route_after_a_blocked_send() {
+    let tmp = tempfile::tempdir().unwrap();
+    left_by_an_earlier_process(tmp.path(), "a", Some("first"));
+    left_by_an_earlier_process(tmp.path(), "b", Some("second"));
+    let original = slow_failure();
+    let gw = recovery_gateway(tmp.path(), original.clone()).await;
+    let messages = Arc::new(Mutex::new(Vec::new()));
+    let replacement = Arc::new(TestAdapter {
+        messages: messages.clone(),
+    });
+    let (sent, ()) = tokio::join!(gw.recover_pending_replies(), async {
+        original.entered.notified().await;
+        gw.register_adapter("test", replacement).await;
+        original.release.notify_one();
+    });
+    assert_eq!(sent, 0);
+    assert_eq!(original.calls.lock().unwrap().len(), 1);
+    assert!(messages.lock().unwrap().is_empty());
+    let dir = crate::reply_recovery::records_dir(tmp.path());
+    let rows = crate::reply_recovery::recovering(&dir);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].1.attempts, 1);
+    assert_eq!(rows[1].1.attempts, 0);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn concurrent_gateway_recoveries_at_two_authorize_at_most_three_total_calls() {
     let tmp = tempfile::tempdir().expect("tempdir");
@@ -580,79 +773,7 @@ async fn concurrent_gateway_recoveries_at_two_authorize_at_most_three_total_call
     )
     .expect("write");
 
-    struct SlowFailAdapter {
-        calls: Arc<Mutex<Vec<(String, String)>>>,
-        entered: tokio::sync::Notify,
-        release: tokio::sync::Notify,
-        hold_first: std::sync::atomic::AtomicBool,
-    }
-
-    #[async_trait]
-    impl PlatformAdapter for SlowFailAdapter {
-        async fn start(&self) -> Result<(), GatewayError> {
-            Ok(())
-        }
-        async fn stop(&self) -> Result<(), GatewayError> {
-            Ok(())
-        }
-        async fn send_message(
-            &self,
-            chat_id: &str,
-            text: &str,
-            _parse_mode: Option<ParseMode>,
-        ) -> Result<(), GatewayError> {
-            self.calls
-                .lock()
-                .unwrap()
-                .push((chat_id.to_string(), text.to_string()));
-            if self
-                .hold_first
-                .swap(false, std::sync::atomic::Ordering::SeqCst)
-            {
-                self.entered.notify_one();
-                self.release.notified().await;
-            }
-            Err(GatewayError::Platform("offline".into()))
-        }
-        async fn edit_message(
-            &self,
-            _chat_id: &str,
-            _message_id: &str,
-            _text: &str,
-        ) -> Result<(), GatewayError> {
-            Ok(())
-        }
-        async fn send_file(
-            &self,
-            _chat_id: &str,
-            _file_path: &str,
-            _caption: Option<&str>,
-        ) -> Result<(), GatewayError> {
-            Ok(())
-        }
-        async fn send_image_url(
-            &self,
-            _chat_id: &str,
-            _image_url: &str,
-            _caption: Option<&str>,
-        ) -> Result<(), GatewayError> {
-            Ok(())
-        }
-        fn is_running(&self) -> bool {
-            true
-        }
-        fn platform_name(&self) -> &str {
-            "test"
-        }
-    }
-
-    let calls = Arc::new(Mutex::new(Vec::new()));
-    let adapter = Arc::new(SlowFailAdapter {
-        calls: calls.clone(),
-        entered: tokio::sync::Notify::new(),
-        release: tokio::sync::Notify::new(),
-        hold_first: std::sync::atomic::AtomicBool::new(true),
-    });
+    let adapter = slow_failure();
     let gw1 = recovery_gateway(tmp.path(), adapter.clone()).await;
     let gw2 = recovery_gateway(tmp.path(), adapter.clone()).await;
 
@@ -666,7 +787,7 @@ async fn concurrent_gateway_recoveries_at_two_authorize_at_most_three_total_call
     });
     assert_eq!(r1 + r2, 0);
     assert_eq!(
-        calls.lock().unwrap().len(),
+        adapter.calls.lock().unwrap().len(),
         1,
         "at most one third-attempt call across concurrent recoveries"
     );

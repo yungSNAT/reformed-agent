@@ -2,6 +2,7 @@
 struct RecoverPassOutcome {
     sent: usize,
     write_failed: bool,
+    platforms: HashSet<String>,
 }
 
 fn should_send_after_attempt(
@@ -33,7 +34,7 @@ fn should_send_after_attempt(
 
 impl Gateway {
     fn reply_records_dir(&self) -> Option<PathBuf> {
-        self.reply_records.get().map(|(dir, _)| dir.clone())
+        self.reply_records.get().map(|state| state.dir.clone())
     }
 
     async fn has_unresolved_reply_recovery(&self, session_key: &str) -> bool {
@@ -60,7 +61,12 @@ impl Gateway {
         process_alive: fn(u32) -> bool,
     ) {
         let dir = crate::reply_recovery::records_dir(hermes_home);
-        if self.reply_records.set((dir.clone(), process_alive)).is_ok() {
+        let state = ReplyRecordsState {
+            dir: dir.clone(),
+            process_alive,
+            routes: tokio::sync::Mutex::new(None),
+        };
+        if self.reply_records.set(state).is_ok() {
             let moved = crate::reply_recovery::take_over(&dir, process_alive);
             if moved > 0 {
                 tracing::info!(moved, "taking over replies a gateway restart cut off");
@@ -146,17 +152,42 @@ impl Gateway {
     }
 
     async fn recover_pending_replies_outcome(&self) -> RecoverPassOutcome {
-        let Some(dir) = self.reply_records_dir() else {
+        let Some(state) = self.reply_records.get() else {
             return RecoverPassOutcome::default();
         };
-        let dir_list = dir.clone();
+        // Serialise passes, but never hold the adapter registry over a send.
+        // A replacement under the same name could belong to another account.
+        let mut routes = state.routes.lock().await;
+        let current = self.adapters.read().await;
+        let startup = routes.get_or_insert_with(|| {
+            current
+                .iter()
+                .map(|(name, adapter)| (name.clone(), Arc::downgrade(adapter)))
+                .collect()
+        });
+        drop(current);
+        let bound = |name: &str, adapter: &Arc<dyn PlatformAdapter>| {
+            startup
+                .get(name)
+                .is_some_and(|original| original.ptr_eq(&Arc::downgrade(adapter)))
+        };
+        let dir_list = state.dir.clone();
         let records =
             tokio::task::spawn_blocking(move || crate::reply_recovery::recovering(&dir_list))
                 .await
                 .unwrap_or_default();
         let mut out = RecoverPassOutcome::default();
         for (path, record) in records {
-            let dir_count = dir.clone();
+            // Keep the binding stable until the reservation is durable.
+            let registry = self.adapters.read().await;
+            let adapter = registry
+                .get(&record.platform)
+                .filter(|adapter| bound(&record.platform, adapter))
+                .cloned();
+            if adapter.is_none() && record.attempts < crate::reply_recovery::MAX_SEND_ATTEMPTS {
+                continue;
+            }
+            let dir_count = state.dir.clone();
             let path_count = path.clone();
             let fallback = record.clone();
             let mut record_for_attempt = record;
@@ -170,21 +201,23 @@ impl Gateway {
             })
             .await
             .unwrap_or((crate::reply_recovery::AttemptOutcome::WriteFailed, fallback));
+            drop(registry);
             if !should_send_after_attempt(attempt, &updated.session_key, &mut out) {
                 continue;
             }
-            match self
-                .send_notify_message_threaded(
-                    &updated.platform,
-                    &updated.chat_id,
-                    &updated.recovery_text(),
-                    None,
-                    updated.thread_id.as_deref(),
-                )
-                .await
+            let Some(adapter) = adapter else { continue };
+            match Self::send_via_adapter(
+                adapter,
+                &updated.platform,
+                &updated.chat_id,
+                &updated.recovery_text(),
+                None,
+                SendMessageOptions::notify_threaded(updated.thread_id.as_deref()),
+            )
+            .await
             {
                 Ok(()) => {
-                    let dir_done = dir.clone();
+                    let dir_done = state.dir.clone();
                     let path_done = path.clone();
                     let _ = tokio::task::spawn_blocking(move || {
                         crate::reply_recovery::mark_delivered(&dir_done, &path_done);
@@ -199,31 +232,40 @@ impl Gateway {
                 ),
             }
         }
+        out.platforms = self
+            .adapters
+            .read()
+            .await
+            .iter()
+            .filter(|(name, adapter)| bound(name, adapter))
+            .map(|(name, _)| name.clone())
+            .collect();
         out
     }
 
     /// After a restart: send each taken-over reply an earlier process
     /// answered but did not send, and a notice for each turn it cut off.
     /// One pass; returns the number sent. Call once the adapters have
-    /// started.
+    /// started. Only adapters present on the first pass can receive retries.
     pub async fn recover_pending_replies(&self) -> usize {
         self.recover_pending_replies_outcome().await.sent
     }
 
     /// [`Self::recover_pending_replies`], then again every `retry_after`
     /// whilst taken-over records or records held by another running process
-    /// remain; each record stops at its own attempt cap. Stops cleanly on
-    /// unrecoverable storage errors.
+    /// remain on a bound platform. Missing or replaced routes wait for the
+    /// next restart. Stops at the attempt cap or unrecoverable storage errors.
     pub async fn recover_pending_replies_with_retries(
         &self,
         retry_after: std::time::Duration,
     ) -> usize {
-        let Some((dir, alive)) = self.reply_records.get().cloned() else {
+        let Some(state) = self.reply_records.get() else {
             return 0;
         };
+        let alive = state.process_alive;
         let mut sent = 0;
         loop {
-            let dir_take = dir.clone();
+            let dir_take = state.dir.clone();
             let takeover = tokio::task::spawn_blocking(move || {
                 crate::reply_recovery::take_over_report(&dir_take, alive)
             })
@@ -239,9 +281,11 @@ impl Gateway {
                 warn!("stopping reply recovery retries after unrecoverable storage error");
                 break;
             }
-            let dir_left = dir.clone();
+            let dir_left = state.dir.clone();
             let left = tokio::task::spawn_blocking(move || {
-                crate::reply_recovery::pending_count(&dir_left)
+                crate::reply_recovery::pending_count_for(&dir_left, |name| {
+                    pass.platforms.contains(name)
+                })
             })
             .await
             .unwrap_or(0);
