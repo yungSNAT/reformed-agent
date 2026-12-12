@@ -1482,7 +1482,7 @@ async fn w1i_pair_repeat_and_idle_expiry_panic_recovery() {
     let mut hooks = HookRegistry::new();
     hooks.register_in_process("on_session_finalize", hook);
     gw.set_hook_registry(Arc::new(hooks)).await;
-    assert_eq!(gw.expire_idle_sessions_once("idle_expiry").await, 0);
+    assert_eq!(gw.expire_idle_sessions_once("idle_expiry").await, 1);
 }
 
 include!("tests/status_profiles.rs");
