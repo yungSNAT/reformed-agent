@@ -54,7 +54,7 @@ jobs:
             | $marker, "",
               "The latest successful Parity Audit flags \($review | length) upstream commits for review.",
               "", "Download **parity-audit-artifacts** from the [audit run](\($run)) for the complete queue in `docs/parity/upstream-missing-queue.json`. Filter on `needs_review` to include changes awaiting a Rust port decision.",
-              "", "For an applicable change, link the upstream commit in a Reformed pull request and add a test for the affected Rust behaviour.",
+              "", "Link the upstream commit in the pull request and test the Rust behaviour. For each complete port, put `upstream <full sha>` on its own line in the merge or squash commit message. Leave partial ports open.",
               (if ($review | length) > 0 then "", "### Most recent commits needing review", "",
                 ($review[:25][] |
                   if (.sha | test("^[0-9a-f]{40}$")) then

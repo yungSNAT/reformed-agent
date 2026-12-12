@@ -30,12 +30,16 @@ cargo run --locked -q -p hermes-parity-tools -- run-upstream-surface-coverage-ga
 By default this command fetches upstream directly from GitHub
 (`git fetch upstream --prune`) before computing metrics.
 
-The upstream patch queue lists the commits that are not ancestors of the one
-named in `docs/parity/upstream-cursor.json` (`--cursor ""` disables it). An
-upstream commit cited on its own line as `upstream <full sha>` in a local
-commit message counts as `ported`. `--advance-cursor` moves the cursor over
-the leading commits that need no review; a row's `needs_review` flag marks
-those that do.
+The upstream patch queue excludes the commit in `docs/parity/upstream-cursor.json`
+and its ancestors. Use `--cursor ""` to ignore the cursor. Filter on `needs_review`
+to find every unresolved decision. `--advance-cursor` stops at the first such row.
+
+Record each verified port on its own line as `upstream <full sha>` in the
+commit message. The queue reads the target branch’s first-parent history.
+When merging or squashing a branch, carry the verified lines into the merge
+or squash message. A citation confined to a merged branch will not count.
+Leave partial ports open. After integration, regenerate the queue and check
+the cited rows against the Rust tests.
 
 The coverage audit and GPAR proof write JSON and Markdown by default. Run either
 with `--check` to evaluate its gate without writing reports.
