@@ -1320,7 +1320,87 @@ pub fn detect_added_secret(before: &str, after: &str) -> Option<&'static str> {
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
-mod tests;
+mod tests {
+    include!("credential_guard/tests.rs");
+
+    /// The loopback share names a local file under a path the path rules do
+    /// not know; it is the same file, with one link. Skipped where the
+    /// administrative share cannot be reached.
+    #[cfg(windows)]
+    #[test]
+    fn write_deny_refuses_a_protected_file_through_the_loopback_share() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let home = tmp.path().join("home");
+        let hermes_home = tmp.path().join("profile");
+        let deep = home.join(".ssh").join("a/b/c/d/e");
+        std::fs::create_dir_all(&deep).expect("ssh deep");
+        std::fs::create_dir_all(&hermes_home).expect("profile");
+        std::fs::write(hermes_home.join(".env"), "x").expect("env");
+        std::fs::write(home.join(".ssh").join("authorized_keys"), "x").expect("keys");
+        std::fs::write(deep.join("id_ed25519"), "x").expect("deep key");
+        for local in [
+            hermes_home.join(".env"),
+            home.join(".ssh").join("authorized_keys"),
+            deep.join("id_ed25519"),
+        ] {
+            let local = local.to_string_lossy().to_string();
+            let (drive, rest) = local.split_once(":\\").expect("tempdir has a drive letter");
+            let share = PathBuf::from(format!(r"\\localhost\{drive}$\{rest}"));
+            if std::fs::metadata(&share).is_ok() {
+                assert!(is_write_denied_with_roots(
+                    &share,
+                    Some(&home),
+                    Some(&hermes_home),
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn write_deny_refuses_a_hard_link_to_a_protected_file_under_another_name() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let home = tmp.path().join("home");
+        let hermes_home = home.join(".hermes");
+        let elsewhere = tmp.path().join("work");
+        for dir in [
+            hermes_home.join("auth"),
+            home.join(".ssh"),
+            home.join(".claude"),
+            elsewhere.clone(),
+        ] {
+            std::fs::create_dir_all(dir).expect("dir");
+        }
+        for (index, protected) in [
+            hermes_home.join(".env"),
+            hermes_home.join("auth").join("tokens.json"),
+            home.join(".ssh").join("id_ed25519"),
+            home.join(".bashrc"),
+            home.join(".claude").join(".credentials.json"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            std::fs::write(protected, "x").expect("protected file");
+            let alias = elsewhere.join(format!("notes-{index}.txt"));
+            std::fs::hard_link(protected, &alias).expect("hard link");
+            let p_disp = protected.display();
+            assert!(
+                is_write_denied_with_roots(&alias, Some(&home), Some(&hermes_home)),
+                "a hard link to {p_disp} was writable"
+            );
+        }
+
+        // A multiply-linked file that is no protected file stays writable.
+        let plain = elsewhere.join("plain.txt");
+        std::fs::write(&plain, "x").expect("plain");
+        std::fs::hard_link(&plain, elsewhere.join("plain-2.txt")).expect("plain link");
+        assert!(!is_write_denied_with_roots(
+            &plain,
+            Some(&home),
+            Some(&hermes_home)
+        ));
+    }
+}
 
 #[cfg(test)]
 mod content_tests {

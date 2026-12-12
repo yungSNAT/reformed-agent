@@ -460,6 +460,7 @@ jobs:
             @{
               pkg = 'hermes-cron'
               filters = @(
+                'tool_script_reference_rejects_windows_rooted_drive_unc_and_verbatim_paths',
                 'test_script_path_is_the_checked_path_without_the_verbatim_prefix',
                 'catalog_seed_lists_pending_and_is_idempotent',
                 'two_schedulers_observe_pauses_removals_edits_and_one_shot_completion'
@@ -469,6 +470,9 @@ jobs:
               pkg = 'hermes-gateway'
               features = 'matrix'
               filters = @(
+                'try_run_command_bounded_captures_output',
+                'try_run_command_bounded_kills_hung_child',
+                'configured_home_keeps_the_channel_cache_and_provider_discovery_local',
                 'a_start_takes_over_only_records_that_stopped_processes_left',
                 'windows_reaps_a_running_bridge_child'
               )
@@ -487,6 +491,8 @@ jobs:
                 'windows_migration_resolves_local_app_data_and_fallback',
                 'windows_prompt_uses_notepad_without_editor_overrides',
                 'windows_uninstall_preview_preserves_a_marked_home_and_rejects_system_roots',
+                'windows_uninstall_removes_a_junction_without_touching_its_target',
+                'source_tree::tests::',
                 'windows_browser_command_keeps_the_url_separate_from_the_title',
                 'plugins_security_scan_platform_tests::',
                 'manifest_identity_matches_exact_and_rejects_unrelated_names_and_kinds',

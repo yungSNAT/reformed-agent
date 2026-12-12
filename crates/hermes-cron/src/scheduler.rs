@@ -543,34 +543,26 @@ impl CronScheduler {
         now: Timestamp,
     ) -> Result<Vec<ScheduledCronRun>, CronError> {
         let mut guard = snapshot(jobs, store, false).await?;
-        let ids: Vec<_> = guard
-            .values()
-            .filter(|j| j.is_due(now))
-            .map(|j| j.id.clone())
-            .collect();
         let mut due = Vec::new();
-        for id in ids {
-            let Some(job) = guard.get_mut(&id) else {
-                continue;
-            };
+        for job in guard.values_mut().filter(|job| job.is_due(now)) {
             let lease = match RunLease::scheduled(running, store, job).await {
                 Ok(Some(lease)) => lease,
                 Ok(None) => continue,
                 Err(error) => {
-                    tracing::error!(%error,job_id=%id,"could not claim scheduled job");
+                    tracing::error!(%error, job_id = %job.id, "could not claim scheduled job");
                     continue;
                 }
             };
-            let job = job.clone();
-            let mut runnable_job = job.clone();
-            if let Some(ctx_prefix) = build_context_prefix_for_job(&job, &guard) {
-                runnable_job.prompt = format!("{}\n\n{}", ctx_prefix, runnable_job.prompt);
-            }
             due.push(ScheduledCronRun {
-                job,
-                runnable_job,
+                job: job.clone(),
+                runnable_job: job.clone(),
                 lease,
             });
+        }
+        for run in &mut due {
+            if let Some(prefix) = build_context_prefix_for_job(&run.job, &guard) {
+                run.runnable_job.prompt = format!("{}\n\n{}", prefix, run.job.prompt);
+            }
         }
         Ok(due)
     }

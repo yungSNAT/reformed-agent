@@ -373,6 +373,26 @@ fn io_error(error: io::Error) -> AgentError {
 }
 
 #[cfg(windows)]
+fn win32_result(success: i32) -> io::Result<()> {
+    (success != 0)
+        .then_some(())
+        .ok_or_else(io::Error::last_os_error)
+}
+
+#[cfg(windows)]
+fn require_persistent_acls(volume_flags: u32) -> io::Result<()> {
+    use windows_sys::Win32::System::SystemServices::FILE_PERSISTENT_ACLS;
+
+    if volume_flags & FILE_PERSISTENT_ACLS == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "profile volume does not support persistent ACLs",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
 pub(crate) fn create_private_profile(path: &Path) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::fs::OpenOptionsExt;
@@ -386,7 +406,6 @@ pub(crate) fn create_private_profile(path: &Path) -> io::Result<()> {
     use windows_sys::Win32::Storage::FileSystem::{
         CreateDirectoryW, GetVolumeInformationByHandleW, FILE_FLAG_BACKUP_SEMANTICS,
     };
-    use windows_sys::Win32::System::SystemServices::FILE_PERSISTENT_ACLS;
 
     let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
     let directory = fs::OpenOptions::new()
@@ -395,7 +414,7 @@ pub(crate) fn create_private_profile(path: &Path) -> io::Result<()> {
         .open(parent)?;
     let mut volume_flags = 0;
     // The directory handle and flags buffer remain valid for the call.
-    if unsafe {
+    win32_result(unsafe {
         GetVolumeInformationByHandleW(
             directory.as_raw_handle(),
             null_mut(),
@@ -406,16 +425,8 @@ pub(crate) fn create_private_profile(path: &Path) -> io::Result<()> {
             null_mut(),
             0,
         )
-    } == 0
-    {
-        return Err(io::Error::last_os_error());
-    }
-    if volume_flags & FILE_PERSISTENT_ACLS == 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "profile volume does not support persistent ACLs",
-        ));
-    }
+    })?;
+    require_persistent_acls(volume_flags)?;
 
     let mut name: Vec<u16> = path.as_os_str().encode_wide().collect();
     if name.contains(&0) {
@@ -428,28 +439,24 @@ pub(crate) fn create_private_profile(path: &Path) -> io::Result<()> {
         .collect();
     let mut descriptor = null_mut();
     // The input is NUL-terminated and the output lives until LocalFree below.
-    let converted = unsafe {
+    win32_result(unsafe {
         ConvertStringSecurityDescriptorToSecurityDescriptorW(
             sddl.as_ptr(),
             SDDL_REVISION_1,
             &mut descriptor,
             null_mut(),
         )
-    };
-    if converted == 0 {
-        return Err(io::Error::last_os_error());
-    }
+    })?;
     let security = SECURITY_ATTRIBUTES {
         nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
         lpSecurityDescriptor: descriptor,
         bInheritHandle: 0,
     };
     // Both arguments remain valid for the synchronous directory creation.
-    let created = unsafe { CreateDirectoryW(name.as_ptr(), &security) };
-    let error = (created == 0).then(io::Error::last_os_error);
+    let result = win32_result(unsafe { CreateDirectoryW(name.as_ptr(), &security) });
     // The descriptor was allocated by the Windows conversion function.
     unsafe { LocalFree(descriptor) };
-    error.map_or(Ok(()), Err)
+    result
 }
 
 #[cfg(unix)]
@@ -539,6 +546,10 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn windows_profiles_reject_invalid_names_and_existing_destinations() {
+        assert_eq!(
+            require_persistent_acls(0).unwrap_err().kind(),
+            io::ErrorKind::Unsupported
+        );
         let root = tempfile::tempdir().unwrap();
         for name in ["bad*name", "control\nname", "trailing.", "com1"] {
             assert_eq!(

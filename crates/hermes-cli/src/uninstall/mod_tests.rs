@@ -16,6 +16,36 @@ fn windows_uninstall_preview_preserves_a_marked_home_and_rejects_system_roots() 
     assert!(safety::is_protected_system_path(&system).unwrap());
     assert!(safety::is_protected_system_path(system.ancestors().last().unwrap()).unwrap());
     assert!(!safety::is_protected_system_path(&home).unwrap());
+
+    let _lock = crate::test_env_lock::lock();
+    let _restore = crate::test_env_lock::EnvGuard::capture(&["ProgramData"]);
+    std::env::set_var("ProgramData", dir.path());
+    assert!(safety::is_protected_system_path(&home).unwrap());
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_uninstall_removes_a_junction_without_touching_its_target() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join(".reformed-agent");
+    fs::create_dir(&home).unwrap();
+    create_install_marker_exclusive(&home).unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let notes = other.path().join("notes.txt");
+    fs::write(&notes, "keep").unwrap();
+    let link = home.join("cache");
+    crate::source_tree::tests::make_junction(&link, other.path());
+
+    uninstall_home_with_options(
+        &home,
+        UninstallOptions {
+            yes: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(!link.try_exists().unwrap());
+    assert_eq!(fs::read_to_string(notes).unwrap(), "keep");
 }
 
 #[test]
