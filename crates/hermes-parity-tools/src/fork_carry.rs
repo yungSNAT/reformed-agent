@@ -288,13 +288,21 @@ mod tests {
             .required
             .iter()
             .any(|entry| entry.id == "carry-replay-hash-chain"));
+        let workflows = [
+            ("ci.yml", include_str!("../../../.github/workflows/ci.yml")),
+            (
+                "ci-ready.yml",
+                include_str!("../../../.github/workflows/ci-ready.yml"),
+            ),
+        ];
         for check in &registry.ci_required {
-            let workflow = match check.workflow {
-                "ci.yml" => include_str!("../../../.github/workflows/ci.yml"),
-                "ci-ready.yml" => include_str!("../../../.github/workflows/ci-ready.yml"),
-                other => panic!("unknown workflow {other}"),
-            };
-            assert!(workflow.contains(check.test), "{}", check.id);
+            assert!(
+                workflows
+                    .iter()
+                    .any(|(name, yaml)| *name == check.workflow && yaml.contains(check.test)),
+                "{}",
+                check.id
+            );
         }
         for id in [
             "carry-webhook-queue-backends",
@@ -314,6 +322,9 @@ mod tests {
             ],
             "uncovered": []
         }"#;
+        let legacy = json.replacen("module::test", "module::first", 1);
+        let old = py::loads(&legacy).unwrap();
+        assert!(registry(&old).unwrap().ci_required.is_empty());
         let document = py::loads(json).unwrap();
         assert!(registry(&document)
             .err()

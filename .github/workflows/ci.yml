@@ -446,6 +446,7 @@ jobs:
                 'hashline::tests::',
                 'test_env::tests::',
                 'tools::raw_trace_control::tests::',
+                'edge_cases_for_paths_focus_verify_export_and_env_guard',
                 'tools::skills::tests::',
                 'tools::disk_cleanup::tests::terminal_path_extraction_reads_windows_drive_paths_only',
                 'tools::dashboard_control::tests::',
@@ -460,9 +461,49 @@ jobs:
               pkg = 'hermes-cli'
               filters = @(
                 'objective_pid_probe_',
+                'isolated_child_uses_disposable_profile_dirs',
+                'walkthrough_persistence_and_insights_follow_recorded_progress',
+                'browserless_login_rejects_bad_token_responses_without_saving_credentials',
                 'read_provider_auth_state_falls_back_to_global_store_when_primary_missing_provider',
                 'read_valid_nous_auth_state_ignores_malformed_fallback_store',
-                'cli_backup_import_round_trips_openviking_external_state'
+                'cli_backup_import_round_trips_openviking_external_state',
+                'windows_profiles_reject_invalid_names_and_existing_destinations',
+                'windows_migration_resolves_local_app_data_and_fallback',
+                'windows_prompt_uses_notepad_without_editor_overrides',
+                'windows_uninstall_preview_preserves_a_marked_home_and_rejects_system_roots',
+                'windows_browser_command_keeps_the_url_separate_from_the_title',
+                'plugins_security_scan_platform_tests::',
+                'manifest_identity_matches_exact_and_rejects_unrelated_names_and_kinds',
+                'test_app_impl_edge_branches_across_quorum_objective_snapshots_and_ui',
+                'a_copy_that_fails_part_way_leaves_nothing_behind',
+                'claude_code_plan_writes_nothing_and_apply_imports_each_item',
+                'codex_imports_agents_md_memories_servers_and_skills',
+                'expand_home_handles_tilde_and_plain_paths',
+                'available_disk_space_bytes_nonexistent_path_is_none',
+                'clear_queue_only_removes_recognized_json_status_files',
+                'background_mission_sessions_and_browser_launch_cover_edges',
+                'background_queue_cancellation_and_recovery_use_persisted_status',
+                'triage_background_terminate_finish_and_subconscious_clear_edges',
+                'staged_plugin_security_reports_warnings_and_hard_blocks',
+                'scan_plugin_security_handles_missing_root_and_extra_hosts_and_interactive_toggle',
+                'suggestion_store_error_keeps_its_context',
+                'stat_only_lists_untracked_names_without_diffs',
+                'windows_device_ports_and_missing_profile_leaf_are_rejected',
+                'open_readonly_rejects_nonempty_journal_and_encodes_uri_bytes',
+                'an_existing_home_is_refused_unless_asked_and_its_items_left_unchanged',
+                'apply_moves_every_item_privately',
+                'state_db_sessions_match_the_jsonl_import',
+                'test_generate_shared_secret_length',
+                'handle_cli_policy_dispatches_validate_end_to_end',
+                'status_reports_absent_active_and_fails_closed_on_error',
+                'validate_accepts_valid_file_and_rejects_unsafe_or_invalid_inputs',
+                'wait_for_child_bounded_kills_and_reaps_timed_out_child',
+                'mount_and_safety_error_paths_fail_closed',
+                'state_db_family_matches_suffixes_including_raw_non_utf8',
+                'exclusive_marker_creation_refuses_preexisting_file',
+                'ownership_validates_marker_file_type_and_gateway_pid',
+                'remove_entry_no_follow_refuses_out_of_boundary_missing_depth_and_nested_mount',
+                'root_identity_mount_and_metadata_error_helpers_fail_closed'
               )
             },
             @{
@@ -486,7 +527,8 @@ jobs:
               )
             }
           )) {
-            $out = cargo llvm-cov --locked --no-report -p $suite.pkg --lib -- @($suite.filters)
+            # Some CLI and tool tests temporarily select a synthetic user profile.
+            $out = cargo llvm-cov --locked --no-report -p $suite.pkg --lib -- --test-threads=1 @($suite.filters)
             $rc = $LASTEXITCODE
             $out | Write-Host
             if ($rc -ne 0) { exit $rc }

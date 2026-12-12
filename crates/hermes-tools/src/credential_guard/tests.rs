@@ -550,6 +550,8 @@ fn write_deny_follows_links_to_and_from_the_global_git_config() {
 
 include!("tests/protected_paths.rs");
 
+include!("tests/file_identity.rs");
+
 include!("tests/resolved_paths.rs");
 
 include!("tests/home_and_terminal.rs");

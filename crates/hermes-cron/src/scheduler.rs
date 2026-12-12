@@ -332,13 +332,12 @@ impl CronScheduler {
                 provider.reconcile(records).await
             }
         };
-        if let Err(err) = sync.await {
-            tracing::warn!(provider=provider.name(), error=%err, "managed cron synchronisation failed");
+        let outcome = sync.await;
+        let provider = provider.name();
+        if let Err(err) = outcome {
+            tracing::warn!(provider, error=%err, "managed cron synchronisation failed");
         } else if cancel.is_none() {
-            tracing::info!(
-                provider = provider.name(),
-                "managed cron schedules reconciled"
-            );
+            tracing::info!(provider, "managed cron schedules reconciled");
         }
     }
 
@@ -499,11 +498,11 @@ impl CronScheduler {
                 return;
             }
             stored.scheduled_claim = None;
+            // Completion only consumes the occurrence admitted by this run.
+            let edited_next = stored.next_run;
+            let rescheduled = edited_next != job.next_run;
             match execution_output {
                 Some(last_output) => {
-                    let edited_next = stored.next_run;
-                    let rescheduled =
-                        stored.schedule != job.schedule || edited_next != job.next_run;
                     stored.mark_executed(scheduled_at);
                     if rescheduled && stored.status != JobStatus::Completed {
                         stored.next_run = edited_next;
@@ -511,7 +510,7 @@ impl CronScheduler {
                     stored.last_output = last_output;
                 }
                 None => {
-                    if stored.status == JobStatus::Active {
+                    if !rescheduled && stored.status == JobStatus::Active {
                         stored.mark_failed();
                     }
                 }
@@ -778,6 +777,10 @@ impl CronScheduler {
             .await?
             .ok_or_else(|| CronError::JobAlreadyExists(id.clone()))?;
         job.scheduled_claim = None;
+        // A removed job can be recreated from the original request, including
+        // its ID and timestamp. Start a new revision range with 48 random bits
+        // so edits of the previous job are stale, even on a coarse clock.
+        job.revision = uuid::Uuid::new_v4().as_u64_pair().0 >> 16;
 
         // Compute next_run if not set
         if job.next_run.is_none() && job.status == JobStatus::Active {
@@ -844,8 +847,9 @@ impl CronScheduler {
             ));
         }
         job.scheduled_claim = existing.scheduled_claim;
-        if job.status == JobStatus::Active
-            && (job.next_run.is_none() || job.schedule != existing.schedule)
+        if (job.status == JobStatus::Active && job.next_run.is_none())
+            || (matches!(job.status, JobStatus::Active | JobStatus::Paused)
+                && job.schedule != existing.schedule)
         {
             job.next_run = job.compute_next_run(Timestamp::now());
         }
@@ -998,10 +1002,10 @@ impl CronScheduler {
             }
             Err(e) => {
                 Self::deliver_job_error(&self.runner, &job, &run_id, &e.to_string()).await;
-                Self::emit_completion(&self.completion_tx, &job, "manual", Err(e.to_string()))
+                Self::emit_completion(&self.completion_tx, &job, "manual", Err(e.to_string()));
+                return run_result;
             }
         }
-        let result = run_result?;
 
         let mut guard = self.current_jobs().await?;
         let mut recovered = false;
@@ -1009,11 +1013,16 @@ impl CronScheduler {
             let now = Timestamp::now();
             let mut updated = current.clone();
             updated.last_run = Some(now);
-            updated.last_output = latest_assistant_output(&result)
-                .map(|s| truncate_chars(&s, MAX_STORED_OUTPUT_CHARS));
-            if updated.status == JobStatus::Failed || updated.scheduled_claim.is_some() {
-                updated.scheduled_claim = None;
-                if updated.status != JobStatus::Paused && updated.status != JobStatus::Completed {
+            if let Ok(result) = &run_result {
+                updated.last_output = latest_assistant_output(result)
+                    .map(|s| truncate_chars(&s, MAX_STORED_OUTPUT_CHARS));
+                let interrupted = updated
+                    .scheduled_claim
+                    .take()
+                    .is_some_and(|due| Some(due) == updated.next_run);
+                if updated.status == JobStatus::Failed
+                    || (updated.status == JobStatus::Active && interrupted)
+                {
                     updated.next_run = updated.compute_next_run(now);
                     updated.status = if updated.next_run.is_some() {
                         JobStatus::Active
@@ -1030,7 +1039,7 @@ impl CronScheduler {
         if recovered {
             self.reconcile_managed_provider().await;
         }
-        Ok(result)
+        run_result
     }
 
     /// Accept a managed-provider fire callback and dispatch the job in the
@@ -1141,6 +1150,7 @@ mod tests {
         started_signal: Semaphore,
         completed: AtomicUsize,
         release: Semaphore,
+        fail_delivery: bool,
         prompts: StdMutex<Vec<String>>,
     }
 
@@ -1151,6 +1161,7 @@ mod tests {
                 started_signal: Semaphore::new(0),
                 completed: AtomicUsize::new(0),
                 release: Semaphore::new(0),
+                fail_delivery: false,
                 prompts: StdMutex::new(Vec::new()),
             }
         }
@@ -1269,6 +1280,9 @@ mod tests {
                 .map_err(|e| CronError::Scheduler(format!("test semaphore closed: {e}")))?;
             drop(permit);
             self.completed.fetch_add(1, Ordering::SeqCst);
+            if self.fail_delivery {
+                return Err(CronError::Delivery("fixture delivery failed".into()));
+            }
             Ok(AgentResult {
                 messages: vec![Message::assistant(format!("finished {}", job.id))],
                 finished_naturally: true,

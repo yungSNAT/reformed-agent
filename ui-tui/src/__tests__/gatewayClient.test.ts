@@ -236,10 +236,14 @@ describe('GatewayClient websocket attach mode', () => {
 
     socket.message(JSON.stringify({ id: frame.id, jsonrpc: '2.0', result: { session_id: 'recent' } }))
     await expect(recent).resolves.toEqual({ session_id: 'recent' })
-    ready({})
+    gw.start()
+    const replacement = FakeWebSocket.instances[1]!
+
+    replacement.open()
+    gw.drain()
     const next = gw.request('session.create')
 
-    await vi.waitFor(() => expect(socket.sent).toHaveLength(2))
+    await vi.waitFor(() => expect(replacement.sent).toHaveLength(1))
     gw.kill()
     await expect(next).rejects.toThrow('gateway closed')
   })
@@ -879,6 +883,10 @@ describe.skipIf(!realGateway)('GatewayClient with the real Rust gateway', () => 
             VALUES ('recent', 'desktop', '2026-12-01T00:00:00Z', '2026-12-02T00:00:00Z', 1);
           INSERT INTO messages (session_id, role, content, created_at)
             VALUES ('recent', 'user', 'continue here', '2026-12-02T00:00:00Z');
+          INSERT INTO sessions (id, platform, created_at, updated_at, message_count)
+            VALUES ('newer', 'desktop', '2026-12-03T00:00:00Z', '2026-12-04T00:00:00Z', 1);
+          INSERT INTO messages (session_id, role, content, created_at)
+            VALUES ('newer', 'assistant', 'hello', '2026-12-04T00:00:00Z');
         `)
       } finally {
         db.close()

@@ -282,6 +282,15 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_prompt_uses_notepad_without_editor_overrides() {
+        let _lock = test_env_lock::lock();
+        let _visual = EnvVarGuard::remove("VISUAL");
+        let _editor = EnvVarGuard::remove("EDITOR");
+        assert_eq!(prompt_editor_command(), "notepad");
+    }
+
     #[tokio::test]
     async fn cli_backup_import_round_trips_openviking_external_state() {
         let _guard = test_env_lock::lock_async().await;

@@ -388,7 +388,7 @@ fn aggregation_counts_all_statuses_and_accumulates_usage() {
     })
     .collect();
 
-    let metrics = aggregate_metrics(&tasks);
+    let metrics = aggregate_metrics(&tasks).unwrap();
     assert_eq!(metrics.total, 5);
     assert_eq!(metrics.passed, 1);
     assert_eq!(metrics.failed, 1);
@@ -400,11 +400,32 @@ fn aggregation_counts_all_statuses_and_accumulates_usage() {
     assert_eq!(metrics.total_tokens_input, 30);
     assert_eq!(metrics.total_tokens_output, 45);
     assert!((metrics.total_cost_usd - 3.75).abs() < f64::EPSILON);
+
+    let mut pair = tasks[..2].to_vec();
+    for field in ["input tokens", "output tokens", "cost", "duration"] {
+        pair.clone_from_slice(&tasks[..2]);
+        match field {
+            "input tokens" => {
+                pair[0].tokens_input = u64::MAX;
+                pair[1].tokens_input = 1;
+            }
+            "output tokens" => {
+                pair[0].tokens_output = u64::MAX;
+                pair[1].tokens_output = 1;
+            }
+            "cost" => pair.iter_mut().for_each(|t| t.cost_usd = f64::MAX),
+            _ => pair[0].duration = Duration::MAX,
+        }
+        let error = aggregate_metrics(&pair).unwrap_err();
+        assert!(error
+            .to_string()
+            .contains(&format!("aggregate {field} overflow")));
+    }
 }
 
 #[test]
 fn empty_aggregation_has_zero_pass_rate_and_usage() {
-    let metrics = aggregate_metrics(&[]);
+    let metrics = aggregate_metrics(&[]).unwrap();
     assert_eq!(metrics.total, 0);
     assert!(metrics.pass_at_1.abs() < f64::EPSILON);
     assert_eq!(metrics.total_duration, Duration::ZERO);

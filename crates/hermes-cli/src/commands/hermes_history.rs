@@ -536,6 +536,33 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_profiles_reject_invalid_names_and_existing_destinations() {
+        let root = tempfile::tempdir().unwrap();
+        for name in ["bad*name", "control\nname", "trailing.", "com1"] {
+            assert_eq!(
+                new_profile_path(&root.path().join(name))
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
+        let profile = new_profile_path(&root.path().join("valid")).unwrap();
+        create_private_profile(&profile).unwrap();
+        assert!(profile.is_dir());
+        assert_eq!(
+            create_private_profile(&profile).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(
+            create_private_profile(&root.path().join("bad\0name"))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+
     #[test]
     fn import_records_rejects_oversized_line() {
         let dir = tempfile::tempdir().unwrap();

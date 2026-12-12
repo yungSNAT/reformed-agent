@@ -1,6 +1,23 @@
 use super::*;
 use std::ffi::OsStr;
 
+#[cfg(windows)]
+#[test]
+fn windows_uninstall_preview_preserves_a_marked_home_and_rejects_system_roots() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join(".reformed-agent");
+    fs::create_dir(&home).unwrap();
+    create_install_marker_exclusive(&home).unwrap();
+    fs::write(home.join("notes.txt"), "keep").unwrap();
+    let preview = uninstall_home_with_options(&home, UninstallOptions::default()).unwrap();
+    assert!(preview.contains("would"), "{preview}");
+    assert_eq!(fs::read_to_string(home.join("notes.txt")).unwrap(), "keep");
+    let system = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+    assert!(safety::is_protected_system_path(&system).unwrap());
+    assert!(safety::is_protected_system_path(system.ancestors().last().unwrap()).unwrap());
+    assert!(!safety::is_protected_system_path(&home).unwrap());
+}
+
 #[test]
 fn remove_entry_no_follow_refuses_out_of_boundary_missing_depth_and_nested_mount() {
     let dir = tempfile::tempdir().unwrap();

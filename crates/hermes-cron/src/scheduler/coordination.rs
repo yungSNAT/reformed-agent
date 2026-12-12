@@ -72,10 +72,7 @@ pub(super) async fn store_lock(
     let Some(dir) = store.coordination_dir() else {
         return Ok(None);
     };
-    tokio::time::timeout(Duration::from_secs(10), lock_file(&dir, name))
-        .await
-        .map_err(|_| storage_error(format!("timed out waiting for cron {name}")))?
-        .map(Some)
+    lock_file(&dir, name).await.map(Some)
 }
 
 pub(super) async fn save_revision(
@@ -95,7 +92,11 @@ pub(super) async fn snapshot<'a>(
     load: bool,
 ) -> Result<Snapshot<'a>, CronError> {
     let mut jobs = jobs.lock().await;
-    let lock = store_lock(store, "store.lock").await?;
+    // Only the short storage transaction has a deadline. A provider waiting
+    // behind a slow reconcile must still apply the latest durable snapshot.
+    let lock = tokio::time::timeout(Duration::from_secs(10), store_lock(store, "store.lock"))
+        .await
+        .map_err(|_| storage_error("timed out waiting for cron store.lock"))??;
     if load || lock.is_some() {
         let records = store.load_jobs().await.map_err(storage_error)?;
         *jobs = records.into_iter().map(|j| (j.id.clone(), j)).collect();

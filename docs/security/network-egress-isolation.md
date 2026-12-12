@@ -40,6 +40,20 @@ Use two Docker networks:
 The dashboard runs inside the gateway and listens on its loopback interface.
 It does not require a second service.
 
+## Upgrading an existing override
+
+Version 0.23 runs the dashboard in `gateway`. With the old Compose files
+still in place, stop the separate dashboard with `docker compose stop dashboard`
+and remove that stopped container with `docker compose rm dashboard`. Keep
+the profile directory and its bind mount. Remove the whole `dashboard` service
+from your override before starting the new version. A leftover network
+stanza for that service has no image or build definition.
+
+If you have already updated the files, remove the stanza and stop the old
+dashboard container by name before starting the gateway. Check the rendered
+configuration with `docker compose config --services`. The example below
+should list only `gateway`.
+
 ## Compose Override
 
 Create `docker-compose.override.yml` next to the repository compose file:

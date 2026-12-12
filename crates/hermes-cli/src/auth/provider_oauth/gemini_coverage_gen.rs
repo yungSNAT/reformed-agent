@@ -189,6 +189,18 @@ fn assert_callback_response(mut client: std::net::TcpStream, status: &str, body:
 }
 
 #[test]
+fn callback_waits_for_a_request_after_the_connection_opens() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let mut client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let worker = std::thread::spawn(move || {
+        wait_for_gemini_oauth_callback(&listener, "fixture", 2)
+    });
+    std::thread::sleep(Duration::from_millis(50));
+    write!(client, "GET {GEMINI_CALLBACK_PATH}?state=fixture&code=ready HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+    assert_eq!(worker.join().unwrap().unwrap().as_deref(), Some("ready"));
+}
+
+#[test]
 fn callback_ignores_unusable_requests_until_a_valid_code_arrives() {
     let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback callback");
     let invalid = queue_callback(&listener, ":not-a-port");

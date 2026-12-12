@@ -120,7 +120,7 @@ impl Runner {
         indexed_results.sort_by_key(|(i, _)| *i);
         let task_results: Vec<TaskResult> = indexed_results.into_iter().map(|(_, tr)| tr).collect();
 
-        let metrics = aggregate_metrics(&task_results);
+        let metrics = aggregate_metrics(&task_results)?;
         let finished_at = jiff::Timestamp::now();
 
         Ok(RunRecord {
@@ -229,7 +229,7 @@ fn apply_task_filters(tasks: &mut Vec<TaskSpec>, max_tasks: Option<u32>, filter:
     }
 }
 
-fn aggregate_metrics(tasks: &[TaskResult]) -> AggregateMetrics {
+fn aggregate_metrics(tasks: &[TaskResult]) -> EvalResult<AggregateMetrics> {
     let total = tasks.len() as u32;
     let mut passed = 0u32;
     let mut failed = 0u32;
@@ -242,10 +242,20 @@ fn aggregate_metrics(tasks: &[TaskResult]) -> AggregateMetrics {
     let mut total_cost = 0.0f64;
 
     for t in tasks {
-        total_duration += t.duration;
-        total_tokens_in = total_tokens_in.saturating_add(t.tokens_input);
-        total_tokens_out = total_tokens_out.saturating_add(t.tokens_output);
+        let overflow = |field| EvalError::TaskExecution(format!("aggregate {field} overflow"));
+        total_duration = total_duration
+            .checked_add(t.duration)
+            .ok_or_else(|| overflow("duration"))?;
+        total_tokens_in = total_tokens_in
+            .checked_add(t.tokens_input)
+            .ok_or_else(|| overflow("input tokens"))?;
+        total_tokens_out = total_tokens_out
+            .checked_add(t.tokens_output)
+            .ok_or_else(|| overflow("output tokens"))?;
         total_cost += t.cost_usd;
+        if !total_cost.is_finite() {
+            return Err(overflow("cost"));
+        }
         match t.status {
             TaskStatus::Passed => passed += 1,
             TaskStatus::Failed => failed += 1,
@@ -261,7 +271,7 @@ fn aggregate_metrics(tasks: &[TaskResult]) -> AggregateMetrics {
         0.0
     };
 
-    AggregateMetrics {
+    Ok(AggregateMetrics {
         total,
         passed,
         failed,
@@ -275,7 +285,7 @@ fn aggregate_metrics(tasks: &[TaskResult]) -> AggregateMetrics {
         total_cost_usd: total_cost,
         tasks_with_tokens: tasks.iter().filter(|t| t.tokens_reported).count() as u32,
         tasks_with_cost: tasks.iter().filter(|t| t.cost_reported).count() as u32,
-    }
+    })
 }
 
 fn num_cpus_fallback() -> u32 {

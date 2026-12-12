@@ -159,6 +159,15 @@ pub(crate) fn with_no_browser_env<R>(value: Option<&str>, f: impl FnOnce() -> R)
 mod browser_guard_tests {
     use super::{browser_open_disabled, with_no_browser_env, with_no_browser_env_unlocked};
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_browser_command_keeps_the_url_separate_from_the_title() {
+        let url = "https://example.test/docs";
+        let command = super::browser_open_command(url);
+        assert_eq!(command.get_program(), "cmd");
+        assert!(command.get_args().eq(["/C", "start", "", url]));
+    }
+
     #[test]
     fn browser_open_disabled_respects_hermes_no_browser_env() {
         with_no_browser_env(None, || {

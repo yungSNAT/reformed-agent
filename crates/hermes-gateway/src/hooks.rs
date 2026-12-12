@@ -1195,7 +1195,7 @@ mod tests {
         let payload: Value = serde_json::from_reader(std::io::stdin()).unwrap();
         assert_eq!(payload["event_type"], event);
         match payload["context"]["fixture"].as_str().unwrap() {
-            "success" => (),
+            "success" => assert_eq!(event, "agent:start"),
             "failure" => std::process::exit(1),
             "event" => std::fs::write("event_out.txt", event).unwrap(),
             "environment" => {
@@ -1225,14 +1225,13 @@ mod tests {
     #[tokio::test]
     async fn command_hook_nonzero_exit_returns_err() {
         let h = CommandHookHandler::new("false-hook", hook_command(), std::env::temp_dir(), 5);
-        let err = h
-            .handle(&HookEvent::new(
-                "agent:start",
-                json!({"fixture": "failure"}),
-            ))
-            .await
-            .unwrap_err();
-        assert!(err.contains("non-zero"), "unexpected: {err}");
+        for fixture in ["failure", "unknown"] {
+            let err = h
+                .handle(&HookEvent::new("agent:start", json!({"fixture": fixture})))
+                .await
+                .unwrap_err();
+            assert!(err.contains("non-zero"), "unexpected: {err}");
+        }
     }
 
     #[tokio::test]
