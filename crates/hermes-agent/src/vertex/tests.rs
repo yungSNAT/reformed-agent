@@ -389,7 +389,7 @@ async fn cloud_sdk_project_discovery_handles_command_results() {
         if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
             command.env("LLVM_PROFILE_FILE", profile);
         }
-        let output = tokio::time::timeout(Duration::from_secs(30), command.output())
+        let output = tokio::time::timeout(std::time::Duration::from_secs(30), command.output())
             .await
             .expect("SDK fixture child timed out")
             .expect("launch SDK fixture child");
@@ -414,9 +414,10 @@ async fn cloud_sdk_project_discovery_handles_command_results() {
     let program = PathBuf::from(bin).join("gcloud");
     for (body, expected_project) in [
         (
-            Some("printf '  wattle-sdk-project\n'"),
+            Some("printf 'wattle-sdk-project\n'"),
             Some("wattle-sdk-project"),
         ),
+        (Some("printf '  wattle-sdk-project\n'"), None),
         (Some("printf '   \n'"), None),
         (Some("printf 'ignored-project\n'; exit 1"), None),
         (None, None),
