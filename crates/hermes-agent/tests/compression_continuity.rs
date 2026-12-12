@@ -110,6 +110,47 @@ fn prose_before_a_separate_call_row_belongs_to_the_reply() {
 }
 
 #[test]
+fn truncation_counts_the_prompt_it_must_restore() {
+    let mut context = ContextManager::new(110);
+    let messages = [
+        Message::user("a".repeat(80)),
+        Message::assistant("b".repeat(20)),
+        Message::user("c".repeat(90)),
+        Message::assistant("d".repeat(10)),
+        Message::user("e".repeat(10)),
+        Message::assistant("f".repeat(10)),
+    ];
+    context.get_messages_mut().extend(messages.clone());
+    context.truncate_to_budget(&BudgetConfig {
+        max_result_size_chars: 110,
+        max_aggregate_chars: 110,
+    });
+    assert_eq!(context.get_messages(), &messages[4..]);
+}
+
+#[test]
+fn optional_reply_rows_share_the_budget_with_prefill_prompt_and_summary() {
+    for large_row in [0, 3, 8] {
+        let mut messages = history();
+        messages[4].content = Some("x".repeat(3_000));
+        messages[large_row].content = Some("y".repeat(18_000));
+        let mut context = ContextManager::with_compressor(20_000, ContextCompressor::new(2));
+        context.get_messages_mut().extend(messages.clone());
+        context.protect_prefill(0..1);
+        context.compress_now();
+        assert!(context.total_chars() <= 20_000, "large row {large_row}");
+        assert_eq!(context.get_messages()[0], messages[0]);
+        assert_eq!(context.get_messages()[2], messages[3]);
+        assert!(context.get_messages().ends_with(&messages[8..]));
+        assert_eq!(
+            context.compressed_transcripts(),
+            std::slice::from_ref(&messages)
+        );
+        assert_eq!(context.take_compressed_transcripts(), [&messages[1..]]);
+    }
+}
+
+#[test]
 fn truncation_keeps_a_summary_immediately_after_prefill() {
     let mut context = ContextManager::new(1);
     let messages = [

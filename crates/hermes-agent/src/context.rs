@@ -101,9 +101,24 @@ impl ContextCompressor {
         //    message; if that message is missing, nothing is compressed.
         let turns = &messages[system_end..];
         let cut = turns.len().saturating_sub(self.recent_messages_count);
-        let target = reply_start(turns, cut, budget);
-        let recent_start = system_end + paired_tail_start(turns, target, cut);
+        let required = paired_tail_start(turns, cut, cut);
+        let fixed = content_bytes(&messages[..system_end]) + content_bytes(&turns[required..]);
+        let extra = (budget / 5).min(budget.saturating_sub(fixed));
+        let target = reply_start(turns, required, extra);
+        if target < required {
+            let start = paired_tail_start(turns, target, required);
+            if start < required {
+                // The summary and the restored prompt also occupy the window.
+                let extended = Self::compress_at(messages, system_end, system_end + start);
+                if content_bytes(&extended) <= budget {
+                    return extended;
+                }
+            }
+        }
+        Self::compress_at(messages, system_end, system_end + required)
+    }
 
+    fn compress_at(messages: &[Message], system_end: usize, recent_start: usize) -> Vec<Message> {
         // 3. The "middle" block: everything between system_end and recent_start.
         //    Its latest user message is also kept unless the recent block
         //    starts with one. If nothing else is in the middle block, there is
@@ -269,6 +284,14 @@ impl Default for ContextCompressor {
     }
 }
 
+fn content_bytes(messages: &[Message]) -> usize {
+    messages
+        .iter()
+        .filter_map(|m| m.content.as_deref())
+        .map(str::len)
+        .sum()
+}
+
 fn has_visible_text(row: &Message) -> bool {
     row.content.as_deref().is_some_and(|s| !s.trim().is_empty())
         || row.anthropic_content_blocks.iter().flatten().any(|block| {
@@ -279,13 +302,13 @@ fn has_visible_text(row: &Message) -> bool {
 /// Walk back through the latest reply, stopping at a new turn or a summary.
 /// Charge only extra rows, including call arguments and structured content.
 fn reply_start(messages: &[Message], cut: usize, budget: usize) -> usize {
-    if cut == 0 || cut == messages.len() {
+    if budget == 0 || cut == 0 || cut == messages.len() {
         return cut;
     }
     // Upstream caps optional history at 20% of the window or 25k tokens
     // with 1.5x slack. Use 4 bytes per token, as in the rough estimator.
     // A bounded writer stops even a huge tool result from allocating a second copy.
-    let mut buffer = vec![0; (budget / 5).min(150_000)];
+    let mut buffer = vec![0; budget.min(150_000)];
     let mut remaining = buffer.as_mut_slice();
     let mut start = cut;
     let mut seen_reply = false;
@@ -499,14 +522,21 @@ impl ContextManager {
                 .take_while(|m| m.role == MessageRole::System)
                 .count();
         let turns = &self.messages[head..];
-        let user = turns.iter().rposition(|m| m.role == MessageRole::User);
         let mandatory = turns.len().saturating_sub(2);
         let mut cut = 0;
+        let mut prompt_bytes = 0;
         while cut < mandatory && total > max_chars {
-            if Some(cut) != user {
-                total -= turns[cut].content.as_deref().map_or(0, str::len);
+            let bytes = turns[cut].content.as_deref().map_or(0, str::len);
+            if turns[cut].role == MessageRole::User {
+                prompt_bytes = bytes;
+            } else {
+                total -= bytes;
             }
             cut += 1;
+            // A suffix beginning with an answer still needs its prompt.
+            if turns[cut].role == MessageRole::User {
+                total -= prompt_bytes;
+            }
         }
         let start = paired_tail_start(turns, cut, mandatory);
         // An assistant suffix still needs its prompt, even when a later
@@ -554,9 +584,12 @@ impl ContextManager {
     /// keep the replaced messages as a compressed transcript.
     pub fn compress_now(&mut self) {
         let head = self.protected_head.min(self.messages.len());
+        let budget = self
+            .max_context_chars
+            .saturating_sub(content_bytes(&self.messages[..head]));
         let tail = self
             .compressor
-            .compress_with_budget(&self.messages[head..], self.max_context_chars);
+            .compress_with_budget(&self.messages[head..], budget);
         if tail != self.messages[head..] {
             let mut compressed = self.messages[..head].to_vec();
             compressed.extend(tail);
@@ -639,10 +672,7 @@ impl ContextManager {
 
     /// Calculate the total character count of all message content.
     pub fn total_chars(&self) -> usize {
-        self.messages
-            .iter()
-            .map(|m| m.content.as_deref().map(|c| c.len()).unwrap_or(0))
-            .sum()
+        content_bytes(&self.messages)
     }
 
     /// Configured maximum context character budget (same units as [`Self::total_chars`]).
