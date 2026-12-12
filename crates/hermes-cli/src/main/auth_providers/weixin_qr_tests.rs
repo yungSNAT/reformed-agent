@@ -440,8 +440,8 @@ async fn weixin_fetch_transport_error_and_poll_expired_deadline_map_cleanly() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let drop_srv = tokio::spawn(async move {
-        let (sock, _) = listener.accept().await.unwrap();
-        drop(sock);
+        let (stream, _) = listener.accept().await.expect("accept client");
+        drop(stream);
     });
     let drop_ep =
         hermes_cli::auth_http::validate_http_url(&format!("http://{addr}"), false).unwrap();
@@ -451,7 +451,10 @@ async fn weixin_fetch_transport_error_and_poll_expired_deadline_map_cleanly() {
         .await
         .unwrap_err();
     assert!(matches!(fetch_err, AgentError::Io(_)), "got {fetch_err}");
-    let _ = drop_srv.await;
+    tokio::time::timeout(Duration::from_secs(5), drop_srv)
+        .await
+        .expect("accept task should finish")
+        .expect("accept task should not panic");
 
     let state = WeixinPollState {
         initial_base: &drop_ep,
