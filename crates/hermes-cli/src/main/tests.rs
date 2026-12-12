@@ -362,24 +362,31 @@ mod tests {
             Resolution::NothingPending
         );
 
-        // With an adapter registered, the approval notification sends (`Ok(()) => true`)
-        // and denying the pending request unblocks the tool call with an error.
+        // With an adapter registered, the approval notification sends (`Ok(()) => true`),
+        // returns the approval-required error, and leaves a pending request that deny() resolves.
         gateway
             .register_adapter(
                 "telegram",
                 Arc::new(ApiServerAdapter::new(ApiServerConfig::default())),
             )
             .await;
-        let terminal_with_adapter = overrides["terminal"].clone();
-        let exec_task = tokio::spawn(async move {
-            terminal_with_adapter
-                .execute(serde_json::json!({"command": "git reset --hard HEAD~1"}))
-                .await
-        });
-        while gateway_approval::deny("telegram:cli-turn", "4242") != Resolution::Resolved {
-            tokio::task::yield_now().await;
-        }
-        assert!(exec_task.await.unwrap().is_err());
+        let err = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            overrides["terminal"]
+                .execute(serde_json::json!({"command": "git reset --hard HEAD~1"})),
+        )
+        .await
+        .expect("approval request timed out")
+        .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("Command requires explicit user approval"),
+            "{err}"
+        );
+        assert_eq!(
+            gateway_approval::deny("telegram:cli-turn", "4242"),
+            Resolution::Resolved
+        );
 
         let mut without_generation = ctx("telegram", "4242");
         without_generation.session_generation = None;

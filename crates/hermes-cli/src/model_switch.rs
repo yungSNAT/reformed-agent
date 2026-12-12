@@ -1624,9 +1624,11 @@ mod tests {
                 ..Default::default()
             },
         );
+        let reqs_before = server.received_requests().await.unwrap().len();
         assert!(provider_model_ids_for_config("custom-no-probe", &cfg)
             .await
             .is_empty());
+        assert_eq!(server.received_requests().await.unwrap().len(), reqs_before);
 
         persist_provider_catalog_cache("gmi", &[]);
         let _gmi_env = test_env_lock::EnvGuard::capture(&["GMI_BASE_URL", "GMI_API_KEY"]);

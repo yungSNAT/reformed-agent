@@ -776,6 +776,7 @@ mod quick_dispatch_extra_cov_tests {
                 .unwrap(),
             CommandResult::Handled
         );
+        assert_eq!(ok_server.received_requests().await.unwrap().len(), 1);
     }
 
     #[cfg(unix)]
@@ -786,6 +787,14 @@ mod quick_dispatch_extra_cov_tests {
             .env("HERMES_SKILL_GUARD_MODE", "strict")
             .env("HERMES_SKILL_LOAD_GUARD_MODE", "strict")
             .env_remove("HERMES_GUARD_MODE")
+            .env_remove("HTTP_PROXY")
+            .env_remove("HTTPS_PROXY")
+            .env_remove("ALL_PROXY")
+            .env_remove("http_proxy")
+            .env_remove("https_proxy")
+            .env_remove("all_proxy")
+            .env("NO_PROXY", "127.0.0.1,localhost")
+            .env("no_proxy", "127.0.0.1,localhost")
             .args([
                 "--ignored",
                 "--exact",

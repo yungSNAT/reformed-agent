@@ -468,10 +468,26 @@ async fn interaction_preflight_seed_autosave_warn_and_quorum_fanout_paths() {
         .base_url = Some(format!("{}/v1", auth_err_server.uri()));
     app.try_switch_model("ollama-local:synth-model").unwrap();
     app.quorum_armed_once = false;
-    assert!(app.submit_user_message("auth error turn").await.is_err());
+    let single_err = app
+        .submit_user_message("auth error turn")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        single_err.contains("401") || single_err.to_lowercase().contains("unauthorized"),
+        "{single_err}"
+    );
+    let single_reqs = auth_err_server.received_requests().await.unwrap().len();
+    assert_eq!(single_reqs, 1);
     app.quorum_armed_once = true;
-    assert!(app
+    let quorum_err = app
         .submit_user_message("quorum auth error turn")
         .await
-        .is_err());
+        .unwrap_err()
+        .to_string();
+    assert!(
+        quorum_err.contains("401") || quorum_err.to_lowercase().contains("unauthorized"),
+        "{quorum_err}"
+    );
+    assert!(auth_err_server.received_requests().await.unwrap().len() > single_reqs);
 }

@@ -84,8 +84,7 @@ fn enter_with_input_and_timeout(test: &str, input: &[u8], timeout: Duration) -> 
     // Preserve LLVM_PROFILE_FILE as an intentional coverage-collection
     // inheritance exception so instrumented runs still record child profiles.
     if let Some(profile) = env::var_os("LLVM_PROFILE_FILE") {
-        let profile = std::path::absolute(&profile).unwrap_or_else(|_| profile.into());
-        command.env("LLVM_PROFILE_FILE", profile);
+        command.env("LLVM_PROFILE_FILE", resolve_llvm_profile_file(profile));
     }
     let mut child = command
         .stdin(Stdio::piped())
@@ -297,4 +296,24 @@ mod tests {
             "unexpected timeout panic message: {message}"
         );
     }
+
+    #[test]
+    fn resolve_llvm_profile_file_preserves_tmpdir_pattern_and_resolves_relative() {
+        assert_eq!(
+            resolve_llvm_profile_file(std::ffi::OsString::from("%t/%p.profraw")),
+            std::ffi::OsString::from("%t/%p.profraw")
+        );
+        let resolved = resolve_llvm_profile_file(std::ffi::OsString::from("rel/cov-%p.profraw"));
+        assert!(std::path::Path::new(&resolved).is_absolute());
+        assert!(resolved.to_string_lossy().ends_with("cov-%p.profraw"));
+    }
+}
+
+fn resolve_llvm_profile_file(profile: std::ffi::OsString) -> std::ffi::OsString {
+    if profile.to_str().is_some_and(|s| s.starts_with("%t")) {
+        return profile;
+    }
+    std::path::absolute(&profile)
+        .map(std::path::PathBuf::into_os_string)
+        .unwrap_or(profile)
 }
