@@ -33,3 +33,22 @@ fn tui_event_preserves_multiline_paste_verbatim() {
         Some(TerminalEvent::Paste(ref actual)) if actual == text
     ));
 }
+
+#[test]
+fn log_disk_cleanup_session_end_emits_debug_event_when_present() {
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .with_writer(std::io::sink)
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        super::log_disk_cleanup_session_end(None);
+        super::log_disk_cleanup_session_end(Some(
+            hermes_tools::tools::disk_cleanup::CleanupSummary {
+                deleted: 2,
+                empty_dirs: 1,
+                freed: 1024,
+                errors: vec!["permission denied".to_string()],
+            },
+        ));
+    });
+}

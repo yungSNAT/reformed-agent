@@ -474,12 +474,11 @@ async fn run_dashboard(
 
     if !no_open {
         let url_for_open = url.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
-            if let Err(e) = try_open_url(&url_for_open) {
-                eprintln!("Dashboard auto-open failed: {}", e);
-            }
-        });
+        tokio::spawn(open_dashboard_url_after_delay(
+            url_for_open,
+            std::time::Duration::from_millis(1200),
+            try_open_url,
+        ));
     }
 
     run_gateway(
@@ -496,6 +495,17 @@ async fn run_dashboard(
         false,
     )
     .await
+}
+
+async fn open_dashboard_url_after_delay(
+    url: String,
+    delay: std::time::Duration,
+    opener: impl FnOnce(&str) -> Result<(), AgentError>,
+) {
+    tokio::time::sleep(delay).await;
+    if let Err(e) = opener(&url) {
+        eprintln!("Dashboard auto-open failed: {}", e);
+    }
 }
 
 fn debug_paste_upload_request() -> reqwest::RequestBuilder {

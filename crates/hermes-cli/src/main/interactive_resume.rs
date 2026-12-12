@@ -99,16 +99,21 @@ fn looks_like_interactive_hermes_process(command: &str) -> bool {
 }
 
 #[cfg(unix)]
-fn interactive_lock_holder_is_reapable_orphan(pid: u32) -> bool {
-    let snapshot = match interactive_pid_snapshot(pid) {
-        Some(snapshot) => snapshot,
-        None => return false,
-    };
+fn snapshot_is_reapable_orphan(snapshot: &InteractivePidSnapshot) -> bool {
     // Reap only obvious abandoned interactive agents:
     // orphaned from shell (ppid=1) and detached from a terminal.
     looks_like_interactive_hermes_process(&snapshot.command)
         && snapshot.ppid == 1
         && (snapshot.tty == "??" || snapshot.tty == "?")
+}
+
+#[cfg(unix)]
+fn interactive_lock_holder_is_reapable_orphan(pid: u32) -> bool {
+    let snapshot = match interactive_pid_snapshot(pid) {
+        Some(snapshot) => snapshot,
+        None => return false,
+    };
+    snapshot_is_reapable_orphan(&snapshot)
 }
 
 #[cfg(unix)]
@@ -161,6 +166,29 @@ struct InteractiveSessionLockGuard {
 
 impl InteractiveSessionLockGuard {
     fn acquire(cli: &Cli) -> Result<Option<Self>, AgentError> {
+        #[cfg(unix)]
+        {
+            Self::acquire_with_reaper(
+                cli,
+                interactive_lock_holder_is_reapable_orphan,
+                reap_interactive_orphan,
+            )
+        }
+        #[cfg(not(unix))]
+        {
+            Self::acquire_with_reaper(cli, |_| false, |_| false)
+        }
+    }
+
+    fn acquire_with_reaper<F, G>(
+        cli: &Cli,
+        #[allow(unused_variables)] is_reapable: F,
+        #[allow(unused_variables)] reap: G,
+    ) -> Result<Option<Self>, AgentError>
+    where
+        F: Fn(u32) -> bool,
+        G: Fn(u32) -> bool,
+    {
         if hermes_config::env_var_enabled(INTERACTIVE_SESSION_LOCK_BYPASS_ENV) {
             return Ok(None);
         }
@@ -193,9 +221,7 @@ impl InteractiveSessionLockGuard {
                         if existing_pid != own_pid && process_pid_is_alive(existing_pid) {
                             #[cfg(unix)]
                             {
-                                if interactive_lock_holder_is_reapable_orphan(existing_pid)
-                                    && reap_interactive_orphan(existing_pid)
-                                {
+                                if is_reapable(existing_pid) && reap(existing_pid) {
                                     let _ = std::fs::remove_file(&lock_path);
                                     continue;
                                 }
@@ -1023,5 +1049,34 @@ mod interactive_resume_cov_tests {
             Some("#!/bin/sh\nif [ \"$1\" = \"-p\" ]; then printf '1 ?? reformed\\n'; fi\n"),
             &[],
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn orphan_snapshot_and_reaper_retry_acquire_in_process() {
+        assert!(snapshot_is_reapable_orphan(&InteractivePidSnapshot {
+            ppid: 1,
+            tty: "??".to_string(),
+            command: "reformed".to_string(),
+        }));
+        assert!(snapshot_is_reapable_orphan(&InteractivePidSnapshot {
+            ppid: 1,
+            tty: "?".to_string(),
+            command: "/usr/local/bin/reformed chat".to_string(),
+        }));
+        assert!(!snapshot_is_reapable_orphan(&InteractivePidSnapshot {
+            ppid: 1,
+            tty: "pts/0".to_string(),
+            command: "reformed".to_string(),
+        }));
+
+        let dir = tempfile::tempdir().unwrap();
+        let cli = cli_with_dir(dir.path());
+        let lock_path = interactive_lock_path_for_cli(&cli);
+        std::fs::write(&lock_path, "1\n").unwrap();
+        let guard = InteractiveSessionLockGuard::acquire_with_reaper(&cli, |_| true, |_| true)
+            .expect("reapable orphan lock should be cleared and acquired")
+            .expect("lock guard should be returned");
+        assert_eq!(guard.pid, std::process::id());
     }
 }
