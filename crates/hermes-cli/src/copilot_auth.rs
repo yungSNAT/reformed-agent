@@ -10,14 +10,38 @@ use std::time::Duration;
 
 use hermes_core::AgentError;
 use serde::Deserialize;
+use tokio::time::Instant;
+
+use crate::auth_http::{
+    compute_deadline, compute_deadline_from, join_endpoint_path, remaining_budget,
+    send_bounded_json, sleep_bounded, validate_display_url, validate_http_url,
+    validate_terminal_text, AuthHttpError, AuthHttpPolicy, ValidatedHttpEndpoint,
+};
 
 /// Default: GitHub CLI OAuth app id (public; used by `gh auth login` device flow).
 const DEFAULT_DEVICE_CLIENT_ID: &str = "Iv23liCLQ87g8RVSjNGp";
+const COPILOT_USER_AGENT: &str = concat!("hermes-agent/", env!("CARGO_PKG_VERSION"));
+const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_OAUTH_BODY_BYTES: usize = 64 * 1024;
+const DEFAULT_MIN_POLL_INTERVAL: Duration = Duration::from_secs(5);
+const DEFAULT_SLOW_DOWN_STEP: Duration = Duration::from_secs(5);
+const DEFAULT_MAX_EXPIRES_IN: Duration = Duration::from_secs(1800);
+const GITHUB_ALLOWED_DISPLAY_HOSTS: &[&str] = &["github.com", ".github.com"];
+const KNOWN_OAUTH_ERRORS: &[&str] = &[
+    "access_denied",
+    "expired_token",
+    "incorrect_device_code",
+    "incorrect_client_credentials",
+    "invalid_client",
+    "invalid_request",
+    "unsupported_grant_type",
+    "device_flow_disabled",
+];
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 struct DeviceCodeResponse {
     error: Option<String>,
-    error_description: Option<String>,
     device_code: Option<String>,
     user_code: Option<String>,
     verification_uri: Option<String>,
@@ -25,14 +49,45 @@ struct DeviceCodeResponse {
     interval: Option<u64>,
 }
 
-#[derive(Debug, Deserialize)]
-#[allow(dead_code)]
+#[derive(Deserialize)]
 struct AccessTokenResponse {
     access_token: Option<String>,
-    token_type: Option<String>,
     scope: Option<String>,
     error: Option<String>,
-    error_description: Option<String>,
+}
+
+#[derive(Clone)]
+struct DeviceFlowConfig {
+    github_base: Cow<'static, str>,
+    client_id: String,
+    scope: String,
+    policy: AuthHttpPolicy,
+    min_poll_interval: Duration,
+    slow_down_step: Duration,
+    max_expires_in: Duration,
+}
+
+impl DeviceFlowConfig {
+    fn from_env() -> Self {
+        let client_id = std::env::var("HERMES_GITHUB_DEVICE_CLIENT_ID")
+            .unwrap_or_else(|_| DEFAULT_DEVICE_CLIENT_ID.to_string());
+        let scope = std::env::var("HERMES_GITHUB_DEVICE_SCOPE")
+            .unwrap_or_else(|_| "read:org read:user repo".to_string());
+        Self {
+            github_base: Cow::Borrowed("https://github.com"),
+            client_id,
+            scope,
+            policy: AuthHttpPolicy::new(
+                DEFAULT_CONNECT_TIMEOUT,
+                DEFAULT_REQUEST_TIMEOUT,
+                MAX_OAUTH_BODY_BYTES,
+                COPILOT_USER_AGENT,
+            ),
+            min_poll_interval: DEFAULT_MIN_POLL_INTERVAL,
+            slow_down_step: DEFAULT_SLOW_DOWN_STEP,
+            max_expires_in: DEFAULT_MAX_EXPIRES_IN,
+        }
+    }
 }
 
 fn form_body(pairs: &[(&str, &str)]) -> String {
@@ -64,154 +119,255 @@ mod urlencoding {
     }
 }
 
-/// Run GitHub device flow and return the OAuth access token (store as `GITHUB_COPILOT_TOKEN`).
-pub async fn start_copilot_device_flow() -> Result<String, AgentError> {
-    let client_id = std::env::var("HERMES_GITHUB_DEVICE_CLIENT_ID")
-        .unwrap_or_else(|_| DEFAULT_DEVICE_CLIENT_ID.to_string());
-    let scope = std::env::var("HERMES_GITHUB_DEVICE_SCOPE")
-        .unwrap_or_else(|_| "read:org read:user repo".to_string());
-
-    let http = reqwest::Client::builder()
-        .user_agent(format!("hermes-agent/{}", env!("CARGO_PKG_VERSION")))
-        .build()
-        .map_err(|e| AgentError::Io(e.to_string()))?;
-
-    let github_base = Cow::Borrowed("https://github.com");
-    #[cfg(test)]
-    let (http, github_base, client_id, scope) =
-        coverage_gen_copilot_auth::device_fixture_or((http, github_base, client_id, scope));
-    complete_device_flow(&http, &github_base, &client_id, &scope).await
+fn classify_oauth_error(code: &str) -> &'static str {
+    KNOWN_OAUTH_ERRORS
+        .iter()
+        .copied()
+        .find(|known| *known == code)
+        .unwrap_or("unknown_error")
 }
 
-async fn complete_device_flow(
-    http: &reqwest::Client,
+fn map_oauth_http_error(stage: &'static str, err: AuthHttpError) -> AgentError {
+    AgentError::AuthFailed(format!("GitHub {stage}: {err}"))
+}
+
+fn initial_poll_interval(server_interval: Option<u64>, cfg: &DeviceFlowConfig) -> Duration {
+    let clamped = server_interval
+        .unwrap_or(0)
+        .min(cfg.max_expires_in.as_secs());
+    Duration::from_secs(clamped).max(cfg.min_poll_interval)
+}
+
+fn next_slow_down_interval(current: Duration, step: Duration) -> Duration {
+    current.saturating_add(step)
+}
+
+fn sanitize_scope_for_display(scope: Option<&str>) -> &str {
+    scope
+        .filter(|s| {
+            !s.is_empty() && s.len() <= 256 && s.bytes().all(|b| (0x20..=0x7e).contains(&b))
+        })
+        .unwrap_or("(unknown)")
+}
+
+fn build_device_flow_endpoints(
     github_base: &str,
-    client_id: &str,
-    scope: &str,
-) -> Result<String, AgentError> {
-    let body = form_body(&[("client_id", client_id), ("scope", scope)]);
+) -> Result<
+    (
+        ValidatedHttpEndpoint,
+        ValidatedHttpEndpoint,
+        ValidatedHttpEndpoint,
+    ),
+    AuthHttpError,
+> {
+    let base = validate_http_url(github_base, false)?;
+    let device_ep = join_endpoint_path(&base, "/login/device/code", &[])?;
+    let poll_ep = join_endpoint_path(&base, "/login/oauth/access_token", &[])?;
+    Ok((base, device_ep, poll_ep))
+}
 
-    let dcr: DeviceCodeResponse = http
-        .post(format!("{github_base}/login/device/code"))
-        .header("Accept", "application/json")
-        .header("Content-Type", "application/x-www-form-urlencoded")
-        .body(body)
-        .send()
-        .await
-        .map_err(|e| AgentError::AuthFailed(format!("device/code request: {e}")))?
-        .json()
-        .await
-        .map_err(|e| AgentError::AuthFailed(format!("device/code JSON: {e}")))?;
+struct ValidatedDeviceStart {
+    device_code: String,
+    expires_in: u64,
+    poll_interval: Duration,
+}
 
-    if let Some(err) = &dcr.error {
-        let desc = dcr.error_description.as_deref().unwrap_or("");
-        return Err(AgentError::AuthFailed(format!(
-            "GitHub device/code: {err}: {desc}"
-        )));
-    }
-
-    let device_code = dcr
-        .device_code
-        .clone()
-        .ok_or_else(|| AgentError::AuthFailed("GitHub device/code: missing device_code".into()))?;
-    let user_code = dcr
-        .user_code
-        .clone()
-        .ok_or_else(|| AgentError::AuthFailed("GitHub device/code: missing user_code".into()))?;
-    let verification_uri = dcr.verification_uri.clone().ok_or_else(|| {
-        AgentError::AuthFailed("GitHub device/code: missing verification_uri".into())
-    })?;
-    let expires_in = dcr.expires_in.unwrap_or(900);
-
+fn print_device_authorization_prompt(uri: &str, user_code: &str, bounded_secs: u64) {
     println!("\nGitHub device authorization");
     println!("===========================");
-    println!("Open: {}", verification_uri);
-    println!("Enter code: {}", user_code);
-    println!("\nWaiting for authorization (timeout {}s)…", expires_in);
+    println!("Open: {uri}");
+    println!("Enter code: {user_code}");
+    println!("\nWaiting for authorization (timeout {bounded_secs}s)…");
+}
 
-    let poll_interval = Duration::from_secs(dcr.interval.unwrap_or(5).max(5));
+fn validate_device_code_response(
+    dcr: DeviceCodeResponse,
+    base_ep: &ValidatedHttpEndpoint,
+    cfg: &DeviceFlowConfig,
+) -> Result<ValidatedDeviceStart, AgentError> {
+    if let Some(err) = dcr.error.as_deref().filter(|s| !s.trim().is_empty()) {
+        return Err(AgentError::AuthFailed(format!(
+            "GitHub device/code: {}",
+            classify_oauth_error(err.trim())
+        )));
+    }
+    let device_code = dcr
+        .device_code
+        .ok_or_else(|| AgentError::AuthFailed("GitHub device/code: missing device_code".into()))?;
+    validate_terminal_text(&device_code, "device_code", 256)
+        .map_err(|e| map_oauth_http_error("device/code", e))?;
+    let user_code = dcr
+        .user_code
+        .ok_or_else(|| AgentError::AuthFailed("GitHub device/code: missing user_code".into()))?;
+    validate_terminal_text(&user_code, "user_code", 64)
+        .map_err(|e| map_oauth_http_error("device/code", e))?;
+    let raw_uri = dcr.verification_uri.ok_or_else(|| {
+        AgentError::AuthFailed("GitHub device/code: missing verification_uri".into())
+    })?;
+    let verification_uri =
+        validate_display_url(&raw_uri, GITHUB_ALLOWED_DISPLAY_HOSTS, Some(base_ep))
+            .map_err(|e| map_oauth_http_error("device/code", e))?;
+    let expires_in = dcr.expires_in.unwrap_or(900);
+    if expires_in == 0 {
+        return Err(AgentError::AuthFailed(
+            "Device authorization timed out".into(),
+        ));
+    }
+    let bounded_secs = expires_in.min(cfg.max_expires_in.as_secs());
+    print_device_authorization_prompt(&verification_uri, &user_code, bounded_secs);
+    Ok(ValidatedDeviceStart {
+        device_code,
+        expires_in: bounded_secs,
+        poll_interval: initial_poll_interval(dcr.interval, cfg),
+    })
+}
+
+/// Run GitHub device flow and return the OAuth access token (store as `GITHUB_COPILOT_TOKEN`).
+pub async fn start_copilot_device_flow() -> Result<String, AgentError> {
+    let cfg = DeviceFlowConfig::from_env();
+    #[cfg(test)]
+    let cfg = coverage_gen_copilot_auth::device_fixture_or(cfg);
+    complete_device_flow(&cfg).await
+}
+
+async fn complete_device_flow(cfg: &DeviceFlowConfig) -> Result<String, AgentError> {
+    let flow_started = Instant::now();
+    let (base_ep, device_ep, poll_ep) = build_device_flow_endpoints(&cfg.github_base)
+        .map_err(|e| map_oauth_http_error("device/code", e))?;
+    let init_deadline = compute_deadline_from(flow_started, cfg.policy.total_timeout)
+        .map_err(|e| map_oauth_http_error("device/code", e))?;
+    let body = form_body(&[("client_id", &cfg.client_id), ("scope", &cfg.scope)]);
+    let dcr: DeviceCodeResponse =
+        send_bounded_json(&device_ep, &cfg.policy, init_deadline, |client, url| {
+            client
+                .post(url)
+                .header("Accept", "application/json")
+                .header("Content-Type", "application/x-www-form-urlencoded")
+                .body(body)
+        })
+        .await
+        .map_err(|e| map_oauth_http_error("device/code", e))?;
+
+    let start = validate_device_code_response(dcr, &base_ep, cfg)?;
+    let flow_deadline = compute_deadline_from(flow_started, Duration::from_secs(start.expires_in))
+        .map_err(|_| AgentError::AuthFailed("Device authorization timed out".into()))?;
     poll_device_token(
-        http,
-        github_base,
-        client_id,
-        &device_code,
-        poll_interval,
-        Duration::from_secs(expires_in.max(60)),
+        &poll_ep,
+        cfg,
+        &start.device_code,
+        start.poll_interval,
+        flow_deadline,
     )
     .await
 }
 
-async fn poll_device_token(
-    http: &reqwest::Client,
-    github_base: &str,
-    client_id: &str,
-    device_code: &str,
-    poll_interval: Duration,
-    timeout: Duration,
-) -> Result<String, AgentError> {
-    let deadline = std::time::Instant::now() + timeout;
+enum PollOutcome {
+    Pending,
+    SlowDown,
+    Approved(String),
+}
 
-    loop {
-        if std::time::Instant::now() >= deadline {
-            return Err(AgentError::AuthFailed(
-                "Device authorization timed out".into(),
-            ));
-        }
-
-        tokio::time::sleep(poll_interval).await;
-
-        let poll_body = form_body(&[
-            ("client_id", client_id),
-            ("device_code", device_code),
-            ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
-        ]);
-
-        let resp = http
-            .post(format!("{github_base}/login/oauth/access_token"))
-            .header("Accept", "application/json")
-            .header("Content-Type", "application/x-www-form-urlencoded")
-            .body(poll_body)
-            .send()
-            .await
-            .map_err(|e| AgentError::AuthFailed(format!("access_token poll: {e}")))?;
-
-        let txt = resp
-            .text()
-            .await
-            .map_err(|e| AgentError::AuthFailed(format!("access_token body: {e}")))?;
-
-        let token_resp: AccessTokenResponse = serde_json::from_str(&txt).map_err(|_| {
-            AgentError::AuthFailed(format!("Unexpected token response (not JSON): {txt}"))
-        })?;
-
-        if let Some(tok) = token_resp.access_token.filter(|s| !s.is_empty()) {
+fn evaluate_poll_response(token_resp: AccessTokenResponse) -> Result<PollOutcome, AgentError> {
+    let err_code = token_resp
+        .error
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let token_opt = token_resp
+        .access_token
+        .as_deref()
+        .filter(|s| !s.trim().is_empty());
+    if err_code.is_some() && token_opt.is_some() {
+        return Err(AgentError::AuthFailed(
+            "GitHub OAuth error: ambiguous response containing both error and access_token".into(),
+        ));
+    }
+    match err_code {
+        Some("authorization_pending") => Ok(PollOutcome::Pending),
+        Some("slow_down") => Ok(PollOutcome::SlowDown),
+        Some(other) => Err(AgentError::AuthFailed(format!(
+            "GitHub OAuth error: {}",
+            classify_oauth_error(other)
+        ))),
+        None => {
+            let tok = token_opt.ok_or_else(|| {
+                AgentError::AuthFailed("GitHub OAuth: empty response without error field".into())
+            })?;
+            validate_terminal_text(tok, "access_token", 4096)
+                .map_err(|e| map_oauth_http_error("access_token", e))?;
             println!("\nAuthorization succeeded.");
             println!("Add to your environment or `$HERMES_HOME/.env`:");
             println!("  GITHUB_COPILOT_TOKEN=<token>");
             println!(
                 "\nScopes granted: {}",
-                token_resp.scope.as_deref().unwrap_or("(unknown)")
+                sanitize_scope_for_display(token_resp.scope.as_deref())
             );
-            return Ok(tok);
+            Ok(PollOutcome::Approved(tok.to_string()))
         }
+    }
+}
 
-        match token_resp.error.as_deref() {
-            Some("authorization_pending") => continue,
-            Some("slow_down") => {
-                tokio::time::sleep(Duration::from_secs(5)).await;
-                continue;
-            }
-            Some(other) => {
-                let desc = token_resp.error_description.clone().unwrap_or_default();
-                return Err(AgentError::AuthFailed(format!(
-                    "GitHub OAuth error: {other}: {desc}"
-                )));
-            }
-            None => {
+async fn send_device_poll(
+    poll_ep: &ValidatedHttpEndpoint,
+    cfg: &DeviceFlowConfig,
+    device_code: &str,
+    flow_deadline: Instant,
+) -> Result<Option<AccessTokenResponse>, AgentError> {
+    let req_deadline = compute_deadline(cfg.policy.total_timeout)
+        .map_or(flow_deadline, |cap| cap.min(flow_deadline));
+    let poll_body = form_body(&[
+        ("client_id", &cfg.client_id),
+        ("device_code", device_code),
+        ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+    ]);
+    match send_bounded_json(poll_ep, &cfg.policy, req_deadline, |client, url| {
+        client
+            .post(url)
+            .header("Accept", "application/json")
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .body(poll_body)
+    })
+    .await
+    {
+        Ok(resp) => Ok(Some(resp)),
+        Err(err) => {
+            if remaining_budget(flow_deadline).is_err() {
                 return Err(AgentError::AuthFailed(
-                    "GitHub OAuth: empty response without error field".into(),
+                    "Device authorization timed out".into(),
                 ));
             }
+            if err.is_transient() {
+                return Ok(None);
+            }
+            Err(map_oauth_http_error("access_token", err))
+        }
+    }
+}
+
+async fn poll_device_token(
+    poll_ep: &ValidatedHttpEndpoint,
+    cfg: &DeviceFlowConfig,
+    device_code: &str,
+    initial_interval: Duration,
+    flow_deadline: Instant,
+) -> Result<String, AgentError> {
+    let mut poll_interval = initial_interval;
+    loop {
+        if sleep_bounded(poll_interval, flow_deadline).await.is_err() {
+            return Err(AgentError::AuthFailed(
+                "Device authorization timed out".into(),
+            ));
+        }
+        let Some(poll_resp) = send_device_poll(poll_ep, cfg, device_code, flow_deadline).await?
+        else {
+            continue;
+        };
+        match evaluate_poll_response(poll_resp)? {
+            PollOutcome::Pending => continue,
+            PollOutcome::SlowDown => {
+                poll_interval = next_slow_down_interval(poll_interval, cfg.slow_down_step);
+            }
+            PollOutcome::Approved(tok) => return Ok(tok),
         }
     }
 }
@@ -219,24 +375,3 @@ async fn poll_device_token(
 #[cfg(test)]
 #[path = "copilot_auth_coverage_gen.rs"]
 mod coverage_gen_copilot_auth;
-
-#[cfg(test)]
-mod timeout_tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn poll_device_token_times_out_immediately_when_deadline_elapsed() {
-        let client = reqwest::Client::new();
-        let err = poll_device_token(
-            &client,
-            "http://127.0.0.1:1",
-            "client-id",
-            "device-code",
-            Duration::ZERO,
-            Duration::ZERO,
-        )
-        .await
-        .expect_err("zero timeout should fail immediately");
-        assert!(err.to_string().contains("Device authorization timed out"));
-    }
-}

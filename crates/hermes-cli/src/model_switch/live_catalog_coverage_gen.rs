@@ -12,12 +12,7 @@ const UNKNOWN_PROVIDERS: [&str; 3] = ["definitely-not-a-provider", "", "   "];
 async fn model_catalog_filters_ids_and_returns_empty_on_failures() {
     let server = MockServer::start().await;
     let timeout = std::time::Duration::from_secs(5);
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(timeout)
-        .build()
-        .unwrap();
+    let policy = live_catalog_http_policy();
     Mock::given(method("GET"))
         .and(path("/models"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -34,7 +29,8 @@ async fn model_catalog_filters_ids_and_returns_empty_on_failures() {
         .mount(&server)
         .await;
 
-    let ids = fetch_model_catalog_ids(client.get(format!("{}/models", server.uri()))).await;
+    let ep = crate::auth_http::validate_http_url(&format!("{}/models", server.uri()), false).unwrap();
+    let ids = fetch_model_catalog_ids_with_policy(&ep, None, &policy).await;
     assert_eq!(ids, ["Zeta-vision", "beta"]);
 
     for (route, response) in [
@@ -57,7 +53,9 @@ async fn model_catalog_filters_ids_and_returns_empty_on_failures() {
             .expect(1)
             .mount(&server)
             .await;
-        let models = fetch_model_catalog_ids(client.get(format!("{}{route}", server.uri()))).await;
+        let ep = crate::auth_http::validate_http_url(&format!("{}{route}", server.uri()), false)
+            .unwrap();
+        let models = fetch_model_catalog_ids_with_policy(&ep, None, &policy).await;
         assert!(models.is_empty(), "{route} returned {models:?}");
     }
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
@@ -71,8 +69,9 @@ async fn model_catalog_filters_ids_and_returns_empty_on_failures() {
             .unwrap();
         drop(socket);
     };
+    let ep = crate::auth_http::validate_http_url(&format!("http://{addr}/models"), false).unwrap();
     let (models, ()) = tokio::join!(
-        fetch_model_catalog_ids(client.get(format!("http://{addr}/models"))),
+        fetch_model_catalog_ids_with_policy(&ep, None, &policy),
         disconnect
     );
     assert!(models.is_empty());

@@ -1,95 +1,46 @@
-use super::*;
-use serde_json::json;
-use wiremock::matchers::{body_string, header, method, path};
-use wiremock::{Mock, MockServer, ResponseTemplate};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
-type DeviceFixture = (reqwest::Client, Cow<'static, str>, String, String);
+use serde_json::json;
+use tokio::net::TcpListener;
+use wiremock::matchers::{body_string, header, method, path};
+use wiremock::{Mock, MockServer, Request, ResponseTemplate};
+
+use super::*;
 
 tokio::task_local! {
-    static DEVICE_FIXTURE: DeviceFixture;
+    static DEVICE_FIXTURE: DeviceFlowConfig;
 }
 
-pub(super) fn device_fixture_or(default: DeviceFixture) -> DeviceFixture {
+pub(super) fn device_fixture_or(default: DeviceFlowConfig) -> DeviceFlowConfig {
     DEVICE_FIXTURE.try_with(Clone::clone).unwrap_or(default)
 }
 
-#[test]
-fn encode_keeps_unreserved_characters_unchanged() {
-    let input = "ABCXYZabcxyz0123456789-_.~";
-    assert_eq!(super::urlencoding::encode_query_component(input), input);
+fn fixture_config(base: String) -> DeviceFlowConfig {
+    DeviceFlowConfig {
+        github_base: Cow::Owned(base),
+        client_id: "fixture-client".into(),
+        scope: "fixture scope".into(),
+        policy: AuthHttpPolicy::new(
+            Duration::from_secs(3),
+            Duration::from_secs(10),
+            MAX_OAUTH_BODY_BYTES,
+            COPILOT_USER_AGENT,
+        ),
+        min_poll_interval: Duration::from_millis(20),
+        slow_down_step: Duration::from_millis(120),
+        max_expires_in: DEFAULT_MAX_EXPIRES_IN,
+    }
 }
 
-#[test]
-fn encode_empty_string_is_empty() {
-    assert_eq!(super::urlencoding::encode_query_component(""), "");
-}
-
-#[test]
-fn encode_escapes_reserved_and_space_characters() {
-    assert_eq!(super::urlencoding::encode_query_component(" "), "%20");
-    assert_eq!(super::urlencoding::encode_query_component(":"), "%3A");
-    assert_eq!(super::urlencoding::encode_query_component("/"), "%2F");
-    assert_eq!(super::urlencoding::encode_query_component("&="), "%26%3D");
-    assert_eq!(super::urlencoding::encode_query_component("+"), "%2B");
-    assert_eq!(
-        super::urlencoding::encode_query_component("a b:c"),
-        "a%20b%3Ac"
-    );
-}
-
-#[test]
-fn encode_escapes_multibyte_utf8_as_uppercase_hex_bytes() {
-    assert_eq!(super::urlencoding::encode_query_component("é"), "%C3%A9");
-    assert_eq!(
-        super::urlencoding::encode_query_component("\u{1F600}"),
-        "%F0%9F%98%80"
-    );
-}
-
-#[test]
-fn encode_escapes_control_bytes_with_two_hex_digits() {
-    assert_eq!(super::urlencoding::encode_query_component("\n"), "%0A");
-    assert_eq!(super::urlencoding::encode_query_component("\0"), "%00");
-}
-
-#[test]
-fn form_body_empty_pairs_is_empty_string() {
-    assert_eq!(form_body(&[]), "");
-}
-
-#[test]
-fn form_body_single_pair() {
-    assert_eq!(form_body(&[("client_id", "abc123")]), "client_id=abc123");
-}
-
-#[test]
-fn form_body_joins_pairs_with_ampersand_and_encodes_values() {
-    let body = form_body(&[
-        ("client_id", DEFAULT_DEVICE_CLIENT_ID),
-        ("scope", "read:org read:user repo"),
-    ]);
-    assert_eq!(
-        body,
-        "client_id=Iv23liCLQ87g8RVSjNGp&scope=read%3Aorg%20read%3Auser%20repo"
-    );
-}
-
-#[test]
-fn form_body_encodes_keys_and_grant_type() {
-    let body = form_body(&[
-        ("device code", "x&y"),
-        ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
-    ]);
-    assert_eq!(
-        body,
-        "device%20code=x%26y&grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code"
-    );
-}
-
-#[test]
-fn form_body_preserves_pair_order() {
-    let body = form_body(&[("b", "2"), ("a", "1"), ("c", "3")]);
-    assert_eq!(body, "b=2&a=1&c=3");
+async fn run_with_config(cfg: DeviceFlowConfig) -> Result<String, AgentError> {
+    DEVICE_FIXTURE
+        .scope(cfg, async {
+            tokio::time::timeout(Duration::from_secs(15), start_copilot_device_flow())
+                .await
+                .expect("device flow fixture completed")
+        })
+        .await
 }
 
 async fn mount_device_response(server: &MockServer, response: ResponseTemplate) {
@@ -130,163 +81,347 @@ fn device_response(server: &MockServer) -> serde_json::Value {
     })
 }
 
-async fn request_device_flow(server: &MockServer) -> Result<String, AgentError> {
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .expect("loopback client");
-    let fixture = (
-        client,
-        server.uri().into(),
-        "fixture-client".into(),
-        "fixture scope".into(),
+#[test]
+fn encoding_form_body_and_poll_interval_math_work() {
+    let unreserved = "ABCXYZabcxyz0123456789-_.~";
+    assert_eq!(urlencoding::encode_query_component(unreserved), unreserved);
+    assert_eq!(urlencoding::encode_query_component(""), "");
+    assert_eq!(
+        urlencoding::encode_query_component("a b:c/&+"),
+        "a%20b%3Ac%2F%26%2B"
     );
-    DEVICE_FIXTURE
-        .scope(fixture, async {
-            tokio::time::timeout(Duration::from_secs(35), start_copilot_device_flow())
-                .await
-                .expect("device flow fixture completed")
-        })
-        .await
+    assert_eq!(urlencoding::encode_query_component("é\n\0"), "%C3%A9%0A%00");
+    assert_eq!(form_body(&[]), "");
+    assert_eq!(form_body(&[("b", "2"), ("a", "1")]), "b=2&a=1");
+    assert_eq!(
+        form_body(&[
+            ("client_id", DEFAULT_DEVICE_CLIENT_ID),
+            ("scope", "read:org repo")
+        ]),
+        "client_id=Iv23liCLQ87g8RVSjNGp&scope=read%3Aorg%20repo"
+    );
+
+    let prod = DeviceFlowConfig::from_env();
+    assert_eq!(prod.slow_down_step, Duration::from_secs(5));
+    assert_eq!(initial_poll_interval(None, &prod), Duration::from_secs(5));
+    assert_eq!(
+        initial_poll_interval(Some(12), &prod),
+        Duration::from_secs(12)
+    );
+    let after_one = next_slow_down_interval(Duration::from_secs(5), prod.slow_down_step);
+    let after_two = next_slow_down_interval(after_one, prod.slow_down_step);
+    assert_eq!(after_one, Duration::from_secs(10));
+    assert_eq!(after_two, Duration::from_secs(15));
+    assert_eq!(classify_oauth_error("access_denied"), "access_denied");
+    assert_eq!(classify_oauth_error("secret_canary"), "unknown_error");
+    assert_eq!(sanitize_scope_for_display(Some("read:org")), "read:org");
+    assert_eq!(
+        sanitize_scope_for_display(Some("bad\x1bscope")),
+        "(unknown)"
+    );
 }
 
 #[tokio::test]
-async fn device_flow_retries_pending_and_slow_down_until_approved() {
+async fn device_flow_persists_slow_down_increase_and_retries_transient_503() {
     let server = MockServer::start().await;
     mount_device_response(
         &server,
         ResponseTemplate::new(200).set_body_json(device_response(&server)),
     )
     .await;
-    for (priority, status, body) in [
-        (1, 400, json!({"error": "authorization_pending"})),
-        (2, 400, json!({"error": "slow_down"})),
-        (
-            3,
-            200,
-            json!({"access_token": "fixture-value", "scope": "fixture-scope"}),
-        ),
-    ] {
-        mount_poll_response(
-            &server,
-            priority,
-            ResponseTemplate::new(status).set_body_json(body),
-        )
+    let times = Arc::new(Mutex::new(Vec::<std::time::Instant>::new()));
+    let step = Arc::new(AtomicUsize::new(0));
+    let times_ref = Arc::clone(&times);
+    Mock::given(method("POST"))
+        .and(path("/login/oauth/access_token"))
+        .respond_with(move |_: &Request| {
+            times_ref.lock().unwrap().push(std::time::Instant::now());
+            match step.fetch_add(1, Ordering::SeqCst) {
+                0 => ResponseTemplate::new(503).set_body_string("transient-canary"),
+                1 => ResponseTemplate::new(200).set_body_json(json!({"error": "slow_down"})),
+                2 => ResponseTemplate::new(200)
+                    .set_body_json(json!({"error": "authorization_pending"})),
+                _ => ResponseTemplate::new(200)
+                    .set_body_json(json!({"access_token": "fixture-token", "scope": "repo"})),
+            }
+        })
+        .expect(4)
+        .mount(&server)
         .await;
-    }
 
-    let started = std::time::Instant::now();
-    let result = request_device_flow(&server).await.expect("approved device");
-    let elapsed = started.elapsed();
-    assert_eq!(result, "fixture-value");
-    assert!(
-        elapsed >= Duration::from_secs(20),
-        "three polls and slow_down backoff took only {elapsed:?}"
-    );
+    let tok = run_with_config(fixture_config(server.uri())).await.unwrap();
+    assert_eq!(tok, "fixture-token");
+    {
+        let ts = times.lock().unwrap();
+        assert_eq!(ts.len(), 4);
+        assert!(ts[2].duration_since(ts[1]) >= Duration::from_millis(100));
+        assert!(ts[3].duration_since(ts[2]) >= Duration::from_millis(100));
+    }
     server.verify().await;
 }
 
 #[tokio::test]
-async fn device_flow_requires_all_authorization_fields_before_polling() {
-    for required in ["device_code", "user_code", "verification_uri"] {
-        let server = MockServer::start().await;
-        let mut body = device_response(&server);
-        body.as_object_mut()
-            .expect("device object")
-            .remove(required);
-        mount_device_response(&server, ResponseTemplate::new(200).set_body_json(body)).await;
+async fn device_flow_honors_short_expiry_with_no_60s_floor() {
+    let server = MockServer::start().await;
+    let mut short_dcr = device_response(&server);
+    short_dcr["expires_in"] = json!(1);
+    mount_device_response(
+        &server,
+        ResponseTemplate::new(200)
+            .set_delay(Duration::from_millis(200))
+            .set_body_json(short_dcr),
+    )
+    .await;
+    Mock::given(method("POST"))
+        .and(path("/login/oauth/access_token"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"error": "authorization_pending"})),
+        )
+        .mount(&server)
+        .await;
 
-        let error = request_device_flow(&server)
-            .await
-            .expect_err("incomplete device response");
-        assert!(matches!(
-            error,
-            AgentError::AuthFailed(message)
-                if message == format!("GitHub device/code: missing {required}")
-        ));
-        assert_eq!(
-            server.received_requests().await.expect("request log").len(),
-            1
-        );
+    let mut cfg = fixture_config(server.uri());
+    cfg.min_poll_interval = Duration::from_millis(120);
+    let started = std::time::Instant::now();
+    let err = run_with_config(cfg).await.unwrap_err();
+    assert!(err.to_string().contains("Device authorization timed out"));
+    assert!(started.elapsed() < Duration::from_secs(4));
+}
+
+#[tokio::test]
+async fn device_flow_rejects_zero_and_overflowing_expiry_immediately() {
+    let zero_srv = MockServer::start().await;
+    let mut zero_dcr = device_response(&zero_srv);
+    zero_dcr["expires_in"] = json!(0);
+    mount_device_response(
+        &zero_srv,
+        ResponseTemplate::new(200).set_body_json(zero_dcr),
+    )
+    .await;
+    let err = run_with_config(fixture_config(zero_srv.uri()))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("Device authorization timed out"));
+    assert_eq!(zero_srv.received_requests().await.unwrap().len(), 1);
+
+    let srv2 = MockServer::start().await;
+    let mut huge = device_response(&srv2);
+    huge["expires_in"] = json!(u64::MAX);
+    mount_device_response(&srv2, ResponseTemplate::new(200).set_body_json(huge)).await;
+    let mut unclamped = fixture_config(srv2.uri());
+    unclamped.max_expires_in = Duration::MAX;
+    let err = run_with_config(unclamped).await.unwrap_err();
+    assert!(err.to_string().contains("Device authorization timed out"));
+}
+
+async fn assert_device_start_rejected(mut_fn: impl FnOnce(&mut serde_json::Value), expected: &str) {
+    let server = MockServer::start().await;
+    let mut body = device_response(&server);
+    mut_fn(&mut body);
+    mount_device_response(&server, ResponseTemplate::new(200).set_body_json(body)).await;
+    let err = run_with_config(fixture_config(server.uri()))
+        .await
+        .unwrap_err();
+    let msg = err.to_string();
+    assert!(msg.contains(expected), "expected {expected:?} in {msg:?}");
+    assert!(!msg.contains("secret-desc-canary"));
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn device_flow_validates_device_response_and_rejects_untrusted_destinations() {
+    assert!(run_with_config(fixture_config("http://example.com".into()))
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("invalid endpoint URL"));
+    let mut overflow_cfg = fixture_config("http://127.0.0.1:9".into());
+    overflow_cfg.policy.total_timeout = Duration::MAX;
+    assert!(run_with_config(overflow_cfg).await.is_err());
+
+    for (field, expected) in [
+        ("device_code", "missing device_code"),
+        ("user_code", "missing user_code"),
+        ("verification_uri", "missing verification_uri"),
+    ] {
+        assert_device_start_rejected(
+            |b| {
+                b.as_object_mut().unwrap().remove(field);
+            },
+            expected,
+        )
+        .await;
     }
-}
-
-#[tokio::test]
-async fn device_flow_reports_provider_and_invalid_json_errors() {
-    let server = MockServer::start().await;
-    mount_device_response(
-        &server,
-        ResponseTemplate::new(400).set_body_json(json!({
-            "error": "invalid_client",
-            "error_description": "Unknown fixture client"
-        })),
-    )
-    .await;
-    let error = request_device_flow(&server)
-        .await
-        .expect_err("device rejected");
-    assert!(matches!(
-        error,
-        AgentError::AuthFailed(message)
-            if message == "GitHub device/code: invalid_client: Unknown fixture client"
-    ));
-    assert_eq!(
-        server.received_requests().await.expect("request log").len(),
-        1
-    );
-
-    let server = MockServer::start().await;
-    mount_device_response(
-        &server,
-        ResponseTemplate::new(200).set_body_string("invalid JSON"),
-    )
-    .await;
-    let error = request_device_flow(&server)
-        .await
-        .expect_err("malformed device body");
-    assert!(matches!(
-        error,
-        AgentError::AuthFailed(message) if message.starts_with("device/code JSON: ")
-    ));
-    assert_eq!(
-        server.received_requests().await.expect("request log").len(),
-        1
-    );
-}
-
-#[tokio::test]
-async fn device_flow_reports_poll_errors_and_rejects_empty_values() {
-    for (response, expected) in [
+    for (field, bad_val, expected) in [
+        ("device_code", "bad\ncode", "invalid device_code"),
+        ("user_code", "AB\x1b[31m", "invalid user_code"),
         (
-            ResponseTemplate::new(403).set_body_json(json!({
-                "error": "access_denied",
-                "error_description": "Fixture declined"
+            "verification_uri",
+            "https://evil.example/phish",
+            "untrusted display destination",
+        ),
+    ] {
+        assert_device_start_rejected(|b| b[field] = json!(bad_val), expected).await;
+    }
+    assert_device_start_rejected(
+        |b| {
+            b["error"] = json!("invalid_client");
+            b["error_description"] = json!("secret-desc-canary");
+        },
+        "GitHub device/code: invalid_client",
+    )
+    .await;
+}
+
+async fn assert_poll_failure_stops_immediately(response: ResponseTemplate, expected: &str) {
+    let server = MockServer::start().await;
+    mount_device_response(
+        &server,
+        ResponseTemplate::new(200).set_body_json(device_response(&server)),
+    )
+    .await;
+    mount_poll_response(&server, 1, response).await;
+    let err = run_with_config(fixture_config(server.uri()))
+        .await
+        .unwrap_err();
+    let msg = err.to_string();
+    assert!(msg.contains(expected), "expected {expected:?} in {msg:?}");
+    for canary in [
+        "leaked-token-canary",
+        "secret-desc-canary",
+        "secret-403-canary",
+        "secret-not-json-canary",
+    ] {
+        assert!(!msg.contains(canary), "leaked {canary} in {msg}");
+    }
+    assert_eq!(server.received_requests().await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn device_flow_rejects_error_plus_token_and_permanent_oauth_errors() {
+    for (resp, expected) in [
+        (
+            ResponseTemplate::new(200).set_body_json(json!({
+                "error": "authorization_pending",
+                "access_token": "leaked-token-canary"
             })),
-            "GitHub OAuth error: access_denied: Fixture declined",
+            "both error and access_token",
+        ),
+        (
+            ResponseTemplate::new(200).set_body_json(json!({
+                "error": "access_denied",
+                "error_description": "secret-desc-canary"
+            })),
+            "GitHub OAuth error: access_denied",
         ),
         (
             ResponseTemplate::new(200).set_body_json(json!({"access_token": ""})),
-            "GitHub OAuth: empty response without error field",
+            "empty response without error field",
         ),
         (
-            ResponseTemplate::new(200).set_body_string("invalid JSON"),
-            "Unexpected token response (not JSON): invalid JSON",
+            ResponseTemplate::new(200).set_body_json(json!({"access_token": "bad\ntok"})),
+            "invalid access_token",
         ),
     ] {
-        let server = MockServer::start().await;
-        mount_device_response(
-            &server,
-            ResponseTemplate::new(200).set_body_json(device_response(&server)),
-        )
-        .await;
-        mount_poll_response(&server, 1, response).await;
-
-        let error = request_device_flow(&server).await.expect_err("poll failed");
-        assert!(matches!(error, AgentError::AuthFailed(message) if message == expected));
-        assert_eq!(
-            server.received_requests().await.expect("request log").len(),
-            2
-        );
+        assert_poll_failure_stops_immediately(resp, expected).await;
     }
+}
+
+#[tokio::test]
+async fn device_flow_stops_on_403_invalid_json_and_307_redirect_with_zero_hits() {
+    let trap = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let trap_url = format!("http://{}", trap.local_addr().unwrap());
+    for (resp, expected) in [
+        (
+            ResponseTemplate::new(403).set_body_string("secret-403-canary"),
+            "status 403",
+        ),
+        (
+            ResponseTemplate::new(307).insert_header("location", format!("{trap_url}/steal")),
+            "redirect blocked (status 307)",
+        ),
+        (
+            ResponseTemplate::new(200).set_body_string("secret-not-json-canary"),
+            "not valid JSON",
+        ),
+    ] {
+        assert_poll_failure_stops_immediately(resp, expected).await;
+    }
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), trap.accept())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn poll_device_token_stops_when_deadline_expires_during_poll_request() {
+    use tokio::io::AsyncReadExt;
+    use tokio::sync::Notify;
+
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (ent_ref, rel_ref) = (Arc::clone(&entered), Arc::clone(&release));
+    let srv = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 512];
+        let _ = sock.read(&mut buf).await;
+        ent_ref.notify_one();
+        rel_ref.notified().await;
+    });
+    let cfg = fixture_config(format!("http://{addr}"));
+    let (_, _, poll_ep) = build_device_flow_endpoints(&cfg.github_base).unwrap();
+    let task = tokio::spawn(async move {
+        let deadline = compute_deadline(Duration::from_millis(800)).unwrap();
+        poll_device_token(&poll_ep, &cfg, "dev-1", Duration::ZERO, deadline).await
+    });
+    tokio::time::timeout(Duration::from_secs(2), entered.notified())
+        .await
+        .unwrap();
+    let err = tokio::time::timeout(Duration::from_secs(3), task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+    assert!(err.to_string().contains("Device authorization timed out"));
+    release.notify_one();
+    tokio::time::timeout(Duration::from_secs(2), srv)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn device_code_endpoint_blocks_308_redirect_and_non_2xx_without_body_leak() {
+    let trap = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let trap_url = format!("http://{}", trap.local_addr().unwrap());
+    let server = MockServer::start().await;
+    mount_device_response(
+        &server,
+        ResponseTemplate::new(308).insert_header("location", format!("{trap_url}/steal")),
+    )
+    .await;
+    let err = run_with_config(fixture_config(server.uri()))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("redirect blocked (status 308)"));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), trap.accept())
+            .await
+            .is_err()
+    );
+
+    let srv2 = MockServer::start().await;
+    mount_device_response(
+        &srv2,
+        ResponseTemplate::new(400).set_body_string("device-400-secret-canary"),
+    )
+    .await;
+    let err = run_with_config(fixture_config(srv2.uri()))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("status 400"));
+    assert!(!err.to_string().contains("device-400-secret-canary"));
 }

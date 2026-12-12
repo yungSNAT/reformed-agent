@@ -1,0 +1,221 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::json;
+use tokio::io::AsyncReadExt;
+use tokio::net::TcpListener;
+use tokio::sync::Notify;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+use super::*;
+
+fn seal_qqbot_bytes(key_b64: &str, plaintext: &[u8]) -> String {
+    let key = BASE64_STANDARD.decode(key_b64).unwrap();
+    let cipher = <Aes256Gcm as aes_gcm::aead::KeyInit>::new_from_slice(&key).unwrap();
+    let nonce = aes_gcm::Nonce::from_slice(&[9u8; 12]);
+    let ct = cipher.encrypt(nonce, plaintext).unwrap();
+    let mut out = [9u8; 12].to_vec();
+    out.extend_from_slice(&ct);
+    BASE64_STANDARD.encode(out)
+}
+
+#[test]
+fn qqbot_host_path_task_and_utf8_decrypt_validation_fail_closed() {
+    for (host, rel) in [
+        (" q.qq.com", "/create"),
+        ("q.qq.com/bad", "/create"),
+        ("127.0.0.2:443", "/create"),
+        ("q.qq.com", " /create"),
+        ("q.qq.com", "/a//b"),
+        ("q.qq.com", "/a/../b"),
+        ("q.qq.com", "/create?x=1"),
+    ] {
+        assert!(
+            qqbot_join_https_url(host, rel).is_err(),
+            "accepted {host:?}/{rel:?}"
+        );
+    }
+    let key = qqbot_generate_bind_key_base64();
+    let bad_utf8 = seal_qqbot_bytes(&key, &[0xff, 0xfe]);
+    assert!(qqbot_decrypt_secret(&bad_utf8, &key)
+        .unwrap_err()
+        .to_string()
+        .contains("invalid utf-8"));
+}
+
+#[tokio::test]
+async fn qqbot_create_blocks_307_redirect_and_invalid_task_id() {
+    let trap = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let trap_url = format!("http://{}", trap.local_addr().unwrap());
+    let server = MockServer::start().await;
+    let policy = qqbot_default_http_policy();
+    let deadline = hermes_cli::auth_http::compute_deadline(Duration::from_secs(10)).unwrap();
+
+    Mock::given(method("POST"))
+        .and(path("/r307"))
+        .respond_with(
+            ResponseTemplate::new(307).insert_header("location", format!("{trap_url}/x")),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let r307_ep =
+        hermes_cli::auth_http::validate_http_url(&format!("{}/r307", server.uri()), false).unwrap();
+    assert!(qqbot_create_bind_task(&r307_ep, "k", &policy, deadline)
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("status 307"));
+
+    Mock::given(method("POST"))
+        .and(path("/create-bad-task"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"retcode": 0, "data": {"task_id": "bad\ntask"}})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let bad_ep = hermes_cli::auth_http::validate_http_url(
+        &format!("{}/create-bad-task", server.uri()),
+        false,
+    )
+    .unwrap();
+    assert!(qqbot_create_bind_task(&bad_ep, "k", &policy, deadline)
+        .await
+        .is_err());
+    assert!(tokio::time::timeout(Duration::from_millis(50), trap.accept())
+        .await
+        .is_err());
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn qqbot_poll_stops_immediately_on_308_redirect_with_zero_target_hits() {
+    let trap = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let trap_url = format!("http://{}", trap.local_addr().unwrap());
+    let server = MockServer::start().await;
+    let policy = qqbot_default_http_policy();
+
+    Mock::given(method("POST"))
+        .and(path("/create-ok"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"retcode": 0, "data": {"task_id": "t-perm"}})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/poll-308"))
+        .respond_with(
+            ResponseTemplate::new(308).insert_header("location", format!("{trap_url}/y")),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let ok_ep = hermes_cli::auth_http::validate_http_url(
+        &format!("{}/create-ok", server.uri()),
+        false,
+    )
+    .unwrap();
+    let p308_ep = hermes_cli::auth_http::validate_http_url(
+        &format!("{}/poll-308", server.uri()),
+        false,
+    )
+    .unwrap();
+    let err =
+        qqbot_qr_login_with_endpoints(&ok_ep, &p308_ep, 10, Duration::from_millis(10), &policy)
+            .await
+            .unwrap_err();
+    assert!(err.to_string().contains("status 308"), "{err}");
+    assert!(tokio::time::timeout(Duration::from_millis(50), trap.accept())
+        .await
+        .is_err());
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn qqbot_create_transport_and_deadline_overflow_fail_closed() {
+    let policy = qqbot_default_http_policy();
+    let drop_l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let drop_addr = drop_l.local_addr().unwrap();
+    let drop_srv = tokio::spawn(async move {
+        let (sock, _) = drop_l.accept().await.unwrap();
+        drop(sock);
+    });
+    let drop_ep =
+        hermes_cli::auth_http::validate_http_url(&format!("http://{drop_addr}/c"), false).unwrap();
+    let deadline = hermes_cli::auth_http::compute_deadline(Duration::from_secs(5)).unwrap();
+    assert!(matches!(
+        qqbot_create_bind_task(&drop_ep, "k", &policy, deadline).await,
+        Err(AgentError::Io(_))
+    ));
+    let _ = drop_srv.await;
+
+    let dead = hermes_cli::auth_http::compute_deadline(Duration::ZERO).unwrap();
+    assert!(matches!(
+        qqbot_create_bind_task(&drop_ep, "k", &policy, dead).await,
+        Err(AgentError::Timeout(_))
+    ));
+    assert!(matches!(
+        qqbot_qr_login_with_endpoints(&drop_ep, &drop_ep, u64::MAX, Duration::ZERO, &policy)
+            .await,
+        Err(AgentError::Timeout(_))
+    ));
+}
+
+async fn spawn_stalled_qqbot_poll(
+    entered: Arc<Notify>,
+    release: Arc<Notify>,
+) -> (String, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 512];
+        let _ = sock.read(&mut buf).await;
+        entered.notify_one();
+        release.notified().await;
+    });
+    (format!("http://{addr}/p"), srv)
+}
+
+#[tokio::test]
+async fn qqbot_poll_stall_expires_on_shared_flow_deadline() {
+    let (entered, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let (stall_url, stall_srv) =
+        spawn_stalled_qqbot_poll(Arc::clone(&entered), Arc::clone(&release)).await;
+    let stall_ep = hermes_cli::auth_http::validate_http_url(&stall_url, false).unwrap();
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/c"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"retcode": 0, "data": {"task_id": "t1"}})),
+        )
+        .mount(&server)
+        .await;
+    let c_ep =
+        hermes_cli::auth_http::validate_http_url(&format!("{}/c", server.uri()), false).unwrap();
+    let task = tokio::spawn(async move {
+        let p = qqbot_default_http_policy();
+        qqbot_qr_login_with_endpoints(&c_ep, &stall_ep, 1, Duration::from_millis(10), &p).await
+    });
+    tokio::time::timeout(Duration::from_secs(2), entered.notified())
+        .await
+        .unwrap();
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(3), task)
+            .await
+            .unwrap()
+            .unwrap(),
+        Err(AgentError::Timeout(_))
+    ));
+    release.notify_one();
+    tokio::time::timeout(Duration::from_secs(2), stall_srv)
+        .await
+        .unwrap()
+        .unwrap();
+}
