@@ -1,20 +1,39 @@
-//! Fallback model switching.
+//! Fallback model switching and capability/`:free`-tier policy.
 //!
-//! When the primary model fails (rate limit, auth error, etc.), automatically
-//! switch to a configured fallback model, then restore the primary after a
-//! cooldown period.
+//! When the primary model fails (rate limit, retryable error, etc.), switch to
+//! a policy-eligible fallback candidate, then restore the primary after a
+//! cooldown period. Requested primaries and quorum voters are never filtered.
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use hermes_core::LlmProvider;
 
+pub mod policy;
+
+pub use policy::{
+    evaluate_fallback_candidate, filter_fallback_candidates, has_terminal_free_suffix,
+    messages_contain_image_parts, model_dedup_key, parse_model_spec, runtime_provider_identity,
+    strip_terminal_free_suffix, DefaultCapabilityLookup, FallbackCandidate,
+    FallbackCandidateSource, FallbackPolicy, FallbackRejection, FallbackRequestRequirements,
+    FreeTierPolicy, ModelCapabilityLookup, ModelCapabilityProfile, ParsedModelSpec,
+    StaticCapabilityLookup, UnknownCapabilityPolicy,
+};
+
+#[cfg(test)]
+mod policy_tests;
+
+struct FallbackEntry {
+    provider: Arc<dyn LlmProvider>,
+    candidate: Option<FallbackCandidate>,
+}
+
 /// A chain of LLM providers with automatic fallback.
 pub struct FallbackChain {
     /// Primary provider.
     primary: Arc<dyn LlmProvider>,
-    /// Ordered list of fallback providers.
-    fallbacks: Vec<Arc<dyn LlmProvider>>,
+    /// Ordered list of fallback providers with optional policy metadata.
+    fallbacks: Vec<FallbackEntry>,
     /// State tracking which provider is active.
     state: Mutex<FallbackState>,
 }
@@ -42,7 +61,24 @@ impl FallbackChain {
     }
 
     pub fn with_fallback(mut self, provider: Arc<dyn LlmProvider>) -> Self {
-        self.fallbacks.push(provider);
+        self.fallbacks.push(FallbackEntry {
+            provider,
+            candidate: None,
+        });
+        self
+    }
+
+    /// Register a fallback provider together with its parsed candidate metadata
+    /// so [`Self::activate_fallback_for`] enforces capability and `:free` policy.
+    pub fn with_fallback_candidate(
+        mut self,
+        candidate: FallbackCandidate,
+        provider: Arc<dyn LlmProvider>,
+    ) -> Self {
+        self.fallbacks.push(FallbackEntry {
+            provider,
+            candidate: Some(candidate),
+        });
         self
     }
 
@@ -54,17 +90,17 @@ impl FallbackChain {
     /// Get the currently active provider.
     pub fn active_provider(&self) -> Arc<dyn LlmProvider> {
         let state = self.state.lock().unwrap();
-        if state.active_index == 0 {
-            self.primary.clone()
-        } else {
-            self.fallbacks
-                .get(state.active_index - 1)
-                .cloned()
-                .unwrap_or_else(|| self.primary.clone())
+        match state
+            .active_index
+            .checked_sub(1)
+            .and_then(|idx| self.fallbacks.get(idx))
+        {
+            Some(entry) => entry.provider.clone(),
+            None => self.primary.clone(),
         }
     }
 
-    /// Activate the next fallback in the chain.
+    /// Activate the next fallback in the chain without capability filtering.
     pub fn activate_fallback(&self) -> bool {
         let mut state = self.state.lock().unwrap();
         if state.active_index < self.fallbacks.len() {
@@ -76,6 +112,34 @@ impl FallbackChain {
             tracing::error!("No more fallback providers available");
             false
         }
+    }
+
+    /// Activate the next fallback candidate that satisfies `policy` for `reqs`.
+    ///
+    /// Untagged entries registered via [`Self::with_fallback`] remain eligible;
+    /// tagged entries are evaluated via [`evaluate_fallback_candidate`].
+    pub fn activate_fallback_for(
+        &self,
+        reqs: &FallbackRequestRequirements,
+        policy: &FallbackPolicy,
+        lookup: &dyn ModelCapabilityLookup,
+    ) -> bool {
+        let mut state = self.state.lock().unwrap();
+        for next_idx in (state.active_index + 1)..=self.fallbacks.len() {
+            let entry = &self.fallbacks[next_idx - 1];
+            let eligible = entry
+                .candidate
+                .as_ref()
+                .is_none_or(|cand| evaluate_fallback_candidate(cand, reqs, policy, lookup).is_ok());
+            if eligible {
+                state.active_index = next_idx;
+                state.fallback_activated_at = Some(Instant::now());
+                tracing::warn!("Activated policy-approved fallback (index {})", next_idx);
+                return true;
+            }
+        }
+        tracing::error!("No policy-eligible fallback providers available");
+        false
     }
 
     /// Try to restore the primary provider if the cooldown has elapsed.

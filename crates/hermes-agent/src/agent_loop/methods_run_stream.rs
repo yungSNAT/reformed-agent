@@ -384,10 +384,17 @@ impl AgentLoop {
                         .unwrap_or(false))
                 && (llm_governor.error_degraded || llm_governor.latency_degraded)
             {
-                if let Some(model) = self
-                    .resolve_reliability_degrade_model(active_model, turn_runtime_route.as_ref())
-                {
-                    forced_runtime_route = Some(self.turn_route_reliability_guard(model.clone()));
+                let degrade_reqs = crate::fallback::FallbackRequestRequirements::from_request(
+                    ctx.get_messages(),
+                    &tool_schemas,
+                );
+                if let Some(cand) = self.resolve_reliability_degrade_model_for(
+                    active_model,
+                    turn_runtime_route.as_ref(),
+                    &degrade_reqs,
+                ) {
+                    let model = cand.qualified_spec();
+                    forced_runtime_route = Some(self.turn_route_reliability_guard_candidate(&cand));
                     self.emit_status(
                         "lifecycle",
                         &format!(
@@ -689,8 +696,19 @@ impl AgentLoop {
                 {
                     cost_warned = true;
                     if forced_runtime_route.is_none() {
-                        if let Some(model) = self.resolve_cost_degrade_model() {
-                            forced_runtime_route = Some(self.turn_route_cost_guard(model.clone()));
+                        let degrade_reqs =
+                            crate::fallback::FallbackRequestRequirements::from_request(
+                                ctx.get_messages(),
+                                &tool_schemas,
+                            );
+                        if let Some(cand) = self.resolve_cost_degrade_model_for(
+                            active_model,
+                            turn_runtime_route.as_ref(),
+                            &degrade_reqs,
+                        ) {
+                            let model = cand.qualified_spec();
+                            forced_runtime_route =
+                                Some(self.turn_route_cost_guard_candidate(&cand));
                             ctx.add_message(Message::system(format!(
                                 "Cost guard: session spend is now ${:.4}/${:.4}. Switching to cheaper model `{}`.",
                                 session_cost_usd, limit, model

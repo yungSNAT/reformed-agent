@@ -216,7 +216,8 @@ impl AgentLoop {
         if matches!(
             err,
             AgentError::AuthFailed(_) | AgentError::RateLimited { .. } | AgentError::ContextTooLong
-        ) {
+        ) || is_unauthorized_error(&err.to_string())
+        {
             self.charge_session_budget(0.0)?;
         }
         Ok(())
@@ -273,6 +274,8 @@ impl AgentLoop {
             session_budget_root: None,
             last_turn_meter: Arc::new(Mutex::new(None)),
             skill_index_cache: Arc::new(Mutex::new(hermes_skills::SkillIndexCache::default())),
+            fallback_policy: crate::fallback::FallbackPolicy::default(),
+            fallback_capability_lookup: None,
         }
     }
 
@@ -327,6 +330,8 @@ impl AgentLoop {
             session_budget_root: None,
             last_turn_meter: Arc::new(Mutex::new(None)),
             skill_index_cache: Arc::new(Mutex::new(hermes_skills::SkillIndexCache::default())),
+            fallback_policy: crate::fallback::FallbackPolicy::default(),
+            fallback_capability_lookup: None,
         }
     }
 
@@ -591,6 +596,8 @@ impl AgentLoop {
             session_budget_root: self.session_budget_root.clone(),
             last_turn_meter: Arc::new(Mutex::new(None)),
             skill_index_cache: Arc::new(Mutex::new(hermes_skills::SkillIndexCache::default())),
+            fallback_policy: self.fallback_policy,
+            fallback_capability_lookup: self.fallback_capability_lookup.clone(),
         }
     }
 }
