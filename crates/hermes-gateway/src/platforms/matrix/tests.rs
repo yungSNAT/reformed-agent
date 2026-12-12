@@ -998,10 +998,11 @@ async fn sync_loop_empty_batch_and_direct_invite_without_inviter() {
 
     let server = MockServer::start().await;
     Mock::given(method("POST"))
-        .and(path("/_matrix/client/v3/rooms/%21direct%3Atest/join"))
+        .and(path("/_matrix/client/v3/join/!direct:test"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
             "room_id": "!direct:test"
         })))
+        .expect(1)
         .mount(&server)
         .await;
 
@@ -1052,12 +1053,5 @@ async fn sync_loop_empty_batch_and_direct_invite_without_inviter() {
     })
     .await
     .expect("scheduled invite join timed out");
-    let requests = server.received_requests().await.unwrap();
-    assert!(
-        requests
-            .iter()
-            .any(|req| req.method == wiremock::http::Method::POST
-                && req.url.path().contains("/join/")),
-        "expected Matrix join request to be sent"
-    );
+    server.verify().await;
 }
