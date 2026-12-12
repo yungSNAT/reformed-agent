@@ -792,6 +792,8 @@ pub struct McpClient {
     /// Whether this connection uses the current per-request protocol.
     modern_stdio: bool,
     modern_http: bool,
+    /// A cancelled stdio write can leave a partial frame on the pipe.
+    reconnect_stdio: bool,
     /// Bound on `connect`, from building the transport to tool discovery.
     pub(crate) connect_timeout: Duration,
 }

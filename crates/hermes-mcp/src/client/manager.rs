@@ -199,7 +199,19 @@ fn register_mcp_tools_in_registry(
             handler,
             {
                 let available = Arc::clone(&available);
-                Arc::new(move || available.load(Ordering::SeqCst))
+                let client = Arc::clone(&client);
+                Arc::new(move || {
+                    if !available.load(Ordering::SeqCst) {
+                        return false;
+                    }
+                    // Recheck withdrawn capabilities after automatic recovery.
+                    // Never wait for an in-flight call under the registry lock.
+                    utility.is_none_or(|u| {
+                        client
+                            .try_lock()
+                            .map_or(true, |c| c.reconnect_stdio || c.utility_available(u))
+                    })
+                })
             },
             Vec::new(),
             true,

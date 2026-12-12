@@ -264,6 +264,7 @@ async fn retained_registration_rechecks_the_reconnected_client() {
     .unwrap();
     let registry = manager.tool_registry().clone();
     let shared = manager.clients["docs"].client.clone();
+    assert!(registry.is_available("mcp_docs_get_prompt"));
     for (capabilities, tools) in [
         (json!({}), json!([])),
         (
@@ -283,6 +284,7 @@ async fn retained_registration_rechecks_the_reconnected_client() {
             .await
             .unwrap();
         *shared.lock().await = replacement;
+        assert!(!registry.is_available("mcp_docs_get_prompt"));
         let error = registry
             .dispatch_async("mcp_docs_get_prompt", json!({"name":"x"}))
             .await;

@@ -128,9 +128,16 @@ impl McpClient {
         if self.uses_modern_protocol() {
             return self.send_modern_request(method, params, timeout).await;
         }
-        tokio::time::timeout(timeout, self.send_legacy_request(method, params))
+        let result = tokio::time::timeout(timeout, self.send_legacy_request(method, params))
             .await
-            .map_err(|_| McpError::ConnectionError(format!("MCP {method} timed out")))?
+            .unwrap_or_else(|_| Err(McpError::ConnectionError(format!("MCP {method} timed out"))));
+        if self.connected
+            && self.config.is_stdio()
+            && matches!(result, Err(McpError::ConnectionError(_)))
+        {
+            self.abort_stdio();
+        }
+        result
     }
 
     /// Follow opaque cursors under one deadline. A partial native tool list
@@ -203,7 +210,7 @@ impl McpClient {
     ) -> Result<Value, McpError> {
         // Recovery can replace the negotiated capabilities and native tools.
         // Hold the same client lock from this check through the request.
-        self.recover_modern_stdio().await?;
+        self.recover_stdio().await?;
         if !self.utility_available(utility) {
             return Err(McpError::MethodNotFound(utility.name().into()));
         }

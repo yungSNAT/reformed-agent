@@ -41,6 +41,44 @@ fn modern_requests_and_results_reject_unsupported_shapes() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn legacy_utility_timeout_discards_partial_stdio_writes_only() {
+    for stdio in [true, false] {
+        let (mut client, log) = attached(ScriptedTransport {
+            sends: VecDeque::from([SendStep::Stall]),
+            ..ScriptedTransport::default()
+        });
+        client.config = if stdio {
+            McpServerConfig::stdio("fake", Vec::new())
+        } else {
+            McpServerConfig::http("https://docs.example.org/mcp")
+        };
+        seed_caches(&mut client);
+        let result = client
+            .timed_request("prompts/get", json!({"name":"x"}), Duration::from_millis(5))
+            .await;
+        assert!(matches!(result, Err(McpError::ConnectionError(_))));
+        if stdio {
+            assert_detached(&client);
+            // A later explicit request must reconnect, never append to the old line.
+            client.config = unconfigured_server();
+            assert!(matches!(
+                client.list_prompts().await,
+                Err(McpError::Config(_))
+            ));
+            client.disconnect().await.unwrap();
+            assert!(matches!(
+                client.list_prompts().await,
+                Err(McpError::ConnectionError(_))
+            ));
+        } else {
+            assert!(client.is_connected());
+            assert!(client.transport.is_some());
+        }
+        assert_eq!(log.lock().unwrap().sent.len(), 1);
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn modern_stdio_aborts_on_broken_or_stalled_write() {
     for (step, expected) in [
         (
@@ -88,7 +126,7 @@ async fn modern_stdio_failed_cancel_aborts_session_and_does_not_replay_request()
     assert_detached(&client);
 
     assert!(matches!(
-        client.recover_modern_stdio().await,
+        client.recover_stdio().await,
         Err(McpError::Config(_))
     ));
     assert!(client.modern_stdio);
