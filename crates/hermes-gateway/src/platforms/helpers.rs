@@ -20,12 +20,41 @@ pub(crate) async fn write_temp_image_file_in(
         .and_then(|e| e.to_str())
         .unwrap_or("png");
     let temp_path = dir.join(format!("{prefix}_{}.{ext}", uuid::Uuid::new_v4()));
-    tokio::fs::write(&temp_path, bytes).await.map_err(|e| {
+    write_temp_image_file_at(&temp_path, bytes).await?;
+    Ok(temp_path)
+}
+
+#[cfg(any(feature = "wecom", feature = "wecom-callback", feature = "weixin"))]
+async fn write_temp_image_file_at(
+    temp_path: &std::path::Path,
+    bytes: &[u8],
+) -> Result<(), hermes_core::errors::GatewayError> {
+    use tokio::io::AsyncWriteExt;
+    let mut opts = tokio::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    opts.mode(0o600);
+    let mut file = opts.open(temp_path).await.map_err(|e| {
         hermes_core::errors::GatewayError::SendFailed(format!(
             "Failed to write temp image file: {e}"
         ))
     })?;
-    Ok(temp_path)
+    let write_res = file.write_all(bytes).await;
+    finish_temp_image_write(temp_path, write_res).await
+}
+
+#[cfg(any(feature = "wecom", feature = "wecom-callback", feature = "weixin"))]
+async fn finish_temp_image_write(
+    temp_path: &std::path::Path,
+    write_res: std::io::Result<()>,
+) -> Result<(), hermes_core::errors::GatewayError> {
+    if let Err(e) = write_res {
+        let _ = tokio::fs::remove_file(temp_path).await;
+        return Err(hermes_core::errors::GatewayError::SendFailed(format!(
+            "Failed to write temp image file: {e}"
+        )));
+    }
+    Ok(())
 }
 
 /// Write downloaded remote image bytes to a unique temporary file in the system
@@ -754,7 +783,27 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(tokio::fs::read(&written).await.unwrap(), b"IMG");
-        let _ = tokio::fs::remove_file(&written).await;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&written).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        // create_new refuses to overwrite an existing file (or symlink target).
+        let err = write_temp_image_file_at(&written, b"OVERWRITE")
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("Failed to write temp image file"));
+        assert_eq!(tokio::fs::read(&written).await.unwrap(), b"IMG");
+
+        // Write failure removes the partially written temp file.
+        let err =
+            finish_temp_image_write(&written, Err(std::io::Error::other("simulated failure")))
+                .await
+                .unwrap_err();
+        assert!(err.to_string().contains("simulated failure"));
+        assert!(!written.exists());
 
         let not_a_dir = dir.path().join("blocker");
         tokio::fs::write(&not_a_dir, b"file").await.unwrap();

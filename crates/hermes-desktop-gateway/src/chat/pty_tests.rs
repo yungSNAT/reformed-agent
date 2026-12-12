@@ -203,7 +203,7 @@ fn manager_unix_lifecycle_reattach_isolation_and_close() {
     let other_owner = test_owner("s-other");
 
     let first = mgr
-        .open_or_attach(owner.clone(), tmp.path(), 80, 24, 10)
+        .open_or_attach_with_shell(owner.clone(), tmp.path(), 80, 24, 10, Some("/bin/sh"))
         .expect("unix pty open");
     assert!(!first.reused);
     assert_eq!(first.attachment_generation, 1);
