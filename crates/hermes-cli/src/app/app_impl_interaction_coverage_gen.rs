@@ -533,13 +533,28 @@ async fn rebuild_panic_recovery_and_autosave_skip_paths() {
     app.apply_narrowed_agent_rebuild(Err(Box::new("simulated narrow panic")));
     assert!(app.tool_schemas.is_empty());
 
-    // 3. Block sessions.db with a directory so autosave fails in both continuation and run_agent.
+    // 3. Cover all branches of `autosave_compressed_continuation_snapshot`:
+    // empty slice, blocked `sessions` file (`Err` + warn), and writable snapshot (`Ok`).
+    app.autosave_compressed_continuation_snapshot(&[]);
+    let blocked_snapshots = tempfile::tempdir().unwrap();
+    std::fs::write(blocked_snapshots.path().join("sessions"), b"not-a-dir").unwrap();
+    app.state_root = blocked_snapshots.path().to_path_buf();
+    let compressed = [vec![hermes_core::Message::user("compressed turn")]];
+    assert!(app.persist_compressed_session_snapshot(&compressed).is_err());
+    let warn_subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::WARN)
+        .with_writer(std::io::sink)
+        .finish();
+    tracing::subscriber::with_default(warn_subscriber, || {
+        app.autosave_compressed_continuation_snapshot(&compressed);
+    });
+    app.state_root = tmp.path().to_path_buf();
+    app.autosave_compressed_continuation_snapshot(&compressed);
+
+    // Also block sessions.db with a directory so run_agent skips DB autosave and continues.
     let db_path = tmp.path().join("sessions.db");
     let _ = std::fs::remove_file(&db_path);
     std::fs::create_dir_all(&db_path).unwrap();
-    app.autosave_compressed_continuation_snapshot(&[vec![hermes_core::Message::user(
-        "compressed turn",
-    )]]);
 
     let server = MockServer::start().await;
     Mock::given(method("POST"))

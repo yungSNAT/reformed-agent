@@ -410,11 +410,12 @@ fn log_disk_cleanup_session_end(
     summary: Option<hermes_tools::tools::disk_cleanup::CleanupSummary>,
 ) {
     if let Some(summary) = summary {
+        let errors = summary.errors.len();
         tracing::debug!(
             deleted = summary.deleted,
             empty_dirs = summary.empty_dirs,
             freed = summary.freed,
-            errors = summary.errors.len(),
+            errors,
             "Rust disk-cleanup session-end quick pass completed"
         );
     }
