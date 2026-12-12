@@ -43,8 +43,10 @@ pub use index_desc::{
     MIN_INDEX_DESC_LIMIT,
 };
 pub use proposals::{
-    build_unified_diff, PromotionResult, ProposalApproval, ProposalError, ProposalStatus,
-    SkillProposal, SkillProposalStore,
+    build_unified_diff, compute_proposal_revision_sha256, PromotionResult, ProposalApproval,
+    ProposalDetail, ProposalError, ProposalPage, ProposalStatus, ProposalSummary, SkillProposal,
+    SkillProposalStore, DEFAULT_PROPOSAL_DIFF_MAX_BYTES, DEFAULT_PROPOSAL_PAGE_LIMIT,
+    MAX_PROPOSAL_DIFF_MAX_BYTES, MAX_PROPOSAL_PAGE_LIMIT,
 };
 pub use provenance::{
     get_current_write_origin, is_background_review, normalize_write_origin,

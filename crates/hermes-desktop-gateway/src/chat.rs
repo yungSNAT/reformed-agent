@@ -55,6 +55,7 @@ mod interrupt_tests;
 mod model;
 mod oneshot;
 pub(crate) mod profiles;
+mod proposals;
 mod pty_buffer;
 #[cfg(test)]
 mod pty_concurrency_tests;
@@ -319,6 +320,7 @@ const AREAS: &[&[(&str, Handler)]] = &[
     model::METHODS,
     oneshot::METHODS,
     profiles::METHODS,
+    proposals::METHODS,
     pty_rpc::METHODS,
     relay::METHODS,
     slash::METHODS,
