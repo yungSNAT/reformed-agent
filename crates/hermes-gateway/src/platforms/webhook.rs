@@ -1245,7 +1245,7 @@ mod tests {
     #[tokio::test]
     async fn loopback_host_names_start() {
         for host in ["127.0.0.1", "localhost", "::1"] {
-            let (_dir, adapter) = make_adapter(WebhookConfig {
+            let (dir, adapter) = make_adapter(WebhookConfig {
                 host: host.into(),
                 port: 0,
                 path: "/webhook".into(),
@@ -1263,6 +1263,17 @@ mod tests {
                 .await
                 .unwrap_or_else(|e| panic!("{host}: {e}"));
             adapter.stop().await.unwrap();
+            // stop signals the detached listener. Windows needs its SQLite handle closed.
+            let store = Arc::downgrade(adapter.replay_store.as_ref().unwrap());
+            drop(adapter);
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while store.strong_count() != 0 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("the stopped listener releases its replay store");
+            dir.close().expect("remove the closed replay database");
         }
     }
 
