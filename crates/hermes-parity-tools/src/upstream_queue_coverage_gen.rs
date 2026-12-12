@@ -99,7 +99,7 @@ fn reports_full_file_count_but_only_twenty_sample_paths() {
 }
 
 #[test]
-fn markdown_counts_all_rows_but_displays_only_the_first_hundred_pending() {
+fn markdown_counts_all_rows_but_displays_only_the_first_hundred_needing_review() {
     let mut rows = vec![report_row(
         "finished".to_owned(),
         "Completed work".to_owned(),
@@ -151,6 +151,25 @@ fn markdown_counts_all_rows_but_displays_only_the_first_hundred_pending() {
     let done = &rows[..1];
     let text = markdown("now", "main..upstream/main", done, &Counts::summarise(done));
     assert!(text.ends_with("| _(none)_ | - | - |\n"));
+}
+
+#[test]
+fn report_uses_the_review_decision_even_without_pending_rows() {
+    let mut runtime = report_row("abc".into(), "Rust port needed".into(), 1, "superseded");
+    runtime.needs_review = true;
+    let mut mirror = report_row("def".into(), "Check mirror".into(), 2, "mirrored");
+    mirror.needs_review = true;
+    let rows = [
+        runtime,
+        mirror,
+        report_row("ghi".into(), "Settled".into(), 1, "superseded"),
+    ];
+    let text = markdown("now", "range", &rows, &Counts::summarise(&rows));
+    assert!(text.contains("First 100 Commits Needing Review"));
+    assert!(text.contains("Rust port needed"));
+    assert!(text.contains("Check mirror"));
+    assert!(!text.contains("Settled"));
+    assert!(!text.contains("_(none)_"));
 }
 
 fn git_ok(root: &Path, args: &[&str]) -> String {
@@ -547,7 +566,11 @@ fn check_run_with_local_remote(sandbox: &Path) {
     let md = fs::read_to_string(local.join(md_path)).unwrap();
     assert!(md.contains(&format!("Generated: `{generated}`")));
     assert!(md.contains("total commits tracked: `1`"));
-    assert!(md.ends_with(&format!("| _(none)_ | - | - |{newline}")));
+    assert!(md.ends_with(&format!(
+        "| `{}` | #26 | Second upstream change |{newline}",
+        &second[..12]
+    )));
+    assert!(!md.contains("_(none)_"));
     assert!(fs::read_to_string(local.join(json_path))
         .unwrap()
         .ends_with(&format!("}}{newline}")));
@@ -589,8 +612,9 @@ fn check_run_with_local_remote(sandbox: &Path) {
     }
     let md = fs::read_to_string(local.join(md_path)).unwrap();
     assert!(md.contains("First upstream change"));
+    assert!(md.contains("Second upstream change"));
     assert!(md.contains("Third upstream change"));
-    assert!(!md.contains("Second upstream change"));
+    assert_eq!(report["summary"]["needs_review"], 3);
     assert!(!md.contains("_(none)_"));
 }
 
@@ -909,5 +933,9 @@ fn local_git_queue_behaviour() {
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(output.status.success() && stdout.contains("running 1 test"));
+    assert!(
+        output.status.success() && stdout.contains("running 1 test"),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }

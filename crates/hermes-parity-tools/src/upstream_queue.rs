@@ -342,16 +342,12 @@ fn markdown(generated: &str, range: &str, rows: &[Row], counts: &Counts<'_>) -> 
         writeln!(output, "| {disposition} | {count} |").unwrap();
     }
     output.push_str(
-        "\n## First 100 Pending Commits\n\n| SHA | Ticket | Subject |\n| --- | ---: | --- |\n",
+        "\n## First 100 Commits Needing Review\n\n| SHA | Ticket | Subject |\n| --- | ---: | --- |\n",
     );
-    if !counts.dispositions.contains_key("pending") {
+    if review == 0 {
         output.push_str("| _(none)_ | - | - |\n");
     }
-    for row in rows
-        .iter()
-        .filter(|row| row.disposition.status == "pending")
-        .take(100)
-    {
+    for row in rows.iter().filter(|row| row.needs_review).take(100) {
         let sha: String = row.sha.chars().take(12).collect();
         let subject = row.subject.replace('|', "\\|");
         writeln!(output, "| `{sha}` | #{} | {subject} |", row.ticket).unwrap();
