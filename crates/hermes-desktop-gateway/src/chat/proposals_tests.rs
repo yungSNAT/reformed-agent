@@ -370,4 +370,8 @@ async fn proposals_rpc_param_validation_cursor_and_error_mapping() {
         .0,
         super::GUARD_BLOCKED
     );
+    let (storage_code, storage_msg) =
+        super::map_proposal_error(hermes_skills::ProposalError::LockBusy("busy".into()));
+    assert_eq!(storage_code, super::STORAGE_ERROR);
+    assert!(storage_msg.contains("busy"));
 }
