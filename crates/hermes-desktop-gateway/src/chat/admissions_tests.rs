@@ -458,6 +458,7 @@ fn settled_receipts_are_kept_7_days_and_at_most_1024() {
     let advance = |seconds| NOW.fetch_add(seconds, std::sync::atomic::Ordering::SeqCst);
     let prompt = |n: u64| Queued {
         owner: 0,
+        allow_workspace_instructions: false,
         text: format!("U{n}"),
         images: Vec::new(),
         admission: None,

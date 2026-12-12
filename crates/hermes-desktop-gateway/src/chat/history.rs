@@ -129,7 +129,7 @@ fn resume(req: Request) -> Reply {
                 Arc::clone(
                     sessions
                         .entry(id.clone())
-                        .or_insert_with(|| req.chat.new_session_for(&id)),
+                        .or_insert_with(|| req.chat.restore_session(&id)),
                 )
             }
         };

@@ -47,6 +47,9 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS desktop_admissions (
         reasoning_effort TEXT, settings_revision INTEGER NOT NULL DEFAULT 0);
     CREATE UNIQUE INDEX IF NOT EXISTS desktop_admissions_input
         ON desktop_admissions (session_id, input_id);
+    CREATE TABLE IF NOT EXISTS desktop_session_policy (
+        session_id TEXT PRIMARY KEY,
+        allow_workspace_instructions INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS desktop_session_defaults (
         session_id TEXT PRIMARY KEY,
         model TEXT,
@@ -196,6 +199,10 @@ pub fn forget(home: &Path, session_id: &str) -> Result<(), String> {
     }
     open(&db, OpenFlags::SQLITE_OPEN_READ_WRITE)
         .and_then(|db| {
+            let _ = db.execute(
+                "DELETE FROM desktop_session_policy WHERE session_id = ?1",
+                [session_id],
+            );
             db.execute(
                 "DELETE FROM desktop_admissions WHERE session_id = ?1",
                 [session_id],
@@ -269,6 +276,34 @@ impl Admissions {
             })
             .and_then(|db| work(&db))
             .map_err(|e| e.to_string())
+    }
+
+    /// Persists the creator's workspace-instruction capability for `session_id` so restarts never
+    /// escalate a restricted session.
+    pub(super) fn set_workspace_policy(&self, session_id: &str, allow: bool) {
+        let _ = self.with(|db| {
+            db.execute(
+                "INSERT OR REPLACE INTO desktop_session_policy (session_id, allow_workspace_instructions)
+                 VALUES (?1, ?2)",
+                params![session_id, i64::from(allow)],
+            )
+        });
+    }
+
+    /// Reads the persisted workspace-instruction capability for `session_id`, failing closed
+    /// (`false`) for unknown or unreadable sessions.
+    pub(super) fn workspace_policy(&self, session_id: &str) -> bool {
+        self.with(|db| {
+            db.query_row(
+                "SELECT allow_workspace_instructions FROM desktop_session_policy WHERE session_id = ?1",
+                [session_id],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()
+        })
+        .ok()
+        .flatten()
+        .is_some_and(|v| v != 0)
     }
 
     /// Loads durable defaults for `session_id`, if any have been persisted.
