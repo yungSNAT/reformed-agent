@@ -1,6 +1,7 @@
+use std::io;
 use std::net::SocketAddr;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -11,12 +12,13 @@ use tokio::sync::Notify;
 
 use crate::context_references::tests::url_fetch_tests::{client_for, spawn_http_sequence};
 use crate::context_references::url_fetch::{
-    fetch_url_bytes, PublicOnlyDnsResolver, UrlFetchClient, UrlFetchOptions,
+    fetch_url_bytes, PublicOnlyDnsResolver, UrlFetchClient, UrlFetchOptions, CHUNK_RECEIVED_NOTIFY,
     DEFAULT_CONNECT_TIMEOUT,
 };
 use crate::context_references::url_policy::{UrlFetchError, BLOCKED_REDIRECT_MSG};
 use crate::context_references::{
-    preprocess_with_url_budget, PreprocessTarget, UrlExpansionBudget, MAX_URL_REFS_PER_MESSAGE,
+    fetch_url_for_budget, preprocess_with_url_budget, ContextReference, PreprocessTarget,
+    UrlExpansionBudget, MAX_URL_REFS_PER_MESSAGE,
 };
 
 const PROXY_SUBPROCESS_ENV: &str = "HERMES_CONTEXT_URL_PROXY_TRAP_CHILD";
@@ -110,8 +112,8 @@ async fn stalled_dns_enforces_connect_and_total_deadlines() {
 async fn slow_chunked_body_and_late_eof_time_out() {
     let slow_srv = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let slow_addr = slow_srv.local_addr().unwrap();
-    let first_sent = Arc::new(AtomicBool::new(false));
-    let first_sent_srv = Arc::clone(&first_sent);
+    let got_chunk = Arc::new(Notify::new());
+    let got_chunk_srv = Arc::clone(&got_chunk);
     let srv_task = tokio::spawn(async move {
         let (mut sock, _) = tokio::time::timeout(Duration::from_secs(5), slow_srv.accept())
             .await
@@ -122,24 +124,43 @@ async fn slow_chunked_body_and_late_eof_time_out() {
             b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n1\r\na\r\n";
         sock.write_all(head).await.unwrap();
         sock.flush().await.unwrap();
-        first_sent_srv.store(true, Ordering::SeqCst);
+        tokio::time::timeout(Duration::from_secs(5), got_chunk_srv.notified())
+            .await
+            .expect("client must receive chunk 1 before delayed EOF");
         tokio::time::sleep(Duration::from_millis(260)).await;
         let _ = sock.write_all(b"0\r\n\r\n").await;
     });
-    let err = fetch_url_bytes(
-        &client_for(slow_addr),
-        &format!("http://fetch.example.test:{}/late-eof", slow_addr.port()),
-        UrlFetchOptions::new(64),
-        Duration::from_millis(160),
-    )
-    .await
-    .unwrap_err();
+    let err = CHUNK_RECEIVED_NOTIFY
+        .scope(
+            got_chunk,
+            fetch_url_bytes(
+                &client_for(slow_addr),
+                &format!("http://fetch.example.test:{}/late-eof", slow_addr.port()),
+                UrlFetchOptions::new(64),
+                Duration::from_millis(160),
+            ),
+        )
+        .await
+        .unwrap_err();
     assert_eq!(err, UrlFetchError::Timeout);
-    assert!(first_sent.load(Ordering::SeqCst));
     tokio::time::timeout(Duration::from_secs(5), srv_task)
         .await
         .unwrap()
         .unwrap();
+}
+
+fn is_peer_disconnect(res: io::Result<usize>) -> bool {
+    res.map_or_else(
+        |e| {
+            matches!(
+                e.kind(),
+                io::ErrorKind::ConnectionReset
+                    | io::ErrorKind::ConnectionAborted
+                    | io::ErrorKind::BrokenPipe
+            )
+        },
+        |n| n == 0,
+    )
 }
 
 #[tokio::test]
@@ -159,7 +180,7 @@ async fn cancelled_fetch_aborts_cleanly() {
         let closed = tokio::time::timeout(Duration::from_secs(2), sock.read(&mut hold))
             .await
             .expect("server did not observe prompt close");
-        assert!(matches!(closed, Ok(0) | Err(_)));
+        assert!(is_peer_disconnect(closed));
     });
     let client = client_for(cancel_addr);
     let fetch_task = tokio::spawn(async move {
@@ -176,6 +197,11 @@ async fn cancelled_fetch_aborts_cleanly() {
         .unwrap();
     fetch_task.abort();
     assert!(fetch_task.await.unwrap_err().is_cancelled());
+    assert!(is_peer_disconnect(Ok(0)));
+    assert!(is_peer_disconnect(Err(io::Error::from(
+        io::ErrorKind::ConnectionReset
+    ))));
+    assert!(!is_peer_disconnect(Err(io::Error::other("other"))));
     tokio::time::timeout(Duration::from_secs(2), cancel_task)
         .await
         .unwrap()
@@ -425,4 +451,20 @@ async fn url_client_build_error_surfaces_secret_free_warning() {
     .await;
     assert_eq!(res.warnings, vec!["@url: failed to build HTTP client"]);
     assert!(!res.message.contains("CANARY_BUILD_FAIL"));
+
+    let mut expired_bad = UrlExpansionBudget::default_budget();
+    expired_bad.client_builder = || Err(UrlFetchError::ClientBuildFailed);
+    let reference = ContextReference {
+        raw: "@url:http://fetch.example.test/expired".into(),
+        kind: "url".into(),
+        target: "http://fetch.example.test/expired".into(),
+        start: 0,
+        end: 0,
+        line_start: None,
+        line_end: None,
+    };
+    let err = fetch_url_for_budget(&reference, &mut expired_bad, tokio::time::Instant::now())
+        .await
+        .unwrap_err();
+    assert_eq!(err, UrlFetchError::Timeout);
 }

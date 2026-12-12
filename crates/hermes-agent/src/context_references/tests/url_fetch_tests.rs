@@ -111,6 +111,8 @@ async fn dns_resolver_rejects_mixed_answers_and_accepts_pure_public() {
         "203.0.113.1",
         "198.18.0.1",
         "fd00:ec2::254",
+        "2001:5::1",
+        "2001:1ff::1",
         "2001:db8::1",
         "3fff::1",
         "5f00::1",
@@ -260,7 +262,7 @@ fn forbidden_redirect_cases(addr: SocketAddr) -> Vec<(Vec<u8>, UrlFetchError, &'
         abs("308 Permanent Redirect", "CANARY_308A"),
         net("308 Permanent Redirect", "CANARY_308N"),
         (
-            redir_resp("300 Multiple Choices", "/ignored"),
+            b"HTTP/1.1 300 Multiple Choices\r\nLocation: /CANARY_300\r\nContent-Length: 10\r\nConnection: close\r\n\r\nCANARY_300".to_vec(),
             UrlFetchError::HttpStatus(300),
             "CANARY_300",
         ),

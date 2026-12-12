@@ -23,6 +23,11 @@ use super::url_policy::{
 pub(super) const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 pub(super) const MAX_REDIRECTS: usize = 5;
 
+#[cfg(test)]
+tokio::task_local! {
+    pub(super) static CHUNK_RECEIVED_NOTIFY: Arc<tokio::sync::Notify>;
+}
+
 #[derive(Debug)]
 struct BlockedDnsError;
 
@@ -299,6 +304,8 @@ async fn read_bounded_body(
             Some(chunk) => {
                 received = advance_body_len(received, chunk.len(), max_bytes)?;
                 out.extend_from_slice(&chunk);
+                #[cfg(test)]
+                let _ = CHUNK_RECEIVED_NOTIFY.try_with(|notify| notify.notify_one());
             }
             None => {
                 verify_complete_body(expected_len, received)?;

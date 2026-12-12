@@ -572,7 +572,9 @@ async fn fetch_url_for_budget(
     budget: &mut UrlExpansionBudget,
     deadline: tokio::time::Instant,
 ) -> Result<Vec<u8>, url_policy::UrlFetchError> {
-    let client = budget.get_client()?.clone();
+    let client_res = budget.get_client().cloned();
+    let _ = url_fetch::remaining_budget(deadline)?;
+    let client = client_res?;
     let opts = url_fetch::UrlFetchOptions::new(budget.max_body_bytes);
     url_fetch::fetch_url_bytes_until(&client, &reference.target, opts, deadline).await
 }
@@ -638,10 +640,10 @@ fn sanitize_html_to_text(body: &str) -> String {
 }
 
 fn sanitize_html_to_text_limited(body: &str, max_chars: usize) -> String {
-    let no_script =
-        cached_regex(&SCRIPT_RE, r"(?is)<script[^>]*>.*?</script\s*>").replace_all(body, " ");
-    let no_style =
-        cached_regex(&STYLE_RE, r"(?is)<style[^>]*>.*?</style\s*>").replace_all(&no_script, " ");
+    let no_script = cached_regex(&SCRIPT_RE, r"(?is)<script[^>]*>.*?</script[ \t\r\n\x0c]*>")
+        .replace_all(body, " ");
+    let no_style = cached_regex(&STYLE_RE, r"(?is)<style[^>]*>.*?</style[ \t\r\n\x0c]*>")
+        .replace_all(&no_script, " ");
     let stripped = cached_regex(&HTML_TAG_RE, r"(?is)<[^>]+>").replace_all(&no_style, " ");
     let normalized = cached_regex(&WHITESPACE_RE, r"\s+").replace_all(stripped.trim(), " ");
     normalized.chars().take(max_chars).collect::<String>()

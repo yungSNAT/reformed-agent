@@ -334,6 +334,12 @@ fn sanitize_html_strips_and_truncates() {
         ),
         "Hi there"
     );
+    assert_eq!(
+        sanitize_html_to_text(
+            "<script>a()</script\u{00A0}>leaked</script><style>b{}</style\u{00A0}>leak</style><p>ok</p>"
+        ),
+        "ok"
+    );
     let long = "a".repeat(MAX_URL_CHARS + 500);
     assert_eq!(sanitize_html_to_text(&long).len(), MAX_URL_CHARS);
     assert_eq!(sanitize_html_to_text("<br/>"), "");
