@@ -445,6 +445,12 @@ jobs:
               )
             },
             @{
+              pkg = 'hermes-auth'
+              filters = @(
+                'store_key::keyring_map_tests::'
+              )
+            },
+            @{
               pkg = 'hermes-agent'
               filters = @(
                 'context_files',

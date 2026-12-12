@@ -2414,19 +2414,15 @@ mod tests {
             deep.join("id_ed25519"),
         ] {
             let local = local.to_string_lossy().to_string();
-            let Some((drive, rest)) = local.split_once(":\\") else {
-                return;
-            };
+            let (drive, rest) = local.split_once(":\\").expect("tempdir has a drive letter");
             let share = PathBuf::from(format!(r"\\localhost\{drive}$\{rest}"));
-            if hermes_config::file_identity(&share).is_none() {
-                eprintln!("skipped: the loopback share is not reachable");
-                return;
+            if std::fs::metadata(&share).is_ok() {
+                assert!(is_write_denied_with_roots(
+                    &share,
+                    Some(&home),
+                    Some(&hermes_home),
+                ));
             }
-            assert!(
-                is_write_denied_with_roots(&share, Some(&home), Some(&hermes_home)),
-                "{}",
-                share.display()
-            );
         }
     }
 
