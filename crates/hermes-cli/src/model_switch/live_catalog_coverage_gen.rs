@@ -12,12 +12,7 @@ const UNKNOWN_PROVIDERS: [&str; 3] = ["definitely-not-a-provider", "", "   "];
 async fn model_catalog_filters_ids_and_returns_empty_on_failures() {
     let server = MockServer::start().await;
     let timeout = std::time::Duration::from_secs(5);
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(timeout)
-        .build()
-        .unwrap();
+    let policy = live_catalog_http_policy();
     Mock::given(method("GET"))
         .and(path("/models"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -34,7 +29,8 @@ async fn model_catalog_filters_ids_and_returns_empty_on_failures() {
         .mount(&server)
         .await;
 
-    let ids = fetch_model_catalog_ids(client.get(format!("{}/models", server.uri()))).await;
+    let ep = crate::auth_http::validate_http_url(&format!("{}/models", server.uri()), false).unwrap();
+    let ids = fetch_model_catalog_ids_with_policy(&ep, None, &policy).await;
     assert_eq!(ids, ["Zeta-vision", "beta"]);
 
     for (route, response) in [
@@ -57,7 +53,9 @@ async fn model_catalog_filters_ids_and_returns_empty_on_failures() {
             .expect(1)
             .mount(&server)
             .await;
-        let models = fetch_model_catalog_ids(client.get(format!("{}{route}", server.uri()))).await;
+        let ep = crate::auth_http::validate_http_url(&format!("{}{route}", server.uri()), false)
+            .unwrap();
+        let models = fetch_model_catalog_ids_with_policy(&ep, None, &policy).await;
         assert!(models.is_empty(), "{route} returned {models:?}");
     }
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
@@ -71,8 +69,9 @@ async fn model_catalog_filters_ids_and_returns_empty_on_failures() {
             .unwrap();
         drop(socket);
     };
+    let ep = crate::auth_http::validate_http_url(&format!("http://{addr}/models"), false).unwrap();
     let (models, ()) = tokio::join!(
-        fetch_model_catalog_ids(client.get(format!("http://{addr}/models"))),
+        fetch_model_catalog_ids_with_policy(&ep, None, &policy),
         disconnect
     );
     assert!(models.is_empty());
@@ -171,13 +170,15 @@ fn deepinfra_catalog_credentials_use_env_token_and_base_url() {
     remove_env("DEEPINFRA_BASE_URL");
     let default_result = openai_compatible_catalog_credentials("deepinfra");
 
-    // An explicit base URL overrides the default and is trimmed.
-    set_env("DEEPINFRA_BASE_URL", "  https://example.invalid/v1  ");
+    // An explicit base URL overrides the default; raw padding is preserved for URL validation.
+    set_env("DEEPINFRA_BASE_URL", "https://example.invalid/v1");
     let override_result = openai_compatible_catalog_credentials("deepinfra");
 
-    // A whitespace-only base URL falls back to the default.
-    set_env("DEEPINFRA_BASE_URL", "   ");
-    let blank_base_result = openai_compatible_catalog_credentials("deepinfra");
+    // Empty base URL falls back to the default, whereas whitespace-only is preserved to fail closed.
+    set_env("DEEPINFRA_BASE_URL", "");
+    let empty_base_result = openai_compatible_catalog_credentials("deepinfra");
+    set_env("DEEPINFRA_BASE_URL", "  https://example.invalid/v1\n");
+    let padded_base_result = openai_compatible_catalog_credentials("deepinfra");
 
     // Without a token there are no credentials, whatever the base URL.
     remove_env("DEEPINFRA_API_KEY");
@@ -202,12 +203,14 @@ fn deepinfra_catalog_credentials_use_env_token_and_base_url() {
         ))
     );
     assert_eq!(
-        blank_base_result,
+        empty_base_result,
         Some((
             "https://api.deepinfra.com/v1/openai".to_string(),
             "deepinfra-token".to_string()
         ))
     );
+    let (padded_url, _) = padded_base_result.expect("raw padded base URL preserved");
+    assert!(validated_catalog_endpoint(&padded_url, &[]).is_err());
     assert_eq!(missing_token_result, None);
 }
 

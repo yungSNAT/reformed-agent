@@ -474,9 +474,10 @@ async fn profile_import_over_a_symlinked_profile_keeps_the_link() {
 
 #[test]
 fn qqbot_connect_url_encodes_task_id() {
-    let url = qqbot_connect_url("task id/+");
-    assert!(url.contains("task_id=task%20id%2F%2B"));
+    let url = qqbot_connect_url("task-id/+").unwrap();
+    assert!(url.contains("task_id=task-id%2F%2B"));
     assert!(url.contains("source=hermes"));
+    assert!(qqbot_connect_url("task id/+").is_err());
 }
 
 #[test]

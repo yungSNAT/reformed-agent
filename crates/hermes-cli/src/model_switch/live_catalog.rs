@@ -105,7 +105,6 @@ fn local_provider_api_key(provider: &str) -> Option<String> {
 fn local_provider_resolved_base_url(provider: &str) -> Option<String> {
     local_provider_base_url_env_var(provider)
         .and_then(|name| std::env::var(name).ok())
-        .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
         .or_else(|| local_provider_default_base_url(provider).map(ToString::to_string))
 }
@@ -132,9 +131,9 @@ fn huggingface_catalog_limit() -> usize {
 fn resolve_huggingface_catalog_endpoint_and_token() -> (String, Option<String>) {
     let base_url = std::env::var("HF_BASE_URL")
         .ok()
-        .filter(|v| !v.trim().is_empty())
+        .filter(|v| !v.is_empty())
         .or_else(|| std::env::var("HUGGINGFACE_BASE_URL").ok())
-        .filter(|v| !v.trim().is_empty())
+        .filter(|v| !v.is_empty())
         .unwrap_or_else(|| HUGGINGFACE_ROUTER_DEFAULT_BASE_URL.to_string());
     let token = std::env::var("HF_TOKEN")
         .ok()
@@ -186,44 +185,83 @@ fn openai_compatible_catalog_credentials(provider: &str) -> Option<(String, Stri
     })?;
     let base_url = std::env::var(base_env)
         .ok()
-        .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| default_base.to_string());
     Some((base_url, token))
 }
 
-fn openai_compatible_models_url(base_url: &str) -> String {
-    format!(
-        "{}/models?output_modalities=all",
-        base_url.trim_end_matches('/')
+const LIVE_CATALOG_MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
+const LIVE_CATALOG_USER_AGENT: &str = concat!("hermes-agent/", env!("CARGO_PKG_VERSION"));
+
+fn live_catalog_http_policy() -> crate::auth_http::AuthHttpPolicy {
+    crate::auth_http::AuthHttpPolicy::new(
+        std::time::Duration::from_secs(3),
+        std::time::Duration::from_secs(8),
+        LIVE_CATALOG_MAX_BODY_BYTES,
+        LIVE_CATALOG_USER_AGENT,
     )
 }
 
-async fn fetch_openai_compatible_live_models(base_url: &str, api_key: Option<&str>) -> Vec<String> {
-    if cfg!(test) {
-        return Vec::new();
-    }
-    let url = openai_compatible_models_url(base_url);
-    let client = reqwest::Client::new();
-    let mut request = client.get(url);
-    if let Some(key) = api_key.map(str::trim).filter(|v| !v.is_empty()) {
-        request = request.bearer_auth(key);
-    }
-    fetch_model_catalog_ids(request).await
+fn validated_catalog_endpoint(
+    base_url: &str,
+    query: &[(&str, &str)],
+) -> Result<crate::auth_http::ValidatedHttpEndpoint, crate::auth_http::AuthHttpError> {
+    let base = crate::auth_http::validate_http_url(base_url, false)?;
+    crate::auth_http::join_endpoint_path(&base, "/models", query)
 }
 
-async fn fetch_model_catalog_ids(request: reqwest::RequestBuilder) -> Vec<String> {
-    let response = match request.send().await {
-        Ok(resp) => resp,
-        Err(_) => return Vec::new(),
+#[cfg(test)]
+fn openai_compatible_models_url(base_url: &str) -> String {
+    validated_catalog_endpoint(base_url, &[("output_modalities", "all")])
+        .map(|ep| ep.as_str().to_string())
+        .unwrap_or_default()
+}
+
+fn validated_bearer_token(api_key: Option<&str>) -> Result<Option<&str>, ()> {
+    let Some(raw) = api_key else {
+        return Ok(None);
     };
-    if !response.status().is_success() {
-        return Vec::new();
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
     }
-    let payload: Value = match response.json().await {
-        Ok(v) => v,
-        Err(_) => return Vec::new(),
+    if trimmed.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return Err(());
+    }
+    Ok(Some(trimmed))
+}
+
+async fn fetch_openai_compatible_live_models(base_url: &str, api_key: Option<&str>) -> Vec<String> {
+    let Ok(endpoint) = validated_catalog_endpoint(base_url, &[("output_modalities", "all")]) else {
+        return Vec::new();
     };
+    fetch_model_catalog_ids_with_policy(&endpoint, api_key, &live_catalog_http_policy()).await
+}
+
+async fn fetch_model_catalog_ids_with_policy(
+    endpoint: &crate::auth_http::ValidatedHttpEndpoint,
+    api_key: Option<&str>,
+    policy: &crate::auth_http::AuthHttpPolicy,
+) -> Vec<String> {
+    let Ok(bearer) = validated_bearer_token(api_key) else {
+        return Vec::new();
+    };
+    let Ok(deadline) = crate::auth_http::compute_deadline(policy.total_timeout) else {
+        return Vec::new();
+    };
+    let payload: Value =
+        match crate::auth_http::send_bounded_json(endpoint, policy, deadline, |client, url| {
+            let mut request = client.get(url);
+            if let Some(key) = bearer {
+                request = request.bearer_auth(key);
+            }
+            request
+        })
+        .await
+        {
+            Ok(v) => v,
+            Err(_) => return Vec::new(),
+        };
     let mut models = payload
         .get("data")
         .and_then(Value::as_array)
@@ -281,7 +319,7 @@ async fn resolve_nous_catalog_endpoint_and_token() -> Option<(String, String)> {
 
     let base_url = std::env::var("NOUS_INFERENCE_BASE_URL")
         .ok()
-        .filter(|v| !v.trim().is_empty())
+        .filter(|v| !v.is_empty())
         .or_else(|| {
             auth_state.as_ref().and_then(|state| {
                 state
@@ -295,16 +333,20 @@ async fn resolve_nous_catalog_endpoint_and_token() -> Option<(String, String)> {
 }
 
 async fn fetch_nous_live_models() -> Vec<String> {
-    if cfg!(test) {
-        return Vec::new();
-    }
     let Some((base_url, token)) = resolve_nous_catalog_endpoint_and_token().await else {
         return Vec::new();
     };
-    let url = format!("{}/models", base_url.trim_end_matches('/'));
-    fetch_model_catalog_ids(reqwest::Client::new().get(url).bearer_auth(token)).await
+    let Ok(endpoint) = validated_catalog_endpoint(&base_url, &[]) else {
+        return Vec::new();
+    };
+    fetch_model_catalog_ids_with_policy(&endpoint, Some(token.as_str()), &live_catalog_http_policy())
+        .await
 }
 
 #[cfg(test)]
 #[path = "live_catalog_coverage_gen.rs"]
 mod coverage_gen_model_switch_live_catalog;
+
+#[cfg(test)]
+#[path = "live_catalog_hardening_tests.rs"]
+mod live_catalog_hardening_tests;

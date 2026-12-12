@@ -686,6 +686,10 @@ fn non_empty_env(name: &str) -> Option<String> {
         .and_then(|v| non_empty_trimmed(Some(&v)))
 }
 
+fn raw_non_empty_env(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|v| !v.is_empty())
+}
+
 async fn telegram_bot_token_from_env_or_prompt() -> Result<String, AgentError> {
     if let Some(t) = non_empty_env("TELEGRAM_BOT_TOKEN") {
         return Ok(t);
@@ -730,45 +734,6 @@ async fn weixin_account_id_from_env_or_prompt() -> Result<String, AgentError> {
         ));
     }
     Ok(v)
-}
-
-fn weixin_account_file_path(account_id: &str) -> PathBuf {
-    hermes_home()
-        .join("weixin")
-        .join("accounts")
-        .join(format!("{account_id}.json"))
-}
-
-fn load_persisted_weixin_token(account_id: &str) -> Option<String> {
-    let p = weixin_account_file_path(account_id);
-    let s = std::fs::read_to_string(p).ok()?;
-    let v: serde_json::Value = serde_json::from_str(&s).ok()?;
-    v.get("token")
-        .and_then(|x| x.as_str())
-        .map(str::trim)
-        .filter(|x| !x.is_empty())
-        .map(String::from)
-}
-
-fn save_persisted_weixin_account(
-    account_id: &str,
-    token: &str,
-    base_url: Option<&str>,
-    user_id: Option<&str>,
-) -> Result<(), AgentError> {
-    let dir = hermes_home().join("weixin").join("accounts");
-    std::fs::create_dir_all(&dir)
-        .map_err(|e| AgentError::Io(format!("create weixin account dir: {e}")))?;
-    let p = dir.join(format!("{account_id}.json"));
-    let payload = serde_json::json!({
-        "token": token,
-        "base_url": base_url.unwrap_or(""),
-        "user_id": user_id.unwrap_or(""),
-        "saved_at": hermes_core::time::now_rfc3339(),
-    });
-    std::fs::write(&p, payload.to_string())
-        .map_err(|e| AgentError::Io(format!("write weixin account file {}: {e}", p.display())))?;
-    Ok(())
 }
 
 async fn weixin_token_from_env_or_prompt(account_id: &str) -> Result<String, AgentError> {
@@ -853,513 +818,42 @@ fn platform_extra_first_non_empty(
     keys: &[&str],
 ) -> Option<String> {
     let cfg = disk.platforms.get(platform)?;
-    keys.iter()
-        .find_map(|key| non_empty_trimmed(cfg.extra.get(*key).and_then(|v| v.as_str())))
+    keys.iter().find_map(|key| {
+        cfg.extra
+            .get(*key)
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    })
 }
 
-fn qqbot_portal_host_from_disk(disk: &hermes_config::GatewayConfig) -> String {
-    platform_extra_first_non_empty(disk, "qqbot", &["portal_host", "qq_portal_host"])
-        .or_else(|| non_empty_env("QQ_PORTAL_HOST"))
-        .unwrap_or_else(|| "q.qq.com".to_string())
-}
-
-fn qqbot_onboard_endpoints_from_disk(disk: &hermes_config::GatewayConfig) -> (String, String) {
-    let create_path = non_empty_env("QQ_ONBOARD_CREATE_PATH")
-        .or_else(|| {
-            platform_extra_first_non_empty(
-                disk,
-                "qqbot",
-                &["onboard_create_path", "qr_create_path"],
-            )
-        })
-        .unwrap_or_else(|| "/lite/create_bind_task".to_string());
-    let poll_path = non_empty_env("QQ_ONBOARD_POLL_PATH")
-        .or_else(|| {
-            platform_extra_first_non_empty(disk, "qqbot", &["onboard_poll_path", "qr_poll_path"])
-        })
-        .unwrap_or_else(|| "/lite/poll_bind_result".to_string());
-
-    (create_path, poll_path)
-}
-
-fn qqbot_generate_bind_key_base64() -> String {
-    let mut key = [0u8; 32];
-    rand::fill(&mut key[..]);
-    BASE64_STANDARD.encode(key)
-}
-
-fn qqbot_extract_string(v: &serde_json::Value, keys: &[&str]) -> Option<String> {
-    for key in keys {
-        if let Some(s) = v.get(*key).and_then(|x| x.as_str()) {
-            let s = s.trim();
-            if !s.is_empty() {
-                return Some(s.to_string());
-            }
-        }
-    }
-    None
-}
-
-fn qqbot_extract_i64(v: &serde_json::Value, keys: &[&str]) -> Option<i64> {
-    for key in keys {
-        if let Some(raw) = v.get(*key) {
-            if let Some(parsed) = raw.as_i64() {
-                return Some(parsed);
-            }
-            if let Some(parsed) = raw.as_str().and_then(|s| s.trim().parse::<i64>().ok()) {
-                return Some(parsed);
-            }
-        }
-    }
-    None
-}
-
-fn qqbot_decrypt_secret(encrypted_base64: &str, key_base64: &str) -> Result<String, AgentError> {
-    let key_bytes = BASE64_STANDARD.decode(key_base64.trim()).map_err(|e| {
-        AgentError::Config(format!("qqbot qr decrypt: invalid bind key base64: {e}"))
-    })?;
-    if key_bytes.len() != 32 {
-        return Err(AgentError::Config(format!(
-            "qqbot qr decrypt: expected 32-byte key, got {}",
-            key_bytes.len()
-        )));
-    }
-    let encrypted_bytes = BASE64_STANDARD
-        .decode(encrypted_base64.trim())
-        .map_err(|e| {
-            AgentError::Config(format!("qqbot qr decrypt: invalid encrypted secret: {e}"))
-        })?;
-    if encrypted_bytes.len() < 29 {
-        return Err(AgentError::Config(
-            "qqbot qr decrypt: encrypted payload too short".to_string(),
-        ));
-    }
-    let nonce = aes_gcm::Nonce::from_slice(&encrypted_bytes[..12]);
-    let cipher = <Aes256Gcm as aes_gcm::aead::KeyInit>::new_from_slice(&key_bytes)
-        .map_err(|e| AgentError::Config(format!("qqbot qr decrypt: cipher init failed: {e}")))?;
-    let plaintext = cipher
-        .decrypt(nonce, &encrypted_bytes[12..])
-        .map_err(|_| AgentError::Config("qqbot qr decrypt: decrypt failed".to_string()))?;
-    String::from_utf8(plaintext)
-        .map_err(|e| AgentError::Config(format!("qqbot qr decrypt: invalid utf-8: {e}")))
-}
-
-fn qqbot_connect_url(task_id: &str) -> String {
-    format!(
-        "https://q.qq.com/qqbot/openclaw/connect.html?task_id={}&_wv=2&source=hermes",
-        urlencoding::encode(task_id.trim())
-    )
-}
-
-fn qqbot_api_headers() -> reqwest::header::HeaderMap {
-    use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, CONTENT_TYPE, USER_AGENT};
-    let mut headers = HeaderMap::new();
-    headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-    headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
-    headers.insert(
-        USER_AGENT,
-        HeaderValue::from_static("ReformedAgent/qqbot-onboard"),
-    );
-    headers
-}
-
-fn qqbot_join_https_url(host: &str, path: &str) -> String {
-    let host = host.trim().trim_end_matches('/');
-    let path = path.trim();
-    if path.starts_with('/') {
-        format!("https://{}{}", host, path)
-    } else {
-        format!("https://{}/{}", host, path)
-    }
-}
-
-async fn qqbot_create_bind_task(
-    client: &reqwest::Client,
-    url: &str,
-    key_base64: &str,
-) -> Result<String, AgentError> {
-    let resp = client
-        .post(url)
-        .headers(qqbot_api_headers())
-        .json(&serde_json::json!({ "key": key_base64 }))
-        .send()
-        .await
-        .map_err(|e| AgentError::Io(format!("qqbot create_bind_task request failed: {e}")))?;
-    let status = resp.status();
-    let payload: serde_json::Value = resp
-        .json()
-        .await
-        .map_err(|e| AgentError::Config(format!("qqbot create_bind_task parse failed: {e}")))?;
-    if !status.is_success() {
-        return Err(AgentError::Config(format!(
-            "qqbot create_bind_task failed ({}): {}",
-            status, payload
-        )));
-    }
-    let retcode = qqbot_extract_i64(&payload, &["retcode"]).unwrap_or(-1);
-    if retcode != 0 {
-        let msg = qqbot_extract_string(&payload, &["msg", "message"])
-            .unwrap_or_else(|| "create_bind_task returned non-zero retcode".to_string());
-        return Err(AgentError::Config(format!(
-            "qqbot create_bind_task retcode={retcode}: {msg}"
-        )));
-    }
-    let task_id = payload
-        .get("data")
-        .and_then(|v| qqbot_extract_string(v, &["task_id"]))
-        .ok_or_else(|| {
-            AgentError::Config("qqbot create_bind_task missing data.task_id".to_string())
-        })?;
-    Ok(task_id)
-}
-
-async fn qqbot_poll_bind_result(
-    client: &reqwest::Client,
-    url: &str,
-    task_id: &str,
-) -> Result<(i64, String, String, String), AgentError> {
-    let resp = client
-        .post(url)
-        .headers(qqbot_api_headers())
-        .json(&serde_json::json!({ "task_id": task_id }))
-        .send()
-        .await
-        .map_err(|e| AgentError::Io(format!("qqbot poll_bind_result request failed: {e}")))?;
-    let status = resp.status();
-    let payload: serde_json::Value = resp
-        .json()
-        .await
-        .map_err(|e| AgentError::Config(format!("qqbot poll_bind_result parse failed: {e}")))?;
-    if !status.is_success() {
-        return Err(AgentError::Config(format!(
-            "qqbot poll_bind_result failed ({}): {}",
-            status, payload
-        )));
-    }
-    let retcode = qqbot_extract_i64(&payload, &["retcode"]).unwrap_or(-1);
-    if retcode != 0 {
-        let msg = qqbot_extract_string(&payload, &["msg", "message"])
-            .unwrap_or_else(|| "poll_bind_result returned non-zero retcode".to_string());
-        return Err(AgentError::Config(format!(
-            "qqbot poll_bind_result retcode={retcode}: {msg}"
-        )));
-    }
-    let data = payload.get("data").cloned().unwrap_or_default();
-    let status = qqbot_extract_i64(&data, &["status"]).unwrap_or_default();
-    let app_id = qqbot_extract_string(&data, &["bot_appid", "app_id"]).unwrap_or_default();
-    let encrypted_secret =
-        qqbot_extract_string(&data, &["bot_encrypt_secret", "encrypt_secret"]).unwrap_or_default();
-    let user_openid = qqbot_extract_string(&data, &["user_openid"]).unwrap_or_default();
-    Ok((status, app_id, encrypted_secret, user_openid))
-}
-
-async fn qqbot_qr_login_flow(
-    portal_host: &str,
-    create_path: &str,
-    poll_path: &str,
-    timeout_seconds: u64,
-) -> Result<(String, String, String), AgentError> {
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(10))
-        .build()
-        .map_err(|e| AgentError::Io(format!("qqbot onboard client init failed: {e}")))?;
-    let create_url = qqbot_join_https_url(portal_host, create_path);
-    let poll_url = qqbot_join_https_url(portal_host, poll_path);
-    qqbot_qr_login_with_client(&client, &create_url, &poll_url, timeout_seconds).await
-}
-
-async fn qqbot_qr_login_with_client(
-    client: &reqwest::Client,
-    create_url: &str,
-    poll_url: &str,
-    timeout_seconds: u64,
-) -> Result<(String, String, String), AgentError> {
-    qqbot_qr_login_with_client_interval(
-        client,
-        create_url,
-        poll_url,
-        timeout_seconds,
-        std::time::Duration::from_secs(2),
-    )
-    .await
-}
-
-async fn qqbot_qr_login_with_client_interval(
-    client: &reqwest::Client,
-    create_url: &str,
-    poll_url: &str,
-    timeout_seconds: u64,
-    poll_interval: std::time::Duration,
-) -> Result<(String, String, String), AgentError> {
-    const MAX_REFRESHES: usize = 3;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout_seconds);
-
-    let mut refresh_idx = 0usize;
-    loop {
-        let bind_key = qqbot_generate_bind_key_base64();
-        let task_id = qqbot_create_bind_task(client, create_url, &bind_key).await?;
-        let connect_url = qqbot_connect_url(&task_id);
-
-        println!();
-        println!("QQBot QR setup URL:");
-        println!("  {}", connect_url);
-        println!("Scan the URL with QQ on your phone.");
-        render_qr_to_terminal(&connect_url);
-        println!();
-
-        loop {
-            if std::time::Instant::now() >= deadline {
-                return Err(AgentError::Timeout(format!(
-                    "qqbot qr login timed out after {timeout_seconds}s"
-                )));
-            }
-            if let Ok((status, app_id, encrypted_secret, user_openid)) =
-                qqbot_poll_bind_result(client, poll_url, &task_id).await
-            {
-                match status {
-                    2 => {
-                        if app_id.trim().is_empty() || encrypted_secret.trim().is_empty() {
-                            return Err(AgentError::Config(
-                                "qqbot qr confirmed but payload missing app_id/encrypted_secret"
-                                    .to_string(),
-                            ));
-                        }
-                        let client_secret = qqbot_decrypt_secret(&encrypted_secret, &bind_key)?;
-                        return Ok((app_id, client_secret, user_openid));
-                    }
-                    3 => {
-                        if refresh_idx >= MAX_REFRESHES {
-                            return Err(AgentError::Timeout(format!(
-                                "qqbot qr expired too many times (max {})",
-                                MAX_REFRESHES
-                            )));
-                        }
-                        println!(
-                            "QQBot QR code expired, refreshing... ({}/{})",
-                            refresh_idx + 1,
-                            MAX_REFRESHES
-                        );
-                        refresh_idx += 1;
-                        break;
-                    }
-                    _ => {}
-                }
-            }
-            tokio::time::sleep(poll_interval).await;
-        }
-    }
-}
-
-fn weixin_login_base_url_from_disk(disk: &hermes_config::GatewayConfig) -> String {
-    platform_extra_first_non_empty(disk, "weixin", &["base_url"])
-        .or_else(|| non_empty_env("WEIXIN_BASE_URL"))
-        .unwrap_or_else(|| "https://ilinkai.weixin.qq.com".to_string())
-}
-
-fn weixin_login_endpoints_from_disk(disk: &hermes_config::GatewayConfig) -> (String, String) {
-    let start_ep = platform_extra_first_non_empty(
-        disk,
-        "weixin",
-        &["qr_get_bot_qrcode_endpoint", "qr_start_endpoint"],
-    )
-    .unwrap_or_else(|| "ilink/bot/get_bot_qrcode".to_string());
-    let poll_ep = platform_extra_first_non_empty(
-        disk,
-        "weixin",
-        &["qr_get_qrcode_status_endpoint", "qr_poll_endpoint"],
-    )
-    .unwrap_or_else(|| "ilink/bot/get_qrcode_status".to_string());
-    (start_ep, poll_ep)
-}
-
-fn weixin_extract_string(v: &serde_json::Value, keys: &[&str]) -> Option<String> {
-    for key in keys {
-        if let Some(s) = v.get(*key).and_then(|x| x.as_str()) {
-            let s = s.trim();
-            if !s.is_empty() {
-                return Some(s.to_string());
-            }
-        }
-    }
-    None
-}
-
-async fn weixin_qr_login_flow(
-    base_url: &str,
-    start_ep: &str,
-    poll_ep: &str,
-    account_id_hint: Option<&str>,
-) -> Result<(String, String, String, String), AgentError> {
-    weixin_qr_login_flow_with_timing(
-        base_url,
-        start_ep,
-        poll_ep,
-        account_id_hint,
-        std::time::Duration::from_secs(1),
-        std::time::Duration::from_secs(480),
-    )
-    .await
-}
-
-async fn weixin_qr_login_flow_with_timing(
-    base_url: &str,
-    start_ep: &str,
-    poll_ep: &str,
-    _account_id_hint: Option<&str>,
-    poll_interval: std::time::Duration,
-    timeout: std::time::Duration,
-) -> Result<(String, String, String, String), AgentError> {
-    let initial_base = base_url.trim_end_matches('/').to_string();
-    let client = reqwest::Client::new();
-    async fn fetch_weixin_qr(
-        client: &reqwest::Client,
-        base: &str,
-        start_ep: &str,
-    ) -> Result<serde_json::Value, AgentError> {
-        let url = format!(
-            "{}/{}",
-            base.trim_end_matches('/'),
-            start_ep.trim_start_matches('/')
-        );
-        let resp = client
-            .get(&url)
-            .query(&[("bot_type", "3")])
-            .timeout(std::time::Duration::from_secs(35))
-            .send()
-            .await
-            .map_err(|e| AgentError::Io(format!("weixin qr get_bot_qrcode request: {e}")))?;
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let body = resp.text().await.unwrap_or_default();
-            return Err(AgentError::Config(format!(
-                "weixin qr get_bot_qrcode failed ({}): {}",
-                status, body
-            )));
-        }
-        resp.json::<serde_json::Value>()
-            .await
-            .map_err(|e| AgentError::Io(format!("weixin qr get_bot_qrcode parse: {e}")))
-    }
-
-    let mut current_base = initial_base.clone();
-    let mut qr_json = fetch_weixin_qr(&client, &current_base, start_ep).await?;
-    let mut qrcode_value = weixin_extract_string(&qr_json, &["qrcode"])
-        .ok_or_else(|| AgentError::Config("weixin qr response missing qrcode".to_string()))?;
-    let mut qrcode_url =
-        weixin_extract_string(&qr_json, &["qrcode_img_content"]).unwrap_or_default();
-    let qr_scan_data = if !qrcode_url.trim().is_empty() {
-        qrcode_url.clone()
-    } else {
-        qrcode_value.clone()
-    };
-    println!();
-    if !qrcode_url.trim().is_empty() {
-        println!("{}", qrcode_url);
-    }
-    render_qr_to_terminal(&qr_scan_data);
-    println!();
-    println!("请使用微信扫描二维码，并在手机端确认登录。");
-
-    let started = std::time::Instant::now();
-    let mut refresh_count = 0u8;
-    loop {
-        if started.elapsed() >= timeout {
-            return Err(AgentError::Config(
-                "weixin qr login timed out after 480s".to_string(),
-            ));
-        }
-        tokio::time::sleep(poll_interval).await;
-        let poll_url = format!(
-            "{}/{}",
-            current_base.trim_end_matches('/'),
-            poll_ep.trim_start_matches('/')
-        );
-        let poll_resp = match client
-            .get(&poll_url)
-            .query(&[("qrcode", qrcode_value.as_str())])
-            .timeout(std::time::Duration::from_secs(35))
-            .send()
-            .await
-        {
-            Ok(v) => v,
-            Err(_) => continue,
-        };
-        if !poll_resp.status().is_success() {
-            continue;
-        }
-        let poll_json: serde_json::Value = match poll_resp.json().await {
-            Ok(v) => v,
-            Err(_) => continue,
-        };
-        let status = weixin_extract_string(&poll_json, &["status"])
-            .unwrap_or_else(|| "wait".to_string())
-            .to_ascii_lowercase();
-        match status.as_str() {
-            "wait" => {}
-            "scaned" => {
-                println!("已扫码，请在微信里确认...");
-            }
-            "scaned_but_redirect" => {
-                if let Some(redirect_host) =
-                    weixin_extract_string(&poll_json, &["redirect_host"]).filter(|s| !s.is_empty())
-                {
-                    current_base = format!("https://{}", redirect_host);
-                }
-            }
-            "expired" => {
-                refresh_count = refresh_count.saturating_add(1);
-                if refresh_count > 3 {
-                    return Err(AgentError::Config(
-                        "weixin qr expired too many times".to_string(),
-                    ));
-                }
-                println!("二维码已过期，正在刷新... ({}/3)", refresh_count);
-                qr_json = fetch_weixin_qr(&client, &initial_base, start_ep).await?;
-                qrcode_value = weixin_extract_string(&qr_json, &["qrcode"]).ok_or_else(|| {
-                    AgentError::Config("weixin qr refresh missing qrcode".to_string())
-                })?;
-                qrcode_url =
-                    weixin_extract_string(&qr_json, &["qrcode_img_content"]).unwrap_or_default();
-                let refreshed_qr = if !qrcode_url.trim().is_empty() {
-                    qrcode_url.clone()
-                } else {
-                    qrcode_value.clone()
-                };
-                if !qrcode_url.trim().is_empty() {
-                    println!("{}", qrcode_url);
-                }
-                render_qr_to_terminal(&refreshed_qr);
-            }
-            "confirmed" => {
-                let account_id = weixin_extract_string(&poll_json, &["ilink_bot_id", "account_id"])
-                    .unwrap_or_default();
-                let token =
-                    weixin_extract_string(&poll_json, &["bot_token", "token"]).unwrap_or_default();
-                let resolved_base_url =
-                    weixin_extract_string(&poll_json, &["baseurl"]).unwrap_or(initial_base.clone());
-                let user_id = weixin_extract_string(&poll_json, &["ilink_user_id", "user_id"])
-                    .unwrap_or_default();
-                if account_id.trim().is_empty() || token.trim().is_empty() {
-                    return Err(AgentError::Config(
-                        "weixin qr confirmed but payload missing ilink_bot_id/bot_token"
-                            .to_string(),
-                    ));
-                }
-                return Ok((account_id, token, resolved_base_url, user_id));
-            }
-            _ => {}
-        }
-    }
-}
+include!("auth_providers/qqbot_qr.rs");
+include!("auth_providers/weixin_qr.rs");
 
 #[cfg(test)]
 #[path = "auth_providers_coverage_gen.rs"]
 mod coverage_gen_main_auth_providers;
 
 #[cfg(test)]
+#[path = "auth_providers/qqbot_qr_tests.rs"]
+mod qqbot_qr_tests;
+
+#[cfg(test)]
+#[path = "auth_providers/weixin_qr_tests.rs"]
+mod weixin_qr_tests;
+
+#[cfg(test)]
+#[path = "auth_providers/weixin_qr_proxy_tests.rs"]
+mod weixin_qr_proxy_tests;
+
+#[cfg(test)]
 mod vault_hydration_tests {
-    use super::{hydrate_provider_env_from_vault_for_cli_with_options, hydrate_vault_env_var, Cli};
+    use super::hydrate_vault_env_var;
+    #[cfg(unix)]
+    use super::{hydrate_provider_env_from_vault_for_cli_with_options, Cli};
+    #[cfg(unix)]
     use clap::Parser;
+    #[cfg(unix)]
     use std::path::PathBuf;
 
     fn no_oauth_fallback(_: &str) -> Option<String> {
