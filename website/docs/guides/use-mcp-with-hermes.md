@@ -6,6 +6,9 @@ description: "A practical guide to connecting MCP servers to Hermes Agent, filte
 
 # Use MCP with Hermes
 
+For Reformed Agent, use the [Rust configuration example](/docs/reference/mcp-config-reference#reformed-agent).
+The examples below use the Hermes Agent format.
+
 This guide shows how to actually use MCP with Hermes Agent in day-to-day workflows.
 
 If the feature page explains what MCP is, this guide is about how to get value from it quickly and safely.

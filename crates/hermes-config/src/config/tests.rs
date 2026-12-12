@@ -159,6 +159,33 @@ llm_providers:
     }
 
     #[test]
+    fn mcp_utility_tools_are_opt_in_per_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        let yaml = r"mcp_servers:
+  - name: docs
+    url: https://docs.example.org/mcp
+    tools:
+      resources: true
+      prompts: true
+  - name: local
+    command: hermes-mcp
+";
+        std::fs::write(&path, yaml).unwrap();
+        let cfg = crate::loader::load_from_yaml(&path).unwrap();
+        assert!(cfg.mcp_servers[0].tools.resources);
+        assert!(cfg.mcp_servers[0].tools.prompts);
+        assert!(cfg.mcp_servers[1].tools.is_empty());
+
+        // Never silently discard a requested restriction on native tools.
+        for key in ["include", "exclude"] {
+            let restricted = yaml.replace("prompts: true", &format!("{key}: [find]"));
+            std::fs::write(&path, restricted).unwrap();
+            assert!(crate::loader::load_from_yaml(&path).is_err());
+        }
+    }
+
+    #[test]
     fn default_auxiliary_task_configs_match_upstream_shape() {
         let tasks = default_auxiliary_task_configs();
         for key in ["vision", "web_extract", "approval"] {
