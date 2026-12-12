@@ -1,3 +1,6 @@
+pub const PAUSED_GOAL_HINT: &str =
+    "Goal paused. Use `/goal resume` to continue or `/goal <new objective>` to replace it.";
+
 fn objective_id(text: &str) -> String {
     let digest = Sha256::digest(text.as_bytes());
     format!("obj-{}", &hex::encode(digest)[..12])
@@ -141,21 +144,13 @@ pub fn upsert_objective_contract(
         .as_ref()
         .map(|v| v.created_at.clone())
         .unwrap_or_else(now_rfc3339);
-    let existing_objective = existing
-        .as_ref()
-        .map(|v| v.objective_text.trim().to_string())
-        .unwrap_or_default();
-    let existing_status = existing
-        .as_ref()
+    let same_goal = existing.as_ref().filter(|v| {
+        v.objective_text.trim().eq_ignore_ascii_case(objective_text.trim())
+    });
+    let lifecycle_status = same_goal
         .map(|v| canonical_objective_lifecycle_status(&v.lifecycle_status))
         .unwrap_or_else(default_objective_lifecycle_status);
-    let lifecycle_status = if existing_objective.eq_ignore_ascii_case(objective_text.trim()) {
-        existing_status
-    } else {
-        "active".to_string()
-    };
-    let status_reason = existing
-        .as_ref()
+    let status_reason = same_goal
         .map(|v| v.status_reason.trim().to_string())
         .unwrap_or_default();
     let inferred_behavior_mode = if objective_prefers_mission_mode(objective_text) {
@@ -167,7 +162,7 @@ pub fn upsert_objective_contract(
         .as_ref()
         .map(|v| canonical_objective_behavior_mode(&v.behavior_mode))
         .unwrap_or(inferred_behavior_mode);
-    if !existing_objective.eq_ignore_ascii_case(objective_text.trim())
+    if same_goal.is_none()
         && behavior_mode == "balanced"
         && objective_prefers_mission_mode(objective_text)
     {
@@ -197,7 +192,6 @@ pub fn upsert_objective_contract(
         .as_ref()
         .map(|v| v.counterfactual_journal.clone())
         .unwrap_or_default();
-    let preserve_existing_wait = existing_objective.eq_ignore_ascii_case(objective_text.trim());
     let contract = ObjectiveContract {
         id: objective_id(objective_text),
         created_at,
@@ -223,28 +217,17 @@ pub fn upsert_objective_contract(
         confidence: calibrate_confidence(objective_text),
         trading_sensitive,
         counterfactual_journal,
-        waiting_on_pid: existing
-            .as_ref()
-            .filter(|_| preserve_existing_wait)
-            .and_then(|v| v.waiting_on_pid),
-        waiting_on_session: existing
-            .as_ref()
-            .filter(|_| preserve_existing_wait)
+        waiting_on_pid: same_goal.and_then(|v| v.waiting_on_pid),
+        waiting_on_session: same_goal
             .and_then(|v| v.waiting_on_session.clone())
             .filter(|v| !v.trim().is_empty()),
-        waiting_until_unix_ms: existing
-            .as_ref()
-            .filter(|_| preserve_existing_wait)
+        waiting_until_unix_ms: same_goal
             .map(|v| v.waiting_until_unix_ms)
             .unwrap_or_default(),
-        waiting_reason: existing
-            .as_ref()
-            .filter(|_| preserve_existing_wait)
+        waiting_reason: same_goal
             .map(|v| v.waiting_reason.trim().to_string())
             .unwrap_or_default(),
-        waiting_since: existing
-            .as_ref()
-            .filter(|_| preserve_existing_wait)
+        waiting_since: same_goal
             .map(|v| v.waiting_since.trim().to_string())
             .unwrap_or_default(),
     };
@@ -280,7 +263,11 @@ pub fn set_objective_contract_lifecycle_status(
             "objective contract is not initialized; run `/objective <text>` first".to_string(),
         )
     })?;
-    contract.lifecycle_status = canonical_objective_lifecycle_status(status);
+    let next = canonical_objective_lifecycle_status(status);
+    if next != canonical_objective_lifecycle_status(&contract.lifecycle_status) {
+        contract.status_reason.clear();
+    }
+    contract.lifecycle_status = next;
     clear_objective_wait_fields(&mut contract);
     if let Some(reason) = reason {
         let trimmed = reason.trim();

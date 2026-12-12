@@ -309,6 +309,17 @@ async fn run_resume(cli: Cli, requested_session_id: Option<String>) -> Result<()
     app.ui_messages.clear();
     app.input_history.clear();
     app.history_index = 0;
+    // A snapshot may predate a pause or completion in a different session.
+    if app
+        .messages
+        .iter()
+        .any(|m| saved_objective_text(m).is_some())
+    {
+        let contract = hermes_cli::alpha_runtime::load_objective_contract();
+        if let Some(notice) = reconcile_saved_goal(&mut app.messages, contract) {
+            app.push_ui_assistant(notice);
+        }
+    }
     app.session_objective = extract_session_objective(&app.messages);
     app.push_ui_assistant(format!(
         "Resumed session `{}` from {} ({} messages).",
@@ -861,19 +872,54 @@ fn parse_resume_messages(items: &[serde_json::Value]) -> Vec<hermes_core::Messag
     messages
 }
 
+fn saved_objective_text(message: &hermes_core::Message) -> Option<&str> {
+    if message.role != MessageRole::System {
+        return None;
+    }
+    message
+        .content
+        .as_deref()?
+        .trim()
+        .strip_prefix("[SESSION_OBJECTIVE] ")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
 fn extract_session_objective(messages: &[hermes_core::Message]) -> Option<String> {
-    const SESSION_OBJECTIVE_PREFIX: &str = "[SESSION_OBJECTIVE] ";
-    messages.iter().find_map(|message| {
-        if message.role != MessageRole::System {
-            return None;
-        }
-        let content = message.content.as_deref()?.trim();
-        content
-            .strip_prefix(SESSION_OBJECTIVE_PREFIX)
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-            .map(ToOwned::to_owned)
-    })
+    messages
+        .iter()
+        .find_map(saved_objective_text)
+        .map(str::to_owned)
+}
+
+fn reconcile_saved_goal(
+    messages: &mut Vec<hermes_core::Message>,
+    current: Result<Option<hermes_cli::alpha_runtime::ObjectiveContract>, AgentError>,
+) -> Option<&'static str> {
+    let contract = match current {
+        Ok(contract) => contract?,
+        Err(_) => return Some(
+            "Could not verify the saved goal. The session still contains it. Run `/goal status`.",
+        ),
+    };
+    let status =
+        hermes_cli::alpha_runtime::canonical_objective_lifecycle_status(&contract.lifecycle_status);
+    let removed = discard_inactive_goal(messages, &contract.objective_text, &status);
+    (removed && status == "paused").then_some(hermes_cli::alpha_runtime::PAUSED_GOAL_HINT)
+}
+
+fn discard_inactive_goal(
+    messages: &mut Vec<hermes_core::Message>,
+    goal: &str,
+    status: &str,
+) -> bool {
+    if hermes_cli::alpha_runtime::objective_lifecycle_is_active(status) {
+        return false;
+    }
+    let before = messages.len();
+    messages
+        .retain(|m| saved_objective_text(m).is_none_or(|s| !s.eq_ignore_ascii_case(goal.trim())));
+    messages.len() != before
 }
 
 #[cfg(test)]
