@@ -323,3 +323,62 @@ fn qqbot_config_readers_preserve_malformed_whitespace_for_validation() {
         "q.qq.com"
     );
 }
+
+#[tokio::test]
+async fn qqbot_qr_login_flow_zero_timeout_and_expired_poll_return_timeout() {
+    let flow_err = qqbot_qr_login_flow("q.qq.com", "/api/create", "/api/poll", 0)
+        .await
+        .unwrap_err();
+    assert!(matches!(flow_err, AgentError::Timeout(_)), "got {flow_err}");
+
+    let poll_ep = hermes_cli::auth_http::validate_http_url("http://127.0.0.1:9/p", false).unwrap();
+    let policy = qqbot_default_http_policy();
+    let pre_err = qqbot_poll_until_settled(
+        &poll_ep,
+        "t-pre",
+        "k",
+        1,
+        Duration::from_millis(50),
+        &policy,
+        tokio::time::Instant::now(),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(pre_err, AgentError::Timeout(_)), "got {pre_err}");
+}
+
+#[tokio::test]
+async fn qqbot_poll_sleep_bounded_expiry_returns_timeout() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/poll-wait"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"retcode": 0, "data": {"status": 0}})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let poll_ep = hermes_cli::auth_http::validate_http_url(
+        &format!("{}/poll-wait", server.uri()),
+        false,
+    )
+    .unwrap();
+    let policy = qqbot_default_http_policy();
+    let sleep_err = qqbot_poll_until_settled(
+        &poll_ep,
+        "t-sleep",
+        "k",
+        1,
+        Duration::from_secs(5),
+        &policy,
+        tokio::time::Instant::now() + Duration::from_millis(150),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(sleep_err, AgentError::Timeout(_)),
+        "got {sleep_err}"
+    );
+    server.verify().await;
+}

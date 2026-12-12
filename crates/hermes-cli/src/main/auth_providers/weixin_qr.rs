@@ -114,10 +114,14 @@ fn weixin_extract_string(v: &serde_json::Value, keys: &[&str]) -> Option<String>
     None
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    static TEST_WEIXIN_REDIRECT_ORIGIN: Option<hermes_cli::auth_http::ValidatedHttpEndpoint>;
+}
+
 fn weixin_endpoint_allowed(
     candidate: &hermes_cli::auth_http::ValidatedHttpEndpoint,
     initial_base: &hermes_cli::auth_http::ValidatedHttpEndpoint,
-    #[cfg(test)] test_redirect_origin: Option<&hermes_cli::auth_http::ValidatedHttpEndpoint>,
 ) -> bool {
     if initial_base.is_https() && !candidate.is_https() {
         return false;
@@ -131,10 +135,15 @@ fn weixin_endpoint_allowed(
         return true;
     }
     #[cfg(test)]
-    if test_redirect_origin.is_some_and(|allowed| {
-        candidate.origin_key() == allowed.origin_key()
-            && candidate.is_https() == initial_base.is_https()
-    }) {
+    if TEST_WEIXIN_REDIRECT_ORIGIN
+        .try_with(|opt| {
+            opt.as_ref().is_some_and(|allowed| {
+                candidate.origin_key() == allowed.origin_key()
+                    && candidate.is_https() == initial_base.is_https()
+            })
+        })
+        .unwrap_or(false)
+    {
         return true;
     }
     false
@@ -143,7 +152,6 @@ fn weixin_endpoint_allowed(
 fn validate_weixin_redirect_host(
     raw: &str,
     initial_base: &hermes_cli::auth_http::ValidatedHttpEndpoint,
-    #[cfg(test)] test_redirect_origin: Option<&hermes_cli::auth_http::ValidatedHttpEndpoint>,
 ) -> Result<hermes_cli::auth_http::ValidatedHttpEndpoint, AgentError> {
     if raw.is_empty()
         || raw.trim() != raw
@@ -161,11 +169,7 @@ fn validate_weixin_redirect_host(
     let candidate = hermes_cli::auth_http::validate_http_url(&format!("{scheme}://{raw}"), false)
         .or_else(|_| hermes_cli::auth_http::validate_https_host(raw))
         .map_err(|_| AgentError::Config("weixin qr redirect_host rejected".to_string()))?;
-    #[cfg(test)]
-    let allowed = weixin_endpoint_allowed(&candidate, initial_base, test_redirect_origin);
-    #[cfg(not(test))]
-    let allowed = weixin_endpoint_allowed(&candidate, initial_base);
-    if !allowed {
+    if !weixin_endpoint_allowed(&candidate, initial_base) {
         return Err(AgentError::Config(
             "weixin qr redirect_host outside allowlist".to_string(),
         ));
@@ -179,11 +183,7 @@ fn validate_weixin_confirmed_baseurl(
 ) -> Result<String, AgentError> {
     let candidate = hermes_cli::auth_http::validate_http_url(raw, false)
         .map_err(|_| AgentError::Config("weixin qr confirmed baseurl invalid".to_string()))?;
-    #[cfg(test)]
-    let allowed = weixin_endpoint_allowed(&candidate, initial_base, None);
-    #[cfg(not(test))]
-    let allowed = weixin_endpoint_allowed(&candidate, initial_base);
-    if !allowed {
+    if !weixin_endpoint_allowed(&candidate, initial_base) {
         return Err(AgentError::Config(
             "weixin qr confirmed baseurl outside allowlist".to_string(),
         ));
@@ -337,8 +337,6 @@ async fn weixin_qr_login_flow_with_timing(
         poll_interval,
         timeout,
         &weixin_default_http_policy(),
-        #[cfg(test)]
-        None,
     )
     .await
 }
@@ -346,8 +344,6 @@ async fn weixin_qr_login_flow_with_timing(
 struct WeixinPollState<'a> {
     initial_base: &'a hermes_cli::auth_http::ValidatedHttpEndpoint,
     current_base: hermes_cli::auth_http::ValidatedHttpEndpoint,
-    #[cfg(test)]
-    test_redirect_origin: Option<&'a hermes_cli::auth_http::ValidatedHttpEndpoint>,
     start_ep: &'a str,
     qrcode_value: String,
     refresh_count: u8,
@@ -392,15 +388,7 @@ async fn apply_weixin_poll_status(
                 .get("redirect_host")
                 .and_then(|x| x.as_str())
                 .unwrap_or("");
-            #[cfg(test)]
-            let next_base = validate_weixin_redirect_host(
-                raw_host,
-                state.initial_base,
-                state.test_redirect_origin,
-            )?;
-            #[cfg(not(test))]
-            let next_base = validate_weixin_redirect_host(raw_host, state.initial_base)?;
-            state.current_base = next_base;
+            state.current_base = validate_weixin_redirect_host(raw_host, state.initial_base)?;
             Ok(None)
         }
         "expired" => {
@@ -449,7 +437,6 @@ async fn weixin_qr_login_flow_with_policy(
     poll_interval: std::time::Duration,
     timeout: std::time::Duration,
     policy: &hermes_cli::auth_http::AuthHttpPolicy,
-    #[cfg(test)] test_redirect_origin: Option<&hermes_cli::auth_http::ValidatedHttpEndpoint>,
 ) -> Result<(String, String, String, String), AgentError> {
     let deadline = hermes_cli::auth_http::compute_deadline(timeout)
         .map_err(|_| AgentError::Config("weixin qr login timed out".to_string()))?;
@@ -465,8 +452,6 @@ async fn weixin_qr_login_flow_with_policy(
     let mut state = WeixinPollState {
         initial_base: &initial_base,
         current_base: initial_base.clone(),
-        #[cfg(test)]
-        test_redirect_origin,
         start_ep,
         qrcode_value,
         refresh_count: 0,

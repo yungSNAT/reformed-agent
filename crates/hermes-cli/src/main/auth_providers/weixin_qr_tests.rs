@@ -73,13 +73,13 @@ fn weixin_allowlist_validates_redirect_host_and_confirmed_baseurl() {
     let prod =
         hermes_cli::auth_http::validate_http_url("https://ilinkai.weixin.qq.com", false).unwrap();
     assert_eq!(
-        validate_weixin_redirect_host("sz.ilinkai.weixin.qq.com", &prod, None)
+        validate_weixin_redirect_host("sz.ilinkai.weixin.qq.com", &prod)
             .unwrap()
             .as_str(),
         "https://sz.ilinkai.weixin.qq.com/"
     );
     assert_eq!(
-        validate_weixin_redirect_host("ilinkai.weixin.qq.com", &prod, None)
+        validate_weixin_redirect_host("ilinkai.weixin.qq.com", &prod)
             .unwrap()
             .as_str(),
         "https://ilinkai.weixin.qq.com/"
@@ -93,7 +93,7 @@ fn weixin_allowlist_validates_redirect_host_and_confirmed_baseurl() {
         "ilinkai.weixin.qq.com/path",
     ] {
         assert!(
-            validate_weixin_redirect_host(bad_host, &prod, None).is_err(),
+            validate_weixin_redirect_host(bad_host, &prod).is_err(),
             "accepted {bad_host:?}"
         );
     }
@@ -118,8 +118,8 @@ fn weixin_allowlist_validates_redirect_host_and_confirmed_baseurl() {
 fn weixin_loopback_origin_requires_exact_match_without_test_override() {
     let loop_base =
         hermes_cli::auth_http::validate_http_url("http://127.0.0.1:8101", false).unwrap();
-    assert!(validate_weixin_redirect_host("127.0.0.1:8101", &loop_base, None).is_ok());
-    assert!(validate_weixin_redirect_host("127.0.0.1:8102", &loop_base, None).is_err());
+    assert!(validate_weixin_redirect_host("127.0.0.1:8101", &loop_base).is_ok());
+    assert!(validate_weixin_redirect_host("127.0.0.1:8102", &loop_base).is_err());
     assert!(validate_weixin_confirmed_baseurl("http://127.0.0.1:8102/api", &loop_base).is_err());
 }
 
@@ -199,17 +199,20 @@ async fn weixin_qr_redirects_resets_origin_on_expired_refresh_and_confirms() {
         .await;
 
     let redir_ep = hermes_cli::auth_http::validate_http_url(&redir_srv.uri(), false).unwrap();
-    let out = weixin_qr_login_flow_with_policy(
-        &origin_srv.uri(),
-        "start",
-        "poll",
-        Duration::from_millis(10),
-        Duration::from_secs(10),
-        &weixin_default_http_policy(),
-        Some(&redir_ep),
-    )
-    .await
-    .unwrap();
+    let out = TEST_WEIXIN_REDIRECT_ORIGIN
+        .scope(
+            Some(redir_ep),
+            weixin_qr_login_flow_with_policy(
+                &origin_srv.uri(),
+                "start",
+                "poll",
+                Duration::from_millis(10),
+                Duration::from_secs(10),
+                &weixin_default_http_policy(),
+            ),
+        )
+        .await
+        .unwrap();
     assert_eq!(
         out,
         (
@@ -430,4 +433,34 @@ async fn weixin_qr_fails_after_excess_expiry_refreshes() {
     .unwrap_err();
     assert!(err.to_string().contains("expired too many times"));
     srv.verify().await;
+}
+
+#[tokio::test]
+async fn weixin_fetch_transport_error_and_poll_expired_deadline_map_cleanly() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    drop(listener);
+    let closed_ep =
+        hermes_cli::auth_http::validate_http_url(&format!("http://{addr}"), false).unwrap();
+    let policy = weixin_default_http_policy();
+    let deadline = hermes_cli::auth_http::compute_deadline(Duration::from_secs(5)).unwrap();
+    let fetch_err = fetch_weixin_qr(&closed_ep, "start", &policy, deadline)
+        .await
+        .unwrap_err();
+    assert!(matches!(fetch_err, AgentError::Io(_)), "got {fetch_err}");
+
+    let state = WeixinPollState {
+        initial_base: &closed_ep,
+        current_base: closed_ep.clone(),
+        start_ep: "start",
+        qrcode_value: "qr-1".to_string(),
+        refresh_count: 0,
+        policy: &policy,
+        deadline: tokio::time::Instant::now(),
+    };
+    let poll_err = send_weixin_poll(&state, "poll").await.unwrap_err();
+    assert!(
+        poll_err.to_string().contains("weixin qr login timed out"),
+        "got {poll_err}"
+    );
 }

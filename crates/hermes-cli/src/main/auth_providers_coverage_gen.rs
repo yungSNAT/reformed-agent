@@ -823,17 +823,20 @@ async fn weixin_qr_redirect_transport_error_timeout_and_refresh_missing_qrcode()
         .await;
 
     let closed_ep = hermes_cli::auth_http::validate_http_url("http://127.0.0.1:1", false).unwrap();
-    let err = weixin_qr_login_flow_with_policy(
-        &server.uri(),
-        "start-redir",
-        "poll-redir",
-        std::time::Duration::from_millis(10),
-        std::time::Duration::from_millis(80),
-        &weixin_default_http_policy(),
-        Some(&closed_ep),
-    )
-    .await
-    .unwrap_err();
+    let err = TEST_WEIXIN_REDIRECT_ORIGIN
+        .scope(
+            Some(closed_ep),
+            weixin_qr_login_flow_with_policy(
+                &server.uri(),
+                "start-redir",
+                "poll-redir",
+                std::time::Duration::from_millis(10),
+                std::time::Duration::from_millis(80),
+                &weixin_default_http_policy(),
+            ),
+        )
+        .await
+        .unwrap_err();
     assert!(config_msg(err).contains("timed out"));
 
     Mock::given(method("GET"))
