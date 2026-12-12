@@ -1,21 +1,25 @@
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use reqwest::StatusCode;
 use serde_json::json;
+use tokio::io::AsyncReadExt;
+use tokio::net::TcpListener;
 
 use super::credentials::{
     authorized_user_from_info, cloud_sdk_adc_path_for, has_local_adc, load_service_account_file,
-    parse_access_token, token_endpoint_error,
+    parse_access_token,
 };
 use super::metadata::{
-    gcloud_config_project_with, gcloud_program, metadata_timeout, resolved_metadata_probe,
-    resolved_metadata_root,
+    gcloud_config_project_cmd, gcloud_config_project_with, gcloud_program, metadata_timeout,
+    resolved_metadata_probe, resolved_metadata_root,
 };
 use super::validate::{
-    check_metadata_mtls_mode, validate_metadata_host_authority, validate_metadata_ip_authority,
-    validate_oauth_endpoint_url, validate_project_id, validate_region,
+    check_metadata_mtls_mode, token_endpoint_error, validate_metadata_host_authority,
+    validate_metadata_ip_authority, validate_oauth_endpoint_url, validate_project_id,
+    validate_region,
 };
 use super::*;
 
@@ -43,11 +47,14 @@ fn pre_trim_project_region_and_mtls_validation_enforce_boundaries() {
     assert!(validate_project_id(&"a".repeat(129)).is_err());
     assert!(validate_project_id("example.com:my-proj-1").is_ok());
 
-    let hostile_mtls: EnvLookup =
-        Arc::new(|k| (k == "GCE_METADATA_MTLS_MODE").then(|| "evil\r\nInject: header".to_string()));
-    let err = check_metadata_mtls_mode(&hostile_mtls).unwrap_err();
-    assert!(err.contains("GCE_METADATA_MTLS_MODE=custom requires mutual TLS"));
-    assert!(!err.contains("Inject"));
+    for raw_mode in ["mtls_secret_canary", "evil\r\nInject: header"] {
+        let mode_val = raw_mode.to_string();
+        let mtls_env: EnvLookup =
+            Arc::new(move |k| (k == "GCE_METADATA_MTLS_MODE").then(|| mode_val.clone()));
+        let err = check_metadata_mtls_mode(&mtls_env).unwrap_err();
+        assert!(err.contains("GCE_METADATA_MTLS_MODE requires mutual TLS"));
+        assert!(!err.contains("mtls_secret_canary") && !err.contains("Inject"));
+    }
 }
 
 #[test]
@@ -137,6 +144,9 @@ fn oauth_endpoint_url_rejects_malformed_and_non_canonical_loopback() {
         &with_at,
         "https://127.1/token",
         "https://[::0:1]/token",
+        "https://[::ffff:127.0.0.1]/token",
+        "http://[::ffff:127.0.0.1]/token",
+        "https://[::127.0.0.1]/token",
         "https://localhost./token",
         "https://%6cocalhost/token",
         "http://[::g]:8080/token",
@@ -174,15 +184,23 @@ fn token_error_sanitization_and_expiry_parsing_work() {
     assert!(authorized_user_from_info(&json!({})).is_err());
     assert_eq!(
         token_endpoint_error(StatusCode::BAD_REQUEST, &json!({"error": "invalid_grant"})),
-        "token endpoint rejected the request: invalid_grant"
+        "token endpoint rejected the request (HTTP 400): invalid_grant"
+    );
+    let with_desc = token_endpoint_error(
+        StatusCode::BAD_REQUEST,
+        &json!({"error": "invalid_grant", "error_description": "secret-desc-canary"}),
     );
     assert_eq!(
-        token_endpoint_error(
-            StatusCode::BAD_REQUEST,
-            &json!({"error": "invalid_grant", "error_description": "bad\r\nline"}),
-        ),
-        "token endpoint rejected the request: invalid_grant: badline"
+        with_desc,
+        "token endpoint rejected the request (HTTP 400): invalid_grant"
     );
+    assert!(!with_desc.contains("secret-desc-canary"));
+    let unknown_err = token_endpoint_error(
+        StatusCode::BAD_REQUEST,
+        &json!({"error": "secret-custom-code", "error_description": "secret-desc"}),
+    );
+    assert_eq!(unknown_err, "token endpoint returned HTTP 400");
+    assert!(!unknown_err.contains("secret-custom-code"));
     assert_eq!(
         token_endpoint_error(StatusCode::BAD_GATEWAY, &json!({})),
         "token endpoint returned HTTP 502"
@@ -191,15 +209,19 @@ fn token_error_sanitization_and_expiry_parsing_work() {
         json!({"access_token": "a"}),
         json!({"access_token": "a", "expires_in": -5}),
         json!({"access_token": "a", "expires_in": -1.5}),
+        json!({"access_token": "a", "expires_in": 86400.5}),
+        json!({"access_token": "a", "expires_in": "-10"}),
+        json!({"access_token": "a", "expires_in": "99999999999999999999999999999"}),
     ] {
         assert!(parse_access_token(&no_cache).unwrap().expires_at.is_none());
     }
-    assert!(
-        parse_access_token(&json!({"access_token": "a", "expires_in": 3600.5}))
-            .unwrap()
-            .expires_at
-            .is_some()
-    );
+    assert!(parse_access_token(&json!({"access_token": "a", "expires_in": ""})).is_err());
+    for cacheable in [
+        json!({"access_token": "a", "expires_in": 3600.5}),
+        json!({"access_token": "a", "expires_in": "+3600"}),
+    ] {
+        assert!(parse_access_token(&cacheable).unwrap().expires_at.is_some());
+    }
 }
 
 #[test]
@@ -241,8 +263,55 @@ fn platform_paths_and_file_read_errors_work() {
     assert!(auth.has_credentials());
 }
 
+const GCLOUD_CHILD_MODE_ENV: &str = "HERMES_VERTEX_GCLOUD_CHILD_MODE";
+const GCLOUD_CHILD_ADDR_ENV: &str = "HERMES_VERTEX_GCLOUD_CHILD_ADDR";
+const GCLOUD_CHILD_WAIT_ENV: &str = "HERMES_VERTEX_GCLOUD_CHILD_WAIT_MS";
+
+fn run_gcloud_child_mode(mode: &str) {
+    let addr = std::env::var(GCLOUD_CHILD_ADDR_ENV).unwrap();
+    let _hold = std::net::TcpStream::connect(addr).unwrap();
+    let len = if mode == "overflow" { 5000 } else { 0 };
+    let _ = std::io::stdout().write_all(&vec![b'a'; len]);
+    let _ = std::io::stdout().flush();
+    let wait_ms = std::env::var(GCLOUD_CHILD_WAIT_ENV)
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(30_000);
+    std::thread::sleep(Duration::from_millis(wait_ms));
+}
+
+fn gcloud_child_cmd(test_name: &str, mode: &str, addr: &str) -> tokio::process::Command {
+    let exe = std::env::current_exe().unwrap(); // nosemgrep: rust.lang.security.current-exe.current-exe
+    let mut cmd = tokio::process::Command::new(exe);
+    cmd.args(["--exact", test_name, "--nocapture"])
+        .env(GCLOUD_CHILD_MODE_ENV, mode)
+        .env(GCLOUD_CHILD_ADDR_ENV, addr);
+    cmd
+}
+
+async fn assert_peer_exited(sock: &mut tokio::net::TcpStream) {
+    let mut buf = [0u8; 8];
+    let res = tokio::time::timeout(Duration::from_secs(2), sock.read(&mut buf))
+        .await
+        .expect("child process did not exit promptly");
+    assert!(matches!(res, Ok(0) | Err(_)));
+}
+
+async fn verify_clean_child_exit(test: &str, listener: &TcpListener, addr: &str) {
+    for mode in ["overflow", "sleep"] {
+        let mut cmd = gcloud_child_cmd(test, mode, addr);
+        let task = tokio::spawn(async move { cmd.env(GCLOUD_CHILD_WAIT_ENV, "0").output().await });
+        let (mut sock, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(task.await.unwrap().unwrap().status.success());
+        assert_peer_exited(&mut sock).await;
+    }
+}
+
 #[tokio::test]
-async fn gcloud_subprocess_handles_success_missing_and_overflow() {
+async fn gcloud_subprocess_handles_success_missing_and_padding() {
     assert!(
         gcloud_config_project_with("missing-gcloud-bin", &[], Duration::MAX)
             .await
@@ -255,56 +324,78 @@ async fn gcloud_subprocess_handles_success_missing_and_overflow() {
     )
     .await
     .is_none());
-    let (ok_prog, ok_args): (&str, &[&str]) = if cfg!(windows) {
-        ("cmd", &["/D", "/C", "echo wattle-proj"])
+    let (prog, ok_args, pad_args): (&str, &[&str], &[&str]) = if cfg!(windows) {
+        (
+            "cmd",
+            &["/D", "/C", "echo wattle-proj"],
+            &["/D", "/C", "echo  wattle-proj"],
+        )
     } else {
-        ("sh", &["-c", "printf 'wattle-proj\n'"])
+        (
+            "sh",
+            &["-c", "printf 'wattle-proj\\r\\n'"],
+            &["-c", "printf ' wattle-proj \\n'"],
+        )
     };
     assert_eq!(
-        gcloud_config_project_with(ok_prog, ok_args, Duration::from_secs(3))
+        gcloud_config_project_with(prog, ok_args, Duration::from_secs(3))
             .await
             .as_deref(),
         Some("wattle-proj")
+    );
+    assert!(
+        gcloud_config_project_with(prog, pad_args, Duration::from_secs(3))
+            .await
+            .is_none()
     );
 }
 
 #[tokio::test]
 async fn gcloud_subprocess_enforces_timeout_cancellation_and_stdout_cap() {
-    let (prog, sleep_args): (&str, &[&str]) = if cfg!(windows) {
-        ("cmd", &["/D", "/C", "ping -n 6 127.0.0.1 >nul"])
-    } else {
-        ("sh", &["-c", "sleep 5"])
-    };
-    let started = std::time::Instant::now();
-    assert!(
-        gcloud_config_project_with(prog, sleep_args, Duration::from_millis(120))
-            .await
-            .is_none()
-    );
-    assert!(started.elapsed() < Duration::from_secs(3));
+    if let Ok(mode) = std::env::var(GCLOUD_CHILD_MODE_ENV) {
+        run_gcloud_child_mode(&mode);
+        return;
+    }
+    let test =
+        "vertex::validate_tests::gcloud_subprocess_enforces_timeout_cancellation_and_stdout_cap";
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    verify_clean_child_exit(test, &listener, &addr).await;
 
-    let cancel = tokio::spawn(async move {
-        gcloud_config_project_with(prog, sleep_args, Duration::from_secs(10)).await
-    });
-    tokio::time::sleep(Duration::from_millis(40)).await;
+    let started = std::time::Instant::now();
+    let cmd = gcloud_child_cmd(test, "sleep", &addr);
+    let timeout_task =
+        tokio::spawn(
+            async move { gcloud_config_project_cmd(cmd, Duration::from_millis(200)).await },
+        );
+    let (mut sock, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(timeout_task.await.unwrap().is_none());
+    assert!(started.elapsed() < Duration::from_secs(3));
+    assert_peer_exited(&mut sock).await;
+
+    let cmd = gcloud_child_cmd(test, "sleep", &addr);
+    let cancel =
+        tokio::spawn(async move { gcloud_config_project_cmd(cmd, Duration::from_secs(10)).await });
+    let (mut sock, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
     cancel.abort();
     assert!(cancel.await.is_err());
+    assert_peer_exited(&mut sock).await;
 
-    let (big_prog, big_args): (&str, &[&str]) = if cfg!(windows) {
-        (
-            "cmd",
-            &[
-                "/D",
-                "/C",
-                "for /L %i in (1,1,200) do @echo 012345678901234567890123456789",
-            ],
-        )
-    } else {
-        ("sh", &["-c", "head -c 5000 /dev/zero | tr '\\0' a"])
-    };
-    assert!(
-        gcloud_config_project_with(big_prog, big_args, Duration::from_secs(3))
-            .await
-            .is_none()
-    );
+    let started = std::time::Instant::now();
+    let cmd = gcloud_child_cmd(test, "overflow", &addr);
+    let over_task =
+        tokio::spawn(async move { gcloud_config_project_cmd(cmd, Duration::from_secs(10)).await });
+    let (mut sock, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(over_task.await.unwrap().is_none());
+    assert!(started.elapsed() < Duration::from_secs(3));
+    assert_peer_exited(&mut sock).await;
 }

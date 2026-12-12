@@ -7,12 +7,12 @@ use reqwest::StatusCode;
 use tokio::io::AsyncReadExt;
 
 use super::http_client::{
-    build_client, compute_deadline, send_bounded_response, send_headers_only,
+    attempt_deadline, build_client, compute_deadline, send_bounded_response, send_headers_only,
     sleep_bounded_backoff, BoundedHttpError, VertexHttpPolicy,
 };
 use super::validate::{
     check_metadata_mtls_mode, raw_env_value, trimmed_env_value, validate_metadata_host_authority,
-    validate_metadata_ip_authority, ValidatedEndpoint,
+    validate_metadata_ip_authority, validate_project_id, ValidatedEndpoint,
 };
 use super::EnvLookup;
 
@@ -26,6 +26,7 @@ const MAX_METADATA_TIMEOUT_SECS: u64 = 30;
 const MIN_METADATA_DETECT_RETRIES: u32 = 1;
 const MAX_METADATA_DETECT_RETRIES: u32 = 5;
 const MAX_GCLOUD_STDOUT_BYTES: usize = 4096;
+const GCLOUD_REAP_TIMEOUT: Duration = Duration::from_millis(250);
 const RETRYABLE_STATUS_CODES: [u16; 5] = [500, 503, 504, 408, 429];
 const GCE_PRODUCT_NAME_FILE: &str = "/sys/class/dmi/id/product_name";
 
@@ -46,14 +47,36 @@ pub(super) async fn gcloud_config_project(timeout: Duration) -> Option<String> {
     .await
 }
 
+fn strip_line_terminator(raw: &str) -> &str {
+    raw.strip_suffix("\r\n")
+        .or_else(|| raw.strip_suffix('\n'))
+        .unwrap_or(raw)
+}
+
+async fn kill_and_reap_bounded(child: &mut tokio::process::Child) {
+    let _ = tokio::time::timeout(GCLOUD_REAP_TIMEOUT, async {
+        let _ = child.start_kill();
+        let _ = child.wait().await;
+    })
+    .await;
+}
+
 pub(super) async fn gcloud_config_project_with(
     program: &str,
     args: &[&str],
     timeout: Duration,
 ) -> Option<String> {
+    let mut cmd = tokio::process::Command::new(program);
+    cmd.args(args);
+    gcloud_config_project_cmd(cmd, timeout).await
+}
+
+pub(super) async fn gcloud_config_project_cmd(
+    mut cmd: tokio::process::Command,
+    timeout: Duration,
+) -> Option<String> {
     let deadline = tokio::time::Instant::now().checked_add(timeout)?;
-    let mut child = tokio::process::Command::new(program)
-        .args(args)
+    let mut child = cmd
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
@@ -63,24 +86,28 @@ pub(super) async fn gcloud_config_project_with(
         .ok()?;
     let mut stdout = child.stdout.take()?;
     let mut raw = Vec::new();
-    let read_fut = async {
+    let wait_res = tokio::time::timeout_at(deadline, async {
         let mut reader = (&mut stdout).take((MAX_GCLOUD_STDOUT_BYTES + 1) as u64);
         reader.read_to_end(&mut raw).await.ok()?;
-        child.wait().await.ok()
-    };
-    let status = match tokio::time::timeout_at(deadline, read_fut).await {
-        Ok(Some(status)) => status,
-        _ => {
-            let _ = child.kill().await;
-            let _ = child.wait().await;
+        if raw.len() > MAX_GCLOUD_STDOUT_BYTES {
             return None;
         }
+        child.wait().await.ok()
+    })
+    .await;
+    let Some(status) = wait_res.ok().flatten() else {
+        drop(stdout);
+        kill_and_reap_bounded(&mut child).await;
+        return None;
     };
-    if !status.success() || raw.len() > MAX_GCLOUD_STDOUT_BYTES {
+    if !status.success() {
         return None;
     }
-    let project = String::from_utf8_lossy(&raw).trim().to_string();
-    (!project.is_empty()).then_some(project)
+    let text = std::str::from_utf8(&raw).ok()?;
+    let project = strip_line_terminator(text);
+    validate_project_id(project)
+        .ok()
+        .map(|()| project.to_string())
 }
 
 pub(super) fn resolved_metadata_root(env: &EnvLookup) -> Result<ValidatedEndpoint, String> {
@@ -124,16 +151,18 @@ pub(super) async fn metadata_server_available(
     check_metadata_mtls_mode(env)?;
     let root = resolved_metadata_root(env)?;
     let (probe_endpoint, attempts) = resolved_metadata_probe(env)?;
-    let total = metadata_timeout(env)
+    let per_attempt = metadata_timeout(env);
+    let total = per_attempt
         .saturating_mul(attempts)
         .min(policy.metadata_detect_cap);
     let deadline = compute_deadline(total)?;
     let client = build_client(&probe_endpoint, true, policy, deadline)?;
     for attempt in 1..=attempts {
+        let step_deadline = attempt_deadline(deadline, per_attempt);
         let req = client
             .get(probe_endpoint.url.clone())
             .header(METADATA_FLAVOR_HEADER, METADATA_FLAVOR_VALUE);
-        match send_headers_only(req, policy, deadline).await {
+        match send_headers_only(req, policy, step_deadline).await {
             Ok((status, headers)) => {
                 let flavor_ok = headers
                     .get(METADATA_FLAVOR_HEADER)
@@ -151,7 +180,15 @@ pub(super) async fn metadata_server_available(
             }
         }
     }
-    Ok(gce_product_name().then_some(root))
+    Ok(is_gce_product_name(policy).then_some(root))
+}
+
+fn is_gce_product_name(#[allow(unused_variables)] policy: &VertexHttpPolicy) -> bool {
+    #[cfg(test)]
+    if let Some(flag) = policy.gce_product_name_override {
+        return flag;
+    }
+    gce_product_name()
 }
 
 pub(super) fn gce_product_name() -> bool {
@@ -170,8 +207,41 @@ pub(super) async fn metadata_project_id(
         .url
         .set_path("/computeMetadata/v1/project/project-id");
     match metadata_get(&endpoint, timeout, policy).await {
-        Ok((StatusCode::OK, text)) => Some(text.trim().to_string()).filter(|p| !p.is_empty()),
+        Ok((StatusCode::OK, text)) => {
+            let project = strip_line_terminator(&text);
+            validate_project_id(project)
+                .ok()
+                .map(|()| project.to_string())
+        }
         _ => None,
+    }
+}
+
+enum MetadataAttempt {
+    Done(Result<(StatusCode, String), String>),
+    Retry(String),
+}
+
+fn classify_metadata_attempt(
+    result: Result<super::http_client::BoundedHttpResponse, BoundedHttpError>,
+) -> MetadataAttempt {
+    match result {
+        Ok(resp) if !RETRYABLE_STATUS_CODES.contains(&resp.status.as_u16()) => {
+            MetadataAttempt::Done(finish_metadata_response(
+                resp.status,
+                &resp.headers,
+                resp.body,
+            ))
+        }
+        Ok(resp) => MetadataAttempt::Retry(format!("HTTP {}", resp.status.as_u16())),
+        Err(BoundedHttpError::BodyTooLarge) => MetadataAttempt::Done(Err(
+            "the Compute Engine metadata response exceeded size limit".to_string(),
+        )),
+        Err(BoundedHttpError::BodyRead) => MetadataAttempt::Done(Err(
+            "could not read the Compute Engine metadata response".to_string(),
+        )),
+        Err(BoundedHttpError::TimedOut) => MetadataAttempt::Retry("timed out".to_string()),
+        Err(BoundedHttpError::Transport) => MetadataAttempt::Retry("transport error".to_string()),
     }
 }
 
@@ -188,26 +258,16 @@ pub(super) async fn metadata_get(
     let client = build_client(endpoint, true, policy, deadline)?;
     let mut attempt = 1;
     loop {
+        let step_deadline = attempt_deadline(deadline, timeout);
         let req = client
             .get(endpoint.url.clone())
             .header(METADATA_FLAVOR_HEADER, METADATA_FLAVOR_VALUE);
-        let retry_reason =
-            match send_bounded_response(req, policy.max_metadata_bytes, policy, deadline).await {
-                Ok(resp) if !RETRYABLE_STATUS_CODES.contains(&resp.status.as_u16()) => {
-                    return finish_metadata_response(resp.status, &resp.headers, resp.body);
-                }
-                Ok(resp) => format!("HTTP {}", resp.status.as_u16()),
-                Err(BoundedHttpError::BodyTooLarge) => {
-                    return Err(
-                        "the Compute Engine metadata response exceeded size limit".to_string()
-                    );
-                }
-                Err(BoundedHttpError::BodyRead) => {
-                    return Err("could not read the Compute Engine metadata response".to_string());
-                }
-                Err(BoundedHttpError::TimedOut) => "timed out".to_string(),
-                Err(BoundedHttpError::Transport) => "transport error".to_string(),
-            };
+        let retry_reason = match classify_metadata_attempt(
+            send_bounded_response(req, policy.max_metadata_bytes, policy, step_deadline).await,
+        ) {
+            MetadataAttempt::Done(outcome) => return outcome,
+            MetadataAttempt::Retry(reason) => reason,
+        };
         if attempt >= METADATA_GET_ATTEMPTS
             || !sleep_bounded_backoff(attempt, policy, deadline).await
         {

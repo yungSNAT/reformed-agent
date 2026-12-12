@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use reqwest::StatusCode;
@@ -21,7 +21,10 @@ use super::metadata::{
     gce_product_name, gcloud_config_project, metadata_get, metadata_project_id,
     metadata_server_available, metadata_timeout,
 };
-use super::validate::{raw_env_value, ValidatedEndpoint};
+use super::validate::{
+    format_token_endpoint_error, known_oauth_error_code, raw_env_value, ValidatedEndpoint,
+};
+pub(super) use super::validate::{parse_access_token, AccessToken};
 use super::EnvLookup;
 
 pub(super) const CLOUD_PLATFORM_SCOPE: &str = "https://www.googleapis.com/auth/cloud-platform";
@@ -30,7 +33,6 @@ pub(super) const GOOGLE_OAUTH2_TOKEN_ENDPOINT: &str = "https://oauth2.googleapis
 
 const JWT_BEARER_GRANT_TYPE: &str = "urn:ietf:params:oauth:grant-type:jwt-bearer";
 const JWT_LIFETIME_SECS: u64 = 3600;
-const MAX_CACHED_TOKEN_TTL_SECS: u64 = 24 * 60 * 60;
 const TOKEN_ENDPOINT_ATTEMPTS: u32 = 3;
 const RETRYABLE_STATUS_CODES: [u16; 5] = [500, 503, 504, 408, 429];
 const RETRYABLE_ERROR_CODES: [&str; 3] = [
@@ -38,20 +40,25 @@ const RETRYABLE_ERROR_CODES: [&str; 3] = [
     "server_error",
     "temporarily_unavailable",
 ];
-const MAX_OAUTH_ERROR_TEXT_LEN: usize = 200;
+
+pub(super) struct MintError {
+    pub(super) message: String,
+    pub(super) permanent_rejection: bool,
+}
+
+impl MintError {
+    fn transient(message: String) -> Self {
+        Self {
+            message,
+            permanent_rejection: false,
+        }
+    }
+}
 
 const ADC_FILENAME: &str = "application_default_credentials.json";
 const ADC_NOT_FOUND: &str = "Your default credentials were not found. To set up Application \
      Default Credentials, see https://cloud.google.com/docs/authentication/external/set-up-adc \
      for more information.";
-
-/// Short-lived OAuth2 access token. `expires_at` is `None` when the token
-/// endpoint omitted `expires_in` or supplied an overflowing/non-positive TTL;
-/// such tokens are never cached for reuse across calls.
-pub(super) struct AccessToken {
-    pub(super) value: String,
-    pub(super) expires_at: Option<Instant>,
-}
 
 pub(super) struct MintedToken {
     pub(super) token: AccessToken,
@@ -90,7 +97,7 @@ impl GoogleCredentials {
         &self,
         google_token_endpoint: &ValidatedEndpoint,
         policy: &VertexHttpPolicy,
-    ) -> Result<MintedToken, String> {
+    ) -> Result<MintedToken, MintError> {
         match self {
             Self::ServiceAccount(key) => {
                 mint_service_account(key, google_token_endpoint, policy).await
@@ -109,8 +116,8 @@ async fn mint_service_account(
     key: &ServiceAccountKey,
     google_token_endpoint: &ValidatedEndpoint,
     policy: &VertexHttpPolicy,
-) -> Result<MintedToken, String> {
-    let assertion = key.signed_assertion()?;
+) -> Result<MintedToken, MintError> {
+    let assertion = key.signed_assertion().map_err(MintError::transient)?;
     let body = post_token_form(
         google_token_endpoint,
         &[
@@ -121,7 +128,7 @@ async fn mint_service_account(
     )
     .await?;
     Ok(MintedToken {
-        token: parse_access_token(&body)?,
+        token: parse_access_token(&body).map_err(MintError::transient)?,
         updated_credentials: None,
     })
 }
@@ -130,7 +137,7 @@ async fn mint_authorized_user(
     user: &AuthorizedUser,
     google_token_endpoint: &ValidatedEndpoint,
     policy: &VertexHttpPolicy,
-) -> Result<MintedToken, String> {
+) -> Result<MintedToken, MintError> {
     let body = post_token_form(
         google_token_endpoint,
         &[
@@ -142,7 +149,7 @@ async fn mint_authorized_user(
         policy,
     )
     .await?;
-    let token = parse_access_token(&body)?;
+    let token = parse_access_token(&body).map_err(MintError::transient)?;
     let updated_credentials = body
         .get("refresh_token")
         .and_then(Value::as_str)
@@ -164,7 +171,7 @@ async fn mint_compute_metadata(
     root: &ValidatedEndpoint,
     timeout: Duration,
     policy: &VertexHttpPolicy,
-) -> Result<MintedToken, String> {
+) -> Result<MintedToken, MintError> {
     let mut endpoint = root.clone();
     endpoint
         .url
@@ -172,18 +179,23 @@ async fn mint_compute_metadata(
     endpoint
         .url
         .set_query(Some(&format!("scopes={CLOUD_PLATFORM_SCOPE}")));
-    let (status, text) = metadata_get(&endpoint, timeout, policy).await?;
+    let (status, text) = metadata_get(&endpoint, timeout, policy)
+        .await
+        .map_err(MintError::transient)?;
     if status != StatusCode::OK {
-        return Err(format!(
+        return Err(MintError::transient(format!(
             "the Compute Engine metadata server returned HTTP {} for the access token",
             status.as_u16()
-        ));
+        )));
     }
     let body: Value = serde_json::from_str(&text).map_err(|_| {
-        "the Compute Engine metadata server returned invalid JSON for the access token".to_string()
+        MintError::transient(
+            "the Compute Engine metadata server returned invalid JSON for the access token"
+                .to_string(),
+        )
     })?;
     Ok(MintedToken {
-        token: parse_access_token(&body)?,
+        token: parse_access_token(&body).map_err(MintError::transient)?,
         updated_credentials: None,
     })
 }
@@ -371,15 +383,15 @@ pub(super) async fn post_token_form(
     endpoint: &ValidatedEndpoint,
     form: &[(&str, &str)],
     policy: &VertexHttpPolicy,
-) -> Result<Value, String> {
-    let deadline = compute_deadline(policy.token_total_timeout)?;
-    let client = build_client(endpoint, false, policy, deadline)?;
+) -> Result<Value, MintError> {
+    let deadline = compute_deadline(policy.token_total_timeout).map_err(MintError::transient)?;
+    let client = build_client(endpoint, false, policy, deadline).map_err(MintError::transient)?;
     let mut attempt = 1;
     loop {
         let req = client.post(endpoint.url.clone()).form(form);
         let resp = send_bounded_response(req, policy.max_token_bytes, policy, deadline)
             .await
-            .map_err(token_transport_error)?;
+            .map_err(|err| MintError::transient(token_transport_error(err)))?;
         let body = serde_json::from_slice::<Value>(&resp.body).unwrap_or(Value::Null);
         if resp.status == StatusCode::OK {
             return Ok(body);
@@ -394,7 +406,11 @@ pub(super) async fn post_token_form(
             || attempt >= TOKEN_ENDPOINT_ATTEMPTS
             || !sleep_bounded_backoff(attempt, policy, deadline).await
         {
-            return Err(token_endpoint_error(resp.status, &body));
+            let code = known_oauth_error_code(&body);
+            return Err(MintError {
+                message: format_token_endpoint_error(resp.status, code),
+                permanent_rejection: matches!(code, Some("invalid_grant" | "invalid_client")),
+            });
         }
         tracing::warn!(
             "Google token endpoint returned HTTP {} (attempt {attempt} of {TOKEN_ENDPOINT_ATTEMPTS}); retrying",
@@ -411,64 +427,6 @@ fn token_transport_error(err: BoundedHttpError) -> String {
         BoundedHttpError::Transport | BoundedHttpError::BodyRead => {
             "token request failed".to_string()
         }
-    }
-}
-
-fn sanitize_oauth_error_text(raw: &str) -> String {
-    raw.chars()
-        .filter(|ch| !ch.is_control())
-        .take(MAX_OAUTH_ERROR_TEXT_LEN)
-        .collect::<String>()
-        .trim()
-        .to_string()
-}
-
-pub(super) fn token_endpoint_error(status: StatusCode, body: &Value) -> String {
-    let field = |k| {
-        body.get(k)
-            .and_then(Value::as_str)
-            .map(sanitize_oauth_error_text)
-            .filter(|v| !v.is_empty())
-    };
-    match (field("error"), field("error_description")) {
-        (Some(code), Some(desc)) => format!("token endpoint rejected the request: {code}: {desc}"),
-        (Some(code), None) => format!("token endpoint rejected the request: {code}"),
-        (None, _) => format!("token endpoint returned HTTP {}", status.as_u16()),
-    }
-}
-
-pub(super) fn parse_access_token(body: &Value) -> Result<AccessToken, String> {
-    let value = body
-        .get("access_token")
-        .and_then(Value::as_str)
-        .filter(|token| !token.is_empty())
-        .ok_or_else(|| "No access token in response.".to_string())?
-        .to_string();
-    let expires_in = parse_expires_in_secs(body.get("expires_in"))?;
-    let expires_at = expires_in
-        .filter(|&secs| secs > 0 && secs <= MAX_CACHED_TOKEN_TTL_SECS)
-        .and_then(|secs| Instant::now().checked_add(Duration::from_secs(secs)));
-    Ok(AccessToken { value, expires_at })
-}
-
-fn parse_expires_in_secs(raw: Option<&Value>) -> Result<Option<u64>, String> {
-    let invalid = || "the token response has an invalid expires_in".to_string();
-    match raw {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::Number(num)) => {
-            if let Some(secs) = num.as_u64() {
-                Ok(Some(secs))
-            } else if let Some(secs) = num.as_i64() {
-                Ok(Some(secs.max(0) as u64))
-            } else {
-                let secs = num.as_f64().unwrap_or(0.0);
-                Ok(Some(if secs <= 0.0 { 0 } else { secs as u64 }))
-            }
-        }
-        Some(Value::String(s)) => Ok(Some(
-            s.trim().parse::<i64>().map_err(|_| invalid())?.max(0) as u64
-        )),
-        Some(_) => Err(invalid()),
     }
 }
 

@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -13,7 +14,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::credentials::post_token_form;
 use super::http_client::{client_build_error, compute_deadline, TestPause, VertexHttpPolicy};
-use super::metadata::{metadata_get, metadata_server_available};
+use super::metadata::{metadata_get, metadata_project_id, metadata_server_available};
 use super::validate::{validate_metadata_host_authority, validate_oauth_endpoint_url};
 use super::*;
 
@@ -25,6 +26,15 @@ impl reqwest::dns::Resolve for StalledResolver {
     fn resolve(&self, _name: reqwest::dns::Name) -> reqwest::dns::Resolving {
         self.calls.fetch_add(1, Ordering::SeqCst);
         Box::pin(std::future::pending())
+    }
+}
+
+struct FixedResolver(SocketAddr);
+
+impl reqwest::dns::Resolve for FixedResolver {
+    fn resolve(&self, _name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let addr = self.0;
+        Box::pin(async move { Ok(Box::new(std::iter::once(addr)) as reqwest::dns::Addrs) })
     }
 }
 
@@ -48,7 +58,7 @@ fn expected_request_len(req: &[u8]) -> Option<usize> {
     Some(header_end + content_len)
 }
 
-async fn drain_http_request(sock: &mut tokio::net::TcpStream) {
+pub(super) async fn drain_http_request(sock: &mut tokio::net::TcpStream) -> Vec<u8> {
     let mut req = Vec::new();
     let mut buf = [0u8; 64];
     loop {
@@ -58,6 +68,7 @@ async fn drain_http_request(sock: &mut tokio::net::TcpStream) {
             break;
         }
     }
+    req
 }
 
 async fn spawn_raw_http_once(response: Vec<u8>) -> (String, tokio::task::JoinHandle<()>) {
@@ -145,7 +156,8 @@ async fn token_and_metadata_endpoints_reject_307_308_redirects() {
     let ep = validate_oauth_endpoint_url(&format!("http://{tok_addr}/token")).unwrap();
     let err = post_token_form(&ep, &[("a", "b")], &VertexHttpPolicy::default())
         .await
-        .unwrap_err();
+        .unwrap_err()
+        .message;
     assert_eq!(err, "token endpoint returned HTTP 308");
     let _ = tok_srv.await;
 
@@ -216,6 +228,7 @@ async fn metadata_header_and_chunk_stalls_respect_deadlines() {
         metadata_get_cap: Duration::from_millis(70),
         metadata_detect_cap: Duration::from_millis(70),
         backoff_base: Duration::from_millis(500),
+        gce_product_name_override: Some(false),
         ..VertexHttpPolicy::default()
     };
     let (h_addr, h_srv) = spawn_stalled_http_once(Vec::new(), Duration::from_millis(220)).await;
@@ -284,6 +297,7 @@ async fn post_send_and_post_eof_budget_rechecks_fail_closed() {
         metadata_detect_cap: Duration::from_millis(70),
         test_pause: Some(TestPause::AfterSend(Duration::from_millis(120))),
         backoff_base: Duration::from_millis(500),
+        gce_product_name_override: Some(false),
         ..VertexHttpPolicy::default()
     };
     assert!(metadata_server_available(&env, &probe_policy)
@@ -305,15 +319,16 @@ async fn dns_stall_and_zero_budget_fail_closed() {
     );
     assert!(compute_deadline(Duration::MAX).is_err());
 
-    let oauth_ep = validate_oauth_endpoint_url("https://stalled-vertex.invalid/token").unwrap();
+    let stalled_ep = validate_oauth_endpoint_url("https://stalled-vertex.invalid/token").unwrap();
     let zero_policy = VertexHttpPolicy {
         token_total_timeout: Duration::ZERO,
         ..VertexHttpPolicy::default()
     };
     assert_eq!(
-        post_token_form(&oauth_ep, &[("a", "b")], &zero_policy)
+        post_token_form(&stalled_ep, &[("a", "b")], &zero_policy)
             .await
-            .unwrap_err(),
+            .unwrap_err()
+            .message,
         "Vertex HTTP request timed out"
     );
 
@@ -329,9 +344,10 @@ async fn dns_stall_and_zero_budget_fail_closed() {
     };
     let started = Instant::now();
     assert_eq!(
-        post_token_form(&oauth_ep, &[("a", "b")], &dns_policy)
+        post_token_form(&stalled_ep, &[("a", "b")], &dns_policy)
             .await
-            .unwrap_err(),
+            .unwrap_err()
+            .message,
         "token request timed out"
     );
     assert!(started.elapsed() < Duration::from_secs(2));
@@ -351,7 +367,8 @@ async fn token_closed_port_and_body_cap_fail_closed() {
     assert_eq!(
         post_token_form(&closed_ep, &[("a", "b")], &VertexHttpPolicy::default())
             .await
-            .unwrap_err(),
+            .unwrap_err()
+            .message,
         "token request failed"
     );
 
@@ -365,7 +382,8 @@ async fn token_closed_port_and_body_cap_fail_closed() {
     assert_eq!(
         post_token_form(&big_ep, &[("a", "b")], &tiny_tok)
             .await
-            .unwrap_err(),
+            .unwrap_err()
+            .message,
         "token response exceeded size limit"
     );
     let _ = big_srv.await;
@@ -374,16 +392,17 @@ async fn token_closed_port_and_body_cap_fail_closed() {
 async fn run_proxy_subprocess(
     proxy_url: &str,
     tok_url: &str,
-    meta_host: &str,
+    meta_addr: &str,
 ) -> std::process::Output {
     let exe = std::env::current_exe().unwrap(); // nosemgrep: rust.lang.security.current-exe.current-exe
     tokio::process::Command::new(&exe)
         .args([
             "--exact",
-            "vertex::hardening_tests::loopback_oauth_and_localhost_metadata_bypass_proxy_in_subprocess",
+            "vertex::hardening_tests::loopback_oauth_and_metadata_host_bypass_proxy_in_subprocess",
             "--nocapture",
             "--color=never",
         ])
+        .env_remove("REQUEST_METHOD")
         .envs([
             ("HTTP_PROXY", proxy_url),
             ("HTTPS_PROXY", proxy_url),
@@ -394,7 +413,7 @@ async fn run_proxy_subprocess(
             ("NO_PROXY", ""),
             ("no_proxy", ""),
             ("HERMES_VERTEX_PROXY_TOK_URL", tok_url),
-            ("HERMES_VERTEX_PROXY_META_HOST", meta_host),
+            ("HERMES_VERTEX_PROXY_META_ADDR", meta_addr),
         ])
         .kill_on_drop(true)
         .output()
@@ -410,52 +429,97 @@ async fn run_proxy_child_checks(tok_url: &str, marker: &str) {
         &VertexHttpPolicy::default(),
     )
     .await
+    .ok()
     .unwrap();
     assert_eq!(val["access_token"], "ya29.direct");
-    let meta_host = std::env::var("HERMES_VERTEX_PROXY_META_HOST").unwrap();
+    let meta_addr: SocketAddr = std::env::var("HERMES_VERTEX_PROXY_META_ADDR")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let meta_host = format!("metadata.google.internal:{}", meta_addr.port());
     let meta_ep = validate_metadata_host_authority(&meta_host, "GCE_METADATA_HOST").unwrap();
-    let (status, body) = metadata_get(
-        &meta_ep,
-        Duration::from_secs(2),
-        &VertexHttpPolicy::default(),
-    )
-    .await
-    .unwrap();
+    assert!(!meta_ep.is_loopback);
+    let meta_policy = VertexHttpPolicy {
+        dns_resolver: Some(Arc::new(FixedResolver(meta_addr))),
+        ..VertexHttpPolicy::default()
+    };
+    let (status, body) = metadata_get(&meta_ep, Duration::from_secs(2), &meta_policy)
+        .await
+        .unwrap();
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, "direct-project");
+    let mut control_url =
+        reqwest::Url::parse("https://metadata.google.internal/proxy-control").unwrap();
+    control_url.set_scheme("http").unwrap();
+    let control = reqwest::Client::builder()
+        .build()
+        .unwrap()
+        .get(control_url)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert_eq!(control, "PROXY_CONTROL_HIT");
     println!("{marker}");
 }
 
 #[tokio::test]
-async fn loopback_oauth_and_localhost_metadata_bypass_proxy_in_subprocess() {
+async fn loopback_oauth_and_metadata_host_bypass_proxy_in_subprocess() {
     const MARKER: &str = "VERTEX_PROXY_CHILD_OK";
     if let Ok(tok_url) = std::env::var("HERMES_VERTEX_PROXY_TOK_URL") {
         run_proxy_child_checks(&tok_url, MARKER).await;
         return;
     }
-
     let proxy_trap = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let proxy_url = format!("http://{}", proxy_trap.local_addr().unwrap());
+    let proxy_hits = Arc::new(AtomicUsize::new(0));
+    let hits_ref = Arc::clone(&proxy_hits);
+    let proxy_srv = tokio::spawn(async move {
+        let (mut sock, _) = proxy_trap.accept().await.unwrap();
+        hits_ref.fetch_add(1, Ordering::SeqCst);
+        let _ = drain_http_request(&mut sock).await;
+        let _ = sock
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 17\r\n\r\nPROXY_CONTROL_HIT")
+            .await;
+        let _ = sock.shutdown().await;
+    });
     let tok_resp =
         b"HTTP/1.1 200 OK\r\nContent-Length: 30\r\n\r\n{\"access_token\":\"ya29.direct\"}";
     let (tok_addr, tok_srv) = spawn_raw_http_once(tok_resp.to_vec()).await;
     let meta_resp =
         b"HTTP/1.1 200 OK\r\nMetadata-Flavor: Google\r\nContent-Length: 14\r\n\r\ndirect-project";
     let (meta_addr, meta_srv) = spawn_raw_http_once(meta_resp.to_vec()).await;
-    let meta_port = meta_addr.rsplit_once(':').unwrap().1;
-    let out = run_proxy_subprocess(
-        &proxy_url,
-        &format!("http://{tok_addr}/token"),
-        &format!("localhost:{meta_port}"),
-    )
-    .await;
+    let out =
+        run_proxy_subprocess(&proxy_url, &format!("http://{tok_addr}/token"), &meta_addr).await;
     assert!(out.status.success());
     assert!(String::from_utf8_lossy(&out.stdout).contains(MARKER));
-    assert!(
-        tokio::time::timeout(Duration::from_millis(50), proxy_trap.accept())
-            .await
-            .is_err()
-    );
+    tokio::time::timeout(Duration::from_secs(2), proxy_srv)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(proxy_hits.load(Ordering::SeqCst), 1);
     let _ = tok_srv.await;
     let _ = meta_srv.await;
+}
+
+#[tokio::test]
+async fn metadata_project_id_rejects_whitespace_padded_values() {
+    for (body, expected) in [
+        ("valid-proj\n", Some("valid-proj")),
+        (" padded-proj\n", None),
+        ("padded-proj \r\n", None),
+    ] {
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nMetadata-Flavor: Google\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let (addr, srv) = spawn_raw_http_once(resp.into_bytes()).await;
+        let root = validate_metadata_host_authority(&addr, "GCE_METADATA_HOST").unwrap();
+        let got =
+            metadata_project_id(&root, Duration::from_secs(2), &VertexHttpPolicy::default()).await;
+        assert_eq!(got.as_deref(), expected);
+        let _ = srv.await;
+    }
 }

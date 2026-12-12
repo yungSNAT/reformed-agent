@@ -1,13 +1,37 @@
 //! Raw pre-trim validation for Vertex project/region, metadata authorities, and OAuth endpoints.
 
 use std::net::{Ipv4Addr, Ipv6Addr};
+use std::time::{Duration, Instant};
 
+use reqwest::StatusCode;
+use serde_json::Value;
 use url::{Host, Url};
 
 use super::{EnvLookup, VERTEX_DEFAULT_REGION};
 
 const MAX_PROJECT_ID_LEN: usize = 128;
 const METADATA_LINK_LOCAL_IP: Ipv4Addr = Ipv4Addr::new(169, 254, 169, 254);
+const MAX_CACHED_TOKEN_TTL_SECS: u64 = 24 * 60 * 60;
+const KNOWN_OAUTH_ERROR_CODES: [&str; 10] = [
+    "invalid_request",
+    "invalid_client",
+    "invalid_grant",
+    "unauthorized_client",
+    "unsupported_grant_type",
+    "invalid_scope",
+    "access_denied",
+    "server_error",
+    "temporarily_unavailable",
+    "internal_failure",
+];
+
+/// Short-lived OAuth2 access token. `expires_at` is `None` when the token
+/// endpoint omitted `expires_in` or supplied an overflowing/non-positive TTL;
+/// such tokens are never cached for reuse across calls.
+pub(super) struct AccessToken {
+    pub(super) value: String,
+    pub(super) expires_at: Option<Instant>,
+}
 
 #[derive(Clone)]
 pub(super) struct ValidatedEndpoint {
@@ -187,7 +211,11 @@ pub(super) fn validate_oauth_endpoint_url(raw: &str) -> Result<ValidatedEndpoint
     let is_canonical_loopback =
         raw_host == "127.0.0.1" || raw_host == "[::1]" || is_localhost_domain;
     let parsed_is_loopback = matches!(url.host(), Some(Host::Ipv4(ip)) if ip.is_loopback())
-        || matches!(url.host(), Some(Host::Ipv6(ip)) if ip.is_loopback())
+        || matches!(
+            url.host(),
+            Some(Host::Ipv6(ip))
+                if ip.is_loopback() || ip.to_ipv4().is_some_and(|v4| v4.is_loopback())
+        )
         || matches!(
             url.host(),
             Some(Host::Domain(d))
@@ -214,17 +242,91 @@ pub(super) fn check_metadata_mtls_mode(env: &EnvLookup) -> Result<(), String> {
     if mode.eq_ignore_ascii_case("none") {
         return Ok(());
     }
-    let safe_mode = if mode
-        .bytes()
-        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-        && mode.len() <= 32
-    {
-        mode
-    } else {
-        "custom".to_string()
-    };
-    Err(format!(
-        "GCE_METADATA_MTLS_MODE={safe_mode} requires mutual TLS to the metadata server, \
+    Err(
+        "GCE_METADATA_MTLS_MODE requires mutual TLS to the metadata server, \
          which this Rust port does not implement."
-    ))
+            .to_string(),
+    )
+}
+
+pub(super) fn known_oauth_error_code(body: &Value) -> Option<&'static str> {
+    let raw = body.get("error").and_then(Value::as_str)?;
+    KNOWN_OAUTH_ERROR_CODES
+        .iter()
+        .copied()
+        .find(|&code| code == raw)
+}
+
+pub(super) fn format_token_endpoint_error(
+    status: StatusCode,
+    code: Option<&'static str>,
+) -> String {
+    match code {
+        Some(known) => format!(
+            "token endpoint rejected the request (HTTP {}): {known}",
+            status.as_u16()
+        ),
+        None => format!("token endpoint returned HTTP {}", status.as_u16()),
+    }
+}
+
+#[cfg(test)]
+pub(super) fn token_endpoint_error(status: StatusCode, body: &Value) -> String {
+    format_token_endpoint_error(status, known_oauth_error_code(body))
+}
+
+pub(super) fn parse_access_token(body: &Value) -> Result<AccessToken, String> {
+    let value = body
+        .get("access_token")
+        .and_then(Value::as_str)
+        .filter(|token| !token.is_empty())
+        .ok_or_else(|| "No access token in response.".to_string())?
+        .to_string();
+    let expires_in = parse_expires_in_secs(body.get("expires_in"))?;
+    let expires_at = expires_in
+        .filter(|&secs| secs > 0 && secs <= MAX_CACHED_TOKEN_TTL_SECS)
+        .and_then(|secs| Instant::now().checked_add(Duration::from_secs(secs)));
+    Ok(AccessToken { value, expires_at })
+}
+
+fn parse_expires_in_string(raw: &str) -> Result<Option<u64>, String> {
+    let trimmed = raw.trim();
+    let invalid = || "the token response has an invalid expires_in".to_string();
+    let (neg, digits) = match trimmed.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, trimmed.strip_prefix('+').unwrap_or(trimmed)),
+    };
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(invalid());
+    }
+    if neg {
+        return Ok(None);
+    }
+    Ok(digits
+        .parse::<u64>()
+        .ok()
+        .filter(|&secs| secs > 0 && secs <= MAX_CACHED_TOKEN_TTL_SECS))
+}
+
+fn parse_expires_in_secs(raw: Option<&Value>) -> Result<Option<u64>, String> {
+    let invalid = || "the token response has an invalid expires_in".to_string();
+    match raw {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(num)) => {
+            if let Some(secs) = num.as_u64() {
+                Ok((secs > 0 && secs <= MAX_CACHED_TOKEN_TTL_SECS).then_some(secs))
+            } else if num.as_i64().is_some() {
+                Ok(None)
+            } else {
+                let secs = num.as_f64().unwrap_or(f64::NAN);
+                if !secs.is_finite() || secs <= 0.0 || secs > MAX_CACHED_TOKEN_TTL_SECS as f64 {
+                    Ok(None)
+                } else {
+                    Ok(Some(secs as u64))
+                }
+            }
+        }
+        Some(Value::String(s)) => parse_expires_in_string(s),
+        Some(_) => Err(invalid()),
+    }
 }

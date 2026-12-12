@@ -826,9 +826,10 @@ async fn metadata_discovery_refuses_to_downgrade_mutual_tls() {
 
     let text = auth_error_text(auth.access().await);
     assert!(
-        text.contains("GCE_METADATA_MTLS_MODE=strict requires mutual TLS"),
+        text.contains("GCE_METADATA_MTLS_MODE requires mutual TLS"),
         "{text}"
     );
+    assert!(!text.contains("strict"), "{text}");
     assert!(server
         .received_requests()
         .await
@@ -938,9 +939,10 @@ async fn token_endpoint_error_is_reported_without_secrets_and_not_cached() {
 
     let text = auth_error_text(auth.access().await);
     assert!(
-        text.contains("invalid_grant: Invalid JWT Signature."),
+        text.contains("token endpoint rejected the request (HTTP 400): invalid_grant"),
         "{text}"
     );
+    assert!(!text.contains("Invalid JWT Signature"), "{text}");
     assert!(
         !text.contains(TEST_KEY_PKCS8_BASE64[1]),
         "key material leaked: {text}"

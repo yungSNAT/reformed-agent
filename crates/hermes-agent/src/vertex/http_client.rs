@@ -50,6 +50,8 @@ pub(super) struct VertexHttpPolicy {
     pub(super) force_no_proxy: bool,
     #[cfg(test)]
     pub(super) test_pause: Option<TestPause>,
+    #[cfg(test)]
+    pub(super) gce_product_name_override: Option<bool>,
 }
 
 impl Default for VertexHttpPolicy {
@@ -69,6 +71,8 @@ impl Default for VertexHttpPolicy {
             force_no_proxy: false,
             #[cfg(test)]
             test_pause: None,
+            #[cfg(test)]
+            gce_product_name_override: None,
         }
     }
 }
@@ -90,6 +94,12 @@ pub(super) fn compute_deadline(timeout: Duration) -> Result<Instant, String> {
     Instant::now()
         .checked_add(timeout)
         .ok_or_else(|| "Vertex HTTP request deadline overflow".to_string())
+}
+
+pub(super) fn attempt_deadline(overall: Instant, per_attempt: Duration) -> Instant {
+    Instant::now()
+        .checked_add(per_attempt)
+        .map_or(overall, |limit| overall.min(limit))
 }
 
 pub(super) fn remaining_budget(deadline: Instant) -> Option<Duration> {
