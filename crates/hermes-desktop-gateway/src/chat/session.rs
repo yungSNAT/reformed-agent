@@ -11,7 +11,7 @@
 //! holds its own.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use hermes_tools::gateway_approval::{self, SessionGeneration};
@@ -105,6 +105,8 @@ fn release(counter: &AtomicUsize, bytes: usize) {
 pub(super) struct Queued {
     /// The connection that sent it.
     pub(super) owner: u64,
+    /// Whether the prompting connection may read/pin workspace project instructions.
+    pub(super) allow_workspace_instructions: bool,
     pub(super) text: String,
     pub(super) images: Vec<StagedImage>,
     pub(super) admission: Option<Box<Admission>>,
@@ -215,6 +217,8 @@ pub(crate) struct LiveSession {
     /// The key its pending request and grant are kept under: its own, so no other session, nor
     /// a later one for the same stored session, can use them. Cleared when it drops.
     approval_key: String,
+    /// Whether this session may read/pin workspace project instructions (local `host_read` only).
+    allow_workspace_instructions: AtomicBool,
 }
 
 impl LiveSession {
@@ -226,6 +230,7 @@ impl LiveSession {
             defaults: Mutex::default(),
             approvals: SessionGeneration::default(),
             approval_key: format!("desktop:{}", uuid::Uuid::new_v4().simple()),
+            allow_workspace_instructions: AtomicBool::new(false),
         });
         budget
             .sessions
@@ -283,6 +288,15 @@ impl LiveSession {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .model = model;
+    }
+
+    pub(super) fn allows_workspace_instructions(&self) -> bool {
+        self.allow_workspace_instructions.load(Ordering::Acquire)
+    }
+
+    pub(super) fn set_allow_workspace_instructions(&self, allow: bool) {
+        self.allow_workspace_instructions
+            .store(allow, Ordering::Release);
     }
 
     /// Chooses `model` once `record` has stored it for the prompts waiting, under the lock
@@ -470,7 +484,7 @@ impl LiveSession {
         slot: impl FnOnce() -> Option<OwnedSemaphorePermit>,
         mut prompt: Queued,
         record: impl FnOnce(&Queued, u64, Option<u64>) -> Result<(), String>,
-    ) -> Result<Admitted, (Refused, Queued)> {
+    ) -> Result<Admitted, Box<(Refused, Queued)>> {
         let mut hub = self.hub();
         *prompt.turn_config = self.turn_model_config();
         let sequence = hub.admitted + 1;
@@ -479,14 +493,14 @@ impl LiveSession {
         }
         if !hub.busy {
             let Some(slot) = slot() else {
-                return Err((Refused::NoSlot, prompt));
+                return Err(Box::new((Refused::NoSlot, prompt)));
             };
             let generation = hub.generation + 1;
             if let Some(admission) = prompt.admission.as_mut() {
                 admission.generation = generation;
             }
             if let Err(error) = record(&prompt, sequence, Some(generation)) {
-                return Err((Refused::Store(error), prompt));
+                return Err(Box::new((Refused::Store(error), prompt)));
             }
             hub.busy = true;
             hub.admitted = sequence;
@@ -505,11 +519,11 @@ impl LiveSession {
             || hub.queue_bytes + bytes > QUEUE_BYTES
             || !reserve(&self.budget.queue, bytes, PROCESS_QUEUE_BYTES)
         {
-            return Err((Refused::QueueFull, prompt));
+            return Err(Box::new((Refused::QueueFull, prompt)));
         }
         if let Err(error) = record(&prompt, sequence, None) {
             release(&self.budget.queue, bytes);
-            return Err((Refused::Store(error), prompt));
+            return Err(Box::new((Refused::Store(error), prompt)));
         }
         hub.queue_bytes += bytes;
         hub.queue.push_back(prompt);
@@ -839,6 +853,7 @@ mod tests {
     fn prompt(text: &str) -> Queued {
         Queued {
             owner: 0,
+            allow_workspace_instructions: false,
             text: text.into(),
             images: Vec::new(),
             admission: None,
@@ -868,7 +883,7 @@ mod tests {
             ));
         }
         assert!(matches!(
-            live.admit(|| None, prompt("over"), ok),
+            live.admit(|| None, prompt("over"), ok).map_err(|b| *b),
             Err((Refused::QueueFull, _))
         ));
         assert!(matches!(live.next(&mut None), Next::Wait));
@@ -899,7 +914,7 @@ mod tests {
     fn an_idle_session_without_a_free_slot_refuses_and_stays_idle() {
         let live = session();
         assert!(matches!(
-            live.admit(|| None, prompt("a"), ok),
+            live.admit(|| None, prompt("a"), ok).map_err(|b| *b),
             Err((Refused::NoSlot, _))
         ));
         assert_eq!(live.state(), (false, 0, 0));

@@ -217,7 +217,8 @@ impl Chat {
             Some(found) => found,
             None => {
                 let id = uuid::Uuid::new_v4().to_string();
-                let session = self.new_session();
+                let session =
+                    self.new_session_with_policy(&id, conn.allows_workspace_instructions());
                 self.lock_sessions()
                     .insert(id.clone(), Arc::clone(&session));
                 if remembered {
@@ -266,7 +267,7 @@ impl Chat {
                 None => Arc::clone(
                     sessions
                         .entry(id.clone())
-                        .or_insert_with(|| self.new_session_for(id)),
+                        .or_insert_with(|| self.restore_session(id)),
                 ),
             }
         };
