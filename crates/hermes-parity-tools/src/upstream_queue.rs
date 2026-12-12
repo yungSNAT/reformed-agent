@@ -6,13 +6,14 @@ mod state;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::Write as _;
 use std::path::Path;
-use std::process::Command;
 
 use clap::Args;
 use regex::Regex;
 
 use crate::decimal_limit::{self, DecimalLimit};
-use crate::git::{ensure_remote, fetch_remote_branch, git, git_text, python_lines, python_words};
+use crate::git::{
+    ensure_remote, fetch_remote_branch, git, git_checked, git_text, python_lines, python_words,
+};
 use crate::py::{self, Py};
 use crate::report_io::{resolve_argument, write_reports};
 use classification::{
@@ -102,8 +103,16 @@ fn commits_from_log(raw: &str) -> Vec<Commit> {
     commits
 }
 
-fn equivalent_patches(root: &Path, local: &str, upstream: &str) -> Result<HashSet<String>, String> {
-    let cherry = git(root, &["cherry", local, upstream])?;
+fn equivalent_patches(
+    root: &Path,
+    local: &str,
+    upstream: &str,
+    cursor: Option<&str>,
+) -> Result<HashSet<String>, String> {
+    // Ask Git for the same ancestry slice as the queue, including merged branches.
+    let mut args = vec!["cherry", local, upstream];
+    args.extend(cursor);
+    let cherry = git(root, &args)?;
     if !cherry.ok {
         return Ok(HashSet::new());
     }
@@ -132,18 +141,42 @@ fn cited_shas(root: &Path, local: &str, upstream: &str) -> Result<HashSet<String
         .collect())
 }
 
-fn blob(root: &Path, reference: &str, path: &str) -> Result<Option<Vec<u8>>, String> {
-    let object = format!("{reference}:{path}");
-    let output = Command::new("git")
-        .args(["show", &object])
-        .current_dir(root)
-        .output()
-        .map_err(|error| format!("git show {object}: {error}"))?;
-    Ok(output.status.success().then_some(output.stdout))
+/// Compare both tips once. A rename changes both paths, whereas a mode-only
+/// change leaves the contents identical. Include trees since a former file
+/// may now be a directory. Compare gitlinks even without a submodule checkout.
+fn differing_paths(root: &Path, local: &str, upstream: &str) -> Result<HashSet<String>, String> {
+    let diff = git_checked(
+        root,
+        &[
+            "diff-tree",
+            "-r",
+            "-t",
+            "--raw",
+            "--no-renames",
+            "--no-abbrev",
+            "--ignore-submodules=none",
+            local,
+            upstream,
+            "--",
+        ],
+    )?;
+    let mut paths = HashSet::new();
+    for line in diff.lines() {
+        let (header, path) = line.split_once('\t').ok_or("missing git diff-tree path")?;
+        let mut fields = header.split_ascii_whitespace().skip(2);
+        let (old, new) = fields
+            .next()
+            .zip(fields.next())
+            .ok_or("missing git diff-tree object IDs")?;
+        if old != new {
+            paths.insert(py::strip(path).to_owned());
+        }
+    }
+    Ok(paths)
 }
 
 struct Queue<'a> {
-    root: &'a Path,
+    differing: &'a HashSet<String>,
     local: &'a str,
     upstream: &'a str,
     prior: &'a Prior,
@@ -194,16 +227,8 @@ impl Row {
 }
 
 impl Queue<'_> {
-    fn mirrored(&self, files: &[String]) -> Result<bool, String> {
-        if files.is_empty() {
-            return Ok(false);
-        }
-        for file in files {
-            if blob(self.root, self.local, file)? != blob(self.root, self.upstream, file)? {
-                return Ok(false);
-            }
-        }
-        Ok(true)
+    fn mirrored(&self, files: &[String]) -> bool {
+        !files.is_empty() && files.iter().all(|file| !self.differing.contains(file))
     }
 
     fn row(&self, commit: Commit) -> Result<Row, String> {
@@ -262,7 +287,7 @@ impl Queue<'_> {
                     "unshipped surface: upstream desktop app, plugin catalogue or contributor record commit has nothing to port".to_owned(),
                     "unshipped_surface_guard",
                 ))
-            } else if self.mirrored(&files)? {
+            } else if self.mirrored(&files) {
                 Some((
                     "mirrored",
                     format!(
@@ -427,11 +452,12 @@ pub fn run(args: UpstreamQueueArgs) -> Result<i32, String> {
     } else {
         args.max_commits.count
     };
-    let patch_equivalent = equivalent_patches(&root, local, &upstream)?;
+    let patch_equivalent = equivalent_patches(&root, local, &upstream, cursor.as_deref())?;
     let cited = cited_shas(&root, local, &upstream)?;
     let overrides = Overrides::load(&overrides_path);
+    let differing = differing_paths(&root, local, &upstream)?;
     let queue = Queue {
-        root: &root,
+        differing: &differing,
         local,
         upstream: &upstream,
         prior: &prior,

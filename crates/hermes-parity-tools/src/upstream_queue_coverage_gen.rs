@@ -1,6 +1,7 @@
 use super::*;
 use serde_json::{json, Value};
 use std::fs;
+use std::process::Command;
 
 #[test]
 fn parses_commit_boundaries_subjects_and_sorted_unique_paths() {
@@ -213,6 +214,38 @@ fn queue_commit(sha: &str, subject: &str, paths: &[&str]) -> Commit {
     }
 }
 
+fn check_content_changes(root: &Path) {
+    init_repo(root);
+    commit_file(root, "renamed here", b"same\n", "Before rename");
+    commit_file(root, "mode", b"unchanged\n", "Before mode change");
+    let base = commit_file(root, "file.bin", b"\0\xff", "Before content change");
+    git_ok(root, &["mv", "renamed here", "new name"]);
+    git_ok(root, &["update-index", "--chmod=+x", "mode"]);
+    commit_file(root, "file.bin", b"\0\xfe", "Update three files");
+    let expected = HashSet::from(["renamed here", "new name", "file.bin"].map(str::to_owned));
+    assert_eq!(differing_paths(root, &base, "HEAD").unwrap(), expected);
+    assert_eq!(differing_paths(root, "HEAD", &base).unwrap(), expected);
+    assert!(differing_paths(root, "HEAD", "HEAD").unwrap().is_empty());
+
+    let set_link = |digit: &str| {
+        let link = format!("160000,{},vendor", digit.repeat(base.len()));
+        git_ok(root, &["update-index", "--add", "--cacheinfo", &link]);
+    };
+    set_link("1");
+    git_ok(root, &["commit", "--quiet", "-m", "First gitlink"]);
+    set_link("2");
+    commit_file(
+        root,
+        "former-file/child",
+        b"new\n",
+        "Change gitlink and add tree",
+    );
+    assert_eq!(
+        differing_paths(root, "HEAD^", "HEAD").unwrap(),
+        HashSet::from(["vendor", "former-file", "former-file/child"].map(str::to_owned))
+    );
+}
+
 fn check_blobs_and_row_precedence(root: &Path) {
     let binary_path = "docs/shared.bin";
     let binary = b"shared\0\xff\n";
@@ -243,21 +276,23 @@ fn check_blobs_and_row_precedence(root: &Path) {
         "Incoming test",
     );
 
+    let differing = differing_paths(root, "main", "incoming").unwrap();
     assert_eq!(
-        blob(root, "main", binary_path).unwrap().as_deref(),
-        Some(binary.as_slice())
+        differing,
+        HashSet::from(["docs", "tests", incoming_doc, incoming_test].map(str::to_owned))
     );
-    assert_eq!(blob(root, "main", incoming_doc).unwrap(), None);
-    assert_eq!(
-        blob(root, "incoming", incoming_doc).unwrap(),
-        Some(b"upstream only\n".to_vec())
-    );
-    let error = blob(&root.join("missing-directory"), "main", binary_path).unwrap_err();
-    assert!(error.starts_with("git show main:docs/shared.bin:"));
+    assert!(differing_paths(root, "main", "absent-ref").is_err());
 
-    let patches = equivalent_patches(root, "main", "incoming").unwrap();
+    let patches = equivalent_patches(root, "main", "incoming", None).unwrap();
     assert_eq!(patches, HashSet::from([cherry.clone()]));
-    assert!(equivalent_patches(root, "absent-ref", "incoming")
+    assert_eq!(
+        equivalent_patches(root, "main", "incoming", Some(&base)).unwrap(),
+        patches
+    );
+    assert!(equivalent_patches(root, "main", "incoming", Some(&cherry))
+        .unwrap()
+        .is_empty());
+    assert!(equivalent_patches(root, "absent-ref", "incoming", None)
         .unwrap()
         .is_empty());
 
@@ -272,7 +307,7 @@ fn check_blobs_and_row_precedence(root: &Path) {
 
     let overrides = Overrides::load(&root.join("no-overrides.json"));
     let queue = Queue {
-        root,
+        differing: &differing,
         local: "main",
         upstream: "incoming",
         prior: &prior,
@@ -282,11 +317,9 @@ fn check_blobs_and_row_precedence(root: &Path) {
         allow_python_tests: false,
     };
 
-    assert!(!queue.mirrored(&[]).unwrap());
-    assert!(queue.mirrored(&[binary_path.to_owned()]).unwrap());
-    assert!(!queue
-        .mirrored(&[binary_path.to_owned(), incoming_doc.to_owned()])
-        .unwrap());
+    assert!(!queue.mirrored(&[]));
+    assert!(queue.mirrored(&[binary_path.to_owned(), "absent-on-both".to_owned()]));
+    assert!(!queue.mirrored(&[binary_path.to_owned(), incoming_doc.to_owned()]));
 
     let row = queue
         .row(queue_commit("saved", "Prior decision", &[incoming_test]))
@@ -844,6 +877,17 @@ fn check_cursor_on_merged_history(sandbox: &Path) {
         .collect();
     assert_eq!(shas, [side.as_str(), after.as_str()]);
 
+    commit_file(&local, "docs/main.txt", b"main\n", "Port main");
+    commit_file(&local, "tests/test_side.py", b"side\n", "Port side");
+    assert_eq!(
+        equivalent_patches(&local, "main", "upstream/main", None).unwrap(),
+        HashSet::from([cursor.clone(), side.clone()])
+    );
+    assert_eq!(
+        equivalent_patches(&local, "main", "upstream/main", Some(&cursor)).unwrap(),
+        HashSet::from([side])
+    );
+
     // The settled side commit does not descend from the cursor, so the cursor stays.
     assert_eq!(run(args(true)).unwrap(), 0);
     assert_eq!(read_cursor(&cursor_path).unwrap(), Some(cursor));
@@ -895,6 +939,7 @@ fn local_git_queue_behaviour() {
     const SANDBOX: &str = "HERMES_PARITY_QUEUE_COVERAGE_SANDBOX";
     if let Some(root) = std::env::var_os(SANDBOX) {
         let root = std::path::PathBuf::from(root);
+        check_content_changes(&root.join("changes"));
         check_blobs_and_row_precedence(&root.join("diverged"));
         check_run_with_local_remote(&root);
         check_cursor_and_citations(&root.join("cursor"));
