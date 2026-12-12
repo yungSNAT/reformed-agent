@@ -1156,6 +1156,7 @@ mod tests {
 
     include!("scheduler/completion_persistence_test.rs");
     include!("scheduler/coordination_tests.rs");
+    include!("scheduler/storage_tests.rs");
 
     fn make_test_scheduler() -> CronScheduler {
         let dir = tempdir().expect("tempdir");
