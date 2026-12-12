@@ -10,6 +10,14 @@
       "fixture_dirs": ["model_metadata"]
     },
     {
+      "id": "reasoning_effort",
+      "status": "active",
+      "python": "agent/reasoning_effort.py",
+      "rust": "hermes_intelligence::reasoning_effort::lower_rejected_effort",
+      "fixture_dirs": ["reasoning_effort"],
+      "note": "Covers explicit chat rejections with a lower enabled level. The client keeps the advertised spelling and never raises the requested effort."
+    },
+    {
       "id": "anthropic_adapter",
       "status": "active",
       "python": "agent/anthropic_adapter.py",

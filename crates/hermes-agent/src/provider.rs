@@ -36,6 +36,7 @@ use crate::provider_profiles;
 use crate::rate_limit::RateLimitTracker;
 use crate::tool_call_args::arguments_value_to_string;
 
+mod reasoning;
 mod redirect_guard;
 pub(crate) use redirect_guard::{format_reqwest_error, CROSS_ORIGIN_REDIRECT_ERR_LOWER};
 

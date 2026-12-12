@@ -957,35 +957,12 @@ fn apply_custom_profile(body: &mut Value, extra_body: Option<&Value>) {
     options["num_ctx"] = Value::Number(num_ctx.into());
 }
 
-/// Hermes's effort ladder, weakest first (upstream `agent/reasoning_effort.py`).
-const EFFORT_LADDER: &[&str] = &[
-    "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
-];
+pub(crate) use hermes_intelligence::reasoning_effort::clamp_effort;
+
 /// The widest OpenAI-compatible wire vocabulary.
 const OPENAI_COMPAT_WIRE_EFFORTS: &[&str] =
     &["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 const SOLAR_EFFORTS: &[&str] = &["low", "medium", "high"];
-
-/// Upstream `clamp_effort`: a supported or unrecognised level passes through; a
-/// recognised level the wire lacks becomes the nearest weaker supported level
-/// other than `none`, or the weakest one when nothing is weaker.
-pub(crate) fn clamp_effort(effort: &str, supported: &[&str]) -> String {
-    let requested = effort.trim().to_ascii_lowercase();
-    let Some(requested_idx) = EFFORT_LADDER.iter().position(|l| *l == requested) else {
-        return requested;
-    };
-    if supported.contains(&requested.as_str()) {
-        return requested;
-    }
-    let rank = |level: &&str| EFFORT_LADDER.iter().position(|l| l == level);
-    let candidates = supported.iter().filter(|level| **level != "none");
-    candidates
-        .clone()
-        .filter(|level| rank(level).is_some_and(|idx| idx < requested_idx))
-        .max_by_key(|level| rank(level))
-        .or_else(|| candidates.min_by_key(|level| rank(level)))
-        .map_or(requested, |level| (*level).to_string())
-}
 
 /// The user's reasoning choice from the request's extra body: `Some(false)` when
 /// reasoning is switched off, and the requested effort when one is set.

@@ -625,6 +625,58 @@ impl GenericProvider {
         ));
     }
 
+    fn record_chat_headers(&self, api_key: &str, resp: &reqwest::Response) {
+        self.update_rate_limit(resp.headers());
+        mark_if_rate_limited(
+            self.credential_pool.as_deref(),
+            api_key,
+            resp.status(),
+            resp.headers(),
+        );
+        self.capture_nous_credits_headers(resp.headers());
+    }
+
+    async fn send_chat(
+        &self,
+        api_key: &str,
+        mut body: Value,
+        extra_body: Option<&Value>,
+    ) -> Result<reqwest::Response, AgentError> {
+        let url = format!("{}/chat/completions", self.base_url.trim_end_matches('/'));
+        let resp = self
+            .send_with_dead_connection_recovery(&url, api_key, &body)
+            .await?;
+        self.record_chat_headers(api_key, &resp);
+        if resp.status() != reqwest::StatusCode::BAD_REQUEST
+            || self.completion_response_limit.is_some()
+            || extra_body.is_none()
+            || reqwest::Url::parse(&url).as_ref().ok() != Some(resp.url())
+            || !matches!(self.provider_profile.as_deref(), None | Some("custom"))
+            || !matches!(self.profile_for_extra_body(extra_body), None | Some("custom"))
+        {
+            return Ok(resp);
+        }
+
+        let status = resp.status();
+        let error = resp.text().await.unwrap_or_else(|_| "<no body>".to_string());
+        if reasoning::lower_chat_effort(&mut body, extra_body, &error).is_none() {
+            return Err(AgentError::LlmApi(format!("API error {status}: {error}")));
+        }
+
+        // The server explicitly refused this request before any stream began.
+        // Use the same route and do not grant another reconnect retry.
+        self.check_rate_limit().await;
+        let resp = self
+            .build_request(&self.current_client(), &url, api_key, &body)
+            .send()
+            .await
+            .map_err(|e| {
+                AgentError::LlmApi(format!("HTTP request failed: {}", format_reqwest_error(&e)))
+            })?;
+        self.record_chat_headers(api_key, &resp);
+        Ok(resp)
+    }
+
     async fn send_with_dead_connection_recovery(
         &self,
         url: &str,
@@ -940,20 +992,7 @@ impl LlmProvider for GenericProvider {
             stream: false,
         });
 
-        let url = format!("{}/chat/completions", self.base_url.trim_end_matches('/'));
-
-        let resp = self
-            .send_with_dead_connection_recovery(&url, &api_key, &body)
-            .await?;
-
-        self.update_rate_limit(resp.headers());
-        mark_if_rate_limited(
-            self.credential_pool.as_deref(),
-            &api_key,
-            resp.status(),
-            resp.headers(),
-        );
-        self.capture_nous_credits_headers(resp.headers());
+        let resp = self.send_chat(&api_key, body, extra_body).await?;
 
         if let Some(limit) = self.completion_response_limit {
             return parse_openai_response(&bounded_completion_response(resp, limit).await?);
@@ -1013,22 +1052,13 @@ impl LlmProvider for GenericProvider {
             // Request usage in the final streaming chunk
             body["stream_options"] = serde_json::json!({"include_usage": true});
 
-            let url = format!("{}/chat/completions", provider.base_url.trim_end_matches('/'));
-
-            let resp = match provider
-                .send_with_dead_connection_recovery(&url, &api_key, &body)
-                .await
-            {
+            let resp = match provider.send_chat(&api_key, body, extra_body.as_ref()).await {
                 Ok(r) => r,
                 Err(e) => {
                     yield Err(e);
                     return;
                 }
             };
-
-            provider.update_rate_limit(resp.headers());
-            mark_if_rate_limited(provider.credential_pool.as_deref(), &api_key, resp.status(), resp.headers());
-            provider.capture_nous_credits_headers(resp.headers());
 
             let mut events = match SseEvents::open(resp).await {
                 Ok(events) => events,

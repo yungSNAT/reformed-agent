@@ -202,6 +202,18 @@ pub fn dispatch_case(op: &str, input: &Value) -> Result<Value, String> {
             let model = input["model"].as_str().ok_or("missing input.model")?;
             Ok(hermes_intelligence::model_metadata::get_model_context_length(model).into())
         }
+        "lower_rejected_effort" => {
+            let effort = input["effort"].as_str().ok_or("missing input.effort")?;
+            let field = input["field"].as_str().ok_or("missing input.field")?;
+            let error = input
+                .get("error")
+                .filter(|error| error.is_object())
+                .ok_or("missing input.error")?;
+            Ok(
+                hermes_intelligence::reasoning_effort::lower_rejected_effort(effort, field, error)
+                    .into(),
+            )
+        }
         "normalize_model_name" => {
             let model = input
                 .get("model")
@@ -387,6 +399,22 @@ mod tests {
             dispatch_case("get_model_context_length", &json!({"model": 12})),
             Err("missing input.model".to_string())
         );
+    }
+
+    #[test]
+    fn effort_cases_distinguish_missing_inputs_from_a_refused_retry() {
+        let op = "lower_rejected_effort";
+        let mut input = json!({"effort":"medium","field":"reasoning_effort","error":{
+            "param":"reasoning_effort","code":"unsupported_value","supported":["none","high"]
+        }});
+        assert_eq!(dispatch_case(op, &input), Ok(Value::Null));
+        for key in ["error", "field", "effort"] {
+            input[key] = Value::Null;
+            assert_eq!(
+                dispatch_case(op, &input),
+                Err(format!("missing input.{key}"))
+            );
+        }
     }
 
     #[test]

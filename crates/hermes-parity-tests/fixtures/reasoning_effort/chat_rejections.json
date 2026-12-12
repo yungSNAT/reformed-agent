@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "fixture_group": "reasoning_effort",
+  "python_module": "agent/reasoning_effort.py",
+  "cases": [
+    {
+      "id": "vllm-listed",
+      "op": "lower_rejected_effort",
+      "input": {
+        "field": "reasoning_effort",
+        "effort": "max",
+        "error": {"message":"reasoning_effort is not a level this template takes","type":"invalid_request_error","param":"reasoning_effort","code":"unsupported_value","supported":["none","minimal","low","high","xhigh"]}
+      },
+      "expected": "xhigh"
+    },
+    {
+      "id": "llama-chat-template",
+      "op": "lower_rejected_effort",
+      "input": {
+        "field": "reasoning.effort",
+        "effort": "medium",
+        "error": {"message":"reasoning_effort \"medium\" is not supported by the chat template, supported levels: low, high, xhigh","type":"invalid_request_error"}
+      },
+      "expected": "low"
+    },
+    {
+      "id": "preserve-advertised-case",
+      "op": "lower_rejected_effort",
+      "input": {
+        "field": "reasoning.effort",
+        "effort": "high",
+        "error": {"param":"reasoning.effort","code":"unsupported_value","supported":["LOW","none"]}
+      },
+      "expected": "LOW"
+    }
+  ]
+}

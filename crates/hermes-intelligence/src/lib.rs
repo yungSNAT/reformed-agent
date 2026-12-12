@@ -15,6 +15,7 @@ pub mod insights;
 pub mod model_metadata;
 pub mod models_dev;
 pub mod prompt;
+pub mod reasoning_effort;
 pub mod redact;
 pub mod router;
 pub mod session_insights;
