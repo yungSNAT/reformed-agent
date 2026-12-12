@@ -451,3 +451,24 @@ fn fallback_chain_activate_fallback_for_skips_ineligible_candidates() {
     ));
     assert!(!chain.activate_fallback_for(&vision_reqs(), &policy, &DefaultCapabilityLookup));
 }
+
+#[test]
+fn regional_provider_identities_and_registry_prefixes_are_preserved() {
+    assert_eq!(runtime_provider_identity("minimax"), "minimax");
+    assert_eq!(runtime_provider_identity("minimax-cn"), "minimax-cn");
+    assert_eq!(runtime_provider_identity("minimax_cn"), "minimax-cn");
+    assert_eq!(
+        runtime_provider_identity("kimi-coding-cn"),
+        "kimi-coding-cn"
+    );
+    assert_eq!(runtime_provider_identity("kimi-coding"), "kimi-coding");
+    assert_ne!(
+        model_dedup_key("minimax", "MiniMax-M2.7"),
+        model_dedup_key("minimax-cn", "MiniMax-M2.7")
+    );
+
+    let parsed = parse_model_spec("openai", "minimax-cn:free", &[]);
+    assert_eq!(parsed.provider, "minimax-cn");
+    assert_eq!(parsed.model, "free");
+    assert!(!parsed.is_free);
+}

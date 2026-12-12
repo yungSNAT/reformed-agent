@@ -384,9 +384,15 @@ impl AgentLoop {
                         .unwrap_or(false))
                 && (llm_governor.error_degraded || llm_governor.latency_degraded)
             {
-                if let Some(model) = self
-                    .resolve_reliability_degrade_model(active_model, turn_runtime_route.as_ref())
-                {
+                let degrade_reqs = crate::fallback::FallbackRequestRequirements::from_request(
+                    ctx.get_messages(),
+                    &tool_schemas,
+                );
+                if let Some(model) = self.resolve_reliability_degrade_model_for(
+                    active_model,
+                    turn_runtime_route.as_ref(),
+                    &degrade_reqs,
+                ) {
                     forced_runtime_route = Some(self.turn_route_reliability_guard(model.clone()));
                     self.emit_status(
                         "lifecycle",
@@ -637,7 +643,16 @@ impl AgentLoop {
                 {
                     cost_warned = true;
                     if forced_runtime_route.is_none() {
-                        if let Some(model) = self.resolve_cost_degrade_model() {
+                        let degrade_reqs =
+                            crate::fallback::FallbackRequestRequirements::from_request(
+                                ctx.get_messages(),
+                                &tool_schemas,
+                            );
+                        if let Some(model) = self.resolve_cost_degrade_model_for(
+                            active_model,
+                            turn_runtime_route.as_ref(),
+                            &degrade_reqs,
+                        ) {
                             forced_runtime_route = Some(self.turn_route_cost_guard(model.clone()));
                             ctx.add_message(Message::system(format!(
                                 "Cost guard: session spend is now ${:.4}/${:.4}. Switching to cheaper model `{}`.",

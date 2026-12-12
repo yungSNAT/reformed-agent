@@ -11,7 +11,10 @@ use serde_json::Value;
 
 use crate::local_backends::local_backend_spec;
 use crate::provider::parse_acp_multimodal_parts;
-use crate::provider_profiles::{canonical_store_provider_id, normalize_runtime_provider_name};
+use crate::provider_profiles::{
+    canonical_provider_profile_id, canonical_store_provider_id, normalize_runtime_provider_name,
+    provider_default_base_url,
+};
 
 /// Where a fallback candidate originated in the resolution hierarchy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -267,11 +270,24 @@ fn lookup_builtin_degrade_capabilities(base_model: &str) -> Option<ModelCapabili
     }
 }
 
+/// Distinct runtime provider identity preserving regional variants (`minimax-cn`,
+/// `kimi-coding-cn`, `kimi-coding`) that have separate endpoints and credentials.
+#[must_use]
+pub fn runtime_provider_identity(provider: &str) -> String {
+    let lower = provider.trim().to_ascii_lowercase();
+    match lower.as_str() {
+        "minimax-cn" | "minimax_cn" | "minimax-china" => "minimax-cn".to_string(),
+        "kimi-coding-cn" | "kimi_coding_cn" => "kimi-coding-cn".to_string(),
+        "kimi-coding" | "kimi_coding" => "kimi-coding".to_string(),
+        _ => normalize_runtime_provider_name(&lower),
+    }
+}
+
 /// Canonical case-insensitive key for `(provider, model)` deduplication.
 #[must_use]
 pub fn model_dedup_key(provider: &str, model: &str) -> (String, String) {
     (
-        normalize_runtime_provider_name(provider),
+        runtime_provider_identity(provider),
         model.trim().to_ascii_lowercase(),
     )
 }
@@ -301,63 +317,26 @@ pub fn strip_terminal_free_suffix(model: &str) -> &str {
     trimmed
 }
 
-const KNOWN_PROVIDER_PREFIXES: &[&str] = &[
-    "openrouter",
-    "openai",
-    "anthropic",
-    "deepseek",
-    "nous",
-    "nous-api",
-    "nous_api",
-    "nousapi",
-    "nous-portal-api",
-    "gemini",
-    "google",
-    "vertex",
-    "bedrock",
-    "copilot",
-    "copilot-acp",
-    "kimi",
-    "moonshot",
-    "minimax",
-    "qwen",
-    "stepfun",
-    "xai",
-    "nvidia",
-    "groq",
-    "together",
-    "fireworks",
-    "deepinfra",
-    "huggingface",
-    "novita",
-    "zai",
-    "xiaomi",
-    "arcee",
-    "upstage",
-    "gmi",
-    "kilocode",
-    "opencode-zen",
-    "opencode-go",
-    "ai-gateway",
-    "azure-foundry",
-    "tencent-tokenhub",
-    "custom",
-];
-
 fn is_known_provider_prefix(
     candidate: &str,
     default_provider: &str,
     known_runtime_providers: &[&str],
 ) -> bool {
     let lower = candidate.trim().to_ascii_lowercase();
-    lower.eq_ignore_ascii_case(default_provider.trim())
+    lower == "custom"
+        || lower.eq_ignore_ascii_case(default_provider.trim())
         || known_runtime_providers
             .iter()
             .any(|p| p.trim().eq_ignore_ascii_case(&lower))
         || canonical_store_provider_id(&lower).is_some()
+        || canonical_provider_profile_id(&lower).is_some()
+        || provider_default_base_url(&lower).is_some()
         || local_backend_spec(&lower).is_some()
         || hermes_core::providers::provider_for_alias(&lower).is_some()
-        || KNOWN_PROVIDER_PREFIXES.contains(&lower.as_str())
+        || hermes_core::providers::known_providers()
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case(&lower))
+        || normalize_runtime_provider_name(&lower) != lower
 }
 
 /// Parse `raw` into `(provider, model, is_free)` while distinguishing terminal `:free`

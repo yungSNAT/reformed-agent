@@ -13,10 +13,11 @@ pub mod policy;
 
 pub use policy::{
     evaluate_fallback_candidate, filter_fallback_candidates, has_terminal_free_suffix,
-    messages_contain_image_parts, model_dedup_key, parse_model_spec, strip_terminal_free_suffix,
-    DefaultCapabilityLookup, FallbackCandidate, FallbackCandidateSource, FallbackPolicy,
-    FallbackRejection, FallbackRequestRequirements, FreeTierPolicy, ModelCapabilityLookup,
-    ModelCapabilityProfile, ParsedModelSpec, StaticCapabilityLookup, UnknownCapabilityPolicy,
+    messages_contain_image_parts, model_dedup_key, parse_model_spec, runtime_provider_identity,
+    strip_terminal_free_suffix, DefaultCapabilityLookup, FallbackCandidate,
+    FallbackCandidateSource, FallbackPolicy, FallbackRejection, FallbackRequestRequirements,
+    FreeTierPolicy, ModelCapabilityLookup, ModelCapabilityProfile, ParsedModelSpec,
+    StaticCapabilityLookup, UnknownCapabilityPolicy,
 };
 
 #[cfg(test)]

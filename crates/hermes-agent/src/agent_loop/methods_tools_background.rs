@@ -533,46 +533,64 @@ impl AgentLoop {
         }
     }
 
-    fn degrade_candidate_allowed_by_free_policy(
-        &self,
-        candidate: &crate::fallback::FallbackCandidate,
-    ) -> bool {
-        if !candidate.is_free {
-            return true;
-        }
-        match self.fallback_policy.free_tier {
-            crate::fallback::FreeTierPolicy::DenyAll => false,
-            crate::fallback::FreeTierPolicy::ExplicitOnly => candidate.source.is_explicit(),
-            crate::fallback::FreeTierPolicy::AllowAll => true,
-        }
-    }
-
     /// Resolve the model used for automatic degradation when nearing
-    /// `max_cost_usd`.
-    fn resolve_cost_degrade_model(&self) -> Option<String> {
+    /// `max_cost_usd` under the given request requirements.
+    fn resolve_cost_degrade_model_for(
+        &self,
+        active_model: &str,
+        route: Option<&TurnRuntimeRoute>,
+        reqs: &crate::fallback::FallbackRequestRequirements,
+    ) -> Option<String> {
         let default_provider = self.config.provider.as_deref().unwrap_or("openai");
-        let primary_spec =
-            self.parse_model_spec_for_loop(default_provider, self.config.model.as_str());
+        let active_spec = self.parse_model_spec_for_loop(default_provider, active_model);
+        let active_provider = route
+            .and_then(|r| r.provider.as_deref())
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(str::to_string)
+            .unwrap_or(active_spec.provider);
+        let active_key =
+            crate::fallback::model_dedup_key(active_provider.as_str(), &active_spec.model);
         let known = self.known_runtime_provider_names();
-        for (raw_opt, source) in [
-            (
-                self.config.cost_guard_degrade_model.as_deref(),
+        let mut raw = Vec::new();
+        if let Some(ref degrade) = self.config.cost_guard_degrade_model {
+            if let Some(cand) = crate::fallback::FallbackCandidate::parse(
+                degrade,
+                active_provider.as_str(),
+                &known,
                 crate::fallback::FallbackCandidateSource::ExplicitSingleton,
-            ),
-            (
-                self.config.retry.fallback_model.as_deref(),
-                crate::fallback::FallbackCandidateSource::ExplicitSingleton,
-            ),
-        ] {
-            if let Some(cand) = raw_opt.and_then(|m| {
-                crate::fallback::FallbackCandidate::parse(m, &primary_spec.provider, &known, source)
-            }) {
-                if self.degrade_candidate_allowed_by_free_policy(&cand) {
-                    return Some(cand.raw);
-                }
+            ) {
+                raw.push(cand);
             }
         }
-        Self::builtin_degrade_model(primary_spec.provider.as_str(), self.config.model.as_str())
+        raw.extend(self.collect_configured_fallback_candidates(active_provider.as_str()));
+        if let Some(builtin) = Self::builtin_degrade_model(active_provider.as_str(), active_model) {
+            if let Some(cand) = crate::fallback::FallbackCandidate::parse(
+                &builtin,
+                active_provider.as_str(),
+                &known,
+                crate::fallback::FallbackCandidateSource::Dynamic,
+            ) {
+                raw.push(cand);
+            }
+        }
+        let (accepted, _) = crate::fallback::filter_fallback_candidates(
+            raw,
+            &active_key,
+            reqs,
+            &self.fallback_policy,
+            self.fallback_lookup(),
+        );
+        accepted.into_iter().next().map(|cand| cand.raw)
+    }
+
+    #[cfg(test)]
+    fn resolve_cost_degrade_model(&self) -> Option<String> {
+        let plain = crate::fallback::FallbackRequestRequirements {
+            requires_tools: false,
+            requires_vision: false,
+        };
+        self.resolve_cost_degrade_model_for(self.config.model.as_str(), None, &plain)
     }
 
     const BUILTIN_DEGRADE_MODEL: &'static str = "openai:gpt-4o-mini";
@@ -599,10 +617,11 @@ impl AgentLoop {
         }
     }
 
-    fn resolve_reliability_degrade_model(
+    fn resolve_reliability_degrade_model_for(
         &self,
         active_model: &str,
         route: Option<&TurnRuntimeRoute>,
+        reqs: &crate::fallback::FallbackRequestRequirements,
     ) -> Option<String> {
         let default_provider = self.config.provider.as_deref().unwrap_or("openai");
         let active_spec = self.parse_model_spec_for_loop(default_provider, active_model);
@@ -612,32 +631,23 @@ impl AgentLoop {
             .filter(|p| !p.is_empty())
             .map(str::to_string)
             .unwrap_or(active_spec.provider);
-        let active_key =
-            crate::fallback::model_dedup_key(active_provider.as_str(), &active_spec.model);
-        let known = self.known_runtime_provider_names();
-        if let Some(ref fallback) = self.config.retry.fallback_model {
-            if let Some(cand) = crate::fallback::FallbackCandidate::parse(
-                fallback,
-                active_provider.as_str(),
-                &known,
-                crate::fallback::FallbackCandidateSource::ExplicitSingleton,
-            ) {
-                if cand.dedup_key() != active_key
-                    && !cand.raw.eq_ignore_ascii_case(active_model.trim())
-                    && self.degrade_candidate_allowed_by_free_policy(&cand)
-                {
-                    return Some(cand.raw);
-                }
-            }
-        }
-        let dynamic = self.resolve_dynamic_failover_candidate(active_model, &active_provider)?;
-        if dynamic.dedup_key() == active_key
-            || dynamic.raw.eq_ignore_ascii_case(active_model.trim())
-            || !self.degrade_candidate_allowed_by_free_policy(&dynamic)
-        {
-            return None;
-        }
-        Some(dynamic.raw)
+        self.resolve_policy_failover_candidates(active_model, active_provider.as_str(), reqs)
+            .into_iter()
+            .next()
+            .map(|cand| cand.raw)
+    }
+
+    #[cfg(test)]
+    fn resolve_reliability_degrade_model(
+        &self,
+        active_model: &str,
+        route: Option<&TurnRuntimeRoute>,
+    ) -> Option<String> {
+        let plain = crate::fallback::FallbackRequestRequirements {
+            requires_tools: false,
+            requires_vision: false,
+        };
+        self.resolve_reliability_degrade_model_for(active_model, route, &plain)
     }
 
     #[cfg(test)]

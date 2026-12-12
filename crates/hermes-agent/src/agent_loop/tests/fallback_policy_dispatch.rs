@@ -6,8 +6,8 @@ use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
 use crate::fallback::{
-    FallbackPolicy, FreeTierPolicy, ModelCapabilityProfile, StaticCapabilityLookup,
-    UnknownCapabilityPolicy,
+    FallbackCandidate, FallbackCandidateSource, FallbackPolicy, FallbackRequestRequirements,
+    FreeTierPolicy, ModelCapabilityProfile, StaticCapabilityLookup, UnknownCapabilityPolicy,
 };
 use crate::provider::ACP_MULTIMODAL_PREFIX;
 
@@ -187,6 +187,7 @@ async fn mount_cross_provider_servers() -> (MockServer, MockServer) {
 fn build_cross_provider_agent(
     home: &std::path::Path,
     primary_uri: &str,
+    anth_uri: &str,
     backup_uri: &str,
 ) -> AgentLoop {
     let mut cfg = AgentConfig {
@@ -202,6 +203,14 @@ fn build_cross_provider_agent(
         "anthropic:claude-sonnet-4-6".into(),
         "deepseek:deepseek-chat".into(),
     ];
+    cfg.runtime_providers.insert(
+        "anthropic".into(),
+        RuntimeProviderConfig {
+            base_url: Some(anth_uri.to_string()),
+            request_timeout_seconds: Some(5.0),
+            ..RuntimeProviderConfig::default()
+        },
+    );
     cfg.runtime_providers.insert(
         "deepseek".into(),
         RuntimeProviderConfig {
@@ -223,12 +232,21 @@ fn build_cross_provider_agent(
 fn cross_provider_fallback_dispatches_via_candidate_runtime_and_credentials() {
     let _lock = super::tests::env_test_lock();
     let _no_anth = super::tests::EnvVarGuard::remove("ANTHROPIC_API_KEY");
+    let _no_anth_tok = super::tests::EnvVarGuard::remove("ANTHROPIC_TOKEN");
+    let _no_claude_oauth = super::tests::EnvVarGuard::remove("CLAUDE_CODE_OAUTH_TOKEN");
+    let _no_anth_url = super::tests::EnvVarGuard::remove("ANTHROPIC_BASE_URL");
     let _no_ds_key = super::tests::EnvVarGuard::remove("DEEPSEEK_API_KEY");
     let _no_ds_url = super::tests::EnvVarGuard::remove("DEEPSEEK_BASE_URL");
     run_async(async {
         let home = tempfile::tempdir().unwrap();
         let (primary_srv, backup_srv) = mount_cross_provider_servers().await;
-        let agent = build_cross_provider_agent(home.path(), &primary_srv.uri(), &backup_srv.uri());
+        let anth_srv = MockServer::start().await;
+        let agent = build_cross_provider_agent(
+            home.path(),
+            &primary_srv.uri(),
+            &anth_srv.uri(),
+            &backup_srv.uri(),
+        );
         assert_eq!(*agent.fallback_policy(), FallbackPolicy::default());
 
         let resp = agent

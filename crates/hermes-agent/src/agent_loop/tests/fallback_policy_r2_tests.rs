@@ -1,0 +1,292 @@
+fn agent_for_cross_provider_build_checks() -> AgentLoop {
+    let mut cfg = AgentConfig {
+        model: "anthropic:claude-sonnet-4-6".into(),
+        provider: Some("anthropic".into()),
+        ..AgentConfig::default()
+    };
+    cfg.runtime_providers.insert(
+        "unmapped-generic".into(),
+        RuntimeProviderConfig {
+            api_key: Some("stub-generic-key".into()),
+            base_url: None,
+            ..RuntimeProviderConfig::default()
+        },
+    );
+    AgentLoop::new(
+        cfg,
+        Arc::new(ToolRegistry::new()),
+        Arc::new(ScriptedProvider::new(Vec::new())),
+    )
+}
+
+#[test]
+fn uppercase_openrouter_fallback_dispatches_openrouter_and_generic_without_url_is_rejected() {
+    let _lock = super::tests::env_test_lock();
+    let _or_key = super::tests::EnvVarGuard::set("OPENROUTER_API_KEY", "stub-openrouter-key");
+    let _no_or_url = super::tests::EnvVarGuard::remove("OPENROUTER_BASE_URL");
+    let agent = agent_for_cross_provider_build_checks();
+    let or_cand = FallbackCandidate::parse(
+        "OPENROUTER:qwen/qwen3-coder",
+        "anthropic",
+        &[],
+        FallbackCandidateSource::ExplicitList,
+    )
+    .unwrap();
+    let built = agent
+        .build_fallback_attempt_runtime(&or_cand, None)
+        .expect("OPENROUTER should build OpenRouterProvider");
+    assert_eq!(built.provider_name, "openrouter");
+    assert_eq!(
+        AgentLoop::runtime_provider_dispatch_target(&built.provider_name),
+        "openrouter"
+    );
+
+    let gen_cand = FallbackCandidate::parse(
+        "unmapped-generic:some-model",
+        "anthropic",
+        &["unmapped-generic"],
+        FallbackCandidateSource::ExplicitList,
+    )
+    .unwrap();
+    let err = agent
+        .build_fallback_attempt_runtime(&gen_cand, None)
+        .err()
+        .expect("generic fallback without base_url must fail closed");
+    assert!(err.to_string().contains("No base URL resolved"), "{err}");
+}
+
+async fn mount_minimax_regional_servers() -> (MockServer, MockServer) {
+    let primary_srv = MockServer::start().await;
+    let cn_srv = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(503).set_body_string("global minimax down"))
+        .expect(1)
+        .mount(&primary_srv)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .and(header("authorization", "Bearer stub-minimax-cn-key"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(openai_ok_body("from-minimax-cn", "MiniMax-M2.7")),
+        )
+        .expect(1)
+        .mount(&cn_srv)
+        .await;
+    (primary_srv, cn_srv)
+}
+
+#[test]
+fn regional_minimax_cn_fallback_preserves_distinct_endpoint_and_key() {
+    let _lock = super::tests::env_test_lock();
+    let _g = [
+        super::tests::EnvVarGuard::remove("MINIMAX_API_KEY"),
+        super::tests::EnvVarGuard::remove("MINIMAX_BASE_URL"),
+        super::tests::EnvVarGuard::remove("MINIMAX_CN_API_KEY"),
+        super::tests::EnvVarGuard::remove("MINIMAX_CN_BASE_URL"),
+    ];
+    run_async(async {
+        let (primary_srv, cn_srv) = mount_minimax_regional_servers().await;
+        let mut cfg = AgentConfig {
+            model: "minimax:MiniMax-M2.7".into(),
+            provider: Some("minimax".into()),
+            api_mode: ApiMode::ChatCompletions,
+            ..AgentConfig::default()
+        };
+        cfg.retry.max_retries = 0;
+        cfg.retry.fallback_models = vec!["minimax-cn:MiniMax-M2.7".into()];
+        cfg.runtime_providers.insert(
+            "minimax-cn".into(),
+            RuntimeProviderConfig {
+                api_key: Some("stub-minimax-cn-key".into()),
+                base_url: Some(format!("{}/v1", cn_srv.uri())),
+                api_mode: Some(ApiMode::ChatCompletions),
+                request_timeout_seconds: Some(5.0),
+                ..RuntimeProviderConfig::default()
+            },
+        );
+        let primary = Arc::new(
+            OpenAiProvider::new("stub-minimax-global-key")
+                .with_base_url(format!("{}/v1", primary_srv.uri()))
+                .with_optional_request_timeout_seconds(Some(5.0)),
+        );
+        let agent = AgentLoop::new(cfg, Arc::new(ToolRegistry::new()), primary);
+        let resp = agent
+            .call_llm_with_retry_inner(&text_ctx(), &[], None, None)
+            .await
+            .expect("minimax-cn fallback should recover on its own endpoint and key");
+        assert_eq!(resp.message.content.as_deref(), Some("from-minimax-cn"));
+        primary_srv.verify().await;
+        cn_srv.verify().await;
+    });
+}
+
+#[test]
+fn degrade_resolvers_apply_ordered_list_requirements_and_skip_active() {
+    let vision_reqs = FallbackRequestRequirements {
+        requires_tools: false,
+        requires_vision: true,
+    };
+    let mut cfg = AgentConfig {
+        model: "openai:gpt-5.4".into(),
+        provider: Some("openai".into()),
+        cost_guard_degrade_model: Some("openai:gpt-5.4".into()),
+        ..AgentConfig::default()
+    };
+    cfg.retry.fallback_models = vec![
+        "openrouter:qwen3-235b-a22b".into(),
+        "openai:gpt-5.4-mini".into(),
+    ];
+    cfg.retry.fallback_model = Some("openai:unknown-singleton".into());
+    let strict = FallbackPolicy::default()
+        .with_unknown_capabilities(UnknownCapabilityPolicy::AlwaysReject);
+    let agent = AgentLoop::new(
+        cfg,
+        Arc::new(ToolRegistry::new()),
+        Arc::new(ScriptedProvider::new(Vec::new())),
+    )
+    .with_fallback_policy(strict);
+    assert_eq!(
+        agent
+            .resolve_cost_degrade_model_for("openai:gpt-5.4", None, &vision_reqs)
+            .as_deref(),
+        Some("openai:gpt-5.4-mini")
+    );
+    assert_eq!(
+        agent
+            .resolve_reliability_degrade_model_for("openai:gpt-5.4", None, &vision_reqs)
+            .as_deref(),
+        Some("openai:gpt-5.4-mini")
+    );
+}
+
+#[test]
+fn degrade_resolvers_reject_unknown_singleton_under_always_reject() {
+    let mut cfg = AgentConfig {
+        model: "nous:primary-model".into(),
+        provider: Some("nous".into()),
+        ..AgentConfig::default()
+    };
+    cfg.retry.fallback_model = Some("nous:unknown-singleton".into());
+    let strict = FallbackPolicy::default()
+        .with_unknown_capabilities(UnknownCapabilityPolicy::AlwaysReject);
+    let agent = AgentLoop::new(
+        cfg,
+        Arc::new(ToolRegistry::new()),
+        Arc::new(ScriptedProvider::new(Vec::new())),
+    )
+    .with_fallback_policy(strict);
+    let plain = FallbackRequestRequirements {
+        requires_tools: false,
+        requires_vision: false,
+    };
+    assert_eq!(
+        agent.resolve_cost_degrade_model_for("nous:primary-model", None, &plain),
+        None
+    );
+    assert_eq!(
+        agent.resolve_reliability_degrade_model_for("nous:primary-model", None, &plain),
+        None
+    );
+}
+
+#[test]
+fn eager_failover_resumes_primary_retries_when_no_fallback_candidate_builds() {
+    let _lock = super::tests::env_test_lock();
+    let _no_ds_key = super::tests::EnvVarGuard::remove("DEEPSEEK_API_KEY");
+    let _no_ds_url = super::tests::EnvVarGuard::remove("DEEPSEEK_BASE_URL");
+    run_async(async {
+        let mut cfg = AgentConfig {
+            model: "nous:primary-model".into(),
+            provider: Some("nous".into()),
+            ..AgentConfig::default()
+        };
+        cfg.retry.max_retries = 1;
+        cfg.retry.base_delay_ms = 1;
+        cfg.retry.max_delay_ms = 5;
+        cfg.retry.fallback_models = vec!["deepseek:deepseek-chat".into()];
+        let primary = Arc::new(ScriptedProvider::new(vec![
+            Err(AgentError::LlmApi("429 rate limit".into())),
+            ok_reply("primary-recovered-on-retry", "primary-model"),
+        ]));
+        let agent = AgentLoop::new(cfg, Arc::new(ToolRegistry::new()), primary.clone());
+        let resp = agent
+            .call_llm_with_retry_inner(&text_ctx(), &[], None, None)
+            .await
+            .expect("primary retry should run when eager failover builds zero candidates");
+        assert_eq!(
+            resp.message.content.as_deref(),
+            Some("primary-recovered-on-retry")
+        );
+        assert_eq!(primary.models(), vec!["primary-model", "primary-model"]);
+    });
+}
+
+fn anthropic_oauth_test_config(
+    home: &std::path::Path,
+    anth_uri: String,
+    oauth_uri: String,
+    fallbacks: Vec<String>,
+) -> AgentConfig {
+    let mut cfg = AgentConfig {
+        model: "nous:primary-model".into(),
+        provider: Some("nous".into()),
+        hermes_home: Some(home.to_string_lossy().into_owned()),
+        isolated: true,
+        code_index_enabled: false,
+        ..AgentConfig::default()
+    };
+    cfg.retry.max_retries = 0;
+    cfg.retry.fallback_models = fallbacks;
+    cfg.runtime_providers.insert(
+        "anthropic".into(),
+        RuntimeProviderConfig {
+            base_url: Some(anth_uri),
+            oauth_token_url: Some(format!("{oauth_uri}/v1/oauth/token")),
+            oauth_client_id: Some("test-client".into()),
+            request_timeout_seconds: Some(5.0),
+            ..RuntimeProviderConfig::default()
+        },
+    );
+    cfg
+}
+
+#[test]
+fn shared_oauth_replay_tracker_limits_refreshes_per_credential_identity() {
+    let _lock = super::tests::env_test_lock();
+    let _anth_env = clear_anthropic_env();
+    run_async(async {
+        let home = seed_anthropic_oauth_home();
+        let oauth_srv = mount_oauth_refresh_server().await;
+        let anth_srv = MockServer::builder().start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/messages"))
+            .respond_with(
+                ResponseTemplate::new(401)
+                    .set_body_json(json!({"error": {"message": "401 unauthorized"}})),
+            )
+            .expect(3)
+            .mount(&anth_srv)
+            .await;
+        let cfg = anthropic_oauth_test_config(
+            home.path(),
+            anth_srv.uri(),
+            oauth_srv.uri(),
+            vec![
+                "anthropic:claude-sonnet-4-6".into(),
+                "anthropic:claude-haiku-4-5".into(),
+            ],
+        );
+        let primary = Arc::new(ScriptedProvider::new(vec![Err(AgentError::LlmApi(
+            "503 primary down".into(),
+        ))]));
+        let agent = AgentLoop::new(cfg, Arc::new(ToolRegistry::new()), primary);
+        assert!(agent
+            .call_llm_with_retry_inner(&text_ctx(), &[], None, None)
+            .await
+            .is_err());
+        oauth_srv.verify().await;
+        anth_srv.verify().await;
+    });
+}

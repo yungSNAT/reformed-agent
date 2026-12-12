@@ -215,8 +215,16 @@ fn seed_anthropic_oauth_home() -> tempfile::TempDir {
     home
 }
 
-async fn mount_anthropic_oauth_fallback_fixture() -> (tempfile::TempDir, MockServer, MockServer) {
-    let home = seed_anthropic_oauth_home();
+fn clear_anthropic_env() -> [super::tests::EnvVarGuard; 4] {
+    [
+        super::tests::EnvVarGuard::remove("ANTHROPIC_API_KEY"),
+        super::tests::EnvVarGuard::remove("ANTHROPIC_TOKEN"),
+        super::tests::EnvVarGuard::remove("CLAUDE_CODE_OAUTH_TOKEN"),
+        super::tests::EnvVarGuard::remove("ANTHROPIC_BASE_URL"),
+    ]
+}
+
+async fn mount_oauth_refresh_server() -> MockServer {
     let oauth_srv = MockServer::builder().start().await;
     Mock::given(method("POST"))
         .and(path("/v1/oauth/token"))
@@ -229,7 +237,12 @@ async fn mount_anthropic_oauth_fallback_fixture() -> (tempfile::TempDir, MockSer
         .expect(1)
         .mount(&oauth_srv)
         .await;
+    oauth_srv
+}
 
+async fn mount_anthropic_oauth_fallback_fixture() -> (tempfile::TempDir, MockServer, MockServer) {
+    let home = seed_anthropic_oauth_home();
+    let oauth_srv = mount_oauth_refresh_server().await;
     let anth_srv = MockServer::builder().start().await;
     let calls = Arc::new(AtomicUsize::new(0));
     Mock::given(method("POST"))
@@ -242,11 +255,11 @@ async fn mount_anthropic_oauth_fallback_fixture() -> (tempfile::TempDir, MockSer
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or("");
             if calls.fetch_add(1, Ordering::SeqCst) == 0 {
-                assert!(auth_hdr.contains("stale-access-tok"), "hdr={auth_hdr}");
+                assert!(auth_hdr.contains("stale-access-tok"), "expected initial token");
                 ResponseTemplate::new(401)
                     .set_body_json(json!({"error": {"message": "401 unauthorized"}}))
             } else {
-                assert!(auth_hdr.contains("fresh-access-tok"), "hdr={auth_hdr}");
+                assert!(auth_hdr.contains("fresh-access-tok"), "expected refreshed token");
                 ResponseTemplate::new(200).set_body_json(json!({
                     "id": "msg_1", "type": "message", "role": "assistant",
                     "model": "claude-sonnet-4-6",
@@ -265,12 +278,11 @@ async fn mount_anthropic_oauth_fallback_fixture() -> (tempfile::TempDir, MockSer
 #[test]
 fn cross_provider_fallback_replays_after_oauth_401_and_charges_budget() {
     let _lock = super::tests::env_test_lock();
-    let _no_anth = super::tests::EnvVarGuard::remove("ANTHROPIC_API_KEY");
+    let _anth_env = clear_anthropic_env();
     run_async(async {
         let (home, oauth_srv, anth_srv) = mount_anthropic_oauth_fallback_fixture().await;
         let store = crate::SessionPersistence::new(home.path());
         store.ensure_db().unwrap();
-
         let mut cfg = AgentConfig {
             model: "openai:gpt-5.4".into(),
             provider: Some("openai".into()),
@@ -298,7 +310,6 @@ fn cross_provider_fallback_replays_after_oauth_401_and_charges_budget() {
         })]));
         let agent = AgentLoop::new(cfg, Arc::new(ToolRegistry::new()), primary)
             .with_session_budget_root(home.path().to_path_buf());
-
         let resp = agent
             .call_llm_with_retry_inner(&text_ctx(), &[], None, None)
             .await

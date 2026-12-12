@@ -652,8 +652,8 @@ impl AgentLoop {
             max_tokens: effective_max_tokens,
         };
 
-        // At most one adoption and one OAuth refresh per call.
-        let mut unauthorized_retry = OAuthUnauthorizedRetry::default();
+        // At most one adoption and one OAuth refresh per credential identity per call.
+        let mut oauth_tracker = OAuthReplayTracker::default();
         let mut attempt = 0u32;
         loop {
             self.interrupt.check_interrupt()?;
@@ -682,7 +682,7 @@ impl AgentLoop {
             // A replay after an OAuth refresh reuses `target`, the provider that
             // now holds the new token: a rebuilt route could load the old key.
             let result = self
-                .execute_attempt_with_oauth_replay(&target, &dispatch_req, &mut unauthorized_retry)
+                .execute_attempt_with_oauth_replay(&target, &dispatch_req, &mut oauth_tracker)
                 .await;
 
             match result {
@@ -725,15 +725,18 @@ impl AgentLoop {
                                 && is_tool_payload_validation_error(&err_str)
                             {
                                 return self
-                                    .handle_tool_payload_fatal_error(ToolPayloadFatalCtx {
-                                        target: &target,
-                                        route,
-                                        model,
-                                        active_provider: active_provider.as_str(),
-                                        req: &dispatch_req,
-                                        reqs: &request_reqs,
-                                        err_str,
-                                    })
+                                    .handle_tool_payload_fatal_error(
+                                        ToolPayloadFatalCtx {
+                                            target: &target,
+                                            route,
+                                            model,
+                                            active_provider: active_provider.as_str(),
+                                            req: &dispatch_req,
+                                            reqs: &request_reqs,
+                                            err_str,
+                                        },
+                                        &mut oauth_tracker,
+                                    )
                                     .await;
                             }
                             return Err(AgentError::LlmApi(err_str));
@@ -781,6 +784,7 @@ impl AgentLoop {
                                             &dispatch_req,
                                             model,
                                             reason,
+                                            &mut oauth_tracker,
                                         )
                                         .await
                                     {
@@ -790,16 +794,27 @@ impl AgentLoop {
                                         FallbackDispatchOutcome::Interrupted(err) => {
                                             return Err(err);
                                         }
-                                        FallbackDispatchOutcome::Exhausted(failover_errors) => {
-                                            return Err(AgentError::LlmApi(format!(
-                                                "{} | failover attempts failed: {}",
-                                                err_str,
+                                        FallbackDispatchOutcome::Exhausted {
+                                            errors: failover_errors,
+                                            any_dispatched,
+                                        } => {
+                                            if attempt >= effective_max_retries || any_dispatched {
+                                                return Err(AgentError::LlmApi(format!(
+                                                    "{} | failover attempts failed: {}",
+                                                    err_str,
+                                                    failover_errors.join(" ; ")
+                                                )));
+                                            }
+                                            tracing::warn!(
+                                                "Eager failover could not build any fallback candidate; resuming primary retries: {}",
                                                 failover_errors.join(" ; ")
-                                            )));
+                                            );
                                         }
                                     }
                                 }
-                                return Err(AgentError::LlmApi(err_str));
+                                if attempt >= effective_max_retries {
+                                    return Err(AgentError::LlmApi(err_str));
+                                }
                             }
                             let delay = jittered_backoff(
                                 attempt,
@@ -1215,4 +1230,5 @@ mod fallback_policy_dispatch {
 
     include!("tests/fallback_policy_dispatch.rs");
     include!("tests/fallback_policy_runtime_tests.rs");
+    include!("tests/fallback_policy_r2_tests.rs");
 }

@@ -17,10 +17,33 @@ struct ToolPayloadFatalCtx<'a> {
     err_str: String,
 }
 
+#[derive(Default)]
+struct OAuthReplayTracker {
+    per_identity: HashMap<String, OAuthUnauthorizedRetry>,
+}
+
+impl OAuthReplayTracker {
+    fn entry_for(&mut self, provider_name: &str) -> &mut OAuthUnauthorizedRetry {
+        let key = crate::provider_profiles::canonical_store_provider_id(provider_name)
+            .map(str::to_string)
+            .unwrap_or_else(|| crate::fallback::runtime_provider_identity(provider_name));
+        self.per_identity.entry(key).or_default()
+    }
+}
+
+enum CandidateDispatchError {
+    BuildFailed(AgentError),
+    RequestFailed(AgentError),
+    Interrupted(AgentError),
+}
+
 enum FallbackDispatchOutcome {
     Recovered(Box<hermes_core::LlmResponse>),
     Interrupted(AgentError),
-    Exhausted(Vec<String>),
+    Exhausted {
+        errors: Vec<String>,
+        any_dispatched: bool,
+    },
 }
 
 impl AgentLoop {
@@ -186,7 +209,7 @@ impl AgentLoop {
         candidate: &crate::fallback::FallbackCandidate,
         rt: &TurnRuntimeRoute,
         default_provider: &str,
-        cand_canon: &str,
+        cand_identity: &str,
         wire_model: &str,
     ) -> Option<Result<AttemptRuntime, AgentError>> {
         let route_provider = rt
@@ -199,14 +222,14 @@ impl AgentLoop {
                 self.parse_model_spec_for_loop(default_provider, rt.model.as_str())
                     .provider
             });
-        if crate::provider_profiles::normalize_runtime_provider_name(&route_provider) != cand_canon
-        {
+        if crate::fallback::runtime_provider_identity(&route_provider) != cand_identity {
             return None;
         }
+        let dispatch_provider = candidate.provider.trim().to_ascii_lowercase();
         let mode = rt.api_mode.as_ref().unwrap_or(&self.config.api_mode);
         let built = self
             .build_runtime_provider(
-                &candidate.provider,
+                &dispatch_provider,
                 &candidate.model,
                 rt.base_url.as_deref(),
                 rt.api_key_env.as_deref(),
@@ -215,7 +238,7 @@ impl AgentLoop {
                 self.credential_pool_for_route(rt),
             )
             .map(|provider| AttemptRuntime {
-                provider_name: candidate.provider.clone(),
+                provider_name: dispatch_provider,
                 provider,
                 wire_model: wire_model.to_string(),
                 extra_body: self.extra_body_for_api_mode(mode),
@@ -229,14 +252,20 @@ impl AgentLoop {
         candidate: &crate::fallback::FallbackCandidate,
         wire_model: String,
     ) -> Result<AttemptRuntime, AgentError> {
-        let cand_base = self.resolve_runtime_base_url(&candidate.provider, None);
+        let dispatch_provider = candidate.provider.trim().to_ascii_lowercase();
+        let cand_base = self.resolve_runtime_base_url(&dispatch_provider, None);
+        if !Self::is_builtin_runtime_dispatch_provider(&dispatch_provider) && cand_base.is_none() {
+            return Err(AgentError::Config(format!(
+                "No base URL resolved for generic fallback provider '{dispatch_provider}'"
+            )));
+        }
         let cand_mode = self
-            .runtime_provider_config(&candidate.provider)
+            .runtime_provider_config(&dispatch_provider)
             .and_then(|cfg| cfg.api_mode.clone())
             .or_else(|| cand_base.as_deref().and_then(detect_api_mode_for_url))
             .unwrap_or_else(|| self.config.api_mode.clone());
         let provider = self.build_runtime_provider(
-            &candidate.provider,
+            &dispatch_provider,
             &candidate.model,
             None,
             None,
@@ -245,7 +274,7 @@ impl AgentLoop {
             None,
         )?;
         Ok(AttemptRuntime {
-            provider_name: candidate.provider.clone(),
+            provider_name: dispatch_provider,
             provider,
             wire_model,
             extra_body: self.extra_body_for_api_mode(&cand_mode),
@@ -261,27 +290,26 @@ impl AgentLoop {
         let default_provider = self.config.provider.as_deref().unwrap_or("openai");
         let primary_spec =
             self.parse_model_spec_for_loop(default_provider, self.config.model.as_str());
-        let primary_canon =
-            crate::provider_profiles::normalize_runtime_provider_name(&primary_spec.provider);
-        let cand_canon =
-            crate::provider_profiles::normalize_runtime_provider_name(&candidate.provider);
+        let primary_identity = crate::fallback::runtime_provider_identity(&primary_spec.provider);
+        let cand_identity = crate::fallback::runtime_provider_identity(&candidate.provider);
+        let dispatch_provider = candidate.provider.trim().to_ascii_lowercase();
         let wire_model =
-            Self::runtime_wire_model_for_provider(&candidate.provider, &candidate.model);
+            Self::runtime_wire_model_for_provider(&dispatch_provider, &candidate.model);
 
         if let Some(rt) = route {
             if let Some(result) = self.build_routed_same_provider_fallback(
                 candidate,
                 rt,
                 default_provider,
-                &cand_canon,
+                &cand_identity,
                 &wire_model,
             ) {
                 return result;
             }
         }
-        if cand_canon == primary_canon {
+        if cand_identity == primary_identity {
             return Ok(AttemptRuntime {
-                provider_name: candidate.provider.clone(),
+                provider_name: dispatch_provider,
                 provider: self.llm_provider.clone(),
                 wire_model,
                 extra_body: self.extra_body_for_api_mode(&self.config.api_mode),
@@ -295,7 +323,7 @@ impl AgentLoop {
         &self,
         target: &AttemptRuntime,
         req: &LlmDispatchRequest<'_>,
-        unauthorized_retry: &mut OAuthUnauthorizedRetry,
+        oauth_tracker: &mut OAuthReplayTracker,
     ) -> Result<(hermes_core::LlmResponse, tokio::time::Instant), AgentError> {
         let sent_at = tokio::time::Instant::now();
         loop {
@@ -312,6 +340,7 @@ impl AgentLoop {
                 ))
                 .await;
             if let Err(ref e) = result {
+                let unauthorized_retry = oauth_tracker.entry_for(&target.provider_name);
                 if unauthorized_retry.can_attempt() && is_unauthorized_error(&e.to_string()) {
                     let action = self
                         .refresh_oauth_store_after_unauthorized(
@@ -335,13 +364,21 @@ impl AgentLoop {
         route: Option<&TurnRuntimeRoute>,
         req: &LlmDispatchRequest<'_>,
         reason: &str,
-    ) -> Result<hermes_core::LlmResponse, AgentError> {
-        self.interrupt.check_interrupt()?;
-        let target = self.build_fallback_attempt_runtime(candidate, route)?;
-        let mut oauth_retry = OAuthUnauthorizedRetry::default();
+        oauth_tracker: &mut OAuthReplayTracker,
+    ) -> Result<hermes_core::LlmResponse, CandidateDispatchError> {
+        if let Err(err) = self.interrupt.check_interrupt() {
+            return Err(CandidateDispatchError::Interrupted(err));
+        }
+        let target = self
+            .build_fallback_attempt_runtime(candidate, route)
+            .map_err(CandidateDispatchError::BuildFailed)?;
         let (resp, sent_at) = self
-            .execute_attempt_with_oauth_replay(&target, req, &mut oauth_retry)
-            .await?;
+            .execute_attempt_with_oauth_replay(&target, req, oauth_tracker)
+            .await
+            .map_err(|err| match err {
+                err @ AgentError::Interrupted { .. } => CandidateDispatchError::Interrupted(err),
+                other => CandidateDispatchError::RequestFailed(other),
+            })?;
         self.remember_cache_request(
             &target,
             req.messages,
@@ -363,8 +400,10 @@ impl AgentLoop {
         req: &LlmDispatchRequest<'_>,
         active_model: &str,
         reason: &str,
+        oauth_tracker: &mut OAuthReplayTracker,
     ) -> FallbackDispatchOutcome {
         let mut errors = Vec::new();
+        let mut any_dispatched = false;
         for candidate in candidates {
             tracing::info!(
                 "{} on {}. Trying fallback: {}",
@@ -373,25 +412,33 @@ impl AgentLoop {
                 candidate.raw
             );
             match self
-                .dispatch_single_fallback_candidate(&candidate, route, req, reason)
+                .dispatch_single_fallback_candidate(&candidate, route, req, reason, oauth_tracker)
                 .await
             {
                 Ok(resp) => return FallbackDispatchOutcome::Recovered(Box::new(resp)),
-                Err(err @ AgentError::Interrupted { .. }) => {
+                Err(CandidateDispatchError::Interrupted(err)) => {
                     return FallbackDispatchOutcome::Interrupted(err);
                 }
-                Err(err) => {
+                Err(CandidateDispatchError::BuildFailed(err)) => {
+                    errors.push(format!("{} => {}", candidate.raw, err));
+                }
+                Err(CandidateDispatchError::RequestFailed(err)) => {
+                    any_dispatched = true;
                     errors.push(format!("{} => {}", candidate.raw, err));
                 }
             }
         }
-        FallbackDispatchOutcome::Exhausted(errors)
+        FallbackDispatchOutcome::Exhausted {
+            errors,
+            any_dispatched,
+        }
     }
 
     async fn retry_without_tools_once(
         &self,
         target: &AttemptRuntime,
         req: &LlmDispatchRequest<'_>,
+        oauth_tracker: &mut OAuthReplayTracker,
     ) -> Result<hermes_core::LlmResponse, AgentError> {
         tracing::warn!("LLM rejected tool payload; retrying once without tools");
         let no_tools_req = LlmDispatchRequest {
@@ -399,9 +446,8 @@ impl AgentLoop {
             tool_schemas: &[],
             max_tokens: req.max_tokens,
         };
-        let mut oauth_retry = OAuthUnauthorizedRetry::default();
         match self
-            .execute_attempt_with_oauth_replay(target, &no_tools_req, &mut oauth_retry)
+            .execute_attempt_with_oauth_replay(target, &no_tools_req, oauth_tracker)
             .await
         {
             Ok((resp, sent_at)) => {
@@ -426,6 +472,7 @@ impl AgentLoop {
     async fn handle_tool_payload_fatal_error(
         &self,
         ctx: ToolPayloadFatalCtx<'_>,
+        oauth_tracker: &mut OAuthReplayTracker,
     ) -> Result<hermes_core::LlmResponse, AgentError> {
         let candidates =
             self.resolve_policy_failover_candidates(ctx.model, ctx.active_provider, ctx.reqs);
@@ -436,15 +483,18 @@ impl AgentLoop {
                 ctx.req,
                 ctx.model,
                 "Model/tool-schema mismatch",
+                oauth_tracker,
             )
             .await
         {
             FallbackDispatchOutcome::Recovered(resp) => return Ok(*resp),
             FallbackDispatchOutcome::Interrupted(err) => return Err(err),
-            FallbackDispatchOutcome::Exhausted(errors) => errors,
+            FallbackDispatchOutcome::Exhausted { errors, .. } => errors,
         };
         if self.fallback_policy.allow_tool_stripping {
-            return self.retry_without_tools_once(ctx.target, ctx.req).await;
+            return self
+                .retry_without_tools_once(ctx.target, ctx.req, oauth_tracker)
+                .await;
         }
         if !failover_errors.is_empty() {
             return Err(AgentError::LlmApi(format!(

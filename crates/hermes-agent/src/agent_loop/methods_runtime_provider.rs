@@ -1086,6 +1086,37 @@ impl AgentLoop {
         crate::provider_profiles::canonical_store_provider_id(provider).unwrap_or(provider)
     }
 
+    fn is_builtin_runtime_dispatch_provider(dispatch_provider: &str) -> bool {
+        const BUILTINS: &[&str] = &[
+            "openai",
+            "openai-codex",
+            "anthropic",
+            "openrouter",
+            "qwen",
+            "qwen-oauth",
+            "kimi",
+            "moonshot",
+            "kimi-coding",
+            "minimax",
+            "stepfun",
+            "nous",
+            "nous-api",
+            "nous_api",
+            "nousapi",
+            "nous-portal-api",
+            "bedrock",
+            "aws",
+            "aws-bedrock",
+            "amazon-bedrock",
+            "amazon",
+            "copilot",
+            "copilot-acp",
+        ];
+        hermes_core::providers::canonical_provider_id(dispatch_provider)
+            == crate::vertex::VERTEX_PROVIDER_ID
+            || BUILTINS.contains(&Self::runtime_provider_dispatch_target(dispatch_provider))
+    }
+
     #[allow(clippy::too_many_arguments)] // Keep endpoint, auth precedence and route overrides explicit.
     pub(crate) fn build_runtime_provider(
         &self,
