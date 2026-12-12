@@ -1150,11 +1150,15 @@ mod tests {
         for name in credential_names {
             assert_eq!(std::env::var(name).unwrap(), REFRESHED);
         }
+        assert!(events.try_recv().is_err());
         for name in credential_names {
             std::env::remove_var(name);
         }
         let verified = app.verify_runtime_auth(false).await.unwrap();
         assert!(verified.contains("state: updated"), "{verified}");
+        for name in credential_names {
+            assert_eq!(std::env::var(name).unwrap(), REFRESHED);
+        }
         assert!(
             runtime_auth_notice(&mut events).contains("Gemini OAuth"),
             "expected Gemini OAuth notice after credential restore"

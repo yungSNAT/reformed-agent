@@ -340,10 +340,13 @@ async fn count_git_tracked_files(repo_root: &Path) -> Result<usize, AgentError> 
     Ok(count)
 }
 
-fn resolve_heatmap_repo_root(arg: Option<&str>, discovered: Option<PathBuf>) -> PathBuf {
+fn resolve_heatmap_repo_root(
+    arg: Option<&str>,
+    discover: impl FnOnce() -> Option<PathBuf>,
+) -> PathBuf {
     if let Some(path) = arg {
         PathBuf::from(path)
-    } else if let Some(root) = discovered {
+    } else if let Some(root) = discover() {
         root
     } else {
         std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
@@ -351,8 +354,7 @@ fn resolve_heatmap_repo_root(arg: Option<&str>, discovered: Option<PathBuf>) -> 
 }
 
 async fn handle_heatmap_command(app: &mut App, args: &[&str]) -> Result<CommandResult, AgentError> {
-    let repo_root =
-        resolve_heatmap_repo_root(args.first().copied(), discover_repo_root_for_about());
+    let repo_root = resolve_heatmap_repo_root(args.first().copied(), discover_repo_root_for_about);
     if !repo_root.exists() {
         emit_command_output(
             app,
@@ -629,7 +631,7 @@ mod swarm_git_tests {
 
     #[test]
     fn resolve_heatmap_repo_root_falls_back_to_current_dir() {
-        let fallback = resolve_heatmap_repo_root(None, None);
+        let fallback = resolve_heatmap_repo_root(None, || None);
         assert!(fallback.exists());
     }
 }

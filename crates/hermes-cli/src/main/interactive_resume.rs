@@ -166,32 +166,40 @@ struct InteractiveSessionLockGuard {
 
 impl InteractiveSessionLockGuard {
     fn acquire(cli: &Cli) -> Result<Option<Self>, AgentError> {
+        if hermes_config::env_var_enabled(INTERACTIVE_SESSION_LOCK_BYPASS_ENV) {
+            return Ok(None);
+        }
         #[cfg(unix)]
         {
             Self::acquire_with_reaper(
                 cli,
+                |pid| {
+                    let _ = reap_interactive_orphans_except(pid);
+                },
+                process_pid_is_alive,
                 interactive_lock_holder_is_reapable_orphan,
                 reap_interactive_orphan,
             )
         }
         #[cfg(not(unix))]
         {
-            Self::acquire_with_reaper(cli, |_| false, |_| false)
+            Self::acquire_with_reaper(cli, |_| {}, process_pid_is_alive, |_| false, |_| false)
         }
     }
 
-    fn acquire_with_reaper<F, G>(
+    fn acquire_with_reaper<S, A, F, G>(
         cli: &Cli,
+        #[allow(unused_variables)] sweep_orphans: S,
+        is_alive: A,
         #[allow(unused_variables)] is_reapable: F,
         #[allow(unused_variables)] reap: G,
     ) -> Result<Option<Self>, AgentError>
     where
+        S: Fn(u32),
+        A: Fn(u32) -> bool,
         F: Fn(u32) -> bool,
         G: Fn(u32) -> bool,
     {
-        if hermes_config::env_var_enabled(INTERACTIVE_SESSION_LOCK_BYPASS_ENV) {
-            return Ok(None);
-        }
         let parent = hermes_state_root(cli);
         std::fs::create_dir_all(&parent).map_err(|e| {
             AgentError::Io(format!(
@@ -204,7 +212,7 @@ impl InteractiveSessionLockGuard {
         let own_pid = std::process::id();
         #[cfg(unix)]
         {
-            let _ = reap_interactive_orphans_except(own_pid);
+            sweep_orphans(own_pid);
         }
 
         // Use create_new for atomic lock acquisition. This closes the race where
@@ -218,7 +226,7 @@ impl InteractiveSessionLockGuard {
                 Ok(file) => break file,
                 Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
                     if let Some(existing_pid) = read_interactive_lock_pid(&lock_path) {
-                        if existing_pid != own_pid && process_pid_is_alive(existing_pid) {
+                        if existing_pid != own_pid && is_alive(existing_pid) {
                             #[cfg(unix)]
                             {
                                 if is_reapable(existing_pid) && reap(existing_pid) {
@@ -1073,10 +1081,22 @@ mod interactive_resume_cov_tests {
         let dir = tempfile::tempdir().unwrap();
         let cli = cli_with_dir(dir.path());
         let lock_path = interactive_lock_path_for_cli(&cli);
-        std::fs::write(&lock_path, "1\n").unwrap();
-        let guard = InteractiveSessionLockGuard::acquire_with_reaper(&cli, |_| true, |_| true)
-            .expect("reapable orphan lock should be cleared and acquired")
-            .expect("lock guard should be returned");
+        let fixture_pid = std::process::id().wrapping_add(1).max(2);
+        let reaped = std::cell::Cell::new(None);
+        std::fs::write(&lock_path, format!("{fixture_pid}\n")).unwrap();
+        let guard = InteractiveSessionLockGuard::acquire_with_reaper(
+            &cli,
+            |_| {},
+            |pid| pid == fixture_pid,
+            |pid| pid == fixture_pid,
+            |pid| {
+                reaped.set(Some(pid));
+                true
+            },
+        )
+        .expect("reapable orphan lock should be cleared and acquired")
+        .expect("lock guard should be returned");
+        assert_eq!(reaped.get(), Some(fixture_pid));
         assert_eq!(guard.pid, std::process::id());
     }
 }
