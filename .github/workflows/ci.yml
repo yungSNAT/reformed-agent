@@ -413,6 +413,7 @@ jobs:
               filters = @(
                 'chat::images::',
                 'chat::model::tests_reload::',
+                'chat::pty',
                 'attach::tests::',
                 'chat::host::tests::',
                 'chat::slash::tests::',
