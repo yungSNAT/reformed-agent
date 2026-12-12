@@ -158,7 +158,20 @@ to the PowerShell installer. Both install it as `reformed`. Set
 `HERMES_HOME` before requesting setup with an older binary.
 Docker Compose mounts one existing profile into the gateway. Its dashboard command
 enables the local API before starting that same gateway. Select the profile before
-running `docker compose up`.
+running `docker compose up`. If an override still declares a separate dashboard,
+[remove that service before upgrading](./docs/security/network-egress-isolation.md#upgrading-an-existing-override).
+
+Stop schedulers sharing a job store and upgrade them together. Older versions
+cannot see scheduled run reservations. If a run was interrupted, check whether
+its work finished before you retry it.
+
+For Rust callers, v0.23 adds fields to 3 public structs. Existing saved jobs and
+reports still load. Use `CronJob::new` for a new job, or set `scheduled_claim`
+to `None` and `revision` to `0` in a literal. Reload an existing job before
+editing it. In `TaskResult`, set `turns_reported`, `tokens_reported` and
+`cost_reported` according to which measurements were supplied. In
+`AggregateMetrics`, count those tasks in `tasks_with_tokens` and
+`tasks_with_cost`.
 
 If you use ContextLattice, copy the project name from an existing checkpoint
 and set `HERMES_CONTEXTLATTICE_CHECKPOINT_PROJECT` to that exact value before restarting. The

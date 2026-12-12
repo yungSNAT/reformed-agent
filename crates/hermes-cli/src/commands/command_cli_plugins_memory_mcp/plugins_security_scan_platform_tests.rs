@@ -310,6 +310,7 @@ fn make_junction(link: &std::path::Path, target: &std::path::Path) {
         .args(["/C", "mklink", "/J"])
         .arg(link)
         .arg(target)
+        .stdout(std::process::Stdio::null())
         .status()
         .unwrap();
     assert!(status.success(), "mklink /J failed: {status}");

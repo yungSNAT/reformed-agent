@@ -191,12 +191,19 @@ fn assert_callback_response(mut client: std::net::TcpStream, status: &str, body:
 #[test]
 fn callback_waits_for_a_request_after_the_connection_opens() {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let mut client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let addr = listener.local_addr().unwrap();
+    // An abandoned request must not consume the callback.
+    let mut abandoned = std::net::TcpStream::connect(addr).unwrap();
+    write!(abandoned, "GET {GEMINI_CALLBACK_PATH}?state=fixture&code=partial").unwrap();
+    abandoned.shutdown(std::net::Shutdown::Write).unwrap();
+    let mut client = std::net::TcpStream::connect(addr).unwrap();
     let worker = std::thread::spawn(move || {
         wait_for_gemini_oauth_callback(&listener, "fixture", 2)
     });
     std::thread::sleep(Duration::from_millis(50));
-    write!(client, "GET {GEMINI_CALLBACK_PATH}?state=fixture&code=ready HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+    client.write_all(b"GET ").unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    write!(client, "{GEMINI_CALLBACK_PATH}?state=fixture&code=ready HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
     assert_eq!(worker.join().unwrap().unwrap().as_deref(), Some("ready"));
 }
 

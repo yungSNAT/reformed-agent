@@ -409,7 +409,7 @@ jobs:
         run: |
           cargo llvm-cov clean --workspace
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo llvm-cov --locked --no-fail-fast --no-report `
+          cargo llvm-cov --locked --no-fail-fast --no-report --features hermes-environments/docker `
             -p hermes-config -p hermes-core -p hermes-environments -p hermes-mcp -p hermes-parity-tools -p hermes-py `
             -p hermes-skills -p hermes-app-runtime -p reformed-desktop
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -458,6 +458,22 @@ jobs:
               )
             },
             @{
+              pkg = 'hermes-cron'
+              filters = @(
+                'test_script_path_is_the_checked_path_without_the_verbatim_prefix',
+                'catalog_seed_lists_pending_and_is_idempotent',
+                'two_schedulers_observe_pauses_removals_edits_and_one_shot_completion'
+              )
+            },
+            @{
+              pkg = 'hermes-gateway'
+              features = 'matrix'
+              filters = @(
+                'a_start_takes_over_only_records_that_stopped_processes_left',
+                'windows_reaps_a_running_bridge_child'
+              )
+            },
+            @{
               pkg = 'hermes-cli'
               filters = @(
                 'objective_pid_probe_',
@@ -476,6 +492,8 @@ jobs:
                 'manifest_identity_matches_exact_and_rejects_unrelated_names_and_kinds',
                 'test_app_impl_edge_branches_across_quorum_objective_snapshots_and_ui',
                 'a_copy_that_fails_part_way_leaves_nothing_behind',
+                'two_manifest_keys_for_one_file_are_refused_before_writing',
+                'callback_waits_for_a_request_after_the_connection_opens',
                 'claude_code_plan_writes_nothing_and_apply_imports_each_item',
                 'codex_imports_agents_md_memories_servers_and_skills',
                 'expand_home_handles_tilde_and_plain_paths',
@@ -528,7 +546,9 @@ jobs:
             }
           )) {
             # Some CLI and tool tests temporarily select a synthetic user profile.
-            $out = cargo llvm-cov --locked --no-report -p $suite.pkg --lib -- --test-threads=1 @($suite.filters)
+            $features = @()
+            if ($suite.features) { $features = @('--features', $suite.features) }
+            $out = cargo llvm-cov --locked --no-report -p $suite.pkg @features --lib -- --test-threads=1 @($suite.filters)
             $rc = $LASTEXITCODE
             $out | Write-Host
             if ($rc -ne 0) { exit $rc }
@@ -571,7 +591,8 @@ jobs:
           cargo llvm-cov report --remap-path-prefix --lcov --output-path coverage-rust-windows.lcov `
             --ignore-filename-regex '(^|[/\\])tests[/\\]|[/\\](tests\.rs|[0-9a-zA-Z_-]+[_-]tests\.rs)$' `
             -p hermes-config -p hermes-core -p hermes-environments -p hermes-mcp -p hermes-parity-tools -p hermes-py `
-            -p hermes-skills -p hermes-app-runtime -p hermes-auth -p hermes-desktop-gateway -p hermes-tools -p hermes-agent -p hermes-cli -p reformed-desktop
+            -p hermes-skills -p hermes-app-runtime -p hermes-auth -p hermes-desktop-gateway -p hermes-tools -p hermes-agent `
+            -p hermes-cron -p hermes-gateway -p hermes-cli -p reformed-desktop
           exit $LASTEXITCODE
       - name: Native documentation tests
         if: ${{ !cancelled() && (steps.windows_coverage.outcome == 'success' || steps.windows_coverage.outcome == 'failure') }}
