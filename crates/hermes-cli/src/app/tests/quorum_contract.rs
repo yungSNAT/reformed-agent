@@ -14,6 +14,8 @@ fn configure_quorum_fixture_environment(home: &Path) -> EnvSnapshot {
         "HERMES_QUORUM_VOTER_PASSES",
         "HERMES_QUORUM_VOTER_TOOLS",
         "HERMES_QUORUM_SYNTHESIS_TOOLS",
+        "HERMES_SKILL_GUARD_MODE",
+        "HERMES_GUARD_MODE",
     ]);
     for name in ["HOME", "USERPROFILE", "HERMES_HOME", "HERMES_MANAGED_DIR"] {
         std::env::set_var(name, home);

@@ -1695,6 +1695,7 @@ mod tests {
 
     #[test]
     fn app_new_session_invokes_session_lifecycle_hooks() {
+        let _lock = env_test_lock();
         let mut app = build_minimal_test_app();
         let seen = Arc::new(StdMutex::new(Vec::new()));
         attach_lifecycle_recorder(&mut app, seen.clone());
@@ -1719,6 +1720,7 @@ mod tests {
 
     #[test]
     fn app_reset_session_invokes_session_lifecycle_hooks() {
+        let _lock = env_test_lock();
         let mut app = build_minimal_test_app();
         let seen = Arc::new(StdMutex::new(Vec::new()));
         attach_lifecycle_recorder(&mut app, seen.clone());
