@@ -362,3 +362,25 @@ fn sanitize_html_preserves_custom_elements_and_document_order() {
         assert_eq!(sanitize_html_to_text(html), expected);
     }
 }
+
+#[test]
+fn sanitize_html_handles_quoted_attributes_bare_lt_unclosed_tags_and_utf8() {
+    for (html, expected) in [
+        ("<p title=\"<!--\">ok</p>", "ok"),
+        ("<p title=\"a>b\">ok</p>", "ok"),
+        ("<p title = 'a\"b>c'>ok</p>", "ok"),
+        ("<a href=/it's>ok</a>", "ok"),
+        ("<!DOCTYPE html><?xml version=\"1.0\"?><p>hi</p>", "hi"),
+        ("1 < 2 && a <", "1 < 2 && a <"),
+        ("<p>kept</p><p title=\"unclosed", "kept"),
+        ("<p>kept</p><script type=\"module\"", "kept"),
+        ("<script data-x=\">\">alert(1)</script><p>ok</p>", "ok"),
+        (
+            "<script>var s = \"</script\"; alert(1);</script><p>ok</p>",
+            "ok",
+        ),
+        ("<p title=\"héllo>🌐\">café 🌐</p>", "café 🌐"),
+    ] {
+        assert_eq!(sanitize_html_to_text(html), expected);
+    }
+}

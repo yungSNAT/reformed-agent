@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use hermes_core::git::{output_within_timeout, read_only_git, GitRead};
 
+mod html_strip;
 mod url_fetch;
 mod url_policy;
 
@@ -49,8 +50,6 @@ const MAX_TOTAL_URL_TIMEOUT: Duration = Duration::from_secs(30);
 
 static CONTEXT_REF_RE: OnceLock<Regex> = OnceLock::new();
 static FILE_LINE_RE: OnceLock<Regex> = OnceLock::new();
-static SCRIPT_OR_STYLE_RE: OnceLock<Regex> = OnceLock::new();
-static HTML_TAG_RE: OnceLock<Regex> = OnceLock::new();
 static WHITESPACE_RE: OnceLock<Regex> = OnceLock::new();
 static COLLAPSE_WS_RE: OnceLock<Regex> = OnceLock::new();
 static PUNCT_WS_RE: OnceLock<Regex> = OnceLock::new();
@@ -639,12 +638,7 @@ fn sanitize_html_to_text(body: &str) -> String {
 }
 
 fn sanitize_html_to_text_limited(body: &str, max_chars: usize) -> String {
-    let no_raw = cached_regex(
-        &SCRIPT_OR_STYLE_RE,
-        r"(?is)<!--(?:>|->|.*?(?:--!?>|$))|<script(?:>|[/ \t\r\n\x0c][^>]*>).*?(?:</script[ \t\r\n\x0c]*>|$)|<style(?:>|[/ \t\r\n\x0c][^>]*>).*?(?:</style[ \t\r\n\x0c]*>|$)",
-    )
-    .replace_all(body, " ");
-    let stripped = cached_regex(&HTML_TAG_RE, r"(?is)<[^>]+>").replace_all(&no_raw, " ");
+    let stripped = html_strip::strip_html_to_text(body);
     let normalized = cached_regex(&WHITESPACE_RE, r"\s+").replace_all(stripped.trim(), " ");
     normalized.chars().take(max_chars).collect::<String>()
 }
