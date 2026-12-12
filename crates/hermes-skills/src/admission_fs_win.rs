@@ -351,11 +351,6 @@ fn split_windows_root_and_segments(
                 let s = os
                     .to_str()
                     .ok_or_else(|| AdmissionError::UnsafeFile("non-UTF-8 path component".into()))?;
-                if s == "." || s == ".." {
-                    return Err(AdmissionError::UnsafeFile(
-                        "parent or dot path component rejected".into(),
-                    ));
-                }
                 segs.push(s.to_owned());
             }
             Component::ParentDir => {
