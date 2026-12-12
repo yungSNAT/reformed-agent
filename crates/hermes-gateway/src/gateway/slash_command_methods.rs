@@ -360,19 +360,20 @@ impl Gateway {
         if matches!(result, GatewayCommandResult::Unknown(_)) {
             match self.resolve_skill_slash_command(command_text) {
                 Ok(Some(message)) => {
-                    let command_name = Self::extract_command_name(command_text).unwrap_or_default();
-                    self.emit_hook_event(
-                        &format!("command:{}", command_name),
-                        serde_json::json!({
-                            "platform": incoming.platform,
-                            "chat_id": incoming.chat_id,
-                            "user_id": incoming.user_id,
-                            "session_id": session_key,
-                            "command": command_name,
-                            "kind": "skill"
-                        }),
-                    )
-                    .await;
+                    if let Some(command_name) = Self::extract_command_name(command_text) {
+                        self.emit_hook_event(
+                            &format!("command:{}", command_name),
+                            serde_json::json!({
+                                "platform": incoming.platform,
+                                "chat_id": incoming.chat_id,
+                                "user_id": incoming.user_id,
+                                "session_id": session_key,
+                                "command": command_name,
+                                "kind": "skill"
+                            }),
+                        )
+                        .await;
+                    }
                     return Ok(SlashCommandOutcome::ForwardToAgent { message });
                 }
                 Ok(None) => {}
@@ -389,18 +390,19 @@ impl Gateway {
             }
         }
         if !matches!(result, GatewayCommandResult::Unknown(_)) {
-            let command_name = Self::extract_command_name(command_text).unwrap_or_default();
-            self.emit_hook_event(
-                &format!("command:{}", command_name),
-                serde_json::json!({
-                    "platform": incoming.platform,
-                    "chat_id": incoming.chat_id,
-                    "user_id": incoming.user_id,
-                    "session_id": session_key,
-                    "command": command_name
-                }),
-            )
-            .await;
+            if let Some(command_name) = Self::extract_command_name(command_text) {
+                self.emit_hook_event(
+                    &format!("command:{}", command_name),
+                    serde_json::json!({
+                        "platform": incoming.platform,
+                        "chat_id": incoming.chat_id,
+                        "user_id": incoming.user_id,
+                        "session_id": session_key,
+                        "command": command_name
+                    }),
+                )
+                .await;
+            }
         }
         if let GatewayCommandResult::ForwardPrompt { prompt } = result {
             return Ok(SlashCommandOutcome::ForwardToAgent { message: prompt });
@@ -414,10 +416,16 @@ impl Gateway {
                 .resolve_command_approval(incoming, session_key, generation, choice, resolve_all)
                 .await;
         }
-        let _ = self
+        let handled = self
             .apply_command_result(incoming, session_key, result, browser, generation)
             .await?;
-        Ok(SlashCommandOutcome::Handled)
+        Ok(if handled {
+            SlashCommandOutcome::Handled
+        } else {
+            SlashCommandOutcome::ForwardToAgent {
+                message: command_text.to_string(),
+            }
+        })
     }
 
     /// `/approve` and `/deny`: answer the session's pending terminal command

@@ -503,8 +503,7 @@ async fn post_token_form(
         if status == StatusCode::OK {
             return Ok(body);
         }
-        let status_code = status.as_u16();
-        let retryable = RETRYABLE_STATUS_CODES.contains(&status_code)
+        let retryable = RETRYABLE_STATUS_CODES.contains(&status.as_u16())
             || ["error", "error_description"].iter().any(|field| {
                 body.get(field)
                     .and_then(Value::as_str)
@@ -514,7 +513,8 @@ async fn post_token_form(
             return Err(token_endpoint_error(status, &body));
         }
         tracing::warn!(
-            "Google token endpoint returned HTTP {status_code} (attempt {attempt} of {TOKEN_ENDPOINT_ATTEMPTS}); retrying",
+            "Google token endpoint returned HTTP {} (attempt {attempt} of {TOKEN_ENDPOINT_ATTEMPTS}); retrying",
+            status.as_u16()
         );
         tokio::time::sleep(backoff_delay(attempt)).await;
         attempt += 1;
