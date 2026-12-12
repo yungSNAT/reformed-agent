@@ -303,48 +303,48 @@ async fn assert_poll_failure_stops_immediately(response: ResponseTemplate, expec
 
 #[tokio::test]
 async fn device_flow_rejects_error_plus_token_and_permanent_oauth_errors() {
-    for (resp, expected) in [
+    for (body, expected) in [
         (
-            ResponseTemplate::new(200).set_body_json(json!({
-                "error": "authorization_pending",
-                "access_token": "leaked-token-canary"
-            })),
+            json!({"error": "authorization_pending", "access_token": "leaked-token-canary"}),
             "both error and access_token",
         ),
         (
-            ResponseTemplate::new(200).set_body_json(json!({
-                "error": "   ",
-                "access_token": "leaked-token-canary"
-            })),
+            json!({"error": null, "access_token": "leaked-token-canary"}),
+            "not valid JSON",
+        ),
+        (
+            json!({"error": "   ", "access_token": "leaked-token-canary"}),
             "both error and access_token",
         ),
+        (json!({"error": "   "}), "GitHub OAuth error: unknown_error"),
         (
-            ResponseTemplate::new(200).set_body_json(json!({"error": "   "})),
-            "GitHub OAuth error: unknown_error",
-        ),
-        (
-            ResponseTemplate::new(200).set_body_json(json!({
-                "error": "access_denied",
-                "error_description": "secret-desc-canary"
-            })),
+            json!({"error": "access_denied", "error_description": "secret-desc-canary"}),
             "GitHub OAuth error: access_denied",
         ),
         (
-            ResponseTemplate::new(200).set_body_json(json!({"access_token": ""})),
+            json!({"access_token": ""}),
             "empty response without error field",
         ),
-        (
-            ResponseTemplate::new(200).set_body_json(json!({"access_token": "bad\ntok"})),
-            "invalid access_token",
-        ),
+        (json!({"access_token": "bad\ntok"}), "invalid access_token"),
     ] {
-        assert_poll_failure_stops_immediately(resp, expected).await;
+        assert_poll_failure_stops_immediately(
+            ResponseTemplate::new(200).set_body_json(body),
+            expected,
+        )
+        .await;
     }
 }
 
 #[tokio::test]
 async fn device_flow_rejects_http_400_tokens_and_permanent_errors() {
     for (resp, expected) in [
+        (
+            ResponseTemplate::new(400).set_body_json(json!({
+                "error": "authorization_pending",
+                "access_token": null
+            })),
+            "status 400",
+        ),
         (
             ResponseTemplate::new(400).set_body_json(json!({
                 "access_token": "leaked-token-canary"
@@ -468,4 +468,36 @@ async fn device_code_endpoint_blocks_308_redirect_and_non_2xx_without_body_leak(
         .unwrap_err();
     assert!(err.to_string().contains("status 400"));
     assert!(!err.to_string().contains("device-400-secret-canary"));
+}
+
+#[tokio::test]
+async fn device_poll_truncated_http_400_body_stops_immediately() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_ref = Arc::clone(&hits);
+    let srv = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        hits_ref.fetch_add(1, Ordering::SeqCst);
+        let mut buf = [0u8; 512];
+        let _ = sock.read(&mut buf).await;
+        let _ = sock
+            .write_all(b"HTTP/1.1 400 Bad Request\r\nTransfer-Encoding: chunked\r\n\r\n10\r\nabc")
+            .await;
+        let _ = sock.shutdown().await;
+    });
+    let cfg = fixture_config(format!("http://{addr}"));
+    let (_, _, poll_ep) = build_device_flow_endpoints(&cfg.github_base).unwrap();
+    let deadline = compute_deadline(Duration::from_secs(5)).unwrap();
+    let err = poll_device_token(&poll_ep, &cfg, "dev-1", Duration::ZERO, deadline)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("status 400"), "{err}");
+    tokio::time::timeout(Duration::from_secs(2), srv)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
 }

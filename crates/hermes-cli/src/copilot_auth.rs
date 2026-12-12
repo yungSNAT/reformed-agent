@@ -49,10 +49,19 @@ struct DeviceCodeResponse {
     interval: Option<u64>,
 }
 
+fn deserialize_present_string<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    String::deserialize(deserializer).map(Some)
+}
+
 #[derive(Deserialize)]
 struct AccessTokenResponse {
+    #[serde(default, deserialize_with = "deserialize_present_string")]
     access_token: Option<String>,
     scope: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_present_string")]
     error: Option<String>,
 }
 

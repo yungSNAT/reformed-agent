@@ -263,8 +263,44 @@ async fn qqbot_poll_rejects_missing_malformed_and_unknown_status_after_one_poll(
     }
 }
 
+struct QqEnvRestore(Vec<(&'static str, Option<String>)>);
+
+impl QqEnvRestore {
+    fn clear(keys: &[&'static str]) -> Self {
+        let prev = keys
+            .iter()
+            .map(|&k| {
+                let v = std::env::var(k).ok();
+                std::env::remove_var(k);
+                (k, v)
+            })
+            .collect();
+        Self(prev)
+    }
+}
+
+impl Drop for QqEnvRestore {
+    fn drop(&mut self) {
+        for (k, v) in &self.0 {
+            if let Some(val) = v {
+                std::env::set_var(k, val);
+            } else {
+                std::env::remove_var(k);
+            }
+        }
+    }
+}
+
 #[test]
 fn qqbot_config_readers_preserve_malformed_whitespace_for_validation() {
+    let _lock = crate::tests::env_lock();
+    let vars = [
+        "QQ_PORTAL_HOST",
+        "QQ_ONBOARD_CREATE_PATH",
+        "QQ_ONBOARD_POLL_PATH",
+    ];
+    let _restore = QqEnvRestore::clear(&vars);
+
     let mut gw = hermes_config::GatewayConfig::default();
     let mut pc = hermes_config::PlatformConfig::default();
     pc.extra
@@ -279,4 +315,11 @@ fn qqbot_config_readers_preserve_malformed_whitespace_for_validation() {
     assert!(qqbot_join_https_url(&host, "/create").is_err());
     assert!(qqbot_join_https_url("q.qq.com", &create).is_err());
     assert!(qqbot_join_https_url("q.qq.com", &poll).is_err());
+
+    std::env::set_var("QQ_PORTAL_HOST", " q.qq.com ");
+    let _inner_restore = QqEnvRestore::clear(&["QQ_PORTAL_HOST"]);
+    assert_eq!(
+        qqbot_portal_host_from_disk(&hermes_config::GatewayConfig::default()),
+        "q.qq.com"
+    );
 }

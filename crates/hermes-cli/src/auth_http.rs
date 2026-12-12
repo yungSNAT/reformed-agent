@@ -291,7 +291,11 @@ pub async fn send_bounded_bytes_with_status(
     if !status.is_success() && extra_status != Some(code) {
         return Err(AuthHttpError::HttpStatus(code));
     }
-    let body = read_bounded_body(response, policy, deadline).await?;
+    let body = match read_bounded_body(response, policy, deadline).await {
+        Ok(body) => body,
+        Err(_) if !status.is_success() => return Err(AuthHttpError::HttpStatus(code)),
+        Err(err) => return Err(err),
+    };
     Ok((code, body))
 }
 
