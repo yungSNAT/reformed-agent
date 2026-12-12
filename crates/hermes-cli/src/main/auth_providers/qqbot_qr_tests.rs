@@ -370,9 +370,9 @@ async fn qqbot_poll_sleep_bounded_expiry_returns_timeout() {
         "t-sleep",
         "k",
         1,
-        Duration::from_secs(5),
+        Duration::from_secs(10),
         &policy,
-        tokio::time::Instant::now() + Duration::from_millis(150),
+        tokio::time::Instant::now() + Duration::from_secs(1),
     )
     .await
     .unwrap_err();

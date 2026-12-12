@@ -439,19 +439,23 @@ async fn weixin_qr_fails_after_excess_expiry_refreshes() {
 async fn weixin_fetch_transport_error_and_poll_expired_deadline_map_cleanly() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    drop(listener);
-    let closed_ep =
+    let drop_srv = tokio::spawn(async move {
+        let (sock, _) = listener.accept().await.unwrap();
+        drop(sock);
+    });
+    let drop_ep =
         hermes_cli::auth_http::validate_http_url(&format!("http://{addr}"), false).unwrap();
     let policy = weixin_default_http_policy();
     let deadline = hermes_cli::auth_http::compute_deadline(Duration::from_secs(5)).unwrap();
-    let fetch_err = fetch_weixin_qr(&closed_ep, "start", &policy, deadline)
+    let fetch_err = fetch_weixin_qr(&drop_ep, "start", &policy, deadline)
         .await
         .unwrap_err();
     assert!(matches!(fetch_err, AgentError::Io(_)), "got {fetch_err}");
+    let _ = drop_srv.await;
 
     let state = WeixinPollState {
-        initial_base: &closed_ep,
-        current_base: closed_ep.clone(),
+        initial_base: &drop_ep,
+        current_base: drop_ep.clone(),
         start_ep: "start",
         qrcode_value: "qr-1".to_string(),
         refresh_count: 0,

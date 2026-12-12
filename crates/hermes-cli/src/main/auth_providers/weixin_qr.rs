@@ -131,7 +131,14 @@ fn weixin_endpoint_allowed(
     {
         return true;
     }
-    if candidate.origin_key() == initial_base.origin_key() {
+    candidate.origin_key() == initial_base.origin_key()
+}
+
+fn weixin_redirect_host_allowed(
+    candidate: &hermes_cli::auth_http::ValidatedHttpEndpoint,
+    initial_base: &hermes_cli::auth_http::ValidatedHttpEndpoint,
+) -> bool {
+    if weixin_endpoint_allowed(candidate, initial_base) {
         return true;
     }
     #[cfg(test)]
@@ -169,7 +176,7 @@ fn validate_weixin_redirect_host(
     let candidate = hermes_cli::auth_http::validate_http_url(&format!("{scheme}://{raw}"), false)
         .or_else(|_| hermes_cli::auth_http::validate_https_host(raw))
         .map_err(|_| AgentError::Config("weixin qr redirect_host rejected".to_string()))?;
-    if !weixin_endpoint_allowed(&candidate, initial_base) {
+    if !weixin_redirect_host_allowed(&candidate, initial_base) {
         return Err(AgentError::Config(
             "weixin qr redirect_host outside allowlist".to_string(),
         ));
