@@ -188,7 +188,9 @@ async fn folder_reference_blocks_sensitive_home_dir() {
 #[tokio::test]
 async fn unsupported_reference_kind_warns() {
     let reference = mk_ref("bogus", "x");
-    let (warning, block) = expand_reference(&reference, Path::new("."), Path::new(".")).await;
+    let mut budget = UrlExpansionBudget::default_budget();
+    let (warning, block) =
+        expand_reference(&reference, Path::new("."), Path::new("."), &mut budget).await;
     assert!(block.is_none());
     assert_eq!(
         warning.as_deref(),
@@ -240,11 +242,37 @@ async fn diff_in_clean_repository_reports_no_output() {
 async fn url_reference_empty_and_invalid() {
     let (warning, block) = expand_url_reference(&mk_ref("url", "   ")).await;
     assert!(block.is_none());
-    assert_eq!(warning.as_deref(), Some("@url:   : empty URL"));
+    assert_eq!(warning.as_deref(), Some("@url: empty URL"));
 
     let (warning, block) = expand_url_reference(&mk_ref("url", "not a valid url")).await;
     assert!(block.is_none());
-    assert!(warning.unwrap().contains("failed to fetch URL ("));
+    let msg = warning.unwrap();
+    assert!(msg.starts_with("@url: blocked ("));
+    assert!(!msg.contains("not a valid url"));
+}
+
+#[tokio::test]
+async fn url_reference_blocks_loopback_without_hitting_server() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(url_path("/ok"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("<p>secret</p>"))
+        .mount(&server)
+        .await;
+    let loopback = mk_ref("url", &format!("{}/ok?tok=CANARY_LOOPBACK", server.uri()));
+    let mut default_budget = UrlExpansionBudget::default_budget();
+    let (warning, block) = expand_reference(
+        &loopback,
+        Path::new("."),
+        Path::new("."),
+        &mut default_budget,
+    )
+    .await;
+    assert!(block.is_none());
+    let msg = warning.unwrap();
+    assert!(msg.starts_with("@url: blocked ("));
+    assert!(!msg.contains("CANARY_LOOPBACK"));
+    assert!(server.received_requests().await.unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -269,24 +297,33 @@ async fn url_reference_fetches_from_mock_server() {
         .mount(&server)
         .await;
 
-    let ok = mk_ref("url", &format!("{}/ok", server.uri()));
-    let (warning, block) = expand_reference(&ok, Path::new("."), Path::new(".")).await;
-    assert!(warning.is_none(), "{warning:?}");
+    let port = server.address().port();
+    let mut budget = UrlExpansionBudget::default_budget();
+    budget.client = Some(super::tests::url_fetch_tests::client_for(*server.address()));
+
+    let ok = mk_ref(
+        "url",
+        &format!("http://fetch.example.test:{port}/ok?tok=CANARY_OK"),
+    );
+    let (warning, block) = expand_reference(&ok, Path::new("."), Path::new("."), &mut budget).await;
+    assert!(warning.is_none());
     let block = block.unwrap();
-    assert!(block.starts_with("🌐 @url:"));
-    assert!(block.contains("Hello World"));
-    assert!(!block.contains("var x"));
-    assert!(!block.contains("color:red"));
+    assert!(block.starts_with("🌐 URL context (") && block.contains("Hello World"));
+    assert!(!block.contains("fetch.example.test") && !block.contains("CANARY_OK"));
+    assert!(!block.contains("var x") && !block.contains("color:red"));
 
-    let empty = mk_ref("url", &format!("{}/empty", server.uri()));
-    let (warning, block) = expand_reference(&empty, Path::new("."), Path::new(".")).await;
-    assert!(block.is_none());
-    assert!(warning.unwrap().ends_with(": no content extracted"));
+    let empty = mk_ref("url", &format!("http://fetch.example.test:{port}/empty"));
+    let (w_empty, b_empty) =
+        expand_reference(&empty, Path::new("."), Path::new("."), &mut budget).await;
+    assert!(b_empty.is_none() && w_empty.as_deref() == Some("@url: no content extracted"));
 
-    let missing = mk_ref("url", &format!("{}/missing", server.uri()));
-    let (warning, block) = expand_reference(&missing, Path::new("."), Path::new(".")).await;
-    assert!(block.is_none());
-    assert!(warning.unwrap().contains("failed to fetch URL (HTTP 404"));
+    let missing = mk_ref(
+        "url",
+        &format!("http://fetch.example.test:{port}/missing?tok=CANARY_404"),
+    );
+    let (w_miss, b_miss) =
+        expand_reference(&missing, Path::new("."), Path::new("."), &mut budget).await;
+    assert!(b_miss.is_none() && w_miss.as_deref() == Some("@url: failed to fetch URL (HTTP 404)"));
 }
 
 #[test]
