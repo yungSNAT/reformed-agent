@@ -19,6 +19,10 @@ fn windows_uninstall_preview_preserves_a_marked_home_and_rejects_system_roots() 
 
     let _lock = crate::test_env_lock::lock();
     let _restore = crate::test_env_lock::EnvGuard::capture(&["ProgramData"]);
+    std::env::remove_var("ProgramData");
+    assert!(!safety::is_protected_system_path(&home).unwrap());
+    std::env::set_var("ProgramData", "   ");
+    assert!(!safety::is_protected_system_path(&home).unwrap());
     std::env::set_var("ProgramData", dir.path());
     assert!(safety::is_protected_system_path(&home).unwrap());
 }
@@ -26,6 +30,11 @@ fn windows_uninstall_preview_preserves_a_marked_home_and_rejects_system_roots() 
 #[cfg(windows)]
 #[test]
 fn windows_uninstall_removes_a_junction_without_touching_its_target() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join(".reformed-agent");
     fs::create_dir(&home).unwrap();
@@ -36,14 +45,22 @@ fn windows_uninstall_removes_a_junction_without_touching_its_target() {
     let link = home.join("cache");
     crate::source_tree::tests::make_junction(&link, other.path());
 
-    uninstall_home_with_options(
-        &home,
-        UninstallOptions {
-            yes: true,
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    let options = UninstallOptions {
+        yes: true,
+        ..Default::default()
+    };
+    let locked = fs::File::options()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(&link)
+        .unwrap();
+    let err = uninstall_home_with_options(&home, options).unwrap_err();
+    assert!(matches!(err, AgentError::Io(ref message) if message.contains("cache")));
+    assert_eq!(fs::read_to_string(&notes).unwrap(), "keep");
+    drop(locked);
+
+    uninstall_home_with_options(&home, options).unwrap();
     assert!(!link.try_exists().unwrap());
     assert_eq!(fs::read_to_string(notes).unwrap(), "keep");
 }
