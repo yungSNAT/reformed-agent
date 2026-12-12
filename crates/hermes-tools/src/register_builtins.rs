@@ -1504,6 +1504,22 @@ pub(crate) mod tests {
         assert!(!hermes_home.path().join("sessions.db").exists());
     }
 
+    #[test]
+    fn builtin_registry_skips_session_search_when_db_path_is_a_directory() {
+        let _global_env = hermes_config::managed_gateway::test_lock::lock();
+        let _lock = lock_env();
+        let home = tempfile::tempdir().expect("temp home");
+        let hermes_home = tempfile::tempdir().expect("temp hermes home");
+        let _home = EnvGuard::set("HOME", home.path().to_string_lossy().as_ref());
+        let _hermes_home =
+            EnvGuard::set("HERMES_HOME", hermes_home.path().to_string_lossy().as_ref());
+        std::fs::create_dir(hermes_home.path().join("sessions.db"))
+            .expect("create obstructing sessions.db dir");
+        let names = registered_all_names_with_data_dir(hermes_home.path().to_path_buf(), true);
+
+        assert!(!names.contains(&"session_search".to_string()));
+    }
+
     /// The fork has no trainer or model behind RL training, so no tool may
     /// offer it: the old rl_* tools reported simulated runs and canned
     /// inference as real.

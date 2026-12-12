@@ -255,9 +255,7 @@ impl WebhookAdapter {
             .map_err(|e| GatewayError::ConnectionFailed(format!("Invalid address {host}: {e}")))?
             .collect();
         Self::validate_auth_safety(&self.config, &self.replay_store)?;
-        let addr = *addrs.first().ok_or_else(|| {
-            GatewayError::ConnectionFailed(format!("Invalid address {host}: no address"))
-        })?;
+        let addr = first_bind_addr(host, &addrs)?;
 
         info!(
             "Webhook adapter starting on port {} at path {}",
@@ -285,39 +283,38 @@ impl WebhookAdapter {
             };
 
             info!("Webhook server listening on {addr}");
-            let mut shutdown_rx = shutdown_rx;
 
-            loop {
-                tokio::select! {
-                    accept = listener.accept() => {
-                        match accept {
-                            Ok((stream, peer)) => {
-                                let config = config.clone();
-                                let outbound_queue = outbound_queue.clone();
-                                let inbound_tx = inbound_tx.clone();
-                                let seen_deliveries = seen_deliveries.clone();
-                                let rate_windows = rate_windows.clone();
-                                let replay_store = replay_store.clone();
-                                let clock = clock.clone();
-                                tokio::spawn(async move {
-                                    if let Err(e) = handle_webhook_request(
-                                        stream, peer, config,
-                                        outbound_queue, inbound_tx, seen_deliveries, rate_windows,
-                                        replay_store, clock,
-                                    ).await {
-                                        debug!("Webhook connection error from {peer}: {e}");
-                                    }
-                                });
-                            }
-                            Err(e) => warn!("Webhook accept error: {e}"),
-                        }
-                    }
-                    _ = &mut shutdown_rx => {
-                        info!("Webhook server shutting down");
-                        break;
-                    }
-                }
-            }
+            super::listener::serve_connections(
+                shutdown_rx,
+                || listener.accept(),
+                |stream, peer| {
+                    let config = config.clone();
+                    let outbound_queue = outbound_queue.clone();
+                    let inbound_tx = inbound_tx.clone();
+                    let seen_deliveries = seen_deliveries.clone();
+                    let rate_windows = rate_windows.clone();
+                    let replay_store = replay_store.clone();
+                    let clock = clock.clone();
+                    tokio::spawn(async move {
+                        let res = handle_webhook_request(
+                            stream,
+                            peer,
+                            config,
+                            outbound_queue,
+                            inbound_tx,
+                            seen_deliveries,
+                            rate_windows,
+                            replay_store,
+                            clock,
+                        )
+                        .await;
+                        log_webhook_connection_result(peer, res);
+                    });
+                },
+                log_webhook_accept_error,
+            )
+            .await;
+            info!("Webhook server shutting down");
         });
 
         self.base.mark_running();
@@ -1138,6 +1135,25 @@ pub fn fuzz_request(request: &[u8], template: &str) {
     if !template.is_empty() && !template.contains('{') {
         assert_eq!(rendered, template);
     }
+}
+
+fn first_bind_addr(host: &str, addrs: &[SocketAddr]) -> Result<SocketAddr, GatewayError> {
+    addrs.first().copied().ok_or_else(|| {
+        GatewayError::ConnectionFailed(format!("Invalid address {host}: no address"))
+    })
+}
+
+fn log_webhook_connection_result(
+    peer: SocketAddr,
+    result: Result<(), Box<dyn std::error::Error + Send + Sync>>,
+) {
+    if let Err(e) = result {
+        debug!("Webhook connection error from {peer}: {e}");
+    }
+}
+
+fn log_webhook_accept_error(e: &std::io::Error) {
+    warn!("Webhook accept error: {e}");
 }
 
 #[cfg(test)]
@@ -2205,5 +2221,11 @@ mod tests {
         // reason_phrase 403 and fallback arm
         assert_eq!(reason_phrase(403), "Forbidden");
         assert_eq!(reason_phrase(418), "OK");
+
+        // first_bind_addr empty slice + webhook connection/accept error loggers
+        assert!(first_bind_addr("empty.test", &[]).is_err());
+        let peer: SocketAddr = "127.0.0.1:9999".parse().unwrap();
+        log_webhook_connection_result(peer, Err(std::io::Error::other("conn boom").into()));
+        log_webhook_accept_error(&std::io::Error::other("accept boom"));
     }
 }

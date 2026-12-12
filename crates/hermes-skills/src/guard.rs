@@ -509,6 +509,13 @@ pub fn scan_skill_file(path: &Path, root: &Path) -> Vec<SkillScanFinding> {
 }
 
 pub fn check_skill_structure(skill_dir: &Path) -> Vec<SkillScanFinding> {
+    check_skill_structure_with_stat(skill_dir, |path| fs::symlink_metadata(path))
+}
+
+fn check_skill_structure_with_stat(
+    skill_dir: &Path,
+    stat: fn(&Path) -> std::io::Result<fs::Metadata>,
+) -> Vec<SkillScanFinding> {
     let root = match skill_dir.canonicalize() {
         Ok(root) => root,
         Err(_) => {
@@ -535,7 +542,7 @@ pub fn check_skill_structure(skill_dir: &Path) -> Vec<SkillScanFinding> {
         for entry in entries.flatten() {
             let path = entry.path();
             let rel = display_rel(&path, skill_dir);
-            let Ok(meta) = fs::symlink_metadata(&path) else {
+            let Ok(meta) = stat(&path) else {
                 continue;
             };
             if meta.file_type().is_symlink() {
@@ -589,12 +596,20 @@ pub fn check_skill_structure(skill_dir: &Path) -> Vec<SkillScanFinding> {
 }
 
 pub fn scan_skill_dir(skill_dir: &Path, source: &str) -> SkillScanReport {
+    scan_skill_dir_with_stat(skill_dir, source, |path| fs::symlink_metadata(path))
+}
+
+fn scan_skill_dir_with_stat(
+    skill_dir: &Path,
+    source: &str,
+    stat: fn(&Path) -> std::io::Result<fs::Metadata>,
+) -> SkillScanReport {
     let skill_name = skill_dir
         .file_name()
         .and_then(|v| v.to_str())
         .unwrap_or("unknown")
         .to_string();
-    let mut findings = check_skill_structure(skill_dir);
+    let mut findings = check_skill_structure_with_stat(skill_dir, stat);
 
     let mut stack = vec![skill_dir.to_path_buf()];
     while let Some(dir) = stack.pop() {
@@ -603,7 +618,7 @@ pub fn scan_skill_dir(skill_dir: &Path, source: &str) -> SkillScanReport {
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            let Ok(meta) = fs::symlink_metadata(&path) else {
+            let Ok(meta) = stat(&path) else {
                 continue;
             };
             if meta.file_type().is_symlink() {
@@ -1442,6 +1457,19 @@ mod tests {
         assert_eq!(findings[0].pattern_id, "binary_file");
         assert_eq!(findings[0].file, "invalid.txt");
         assert!(findings[0].detail.contains("non-UTF-8"));
+    }
+
+    #[test]
+    fn scan_skill_dir_skips_entries_that_vanish_before_stat() {
+        let root = tempdir().unwrap();
+        let skill = root.path().join("vanishing");
+        fs::create_dir(&skill).unwrap();
+        fs::write(skill.join("SKILL.md"), "# Safe\n").unwrap();
+
+        let report = scan_skill_dir_with_stat(&skill, "fixture/skills/vanishing", |_| {
+            Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+        });
+        assert!(report.findings.is_empty());
     }
 
     #[test]
