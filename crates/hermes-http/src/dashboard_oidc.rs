@@ -464,6 +464,10 @@ mod coverage_gen;
 mod http_tests;
 
 #[cfg(test)]
+#[path = "dashboard_oidc/http_deadline_tests.rs"]
+mod http_deadline_tests;
+
+#[cfg(test)]
 #[path = "dashboard_oidc/http_policy_tests.rs"]
 mod http_policy_tests;
 

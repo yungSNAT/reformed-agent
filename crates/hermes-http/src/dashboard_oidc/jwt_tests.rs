@@ -408,7 +408,7 @@ fn allowlist_requires_verified_email_for_email_and_domain_rules() {
     assert!(!claim_allowed(&claims, &cfg));
 }
 
-fn invalid_utf8_os() -> OsString {
+pub(super) fn invalid_utf8_os() -> OsString {
     #[cfg(windows)]
     {
         use std::os::windows::ffi::OsStringExt;
@@ -424,11 +424,13 @@ fn invalid_utf8_os() -> OsString {
 #[test]
 fn allowlist_env_parser_validates_email_and_domain_syntax() {
     assert!(parse_allowlist_os("K", None, true).unwrap().is_empty());
-    assert!(
-        parse_allowlist_os("K", Some(OsString::from("A@EX.COM, b@ex.com")), true)
-            .unwrap()
-            .contains("a@ex.com")
-    );
+    assert!(parse_allowlist_os(
+        "K",
+        Some(OsString::from("A@EX.COM, user.name+tag_1@ex.com")),
+        true
+    )
+    .unwrap()
+    .contains("user.name+tag_1@ex.com"));
     assert!(
         parse_allowlist_os("K", Some(OsString::from("Sub-1.Example.Net")), false)
             .unwrap()
@@ -438,19 +440,6 @@ fn allowlist_env_parser_validates_email_and_domain_syntax() {
         assert_eq!(
             parse_allowlist_os("K", Some(OsString::from(bad_empty)), true).unwrap_err(),
             "K must contain at least one entry when set"
-        );
-    }
-    for bad_email in [
-        "not-an-email",
-        "@example.com",
-        "a@b@example.com",
-        "a\nb@example.com",
-        "a@.example.com",
-        "a@example..com",
-    ] {
-        assert_eq!(
-            parse_allowlist_os("K", Some(OsString::from(bad_email)), true).unwrap_err(),
-            "K contains an invalid entry"
         );
     }
     for bad_domain in [
@@ -465,6 +454,37 @@ fn allowlist_env_parser_validates_email_and_domain_syntax() {
         parse_allowlist_os("K", Some(invalid_utf8_os()), true).unwrap_err(),
         "K must be valid UTF-8"
     );
+}
+
+#[test]
+fn allowlist_env_parser_rejects_malformed_emails() {
+    let long_local = format!("{}@example.com", "a".repeat(65));
+    let long_email = format!(
+        "{}@{}.{}.{}.com",
+        "a".repeat(64),
+        "b".repeat(63),
+        "c".repeat(63),
+        "d".repeat(60)
+    );
+    for bad_email in [
+        "not-an-email",
+        "@example.com",
+        ".user@example.com",
+        "user.@example.com",
+        "a..b@example.com",
+        "a:b@example.com",
+        "a@b@example.com",
+        "a\nb@example.com",
+        "a@.example.com",
+        "a@example..com",
+        long_local.as_str(),
+        long_email.as_str(),
+    ] {
+        assert_eq!(
+            parse_allowlist_os("K", Some(OsString::from(bad_email)), true).unwrap_err(),
+            "K contains an invalid entry"
+        );
+    }
 }
 
 #[test]

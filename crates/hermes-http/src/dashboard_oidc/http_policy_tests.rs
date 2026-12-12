@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -14,6 +15,7 @@ use tracing_subscriber::layer::SubscriberExt;
 
 use super::http_client::OidcHttpPolicy;
 use super::http_tests::make_oidc_config;
+use super::jwt_tests::invalid_utf8_os;
 use super::*;
 
 struct FieldVisitor(String);
@@ -355,7 +357,7 @@ async fn approved_cross_origin_partner_completes_callback_and_tracing_stays_clea
 fn run_origins_env_child(
     case: &str,
     origins: &str,
-    extra: Option<(&str, &str)>,
+    extra: Option<(&str, &OsStr)>,
 ) -> std::process::Output {
     let exe = std::env::current_exe().unwrap(); // nosemgrep: rust.lang.security.current-exe.current-exe
     let (_, module) = module_path!().split_once("::").unwrap();
@@ -402,9 +404,17 @@ fn check_origins_env_child(case: &str) {
             DashboardOidcConfig::from_env().unwrap_err(),
             "HERMES_DASHBOARD_OIDC_ALLOWED_DOMAINS must contain at least one entry when set"
         ),
-        "bad_ttl" => assert!(DashboardOidcConfig::from_env()
+        "bad_ttl_int" => assert_eq!(
+            DashboardOidcConfig::from_env().unwrap_err(),
+            "HERMES_DASHBOARD_SESSION_TTL_SECONDS must be a positive integer"
+        ),
+        "bad_ttl_range" => assert!(DashboardOidcConfig::from_env()
             .unwrap_err()
-            .contains("HERMES_DASHBOARD_SESSION_TTL_SECONDS")),
+            .contains("HERMES_DASHBOARD_SESSION_TTL_SECONDS must be between 1 and")),
+        "bad_ttl_utf8" => assert_eq!(
+            DashboardOidcConfig::from_env().unwrap_err(),
+            "HERMES_DASHBOARD_SESSION_TTL_SECONDS must be valid UTF-8"
+        ),
         _ => assert_eq!(
             DashboardOidcConfig::from_env().unwrap_err(),
             "OIDC allowed_endpoint_origin URL is invalid"
@@ -412,47 +422,46 @@ fn check_origins_env_child(case: &str) {
     }
 }
 
+fn assert_origins_env_case(case: &str, origins: &str, extra: Option<(&str, &OsStr)>) {
+    let out = run_origins_env_child(case, origins, extra);
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("OIDC_ORIGINS_CHILD_OK"));
+}
+
 #[test]
 fn allowed_endpoint_origins_env_parses_and_rejects_invalid_entries() {
-    const MARKER: &str = "OIDC_ORIGINS_CHILD_OK";
     if let Ok(case) = std::env::var("HERMES_HTTP_OIDC_ORIGINS_ENV_CASE") {
         check_origins_env_child(&case);
-        println!("{MARKER}");
+        println!("OIDC_ORIGINS_CHILD_OK");
         return;
     }
-    for (case, origins, extra) in [
-        (
-            "valid",
-            "https://partner.example,https://cdn.example/",
-            None,
-        ),
-        ("padded", " https://partner.example ", None),
-        (
-            "bad_emails",
-            "https://partner.example",
-            Some(("HERMES_DASHBOARD_OIDC_ALLOWED_EMAILS", " , ")),
-        ),
-        (
-            "bad_domains",
-            "https://partner.example",
-            Some(("HERMES_DASHBOARD_OIDC_ALLOWED_DOMAINS", " , ")),
-        ),
-        (
-            "bad_ttl",
-            "https://partner.example",
-            Some((
-                "HERMES_DASHBOARD_SESSION_TTL_SECONDS",
-                "9223372036854775807",
-            )),
-        ),
-        (
-            "bad_ttl",
-            "https://partner.example",
-            Some(("HERMES_DASHBOARD_SESSION_TTL_SECONDS", "-1")),
-        ),
+    let ok = "https://partner.example";
+    let ttl = "HERMES_DASHBOARD_SESSION_TTL_SECONDS";
+    assert_origins_env_case(
+        "valid",
+        "https://partner.example,https://cdn.example/",
+        None,
+    );
+    assert_origins_env_case("padded", " https://partner.example ", None);
+    assert_origins_env_case(
+        "bad_emails",
+        ok,
+        Some(("HERMES_DASHBOARD_OIDC_ALLOWED_EMAILS", OsStr::new(" , "))),
+    );
+    assert_origins_env_case(
+        "bad_domains",
+        ok,
+        Some(("HERMES_DASHBOARD_OIDC_ALLOWED_DOMAINS", OsStr::new(" , "))),
+    );
+    for (case, val) in [
+        ("bad_ttl_range", "9223372036854775807"),
+        ("bad_ttl_range", "-1"),
+        ("bad_ttl_range", "0"),
+        ("bad_ttl_int", "abc"),
+        ("bad_ttl_int", ""),
     ] {
-        let out = run_origins_env_child(case, origins, extra);
-        assert!(out.status.success());
-        assert!(String::from_utf8_lossy(&out.stdout).contains(MARKER));
+        assert_origins_env_case(case, ok, Some((ttl, OsStr::new(val))));
     }
+    let bad_utf8 = invalid_utf8_os();
+    assert_origins_env_case("bad_ttl_utf8", ok, Some((ttl, bad_utf8.as_os_str())));
 }

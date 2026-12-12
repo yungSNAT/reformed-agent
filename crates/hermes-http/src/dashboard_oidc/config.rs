@@ -366,14 +366,22 @@ fn is_valid_domain_entry(domain: &str) -> bool {
         })
 }
 
+fn is_rfc5322_atext(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b"!#$%&'*+-/=?^_`{|}~".contains(&b)
+}
+
 fn is_valid_email_entry(email: &str) -> bool {
     let Some((local, domain)) = email.split_once('@') else {
         return false;
     };
-    !local.is_empty()
-        && !local
-            .chars()
-            .any(|ch| ch.is_control() || ch.is_whitespace())
+    email.len() <= 254
+        && !local.is_empty()
+        && local.len() <= 64
+        && !local.starts_with('.')
+        && !local.ends_with('.')
+        && local
+            .split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(is_rfc5322_atext))
         && is_valid_domain_entry(domain)
 }
 

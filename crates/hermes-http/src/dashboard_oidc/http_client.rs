@@ -37,9 +37,9 @@ pub(super) struct OidcHttpPolicy {
     #[cfg(test)]
     pub(super) post_eof_pause: Option<Duration>,
     #[cfg(test)]
-    pub(super) first_chunk_seen: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    pub(super) first_chunk_seen: Option<std::sync::Arc<tokio::sync::Notify>>,
     #[cfg(test)]
-    pub(super) eof_reached: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    pub(super) eof_reached: Option<std::sync::Arc<tokio::sync::Notify>>,
 }
 
 impl Default for OidcHttpPolicy {
@@ -209,7 +209,7 @@ async fn read_bounded_body(
         #[cfg(test)]
         if matches!(&result, Ok(None)) {
             if let Some(eof) = policy.eof_reached.as_ref() {
-                eof.store(true, std::sync::atomic::Ordering::SeqCst);
+                eof.notify_one();
             }
             if let Some(pause) = policy.post_eof_pause {
                 tokio::time::sleep(pause).await;
@@ -221,7 +221,7 @@ async fn read_bounded_body(
         };
         #[cfg(test)]
         if let Some(seen) = policy.first_chunk_seen.as_ref() {
-            seen.store(true, std::sync::atomic::Ordering::SeqCst);
+            seen.notify_one();
         }
         let next = total
             .checked_add(chunk.len())
