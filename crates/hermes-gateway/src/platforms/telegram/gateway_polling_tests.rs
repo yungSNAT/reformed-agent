@@ -17,6 +17,102 @@ fn telegram_text_fixture() -> IncomingMessage {
     TelegramAdapter::parse_update(&update).expect("valid fixture update")
 }
 
+fn post(id: i64, user: Option<i64>, sender: Option<i64>, thread: i64, text: &str) -> Update {
+    serde_json::from_value(serde_json::json!({
+        "update_id": id,
+        "message": {
+            "message_id": id,
+            "message_thread_id": thread,
+            "chat": {"id": -10001, "type": "supergroup"},
+            "from": user.map(|u| serde_json::json!({"id": u})),
+            "sender_chat": sender.map(|c| serde_json::json!({"id": c, "type": "channel"})),
+            "text": text
+        }
+    }))
+    .unwrap()
+}
+
+#[test]
+fn telegram_text_batcher_isolates_posts_without_a_user_id() {
+    let mut batcher = TelegramTextBatcher::new(Duration::ZERO);
+    for (id, sender) in [(7, -21), (8, -22)] {
+        let update = post(id, None, Some(sender), 2, &format!("post {id}"));
+        batcher.enqueue(TelegramAdapter::parse_update(&update).unwrap());
+    }
+    let mut ready = batcher.drain_ready();
+    ready.sort_by_key(|message| message.message_id);
+    assert_eq!(ready.len(), 2);
+    assert_eq!(ready[0].text.as_deref(), Some("post 7"));
+    assert_eq!(ready[1].text.as_deref(), Some("post 8"));
+}
+
+#[test]
+fn polling_keeps_chat_senders_users_and_threads_distinct() {
+    let delay = Duration::from_secs(1);
+    let mut batcher = TelegramTextBatcher::new(delay);
+    for update in [
+        post(1, Some(9), Some(-21), 2, "first"),
+        post(2, Some(9), Some(-22), 2, "other channel"),
+        post(3, Some(9), None, 2, "ordinary user"),
+        post(4, Some(9), Some(-21), 3, "other thread"),
+        post(5, Some(8), Some(-21), 2, "other user"),
+        post(6, Some(9), Some(-21), 2, "last"),
+        post(7, None, Some(-21), 2, "channel"),
+        post(8, None, Some(-21), 2, "post"),
+    ] {
+        assert!(batch_telegram_update(&mut batcher, &update).is_empty());
+    }
+    let mut ready = batcher.drain_ready_at(std::time::Instant::now() + delay);
+    ready.sort_by_key(|m| m.message_id);
+    let rows: Vec<_> = ready
+        .iter()
+        .map(|m| (m.message_id, m.text.as_deref().unwrap()))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            (2, "other channel"),
+            (3, "ordinary user"),
+            (4, "other thread"),
+            (5, "other user"),
+            (6, "first\nlast"),
+            (8, "channel\npost"),
+        ]
+    );
+}
+
+#[test]
+fn slash_commands_flush_only_their_own_sender_and_stay_separate() {
+    let mut batcher = TelegramTextBatcher::new(Duration::from_secs(1));
+    for update in [
+        post(1, Some(9), None, 2, "first"),
+        post(2, Some(8), None, 2, "unrelated"),
+        post(3, Some(9), None, 2, "second"),
+    ] {
+        assert!(batch_telegram_update(&mut batcher, &update).is_empty());
+    }
+    let stop = post(4, Some(9), None, 2, "  /stop");
+    let ready = batch_telegram_update(&mut batcher, &stop);
+    assert_eq!(ready.len(), 2);
+    assert_eq!(ready[0].text.as_deref(), Some("first\nsecond"));
+    assert_eq!(ready[1].text.as_deref(), Some("  /stop"));
+    assert_eq!(ready[1].message_id, 4);
+    assert_eq!(batcher.pending_len(), 1);
+    let next = post(5, Some(9), None, 2, "/status");
+    assert_eq!(batch_telegram_update(&mut batcher, &next).len(), 1);
+    let mut immediate = TelegramTextBatcher::new(Duration::ZERO);
+    assert_eq!(batch_telegram_update(&mut immediate, &stop).len(), 1);
+    assert!(batch_telegram_update(
+        &mut immediate,
+        &Update {
+            update_id: 6,
+            message: None,
+            callback_query: None,
+        }
+    )
+    .is_empty());
+}
+
 #[test]
 fn telegram_inbound_conversion_keeps_topic_and_sender_identity() {
     let fixture = telegram_text_fixture();

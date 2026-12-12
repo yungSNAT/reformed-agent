@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use hermes_core::traits::PlatformAdapter;
 
-use super::{IncomingMessage, PollResult, TelegramAdapter, TelegramTextBatcher};
+use super::{IncomingMessage, PollResult, TelegramAdapter, TelegramTextBatcher, Update};
 use crate::gateway::IncomingMessage as GatewayIncomingMessage;
 use crate::Gateway;
 
@@ -18,6 +18,38 @@ fn telegram_should_batch_text(msg: &IncomingMessage) -> bool {
         && !msg.is_video
         && msg.callback_query_id.is_none()
         && msg.callback_data.is_none()
+}
+
+fn batch_telegram_update(
+    batcher: &mut TelegramTextBatcher,
+    update: &Update,
+) -> Vec<IncomingMessage> {
+    let Some(message) = TelegramAdapter::parse_update(update) else {
+        return Vec::new();
+    };
+    if batcher.delay.is_zero() || !telegram_should_batch_text(&message) {
+        return vec![message];
+    }
+    // The parsed user alone cannot distinguish posts made on behalf of a chat.
+    let sender_chat = update
+        .message
+        .as_ref()
+        .and_then(|msg| msg.sender_chat.as_ref())
+        .map(|chat| chat.id);
+    let key = TelegramTextBatcher::batch_key(&message, sender_chat);
+    if message
+        .text
+        .as_deref()
+        .is_some_and(|text| text.trim_start().starts_with('/'))
+    {
+        return batcher
+            .take_batch(key)
+            .into_iter()
+            .chain([message])
+            .collect();
+    }
+    batcher.enqueue_keyed(key, message, std::time::Instant::now());
+    Vec::new()
 }
 
 fn telegram_routable_topic_thread(thread_id: Option<i64>) -> Option<i64> {
@@ -135,14 +167,8 @@ impl TelegramAdapter {
                             continue;
                         }
 
-                        let Some(msg) = TelegramAdapter::parse_update(&update) else {
-                            continue;
-                        };
-
-                        if batch_delay.is_zero() || !telegram_should_batch_text(&msg) {
+                        for msg in batch_telegram_update(&mut text_batcher, &update) {
                             route_telegram_message(gateway, msg).await;
-                        } else {
-                            text_batcher.enqueue(msg);
                         }
                     }
                     if text_batcher.pending_len() > 0 && !batch_delay.is_zero() {
