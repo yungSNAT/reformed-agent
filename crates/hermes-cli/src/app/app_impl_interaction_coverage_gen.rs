@@ -333,3 +333,109 @@ async fn app_construction_raw_mode_run_loop_pending_notes_and_process_poll() {
     app.invoke_interrupted_session_end_hook("quit");
     app.notify_memory_session_switch("s2", "s1", true);
 }
+
+#[tokio::test]
+async fn interaction_preflight_seed_autosave_warn_and_quorum_fanout_paths() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    if !crate::isolated_test_profile::enter(
+        "app::coverage_gen_app_app_impl_interaction::interaction_preflight_seed_autosave_warn_and_quorum_fanout_paths",
+    ) {
+        return;
+    }
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": "cmpl-ok",
+            "object": "chat.completion",
+            "choices": [{
+                "index": 0,
+                "message": {"role": "assistant", "content": "quorum synthesis answer"},
+                "finish_reason": "stop"
+            }]
+        })))
+        .mount(&server)
+        .await;
+
+    let home = hermes_home_dir();
+    std::env::set_var("HERMES_CONTEXTLATTICE_UI_STATUS", "0");
+    std::env::set_var("HERMES_FORCE_RUNTIME_AUTH_REFRESH", "1");
+    std::fs::write(
+        home.join("config.yaml"),
+        format!(
+            "model: ollama-local:synth-model\nstreaming:\n  enabled: false\nllm_providers:\n  ollama-local:\n    base_url: {}/v1\n    discover_models: false\n    models: [synth-model]\n",
+            server.uri()
+        ),
+    )
+    .unwrap();
+
+    let mut app = make_app().await;
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    app.set_stream_handle(Some(StreamHandle::from(tx)));
+
+    // Block session persistence so apply_agent_result_and_persist logs warning (826 & quorum_fanout:323).
+    std::fs::remove_file(app.state_root.join("sessions.db")).ok();
+    std::fs::create_dir_all(app.state_root.join("sessions.db")).unwrap();
+
+    // Pending agent seed dispatched after slash command (97) + forced preflight auth refresh (727-730) + autosave warn (826).
+    app.queue_pending_agent_seed("seeded turn");
+    app.handle_input("/help").await.unwrap();
+
+    // Quorum armed with only 1 distinct model falls back (738).
+    let _ = crate::alpha_runtime::set_quorum_policy(
+        true,
+        Some(2),
+        Some(vec!["ollama-local:synth-model".to_string()]),
+    )
+    .unwrap();
+    app.submit_user_message("single voter fallback")
+        .await
+        .unwrap();
+
+    // Quorum armed with 2 distinct models runs voters, switches to synthesis model (281), warns on autosave (323), sends done (342), returns Ok(true) (737).
+    std::sync::Arc::make_mut(&mut app.config)
+        .llm_providers
+        .entry("ollama-local".to_string())
+        .or_default()
+        .models = vec![
+        "synth-model".to_string(),
+        "voter-a".to_string(),
+        "voter-b".to_string(),
+    ];
+    let _ = crate::alpha_runtime::set_quorum_policy(
+        true,
+        Some(2),
+        Some(vec![
+            "ollama-local:voter-a".to_string(),
+            "ollama-local:voter-b".to_string(),
+        ]),
+    )
+    .unwrap();
+    app.submit_user_message("two voter quorum").await.unwrap();
+
+    // Empty assistant output from voter hits quorum_fanout.rs:214-215.
+    let empty_server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": "cmpl-empty",
+            "object": "chat.completion",
+            "choices": [{
+                "index": 0,
+                "message": {"role": "assistant", "content": ""},
+                "finish_reason": "stop"
+            }]
+        })))
+        .mount(&empty_server)
+        .await;
+    std::sync::Arc::make_mut(&mut app.config)
+        .llm_providers
+        .entry("ollama-local".to_string())
+        .or_default()
+        .base_url = Some(format!("{}/v1", empty_server.uri()));
+    app.try_switch_model("ollama-local:synth-model").unwrap();
+    app.submit_user_message("empty voter quorum").await.unwrap();
+}

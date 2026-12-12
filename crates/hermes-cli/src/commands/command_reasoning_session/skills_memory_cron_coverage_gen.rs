@@ -112,6 +112,21 @@ fn mcp_status_reports_parallel_yaml_server_and_keepalive() {
         "{status}"
     );
     assert!(status.ends_with("Drift: config_only=[metrics] json_only=[]"));
+
+    let entry_clone: hermes_config::McpServerEntry =
+        serde_yaml::from_str("name: metrics\ncommand: metrics-client\nargs: []\nenv: {}\n")
+            .unwrap();
+    let json_entry: crate::mcp_config::McpServerEntry =
+        serde_json::from_str(r#"{"name":"metrics","command":"metrics-client"}"#).unwrap();
+    let json_cfg = crate::mcp_config::McpConfig {
+        servers: vec![json_entry],
+    };
+    let synced = render_mcp_runtime_status(
+        &[entry_clone],
+        Some(&json_cfg),
+        &root.path().join("mcp_servers.json"),
+    );
+    assert!(!synced.contains("Drift:"), "{synced}");
 }
 
 #[test]

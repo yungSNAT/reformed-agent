@@ -350,11 +350,9 @@ async fn run_gateway(
             wire_gateway_messaging_backend(&tool_registry, gateway.clone());
             wire_gateway_clarify_backend(&tool_registry, clarify_dispatcher);
             let webhooks_path = hermes_state_root(&cli).join("webhooks.json");
-            tracing::info!(
-                cron_dir = %cron_dir.display(),
-                webhooks = %webhooks_path.display(),
-                "gateway cron scheduler + HTTP webhook fan-out"
-            );
+            let cron_dir_display = cron_dir.display();
+            let webhooks_display = webhooks_path.display();
+            tracing::info!(cron_dir = %cron_dir_display, webhooks = %webhooks_display, "gateway cron scheduler + HTTP webhook fan-out");
             println!(
                 "Cron jobs: {}  |  Webhook registry: {}",
                 cron_dir.display(),
@@ -578,10 +576,10 @@ fn run_sessions_db_auto_maintenance(config: &GatewayConfig) {
     if let Some(err) = result.error {
         tracing::debug!("sessions db auto-maintenance skipped: {}", err);
     } else if !result.skipped && result.pruned > 0 {
+        let suffix = if result.vacuumed { " + vacuum" } else { "" };
         tracing::info!(
-            "sessions db auto-maintenance pruned {} session(s){}",
-            result.pruned,
-            if result.vacuumed { " + vacuum" } else { "" }
+            "sessions db auto-maintenance pruned {} session(s){suffix}",
+            result.pruned
         );
     }
 }
@@ -1720,5 +1718,54 @@ mod gateway_command_cov_tests {
             emitted.lock().unwrap().last().map(String::as_str),
             Some("poisoned-ok")
         );
+    }
+
+    #[test]
+    fn sessions_auto_maintenance_prunes_with_and_without_vacuum() {
+        for vacuum in [false, true] {
+            let db_dir = tempfile::tempdir().unwrap();
+            let store = SessionPersistence::new(db_dir.path());
+            store
+                .persist_session(
+                    "expired-gw",
+                    &[hermes_core::Message::user("old")],
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap();
+            let conn = rusqlite::Connection::open(store.db_path()).unwrap();
+            conn.execute(
+                "UPDATE sessions SET updated_at = 1 WHERE id = 'expired-gw'",
+                [],
+            )
+            .unwrap();
+            drop(conn);
+            let mut cfg = GatewayConfig {
+                home_dir: Some(db_dir.path().display().to_string()),
+                ..Default::default()
+            };
+            cfg.sessions.auto_prune = true;
+            cfg.sessions.retention_days = 1;
+            cfg.sessions.min_interval_hours = 0;
+            cfg.sessions.vacuum_after_prune = vacuum;
+            let subscriber = tracing_subscriber::fmt()
+                .with_max_level(tracing::Level::TRACE)
+                .with_writer(std::io::sink)
+                .finish();
+            tracing::subscriber::with_default(subscriber, || {
+                run_sessions_db_auto_maintenance(&cfg);
+            });
+            let verify = rusqlite::Connection::open(store.db_path()).unwrap();
+            let remaining: i64 = verify
+                .query_row(
+                    "SELECT COUNT(*) FROM sessions WHERE id = 'expired-gw'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(remaining, 0);
+        }
     }
 }
