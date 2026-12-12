@@ -92,11 +92,16 @@ async fn strict_resolver_blocks_empty_mixed_embedded_cloud_and_qq() {
 #[tokio::test]
 async fn strict_resolver_blocks_non_public_iana_ranges_and_accepts_public() {
     let non_public = [
-        "240.0.0.1",
+        "192.0.0.1",
         "192.0.2.1",
+        "192.88.99.1",
         "198.51.100.1",
         "203.0.113.1",
-        "192.88.99.1",
+        "240.0.0.1",
+        "2002:c000:0001::1",
+        "2002:a83f:8110::1",
+        "::ffff:93.184.216.34",
+        "64:ff9b::93.184.216.34",
         "2001:2::1",
         "2001:5::1",
         "2001:1ff::1",
@@ -115,6 +120,7 @@ async fn strict_resolver_blocks_non_public_iana_ranges_and_accepts_public() {
     let good_ips = vec![
         sock("93.184.216.34"),
         sock("2606:4700:4700::1111"),
+        sock("2002:5db8:d822::1"),
         sock("3fff:1000::1"),
     ];
     let good = resolver_returning(CheckedFetchPolicy::StrictPublic, good_ips.clone());

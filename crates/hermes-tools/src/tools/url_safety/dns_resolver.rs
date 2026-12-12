@@ -66,20 +66,18 @@ fn is_strict_non_public_ipv4(ip: &Ipv4Addr) -> bool {
 
 fn is_strict_non_public_ipv6(ip: &Ipv6Addr) -> bool {
     let s = ip.segments();
-    let embedded = match s {
-        [0x2002, hi, lo, ..] => Some(Ipv4Addr::from((u32::from(hi) << 16) | u32::from(lo))),
-        [0x64, 0xff9b, 0, 0, 0, 0, hi, lo] | [0, 0, 0, 0, 0xffff, 0, hi, lo] => {
-            Some(Ipv4Addr::from((u32::from(hi) << 16) | u32::from(lo)))
-        }
-        _ => ip.to_ipv4(),
-    };
-    if let Some(v4) = embedded {
-        return is_blocked_ip(&IpAddr::V4(v4)) || is_strict_non_public_ipv4(&v4);
-    }
-    (s[0] & 0xe000) != 0x2000
+    if (s[0] & 0xe000) != 0x2000
         || (s[0] == 0x2001 && s[1] < 0x0200)
         || (s[0] == 0x2001 && s[1] == 0x0db8)
         || (s[0] == 0x3fff && (s[1] & 0xf000) == 0)
+    {
+        return true;
+    }
+    if let [0x2002, hi, lo, ..] = s {
+        let v4 = IpAddr::V4(Ipv4Addr::from((u32::from(hi) << 16) | u32::from(lo)));
+        return !is_ip_allowed_for_policy(&v4, CheckedFetchPolicy::StrictPublic);
+    }
+    false
 }
 
 fn is_strict_non_public_ip(ip: &IpAddr) -> bool {

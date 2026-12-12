@@ -98,34 +98,42 @@ fn validate_checked_url_blocks_raw_authority_and_schemes() {
     }
 }
 
+const BLOCKED_STRICT_URLS: &[&str] = &[
+    "http://metadata.google.internal./latest",
+    "http://127.0.0.1/a",
+    "http://169.254.169.254/latest",
+    "http://168.63.129.16/machine",
+    "http://192.0.0.1/ietf",
+    "http://192.0.2.1/doc",
+    "http://198.51.100.1/doc",
+    "http://203.0.113.1/doc",
+    "http://192.88.99.1/relay",
+    "http://240.0.0.1/reserved",
+    "http://[2001:2::1]/bench",
+    "http://[2001:5::1]/ietf",
+    "http://[2001:1ff::1]/ietf",
+    "http://[2001:db8::1]/doc",
+    "http://[3fff::1]/doc",
+    "http://[5f00::1]/srv6",
+    "http://[4000::1]/reserved",
+    "http://[fd20:ce::254]/computeMetadata/v1/",
+    "http://[fd00:ec2::23]/v1/credentials",
+    "http://[::ffff:93.184.216.34]/mapped",
+    "http://[64:ff9b::7f00:1]/a",
+    "http://[64:ff9b::a83f:8110]/a",
+    "http://[64:ff9b::c633:6401]/doc",
+    "http://[2002:c0a8:101::1]/a",
+    "http://[2002:c000:0001::1]/ietf",
+    "http://[2002:c000:0201::1]/doc",
+    "http://[2002:a83f:8110::1]/wire",
+    "http://[2001:0::1]/a",
+];
+
 #[test]
 fn validate_checked_url_blocks_metadata_cloud_and_non_public_ips() {
     let strict = SafeFetchClient::strict(DEFAULT_CONNECT_TIMEOUT).unwrap();
     let opts = test_opts(Duration::from_secs(5), 1024);
-    for raw in [
-        "http://metadata.google.internal./latest",
-        "http://127.0.0.1/a",
-        "http://169.254.169.254/latest",
-        "http://168.63.129.16/machine",
-        "http://192.0.2.1/doc",
-        "http://198.51.100.1/doc",
-        "http://203.0.113.1/doc",
-        "http://192.88.99.1/relay",
-        "http://240.0.0.1/reserved",
-        "http://[2001:2::1]/bench",
-        "http://[2001:5::1]/ietf",
-        "http://[2001:1ff::1]/ietf",
-        "http://[2001:db8::1]/doc",
-        "http://[3fff::1]/doc",
-        "http://[5f00::1]/srv6",
-        "http://[4000::1]/reserved",
-        "http://[fd20:ce::254]/computeMetadata/v1/",
-        "http://[fd00:ec2::23]/v1/credentials",
-        "http://[64:ff9b::7f00:1]/a",
-        "http://[64:ff9b::a83f:8110]/a",
-        "http://[2002:c0a8:101::1]/a",
-        "http://[2001:0::1]/a",
-    ] {
+    for raw in BLOCKED_STRICT_URLS {
         let msg = validate_checked_url(&strict, raw, opts)
             .unwrap_err()
             .to_string();
@@ -133,6 +141,7 @@ fn validate_checked_url_blocks_metadata_cloud_and_non_public_ips() {
     }
     assert!(validate_checked_url(&strict, "https://93.184.216.34:443/ok", opts).is_ok());
     assert!(validate_checked_url(&strict, "https://[2606:4700:4700::1111]:443/ok", opts).is_ok());
+    assert!(validate_checked_url(&strict, "https://[2002:5db8:d822::1]:443/ok", opts).is_ok());
 }
 
 #[test]

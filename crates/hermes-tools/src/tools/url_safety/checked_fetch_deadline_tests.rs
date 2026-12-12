@@ -231,6 +231,20 @@ async fn stalled_dns_enforces_connect_and_total_deadlines_with_invoked_resolver(
     }
 }
 
+async fn drain_request_headers(sock: &mut tokio::net::TcpStream) {
+    let mut req = Vec::new();
+    let mut chunk = [0u8; 512];
+    let mut eof = false;
+    while !eof && !req.windows(4).any(|w| w == b"\r\n\r\n") && req.len() < 8192 {
+        let n = tokio::time::timeout(Duration::from_secs(5), sock.read(&mut chunk))
+            .await
+            .unwrap()
+            .unwrap();
+        eof = n == 0;
+        req.extend_from_slice(&chunk[..n]);
+    }
+}
+
 #[tokio::test]
 async fn slow_valid_chunked_body_exceeds_single_monotonic_deadline() {
     let slow_srv = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -240,36 +254,34 @@ async fn slow_valid_chunked_body_exceeds_single_monotonic_deadline() {
             .await
             .unwrap()
             .unwrap();
-        let mut req = Vec::new();
-        let mut chunk = [0u8; 512];
-        let mut eof = false;
-        while !eof && !req.windows(4).any(|w| w == b"\r\n\r\n") && req.len() < 8192 {
-            let n = tokio::time::timeout(Duration::from_secs(5), sock.read(&mut chunk))
-                .await
-                .unwrap()
-                .unwrap();
-            eof = n == 0;
-            req.extend_from_slice(&chunk[..n]);
-        }
+        drain_request_headers(&mut sock).await;
         let head =
             b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n1\r\na\r\n";
         sock.write_all(head).await.unwrap();
         sock.flush().await.unwrap();
-        tokio::time::sleep(Duration::from_millis(260)).await;
-        let _ = sock.write_all(b"1\r\nb\r\n0\r\n\r\n").await;
+        for _ in 0..4 {
+            tokio::time::sleep(Duration::from_millis(90)).await;
+            let _ = sock.write_all(b"1\r\nb\r\n").await;
+            let _ = sock.flush().await;
+        }
+        let _ = sock.write_all(b"0\r\n\r\n").await;
     });
     let mut resp = checked_get(
         &client_for(slow_addr),
         &format!("http://fetch.example.test:{}/slow", slow_addr.port()),
-        test_opts(Duration::from_millis(180), 64),
+        test_opts(Duration::from_millis(240), 64),
     )
     .await
     .unwrap();
-    assert_eq!(
-        resp.next_chunk().await.unwrap().as_deref(),
-        Some(b"a".as_slice())
-    );
-    assert_eq!(resp.next_chunk().await, Err(CheckedFetchError::Timeout));
+    let mut chunks = 0usize;
+    let mut last = resp.next_chunk().await;
+    while let Ok(Some(c)) = last {
+        assert!(!c.is_empty());
+        chunks += 1;
+        last = resp.next_chunk().await;
+    }
+    assert_eq!(last, Err(CheckedFetchError::Timeout));
+    assert!(chunks >= 2);
     tokio::time::timeout(Duration::from_secs(5), srv_task)
         .await
         .unwrap()
