@@ -56,7 +56,7 @@
             ..AgentConfig::default()
         };
         cfg.retry.max_retries = 0;
-        cfg.retry.fallback_model = Some("openrouter:backup-model".to_string());
+        cfg.retry.fallback_model = Some("nous:backup-model".to_string());
 
         let provider = Arc::new(RecordingProvider {
             seen_models: seen_models.clone(),
@@ -157,7 +157,7 @@
         cfg.retry.max_retries = 3;
         cfg.retry.base_delay_ms = 0;
         cfg.retry.max_delay_ms = 0;
-        cfg.retry.fallback_model = Some("openrouter:backup-model".to_string());
+        cfg.retry.fallback_model = Some(format!("{provider}:backup-model"));
         if let Some(base_url) = base_url {
             cfg.runtime_providers.insert(
                 provider.to_string(),
@@ -287,6 +287,8 @@
         fallback_model: Option<String>,
         #[serde(default)]
         include_tool_schema: bool,
+        #[serde(default)]
+        allow_tool_stripping: bool,
         steps: Vec<ChaosHarnessStep>,
         expected: ChaosHarnessExpectation,
     }
@@ -445,7 +447,12 @@
         cfg.retry.fallback_model = scenario.fallback_model.clone();
 
         let provider = Arc::new(ChaosHarnessProvider::new(scenario));
-        let agent = AgentLoop::new(cfg, Arc::new(ToolRegistry::new()), provider.clone());
+        let mut agent = AgentLoop::new(cfg, Arc::new(ToolRegistry::new()), provider.clone());
+        if scenario.allow_tool_stripping {
+            agent = agent.with_fallback_policy(
+                crate::fallback::FallbackPolicy::default().with_allow_tool_stripping(true),
+            );
+        }
         let mut ctx = ContextManager::new(32);
         ctx.add_message(Message::user(format!(
             "chaos scenario {} seed {}",
@@ -527,7 +534,19 @@
             },
             Arc::new(ToolRegistry::new()),
             primary,
-        );
+        )
+        .with_fallback_policy(
+            crate::fallback::FallbackPolicy::default().with_allow_tool_stripping(true),
+        )
+        .with_fallback_capability_lookup(Arc::new(
+            crate::fallback::StaticCapabilityLookup::default().with_model(
+                FALLBACK,
+                crate::fallback::ModelCapabilityProfile {
+                    supports_tools: true,
+                    supports_vision: false,
+                },
+            ),
+        ));
         let mut route = agent.turn_route_reliability_guard(format!("nous:{ROUTED}"));
         route.provider = Some("nous".into());
         route.base_url = Some(routed_url);

@@ -41,7 +41,11 @@ mod coverage_agent_loop_part5 {
                     Ok(resp(Some("no-tools-ok"), None, Some("stop"))),
                 ]);
                 let same_agent =
-                    AgentLoop::new(n_cfg, Arc::new(ToolRegistry::new()), same_provider);
+                    AgentLoop::new(n_cfg, Arc::new(ToolRegistry::new()), same_provider)
+                        .with_fallback_policy(
+                            crate::fallback::FallbackPolicy::default()
+                                .with_allow_tool_stripping(true),
+                        );
                 let r = rt
                     .block_on(same_agent.call_llm_with_retry(&ctx, &tools, None, None))
                     .unwrap();

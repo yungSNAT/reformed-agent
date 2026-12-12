@@ -533,21 +533,46 @@ impl AgentLoop {
         }
     }
 
+    fn degrade_candidate_allowed_by_free_policy(
+        &self,
+        candidate: &crate::fallback::FallbackCandidate,
+    ) -> bool {
+        if !candidate.is_free {
+            return true;
+        }
+        match self.fallback_policy.free_tier {
+            crate::fallback::FreeTierPolicy::DenyAll => false,
+            crate::fallback::FreeTierPolicy::ExplicitOnly => candidate.source.is_explicit(),
+            crate::fallback::FreeTierPolicy::AllowAll => true,
+        }
+    }
+
     /// Resolve the model used for automatic degradation when nearing
     /// `max_cost_usd`.
     fn resolve_cost_degrade_model(&self) -> Option<String> {
-        if let Some(ref m) = self.config.cost_guard_degrade_model {
-            if !m.trim().is_empty() {
-                return Some(m.trim().to_string());
+        let default_provider = self.config.provider.as_deref().unwrap_or("openai");
+        let primary_spec =
+            self.parse_model_spec_for_loop(default_provider, self.config.model.as_str());
+        let known = self.known_runtime_provider_names();
+        for (raw_opt, source) in [
+            (
+                self.config.cost_guard_degrade_model.as_deref(),
+                crate::fallback::FallbackCandidateSource::ExplicitSingleton,
+            ),
+            (
+                self.config.retry.fallback_model.as_deref(),
+                crate::fallback::FallbackCandidateSource::ExplicitSingleton,
+            ),
+        ] {
+            if let Some(cand) = raw_opt.and_then(|m| {
+                crate::fallback::FallbackCandidate::parse(m, &primary_spec.provider, &known, source)
+            }) {
+                if self.degrade_candidate_allowed_by_free_policy(&cand) {
+                    return Some(cand.raw);
+                }
             }
         }
-        if let Some(ref m) = self.config.retry.fallback_model {
-            if !m.trim().is_empty() {
-                return Some(m.trim().to_string());
-            }
-        }
-        let (primary_provider, _) = self.extract_provider_and_model(self.config.model.as_str());
-        Self::builtin_degrade_model(primary_provider.as_str(), self.config.model.as_str())
+        Self::builtin_degrade_model(primary_spec.provider.as_str(), self.config.model.as_str())
     }
 
     const BUILTIN_DEGRADE_MODEL: &'static str = "openai:gpt-4o-mini";
@@ -562,11 +587,12 @@ impl AgentLoop {
     /// a turn, or its credential, to a provider the configuration did not
     /// select (a custom endpoint keeps its turns unless a fallback is set).
     fn builtin_degrade_model(active_provider: &str, active_model: &str) -> Option<String> {
-        if active_provider.trim().eq_ignore_ascii_case("openai")
-            && !active_model
-                .trim()
-                .eq_ignore_ascii_case(Self::BUILTIN_DEGRADE_MODEL)
-        {
+        let is_openai =
+            crate::provider_profiles::normalize_runtime_provider_name(active_provider) == "openai";
+        let trimmed = active_model.trim();
+        let already_target = trimmed.eq_ignore_ascii_case(Self::BUILTIN_DEGRADE_MODEL)
+            || trimmed.eq_ignore_ascii_case("gpt-4o-mini");
+        if is_openai && !already_target {
             Some(Self::BUILTIN_DEGRADE_MODEL.to_string())
         } else {
             None
@@ -578,67 +604,58 @@ impl AgentLoop {
         active_model: &str,
         route: Option<&TurnRuntimeRoute>,
     ) -> Option<String> {
-        if let Some(ref fallback) = self.config.retry.fallback_model {
-            if !fallback.trim().is_empty() && !fallback.eq_ignore_ascii_case(active_model) {
-                return Some(fallback.trim().to_string());
-            }
-        }
-        // The provider this turn addresses, resolved as the LLM call resolves it.
-        let (inferred_provider, active_model_id) = self.extract_provider_and_model(active_model);
+        let default_provider = self.config.provider.as_deref().unwrap_or("openai");
+        let active_spec = self.parse_model_spec_for_loop(default_provider, active_model);
         let active_provider = route
             .and_then(|r| r.provider.as_deref())
             .map(str::trim)
             .filter(|p| !p.is_empty())
             .map(str::to_string)
-            .unwrap_or(inferred_provider);
-        if let Some(candidate) =
-            preferred_tool_payload_fallback_model(active_provider.as_str(), active_model_id)
-        {
-            let normalized = if candidate.contains(':') {
-                candidate
-            } else {
-                format!("{}:{}", active_provider, candidate)
-            };
-            if !normalized.eq_ignore_ascii_case(active_model) {
-                return Some(normalized);
+            .unwrap_or(active_spec.provider);
+        let active_key =
+            crate::fallback::model_dedup_key(active_provider.as_str(), &active_spec.model);
+        let known = self.known_runtime_provider_names();
+        if let Some(ref fallback) = self.config.retry.fallback_model {
+            if let Some(cand) = crate::fallback::FallbackCandidate::parse(
+                fallback,
+                active_provider.as_str(),
+                &known,
+                crate::fallback::FallbackCandidateSource::ExplicitSingleton,
+            ) {
+                if cand.dedup_key() != active_key
+                    && !cand.raw.eq_ignore_ascii_case(active_model.trim())
+                    && self.degrade_candidate_allowed_by_free_policy(&cand)
+                {
+                    return Some(cand.raw);
+                }
             }
         }
-        Self::builtin_degrade_model(active_provider.as_str(), active_model)
+        let dynamic = self.resolve_dynamic_failover_candidate(active_model, &active_provider)?;
+        if dynamic.dedup_key() == active_key
+            || dynamic.raw.eq_ignore_ascii_case(active_model.trim())
+            || !self.degrade_candidate_allowed_by_free_policy(&dynamic)
+        {
+            return None;
+        }
+        Some(dynamic.raw)
     }
 
+    #[cfg(test)]
     fn resolve_retry_failover_chain(&self, active_model: &str) -> Vec<String> {
-        let mut out = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        let active_lc = active_model.trim().to_ascii_lowercase();
-
-        let mut push_candidate = |candidate: &str| {
-            let trimmed = candidate.trim();
-            if trimmed.is_empty() {
-                return;
-            }
-            let normalized = trimmed.to_ascii_lowercase();
-            if normalized == active_lc {
-                return;
-            }
-            if seen.insert(normalized) {
-                out.push(trimmed.to_string());
-            }
+        let default_provider = self.config.provider.as_deref().unwrap_or("openai");
+        let active_spec = self.parse_model_spec_for_loop(default_provider, active_model);
+        let plain_reqs = crate::fallback::FallbackRequestRequirements {
+            requires_tools: false,
+            requires_vision: false,
         };
-
-        for model in &self.config.retry.fallback_models {
-            push_candidate(model);
-        }
-        if let Some(ref fallback) = self.config.retry.fallback_model {
-            push_candidate(fallback);
-        }
-        match self.resolve_reliability_degrade_model(active_model, None) {
-            Some(dynamic) => push_candidate(&dynamic),
-            // Failover sends these model names to the primary runtime, so the
-            // built-in model stays a last resort whatever the provider.
-            None => push_candidate(Self::BUILTIN_DEGRADE_MODEL),
-        }
-
-        out
+        self.resolve_policy_failover_candidates(
+            active_model,
+            active_spec.provider.as_str(),
+            &plain_reqs,
+        )
+        .into_iter()
+        .map(|cand| cand.raw)
+        .collect()
     }
 
     /// The reply that took the spend to the cap is paid for: keep its text, without the tool

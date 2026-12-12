@@ -29,7 +29,8 @@ impl AgentLoop {
     /// Where one request goes: the turn's route when its provider builds,
     /// else the primary runtime with the primary's own model.
     fn attempt_runtime(&self, route: Option<&TurnRuntimeRoute>, model: &str) -> AttemptRuntime {
-        let (provider_name, model_name) = self.extract_provider_and_model(model);
+        let default_provider = self.config.provider.as_deref().unwrap_or("openai");
+        let parsed = self.parse_model_spec_for_loop(default_provider, model);
         let primary =
             |provider_name: String, model_name: &str, primary_fallback: bool| AttemptRuntime {
                 wire_model: Self::runtime_wire_model_for_provider(&provider_name, model_name),
@@ -39,13 +40,13 @@ impl AgentLoop {
                 primary_fallback,
             };
         let Some(rt) = route else {
-            return primary(provider_name, model_name, false);
+            return primary(parsed.provider, &parsed.model, false);
         };
-        let runtime_provider_name = rt.provider.clone().unwrap_or(provider_name);
+        let runtime_provider_name = rt.provider.clone().unwrap_or(parsed.provider);
         let mode = rt.api_mode.as_ref().unwrap_or(&self.config.api_mode);
         match self.build_runtime_provider(
             &runtime_provider_name,
-            model_name,
+            &parsed.model,
             rt.base_url.as_deref(),
             rt.api_key_env.as_deref(),
             None,
@@ -55,7 +56,7 @@ impl AgentLoop {
             Ok(provider) => AttemptRuntime {
                 wire_model: Self::runtime_wire_model_for_provider(
                     &runtime_provider_name,
-                    model_name,
+                    &parsed.model,
                 ),
                 provider_name: runtime_provider_name,
                 provider,
@@ -68,9 +69,9 @@ impl AgentLoop {
                     rt.routing_reason,
                     e
                 );
-                let (primary_provider, primary_model) =
-                    self.extract_provider_and_model(self.config.model.as_str());
-                primary(primary_provider, primary_model, true)
+                let primary_spec =
+                    self.parse_model_spec_for_loop(default_provider, self.config.model.as_str());
+                primary(primary_spec.provider, &primary_spec.model, true)
             }
         }
     }
@@ -615,7 +616,8 @@ impl AgentLoop {
         let model = route
             .map(|r| r.model.as_str())
             .unwrap_or(self.config.model.as_str());
-        let (inferred_provider, _) = self.extract_provider_and_model(model);
+        let default_provider = self.config.provider.as_deref().unwrap_or("openai");
+        let inferred_provider = self.parse_model_spec_for_loop(default_provider, model).provider;
         let route_provider_hint = route
             .and_then(|r| r.provider.as_deref())
             .map(str::trim)
@@ -625,7 +627,9 @@ impl AgentLoop {
         let active_base_url = route
             .and_then(|r| r.base_url.clone())
             .or_else(|| self.resolve_runtime_base_url(active_provider.as_str(), None));
-        let (primary_provider, _) = self.extract_provider_and_model(self.config.model.as_str());
+        let primary_provider = self
+            .parse_model_spec_for_loop(default_provider, self.config.model.as_str())
+            .provider;
         let primary_base_url = self.resolve_runtime_base_url(primary_provider.as_str(), None);
         if let Some(rt) = route {
             if let Some(ref label) = rt.route_label {
@@ -636,11 +640,17 @@ impl AgentLoop {
             }
         }
         let api_messages = self.messages_for_api_call(ctx);
+        let request_reqs =
+            crate::fallback::FallbackRequestRequirements::from_request(&api_messages, tool_schemas);
         let retry = &self.config.retry;
         let (effective_max_retries, effective_base_delay_ms) =
             (retry.max_retries, retry.base_delay_ms);
-        let default_extra_body = self.extra_body_for_api_mode(&self.config.api_mode);
         let effective_max_tokens = max_tokens_override.or(self.config.max_tokens);
+        let dispatch_req = LlmDispatchRequest {
+            messages: &api_messages,
+            tool_schemas,
+            max_tokens: effective_max_tokens,
+        };
 
         // At most one adoption and one OAuth refresh per call.
         let mut unauthorized_retry = OAuthUnauthorizedRetry::default();
@@ -671,38 +681,12 @@ impl AgentLoop {
             };
             // A replay after an OAuth refresh reuses `target`, the provider that
             // now holds the new token: a rebuilt route could load the old key.
-            let sent_at = tokio::time::Instant::now();
-            let result = loop {
-                let sent = target.provider.active_credential();
-                let result = self
-                    .metered_completion(target.provider.chat_completion(
-                        &api_messages,
-                        tool_schemas,
-                        effective_max_tokens,
-                        self.config.temperature,
-                        Some(&target.wire_model),
-                        target.extra_body.as_ref(),
-                    ))
-                    .await;
-                if let Err(ref e) = result {
-                    if unauthorized_retry.can_attempt() && is_unauthorized_error(&e.to_string()) {
-                        let action = self
-                            .refresh_oauth_store_after_unauthorized(
-                                &target.provider_name,
-                                target.provider.as_ref(),
-                                sent.as_deref(),
-                            )
-                            .await;
-                        if unauthorized_retry.record(action) {
-                            continue;
-                        }
-                    }
-                }
-                break result;
-            };
+            let result = self
+                .execute_attempt_with_oauth_replay(&target, &dispatch_req, &mut unauthorized_retry)
+                .await;
 
             match result {
-                Ok(response) => {
+                Ok((response, sent_at)) => {
                     self.remember_cache_request(
                         &target,
                         &api_messages,
@@ -712,6 +696,7 @@ impl AgentLoop {
                     );
                     return Ok(response);
                 }
+                Err(err @ AgentError::Interrupted { .. }) => return Err(err),
                 Err(e) => {
                     let err_str = e.to_string();
                     let class = classify_error(&err_str);
@@ -739,113 +724,17 @@ impl AgentLoop {
                             if !tool_schemas.is_empty()
                                 && is_tool_payload_validation_error(&err_str)
                             {
-                                let (provider_name, model_name) =
-                                    self.extract_provider_and_model(model);
-                                if let Some(fallback_model_name) =
-                                    preferred_tool_payload_fallback_model(
-                                        active_provider.as_str(),
-                                        model_name,
-                                    )
-                                {
-                                    if !fallback_model_name.eq_ignore_ascii_case(model_name) {
-                                        tracing::warn!(
-                                            "LLM rejected tool payload on {}:{}; retrying with fallback tool-capable model {}",
-                                            provider_name,
-                                            model_name,
-                                            fallback_model_name
-                                        );
-                                        let built = if let Some(rt) = route {
-                                            let mode = rt
-                                                .api_mode
-                                                .as_ref()
-                                                .unwrap_or(&self.config.api_mode);
-                                            let extra_body_for_call =
-                                                self.extra_body_for_api_mode(mode);
-                                            let pool = self.credential_pool_for_route(rt);
-                                            self.build_runtime_provider(
-                                                rt.provider
-                                                    .as_deref()
-                                                    .unwrap_or(provider_name.as_str()),
-                                                &fallback_model_name,
-                                                rt.base_url.as_deref(),
-                                                rt.api_key_env.as_deref(),
-                                                None,
-                                                Some(mode),
-                                                pool,
-                                            )
-                                            .map(|provider| (provider, extra_body_for_call))
-                                        } else {
-                                            self.build_runtime_provider(
-                                                provider_name.as_str(),
-                                                &fallback_model_name,
-                                                None,
-                                                None,
-                                                None,
-                                                None,
-                                                self.primary_credential_pool.as_ref(),
-                                            )
-                                            .map(|provider| (provider, default_extra_body.clone()))
-                                        };
-                                        let fallback_with_tools = match built {
-                                            Ok((provider, extra_body_for_call)) => {
-                                                self.metered_completion(provider.chat_completion(
-                                                    &api_messages,
-                                                    tool_schemas,
-                                                    effective_max_tokens,
-                                                    self.config.temperature,
-                                                    Some(&fallback_model_name),
-                                                    extra_body_for_call.as_ref(),
-                                                ))
-                                                .await
-                                            }
-                                            Err(build_err) => Err(build_err),
-                                        };
-                                        match fallback_with_tools {
-                                            Ok(resp) => {
-                                                self.emit_status(
-                                                    "lifecycle",
-                                                    &format!(
-                                                        "Model/tool-schema mismatch on {}:{}; auto-routed to {} for this turn",
-                                                        provider_name, model_name, fallback_model_name
-                                                    ),
-                                                );
-                                                return Ok(resp);
-                                            }
-                                            Err(fallback_err) => {
-                                                tracing::warn!(
-                                                    "Fallback tool-capable retry failed: {}",
-                                                    fallback_err
-                                                );
-                                            }
-                                        }
-                                    }
-                                }
-
-                                tracing::warn!(
-                                    "LLM rejected tool payload; retrying once without tools"
-                                );
-                                let no_tools_result = self
-                                    .metered_completion(target.provider.chat_completion(
-                                        &api_messages,
-                                        &[],
-                                        effective_max_tokens,
-                                        self.config.temperature,
-                                        Some(&target.wire_model),
-                                        target.extra_body.as_ref(),
-                                    ))
+                                return self
+                                    .handle_tool_payload_fatal_error(ToolPayloadFatalCtx {
+                                        target: &target,
+                                        route,
+                                        model,
+                                        active_provider: active_provider.as_str(),
+                                        req: &dispatch_req,
+                                        reqs: &request_reqs,
+                                        err_str,
+                                    })
                                     .await;
-                                match no_tools_result {
-                                    Ok(resp) => {
-                                        self.emit_status(
-                                            "lifecycle",
-                                            "Model/tool-schema mismatch detected; retried once without tools for this turn",
-                                        );
-                                        return Ok(resp);
-                                    }
-                                    Err(no_tools_err) => {
-                                        return Err(AgentError::LlmApi(no_tools_err.to_string()));
-                                    }
-                                }
                             }
                             return Err(AgentError::LlmApi(err_str));
                         }
@@ -866,78 +755,49 @@ impl AgentLoop {
                             } else {
                                 false
                             };
-                            let configured_failover = !retry.fallback_models.is_empty()
-                                || retry
-                                    .fallback_model
-                                    .as_deref()
-                                    .map(str::trim)
-                                    .map(|m| !m.is_empty())
-                                    .unwrap_or(false);
                             let eager_failover = class == ErrorClass::RateLimit
                                 && !pool_may_recover
-                                && configured_failover;
-                            let failover_chain =
-                                if attempt >= effective_max_retries || eager_failover {
-                                    self.resolve_retry_failover_chain(model)
-                                } else {
-                                    Vec::new()
-                                };
-                            if attempt >= effective_max_retries
-                                || (eager_failover && !failover_chain.is_empty())
-                            {
-                                if !failover_chain.is_empty() {
-                                    let mut failover_errors = Vec::new();
-                                    for fallback in failover_chain {
-                                        let reason = if eager_failover {
-                                            "Rate limited; credential pool rotation cannot recover"
-                                        } else {
-                                            "All retries exhausted"
-                                        };
-                                        tracing::info!(
-                                            "{} on {}. Trying fallback: {}",
-                                            reason,
+                                && self.has_eligible_configured_failover(
+                                    model,
+                                    active_provider.as_str(),
+                                    &request_reqs,
+                                );
+                            if attempt >= effective_max_retries || eager_failover {
+                                let candidates = self.resolve_policy_failover_candidates(
+                                    model,
+                                    active_provider.as_str(),
+                                    &request_reqs,
+                                );
+                                if !candidates.is_empty() {
+                                    let reason = if eager_failover {
+                                        "Rate limited; credential pool rotation cannot recover"
+                                    } else {
+                                        "All retries exhausted"
+                                    };
+                                    match self
+                                        .try_fallback_candidates(
+                                            candidates,
+                                            route,
+                                            &dispatch_req,
                                             model,
-                                            fallback
-                                        );
-                                        let (fallback_provider_name, fallback_model_name) =
-                                            self.extract_provider_and_model(&fallback);
-                                        let fallback_wire_model_name =
-                                            Self::runtime_wire_model_for_provider(
-                                                fallback_provider_name.as_str(),
-                                                fallback_model_name,
-                                            );
-                                        let fallback_result = self
-                                            .metered_completion(self.llm_provider.chat_completion(
-                                                &api_messages,
-                                                tool_schemas,
-                                                effective_max_tokens,
-                                                self.config.temperature,
-                                                Some(&fallback_wire_model_name),
-                                                default_extra_body.as_ref(),
-                                            ))
-                                            .await;
-                                        match fallback_result {
-                                            Ok(resp) => {
-                                                self.emit_status(
-                                                    "lifecycle",
-                                                    &format!(
-                                                        "{}; failover recovered request via {}",
-                                                        reason, fallback
-                                                    ),
-                                                );
-                                                return Ok(resp);
-                                            }
-                                            Err(err) => {
-                                                failover_errors
-                                                    .push(format!("{} => {}", fallback, err));
-                                            }
+                                            reason,
+                                        )
+                                        .await
+                                    {
+                                        FallbackDispatchOutcome::Recovered(resp) => {
+                                            return Ok(*resp);
+                                        }
+                                        FallbackDispatchOutcome::Interrupted(err) => {
+                                            return Err(err);
+                                        }
+                                        FallbackDispatchOutcome::Exhausted(failover_errors) => {
+                                            return Err(AgentError::LlmApi(format!(
+                                                "{} | failover attempts failed: {}",
+                                                err_str,
+                                                failover_errors.join(" ; ")
+                                            )));
                                         }
                                     }
-                                    return Err(AgentError::LlmApi(format!(
-                                        "{} | failover attempts failed: {}",
-                                        err_str,
-                                        failover_errors.join(" ; ")
-                                    )));
                                 }
                                 return Err(AgentError::LlmApi(err_str));
                             }
@@ -1347,4 +1207,12 @@ mod route_fallback_errors {
     use super::*;
 
     include!("tests/route_fallback_errors.rs");
+}
+
+#[cfg(test)]
+mod fallback_policy_dispatch {
+    use super::*;
+
+    include!("tests/fallback_policy_dispatch.rs");
+    include!("tests/fallback_policy_runtime_tests.rs");
 }
