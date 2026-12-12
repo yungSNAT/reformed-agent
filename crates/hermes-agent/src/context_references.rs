@@ -641,7 +641,7 @@ fn sanitize_html_to_text(body: &str) -> String {
 fn sanitize_html_to_text_limited(body: &str, max_chars: usize) -> String {
     let no_raw = cached_regex(
         &SCRIPT_OR_STYLE_RE,
-        r"(?is)<script(?:>|[/ \t\r\n\x0c][^>]*>).*?(?:</script[ \t\r\n\x0c]*>|$)|<style(?:>|[/ \t\r\n\x0c][^>]*>).*?(?:</style[ \t\r\n\x0c]*>|$)",
+        r"(?is)<!--(?:>|->|.*?(?:--!?>|$))|<script(?:>|[/ \t\r\n\x0c][^>]*>).*?(?:</script[ \t\r\n\x0c]*>|$)|<style(?:>|[/ \t\r\n\x0c][^>]*>).*?(?:</style[ \t\r\n\x0c]*>|$)",
     )
     .replace_all(body, " ");
     let stripped = cached_regex(&HTML_TAG_RE, r"(?is)<[^>]+>").replace_all(&no_raw, " ");

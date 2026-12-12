@@ -350,6 +350,14 @@ fn sanitize_html_preserves_custom_elements_and_document_order() {
             "ok",
         ),
         ("<script/src=x>y</script><p>ok</p>", "ok"),
+        (
+            "<!-- <style> --><script>var s = \"</style>\"; alert(1);</script><p>ok</p>",
+            "ok",
+        ),
+        ("<!--><p>ok</p>", "ok"),
+        ("<!---><p>ok</p>", "ok"),
+        ("<!-- <script> --!><p>ok</p>", "ok"),
+        ("<p>kept</p><!-- trailing", "kept"),
     ] {
         assert_eq!(sanitize_html_to_text(html), expected);
     }
