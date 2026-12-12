@@ -2272,10 +2272,8 @@ mod tests {
             Some("plain text without image parts")
         );
 
-        // Failed turn when the sessions database cannot be written reports the save error.
-        #[cfg(unix)]
+        // Failed turn when the sessions database rejects inserts reports the save error.
         {
-            use std::os::unix::fs::PermissionsExt;
             let broken_home = tempfile::tempdir().unwrap();
             let db_path = broken_home.path().join("sessions.db");
             hermes_agent::SessionPersistence::new(broken_home.path())
@@ -2287,9 +2285,14 @@ mod tests {
                 .unwrap()
                 .to_string();
             let bsession = broken_chat.lock_sessions().get(&bid).cloned().unwrap();
-            std::fs::set_permissions(&db_path, std::fs::Permissions::from_mode(0o444)).unwrap();
-            std::fs::set_permissions(broken_home.path(), std::fs::Permissions::from_mode(0o555))
+            let db_conn = rusqlite::Connection::open(&db_path).unwrap();
+            db_conn
+                .execute_batch(
+                    "CREATE TRIGGER block_msg_insert BEFORE INSERT ON messages
+                     BEGIN SELECT RAISE(ABORT, 'read-only'); END;",
+                )
                 .unwrap();
+            drop(db_conn);
             let streamed = Arc::new(Mutex::new(Streamed::default()));
             let turn = Turn {
                 chat: Arc::clone(&broken_chat),
@@ -2306,11 +2309,6 @@ mod tests {
                 .ask("hello".into(), Vec::new(), &bsession, &streamed)
                 .await
                 .unwrap_err();
-            let _ = std::fs::set_permissions(
-                broken_home.path(),
-                std::fs::Permissions::from_mode(0o755),
-            );
-            let _ = std::fs::set_permissions(&db_path, std::fs::Permissions::from_mode(0o644));
             assert!(err.contains("the prompt was not saved:"), "{err}");
         }
     }

@@ -1040,12 +1040,24 @@ async fn sync_loop_empty_batch_and_direct_invite_without_inviter() {
         is_direct: true,
         inviter: None,
     });
-    while !adapter
-        .pending_invite_joins
-        .lock()
-        .expect("pending lock")
-        .is_empty()
-    {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !adapter
+            .pending_invite_joins
+            .lock()
+            .expect("pending lock")
+            .is_empty()
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("scheduled invite join timed out");
+    let requests = server.received_requests().await.unwrap();
+    assert!(
+        requests
+            .iter()
+            .any(|req| req.method == wiremock::http::Method::POST
+                && req.url.path().contains("/join/")),
+        "expected Matrix join request to be sent"
+    );
 }

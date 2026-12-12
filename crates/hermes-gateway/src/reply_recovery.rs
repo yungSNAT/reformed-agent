@@ -254,6 +254,15 @@ fn write_at_with(
     record: &PendingReply,
     chmod: fn(&Path, u32) -> std::io::Result<()>,
 ) -> bool {
+    write_at_with_nonce(path, record, chmod, &TMP_NONCE)
+}
+
+fn write_at_with_nonce(
+    path: &Path,
+    record: &PendingReply,
+    chmod: fn(&Path, u32) -> std::io::Result<()>,
+    nonce_src: &AtomicU64,
+) -> bool {
     let Some(parent) = path.parent() else {
         return false;
     };
@@ -273,7 +282,7 @@ fn write_at_with(
         .unwrap_or("record");
     let mut opened = None;
     for _ in 0..16 {
-        let nonce = TMP_NONCE.fetch_add(1, Ordering::Relaxed);
+        let nonce = nonce_src.fetch_add(1, Ordering::Relaxed);
         let candidate = parent.join(format!(".{name}.tmp.{}.{nonce}", std::process::id()));
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);

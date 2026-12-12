@@ -260,8 +260,10 @@ mod weixin_image_url_tests {
         let stopper = inner.clone();
 
         let server = tokio::spawn(async move {
+            let mut times = Vec::with_capacity(2);
             for (idx, body) in [r#"{"ret":-14}"#, r#"{"ret":0}"#].into_iter().enumerate() {
                 let (mut stream, _) = listener.accept().await.unwrap();
+                times.push(tokio::time::Instant::now());
                 let mut buf = [0u8; 2048];
                 let _ = stream.read(&mut buf).await;
                 if idx == 1 {
@@ -274,9 +276,24 @@ mod weixin_image_url_tests {
                 stream.write_all(resp.as_bytes()).await.unwrap();
                 let _ = stream.shutdown().await;
             }
+            times
         });
 
-        WeChatAdapter::poll_loop(inner).await;
-        server.await.unwrap();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(700),
+            WeChatAdapter::poll_loop(inner),
+        )
+        .await
+        .expect("poll_loop timed out");
+        let times = tokio::time::timeout(std::time::Duration::from_secs(5), server)
+            .await
+            .expect("mock server timed out")
+            .unwrap();
+        assert_eq!(times.len(), 2);
+        let elapsed = times[1].duration_since(times[0]);
+        assert!(
+            elapsed >= std::time::Duration::from_secs(600),
+            "expected >= 600s session-expired retry delay, got {elapsed:?}"
+        );
     }
 }

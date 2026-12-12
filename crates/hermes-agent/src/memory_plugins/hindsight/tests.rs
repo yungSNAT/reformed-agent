@@ -482,7 +482,10 @@ mod tests {
 
         // Missing config file falls back to default config (covers content == None branch).
         let empty = tempfile::tempdir().expect("empty tempdir");
-        let fallback = HindsightConfig::load(empty.path().to_str().expect("empty path"));
+        let fallback = HindsightConfig::load_with_legacy(
+            empty.path().to_str().expect("empty path"),
+            Some(empty.path().join("absent-legacy.json")),
+        );
         assert_eq!(fallback.mode, "cloud");
     }
 }
