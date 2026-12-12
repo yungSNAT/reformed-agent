@@ -193,7 +193,7 @@ mod tests {
         let mut history = vec![
             Message::system("System prompt"),
             Message::user("List the files."),
-            Message::assistant("part1.txt to part6.txt."),
+            Message::assistant("part1.txt to part6.txt. ".repeat(50)),
             Message::user("Read the 6 files."),
             Message::assistant_with_tool_calls(None, (1..=6).map(terminal_call).collect()),
         ];
@@ -228,6 +228,45 @@ mod tests {
         }
         assert_eq!(called, answered, "every kept call needs its result");
         answered.len()
+    }
+
+    #[test]
+    fn automatic_compression_leaves_a_growing_or_equal_summary_uncommitted() {
+        let mut history = six_call_turn(None);
+        history[2] = Message::assistant("part1.txt to part6.txt.");
+        // Padding disappears from the summary. At the boundary it would
+        // replace exactly as many bytes as it consumes.
+        let preview = ContextCompressor::default_compressor().compress(&history);
+        let growth = content_bytes(&preview) - content_bytes(&history);
+        assert!(growth > 0);
+        for padding in [0, growth, growth + 1] {
+            history[2] = Message::assistant(format!(
+                "part1.txt to part6.txt.{}",
+                " ".repeat(padding)
+            ));
+            let (archives, kept) = compress_default(history.clone());
+            if padding <= growth {
+                assert_eq!(archives, 0, "padding {padding}");
+                assert_eq!(kept, history);
+            } else {
+                assert_eq!(archives, 1);
+                assert_eq!(kept, preview);
+            }
+        }
+    }
+
+    #[test]
+    fn a_memory_note_cannot_consume_the_saving_or_accumulate_on_retries() {
+        let history = six_call_turn(None);
+        let preview = ContextCompressor::default_compressor().compress(&history);
+        let saving = content_bytes(&history) - content_bytes(&preview);
+        let mut context = ContextManager::default_budget();
+        context.get_messages_mut().extend(history.clone());
+        for force in [false, true] {
+            context.compress_with_note(force, Some("x".repeat(saving)));
+            assert!(context.compressed_transcripts().is_empty());
+            assert_eq!(context.get_messages(), history);
+        }
     }
 
     #[test]

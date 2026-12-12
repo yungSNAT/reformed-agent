@@ -42,6 +42,20 @@ fn keeps_the_entire_latest_reply_and_follow_up_in_order() {
 }
 
 #[test]
+fn falls_back_to_the_required_window_when_the_longer_reply_would_grow() {
+    let mut messages = history();
+    messages[4].content = Some("x".repeat(2_000));
+    let mut context = ContextManager::with_compressor(50_000, ContextCompressor::new(2));
+    context.get_messages_mut().extend(messages.clone());
+    let before = context.total_chars();
+    context.compress_now();
+    assert!(context.total_chars() < before);
+    assert_eq!(context.get_messages()[2], messages[3]);
+    assert_eq!(&context.get_messages()[3..], &messages[8..]);
+    assert_eq!(context.take_compressed_transcripts(), [messages]);
+}
+
+#[test]
 fn skips_only_the_oversized_prefix_and_archives_the_original() {
     for huge_call in [true, false] {
         let mut messages = history();

@@ -86,13 +86,14 @@ impl ContextCompressor {
 
     /// Prioritise excerpts that mention the requested phrase, if any.
     pub fn compress_with_focus(&self, messages: &[Message], focus: &str) -> Vec<Message> {
-        self.compress_with_budget(messages, DEFAULT_CONTEXT_CHARS, focus)
+        self.compress_with_budget(messages, DEFAULT_CONTEXT_CHARS, usize::MAX, focus)
     }
 
     fn compress_with_budget(
         &self,
         messages: &[Message],
         budget: usize,
+        shrink_below: usize,
         focus: &str,
     ) -> Vec<Message> {
         if messages.is_empty() {
@@ -121,7 +122,8 @@ impl ContextCompressor {
             if start < required {
                 // The summary and the restored prompt also occupy the window.
                 let extended = Self::compress_at(messages, system_end, system_end + start, focus);
-                if content_bytes(&extended) <= budget {
+                let size = content_bytes(&extended);
+                if size <= budget && size < shrink_below {
                     return extended;
                 }
             }
@@ -653,10 +655,19 @@ impl ContextManager {
     /// summary system message and the most recent messages are kept intact.
     /// The protected head is kept ahead of them, unchanged.
     pub fn compress(&mut self) {
+        self.compress_with_note(false, None);
+    }
+
+    /// Ignore the pressure threshold, but still require a smaller transcript.
+    pub fn compress_now(&mut self) {
+        self.compress_with_note(true, None);
+    }
+
+    pub(crate) fn compress_with_note(&mut self, force: bool, note: Option<String>) {
         let threshold = (self.max_context_chars as f64 * 0.8) as usize;
         let total = self.total_chars();
 
-        if total <= threshold {
+        if !force && total <= threshold {
             tracing::debug!(
                 total_chars = total,
                 threshold,
@@ -668,27 +679,30 @@ impl ContextManager {
         tracing::info!(
             total_chars = total,
             threshold,
-            "Compressing conversation history (exceeds 80% budget)"
+            "Compressing conversation history"
         );
-        self.compress_now();
-    }
-
-    /// Compress whatever the size: summarise the middle of the history and
-    /// keep the replaced messages as a compressed transcript.
-    pub fn compress_now(&mut self) {
         let head = self.protected_head.min(self.messages.len());
+        // A memory note costs space but must not displace a real recent row.
+        let reserved = content_bytes(&self.messages[..head]) + note.as_ref().map_or(0, String::len);
+        let shrink_below = total.saturating_sub(reserved);
         let tail = self.compressor.compress_with_budget(
             &self.messages[head..],
-            self.max_context_chars
-                .saturating_sub(content_bytes(&self.messages[..head])),
+            self.max_context_chars.saturating_sub(reserved),
+            shrink_below,
             "",
         );
-        if tail != self.messages[head..] {
-            let mut compressed = self.messages[..head].to_vec();
-            compressed.extend(tail);
-            let replaced = std::mem::replace(&mut self.messages, compressed);
-            self.compressed_transcripts.push(replaced);
+        if content_bytes(&tail) >= shrink_below {
+            return;
         }
+        let mut compressed = self.messages[..head].to_vec();
+        compressed.extend(tail);
+        if let Some(note) = note {
+            let note = Message::system(note);
+            compressed.push(note.clone());
+            self.messages.push(note);
+        }
+        let replaced = std::mem::replace(&mut self.messages, compressed);
+        self.compressed_transcripts.push(replaced);
     }
 
     /// Archive pruned tool results in `dir`, which the agent's `read_file`

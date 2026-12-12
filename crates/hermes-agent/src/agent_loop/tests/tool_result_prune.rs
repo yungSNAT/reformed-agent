@@ -232,7 +232,7 @@ fn compaction_keeps_a_nonempty_memory_note_in_the_prompt() {
 
     let history = [
         Message::user("Describe the outline for the essay."),
-        Message::assistant("Start with a short introduction and cover two examples."),
+        Message::assistant("Start with a short introduction and cover two examples. ".repeat(20)),
         Message::user("Use the first example as the opening."),
         Message::assistant("The outline now starts with the first example."),
     ];
@@ -267,6 +267,7 @@ fn compaction_keeps_a_nonempty_memory_note_in_the_prompt() {
             expected.as_array().unwrap()
         );
         let mut archived = history.to_vec();
+        assert_eq!(&ctx.get_messages()[1..3], &history[2..]);
         if !note.trim().is_empty() {
             let note = Message::system(note);
             assert!(ctx.get_messages().contains(&note));

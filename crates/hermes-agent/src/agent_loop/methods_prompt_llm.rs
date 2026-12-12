@@ -347,14 +347,8 @@ impl AgentLoop {
         let max_c = ctx.max_context_chars().max(1);
         tracing::info!("{message}");
         self.emit_status("lifecycle", message);
-        if let Some(note) = self.memory_pre_compress_note(ctx.get_messages()) {
-            ctx.add_message(Message::system(note));
-        }
-        if force {
-            ctx.compress_now();
-        } else {
-            ctx.compress();
-        }
+        let note = self.memory_pre_compress_note(ctx.get_messages());
+        ctx.compress_with_note(force, note);
         let after_chars = ctx.total_chars();
         if after_chars >= before_chars {
             self.emit_status("lifecycle", "Compaction saved no space. Recent messages, instructions and paired tool results must stay together. Start a new session to reduce context.");
