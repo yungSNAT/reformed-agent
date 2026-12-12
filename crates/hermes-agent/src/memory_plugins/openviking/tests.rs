@@ -39,6 +39,16 @@ fn name() {
 }
 
 #[test]
+fn initialize_handles_client_build_error() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let p = OpenVikingMemoryPlugin::new();
+    p.initialize_with_client("s1", tmp.path().to_str().expect("home"), || {
+        Err("client build failed".into())
+    });
+    assert!(p.state.lock().unwrap().is_none());
+}
+
+#[test]
 fn config_file_activates_provider_and_loads_values() {
     let _guard = config_io::TEST_ENV_LOCK.lock().expect("env lock");
     let tmp = tempfile::tempdir().expect("tempdir");
