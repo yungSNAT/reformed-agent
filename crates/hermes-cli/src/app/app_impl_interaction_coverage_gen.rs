@@ -491,3 +491,108 @@ async fn interaction_preflight_seed_autosave_warn_and_quorum_fanout_paths() {
     );
     assert!(auth_err_server.received_requests().await.unwrap().len() > single_reqs);
 }
+
+#[tokio::test]
+async fn rebuild_panic_recovery_and_autosave_skip_paths() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let _lock = crate::test_env_lock::lock_async().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let _env = crate::test_env_lock::EnvGuard::capture(&[
+        "HERMES_HOME",
+        "NO_PROXY",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+    ]);
+    for key in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"] {
+        std::env::remove_var(key);
+    }
+    std::env::set_var("HERMES_HOME", tmp.path());
+    std::env::set_var("NO_PROXY", "127.0.0.1,localhost");
+
+    // 1. finish_model_switch_rebuild formats panic errors.
+    let panic_err =
+        App::finish_model_switch_rebuild(Err(Box::new("simulated panic")), "custom:test-model")
+            .err()
+            .unwrap();
+    assert!(
+        matches!(&panic_err, AgentError::Config(msg) if msg.contains("model switch rebuild panicked for custom:test-model")),
+        "{panic_err:?}"
+    );
+
+    // 2. apply_narrowed_agent_rebuild clears tool_schemas on panic.
+    let mut app = make_app().await;
+    app.state_root = tmp.path().to_path_buf();
+    app.tool_schemas.push(hermes_core::ToolSchema::new(
+        "dummy_tool",
+        "dummy",
+        hermes_core::JsonSchema::new("object"),
+    ));
+    app.apply_narrowed_agent_rebuild(Err(Box::new("simulated narrow panic")));
+    assert!(app.tool_schemas.is_empty());
+
+    // 3. Cover all branches of `autosave_compressed_continuation_snapshot`:
+    // empty slice, blocked `sessions` file (`Err` + warn), and writable snapshot (`Ok`).
+    app.autosave_compressed_continuation_snapshot(&[]);
+    let blocked_snapshots = tempfile::tempdir().unwrap();
+    std::fs::write(blocked_snapshots.path().join("sessions"), b"not-a-dir").unwrap();
+    app.state_root = blocked_snapshots.path().to_path_buf();
+    let compressed = [vec![hermes_core::Message::user("compressed turn")]];
+    assert!(app.persist_compressed_session_snapshot(&compressed).is_err());
+    let warn_subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::WARN)
+        .with_writer(std::io::sink)
+        .finish();
+    tracing::subscriber::with_default(warn_subscriber, || {
+        app.autosave_compressed_continuation_snapshot(&compressed);
+    });
+    app.state_root = tmp.path().to_path_buf();
+    app.autosave_compressed_continuation_snapshot(&compressed);
+
+    // Also block sessions.db with a directory so run_agent skips DB autosave and continues.
+    let db_path = tmp.path().join("sessions.db");
+    let _ = std::fs::remove_file(&db_path);
+    std::fs::create_dir_all(&db_path).unwrap();
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": "cmpl-autosave-skip",
+            "object": "chat.completion",
+            "created": 0,
+            "model": "autosave-model",
+            "choices": [{
+                "index": 0,
+                "message": {"role": "assistant", "content": "Done without autosave."},
+                "finish_reason": "stop"
+            }],
+            "usage": {"prompt_tokens": 4, "completion_tokens": 4, "total_tokens": 8}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let config = Arc::make_mut(&mut app.config);
+    config.streaming.enabled = false;
+    config.llm_providers.insert(
+        "custom".to_string(),
+        hermes_config::LlmProviderConfig {
+            base_url: Some(server.uri()),
+            api_key: Some("fixture-key".to_string()),
+            request_timeout_seconds: Some(5.0),
+            ..Default::default()
+        },
+    );
+    app.try_switch_model("custom:autosave-model").unwrap();
+    app.quorum_armed_once = false;
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        app.submit_user_message("run with blocked sessions db"),
+    )
+    .await
+    .expect("submit_user_message timed out")
+    .expect("run_agent should succeed even when autosave is skipped");
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+}

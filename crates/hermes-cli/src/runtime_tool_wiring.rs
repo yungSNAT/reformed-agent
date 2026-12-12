@@ -782,7 +782,7 @@ mod tests {
                 tokio::spawn(async move {
                     let mut stream = BufReader::new(stream);
                     let mut request_line = String::new();
-                    while stream.read_line(&mut request_line).await.unwrap_or(0) > 0 {
+                    if stream.read_line(&mut request_line).await.unwrap_or(0) > 0 {
                         let mut headers = HashMap::new();
                         loop {
                             let mut line = String::new();
@@ -873,11 +873,10 @@ mod tests {
                             ("404 Not Found", "text/plain", "", String::new())
                         };
                         let response = format!(
-                            "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\n{extra}Content-Length: {}\r\n\r\n{reply}",
+                            "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\n{extra}Connection: close\r\nContent-Length: {}\r\n\r\n{reply}",
                             reply.len()
                         );
                         let _ = stream.get_mut().write_all(response.as_bytes()).await;
-                        request_line.clear();
                     }
                 });
             }

@@ -393,15 +393,7 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
     app.interrupt_controller.interrupt(None);
     abort_and_join_task(&mut active_agent_task).await;
     app.discard_current_session_if_empty();
-    if let Some(summary) = app.tool_registry.disk_cleanup_session_end() {
-        tracing::debug!(
-            deleted = summary.deleted,
-            empty_dirs = summary.empty_dirs,
-            freed = summary.freed,
-            errors = summary.errors.len(),
-            "Rust disk-cleanup session-end quick pass completed"
-        );
-    }
+    log_disk_cleanup_session_end(app.tool_registry.disk_cleanup_session_end());
     event_shutdown.store(true, std::sync::atomic::Ordering::Relaxed);
     let _ = event_thread.is_finished().then(|| event_thread.join());
     signal_task.abort();
@@ -412,6 +404,21 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
         .map_err(|e| AgentError::Config(e.to_string()))?;
 
     Ok(())
+}
+
+fn log_disk_cleanup_session_end(
+    summary: Option<hermes_tools::tools::disk_cleanup::CleanupSummary>,
+) {
+    if let Some(summary) = summary {
+        let errors = summary.errors.len();
+        tracing::debug!(
+            deleted = summary.deleted,
+            empty_dirs = summary.empty_dirs,
+            freed = summary.freed,
+            errors,
+            "Rust disk-cleanup session-end quick pass completed"
+        );
+    }
 }
 
 async fn finish_tui_quit(

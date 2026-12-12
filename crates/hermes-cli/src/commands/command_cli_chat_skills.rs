@@ -387,14 +387,18 @@ fn run_limit_stop(
 }
 
 /// Handle `hermes skills [action] [name] [--extra ...]`.
-fn repo_root_for_skill_sync() -> PathBuf {
-    discover_repo_root_for_about().unwrap_or_else(|| {
+fn repo_root_for_skill_sync_from(discovered: Option<PathBuf>) -> PathBuf {
+    discovered.unwrap_or_else(|| {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .ancestors()
             .nth(2)
             .unwrap_or_else(|| Path::new("."))
             .to_path_buf()
     })
+}
+
+fn repo_root_for_skill_sync() -> PathBuf {
+    repo_root_for_skill_sync_from(discover_repo_root_for_about())
 }
 
 fn env_path_or_default(env_key: &str, default: PathBuf) -> PathBuf {
@@ -1248,5 +1252,11 @@ mod cli_chat_skills_extra_tests {
         )
         .await
         .is_err());
+    }
+
+    #[test]
+    fn repo_root_for_skill_sync_from_falls_back_to_manifest_workspace_root() {
+        let fallback = repo_root_for_skill_sync_from(None);
+        assert!(fallback.join("Cargo.toml").is_file());
     }
 }
