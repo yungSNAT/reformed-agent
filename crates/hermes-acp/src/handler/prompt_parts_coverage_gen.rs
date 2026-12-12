@@ -83,6 +83,9 @@ mod handler {
                 for (uri, path) in [
                     ("  folder/report.txt  ", "folder/report.txt"),
                     ("file://localhost/tmp/report.txt", "/tmp/report.txt"),
+                    #[cfg(windows)]
+                    ("file:///D:/Work/report.txt", "D:/Work/report.txt"),
+                    #[cfg(not(windows))]
                     ("file:///D:/Work/report.txt", "/mnt/d/Work/report.txt"),
                     ("file:///%3Aflag.txt", ":flag.txt"),
                 ] {

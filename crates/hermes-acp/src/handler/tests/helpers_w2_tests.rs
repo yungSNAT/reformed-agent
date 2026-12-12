@@ -212,7 +212,7 @@ async fn handler_helper_edge_cases_cover_missing_sessions_replay_compaction_and_
         .session_manager
         .set_history(&state.session_id, history);
     let compacted = handler
-        .compact_session_history(&state.session_id)
+        .compact_session_history(&state.session_id, "")
         .expect("compaction summary");
     assert!(compacted.contains("Context compacted: 18 -> 7"));
 

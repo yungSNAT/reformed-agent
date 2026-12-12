@@ -118,6 +118,14 @@ reformed chat --worktree -q "Review this repo and open a PR"
 reformed chat --ignore-user-config --ignore-rules -q "Repro without my personal setup"
 ```
 
+### Preview or compress a conversation
+
+Run `/compress here 2 --preview` to see how many messages would be summarised. The preview leaves the conversation and its saved history intact. Remove `--preview` to apply the change. The CLI also accepts `/compact`. Use `/compress` in the gateway and `/compact` in an ACP editor.
+
+Each exchange starts with a user message and includes the replies and tool results that follow. `here` keeps the last 2 exchanges by default. `here 3`, `--keep 3` and `-k 3` all keep 3. Counts are limited to 1 through 100. If the request covers every exchange, the conversation stays intact.
+
+In the CLI, `/compress quarterly figures` gives that topic priority in the summary. Use `--dry-run` or `--dryrun` for a preview. `--aggressive` is unsupported and leaves the history intact.
+
 ### `reformed -z <prompt>` — scripted one-shot
 
 For programmatic callers (shell scripts, CI, cron, parent processes piping in a prompt), `reformed -z` is the purest one-shot entry point: **single prompt in, final response text out, nothing else on stdout or stderr.** No banner, no spinner, no tool previews, no `Session:` line — just the agent's final reply as plain text.

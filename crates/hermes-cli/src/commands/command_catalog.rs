@@ -270,7 +270,7 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
         "Show auto-compaction status (`/autocompact status|now|governance`)",
     ),
     ("/autocompress", "Alias for /autocompact"),
-    ("/compress", "Trigger context compression"),
+    ("/compress", "Summarise older messages with /compress [here N | topic] [--preview]"),
     ("/compact", "Alias for /compress"),
     ("/clear-queue", "Clear queued background jobs"),
     ("/usage", "Show token usage statistics"),

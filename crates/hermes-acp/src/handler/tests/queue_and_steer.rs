@@ -38,6 +38,49 @@ async fn test_compact_slash_command_reduces_history() {
 }
 
 #[tokio::test]
+async fn manual_compression_preview_keeps_acp_history() {
+    let handler = make_handler_with_auth_provider(None);
+    let session_id = create_session(&handler).await;
+    let history: Vec<_> = (0..10)
+        .map(|i| json!({"role": "user", "content": format!("private message {i}")}))
+        .collect();
+    handler
+        .session_manager
+        .set_history(&session_id, history.clone());
+    let current = || handler.session_manager.get_session(&session_id).unwrap().history;
+    for (cmd, expected) in [
+        ("/compact --preview", "4 of 10"),
+        ("/compact —dry-run", "4 of 10"),
+        ("/compact --keep 2 --dryrun", "8 of 10"),
+        ("/compact --aggressive", "not supported"),
+        ("/compact here 99 --preview", "0 of 10"),
+    ] {
+        let reply = handler.handle_slash_command(cmd, &session_id).unwrap();
+        assert_eq!(current(), history);
+        assert!(reply.contains(expected), "{reply}");
+        assert!(!reply.contains("private message"));
+    }
+    handler.handle_slash_command("/compact -k 2", &session_id).unwrap();
+    assert_eq!(current()[1..], history[8..]);
+}
+
+#[tokio::test]
+async fn manual_compression_keeps_system_messages_after_the_summary_limit() {
+    let handler = make_handler_with_auth_provider(None);
+    let session_id = create_session(&handler).await;
+    let mut history: Vec<_> = (0..14)
+        .map(|i| json!({"role": "user", "content": format!("message {i}")}))
+        .collect();
+    let policy = json!({"role": "system", "content": "Fixture policy"});
+    history.insert(11, policy.clone());
+    handler.session_manager.set_history(&session_id, history);
+    handler.handle_slash_command("/compact here", &session_id).unwrap();
+    let state = handler.session_manager.get_session(&session_id).unwrap();
+    assert_eq!(state.history[0], policy);
+    assert_eq!(state.history[2]["content"], "message 12");
+}
+
+#[tokio::test]
 async fn compact_preserves_recent_history_and_summarises_earlier_text() {
     let handler = make_handler_with_auth_provider(None);
     let session_id = create_session(&handler).await;

@@ -10,6 +10,14 @@
       "fixture_dirs": ["model_metadata"]
     },
     {
+      "id": "manual_compression",
+      "status": "active",
+      "python": "agent/conversation_compression_manual.py",
+      "rust": "hermes_intelligence::manual_compression::parse_compress_args",
+      "fixture_dirs": ["manual_compression"],
+      "note": "Shared request parser. Each command tests its own history and persistence behaviour."
+    },
+    {
       "id": "reasoning_effort",
       "status": "active",
       "python": "agent/reasoning_effort.py",

@@ -636,6 +636,7 @@ impl Gateway {
 
     fn format_compression_outcome(outcome: CompressionOutcome) -> String {
         match outcome {
+            CompressionOutcome::ReadOnly(reply) => reply,
             CompressionOutcome::HistoryChanged => {
                 "Conversation changed during compression. Run `/compress` again.".to_string()
             }
@@ -727,8 +728,16 @@ impl Gateway {
                 .await?;
             return Ok(true);
         }
+        let (_, args) = Self::split_slash_command(&incoming.text);
+        let request = hermes_intelligence::manual_compression::parse_compress_args(&args);
         let reply = self
-            .compress_context(session_key, generation, 24)
+            .compress_context_with_before_replace(
+                session_key,
+                generation,
+                24,
+                &request,
+                std::future::ready(()),
+            )
             .await
             .map(Self::format_compression_outcome);
         drop(permit);

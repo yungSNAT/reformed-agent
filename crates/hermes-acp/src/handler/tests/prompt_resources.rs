@@ -99,9 +99,10 @@ async fn test_prompt_resource_link_inlines_text_file() {
         .unwrap()
         .to_string();
 
-    let tmp_path = std::env::temp_dir().join(format!("hermes-acp-{}.txt", session_id));
+    let tmp_path = std::env::temp_dir().join(format!("hermes-acp {session_id} #é.txt"));
     std::fs::write(&tmp_path, "trade-edge-notes").expect("write resource file");
-    let file_uri = format!("file://{}", tmp_path.display());
+    let file_uri = url::Url::from_file_path(&tmp_path).unwrap().to_string();
+    assert_eq!(path_from_file_uri(&file_uri).as_deref(), Some(tmp_path.as_path()));
 
     let req = AcpRequest {
         jsonrpc: "2.0".into(),

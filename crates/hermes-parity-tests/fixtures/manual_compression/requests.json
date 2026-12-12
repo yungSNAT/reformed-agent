@@ -1,0 +1,103 @@
+{
+  "schema_version": 1,
+  "fixture_group": "manual_compression",
+  "python_module": "agent/conversation_compression_manual.py",
+  "cases": [
+    {
+      "id": "plain",
+      "op": "parse_compress_args",
+      "input": {"args": ""},
+      "expected": {"preview": false, "aggressive": false, "keep_last": null, "focus_topic": null}
+    },
+    {
+      "id": "topic",
+      "op": "parse_compress_args",
+      "input": {"args": "--preview  Repair June accounts"},
+      "expected": {"preview": true, "aggressive": false, "keep_last": null, "focus_topic": "Repair June accounts"}
+    },
+    {
+      "id": "dry-run",
+      "op": "parse_compress_args",
+      "input": {"args": "here --dry-run 3"},
+      "expected": {"preview": true, "aggressive": false, "keep_last": 3, "focus_topic": null}
+    },
+    {
+      "id": "keep-separated",
+      "op": "parse_compress_args",
+      "input": {"args": "--KEEP 5"},
+      "expected": {"preview": false, "aggressive": false, "keep_last": 5, "focus_topic": null}
+    },
+    {
+      "id": "keep-equals",
+      "op": "parse_compress_args",
+      "input": {"args": "--keep=5 --dryrun"},
+      "expected": {"preview": true, "aggressive": false, "keep_last": 5, "focus_topic": null}
+    },
+    {
+      "id": "shorthand",
+      "op": "parse_compress_args",
+      "input": {"args": "-k 5"},
+      "expected": {"preview": false, "aggressive": false, "keep_last": 5, "focus_topic": null}
+    },
+    {
+      "id": "default",
+      "op": "parse_compress_args",
+      "input": {"args": "here"},
+      "expected": {"preview": false, "aggressive": false, "keep_last": 2, "focus_topic": null}
+    },
+    {
+      "id": "phrase",
+      "op": "parse_compress_args",
+      "input": {"args": "Up To Here 4 --PREVIEW"},
+      "expected": {"preview": true, "aggressive": false, "keep_last": 4, "focus_topic": null}
+    },
+    {
+      "id": "low",
+      "op": "parse_compress_args",
+      "input": {"args": "here -3"},
+      "expected": {"preview": false, "aggressive": false, "keep_last": 1, "focus_topic": null}
+    },
+    {
+      "id": "high",
+      "op": "parse_compress_args",
+      "input": {"args": "here 150"},
+      "expected": {"preview": false, "aggressive": false, "keep_last": 100, "focus_topic": null}
+    },
+    {
+      "id": "malformed",
+      "op": "parse_compress_args",
+      "input": {"args": "here x"},
+      "expected": {"preview": false, "aggressive": false, "keep_last": 2, "focus_topic": null}
+    },
+    {
+      "id": "unsupported",
+      "op": "parse_compress_args",
+      "input": {"args": "--AGGRESSIVE"},
+      "expected": {"preview": false, "aggressive": true, "keep_last": null, "focus_topic": null}
+    },
+    {
+      "id": "both",
+      "op": "parse_compress_args",
+      "input": {"args": "--aggressive here 2 --preview"},
+      "expected": {"preview": true, "aggressive": true, "keep_last": 2, "focus_topic": null}
+    },
+    {
+      "id": "huge",
+      "op": "parse_compress_args",
+      "input": {"args": "--keep=999999999999999999999"},
+      "expected": {"preview": false, "aggressive": false, "keep_last": 100, "focus_topic": null}
+    },
+    {
+      "id": "negative-huge",
+      "op": "parse_compress_args",
+      "input": {"args": "here -999999999999999999999"},
+      "expected": {"preview": false, "aggressive": false, "keep_last": 1, "focus_topic": null}
+    },
+    {
+      "id": "flag-substring",
+      "op": "parse_compress_args",
+      "input": {"args": "draft--preview"},
+      "expected": {"preview": false, "aggressive": false, "keep_last": null, "focus_topic": "draft--preview"}
+    }
+  ]
+}

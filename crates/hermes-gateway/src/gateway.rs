@@ -383,6 +383,7 @@ struct TurnDeliveryContext<'a> {
 }
 
 enum CompressionOutcome {
+    ReadOnly(String),
     Unchanged,
     HistoryChanged,
     Compressed {

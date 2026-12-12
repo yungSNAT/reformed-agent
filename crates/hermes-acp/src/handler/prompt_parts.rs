@@ -108,21 +108,24 @@ fn path_from_file_uri(uri: &str) -> Option<PathBuf> {
     {
         return None;
     }
-    let mut path_text = parsed.path().to_string();
-    if path_text.starts_with("/%3A") {
-        path_text = path_text.replacen("/%3A", ":", 1);
+    if let Some(rest) = parsed.path().strip_prefix("/%3A") {
+        return Some(PathBuf::from(format!(":{rest}")));
     }
-    if path_text.len() >= 3 {
-        let bytes = path_text.as_bytes();
-        if bytes[0] == b'/' && bytes[2] == b':' && bytes[1].is_ascii_alphabetic() {
-            let drive = (bytes[1] as char).to_ascii_lowercase();
-            let rest = path_text[3..]
-                .trim_start_matches(['/', '\\'])
-                .replace('\\', "/");
-            return Some(PathBuf::from(format!("/mnt/{drive}/{rest}")));
+    let path = parsed
+        .to_file_path()
+        .unwrap_or_else(|_| PathBuf::from(parsed.path()));
+    // A Windows editor can also launch the agent inside WSL.
+    #[cfg(not(windows))]
+    if let Some(text) = path.to_str() {
+        if let [b'/', drive, b':', ..] = text.as_bytes() {
+            if drive.is_ascii_alphabetic() {
+                let drive = char::from(*drive).to_ascii_lowercase();
+                let rest = text[3..].trim_start_matches(['/', '\\']).replace('\\', "/");
+                return Some(PathBuf::from(format!("/mnt/{drive}/{rest}")));
+            }
         }
     }
-    Some(PathBuf::from(path_text))
+    Some(path)
 }
 
 fn build_image_data_url(mime: &str, bytes: &[u8]) -> String {
@@ -527,7 +530,7 @@ const SLASH_COMMANDS: &[SlashCommand] = &[
     SlashCommand {
         name: "compact",
         description: "Compress conversation context",
-        input_hint: None,
+        input_hint: Some("[here N] [--preview]"),
     },
     SlashCommand {
         name: "steer",

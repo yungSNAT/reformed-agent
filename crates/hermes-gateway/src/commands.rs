@@ -187,7 +187,7 @@ pub fn all_commands() -> Vec<CommandInfo> {
             name: "/compress",
             aliases: &[],
             description: "Compress conversation context",
-            usage: "/compress",
+            usage: "/compress [here N] [--preview]",
         },
         CommandInfo {
             name: "/usage",

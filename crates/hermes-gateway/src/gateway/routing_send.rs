@@ -548,6 +548,7 @@ impl Gateway {
         Ok(out)
     }
 
+    #[cfg(test)]
     async fn compress_context(
         &self,
         session_key: &str,
@@ -558,6 +559,7 @@ impl Gateway {
             session_key,
             generation,
             max_messages,
+            &Default::default(),
             std::future::ready(()),
         )
         .await
@@ -568,31 +570,29 @@ impl Gateway {
         session_key: &str,
         generation: &SessionGeneration,
         max_messages: usize,
+        request: &hermes_intelligence::manual_compression::CompressRequest,
         before_replace: impl std::future::Future<Output = ()>,
     ) -> Option<CompressionOutcome> {
         let current = self
             .session_manager
             .turn_messages(session_key, generation)
             .await?;
-        if current.len() <= max_messages {
+        let head_count = current
+            .iter()
+            .take_while(|row| row.role == MessageRole::System)
+            .count();
+        let tail_start = request
+            .tail_start(current.iter().map(|row| row.role == MessageRole::User))
+            .unwrap_or_else(|| current.len().saturating_sub(max_messages.saturating_sub(head_count)));
+        let removed_messages = tail_start.saturating_sub(head_count);
+        if let Some(reply) = request.read_only_reply(removed_messages, current.len()) {
+            return Some(CompressionOutcome::ReadOnly(reply));
+        }
+        if removed_messages == 0 {
             return Some(CompressionOutcome::Unchanged);
         }
-
-        let mut compressed = Vec::new();
-        let mut head_count = 0usize;
-        if current
-            .first()
-            .is_some_and(|first| first.role == MessageRole::System)
-        {
-            compressed.push(current[0].clone());
-            head_count = 1;
-        }
-        let keep_tail = max_messages.saturating_sub(compressed.len());
-        let mut tail: Vec<Message> = current.iter().rev().take(keep_tail).cloned().collect();
-        tail.reverse();
-        let tail_start = current.len().saturating_sub(keep_tail);
+        let mut compressed = current[..head_count].to_vec();
         let middle = &current[head_count..tail_start];
-        let removed_messages = middle.len();
 
         let mut summary_warning = None;
         match Self::summarize_removed_messages(middle) {
@@ -606,7 +606,7 @@ impl Gateway {
                 ));
             }
         }
-        compressed.extend(tail);
+        compressed.extend_from_slice(&current[tail_start..]);
         before_replace.await;
 
         let replaced = self

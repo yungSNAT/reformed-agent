@@ -1685,11 +1685,17 @@ async fn w1j_routing_send_and_slash_hook_edge_cases() {
             .await;
     }
     let outcome = gw
-        .compress_context_with_before_replace(&key, &admission.generation, 2, async {
-            sessions
-                .add_message(&key, Message::user("concurrent"))
-                .await;
-        })
+        .compress_context_with_before_replace(
+            &key,
+            &admission.generation,
+            2,
+            &Default::default(),
+            async {
+                sessions
+                    .add_message(&key, Message::user("concurrent"))
+                    .await;
+            },
+        )
         .await;
     assert!(matches!(outcome, Some(CompressionOutcome::HistoryChanged)));
 

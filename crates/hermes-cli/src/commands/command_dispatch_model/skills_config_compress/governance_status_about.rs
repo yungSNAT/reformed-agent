@@ -53,7 +53,7 @@ fn handle_autocompact_command(app: &mut App, args: &[&str]) -> Result<CommandRes
             );
             Ok(CommandResult::Handled)
         }
-        "now" | "run" => handle_compress_command(app, &[]),
+        "now" | "run" => handle_compress_command(app, &args[1..]),
         "governance" | "govern" => {
             let Some(next) = args.get(1).copied() else {
                 emit_command_output(

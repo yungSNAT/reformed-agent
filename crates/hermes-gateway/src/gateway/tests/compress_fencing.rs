@@ -109,6 +109,71 @@ async fn install_pause_handler(
 }
 
 #[tokio::test]
+async fn manual_compression_preview_keeps_gateway_history() {
+    let (gw, sessions, sent) = setup_fencing_gateway("queue").await;
+    let key = seed_long_history(&sessions, "chat1").await;
+    let original = sessions.get_messages(&key).await;
+    gw.route_message(&chat_msg("chat1", "/compress --preview", true))
+        .await
+        .unwrap();
+    assert_eq!(sessions.get_messages(&key).await, original);
+    let replies = sent_for(&sent, "chat1");
+    assert!(replies[0].contains("Preview"));
+    assert!(replies[0].contains("4 of 28"));
+    assert!(!replies[0].contains("history line"));
+    for (cmd, expected) in [
+        ("/compress here 2 --dry-run", "26 of 28"),
+        ("/compress —preview --keep=3", "25 of 28"),
+        ("/compress --aggressive", "not supported"),
+        ("/compress --dryrun --aggressive", "Preview"),
+        ("/compress here 80 --preview", "0 of 28"),
+    ] {
+        gw.route_message(&chat_msg("chat1", cmd, true))
+            .await
+            .unwrap();
+        assert_eq!(sessions.get_messages(&key).await, original);
+        let replies = sent_for(&sent, "chat1");
+        assert!(replies.last().unwrap().contains(expected), "{replies:?}");
+    }
+    gw.route_message(&chat_msg("chat1", "/compress here 2", true))
+        .await
+        .unwrap();
+    assert_eq!(sessions.get_messages(&key).await[1..], original[26..]);
+}
+
+#[tokio::test]
+async fn manual_compression_preserves_the_preamble_and_each_system_instruction() {
+    let (gw, sessions, sent) = setup_fencing_gateway("queue").await;
+    let key = sessions.compose_session_key("test", "chat1", "user1");
+    let _ = sessions.admit_session("test", "chat1", "user1", None).await;
+    let history = [
+        Message::system("policy one"),
+        Message::system("policy two"),
+        Message::assistant("prefill"),
+        Message::user("first question"),
+        Message::assistant("first answer"),
+        Message::user("second question"),
+        Message::assistant("second answer"),
+    ];
+    for row in &history {
+        sessions.add_message(&key, row.clone()).await;
+    }
+    for cmd in ["/compress here 2", "/compress here 1 --preview"] {
+        gw.route_message(&chat_msg("chat1", cmd, true))
+            .await
+            .unwrap();
+        assert_eq!(sessions.get_messages(&key).await, history);
+    }
+    assert!(sent_for(&sent, "chat1").last().unwrap().contains("3 of 7"));
+    gw.route_message(&chat_msg("chat1", "/compress here 1", true))
+        .await
+        .unwrap();
+    let compressed = sessions.get_messages(&key).await;
+    assert_eq!(compressed[..2], history[..2]);
+    assert_eq!(compressed[3..], history[5..]);
+}
+
+#[tokio::test]
 async fn compress_refuses_active_allows_independent_key_and_succeeds_idle() {
     let (gw, sessions, sent) = setup_fencing_gateway("queue").await;
     let key1 = seed_long_history(&sessions, "chat1").await;

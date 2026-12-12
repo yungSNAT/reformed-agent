@@ -331,7 +331,7 @@ fn handle_context_command(app: &mut App, args: &[&str]) -> Result<CommandResult,
             emit_command_output(app, out.trim_end());
         }
         "compress" | "compact" => {
-            return handle_compress_command(app, &[]);
+            return handle_compress_command(app, &args[1..]);
         }
         _ => {
             emit_command_output(

@@ -1119,6 +1119,66 @@
     }
 
     #[tokio::test]
+    async fn manual_compression_preview_never_rewrites_history() {
+        let _guard = test_env_lock::lock_async().await;
+        let tmp = tempdir().unwrap();
+        let _home_guard = TempHomeGuard::new(tmp.path());
+        let mut app = build_test_app_with_stream(tmp.path()).await;
+        app.messages = (0..4)
+            .flat_map(|i| [
+                hermes_core::Message::user(format!("question {i}")),
+                hermes_core::Message::assistant(format!("private reply {i}")),
+            ])
+            .collect();
+        let original = app.messages.clone();
+        let snapshot = app.persist_session_snapshot(None).unwrap();
+        let saved = std::fs::read(&snapshot).unwrap();
+        for (cmd, args) in [
+            ("/compress", vec!["--preview"]),
+            ("/compress", vec!["—preview"]),
+            ("/compact", vec!["here", "2", "--dry-run"]),
+            ("/context", vec!["compress", "--dryrun"]),
+            ("/autocompact", vec!["now", "--PREVIEW"]),
+            ("/compress", vec!["rules", "clear", "user", "--preview"]),
+            ("/compress", vec!["--aggressive", "--preview"]),
+        ] {
+            handle_slash_command(&mut app, cmd, &args).await.unwrap();
+            assert_eq!(app.messages, original, "{cmd}");
+            let reply = latest_ui_assistant_text(&app);
+            assert!(reply.contains("Preview"), "{cmd}: {reply}");
+            assert!(!reply.contains("private reply"));
+            if cmd == "/compact" {
+                assert!(reply.contains("4 of 8"), "{reply}");
+            }
+            assert_eq!(std::fs::read(&snapshot).unwrap(), saved);
+        }
+        handle_slash_command(&mut app, "/compress", &["--aggressive"])
+            .await
+            .unwrap();
+        assert!(latest_ui_assistant_text(&app).contains("not supported"));
+        assert_eq!(app.messages, original);
+        handle_slash_command(&mut app, "/compress", &["--keep=100"])
+            .await
+            .unwrap();
+        assert_eq!(app.messages, original);
+
+        // A failed snapshot must not leave the in-memory session compressed.
+        let root = std::mem::replace(&mut app.state_root, snapshot.clone());
+        handle_slash_command(&mut app, "/compress", &["here", "2"])
+            .await
+            .unwrap();
+        assert_eq!(app.messages, original);
+        assert!(latest_ui_assistant_text(&app).contains("Could not save"));
+        assert_eq!(std::fs::read(&snapshot).unwrap(), saved);
+        app.state_root = root;
+        handle_slash_command(&mut app, "/context", &["compact", "up", "to", "here", "2"])
+            .await
+            .unwrap();
+        assert_eq!(app.messages[1..], original[4..]);
+        assert_ne!(std::fs::read(snapshot).unwrap(), saved);
+    }
+
+    #[tokio::test]
     async fn compress_command_reports_before_after_message_and_token_summary() {
         let _guard = test_env_lock::lock_async().await;
         let tmp = tempdir().expect("tempdir");

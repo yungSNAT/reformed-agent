@@ -289,22 +289,27 @@ impl HermesAcpHandler {
         }
     }
 
-    fn compact_session_history(&self, session_id: &str) -> Option<String> {
+    fn compact_session_history(&self, session_id: &str, args: &str) -> Option<String> {
         let state = self.session_manager.get_session(session_id)?;
         let total = state.history.len();
+        let request = hermes_intelligence::manual_compression::parse_compress_args(args);
+        let split = request
+            .tail_start(state.history.iter().map(|row| row["role"] == "user"))
+            .unwrap_or_else(|| if total <= 8 { 0 } else { total - 6 });
+        let (older, recent) = state.history.split_at(split);
+        let removed = older.iter().filter(|row| row["role"] != "system").count();
+        if let Some(reply) = request.read_only_reply(removed, total) {
+            return Some(reply);
+        }
         if total == 0 {
             return Some("Conversation is empty (nothing to compact).".to_string());
         }
-        if total <= 8 {
+        if removed == 0 {
             return Some(format!(
                 "Conversation is already compact ({} messages).",
                 total
             ));
         }
-
-        let keep_recent = 6usize;
-        let split = total.saturating_sub(keep_recent);
-        let (older, recent) = state.history.split_at(split);
 
         let mut preserved_system = Vec::new();
         let mut summary_lines = Vec::new();
@@ -316,6 +321,10 @@ impl HermesAcpHandler {
                 .to_string();
             if role == "system" {
                 preserved_system.push(msg.clone());
+                continue;
+            }
+            if summary_lines.len() >= 10 {
+                continue;
             }
 
             let content = msg
@@ -335,9 +344,6 @@ impl HermesAcpHandler {
                 content
             };
             summary_lines.push(format!("- {}: {}", role, preview));
-            if summary_lines.len() >= 10 {
-                break;
-            }
         }
 
         if summary_lines.is_empty() {
@@ -546,7 +552,7 @@ impl HermesAcpHandler {
                 self.session_manager.save_session(session_id);
                 Some("Conversation history cleared.".to_string())
             }
-            "compact" => self.compact_session_history(session_id),
+            "compact" => self.compact_session_history(session_id, args),
             "queue" => {
                 if args.is_empty() {
                     return Some("Usage: /queue <prompt>".to_string());

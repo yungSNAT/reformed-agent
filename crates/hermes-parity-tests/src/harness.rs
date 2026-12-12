@@ -202,6 +202,16 @@ pub fn dispatch_case(op: &str, input: &Value) -> Result<Value, String> {
             let model = input["model"].as_str().ok_or("missing input.model")?;
             Ok(hermes_intelligence::model_metadata::get_model_context_length(model).into())
         }
+        "parse_compress_args" => {
+            let args = input["args"].as_str().ok_or("missing input.args")?;
+            let request = hermes_intelligence::manual_compression::parse_compress_args(args);
+            Ok(json!({
+                "preview": request.preview,
+                "aggressive": request.aggressive,
+                "keep_last": request.keep_last,
+                "focus_topic": request.focus_topic,
+            }))
+        }
         "lower_rejected_effort" => {
             let effort = input["effort"].as_str().ok_or("missing input.effort")?;
             let field = input["field"].as_str().ok_or("missing input.field")?;
@@ -398,6 +408,14 @@ mod tests {
         assert_eq!(
             dispatch_case("get_model_context_length", &json!({"model": 12})),
             Err("missing input.model".to_string())
+        );
+    }
+
+    #[test]
+    fn compression_args_require_a_string() {
+        assert_eq!(
+            dispatch_case("parse_compress_args", &json!({"args": false})),
+            Err("missing input.args".to_string())
         );
     }
 

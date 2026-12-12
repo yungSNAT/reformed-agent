@@ -12,6 +12,7 @@ pub mod credential_pool;
 pub mod error_classifier;
 pub mod future_kernel;
 pub mod insights;
+pub mod manual_compression;
 pub mod model_metadata;
 pub mod models_dev;
 pub mod prompt;

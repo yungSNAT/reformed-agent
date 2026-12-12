@@ -383,7 +383,8 @@ fn message_bytes(row: &Message) -> usize {
     text.max(blocks) + arguments
 }
 
-fn content_bytes(messages: &[Message]) -> usize {
+/// Estimate transcript bytes, counting mirrored text once and including tool arguments.
+pub fn content_bytes(messages: &[Message]) -> usize {
     messages.iter().map(message_bytes).sum()
 }
 

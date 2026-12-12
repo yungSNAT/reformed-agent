@@ -479,53 +479,70 @@ fn handle_compress_rules_command(
 }
 
 fn estimate_message_tokens_for_compress(messages: &[hermes_core::Message]) -> usize {
-    messages
-        .iter()
-        .map(|m| m.content.as_ref().map_or(0, |c| c.len()) / 4)
-        .sum()
+    hermes_agent::context::content_bytes(messages).div_ceil(4)
 }
 
 fn handle_compress_command(app: &mut App, args: &[&str]) -> Result<CommandResult, AgentError> {
+    let request = hermes_intelligence::manual_compression::parse_compress_args(&args.join(" "));
+    let msg_count = app.messages.len();
     if args
         .first()
         .map(|v| v.eq_ignore_ascii_case("rules"))
         .unwrap_or(false)
     {
+        if let Some(reply) = request.read_only_reply(0, msg_count) {
+            emit_command_output(app, reply);
+            return Ok(CommandResult::Handled);
+        }
         return handle_compress_rules_command(app, &args[1..]);
     }
-    let msg_count = app.messages.len();
     if msg_count <= 2 {
         emit_command_output(
             app,
-            format!("Context too small to compress ({} messages).", msg_count),
+            request.read_only_reply(0, msg_count).unwrap_or_else(|| {
+                format!("Context too small to compress ({msg_count} messages).")
+            }),
         );
         return Ok(CommandResult::Handled);
     }
 
     let before_count = msg_count;
     let before_tokens = estimate_message_tokens_for_compress(&app.messages);
-    let keep = std::cmp::max(2, msg_count / 3);
+    let keep = request
+        .tail_start(app.messages.iter().map(|m| m.role == hermes_core::MessageRole::User))
+        .map_or_else(|| std::cmp::max(2, msg_count / 3), |start| msg_count - start);
     // The run loop's compressor, which keeps each tool result with its call.
     let compressed = hermes_agent::context::ContextCompressor::new(keep)
-        .compress_with_focus(&app.messages, &args.join(" "));
+        .compress_with_focus(&app.messages, request.focus_topic.as_deref().unwrap_or(""));
     if compressed == app.messages {
         emit_command_output(
             app,
-            format!("Nothing to compress ({} messages).", msg_count),
+            request.read_only_reply(0, msg_count)
+                .unwrap_or_else(|| format!("Nothing to compress ({msg_count} messages).")),
         );
         return Ok(CommandResult::Handled);
     }
 
-    let replaced = std::mem::replace(&mut app.messages, compressed);
-    let after_count = app.messages.len();
-    let after_tokens = estimate_message_tokens_for_compress(&app.messages);
+    let after_count = compressed.len();
+    let after_tokens = estimate_message_tokens_for_compress(&compressed);
     // Every message but the new summary is carried over unchanged.
     let kept = after_count - 1;
     let removed = before_count - kept;
+    if let Some(reply) = request.read_only_reply(removed, before_count) {
+        emit_command_output(app, reply);
+        return Ok(CommandResult::Handled);
+    }
+    let replaced = std::mem::replace(&mut app.messages, compressed);
     // Save now: a later save without `replaced` would drop those turns from
     // session search.
-    if let Err(err) = app.persist_compressed_session_snapshot(&[replaced]) {
+    if let Err(err) = app.persist_compressed_session_snapshot(std::slice::from_ref(&replaced)) {
+        app.messages = replaced;
         tracing::warn!("compressed session not saved: {}", err);
+        emit_command_output(
+            app,
+            "Could not save the compressed session. Kept the original history.",
+        );
+        return Ok(CommandResult::Handled);
     }
 
     emit_command_output(
