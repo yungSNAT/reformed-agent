@@ -483,11 +483,21 @@ fn judge_write(path: &Path, safe_root: Option<&Path>) -> bool {
     let Some(path) = local_write_path(path) else {
         return true;
     };
+    let account = dirs::home_dir();
+    // On Windows the backend expands HOME, but the known folder ignores it.
+    // Keep both roots protected when the terminal uses a separate home.
+    #[cfg(windows)]
+    if let Some(home) = std::env::var_os("HOME").filter(|home| !home.is_empty()) {
+        let home = Path::new(&home);
+        if Some(home) != account.as_deref()
+            && is_expanded_write_denied(&path, Some(home), None, None, None)
+        {
+            return true;
+        }
+    }
     is_expanded_write_denied(
         &path,
-        // Unlike `std::env::home_dir`, an empty `HOME` falls back to the
-        // account's home here instead of disabling the home rules.
-        dirs::home_dir().as_deref(),
+        account.as_deref(),
         Some(hermes_config::hermes_home().as_path()),
         hermes_config::paths::auth_json_override().as_deref(),
         safe_root,
@@ -1117,6 +1127,21 @@ fn is_expanded_write_denied(
     };
 
     for form in &forms {
+        // Windows makes a rooted path absolute by adding a drive. Compare the
+        // rooted part with the system rules and keep the full path for home rules.
+        #[cfg(windows)]
+        let form = {
+            use std::path::Prefix;
+            let mut parts = form.components();
+            match parts.next() {
+                Some(Component::Prefix(prefix))
+                    if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)) =>
+                {
+                    parts.as_path()
+                }
+                _ => form.as_path(),
+            }
+        };
         if is_pseudo_fs_form(form)
             || WRITE_DENY_EXACT_ABSOLUTE
                 .iter()

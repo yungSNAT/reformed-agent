@@ -478,6 +478,9 @@ mod tests {
         ];
         let mut first = compressor.compress_with_focus(&messages, "blue sky");
         first.extend([Message::user("Continue"), Message::assistant("Done")]);
+        let refocused = compressor.compress_with_focus(&first, "unrelated topic");
+        let summary = refocused[0].content.as_deref().unwrap();
+        assert!(!summary.contains("Requested topic:"), "{summary}");
         let second = compressor.compress(&first);
         let saved = second[0].content.as_deref().unwrap();
         for expected in ["Blue Sky in June", "Use the earlier date.", "Thursday"] {

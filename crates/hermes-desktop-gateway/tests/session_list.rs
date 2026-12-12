@@ -73,6 +73,13 @@ fn error(reply: &Value) -> (i64, String) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn most_recent_resumes_the_latest_interactive_conversation_by_activity() {
+    let empty = tempfile::tempdir().unwrap();
+    let store = SessionPersistence::new(empty.path());
+    assert_eq!(
+        store.most_recent_interactive_session(|_| true).unwrap(),
+        None
+    );
+    assert_eq!(std::fs::read_dir(empty.path()).unwrap().count(), 0);
     let (mut client, home) = start().await;
     let recent = client.call(1, "session.most_recent", json!({})).await;
     assert_eq!(recent["result"], json!({"session_id": null}));
@@ -83,6 +90,7 @@ async fn most_recent_resumes_the_latest_interactive_conversation_by_activity() {
         ("tool-job", "tool", 45),
         ("background", "cron", 50),
         ("superseded", "tui", 55),
+        ("malformed", "cli", 60),
     ] {
         store
             .persist_session(
@@ -104,6 +112,12 @@ async fn most_recent_resumes_the_latest_interactive_conversation_by_activity() {
     database(home.path())
         .execute(
             "UPDATE sessions SET end_reason = 'compression' WHERE id = 'superseded'",
+            [],
+        )
+        .unwrap();
+    database(home.path())
+        .execute(
+            "UPDATE sessions SET updated_at = x'ff' WHERE id = 'malformed'",
             [],
         )
         .unwrap();

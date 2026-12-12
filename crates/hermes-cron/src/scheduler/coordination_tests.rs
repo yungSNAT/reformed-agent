@@ -156,6 +156,102 @@ async fn cancelling_a_manual_waiter_during_persistence_keeps_the_run_reserved() 
 }
 
 #[tokio::test]
+async fn lease_rejects_invalid_or_already_running_jobs_and_releases_on_error() {
+    let (scheduler, _dir) = make_executor_scheduler(Arc::default());
+    let store = scheduler.persistence.as_ref();
+    let running = &scheduler.running_job_ids;
+    scheduler.load_persisted_jobs().await.unwrap();
+    assert!(matches!(
+        RunLease::claim(running, store, "../outside").await,
+        Err(CronError::InvalidJob(_))
+    ));
+    let mut job = due_test_job("missing date");
+    running.lock().unwrap().insert(job.id.clone());
+    assert!(RunLease::claim(running, store, &job.id).await.unwrap().is_none());
+    running.lock().unwrap().clear();
+    job.next_run = None;
+    assert!(matches!(
+        RunLease::scheduled(running, store, &mut job).await,
+        Err(CronError::InvalidJob(_))
+    ));
+    assert!(running.lock().unwrap().is_empty());
+    assert!(RunLease::claim(running, store, &job.id).await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn a_storage_error_never_dispatches_a_job_or_overwrites_a_lost_claim() {
+    let exec = Arc::new(BlockingTestExecutor::default());
+    let (scheduler, _dir) = make_executor_scheduler(exec.clone());
+    let id = scheduler.create_job(due_test_job("lease")).await.unwrap();
+    let locks = scheduler.persistence.coordination_dir().unwrap();
+    let job_lock = locks.join(format!("job-{id}.lock"));
+    std::fs::remove_file(&job_lock).unwrap();
+    std::fs::create_dir(&job_lock).unwrap();
+    assert_eq!(scheduler.tick_due_jobs().await, 0);
+    std::fs::remove_dir(&job_lock).unwrap();
+    assert_eq!(scheduler.tick_due_jobs().await, 1);
+    wait_for_count(&exec.started, 1).await;
+
+    let store_lock = locks.join("store.lock");
+    std::fs::remove_file(&store_lock).unwrap();
+    std::fs::create_dir(&store_lock).unwrap();
+    assert_eq!(scheduler.tick_due_jobs().await, 0);
+    exec.release.add_permits(1);
+    wait_for_idle(&scheduler, &id).await;
+    std::fs::remove_dir(&store_lock).unwrap();
+    assert!(scheduler.get_job(&id).await.unwrap().scheduled_claim.is_some());
+    assert_eq!(scheduler.tick_due_jobs().await, 0);
+    assert_eq!(scheduler.get_job(&id).await.unwrap().status, JobStatus::Failed);
+    assert_eq!(exec.started.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn completion_respects_a_new_schedule_or_replacement() {
+    let exec = Arc::new(BlockingTestExecutor::default());
+    let (scheduler, _dir) = make_executor_scheduler(exec.clone());
+    let id = scheduler.create_job(due_test_job("before")).await.unwrap();
+    assert_eq!(scheduler.tick_due_jobs().await, 1);
+    wait_for_count(&exec.started, 1).await;
+    let mut edited = scheduler.get_job(&id).await.unwrap();
+    edited.schedule = "0 4 * * *".into();
+    scheduler.update_job(&id, edited).await.unwrap();
+    let edited = scheduler.get_job(&id).await.unwrap();
+    exec.release.add_permits(1);
+    wait_for_idle(&scheduler, &id).await;
+    let saved = scheduler.get_job(&id).await.unwrap();
+    assert_eq!(saved.next_run, edited.next_run);
+    assert_eq!(saved.run_count, 1);
+
+    exec.release.try_acquire().unwrap().forget();
+    let id = scheduler.create_job(due_test_job("old")).await.unwrap();
+    assert_eq!(scheduler.tick_due_jobs().await, 1);
+    wait_for_count(&exec.started, 2).await;
+    let mut replacement = due_test_job("replacement");
+    replacement.id = id.clone();
+    scheduler.persistence.save_job(&replacement).await.unwrap();
+    exec.release.add_permits(1);
+    wait_for_idle(&scheduler, &id).await;
+    let saved = scheduler.get_job(&id).await.unwrap();
+    assert_eq!(saved.prompt, "replacement");
+    assert_eq!(saved.run_count, 0);
+}
+
+#[tokio::test]
+async fn a_successful_manual_retry_completes_a_schedule_with_no_future_occurrences() {
+    let exec = Arc::new(BlockingTestExecutor::default());
+    let (scheduler, _dir) = make_executor_scheduler(exec.clone());
+    let mut job = due_test_job("expired");
+    job.schedule = "0 0 0 1 1 * 2001".into();
+    job.mark_failed();
+    scheduler.persistence.save_job(&job).await.unwrap();
+    exec.release.add_permits(1);
+    scheduler.run_job(&job.id).await.unwrap();
+    let saved = scheduler.get_job(&job.id).await.unwrap();
+    assert_eq!(saved.status, JobStatus::Completed);
+    assert_eq!(saved.next_run, None);
+}
+
+#[tokio::test]
 async fn interrupted_scheduled_claim_never_replays_automatically() {
     let executor = Arc::new(BlockingTestExecutor::default());
     let (scheduler, _dir) = make_executor_scheduler(executor.clone());

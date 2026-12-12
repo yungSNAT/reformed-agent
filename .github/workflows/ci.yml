@@ -95,6 +95,12 @@ jobs:
           cargo test --workspace --locked --doc
       - name: Verify fork carry contracts
         run: cargo run --locked -q -p hermes-parity-tools -- check-fork-carry
+      - name: Verify the SQLite webhook queue contract
+        run: |
+          set -o pipefail
+          test_name=queue::tests::sqlite_persists_delivery_and_stops_after_retry_limit
+          cargo test --locked -p hermes-upstream-sync --bin hermes-upstream-sync "$test_name" -- --exact --format pretty |
+            grep -Fx "test $test_name ... ok"
       - name: Upstream slash-command parity gate
         run: cargo run --locked -q -p hermes-parity-tools -- run-upstream-slash-parity-gate --upstream-ref upstream/parity-reference
       - name: Upstream surface coverage gate
@@ -430,6 +436,12 @@ jobs:
                 'credential_guard::tests::windows_device_namespaces_and_dos_device_names_are_detected',
                 'credential_guard::tests::write_deny_refuses_a_protected_file_through_the_loopback_share',
                 'credential_guard::tests::covers_credential_guard_edge_helpers',
+                'credential_guard::tests::test_check_write_access_blocked_path',
+                'credential_guard::tests::write_deny_matches_upstream_sensitive_paths',
+                'credential_guard::tests::write_deny_judges_the_path_after_folding_dots_and_separators',
+                'credential_guard::tests::write_deny_expands_tilde_as_the_local_backend_does',
+                'credential_guard::tests::write_deny_judges_relative_paths_from_the_terminal_directory',
+                'tools::file::read_guard_tests::unc_tests::check_read_path_access_rejects_nt_and_remote_unc_before_mapping_and_maps_loopback',
                 'git_hook_approval::',
                 'hashline::tests::',
                 'test_env::tests::',
@@ -442,6 +454,15 @@ jobs:
                 'backends::file::v4a_apply::tests::',
                 'backends::browser::coverage_gen::browser_environment_cases',
                 'tools::ultra_features::tests::concurrent_hash_edits_on_one_file_all_apply'
+              )
+            },
+            @{
+              pkg = 'hermes-cli'
+              filters = @(
+                'objective_pid_probe_',
+                'read_provider_auth_state_falls_back_to_global_store_when_primary_missing_provider',
+                'read_valid_nous_auth_state_ignores_malformed_fallback_store',
+                'cli_backup_import_round_trips_openviking_external_state'
               )
             },
             @{
@@ -508,7 +529,7 @@ jobs:
           cargo llvm-cov report --remap-path-prefix --lcov --output-path coverage-rust-windows.lcov `
             --ignore-filename-regex '(^|[/\\])tests[/\\]|[/\\](tests\.rs|[0-9a-zA-Z_-]+[_-]tests\.rs)$' `
             -p hermes-config -p hermes-core -p hermes-environments -p hermes-mcp -p hermes-parity-tools -p hermes-py `
-            -p hermes-skills -p hermes-app-runtime -p hermes-auth -p hermes-desktop-gateway -p hermes-tools -p hermes-agent -p reformed-desktop
+            -p hermes-skills -p hermes-app-runtime -p hermes-auth -p hermes-desktop-gateway -p hermes-tools -p hermes-agent -p hermes-cli -p reformed-desktop
           exit $LASTEXITCODE
       - name: Native documentation tests
         if: ${{ !cancelled() && (steps.windows_coverage.outcome == 'success' || steps.windows_coverage.outcome == 'failure') }}

@@ -45,18 +45,24 @@ async fn open_lock(path: &Path) -> Result<File, CronError> {
     Ok(file.into_std().await)
 }
 
+// Contention is expected. Any other OS error must stop the operation.
+fn lock_acquired(result: Result<(), TryLockError>) -> Result<bool, CronError> {
+    match result {
+        Ok(()) => Ok(true),
+        Err(TryLockError::WouldBlock) => Ok(false),
+        Err(TryLockError::Error(err)) => Err(storage_error(err)),
+    }
+}
+
 async fn lock_file(dir: &Path, name: &str) -> Result<File, CronError> {
     tokio::fs::create_dir_all(dir)
         .await
         .map_err(storage_error)?;
     let file = open_lock(&dir.join(name)).await?;
-    loop {
-        match file.try_lock() {
-            Ok(()) => return Ok(file),
-            Err(TryLockError::WouldBlock) => tokio::time::sleep(Duration::from_millis(5)).await,
-            Err(TryLockError::Error(e)) => return Err(storage_error(e)),
-        }
+    while !lock_acquired(file.try_lock())? {
+        tokio::time::sleep(Duration::from_millis(5)).await;
     }
+    Ok(file)
 }
 
 pub(super) async fn store_lock(
@@ -121,11 +127,10 @@ impl RunLease {
                 return Err(CronError::InvalidJob("invalid cron job identifier".into()));
             }
             let file = open_lock(&dir.join(format!("job-{id}.lock"))).await?;
-            match file.try_lock() {
-                Ok(()) => Some(file),
-                Err(TryLockError::WouldBlock) => return Ok(None),
-                Err(TryLockError::Error(e)) => return Err(storage_error(e)),
+            if !lock_acquired(file.try_lock())? {
+                return Ok(None);
             }
+            Some(file)
         } else {
             None
         };
@@ -171,5 +176,19 @@ impl RunLease {
             }
         }
         Ok(Some(lease))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filesystem_failure_is_not_reported_as_a_busy_lease() {
+        let err = std::io::Error::other("lock unavailable");
+        assert!(matches!(
+            lock_acquired(Err(TryLockError::Error(err))),
+            Err(CronError::Persistence(message)) if message == "lock unavailable"
+        ));
     }
 }

@@ -1165,7 +1165,9 @@ fn write_deny_judges_the_path_after_folding_dots_and_separators() {
     std::fs::create_dir_all(&home).expect("home");
 
     for path in [
+        #[cfg(not(windows))] // Two leading separators name a network share on Windows.
         "//etc/passwd",
+        "/etc//passwd",
         "/etc/./shadow",
         "/etc/../etc/sudoers.d/x",
         "/tmp/../etc/systemd/system/evil.service",

@@ -144,6 +144,31 @@ async fn discovery_follows_opaque_cursors_and_preserves_complete_caches_on_error
 }
 
 #[tokio::test]
+async fn discovery_bounds_the_entire_request_even_when_cursors_keep_changing() {
+    let mut client = McpClient::new(McpServerConfig::stdio("fake", Vec::new()));
+    client.connected = true;
+    let pages = (1..=256)
+        .map(
+            |id| json!({"jsonrpc":"2.0","id":id,"result":{"tools":[],"nextCursor":id.to_string()}}),
+        )
+        .collect();
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    client.transport = Some(Box::new(FakeTransport::new_with_sent(
+        pages,
+        Arc::new(AtomicBool::new(false)),
+        sent.clone(),
+    )));
+    let err = client.list_tools().await.unwrap_err();
+    assert!(err.to_string().contains("exceeded 256 pages"), "{err}");
+    assert_eq!(sent.lock().unwrap().len(), 256);
+    let err = client
+        .list_pages::<serde_json::Value>("tools/list", "tools", std::time::Duration::ZERO)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("tools/list timed out"), "{err}");
+}
+
+#[tokio::test]
 async fn standard_stdio_discovers_then_sends_metadata_without_reverse_requests() {
     let mut config = McpServerConfig::stdio("fake", Vec::new());
     config.stdio_mode = Some(McpStdioMode::StandardStdio);

@@ -256,7 +256,7 @@ mod tests {
     }
 
     #[test]
-    fn registry_keeps_required_contracts_and_explicit_gaps() {
+    fn registry_maps_library_and_ci_contracts() {
         let json = include_str!("../../../docs/parity/fork-carry-contracts.v1.json");
         let parsed = py::loads(json).unwrap();
         let registry = registry(&parsed).unwrap();
@@ -264,10 +264,24 @@ mod tests {
             .required
             .iter()
             .any(|entry| entry.id == "carry-replay-hash-chain"));
-        assert!(registry
-            .uncovered
-            .iter()
-            .any(|entry| entry.id == "carry-launchd-webhook-lifecycle"));
+        let ci = entries(&parsed, "ci_required").unwrap();
+        let mut ids: BTreeSet<_> = registry.required.iter().map(|entry| entry.id).collect();
+        ids.extend(registry.uncovered.iter().map(|entry| entry.id));
+        for entry in ci {
+            let (id, _) = id_and_reason(entry, &mut ids).unwrap();
+            let workflow = match field(entry, "workflow", id).unwrap() {
+                "ci.yml" => include_str!("../../../.github/workflows/ci.yml"),
+                "ci-ready.yml" => include_str!("../../../.github/workflows/ci-ready.yml"),
+                other => panic!("unknown workflow {other}"),
+            };
+            assert!(workflow.contains(field(entry, "test", id).unwrap()), "{id}");
+        }
+        for id in [
+            "carry-webhook-queue-backends",
+            "carry-launchd-webhook-lifecycle",
+        ] {
+            assert!(ci.iter().any(|entry| field(entry, "id", id) == Ok(id)));
+        }
     }
 
     #[test]

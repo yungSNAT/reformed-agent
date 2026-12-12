@@ -1176,11 +1176,12 @@ mod tests {
 
     #[tokio::test]
     async fn command_hook_runs_true_successfully() {
-        let alt = ["/usr/bin/true", "/bin/true"]
-            .into_iter()
-            .find(|p| std::path::Path::new(p).exists())
-            .expect("true binary");
-        let h = CommandHookHandler::new("true-hook", vec![alt.into()], std::env::temp_dir(), 5);
+        let h = CommandHookHandler::new(
+            "true-hook",
+            vec!["sh".into(), "-c".into(), "exit 0".into()],
+            std::env::temp_dir(),
+            5,
+        );
         let result = h
             .handle(&HookEvent::new("agent:start", json!({"k": "v"})))
             .await;
@@ -1189,11 +1190,12 @@ mod tests {
 
     #[tokio::test]
     async fn command_hook_nonzero_exit_returns_err() {
-        let alt = ["/usr/bin/false", "/bin/false"]
-            .into_iter()
-            .find(|p| std::path::Path::new(p).exists())
-            .expect("false binary");
-        let h = CommandHookHandler::new("false-hook", vec![alt.into()], std::env::temp_dir(), 5);
+        let h = CommandHookHandler::new(
+            "false-hook",
+            vec!["sh".into(), "-c".into(), "exit 1".into()],
+            std::env::temp_dir(),
+            5,
+        );
         let err = h
             .handle(&HookEvent::new("agent:start", json!({})))
             .await
@@ -1237,11 +1239,11 @@ mod tests {
         let h = CommandHookHandler::new(
             "env-hook",
             vec![
-                "/bin/sh".into(),
+                "sh".into(),
                 "-c".into(),
-                format!("printf %s \"$HERMES_HOOK_EVENT\" > {}", out.display()),
+                "printf %s \"$HERMES_HOOK_EVENT\" > event_out.txt".into(),
             ],
-            std::env::temp_dir(),
+            tmp.path().to_owned(),
             5,
         );
         h.handle(&HookEvent::new("agent:step", json!({"i": 7})))
@@ -1263,7 +1265,7 @@ mod tests {
         let h = CommandHookHandler::new(
             "env-sanitized-hook",
             vec![
-                "/bin/sh".into(),
+                "sh".into(),
                 "-c".into(),
                 "printf '%s|%s|%s' \"${OPENAI_API_KEY:-}\" \"${GH_TOKEN:-}\" \"${SAFE_HOOK_VAR:-}\" > \"$1\"".into(),
                 "hook-env".into(),
@@ -1283,19 +1285,13 @@ mod tests {
     async fn command_hook_via_registry_discovery_fires_on_emit() {
         let tmp = TempDir::new().unwrap();
         let hook_dir = tmp.path().join("flag-hook");
-        let flag_path = tmp.path().join("flag.txt");
-
-        // Manifest: when fired, write "fired" to flag.txt.
-        std::fs::create_dir_all(&hook_dir).unwrap();
-        std::fs::write(
-            hook_dir.join("HOOK.yaml"),
-            format!(
-                "name: flag\nevents: ['agent:start']\ncommand: \
-                 [/bin/sh, -c, \"printf fired > {}\"]\n",
-                flag_path.display(),
-            ),
-        )
-        .unwrap();
+        let flag_path = hook_dir.join("flag.txt");
+        write_manifest(
+            &hook_dir,
+            "flag",
+            &["agent:start"],
+            &["sh", "-c", "printf fired > flag.txt"],
+        );
 
         let mut reg = HookRegistry::new();
         reg.discover_and_load(tmp.path());
@@ -1313,7 +1309,7 @@ mod tests {
         // Sleep 5s with a 1s timeout — should err.
         let h = CommandHookHandler::new(
             "sleeper",
-            vec!["/bin/sh".into(), "-c".into(), "sleep 5".into()],
+            vec!["sh".into(), "-c".into(), "sleep 5".into()],
             std::env::temp_dir(),
             1,
         );

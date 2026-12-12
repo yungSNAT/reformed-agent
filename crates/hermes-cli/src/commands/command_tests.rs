@@ -724,7 +724,7 @@ mod tests {
         let _visual_guard = EnvVarGuard::remove("VISUAL");
         let editor = tmp.path().join("fake-editor.sh");
         write_fake_editor(&editor, "rest of prompt\nUse tests.", "append");
-        let _editor_guard = EnvVarGuard::set("EDITOR", editor.as_os_str());
+        let _editor_guard = EnvVarGuard::set("EDITOR", format!("sh '{}'", editor.display()));
         let mut app = build_test_app_with_stream(tmp.path()).await;
 
         let result = handle_slash_command(&mut app, "/prompt", &["DRAFT:"])
@@ -833,7 +833,7 @@ note the fixtures"));
         let _visual_guard = EnvVarGuard::remove("VISUAL");
         let editor = tmp.path().join("fake-editor-clear.sh");
         write_fake_editor(&editor, "", "clear");
-        let _editor_guard = EnvVarGuard::set("EDITOR", editor.as_os_str());
+        let _editor_guard = EnvVarGuard::set("EDITOR", format!("sh '{}'", editor.display()));
         let mut app = build_test_app_with_stream(tmp.path()).await;
 
         let result = handle_slash_command(&mut app, "/compose", &[])

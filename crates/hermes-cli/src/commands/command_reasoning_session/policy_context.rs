@@ -250,6 +250,14 @@ fn handle_recap_command(app: &mut App, args: &[&str]) -> Result<CommandResult, A
     Ok(CommandResult::Handled)
 }
 
+fn context_cache_hint(expiring: bool) -> &'static str {
+    if expiring {
+        "\nprompt cache: estimated expiry within 30s. Compressing now can discard a warm prefix. Wait to retain it."
+    } else {
+        ""
+    }
+}
+
 fn handle_context_command(app: &mut App, args: &[&str]) -> Result<CommandResult, AgentError> {
     let action = args
         .first()
@@ -269,11 +277,7 @@ fn handle_context_command(app: &mut App, args: &[&str]) -> Result<CommandResult,
             } else {
                 "enabled"
             };
-            let cache_hint = if app.agent.prompt_cache_expiring() {
-                "\nprompt cache: estimated expiry within 30s. Compressing now can discard a warm prefix. Wait to retain it."
-            } else {
-                ""
-            };
+            let cache_hint = context_cache_hint(app.agent.prompt_cache_expiring());
             emit_command_output(
                 app,
                 format!(

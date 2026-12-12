@@ -206,7 +206,26 @@ impl App {
         }
     }
 
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    fn objective_pid_is_alive(pid: u32) -> bool {
+        use windows_sys::Win32::{
+            Foundation::{CloseHandle, WAIT_TIMEOUT},
+            System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE},
+        };
+
+        // SAFETY: the handle is private to this probe and closed once after a non-blocking wait.
+        unsafe {
+            let handle = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+            if handle.is_null() {
+                return false;
+            }
+            let status = WaitForSingleObject(handle, 0);
+            CloseHandle(handle);
+            status == WAIT_TIMEOUT
+        }
+    }
+
+    #[cfg(not(any(unix, windows)))]
     fn objective_pid_is_alive(_pid: u32) -> bool {
         false
     }

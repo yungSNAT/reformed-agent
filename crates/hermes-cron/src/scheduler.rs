@@ -1775,6 +1775,8 @@ mod tests {
 
     #[tokio::test]
     async fn managed_provider_reconciles_mutations_and_cancels_disabled_jobs() {
+        let events = Arc::new(StdMutex::new(Vec::new()));
+        let _capture = capture_managed_provider_events(&events);
         let executor = Arc::new(BlockingTestExecutor::default());
         let provider = Arc::new(RecordingManagedProvider::default());
         let (sched, _dir) = make_executor_scheduler_with_provider(executor, provider.clone());
@@ -1784,6 +1786,7 @@ mod tests {
             .await
             .expect("create managed job");
         assert_eq!(provider.reconcile_count(), 1);
+        assert!(events.lock().unwrap().contains(&tracing::Level::INFO));
 
         sched.pause_job(&id).await.expect("pause");
         assert_eq!(provider.cancels(), vec![id.clone()]);
