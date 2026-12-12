@@ -14,7 +14,7 @@ use tokio::sync::{broadcast, Mutex, Notify};
 use tokio::time::{self, Duration};
 
 use crate::chronos::ChronosNasCronProvider;
-use crate::completion::CronCompletionEvent;
+use crate::completion::{CronCompletionEvent, CronRun};
 use crate::job::{CronJob, JobStatus};
 use crate::persistence::JobPersistence;
 use crate::runner::CronRunner;
@@ -452,6 +452,7 @@ impl CronScheduler {
         run_id: &str,
         run_result: Result<AgentResult, CronError>,
     ) {
+        let run = CronRun::finished(run_id, &run_result);
         let execution_output = match run_result {
             Ok(result) => {
                 tracing::info!(
@@ -498,6 +499,7 @@ impl CronScheduler {
                 return;
             }
             stored.scheduled_claim = None;
+            stored.record_run(run);
             // Completion only consumes the occurrence admitted by this run.
             let edited_next = stored.next_run;
             let rescheduled = edited_next != job.next_run;
@@ -769,6 +771,7 @@ impl CronScheduler {
             .await?
             .ok_or_else(|| CronError::JobAlreadyExists(id.clone()))?;
         job.scheduled_claim = None;
+        job.runs.clear();
         // A removed job can be recreated from the original request, including
         // its ID and timestamp. Start a new revision range with 48 random bits
         // so edits of the previous job are stale, even on a coarse clock.
@@ -839,6 +842,7 @@ impl CronScheduler {
             ));
         }
         job.scheduled_claim = existing.scheduled_claim;
+        job.runs.clone_from(&existing.runs);
         if (job.status == JobStatus::Active && job.next_run.is_none())
             || (matches!(job.status, JobStatus::Active | JobStatus::Paused)
                 && job.schedule != existing.schedule)
@@ -982,6 +986,7 @@ impl CronScheduler {
             &run_id,
         )
         .await;
+        let run = CronRun::finished(&run_id, &run_result);
         match &run_result {
             Ok(result) => Self::emit_completion(&self.completion_tx, &job, "manual", Ok(result)),
             Err(CronError::Delivery(e)) => {
@@ -995,17 +1000,35 @@ impl CronScheduler {
             Err(e) => {
                 Self::deliver_job_error(&self.runner, &job, &run_id, &e.to_string()).await;
                 Self::emit_completion(&self.completion_tx, &job, "manual", Err(e.to_string()));
-                return run_result;
             }
         }
 
+        if let Err(error) = self.save_manual_run(&job, run, &run_result).await {
+            if run_result.is_ok() {
+                return Err(error);
+            }
+            tracing::error!(%error, job_id = %id, "failed to save manual cron outcome");
+        }
+        run_result
+    }
+
+    async fn save_manual_run(
+        &self,
+        job: &CronJob,
+        run: CronRun,
+        result: &Result<AgentResult, CronError>,
+    ) -> Result<(), CronError> {
+        let id = job.id.as_str();
         let mut guard = self.current_jobs().await?;
         let mut recovered = false;
         if let Some(current) = guard.get(id).filter(|j| j.created_at == job.created_at) {
-            let now = Timestamp::now();
+            let now = run.finished_at;
             let mut updated = current.clone();
-            updated.last_run = Some(now);
-            if let Ok(result) = &run_result {
+            updated.record_run(run);
+            if matches!(result, Ok(_) | Err(CronError::Delivery(_))) {
+                updated.last_run = Some(now);
+            }
+            if let Ok(result) = result {
                 updated.last_output = latest_assistant_output(result)
                     .map(|s| truncate_chars(&s, MAX_STORED_OUTPUT_CHARS));
                 let interrupted = updated
@@ -1031,7 +1054,7 @@ impl CronScheduler {
         if recovered {
             self.reconcile_managed_provider().await;
         }
-        run_result
+        Ok(())
     }
 
     /// Accept a managed-provider fire callback and dispatch the job in the
@@ -1131,6 +1154,7 @@ mod tests {
 
     include!("scheduler/completion_persistence_test.rs");
     include!("scheduler/coordination_tests.rs");
+    include!("scheduler/run_history_tests.rs");
 
     fn make_test_scheduler() -> CronScheduler {
         let dir = tempdir().expect("tempdir");
@@ -1144,6 +1168,7 @@ mod tests {
         release: Semaphore,
         fail_delivery: bool,
         prompts: StdMutex<Vec<String>>,
+        last_id: StdMutex<String>,
     }
 
     impl Default for BlockingTestExecutor {
@@ -1155,6 +1180,7 @@ mod tests {
                 release: Semaphore::new(0),
                 fail_delivery: false,
                 prompts: StdMutex::new(Vec::new()),
+                last_id: StdMutex::default(),
             }
         }
     }
@@ -1261,7 +1287,8 @@ mod tests {
 
     #[async_trait::async_trait]
     impl CronJobExecutor for BlockingTestExecutor {
-        async fn run_job(&self, job: &CronJob, _run_id: &str) -> Result<AgentResult, CronError> {
+        async fn run_job(&self, job: &CronJob, run_id: &str) -> Result<AgentResult, CronError> {
+            run_id.clone_into(&mut self.last_id.lock().unwrap());
             self.started.fetch_add(1, Ordering::SeqCst);
             self.started_signal.add_permits(1);
             self.record_prompt(&job.prompt);
@@ -1584,6 +1611,15 @@ mod tests {
         assert_eq!(stored.run_count, 1);
         assert!(stored.last_run.is_some());
         assert_eq!(stored.last_output, Some(format!("finished {id}")));
+        assert_eq!(stored.runs.len(), 1);
+        assert_eq!(
+            stored.runs[0].cron_execution_id,
+            *executor.last_id.lock().unwrap()
+        );
+        assert_eq!(
+            stored.runs[0].execution_outcome.status,
+            crate::completion::RunStatus::Completed
+        );
         let persisted = FileJobPersistence::with_dir(dir.path().to_path_buf())
             .load_jobs()
             .await
@@ -1630,6 +1666,10 @@ mod tests {
             .await
             .expect("job still exists");
         assert_eq!(paused_after_fail.status, JobStatus::Paused);
+        assert_eq!(
+            paused_after_fail.runs[0].execution_outcome.status,
+            crate::completion::RunStatus::Failed
+        );
         let persisted_failed = FileJobPersistence::with_dir(fail_dir.path().to_path_buf())
             .load_jobs()
             .await

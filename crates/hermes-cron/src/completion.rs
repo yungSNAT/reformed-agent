@@ -1,9 +1,57 @@
 //! Events emitted when a cron job finishes (for gateway HTTP webhooks, metrics, etc.).
 
 use hermes_core::{AgentResult, MessageRole};
-use serde::Serialize;
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
 
 use crate::job::{CronJob, DeliverConfig};
+use crate::scheduler::CronError;
+
+/// The outcome belongs to one attempt, independent of the job's current schedule.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CronRun {
+    pub cron_execution_id: String,
+    #[serde(with = "hermes_core::time::serde_utc")]
+    pub finished_at: Timestamp,
+    pub execution_outcome: RunOutcome,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunOutcome {
+    pub status: RunStatus,
+    /// An absent delivery receipt says nothing about successful delivery.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delivery_outcome: Option<RunStatus>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunStatus {
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+impl CronRun {
+    pub(crate) fn finished(id: &str, result: &Result<AgentResult, CronError>) -> Self {
+        use RunStatus::*;
+        let (status, delivery_outcome) = match result {
+            Ok(result) if result.interrupted => (Cancelled, None),
+            Ok(_) => (Completed, None),
+            Err(CronError::Delivery(_)) => (Completed, Some(Failed)),
+            Err(CronError::Agent(hermes_core::AgentError::Interrupted { .. })) => (Cancelled, None),
+            Err(_) => (Failed, None),
+        };
+        Self {
+            cron_execution_id: id.to_owned(),
+            finished_at: Timestamp::now(),
+            execution_outcome: RunOutcome {
+                status,
+                delivery_outcome,
+            },
+        }
+    }
+}
 
 fn truncate_chars(s: &str, max: usize) -> String {
     if s.chars().count() <= max {

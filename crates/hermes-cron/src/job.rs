@@ -193,6 +193,9 @@ pub struct CronJob {
     /// Last assistant output captured from this job's most recent successful run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_output: Option<String>,
+    /// Most recent attempts first. Old job files have no recorded outcomes.
+    #[serde(default)]
+    pub runs: Vec<crate::completion::CronRun>,
     /// Recorded creator ownership and concrete tool-scope snapshot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<crate::owner::CronJobOwner>,
@@ -235,8 +238,14 @@ impl CronJob {
             workdir: None,
             context_from: None,
             last_output: None,
+            runs: Vec::new(),
             owner: None,
         }
+    }
+
+    pub(crate) fn record_run(&mut self, run: crate::completion::CronRun) {
+        self.runs.insert(0, run);
+        self.runs.truncate(20);
     }
 
     /// Attach a recorded creator owner to this cron job.

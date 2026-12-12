@@ -331,7 +331,7 @@ reformed status [--all] [--deep]
 ## `reformed cron`
 
 ```bash
-reformed cron <list|create|edit|pause|resume|run|remove|status|tick>
+reformed cron <list|create|edit|pause|resume|run|history|remove|status|tick>
 ```
 
 | Subcommand | Description |
@@ -341,10 +341,20 @@ reformed cron <list|create|edit|pause|resume|run|remove|status|tick>
 | `edit` | Update a job's schedule, prompt, name, delivery, repeat count, or attached skills. Supports `--clear-skills`, `--add-skill`, and `--remove-skill`. |
 | `pause` | Pause a job without deleting it. |
 | `resume` | Resume a paused job and compute its next future run. |
-| `run` | Trigger a job on the next scheduler tick. |
+| `run <job-id>` | Run a job immediately without incrementing its scheduled run count. |
+| `history <job-id>` | Print the job as JSON with its 20 most recent recorded runs, newest first. |
 | `remove` | Delete a scheduled job. |
-| `status` | Check whether the cron scheduler is running. |
+| `status` | Show total and active job counts and the scheduler's data directory. |
 | `tick` | Run due jobs once and exit. |
+
+Each entry in `runs` has a `cron_execution_id`, a UTC `finished_at` time and an
+`execution_outcome`. A run can have `status` set to `completed` and
+`delivery_outcome` set to `failed`. This means the job finished but its result
+did not reach the destination. A missing delivery outcome leaves delivery
+unconfirmed. Jobs saved before recording began start with an empty history.
+
+The job JSON can include the prompt and last output. To share just the run
+records, use `reformed cron history <job-id> | jq '.runs'`.
 
 ## `reformed kanban`
 
