@@ -264,12 +264,14 @@ fn resolve_redirect_hop_blocks_unsafe_authority_malformed_and_downgrade() {
             "redirect protocol downgrade is not allowed"
         ))
     );
-    assert_eq!(
-        resolve_redirect_hop(policy, &cur, &header_loc("/next/path"), opts)
-            .unwrap()
-            .as_str(),
-        "https://fetch.example.test/next/path"
-    );
+    for rel in ["/next/path", "/next/item:1"] {
+        assert_eq!(
+            resolve_redirect_hop(policy, &cur, &header_loc(rel), opts)
+                .unwrap()
+                .as_str(),
+            format!("https://fetch.example.test{rel}")
+        );
+    }
 }
 
 #[tokio::test]
