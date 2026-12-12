@@ -6,6 +6,17 @@ use regex::Regex;
 
 use crate::adapter::BasePlatformAdapter;
 
+/// Build a unique temporary file path for a downloaded remote image, preserving
+/// its extension (defaulting to `png`).
+#[cfg(any(feature = "wecom", feature = "wecom-callback", feature = "weixin"))]
+pub(crate) fn temp_image_path(prefix: &str, file_name: &str) -> std::path::PathBuf {
+    let ext = std::path::Path::new(file_name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("png");
+    std::env::temp_dir().join(format!("{prefix}_{}.{ext}", uuid::Uuid::new_v4()))
+}
+
 /// Image reference extracted from generated markdown / HTML.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InlineImageRef {
