@@ -950,11 +950,51 @@ pub(crate) fn build_provider_with_managed_policy(
 
     let use_openai_pro_backend = matches!(runtime_provider.as_str(), "openai-codex" | "codex")
         || (runtime_provider == "openai" && is_codex_chatgpt_token(&api_key));
+    let explicit_responses = provider_config
+        .and_then(|cfg| cfg.api_mode.as_deref())
+        .is_some_and(|mode| {
+            mode.trim()
+                .replace('-', "_")
+                .eq_ignore_ascii_case("codex_responses")
+        });
     if effective_policy.is_never() && use_openai_pro_backend {
         return Arc::new(CloudEscalationBlockedProvider {
             model: model.to_string(),
             reason: "cloud escalation blocked by policy (cloud_escalation=never): OpenAI Codex token routes to cloud-only backend".to_string(),
         });
+    }
+    if explicit_responses
+        && !use_openai_pro_backend
+        && zdr_adapter.is_none()
+        && (runtime_provider == "openai"
+            || provider_profiles::is_custom_responses_target(&runtime_provider))
+    {
+        let url = base_url.as_deref().map(str::trim);
+        let configured = provider_config
+            .and_then(|cfg| cfg.base_url.as_deref())
+            .map(str::trim);
+        // Only the ordinary OpenAI profile may use the default OpenAI endpoint.
+        if url == Some("") || (runtime_provider != "openai" && (url.is_none() || url != configured))
+        {
+            tracing::warn!("Responses provider requires its configured base_url");
+            return Arc::new(NoBackendProvider {
+                model: model.into(),
+            });
+        }
+        let mut provider = CodexProvider::new(&api_key)
+            .with_model(model_name.as_str())
+            .with_oauth_store_credential(from_oauth_store)
+            .with_optional_request_timeout_seconds(request_timeout_seconds);
+        if let Some(url) = url {
+            provider = provider.with_base_url(url);
+        }
+        if effective_policy.is_never() {
+            return finish_local_provider(
+                provider.with_transport_policy(HttpTransportPolicy::LocalOnly),
+                model_name,
+            );
+        }
+        return Arc::new(provider);
     }
     if effective_policy.is_never() {
         let local_url = effective_base_url

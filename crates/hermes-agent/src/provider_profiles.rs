@@ -205,6 +205,15 @@ pub fn canonical_provider_profile_id(provider: &str) -> Option<&'static str> {
     }
 }
 
+/// A user-defined endpoint without a built-in adapter or provider-specific defaults.
+pub fn is_custom_responses_target(provider: &str) -> bool {
+    let name = normalize_runtime_provider_name(provider);
+    name == "custom"
+        || (!hermes_core::providers::KNOWN_PROVIDERS.contains(&name.as_str())
+            && canonical_provider_profile_id(&name).is_none()
+            && provider_default_base_url(&name).is_none())
+}
+
 pub fn default_max_tokens(profile: &str) -> Option<u32> {
     match canonical_provider_profile_id(profile)? {
         "nvidia" => Some(16_384),

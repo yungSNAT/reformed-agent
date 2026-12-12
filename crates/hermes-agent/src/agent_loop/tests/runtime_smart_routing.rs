@@ -709,6 +709,80 @@
         assert_eq!(response.message.content.as_deref(), Some("Routed reply"));
     }
 
+    #[tokio::test]
+    async fn custom_delegation_requires_explicit_responses_mode_on_the_selected_profile() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        for explicit in [false, true] {
+            let server = MockServer::start().await;
+            let (endpoint, reply) = if explicit {
+                ("/responses", serde_json::json!({
+                    "id":"resp_1", "model":"fixture", "status":"completed",
+                    "output":[{"type":"message","role":"assistant","content":[
+                        {"type":"output_text","text":"ok"}
+                    ]}]
+                }))
+            } else {
+                ("/chat/completions", serde_json::json!({
+                    "id":"chat_1", "model":"fixture",
+                    "choices":[{"index":0, "finish_reason":"stop",
+                        "message":{"role":"assistant","content":"ok"}}]
+                }))
+            };
+            Mock::given(method("POST"))
+                .and(path(endpoint))
+                .and(wiremock::matchers::header("authorization", "Bearer fixture"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(reply))
+                .expect(1)
+                .mount(&server)
+                .await;
+            let mut config = AgentConfig {
+                api_mode: ApiMode::CodexResponses,
+                skip_memory: true,
+                skip_context_files: true,
+                ..AgentConfig::default()
+            };
+            let _home = isolate_route_learning_home(&mut config);
+            config.runtime_providers.insert(
+                "local-test".into(),
+                RuntimeProviderConfig {
+                    api_key: Some("fixture".into()),
+                    base_url: Some(server.uri()),
+                    api_mode: explicit.then_some(ApiMode::CodexResponses),
+                    ..Default::default()
+                },
+            );
+            let agent = AgentLoop::new(
+                config,
+                Arc::new(ToolRegistry::new()),
+                Arc::new(ReliabilityRoutePrimary),
+            );
+            let provider = agent
+                .build_delegation_runtime_provider("local-test", "fixture", None, None)
+                .unwrap();
+            if explicit {
+                let other = MockServer::start().await;
+                assert!(matches!(
+                    agent.build_delegation_runtime_provider(
+                        "local-test",
+                        "fixture",
+                        Some(&other.uri()),
+                        None,
+                    ),
+                    Err(AgentError::Config(msg)) if msg.contains("base_url")
+                ));
+                assert!(other.received_requests().await.unwrap().is_empty());
+            }
+            let result = provider
+                .chat_completion(&[Message::user("hello")], &[], None, None, None, None)
+                .await
+                .unwrap_or_else(|error| panic!("expected {endpoint}: {error}"));
+            assert_eq!(result.message.content.as_deref(), Some("ok"));
+            server.verify().await;
+        }
+    }
+
     #[test]
     fn test_degrade_guards_do_not_leave_custom_provider() {
         let mut runtime_providers = HashMap::new();

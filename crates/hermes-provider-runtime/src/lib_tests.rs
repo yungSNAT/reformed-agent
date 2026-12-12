@@ -1299,6 +1299,91 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn explicit_responses_mode_uses_the_configured_endpoint_and_plain_json() {
+        for (provider, mode) in [
+            ("local-test", "codex_responses"),
+            ("openai", " Codex-Responses "),
+            ("custom", "codex_responses"),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path("/v1/responses"))
+                .and(body_partial_json(serde_json::json!({"model":"fixture"})))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "id": "resp_1", "model": "fixture", "status": "completed",
+                    "output": [{"type":"message", "role":"assistant", "content":[
+                        {"type":"output_text", "text":"recorded"}
+                    ]}]
+                })))
+                .expect(1)
+                .mount(&server)
+                .await;
+            let mut config = GatewayConfig::default();
+            config.llm_providers.insert(
+                provider.into(),
+                LlmProviderConfig {
+                    api_key: Some("fixture".into()),
+                    base_url: Some(format!("{}/v1/", server.uri())),
+                    api_mode: Some(mode.into()),
+                    ..Default::default()
+                },
+            );
+            let model = format!("{provider}:fixture");
+            let client = if provider == "custom" {
+                build_provider_with_policy(&config, &model, None, CloudEscalationPolicy::Never)
+            } else {
+                build_provider(&config, &model)
+            };
+            let response = client
+                .chat_completion(
+                    &[hermes_core::Message::user("hello")],
+                    &[],
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .await
+                .unwrap_or_else(|error| panic!("{provider}: {error}"));
+            assert_eq!(response.message.content.as_deref(), Some("recorded"));
+            server.verify().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn explicit_responses_mode_requires_a_custom_url_and_respects_cloud_policy() {
+        let server = MockServer::start().await;
+        for (name, url, policy) in [
+            ("local-test", None, CloudEscalationPolicy::Allow),
+            ("openai", Some(" ".into()), CloudEscalationPolicy::Allow),
+            ("local-test", Some(server.uri()), CloudEscalationPolicy::Never),
+        ] {
+            let mut config = GatewayConfig::default();
+            config.llm_providers.insert(
+                name.into(),
+                LlmProviderConfig {
+                    api_key: Some("fixture".into()),
+                    base_url: url,
+                    api_mode: Some("codex_responses".into()),
+                    ..Default::default()
+                },
+            );
+            let client = build_provider_with_policy(&config, &format!("{name}:fixture"), None, policy);
+            assert!(client.active_credential().is_none());
+            let error = client
+                .chat_completion(&[hermes_core::Message::user("hi")], &[], None, None, None, None)
+                .await
+                .unwrap_err();
+            if policy.is_never() {
+                assert!(matches!(error, AgentError::Config(_)));
+            } else {
+                assert!(error.to_string().contains("NoBackendProvider"));
+            }
+        }
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn build_provider_sends_upstreams_user_agent_for_gmi_and_xai() {
         for (provider, user_agent) in [
             ("gmi", format!("HermesAgent/{}", env!("CARGO_PKG_VERSION"))),

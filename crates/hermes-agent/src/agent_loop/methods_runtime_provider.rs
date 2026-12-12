@@ -1267,6 +1267,31 @@ impl AgentLoop {
                 })
             }
             _ => {
+                // An inherited mode or a replacement endpoint cannot opt a profile in.
+                if let Some(cfg) = self.runtime_provider_config(provider).filter(|cfg| {
+                    matches!(cfg.api_mode, Some(ApiMode::CodexResponses))
+                        && crate::provider_profiles::is_custom_responses_target(provider)
+                }) {
+                    let url = cfg
+                        .base_url
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|url| !url.is_empty() && Some(*url) == base_url.as_deref())
+                        .ok_or_else(|| {
+                            AgentError::Config(
+                                "Custom Responses provider requires its configured base_url".into(),
+                            )
+                        })?;
+                    let mut p = CodexProvider::new(&api_key)
+                        .with_model(model_name)
+                        .with_base_url(url)
+                        .with_oauth_store_credential(from_oauth_store)
+                        .with_optional_request_timeout_seconds(request_timeout_seconds);
+                    if let Some(pool) = credential_pool {
+                        p = p.with_credential_pool(pool.clone());
+                    }
+                    return Ok(Arc::new(p));
+                }
                 let url = base_url.unwrap_or_else(|| "https://api.openai.com/v1".to_string());
                 let mut g = GenericProvider::new(url, &api_key, model_name)
                     .with_optional_request_timeout_seconds(request_timeout_seconds)
