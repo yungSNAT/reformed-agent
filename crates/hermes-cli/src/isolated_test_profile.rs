@@ -124,6 +124,15 @@ fn enter_with_input_and_timeout(test: &str, input: &[u8], timeout: Duration) -> 
     false
 }
 
+fn resolve_llvm_profile_file(profile: std::ffi::OsString) -> std::ffi::OsString {
+    if profile.to_str().is_some_and(|s| s.starts_with("%t")) {
+        return profile;
+    }
+    std::path::absolute(&profile)
+        .map(std::path::PathBuf::into_os_string)
+        .unwrap_or(profile)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{enter_with_input, enter_with_input_and_timeout, CHILD_TEST};
@@ -308,13 +317,4 @@ mod tests {
         assert!(std::path::Path::new(&resolved).is_absolute());
         assert!(resolved.to_string_lossy().ends_with("cov-%p.profraw"));
     }
-}
-
-fn resolve_llvm_profile_file(profile: std::ffi::OsString) -> std::ffi::OsString {
-    if profile.to_str().is_some_and(|s| s.starts_with("%t")) {
-        return profile;
-    }
-    std::path::absolute(&profile)
-        .map(std::path::PathBuf::into_os_string)
-        .unwrap_or(profile)
 }
