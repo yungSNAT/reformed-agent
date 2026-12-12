@@ -423,6 +423,8 @@ pub(crate) async fn serve_single_media_response(
             eof = n == 0;
             req.extend_from_slice(&chunk[..n]);
         }
+        let headers_done = req.windows(4).any(|w| w == b"\r\n\r\n");
+        assert!(headers_done, "incomplete HTTP headers");
         let _ = sock.write_all(raw.as_bytes()).await;
         let _ = sock.shutdown().await;
         String::from_utf8_lossy(&req).into_owned()

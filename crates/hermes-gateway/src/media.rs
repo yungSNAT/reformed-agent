@@ -407,7 +407,6 @@ fn map_body_stream_error(err: CheckedFetchError) -> GatewayError {
 struct PendingCacheSlot {
     dest_path: PathBuf,
     tmp_path: PathBuf,
-    tracked_tmp_path: PathBuf,
     safe_name: String,
 }
 
@@ -600,7 +599,6 @@ impl MediaCache {
         ensure_within(&tmp_path, &dest_dir, &safe_name)?;
         let spec = StageSpec {
             tmp_path,
-            tracked_tmp_path: self.coordinator.tracked_temp_path(subdir, &tmp_name),
             safe_name: display_name.to_string(),
             max_size: self.max_size,
         };
@@ -672,7 +670,6 @@ impl MediaCache {
         Ok(CacheSlot::Miss(PendingCacheSlot {
             dest_path,
             tmp_path,
-            tracked_tmp_path: self.coordinator.tracked_temp_path(subdir, &tmp_name),
             safe_name,
         }))
     }
@@ -684,13 +681,19 @@ impl MediaCache {
     ) -> Result<PathBuf, GatewayError> {
         let spec = StageSpec {
             tmp_path: slot.tmp_path,
-            tracked_tmp_path: slot.tracked_tmp_path,
             safe_name: slot.safe_name,
             max_size: self.max_size,
         };
         let mut staged = StagedCacheFile::create(Arc::clone(&self.coordinator), spec).await?;
-        while let Some(chunk) = response.next_chunk().await.map_err(map_body_stream_error)? {
-            staged = staged.write_chunk(chunk).await?;
+        loop {
+            match response.next_chunk().await.map_err(map_body_stream_error) {
+                Ok(Some(chunk)) => staged = staged.write_chunk(chunk).await?,
+                Ok(None) => break,
+                Err(err) => {
+                    staged.abort().await;
+                    return Err(err);
+                }
+            }
         }
         staged.commit(slot.dest_path.clone()).await?;
         Ok(slot.dest_path)
@@ -755,17 +758,27 @@ impl MediaCache {
     ) -> Result<PathBuf, GatewayError> {
         let spec = StageSpec {
             tmp_path: slot.tmp_path,
-            tracked_tmp_path: slot.tracked_tmp_path,
             safe_name: slot.safe_name,
             max_size: self.max_size,
         };
         let mut staged = StagedCacheFile::create(Arc::clone(&self.coordinator), spec).await?;
         let mut total = 0u64;
-        while let Some(chunk) = response.chunk().await.map_err(|_| {
-            GatewayError::ConnectionFailed("Failed to read response body: body read failed".into())
-        })? {
+        loop {
+            let chunk = match response.chunk().await {
+                Ok(Some(chunk)) => chunk,
+                Ok(None) => break,
+                Err(_) => {
+                    staged.abort().await;
+                    return Err(GatewayError::ConnectionFailed(
+                        "Failed to read response body: body read failed".into(),
+                    ));
+                }
+            };
             total = total.saturating_add(chunk.len() as u64);
-            self.validate_max_file_size(total, "downloaded body")?;
+            if let Err(err) = self.validate_max_file_size(total, "downloaded body") {
+                staged.abort().await;
+                return Err(err);
+            }
             staged = staged.write_chunk(chunk.to_vec()).await?;
         }
         staged.commit(slot.dest_path.clone()).await?;
@@ -774,51 +787,7 @@ impl MediaCache {
 
     /// Remove expired cached files based on TTL.
     pub async fn cleanup_expired(&self, ttl_seconds: u64) -> Result<u64, GatewayError> {
-        if ttl_seconds == 0 {
-            return Ok(0);
-        }
-
-        let mut removed = 0u64;
-        let now = SystemTime::now();
-
-        self.cleanup_dir(&self.cache_dir, ttl_seconds, &now, &mut removed)
-            .await?;
-
-        Ok(removed)
-    }
-
-    /// Recursively clean up expired files in a directory.
-    fn cleanup_dir<'a>(
-        &'a self,
-        dir: &'a Path,
-        ttl_seconds: u64,
-        now: &'a SystemTime,
-        removed: &'a mut u64,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), GatewayError>> + Send + 'a>>
-    {
-        Box::pin(async move {
-            let mut entries = fs::read_dir(dir).await.map_err(|e| {
-                GatewayError::ConnectionFailed(format!("Failed to read directory {:?}: {}", dir, e))
-            })?;
-
-            while let Some(entry) = entries
-                .next_entry()
-                .await
-                .map_err(cache_err("Failed to read directory entry"))?
-            {
-                let path = entry.path();
-                if path.is_dir() {
-                    self.cleanup_dir(&path, ttl_seconds, now, removed).await?;
-                } else if let Ok(modified) = entry.metadata().await.and_then(|m| m.modified()) {
-                    let age = now.duration_since(modified).unwrap_or_default().as_secs();
-                    if age > ttl_seconds && fs::remove_file(&path).await.is_ok() {
-                        *removed += 1;
-                    }
-                }
-            }
-
-            Ok(())
-        })
+        self.coordinator.cleanup_expired(ttl_seconds).await
     }
 
     /// Calculate the total size of all committed cached files.

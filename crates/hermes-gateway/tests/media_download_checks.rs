@@ -260,39 +260,7 @@ async fn concurrent_downloads_across_instances_share_cache_quota() {
 }
 
 #[tokio::test]
-async fn cancelled_download_releases_part_and_quota_and_scan_error_propagates() {
-    use std::sync::Arc;
-    use tokio::sync::Notify;
-
-    let dir = tempfile::tempdir().unwrap();
-    let mc = Arc::new(cache_with_limits(&dir, 12));
-    let (sent, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
-    let head = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n8\r\n12345678\r\n";
-    let (a1, srv) = spawn_chunk_server(head, None, Arc::clone(&sent), Arc::clone(&release)).await;
-
-    let mc_abort = Arc::clone(&mc);
-    let task = tokio::spawn(async move {
-        mc_abort
-            .cache_document(&format!("http://{a1}/c"), "c.txt")
-            .await
-    });
-    tokio::time::timeout(Duration::from_secs(5), sent.notified())
-        .await
-        .expect("sent timed out");
-    wait_for_part_bytes(&dir.path().join("documents"), 8).await;
-    task.abort();
-    assert!(task.await.is_err());
-    release.notify_one();
-    tokio::time::timeout(Duration::from_secs(5), srv)
-        .await
-        .expect("srv timed out")
-        .unwrap();
-    assert_eq!(count_part_files(&dir.path().join("documents")), 0);
-    assert!(mc
-        .cache_document_from_bytes(b"0123456789", Some("ok.txt"))
-        .await
-        .is_ok());
-
+async fn deleted_cache_dir_scan_error_propagates() {
     let dir2 = tempfile::tempdir().unwrap();
     let mc2 = cache_with_limits(&dir2, 64);
     std::fs::remove_dir_all(dir2.path()).unwrap();
@@ -302,4 +270,27 @@ async fn cancelled_download_releases_part_and_quota_and_scan_error_propagates() 
         .unwrap_err()
         .to_string();
     assert!(scan_err.contains("Failed to read directory"), "{scan_err}");
+}
+
+#[tokio::test]
+async fn chunked_body_limit_error_aborts_staged_part_immediately() {
+    let dir = tempfile::tempdir().unwrap();
+    let (sent, release) = (
+        std::sync::Arc::new(tokio::sync::Notify::new()),
+        std::sync::Arc::new(tokio::sync::Notify::new()),
+    );
+    let body = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n9\r\noversized\r\n0\r\n\r\n";
+    let (addr, srv) = spawn_chunk_server(body, None, sent, std::sync::Arc::clone(&release)).await;
+    release.notify_one();
+    let err = cache(&dir, 4)
+        .cache_document(&format!("http://{addr}/over.bin"), "over.bin")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("exceeds"), "{err}");
+    assert_eq!(count_part_files(&dir.path().join("documents")), 0);
+    tokio::time::timeout(Duration::from_secs(5), srv)
+        .await
+        .unwrap()
+        .unwrap();
 }

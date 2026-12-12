@@ -5,8 +5,10 @@ use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
+use std::time::SystemTime;
 
 use hermes_core::errors::GatewayError;
+use tokio::sync::Notify;
 use tracing::debug;
 
 use super::cache_err;
@@ -20,11 +22,12 @@ struct CoordinatorState {
     active_temps: HashSet<PathBuf>,
 }
 
-/// Coordinates quota reservations and active `.part` temp paths across every
-/// [`super::MediaCache`] instance targeting the same canonical directory.
+/// Coordinates quota reservations, active `.part` temp paths, and TTL expiry
+/// across every [`super::MediaCache`] instance targeting the same canonical dir.
 pub(super) struct DirQuotaCoordinator {
     root: PathBuf,
     state: Mutex<CoordinatorState>,
+    idle_notify: Notify,
 }
 
 fn lock_map(
@@ -58,16 +61,29 @@ fn flatten_blocking<T>(
     })
 }
 
-fn account_entry_metadata(
-    meta: std::io::Result<std::fs::Metadata>,
-    total: &mut u64,
-) -> Result<bool, GatewayError> {
-    let meta = meta.map_err(meta_scan_err)?;
-    if meta.is_dir() {
-        return Ok(true);
+fn is_symlink_or_reparse(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        meta.file_type().is_symlink()
+            || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
     }
-    *total = total.saturating_add(meta.len());
-    Ok(false)
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+
+fn inspect_entry_no_symlink(path: &Path) -> Result<(std::fs::Metadata, PathBuf), GatewayError> {
+    let meta = std::fs::symlink_metadata(path).map_err(meta_scan_err)?;
+    if is_symlink_or_reparse(&meta) {
+        return Err(GatewayError::ConnectionFailed(format!(
+            "Symlink entries are not permitted in media cache: {path:?}"
+        )));
+    }
+    let canonical = std::fs::canonicalize(path).map_err(meta_scan_err)?;
+    Ok((meta, canonical))
 }
 
 fn scan_dir_size_sync(
@@ -78,13 +94,73 @@ fn scan_dir_size_sync(
     let entries = std::fs::read_dir(dir).map_err(dir_read_err(dir))?;
     for entry in entries {
         let entry = entry.map_err(meta_scan_err)?;
-        let path = entry.path();
-        if active_temps.contains(&path) {
+        let (meta, canonical) = inspect_entry_no_symlink(&entry.path())?;
+        if active_temps.contains(&canonical) {
             continue;
         }
-        if account_entry_metadata(entry.metadata(), total)? {
-            scan_dir_size_sync(&path, active_temps, total)?;
+        if meta.is_dir() {
+            scan_dir_size_sync(&canonical, active_temps, total)?;
+        } else {
+            *total = total.saturating_add(meta.len());
         }
+    }
+    Ok(())
+}
+
+fn cleanup_dir_sync(
+    dir: &Path,
+    active_temps: &HashSet<PathBuf>,
+    ttl_seconds: u64,
+    now: SystemTime,
+) -> Result<u64, GatewayError> {
+    let entries = std::fs::read_dir(dir).map_err(dir_read_err(dir))?;
+    let mut removed = 0u64;
+    for entry in entries {
+        let entry = entry.map_err(meta_scan_err)?;
+        let (meta, canonical) = inspect_entry_no_symlink(&entry.path())?;
+        if active_temps.contains(&canonical) {
+            continue;
+        }
+        if meta.is_dir() {
+            removed += cleanup_dir_sync(&canonical, active_temps, ttl_seconds, now)?;
+        } else if let Ok(modified) = meta.modified() {
+            let age = now.duration_since(modified).unwrap_or_default().as_secs();
+            if age > ttl_seconds && std::fs::remove_file(&canonical).is_ok() {
+                removed += 1;
+            }
+        }
+    }
+    Ok(removed)
+}
+
+struct QuotaCheck<'a> {
+    safe_name: &'a str,
+    max_size: u64,
+    reserved: u64,
+    delta: u64,
+}
+
+fn check_quota_limit_locked(
+    coordinator: &DirQuotaCoordinator,
+    state: &CoordinatorState,
+    check: QuotaCheck<'_>,
+) -> Result<(), GatewayError> {
+    if check.max_size == 0 || check.delta == 0 {
+        return Ok(());
+    }
+    let mut disk_size = 0u64;
+    scan_dir_size_sync(&coordinator.root, &state.active_temps, &mut disk_size)?;
+    let next_total = disk_size
+        .saturating_add(state.in_flight_bytes)
+        .saturating_add(check.delta);
+    if next_total > check.max_size {
+        let incoming = check.reserved.saturating_add(check.delta);
+        let current =
+            disk_size.saturating_add(state.in_flight_bytes.saturating_sub(check.reserved));
+        return Err(GatewayError::ConnectionFailed(format!(
+            "Cache size limit exceeded while caching {} (current={current}, incoming={incoming}, max={})",
+            check.safe_name, check.max_size
+        )));
     }
     Ok(())
 }
@@ -101,13 +177,34 @@ impl DirQuotaCoordinator {
         let coordinator = Arc::new(Self {
             root: key.clone(),
             state: Mutex::new(CoordinatorState::default()),
+            idle_notify: Notify::new(),
         });
         guard.insert(key, Arc::downgrade(&coordinator));
         Ok(coordinator)
     }
 
-    pub(super) fn tracked_temp_path(&self, subdir: &str, tmp_file_name: &str) -> PathBuf {
-        self.root.join(subdir).join(tmp_file_name)
+    pub(super) async fn cleanup_expired(
+        self: &Arc<Self>,
+        ttl_seconds: u64,
+    ) -> Result<u64, GatewayError> {
+        if ttl_seconds == 0 {
+            return Ok(0);
+        }
+        let coordinator = Arc::clone(self);
+        flatten_blocking(
+            tokio::task::spawn_blocking(move || coordinator.cleanup_expired_sync(ttl_seconds))
+                .await,
+        )
+    }
+
+    fn cleanup_expired_sync(&self, ttl_seconds: u64) -> Result<u64, GatewayError> {
+        let state = lock_state(&self.state);
+        cleanup_dir_sync(
+            &self.root,
+            &state.active_temps,
+            ttl_seconds,
+            SystemTime::now(),
+        )
     }
 
     #[cfg(test)]
@@ -123,100 +220,193 @@ impl DirQuotaCoordinator {
             .await,
         )
     }
+
+    #[cfg(test)]
+    pub(super) async fn wait_until_idle(&self, timeout: std::time::Duration) {
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            let notified = self.idle_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            {
+                let state = lock_state(&self.state);
+                if state.active_temps.is_empty() && state.in_flight_bytes == 0 {
+                    return;
+                }
+            }
+            tokio::time::timeout_at(deadline, notified)
+                .await
+                .expect("quota coordinator idle wait timed out");
+        }
+    }
 }
 
 /// Parameters describing a staged temporary cache file before publication.
 pub(super) struct StageSpec {
     pub(super) tmp_path: PathBuf,
-    pub(super) tracked_tmp_path: PathBuf,
     pub(super) safe_name: String,
     pub(super) max_size: u64,
 }
 
-/// Tracks active-temp registration, quota reservation, and `.part` cleanup on drop.
+/// Tracks active-temp registration and quota reservation for a staged file.
 struct PartRegistration {
     coordinator: Arc<DirQuotaCoordinator>,
     tmp_path: PathBuf,
-    tracked_tmp_path: PathBuf,
     safe_name: String,
     max_size: u64,
     reserved: u64,
-    committed: bool,
 }
 
 impl PartRegistration {
-    fn register_sync(coordinator: Arc<DirQuotaCoordinator>, spec: StageSpec) -> Self {
-        lock_state(&coordinator.state)
-            .active_temps
-            .insert(spec.tracked_tmp_path.clone());
-        Self {
-            coordinator,
-            tmp_path: spec.tmp_path,
-            tracked_tmp_path: spec.tracked_tmp_path,
-            safe_name: spec.safe_name,
-            max_size: spec.max_size,
-            reserved: 0,
-            committed: false,
-        }
-    }
-
     fn reserve_bytes_sync(&mut self, delta: u64) -> Result<(), GatewayError> {
-        if self.max_size == 0 || delta == 0 {
+        if delta == 0 {
             return Ok(());
         }
         let mut state = lock_state(&self.coordinator.state);
-        let mut disk_size = 0u64;
-        scan_dir_size_sync(&self.coordinator.root, &state.active_temps, &mut disk_size)?;
-        let next_total = disk_size
-            .saturating_add(state.in_flight_bytes)
-            .saturating_add(delta);
-        if next_total > self.max_size {
-            let incoming = self.reserved.saturating_add(delta);
-            let current =
-                disk_size.saturating_add(state.in_flight_bytes.saturating_sub(self.reserved));
-            return Err(GatewayError::ConnectionFailed(format!(
-                "Cache size limit exceeded while caching {} (current={current}, incoming={incoming}, max={})",
-                self.safe_name, self.max_size
-            )));
-        }
+        let check = QuotaCheck {
+            safe_name: &self.safe_name,
+            max_size: self.max_size,
+            reserved: self.reserved,
+            delta,
+        };
+        check_quota_limit_locked(&self.coordinator, &state, check)?;
         state.in_flight_bytes = state.in_flight_bytes.saturating_add(delta);
         self.reserved = self.reserved.saturating_add(delta);
         Ok(())
     }
 
-    fn commit_sync(&mut self, dest_path: &Path) -> Result<(), GatewayError> {
+    fn commit_sync(self, dest_path: &Path) -> Result<(), GatewayError> {
         let mut state = lock_state(&self.coordinator.state);
-        std::fs::rename(&self.tmp_path, dest_path)
-            .map_err(cache_err("Failed to move cached file"))?;
-        state.active_temps.remove(&self.tracked_tmp_path);
+        let renamed = std::fs::rename(&self.tmp_path, dest_path);
+        if renamed.is_err() {
+            let _ = std::fs::remove_file(&self.tmp_path);
+        }
+        state.active_temps.remove(&self.tmp_path);
         state.in_flight_bytes = state.in_flight_bytes.saturating_sub(self.reserved);
-        self.reserved = 0;
-        self.committed = true;
+        drop(state);
+        self.coordinator.idle_notify.notify_waiters();
+        renamed.map_err(cache_err("Failed to move cached file"))?;
         debug!("Cached media into {:?}", dest_path);
         Ok(())
     }
+
+    fn release_uncommitted_sync(self) {
+        let _ = std::fs::remove_file(&self.tmp_path);
+        let mut state = lock_state(&self.coordinator.state);
+        state.active_temps.remove(&self.tmp_path);
+        state.in_flight_bytes = state.in_flight_bytes.saturating_sub(self.reserved);
+        drop(state);
+        self.coordinator.idle_notify.notify_waiters();
+    }
 }
 
-impl Drop for PartRegistration {
-    fn drop(&mut self) {
-        if !self.committed {
-            let _ = std::fs::remove_file(&self.tmp_path);
-            let mut state = lock_state(&self.coordinator.state);
-            state.active_temps.remove(&self.tracked_tmp_path);
-            state.in_flight_bytes = state.in_flight_bytes.saturating_sub(self.reserved);
-            self.reserved = 0;
+struct ActiveStage {
+    file: std::fs::File,
+    reg: PartRegistration,
+}
+
+impl ActiveStage {
+    fn cleanup_sync(self) {
+        let Self { file, reg } = self;
+        drop(file);
+        reg.release_uncommitted_sync();
+    }
+
+    fn cleanup_deferred(self) {
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn_blocking(move || self.cleanup_sync());
+        } else {
+            self.cleanup_sync();
         }
     }
 }
 
+fn finalize_stage_creation(
+    file: std::fs::File,
+    tmp_path: &Path,
+    canon: std::io::Result<PathBuf>,
+) -> Result<(std::fs::File, PathBuf), GatewayError> {
+    match canon {
+        Ok(path) => Ok((file, path)),
+        Err(e) => {
+            drop(file);
+            let _ = std::fs::remove_file(tmp_path);
+            Err(cache_err("Failed to canonicalize temp file")(e))
+        }
+    }
+}
+
+fn create_and_register_sync(
+    coordinator: Arc<DirQuotaCoordinator>,
+    spec: StageSpec,
+) -> Result<ActiveStage, GatewayError> {
+    let mut state = lock_state(&coordinator.state);
+    let file = std::fs::File::create(&spec.tmp_path).map_err(cache_err("Failed to create file"))?;
+    let (file, canonical_tmp) =
+        finalize_stage_creation(file, &spec.tmp_path, std::fs::canonicalize(&spec.tmp_path))?;
+    state.active_temps.insert(canonical_tmp.clone());
+    drop(state);
+    Ok(ActiveStage {
+        file,
+        reg: PartRegistration {
+            coordinator,
+            tmp_path: canonical_tmp,
+            safe_name: spec.safe_name,
+            max_size: spec.max_size,
+            reserved: 0,
+        },
+    })
+}
+
+fn create_reserved_atomic_sync(
+    coordinator: Arc<DirQuotaCoordinator>,
+    spec: StageSpec,
+    dest_path: &Path,
+    delta: u64,
+) -> Result<ActiveStage, GatewayError> {
+    let mut state = lock_state(&coordinator.state);
+    let check = QuotaCheck {
+        safe_name: &spec.safe_name,
+        max_size: spec.max_size,
+        reserved: 0,
+        delta,
+    };
+    check_quota_limit_locked(&coordinator, &state, check)?;
+    let parent = dest_path.parent().unwrap_or(&coordinator.root);
+    std::fs::create_dir_all(parent).map_err(cache_err("Failed to create cache subdirectory"))?;
+    let file = std::fs::File::create(&spec.tmp_path).map_err(cache_err("Failed to create file"))?;
+    let (file, canonical_tmp) =
+        finalize_stage_creation(file, &spec.tmp_path, std::fs::canonicalize(&spec.tmp_path))?;
+    state.active_temps.insert(canonical_tmp.clone());
+    state.in_flight_bytes = state.in_flight_bytes.saturating_add(delta);
+    drop(state);
+    Ok(ActiveStage {
+        file,
+        reg: PartRegistration {
+            coordinator,
+            tmp_path: canonical_tmp,
+            safe_name: spec.safe_name,
+            max_size: spec.max_size,
+            reserved: delta,
+        },
+    })
+}
+
 /// Owns an open staged `.part` file handle and its [`PartRegistration`].
 ///
-/// Field declaration order guarantees `file` closes before `reg` drops and
-/// removes `tmp_path` (required on Windows). Moved by value into each
-/// `spawn_blocking` op so caller cancellation never races ahead of syscalls.
+/// Uncommitted drops on a Tokio executor thread offload file removal and
+/// coordinator lock acquisition onto `spawn_blocking` so async workers never
+/// stall behind a recursive disk scan.
 pub(super) struct StagedCacheFile {
-    file: std::fs::File,
-    reg: PartRegistration,
+    stage: Option<ActiveStage>,
+}
+
+impl Drop for StagedCacheFile {
+    fn drop(&mut self) {
+        if let Some(stage) = self.stage.take() {
+            stage.cleanup_deferred();
+        }
+    }
 }
 
 impl StagedCacheFile {
@@ -226,10 +416,8 @@ impl StagedCacheFile {
     ) -> Result<Self, GatewayError> {
         flatten_blocking(
             tokio::task::spawn_blocking(move || {
-                let reg = PartRegistration::register_sync(coordinator, spec);
-                let file = std::fs::File::create(&reg.tmp_path)
-                    .map_err(cache_err("Failed to create file"))?;
-                Ok(Self { file, reg })
+                let stage = create_and_register_sync(coordinator, spec)?;
+                Ok(Self { stage: Some(stage) })
             })
             .await,
         )
@@ -238,23 +426,38 @@ impl StagedCacheFile {
     pub(super) async fn write_chunk(mut self, chunk: Vec<u8>) -> Result<Self, GatewayError> {
         flatten_blocking(
             tokio::task::spawn_blocking(move || {
-                self.reg.reserve_bytes_sync(chunk.len() as u64)?;
-                self.file
-                    .write_all(&chunk)
-                    .map_err(cache_err("Failed to write file"))?;
+                let res = (|| -> Result<(), GatewayError> {
+                    let stage = self.stage.as_mut().expect("active stage");
+                    stage.reg.reserve_bytes_sync(chunk.len() as u64)?;
+                    stage
+                        .file
+                        .write_all(&chunk)
+                        .map_err(cache_err("Failed to write file"))
+                })();
+                if let Err(err) = res {
+                    self.stage.take().expect("active stage").cleanup_sync();
+                    return Err(err);
+                }
                 Ok(self)
             })
             .await,
         )
     }
 
+    pub(super) async fn abort(mut self) {
+        let stage = self.stage.take().expect("active stage");
+        let _ = tokio::task::spawn_blocking(move || stage.cleanup_sync()).await;
+    }
+
     pub(super) async fn commit(mut self, dest_path: PathBuf) -> Result<(), GatewayError> {
         flatten_blocking(
             tokio::task::spawn_blocking(move || {
-                self.file
+                let stage = self.stage.as_mut().expect("active stage");
+                stage
+                    .file
                     .flush()
                     .map_err(cache_err("Failed to flush file"))?;
-                let Self { file, mut reg } = self;
+                let ActiveStage { file, reg } = self.stage.take().expect("active stage");
                 drop(file);
                 reg.commit_sync(&dest_path)
             })
@@ -270,16 +473,19 @@ impl StagedCacheFile {
     ) -> Result<(), GatewayError> {
         flatten_blocking(
             tokio::task::spawn_blocking(move || {
-                let mut reg = PartRegistration::register_sync(coordinator, spec);
-                reg.reserve_bytes_sync(data.len() as u64)?;
-                let parent = dest_path.parent().unwrap_or(&reg.coordinator.root);
-                std::fs::create_dir_all(parent)
-                    .map_err(cache_err("Failed to create cache subdirectory"))?;
-                let mut file = std::fs::File::create(&reg.tmp_path)
-                    .map_err(cache_err("Failed to create file"))?;
-                file.write_all(&data)
+                let stage =
+                    create_reserved_atomic_sync(coordinator, spec, &dest_path, data.len() as u64)?;
+                let mut staged = Self { stage: Some(stage) };
+                let active = staged.stage.as_mut().expect("active stage");
+                active
+                    .file
+                    .write_all(&data)
                     .map_err(cache_err("Failed to write file"))?;
-                file.flush().map_err(cache_err("Failed to flush file"))?;
+                active
+                    .file
+                    .flush()
+                    .map_err(cache_err("Failed to flush file"))?;
+                let ActiveStage { file, reg } = staged.stage.take().expect("active stage");
                 drop(file);
                 reg.commit_sync(&dest_path)
             })
@@ -289,31 +495,5 @@ impl StagedCacheFile {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn committed_part_named_files_count_toward_quota_and_errors_propagate() {
-        let dir = tempfile::tempdir().unwrap();
-        let subdir = dir.path().join("docs");
-        std::fs::create_dir_all(&subdir).unwrap();
-        std::fs::write(subdir.join("legit.part"), b"123456").unwrap();
-
-        let c1 = DirQuotaCoordinator::for_dir(dir.path()).unwrap();
-        let c2 = DirQuotaCoordinator::for_dir(&dir.path().join(".")).unwrap();
-        assert!(Arc::ptr_eq(&c1, &c2));
-        assert_eq!(c1.committed_size().await.unwrap(), 6);
-
-        let mut total = 0u64;
-        let denied = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied");
-        let meta_err = account_entry_metadata(Err(denied), &mut total)
-            .unwrap_err()
-            .to_string();
-        assert!(meta_err.contains("Failed to read file metadata"));
-
-        let aborted = tokio::spawn(std::future::pending::<Result<(), GatewayError>>());
-        aborted.abort();
-        let join_err = flatten_blocking(aborted.await).unwrap_err().to_string();
-        assert!(join_err.contains("Cache task failed"), "{join_err}");
-    }
-}
+#[path = "quota_tests.rs"]
+mod tests;
