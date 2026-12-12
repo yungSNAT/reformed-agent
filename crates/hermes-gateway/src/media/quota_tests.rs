@@ -41,19 +41,26 @@ fn create_test_dir_link(base_dir: &Path, sub: &str, link_name: &str, target_rel:
     }
 }
 
+fn part_file_has_bytes_sync(dir: &Path, min_len: u64) -> bool {
+    std::fs::read_dir(dir).ok().is_some_and(|rd| {
+        rd.filter_map(Result::ok).any(|entry| {
+            let path = entry.path();
+            path.extension().is_some_and(|ext| ext == "part")
+                && std::fs::metadata(&path).is_ok_and(|meta| meta.len() >= min_len)
+        })
+    })
+}
+
 async fn wait_for_part_bytes(dir: &Path, min_len: u64) {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     let mut ready = false;
     while !ready {
         assert!(tokio::time::Instant::now() < deadline, "part file timeout");
         tokio::time::sleep(Duration::from_millis(10)).await;
-        ready = std::fs::read_dir(dir).ok().is_some_and(|rd| {
-            rd.filter_map(Result::ok).any(|entry| {
-                let path = entry.path();
-                path.extension().is_some_and(|ext| ext == "part")
-                    && std::fs::metadata(&path).is_ok_and(|meta| meta.len() >= min_len)
-            })
-        });
+        let dir_buf = dir.to_path_buf();
+        ready = tokio::task::spawn_blocking(move || part_file_has_bytes_sync(&dir_buf, min_len))
+            .await
+            .unwrap();
     }
 }
 
@@ -71,10 +78,14 @@ async fn committed_part_files_count_and_error_helpers_propagate() {
 
     let tmp_path = subdir.join("orphan.part");
     let file = std::fs::File::create(&tmp_path).unwrap();
-    let err = finalize_stage_creation(file, &tmp_path, Err(std::io::Error::other("boom")))
-        .unwrap_err()
-        .to_string();
-    assert!(err.contains("Failed to canonicalize temp file"));
+    let err = finalize_stage_creation(
+        file,
+        &tmp_path,
+        Err(GatewayError::ConnectionFailed("boom".into())),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("boom"));
     assert!(!tmp_path.exists());
 
     let missing_err = inspect_entry_no_symlink(&subdir.join("missing"))
@@ -144,12 +155,13 @@ async fn unlimited_in_flight_write_is_visible_to_bounded_instance() {
 }
 
 #[tokio::test]
-async fn symlink_inside_cache_is_rejected_by_scan_and_cleanup() {
+async fn symlink_inside_cache_is_rejected_by_scan_cleanup_and_create() {
     let tmp = tempfile::tempdir().unwrap();
     let cache_dir = tmp.path().join("cache");
     let outside = tmp.path().join("outside");
+    let nested_outside = outside.join("nested");
     std::fs::create_dir_all(&cache_dir).unwrap();
-    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::create_dir_all(&nested_outside).unwrap();
     std::fs::write(outside.join("ext.bin"), b"secret").unwrap();
     create_test_dir_link(tmp.path(), "cache", "linked_dir", "outside");
 
@@ -159,6 +171,37 @@ async fn symlink_inside_cache_is_rejected_by_scan_and_cleanup() {
 
     let clean_err = coord.cleanup_expired(60).await.unwrap_err().to_string();
     assert!(clean_err.contains("Symlink entries are not permitted"));
+
+    let linked_err = StagedCacheFile::create(
+        Arc::clone(&coord),
+        stage_spec(cache_dir.join("linked_dir/.a.part"), "a.bin", 64),
+    )
+    .await
+    .err()
+    .unwrap()
+    .to_string();
+    assert!(linked_err.contains("Symlink entries are not permitted"));
+
+    let nested_err = StagedCacheFile::create(
+        Arc::clone(&coord),
+        stage_spec(cache_dir.join("linked_dir/nested/.b.part"), "b.bin", 64),
+    )
+    .await
+    .err()
+    .unwrap()
+    .to_string();
+    assert!(nested_err.contains("Symlink entries are not permitted"));
+
+    let atomic_err = StagedCacheFile::write_atomic_bytes(
+        Arc::clone(&coord),
+        stage_spec(cache_dir.join("linked_dir/.c.part"), "c.bin", 64),
+        cache_dir.join("linked_dir/c.bin"),
+        b"hi".to_vec(),
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(atomic_err.contains("Symlink entries are not permitted"));
 }
 
 #[tokio::test]
@@ -220,7 +263,7 @@ async fn commit_rename_failure_releases_part_and_quota() {
 }
 
 #[test]
-fn sync_drop_outside_tokio_cleans_part_and_releases_reservation() {
+fn sync_drop_and_exclusive_create_enforce_raii_cleanup() {
     let dir = tempfile::tempdir().unwrap();
     let docs = dir.path().join("documents");
     std::fs::create_dir_all(&docs).unwrap();
@@ -228,13 +271,17 @@ fn sync_drop_outside_tokio_cleans_part_and_releases_reservation() {
     let tmp_path = docs.join(".sync.part");
     let mut stage = create_and_register_sync(
         Arc::clone(&coord),
-        StageSpec {
-            tmp_path: tmp_path.clone(),
-            safe_name: "sync.bin".into(),
-            max_size: 64,
-        },
+        stage_spec(tmp_path.clone(), "sync.bin", 64),
     )
     .unwrap();
+    let dup_err = create_and_register_sync(
+        Arc::clone(&coord),
+        stage_spec(tmp_path.clone(), "sync.bin", 64),
+    )
+    .err()
+    .unwrap()
+    .to_string();
+    assert!(dup_err.contains("Failed to create file"));
     stage.reg.reserve_bytes_sync(12).unwrap();
     let staged = StagedCacheFile { stage: Some(stage) };
     assert!(tmp_path.exists());
@@ -269,26 +316,23 @@ async fn cancelled_download_releases_part_and_quota_via_idle_notify() {
 
     let cache_task = Arc::clone(&cache);
     let task = tokio::spawn(async move {
-        let req = reqwest::Client::new().get(format!("http://{addr}/c"));
+        let url = format!("http://{addr}/c");
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
         cache_task
-            .cache_file_from_request(&format!("http://{addr}/c"), "documents", "c.txt", req)
+            .cache_file_from_request(&url, "documents", "c.txt", client.get(&url))
             .await
     });
-    tokio::time::timeout(Duration::from_secs(5), sent.notified())
-        .await
-        .unwrap();
+    let five = Duration::from_secs(5);
+    tokio::time::timeout(five, sent.notified()).await.unwrap();
     wait_for_part_bytes(&dir.path().join("documents"), 8).await;
     task.abort();
     assert!(task.await.is_err());
     release.notify_one();
-    tokio::time::timeout(Duration::from_secs(5), srv)
-        .await
-        .unwrap()
-        .unwrap();
-    coord.wait_until_idle(Duration::from_secs(5)).await;
+    tokio::time::timeout(five, srv).await.unwrap().unwrap();
+    coord.wait_until_idle(five).await;
     assert_eq!(count_part_files(&dir.path().join("documents")), 0);
-    assert!(cache
+    let ok = cache
         .cache_document_from_bytes(b"0123456789", Some("ok.txt"))
-        .await
-        .is_ok());
+        .await;
+    assert!(ok.is_ok());
 }

@@ -86,6 +86,16 @@ fn inspect_entry_no_symlink(path: &Path) -> Result<(std::fs::Metadata, PathBuf),
     Ok((meta, canonical))
 }
 
+fn verify_parent_no_symlink(root: &Path, parent: &Path) -> Result<(), GatewayError> {
+    let (meta, canonical_parent) = inspect_entry_no_symlink(parent)?;
+    if !meta.is_dir() || !canonical_parent.starts_with(root) {
+        return Err(GatewayError::ConnectionFailed(format!(
+            "Symlink entries are not permitted in media cache: {parent:?}"
+        )));
+    }
+    Ok(())
+}
+
 fn scan_dir_size_sync(
     dir: &Path,
     active_temps: &HashSet<PathBuf>,
@@ -248,13 +258,18 @@ pub(super) struct StageSpec {
     pub(super) max_size: u64,
 }
 
-/// Tracks active-temp registration and quota reservation for a staged file.
+/// RAII guard for active-temp registration, quota reservation, and cleanup.
+///
+/// Keeps `op_path` (original non-canonical path for destructive file ops)
+/// separate from `tracked_path` (canonical key in `active_temps`).
 struct PartRegistration {
     coordinator: Arc<DirQuotaCoordinator>,
-    tmp_path: PathBuf,
+    op_path: PathBuf,
+    tracked_path: PathBuf,
     safe_name: String,
     max_size: u64,
     reserved: u64,
+    released: bool,
 }
 
 impl PartRegistration {
@@ -275,65 +290,83 @@ impl PartRegistration {
         Ok(())
     }
 
-    fn commit_sync(self, dest_path: &Path) -> Result<(), GatewayError> {
+    fn commit_sync(mut self, dest_path: &Path) -> Result<(), GatewayError> {
         let mut state = lock_state(&self.coordinator.state);
-        let renamed = std::fs::rename(&self.tmp_path, dest_path);
+        let renamed = std::fs::rename(&self.op_path, dest_path);
         if renamed.is_err() {
-            let _ = std::fs::remove_file(&self.tmp_path);
+            let _ = std::fs::remove_file(&self.op_path);
         }
-        state.active_temps.remove(&self.tmp_path);
+        state.active_temps.remove(&self.tracked_path);
         state.in_flight_bytes = state.in_flight_bytes.saturating_sub(self.reserved);
+        self.reserved = 0;
+        self.released = true;
         drop(state);
         self.coordinator.idle_notify.notify_waiters();
         renamed.map_err(cache_err("Failed to move cached file"))?;
         debug!("Cached media into {:?}", dest_path);
         Ok(())
     }
+}
 
-    fn release_uncommitted_sync(self) {
-        let _ = std::fs::remove_file(&self.tmp_path);
-        let mut state = lock_state(&self.coordinator.state);
-        state.active_temps.remove(&self.tmp_path);
-        state.in_flight_bytes = state.in_flight_bytes.saturating_sub(self.reserved);
-        drop(state);
-        self.coordinator.idle_notify.notify_waiters();
+impl Drop for PartRegistration {
+    fn drop(&mut self) {
+        if !self.released {
+            let mut state = lock_state(&self.coordinator.state);
+            let _ = std::fs::remove_file(&self.op_path);
+            state.active_temps.remove(&self.tracked_path);
+            state.in_flight_bytes = state.in_flight_bytes.saturating_sub(self.reserved);
+            self.reserved = 0;
+            self.released = true;
+            drop(state);
+            self.coordinator.idle_notify.notify_waiters();
+        }
     }
 }
 
+/// Field declaration order guarantees `file` closes before `reg` drops and
+/// unlinks `op_path` (required on Windows).
 struct ActiveStage {
     file: std::fs::File,
     reg: PartRegistration,
 }
 
 impl ActiveStage {
-    fn cleanup_sync(self) {
-        let Self { file, reg } = self;
-        drop(file);
-        reg.release_uncommitted_sync();
-    }
-
     fn cleanup_deferred(self) {
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn_blocking(move || self.cleanup_sync());
+            handle.spawn_blocking(move || drop(self));
         } else {
-            self.cleanup_sync();
+            drop(self);
         }
     }
 }
 
 fn finalize_stage_creation(
     file: std::fs::File,
-    tmp_path: &Path,
-    canon: std::io::Result<PathBuf>,
+    op_path: &Path,
+    inspected: Result<(std::fs::Metadata, PathBuf), GatewayError>,
 ) -> Result<(std::fs::File, PathBuf), GatewayError> {
-    match canon {
-        Ok(path) => Ok((file, path)),
-        Err(e) => {
+    match inspected {
+        Ok((_, tracked_path)) => Ok((file, tracked_path)),
+        Err(err) => {
             drop(file);
-            let _ = std::fs::remove_file(tmp_path);
-            Err(cache_err("Failed to canonicalize temp file")(e))
+            let _ = std::fs::remove_file(op_path);
+            Err(err)
         }
     }
+}
+
+fn open_staged_temp_locked(
+    root: &Path,
+    op_path: &Path,
+) -> Result<(std::fs::File, PathBuf), GatewayError> {
+    let parent = op_path.parent().unwrap_or(root);
+    verify_parent_no_symlink(root, parent)?;
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(op_path)
+        .map_err(cache_err("Failed to create file"))?;
+    finalize_stage_creation(file, op_path, inspect_entry_no_symlink(op_path))
 }
 
 fn create_and_register_sync(
@@ -341,19 +374,19 @@ fn create_and_register_sync(
     spec: StageSpec,
 ) -> Result<ActiveStage, GatewayError> {
     let mut state = lock_state(&coordinator.state);
-    let file = std::fs::File::create(&spec.tmp_path).map_err(cache_err("Failed to create file"))?;
-    let (file, canonical_tmp) =
-        finalize_stage_creation(file, &spec.tmp_path, std::fs::canonicalize(&spec.tmp_path))?;
-    state.active_temps.insert(canonical_tmp.clone());
+    let (file, tracked_path) = open_staged_temp_locked(&coordinator.root, &spec.tmp_path)?;
+    state.active_temps.insert(tracked_path.clone());
     drop(state);
     Ok(ActiveStage {
         file,
         reg: PartRegistration {
             coordinator,
-            tmp_path: canonical_tmp,
+            op_path: spec.tmp_path,
+            tracked_path,
             safe_name: spec.safe_name,
             max_size: spec.max_size,
             reserved: 0,
+            released: false,
         },
     })
 }
@@ -373,21 +406,27 @@ fn create_reserved_atomic_sync(
     };
     check_quota_limit_locked(&coordinator, &state, check)?;
     let parent = dest_path.parent().unwrap_or(&coordinator.root);
-    std::fs::create_dir_all(parent).map_err(cache_err("Failed to create cache subdirectory"))?;
-    let file = std::fs::File::create(&spec.tmp_path).map_err(cache_err("Failed to create file"))?;
-    let (file, canonical_tmp) =
-        finalize_stage_creation(file, &spec.tmp_path, std::fs::canonicalize(&spec.tmp_path))?;
-    state.active_temps.insert(canonical_tmp.clone());
+    let parent_is_symlink = std::fs::symlink_metadata(parent)
+        .ok()
+        .is_some_and(|meta| is_symlink_or_reparse(&meta));
+    if !parent_is_symlink {
+        std::fs::create_dir_all(parent)
+            .map_err(cache_err("Failed to create cache subdirectory"))?;
+    }
+    let (file, tracked_path) = open_staged_temp_locked(&coordinator.root, &spec.tmp_path)?;
+    state.active_temps.insert(tracked_path.clone());
     state.in_flight_bytes = state.in_flight_bytes.saturating_add(delta);
     drop(state);
     Ok(ActiveStage {
         file,
         reg: PartRegistration {
             coordinator,
-            tmp_path: canonical_tmp,
+            op_path: spec.tmp_path,
+            tracked_path,
             safe_name: spec.safe_name,
             max_size: spec.max_size,
             reserved: delta,
+            released: false,
         },
     })
 }
@@ -424,21 +463,15 @@ impl StagedCacheFile {
     }
 
     pub(super) async fn write_chunk(mut self, chunk: Vec<u8>) -> Result<Self, GatewayError> {
+        let mut stage = self.stage.take().expect("active stage");
         flatten_blocking(
             tokio::task::spawn_blocking(move || {
-                let res = (|| -> Result<(), GatewayError> {
-                    let stage = self.stage.as_mut().expect("active stage");
-                    stage.reg.reserve_bytes_sync(chunk.len() as u64)?;
-                    stage
-                        .file
-                        .write_all(&chunk)
-                        .map_err(cache_err("Failed to write file"))
-                })();
-                if let Err(err) = res {
-                    self.stage.take().expect("active stage").cleanup_sync();
-                    return Err(err);
-                }
-                Ok(self)
+                stage.reg.reserve_bytes_sync(chunk.len() as u64)?;
+                stage
+                    .file
+                    .write_all(&chunk)
+                    .map_err(cache_err("Failed to write file"))?;
+                Ok(Self { stage: Some(stage) })
             })
             .await,
         )
@@ -446,18 +479,18 @@ impl StagedCacheFile {
 
     pub(super) async fn abort(mut self) {
         let stage = self.stage.take().expect("active stage");
-        let _ = tokio::task::spawn_blocking(move || stage.cleanup_sync()).await;
+        let _ = tokio::task::spawn_blocking(move || drop(stage)).await;
     }
 
     pub(super) async fn commit(mut self, dest_path: PathBuf) -> Result<(), GatewayError> {
+        let mut stage = self.stage.take().expect("active stage");
         flatten_blocking(
             tokio::task::spawn_blocking(move || {
-                let stage = self.stage.as_mut().expect("active stage");
                 stage
                     .file
                     .flush()
                     .map_err(cache_err("Failed to flush file"))?;
-                let ActiveStage { file, reg } = self.stage.take().expect("active stage");
+                let ActiveStage { file, reg } = stage;
                 drop(file);
                 reg.commit_sync(&dest_path)
             })
@@ -473,19 +506,17 @@ impl StagedCacheFile {
     ) -> Result<(), GatewayError> {
         flatten_blocking(
             tokio::task::spawn_blocking(move || {
-                let stage =
+                let mut stage =
                     create_reserved_atomic_sync(coordinator, spec, &dest_path, data.len() as u64)?;
-                let mut staged = Self { stage: Some(stage) };
-                let active = staged.stage.as_mut().expect("active stage");
-                active
+                stage
                     .file
                     .write_all(&data)
                     .map_err(cache_err("Failed to write file"))?;
-                active
+                stage
                     .file
                     .flush()
                     .map_err(cache_err("Failed to flush file"))?;
-                let ActiveStage { file, reg } = staged.stage.take().expect("active stage");
+                let ActiveStage { file, reg } = stage;
                 drop(file);
                 reg.commit_sync(&dest_path)
             })
