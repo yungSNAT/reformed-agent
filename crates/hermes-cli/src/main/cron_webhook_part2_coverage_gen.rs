@@ -31,6 +31,8 @@
             let script = script.to_str().unwrap();
             let replacement_script = replacement_script.to_str().unwrap();
             let workdir = state.to_str().unwrap();
+            let canonical = state.canonicalize().unwrap();
+            let expected_workdir = Some(canonical.to_str().unwrap());
 
             CronArgs {
                 action: Some("add"),
@@ -64,7 +66,7 @@
             assert!(job.no_agent);
             assert_eq!(job.script_timeout_seconds, Some(11));
             assert_eq!(job.script_shell.as_deref(), Some("sh"));
-            assert_eq!(job.workdir.as_deref(), Some(workdir));
+            assert_eq!(job.workdir.as_deref(), expected_workdir);
 
             assert_config_error(
                 CronArgs {
@@ -138,7 +140,7 @@
             assert!(edited.no_agent);
             assert_eq!(edited.script_timeout_seconds, Some(22));
             assert_eq!(edited.script_shell.as_deref(), Some("bash"));
-            assert_eq!(edited.workdir.as_deref(), Some(workdir));
+            assert_eq!(edited.workdir.as_deref(), expected_workdir);
 
             CronArgs {
                 action: Some("edit"),
