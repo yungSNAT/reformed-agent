@@ -226,13 +226,14 @@ impl AgentLoop {
     ) -> TurnRuntimeRoute {
         let pri = self.primary_runtime_snapshot();
         let mut sig = pri.to_signature();
+        let qualified = cand.qualified_spec();
         sig.provider = Some(cand.provider.clone());
-        sig.model = cand.model.clone();
+        sig.model = qualified.clone();
         let pri_provider = pri.provider.as_deref().unwrap_or("openai");
         let same_primary = crate::fallback::runtime_provider_identity(&cand.provider)
             == crate::fallback::runtime_provider_identity(pri_provider);
         TurnRuntimeRoute {
-            model: cand.model.clone(),
+            model: qualified,
             provider: Some(cand.provider.clone()),
             base_url: None,
             api_key_env: None,
@@ -588,13 +589,16 @@ impl AgentLoop {
         reqs: &crate::fallback::FallbackRequestRequirements,
     ) -> Option<crate::fallback::FallbackCandidate> {
         let default_provider = self.config.provider.as_deref().unwrap_or("openai");
-        let active_spec = self.parse_model_spec_for_loop(default_provider, active_model);
         let active_provider = route
             .and_then(|r| r.provider.as_deref())
             .map(str::trim)
             .filter(|p| !p.is_empty())
             .map(str::to_string)
-            .unwrap_or_else(|| active_spec.provider.clone());
+            .unwrap_or_else(|| {
+                self.parse_model_spec_for_loop(default_provider, active_model)
+                    .provider
+            });
+        let active_spec = self.parse_model_spec_for_loop(active_provider.as_str(), active_model);
         let active_key =
             crate::fallback::model_dedup_key(active_provider.as_str(), &active_spec.model);
         let active_spec_key =

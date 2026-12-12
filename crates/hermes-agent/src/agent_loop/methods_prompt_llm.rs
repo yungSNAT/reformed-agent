@@ -42,11 +42,30 @@ impl AgentLoop {
         let Some(rt) = route else {
             return primary(parsed.provider, &parsed.model, false);
         };
-        let runtime_provider_name = rt.provider.clone().unwrap_or(parsed.provider);
+        let (runtime_provider_name, runtime_model_name) = match rt
+            .provider
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+        {
+            Some(prov) => {
+                let stripped = model
+                    .trim()
+                    .split_once(':')
+                    .filter(|(prefix, _)| prefix.trim().eq_ignore_ascii_case(prov))
+                    .map(|(_, rest)| rest.trim())
+                    .filter(|rest| !rest.is_empty());
+                let resolved_model = stripped
+                    .map(str::to_string)
+                    .unwrap_or_else(|| parsed.model.clone());
+                (prov.to_string(), resolved_model)
+            }
+            None => (parsed.provider, parsed.model),
+        };
         let mode = rt.api_mode.as_ref().unwrap_or(&self.config.api_mode);
         match self.build_runtime_provider(
             &runtime_provider_name,
-            &parsed.model,
+            &runtime_model_name,
             rt.base_url.as_deref(),
             rt.api_key_env.as_deref(),
             None,
@@ -56,7 +75,7 @@ impl AgentLoop {
             Ok(provider) => AttemptRuntime {
                 wire_model: Self::runtime_wire_model_for_provider(
                     &runtime_provider_name,
-                    &parsed.model,
+                    &runtime_model_name,
                 ),
                 provider_name: runtime_provider_name,
                 provider,

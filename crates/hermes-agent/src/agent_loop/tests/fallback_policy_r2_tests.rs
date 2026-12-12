@@ -197,11 +197,73 @@ fn degrade_resolvers_preserve_routed_provider_identity_for_unqualified_fallback(
     for (cand, route) in [(&cost_c, &cost_r), (&rel_c, &rel_r)] {
         assert_eq!(cand.qualified_spec(), "anthropic:claude-3-5-haiku");
         assert_eq!(route.provider.as_deref(), Some("anthropic"));
-        assert_eq!(route.model, "claude-3-5-haiku");
+        assert_eq!(route.model, "anthropic:claude-3-5-haiku");
         assert_eq!(route.signature.provider.as_deref(), Some("anthropic"));
-        assert_eq!(route.signature.model, "claude-3-5-haiku");
+        assert_eq!(route.signature.model, "anthropic:claude-3-5-haiku");
         assert!(route.credential_pool.is_none());
     }
+}
+
+#[test]
+fn guard_route_preserves_colon_bearing_model_through_attempt_runtime() {
+    let mut cfg = AgentConfig {
+        model: "openai:gpt-5.4".into(),
+        provider: Some("openai".into()),
+        ..AgentConfig::default()
+    };
+    cfg.runtime_providers.insert(
+        "custom".into(),
+        RuntimeProviderConfig {
+            api_key: Some("stub-custom-key".into()),
+            base_url: Some("http://127.0.0.1:9999/v1".into()),
+            ..RuntimeProviderConfig::default()
+        },
+    );
+    let agent = AgentLoop::new(
+        cfg,
+        Arc::new(ToolRegistry::new()),
+        Arc::new(ScriptedProvider::new(Vec::new())),
+    );
+    let cand = FallbackCandidate::parse(
+        "custom:llama3:8b",
+        "openai",
+        &["custom"],
+        FallbackCandidateSource::ExplicitList,
+    )
+    .unwrap();
+    let route = agent.turn_route_reliability_guard_candidate(&cand);
+    assert_eq!(route.provider.as_deref(), Some("custom"));
+    assert_eq!(route.model, "custom:llama3:8b");
+    let attempt = agent.attempt_runtime(Some(&route), route.model.as_str());
+    assert!(!attempt.primary_fallback);
+    assert_eq!(attempt.provider_name, "custom");
+    assert_eq!(attempt.wire_model, "llama3:8b");
+}
+
+#[test]
+fn cost_degrade_dedup_uses_effective_routed_provider_for_unqualified_active_model() {
+    let mut cfg = AgentConfig {
+        model: "openai:gpt-5.4".into(),
+        provider: Some("openai".into()),
+        ..AgentConfig::default()
+    };
+    cfg.retry.fallback_models = vec!["openai:gpt-4o-mini".into()];
+    let agent = AgentLoop::new(
+        cfg,
+        Arc::new(ToolRegistry::new()),
+        Arc::new(ScriptedProvider::new(Vec::new())),
+    );
+    let mut active_route = agent.turn_route_reliability_guard("gpt-4o-mini".into());
+    active_route.provider = Some("anthropic".into());
+    let plain = FallbackRequestRequirements {
+        requires_tools: false,
+        requires_vision: false,
+    };
+    let cand = agent
+        .resolve_cost_degrade_model_for("gpt-4o-mini", Some(&active_route), &plain)
+        .expect("explicit openai fallback must not be excluded by anthropic routed turn");
+    assert_eq!(cand.provider, "openai");
+    assert_eq!(cand.model, "gpt-4o-mini");
 }
 
 #[test]
