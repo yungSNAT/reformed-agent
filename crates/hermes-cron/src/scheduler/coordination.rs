@@ -159,9 +159,9 @@ impl RunLease {
             let mut next = job.clone();
             let interrupted = next
                 .scheduled_claim
-                .take()
                 .is_some_and(|due| Some(due) == next.next_run);
             if interrupted {
+                // Recovery needs this claim to distinguish a later edit from the failed run.
                 next.mark_failed();
             } else {
                 // A changed next_run denotes a separately scheduled occurrence.

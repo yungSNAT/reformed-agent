@@ -128,6 +128,44 @@ async fn manual_completion_reports_a_failed_save_and_releases_the_lease() {
 }
 
 #[tokio::test]
+async fn retry_after_interruption_preserves_a_peers_replacement_occurrence() {
+    for (sqlite, legacy) in [(false, false), (true, false), (false, true), (true, true)] {
+        let dir = tempdir().unwrap();
+        let executor = Arc::new(BlockingTestExecutor::default());
+        let scheduler = || CronScheduler::new_with_executor(durable_store(&dir, sqlite), executor.clone());
+        let a = scheduler();
+        let b = scheduler();
+        let mut job = due_test_job("interrupted before an edit");
+        job.repeat = Some(1);
+        if legacy {
+            job.mark_failed();
+        } else {
+            job.scheduled_claim = job.next_run;
+        }
+        a.persistence.save_job(&job).await.unwrap();
+        assert_eq!(a.tick_due_jobs().await, 0);
+        let mut edit = b.get_job(&job.id).await.unwrap();
+        assert_eq!(edit.status, JobStatus::Failed);
+        assert_eq!(edit.scheduled_claim, job.scheduled_claim);
+        let replacement = job.next_run.unwrap() - SignedDuration::from_secs(60);
+        edit.next_run = Some(replacement);
+        b.update_job(&job.id, edit).await.unwrap();
+
+        executor.release.add_permits(2);
+        a.run_job(&job.id).await.unwrap();
+        let restarted = scheduler();
+        let saved = restarted.get_job(&job.id).await.unwrap();
+        assert_eq!(saved.status, JobStatus::Active);
+        assert_eq!(saved.next_run, Some(replacement));
+        assert!(saved.scheduled_claim.is_none());
+        assert_eq!(restarted.tick_due_jobs().await, 1);
+        wait_for_idle(&restarted, &job.id).await;
+        assert_eq!(b.tick_due_jobs().await, 0);
+        assert_eq!(executor.started.load(Ordering::SeqCst), 2);
+    }
+}
+
+#[tokio::test]
 async fn manual_delivery_failure_still_records_execution_across_restart() {
     let executor = Arc::new(BlockingTestExecutor {
         fail_delivery: true,
@@ -137,6 +175,8 @@ async fn manual_delivery_failure_still_records_execution_across_restart() {
     let mut source = due_test_job("deliver");
     source.last_output = Some("result from an earlier run".into());
     let id = scheduler.create_job(source).await.unwrap();
+    let before = scheduler.persistence.load_jobs().await.unwrap();
+    assert_eq!(before[0].last_output.as_deref(), Some("result from an earlier run"));
     executor.release.add_permits(1);
     assert!(matches!(scheduler.run_job(&id).await, Err(CronError::Delivery(_))));
     let restarted = CronScheduler::new_with_executor(
@@ -145,6 +185,7 @@ async fn manual_delivery_failure_still_records_execution_across_restart() {
     );
     let saved = restarted.get_job(&id).await.unwrap();
     assert!(saved.last_run.is_some());
+    assert!(saved.last_output.is_none());
     assert_eq!(saved.run_count, 0);
     let mut dependent = due_test_job("summarise");
     dependent.context_from = Some(vec![id]);

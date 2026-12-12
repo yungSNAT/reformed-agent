@@ -356,8 +356,9 @@ async fn a_successful_manual_retry_completes_a_schedule_with_no_future_occurrenc
 #[tokio::test]
 async fn manual_recovery_never_reactivates_a_job_completed_during_the_run() {
     let executor = Arc::new(BlockingTestExecutor::default());
-    let (scheduler, _dir) = make_executor_scheduler(executor.clone());
+    let (scheduler, dir) = make_executor_scheduler(executor.clone());
     let mut job = due_test_job("finish during recovery");
+    job.schedule = "0 0 1 1 *".into();
     job.scheduled_claim = job.next_run;
     scheduler.persistence.save_job(&job).await.unwrap();
     let worker = scheduler.clone();
@@ -369,10 +370,16 @@ async fn manual_recovery_never_reactivates_a_job_completed_during_the_run() {
     scheduler.update_job(&job.id, edit).await.unwrap();
     executor.release.add_permits(1);
     join_with_timeout(run, "completed during retry").await.unwrap();
-    let saved = scheduler.get_job(&job.id).await.unwrap();
+    let restarted = CronScheduler::new_with_executor(durable_store(&dir, false), executor.clone());
+    let mut saved = restarted.get_job(&job.id).await.unwrap();
     assert_eq!(saved.status, JobStatus::Completed);
+    assert!(saved.next_run.is_none());
     assert!(saved.scheduled_claim.is_none());
     assert_eq!(scheduler.tick_due_jobs().await, 0);
+    saved.status = JobStatus::Active;
+    restarted.update_job(&job.id, saved).await.unwrap();
+    assert_eq!(scheduler.tick_due_jobs().await, 0);
+    assert_eq!(executor.started.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
@@ -380,6 +387,7 @@ async fn interrupted_scheduled_claim_never_replays_automatically() {
     let executor = Arc::new(BlockingTestExecutor::default());
     let (scheduler, _dir) = make_executor_scheduler(executor.clone());
     let mut job = due_test_job("crash before completion");
+    job.schedule = "0 0 1 1 *".into();
     job.scheduled_claim = job.next_run;
     scheduler.persistence.save_job(&job).await.unwrap();
     assert_eq!(scheduler.tick_due_jobs().await, 0);
@@ -388,6 +396,12 @@ async fn interrupted_scheduled_claim_never_replays_automatically() {
         JobStatus::Failed
     );
     assert_eq!(executor.started.load(Ordering::SeqCst), 0);
+    executor.release.add_permits(1);
+    scheduler.run_job(&job.id).await.unwrap();
+    let recovered = scheduler.get_job(&job.id).await.unwrap();
+    assert_eq!(recovered.status, JobStatus::Active);
+    assert!(recovered.next_run > job.next_run);
+    assert!(recovered.scheduled_claim.is_none());
     for status in [JobStatus::Active, JobStatus::Failed] {
         let mut rescheduled = due_test_job("separate occurrence");
         rescheduled.status = status;

@@ -861,6 +861,10 @@ impl CronScheduler {
             ));
         }
         job.scheduled_claim = existing.scheduled_claim;
+        if existing.status == JobStatus::Failed && job.next_run != existing.next_run {
+            // Older failures have no claim. Keep their due time before replacing it.
+            job.scheduled_claim = job.scheduled_claim.or(existing.next_run);
+        }
         if (job.status == JobStatus::Active && job.next_run.is_none())
             || (matches!(job.status, JobStatus::Active | JobStatus::Paused)
                 && job.schedule != existing.schedule)
@@ -1035,8 +1039,11 @@ impl CronScheduler {
                     Some(due) => Some(due) == updated.next_run,
                     None => job.status == JobStatus::Failed && job.next_run == updated.next_run,
                 };
-                if consumed && updated.status != JobStatus::Completed {
-                    updated.next_run = updated.compute_next_run(now);
+                if consumed {
+                    updated.next_run = match updated.status {
+                        JobStatus::Completed => None,
+                        _ => updated.compute_next_run(now),
+                    };
                 }
                 if (job.status == JobStatus::Failed && updated.status == JobStatus::Failed)
                     || (consumed && updated.status == JobStatus::Active)
@@ -1280,9 +1287,13 @@ mod tests {
 
     fn capture_managed_provider_events(
         events: &Arc<StdMutex<Vec<tracing::Level>>>,
-    ) -> tracing::subscriber::DefaultGuard {
+    ) -> (tracing::subscriber::DefaultGuard, tracing::Dispatch) {
+        // Other tests can register the same callsites without a subscriber.
+        let keep_multi = tracing::Dispatch::new(tracing_subscriber::registry());
         let layer = ManagedProviderEvents(events.clone());
-        tracing::subscriber::set_default(tracing_subscriber::registry().with(layer))
+        let guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(layer));
+        tracing::callsite::rebuild_interest_cache();
+        (guard, keep_multi)
     }
 
     #[async_trait::async_trait]
