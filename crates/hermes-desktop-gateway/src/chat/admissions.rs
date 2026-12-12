@@ -610,3 +610,29 @@ fn row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
         settings_revision: row.get::<_, Option<i64>>(14)?.unwrap_or(0) as u64,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn alter_table_non_duplicate_error_propagates() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Admissions::claim(home.path()).unwrap();
+        let noop = |_: &Connection| Ok(());
+        store.with(noop).unwrap();
+        let conn = Connection::open(&store.db).unwrap();
+        conn.execute("DROP TABLE desktop_admissions", []).unwrap();
+        let extra_cols: String = (0..1998).map(|i| format!(", c{i} INTEGER")).collect();
+        conn.execute(
+            &format!(
+                "CREATE TABLE desktop_admissions (session_id TEXT, input_id TEXT{extra_cols})"
+            ),
+            [],
+        )
+        .unwrap();
+        drop(conn);
+        let err = store.with(noop).unwrap_err();
+        assert!(err.contains("too many columns"), "{err}");
+    }
+}

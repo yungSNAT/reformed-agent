@@ -235,4 +235,48 @@ mod weixin_image_url_tests {
         let text = image_fallback_text("https://cdn.example.com/path/diagram", Some("Figure 1"));
         assert_eq!(text, "Figure 1\nhttps://cdn.example.com/path/diagram");
     }
+
+    #[tokio::test(start_paused = true)]
+    async fn poll_loop_session_expired_sleep_and_missing_msgs_field() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base = format!("http://{addr}");
+        let adapter = WeChatAdapter::new(WeixinConfig {
+            account_id: "poll-edge-acct".into(),
+            token: "tok".into(),
+            base_url: base.clone(),
+            cdn_base_url: base,
+            dm_policy: "open".into(),
+            group_policy: "disabled".into(),
+            allow_from: vec![],
+            group_allow_from: vec![],
+            proxy: AdapterProxyConfig::default(),
+        })
+        .expect("adapter");
+        let inner = adapter.inner.clone();
+        inner.base.mark_running();
+        let stopper = inner.clone();
+
+        let server = tokio::spawn(async move {
+            for (idx, body) in [r#"{"ret":-14}"#, r#"{"ret":0}"#].into_iter().enumerate() {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf).await;
+                if idx == 1 {
+                    stopper.base.mark_stopped();
+                }
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(resp.as_bytes()).await.unwrap();
+                let _ = stream.shutdown().await;
+            }
+        });
+
+        WeChatAdapter::poll_loop(inner).await;
+        server.await.unwrap();
+    }
 }

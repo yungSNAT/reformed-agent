@@ -570,9 +570,16 @@ mod tests {
         }
         let path = temp.path().join("MEMORY.md");
         assert_eq!(
-            tokio::fs::read_to_string(path).await.unwrap(),
+            tokio::fs::read_to_string(&path).await.unwrap(),
             format!("{first}{ENTRY_DELIMITER}{second}")
         );
+
+        // Identical duplicate entries resolve unambiguously to the first match.
+        tokio::fs::write(&path, format!("Dup note{ENTRY_DELIMITER}Dup note"))
+            .await
+            .unwrap();
+        let replaced = backend.replace("memory", "Dup", "Single").await.unwrap();
+        assert!(replaced.contains("Single"));
     }
 
     #[tokio::test]

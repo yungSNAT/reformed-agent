@@ -649,11 +649,8 @@ fn parse_trusted_hub_public_keys(raw: &str) -> Result<Vec<TrustedHubKey>, SkillE
             .map_err(|_| SkillError::HubError("Invalid Ed25519 verifying key".to_string()))?;
         out.push(TrustedHubKey { key_id, key });
     }
-    debug!(
-        "Loaded {} trusted skills-hub key(s) from {}",
-        out.len(),
-        HUB_TRUSTED_KEYS_ENV
-    );
+    let count = out.len();
+    debug!("Loaded {count} trusted skills-hub key(s) from {HUB_TRUSTED_KEYS_ENV}");
     Ok(out)
 }
 

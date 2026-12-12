@@ -2231,4 +2231,87 @@ mod tests {
             "partial assistant message not persisted: {saved:?}"
         );
     }
+
+    #[tokio::test]
+    async fn invalid_session_id_params_keep_words_and_unsaved_failed_turn() {
+        let home = tempfile::tempdir().unwrap();
+        let chat = chat_in(home.path());
+        let (outbox, _events) = tokio::sync::mpsc::unbounded_channel();
+        let conn = Conn::new(1, outbox, false);
+
+        for method in [
+            "session.events.since",
+            "file.attach",
+            "image.attach_bytes",
+            "prompt.submit",
+            "session.status",
+            "session.resume",
+        ] {
+            let err = chat
+                .call(&conn, method, json!({"session_id": 123}))
+                .await
+                .unwrap_err();
+            assert_eq!(err.0, INVALID_PARAMS, "{method}: {}", err.1);
+        }
+
+        let err = chat
+            .call(&conn, "session.status", json!({}))
+            .await
+            .unwrap_err();
+        assert_eq!(err.0, SESSION_NOT_FOUND, "{}", err.1);
+        let err = chat
+            .call(&conn, "session.resume", json!({}))
+            .await
+            .unwrap_err();
+        assert_eq!(err.0, 4006, "{}", err.1);
+
+        let mut plain = vec![Message::user("plain text without image parts")];
+        keep_words(&mut plain);
+        assert_eq!(
+            plain[0].content.as_deref(),
+            Some("plain text without image parts")
+        );
+
+        // Failed turn when the sessions database cannot be written reports the save error.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let broken_home = tempfile::tempdir().unwrap();
+            let db_path = broken_home.path().join("sessions.db");
+            hermes_agent::SessionPersistence::new(broken_home.path())
+                .ensure_db()
+                .unwrap();
+            let broken_chat = chat_in(broken_home.path());
+            let bid = broken_chat.create(&conn)["session_id"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            let bsession = broken_chat.lock_sessions().get(&bid).cloned().unwrap();
+            std::fs::set_permissions(&db_path, std::fs::Permissions::from_mode(0o444)).unwrap();
+            std::fs::set_permissions(broken_home.path(), std::fs::Permissions::from_mode(0o555))
+                .unwrap();
+            let streamed = Arc::new(Mutex::new(Streamed::default()));
+            let turn = Turn {
+                chat: Arc::clone(&broken_chat),
+                id: bid,
+                turn_id: "t-unsaved".into(),
+                slot: None,
+                owner: 1,
+                allow_workspace_instructions: false,
+                admission: None,
+                receipt: String::new(),
+                turn_config: defaults::TurnModelConfig::default(),
+            };
+            let err = turn
+                .ask("hello".into(), Vec::new(), &bsession, &streamed)
+                .await
+                .unwrap_err();
+            let _ = std::fs::set_permissions(
+                broken_home.path(),
+                std::fs::Permissions::from_mode(0o755),
+            );
+            let _ = std::fs::set_permissions(&db_path, std::fs::Permissions::from_mode(0o644));
+            assert!(err.contains("the prompt was not saved:"), "{err}");
+        }
+    }
 }

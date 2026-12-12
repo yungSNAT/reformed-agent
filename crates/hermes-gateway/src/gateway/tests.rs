@@ -1437,6 +1437,54 @@ async fn gateway_blocked_skill_and_audit_write_failure() {
         .contains("Failed to save full platform output"));
 }
 
+#[tokio::test]
+async fn w1i_pair_repeat_and_idle_expiry_panic_recovery() {
+    // Repeat DM from an unpaired user hits DmDecision::Pair { message: None }.
+    let sessions = Arc::new(SessionManager::new(SessionConfig {
+        reset_policy: hermes_config::SessionResetPolicy::Idle { timeout_minutes: 0 },
+        ..SessionConfig::default()
+    }));
+    let gw = Gateway::new(
+        sessions.clone(),
+        DmManager::with_pair_behavior(),
+        GatewayConfig::default(),
+    );
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    gw.register_adapter(
+        "test",
+        Arc::new(TestAdapter {
+            messages: sent.clone(),
+        }),
+    )
+    .await;
+    let dm = test_incoming("hello");
+    gw.route_message(&dm).await.unwrap();
+    gw.route_message(&dm).await.unwrap();
+    assert_eq!(sent.lock().expect("sent lock").len(), 2);
+
+    // A panicking finalize hook causes expire_idle_sessions_once's spawned task to fail cleanly.
+    struct PanicFinalizeHook;
+    #[async_trait]
+    impl HookHandler for PanicFinalizeHook {
+        async fn handle(&self, _event: &HookEvent) -> Result<(), String> {
+            panic!("intentional idle finalize panic");
+        }
+
+        fn name(&self) -> &str {
+            "panic-finalize-hook"
+        }
+    }
+    sessions
+        .get_or_create_session("test", "idle-panic-chat", "user1")
+        .await;
+    let hook = Arc::new(PanicFinalizeHook);
+    assert_eq!(hook.name(), "panic-finalize-hook");
+    let mut hooks = HookRegistry::new();
+    hooks.register_in_process("on_session_finalize", hook);
+    gw.set_hook_registry(Arc::new(hooks)).await;
+    assert_eq!(gw.expire_idle_sessions_once("idle_expiry").await, 0);
+}
+
 include!("tests/status_profiles.rs");
 include!("tests/reply_recovery.rs");
 

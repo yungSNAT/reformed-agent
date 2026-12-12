@@ -509,10 +509,8 @@ impl FileSkillStore {
             .await
             .map_err(|e| SkillError::Io(e.to_string()))?;
         if !real.starts_with(&boundary) {
-            tracing::warn!(
-                "Skipping skill file outside its boundary: {}",
-                dir.display()
-            );
+            let dir_display = dir.display();
+            tracing::warn!("Skipping skill file outside its boundary: {dir_display}");
             return Ok(None);
         }
         Ok(Some(real))

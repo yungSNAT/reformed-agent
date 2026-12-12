@@ -6,15 +6,37 @@ use regex::Regex;
 
 use crate::adapter::BasePlatformAdapter;
 
-/// Build a unique temporary file path for a downloaded remote image, preserving
-/// its extension (defaulting to `png`).
+/// Write downloaded remote image bytes to a unique temporary file under `dir`,
+/// preserving the extension from `file_name` (defaulting to `png`).
 #[cfg(any(feature = "wecom", feature = "wecom-callback", feature = "weixin"))]
-pub(crate) fn temp_image_path(prefix: &str, file_name: &str) -> std::path::PathBuf {
+pub(crate) async fn write_temp_image_file_in(
+    dir: &std::path::Path,
+    prefix: &str,
+    file_name: &str,
+    bytes: &[u8],
+) -> Result<std::path::PathBuf, hermes_core::errors::GatewayError> {
     let ext = std::path::Path::new(file_name)
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("png");
-    std::env::temp_dir().join(format!("{prefix}_{}.{ext}", uuid::Uuid::new_v4()))
+    let temp_path = dir.join(format!("{prefix}_{}.{ext}", uuid::Uuid::new_v4()));
+    tokio::fs::write(&temp_path, bytes).await.map_err(|e| {
+        hermes_core::errors::GatewayError::SendFailed(format!(
+            "Failed to write temp image file: {e}"
+        ))
+    })?;
+    Ok(temp_path)
+}
+
+/// Write downloaded remote image bytes to a unique temporary file in the system
+/// temp directory.
+#[cfg(any(feature = "wecom", feature = "wecom-callback", feature = "weixin"))]
+pub(crate) async fn write_temp_image_file(
+    prefix: &str,
+    file_name: &str,
+    bytes: &[u8],
+) -> Result<std::path::PathBuf, hermes_core::errors::GatewayError> {
+    write_temp_image_file_in(&std::env::temp_dir(), prefix, file_name, bytes).await
 }
 
 /// Image reference extracted from generated markdown / HTML.
@@ -722,5 +744,23 @@ mod tests {
             assert_eq!(ct.as_deref(), Some("image/png"));
             server.await.unwrap();
         }
+    }
+
+    #[cfg(any(feature = "wecom", feature = "wecom-callback", feature = "weixin"))]
+    #[tokio::test]
+    async fn write_temp_image_file_in_covers_success_and_write_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let written = write_temp_image_file_in(dir.path(), "test_img", "photo.jpg", b"IMG")
+            .await
+            .unwrap();
+        assert_eq!(tokio::fs::read(&written).await.unwrap(), b"IMG");
+        let _ = tokio::fs::remove_file(&written).await;
+
+        let not_a_dir = dir.path().join("blocker");
+        tokio::fs::write(&not_a_dir, b"file").await.unwrap();
+        let err = write_temp_image_file_in(&not_a_dir, "test_img", "photo.png", b"IMG")
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("Failed to write temp image file"));
     }
 }

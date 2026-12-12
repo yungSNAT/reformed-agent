@@ -1136,11 +1136,7 @@ impl SessionPersistence {
                 checkpointed_frames
             );
         } else if log_frames > 0 {
-            tracing::debug!(
-                "sessions.db WAL checkpoint truncated {} frame(s); checkpointed={}",
-                log_frames,
-                checkpointed_frames
-            );
+            tracing::debug!("sessions.db WAL checkpoint truncated {log_frames} frame(s); checkpointed={checkpointed_frames}");
         }
         Ok(())
     }
@@ -1613,8 +1609,8 @@ mod coverage_extra {
         SessionPersistence::install_fts_delete_triggers(&conn, &sp.db_path).unwrap();
         worker.join().unwrap();
 
-        // Corrupt messages_fts_data so optimize_fts_on_conn fails inside vacuum() while VACUUM succeeds
-        conn.execute_batch("DELETE FROM messages_fts_data;")
+        // Replace messages_fts with a plain table so optimize_fts_on_conn fails inside vacuum() while VACUUM succeeds
+        conn.execute_batch("DROP TABLE messages_fts; CREATE TABLE messages_fts (id INTEGER);")
             .unwrap();
         drop(conn);
         sp.vacuum().unwrap();
@@ -1646,7 +1642,9 @@ mod coverage_extra {
         let io_conn = SessionPersistence::connect(&io_sp.db_path).unwrap();
         io_conn
             .execute_batch(
-                "INSERT INTO sessions (id, model, system_prompt, created_at, updated_at)
+                "PRAGMA journal_mode=WAL;
+                 PRAGMA wal_autocheckpoint=0;
+                 INSERT INTO sessions (id, model, system_prompt, created_at, updated_at)
                  VALUES ('blob-sess', X'00', X'00', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
                  INSERT INTO messages (session_id, role, content, created_at, active)
                  VALUES ('blob-sess', 'user', X'00', '2026-01-01T00:00:00Z', 1);
@@ -1668,6 +1666,7 @@ mod coverage_extra {
         assert!(io_sp.get_session_model("blob-sess").is_err());
         assert!(io_sp.get_system_prompt("blob-sess").is_err());
         assert!(io_sp.list_recent_user_messages("blob-sess", 5).is_err());
+
         assert!(io_sp
             .rewind_active_user_turns_checked_with("blob-sess", None, None, 1, |_, _, _| Ok(()))
             .is_err());
