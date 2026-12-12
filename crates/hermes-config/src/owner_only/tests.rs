@@ -604,6 +604,12 @@ fn windows_security_descriptor_and_acl_rollback_error_paths() {
         windows::wide(Path::new(&embedded_nul)).unwrap_err().kind(),
         io::ErrorKind::InvalidInput
     );
+    let verbatim_nul =
+        OsString::from_wide(&r"\\?\C:\a".encode_utf16().chain([0]).collect::<Vec<_>>());
+    assert_eq!(
+        windows::wide(Path::new(&verbatim_nul)).unwrap_err().kind(),
+        io::ErrorKind::InvalidInput
+    );
 
     let dir = tempfile::tempdir().unwrap();
     let probe = dir.path().join("probe.txt");

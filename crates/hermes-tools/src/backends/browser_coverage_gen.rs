@@ -273,7 +273,23 @@ async fn browser_environment_cases() {
                         .await,
                 );
             }
-            "screenshot-create-error" => {
+            other => {
+                #[cfg(target_os = "linux")]
+                if other == "screenshot-write-error" {
+                    let dir = home.join("cache/screenshots");
+                    let error = save_browser_screenshot(b"fixture").await.unwrap_err();
+                    assert!(matches!(
+                        error,
+                        ToolError::ExecutionFailed(message)
+                            if message.starts_with(&format!(
+                                "Failed to save {}/browser_screenshot_", dir.display()
+                            ))
+                    ));
+                    assert!(dir.is_dir());
+                    assert!(std::fs::read_dir(dir).unwrap().next().is_none());
+                    return;
+                }
+                assert_eq!(other, "screenshot-create-error");
                 let cache = home.join("cache");
                 std::fs::write(&cache, b"not a directory").unwrap();
                 let dir = cache.join("screenshots");
@@ -285,23 +301,6 @@ async fn browser_environment_cases() {
                 ));
                 assert_eq!(std::fs::read(cache).unwrap(), b"not a directory");
             }
-            #[cfg(target_os = "linux")]
-            other => {
-                assert_eq!(other, "screenshot-write-error");
-                let dir = home.join("cache/screenshots");
-                let error = save_browser_screenshot(b"fixture").await.unwrap_err();
-                assert!(matches!(
-                    error,
-                    ToolError::ExecutionFailed(message)
-                        if message.starts_with(&format!(
-                            "Failed to save {}/browser_screenshot_", dir.display()
-                        ))
-                ));
-                assert!(dir.is_dir());
-                assert!(std::fs::read_dir(dir).unwrap().next().is_none());
-            }
-            #[cfg(not(target_os = "linux"))]
-            _ => panic!("unknown browser test case: {case}"),
         }
         return;
     }

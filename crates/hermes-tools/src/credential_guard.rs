@@ -3117,6 +3117,10 @@ mod tests {
             Path::new("custom.cfg"),
             &["custom.cfg".to_string()]
         ));
+        assert!(!is_protected_file_with_extra(
+            Path::new("other.txt"),
+            &["custom.cfg".to_string()]
+        ));
         assert!(parse_linux_mounts("").is_none());
         #[cfg(target_os = "linux")]
         {
@@ -3141,6 +3145,17 @@ mod tests {
             assert!(may_have_single_link_alias(
                 tmp.path(),
                 &tmp.path().join("missing-store"),
+            ));
+        }
+        #[cfg(windows)]
+        {
+            assert!(may_have_single_link_alias(
+                Path::new(r"\\localhost\C$\foo"),
+                tmp.path(),
+            ));
+            assert!(may_have_single_link_alias(
+                Path::new("relative.txt"),
+                tmp.path(),
             ));
         }
     }
