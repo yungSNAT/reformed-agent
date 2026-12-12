@@ -163,7 +163,9 @@ running `docker compose up`. If an override still declares a separate dashboard,
 
 Stop schedulers sharing a job store and upgrade them together. Older versions
 cannot see scheduled run reservations. If a run was interrupted, check whether
-its work finished before you retry it.
+its work finished before you retry it. If a change was saved locally but the
+managed scheduler could not sync, check the reported job ID before retrying.
+Restart the scheduler after restoring access to the store to reconcile the saved jobs.
 
 For Rust callers, v0.23 adds fields to 3 public structs. Existing saved jobs and
 reports still load. Use `CronJob::new` for a new job, or set `scheduled_claim`
@@ -171,7 +173,13 @@ to `None` and `revision` to `0` in a literal. Reload an existing job before
 editing it. In `TaskResult`, set `turns_reported`, `tokens_reported` and
 `cost_reported` according to which measurements were supplied. In
 `AggregateMetrics`, count those tasks in `tasks_with_tokens` and
-`tasks_with_cost`.
+`tasks_with_cost`. Add `..` to patterns that unpack the old fields, for example
+`let CronJob { id, schedule, .. } = job;`.
+
+When registering the cron tool, bind the trusted caller with
+`ScheduledCronjobBackend::new(scheduler).with_creator(owner)`. Build `owner`
+from the caller’s identity and allowed tools at registration. An unbound
+backend can still list jobs but refuses to create one.
 
 If you use ContextLattice, copy the project name from an existing checkpoint
 and set `HERMES_CONTEXTLATTICE_CHECKPOINT_PROJECT` to that exact value before restarting. The

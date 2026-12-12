@@ -293,14 +293,12 @@ fn wait_for_gemini_oauth_callback(
                 // Windows inherits nonblocking mode from the listener. An
                 // accepted connection may still be waiting for the request.
                 stream.set_nonblocking(false)?;
-                // A request line can span several reads. Bound the whole line,
-                // including any delay between packets, by the original deadline.
-                let until = deadline.min(Instant::now() + Duration::from_secs(2));
+                // Each fragment resets the idle timeout, never the overall deadline.
                 let mut buf = [0u8; 8192];
                 let mut read = 0;
-                while read < buf.len() && Instant::now() < until && !buf[..read].contains(&b'\n') {
-                    let left = until.saturating_duration_since(Instant::now());
-                    stream.set_read_timeout(Some(left.max(Duration::from_millis(1))))?;
+                while read < buf.len() && Instant::now() < deadline && !buf[..read].contains(&b'\n') {
+                    let left = deadline.saturating_duration_since(Instant::now());
+                    stream.set_read_timeout(Some(left.clamp(Duration::from_millis(1), Duration::from_secs(2))))?;
                     let bytes = stream.read(&mut buf[read..]).unwrap_or(0);
                     if bytes == 0 {
                         break;

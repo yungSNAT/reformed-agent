@@ -8,19 +8,52 @@ async fn wait_for_idle(scheduler: &CronScheduler, id: &str) {
     .expect("job completion");
 }
 
+fn durable_store(dir: &tempfile::TempDir, sqlite: bool) -> Arc<dyn JobPersistence> {
+    if sqlite {
+        Arc::new(crate::persistence::SqliteJobPersistence::with_path(
+            dir.path().join("scheduled.db"),
+        ))
+    } else {
+        Arc::new(FileJobPersistence::with_dir(dir.path().to_owned()))
+    }
+}
+
+#[tokio::test]
+async fn manual_recovery_consumes_the_interrupted_time_even_when_paused() {
+    for sqlite in [false, true] {
+        let dir = tempdir().unwrap();
+        let executor = Arc::new(BlockingTestExecutor::default());
+        let scheduler = || CronScheduler::new_with_executor(durable_store(&dir, sqlite), executor.clone());
+        let a = scheduler();
+        let b = scheduler();
+        let mut job = due_test_job("paused during recovery");
+        job.schedule = "0 0 1 1 *".into();
+        job.scheduled_claim = job.next_run;
+        a.persistence.save_job(&job).await.unwrap();
+        let id = job.id.clone();
+        let run = tokio::spawn(async move { a.run_job(&id).await });
+        wait_for_count(&executor.started, 1).await;
+        b.pause_job(&job.id).await.unwrap();
+        executor.release.add_permits(1);
+        join_with_timeout(run, "manual recovery").await.unwrap();
+
+        let restarted = scheduler();
+        let mut saved = restarted.get_job(&job.id).await.unwrap();
+        assert_eq!(saved.status, JobStatus::Paused);
+        assert!(saved.scheduled_claim.is_none());
+        assert!(saved.next_run > job.next_run);
+        saved.status = JobStatus::Active;
+        restarted.update_job(&job.id, saved).await.unwrap();
+        assert_eq!(b.tick_due_jobs().await, 0);
+        assert_eq!(executor.started.load(Ordering::SeqCst), 1);
+    }
+}
+
 #[tokio::test]
 async fn two_schedulers_observe_pauses_removals_edits_and_one_shot_completion() {
     for sqlite in [false, true] {
         let dir = tempdir().unwrap();
-        let store = || -> Arc<dyn JobPersistence> {
-            if sqlite {
-                Arc::new(crate::persistence::SqliteJobPersistence::with_path(
-                    dir.path().join("scheduled.db"),
-                ))
-            } else {
-                Arc::new(FileJobPersistence::with_dir(dir.path().to_owned()))
-            }
-        };
+        let store = || durable_store(&dir, sqlite);
         let executor = Arc::new(BlockingTestExecutor::default());
         let a = CronScheduler::new_with_executor(store(), executor.clone());
         let b = CronScheduler::new_with_executor(store(), executor.clone());
@@ -199,7 +232,9 @@ async fn lease_rejects_invalid_or_already_running_jobs_and_releases_on_error() {
 
 #[tokio::test]
 async fn storage_lock_deadline_does_not_dispatch_or_prevent_a_retry() {
-    let (scheduler, _dir) = make_executor_scheduler(Arc::default());
+    let executor = Arc::new(BlockingTestExecutor::default());
+    let (scheduler, _dir) = make_executor_scheduler(executor.clone());
+    let id = scheduler.create_job(due_test_job("lock retry")).await.unwrap();
     let lock = store_lock(scheduler.persistence.as_ref(), "store.lock").await.unwrap();
     let pending = scheduler.current_jobs();
     tokio::pin!(pending);
@@ -210,9 +245,14 @@ async fn storage_lock_deadline_does_not_dispatch_or_prevent_a_retry() {
     }
     tokio::time::advance(StdDuration::from_secs(11)).await;
     assert!(matches!(pending.await, Err(CronError::Persistence(message)) if message.contains("timed out")));
+    assert_eq!(scheduler.tick_due_jobs().await, 0);
+    assert_eq!(executor.started.load(Ordering::SeqCst), 0);
     tokio::time::resume();
     drop(lock);
     scheduler.load_persisted_jobs().await.unwrap();
+    executor.release.add_permits(1);
+    assert_eq!(scheduler.tick_due_jobs().await, 1);
+    wait_for_idle(&scheduler, &id).await;
 }
 
 #[tokio::test]
@@ -243,10 +283,65 @@ async fn a_storage_error_never_dispatches_a_job_or_overwrites_a_lost_claim() {
 }
 
 #[tokio::test]
+async fn a_post_commit_store_timeout_reports_the_saved_job_and_allows_reconciliation() {
+    let provider = Arc::new(RecordingManagedProvider::default());
+    let (scheduler, _dir) = make_executor_scheduler_with_provider(Arc::default(), provider.clone());
+    let blocked = scheduler.provider_sync_lock.lock().await;
+    let job = due_test_job("report sync failure");
+    let id = job.id.clone();
+    let writer = scheduler.clone();
+    let create = tokio::spawn(async move { writer.create_job(job).await });
+    tokio::time::timeout(StdDuration::from_secs(5), async {
+        while !scheduler.jobs.lock().await.contains_key(&id) {
+            tokio::task::yield_now().await;
+        }
+    }).await.expect("job committed before sync");
+    let lock = store_lock(scheduler.persistence.as_ref(), "store.lock").await.unwrap();
+    tokio::time::pause();
+    drop(blocked);
+    let error = create.await.unwrap().unwrap_err().to_string();
+    tokio::time::resume();
+    assert!(error.contains(&id) && error.contains("saved") && error.contains("timed out"), "{error}");
+    assert_eq!(provider.reconcile_count(), 0);
+    drop(lock);
+    assert!(scheduler.get_job(&id).await.is_some());
+    scheduler.reconcile_managed_provider().await;
+    assert_eq!(*provider.reconciles.lock().unwrap(), vec![vec![id]]);
+}
+
+#[tokio::test]
+async fn failed_scheduled_save_keeps_the_cached_claim_when_refresh_also_fails() {
+    let dir = tempdir().unwrap();
+    let persistence = Arc::new(ToggleFailSavePersistence {
+        inner: FileJobPersistence::with_dir(dir.path().to_owned()),
+        coordinated: true,
+        fail_save: std::sync::atomic::AtomicBool::new(false),
+    });
+    let executor = Arc::new(BlockingTestExecutor::default());
+    let scheduler = CronScheduler::new_with_executor(persistence.clone(), executor.clone());
+    let id = scheduler.create_job(due_test_job("failed completion")).await.unwrap();
+    assert_eq!(scheduler.tick_due_jobs().await, 1);
+    wait_for_count(&executor.started, 1).await;
+    let claimed = persistence.load_jobs().await.unwrap();
+    assert!(claimed[0].scheduled_claim.is_some());
+    persistence.fail_save.store(true, Ordering::SeqCst);
+    executor.release.add_permits(1);
+    wait_for_idle(&scheduler, &id).await;
+    assert_eq!(persistence.load_jobs().await.unwrap(), claimed);
+
+    let lock = persistence.coordination_dir().unwrap().join("store.lock");
+    std::fs::remove_file(&lock).unwrap();
+    std::fs::create_dir(&lock).unwrap();
+    assert_eq!(scheduler.list_jobs().await, claimed);
+    assert_eq!(scheduler.get_job(&id).await.as_ref(), claimed.first());
+}
+
+#[tokio::test]
 async fn manual_completion_reports_a_failed_save_and_releases_the_lease() {
     let dir = tempdir().unwrap();
     let persistence = Arc::new(ToggleFailSavePersistence {
         inner: FileJobPersistence::with_dir(dir.path().to_owned()),
+        coordinated: false,
         fail_save: std::sync::atomic::AtomicBool::new(false),
     });
     let executor = Arc::new(BlockingTestExecutor::default());
@@ -271,16 +366,23 @@ async fn manual_delivery_failure_still_records_execution_across_restart() {
         ..Default::default()
     });
     let (scheduler, dir) = make_executor_scheduler(executor.clone());
-    let id = scheduler.create_job(due_test_job("deliver")).await.unwrap();
+    let mut source = due_test_job("deliver");
+    source.last_output = Some("result from an earlier run".into());
+    let id = scheduler.create_job(source).await.unwrap();
     executor.release.add_permits(1);
     assert!(matches!(scheduler.run_job(&id).await, Err(CronError::Delivery(_))));
     let restarted = CronScheduler::new_with_executor(
         Arc::new(FileJobPersistence::with_dir(dir.path().to_owned())),
-        executor,
+        executor.clone(),
     );
     let saved = restarted.get_job(&id).await.unwrap();
     assert!(saved.last_run.is_some());
     assert_eq!(saved.run_count, 0);
+    let mut dependent = due_test_job("summarise");
+    dependent.context_from = Some(vec![id]);
+    let dependent_id = restarted.create_job(dependent).await.unwrap();
+    assert!(matches!(restarted.run_job(&dependent_id).await, Err(CronError::Delivery(_))));
+    assert_eq!(executor.recorded_prompts(), ["deliver", "summarise"]);
 }
 
 #[tokio::test]
@@ -313,7 +415,12 @@ async fn changing_a_schedule_during_execution_keeps_the_new_occurrence() {
         }
         wait_for_idle(&a, &id).await;
         let stored = b.get_job(&id).await.unwrap();
-        assert_eq!(events.try_recv().unwrap().ok, !fail);
+        let event = events.try_recv().unwrap();
+        assert_eq!(event.ok, !fail);
+        if fail {
+            let cause = executor.release.acquire().await.unwrap_err();
+            assert_eq!(event.error, Some(format!("Scheduler error: test semaphore closed: {cause}")));
+        }
         assert_eq!(stored.status, JobStatus::Active);
         assert_eq!(stored.next_run, next.next_run);
         assert!(stored.scheduled_claim.is_none());
@@ -402,6 +509,28 @@ async fn a_successful_manual_retry_completes_a_schedule_with_no_future_occurrenc
 }
 
 #[tokio::test]
+async fn manual_recovery_never_reactivates_a_job_completed_during_the_run() {
+    let executor = Arc::new(BlockingTestExecutor::default());
+    let (scheduler, _dir) = make_executor_scheduler(executor.clone());
+    let mut job = due_test_job("finish during recovery");
+    job.scheduled_claim = job.next_run;
+    scheduler.persistence.save_job(&job).await.unwrap();
+    let worker = scheduler.clone();
+    let id = job.id.clone();
+    let run = tokio::spawn(async move { worker.run_job(&id).await });
+    wait_for_count(&executor.started, 1).await;
+    let mut edit = scheduler.get_job(&job.id).await.unwrap();
+    edit.status = JobStatus::Completed;
+    scheduler.update_job(&job.id, edit).await.unwrap();
+    executor.release.add_permits(1);
+    join_with_timeout(run, "completed during retry").await.unwrap();
+    let saved = scheduler.get_job(&job.id).await.unwrap();
+    assert_eq!(saved.status, JobStatus::Completed);
+    assert!(saved.scheduled_claim.is_none());
+    assert_eq!(scheduler.tick_due_jobs().await, 0);
+}
+
+#[tokio::test]
 async fn interrupted_scheduled_claim_never_replays_automatically() {
     let executor = Arc::new(BlockingTestExecutor::default());
     let (scheduler, _dir) = make_executor_scheduler(executor.clone());
@@ -414,21 +543,26 @@ async fn interrupted_scheduled_claim_never_replays_automatically() {
         JobStatus::Failed
     );
     assert_eq!(executor.started.load(Ordering::SeqCst), 0);
-    let mut rescheduled = due_test_job("separate occurrence");
-    rescheduled.scheduled_claim =
-        Some(rescheduled.next_run.unwrap() - SignedDuration::from_secs(60));
-    scheduler.persistence.save_job(&rescheduled).await.unwrap();
-    executor.release.add_permits(1);
-    scheduler.run_job(&rescheduled.id).await.unwrap();
-    let recovered = scheduler.get_job(&rescheduled.id).await.unwrap();
-    assert!(recovered.scheduled_claim.is_none());
-    assert_eq!(recovered.next_run, rescheduled.next_run);
-    assert_eq!(scheduler.tick_due_jobs().await, 1);
-    wait_for_idle(&scheduler, &rescheduled.id).await;
-    assert_eq!(
-        scheduler.get_job(&rescheduled.id).await.unwrap().run_count,
-        1
-    );
+    for status in [JobStatus::Active, JobStatus::Failed] {
+        let mut rescheduled = due_test_job("separate occurrence");
+        rescheduled.status = status;
+        rescheduled.repeat = Some(1);
+        rescheduled.scheduled_claim =
+            Some(rescheduled.next_run.unwrap() - SignedDuration::from_secs(60));
+        scheduler.persistence.save_job(&rescheduled).await.unwrap();
+        executor.release.add_permits(1);
+        scheduler.run_job(&rescheduled.id).await.unwrap();
+        let recovered = scheduler.get_job(&rescheduled.id).await.unwrap();
+        assert_eq!(recovered.status, JobStatus::Active);
+        assert!(recovered.scheduled_claim.is_none());
+        assert_eq!(recovered.next_run, rescheduled.next_run);
+        assert_eq!(scheduler.tick_due_jobs().await, 1);
+        wait_for_idle(&scheduler, &rescheduled.id).await;
+        assert_eq!(
+            scheduler.get_job(&rescheduled.id).await.unwrap().run_count,
+            1
+        );
+    }
 }
 
 #[tokio::test]
