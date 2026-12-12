@@ -41,6 +41,34 @@ fn modern_requests_and_results_reject_unsupported_shapes() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn legacy_stdio_reply_timeouts_preserve_a_fully_written_session() {
+    for native in [true, false] {
+        let (mut client, log) = attached(ScriptedTransport {
+            wait_for_reply: true,
+            ..ScriptedTransport::default()
+        });
+        client.config = McpServerConfig::stdio("fake", Vec::new());
+        let error = if native {
+            let (error, sent) = client
+                .call_tool_tracking_send("echo", json!({}))
+                .await
+                .unwrap_err();
+            assert!(sent);
+            error
+        } else {
+            client
+                .timed_request("prompts/get", json!({"name":"x"}), Duration::from_millis(5))
+                .await
+                .unwrap_err()
+        };
+        assert!(matches!(error, McpError::ConnectionError(_)));
+        assert!(client.is_connected());
+        assert!(client.transport.is_some());
+        assert_eq!(log.lock().unwrap().sent.len(), 1);
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn legacy_utility_timeout_discards_partial_stdio_writes_only() {
     for stdio in [true, false] {
         let (mut client, log) = attached(ScriptedTransport {

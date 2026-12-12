@@ -128,16 +128,9 @@ impl McpClient {
         if self.uses_modern_protocol() {
             return self.send_modern_request(method, params, timeout).await;
         }
-        let result = tokio::time::timeout(timeout, self.send_legacy_request(method, params))
+        self.send_legacy_with_timeout(method, params, timeout)
             .await
-            .unwrap_or_else(|_| Err(McpError::ConnectionError(format!("MCP {method} timed out"))));
-        if self.connected
-            && self.config.is_stdio()
-            && matches!(result, Err(McpError::ConnectionError(_)))
-        {
-            self.abort_stdio();
-        }
-        result
+            .map_err(|(err, _)| err)
     }
 
     pub(super) fn utility_available(&self, utility: Utility) -> bool {

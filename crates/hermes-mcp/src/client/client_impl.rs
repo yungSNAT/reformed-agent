@@ -200,29 +200,13 @@ impl McpClient {
         });
 
         let timeout = mcp_call_timeout_duration();
-        let started = Instant::now();
         let result = if self.uses_modern_protocol() {
             self.send_modern_request("tools/call", params, timeout)
                 .await
                 .map_err(|err| (err, true))?
         } else {
-            match tokio::time::timeout(timeout, self.send_legacy_tool_call(params)).await {
-                Ok(res) => res?,
-                Err(_) => {
-                    if self.config.is_stdio() {
-                        self.abort_stdio();
-                    }
-                    let elapsed = started.elapsed().as_secs_f64();
-                    return Err((
-                        McpError::ConnectionError(format!(
-                            "MCP call timed out after {:.1}s (configured timeout: {:.1}s)",
-                            elapsed,
-                            timeout.as_secs_f64()
-                        )),
-                        true,
-                    ));
-                }
-            }
+            self.send_legacy_with_timeout("tools/call", params, timeout)
+                .await?
         };
 
         if result
@@ -932,16 +916,42 @@ impl McpClient {
         self.receive_legacy_response(id).await
     }
 
-    /// A legacy `tools/call`. A failed write to a stdio server cannot have
-    /// reached it; a failed HTTP POST may have, as the server can act on a
-    /// request whose reply is lost.
-    async fn send_legacy_tool_call(&mut self, params: Value) -> Result<Value, (McpError, bool)> {
-        let id = self
-            .send_wire_request("tools/call", params)
+    /// A partial write can corrupt the next stdio request. A late reply
+    /// can be skipped by ID without interrupting the server's work.
+    async fn send_legacy_with_timeout(
+        &mut self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, (McpError, bool)> {
+        let started = tokio::time::Instant::now();
+        let deadline = started + timeout;
+        let timed_out = || {
+            McpError::ConnectionError(if method == "tools/call" {
+                format!(
+                    "MCP call timed out after {:.1}s (configured timeout: {:.1}s)",
+                    started.elapsed().as_secs_f64(),
+                    timeout.as_secs_f64()
+                )
+            } else {
+                format!("MCP {method} timed out")
+            })
+        };
+        let send = tokio::time::timeout_at(deadline, self.send_wire_request(method, params)).await;
+        // Only an explicit stdio write failure proves that a call did not run.
+        let may_have_run = send.is_err() || !self.config.is_stdio();
+        let id = send.unwrap_or_else(|_| Err(timed_out())).map_err(|err| {
+            if self.connected
+                && self.config.is_stdio()
+                && matches!(err, McpError::ConnectionError(_))
+            {
+                self.abort_stdio();
+            }
+            (err, may_have_run)
+        })?;
+        tokio::time::timeout_at(deadline, self.receive_legacy_response(id))
             .await
-            .map_err(|err| (err, !self.config.is_stdio()))?;
-        self.receive_legacy_response(id)
-            .await
+            .unwrap_or_else(|_| Err(timed_out()))
             .map_err(|err| (err, true))
     }
 
