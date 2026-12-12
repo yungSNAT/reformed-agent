@@ -47,6 +47,31 @@ Validation rules:
 - `keepalive_interval` is optional for HTTP/SSE servers. It defaults to 180 seconds and is floored at 5 seconds; set it below a server's idle session TTL when that server expires sessions aggressively.
 - `headers` (config.yaml only) is sent with every request to a `url` server; `${VAR}` references in it are read from the environment when the config loads, so a key need not be written into the file. No redirect, and no message endpoint an older server names, leaves the server's origin, so the headers go only to the server named.
 
+### Resources and prompts
+
+In `config.yaml`, enable the operations the agent may use on each server.
+Both settings default to `false`. The server must also advertise the matching
+capability when it connects.
+
+```yaml
+mcp_servers:
+  - name: docs
+    command: /path/to/docs-server
+    tools:
+      resources: true
+      prompts: true
+```
+
+This example adds `mcp_docs_list_resources` and `mcp_docs_read_resource`
+for resource URIs, plus `mcp_docs_list_prompts` and `mcp_docs_get_prompt`
+for named prompts. Prompt arguments are strings. The agent receives the
+prompt as tool output. Binary content appears as an omission marker.
+
+The existing tool filters and approvals apply. A native server tool keeps
+its name if it would clash with one of these operations. Replacing a server
+through the CLI resets both settings. Servers supplied by an ACP client
+cannot enable them.
+
 ### Local stdio framing
 
 A local server entry without `stdio_mode` uses `standard_legacy`: one JSON

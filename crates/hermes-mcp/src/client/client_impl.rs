@@ -10,6 +10,7 @@ impl McpClient {
             config,
             transport: None,
             tools: Vec::new(),
+            capabilities: Value::Null,
             resources: Vec::new(),
             next_id: 1,
             connected: false,
@@ -88,7 +89,7 @@ impl McpClient {
                 self.modern_http = self.discover_modern_http().await?;
             }
             if !self.uses_modern_protocol() {
-                self.initialize().await?;
+                self.capabilities = self.initialize().await?.capabilities;
             }
             self.discover_tools().await
         };
@@ -156,18 +157,9 @@ impl McpClient {
         &mut self,
         modern_timeout: Duration,
     ) -> Result<Vec<ToolSchema>, McpError> {
-        let params = serde_json::json!({});
-        let result = if self.uses_modern_protocol() {
-            self.send_modern_request("tools/list", params, modern_timeout)
-                .await?
-        } else {
-            self.send_legacy_request("tools/list", params).await?
-        };
-        let tools_response: ToolsListResponse =
-            serde_json::from_value(result).map_err(|e| McpError::Serialization(e.to_string()))?;
-
-        let tools: Vec<ToolSchema> = tools_response
-            .tools
+        let tools: Vec<ToolSchema> = self
+            .list_pages::<McpToolDefinition>("tools/list", "tools", modern_timeout)
+            .await?
             .into_iter()
             .map(|t| ToolSchema {
                 name: t.name,
@@ -263,21 +255,19 @@ impl McpClient {
 
     /// List resources available on this server.
     pub async fn list_resources(&mut self) -> Result<Vec<ResourceInfo>, McpError> {
-        let result = self
-            .send_request("resources/list", serde_json::json!({}))
+        self.recover_modern_stdio().await?;
+        self.resources = self
+            .list_pages("resources/list", "resources", mcp_call_timeout_duration())
             .await?;
-
-        let resources_response: ResourcesListResponse =
-            serde_json::from_value(result).map_err(|e| McpError::Serialization(e.to_string()))?;
-
-        self.resources = resources_response.resources.clone();
-        Ok(resources_response.resources)
+        Ok(self.resources.clone())
     }
 
     /// Read a single resource by URI from this server.
     pub async fn read_resource(&mut self, uri: &str) -> Result<Value, McpError> {
         let params = serde_json::json!({ "uri": uri });
-        self.send_request("resources/read", params).await
+        self.recover_modern_stdio().await?;
+        self.timed_request("resources/read", params, mcp_call_timeout_duration())
+            .await
     }
 
     /// Return the cached tool list from the last `list_tools` / `connect` call.
@@ -317,7 +307,7 @@ impl McpClient {
             {
                 Ok(Ok(_)) => return Ok(()),
                 Ok(Err(err)) if matches!(err, McpError::MethodNotFound(_)) => {
-                    if self.tools.is_empty() {
+                    if self.tools.is_empty() && self.enabled_families().is_empty() {
                         return Err(err);
                     }
                     self.ping_unsupported = true;
@@ -399,14 +389,9 @@ impl McpClient {
 
     /// List prompts available on this server.
     pub async fn list_prompts(&mut self) -> Result<Vec<PromptInfo>, McpError> {
-        let result = self
-            .send_request("prompts/list", serde_json::json!({}))
-            .await?;
-
-        let response: PromptsListResponse =
-            serde_json::from_value(result).map_err(|e| McpError::Serialization(e.to_string()))?;
-
-        Ok(response.prompts)
+        self.recover_modern_stdio().await?;
+        self.list_pages("prompts/list", "prompts", mcp_call_timeout_duration())
+            .await
     }
 
     /// Get a prompt by name with the given arguments.
@@ -420,7 +405,10 @@ impl McpClient {
             "arguments": args,
         });
 
-        let result = self.send_request("prompts/get", params).await?;
+        self.recover_modern_stdio().await?;
+        let result = self
+            .timed_request("prompts/get", params, mcp_call_timeout_duration())
+            .await?;
         let prompt_result: PromptResult =
             serde_json::from_value(result).map_err(|e| McpError::Serialization(e.to_string()))?;
 
@@ -1144,7 +1132,7 @@ impl McpClient {
                 return Ok(false);
             }
         }
-        Self::validate_discovery(response)?;
+        self.capabilities = Self::validate_discovery(response)?;
         Ok(true)
     }
 
@@ -1155,7 +1143,7 @@ impl McpClient {
         let Some(response) = response else {
             return Ok(false);
         };
-        Self::validate_discovery(response)?;
+        self.capabilities = Self::validate_discovery(response)?;
         Ok(true)
     }
 
@@ -1163,8 +1151,8 @@ impl McpClient {
         self.modern_stdio || self.modern_http
     }
 
-    fn validate_discovery(response: Value) -> Result<(), McpError> {
-        let result = Self::parse_modern_result(response)?;
+    fn validate_discovery(response: Value) -> Result<Value, McpError> {
+        let mut result = Self::parse_modern_result(response)?;
         let versions = result["supportedVersions"].as_array().filter(|versions| {
             versions.iter().all(Value::is_string)
         });
@@ -1182,7 +1170,7 @@ impl McpClient {
                 message: "MCP server did not offer the current protocol version".to_string(),
             });
         }
-        Ok(())
+        Ok(result["capabilities"].take())
     }
 
     fn transport_mut(&mut self) -> Result<&mut Box<dyn McpTransport>, McpError> {
@@ -1374,6 +1362,7 @@ type SharedMcpClient = Arc<tokio::sync::Mutex<McpClient>>;
 
 struct RegisteredMcpToolHandler {
     client: SharedMcpClient,
+    utility: Option<Utility>,
     server_name: String,
     original_tool_name: String,
     schema: ToolSchema,
@@ -1403,6 +1392,9 @@ impl ToolHandler for RegisteredMcpToolHandler {
             param_schema,
             &params,
         )?;
+        if let Some(utility) = self.utility {
+            utility.validate(&params)?;
+        }
         crate::boundary::enforce_untrusted_mcp_approval(
             &self.server_name,
             &self.original_tool_name,
@@ -1412,15 +1404,19 @@ impl ToolHandler for RegisteredMcpToolHandler {
         )?;
 
         let mut client = self.client.lock().await;
-        let result = client
-            .call_tool(&self.original_tool_name, params)
-            .await
-            .map_err(|err| {
-                ToolError::ExecutionFailed(crate::boundary::sanitize_model_text(&format!(
-                    "MCP tool '{}' failed: {}",
-                    self.original_tool_name, err
-                )))
-            })?;
+        if !self.available.load(Ordering::SeqCst) {
+            return Err(ToolError::NotFound(self.schema.name.clone()));
+        }
+        let result = match self.utility {
+            Some(utility) => client.run_utility(utility, params).await,
+            None => client.call_tool(&self.original_tool_name, params).await,
+        }
+        .map_err(|err| {
+            ToolError::ExecutionFailed(crate::boundary::sanitize_model_text(&format!(
+                "MCP tool '{}' failed: {}",
+                self.original_tool_name, err
+            )))
+        })?;
         let sanitized = crate::boundary::sanitize_model_value(result);
         Ok(match sanitized {
             Value::String(text) => text,

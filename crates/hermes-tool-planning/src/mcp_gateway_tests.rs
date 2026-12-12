@@ -114,6 +114,23 @@ fn gateway_scope_is_the_mcp_tools_direct_mode_would_list() {
 }
 
 #[test]
+fn mcp_utility_tools_respect_server_and_individual_denials() {
+    let mut cfg = GatewayConfig::default();
+    cfg.tools_config.disabled = vec!["mcp_docs_read_resource".to_string()];
+    cfg.agent.disabled_toolsets = vec!["mcp-github".to_string()];
+    for gateway in [false, true] {
+        let reg = registry(&cfg, gateway);
+        register(&reg, "mcp_docs_list_resources", "mcp-docs");
+        register(&reg, "mcp_docs_read_resource", "mcp-docs");
+        register(&reg, "mcp_github_get_prompt", "mcp-github");
+        let scope = platform_mcp_tool_names(&cfg, "cli", &reg);
+        assert!(scope.contains("mcp_docs_list_resources"));
+        assert!(!scope.contains("mcp_docs_read_resource"));
+        assert!(!scope.contains("mcp_github_get_prompt"));
+    }
+}
+
+#[test]
 fn disabling_the_gateway_hides_it_and_every_mcp_tool() {
     for disable in ["tools", "toolsets"] {
         let mut cfg = GatewayConfig::default();

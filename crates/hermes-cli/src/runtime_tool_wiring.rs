@@ -274,6 +274,7 @@ pub(crate) fn session_mcp_server_configs(
                 continue;
             }
         };
+        config.tools = server.tools;
         config.supports_parallel_tool_calls = server.supports_parallel_tool_calls;
         config.keepalive_interval = server.keepalive_interval;
         if url.is_some() {
@@ -629,6 +630,25 @@ mod tests {
             url: url.map(str::to_string),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn configured_mcp_families_are_scoped_to_their_server() {
+        let mut docs = yaml_server("docs", Some("docs-server"), None);
+        docs.tools.resources = true;
+        let mut guides = yaml_server("guides", None, Some("https://example.invalid"));
+        guides.tools.prompts = true;
+        let configs = session_mcp_server_configs(
+            &[
+                docs,
+                guides,
+                yaml_server("other", Some("other-server"), None),
+            ],
+            None,
+        );
+        assert!(configs[0].1.tools.resources && !configs[0].1.tools.prompts);
+        assert!(!configs[1].1.tools.resources && configs[1].1.tools.prompts);
+        assert!(configs[2].1.tools.is_empty());
     }
 
     #[test]

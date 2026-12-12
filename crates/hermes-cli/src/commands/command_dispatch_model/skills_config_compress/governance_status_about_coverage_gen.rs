@@ -253,6 +253,7 @@ async fn stop_and_about_commands_cover_interrupt_mcp_and_absent_repo() {
     std::sync::Arc::make_mut(&mut app.config)
         .mcp_servers
         .push(hermes_config::McpServerEntry {
+            tools: Default::default(),
             name: "contextlattice-local".into(),
             command: None,
             stdio_mode: None,

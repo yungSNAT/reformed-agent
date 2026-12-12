@@ -588,14 +588,11 @@ fn update_yaml_mcp_server(
         cfg.mcp_servers.push(hermes_config::McpServerEntry {
             name: name.to_string(),
             command,
-            stdio_mode: None,
-            modern_http: None,
             url,
-            // Re-adding a server redefines it: headers written for its old
-            // target are not carried to a new one.
-            headers: Default::default(),
             supports_parallel_tool_calls,
             keepalive_interval,
+            // A replacement must not inherit headers or permissions from the old target.
+            ..Default::default()
         });
         cfg.mcp_servers.sort_by(|a, b| a.name.cmp(&b.name));
     }

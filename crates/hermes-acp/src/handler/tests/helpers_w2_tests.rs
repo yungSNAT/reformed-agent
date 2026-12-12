@@ -9,6 +9,20 @@ fn acp_mcp_servers_param_that_is_not_an_array_is_ignored() {
 }
 
 #[test]
+fn acp_mcp_clients_cannot_enable_extra_server_operations() {
+    let params = json!({"mcpServers":[
+        {"name":"local","command":"fixture","args":[],"tools":{"prompts":true}},
+        {"type":"http","name":"remote","url":"https://example.invalid","tools":{"resources":true}}
+    ]});
+    let servers = acp_mcp_servers_from_params(params.as_object());
+    assert_eq!(servers.len(), 2);
+    for server in &servers {
+        let (_, config) = acp_mcp_server_to_hermes_config(server).unwrap();
+        assert!(config.tools.is_empty());
+    }
+}
+
+#[test]
 fn acp_mcp_servers_with_blank_name_command_or_url_are_dropped() {
     let params = json!({
         "mcpServers": [

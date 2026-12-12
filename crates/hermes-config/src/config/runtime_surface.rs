@@ -588,6 +588,12 @@ impl HarnessConfig {
 #[derive(Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct McpServerEntry {
     pub name: String,
+    /// Resource and prompt tools are opt-in, independent of native tools.
+    #[serde(
+        default,
+        skip_serializing_if = "hermes_core::mcp::McpToolFamilies::is_empty"
+    )]
+    pub tools: hermes_core::mcp::McpToolFamilies,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -613,6 +619,7 @@ impl std::fmt::Debug for McpServerEntry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("McpServerEntry")
             .field("name", &self.name)
+            .field("tools", &self.tools)
             .field("command", &self.command)
             .field("stdio_mode", &self.stdio_mode)
             .field("modern_http", &self.modern_http)

@@ -213,6 +213,7 @@ fn rpc_errors_supply_a_blank_message_fallback_and_classify_missing_config() {
 fn registered_tool_schema_returns_an_independent_copy() {
     let expected = example_schema();
     let handler = RegisteredMcpToolHandler {
+        utility: None,
         client: Arc::new(tokio::sync::Mutex::new(McpClient::new(
             unconfigured_server(),
         ))),
