@@ -53,9 +53,13 @@ pub struct ModelMetadataEntry {
 // Static default context lengths (thin fallback)
 // ---------------------------------------------------------------------------
 
-/// Known model context lengths — broad family patterns only.
+/// Offline context lengths. Longer matches take precedence over family defaults.
 /// Provider-specific resolution should use live APIs first.
 static DEFAULT_CONTEXT_LENGTHS: &[(&str, u64)] = &[
+    ("claude-fable-5", 1_000_000),
+    ("claude-opus-5", 1_000_000),
+    ("claude-sonnet-5", 1_000_000),
+    ("claude-haiku-5", 1_000_000),
     // Claude 4.6 (1M context)
     ("claude-opus-4-6", 1_000_000),
     ("claude-sonnet-4-6", 1_000_000),
@@ -79,6 +83,14 @@ static DEFAULT_CONTEXT_LENGTHS: &[(&str, u64)] = &[
     // Older Claude
     ("claude", 200_000),
     // OpenAI
+    ("gpt-6.3-astra", 1_050_000),
+    // These aggregator IDs have larger windows than their Codex counterparts.
+    ("openai/gpt-6.2-astra", 1_050_000),
+    ("openai/gpt-6.2-sol", 1_050_000),
+    ("openai/gpt-6.1-terra", 1_050_000),
+    ("openai/gpt-6-luna", 1_050_000),
+    ("openai/gpt-5.5", 1_050_000),
+    ("openai/gpt-5.4-mini", 400_000),
     ("gpt-4.1", 1_047_576),
     ("gpt-5", 128_000),
     ("gpt-4", 128_000),
@@ -90,10 +102,15 @@ static DEFAULT_CONTEXT_LENGTHS: &[(&str, u64)] = &[
     ("gemma-3", 131_072),
     ("gemma", 8_192),
     // DeepSeek
+    ("deepseek-v4-pro", 1_000_000),
+    ("deepseek-v4.1-flash", 1_000_000),
     ("deepseek", 128_000),
     // Meta
+    ("muse-spark-1.3", 1_048_576),
     ("llama", 131_072),
     // Qwen
+    ("qwen3.8-max", 1_000_000),
+    ("qwen3.8-flash", 1_000_000),
     ("qwen3-coder-plus", 1_000_000),
     ("qwen3-coder", 262_144),
     ("qwen", 131_072),
@@ -104,9 +121,11 @@ static DEFAULT_CONTEXT_LENGTHS: &[(&str, u64)] = &[
     // Amazon Ergo
     ("ergo-1", 1_048_576),
     // GLM
+    ("glm-5.3", 1_048_576),
     ("glm-5.2", 1_000_000),
     ("glm", 202_752),
     // xAI Grok
+    ("grok-4.7", 500_000),
     ("grok-4-1-fast", 2_000_000),
     ("grok-4-fast", 2_000_000),
     ("grok-4.20", 2_000_000),
@@ -116,10 +135,15 @@ static DEFAULT_CONTEXT_LENGTHS: &[(&str, u64)] = &[
     ("grok-2", 131_072),
     ("grok", 131_072),
     // Kimi
+    ("kimi-k3", 1_048_576),
     ("kimi", 262_144),
     // Xiaomi MIMO
+    ("mimo-v2.6-pro", 1_048_576),
+    ("mimo-v2.6-flash", 1_048_576),
     ("mimo-v2.5-pro", 1_000_000),
     ("mimo-v2.5", 1_000_000),
+    ("solar-pro4", 524_288),
+    ("hy4-preview", 1_048_576),
     // Tencent Hy3 (TokenHub's hy3-preview, OpenRouter's tencent/hy3 and
     // tencent/hy3-preview): 262,144, as upstream v0.23.1 and OpenRouter list it.
     ("hy3", 262_144),
@@ -127,6 +151,8 @@ static DEFAULT_CONTEXT_LENGTHS: &[(&str, u64)] = &[
     // 1M window and the paid one with 262,144 (its model list, 17 November 2026).
     ("nemotron-3.5-lightning:free", 1_000_000),
     ("nemotron-3.5-lightning", 262_144),
+    ("nemotron-3-super", 131_072),
+    ("nemotron-3-ultra", 131_072),
 ];
 
 // ---------------------------------------------------------------------------
@@ -388,20 +414,14 @@ pub fn known_models() -> Vec<ModelInfo> {
 
 /// Look up model info by name (substring match, longest wins).
 pub fn get_model_info(model_name: &str) -> Option<ModelInfo> {
+    static MODELS: std::sync::LazyLock<Vec<ModelInfo>> = std::sync::LazyLock::new(known_models);
     let lower = model_name.to_lowercase();
-    let models = known_models();
-    let mut best: Option<&ModelInfo> = None;
-    let mut best_len = 0;
-
-    for info in &models {
-        let key = info.name.to_lowercase();
-        if lower.contains(&key) && key.len() > best_len {
-            best = Some(info);
-            best_len = key.len();
-        }
-    }
-
-    best.cloned()
+    MODELS
+        .iter()
+        .rev()
+        .filter(|info| lower.contains(&info.name))
+        .max_by_key(|info| info.name.len())
+        .cloned()
 }
 
 /// Check if a model supports vision.
@@ -432,16 +452,13 @@ pub fn get_model_context_length(model: &str) -> u64 {
         return info.context_window;
     }
 
-    // Hardcoded defaults (fuzzy match, longest key first)
-    let mut entries: Vec<_> = DEFAULT_CONTEXT_LENGTHS.to_vec();
-    entries.sort_by_key(|entry| std::cmp::Reverse(entry.0.len()));
-    for (key, length) in entries {
-        if model_lower.contains(key) {
-            return length;
-        }
-    }
-
-    DEFAULT_FALLBACK_CONTEXT
+    // max_by_key takes the last tie. Reverse to preserve table order.
+    DEFAULT_CONTEXT_LENGTHS
+        .iter()
+        .rev()
+        .filter(|(key, _)| model_lower.contains(key))
+        .max_by_key(|(key, _)| key.len())
+        .map_or(DEFAULT_FALLBACK_CONTEXT, |(_, length)| *length)
 }
 
 /// Get the next lower probe tier for context length probing.
@@ -801,6 +818,21 @@ mod tests {
             get_model_context_length("unknown-model"),
             CONTEXT_PROBE_TIERS[0]
         );
+    }
+
+    #[test]
+    fn aggregator_windows_do_not_expand_codex_routes() {
+        assert_eq!(get_model_context_length("gpt-6.3-astra"), 1_050_000);
+        assert_eq!(
+            get_model_context_length("nous:OpenAI/GPT-6.2-Sol"),
+            1_050_000
+        );
+        assert_eq!(
+            get_model_context_length("openai-codex:gpt-6.2-sol"),
+            DEFAULT_FALLBACK_CONTEXT
+        );
+        assert_eq!(get_model_context_length("openai-codex:gpt-5.5"), 128_000);
+        assert_eq!(get_model_context_length("GPT-4O-MINI"), 128_000);
     }
 
     #[test]

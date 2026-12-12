@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 
 use crate::providers::{canonical_provider_id, provider_capability_for};
 const NOUS_DEFAULT_INFERENCE_BASE_URL: &str = "https://inference-api.nousresearch.com/v1";
-const PROVIDER_CATALOG_CACHE_VERSION: u32 = 2;
+const PROVIDER_CATALOG_CACHE_VERSION: u32 = 3;
 pub const MOA_PROVIDER: &str = "moa";
 pub const MOA_DEFAULT_PRESET: &str = "default";
 const OLLAMA_LOCAL_DEFAULT_BASE_URL: &str = "http://127.0.0.1:11434/v1";
@@ -454,37 +454,9 @@ pub async fn provider_model_ids_with_client(
         );
         merged
     } else if catalog_provider == "nous" {
-        // Nous model picker should always include curated compatibility picks
-        // (including kimi-k2.6), then append live/models.dev discoveries.
-        let mut seen: HashSet<String> = HashSet::new();
-        let mut merged: Vec<String> = Vec::new();
-        for model in curated {
-            let key = model.to_ascii_lowercase();
-            if seen.insert(key) {
-                merged.push((*model).to_string());
-            }
-        }
-
         let live = fetch_nous_live_models().await;
-        for model in live {
-            let key = model.to_ascii_lowercase();
-            if seen.insert(key) {
-                merged.push(model);
-            }
-        }
-
-        // Nous Portal fronts a large OpenRouter-compatible catalog.
-        // Keep curated picks first, then append dynamic agentic models.
         client.fetch(false).await;
-        let models_dev = client.list_agentic_models("openrouter");
-        for model in models_dev {
-            let key = model.to_ascii_lowercase();
-            if seen.insert(key) {
-                merged.push(model);
-            }
-        }
-
-        merged
+        nous_catalog(live, client.list_agentic_models("openrouter"))
     } else if catalog_provider == "huggingface" {
         // For Hugging Face, prefer curated stable picks first, then append live
         // router models and models.dev-discovered agentic entries.
@@ -879,11 +851,68 @@ mod tests {
     }
 
     #[test]
-    fn openrouter_curated_models_include_gpt55_variants() {
-        let models = provider_curated_models("openrouter");
-        assert!(models.contains(&"openai/gpt-5.5"));
-        assert!(models.contains(&"openai/gpt-5.5-pro"));
-        assert!(models.contains(&"tencent/hy3-preview"));
+    fn offline_pickers_match_the_context_catalogue() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../hermes-parity-tests/fixtures/model_metadata/openrouter.json"
+        ))
+        .unwrap();
+        let mut expected: Vec<_> = fixture["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|case| case["input"]["model"].as_str().unwrap())
+            .collect();
+        let nous = provider_curated_models("nous");
+        let shared: Vec<_> = expected
+            .iter()
+            .copied()
+            .filter(|id| {
+                !id.ends_with(":free")
+                    && !matches!(
+                        *id,
+                        "meta/muse-spark-1.3-contributor" | "openrouter/pareto-code"
+                    )
+            })
+            .collect();
+        assert_eq!(nous, shared);
+        assert_eq!(provider_curated_models("nous-api"), nous);
+        let mut router = provider_curated_models("openrouter").to_vec();
+        assert!(router.starts_with(&expected[..6]));
+        expected.sort_unstable();
+        router.sort_unstable();
+        assert_eq!(router, expected);
+    }
+
+    #[test]
+    fn offline_nous_keeps_portal_compatibility_models_without_discovery() {
+        let models = super::nous_catalog(Vec::new(), Vec::new());
+        let shared = provider_curated_models("nous");
+        assert_eq!(&models[..shared.len()], shared);
+        assert_eq!(
+            &models[shared.len()..],
+            [
+                "moonshotai/kimi-k2.6",
+                "nousresearch/hermes-3-llama-3.1-405b",
+                "nousresearch/hermes-4-405b",
+                "nousresearch/hermes-4-70b",
+            ]
+        );
+    }
+
+    #[test]
+    fn portal_live_entries_take_precedence_over_borrowed_entries() {
+        let models = super::nous_catalog(
+            vec!["Portal/Example:free".into(), "OpenAI/GPT-6.3-Astra".into()],
+            vec![
+                "portal/example:free".into(),
+                "other:FREE".into(),
+                "New/Model".into(),
+            ],
+        );
+        assert_eq!(
+            &models[provider_curated_models("nous").len()..],
+            ["Portal/Example:free", "New/Model"]
+        );
     }
 
     #[test]
@@ -1152,35 +1181,21 @@ mod tests {
                 "models": {
                     "moonshotai/kimi-k2.6": {"tool_call": true},
                     "openai/gpt-5.5": {"tool_call": true},
-                    "anthropic/claude-opus-4.7": {"tool_call": true}
+                    "anthropic/claude-opus-4.7": {"tool_call": true},
+                    "other/example:free": {"tool_call": true},
+                    "openrouter/pareto-code": {"tool_call": true},
+                    "meta/muse-spark-1.3-contributor": {"tool_call": true}
                 }
             }
         }));
         let out = provider_model_ids_with_client("nous", &client).await;
-        assert!(
-            out.starts_with(&[
-                "openai/gpt-5.5-pro-20260423".to_string(),
-                "openai/gpt-5.5-pro".to_string(),
-                "openai/gpt-5.5".to_string(),
-                "anthropic/claude-4.7-opus-fast-20260512".to_string(),
-                "anthropic/claude-opus-4.7".to_string(),
-                "qwen/qwen3.6-max-preview-20260420".to_string(),
-                "qwen/qwen3.6-max-preview".to_string(),
-                "deepseek/deepseek-v4-pro".to_string(),
-                "moonshotai/kimi-k2.6".to_string(),
-                "nousresearch/hermes-3-llama-3.1-405b".to_string(),
-                "nousresearch/hermes-4-405b".to_string(),
-                "nousresearch/hermes-4-70b".to_string(),
-                "tencent/hy3-preview".to_string(),
-                "amazon/ergo-1.0".to_string(),
-                "anthropic/claude-sonnet-4.5".to_string()
-            ]),
-            "nous list should keep curated models first"
-        );
-        assert!(
-            out.iter().any(|m| m == "openai/gpt-5.5"),
-            "expected openrouter-derived models in nous catalog"
-        );
+        let curated = provider_curated_models("nous");
+        assert_eq!(&out[..curated.len()], curated);
+        assert!(out.iter().any(|m| m == "moonshotai/kimi-k2.6"));
+        assert_eq!(out.iter().filter(|m| *m == "openai/gpt-5.5").count(), 1);
+        assert!(!out.iter().any(|m| m.ends_with(":free")));
+        assert!(!out.iter().any(|m| m == "openrouter/pareto-code"));
+        assert!(!out.iter().any(|m| m == "meta/muse-spark-1.3-contributor"));
         let direct = provider_model_ids_with_client("nous-api", &client).await;
         assert_eq!(
             direct, out,
