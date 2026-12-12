@@ -214,6 +214,7 @@ async fn dns_and_header_stalls_expire_deterministically() {
     let calls = Arc::new(AtomicUsize::new(0));
     let mut dns_policy = default_test_policy();
     dns_policy.connect_timeout = Duration::from_millis(80);
+    dns_policy.test_hooks.disable_proxy = true;
     dns_policy.test_hooks.dns_resolver = Some(Arc::new(StalledResolver {
         calls: Arc::clone(&calls),
     }));
@@ -365,11 +366,17 @@ async fn run_proxy_child_assertions() {
     let lh_port = validate_http_url(&lh_url, false)
         .unwrap()
         .port_or_known_default();
+    let lh_calls = Arc::new(AtomicUsize::new(0));
+    let mut lh_policy = policy.clone();
+    lh_policy.test_hooks.dns_resolver = Some(Arc::new(StalledResolver {
+        calls: Arc::clone(&lh_calls),
+    }));
     let ep2 = validate_http_url(&format!("http://localhost:{lh_port}/ok"), false).unwrap();
-    let v2: Value = send_bounded_json(&ep2, &policy, deadline, |c, u| c.get(u))
+    let v2: Value = send_bounded_json(&ep2, &lh_policy, deadline, |c, u| c.get(u))
         .await
         .unwrap();
     assert_eq!(v2["ok"], json!(123));
+    assert_eq!(lh_calls.load(Ordering::SeqCst), 0);
     let _ = lh_srv.await;
     verify_https_loopback_bypasses_proxy(&policy, deadline).await;
 }

@@ -171,6 +171,12 @@ pub fn validate_http_url(
     if !allow_query && tail.contains('?') {
         return Err(AuthHttpError::InvalidUrl("query not allowed"));
     }
+    let raw_path = tail.split_once('?').map_or(tail, |(p, _)| p);
+    if raw_path.contains('%') {
+        return Err(AuthHttpError::InvalidUrl(
+            "percent-encoded path not allowed",
+        ));
+    }
     let (raw_host, raw_port) = split_host_and_port(authority)?;
     let url = Url::parse(raw).map_err(|_| AuthHttpError::InvalidUrl("malformed URL"))?;
     let parsed_host = url.host_str().unwrap_or("");
@@ -276,13 +282,14 @@ pub fn validate_display_url(
     Err(AuthHttpError::InvalidUrl("untrusted display destination"))
 }
 
-/// Validates non-empty single-token terminal text (user codes, task IDs, QR tokens).
+/// Validates non-empty single-token terminal text (user codes, task IDs, QR tokens)
+/// using strictly visible ASCII (`0x21..=0x7e`), rejecting controls, spaces, and bidi overrides.
 pub fn validate_terminal_text(
     raw: &str,
     field: &'static str,
     max_len: usize,
 ) -> Result<(), AuthHttpError> {
-    if raw.is_empty() || raw.len() > max_len || raw.bytes().any(|b| b <= 0x20 || b == 0x7f) {
+    if raw.is_empty() || raw.len() > max_len || raw.bytes().any(|b| !(0x21..=0x7e).contains(&b)) {
         return Err(AuthHttpError::InvalidText(field));
     }
     Ok(())

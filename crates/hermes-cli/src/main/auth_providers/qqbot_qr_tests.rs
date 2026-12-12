@@ -219,3 +219,64 @@ async fn qqbot_poll_stall_expires_on_shared_flow_deadline() {
         .unwrap()
         .unwrap();
 }
+
+#[tokio::test]
+async fn qqbot_poll_rejects_missing_malformed_and_unknown_status_after_one_poll() {
+    let policy = qqbot_default_http_policy();
+    for (body, expected) in [
+        (json!({"retcode": 0}), "missing data object"),
+        (json!({"retcode": 0, "data": {}}), "missing or malformed status"),
+        (
+            json!({"retcode": 0, "data": {"status": "bad"}}),
+            "missing or malformed status",
+        ),
+        (json!({"retcode": 0, "data": {"status": 99}}), "unexpected status=99"),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/c"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"retcode": 0, "data": {"task_id": "t-mal"}})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/p"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let c_ep =
+            hermes_cli::auth_http::validate_http_url(&format!("{}/c", server.uri()), false)
+                .unwrap();
+        let p_ep =
+            hermes_cli::auth_http::validate_http_url(&format!("{}/p", server.uri()), false)
+                .unwrap();
+        let err =
+            qqbot_qr_login_with_endpoints(&c_ep, &p_ep, 5, Duration::from_millis(5), &policy)
+                .await
+                .unwrap_err();
+        assert!(err.to_string().contains(expected), "got {err}");
+        server.verify().await;
+    }
+}
+
+#[test]
+fn qqbot_config_readers_preserve_malformed_whitespace_for_validation() {
+    let mut gw = hermes_config::GatewayConfig::default();
+    let mut pc = hermes_config::PlatformConfig::default();
+    pc.extra
+        .insert("portal_host".to_string(), json!(" q.qq.com\n"));
+    pc.extra
+        .insert("onboard_create_path".to_string(), json!(" /create"));
+    pc.extra
+        .insert("onboard_poll_path".to_string(), json!("/poll\n"));
+    gw.platforms.insert("qqbot".to_string(), pc);
+    let host = qqbot_portal_host_from_disk(&gw);
+    let (create, poll) = qqbot_onboard_endpoints_from_disk(&gw);
+    assert!(qqbot_join_https_url(&host, "/create").is_err());
+    assert!(qqbot_join_https_url("q.qq.com", &create).is_err());
+    assert!(qqbot_join_https_url("q.qq.com", &poll).is_err());
+}

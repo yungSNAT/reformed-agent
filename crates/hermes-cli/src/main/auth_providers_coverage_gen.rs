@@ -208,7 +208,7 @@ fn weixin_account_path_shape() {
 fn qqbot_portal_host_resolution() {
     let gw = gw_with(
         "qqbot",
-        &[("portal_host", "  "), ("qq_portal_host", " alt.host ")],
+        &[("portal_host", ""), ("qq_portal_host", "alt.host")],
     );
     assert_eq!(qqbot_portal_host_from_disk(&gw), "alt.host");
     let gw = gw_with("qqbot", &[("portal_host", "main.host")]);
@@ -225,7 +225,7 @@ fn qqbot_onboard_endpoint_resolution() {
     let gw = gw_with(
         "qqbot",
         &[
-            ("onboard_create_path", " "),
+            ("onboard_create_path", ""),
             ("qr_create_path", "/custom/create"),
             ("onboard_poll_path", "/custom/poll"),
         ],
@@ -602,9 +602,9 @@ async fn qqbot_app_id_and_secret_from_existing() {
 
 #[test]
 fn weixin_base_url_resolution() {
-    let gw = gw_with("weixin", &[("base_url", " https://wx.example ")]);
+    let gw = gw_with("weixin", &[("base_url", "https://wx.example")]);
     assert_eq!(weixin_login_base_url_from_disk(&gw), "https://wx.example");
-    let blank = gw_with("weixin", &[("base_url", "  ")]);
+    let blank = gw_with("weixin", &[("base_url", "")]);
     let expected = env_or("WEIXIN_BASE_URL", "https://ilinkai.weixin.qq.com");
     assert_eq!(weixin_login_base_url_from_disk(&blank), expected);
     let empty = hermes_config::GatewayConfig::default();
@@ -616,7 +616,7 @@ fn weixin_endpoint_resolution() {
     let gw = gw_with(
         "weixin",
         &[
-            ("qr_start_endpoint", " start/x "),
+            ("qr_start_endpoint", "start/x"),
             ("qr_get_qrcode_status_endpoint", "poll/y"),
         ],
     );
@@ -627,7 +627,7 @@ fn weixin_endpoint_resolution() {
     let gw = gw_with(
         "weixin",
         &[
-            ("qr_get_bot_qrcode_endpoint", " "),
+            ("qr_get_bot_qrcode_endpoint", ""),
             ("qr_poll_endpoint", "p2"),
         ],
     );
@@ -693,13 +693,25 @@ async fn weixin_qr_fetch_missing_qrcode() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/start"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"qrcode": "  "})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"qrcode": ""})))
         .mount(&server)
         .await;
     let err = weixin_qr_login_flow(&server.uri(), "start", "poll", Some("hint"))
         .await
         .unwrap_err();
     assert!(config_msg(err).contains("missing qrcode"));
+
+    Mock::given(method("GET"))
+        .and(path("/start-blank"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({"qrcode": "  "})),
+        )
+        .mount(&server)
+        .await;
+    let err = weixin_qr_login_flow(&server.uri(), "start-blank", "poll", None)
+        .await
+        .unwrap_err();
+    assert!(config_msg(err).contains("invalid qrcode"));
 }
 
 #[tokio::test]
@@ -810,13 +822,15 @@ async fn weixin_qr_redirect_transport_error_timeout_and_refresh_missing_qrcode()
         .mount(&server)
         .await;
 
-    let err = weixin_qr_login_flow_with_timing(
+    let closed_ep = hermes_cli::auth_http::validate_http_url("http://127.0.0.1:1", false).unwrap();
+    let err = weixin_qr_login_flow_with_policy(
         &server.uri(),
         "start-redir",
         "poll-redir",
-        None,
         std::time::Duration::from_millis(10),
         std::time::Duration::from_millis(80),
+        &weixin_default_http_policy(),
+        Some(&closed_ep),
     )
     .await
     .unwrap_err();

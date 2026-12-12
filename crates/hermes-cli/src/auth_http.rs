@@ -31,6 +31,7 @@ impl reqwest::dns::Resolve for SharedDnsResolver {
 #[derive(Clone)]
 pub(crate) struct AuthHttpTestHooks {
     pub(crate) dns_resolver: Option<std::sync::Arc<dyn reqwest::dns::Resolve>>,
+    pub(crate) disable_proxy: bool,
     pub(crate) first_chunk_notify: Option<std::sync::Arc<tokio::sync::Notify>>,
     pub(crate) post_eof_gate: Option<(
         std::sync::Arc<tokio::sync::Notify>,
@@ -114,6 +115,7 @@ impl AuthHttpPolicy {
             #[cfg(test)]
             test_hooks: AuthHttpTestHooks {
                 dns_resolver: None,
+                disable_proxy: false,
                 first_chunk_notify: None,
                 post_eof_gate: None,
                 eof_reached: None,
@@ -193,6 +195,10 @@ fn build_client(
         }
     }
     #[cfg(test)]
+    if policy.test_hooks.disable_proxy {
+        builder = builder.no_proxy();
+    }
+    #[cfg(test)]
     if let Some(resolver) = &policy.test_hooks.dns_resolver {
         builder = builder.dns_resolver(std::sync::Arc::new(SharedDnsResolver(
             std::sync::Arc::clone(resolver),
@@ -259,13 +265,15 @@ async fn read_bounded_body(
     Ok(buf)
 }
 
-/// Sends one HTTP request through an owned hardened client and reads a bounded 2xx body.
-pub async fn send_bounded_bytes(
+/// Sends one HTTP request through an owned hardened client and reads a bounded body
+/// for 2xx responses or one explicitly allowed status code (e.g. RFC 8628 HTTP 400).
+pub async fn send_bounded_bytes_with_status(
     endpoint: &ValidatedHttpEndpoint,
     policy: &AuthHttpPolicy,
     deadline: Instant,
+    extra_status: Option<u16>,
     build_request: impl FnOnce(&reqwest::Client, &str) -> reqwest::RequestBuilder,
-) -> Result<Vec<u8>, AuthHttpError> {
+) -> Result<(u16, Vec<u8>), AuthHttpError> {
     let rem = remaining_budget(deadline)?;
     let client = build_client(endpoint, policy, rem)?;
     let request = build_request(&client, endpoint.as_str());
@@ -276,13 +284,27 @@ pub async fn send_bounded_bytes(
     };
     remaining_budget(deadline)?;
     let status = response.status();
+    let code = status.as_u16();
     if status.is_redirection() {
-        return Err(AuthHttpError::RedirectBlocked(status.as_u16()));
+        return Err(AuthHttpError::RedirectBlocked(code));
     }
-    if !status.is_success() {
-        return Err(AuthHttpError::HttpStatus(status.as_u16()));
+    if !status.is_success() && extra_status != Some(code) {
+        return Err(AuthHttpError::HttpStatus(code));
     }
-    read_bounded_body(response, policy, deadline).await
+    let body = read_bounded_body(response, policy, deadline).await?;
+    Ok((code, body))
+}
+
+/// Sends one HTTP request through an owned hardened client and reads a bounded 2xx body.
+pub async fn send_bounded_bytes(
+    endpoint: &ValidatedHttpEndpoint,
+    policy: &AuthHttpPolicy,
+    deadline: Instant,
+    build_request: impl FnOnce(&reqwest::Client, &str) -> reqwest::RequestBuilder,
+) -> Result<Vec<u8>, AuthHttpError> {
+    send_bounded_bytes_with_status(endpoint, policy, deadline, None, build_request)
+        .await
+        .map(|(_, body)| body)
 }
 
 /// Sends one HTTP request through an owned hardened client and deserializes a bounded 2xx JSON body.

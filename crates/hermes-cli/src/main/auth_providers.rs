@@ -686,6 +686,10 @@ fn non_empty_env(name: &str) -> Option<String> {
         .and_then(|v| non_empty_trimmed(Some(&v)))
 }
 
+fn raw_non_empty_env(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|v| !v.is_empty())
+}
+
 async fn telegram_bot_token_from_env_or_prompt() -> Result<String, AgentError> {
     if let Some(t) = non_empty_env("TELEGRAM_BOT_TOKEN") {
         return Ok(t);
@@ -814,8 +818,13 @@ fn platform_extra_first_non_empty(
     keys: &[&str],
 ) -> Option<String> {
     let cfg = disk.platforms.get(platform)?;
-    keys.iter()
-        .find_map(|key| non_empty_trimmed(cfg.extra.get(*key).and_then(|v| v.as_str())))
+    keys.iter().find_map(|key| {
+        cfg.extra
+            .get(*key)
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    })
 }
 
 include!("auth_providers/qqbot_qr.rs");
@@ -832,6 +841,10 @@ mod qqbot_qr_tests;
 #[cfg(test)]
 #[path = "auth_providers/weixin_qr_tests.rs"]
 mod weixin_qr_tests;
+
+#[cfg(test)]
+#[path = "auth_providers/weixin_qr_proxy_tests.rs"]
+mod weixin_qr_proxy_tests;
 
 #[cfg(test)]
 mod vault_hydration_tests {

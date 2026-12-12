@@ -105,7 +105,6 @@ fn local_provider_api_key(provider: &str) -> Option<String> {
 fn local_provider_resolved_base_url(provider: &str) -> Option<String> {
     local_provider_base_url_env_var(provider)
         .and_then(|name| std::env::var(name).ok())
-        .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
         .or_else(|| local_provider_default_base_url(provider).map(ToString::to_string))
 }
@@ -132,9 +131,9 @@ fn huggingface_catalog_limit() -> usize {
 fn resolve_huggingface_catalog_endpoint_and_token() -> (String, Option<String>) {
     let base_url = std::env::var("HF_BASE_URL")
         .ok()
-        .filter(|v| !v.trim().is_empty())
+        .filter(|v| !v.is_empty())
         .or_else(|| std::env::var("HUGGINGFACE_BASE_URL").ok())
-        .filter(|v| !v.trim().is_empty())
+        .filter(|v| !v.is_empty())
         .unwrap_or_else(|| HUGGINGFACE_ROUTER_DEFAULT_BASE_URL.to_string());
     let token = std::env::var("HF_TOKEN")
         .ok()
@@ -186,7 +185,6 @@ fn openai_compatible_catalog_credentials(provider: &str) -> Option<(String, Stri
     })?;
     let base_url = std::env::var(base_env)
         .ok()
-        .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| default_base.to_string());
     Some((base_url, token))
@@ -321,7 +319,7 @@ async fn resolve_nous_catalog_endpoint_and_token() -> Option<(String, String)> {
 
     let base_url = std::env::var("NOUS_INFERENCE_BASE_URL")
         .ok()
-        .filter(|v| !v.trim().is_empty())
+        .filter(|v| !v.is_empty())
         .or_else(|| {
             auth_state.as_ref().and_then(|state| {
                 state

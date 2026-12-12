@@ -649,6 +649,28 @@ mod tests {
         "TABBYAPI_BASE_URL",
     ];
 
+    const CATALOG_CLEARED_ENVS: &[&str] = &[
+        "NOUS_API_KEY",
+        "NOUS_INFERENCE_BASE_URL",
+        "HF_TOKEN",
+        "HUGGINGFACE_API_KEY",
+        "HF_BASE_URL",
+        "HUGGINGFACE_BASE_URL",
+        "GMI_API_KEY",
+        "GMI_BASE_URL",
+        "ARCEEAI_API_KEY",
+        "ARCEE_API_KEY",
+        "ARCEE_BASE_URL",
+        "DEEPINFRA_API_KEY",
+        "DEEPINFRA_BASE_URL",
+        "UPSTAGE_API_KEY",
+        "UPSTAGE_BASE_URL",
+        "XIAOMI_API_KEY",
+        "XIAOMI_BASE_URL",
+        "TOKENHUB_API_KEY",
+        "TOKENHUB_BASE_URL",
+    ];
+
     struct ScopedCatalogEnv {
         _guard: test_env_lock::EnvGuard,
     }
@@ -657,16 +679,24 @@ mod tests {
         fn new(home: &std::path::Path) -> Self {
             let mut keys = vec![
                 "HERMES_HOME",
+                "HERMES_AUTH_FILE",
+                "HERMES_NOUS_OAUTH_FILE",
                 "HERMES_PROVENANCE_SIGNING_KEY",
                 "HERMES_HF_CATALOG_DISABLE_LIVE",
             ];
             keys.extend_from_slice(LOCAL_PROVIDER_BASE_URL_ENVS);
+            keys.extend_from_slice(CATALOG_CLEARED_ENVS);
             let guard = test_env_lock::EnvGuard::capture(&keys);
             std::env::set_var("HERMES_HOME", home);
+            std::env::set_var("HERMES_AUTH_FILE", home.join("auth.json"));
+            std::env::set_var("HERMES_NOUS_OAUTH_FILE", home.join("nous-oauth.json"));
             std::env::set_var("HERMES_PROVENANCE_SIGNING_KEY", TEST_PROVENANCE_SIGNING_KEY);
             std::env::set_var("HERMES_HF_CATALOG_DISABLE_LIVE", "1");
             for key in LOCAL_PROVIDER_BASE_URL_ENVS {
                 std::env::set_var(key, "disabled");
+            }
+            for key in CATALOG_CLEARED_ENVS {
+                std::env::remove_var(key);
             }
             Self { _guard: guard }
         }

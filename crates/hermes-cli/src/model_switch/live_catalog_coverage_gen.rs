@@ -170,13 +170,15 @@ fn deepinfra_catalog_credentials_use_env_token_and_base_url() {
     remove_env("DEEPINFRA_BASE_URL");
     let default_result = openai_compatible_catalog_credentials("deepinfra");
 
-    // An explicit base URL overrides the default and is trimmed.
-    set_env("DEEPINFRA_BASE_URL", "  https://example.invalid/v1  ");
+    // An explicit base URL overrides the default; raw padding is preserved for URL validation.
+    set_env("DEEPINFRA_BASE_URL", "https://example.invalid/v1");
     let override_result = openai_compatible_catalog_credentials("deepinfra");
 
-    // A whitespace-only base URL falls back to the default.
-    set_env("DEEPINFRA_BASE_URL", "   ");
-    let blank_base_result = openai_compatible_catalog_credentials("deepinfra");
+    // Empty base URL falls back to the default, whereas whitespace-only is preserved to fail closed.
+    set_env("DEEPINFRA_BASE_URL", "");
+    let empty_base_result = openai_compatible_catalog_credentials("deepinfra");
+    set_env("DEEPINFRA_BASE_URL", "  https://example.invalid/v1\n");
+    let padded_base_result = openai_compatible_catalog_credentials("deepinfra");
 
     // Without a token there are no credentials, whatever the base URL.
     remove_env("DEEPINFRA_API_KEY");
@@ -201,12 +203,14 @@ fn deepinfra_catalog_credentials_use_env_token_and_base_url() {
         ))
     );
     assert_eq!(
-        blank_base_result,
+        empty_base_result,
         Some((
             "https://api.deepinfra.com/v1/openai".to_string(),
             "deepinfra-token".to_string()
         ))
     );
+    let (padded_url, _) = padded_base_result.expect("raw padded base URL preserved");
+    assert!(validated_catalog_endpoint(&padded_url, &[]).is_err());
     assert_eq!(missing_token_result, None);
 }
 

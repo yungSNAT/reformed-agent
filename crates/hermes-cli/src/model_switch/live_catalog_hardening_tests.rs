@@ -141,6 +141,11 @@ async fn live_nous_catalog_fetches_loopback_and_falls_back_when_unconfigured_or_
     std::env::set_var("NOUS_API_KEY", "nous-secret-canary");
     std::env::set_var("NOUS_INFERENCE_BASE_URL", "http://example.com/v1");
     assert!(fetch_nous_live_models().await.is_empty());
+    std::env::set_var(
+        "NOUS_INFERENCE_BASE_URL",
+        " https://inference-api.nousresearch.com/v1\n",
+    );
+    assert!(fetch_nous_live_models().await.is_empty());
 
     let server = MockServer::start().await;
     Mock::given(method("GET"))
@@ -155,6 +160,29 @@ async fn live_nous_catalog_fetches_loopback_and_falls_back_when_unconfigured_or_
     std::env::set_var("NOUS_INFERENCE_BASE_URL", format!("{}/v1", server.uri()));
     assert_eq!(fetch_nous_live_models().await, vec!["nous-live-1"]);
     server.verify().await;
+}
+
+#[tokio::test]
+async fn live_catalog_config_readers_preserve_malformed_whitespace() {
+    let _guard = crate::test_env_lock::lock_async().await;
+    let _raw_env = crate::test_env_lock::EnvGuard::capture(&[
+        "OLLAMA_BASE_URL",
+        "DEEPINFRA_API_KEY",
+        "DEEPINFRA_BASE_URL",
+        "HF_BASE_URL",
+    ]);
+    std::env::set_var("OLLAMA_BASE_URL", " http://127.0.0.1:11434/v1\n");
+    let ollama_raw = local_provider_resolved_base_url("ollama-local").unwrap();
+    assert!(validated_catalog_endpoint(&ollama_raw, &[]).is_err());
+
+    std::env::set_var("DEEPINFRA_API_KEY", "k");
+    std::env::set_var("DEEPINFRA_BASE_URL", " https://api.deepinfra.com/v1\n");
+    let (di_raw, _) = openai_compatible_catalog_credentials("deepinfra").unwrap();
+    assert!(validated_catalog_endpoint(&di_raw, &[]).is_err());
+
+    std::env::set_var("HF_BASE_URL", " https://router.huggingface.co/v1\n");
+    let (hf_raw, _) = resolve_huggingface_catalog_endpoint_and_token();
+    assert!(validated_catalog_endpoint(&hf_raw, &[]).is_err());
 }
 
 async fn run_live_catalog_proxy_child() {

@@ -138,14 +138,15 @@ async fn device_flow_persists_slow_down_increase_and_retries_transient_503() {
             times_ref.lock().unwrap().push(std::time::Instant::now());
             match step.fetch_add(1, Ordering::SeqCst) {
                 0 => ResponseTemplate::new(503).set_body_string("transient-canary"),
-                1 => ResponseTemplate::new(200).set_body_json(json!({"error": "slow_down"})),
-                2 => ResponseTemplate::new(200)
+                1 => ResponseTemplate::new(400).set_body_json(json!({"error": "slow_down"})),
+                2 => ResponseTemplate::new(400)
                     .set_body_json(json!({"error": "authorization_pending"})),
+                3 => ResponseTemplate::new(200).set_body_json(json!({"error": "slow_down"})),
                 _ => ResponseTemplate::new(200)
                     .set_body_json(json!({"access_token": "fixture-token", "scope": "repo"})),
             }
         })
-        .expect(4)
+        .expect(5)
         .mount(&server)
         .await;
 
@@ -153,9 +154,10 @@ async fn device_flow_persists_slow_down_increase_and_retries_transient_503() {
     assert_eq!(tok, "fixture-token");
     {
         let ts = times.lock().unwrap();
-        assert_eq!(ts.len(), 4);
+        assert_eq!(ts.len(), 5);
         assert!(ts[2].duration_since(ts[1]) >= Duration::from_millis(100));
         assert!(ts[3].duration_since(ts[2]) >= Duration::from_millis(100));
+        assert!(ts[4].duration_since(ts[3]) >= Duration::from_millis(200));
     }
     server.verify().await;
 }
@@ -255,6 +257,8 @@ async fn device_flow_validates_device_response_and_rejects_untrusted_destination
     for (field, bad_val, expected) in [
         ("device_code", "bad\ncode", "invalid device_code"),
         ("user_code", "AB\x1b[31m", "invalid user_code"),
+        ("user_code", "\u{009b}31m", "invalid user_code"),
+        ("user_code", "ABCD\u{202e}1234", "invalid user_code"),
         (
             "verification_uri",
             "https://evil.example/phish",
@@ -309,6 +313,17 @@ async fn device_flow_rejects_error_plus_token_and_permanent_oauth_errors() {
         ),
         (
             ResponseTemplate::new(200).set_body_json(json!({
+                "error": "   ",
+                "access_token": "leaked-token-canary"
+            })),
+            "both error and access_token",
+        ),
+        (
+            ResponseTemplate::new(200).set_body_json(json!({"error": "   "})),
+            "GitHub OAuth error: unknown_error",
+        ),
+        (
+            ResponseTemplate::new(200).set_body_json(json!({
                 "error": "access_denied",
                 "error_description": "secret-desc-canary"
             })),
@@ -321,6 +336,35 @@ async fn device_flow_rejects_error_plus_token_and_permanent_oauth_errors() {
         (
             ResponseTemplate::new(200).set_body_json(json!({"access_token": "bad\ntok"})),
             "invalid access_token",
+        ),
+    ] {
+        assert_poll_failure_stops_immediately(resp, expected).await;
+    }
+}
+
+#[tokio::test]
+async fn device_flow_rejects_http_400_tokens_and_permanent_errors() {
+    for (resp, expected) in [
+        (
+            ResponseTemplate::new(400).set_body_json(json!({
+                "access_token": "leaked-token-canary"
+            })),
+            "access_token rejected on HTTP 400",
+        ),
+        (
+            ResponseTemplate::new(400).set_body_json(json!({
+                "error": "access_denied",
+                "error_description": "secret-desc-canary"
+            })),
+            "GitHub OAuth error: access_denied",
+        ),
+        (
+            ResponseTemplate::new(400).set_body_json(json!({})),
+            "status 400",
+        ),
+        (
+            ResponseTemplate::new(400).set_body_string("secret-not-json-canary"),
+            "status 400",
         ),
     ] {
         assert_poll_failure_stops_immediately(resp, expected).await;

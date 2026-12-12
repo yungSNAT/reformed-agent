@@ -3,7 +3,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::json;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
@@ -74,13 +73,13 @@ fn weixin_allowlist_validates_redirect_host_and_confirmed_baseurl() {
     let prod =
         hermes_cli::auth_http::validate_http_url("https://ilinkai.weixin.qq.com", false).unwrap();
     assert_eq!(
-        validate_weixin_redirect_host("sz.ilinkai.weixin.qq.com", &prod)
+        validate_weixin_redirect_host("sz.ilinkai.weixin.qq.com", &prod, None)
             .unwrap()
             .as_str(),
         "https://sz.ilinkai.weixin.qq.com/"
     );
     assert_eq!(
-        validate_weixin_redirect_host("ilinkai.weixin.qq.com", &prod)
+        validate_weixin_redirect_host("ilinkai.weixin.qq.com", &prod, None)
             .unwrap()
             .as_str(),
         "https://ilinkai.weixin.qq.com/"
@@ -94,7 +93,7 @@ fn weixin_allowlist_validates_redirect_host_and_confirmed_baseurl() {
         "ilinkai.weixin.qq.com/path",
     ] {
         assert!(
-            validate_weixin_redirect_host(bad_host, &prod).is_err(),
+            validate_weixin_redirect_host(bad_host, &prod, None).is_err(),
             "accepted {bad_host:?}"
         );
     }
@@ -113,6 +112,15 @@ fn weixin_allowlist_validates_redirect_host_and_confirmed_baseurl() {
             "accepted {bad_base:?}"
         );
     }
+}
+
+#[test]
+fn weixin_loopback_origin_requires_exact_match_without_test_override() {
+    let loop_base =
+        hermes_cli::auth_http::validate_http_url("http://127.0.0.1:8101", false).unwrap();
+    assert!(validate_weixin_redirect_host("127.0.0.1:8101", &loop_base, None).is_ok());
+    assert!(validate_weixin_redirect_host("127.0.0.1:8102", &loop_base, None).is_err());
+    assert!(validate_weixin_confirmed_baseurl("http://127.0.0.1:8102/api", &loop_base).is_err());
 }
 
 async fn mount_weixin_start_mock(origin_srv: &MockServer) {
@@ -190,13 +198,15 @@ async fn weixin_qr_redirects_resets_origin_on_expired_refresh_and_confirms() {
         .mount(&redir_srv)
         .await;
 
-    let out = weixin_qr_login_flow_with_timing(
+    let redir_ep = hermes_cli::auth_http::validate_http_url(&redir_srv.uri(), false).unwrap();
+    let out = weixin_qr_login_flow_with_policy(
         &origin_srv.uri(),
         "start",
         "poll",
-        None,
         Duration::from_millis(10),
         Duration::from_secs(10),
+        &weixin_default_http_policy(),
+        Some(&redir_ep),
     )
     .await
     .unwrap();
@@ -263,6 +273,14 @@ async fn weixin_qr_stops_immediately_on_permanent_poll_errors_and_redirects() {
         ResponseTemplate::new(200).set_body_string("{bad-json-canary"),
         ResponseTemplate::new(200)
             .set_body_json(json!({"status": "scaned_but_redirect", "redirect_host": "evil.example"})),
+        ResponseTemplate::new(200).set_body_json(json!({
+            "status": "scaned_but_redirect",
+            "redirect_host": trap.local_addr().unwrap().to_string()
+        })),
+        ResponseTemplate::new(200).set_body_json(json!({})),
+        ResponseTemplate::new(200).set_body_json(json!({"status": ""})),
+        ResponseTemplate::new(200).set_body_json(json!({"status": 99})),
+        ResponseTemplate::new(200).set_body_json(json!({"status": "bogus_canary"})),
         ResponseTemplate::new(200)
             .set_body_json(json!({"status": "confirmed", "ilink_bot_id": "../pwn", "bot_token": "t"})),
         ResponseTemplate::new(200).set_body_json(json!({
@@ -282,29 +300,107 @@ async fn weixin_qr_stops_immediately_on_permanent_poll_errors_and_redirects() {
 }
 
 #[tokio::test]
-async fn weixin_qr_rejects_untrusted_display_url() {
+async fn weixin_qr_rejects_untrusted_display_url_and_url_like_fallback_qrcodes() {
     let srv = MockServer::start().await;
+    for (route, body, expected) in [
+        (
+            "bad-img",
+            json!({"qrcode": "qr-1", "qrcode_img_content": "https://evil.example/phish"}),
+            "untrusted display URL",
+        ),
+        (
+            "url-qr-initial",
+            json!({"qrcode": "https://evil.example/phish"}),
+            "untrusted fallback qrcode",
+        ),
+        (
+            "url-qr-empty-img",
+            json!({"qrcode": "https://evil.example/phish", "qrcode_img_content": ""}),
+            "untrusted fallback qrcode",
+        ),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(format!("/{route}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .expect(1)
+            .mount(&srv)
+            .await;
+        let err = weixin_qr_login_flow_with_timing(
+            &srv.uri(),
+            route,
+            "p",
+            None,
+            Duration::ZERO,
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains(expected), "got {err}");
+    }
+    srv.verify().await;
+}
+
+#[tokio::test]
+async fn weixin_qr_rejects_refreshed_url_like_fallback_qrcode() {
+    let srv = MockServer::start().await;
+    let starts = Arc::new(AtomicUsize::new(0));
     Mock::given(method("GET"))
-        .and(path("/bad-img"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "qrcode": "qr-1",
-            "qrcode_img_content": "https://evil.example/phish"
-        })))
+        .and(path("/refresh-start"))
+        .respond_with(move |_: &Request| {
+            let body = if starts.fetch_add(1, Ordering::SeqCst) == 0 {
+                json!({"qrcode": "qr-initial-ok"})
+            } else {
+                json!({"qrcode": "https://evil.example/refreshed-phish"})
+            };
+            ResponseTemplate::new(200).set_body_json(body)
+        })
+        .expect(2)
+        .mount(&srv)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/refresh-poll"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"status": "expired"})))
         .expect(1)
         .mount(&srv)
         .await;
     let err = weixin_qr_login_flow_with_timing(
         &srv.uri(),
-        "bad-img",
-        "p",
+        "refresh-start",
+        "refresh-poll",
+        None,
+        Duration::from_millis(5),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("untrusted fallback qrcode"));
+    srv.verify().await;
+}
+
+#[tokio::test]
+async fn weixin_config_readers_preserve_malformed_whitespace_so_validation_fails() {
+    let mut gw = hermes_config::GatewayConfig::default();
+    let mut pc = hermes_config::PlatformConfig::default();
+    pc.extra.insert(
+        "base_url".to_string(),
+        serde_json::json!(" https://ilinkai.weixin.qq.com\n"),
+    );
+    pc.extra
+        .insert("qr_start_endpoint".to_string(), serde_json::json!(" start/ep "));
+    gw.platforms.insert("weixin".to_string(), pc);
+    let raw_base = weixin_login_base_url_from_disk(&gw);
+    let (raw_start, _) = weixin_login_endpoints_from_disk(&gw);
+    assert!(weixin_qr_login_flow_with_timing(
+        &raw_base,
+        &raw_start,
+        "poll",
         None,
         Duration::ZERO,
         Duration::from_secs(5),
     )
     .await
-    .unwrap_err();
-    assert!(err.to_string().contains("untrusted display URL"));
-    srv.verify().await;
+    .is_err());
+    assert!(hermes_cli::auth_http::validate_relative_path(&raw_start).is_err());
 }
 
 #[tokio::test]
@@ -334,102 +430,4 @@ async fn weixin_qr_fails_after_excess_expiry_refreshes() {
     .unwrap_err();
     assert!(err.to_string().contains("expired too many times"));
     srv.verify().await;
-}
-
-async fn run_weixin_proxy_child() {
-    let ctl = reqwest::Client::builder()
-        .build()
-        .unwrap()
-        .get("http://127.0.0.1:9/ctl")
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(ctl.status(), reqwest::StatusCode::OK);
-
-    let srv = MockServer::start().await;
-    Mock::given(method("GET"))
-        .and(path("/s"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"qrcode": "qr-proxy"})))
-        .expect(1)
-        .mount(&srv)
-        .await;
-    Mock::given(method("GET"))
-        .and(path("/p"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "status": "confirmed",
-            "ilink_bot_id": "wx_proxy_ok",
-            "bot_token": "tok-ok"
-        })))
-        .expect(1)
-        .mount(&srv)
-        .await;
-    let res = weixin_qr_login_flow_with_timing(
-        &srv.uri(),
-        "s",
-        "p",
-        None,
-        Duration::from_millis(5),
-        Duration::from_secs(5),
-    )
-    .await
-    .unwrap();
-    assert_eq!(res.0, "wx_proxy_ok");
-    srv.verify().await;
-}
-
-async fn spawn_weixin_proxy_trap(
-    hits: Arc<AtomicUsize>,
-) -> (String, tokio::task::JoinHandle<TcpListener>) {
-    let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let proxy_url = format!("http://{}", proxy.local_addr().unwrap());
-    let srv = tokio::spawn(async move {
-        let (mut sock, _) = proxy.accept().await.unwrap();
-        hits.fetch_add(1, Ordering::SeqCst);
-        let mut buf = [0u8; 512];
-        let _ = sock.read(&mut buf).await;
-        let _ = sock
-            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
-            .await;
-        let _ = sock.shutdown().await;
-        proxy
-    });
-    (proxy_url, srv)
-}
-
-#[tokio::test]
-async fn weixin_qr_bypasses_proxy_for_loopback_in_subprocess() {
-    const MARKER: &str = "WEIXIN_QR_PROXY_CHILD_OK";
-    if std::env::var_os("HERMES_CLI_WEIXIN_PROXY_CHILD").is_some() {
-        run_weixin_proxy_child().await;
-        println!("{MARKER}");
-        return;
-    }
-    let hits = Arc::new(AtomicUsize::new(0));
-    let (proxy_url, proxy_srv) = spawn_weixin_proxy_trap(Arc::clone(&hits)).await;
-    let exe = std::env::current_exe().unwrap(); // nosemgrep: rust.lang.security.current-exe.current-exe
-    let (_, module) = module_path!().split_once("::").unwrap();
-    let test_name = format!("{module}::weixin_qr_bypasses_proxy_for_loopback_in_subprocess");
-    let out = tokio::process::Command::new(&exe)
-        .args(["--exact", &test_name, "--nocapture", "--color=never"])
-        .env_remove("REQUEST_METHOD")
-        .env("HERMES_CLI_WEIXIN_PROXY_CHILD", "1")
-        .env("HTTP_PROXY", &proxy_url)
-        .env("HTTPS_PROXY", &proxy_url)
-        .env("ALL_PROXY", &proxy_url)
-        .env("NO_PROXY", "")
-        .env("no_proxy", "")
-        .kill_on_drop(true)
-        .output()
-        .await
-        .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    assert!(String::from_utf8_lossy(&out.stdout).contains(MARKER));
-    let trap = tokio::time::timeout(Duration::from_secs(2), proxy_srv)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(hits.load(Ordering::SeqCst), 1);
-    assert!(tokio::time::timeout(Duration::from_millis(50), trap.accept())
-        .await
-        .is_err());
 }

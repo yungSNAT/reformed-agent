@@ -267,44 +267,80 @@ enum PollOutcome {
     Approved(String),
 }
 
-fn evaluate_poll_response(token_resp: AccessTokenResponse) -> Result<PollOutcome, AgentError> {
-    let err_code = token_resp
-        .error
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let token_opt = token_resp
-        .access_token
-        .as_deref()
-        .filter(|s| !s.trim().is_empty());
-    if err_code.is_some() && token_opt.is_some() {
+fn evaluate_poll_http_400(token_resp: AccessTokenResponse) -> Result<PollOutcome, AgentError> {
+    if token_resp.access_token.is_some() {
         return Err(AgentError::AuthFailed(
-            "GitHub OAuth error: ambiguous response containing both error and access_token".into(),
+            "GitHub OAuth error: access_token rejected on HTTP 400".into(),
         ));
     }
-    match err_code {
+    match token_resp.error.as_deref() {
         Some("authorization_pending") => Ok(PollOutcome::Pending),
         Some("slow_down") => Ok(PollOutcome::SlowDown),
         Some(other) => Err(AgentError::AuthFailed(format!(
             "GitHub OAuth error: {}",
-            classify_oauth_error(other)
+            classify_oauth_error(other.trim())
         ))),
-        None => {
-            let tok = token_opt.ok_or_else(|| {
-                AgentError::AuthFailed("GitHub OAuth: empty response without error field".into())
-            })?;
-            validate_terminal_text(tok, "access_token", 4096)
-                .map_err(|e| map_oauth_http_error("access_token", e))?;
-            println!("\nAuthorization succeeded.");
-            println!("Add to your environment or `$HERMES_HOME/.env`:");
-            println!("  GITHUB_COPILOT_TOKEN=<token>");
-            println!(
-                "\nScopes granted: {}",
-                sanitize_scope_for_display(token_resp.scope.as_deref())
-            );
-            Ok(PollOutcome::Approved(tok.to_string()))
-        }
+        None => Err(map_oauth_http_error(
+            "access_token",
+            AuthHttpError::HttpStatus(400),
+        )),
     }
+}
+
+fn evaluate_poll_response(
+    status: u16,
+    token_resp: AccessTokenResponse,
+) -> Result<PollOutcome, AgentError> {
+    if token_resp.error.is_some() && token_resp.access_token.is_some() {
+        return Err(AgentError::AuthFailed(
+            "GitHub OAuth error: ambiguous response containing both error and access_token".into(),
+        ));
+    }
+    if status == 400 {
+        return evaluate_poll_http_400(token_resp);
+    }
+    if let Some(raw_err) = token_resp.error.as_deref() {
+        return match raw_err.trim() {
+            "authorization_pending" => Ok(PollOutcome::Pending),
+            "slow_down" => Ok(PollOutcome::SlowDown),
+            other => Err(AgentError::AuthFailed(format!(
+                "GitHub OAuth error: {}",
+                classify_oauth_error(other)
+            ))),
+        };
+    }
+    let tok = token_resp
+        .access_token
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| {
+            AgentError::AuthFailed("GitHub OAuth: empty response without error field".into())
+        })?;
+    validate_terminal_text(tok, "access_token", 4096)
+        .map_err(|e| map_oauth_http_error("access_token", e))?;
+    println!("\nAuthorization succeeded.");
+    println!("Add to your environment or `$HERMES_HOME/.env`:");
+    println!("  GITHUB_COPILOT_TOKEN=<token>");
+    println!(
+        "\nScopes granted: {}",
+        sanitize_scope_for_display(token_resp.scope.as_deref())
+    );
+    Ok(PollOutcome::Approved(tok.to_string()))
+}
+
+fn decode_device_poll_response(
+    status: u16,
+    bytes: &[u8],
+) -> Result<(u16, AccessTokenResponse), AgentError> {
+    let parsed = serde_json::from_slice::<AccessTokenResponse>(bytes).map_err(|_| {
+        let err = if status == 400 {
+            AuthHttpError::HttpStatus(400)
+        } else {
+            AuthHttpError::InvalidJson
+        };
+        map_oauth_http_error("access_token", err)
+    })?;
+    Ok((status, parsed))
 }
 
 async fn send_device_poll(
@@ -312,7 +348,7 @@ async fn send_device_poll(
     cfg: &DeviceFlowConfig,
     device_code: &str,
     flow_deadline: Instant,
-) -> Result<Option<AccessTokenResponse>, AgentError> {
+) -> Result<Option<(u16, AccessTokenResponse)>, AgentError> {
     let req_deadline = compute_deadline(cfg.policy.total_timeout)
         .map_or(flow_deadline, |cap| cap.min(flow_deadline));
     let poll_body = form_body(&[
@@ -320,16 +356,22 @@ async fn send_device_poll(
         ("device_code", device_code),
         ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
     ]);
-    match send_bounded_json(poll_ep, &cfg.policy, req_deadline, |client, url| {
-        client
-            .post(url)
-            .header("Accept", "application/json")
-            .header("Content-Type", "application/x-www-form-urlencoded")
-            .body(poll_body)
-    })
-    .await
-    {
-        Ok(resp) => Ok(Some(resp)),
+    let res = crate::auth_http::send_bounded_bytes_with_status(
+        poll_ep,
+        &cfg.policy,
+        req_deadline,
+        Some(400),
+        |client, url| {
+            client
+                .post(url)
+                .header("Accept", "application/json")
+                .header("Content-Type", "application/x-www-form-urlencoded")
+                .body(poll_body)
+        },
+    )
+    .await;
+    match res {
+        Ok((status, bytes)) => decode_device_poll_response(status, &bytes).map(Some),
         Err(err) => {
             if remaining_budget(flow_deadline).is_err() {
                 return Err(AgentError::AuthFailed(
@@ -358,11 +400,12 @@ async fn poll_device_token(
                 "Device authorization timed out".into(),
             ));
         }
-        let Some(poll_resp) = send_device_poll(poll_ep, cfg, device_code, flow_deadline).await?
+        let Some((status, poll_resp)) =
+            send_device_poll(poll_ep, cfg, device_code, flow_deadline).await?
         else {
             continue;
         };
-        match evaluate_poll_response(poll_resp)? {
+        match evaluate_poll_response(status, poll_resp)? {
             PollOutcome::Pending => continue,
             PollOutcome::SlowDown => {
                 poll_interval = next_slow_down_interval(poll_interval, cfg.slow_down_step);

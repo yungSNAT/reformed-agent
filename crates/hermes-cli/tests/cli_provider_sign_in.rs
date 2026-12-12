@@ -111,7 +111,7 @@ async fn unavailable_qq_portal_falls_back_to_manual_credentials() {
 }
 
 #[tokio::test]
-async fn weixin_retries_bad_polls_and_discards_an_incomplete_confirmation() {
+async fn weixin_retries_transient_polls_and_discards_an_incomplete_confirmation() {
     let sandbox = tempfile::tempdir().unwrap();
     let home = sandbox.path();
     let server = MockServer::start().await;
@@ -126,8 +126,8 @@ async fn weixin_retries_bad_polls_and_discards_an_incomplete_confirmation() {
         .await;
     for (priority, response) in [
         ResponseTemplate::new(503),
-        ResponseTemplate::new(200).set_body_string("{"),
-        ResponseTemplate::new(200).set_body_json(json!({"status": "unknown"})),
+        ResponseTemplate::new(200).set_body_json(json!({"status": "wait"})),
+        ResponseTemplate::new(200).set_body_json(json!({"status": "scaned"})),
         ResponseTemplate::new(200).set_body_json(json!({
             "status": "confirmed", "account_id": "incomplete"
         })),
@@ -161,6 +161,49 @@ async fn weixin_retries_bad_polls_and_discards_an_incomplete_confirmation() {
     let account = read_json(&accounts.join("manual-account.json"));
     assert_eq!(account["token"], FIXTURE);
     assert_eq!(account["base_url"], server.uri());
+}
+
+#[tokio::test]
+async fn weixin_stops_immediately_on_malformed_or_unknown_poll_status() {
+    for (resp, expected) in [
+        (
+            ResponseTemplate::new(200).set_body_string("{"),
+            "not valid JSON",
+        ),
+        (
+            ResponseTemplate::new(200).set_body_json(json!({"status": "unknown"})),
+            "unexpected status",
+        ),
+    ] {
+        let sandbox = tempfile::tempdir().unwrap();
+        let home = sandbox.path();
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/ilink/bot/get_bot_qrcode"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "qrcode": "fixture-code"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/ilink/bot/get_qrcode_status"))
+            .and(query_param("qrcode", "fixture-code"))
+            .respond_with(resp)
+            .expect(1)
+            .mount(&server)
+            .await;
+        let report = run(
+            cli(home)
+                .args(["auth", "login", "weixin", "--qr"])
+                .env("WEIXIN_BASE_URL", server.uri()),
+            &format!("manual-account\n{FIXTURE}\n"),
+            true,
+        )
+        .await;
+        assert!(report.contains(expected), "{report}");
+        server.verify().await;
+    }
 }
 
 #[cfg(target_os = "linux")]

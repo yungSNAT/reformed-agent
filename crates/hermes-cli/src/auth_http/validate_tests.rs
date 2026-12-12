@@ -65,10 +65,14 @@ fn raw_url_validation_rejects_malformed_authority_and_ports() {
         "https://api.example.com/v1?x=1",
         "https://exa mple.com",
         "https://[gggg::1]/v1",
+        "https://api.example.com/%2e%2e/secret",
+        "https://api.example.com/v1/%2E%2E/admin",
+        "https://api.example.com/a%2fb",
     ];
     for url in bad {
         assert!(validate_http_url(url, false).is_err(), "accepted {url:?}");
     }
+    assert!(validate_http_url("https://api.example.com/v1?x=%20ok", true).is_ok());
 }
 
 #[test]
@@ -147,8 +151,18 @@ fn display_url_and_terminal_text_validation_reject_untrusted_inputs() {
     .is_err());
 
     assert!(validate_terminal_text("ABCD-1234", "user_code", 16).is_ok());
-    for bad in ["", "AB CD", "AB\x1b[31m", "0123456789abcdef0"] {
-        assert!(validate_terminal_text(bad, "user_code", 16).is_err());
+    for bad in [
+        "",
+        "AB CD",
+        "AB\x1b[31m",
+        "\u{009b}31m",
+        "ABCD\u{202e}1234",
+        "0123456789abcdef0",
+    ] {
+        assert!(
+            validate_terminal_text(bad, "user_code", 16).is_err(),
+            "accepted {bad:?}"
+        );
     }
 }
 

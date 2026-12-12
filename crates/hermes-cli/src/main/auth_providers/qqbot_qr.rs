@@ -13,12 +13,12 @@ fn qqbot_default_http_policy() -> hermes_cli::auth_http::AuthHttpPolicy {
 
 fn qqbot_portal_host_from_disk(disk: &hermes_config::GatewayConfig) -> String {
     platform_extra_first_non_empty(disk, "qqbot", &["portal_host", "qq_portal_host"])
-        .or_else(|| non_empty_env("QQ_PORTAL_HOST"))
+        .or_else(|| raw_non_empty_env("QQ_PORTAL_HOST"))
         .unwrap_or_else(|| "q.qq.com".to_string())
 }
 
 fn qqbot_onboard_endpoints_from_disk(disk: &hermes_config::GatewayConfig) -> (String, String) {
-    let create_path = non_empty_env("QQ_ONBOARD_CREATE_PATH")
+    let create_path = raw_non_empty_env("QQ_ONBOARD_CREATE_PATH")
         .or_else(|| {
             platform_extra_first_non_empty(
                 disk,
@@ -27,7 +27,7 @@ fn qqbot_onboard_endpoints_from_disk(disk: &hermes_config::GatewayConfig) -> (St
             )
         })
         .unwrap_or_else(|| "/lite/create_bind_task".to_string());
-    let poll_path = non_empty_env("QQ_ONBOARD_POLL_PATH")
+    let poll_path = raw_non_empty_env("QQ_ONBOARD_POLL_PATH")
         .or_else(|| {
             platform_extra_first_non_empty(disk, "qqbot", &["onboard_poll_path", "qr_poll_path"])
         })
@@ -233,12 +233,23 @@ async fn qqbot_poll_bind_result(
             "qqbot poll_bind_result retcode={retcode}"
         ))));
     }
-    let data = payload.get("data").cloned().unwrap_or_default();
-    let status = qqbot_extract_i64(&data, &["status"]).unwrap_or_default();
-    let app_id = qqbot_extract_string(&data, &["bot_appid", "app_id"]).unwrap_or_default();
+    let data = payload
+        .get("data")
+        .filter(|v| v.is_object())
+        .ok_or_else(|| {
+            QqbotPollError::Permanent(AgentError::Config(
+                "qqbot poll_bind_result missing data object".to_string(),
+            ))
+        })?;
+    let status = qqbot_extract_i64(data, &["status"]).ok_or_else(|| {
+        QqbotPollError::Permanent(AgentError::Config(
+            "qqbot poll_bind_result missing or malformed status".to_string(),
+        ))
+    })?;
+    let app_id = qqbot_extract_string(data, &["bot_appid", "app_id"]).unwrap_or_default();
     let encrypted_secret =
-        qqbot_extract_string(&data, &["bot_encrypt_secret", "encrypt_secret"]).unwrap_or_default();
-    let user_openid = qqbot_extract_string(&data, &["user_openid"]).unwrap_or_default();
+        qqbot_extract_string(data, &["bot_encrypt_secret", "encrypt_secret"]).unwrap_or_default();
+    let user_openid = qqbot_extract_string(data, &["user_openid"]).unwrap_or_default();
     Ok((status, app_id, encrypted_secret, user_openid))
 }
 
@@ -289,7 +300,12 @@ async fn qqbot_poll_until_settled(
                 return Ok(Some((app_id, client_secret, user_openid)));
             }
             Ok((3, _, _, _)) => return Ok(None),
-            Ok(_) | Err(QqbotPollError::Transient) => {}
+            Ok((0 | 1, _, _, _)) | Err(QqbotPollError::Transient) => {}
+            Ok((other, _, _, _)) => {
+                return Err(AgentError::Config(format!(
+                    "qqbot poll_bind_result unexpected status={other}"
+                )));
+            }
             Err(QqbotPollError::TimedOut) => return Err(qqbot_timeout_error(timeout_seconds)),
             Err(QqbotPollError::Permanent(err)) => return Err(err),
         }

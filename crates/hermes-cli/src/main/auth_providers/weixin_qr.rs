@@ -82,7 +82,7 @@ fn save_persisted_weixin_account(
 
 fn weixin_login_base_url_from_disk(disk: &hermes_config::GatewayConfig) -> String {
     platform_extra_first_non_empty(disk, "weixin", &["base_url"])
-        .or_else(|| non_empty_env("WEIXIN_BASE_URL"))
+        .or_else(|| raw_non_empty_env("WEIXIN_BASE_URL"))
         .unwrap_or_else(|| "https://ilinkai.weixin.qq.com".to_string())
 }
 
@@ -117,6 +117,7 @@ fn weixin_extract_string(v: &serde_json::Value, keys: &[&str]) -> Option<String>
 fn weixin_endpoint_allowed(
     candidate: &hermes_cli::auth_http::ValidatedHttpEndpoint,
     initial_base: &hermes_cli::auth_http::ValidatedHttpEndpoint,
+    #[cfg(test)] test_redirect_origin: Option<&hermes_cli::auth_http::ValidatedHttpEndpoint>,
 ) -> bool {
     if initial_base.is_https() && !candidate.is_https() {
         return false;
@@ -129,14 +130,20 @@ fn weixin_endpoint_allowed(
     if candidate.origin_key() == initial_base.origin_key() {
         return true;
     }
-    initial_base.is_loopback()
-        && candidate.is_loopback()
-        && candidate.is_https() == initial_base.is_https()
+    #[cfg(test)]
+    if test_redirect_origin.is_some_and(|allowed| {
+        candidate.origin_key() == allowed.origin_key()
+            && candidate.is_https() == initial_base.is_https()
+    }) {
+        return true;
+    }
+    false
 }
 
 fn validate_weixin_redirect_host(
     raw: &str,
     initial_base: &hermes_cli::auth_http::ValidatedHttpEndpoint,
+    #[cfg(test)] test_redirect_origin: Option<&hermes_cli::auth_http::ValidatedHttpEndpoint>,
 ) -> Result<hermes_cli::auth_http::ValidatedHttpEndpoint, AgentError> {
     if raw.is_empty()
         || raw.trim() != raw
@@ -154,7 +161,11 @@ fn validate_weixin_redirect_host(
     let candidate = hermes_cli::auth_http::validate_http_url(&format!("{scheme}://{raw}"), false)
         .or_else(|_| hermes_cli::auth_http::validate_https_host(raw))
         .map_err(|_| AgentError::Config("weixin qr redirect_host rejected".to_string()))?;
-    if !weixin_endpoint_allowed(&candidate, initial_base) {
+    #[cfg(test)]
+    let allowed = weixin_endpoint_allowed(&candidate, initial_base, test_redirect_origin);
+    #[cfg(not(test))]
+    let allowed = weixin_endpoint_allowed(&candidate, initial_base);
+    if !allowed {
         return Err(AgentError::Config(
             "weixin qr redirect_host outside allowlist".to_string(),
         ));
@@ -168,7 +179,11 @@ fn validate_weixin_confirmed_baseurl(
 ) -> Result<String, AgentError> {
     let candidate = hermes_cli::auth_http::validate_http_url(raw, false)
         .map_err(|_| AgentError::Config("weixin qr confirmed baseurl invalid".to_string()))?;
-    if !weixin_endpoint_allowed(&candidate, initial_base) {
+    #[cfg(test)]
+    let allowed = weixin_endpoint_allowed(&candidate, initial_base, None);
+    #[cfg(not(test))]
+    let allowed = weixin_endpoint_allowed(&candidate, initial_base);
+    if !allowed {
         return Err(AgentError::Config(
             "weixin qr confirmed baseurl outside allowlist".to_string(),
         ));
@@ -217,13 +232,25 @@ async fn fetch_weixin_qr(
     })
 }
 
+fn is_strict_weixin_opaque_qrcode(raw: &str) -> bool {
+    !raw.is_empty()
+        && raw.len() <= 256
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
 fn parse_and_display_weixin_qr(
     qr_json: &serde_json::Value,
     initial_base: &hermes_cli::auth_http::ValidatedHttpEndpoint,
     missing_msg: &'static str,
 ) -> Result<String, AgentError> {
-    let qrcode_value = weixin_extract_string(qr_json, &["qrcode"])
-        .ok_or_else(|| AgentError::Config(missing_msg.to_string()))?;
+    let qrcode_value = qr_json
+        .get("qrcode")
+        .and_then(|x| x.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| AgentError::Config(missing_msg.to_string()))?
+        .to_string();
     hermes_cli::auth_http::validate_terminal_text(&qrcode_value, "qrcode", 512)
         .map_err(|e| AgentError::Config(format!("weixin qr invalid qrcode: {e}")))?;
     let raw_img = qr_json
@@ -239,8 +266,12 @@ fn parse_and_display_weixin_qr(
         .map_err(|e| AgentError::Config(format!("weixin qr untrusted display URL: {e}")))?;
         println!("{safe_url}");
         safe_url
-    } else {
+    } else if is_strict_weixin_opaque_qrcode(&qrcode_value) {
         qrcode_value.clone()
+    } else {
+        return Err(AgentError::Config(
+            "weixin qr untrusted fallback qrcode payload".to_string(),
+        ));
     };
     render_qr_to_terminal(&scan_data);
     Ok(qrcode_value)
@@ -295,7 +326,7 @@ async fn weixin_qr_login_flow_with_timing(
     base_url: &str,
     start_ep: &str,
     poll_ep: &str,
-    account_id_hint: Option<&str>,
+    _account_id_hint: Option<&str>,
     poll_interval: std::time::Duration,
     timeout: std::time::Duration,
 ) -> Result<(String, String, String, String), AgentError> {
@@ -303,10 +334,11 @@ async fn weixin_qr_login_flow_with_timing(
         base_url,
         start_ep,
         poll_ep,
-        account_id_hint,
         poll_interval,
         timeout,
         &weixin_default_http_policy(),
+        #[cfg(test)]
+        None,
     )
     .await
 }
@@ -314,6 +346,8 @@ async fn weixin_qr_login_flow_with_timing(
 struct WeixinPollState<'a> {
     initial_base: &'a hermes_cli::auth_http::ValidatedHttpEndpoint,
     current_base: hermes_cli::auth_http::ValidatedHttpEndpoint,
+    #[cfg(test)]
+    test_redirect_origin: Option<&'a hermes_cli::auth_http::ValidatedHttpEndpoint>,
     start_ep: &'a str,
     qrcode_value: String,
     refresh_count: u8,
@@ -321,12 +355,31 @@ struct WeixinPollState<'a> {
     deadline: tokio::time::Instant,
 }
 
+async fn refresh_weixin_qr_state(state: &mut WeixinPollState<'_>) -> Result<(), AgentError> {
+    state.refresh_count = state.refresh_count.saturating_add(1);
+    if state.refresh_count > 3 {
+        return Err(AgentError::Config(
+            "weixin qr expired too many times".to_string(),
+        ));
+    }
+    println!("二维码已过期，正在刷新... ({}/3)", state.refresh_count);
+    state.current_base = state.initial_base.clone();
+    let next_qr =
+        fetch_weixin_qr(state.initial_base, state.start_ep, state.policy, state.deadline).await?;
+    state.qrcode_value = parse_and_display_weixin_qr(
+        &next_qr,
+        state.initial_base,
+        "weixin qr refresh missing qrcode",
+    )?;
+    Ok(())
+}
+
 async fn apply_weixin_poll_status(
     poll_json: &serde_json::Value,
     state: &mut WeixinPollState<'_>,
 ) -> Result<Option<(String, String, String, String)>, AgentError> {
     let status = weixin_extract_string(poll_json, &["status"])
-        .unwrap_or_else(|| "wait".to_string())
+        .ok_or_else(|| AgentError::Config("weixin qr poll missing status".to_string()))?
         .to_ascii_lowercase();
     match status.as_str() {
         "wait" => Ok(None),
@@ -339,30 +392,25 @@ async fn apply_weixin_poll_status(
                 .get("redirect_host")
                 .and_then(|x| x.as_str())
                 .unwrap_or("");
-            state.current_base = validate_weixin_redirect_host(raw_host, state.initial_base)?;
+            #[cfg(test)]
+            let next_base = validate_weixin_redirect_host(
+                raw_host,
+                state.initial_base,
+                state.test_redirect_origin,
+            )?;
+            #[cfg(not(test))]
+            let next_base = validate_weixin_redirect_host(raw_host, state.initial_base)?;
+            state.current_base = next_base;
             Ok(None)
         }
         "expired" => {
-            state.refresh_count = state.refresh_count.saturating_add(1);
-            if state.refresh_count > 3 {
-                return Err(AgentError::Config(
-                    "weixin qr expired too many times".to_string(),
-                ));
-            }
-            println!("二维码已过期，正在刷新... ({}/3)", state.refresh_count);
-            state.current_base = state.initial_base.clone();
-            let next_qr =
-                fetch_weixin_qr(state.initial_base, state.start_ep, state.policy, state.deadline)
-                    .await?;
-            state.qrcode_value = parse_and_display_weixin_qr(
-                &next_qr,
-                state.initial_base,
-                "weixin qr refresh missing qrcode",
-            )?;
+            refresh_weixin_qr_state(state).await?;
             Ok(None)
         }
         "confirmed" => parse_weixin_confirmed_payload(poll_json, state.initial_base).map(Some),
-        _ => Ok(None),
+        _ => Err(AgentError::Config(
+            "weixin qr poll unexpected status".to_string(),
+        )),
     }
 }
 
@@ -398,10 +446,10 @@ async fn weixin_qr_login_flow_with_policy(
     base_url: &str,
     start_ep: &str,
     poll_ep: &str,
-    _account_id_hint: Option<&str>,
     poll_interval: std::time::Duration,
     timeout: std::time::Duration,
     policy: &hermes_cli::auth_http::AuthHttpPolicy,
+    #[cfg(test)] test_redirect_origin: Option<&hermes_cli::auth_http::ValidatedHttpEndpoint>,
 ) -> Result<(String, String, String, String), AgentError> {
     let deadline = hermes_cli::auth_http::compute_deadline(timeout)
         .map_err(|_| AgentError::Config("weixin qr login timed out".to_string()))?;
@@ -410,15 +458,15 @@ async fn weixin_qr_login_flow_with_policy(
     let _ = weixin_join_ep(&initial_base, poll_ep, &[])?;
 
     let qr_json = fetch_weixin_qr(&initial_base, start_ep, policy, deadline).await?;
-    println!();
     let qrcode_value =
         parse_and_display_weixin_qr(&qr_json, &initial_base, "weixin qr response missing qrcode")?;
-    println!();
-    println!("请使用微信扫描二维码，并在手机端确认登录。");
+    println!("\n请使用微信扫描二维码，并在手机端确认登录。");
 
     let mut state = WeixinPollState {
         initial_base: &initial_base,
         current_base: initial_base.clone(),
+        #[cfg(test)]
+        test_redirect_origin,
         start_ep,
         qrcode_value,
         refresh_count: 0,
@@ -426,12 +474,9 @@ async fn weixin_qr_login_flow_with_policy(
         deadline,
     };
     loop {
-        if hermes_cli::auth_http::sleep_bounded(poll_interval, deadline)
+        hermes_cli::auth_http::sleep_bounded(poll_interval, deadline)
             .await
-            .is_err()
-        {
-            return Err(AgentError::Config("weixin qr login timed out".to_string()));
-        }
+            .map_err(|_| AgentError::Config("weixin qr login timed out".to_string()))?;
         let Some(poll_json) = send_weixin_poll(&state, poll_ep).await? else {
             continue;
         };
