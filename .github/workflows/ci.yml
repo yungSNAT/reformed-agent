@@ -500,6 +500,7 @@ jobs:
                 'a_copy_that_fails_part_way_leaves_nothing_behind',
                 'two_manifest_keys_for_one_file_are_refused_before_writing',
                 'callback_waits_for_a_request_after_the_connection_opens',
+                'callback_skips_an_idle_connection_before_the_overall_deadline',
                 'claude_code_plan_writes_nothing_and_apply_imports_each_item',
                 'codex_imports_agents_md_memories_servers_and_skills',
                 'expand_home_handles_tilde_and_plain_paths',

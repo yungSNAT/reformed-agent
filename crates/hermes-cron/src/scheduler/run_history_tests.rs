@@ -117,10 +117,11 @@ async fn run_history_keeps_each_execution_outcome_across_restarts() {
 
 #[tokio::test]
 async fn run_history_preserves_the_original_error_on_a_failed_save() {
-    for fail_delivery in [true, false] {
+    for (fail_delivery, coordinated) in [(true, true), (false, true), (true, false), (false, false)] {
         let dir = tempdir().unwrap();
         let store = Arc::new(ToggleFailSavePersistence {
             inner: FileJobPersistence::with_dir(dir.path().to_owned()),
+            coordinated,
             fail_save: std::sync::atomic::AtomicBool::new(false),
         });
         let executor = Arc::new(BlockingTestExecutor {

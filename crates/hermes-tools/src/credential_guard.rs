@@ -1342,6 +1342,8 @@ mod tests {
             hermes_home.join(".env"),
             home.join(".ssh").join("authorized_keys"),
             deep.join("id_ed25519"),
+            // Exercise the unavailable path even on hosts with a working share.
+            deep.join("not-created"),
         ] {
             let local = local.to_string_lossy().to_string();
             let (drive, rest) = local.split_once(":\\").expect("tempdir has a drive letter");

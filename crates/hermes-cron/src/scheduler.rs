@@ -288,10 +288,19 @@ impl CronScheduler {
     }
 
     async fn reconcile_managed_provider(&self) {
-        self.sync_provider(None).await;
+        // Startup has no caller to report to. The sync logs any failure.
+        let _ = self.sync_provider(None).await;
     }
 
-    async fn sync_provider(&self, cancel: Option<&str>) {
+    async fn sync_after_commit(&self, id: &str, cancel: bool) -> Result<(), CronError> {
+        self.sync_provider(cancel.then_some(id)).await.map_err(|err| {
+            CronError::Scheduler(format!(
+                "Change to cron job '{id}' saved locally but managed scheduling could not sync: {err}"
+            ))
+        })
+    }
+
+    async fn sync_provider(&self, cancel: Option<&str>) -> Result<(), CronError> {
         if let Some(provider) = self.managed_provider_if_available() {
             Self::sync_provider_from_parts(
                 provider.as_ref(),
@@ -300,8 +309,9 @@ impl CronScheduler {
                 self.persistence.as_ref(),
                 cancel,
             )
-            .await;
+            .await?;
         }
+        Ok(())
     }
 
     async fn sync_provider_from_parts(
@@ -310,14 +320,14 @@ impl CronScheduler {
         jobs: &Mutex<HashMap<String, CronJob>>,
         store: &dyn JobPersistence,
         cancel: Option<&str>,
-    ) {
+    ) -> Result<(), CronError> {
         let sync = async {
             let _local = local.lock().await;
             // Order provider calls across processes without holding the job
             // store lock during a potentially slow external operation.
             let _provider = store_lock(store, "provider.lock").await?;
             let current = snapshot(jobs, store, false).await?;
-            if let Some(id) = cancel {
+            let outcome = if let Some(id) = cancel {
                 let active = current
                     .get(id)
                     .is_some_and(|j| j.status == JobStatus::Active);
@@ -330,15 +340,20 @@ impl CronScheduler {
                 let records = current.values().cloned().collect();
                 drop(current);
                 provider.reconcile(records).await
+            };
+            // Provider rejection has always been best effort. Failure to read the
+            // committed state before making the request must reach the writer.
+            let provider = provider.name();
+            if let Err(err) = outcome {
+                tracing::warn!(provider, error=%err, "managed cron synchronisation failed");
+            } else if cancel.is_none() {
+                tracing::info!(provider, "managed cron schedules reconciled");
             }
+            Ok(())
         };
-        let outcome = sync.await;
-        let provider = provider.name();
-        if let Err(err) = outcome {
-            tracing::warn!(provider, error=%err, "managed cron synchronisation failed");
-        } else if cancel.is_none() {
-            tracing::info!(provider, "managed cron schedules reconciled");
-        }
+        sync.await.inspect_err(|err| {
+            tracing::warn!(provider=provider.name(), error=%err, "could not prepare managed cron synchronisation");
+        })
     }
 
     fn emit_completion(
@@ -498,36 +513,43 @@ impl CronScheduler {
             {
                 return;
             }
-            stored.scheduled_claim = None;
-            stored.record_run(run);
+            let mut completed = stored.clone();
+            completed.scheduled_claim = None;
+            completed.record_run(run);
             // Completion only consumes the occurrence admitted by this run.
-            let edited_next = stored.next_run;
+            let edited_next = completed.next_run;
             let rescheduled = edited_next != job.next_run;
             match execution_output {
                 Some(last_output) => {
-                    stored.mark_executed(scheduled_at);
-                    if rescheduled && stored.status != JobStatus::Completed {
-                        stored.next_run = edited_next;
+                    completed.mark_executed(scheduled_at);
+                    if rescheduled && completed.status != JobStatus::Completed {
+                        completed.next_run = edited_next;
                     }
-                    stored.last_output = last_output;
+                    completed.last_output = last_output;
                 }
                 None => {
-                    if !rescheduled && stored.status == JobStatus::Active {
-                        stored.mark_failed();
+                    if !rescheduled && completed.status == JobStatus::Active {
+                        completed.mark_failed();
                     }
                 }
             }
             // Keep removal ordered after this save so it cannot be undone by completion.
-            if let Err(e) = save_revision(ctx.persistence.as_ref(), stored).await {
+            if let Err(e) = save_revision(ctx.persistence.as_ref(), &mut completed).await {
                 tracing::error!("Failed to persist job '{}': {}", job.id, e);
+                // A durable claim must survive a failed save in the fallback cache too.
+                // Uncoordinated stores rely on the local update to avoid redispatch.
+                if stored.scheduled_claim.is_some() {
+                    return;
+                }
             }
+            *stored = completed;
         }
 
         if let Some(provider) = ctx
             .managed_provider
             .filter(|provider| provider.is_available())
         {
-            Self::sync_provider_from_parts(
+            let _ = Self::sync_provider_from_parts(
                 provider.as_ref(),
                 &ctx.provider_sync_lock,
                 &ctx.jobs,
@@ -790,7 +812,7 @@ impl CronScheduler {
         drop(guard);
 
         tracing::info!("Created cron job '{}' ({})", id, schedule);
-        self.reconcile_managed_provider().await;
+        self.sync_after_commit(&id, false).await?;
         Ok(id)
     }
 
@@ -855,8 +877,7 @@ impl CronScheduler {
 
         guard.insert(id.to_string(), job);
         drop(guard);
-        self.reconcile_managed_provider().await;
-        Ok(())
+        self.sync_after_commit(id, false).await
     }
 
     /// Pause a cron job.
@@ -884,8 +905,7 @@ impl CronScheduler {
         drop(guard);
 
         tracing::info!("Paused cron job '{}'", id);
-        self.sync_provider(Some(id)).await;
-        Ok(())
+        self.sync_after_commit(id, true).await
     }
 
     /// Resume a paused cron job.
@@ -914,8 +934,7 @@ impl CronScheduler {
         drop(guard);
 
         tracing::info!("Resumed cron job '{}'", id);
-        self.reconcile_managed_provider().await;
-        Ok(())
+        self.sync_after_commit(id, false).await
     }
 
     /// Remove a cron job.
@@ -934,8 +953,7 @@ impl CronScheduler {
         drop(guard);
 
         tracing::info!("Removed cron job '{}'", id);
-        self.sync_provider(Some(id)).await;
-        Ok(())
+        self.sync_after_commit(id, true).await
     }
 
     /// Manually trigger a cron job to run immediately.
@@ -1027,18 +1045,24 @@ impl CronScheduler {
             updated.record_run(run);
             if matches!(result, Ok(_) | Err(CronError::Delivery(_))) {
                 updated.last_run = Some(now);
-            }
-            if let Ok(result) = result {
-                updated.last_output = latest_assistant_output(result)
+                // A delivery failure must not inherit the previous run's output.
+                updated.last_output = result
+                    .as_ref()
+                    .ok()
+                    .and_then(latest_assistant_output)
                     .map(|s| truncate_chars(&s, MAX_STORED_OUTPUT_CHARS));
-                let interrupted = updated
-                    .scheduled_claim
-                    .take()
-                    .is_some_and(|due| Some(due) == updated.next_run);
-                if updated.status == JobStatus::Failed
-                    || (updated.status == JobStatus::Active && interrupted)
-                {
+            }
+            if result.is_ok() {
+                let consumed = match updated.scheduled_claim.take() {
+                    Some(due) => Some(due) == updated.next_run,
+                    None => job.status == JobStatus::Failed && job.next_run == updated.next_run,
+                };
+                if consumed && updated.status != JobStatus::Completed {
                     updated.next_run = updated.compute_next_run(now);
+                }
+                if (job.status == JobStatus::Failed && updated.status == JobStatus::Failed)
+                    || (consumed && updated.status == JobStatus::Active)
+                {
                     updated.status = if updated.next_run.is_some() {
                         JobStatus::Active
                     } else {
@@ -1052,7 +1076,7 @@ impl CronScheduler {
         }
         drop(guard);
         if recovered {
-            self.reconcile_managed_provider().await;
+            self.sync_after_commit(id, false).await?;
         }
         Ok(())
     }
@@ -2172,11 +2196,20 @@ mod tests {
 
     struct ToggleFailSavePersistence {
         inner: FileJobPersistence,
+        coordinated: bool,
         fail_save: std::sync::atomic::AtomicBool,
     }
 
     #[async_trait::async_trait]
     impl JobPersistence for ToggleFailSavePersistence {
+        fn coordination_dir(&self) -> Option<std::path::PathBuf> {
+            if self.coordinated {
+                self.inner.coordination_dir()
+            } else {
+                None
+            }
+        }
+
         async fn save_jobs(
             &self,
             jobs: &[CronJob],
@@ -2256,6 +2289,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let persistence = Arc::new(ToggleFailSavePersistence {
             inner: FileJobPersistence::with_dir(dir.path().to_path_buf()),
+            coordinated: false,
             fail_save: std::sync::atomic::AtomicBool::new(false),
         });
         persistence.save_jobs(&[]).await.unwrap();
