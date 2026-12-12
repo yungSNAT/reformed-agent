@@ -487,6 +487,8 @@ mod coverage_agent_loop_part2 {
                 let mut rev_cfg = base_cfg(home.path());
                 rev_cfg.background_review_enabled = true;
                 rev_cfg.skill_creation_nudge_interval = 1;
+                // Exercise dispatch with the fixture’s single failing reply.
+                rev_cfg.retry.max_retries = 0;
                 let rev_provider =
                     QueueProvider::from_responses(vec![Err(AgentError::LlmApi("fail".into()))]);
                 let rev_agent = AgentLoop::new(rev_cfg, reg.clone(), rev_provider.clone());
