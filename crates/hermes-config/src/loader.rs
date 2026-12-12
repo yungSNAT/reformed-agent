@@ -1547,10 +1547,8 @@ fn load_managed_config_yaml_value(
     let env_sources = collect_normalized_provider_api_key_env_sources(&root);
     expand_env_vars_in_yaml(&mut root);
     let serde_yaml::Value::Mapping(ref mut map) = root else {
-        tracing::warn!(
-            "managed scope: ignoring non-mapping config at {}",
-            path.display()
-        );
+        let path_display = path.display();
+        tracing::warn!("managed scope: ignoring non-mapping config at {path_display}");
         return None;
     };
     crate::python_yaml_compat::normalize_config_yaml_root(map);

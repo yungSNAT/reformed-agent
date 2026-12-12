@@ -118,6 +118,11 @@ struct HindsightConfig {
 
 impl HindsightConfig {
     fn load(hermes_home: &str) -> Self {
+        let legacy_path = dirs::home_dir().map(|h| h.join(".hindsight").join("config.json"));
+        Self::load_with_legacy(hermes_home, legacy_path)
+    }
+
+    fn load_with_legacy(hermes_home: &str, legacy_path: Option<std::path::PathBuf>) -> Self {
         let mut config = Self {
             api_key: std::env::var("HINDSIGHT_API_KEY").unwrap_or_default(),
             api_url: std::env::var("HINDSIGHT_API_URL").ok().unwrap_or_default(),
@@ -155,7 +160,6 @@ impl HindsightConfig {
         let profile_path = std::path::Path::new(hermes_home)
             .join("hindsight")
             .join("config.json");
-        let legacy_path = dirs::home_dir().map(|h| h.join(".hindsight").join("config.json"));
 
         let content = std::fs::read_to_string(&profile_path)
             .ok()

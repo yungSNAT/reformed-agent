@@ -449,5 +449,7 @@ mod tests {
         let mut bad = Map::new();
         bad.insert("session_id".into(), json!(""));
         assert!(chat.canonical_resume(&bad, &conn).is_err());
+        bad.insert("session_id".into(), json!(123));
+        assert_eq!(chat.canonical_resume(&bad, &conn).unwrap_err().0, REFUSED);
     }
 }

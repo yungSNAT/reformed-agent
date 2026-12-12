@@ -1384,10 +1384,8 @@ impl PlatformAdapter for WeChatAdapter {
         };
 
         let file_name = remote_image_file_name(image_url, content_type.as_deref());
-        let temp_path = super::helpers::temp_image_path("hermes_weixin_img", &file_name);
-        tokio::fs::write(&temp_path, &bytes).await.map_err(|e| {
-            GatewayError::SendFailed(format!("Failed to write temp image file: {e}"))
-        })?;
+        let temp_path =
+            super::helpers::write_temp_image_file("hermes_weixin_img", &file_name, &bytes).await?;
 
         let temp_path_str = temp_path.to_string_lossy().to_string();
         let send_result = self.send_file(chat_id, &temp_path_str, caption).await;

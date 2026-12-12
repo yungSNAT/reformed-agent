@@ -479,5 +479,13 @@ mod tests {
         assert!(first.starts_with("session-1-"));
         assert!(second.starts_with("session-1-"));
         assert_ne!(first, second);
+
+        // Missing config file falls back to default config (covers content == None branch).
+        let empty = tempfile::tempdir().expect("empty tempdir");
+        let fallback = HindsightConfig::load_with_legacy(
+            empty.path().to_str().expect("empty path"),
+            Some(empty.path().join("absent-legacy.json")),
+        );
+        assert_eq!(fallback.mode, "cloud");
     }
 }

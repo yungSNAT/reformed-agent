@@ -416,16 +416,10 @@ impl Gateway {
                 .resolve_command_approval(incoming, session_key, generation, choice, resolve_all)
                 .await;
         }
-        let handled = self
+        let _ = self
             .apply_command_result(incoming, session_key, result, browser, generation)
             .await?;
-        Ok(if handled {
-            SlashCommandOutcome::Handled
-        } else {
-            SlashCommandOutcome::ForwardToAgent {
-                message: command_text.to_string(),
-            }
-        })
+        Ok(SlashCommandOutcome::Handled)
     }
 
     fn approval_rejection_reply(

@@ -726,3 +726,32 @@ fn has_pending_for_session_fails_closed_on_unsafe_entries() {
     std::fs::create_dir(lock_path(&dir)).unwrap();
     assert!(has_pending_for_session(&dir, key));
 }
+
+#[test]
+fn private_dir_dangling_symlink_and_exhausted_temp_nonces_fail_closed() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+
+    #[cfg(unix)]
+    {
+        let dangling = tmp.path().join("dangling-dir");
+        std::os::unix::fs::symlink(tmp.path().join("missing-target"), &dangling).unwrap();
+        assert!(!private_dir_with(&dangling, set_unix_mode));
+    }
+
+    let rec_dir = tmp.path().join("records");
+    std::fs::create_dir_all(&rec_dir).unwrap();
+    let target = rec_dir.join("exhausted.json");
+    let pid = std::process::id();
+    let local_nonce = std::sync::atomic::AtomicU64::new(0);
+    for nonce in 0..16 {
+        let blocker = rec_dir.join(format!(".exhausted.json.tmp.{pid}.{nonce}"));
+        std::fs::write(blocker, b"busy").unwrap();
+    }
+    let rec = record("test:exhausted", "p1");
+    assert!(!write_at_with_nonce(
+        &target,
+        &rec,
+        set_unix_mode,
+        &local_nonce
+    ));
+}

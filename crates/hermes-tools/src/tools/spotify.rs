@@ -1438,13 +1438,23 @@ mod tests {
                 "{params}: {err:?}"
             );
         }
-        // Also cover valid context_uri and position branches.
+        // Also cover valid context_uri and position branches (both present and omitted).
         assert!(SpotifyHandler::new(SpotifyTool::Playback, backend.clone())
             .execute(json!({"action": "play", "context_uri": "spotify:album:123"}))
             .await
             .is_ok());
-        assert!(SpotifyHandler::new(SpotifyTool::Playlists, backend)
+        assert!(SpotifyHandler::new(SpotifyTool::Playback, backend.clone())
+            .execute(json!({"action": "play"}))
+            .await
+            .is_ok());
+        assert!(SpotifyHandler::new(SpotifyTool::Playlists, backend.clone())
             .execute(json!({"action": "add_items", "playlist_id": "pl1", "uris": ["spotify:track:1"], "position": 0}))
+            .await
+            .is_ok());
+        assert!(SpotifyHandler::new(SpotifyTool::Playlists, backend)
+            .execute(
+                json!({"action": "add_items", "playlist_id": "pl1", "uris": ["spotify:track:1"]})
+            )
             .await
             .is_ok());
     }
