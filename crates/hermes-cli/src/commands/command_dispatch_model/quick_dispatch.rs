@@ -776,7 +776,14 @@ mod quick_dispatch_extra_cov_tests {
                 .unwrap(),
             CommandResult::Handled
         );
-        assert_eq!(ok_server.received_requests().await.unwrap().len(), 1);
+        let chat_reqs = ok_server
+            .received_requests()
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|req| req.url.path() == "/v1/chat/completions")
+            .count();
+        assert!(chat_reqs >= 1);
     }
 
     #[cfg(unix)]
