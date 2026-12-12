@@ -4,7 +4,6 @@
 use std::error::Error as StdError;
 use std::fmt;
 use std::net::IpAddr;
-use std::path::Path;
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -115,12 +114,8 @@ fn has_raw_whitespace_or_control(raw: &str) -> bool {
     raw.is_empty() || raw.trim() != raw || raw.chars().any(|c| c < ' ' || c == '\x7f')
 }
 
-fn check_hop_website_policy_at(
-    url: &str,
-    is_redirect: bool,
-    config_path: Option<&Path>,
-) -> Result<(), CheckedFetchError> {
-    match crate::website_policy::check_website_policy(url, config_path) {
+fn check_hop_website_policy(url: &str, is_redirect: bool) -> Result<(), CheckedFetchError> {
+    match crate::website_policy::check_website_policy(url, None) {
         Ok(None) => Ok(()),
         Ok(Some(_)) => Err(CheckedFetchError::Blocked(if is_redirect {
             "redirect target matches website access policy"
@@ -174,7 +169,7 @@ fn validate_hop_url(
         }
     }
     if options.enforce_website_policy {
-        check_hop_website_policy_at(parsed.as_str(), is_redirect, None)?;
+        check_hop_website_policy(parsed.as_str(), is_redirect)?;
     }
     Ok(parsed)
 }
@@ -308,6 +303,7 @@ pub struct CheckedResponse {
     max_bytes: u64,
     expected_len: Option<u64>,
     received: u64,
+    terminal_error: Option<CheckedFetchError>,
 }
 
 impl CheckedResponse {
@@ -324,6 +320,7 @@ impl CheckedResponse {
             max_bytes,
             expected_len,
             received: 0,
+            terminal_error: None,
         }
     }
 
@@ -335,9 +332,7 @@ impl CheckedResponse {
             .map(str::to_string)
     }
 
-    /// Read the next decoded chunk while enforcing the single monotonic
-    /// deadline, inclusive byte cap, overflow checks, and EOF truncation check.
-    pub async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, CheckedFetchError> {
+    async fn read_next_chunk_inner(&mut self) -> Result<Option<Vec<u8>>, CheckedFetchError> {
         let _ = remaining_budget(self.deadline)?;
         let next_res = tokio::time::timeout_at(self.deadline, self.response.chunk())
             .await
@@ -352,6 +347,22 @@ impl CheckedResponse {
             None => {
                 verify_complete_body(self.expected_len, self.received)?;
                 Ok(None)
+            }
+        }
+    }
+
+    /// Read the next decoded chunk while enforcing the single monotonic
+    /// deadline, inclusive byte cap, overflow checks, and EOF truncation check.
+    /// Once an error occurs, subsequent calls return the latched error.
+    pub async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, CheckedFetchError> {
+        if let Some(err) = &self.terminal_error {
+            return Err(err.clone());
+        }
+        match self.read_next_chunk_inner().await {
+            Ok(chunk) => Ok(chunk),
+            Err(err) => {
+                self.terminal_error = Some(err.clone());
+                Err(err)
             }
         }
     }

@@ -465,14 +465,18 @@ mod tests {
         pub(super) fn set(key: &'static str, value: &str) -> Self {
             let old = std::env::var(key).ok();
             std::env::set_var(key, value);
-            reset_allow_private_cache_for_tests();
+            if key == "HERMES_ALLOW_PRIVATE_URLS" {
+                reset_allow_private_cache_for_tests();
+            }
             Self { key, old }
         }
 
         fn remove(key: &'static str) -> Self {
             let old = std::env::var(key).ok();
             std::env::remove_var(key);
-            reset_allow_private_cache_for_tests();
+            if key == "HERMES_ALLOW_PRIVATE_URLS" {
+                reset_allow_private_cache_for_tests();
+            }
             Self { key, old }
         }
     }
@@ -483,7 +487,9 @@ mod tests {
                 Some(value) => std::env::set_var(self.key, value),
                 None => std::env::remove_var(self.key),
             }
-            reset_allow_private_cache_for_tests();
+            if self.key == "HERMES_ALLOW_PRIVATE_URLS" {
+                reset_allow_private_cache_for_tests();
+            }
         }
     }
 

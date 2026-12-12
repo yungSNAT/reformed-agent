@@ -59,7 +59,7 @@ async fn strict_resolver_blocks_localhost_metadata_and_dns_errors() {
 }
 
 #[tokio::test]
-async fn strict_resolver_blocks_empty_mixed_embedded_cloud_and_qq_and_accepts_public() {
+async fn strict_resolver_blocks_empty_mixed_embedded_cloud_and_qq() {
     let bad_sets: &[(&str, &[&str])] = &[
         ("empty.test", &[]),
         ("mixed-v4.test", &["93.184.216.34", "127.0.0.1"]),
@@ -72,8 +72,11 @@ async fn strict_resolver_blocks_empty_mixed_embedded_cloud_and_qq_and_accepts_pu
         ("eks-pod-id.test", &["93.184.216.34", "fd00:ec2::23"]),
         ("nat64.test", &["64:ff9b::7f00:1"]),
         ("nat64-wire.test", &["64:ff9b::a83f:8110"]),
+        ("nat64-doc.test", &["64:ff9b::c633:6401"]),
         ("nat64-local.test", &["64:ff9b:1::1"]),
         ("sixtofour.test", &["2002:c0a8:101::1"]),
+        ("sixtofour-doc.test", &["2002:cb00:7101::1"]),
+        ("siit-doc.test", &["::ffff:0:192.0.2.1"]),
         ("teredo.test", &["2001:0:4136:e378:8000:63bf:3fff:fdd2"]),
         ("multimedia.nt.qq.com.cn", &["198.18.0.23"]),
     ];
@@ -84,8 +87,36 @@ async fn strict_resolver_blocks_empty_mixed_embedded_cloud_and_qq_and_accepts_pu
         );
         assert!(resolve_name(&res, host).await.is_err(), "{host}");
     }
+}
 
-    let good_ips = vec![sock("93.184.216.34"), sock("2606:4700:4700::1111")];
+#[tokio::test]
+async fn strict_resolver_blocks_non_public_iana_ranges_and_accepts_public() {
+    let non_public = [
+        "240.0.0.1",
+        "192.0.2.1",
+        "198.51.100.1",
+        "203.0.113.1",
+        "192.88.99.1",
+        "2001:2::1",
+        "2001:5::1",
+        "2001:1ff::1",
+        "2001:db8::1",
+        "3fff::1",
+        "5f00::1",
+        "4000::1",
+    ];
+    for ip in non_public {
+        let res = resolver_returning(
+            CheckedFetchPolicy::StrictPublic,
+            vec![sock("93.184.216.34"), sock(ip)],
+        );
+        assert!(resolve_name(&res, "nonpub.test").await.is_err(), "{ip}");
+    }
+    let good_ips = vec![
+        sock("93.184.216.34"),
+        sock("2606:4700:4700::1111"),
+        sock("3fff:1000::1"),
+    ];
     let good = resolver_returning(CheckedFetchPolicy::StrictPublic, good_ips.clone());
     assert_eq!(
         resolve_name(&good, "public.example.test").await.unwrap(),
@@ -199,6 +230,17 @@ async fn check_child_proxy_bypass() {
         .unwrap();
     assert_eq!(body, b"ok");
     origin_task.await.unwrap();
+
+    // Positive control: a default reqwest client MUST route through HTTP_PROXY.
+    let proxied = reqwest::Client::new()
+        .get("http://proxy-probe.example.test/control")
+        .send()
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert_eq!(proxied.as_ref(), b"proxied");
 }
 
 async fn check_child_forced_reconnect_rebinding() {
@@ -246,18 +288,44 @@ async fn check_child_forced_reconnect_rebinding() {
     srv_task.await.unwrap();
 }
 
+async fn run_proxy_control_trap(trap: TcpListener) -> String {
+    let (mut sock, _) = tokio::time::timeout(Duration::from_secs(10), trap.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut req = Vec::new();
+    let mut chunk = [0u8; 512];
+    let mut eof = false;
+    while !eof && !req.windows(4).any(|w| w == b"\r\n\r\n") && req.len() < 8192 {
+        let n = tokio::time::timeout(Duration::from_secs(5), sock.read(&mut chunk))
+            .await
+            .unwrap()
+            .unwrap();
+        eof = n == 0;
+        req.extend_from_slice(&chunk[..n]);
+    }
+    let _ = sock
+        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: close\r\n\r\nproxied")
+        .await;
+    let _ = sock.shutdown().await;
+    let extra = tokio::time::timeout(Duration::from_millis(50), trap.accept()).await;
+    assert!(extra.is_err());
+    String::from_utf8_lossy(&req).into_owned()
+}
+
 #[tokio::test]
 async fn proxy_trap_and_forced_reconnect_rebinding_subprocess() {
     if std::env::var_os(CHILD_MODE_ENV).is_some() {
         check_child_policy_modes().await;
-        check_child_proxy_bypass().await;
         check_child_forced_reconnect_rebinding().await;
+        check_child_proxy_bypass().await;
         println!("{CHILD_DONE_MARKER}");
         return;
     }
     let empty_home = tempfile::tempdir().unwrap();
     let trap = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let trap_addr = trap.local_addr().unwrap();
+    let trap_task = tokio::spawn(run_proxy_control_trap(trap));
     let proxy_url = format!("http://{trap_addr}");
     // nosemgrep: rust.lang.security.current-exe.current-exe
     let exe = std::env::current_exe().expect("test binary path");
@@ -265,13 +333,18 @@ async fn proxy_trap_and_forced_reconnect_rebinding_subprocess() {
     cmd.arg("--exact")
         .arg("tools::url_safety::dns_resolver::tests::proxy_trap_and_forced_reconnect_rebinding_subprocess")
         .arg("--nocapture")
+        .env_remove("REQUEST_METHOD")
         .env(CHILD_MODE_ENV, "1")
         .env(PROXY_ADDR_ENV, &proxy_url)
         .env("HERMES_HOME", empty_home.path())
         .env("HTTP_PROXY", &proxy_url)
         .env("HTTPS_PROXY", &proxy_url)
         .env("ALL_PROXY", &proxy_url)
+        .env("http_proxy", &proxy_url)
+        .env("https_proxy", &proxy_url)
+        .env("all_proxy", &proxy_url)
         .env("NO_PROXY", "")
+        .env("no_proxy", "")
         .env("HERMES_ALLOW_PRIVATE_URLS", "true")
         .kill_on_drop(true);
     let out = tokio::time::timeout(Duration::from_secs(10), cmd.output())
@@ -280,9 +353,9 @@ async fn proxy_trap_and_forced_reconnect_rebinding_subprocess() {
         .expect("spawn subprocess");
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success() && stdout.contains(CHILD_DONE_MARKER));
-    assert!(
-        tokio::time::timeout(Duration::from_millis(50), trap.accept())
-            .await
-            .is_err()
-    );
+    let seen = tokio::time::timeout(Duration::from_secs(5), trap_task)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(seen.starts_with("GET http://proxy-probe.example.test/control "));
 }

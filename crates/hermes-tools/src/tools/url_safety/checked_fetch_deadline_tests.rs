@@ -32,24 +32,23 @@ async fn body_caps_reject_oversized_content_length_and_chunked_stream() {
     s1.await.unwrap();
 
     let (a2, _, s2) = spawn_http_sequence(vec![
-        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n5\r\n12345\r\n0\r\n\r\n"
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n5\r\n12345\r\n2\r\nok\r\n0\r\n\r\n"
             .to_vec(),
     ])
     .await;
-    let err2 = checked_get_bytes(
+    let mut resp2 = checked_get(
         &client_for(a2),
         &format!("http://fetch.example.test:{}/ch", a2.port()),
         opts,
     )
     .await
-    .unwrap_err();
-    assert_eq!(
-        err2,
-        CheckedFetchError::BodyLimitExceeded {
-            received: 5,
-            max_bytes: 4
-        }
-    );
+    .unwrap();
+    let expected = CheckedFetchError::BodyLimitExceeded {
+        received: 5,
+        max_bytes: 4,
+    };
+    assert_eq!(resp2.next_chunk().await, Err(expected.clone()));
+    assert_eq!(resp2.next_chunk().await, Err(expected));
     s2.await.unwrap();
 }
 
@@ -101,10 +100,22 @@ async fn body_truncation_next_chunk_overflow_and_complete_checks() {
 }
 
 #[test]
-fn checked_fetch_error_display_is_non_empty_for_all_variants() {
+fn checked_fetch_error_display_and_debug_redact_secret_canaries() {
+    let strict = SafeFetchClient::strict(DEFAULT_CONNECT_TIMEOUT).unwrap();
+    let opts = test_opts(Duration::from_secs(5), 64);
+    let cred = ["http://", "CANARY_U", ":", "CANARY_P", "@93.184.216.34/x"].concat();
+    let cur = Url::parse("https://fetch.example.test/start").unwrap();
+    let mut loc_hdr = reqwest::header::HeaderMap::new();
+    loc_hdr.insert(
+        LOCATION,
+        reqwest::header::HeaderValue::from_static("http://127.0.0.1/CANARY_LOC"),
+    );
+    let canaries = ["CANARY_U", "CANARY_P", "CANARY_URL", "CANARY_LOC"];
     for err in [
-        CheckedFetchError::Blocked("r"),
-        CheckedFetchError::InvalidRedirect("r"),
+        validate_checked_url(&strict, &cred, opts).unwrap_err(),
+        validate_checked_url(&strict, "http://127.0.0.1/CANARY_URL", opts).unwrap_err(),
+        resolve_redirect_hop(CheckedFetchPolicy::StrictPublic, &cur, &loc_hdr, opts).unwrap_err(),
+        CheckedFetchError::InvalidRedirect("missing Location header"),
         CheckedFetchError::TooManyRedirects,
         CheckedFetchError::Timeout,
         CheckedFetchError::HttpStatus(StatusCode::NOT_FOUND),
@@ -118,11 +129,16 @@ fn checked_fetch_error_display_is_non_empty_for_all_variants() {
         },
         CheckedFetchError::BodySizeOverflow,
         CheckedFetchError::ClientBuildFailed,
-        CheckedFetchError::Transport("t"),
+        CheckedFetchError::Transport("connection failed"),
     ] {
         let cloned = err.clone();
         assert_eq!(err, cloned);
-        assert!(!err.to_string().is_empty() && !format!("{err:?}").is_empty());
+        let disp = err.to_string();
+        let dbg = format!("{err:?}");
+        assert!(!disp.is_empty() && !dbg.is_empty());
+        for c in canaries {
+            assert!(!disp.contains(c) && !dbg.contains(c));
+        }
     }
 }
 
@@ -147,7 +163,7 @@ async fn timeout_overflow_refused_and_blocked_dns_classify_secret_free() {
         .err()
         .unwrap();
     assert_eq!(err, CheckedFetchError::Transport("connection failed"));
-    assert!(!err.to_string().contains("tok=1"));
+    assert!(!err.to_string().contains("tok=1") && !format!("{err:?}").contains("tok=1"));
 
     let blocked = SafePublicDnsResolver::with_lookup(CheckedFetchPolicy::StrictPublic, |_| async {
         Ok(vec![SocketAddr::from(([127, 0, 0, 1], 0))])
@@ -220,24 +236,42 @@ async fn slow_valid_chunked_body_exceeds_single_monotonic_deadline() {
     let slow_srv = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let slow_addr = slow_srv.local_addr().unwrap();
     let srv_task = tokio::spawn(async move {
-        let (mut sock, _) = slow_srv.accept().await.unwrap();
-        let mut buf = [0u8; 512];
-        let _ = sock.read(&mut buf).await;
-        let head = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
-        let _ = sock.write_all(head).await;
-        for _ in 0..3 {
-            tokio::time::sleep(Duration::from_millis(70)).await;
-            let _ = sock.write_all(b"1\r\na\r\n").await;
+        let (mut sock, _) = tokio::time::timeout(Duration::from_secs(5), slow_srv.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut req = Vec::new();
+        let mut chunk = [0u8; 512];
+        let mut eof = false;
+        while !eof && !req.windows(4).any(|w| w == b"\r\n\r\n") && req.len() < 8192 {
+            let n = tokio::time::timeout(Duration::from_secs(5), sock.read(&mut chunk))
+                .await
+                .unwrap()
+                .unwrap();
+            eof = n == 0;
+            req.extend_from_slice(&chunk[..n]);
         }
-        let _ = sock.write_all(b"0\r\n\r\n").await;
+        let head =
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n1\r\na\r\n";
+        sock.write_all(head).await.unwrap();
+        sock.flush().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(260)).await;
+        let _ = sock.write_all(b"1\r\nb\r\n0\r\n\r\n").await;
     });
-    let err = checked_get_bytes(
+    let mut resp = checked_get(
         &client_for(slow_addr),
         &format!("http://fetch.example.test:{}/slow", slow_addr.port()),
         test_opts(Duration::from_millis(180), 64),
     )
     .await
-    .unwrap_err();
-    assert_eq!(err, CheckedFetchError::Timeout);
-    srv_task.await.unwrap();
+    .unwrap();
+    assert_eq!(
+        resp.next_chunk().await.unwrap().as_deref(),
+        Some(b"a".as_slice())
+    );
+    assert_eq!(resp.next_chunk().await, Err(CheckedFetchError::Timeout));
+    tokio::time::timeout(Duration::from_secs(5), srv_task)
+        .await
+        .unwrap()
+        .unwrap();
 }

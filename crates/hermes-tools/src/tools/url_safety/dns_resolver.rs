@@ -8,7 +8,7 @@ use std::error::Error as StdError;
 use std::fmt;
 use std::future::Future;
 use std::io;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -55,12 +55,46 @@ pub struct SafeFetchPoolLimits {
     pub pool_max_idle_per_host: usize,
 }
 
+fn is_strict_non_public_ipv4(ip: &Ipv4Addr) -> bool {
+    let o = ip.octets();
+    (o[0] == 192 && o[1] == 0 && (o[2] == 0 || o[2] == 2))
+        || (o[0] == 192 && o[1] == 88 && o[2] == 99)
+        || (o[0] == 198 && o[1] == 51 && o[2] == 100)
+        || (o[0] == 203 && o[1] == 0 && o[2] == 113)
+        || o[0] >= 240
+}
+
+fn is_strict_non_public_ipv6(ip: &Ipv6Addr) -> bool {
+    let s = ip.segments();
+    let embedded = match s {
+        [0x2002, hi, lo, ..] => Some(Ipv4Addr::from((u32::from(hi) << 16) | u32::from(lo))),
+        [0x64, 0xff9b, 0, 0, 0, 0, hi, lo] | [0, 0, 0, 0, 0xffff, 0, hi, lo] => {
+            Some(Ipv4Addr::from((u32::from(hi) << 16) | u32::from(lo)))
+        }
+        _ => ip.to_ipv4(),
+    };
+    if let Some(v4) = embedded {
+        return is_blocked_ip(&IpAddr::V4(v4)) || is_strict_non_public_ipv4(&v4);
+    }
+    (s[0] & 0xe000) != 0x2000
+        || (s[0] == 0x2001 && s[1] < 0x0200)
+        || (s[0] == 0x2001 && s[1] == 0x0db8)
+        || (s[0] == 0x3fff && (s[1] & 0xf000) == 0)
+}
+
+fn is_strict_non_public_ip(ip: &IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_strict_non_public_ipv4(v4),
+        IpAddr::V6(v6) => is_strict_non_public_ipv6(v6),
+    }
+}
+
 pub(crate) fn is_ip_allowed_for_policy(ip: &IpAddr, policy: CheckedFetchPolicy) -> bool {
     if is_always_blocked_ip(ip) {
         return false;
     }
     match policy {
-        CheckedFetchPolicy::StrictPublic => !is_blocked_ip(ip),
+        CheckedFetchPolicy::StrictPublic => !is_blocked_ip(ip) && !is_strict_non_public_ip(ip),
         CheckedFetchPolicy::HonorPrivateUrlsConfig => {
             global_allow_private_urls() || !is_blocked_ip(ip)
         }
@@ -209,7 +243,7 @@ impl SafeFetchClient {
         self.policy
     }
 
-    pub(crate) fn inner(&self) -> &Client {
+    pub(super) fn inner(&self) -> &Client {
         &self.client
     }
 

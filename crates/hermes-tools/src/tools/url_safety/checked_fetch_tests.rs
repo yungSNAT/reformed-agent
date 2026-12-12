@@ -68,13 +68,13 @@ pub(super) async fn spawn_http_sequence(
 }
 
 #[test]
-fn validate_checked_url_blocks_raw_authority_schemes_metadata_and_cloud_ips() {
+fn validate_checked_url_blocks_raw_authority_and_schemes() {
     let strict = SafeFetchClient::strict(DEFAULT_CONNECT_TIMEOUT).unwrap();
     let opts = test_opts(Duration::from_secs(5), 1024);
     assert_eq!(opts, opts);
     assert!(!format!("{opts:?}").is_empty());
     let cred = ["http://", "alice", ":", "pw", "@93.184.216.34/secret?k=v"].concat();
-    let invalid = [
+    for raw in [
         "",
         " https://93.184.216.34/a",
         "https://93.184.216.34/a ",
@@ -89,23 +89,47 @@ fn validate_checked_url_blocks_raw_authority_schemes_metadata_and_cloud_ips() {
         "http://93.184.216.34:99999/a",
         "http://[::1",
         "http://[::1]:0/a",
+        cred.as_str(),
+    ] {
+        let msg = validate_checked_url(&strict, raw, opts)
+            .unwrap_err()
+            .to_string();
+        assert!(msg.starts_with("Blocked:") && !msg.contains("secret") && !msg.contains("alice"));
+    }
+}
+
+#[test]
+fn validate_checked_url_blocks_metadata_cloud_and_non_public_ips() {
+    let strict = SafeFetchClient::strict(DEFAULT_CONNECT_TIMEOUT).unwrap();
+    let opts = test_opts(Duration::from_secs(5), 1024);
+    for raw in [
         "http://metadata.google.internal./latest",
         "http://127.0.0.1/a",
         "http://169.254.169.254/latest",
         "http://168.63.129.16/machine",
+        "http://192.0.2.1/doc",
+        "http://198.51.100.1/doc",
+        "http://203.0.113.1/doc",
+        "http://192.88.99.1/relay",
+        "http://240.0.0.1/reserved",
+        "http://[2001:2::1]/bench",
+        "http://[2001:5::1]/ietf",
+        "http://[2001:1ff::1]/ietf",
+        "http://[2001:db8::1]/doc",
+        "http://[3fff::1]/doc",
+        "http://[5f00::1]/srv6",
+        "http://[4000::1]/reserved",
         "http://[fd20:ce::254]/computeMetadata/v1/",
         "http://[fd00:ec2::23]/v1/credentials",
         "http://[64:ff9b::7f00:1]/a",
         "http://[64:ff9b::a83f:8110]/a",
         "http://[2002:c0a8:101::1]/a",
         "http://[2001:0::1]/a",
-        cred.as_str(),
-    ];
-    for raw in invalid {
-        let err = validate_checked_url(&strict, raw, opts).unwrap_err();
-        let msg = err.to_string();
-        assert!(msg.starts_with("Blocked:"), "{raw:?} -> {msg}");
-        assert!(!msg.contains("secret") && !msg.contains("alice") && !msg.contains("169.254"));
+    ] {
+        let msg = validate_checked_url(&strict, raw, opts)
+            .unwrap_err()
+            .to_string();
+        assert!(msg.starts_with("Blocked:") && !msg.contains("169.254"));
     }
     assert!(validate_checked_url(&strict, "https://93.184.216.34:443/ok", opts).is_ok());
     assert!(validate_checked_url(&strict, "https://[2606:4700:4700::1111]:443/ok", opts).is_ok());
@@ -127,6 +151,7 @@ fn website_policy_blocks_initial_redirect_and_unreadable_yaml() {
     );
     let strict = SafeFetchClient::strict(DEFAULT_CONNECT_TIMEOUT).unwrap();
     let opts = CheckedGetOptions::new(Duration::from_secs(5), 1024);
+    let cur = Url::parse("https://ok.example.test/start").unwrap();
     assert!(validate_checked_url(&strict, "https://ok.example.test/", opts).is_ok());
     assert_eq!(
         validate_checked_url(&strict, "https://blocked.example.test/x", opts),
@@ -135,7 +160,12 @@ fn website_policy_blocks_initial_redirect_and_unreadable_yaml() {
         ))
     );
     assert_eq!(
-        check_hop_website_policy_at("https://blocked.example.test/x", true, Some(&cfg)),
+        resolve_redirect_hop(
+            CheckedFetchPolicy::StrictPublic,
+            &cur,
+            &header_loc("https://blocked.example.test/x"),
+            opts
+        ),
         Err(CheckedFetchError::Blocked(
             "redirect target matches website access policy"
         ))
