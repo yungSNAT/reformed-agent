@@ -3,6 +3,7 @@
 //! Downloads and caches media files locally to avoid repeated downloads
 //! and to enable sending files through platform APIs that require local paths.
 
+use std::fs::Metadata;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -636,6 +637,24 @@ impl MediaCache {
         file_name: &str,
         request: reqwest::RequestBuilder,
     ) -> Result<PathBuf, GatewayError> {
+        self.cache_file_from_request_with_modified(
+            url,
+            subdir,
+            file_name,
+            request,
+            Metadata::modified,
+        )
+        .await
+    }
+
+    async fn cache_file_from_request_with_modified(
+        &self,
+        url: &str,
+        subdir: &str,
+        file_name: &str,
+        request: reqwest::RequestBuilder,
+        modified_of: fn(&Metadata) -> std::io::Result<SystemTime>,
+    ) -> Result<PathBuf, GatewayError> {
         let dest_dir = self.cache_dir.join(subdir);
         fs::create_dir_all(&dest_dir).await.map_err(|e| {
             GatewayError::ConnectionFailed(format!(
@@ -651,7 +670,7 @@ impl MediaCache {
         // If the file already exists and is not expired, return it
         if dest_path.exists() {
             if self.ttl_seconds > 0 {
-                if let Ok(modified) = fs::metadata(&dest_path).await.and_then(|m| m.modified()) {
+                if let Ok(modified) = fs::metadata(&dest_path).await.and_then(|m| modified_of(&m)) {
                     let age = SystemTime::now()
                         .duration_since(modified)
                         .unwrap_or_default()
@@ -761,8 +780,14 @@ impl MediaCache {
         let mut removed = 0u64;
         let now = SystemTime::now();
 
-        self.cleanup_dir(&self.cache_dir, ttl_seconds, &now, &mut removed)
-            .await?;
+        self.cleanup_dir(
+            &self.cache_dir,
+            ttl_seconds,
+            &now,
+            &mut removed,
+            Metadata::modified,
+        )
+        .await?;
 
         Ok(removed)
     }
@@ -774,6 +799,7 @@ impl MediaCache {
         ttl_seconds: u64,
         now: &'a SystemTime,
         removed: &'a mut u64,
+        modified_of: fn(&Metadata) -> std::io::Result<SystemTime>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), GatewayError>> + Send + 'a>>
     {
         Box::pin(async move {
@@ -788,8 +814,9 @@ impl MediaCache {
             {
                 let path = entry.path();
                 if path.is_dir() {
-                    self.cleanup_dir(&path, ttl_seconds, now, removed).await?;
-                } else if let Ok(modified) = entry.metadata().await.and_then(|m| m.modified()) {
+                    self.cleanup_dir(&path, ttl_seconds, now, removed, modified_of)
+                        .await?;
+                } else if let Ok(modified) = entry.metadata().await.and_then(|m| modified_of(&m)) {
                     let age = now.duration_since(modified).unwrap_or_default().as_secs();
                     if age > ttl_seconds && fs::remove_file(&path).await.is_ok() {
                         *removed += 1;
@@ -1274,6 +1301,31 @@ mod tests {
         std::os::unix::fs::symlink(sub.join("missing.bin"), sub.join("dangling.bin")).unwrap();
         let removed = cache.cleanup_expired(1).await.unwrap();
         assert_eq!(removed, 1);
+
+        // An unavailable modification time forces a fresh download and preserves the file on cleanup.
+        let missing_mtime =
+            |_: &Metadata| Err(std::io::Error::from(std::io::ErrorKind::Unsupported));
+        let unstat = sub.join("unstat.bin");
+        std::fs::write(&unstat, b"x").unwrap();
+        let err = cache
+            .cache_file_from_request_with_modified(
+                &url,
+                "images",
+                "unstat.bin",
+                cache.client.get(&url),
+                missing_mtime,
+            )
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("Failed to download"), "{err}");
+        let mut removed_err = 0;
+        let now = SystemTime::now() + Duration::from_secs(60);
+        cache
+            .cleanup_dir(&sub, 1, &now, &mut removed_err, missing_mtime)
+            .await
+            .unwrap();
+        assert_eq!(removed_err, 0);
+        assert_eq!(std::fs::read(unstat).unwrap(), b"x");
     }
 }
 
