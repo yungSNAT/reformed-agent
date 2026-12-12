@@ -399,12 +399,11 @@ impl WeComCallbackAdapter {
                                 let inbound_tx = inbound_tx.clone();
                                 let seen = seen.clone();
                                 tokio::spawn(async move {
-                                    if let Err(e) = handle_callback_request(stream, peer, &apps, &path, inbound_tx, seen).await {
-                                        debug!("WeCom callback request error from {peer}: {e}");
-                                    }
+                                    let res = handle_callback_request(stream, peer, &apps, &path, inbound_tx, seen).await;
+                                    log_callback_connection_result(peer, res);
                                 });
                             }
-                            Err(e) => warn!("WeCom callback accept error: {e}"),
+                            Err(e) => log_callback_accept_error(&e),
                         }
                     }
                     _ = &mut shutdown_rx => break,
@@ -992,7 +991,24 @@ mod tests {
     fn body_start_counts_bytes_not_lossy_characters() {
         let req = b"POST /wecom/callback HTTP/1.1\r\nX-Junk: \xff\xff\xff\r\n\r\n<xml/>";
         assert_eq!(&req[http_body_start(req)..], b"<xml/>");
+
+        let peer: SocketAddr = "127.0.0.1:9998".parse().unwrap();
+        log_callback_connection_result(peer, Err(std::io::Error::other("callback boom").into()));
+        log_callback_accept_error(&std::io::Error::other("accept boom"));
     }
+}
+
+fn log_callback_connection_result(
+    peer: SocketAddr,
+    result: Result<(), Box<dyn std::error::Error + Send + Sync>>,
+) {
+    if let Err(e) = result {
+        debug!("WeCom callback request error from {peer}: {e}");
+    }
+}
+
+fn log_callback_accept_error(e: &std::io::Error) {
+    warn!("WeCom callback accept error: {e}");
 }
 
 #[cfg(test)]

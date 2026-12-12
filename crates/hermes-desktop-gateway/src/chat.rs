@@ -2094,6 +2094,21 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(bad.0, INVALID_PARAMS);
+
+        let mut non_string_sid = Map::new();
+        non_string_sid.insert("session_id".into(), json!(123));
+        let req = Request {
+            chat: Arc::clone(&chat),
+            conn: conn.clone(),
+            params: non_string_sid.clone(),
+        };
+        assert_eq!(events_since(&req).unwrap_err().0, INVALID_PARAMS);
+        assert_eq!(chat.attach(&non_string_sid).unwrap_err().0, INVALID_PARAMS);
+        assert_eq!(
+            chat.attach_image(&non_string_sid).unwrap_err().0,
+            INVALID_PARAMS
+        );
+        assert_eq!(turn_request(&non_string_sid).unwrap_err().0, INVALID_PARAMS);
         let (canon_tx, _) = tokio::sync::mpsc::unbounded_channel();
         let canon_conn = Conn::new(2, canon_tx, true);
         assert!(chat

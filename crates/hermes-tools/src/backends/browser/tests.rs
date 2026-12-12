@@ -3410,3 +3410,17 @@ async fn pruning_screenshots_keeps_a_file_a_credential_store_links_to() {
     assert!(linked.exists(), "the store's target was deleted");
     assert!(!stale.exists(), "an old screenshot was kept");
 }
+
+#[tokio::test]
+async fn pruning_screenshots_skips_entries_whose_mtime_lookup_fails() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let shot = dir.path().join("browser_screenshot_unreadable.png");
+    std::fs::write(&shot, b"png").expect("write screenshot");
+
+    prune_old_screenshots_with_modified(dir.path(), |_| async {
+        Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+    })
+    .await;
+
+    assert!(shot.exists());
+}

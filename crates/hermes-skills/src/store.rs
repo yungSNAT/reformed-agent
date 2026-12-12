@@ -456,6 +456,21 @@ impl SkillStore for FileSkillStore {
 
     #[instrument(skip(self), fields(name = %name))]
     async fn delete(&self, name: &str) -> Result<(), SkillError> {
+        self.delete_with_canonicalize(name, |dir| async move { fs::canonicalize(dir).await })
+            .await
+    }
+}
+
+impl FileSkillStore {
+    async fn delete_with_canonicalize<F, Fut>(
+        &self,
+        name: &str,
+        canonicalize: F,
+    ) -> Result<(), SkillError>
+    where
+        F: Fn(PathBuf) -> Fut,
+        Fut: std::future::Future<Output = std::io::Result<PathBuf>>,
+    {
         let safe_name = Self::validate_segment(name, "name", false)?;
         let root = self.canonical_root().await?;
         let _mutation_lock = crate::proposals::acquire_skill_mutation_lock(&root, &safe_name)
@@ -465,7 +480,7 @@ impl SkillStore for FileSkillStore {
         for dir in candidates {
             let path = dir.join("SKILL.md");
             if fs::try_exists(&path).await.unwrap_or(false) {
-                let real = fs::canonicalize(&dir)
+                let real = canonicalize(dir.clone())
                     .await
                     .map_err(|e| SkillError::Io(e.to_string()))?;
                 if !real.starts_with(&root) {
@@ -485,9 +500,6 @@ impl SkillStore for FileSkillStore {
         // Idempotent: deleting a non-existent skill is fine.
         Ok(())
     }
-}
-
-impl FileSkillStore {
     /// The real path of `dir/SKILL.md` when it resolves inside its boundary:
     /// the link target when the skill folder `dir` is itself a symlink or
     /// junction (std reports a junction as a symlink), otherwise the
@@ -771,6 +783,27 @@ mod tests {
 
         let result = store.load("temp").await.unwrap();
         assert!(result.is_none());
+    }
+
+    #[tokio::test]
+    async fn delete_reports_canonicalize_io_error() {
+        let dir = tempdir().unwrap();
+        let store = FileSkillStore::new(dir.path().to_path_buf());
+        let skill = Skill {
+            name: "vanished".to_string(),
+            content: "Temporary".to_string(),
+            category: None,
+            description: None,
+        };
+        store.save(&skill).await.unwrap();
+
+        let err = store
+            .delete_with_canonicalize("vanished", |_| async {
+                Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(err, SkillError::Io(_)));
     }
 
     #[tokio::test]

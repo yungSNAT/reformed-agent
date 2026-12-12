@@ -14,6 +14,10 @@ use tracing::debug;
 use hermes_core::errors::GatewayError;
 use hermes_tools::tools::url_safety::is_safe_url;
 
+type ModifiedTimeFuture =
+    std::pin::Pin<Box<dyn std::future::Future<Output = std::io::Result<SystemTime>> + Send>>;
+type ModifiedTimeFn = fn(PathBuf) -> ModifiedTimeFuture;
+
 pub const SUPPORTED_DOCUMENT_TYPES: &[(&str, &str)] = &[
     (".pdf", "application/pdf"),
     (".md", "text/markdown"),
@@ -636,6 +640,20 @@ impl MediaCache {
         file_name: &str,
         request: reqwest::RequestBuilder,
     ) -> Result<PathBuf, GatewayError> {
+        self.cache_file_from_request_with_modified(url, subdir, file_name, request, |p| {
+            Box::pin(async move { fs::metadata(p).await.and_then(|m| m.modified()) })
+        })
+        .await
+    }
+
+    async fn cache_file_from_request_with_modified(
+        &self,
+        url: &str,
+        subdir: &str,
+        file_name: &str,
+        request: reqwest::RequestBuilder,
+        modified_of: ModifiedTimeFn,
+    ) -> Result<PathBuf, GatewayError> {
         let dest_dir = self.cache_dir.join(subdir);
         fs::create_dir_all(&dest_dir).await.map_err(|e| {
             GatewayError::ConnectionFailed(format!(
@@ -651,7 +669,7 @@ impl MediaCache {
         // If the file already exists and is not expired, return it
         if dest_path.exists() {
             if self.ttl_seconds > 0 {
-                if let Ok(modified) = fs::metadata(&dest_path).await.and_then(|m| m.modified()) {
+                if let Ok(modified) = modified_of(dest_path.clone()).await {
                     let age = SystemTime::now()
                         .duration_since(modified)
                         .unwrap_or_default()
@@ -776,6 +794,20 @@ impl MediaCache {
         removed: &'a mut u64,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), GatewayError>> + Send + 'a>>
     {
+        self.cleanup_dir_with_modified(dir, ttl_seconds, now, removed, |p| {
+            Box::pin(async move { fs::symlink_metadata(p).await.and_then(|m| m.modified()) })
+        })
+    }
+
+    fn cleanup_dir_with_modified<'a>(
+        &'a self,
+        dir: &'a Path,
+        ttl_seconds: u64,
+        now: &'a SystemTime,
+        removed: &'a mut u64,
+        modified_of: ModifiedTimeFn,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), GatewayError>> + Send + 'a>>
+    {
         Box::pin(async move {
             let mut entries = fs::read_dir(dir).await.map_err(|e| {
                 GatewayError::ConnectionFailed(format!("Failed to read directory {:?}: {}", dir, e))
@@ -788,8 +820,9 @@ impl MediaCache {
             {
                 let path = entry.path();
                 if path.is_dir() {
-                    self.cleanup_dir(&path, ttl_seconds, now, removed).await?;
-                } else if let Ok(modified) = entry.metadata().await.and_then(|m| m.modified()) {
+                    self.cleanup_dir_with_modified(&path, ttl_seconds, now, removed, modified_of)
+                        .await?;
+                } else if let Ok(modified) = modified_of(path.clone()).await {
                     let age = now.duration_since(modified).unwrap_or_default().as_secs();
                     if age > ttl_seconds && fs::remove_file(&path).await.is_ok() {
                         *removed += 1;
@@ -1274,6 +1307,30 @@ mod tests {
         std::os::unix::fs::symlink(sub.join("missing.bin"), sub.join("dangling.bin")).unwrap();
         let removed = cache.cleanup_expired(1).await.unwrap();
         assert_eq!(removed, 1);
+
+        // Metadata lookup errors fall through cache TTL check and skip files during cleanup.
+        let unstat = sub.join("unstat.bin");
+        std::fs::write(&unstat, b"x").unwrap();
+        let err = cache
+            .cache_file_from_request_with_modified(
+                &url,
+                "images",
+                "unstat.bin",
+                cache.client.get(&url),
+                |_| Box::pin(async { Err(std::io::Error::from(std::io::ErrorKind::NotFound)) }),
+            )
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("Failed to download"), "{err}");
+        let mut removed_err = 0;
+        let now = SystemTime::now();
+        cache
+            .cleanup_dir_with_modified(&sub, 1, &now, &mut removed_err, |_| {
+                Box::pin(async { Err(std::io::Error::from(std::io::ErrorKind::NotFound)) })
+            })
+            .await
+            .unwrap();
+        assert_eq!(removed_err, 0);
     }
 }
 

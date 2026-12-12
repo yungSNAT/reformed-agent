@@ -1485,6 +1485,191 @@ async fn w1i_pair_repeat_and_idle_expiry_panic_recovery() {
     assert_eq!(gw.expire_idle_sessions_once("idle_expiry").await, 1);
 }
 
+#[tokio::test]
+async fn w1j_routing_send_and_slash_hook_edge_cases() {
+    use crate::background::TaskStatus;
+    use hermes_tools::backends::browser::unavailable_browser_backend;
+    use hermes_tools::session_browsers::{BrowserReleaseQueue, SessionBrowsers};
+
+    struct SelfRemovingAdapter {
+        gw: Arc<tokio::sync::RwLock<Option<Arc<Gateway>>>>,
+        platform: String,
+    }
+    #[async_trait]
+    impl PlatformAdapter for SelfRemovingAdapter {
+        async fn start(&self) -> Result<(), GatewayError> {
+            Ok(())
+        }
+        async fn stop(&self) -> Result<(), GatewayError> {
+            Ok(())
+        }
+        async fn send_message(
+            &self,
+            _chat_id: &str,
+            _text: &str,
+            _parse_mode: Option<ParseMode>,
+        ) -> Result<(), GatewayError> {
+            if let Some(gw) = self.gw.read().await.as_ref() {
+                gw.adapters.write().await.remove(&self.platform);
+            }
+            Ok(())
+        }
+        async fn edit_message(
+            &self,
+            _chat_id: &str,
+            _message_id: &str,
+            _text: &str,
+        ) -> Result<(), GatewayError> {
+            Ok(())
+        }
+        async fn send_file(
+            &self,
+            _chat_id: &str,
+            _file_path: &str,
+            _caption: Option<&str>,
+        ) -> Result<(), GatewayError> {
+            Ok(())
+        }
+        async fn send_image_url(
+            &self,
+            _chat_id: &str,
+            _image_url: &str,
+            _caption: Option<&str>,
+        ) -> Result<(), GatewayError> {
+            Ok(())
+        }
+        fn is_running(&self) -> bool {
+            true
+        }
+        fn platform_name(&self) -> &str {
+            &self.platform
+        }
+    }
+
+    // 1) DmDecision::Pair { message: None }, non-slash hook event, and failing quick exec shell.
+    let sessions = Arc::new(SessionManager::new(SessionConfig::default()));
+    let mut dm_mgr = DmManager::with_pair_behavior();
+    dm_mgr.authorize_user("user1");
+    let gw = Arc::new(Gateway::new(
+        sessions.clone(),
+        dm_mgr,
+        GatewayConfig::default(),
+    ));
+    let dm = test_incoming("hello");
+    assert!(matches!(
+        gw.apply_dm_decision(&dm, DmDecision::Pair { message: None })
+            .await
+            .unwrap(),
+        Some(RouteStep::Done)
+    ));
+    gw.emit_slash_command_hook(&dm, "sess-1", "plain-text", None)
+        .await;
+    let exec_err =
+        Gateway::run_quick_exec_with_shell("/nonexistent-quick-shell-binary", "bad", "true", 5)
+            .await
+            .unwrap_err();
+    assert!(exec_err.to_string().contains("quick command `bad` failed"));
+
+    // 2) Streaming on_chunk when adapter has been removed from gw.adapters.
+    let gw_holder = Arc::new(tokio::sync::RwLock::new(Some(gw.clone())));
+    gw.register_adapter(
+        "test",
+        Arc::new(SelfRemovingAdapter {
+            gw: gw_holder.clone(),
+            platform: "test".into(),
+        }),
+    )
+    .await;
+    gw.set_streaming_handler(Arc::new(|_msgs, on_chunk| {
+        Box::pin(async move {
+            on_chunk("x".repeat(4096));
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            Ok("final".to_string())
+        })
+    }))
+    .await;
+    let _ = gw.route_message(&test_incoming("stream me")).await;
+
+    // 3) Background task Ok and Err when adapter has been removed from gw.adapters.
+    for fail in [false, true] {
+        gw.register_adapter(
+            "test",
+            Arc::new(SelfRemovingAdapter {
+                gw: gw_holder.clone(),
+                platform: "test".into(),
+            }),
+        )
+        .await;
+        gw.set_message_handler(Arc::new(move |_msgs| {
+            Box::pin(async move {
+                if fail {
+                    Err(GatewayError::Platform("bg boom".into()))
+                } else {
+                    Ok("bg ok".to_string())
+                }
+            })
+        }))
+        .await;
+        gw.route_message(&test_incoming("/background run task"))
+            .await
+            .unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            let tasks = gw.background_tasks.list_tasks();
+            let done = tasks.iter().all(|t| {
+                matches!(
+                    t.1,
+                    TaskStatus::Completed | TaskStatus::Failed(_) | TaskStatus::Cancelled
+                )
+            });
+            if done && !tasks.is_empty() {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "background task did not finish"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    // 4) Context compression where history mutates concurrently -> HistoryChanged.
+    let key = sessions.compose_session_key("test", "hist-change", "user1");
+    let admission = sessions
+        .admit_session("test", "hist-change", "user1", None)
+        .await
+        .unwrap();
+    for i in 0..4 {
+        sessions
+            .add_message(&key, Message::user(format!("msg {i}")))
+            .await;
+    }
+    let outcome = gw
+        .compress_context_with_before_replace(&key, &admission.generation, 2, async {
+            sessions
+                .add_message(&key, Message::user("concurrent"))
+                .await;
+        })
+        .await;
+    assert!(matches!(outcome, Some(CompressionOutcome::HistoryChanged)));
+
+    // 5) Idle expiry with stale/missing candidate (Ok(None)) and panicked JoinHandle -> 0.
+    let browsers = SessionBrowsers::new(|| unavailable_browser_backend("fixture browser"));
+    let queue = BrowserReleaseQueue::start(browsers);
+    let expired = Gateway::expire_idle_sessions_with_browsers(
+        &sessions,
+        &queue.retirer(),
+        vec![("missing-session-key".into(), admission.generation)],
+    )
+    .await;
+    assert!(expired.is_empty());
+    let join_err = tokio::spawn(async {
+        panic!("intentional idle expiry task panic");
+    })
+    .await;
+    assert_eq!(Gateway::collect_idle_expiry_join_result(join_err), 0);
+}
+
 include!("tests/status_profiles.rs");
 include!("tests/reply_recovery.rs");
 

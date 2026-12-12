@@ -154,7 +154,26 @@ fn is_real_dir(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
 }
 
+fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(dir)
+}
+
 fn private_dir_with(dir: &Path, chmod: fn(&Path, u32) -> std::io::Result<()>) -> bool {
+    private_dir_with_create(dir, chmod, create_private_dir)
+}
+
+fn private_dir_with_create(
+    dir: &Path,
+    chmod: fn(&Path, u32) -> std::io::Result<()>,
+    create_dir: fn(&Path) -> std::io::Result<()>,
+) -> bool {
     if let Err(e) = std::fs::symlink_metadata(dir) {
         if e.kind() != std::io::ErrorKind::NotFound {
             tracing::debug!(error = %e, "pending reply dir stat failed");
@@ -166,14 +185,7 @@ fn private_dir_with(dir: &Path, chmod: fn(&Path, u32) -> std::io::Result<()>) ->
                 return false;
             }
         }
-        #[cfg_attr(not(unix), allow(unused_mut))]
-        let mut builder = std::fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
-        if let Err(e) = builder.create(dir) {
+        if let Err(e) = create_dir(dir) {
             if e.kind() != std::io::ErrorKind::AlreadyExists {
                 tracing::debug!(error = %e, "pending reply dir create failed");
                 return false;
@@ -201,6 +213,7 @@ fn lock_path(dir: &Path) -> PathBuf {
 fn lock_dir_with(
     dir: &Path,
     chmod: fn(&Path, u32) -> std::io::Result<()>,
+    lock: fn(&std::fs::File) -> std::io::Result<()>,
 ) -> Option<std::fs::File> {
     if !private_dir_with(dir, chmod) {
         return None;
@@ -237,7 +250,7 @@ fn lock_dir_with(
         tracing::warn!(error = %e, path = %path.display(), "pending reply lock chmod failed");
         return None;
     }
-    if let Err(e) = file.lock() {
+    if let Err(e) = lock(&file) {
         tracing::warn!(error = %e, path = %path.display(), "pending reply lock failed");
         return None;
     }
@@ -245,7 +258,7 @@ fn lock_dir_with(
 }
 
 fn lock_dir(dir: &Path) -> Option<std::fs::File> {
-    lock_dir_with(dir, set_unix_mode)
+    lock_dir_with(dir, set_unix_mode, std::fs::File::lock)
 }
 
 /// Write `record` to `path` whole or not at all; owner-only and fail-closed on Unix.
@@ -347,7 +360,7 @@ fn begin_send_with(
     reply: &str,
     chmod: fn(&Path, u32) -> std::io::Result<()>,
 ) -> bool {
-    let Some(_lock) = lock_dir_with(dir, chmod) else {
+    let Some(_lock) = lock_dir_with(dir, chmod, std::fs::File::lock) else {
         return false;
     };
     let Some(mut record) = read(path) else {
@@ -443,6 +456,15 @@ pub fn boot_time() -> Option<std::time::SystemTime> {
             0,
         )
     };
+    decode_macos_boottime(rc, len, booted)
+}
+
+#[cfg(target_os = "macos")]
+fn decode_macos_boottime(
+    rc: libc::c_int,
+    len: usize,
+    booted: libc::timeval,
+) -> Option<std::time::SystemTime> {
     if rc != 0 || len != std::mem::size_of::<libc::timeval>() {
         return None;
     }
@@ -600,7 +622,7 @@ fn count_attempt_with(
     record: &mut PendingReply,
     chmod: fn(&Path, u32) -> std::io::Result<()>,
 ) -> AttemptOutcome {
-    let Some(_lock) = lock_dir_with(dir, chmod) else {
+    let Some(_lock) = lock_dir_with(dir, chmod, std::fs::File::lock) else {
         return AttemptOutcome::WriteFailed;
     };
     let Some(mut current) = read(path) else {

@@ -109,6 +109,23 @@ mod coverage_agent_loop_part4 {
                 ))
                 .is_err());
 
+            // "API error 401 " matches is_unauthorized_error -> enters OAuth refresh, declines retry
+            let unauth_api = QueueProvider::from_streams(vec![vec![Err(AgentError::LlmApi(
+                "API error 401 Unauthorized".into(),
+            ))]]);
+            let ua_agent =
+                AgentLoop::new(base_cfg(home.path()), Arc::new(ToolRegistry::new()), unauth_api);
+            assert!(rt
+                .block_on(ua_agent.collect_stream_llm_response(
+                    &ctx,
+                    &[],
+                    None,
+                    "gpt-4o",
+                    None,
+                    &|_| {}
+                ))
+                .is_err());
+
             // Stream partial tool call retry + thinking callback + scrubbed-empty chunk + args-only delta
             let thinking_seen = Arc::new(Mutex::new(String::new()));
             let thinking_ref = thinking_seen.clone();
@@ -408,5 +425,204 @@ mod coverage_agent_loop_part4 {
                 .unwrap();
             assert!(int_res.interrupted);
         });
+    }
+
+    #[test]
+    fn skills_non_hidden_category_cost_guard_after_reliability_and_raced_interrupt() {
+        let _lock = env_test_lock();
+        let home = tempfile::tempdir().unwrap();
+
+        // 1) Skill directly under skills_dir (no category component) plus a non-hidden category
+        //    covers both the None and non-hidden branches of the hidden_categories filter.
+        let skill_dir = home.path().join("skills").join("general").join("demo-skill");
+        std::fs::create_dir_all(&skill_dir).unwrap();
+        std::fs::write(
+            home.path().join("skills").join("SKILL.md"),
+            "---\nname: root-skill\ndescription: Root skill\n---\n# Root\n",
+        )
+        .unwrap();
+        std::fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: demo-skill\ndescription: Demo skill\n---\n# Demo\n",
+        )
+        .unwrap();
+        let skill_agent = AgentLoop::new(
+            base_cfg(home.path()),
+            Arc::new(ToolRegistry::new()),
+            Arc::new(DummyProvider),
+        );
+        let mut tool_names = HashSet::new();
+        tool_names.insert("skills_list");
+        let prompt = skill_agent
+            .skills_system_prompt(&tool_names, &["hidden-cat"])
+            .expect("skills prompt");
+        assert!(prompt.contains("demo-skill"));
+
+        // 2) Reliability guard sets forced_runtime_route before cost guard threshold is crossed,
+        //    covering both forced_runtime_route.is_some() (run + run_stream) and below-threshold turns.
+        let _guard_max = EnvVarGuard::set("HERMES_TOOL_LOOP_GUARD_MAX_CONSEC_ERROR_TURNS", "4");
+        let _gov_on = EnvVarGuard::set("HERMES_PERF_GOV_ENABLED", "on");
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut fail_reg = ToolRegistry::new();
+        fail_reg.register(
+            "fail_tool",
+            make_schema("fail_tool"),
+            Arc::new(|_| Err(ToolError::ExecutionFailed("boom".into()))),
+        );
+        let fail_reg = Arc::new(fail_reg);
+        for streaming in [false, true] {
+            let mut cfg = base_cfg(home.path());
+            cfg.code_index_enabled = false;
+            cfg.isolated = true;
+            cfg.max_turns = 6;
+            cfg.model = "custom-local:primary".into();
+            cfg.retry.fallback_model = Some("custom-local:backup".into());
+            cfg.max_cost_usd = Some(10.0);
+            cfg.cost_guard_degrade_at_ratio = 0.001;
+            let mut final_resp = resp(Some("Recovered on backup route."), None, Some("stop"));
+            final_resp.usage = Some(UsageStats {
+                prompt_tokens: 1000,
+                completion_tokens: 100,
+                total_tokens: 1100,
+                estimated_cost: Some(0.05),
+                ..Default::default()
+            });
+            let provider = QueueProvider::from_responses(vec![
+                Ok(resp(
+                    None,
+                    Some(vec![make_tc("f1", "fail_tool", "{}")]),
+                    Some("tool_calls"),
+                )),
+                Ok(resp(
+                    None,
+                    Some(vec![make_tc("f2", "fail_tool", "{}")]),
+                    Some("tool_calls"),
+                )),
+                Ok(final_resp),
+            ]);
+            let switched = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let switched_cb = Arc::clone(&switched);
+            let agent = AgentLoop::new(cfg, fail_reg.clone(), provider).with_callbacks(
+                AgentCallbacks {
+                    status_callback: Some(Arc::new(move |kind, msg| {
+                        if kind == "lifecycle" && msg.starts_with("Reliability guard switching") {
+                            switched_cb.store(true, std::sync::atomic::Ordering::Release);
+                        }
+                    })),
+                    ..Default::default()
+                },
+            );
+            let msgs = vec![Message::user("Try the fixture tool.")];
+            let schemas = Some(vec![make_schema("fail_tool")]);
+            let res = if streaming {
+                rt.block_on(agent.run_stream(msgs, schemas, Some(Box::new(|_| {}))))
+                    .unwrap()
+            } else {
+                rt.block_on(agent.run(msgs, schemas)).unwrap()
+            };
+            assert!(res.finished_naturally);
+            assert_eq!(res.total_turns, 3);
+            assert!(switched.load(std::sync::atomic::Ordering::Acquire));
+        }
+
+        // 3) Stream wait where interrupt wakes select! but is cleared before take_interrupt_graceful.
+        struct SecondPollStream {
+            ready_at: std::time::Instant,
+            yielded: bool,
+        }
+        impl futures::Stream for SecondPollStream {
+            type Item = Result<StreamChunk, AgentError>;
+            fn poll_next(
+                mut self: std::pin::Pin<&mut Self>,
+                cx: &mut std::task::Context<'_>,
+            ) -> std::task::Poll<Option<Self::Item>> {
+                if self.yielded {
+                    return std::task::Poll::Ready(None);
+                }
+                if std::time::Instant::now() < self.ready_at {
+                    let waker = cx.waker().clone();
+                    let wait = self
+                        .ready_at
+                        .saturating_duration_since(std::time::Instant::now());
+                    tokio::spawn(async move {
+                        tokio::time::sleep(wait).await;
+                        waker.wake();
+                    });
+                    return std::task::Poll::Pending;
+                }
+                self.yielded = true;
+                std::task::Poll::Ready(Some(Ok(StreamChunk {
+                    delta: Some(StreamDelta {
+                        content: Some("recovered".into()),
+                        tool_calls: None,
+                        extra: None,
+                    }),
+                    finish_reason: Some("stop".into()),
+                    usage: None,
+                })))
+            }
+        }
+        struct RacedInterruptProvider;
+        #[async_trait::async_trait]
+        impl LlmProvider for RacedInterruptProvider {
+            async fn chat_completion(
+                &self,
+                _messages: &[Message],
+                _tools: &[ToolSchema],
+                _max_tokens: Option<u32>,
+                _temperature: Option<f64>,
+                _model: Option<&str>,
+                _extra_body: Option<&Value>,
+            ) -> Result<LlmResponse, AgentError> {
+                Ok(resp(Some("ok"), None, Some("stop")))
+            }
+            fn chat_completion_stream(
+                &self,
+                _messages: &[Message],
+                _tools: &[ToolSchema],
+                _max_tokens: Option<u32>,
+                _temperature: Option<f64>,
+                _model: Option<&str>,
+                _extra_body: Option<&Value>,
+            ) -> BoxStream<'static, Result<StreamChunk, AgentError>> {
+                Box::pin(SecondPollStream {
+                    ready_at: std::time::Instant::now() + std::time::Duration::from_millis(1),
+                    yielded: false,
+                })
+            }
+        }
+
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let provider = Arc::new(RacedInterruptProvider);
+        assert!(rt
+            .block_on(provider.chat_completion(&[], &[], None, None, None, None))
+            .is_ok());
+        let raced_agent = AgentLoop::new(base_cfg(home.path()), Arc::new(ToolRegistry::new()), provider);
+        let interrupt = raced_agent.interrupt.clone();
+        let stop_bg = Arc::clone(&stop);
+        let toggler = std::thread::spawn(move || {
+            while !stop_bg.load(std::sync::atomic::Ordering::Acquire) {
+                interrupt.interrupt(None);
+                interrupt.clear_interrupt();
+                std::thread::yield_now();
+            }
+        });
+        let ctx = ContextManager::new(4000);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let mut completed = 0usize;
+        while std::time::Instant::now() < deadline && completed < 3 {
+            if let Ok(StreamCollectOutcome::Complete(_)) = rt.block_on(
+                raced_agent.collect_stream_llm_response(&ctx, &[], None, "gpt-4o", None, &|_| {}),
+            ) {
+                completed += 1;
+            }
+        }
+        stop.store(true, std::sync::atomic::Ordering::Release);
+        let _ = toggler.join();
+        assert!(completed >= 1, "expected raced interrupt to fall through continue");
     }
 }

@@ -582,6 +582,17 @@ fn yaml_gateway_route(value: &serde_yaml::Value) -> bool {
 /// stops a capture. Upstream also skips the scan if it ran within the hour;
 /// this scans on every capture, which costs one directory listing.
 async fn prune_old_screenshots(dir: &Path) {
+    prune_old_screenshots_with_modified(dir, |entry| async move {
+        entry.metadata().await.and_then(|meta| meta.modified())
+    })
+    .await;
+}
+
+async fn prune_old_screenshots_with_modified<F, Fut>(dir: &Path, modified_of: F)
+where
+    F: Fn(tokio::fs::DirEntry) -> Fut,
+    Fut: std::future::Future<Output = std::io::Result<std::time::SystemTime>>,
+{
     let cutoff = std::time::SystemTime::now()
         .checked_sub(SCREENSHOT_MAX_AGE)
         .unwrap_or(std::time::UNIX_EPOCH);
@@ -600,7 +611,7 @@ async fn prune_old_screenshots(dir: &Path) {
             continue;
         }
         let path = entry.path();
-        if let Ok(modified) = entry.metadata().await.and_then(|meta| meta.modified()) {
+        if let Ok(modified) = modified_of(entry).await {
             if modified < cutoff {
                 if protected.contains(&path) {
                     let display_path = path.display();

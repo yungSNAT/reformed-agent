@@ -575,6 +575,11 @@ mod tests {
         );
 
         // Identical duplicate entries resolve unambiguously to the first match.
+        assert_eq!(
+            FileMemoryBackend::select_unique_match(&["same".into(), "same".into()], "same")
+                .unwrap(),
+            0
+        );
         tokio::fs::write(&path, format!("Dup note{ENTRY_DELIMITER}Dup note"))
             .await
             .unwrap();
