@@ -13,7 +13,7 @@ use super::credentials::{
     parse_access_token,
 };
 use super::hardening_tests::spawn_raw_http_once;
-use super::http_client::VertexHttpPolicy;
+use super::http_client::{build_client, compute_deadline, VertexHttpPolicy};
 use super::metadata::{
     await_gcloud_project_until, gcloud_config_project_cmd, gcloud_config_project_with,
     gcloud_program, metadata_project_id, metadata_timeout, resolved_metadata_probe,
@@ -428,4 +428,12 @@ async fn gcloud_subprocess_enforces_stdout_cap_and_metadata_project_padding() {
         assert_eq!(got.as_deref(), expected);
         let _ = srv.await;
     }
+}
+
+#[test]
+fn localhost_oauth_client_pins_loopback_addrs() {
+    let ep = validate_oauth_endpoint_url("https://localhost:8443/token").unwrap();
+    assert!(ep.is_localhost_domain);
+    let deadline = compute_deadline(Duration::from_secs(1)).unwrap();
+    assert!(build_client(&ep, false, &VertexHttpPolicy::default(), deadline).is_ok());
 }
