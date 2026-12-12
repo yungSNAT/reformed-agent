@@ -328,21 +328,27 @@ async fn url_reference_fetches_from_mock_server() {
 
 #[test]
 fn sanitize_html_strips_and_truncates() {
-    assert_eq!(
-        sanitize_html_to_text(
-            "<script>a()</script ><style>b{}</style\t\n><p>Hi \n\n <i>there</i></p>"
+    for (html, expected) in [
+        (
+            "<script>a()</script ><style>b{}</style\t\n><p>Hi \n\n <i>there</i></p>",
+            "Hi there",
         ),
-        "Hi there"
-    );
-    assert_eq!(
-        sanitize_html_to_text(
-            "<script>a()</script\u{00A0}>leaked</script><style>b{}</style\u{00A0}>leak</style><p>ok</p>"
+        (
+            "<script>a()</script\u{00A0}>leaked</script><style>b{}</style\u{00A0}>leak</style><p>ok</p>",
+            "ok",
         ),
-        "ok"
-    );
+        ("<p>kept</p><script>evil</script\u{00A0}>tail\nmore", "kept"),
+        ("<p>kept</p><style>body{}</style\u{00A0}>tail\nmore", "kept"),
+        (
+            "<scripting>tag</scripting><stylesheet>css</stylesheet>",
+            "tag css",
+        ),
+        ("<br/>", ""),
+    ] {
+        assert_eq!(sanitize_html_to_text(html), expected);
+    }
     let long = "a".repeat(MAX_URL_CHARS + 500);
     assert_eq!(sanitize_html_to_text(&long).len(), MAX_URL_CHARS);
-    assert_eq!(sanitize_html_to_text("<br/>"), "");
 }
 
 #[test]

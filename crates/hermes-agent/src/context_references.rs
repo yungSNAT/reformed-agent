@@ -640,10 +640,16 @@ fn sanitize_html_to_text(body: &str) -> String {
 }
 
 fn sanitize_html_to_text_limited(body: &str, max_chars: usize) -> String {
-    let no_script = cached_regex(&SCRIPT_RE, r"(?is)<script[^>]*>.*?</script[ \t\r\n\x0c]*>")
-        .replace_all(body, " ");
-    let no_style = cached_regex(&STYLE_RE, r"(?is)<style[^>]*>.*?</style[ \t\r\n\x0c]*>")
-        .replace_all(&no_script, " ");
+    let no_script = cached_regex(
+        &SCRIPT_RE,
+        r"(?is)<script\b[^>]*>.*?(?:</script[ \t\r\n\x0c]*>|$)",
+    )
+    .replace_all(body, " ");
+    let no_style = cached_regex(
+        &STYLE_RE,
+        r"(?is)<style\b[^>]*>.*?(?:</style[ \t\r\n\x0c]*>|$)",
+    )
+    .replace_all(&no_script, " ");
     let stripped = cached_regex(&HTML_TAG_RE, r"(?is)<[^>]+>").replace_all(&no_style, " ");
     let normalized = cached_regex(&WHITESPACE_RE, r"\s+").replace_all(stripped.trim(), " ");
     normalized.chars().take(max_chars).collect::<String>()

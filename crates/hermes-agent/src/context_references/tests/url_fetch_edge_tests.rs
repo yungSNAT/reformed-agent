@@ -108,13 +108,12 @@ async fn stalled_dns_enforces_connect_and_total_deadlines() {
     }
 }
 
-#[tokio::test]
-async fn slow_chunked_body_and_late_eof_time_out() {
+async fn spawn_chunked_stall_server(
+    release_eof: Arc<Notify>,
+) -> (SocketAddr, tokio::task::JoinHandle<()>) {
     let slow_srv = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let slow_addr = slow_srv.local_addr().unwrap();
-    let got_chunk = Arc::new(Notify::new());
-    let got_chunk_srv = Arc::clone(&got_chunk);
-    let srv_task = tokio::spawn(async move {
+    let task = tokio::spawn(async move {
         let (mut sock, _) = tokio::time::timeout(Duration::from_secs(5), slow_srv.accept())
             .await
             .unwrap()
@@ -124,25 +123,45 @@ async fn slow_chunked_body_and_late_eof_time_out() {
             b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n1\r\na\r\n";
         sock.write_all(head).await.unwrap();
         sock.flush().await.unwrap();
-        tokio::time::timeout(Duration::from_secs(5), got_chunk_srv.notified())
-            .await
-            .expect("client must receive chunk 1 before delayed EOF");
-        tokio::time::sleep(Duration::from_millis(260)).await;
+        release_eof.notified().await;
         let _ = sock.write_all(b"0\r\n\r\n").await;
     });
-    let err = CHUNK_RECEIVED_NOTIFY
-        .scope(
-            got_chunk,
+    (slow_addr, task)
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn slow_chunked_body_and_late_eof_time_out() {
+    let got_chunk = Arc::new(Notify::new());
+    let release_eof = Arc::new(Notify::new());
+    let (slow_addr, srv_task) = spawn_chunked_stall_server(Arc::clone(&release_eof)).await;
+    let client = client_for(slow_addr);
+    let url = format!("http://fetch.example.test:{}/late-eof", slow_addr.port());
+    let fetch_task = tokio::spawn(CHUNK_RECEIVED_NOTIFY.scope(
+        Arc::clone(&got_chunk),
+        async move {
             fetch_url_bytes(
-                &client_for(slow_addr),
-                &format!("http://fetch.example.test:{}/late-eof", slow_addr.port()),
+                &client,
+                &url,
                 UrlFetchOptions::new(64),
-                Duration::from_millis(160),
-            ),
-        )
+                Duration::from_secs(10),
+            )
+            .await
+        },
+    ));
+    tokio::time::timeout(Duration::from_secs(5), got_chunk.notified())
         .await
+        .expect("client must receive chunk 1 before deadline advance");
+    tokio::task::yield_now().await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(11)).await;
+    tokio::time::resume();
+    let err = tokio::time::timeout(Duration::from_secs(2), fetch_task)
+        .await
+        .expect("advanced deadline must fail fetch promptly")
+        .unwrap()
         .unwrap_err();
     assert_eq!(err, UrlFetchError::Timeout);
+    release_eof.notify_one();
     tokio::time::timeout(Duration::from_secs(5), srv_task)
         .await
         .unwrap()
