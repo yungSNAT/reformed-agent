@@ -378,7 +378,7 @@ impl WeComCallbackAdapter {
         let path = self.config.path.clone();
         let inbound_tx = self.inbound_tx.clone();
         let seen = self.seen.clone();
-        let (shutdown_tx, mut shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
         *self.shutdown_tx.write().await = Some(shutdown_tx);
 
         let task = tokio::spawn(async move {
@@ -389,26 +389,24 @@ impl WeComCallbackAdapter {
                     return;
                 }
             };
-            loop {
-                tokio::select! {
-                    accept = listener.accept() => {
-                        match accept {
-                            Ok((stream, peer)) => {
-                                let apps = apps.clone();
-                                let path = path.clone();
-                                let inbound_tx = inbound_tx.clone();
-                                let seen = seen.clone();
-                                tokio::spawn(async move {
-                                    let res = handle_callback_request(stream, peer, &apps, &path, inbound_tx, seen).await;
-                                    log_callback_connection_result(peer, res);
-                                });
-                            }
-                            Err(e) => log_callback_accept_error(&e),
-                        }
-                    }
-                    _ = &mut shutdown_rx => break,
-                }
-            }
+            super::listener::serve_connections(
+                shutdown_rx,
+                || listener.accept(),
+                |stream, peer| {
+                    let apps = apps.clone();
+                    let path = path.clone();
+                    let inbound_tx = inbound_tx.clone();
+                    let seen = seen.clone();
+                    tokio::spawn(async move {
+                        let res =
+                            handle_callback_request(stream, peer, &apps, &path, inbound_tx, seen)
+                                .await;
+                        log_callback_connection_result(peer, res);
+                    });
+                },
+                log_callback_accept_error,
+            )
+            .await;
         });
 
         self.base.mark_running();
@@ -832,6 +830,19 @@ async fn handle_callback_request(
     Ok(())
 }
 
+fn log_callback_connection_result(
+    peer: SocketAddr,
+    result: Result<(), Box<dyn std::error::Error + Send + Sync>>,
+) {
+    if let Err(e) = result {
+        debug!("WeCom callback request error from {peer}: {e}");
+    }
+}
+
+fn log_callback_accept_error(e: &std::io::Error) {
+    warn!("WeCom callback accept error: {e}");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -996,19 +1007,6 @@ mod tests {
         log_callback_connection_result(peer, Err(std::io::Error::other("callback boom").into()));
         log_callback_accept_error(&std::io::Error::other("accept boom"));
     }
-}
-
-fn log_callback_connection_result(
-    peer: SocketAddr,
-    result: Result<(), Box<dyn std::error::Error + Send + Sync>>,
-) {
-    if let Err(e) = result {
-        debug!("WeCom callback request error from {peer}: {e}");
-    }
-}
-
-fn log_callback_accept_error(e: &std::io::Error) {
-    warn!("WeCom callback accept error: {e}");
 }
 
 #[cfg(test)]

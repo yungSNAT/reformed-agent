@@ -512,8 +512,13 @@ mod matrix_plat_b_tests {
             .and(wiremock::matchers::path("/_matrix/client/v3/keys/upload"))
             .respond_with(move |request: &wiremock::Request| {
                 let payload: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
-                *device_for_upload.lock().unwrap() = Some(payload["device_keys"].clone());
-                let count = payload["one_time_keys"].as_object().unwrap().len();
+                let mut saved = device_for_upload.lock().unwrap();
+                if let Some(device) = payload.get("device_keys") {
+                    assert_eq!(device["user_id"], "@bot:example.org");
+                    assert_eq!(device["device_id"], "DEV_OK");
+                    *saved = Some(device.clone());
+                }
+                let count = payload["one_time_keys"].as_object().map_or(0, |keys| keys.len());
                 wiremock::ResponseTemplate::new(200).set_body_json(json!({
                     "one_time_key_counts": {"signed_curve25519": count},
                 }))
@@ -557,6 +562,8 @@ mod matrix_plat_b_tests {
                 .unwrap();
         assert!(ok_msgs.is_empty());
         assert_eq!(ok_next.as_deref(), Some("b_ok"));
+        let runtime = ok_adapter.ensure_native_runtime().await.unwrap().unwrap();
+        assert!(runtime.machine.outgoing_requests().await.unwrap().is_empty());
         ok_server.verify().await;
 
         // sync_loop: stopped immediately, deliver + stop, and backoff interrupted by stop_signal.

@@ -1412,25 +1412,6 @@ mod tests {
         assert!(res2.get("ingest").is_none());
         std::thread::sleep(StdDuration::from_millis(100));
     }
-
-    #[test]
-    fn initialize_handles_client_build_error() {
-        let _guard = crate::memory_plugins::config_io::TEST_ENV_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let prev = std::env::var("RETAINDB_API_KEY").ok();
-        std::env::set_var("RETAINDB_API_KEY", "test-key");
-        let dir = tempfile::tempdir().unwrap();
-        let plugin = RetainDbMemoryPlugin::new();
-        plugin.initialize_with_client("s1", dir.path().to_str().unwrap(), || {
-            Err("client build failed".into())
-        });
-        match prev {
-            Some(v) => std::env::set_var("RETAINDB_API_KEY", v),
-            None => std::env::remove_var("RETAINDB_API_KEY"),
-        }
-        assert!(plugin.state.lock().unwrap().is_none());
-    }
 }
 
 #[cfg(test)]

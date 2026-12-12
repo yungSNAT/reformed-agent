@@ -585,9 +585,18 @@ fn recovery_handles_permission_and_path_error_edges() {
 fn private_dir_already_exists_race_and_lock_failure_return_cleanly() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let raced = tmp.path().join("raced-dir");
-    assert!(!private_dir_with_create(&raced, set_unix_mode, |_| {
-        Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists))
+    assert!(private_dir_with_create(&raced, set_unix_mode, |path| {
+        std::fs::create_dir(path)?;
+        create_private_dir(path)
     }));
+    assert!(raced.is_dir());
+
+    let occupied = tmp.path().join("occupied");
+    assert!(!private_dir_with_create(&occupied, set_unix_mode, |path| {
+        std::fs::write(path, b"other writer")?;
+        create_private_dir(path)
+    }));
+    assert_eq!(std::fs::read(&occupied).unwrap(), b"other writer");
     let lock_target = tmp.path().join("lock-fail");
     assert!(lock_dir_with(&lock_target, set_unix_mode, |_| {
         Err(std::io::Error::other("lock failed"))

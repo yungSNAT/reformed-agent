@@ -2394,21 +2394,11 @@ mod tests {
     }
 
     /// The loopback share names a local file under a path the path rules do
-    /// not know; it is the same file, with one link. Skipped where the
-    /// administrative share cannot be reached.
+    /// not know. Check the ordinary name on every Windows runner and both names
+    /// wherever the administrative share is reachable.
     #[cfg(windows)]
     #[test]
     fn write_deny_refuses_a_protected_file_through_the_loopback_share() {
-        fn assert_write_denied_if_reachable(path: &Path, home: &Path, hermes_home: &Path) {
-            if std::fs::metadata(path).is_ok() {
-                assert!(is_write_denied_with_roots(
-                    path,
-                    Some(home),
-                    Some(hermes_home),
-                ));
-            }
-        }
-
         let tmp = tempfile::tempdir().expect("tempdir");
         let home = tmp.path().join("home");
         let hermes_home = tmp.path().join("profile");
@@ -2423,16 +2413,18 @@ mod tests {
             home.join(".ssh").join("authorized_keys"),
             deep.join("id_ed25519"),
         ] {
-            let local = local.to_string_lossy().to_string();
-            let (drive, rest) = local.split_once(":\\").expect("tempdir has a drive letter");
+            let name = local.to_string_lossy();
+            let (drive, rest) = name.split_once(":\\").expect("tempdir has a drive letter");
             let share = PathBuf::from(format!(r"\\localhost\{drive}$\{rest}"));
-            assert_write_denied_if_reachable(&share, &home, &hermes_home);
+            let reachable_share = share.is_file().then_some(share.as_path());
+            for path in std::iter::once(local.as_path()).chain(reachable_share) {
+                assert!(is_write_denied_with_roots(
+                    path,
+                    Some(&home),
+                    Some(&hermes_home),
+                ));
+            }
         }
-        assert_write_denied_if_reachable(
-            &tmp.path().join("unreachable-share-target"),
-            &home,
-            &hermes_home,
-        );
     }
 
     #[test]

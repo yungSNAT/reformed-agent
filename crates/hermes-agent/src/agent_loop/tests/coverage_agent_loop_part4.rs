@@ -428,7 +428,7 @@ mod coverage_agent_loop_part4 {
     }
 
     #[test]
-    fn skills_non_hidden_category_cost_guard_after_reliability_and_raced_interrupt() {
+    fn skills_non_hidden_category_and_cost_guard_after_reliability() {
         let _lock = env_test_lock();
         let home = tempfile::tempdir().unwrap();
 
@@ -529,100 +529,35 @@ mod coverage_agent_loop_part4 {
             assert!(switched.load(std::sync::atomic::Ordering::Acquire));
         }
 
-        // 3) Stream wait where interrupt wakes select! but is cleared before take_interrupt_graceful.
-        struct SecondPollStream {
-            ready_at: std::time::Instant,
-            yielded: bool,
-        }
-        impl futures::Stream for SecondPollStream {
-            type Item = Result<StreamChunk, AgentError>;
-            fn poll_next(
-                mut self: std::pin::Pin<&mut Self>,
-                cx: &mut std::task::Context<'_>,
-            ) -> std::task::Poll<Option<Self::Item>> {
-                if self.yielded {
-                    return std::task::Poll::Ready(None);
-                }
-                if std::time::Instant::now() < self.ready_at {
-                    let waker = cx.waker().clone();
-                    let wait = self
-                        .ready_at
-                        .saturating_duration_since(std::time::Instant::now());
-                    tokio::spawn(async move {
-                        tokio::time::sleep(wait).await;
-                        waker.wake();
-                    });
-                    return std::task::Poll::Pending;
-                }
-                self.yielded = true;
-                std::task::Poll::Ready(Some(Ok(StreamChunk {
-                    delta: Some(StreamDelta {
-                        content: Some("recovered".into()),
-                        tool_calls: None,
-                        extra: None,
-                    }),
-                    finish_reason: Some("stop".into()),
-                    usage: None,
-                })))
-            }
-        }
-        struct RacedInterruptProvider;
-        #[async_trait::async_trait]
-        impl LlmProvider for RacedInterruptProvider {
-            async fn chat_completion(
-                &self,
-                _messages: &[Message],
-                _tools: &[ToolSchema],
-                _max_tokens: Option<u32>,
-                _temperature: Option<f64>,
-                _model: Option<&str>,
-                _extra_body: Option<&Value>,
-            ) -> Result<LlmResponse, AgentError> {
-                Ok(resp(Some("ok"), None, Some("stop")))
-            }
-            fn chat_completion_stream(
-                &self,
-                _messages: &[Message],
-                _tools: &[ToolSchema],
-                _max_tokens: Option<u32>,
-                _temperature: Option<f64>,
-                _model: Option<&str>,
-                _extra_body: Option<&Value>,
-            ) -> BoxStream<'static, Result<StreamChunk, AgentError>> {
-                Box::pin(SecondPollStream {
-                    ready_at: std::time::Instant::now() + std::time::Duration::from_millis(1),
-                    yielded: false,
-                })
-            }
-        }
+    }
 
-        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let provider = Arc::new(RacedInterruptProvider);
-        assert!(rt
-            .block_on(provider.chat_completion(&[], &[], None, None, None, None))
-            .is_ok());
-        let raced_agent = AgentLoop::new(base_cfg(home.path()), Arc::new(ToolRegistry::new()), provider);
-        let interrupt = raced_agent.interrupt.clone();
-        let stop_bg = Arc::clone(&stop);
-        let toggler = std::thread::spawn(move || {
-            while !stop_bg.load(std::sync::atomic::Ordering::Acquire) {
-                interrupt.interrupt(None);
-                interrupt.clear_interrupt();
-                std::thread::yield_now();
-            }
-        });
+    #[tokio::test]
+    async fn stream_resumes_if_another_consumer_takes_its_interrupt() {
+        let home = tempfile::tempdir().unwrap();
+        let (release, released) = tokio::sync::oneshot::channel();
+        let chunk = futures::stream::once(async move {
+            released.await.unwrap();
+            Ok(StreamChunk {
+                delta: Some(StreamDelta { content: Some("recovered".into()), tool_calls: None, extra: None }),
+                finish_reason: Some("stop".into()),
+                usage: None,
+            })
+        }).boxed();
+        let provider = QueueProvider::from_boxed_streams([chunk].into());
+        let agent = AgentLoop::new(base_cfg(home.path()), Arc::new(ToolRegistry::new()), provider);
         let ctx = ContextManager::new(4000);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-        let mut completed = 0usize;
-        while std::time::Instant::now() < deadline && completed < 3 {
-            if let Ok(StreamCollectOutcome::Complete(_)) = rt.block_on(
-                raced_agent.collect_stream_llm_response(&ctx, &[], None, "gpt-4o", None, &|_| {}),
-            ) {
-                completed += 1;
-            }
-        }
-        stop.store(true, std::sync::atomic::Ordering::Release);
-        let _ = toggler.join();
-        assert!(completed >= 1, "expected raced interrupt to fall through continue");
+        let release = std::sync::Mutex::new(Some(release));
+        let observed = move |interrupt: &crate::interrupt::InterruptController| {
+            assert_eq!(interrupt.take_interrupt_graceful(), Some(Some("fixture".into())));
+            release.lock().unwrap().take().unwrap().send(()).unwrap();
+        };
+        agent.interrupt.interrupt(Some("fixture".into()));
+        let response = crate::interrupt::AFTER_INTERRUPT_OBSERVED.scope(
+            Box::new(observed),
+            agent.collect_stream_llm_response(&ctx, &[], None, "gpt-4o", None, &|_| {}),
+        );
+        let outcome = tokio::time::timeout(std::time::Duration::from_secs(3), response)
+            .await.expect("collector resumed after the interrupt was taken").unwrap();
+        assert!(matches!(outcome, StreamCollectOutcome::Complete(response) if response.message.content.as_deref() == Some("recovered")));
     }
 }

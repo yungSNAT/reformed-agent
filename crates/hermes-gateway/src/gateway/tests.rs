@@ -1462,7 +1462,7 @@ async fn w1i_pair_repeat_and_idle_expiry_panic_recovery() {
     gw.route_message(&dm).await.unwrap();
     assert_eq!(sent.lock().expect("sent lock").len(), 2);
 
-    // A panicking finalize hook causes expire_idle_sessions_once's spawned task to fail cleanly.
+    // The hook runner isolates a panicking finalize hook so expiry can finish.
     struct PanicFinalizeHook;
     #[async_trait]
     impl HookHandler for PanicFinalizeHook {
@@ -1570,25 +1570,53 @@ async fn w1j_routing_send_and_slash_hook_edge_cases() {
             .unwrap_err();
     assert!(exec_err.to_string().contains("quick command `bad` failed"));
 
-    // 2) Streaming on_chunk when adapter has been removed from gw.adapters.
+    // An adapter can disappear after the anchor was delivered but before preview delivery.
+    let mut stream_dm = DmManager::with_pair_behavior();
+    stream_dm.authorize_user("user1");
+    let streaming = Arc::new(Gateway::new(
+        sessions.clone(),
+        stream_dm,
+        GatewayConfig {
+            streaming_enabled: true,
+            ..GatewayConfig::default()
+        },
+    ));
+    streaming
+        .register_adapter(
+            "test",
+            Arc::new(SelfRemovingAdapter {
+                gw: Arc::new(tokio::sync::RwLock::new(Some(streaming.clone()))),
+                platform: "test".into(),
+            }),
+        )
+        .await;
+    let manager = streaming.stream_manager().clone();
+    streaming
+        .set_streaming_handler(Arc::new(move |_, on_chunk| {
+            let manager = manager.clone();
+            Box::pin(async move {
+                let preview = "x".repeat(4096);
+                on_chunk(preview.clone());
+                tokio::time::timeout(Duration::from_secs(2), async {
+                    while !manager.has_buffered_preview(&preview).await {
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .expect("chunk callback buffered the preview");
+                Ok("final".into())
+            })
+        }))
+        .await;
+    let error = streaming
+        .route_message(&test_incoming("stream me"))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, GatewayError::Platform(ref message) if message == "No adapter registered for platform: test")
+    );
+    assert_eq!(streaming.stream_manager().active_stream_count().await, 0);
     let gw_holder = Arc::new(tokio::sync::RwLock::new(Some(gw.clone())));
-    gw.register_adapter(
-        "test",
-        Arc::new(SelfRemovingAdapter {
-            gw: gw_holder.clone(),
-            platform: "test".into(),
-        }),
-    )
-    .await;
-    gw.set_streaming_handler(Arc::new(|_msgs, on_chunk| {
-        Box::pin(async move {
-            on_chunk("x".repeat(4096));
-            tokio::time::sleep(Duration::from_millis(30)).await;
-            Ok("final".to_string())
-        })
-    }))
-    .await;
-    let _ = gw.route_message(&test_incoming("stream me")).await;
 
     // 3) Background task Ok and Err when adapter has been removed from gw.adapters.
     for fail in [false, true] {
@@ -1610,26 +1638,38 @@ async fn w1j_routing_send_and_slash_hook_edge_cases() {
             })
         }))
         .await;
+        let previous = gw.background_tasks.list_tasks();
         gw.route_message(&test_incoming("/background run task"))
             .await
             .unwrap();
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-        loop {
-            let tasks = gw.background_tasks.list_tasks();
-            let done = tasks.iter().all(|t| {
-                matches!(
-                    t.1,
-                    TaskStatus::Completed | TaskStatus::Failed(_) | TaskStatus::Cancelled
-                )
-            });
-            if done && !tasks.is_empty() {
-                break;
+        assert!(gw.get_adapter("test").await.is_none());
+        let created: Vec<_> = gw
+            .background_tasks
+            .list_tasks()
+            .into_iter()
+            .filter(|(id, _, _)| !previous.iter().any(|t| &t.0 == id))
+            .collect();
+        assert_eq!(created.len(), 1);
+        let id = &created[0].0;
+        let status = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let status = gw.background_tasks.get_status(id).expect("new task exists");
+                if status != TaskStatus::Running {
+                    break status;
+                }
+                tokio::task::yield_now().await;
             }
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "background task did not finish"
+        })
+        .await
+        .expect("new task finished");
+        if fail {
+            assert_eq!(
+                status,
+                TaskStatus::Failed(GatewayError::Platform("bg boom".into()).to_string())
             );
-            tokio::time::sleep(Duration::from_millis(10)).await;
+        } else {
+            assert_eq!(status, TaskStatus::Completed);
+            assert_eq!(gw.background_tasks.get_result(id).as_deref(), Some("bg ok"));
         }
     }
 
