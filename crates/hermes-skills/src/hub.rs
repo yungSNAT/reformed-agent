@@ -5,11 +5,20 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::fmt;
+use std::time::Duration;
 use tracing::{debug, instrument};
 
 use hermes_core::types::{Skill, SkillMeta};
 
+mod http;
+
 use crate::skill::SkillError;
+use http::{
+    build_hub_endpoint, compute_deadline, ensure_2xx, read_bounded_body, require_clients,
+    send_under_deadline, validate_skill_id, HubHttpClients, HUB_CONNECT_TIMEOUT,
+    HUB_DOWNLOAD_MAX_BYTES, HUB_SEARCH_MAX_BYTES, HUB_TOTAL_TIMEOUT, HUB_UPLOAD_MAX_BYTES,
+};
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -23,19 +32,19 @@ const HUB_TRUSTED_KEYS_ENV: &str = "HERMES_SKILLS_HUB_TRUSTED_KEYS";
 // Hub API request / response types
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 struct SearchRequest {
     query: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     category: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 struct SearchResponse {
     skills: Vec<SkillMeta>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 struct DownloadResponse {
     skill: Skill,
     #[serde(default)]
@@ -69,7 +78,7 @@ pub struct ClawHubFileRef {
     pub raw_url: Option<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 struct UploadRequest {
     name: String,
     content: String,
@@ -79,7 +88,7 @@ struct UploadRequest {
     description: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 struct UploadResponse {
     id: String,
 }
@@ -286,7 +295,7 @@ pub fn clawhub_file_refs(payload: &Value) -> Vec<ClawHubFileRef> {
 // JWT claims for hub authentication
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct HubClaims {
     /// Subject – typically the agent or user ID.
     sub: String,
@@ -307,17 +316,29 @@ struct HubClaims {
 pub struct SkillsHubClient {
     base_url: String,
     api_key: String,
-    client: reqwest::Client,
+    clients: Result<HubHttpClients, &'static str>,
+    #[cfg(test)]
+    test_timeout: Option<Duration>,
+}
+
+impl fmt::Debug for SkillsHubClient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SkillsHubClient")
+            .field("base_url_configured", &!self.base_url.is_empty())
+            .field("api_key_configured", &!self.api_key.is_empty())
+            .field("http_ready", &self.clients.is_ok())
+            .finish()
+    }
+}
+
+fn jwt_encode_error(_: jsonwebtoken::errors::Error) -> SkillError {
+    SkillError::HubError("JWT encoding failed".to_string())
 }
 
 impl SkillsHubClient {
     /// Create a new hub client.
     pub fn new(api_key: impl Into<String>) -> Self {
-        Self {
-            base_url: DEFAULT_HUB_URL.to_string(),
-            api_key: api_key.into(),
-            client: reqwest::Client::new(),
-        }
+        Self::with_base_url(DEFAULT_HUB_URL, api_key)
     }
 
     /// Create a hub client with a custom base URL (useful for testing).
@@ -325,8 +346,33 @@ impl SkillsHubClient {
         Self {
             base_url: base_url.into(),
             api_key: api_key.into(),
-            client: reqwest::Client::new(),
+            clients: HubHttpClients::new(HUB_CONNECT_TIMEOUT),
+            #[cfg(test)]
+            test_timeout: None,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_test_overrides(
+        base_url: impl Into<String>,
+        api_key: impl Into<String>,
+        clients: Result<HubHttpClients, &'static str>,
+        test_timeout: Option<Duration>,
+    ) -> Self {
+        Self {
+            base_url: base_url.into(),
+            api_key: api_key.into(),
+            clients,
+            test_timeout,
+        }
+    }
+
+    fn request_timeout(&self) -> Duration {
+        #[cfg(test)]
+        if let Some(timeout) = self.test_timeout {
+            return timeout;
+        }
+        HUB_TOTAL_TIMEOUT
     }
 
     /// Generate a JWT token for authenticated requests.
@@ -345,10 +391,8 @@ impl SkillsHubClient {
             exp: now + 3600, // 1 hour
         };
 
-        let key = EncodingKey::from_secret(self.api_key.as_bytes())
-            .map_err(|e| SkillError::HubError(format!("JWT encoding failed: {}", e)))?;
-        encode(&Header::default(), &claims, &key)
-            .map_err(|e| SkillError::HubError(format!("JWT encoding failed: {}", e)))
+        let key = EncodingKey::from_secret(self.api_key.as_bytes()).map_err(jwt_encode_error)?;
+        encode(&Header::default(), &claims, &key).map_err(jwt_encode_error)
     }
 
     // -----------------------------------------------------------------------
@@ -356,42 +400,35 @@ impl SkillsHubClient {
     // -----------------------------------------------------------------------
 
     /// Search the hub for skills matching `query`, optionally filtered by category.
-    #[instrument(skip(self))]
+    #[instrument(skip_all)]
     pub async fn search_skills(
         &self,
         query: &str,
         category: Option<&str>,
     ) -> Result<Vec<SkillMeta>, SkillError> {
-        debug!("Searching hub for: {}", query);
-
-        let url = format!("{}/skills/search", self.base_url);
+        let deadline = compute_deadline(self.request_timeout(), "Search request failed")?;
+        let endpoint = build_hub_endpoint(&self.base_url, &["skills", "search"])?;
+        let clients = require_clients(&self.clients, "Search request failed")?;
         let body = SearchRequest {
             query: query.to_string(),
             category: category.map(String::from),
         };
-
-        let resp = self
-            .client
-            .post(&url)
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| SkillError::HubError(format!("Search request failed: {}", e)))?;
-
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let text = resp.text().await.unwrap_or_default();
-            return Err(SkillError::HubError(format!(
-                "Search failed ({}): {}",
-                status, text
-            )));
-        }
-
-        let search_resp: SearchResponse = resp
-            .json()
-            .await
-            .map_err(|e| SkillError::HubError(format!("Failed to parse search response: {}", e)))?;
-
+        let request = clients
+            .for_endpoint(&endpoint)
+            .post(endpoint.url)
+            .json(&body);
+        let resp = send_under_deadline(request, deadline, "Search request failed").await?;
+        ensure_2xx(resp.status(), "Search failed")?;
+        let bytes = read_bounded_body(
+            resp,
+            HUB_SEARCH_MAX_BYTES,
+            deadline,
+            "Search request failed",
+        )
+        .await?;
+        let search_resp: SearchResponse = serde_json::from_slice(&bytes).map_err(|_| {
+            SkillError::HubError("Failed to parse search response: invalid JSON".to_string())
+        })?;
         Ok(search_resp.skills)
     }
 
@@ -404,39 +441,24 @@ impl SkillsHubClient {
     /// the skill named by `skill_id` or its newest revision, so a caller must
     /// compare `skill.name`. Even then an older signed revision of the same
     /// skill cannot be told apart, as `Skill` has no version field.
-    #[instrument(skip(self))]
+    #[instrument(skip_all)]
     pub async fn download_skill(&self, skill_id: &str) -> Result<Skill, SkillError> {
-        // The URL parser drops tab, CR and LF, so "..\n" would become "..".
-        if matches!(skill_id, "" | "." | "..") || skill_id.chars().any(char::is_control) {
-            return Err(SkillError::HubError(format!(
-                "Invalid skill id: {skill_id:?}"
-            )));
-        }
-        let mut url = reqwest::Url::parse(&self.base_url)
-            .map_err(|e| SkillError::HubError(format!("Invalid hub URL: {e}")))?;
-        url.path_segments_mut()
-            .map_err(|()| SkillError::HubError(format!("Invalid hub URL: {}", self.base_url)))?
-            .pop_if_empty()
-            .extend(["skills", skill_id]);
-
-        let resp = self
-            .client
-            .get(url)
-            .send()
-            .await
-            .map_err(|e| SkillError::HubError(format!("Download request failed: {}", e)))?;
-
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let text = resp.text().await.unwrap_or_default();
-            return Err(SkillError::HubError(format!(
-                "Download failed ({}): {}",
-                status, text
-            )));
-        }
-
-        let dl_resp: DownloadResponse = resp.json().await.map_err(|e| {
-            SkillError::HubError(format!("Failed to parse download response: {}", e))
+        let deadline = compute_deadline(self.request_timeout(), "Download request failed")?;
+        validate_skill_id(skill_id)?;
+        let endpoint = build_hub_endpoint(&self.base_url, &["skills", skill_id])?;
+        let clients = require_clients(&self.clients, "Download request failed")?;
+        let request = clients.for_endpoint(&endpoint).get(endpoint.url);
+        let resp = send_under_deadline(request, deadline, "Download request failed").await?;
+        ensure_2xx(resp.status(), "Download failed")?;
+        let bytes = read_bounded_body(
+            resp,
+            HUB_DOWNLOAD_MAX_BYTES,
+            deadline,
+            "Download request failed",
+        )
+        .await?;
+        let dl_resp: DownloadResponse = serde_json::from_slice(&bytes).map_err(|_| {
+            SkillError::HubError("Failed to parse download response: invalid JSON".to_string())
         })?;
 
         let signature = dl_resp.source_signature.as_deref().ok_or_else(|| {
@@ -453,43 +475,35 @@ impl SkillsHubClient {
     }
 
     /// Upload a skill to the hub. Returns the hub-assigned ID on success.
-    #[instrument(skip(self, skill), fields(name = %skill.name))]
+    #[instrument(skip_all)]
     pub async fn upload_skill(&self, skill: &Skill) -> Result<String, SkillError> {
-        debug!("Uploading skill to hub: {}", skill.name);
-
+        let deadline = compute_deadline(self.request_timeout(), "Upload request failed")?;
+        let endpoint = build_hub_endpoint(&self.base_url, &["skills"])?;
+        let clients = require_clients(&self.clients, "Upload request failed")?;
         let token = self.generate_token()?;
-        let url = format!("{}/skills", self.base_url);
-
         let body = UploadRequest {
             name: skill.name.clone(),
             content: skill.content.clone(),
             category: skill.category.clone(),
             description: skill.description.clone(),
         };
-
-        let resp = self
-            .client
-            .post(&url)
+        let request = clients
+            .for_endpoint(&endpoint)
+            .post(endpoint.url)
             .bearer_auth(&token)
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| SkillError::HubError(format!("Upload request failed: {}", e)))?;
-
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let text = resp.text().await.unwrap_or_default();
-            return Err(SkillError::HubError(format!(
-                "Upload failed ({}): {}",
-                status, text
-            )));
-        }
-
-        let upload_resp: UploadResponse = resp
-            .json()
-            .await
-            .map_err(|e| SkillError::HubError(format!("Failed to parse upload response: {}", e)))?;
-
+            .json(&body);
+        let resp = send_under_deadline(request, deadline, "Upload request failed").await?;
+        ensure_2xx(resp.status(), "Upload failed")?;
+        let bytes = read_bounded_body(
+            resp,
+            HUB_UPLOAD_MAX_BYTES,
+            deadline,
+            "Upload request failed",
+        )
+        .await?;
+        let upload_resp: UploadResponse = serde_json::from_slice(&bytes).map_err(|_| {
+            SkillError::HubError("Failed to parse upload response: invalid JSON".to_string())
+        })?;
         Ok(upload_resp.id)
     }
 }
@@ -554,10 +568,9 @@ fn verify_skill_signature_with_keys(
     }
 
     if checked == 0 {
-        return Err(SkillError::HubError(format!(
-            "No trusted hub key matched signature key_id={:?}",
-            parsed.key_id
-        )));
+        return Err(SkillError::HubError(
+            "No trusted hub key matched the response signature".to_string(),
+        ));
     }
     Err(SkillError::HubError(
         "Skills hub signature verification failed".to_string(),
@@ -585,10 +598,12 @@ fn signed_skill_payload(skill: &Skill) -> Result<Vec<u8>, SkillError> {
 }
 
 fn parse_ed25519_signature(signature: &str) -> Result<ParsedSignature, SkillError> {
-    let parts: Vec<&str> = signature.trim().split(':').collect();
-    let (key_id, sig_b64) = match parts.as_slice() {
-        ["ed25519", sig] => (None, *sig),
-        ["ed25519", key_id, sig] if !key_id.is_empty() => (Some((*key_id).to_string()), *sig),
+    let mut parts = signature.trim().splitn(4, ':');
+    let (key_id, sig_b64) = match (parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some("ed25519"), Some(sig), None, None) => (None, sig),
+        (Some("ed25519"), Some(key_id), Some(sig), None) if !key_id.is_empty() => {
+            (Some(key_id.to_string()), sig)
+        }
         _ => {
             return Err(SkillError::HubError(
                 "Invalid signature format; expected ed25519:<sig> or ed25519:<key_id>:<sig>"
@@ -598,7 +613,7 @@ fn parse_ed25519_signature(signature: &str) -> Result<ParsedSignature, SkillErro
     };
     let sig_bytes = base64::engine::general_purpose::STANDARD
         .decode(sig_b64.as_bytes())
-        .map_err(|e| SkillError::HubError(format!("Invalid base64 signature: {}", e)))?;
+        .map_err(|_| SkillError::HubError("Invalid base64 signature".to_string()))?;
     let sig_arr: [u8; 64] = sig_bytes
         .as_slice()
         .try_into()
@@ -628,15 +643,10 @@ fn parse_trusted_hub_public_keys(raw: &str) -> Result<Vec<TrustedHubKey>, SkillE
         } else {
             (None, entry)
         };
-        let key_bytes = decode_base64_or_hex_32(key_raw).map_err(|e| {
-            SkillError::HubError(format!("Invalid trusted key entry '{}': {}", entry, e))
-        })?;
-        let key = VerifyingKey::from_bytes(&key_bytes).map_err(|e| {
-            SkillError::HubError(format!(
-                "Invalid Ed25519 verifying key for entry '{}': {}",
-                entry, e
-            ))
-        })?;
+        let key_bytes = decode_base64_or_hex_32(key_raw)
+            .map_err(|_| SkillError::HubError("Invalid trusted key entry".to_string()))?;
+        let key = VerifyingKey::from_bytes(&key_bytes)
+            .map_err(|_| SkillError::HubError("Invalid Ed25519 verifying key".to_string()))?;
         out.push(TrustedHubKey { key_id, key });
     }
     debug!(
@@ -684,6 +694,18 @@ fn decode_base64_or_hex_32(raw: &str) -> Result<[u8; 32], String> {
 
 #[cfg(test)]
 mod http_tests;
+
+#[cfg(test)]
+#[path = "hub/http_security_tests.rs"]
+mod http_security_tests;
+
+#[cfg(test)]
+#[path = "hub/http_security_transport_tests.rs"]
+mod http_security_transport_tests;
+
+#[cfg(test)]
+#[path = "hub/http_security_proxy_tests.rs"]
+mod http_security_proxy_tests;
 
 #[cfg(test)]
 mod tests {
