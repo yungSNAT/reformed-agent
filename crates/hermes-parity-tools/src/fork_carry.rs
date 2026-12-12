@@ -29,8 +29,15 @@ struct Uncovered<'a> {
     reason: &'a str,
 }
 
+struct CiCheck<'a> {
+    id: &'a str,
+    workflow: &'a str,
+    test: &'a str,
+}
+
 struct Registry<'a> {
     required: Vec<Required<'a>>,
+    ci_required: Vec<CiCheck<'a>>,
     uncovered: Vec<Uncovered<'a>>,
 }
 
@@ -77,6 +84,7 @@ fn registry(document: &Py) -> Result<Registry<'_>, String> {
     let mut tests = BTreeSet::new();
     let mut result = Registry {
         required: Vec::new(),
+        ci_required: Vec::new(),
         uncovered: Vec::new(),
     };
     for entry in required {
@@ -100,6 +108,16 @@ fn registry(document: &Py) -> Result<Registry<'_>, String> {
             ));
         }
         result.required.push(Required { id, package, test });
+    }
+    if document.get("ci_required").is_some() {
+        for entry in entries(document, "ci_required")? {
+            let (id, _) = id_and_reason(entry, &mut ids)?;
+            result.ci_required.push(CiCheck {
+                id,
+                workflow: field(entry, "workflow", id)?,
+                test: field(entry, "test", id)?,
+            });
+        }
     }
     for entry in entries(document, "uncovered")? {
         let (id, reason) = id_and_reason(entry, &mut ids)?;
@@ -201,6 +219,12 @@ pub fn run(args: ForkCarryArgs) -> Result<i32, String> {
             }
         }
     }
+    for check in &registry.ci_required {
+        println!(
+            "- CI REQUIRED {} ({} {}, not run locally)",
+            check.id, check.workflow, check.test
+        );
+    }
     for gap in &registry.uncovered {
         println!("- UNCOVERED {}: {}", gap.id, gap.reason);
     }
@@ -264,23 +288,19 @@ mod tests {
             .required
             .iter()
             .any(|entry| entry.id == "carry-replay-hash-chain"));
-        let ci = entries(&parsed, "ci_required").unwrap();
-        let mut ids: BTreeSet<_> = registry.required.iter().map(|entry| entry.id).collect();
-        ids.extend(registry.uncovered.iter().map(|entry| entry.id));
-        for entry in ci {
-            let (id, _) = id_and_reason(entry, &mut ids).unwrap();
-            let workflow = match field(entry, "workflow", id).unwrap() {
+        for check in &registry.ci_required {
+            let workflow = match check.workflow {
                 "ci.yml" => include_str!("../../../.github/workflows/ci.yml"),
                 "ci-ready.yml" => include_str!("../../../.github/workflows/ci-ready.yml"),
                 other => panic!("unknown workflow {other}"),
             };
-            assert!(workflow.contains(field(entry, "test", id).unwrap()), "{id}");
+            assert!(workflow.contains(check.test), "{}", check.id);
         }
         for id in [
             "carry-webhook-queue-backends",
             "carry-launchd-webhook-lifecycle",
         ] {
-            assert!(ci.iter().any(|entry| field(entry, "id", id) == Ok(id)));
+            assert!(registry.ci_required.iter().any(|check| check.id == id));
         }
     }
 

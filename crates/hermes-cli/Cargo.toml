@@ -192,12 +192,12 @@ libc = "0.2"
 rustix = { version = "1", features = ["fs"] }
 
 [target.'cfg(windows)'.dependencies]
+winsafe = { version = "0.0.19", features = ["kernel"] }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
     "Win32_System_SystemServices",
-    "Win32_System_Threading",
 ] }
 
 [dev-dependencies]

@@ -2695,6 +2695,7 @@ dependencies = [
  "urlencoding",
  "uuid",
  "windows-sys 0.61.2",
+ "winsafe",
  "wiremock",
  "yaml_serde",
  "zip",

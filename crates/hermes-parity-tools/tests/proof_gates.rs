@@ -221,6 +221,10 @@ mod tests {
                 "id": "carry-draft", "behaviour": "Keeps the draft",
                 "package": "carry-fixture", "test": test
             }],
+            "ci_required": [{
+                "id": "carry-native", "behaviour": "Native lifecycle",
+                "workflow": "ci-ready.yml", "test": "test_lifecycle"
+            }],
             "uncovered": [{"id": "carry-preview", "behaviour": "Preview still needs a test"}]
         });
         fs::write(&registry, document.to_string()).unwrap();
@@ -236,6 +240,8 @@ mod tests {
         let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
         assert_exit(output, code, expected);
         assert!(stdout.contains(expected), "{stdout}");
+        assert!(stdout
+            .contains("- CI REQUIRED carry-native (ci-ready.yml test_lifecycle, not run locally)"));
         assert!(stdout.contains("- UNCOVERED carry-preview: Preview still needs a test"));
         let passed = i32::from(code == 0);
         assert!(stdout.contains(&format!(
