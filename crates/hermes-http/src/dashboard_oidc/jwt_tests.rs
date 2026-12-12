@@ -1,10 +1,15 @@
+use std::ffi::OsString;
+
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine;
 use jsonwebtoken::jwk::JwkSet;
 use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
 use serde_json::{json, Value};
 
-use super::jwt::{claim_allowed, select_jwk, verify_id_token_with_jwks_at};
+use super::config::{parse_allowlist_os, parse_session_ttl_os};
+use super::jwt::{
+    audience_matches_client, claim_allowed, select_jwk, verify_id_token_with_jwks_at,
+};
 use super::validate_tests::sample_config;
 use super::*;
 
@@ -216,6 +221,37 @@ fn jwt_verifier_enforces_time_claims_subject_and_exact_issuer() {
 }
 
 #[test]
+fn jwt_verifier_rejects_mistyped_nbf_and_empty_audience() {
+    let cfg = sample_config();
+    let (pkcs8, jwk) = generate_p256_pair();
+    let jwks: JwkSet = serde_json::from_value(json!({"keys": [jwk]})).unwrap();
+    let key = EncodingKey::from_ec_der(&pkcs8);
+    let sign = |claims: Value| encode(&Header::new(Algorithm::ES256), &claims, &key).unwrap();
+    let now = 2_000_000_000_u64;
+
+    let mistyped_nbf = sign(json!({
+        "iss": cfg.issuer, "sub": "user-1", "aud": cfg.client_id,
+        "iat": now, "exp": 4_102_444_800_u64, "nbf": "4102444800", "nonce": "n1"
+    }));
+    assert_eq!(
+        verify_id_token_with_jwks_at(&mistyped_nbf, &jwks, &cfg, Some("n1"), now).unwrap_err(),
+        "OIDC token rejected"
+    );
+    let empty_aud = sign(json!({
+        "iss": cfg.issuer, "sub": "user-1", "aud": [],
+        "iat": now, "exp": 4_102_444_800_u64
+    }));
+    assert_eq!(
+        verify_id_token_with_jwks_at(&empty_aud, &jwks, &cfg, None, now).unwrap_err(),
+        "OIDC token rejected"
+    );
+    assert!(!audience_matches_client(
+        &Audience::Many(vec![]),
+        &cfg.client_id
+    ));
+}
+
+#[test]
 fn jwt_verifier_enforces_aud_and_azp() {
     let cfg = sample_config();
     let (pkcs8, jwk) = generate_p256_pair();
@@ -370,4 +406,79 @@ fn allowlist_requires_verified_email_for_email_and_domain_rules() {
     assert!(claim_allowed(&claims, &cfg));
     claims.email_verified = Some(false);
     assert!(!claim_allowed(&claims, &cfg));
+}
+
+fn invalid_utf8_os() -> OsString {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStringExt;
+        OsString::from_wide(&[0xD800])
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        OsString::from_vec(vec![0xff])
+    }
+}
+
+#[test]
+fn allowlist_env_parser_validates_email_and_domain_syntax() {
+    assert!(parse_allowlist_os("K", None, true).unwrap().is_empty());
+    assert!(
+        parse_allowlist_os("K", Some(OsString::from("A@EX.COM, b@ex.com")), true)
+            .unwrap()
+            .contains("a@ex.com")
+    );
+    assert!(
+        parse_allowlist_os("K", Some(OsString::from("Sub-1.Example.Net")), false)
+            .unwrap()
+            .contains("sub-1.example.net")
+    );
+    for bad_empty in ["", "   ", " , , "] {
+        assert_eq!(
+            parse_allowlist_os("K", Some(OsString::from(bad_empty)), true).unwrap_err(),
+            "K must contain at least one entry when set"
+        );
+    }
+    for bad_email in [
+        "not-an-email",
+        "@example.com",
+        "a@b@example.com",
+        "a\nb@example.com",
+        "a@.example.com",
+        "a@example..com",
+    ] {
+        assert_eq!(
+            parse_allowlist_os("K", Some(OsString::from(bad_email)), true).unwrap_err(),
+            "K contains an invalid entry"
+        );
+    }
+    for bad_domain in [
+        "@ex.com", ".ex.com", "ex.com.", "a..b", "-bad.com", "bad_.com",
+    ] {
+        assert_eq!(
+            parse_allowlist_os("K", Some(OsString::from(bad_domain)), false).unwrap_err(),
+            "K contains an invalid entry"
+        );
+    }
+    assert_eq!(
+        parse_allowlist_os("K", Some(invalid_utf8_os()), true).unwrap_err(),
+        "K must be valid UTF-8"
+    );
+}
+
+#[test]
+fn session_ttl_env_parser_validates_bounds_and_utf8() {
+    assert_eq!(
+        parse_session_ttl_os(None).unwrap(),
+        DEFAULT_SESSION_TTL_SECONDS
+    );
+    assert_eq!(
+        parse_session_ttl_os(Some(OsString::from(" 900 "))).unwrap(),
+        900
+    );
+    assert!(parse_session_ttl_os(Some(invalid_utf8_os())).is_err());
+    for bad_ttl in ["not-a-number", "0", "-1", "9223372036854775807"] {
+        assert!(parse_session_ttl_os(Some(OsString::from(bad_ttl))).is_err());
+    }
 }

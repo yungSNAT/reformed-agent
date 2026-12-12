@@ -1,5 +1,4 @@
 use std::collections::HashSet;
-use std::ffi::OsString;
 
 use axum::http::header::{COOKIE, LOCATION, SET_COOKIE};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
@@ -8,7 +7,7 @@ use base64::Engine;
 use hmac::Mac;
 use serde_json::{json, Value};
 
-use super::config::{oidc_public_status, parse_allowlist_os, parse_bool_flag};
+use super::config::{oidc_public_status, parse_bool_flag};
 use super::cookies::{clear_cookie, redirect_with_cookie, sign_json, verify_signed_json};
 use super::validate::{
     discovery_url_for_issuer, parse_allowed_origin, sanitize_return_to, validate_endpoint_url,
@@ -378,74 +377,60 @@ fn metadata_issuer_and_auth_query_validation_fail_closed() {
 }
 
 #[test]
-fn allowlist_env_parser_fails_closed() {
-    assert!(parse_allowlist_os("K", None).unwrap().is_empty());
-    assert!(
-        parse_allowlist_os("K", Some(OsString::from("A@EX.COM, b@ex.com")))
-            .unwrap()
-            .contains("a@ex.com")
-    );
-    for bad in ["", "   ", " , , "] {
-        assert_eq!(
-            parse_allowlist_os("K", Some(OsString::from(bad))).unwrap_err(),
-            "K must contain at least one entry when set"
-        );
-    }
-    #[cfg(windows)]
-    let bad_utf8 = {
-        use std::os::windows::ffi::OsStringExt;
-        OsString::from_wide(&[0xD800])
-    };
-    #[cfg(unix)]
-    let bad_utf8 = {
-        use std::os::unix::ffi::OsStringExt;
-        OsString::from_vec(vec![0xff])
-    };
-    assert_eq!(
-        parse_allowlist_os("K", Some(bad_utf8)).unwrap_err(),
-        "K must be valid UTF-8"
-    );
-}
-
-#[test]
-fn debug_status_and_sensitive_headers_redact_secrets_and_queries() {
+fn debug_status_and_sensitive_headers_redact_secrets_queries_and_fragments() {
     assert_eq!(parse_bool_flag("yes"), Some(true));
     assert_eq!(parse_bool_flag("off"), Some(false));
     assert_eq!(parse_bool_flag("maybe"), None);
 
     let mut cfg = sample_config();
-    cfg.redirect_uri = "https://app.example/cb?tok=redirect-query-canary".into();
+    cfg.redirect_uri =
+        "https://app.example/cb?tok=redirect-query-canary#redirect-frag-canary".into();
     let cfg_dbg = format!("{cfg:?}");
     let status = oidc_public_status(&cfg).to_string();
     for secret in [
         "super-secret-client-canary",
         "session-canary",
         "redirect-query-canary",
+        "redirect-frag-canary",
     ] {
         assert!(!cfg_dbg.contains(secret));
         assert!(!status.contains(secret));
     }
 
     let meta = OidcProviderMetadata {
-        issuer: "https://issuer.example".into(),
-        authorization_endpoint: "https://issuer.example/a?k=auth-q-canary".into(),
-        token_endpoint: "https://issuer.example/t?k=tok-q-canary".into(),
-        jwks_uri: "https://issuer.example/j?k=jwks-q-canary".into(),
+        issuer: "https://issuer.example#iss-frag-canary".into(),
+        authorization_endpoint: "https://issuer.example/a?k=auth-q-canary#auth-frag-canary".into(),
+        token_endpoint: "https://issuer.example/t?k=tok-q-canary#tok-frag-canary".into(),
+        jwks_uri: "https://issuer.example/j?k=jwks-q-canary#jwks-frag-canary".into(),
     };
     let meta_dbg = format!("{meta:?}");
-    for q in ["auth-q-canary", "tok-q-canary", "jwks-q-canary"] {
-        assert!(!meta_dbg.contains(q));
+    for needle in [
+        "iss-frag-canary",
+        "auth-q-canary",
+        "auth-frag-canary",
+        "tok-q-canary",
+        "tok-frag-canary",
+        "jwks-q-canary",
+        "jwks-frag-canary",
+    ] {
+        assert!(!meta_dbg.contains(needle));
     }
+}
 
+#[test]
+fn redirect_and_clear_cookies_mark_location_and_all_set_cookie_sensitive() {
     let mut resp = redirect_with_cookie(
-        "https://issuer.example/a?state=loc-state-canary",
+        "https://issuer.example/a?state=loc-state-canary#loc-frag-canary",
         "hermes_dashboard_session=cookie-secret-canary; HttpOnly",
     );
     clear_cookie(&mut resp, LOGIN_COOKIE);
     assert!(resp.headers()[LOCATION].is_sensitive());
-    assert!(resp.headers()[SET_COOKIE].is_sensitive());
+    let cookies: Vec<_> = resp.headers().get_all(SET_COOKIE).iter().collect();
+    assert_eq!(cookies.len(), 2);
+    assert!(cookies.iter().all(|v| v.is_sensitive()));
     let resp_dbg = format!("{resp:?}");
     assert!(!resp_dbg.contains("loc-state-canary"));
+    assert!(!resp_dbg.contains("loc-frag-canary"));
     assert!(!resp_dbg.contains("cookie-secret-canary"));
 }
 

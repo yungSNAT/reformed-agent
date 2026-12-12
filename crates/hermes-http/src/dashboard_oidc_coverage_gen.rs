@@ -110,7 +110,6 @@ fn issuer_autodetection_uses_normalized_defaults() {
                 ("HERMES_DASHBOARD_OIDC_CLIENT_ID", " dashboard "),
                 ("HERMES_DASHBOARD_OIDC_SESSION_SECRET", SECRET),
                 ("HERMES_DASHBOARD_COOKIE_SECURE", " unknown "),
-                ("HERMES_DASHBOARD_SESSION_TTL_SECONDS", "-1"),
                 ("HERMES_DASHBOARD_OIDC_SCOPES", " , , "),
             ],
         )],

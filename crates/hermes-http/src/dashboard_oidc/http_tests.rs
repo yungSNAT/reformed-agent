@@ -8,6 +8,7 @@ use http_body_util::BodyExt;
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+use tokio::sync::Notify;
 
 use super::http_client::{client_build_error, compute_deadline, OidcHttpPolicy};
 use super::validate::validate_endpoint_url;
@@ -66,7 +67,7 @@ pub(super) async fn spawn_raw_http_once(
 
 async fn spawn_stalled_http_once(
     prefix: Vec<u8>,
-    pause: Duration,
+    release: Arc<Notify>,
 ) -> (String, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -77,7 +78,7 @@ async fn spawn_stalled_http_once(
             let _ = sock.write_all(&prefix).await;
             let _ = sock.flush().await;
         }
-        tokio::time::sleep(pause).await;
+        release.notified().await;
         let _ = sock.shutdown().await;
     });
     (format!("http://{addr}"), handle)
@@ -299,67 +300,145 @@ async fn dns_stall_trips_connect_timeout_before_total_deadline() {
     assert!(calls.load(Ordering::SeqCst) >= 1);
 }
 
-async fn spawn_slow_callback_idp() -> (String, tokio::task::JoinHandle<()>) {
+fn slow_discovery_json(iss: &str) -> serde_json::Value {
+    json!({
+        "issuer": iss,
+        "authorization_endpoint": format!("{iss}/auth"),
+        "token_endpoint": format!("{iss}/token"),
+        "jwks_uri": format!("{iss}/jwks"),
+    })
+}
+
+async fn slow_jwks_reply(
+    hits: Arc<AtomicUsize>,
+    rel: Arc<Notify>,
+    done: Arc<Notify>,
+) -> axum::Json<serde_json::Value> {
+    hits.fetch_add(1, Ordering::SeqCst);
+    rel.notified().await;
+    let resp = axum::Json(json!({"keys": []}));
+    done.notify_one();
+    resp
+}
+
+async fn spawn_slow_callback_idp(
+    delays: [Duration; 2],
+    jwks_rel: Arc<Notify>,
+    jwks_done: Arc<Notify>,
+) -> (String, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let issuer = format!("http://{}", listener.local_addr().unwrap());
-    let iss_ref = issuer.clone();
+    let (iss_ref, jwks_hits) = (issuer.clone(), Arc::new(AtomicUsize::new(0)));
+    let hits_ref = Arc::clone(&jwks_hits);
     let router = axum::Router::new()
         .route(
             "/.well-known/openid-configuration",
             axum::routing::get(move || {
                 let iss = iss_ref.clone();
                 async move {
-                    tokio::time::sleep(Duration::from_millis(120)).await;
-                    axum::Json(json!({
-                        "issuer": iss,
-                        "authorization_endpoint": format!("{iss}/auth"),
-                        "token_endpoint": format!("{iss}/token"),
-                        "jwks_uri": format!("{iss}/jwks"),
-                    }))
+                    tokio::time::sleep(delays[0]).await;
+                    axum::Json(slow_discovery_json(&iss))
                 }
             }),
         )
         .route(
             "/token",
-            axum::routing::post(|| async {
-                tokio::time::sleep(Duration::from_millis(180)).await;
-                axum::Json(json!({"id_token": "late"}))
+            axum::routing::post(move || async move {
+                tokio::time::sleep(delays[1]).await;
+                axum::Json(json!({"id_token": "delayed-token"}))
+            }),
+        )
+        .route(
+            "/jwks",
+            axum::routing::get(move || {
+                slow_jwks_reply(
+                    Arc::clone(&hits_ref),
+                    Arc::clone(&jwks_rel),
+                    Arc::clone(&jwks_done),
+                )
             }),
         );
     let srv = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    (issuer, srv)
+    (issuer, jwks_hits, srv)
 }
 
-#[tokio::test]
-async fn cumulative_callback_delays_exhaust_shared_deadline() {
-    let (issuer, srv) = spawn_slow_callback_idp().await;
-    let cfg = make_oidc_config(issuer, HashSet::new());
-    let login = LoginCookie {
+fn callback_test_login() -> LoginCookie {
+    LoginCookie {
         state: "s".into(),
         nonce: "n".into(),
         code_verifier: "v".into(),
         return_to: "/".into(),
         exp: i64::MAX,
-    };
+    }
+}
+
+#[tokio::test]
+async fn cumulative_callback_delays_expire_at_token_exchange() {
     let policy = OidcHttpPolicy {
-        total_timeout: Duration::from_millis(220),
+        total_timeout: Duration::from_millis(600),
         ..OidcHttpPolicy::default()
     };
-    let resp = complete_oidc_callback(&cfg, &login, "c", &policy).await;
+    let (iss, _, srv) = spawn_slow_callback_idp(
+        [Duration::from_millis(320), Duration::from_millis(500)],
+        Arc::new(Notify::new()),
+        Arc::new(Notify::new()),
+    )
+    .await;
+    let resp = complete_oidc_callback(
+        &make_oidc_config(iss, HashSet::new()),
+        &callback_test_login(),
+        "c",
+        &policy,
+    )
+    .await;
     assert_eq!(resp.status(), StatusCode::BAD_GATEWAY);
     let body = resp.into_body().collect().await.unwrap().to_bytes();
     assert!(String::from_utf8_lossy(&body).contains("OIDC token exchange timed out"));
     srv.abort();
-    let _ = srv.await;
+    let _ = tokio::time::timeout(Duration::from_secs(2), srv).await;
+}
+
+#[tokio::test]
+async fn cumulative_callback_delays_expire_at_jwks_retrieval() {
+    let policy = OidcHttpPolicy {
+        total_timeout: Duration::from_millis(600),
+        ..OidcHttpPolicy::default()
+    };
+    let (jwks_rel, jwks_done) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let (iss, jwks_hits, srv) = spawn_slow_callback_idp(
+        [Duration::from_millis(180), Duration::from_millis(180)],
+        Arc::clone(&jwks_rel),
+        Arc::clone(&jwks_done),
+    )
+    .await;
+    let resp = complete_oidc_callback(
+        &make_oidc_config(iss, HashSet::new()),
+        &callback_test_login(),
+        "c",
+        &policy,
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    assert!(String::from_utf8_lossy(&body).contains("OIDC JWKS timed out"));
+    assert_eq!(jwks_hits.load(Ordering::SeqCst), 1);
+    jwks_rel.notify_one();
+    tokio::time::timeout(Duration::from_secs(2), jwks_done.notified())
+        .await
+        .unwrap();
+    tokio::task::yield_now().await;
+    srv.abort();
+    let _ = tokio::time::timeout(Duration::from_secs(2), srv).await;
 }
 
 #[tokio::test]
 async fn header_and_chunk_stalls_respect_deadlines_and_confirm_first_chunk() {
     let short = OidcHttpPolicy {
-        total_timeout: Duration::from_millis(80),
+        total_timeout: Duration::from_millis(200),
         ..OidcHttpPolicy::default()
     };
-    let (h_url, h_srv) = spawn_stalled_http_once(Vec::new(), Duration::from_millis(250)).await;
+    let h_rel = Arc::new(Notify::new());
+    let (h_url, h_srv) = spawn_stalled_http_once(Vec::new(), Arc::clone(&h_rel)).await;
     let d1 = compute_deadline(short.total_timeout).unwrap();
     assert_eq!(
         discover_oidc_metadata_with_policy(&h_url, &HashSet::new(), &short, d1)
@@ -367,16 +446,21 @@ async fn header_and_chunk_stalls_respect_deadlines_and_confirm_first_chunk() {
             .unwrap_err(),
         "OIDC discovery timed out"
     );
-    let _ = h_srv.await;
+    h_rel.notify_one();
+    tokio::time::timeout(Duration::from_secs(2), h_srv)
+        .await
+        .unwrap()
+        .unwrap();
 
     let seen = Arc::new(AtomicBool::new(false));
     let chunk_policy = OidcHttpPolicy {
-        total_timeout: Duration::from_millis(120),
+        total_timeout: Duration::from_millis(250),
         first_chunk_seen: Some(Arc::clone(&seen)),
         ..OidcHttpPolicy::default()
     };
+    let c_rel = Arc::new(Notify::new());
     let prefix = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\n{\r\n".to_vec();
-    let (c_url, c_srv) = spawn_stalled_http_once(prefix, Duration::from_millis(260)).await;
+    let (c_url, c_srv) = spawn_stalled_http_once(prefix, Arc::clone(&c_rel)).await;
     let d2 = compute_deadline(chunk_policy.total_timeout).unwrap();
     assert_eq!(
         discover_oidc_metadata_with_policy(&c_url, &HashSet::new(), &chunk_policy, d2)
@@ -385,7 +469,11 @@ async fn header_and_chunk_stalls_respect_deadlines_and_confirm_first_chunk() {
         "OIDC discovery timed out"
     );
     assert!(seen.load(Ordering::SeqCst));
-    let _ = c_srv.await;
+    c_rel.notify_one();
+    tokio::time::timeout(Duration::from_secs(2), c_srv)
+        .await
+        .unwrap()
+        .unwrap();
 }
 
 #[tokio::test]
@@ -399,13 +487,18 @@ async fn truncated_stream_and_post_eof_recheck_fail_closed() {
             .unwrap_err(),
         "OIDC discovery request failed"
     );
-    let _ = t_srv.await;
+    tokio::time::timeout(Duration::from_secs(2), t_srv)
+        .await
+        .unwrap()
+        .unwrap();
 
     let ok_resp = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}".to_vec();
     let (e_url, e_srv) = spawn_raw_http_once(ok_resp).await;
+    let eof = Arc::new(AtomicBool::new(false));
     let post_eof = OidcHttpPolicy {
-        total_timeout: Duration::from_millis(100),
-        post_eof_pause: Some(Duration::from_millis(150)),
+        total_timeout: Duration::from_millis(250),
+        post_eof_pause: Some(Duration::from_millis(450)),
+        eof_reached: Some(Arc::clone(&eof)),
         ..OidcHttpPolicy::default()
     };
     let d2 = compute_deadline(post_eof.total_timeout).unwrap();
@@ -415,5 +508,9 @@ async fn truncated_stream_and_post_eof_recheck_fail_closed() {
             .unwrap_err(),
         "OIDC discovery timed out"
     );
-    let _ = e_srv.await;
+    assert!(eof.load(Ordering::SeqCst));
+    tokio::time::timeout(Duration::from_secs(2), e_srv)
+        .await
+        .unwrap()
+        .unwrap();
 }

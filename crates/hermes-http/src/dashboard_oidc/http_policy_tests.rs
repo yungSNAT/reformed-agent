@@ -10,7 +10,6 @@ use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
 use serde_json::json;
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpListener;
-use tracing::instrument::WithSubscriber;
 use tracing_subscriber::layer::SubscriberExt;
 
 use super::http_client::OidcHttpPolicy;
@@ -37,6 +36,17 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for CaptureLayer {
     ) {
         let mut v = FieldVisitor(format!("span:{}", attrs.metadata().name()));
         attrs.record(&mut v);
+        self.0.lock().unwrap().push(v.0);
+    }
+
+    fn on_record(
+        &self,
+        _id: &tracing::span::Id,
+        values: &tracing::span::Record<'_>,
+        _ctx: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        let mut v = FieldVisitor("record:".to_string());
+        values.record(&mut v);
         self.0.lock().unwrap().push(v.0);
     }
 
@@ -274,8 +284,10 @@ async fn unapproved_cross_origin_blocks_with_zero_target_hits() {
     let _ = disc_srv.await;
 }
 
-#[tokio::test]
-async fn approved_cross_origin_partner_completes_callback_and_tracing_stays_clean() {
+async fn run_partner_callback_with_global_tracing() {
+    let captured = CaptureLayer::default();
+    let subscriber = tracing_subscriber::registry().with(captured.clone());
+    tracing::subscriber::set_global_default(subscriber).unwrap();
     let issuer = "http://127.0.0.1:8787".to_string();
     let (partner_origin, id_token, partner_srv) = spawn_partner_token_jwks(&issuer).await;
     let mut cfg = make_oidc_config(issuer.clone(), HashSet::from([partner_origin.clone()]));
@@ -289,20 +301,16 @@ async fn approved_cross_origin_partner_completes_callback_and_tracing_stays_clea
         return_to: "/\\evil.example".into(),
         exp: jiff::Timestamp::now().as_second() + 300,
     };
-    let captured = CaptureLayer::default();
-    let subscriber = tracing_subscriber::registry().with(captured.clone());
-    let _keep_multi = tracing::Dispatch::new(tracing_subscriber::registry());
-    let ok_resp = async {
-        tracing::callsite::rebuild_interest_cache();
-        tracing::info!("oidc-capture-control");
-        complete_oidc_callback(&cfg, &login, "auth-code-canary", &OidcHttpPolicy::default()).await
-    }
-    .with_subscriber(subscriber)
-    .await;
+    let span = tracing::info_span!("oidc_control_span", control_field = tracing::field::Empty);
+    span.record("control_field", "oidc-record-control");
+    span.in_scope(|| tracing::info!("oidc-capture-control"));
+    let ok_resp =
+        complete_oidc_callback(&cfg, &login, "auth-code-canary", &OidcHttpPolicy::default()).await;
     assert_eq!(ok_resp.status(), StatusCode::FOUND);
     assert_eq!(ok_resp.headers()[axum::http::header::LOCATION], "/");
     let logs = captured.0.lock().unwrap().join("\n");
     assert!(logs.contains("oidc-capture-control"), "{logs}");
+    assert!(logs.contains("oidc-record-control"), "{logs}");
     assert!(logs.contains("span:post_form_bounded_json"), "{logs}");
     for canary in [
         "oidc-client-secret-canary",
@@ -314,11 +322,34 @@ async fn approved_cross_origin_partner_completes_callback_and_tracing_stays_clea
     ] {
         assert!(!logs.contains(canary));
     }
-
     partner_srv.abort();
     let _ = partner_srv.await;
     let bad_gw = complete_oidc_callback(&cfg, &login, "code-1", &OidcHttpPolicy::default()).await;
     assert_eq!(bad_gw.status(), StatusCode::BAD_GATEWAY);
+}
+
+#[tokio::test]
+async fn approved_cross_origin_partner_completes_callback_and_tracing_stays_clean() {
+    const MARKER: &str = "OIDC_TRACE_CHILD_OK";
+    if std::env::var_os("HERMES_HTTP_OIDC_TRACE_CHILD").is_some() {
+        run_partner_callback_with_global_tracing().await;
+        println!("{MARKER}");
+        return;
+    }
+    let exe = std::env::current_exe().unwrap(); // nosemgrep: rust.lang.security.current-exe.current-exe
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let test_name = format!(
+        "{module}::approved_cross_origin_partner_completes_callback_and_tracing_stays_clean"
+    );
+    let out = tokio::process::Command::new(&exe)
+        .args(["--exact", &test_name, "--nocapture", "--color=never"])
+        .env("HERMES_HTTP_OIDC_TRACE_CHILD", "1")
+        .kill_on_drop(true)
+        .output()
+        .await
+        .unwrap();
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains(MARKER));
 }
 
 fn run_origins_env_child(
@@ -338,6 +369,7 @@ fn run_origins_env_child(
         "HERMES_DASHBOARD_OIDC_REDIRECT_URI",
         "HERMES_DASHBOARD_OIDC_ALLOWED_EMAILS",
         "HERMES_DASHBOARD_OIDC_ALLOWED_DOMAINS",
+        "HERMES_DASHBOARD_SESSION_TTL_SECONDS",
     ] {
         cmd.env_remove(key);
     }
@@ -370,6 +402,9 @@ fn check_origins_env_child(case: &str) {
             DashboardOidcConfig::from_env().unwrap_err(),
             "HERMES_DASHBOARD_OIDC_ALLOWED_DOMAINS must contain at least one entry when set"
         ),
+        "bad_ttl" => assert!(DashboardOidcConfig::from_env()
+            .unwrap_err()
+            .contains("HERMES_DASHBOARD_SESSION_TTL_SECONDS")),
         _ => assert_eq!(
             DashboardOidcConfig::from_env().unwrap_err(),
             "OIDC allowed_endpoint_origin URL is invalid"
@@ -401,6 +436,19 @@ fn allowed_endpoint_origins_env_parses_and_rejects_invalid_entries() {
             "bad_domains",
             "https://partner.example",
             Some(("HERMES_DASHBOARD_OIDC_ALLOWED_DOMAINS", " , ")),
+        ),
+        (
+            "bad_ttl",
+            "https://partner.example",
+            Some((
+                "HERMES_DASHBOARD_SESSION_TTL_SECONDS",
+                "9223372036854775807",
+            )),
+        ),
+        (
+            "bad_ttl",
+            "https://partner.example",
+            Some(("HERMES_DASHBOARD_SESSION_TTL_SECONDS", "-1")),
         ),
     ] {
         let out = run_origins_env_child(case, origins, extra);

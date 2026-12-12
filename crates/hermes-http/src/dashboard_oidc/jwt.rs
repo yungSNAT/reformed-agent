@@ -94,7 +94,7 @@ pub(super) fn select_jwk<'a>(
     Ok(jwk)
 }
 
-fn audience_matches_client(aud: &Audience, client_id: &str) -> bool {
+pub(super) fn audience_matches_client(aud: &Audience, client_id: &str) -> bool {
     match aud {
         Audience::One(entry) => entry == client_id,
         Audience::Many(auds) => !auds.is_empty() && auds.iter().all(|entry| entry == client_id),

@@ -38,6 +38,8 @@ pub(super) struct OidcHttpPolicy {
     pub(super) post_eof_pause: Option<Duration>,
     #[cfg(test)]
     pub(super) first_chunk_seen: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    #[cfg(test)]
+    pub(super) eof_reached: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl Default for OidcHttpPolicy {
@@ -56,6 +58,8 @@ impl Default for OidcHttpPolicy {
             post_eof_pause: None,
             #[cfg(test)]
             first_chunk_seen: None,
+            #[cfg(test)]
+            eof_reached: None,
         }
     }
 }
@@ -204,6 +208,9 @@ async fn read_bounded_body(
             .map_err(|_| format!("OIDC {op} timed out"))?;
         #[cfg(test)]
         if matches!(&result, Ok(None)) {
+            if let Some(eof) = policy.eof_reached.as_ref() {
+                eof.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
             if let Some(pause) = policy.post_eof_pause {
                 tokio::time::sleep(pause).await;
             }

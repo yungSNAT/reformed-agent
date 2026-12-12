@@ -278,13 +278,12 @@ impl DashboardOidcConfig {
             redirect_uri: endpoints.redirect_uri,
             scopes: parse_list_env("HERMES_DASHBOARD_OIDC_SCOPES")
                 .unwrap_or_else(|| vec!["openid".into(), "email".into(), "profile".into()]),
-            allowed_emails: parse_allowlist_env("HERMES_DASHBOARD_OIDC_ALLOWED_EMAILS")?,
-            allowed_domains: parse_allowlist_env("HERMES_DASHBOARD_OIDC_ALLOWED_DOMAINS")?,
+            allowed_emails: parse_allowlist_env("HERMES_DASHBOARD_OIDC_ALLOWED_EMAILS", true)?,
+            allowed_domains: parse_allowlist_env("HERMES_DASHBOARD_OIDC_ALLOWED_DOMAINS", false)?,
             allowed_endpoint_origins: endpoints.allowed_endpoint_origins,
-            session_ttl_seconds: env_trim("HERMES_DASHBOARD_SESSION_TTL_SECONDS")
-                .and_then(|value| value.parse::<i64>().ok())
-                .filter(|value| *value > 0 && *value <= MAX_SESSION_TTL_SECONDS)
-                .unwrap_or(DEFAULT_SESSION_TTL_SECONDS),
+            session_ttl_seconds: parse_session_ttl_os(std::env::var_os(
+                "HERMES_DASHBOARD_SESSION_TTL_SECONDS",
+            ))?,
             authorization_endpoint: endpoints.authorization_endpoint,
             token_endpoint: endpoints.token_endpoint,
             jwks_uri: endpoints.jwks_uri,
@@ -350,9 +349,38 @@ fn parse_list_env(key: &str) -> Option<Vec<String>> {
     (!values.is_empty()).then_some(values)
 }
 
+fn is_valid_domain_entry(domain: &str) -> bool {
+    !domain.is_empty()
+        && domain.len() <= 253
+        && domain.is_ascii()
+        && !domain.starts_with('.')
+        && !domain.ends_with('.')
+        && domain.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
+}
+
+fn is_valid_email_entry(email: &str) -> bool {
+    let Some((local, domain)) = email.split_once('@') else {
+        return false;
+    };
+    !local.is_empty()
+        && !local
+            .chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace())
+        && is_valid_domain_entry(domain)
+}
+
 pub(super) fn parse_allowlist_os(
     key: &str,
     raw_os: Option<OsString>,
+    is_email: bool,
 ) -> Result<HashSet<String>, String> {
     let Some(raw_os) = raw_os else {
         return Ok(HashSet::new());
@@ -369,11 +397,37 @@ pub(super) fn parse_allowlist_os(
     if values.is_empty() {
         return Err(format!("{key} must contain at least one entry when set"));
     }
+    let valid = if is_email {
+        values.iter().all(|v| is_valid_email_entry(v))
+    } else {
+        values.iter().all(|v| is_valid_domain_entry(v))
+    };
+    if !valid {
+        return Err(format!("{key} contains an invalid entry"));
+    }
     Ok(values)
 }
 
-fn parse_allowlist_env(key: &str) -> Result<HashSet<String>, String> {
-    parse_allowlist_os(key, std::env::var_os(key))
+fn parse_allowlist_env(key: &str, is_email: bool) -> Result<HashSet<String>, String> {
+    parse_allowlist_os(key, std::env::var_os(key), is_email)
+}
+
+pub(super) fn parse_session_ttl_os(raw_os: Option<OsString>) -> Result<i64, String> {
+    let Some(raw_os) = raw_os else {
+        return Ok(DEFAULT_SESSION_TTL_SECONDS);
+    };
+    let raw = raw_os
+        .into_string()
+        .map_err(|_| "HERMES_DASHBOARD_SESSION_TTL_SECONDS must be valid UTF-8".to_string())?;
+    let ttl = raw.trim().parse::<i64>().map_err(|_| {
+        "HERMES_DASHBOARD_SESSION_TTL_SECONDS must be a positive integer".to_string()
+    })?;
+    if ttl <= 0 || ttl > MAX_SESSION_TTL_SECONDS {
+        return Err(format!(
+            "HERMES_DASHBOARD_SESSION_TTL_SECONDS must be between 1 and {MAX_SESSION_TTL_SECONDS}"
+        ));
+    }
+    Ok(ttl)
 }
 
 fn parse_allowed_origins_env(key: &str) -> Result<HashSet<String>, String> {
