@@ -274,10 +274,18 @@ mod local_operator_commands {
                 #[cfg(target_os = "macos")]
                 assert!(report.contains("- gateway_service: Gateway service: installed"));
 
-                fs::write(config, "[invalid YAML").unwrap();
+                fs::write(&config, "[invalid YAML").unwrap();
                 let report = collect_debug_report(&cli, 1).unwrap();
                 assert!(report.contains("- enabled_platforms: (none)\n"));
                 assert!(report.contains("newest fixture line"));
+
+                fs::write(&config, "max_turns: 0\n").unwrap();
+                let report = collect_debug_report(&cli, 1).unwrap();
+                assert!(!report.contains("## Config Summary"));
+
+                fs::write(&config, "model: openai:gpt-5.5\n").unwrap();
+                fs::create_dir_all(root.join("profiles")).unwrap();
+                run_status(cli_for(root)).unwrap();
             },
         );
     }

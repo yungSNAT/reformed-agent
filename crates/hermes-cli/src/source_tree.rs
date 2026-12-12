@@ -342,5 +342,20 @@ pub(crate) mod tests {
         let fifo_entry = dir.entry("swapped.fifo").unwrap();
         BETWEEN.with(|between| *between.borrow_mut() = None);
         assert!(matches!(fifo_entry, Some(Entry::Other)));
+
+        let link = tmp.path().join("swapped.link");
+        let target = tmp.path().join("target.txt");
+        std::fs::write(&target, "target").unwrap();
+        std::fs::write(&link, "regular").unwrap();
+        let link_path = link.clone();
+        BETWEEN.with(|between| {
+            *between.borrow_mut() = Some(Box::new(move |_: &OsStr| {
+                let _ = std::fs::remove_file(&link_path);
+                let _ = std::os::unix::fs::symlink(&target, &link_path);
+            }))
+        });
+        let link_entry = dir.entry("swapped.link").unwrap();
+        BETWEEN.with(|between| *between.borrow_mut() = None);
+        assert!(matches!(link_entry, Some(Entry::Link)));
     }
 }

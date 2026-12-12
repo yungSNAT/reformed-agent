@@ -229,13 +229,14 @@ impl App {
             .tool_registry
             .dispatch_async("process", json!({"action":"poll","session_id":session_id}))
             .await;
-        let Ok(value) = serde_json::from_str::<Value>(&raw) else {
-            return false;
-        };
-        value
-            .get("status")
-            .and_then(Value::as_str)
-            .map(|status| status.eq_ignore_ascii_case("running"))
+        serde_json::from_str::<Value>(&raw)
+            .ok()
+            .and_then(|value| {
+                value
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .map(|status| status.eq_ignore_ascii_case("running"))
+            })
             .unwrap_or(false)
     }
 

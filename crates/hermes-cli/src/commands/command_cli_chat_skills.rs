@@ -1066,6 +1066,21 @@ mod cli_chat_skills_extra_tests {
         )
         .await
         .is_err());
+        assert!(
+            handle_cli_chat(None, None, false, Some("list".into()), None, false,)
+                .await
+                .is_err()
+        );
+        assert!(handle_cli_chat(
+            Some("hello".into()),
+            None,
+            false,
+            Some("openai:dynamic".into()),
+            None,
+            false,
+        )
+        .await
+        .is_err());
 
         std::env::set_var("HERMES_SKILLS_TIER_BYPASS", "1");
         handle_cli_skills(Some("browse".into()), None, None, false, false, false)
