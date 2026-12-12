@@ -337,38 +337,32 @@ async fn device_flow_rejects_error_plus_token_and_permanent_oauth_errors() {
 
 #[tokio::test]
 async fn device_flow_rejects_http_400_tokens_and_permanent_errors() {
-    for (resp, expected) in [
+    for (body, expected) in [
         (
-            ResponseTemplate::new(400).set_body_json(json!({
-                "error": "authorization_pending",
-                "access_token": null
-            })),
+            json!({"error": "authorization_pending", "access_token": null}),
             "status 400",
         ),
         (
-            ResponseTemplate::new(400).set_body_json(json!({
-                "access_token": "leaked-token-canary"
-            })),
+            json!({"access_token": "leaked-token-canary"}),
             "access_token rejected on HTTP 400",
         ),
         (
-            ResponseTemplate::new(400).set_body_json(json!({
-                "error": "access_denied",
-                "error_description": "secret-desc-canary"
-            })),
+            json!({"error": "access_denied", "error_description": "secret-desc-canary"}),
             "GitHub OAuth error: access_denied",
         ),
-        (
-            ResponseTemplate::new(400).set_body_json(json!({})),
-            "status 400",
-        ),
-        (
-            ResponseTemplate::new(400).set_body_string("secret-not-json-canary"),
-            "status 400",
-        ),
+        (json!({}), "status 400"),
     ] {
-        assert_poll_failure_stops_immediately(resp, expected).await;
+        assert_poll_failure_stops_immediately(
+            ResponseTemplate::new(400).set_body_json(body),
+            expected,
+        )
+        .await;
     }
+    assert_poll_failure_stops_immediately(
+        ResponseTemplate::new(400).set_body_string("secret-not-json-canary"),
+        "status 400",
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -470,19 +464,42 @@ async fn device_code_endpoint_blocks_308_redirect_and_non_2xx_without_body_leak(
     assert!(!err.to_string().contains("device-400-secret-canary"));
 }
 
+async fn drain_http_post(sock: &mut tokio::net::TcpStream) {
+    use tokio::io::AsyncReadExt;
+    let (mut req, mut buf) = (Vec::new(), [0u8; 64]);
+    loop {
+        let n = sock.read(&mut buf).await.unwrap();
+        req.extend_from_slice(&buf[..n]);
+        let done = req
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .is_some_and(|p| {
+                let hdr = String::from_utf8_lossy(&req[..p + 4]);
+                let cl = hdr
+                    .lines()
+                    .filter_map(|l| l.split_once(':'))
+                    .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+                    .and_then(|(_, v)| v.trim().parse::<usize>().ok())
+                    .unwrap_or(0);
+                req.len() >= p + 4 + cl
+            });
+        if n == 0 || done {
+            break;
+        }
+    }
+}
+
 #[tokio::test]
 async fn device_poll_truncated_http_400_body_stops_immediately() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
+    use tokio::io::AsyncWriteExt;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let hits = Arc::new(AtomicUsize::new(0));
-    let hits_ref = Arc::clone(&hits);
+    let h = Arc::clone(&hits);
     let srv = tokio::spawn(async move {
         let (mut sock, _) = listener.accept().await.unwrap();
-        hits_ref.fetch_add(1, Ordering::SeqCst);
-        let mut buf = [0u8; 512];
-        let _ = sock.read(&mut buf).await;
+        h.fetch_add(1, Ordering::SeqCst);
+        drain_http_post(&mut sock).await;
         let _ = sock
             .write_all(b"HTTP/1.1 400 Bad Request\r\nTransfer-Encoding: chunked\r\n\r\n10\r\nabc")
             .await;

@@ -263,14 +263,14 @@ async fn qqbot_poll_rejects_missing_malformed_and_unknown_status_after_one_poll(
     }
 }
 
-struct QqEnvRestore(Vec<(&'static str, Option<String>)>);
+struct QqEnvRestore(Vec<(&'static str, Option<std::ffi::OsString>)>);
 
 impl QqEnvRestore {
     fn clear(keys: &[&'static str]) -> Self {
         let prev = keys
             .iter()
             .map(|&k| {
-                let v = std::env::var(k).ok();
+                let v = std::env::var_os(k);
                 std::env::remove_var(k);
                 (k, v)
             })

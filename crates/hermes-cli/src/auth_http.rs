@@ -282,7 +282,6 @@ pub async fn send_bounded_bytes_with_status(
         Ok(Err(err)) => return Err(classify_send_error(&err, deadline)),
         Ok(Ok(resp)) => resp,
     };
-    remaining_budget(deadline)?;
     let status = response.status();
     let code = status.as_u16();
     if status.is_redirection() {
@@ -291,10 +290,13 @@ pub async fn send_bounded_bytes_with_status(
     if !status.is_success() && extra_status != Some(code) {
         return Err(AuthHttpError::HttpStatus(code));
     }
-    let body = match read_bounded_body(response, policy, deadline).await {
-        Ok(body) => body,
-        Err(_) if !status.is_success() => return Err(AuthHttpError::HttpStatus(code)),
-        Err(err) => return Err(err),
+    let body = if status.is_success() {
+        remaining_budget(deadline)?;
+        read_bounded_body(response, policy, deadline).await?
+    } else {
+        read_bounded_body(response, policy, deadline)
+            .await
+            .map_err(|_| AuthHttpError::HttpStatus(code))?
     };
     Ok((code, body))
 }
