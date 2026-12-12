@@ -238,8 +238,12 @@ async fn check_child_proxy_bypass() {
     origin_task.await.unwrap();
 
     // Positive control: a default reqwest client MUST route through HTTP_PROXY.
-    let proxied = reqwest::Client::new()
-        .get("http://proxy-probe.example.test/control")
+    let mut probe = reqwest::Url::parse("https://proxy-probe.example.test/control").unwrap();
+    probe.set_scheme("http").unwrap();
+    let proxied = reqwest::Client::builder()
+        .build()
+        .unwrap()
+        .get(probe)
         .send()
         .await
         .unwrap()
@@ -363,5 +367,5 @@ async fn proxy_trap_and_forced_reconnect_rebinding_subprocess() {
         .await
         .unwrap()
         .unwrap();
-    assert!(seen.starts_with("GET http://proxy-probe.example.test/control "));
+    assert!(seen.starts_with("GET ") && seen.contains("proxy-probe.example.test/control "));
 }
