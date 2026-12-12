@@ -300,10 +300,11 @@ mod tests {
     #[test]
     fn resolve_llvm_profile_file_preserves_tmpdir_pattern_and_resolves_relative() {
         assert_eq!(
-            resolve_llvm_profile_file(std::ffi::OsString::from("%t/%p.profraw")),
+            super::resolve_llvm_profile_file(std::ffi::OsString::from("%t/%p.profraw")),
             std::ffi::OsString::from("%t/%p.profraw")
         );
-        let resolved = resolve_llvm_profile_file(std::ffi::OsString::from("rel/cov-%p.profraw"));
+        let resolved =
+            super::resolve_llvm_profile_file(std::ffi::OsString::from("rel/cov-%p.profraw"));
         assert!(std::path::Path::new(&resolved).is_absolute());
         assert!(resolved.to_string_lossy().ends_with("cov-%p.profraw"));
     }
