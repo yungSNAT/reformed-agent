@@ -871,6 +871,26 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("failed to save backup"), "{err}");
+
+        // Identical duplicate entries match multiple indices with distinct.len() == 1.
+        let dup_dir = tempfile::tempdir().unwrap();
+        let dup_backend = FileMemoryBackend::with_dir(dup_dir.path().to_path_buf());
+        std::fs::write(
+            dup_dir.path().join("MEMORY.md"),
+            "same entry\n§\nsame entry",
+        )
+        .unwrap();
+        let replaced = dup_backend
+            .replace("memory", "same", "updated entry")
+            .await
+            .unwrap();
+        assert!(replaced.contains("Entry replaced."));
+        assert!(dup_dir
+            .path()
+            .join("MEMORY.md")
+            .read_to_string()
+            .unwrap()
+            .contains("updated entry"));
     }
 
     trait ReadToString {

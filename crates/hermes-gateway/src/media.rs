@@ -1240,6 +1240,41 @@ mod tests {
         let io_err = cache_err("Failed to test")(std::io::Error::other("boom"));
         assert!(io_err.to_string().contains("Failed to test: boom"));
     }
+
+    #[tokio::test]
+    async fn cache_expired_ttl_falls_through_and_cleanup_skips_dangling_symlink() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = MediaCache::new(&MediaCacheConfig {
+            cache_dir: tmp.path().to_string_lossy().into_owned(),
+            ttl_seconds: 1,
+            ..MediaCacheConfig::default()
+        })
+        .unwrap();
+        let sub = tmp.path().join("images");
+        std::fs::create_dir_all(&sub).unwrap();
+        let stale = sub.join("old.bin");
+        let f = std::fs::File::create(&stale).unwrap();
+        f.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(100))
+            .unwrap();
+        drop(f);
+
+        // Expired cached file falls through the TTL check and attempts the request (which fails on closed port).
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        let url = format!("http://{addr}/old.bin");
+        let req = cache.client.get(&url);
+        let err = cache
+            .cache_file_from_request(&url, "images", "old.bin", req)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("Failed to download"), "{err}");
+
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(sub.join("missing.bin"), sub.join("dangling.bin")).unwrap();
+        let removed = cache.cleanup_expired(1).await.unwrap();
+        assert_eq!(removed, 1);
+    }
 }
 
 #[cfg(test)]

@@ -224,26 +224,30 @@ impl DiskCleanup {
             return None;
         }
 
-        if let Ok(abs) = normalized_path(path) {
-            let home = fs::canonicalize(&self.hermes_home).unwrap_or_else(|_| {
-                absolute_path(&self.hermes_home).unwrap_or(self.hermes_home.clone())
-            });
-            if let Ok(rel) = abs.strip_prefix(&home) {
-                let mut parts = rel.components().filter_map(|c| c.as_os_str().to_str());
-                let top = parts.next().unwrap_or("");
-                if PROTECTED_AUTO_TOP_LEVEL.contains(&top) {
-                    return None;
-                }
-                if top == "cron" || top == "cronjobs" {
-                    return match parts.next() {
-                        Some("output") => Some("cron-output"),
-                        _ => None,
-                    };
-                }
-                if top == "cache" {
-                    return Some("temp");
-                }
-            }
+        let home = fs::canonicalize(&self.hermes_home).unwrap_or_else(|_| {
+            absolute_path(&self.hermes_home).unwrap_or(self.hermes_home.clone())
+        });
+        let parts: Vec<String> = normalized_path(path)
+            .ok()
+            .and_then(|abs| abs.strip_prefix(&home).ok().map(Path::to_path_buf))
+            .map(|rel| {
+                rel.components()
+                    .filter_map(|c| c.as_os_str().to_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let top = parts.first().map(String::as_str).unwrap_or("");
+        if PROTECTED_AUTO_TOP_LEVEL.contains(&top) {
+            return None;
+        }
+        if top == "cron" || top == "cronjobs" {
+            return match parts.get(1).map(String::as_str) {
+                Some("output") => Some("cron-output"),
+                _ => None,
+            };
+        }
+        if top == "cache" {
+            return Some("temp");
         }
 
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");

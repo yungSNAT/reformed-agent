@@ -970,9 +970,6 @@ impl SkillGuard {
                     '`' | '"' | '\'' | '.' | ',' | ';' | ':' | ')' | '>' | ']'
                 )
             });
-            if url.is_empty() {
-                continue;
-            }
             // Localhost/RFC1918 examples are common in legitimate local workflow
             // skills (ComfyUI, local APIs). Keep SSRF protection for externally
             // supplied URLs while allowing in-skill local endpoint instructions.

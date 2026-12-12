@@ -222,10 +222,11 @@ pub fn maybe_persist_tool_result(
             build_persisted_message(&preview.content, preview.has_more, content_size, &file_path)
         }
         Err(err) => {
+            let file_path_display = file_path.display();
             tracing::warn!(
                 tool_name,
                 tool_use_id,
-                path = %file_path.display(),
+                path = %file_path_display,
                 error = %err,
                 "failed to persist oversized tool result; falling back to inline truncation"
             );

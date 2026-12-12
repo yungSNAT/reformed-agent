@@ -1965,7 +1965,7 @@ async fn subagent_workspace(params: Value, state: &UltraFeatureState) -> Result<
                         "git worktree remove exited with {status}"
                     )));
                 }
-            } else if workspace.exists() {
+            } else {
                 tokio::fs::remove_dir_all(&workspace)
                     .await
                     .map_err(io_err("remove subagent workspace"))?;
@@ -3568,6 +3568,22 @@ mod tests {
                 &state,
             ))
             .is_ok());
+        // Removing again when workspace no longer exists errors on missing manifest.json.
+        assert!(rt
+            .block_on(subagent_workspace(
+                json!({"action": "remove", "id": "sa1"}),
+                &state,
+            ))
+            .is_err());
+
+        // collect_text_files skips non-text files and stops at max.
+        let text_dir = tmp.path().join("text_scan");
+        fs::create_dir_all(&text_dir).unwrap();
+        fs::write(text_dir.join("a.rs"), "fn a() {}\n").unwrap();
+        fs::write(text_dir.join("b.bin"), [0u8, 1, 2, 3]).unwrap();
+        let collected = collect_text_files(&text_dir, 10);
+        assert_eq!(collected.len(), 1);
+        assert!(collected[0].ends_with("a.rs"));
 
         // subagent remove with git_worktree=true on non-worktree dir -> non-zero exit (1973-1975).
         let fake_wt = state.agents_dir().join("sa_wt");

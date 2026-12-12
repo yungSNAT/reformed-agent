@@ -1431,6 +1431,28 @@ mod tests {
         )
         .await;
         assert_eq!(limited.matches.len(), 1);
+
+        // Deterministic single-file directory with 2 matches guarantees hitting fetch_limit break.
+        let single_dir = tempfile::tempdir().unwrap();
+        std::fs::write(single_dir.path().join("only.rs"), "needle1\nneedle2\n").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(
+            single_dir.path().join("nonexistent-target"),
+            single_dir.path().join("dangling.rs"),
+        )
+        .unwrap();
+        let mut single_limited = ContentMatches::default();
+        LocalSearchBackend::search_dir_content_depth(
+            &re,
+            single_dir.path(),
+            Some("*.rs"),
+            0,
+            1,
+            &mut single_limited,
+            0,
+        )
+        .await;
+        assert_eq!(single_limited.matches.len(), 1);
         assert!(LocalPatchBackend::strategy_unicode_normalized("\u{2018}hi\u{2019}", "").is_none());
         let patch_err = LocalPatchBackend::new()
             .patch_file("~otheruser/nonexistent.txt", "a", "b", false)
