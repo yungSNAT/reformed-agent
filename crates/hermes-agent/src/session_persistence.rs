@@ -1135,8 +1135,6 @@ impl SessionPersistence {
                 log_frames,
                 checkpointed_frames
             );
-        } else if log_frames > 0 {
-            tracing::debug!("sessions.db WAL checkpoint truncated {log_frames} frame(s); checkpointed={checkpointed_frames}");
         }
         Ok(())
     }
@@ -1642,9 +1640,7 @@ mod coverage_extra {
         let io_conn = SessionPersistence::connect(&io_sp.db_path).unwrap();
         io_conn
             .execute_batch(
-                "PRAGMA journal_mode=WAL;
-                 PRAGMA wal_autocheckpoint=0;
-                 INSERT INTO sessions (id, model, system_prompt, created_at, updated_at)
+                "INSERT INTO sessions (id, model, system_prompt, created_at, updated_at)
                  VALUES ('blob-sess', X'00', X'00', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
                  INSERT INTO messages (session_id, role, content, created_at, active)
                  VALUES ('blob-sess', 'user', X'00', '2026-01-01T00:00:00Z', 1);
@@ -1654,13 +1650,6 @@ mod coverage_extra {
                  VALUES ('role-sess', 'weird', 'hi', '2026-01-01T00:00:00Z', 1);",
             )
             .unwrap();
-        let subscriber = tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::DEBUG)
-            .with_writer(std::io::sink)
-            .finish();
-        tracing::subscriber::with_default(subscriber, || {
-            io_sp.truncate_wal_checkpoint().unwrap();
-        });
         drop(io_conn);
 
         assert!(io_sp.get_session_model("blob-sess").is_err());
