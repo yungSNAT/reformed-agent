@@ -151,6 +151,55 @@ fn optional_reply_rows_share_the_budget_with_prefill_prompt_and_summary() {
 }
 
 #[test]
+fn mandatory_structured_text_and_call_arguments_limit_optional_history() {
+    for text_block in [true, false] {
+        let mut messages = history();
+        messages[4].content = Some("x".repeat(3_000));
+        if text_block {
+            messages[8].content = None;
+            messages[8].anthropic_content_blocks = Some(vec![
+                serde_json::json!({"type": "text", "text": "y".repeat(18_000)}),
+            ]);
+        } else {
+            messages[6].tool_calls.as_mut().unwrap()[0]
+                .function
+                .arguments = serde_json::json!({"value": "z".repeat(18_000)}).to_string();
+        }
+        let mut context = ContextManager::with_compressor(20_000, ContextCompressor::new(4));
+        context.get_messages_mut().extend(messages.clone());
+        context.compress_now();
+        assert!(context.get_messages().ends_with(&messages[6..]));
+        assert!(!context.get_messages().contains(&messages[4]));
+        assert!((18_000..=20_000).contains(&context.total_chars()));
+    }
+}
+
+#[test]
+fn structured_text_counts_once_and_is_released_on_truncation() {
+    let mut messages = history();
+    messages[2].anthropic_content_blocks = Some(vec![
+        serde_json::json!({"type": "text", "text": "Old answer"}),
+    ]);
+    let mut context = ContextManager::new(100);
+    context.get_messages_mut().extend_from_slice(&messages[..4]);
+    assert_eq!(context.total_chars(), 50);
+    context.get_messages_mut()[2].content = None;
+    context.get_messages_mut().push(Message::assistant("OK"));
+    context.truncate_to_budget(&BudgetConfig {
+        max_result_size_chars: 50,
+        max_aggregate_chars: 45,
+    });
+    assert_eq!(
+        context.get_messages(),
+        &[
+            messages[0].clone(),
+            messages[3].clone(),
+            Message::assistant("OK")
+        ]
+    );
+}
+
+#[test]
 fn truncation_keeps_a_summary_immediately_after_prefill() {
     let mut context = ContextManager::new(1);
     let messages = [

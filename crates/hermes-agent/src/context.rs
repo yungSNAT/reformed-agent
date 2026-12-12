@@ -362,12 +362,27 @@ impl Default for ContextCompressor {
     }
 }
 
-fn content_bytes(messages: &[Message]) -> usize {
-    messages
+fn message_bytes(row: &Message) -> usize {
+    // Providers can mirror the same text in both representations.
+    let text = row.content.as_deref().map_or(0, str::len);
+    let blocks = row
+        .anthropic_content_blocks
         .iter()
-        .filter_map(|m| m.content.as_deref())
+        .flatten()
+        .filter_map(|block| block["text"].as_str())
         .map(str::len)
-        .sum()
+        .sum();
+    let arguments: usize = row
+        .tool_calls
+        .iter()
+        .flatten()
+        .map(|call| call.function.arguments.len())
+        .sum();
+    text.max(blocks) + arguments
+}
+
+fn content_bytes(messages: &[Message]) -> usize {
+    messages.iter().map(message_bytes).sum()
 }
 
 fn has_visible_text(row: &Message) -> bool {
@@ -604,7 +619,7 @@ impl ContextManager {
         let mut cut = 0;
         let mut prompt_bytes = 0;
         while cut < mandatory && total > max_chars {
-            let bytes = turns[cut].content.as_deref().map_or(0, str::len);
+            let bytes = message_bytes(&turns[cut]);
             if turns[cut].role == MessageRole::User {
                 prompt_bytes = bytes;
             } else {
@@ -748,7 +763,7 @@ impl ContextManager {
         self.prefill = None;
     }
 
-    /// Calculate the total character count of all message content.
+    /// Estimate the UTF-8 bytes occupied by message text and tool arguments.
     pub fn total_chars(&self) -> usize {
         content_bytes(&self.messages)
     }
