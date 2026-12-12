@@ -390,3 +390,84 @@ fn gemini_env_whitespace_and_browser_open_success() {
 
 include!("gemini_part2_coverage_gen.rs");
 include!("gemini_part3_coverage_gen.rs");
+
+#[test]
+fn handle_google_oauth_accept_error_distinguishes_would_block_from_io_failure() {
+    let would_block = std::io::Error::from(std::io::ErrorKind::WouldBlock);
+    assert!(handle_google_oauth_accept_error(would_block).is_ok());
+
+    let fatal = std::io::Error::other("simulated socket failure");
+    let err = handle_google_oauth_accept_error(fatal).unwrap_err();
+    assert!(
+        matches!(&err, AgentError::Io(msg) if msg.contains("listen for Google OAuth callback failed: simulated socket failure")),
+        "{err:?}"
+    );
+}
+
+#[tokio::test]
+async fn refresh_gemini_cli_state_fetches_email_when_state_email_is_missing() {
+    let _lock = crate::test_env_lock::lock_async().await;
+    let _env = crate::test_env_lock::EnvGuard::capture(&[
+        "NO_PROXY",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "HERMES_GEMINI_OAUTH_TOKEN_URL",
+        "HERMES_GEMINI_CLIENT_ID",
+        "HERMES_GEMINI_CLIENT_SECRET",
+    ]);
+    for key in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"] {
+        std::env::remove_var(key);
+    }
+    std::env::set_var("NO_PROXY", "127.0.0.1,localhost");
+
+    let mock = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::method("POST"))
+        .and(wiremock::matchers::path("/token"))
+        .respond_with(
+            wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "access_token": "fresh-access-token",
+                "refresh_token": "fresh-refresh-token",
+                "expires_in": 3600
+            })),
+        )
+        .expect(1)
+        .mount(&mock)
+        .await;
+    wiremock::Mock::given(wiremock::matchers::method("GET"))
+        .and(wiremock::matchers::path("/userinfo"))
+        .respond_with(
+            wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "email": "hydrated@example.test"
+            })),
+        )
+        .expect(1)
+        .mount(&mock)
+        .await;
+
+    std::env::set_var(
+        "HERMES_GEMINI_OAUTH_TOKEN_URL",
+        format!("{}/token", mock.uri()),
+    );
+    std::env::set_var("HERMES_GEMINI_CLIENT_ID", "fixture-client-id");
+    std::env::set_var("HERMES_GEMINI_CLIENT_SECRET", "fixture-client-secret");
+
+    let state = GeminiOAuthFileState {
+        refresh: Some("old-refresh|proj-1|managed-1".to_string()),
+        access: Some("old-access".to_string()),
+        expires: Some(0),
+        email: None,
+        project_id: Some("proj-1".to_string()),
+        managed_project_id: Some("managed-1".to_string()),
+    };
+    let refreshed = tokio::time::timeout(
+        Duration::from_secs(10),
+        refresh_gemini_cli_state_with_userinfo(&state, 5.0, &format!("{}/userinfo", mock.uri())),
+    )
+    .await
+    .expect("refresh timed out")
+    .expect("refresh should succeed");
+    assert_eq!(refreshed.access.as_deref(), Some("fresh-access-token"));
+    assert_eq!(refreshed.email.as_deref(), Some("hydrated@example.test"));
+    assert_eq!(mock.received_requests().await.unwrap().len(), 2);
+}

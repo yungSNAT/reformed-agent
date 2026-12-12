@@ -372,18 +372,21 @@ fn wait_for_gemini_oauth_callback(
                     "<html><body><h1>Missing authorization code</h1></body></html>",
                 );
             }
-            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_millis(100));
-            }
-            Err(err) => {
-                return Err(AgentError::Io(format!(
-                    "listen for Google OAuth callback failed: {}",
-                    err
-                )));
-            }
+            Err(err) => handle_google_oauth_accept_error(err)?,
         }
     }
     Ok(None)
+}
+
+fn handle_google_oauth_accept_error(err: std::io::Error) -> Result<(), AgentError> {
+    if err.kind() == std::io::ErrorKind::WouldBlock {
+        std::thread::sleep(Duration::from_millis(100));
+        return Ok(());
+    }
+    Err(AgentError::Io(format!(
+        "listen for Google OAuth callback failed: {}",
+        err
+    )))
 }
 
 async fn fetch_gemini_user_email(access_token: &str, timeout_seconds: f64) -> Option<String> {
@@ -424,6 +427,14 @@ async fn fetch_gemini_user_email_from(
 async fn refresh_gemini_cli_state(
     state: &GeminiOAuthFileState,
     timeout_seconds: f64,
+) -> Result<GeminiOAuthFileState, AgentError> {
+    refresh_gemini_cli_state_with_userinfo(state, timeout_seconds, GEMINI_USERINFO_ENDPOINT).await
+}
+
+async fn refresh_gemini_cli_state_with_userinfo(
+    state: &GeminiOAuthFileState,
+    timeout_seconds: f64,
+    userinfo_endpoint: &str,
 ) -> Result<GeminiOAuthFileState, AgentError> {
     let (refresh_token, _, _) = parse_packed_gemini_refresh(state.refresh.as_deref());
     let refresh_token = refresh_token.ok_or_else(|| {
@@ -510,7 +521,7 @@ async fn refresh_gemini_cli_state(
     let email = if state.email.is_some() {
         state.email.clone()
     } else {
-        fetch_gemini_user_email(&access_token, timeout).await
+        fetch_gemini_user_email_from(userinfo_endpoint, &access_token, timeout).await
     };
     Ok(GeminiOAuthFileState {
         refresh: pack_gemini_refresh(

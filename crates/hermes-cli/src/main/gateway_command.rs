@@ -386,9 +386,7 @@ async fn run_gateway(
                     let recovered = gw_recovery
                         .recover_pending_replies_with_retries(std::time::Duration::from_secs(60))
                         .await;
-                    if recovered > 0 {
-                        tracing::info!(recovered, "Sent replies a gateway restart had cut off");
-                    }
+                    log_recovered_pending_replies(recovered);
                 }));
             }
             spawn_sidecar(
@@ -415,10 +413,7 @@ async fn run_gateway(
             #[cfg(unix)]
             if let Some(runtime) = desktop.as_mut() {
                 let chat = hermes_desktop_gateway::Chat::new(config.clone());
-                if let Err(e) = runtime.serve(chat) {
-                    let _ = tokio::fs::remove_file(&pid_path).await;
-                    return Err(AgentError::Config(format!("Desktop local runtime: {e}")));
-                }
+                handle_desktop_runtime_serve_result(runtime.serve(chat), &pid_path).await?;
             }
             let idle_browsers = session_browsers.clone();
             let (stop_idle_browser_sweep, mut stop_idle) = tokio::sync::oneshot::channel();
@@ -437,13 +432,7 @@ async fn run_gateway(
             });
             println!("Gateway runtime initialized with context-aware model/provider routing.");
             println!("Gateway is ready. Press Ctrl+C to stop.");
-            let stopping = match shutdown {
-                Ok(signal) => {
-                    signal.await;
-                    Ok(())
-                }
-                Err(err) => Err(err),
-            };
+            let stopping = await_gateway_shutdown(shutdown).await;
             // Withdraw local mode before the slower shutdown below, whilst keeping the home
             // claimed until exit: the pid file goes next, and ensure must not report ready an
             // owner that `gateway stop` can no longer find.
@@ -537,14 +526,7 @@ async fn run_gateway(
                 }
                 return Ok(());
             }
-            match gateway_pid_terminate(pid) {
-                Ok(()) => {
-                    println!("Sent SIGTERM to gateway PID {}.", pid);
-                    cleanup_stale_gateway_metadata(&pid_path);
-                    println!("Removed {}.", pid_path.display());
-                }
-                Err(e) => println!("Gateway stop: failed to signal PID {}: {}", pid, e),
-            }
+            finish_gateway_pid_terminate(pid, &pid_path, gateway_pid_terminate(pid));
         }
         Some(other) => {
             println!(
@@ -554,6 +536,47 @@ async fn run_gateway(
         }
     }
     Ok(())
+}
+
+fn log_recovered_pending_replies(recovered: usize) {
+    if recovered > 0 {
+        tracing::info!(recovered, "Sent replies a gateway restart had cut off");
+    }
+}
+
+#[cfg(unix)]
+async fn handle_desktop_runtime_serve_result<E: std::fmt::Display>(
+    result: Result<(), E>,
+    pid_path: &Path,
+) -> Result<(), AgentError> {
+    if let Err(e) = result {
+        let _ = tokio::fs::remove_file(pid_path).await;
+        return Err(AgentError::Config(format!("Desktop local runtime: {e}")));
+    }
+    Ok(())
+}
+
+async fn await_gateway_shutdown<F: std::future::Future<Output = ()>>(
+    shutdown: Result<F, AgentError>,
+) -> Result<(), AgentError> {
+    match shutdown {
+        Ok(signal) => {
+            signal.await;
+            Ok(())
+        }
+        Err(err) => Err(err),
+    }
+}
+
+fn finish_gateway_pid_terminate(pid: u32, pid_path: &Path, result: std::io::Result<()>) {
+    match result {
+        Ok(()) => {
+            println!("Sent SIGTERM to gateway PID {}.", pid);
+            cleanup_stale_gateway_metadata(pid_path);
+            println!("Removed {}.", pid_path.display());
+        }
+        Err(e) => println!("Gateway stop: failed to signal PID {}: {}", pid, e),
+    }
 }
 
 fn run_sessions_db_auto_maintenance(config: &GatewayConfig) {
@@ -1766,6 +1789,43 @@ mod gateway_command_cov_tests {
                 )
                 .unwrap();
             assert_eq!(remaining, 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn gateway_command_recovery_and_shutdown_helpers_cover_error_paths() {
+        log_recovered_pending_replies(0);
+        log_recovered_pending_replies(2);
+
+        let err = await_gateway_shutdown::<std::future::Ready<()>>(Err(AgentError::Io(
+            "signal install failed".into(),
+        )))
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(&err, AgentError::Io(msg) if msg == "signal install failed"),
+            "{err:?}"
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let pid_path = dir.path().join("gateway.pid");
+        std::fs::write(&pid_path, "12345").unwrap();
+        finish_gateway_pid_terminate(12345, &pid_path, Err(std::io::Error::other("EPERM")));
+        assert!(pid_path.exists());
+
+        #[cfg(unix)]
+        {
+            handle_desktop_runtime_serve_result::<&str>(Ok(()), &pid_path)
+                .await
+                .unwrap();
+            let err = handle_desktop_runtime_serve_result(Err("socket bind failed"), &pid_path)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(&err, AgentError::Config(msg) if msg == "Desktop local runtime: socket bind failed"),
+                "{err:?}"
+            );
+            assert!(!pid_path.exists());
         }
     }
 }
