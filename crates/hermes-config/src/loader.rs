@@ -1559,13 +1559,13 @@ fn try_load_managed_config_overlay() -> Result<Option<ManagedOverlay>, String> {
         return Ok(None);
     };
     let path = dir.join("config.yaml");
-    let Some(text) = read_config_document(&path)? else {
+    let Some((_, original)) = read_config_views(&path)? else {
         return Ok(None);
     };
-    let Some(map) = config_mapping(&path, &text)? else {
-        return Ok(None);
-    };
-    let mut root = serde_yaml::Value::Mapping(map);
+    // Normalise values without turning distinct spellings such as 0x10 and
+    // '16' into a single managed setting.
+    let mut root = serde_yaml::to_value(original)
+        .map_err(|err| format!("Failed to convert {}: {err}", path.display()))?;
     let env_sources = collect_normalized_provider_api_key_env_sources(&root);
     expand_env_vars_in_yaml(&mut root);
     if let serde_yaml::Value::Mapping(ref mut map) = root {
@@ -1595,12 +1595,12 @@ fn user_config_layer(path: &Path) -> Result<Option<serde_json::Value>, String> {
     if user_config_ignored() {
         return Ok(None);
     }
-    Ok(read_user_config_document(path)?.map(|(_, value)| value))
+    Ok(read_config_views(path)?.map(|(_, value)| value))
 }
 
 /// Validate both views against the same bytes. The raw mapping retains
 /// templates for edits and the runtime view retains the original key names.
-fn read_user_config_document(
+fn read_config_views(
     path: &Path,
 ) -> Result<Option<(serde_yaml::Mapping, serde_json::Value)>, String> {
     let Some(text) = read_config_document(path)? else {
@@ -2340,6 +2340,7 @@ fn normalize_provider_secrets(config: &mut GatewayConfig) {
 
 include!("loader/user_config_patch.rs");
 
+mod config_path;
 include!("loader/config_write.rs");
 
 // ---------------------------------------------------------------------------

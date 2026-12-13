@@ -437,8 +437,12 @@ fn full_read_keeps_numeric_key_spellings_distinct() {
     );
     assert_eq!(
         try_load_effective_config_yaml_value(&path),
-        Ok(Some(expected))
+        Ok(Some(expected.clone()))
     );
+    set_test_env("HERMES_MANAGED_DIR", home.path());
+    let managed = try_load_effective_config_yaml_value(&home.path().join("missing.yaml"));
+    clear_managed_scope_test_env();
+    assert_eq!(managed, Ok(Some(expected)));
 }
 
 #[test]
