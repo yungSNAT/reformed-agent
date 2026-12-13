@@ -168,18 +168,49 @@ fn execution_result(test: &str, success: bool, stdout: &str) -> Result<(), &'sta
     }
 }
 
+fn nextest_result(
+    required: &Required<'_>,
+    success: bool,
+    stdout: &str,
+) -> Result<(), &'static str> {
+    if !success {
+        return Err("nextest execution failed");
+    }
+    let mut passed = false;
+    for line in stdout.lines() {
+        let event: serde_json::Value =
+            serde_json::from_str(line).map_err(|_| "invalid nextest event")?;
+        if event["type"] != "test" || event["event"] != "ok" {
+            continue;
+        }
+        // Nextest names a test as package::binary$test. A library may be renamed.
+        let name = event["name"].as_str().unwrap_or_default();
+        let prefix = format!("{}::", required.package);
+        let selected = name.strip_prefix(&prefix).and_then(|s| s.split_once('$'));
+        if passed
+            || !matches!(selected, Some((lib, test)) if !lib.is_empty() && test == required.test)
+        {
+            return Err("unexpected nextest pass");
+        }
+        passed = true;
+    }
+    passed.then_some(()).ok_or("missing nextest pass")
+}
+
 fn test_command(args: &ForkCarryArgs, required: &Required<'_>) -> Command {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let mut command = Command::new(cargo);
     command.current_dir(&args.repo_root);
     if let Some(dir) = &args.nextest_metadata {
-        // Keep libtest's output so both runners must prove the exact test passed.
+        // The pinned runner reports results separately from test diagnostics.
         command
+            .env("NEXTEST_EXPERIMENTAL_LIBTEST_JSON", "1")
             .args(["nextest", "run", "--color", "never", "--binaries-metadata"])
             .arg(dir.join("binaries.json"))
             .arg("--cargo-metadata")
             .arg(dir.join("cargo.json"))
-            .args(["--no-tests", "fail", "--retries", "0", "--no-capture", "-E"])
+            .args(["--no-tests", "fail", "--retries", "0"])
+            .args(["--message-format", "libtest-json", "-E"])
             .arg(format!(
                 "package(={}) & kind(lib) & test(={})",
                 required.package, required.test
@@ -222,7 +253,12 @@ pub fn run(args: ForkCarryArgs) -> Result<i32, String> {
             }
         };
         let stdout = String::from_utf8_lossy(&output.stdout);
-        match execution_result(contract.test, output.status.success(), &stdout) {
+        let result = if args.nextest_metadata.is_some() {
+            nextest_result(contract, output.status.success(), &stdout)
+        } else {
+            execution_result(contract.test, output.status.success(), &stdout)
+        };
+        match result {
             Ok(()) => {
                 passed += 1;
                 println!("- PASS {id} ({} {})", contract.package, contract.test);
@@ -258,6 +294,11 @@ mod tests {
     use super::*;
 
     const TEST: &str = "carry::tests::contract";
+    const CONTRACT: Required<'_> = Required {
+        id: "carry-test",
+        package: "carry-fixture",
+        test: TEST,
+    };
     const PASSED: &str = "running 1 test\ntest carry::tests::contract ... ok\n\n\
                          test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s\n";
 
@@ -268,12 +309,7 @@ mod tests {
             repo_root: "checkout".into(),
             nextest_metadata: Some(dir.clone()),
         };
-        let contract = Required {
-            id: "carry-test",
-            package: "carry-fixture",
-            test: TEST,
-        };
-        let command = test_command(&args, &contract);
+        let command = test_command(&args, &CONTRACT);
         assert_eq!(command.get_current_dir(), Some(args.repo_root.as_path()));
         let flags: Vec<_> = command.get_args().collect();
         assert!(flags.contains(&dir.join("binaries.json").as_os_str()));
@@ -282,6 +318,25 @@ mod tests {
             "-E".as_ref(),
             "package(=carry-fixture) & kind(lib) & test(=carry::tests::contract)".as_ref(),
         ]));
+    }
+
+    #[test]
+    fn nextest_requires_one_matching_pass_independent_of_test_output() {
+        let pass = r#"{"type":"test","event":"ok","name":"carry-fixture::custom$carry::tests::contract","stdout":"no final newline"}"#;
+        let suite = r#"{"type":"suite","event":"ok","passed":1}"#;
+        let events = format!("{pass}\n{suite}");
+        assert_eq!(nextest_result(&CONTRACT, true, &events), Ok(()));
+        assert!(nextest_result(&CONTRACT, false, &events).is_err());
+        for bad in [
+            suite.to_owned(),
+            format!("{pass}\n{pass}"),
+            pass.replace("carry-fixture", "other"),
+            pass.replace(TEST, "carry::tests::contract_extra"),
+            pass.replace("ok", "ignored"),
+            format!("{pass}\nmalformed"),
+        ] {
+            assert!(nextest_result(&CONTRACT, true, &bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
