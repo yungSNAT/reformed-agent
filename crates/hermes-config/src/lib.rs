@@ -57,7 +57,7 @@ pub use loader::{
     remove_file_no_follow, resolve_credential_link_target, resolve_prefill_messages_file,
     resolve_prefill_messages_path, resolve_symlink_target, save_config_yaml, set_user_config_value,
     try_load_effective_config_yaml_value, user_config_field_display, user_config_ignored,
-    validate_config, ConfigError, ConfigSetResult, NoFollowRead,
+    validate_config, ConfigError, ConfigSetResult, NoFollowRead, UserConfigEdit,
 };
 pub use managed_gateway::{
     build_vendor_gateway_url, coerce_modal_mode, env_var_enabled, get_tool_gateway_scheme,

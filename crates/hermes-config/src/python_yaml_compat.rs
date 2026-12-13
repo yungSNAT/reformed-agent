@@ -600,7 +600,7 @@ pub(crate) fn drop_written_default_platform_toolsets(
 }
 
 /// Python often declares `telegram:` / `discord:` at the **root** instead of under `platforms:`.
-fn lift_root_platform_blocks(map: &mut Mapping) {
+pub(crate) fn lift_root_platform_blocks(map: &mut Mapping, include: impl Fn(&str) -> bool) {
     const NAMES: &[&str] = &[
         "telegram",
         "discord",
@@ -627,7 +627,7 @@ fn lift_root_platform_blocks(map: &mut Mapping) {
 
     for name in NAMES {
         let nk = key(name);
-        if platforms.contains_key(&nk) {
+        if !include(name) || platforms.contains_key(&nk) {
             continue;
         }
         if let Some(block) = map.remove(&nk) {
@@ -652,7 +652,7 @@ pub(crate) fn normalize_config_yaml_root(map: &mut Mapping) {
     lift_toolsets_to_tools(map);
     normalize_platform_toolsets(map);
     normalize_session_reset(map);
-    lift_root_platform_blocks(map);
+    lift_root_platform_blocks(map, |_| true);
 }
 
 #[cfg(test)]

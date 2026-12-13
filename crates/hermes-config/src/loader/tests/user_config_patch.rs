@@ -1,4 +1,23 @@
 #[test]
+fn an_empty_model_template_cannot_reassign_the_original_provider_key() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    clear_managed_scope_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("config.yaml");
+    let input = "model:\n  api_key: synthetic\n  base_url: https://original.invalid\n  default: {model: '${REFORMED_TEST_EMPTY_ALIAS}', provider: target}\n  name: {model: first, provider: original}\n";
+    std::fs::write(&path, input).unwrap();
+    set_test_env("REFORMED_TEST_EMPTY_ALIAS", " ");
+    let prior = load_from_yaml(&path);
+    let result = persist_model_selection(&path, "target:second");
+    remove_test_env("REFORMED_TEST_EMPTY_ALIAS");
+    let prior = prior.unwrap();
+    assert_eq!(prior.model.as_deref(), Some("original:first"));
+    assert_eq!(prior.llm_providers["original"].api_key.as_deref(), Some("synthetic"));
+    assert!(matches!(result, Err(ConfigError::ValidationError(_))));
+    assert_eq!(std::fs::read_to_string(path).unwrap(), input);
+}
+
+#[test]
 fn model_edit_compares_resolved_routes_but_preserves_their_templates() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     clear_managed_scope_test_env();

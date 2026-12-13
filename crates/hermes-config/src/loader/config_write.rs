@@ -1,4 +1,6 @@
-/// Serialize `GatewayConfig` to YAML. Creates parent directories. Omits `home_dir` from output.
+/// Replace the whole document with `GatewayConfig`, omitting `home_dir`.
+/// For read-modify-write operations use [`UserConfigEdit`] to preserve unknown
+/// fields and detect another writer between reading and saving.
 pub fn save_config_yaml(path: &Path, config: &GatewayConfig) -> Result<(), ConfigError> {
     let mut to_save = config.clone();
     to_save.home_dir = None;

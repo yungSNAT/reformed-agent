@@ -1,8 +1,8 @@
 //! Serialise profile edits across processes, including those using a symlink.
 use super::{
-    atomic_write_bytes_no_follow, check_no_follow_leaf, create_temp_file, editable_config,
-    io_to_config_error, normalize_yaml_sequence_indent, open_regular_file_no_follow,
-    read_regular_file_no_follow, resolve_credential_link_target, secure_config_file, target_parent,
+    check_no_follow_leaf, create_temp_file, editable_config, io_to_config_error,
+    normalize_yaml_sequence_indent, open_regular_file_no_follow, read_regular_file_no_follow,
+    resolve_credential_link_target, secure_config_file, target_parent,
     try_load_managed_config_overlay, user_config_ignored, validate_user_config_value,
     verify_no_follow_target, yaml_to_config_error, ConfigError, GatewayConfig, NoFollowRead,
 };
@@ -11,7 +11,10 @@ use std::fs::{self, File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+mod edit;
 mod model;
+
+pub use edit::UserConfigEdit;
 
 const LOCK_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -99,6 +102,11 @@ impl<'a> Update<'a> {
         self.replace(text.as_deref())
     }
 
+    fn matches(&self, other: Option<&NoFollowRead>) -> bool {
+        self.before.as_ref().map(|f| (f.identity, &f.content))
+            == other.map(|f| (f.identity, &f.content))
+    }
+
     pub(super) fn replace(self, yaml: Option<&str>) -> Result<(), ConfigError> {
         let conflict = || {
             ConfigError::MergeConflict(format!("{} changed during the update", self.path.display()))
@@ -111,24 +119,64 @@ impl<'a> Update<'a> {
         // Also catch in-place edits from programs that do not take the lock.
         // The handle stays open until the atomic writer's final identity check.
         let current = snapshot(&self.target)?;
-        if current.as_ref().map(|r| (r.identity, &r.content))
-            != self.before.as_ref().map(|r| (r.identity, &r.content))
-        {
+        if !self.matches(current.as_ref()) {
             return Err(conflict());
         }
         drop(current);
-        if let Some(yaml) = yaml {
-            atomic_write_bytes_no_follow(&self.target, yaml.as_bytes(), self.before)?;
-        }
-        secure_config_file(&self.target)
+        let Some(yaml) = yaml else {
+            return secure_config_file(&self.target);
+        };
+        let Some(read) = self.before else {
+            return create_profile(&self.target, yaml.as_bytes());
+        };
+        replace_profile(&self.target, yaml.as_bytes(), read)
     }
+}
+
+// Set access on the staged file so a later replacement cannot be chmodded.
+fn replace_profile(path: &Path, bytes: &[u8], read: NoFollowRead) -> Result<(), ConfigError> {
+    super::atomic_write_bytes_with_mode(
+        path,
+        bytes,
+        super::AtomicWriteMode::NoFollowExisting {
+            identity: Some(read.identity),
+            profile: Some(&read.content),
+        },
+        Some(read.open),
+    )
+}
+
+// A non-cooperating writer may create the profile after the last snapshot.
+// Publish only if the name is still free, with private access from creation.
+fn create_profile(path: &Path, bytes: &[u8]) -> Result<(), ConfigError> {
+    use std::io::Write;
+
+    let parent = target_parent(path);
+    let mut temp = tempfile::Builder::new()
+        .prefix(".profile-")
+        .make_in(parent, |tmp| create_temp_file(tmp, path, true))
+        .map_err(io_to_config_error)?;
+    temp.write_all(bytes).map_err(io_to_config_error)?;
+    temp.as_file().sync_all().map_err(io_to_config_error)?;
+    super::verify_parent_unchanged(path, parent)?;
+    temp.into_temp_path()
+        .persist_noclobber(path)
+        .map_err(|err| {
+            if err.error.kind() == std::io::ErrorKind::AlreadyExists {
+                ConfigError::MergeConflict("another writer created the profile".into())
+            } else {
+                io_to_config_error(err.error)
+            }
+        })
 }
 
 /// Save a global model selection without serialising the effective settings.
 /// Return the validated user settings for diagnostics about this exact edit.
 pub fn persist_model_selection(path: &Path, selection: &str) -> Result<GatewayConfig, ConfigError> {
     let managed = model_policy()?;
-    let result = save_selection(path, selection, managed.as_ref());
+    let result = Update::open(path).and_then(|(update, root)| {
+        save_selection(update, root, selection, managed.as_ref(), false)
+    });
     // A gateway may keep a process default on a plain file error. That
     // fallback must never bypass a managed model or a changed policy.
     if matches!(result, Err(ConfigError::ParseError(_)))
@@ -143,17 +191,18 @@ pub fn persist_model_selection(path: &Path, selection: &str) -> Result<GatewayCo
 }
 
 fn save_selection(
-    path: &Path,
+    update: Update<'_>,
+    mut root: Value,
     selection: &str,
     managed: Option<&serde_json::Value>,
+    other_changes: bool,
 ) -> Result<GatewayConfig, ConfigError> {
     let provider = managed
         .and_then(|m| m.get("model"))
         .map(managed_provider)
         .transpose()?;
-    let (update, mut root) = Update::open(path)?;
     let changed = model::select(&mut root, selection, provider)?;
-    let (config, text) = encode(&root, changed)?;
+    let (config, text) = encode(&root, changed || other_changes)?;
     if model_policy()?.as_ref() != managed {
         return Err(ConfigError::MergeConflict(
             "managed settings changed during the update".into(),
@@ -193,5 +242,7 @@ fn managed_provider(model: &serde_json::Value) -> Result<&str, ConfigError> {
         .ok_or_else(|| ConfigError::ValidationError("the default model is managed".into()))
 }
 
+#[cfg(test)]
+mod edit_tests;
 #[cfg(test)]
 mod tests;

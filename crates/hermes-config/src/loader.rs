@@ -104,10 +104,54 @@ pub fn resolve_credential_link_target(path: &Path) -> std::io::Result<PathBuf> {
 }
 
 #[derive(Clone, Copy)]
-enum AtomicWriteMode {
+enum AtomicWriteMode<'a> {
     PreserveExisting,
     OwnerOnly,
-    NoFollowExisting(Option<crate::FileIdentity>),
+    NoFollowExisting {
+        identity: Option<crate::FileIdentity>,
+        profile: Option<&'a str>,
+    },
+}
+
+impl AtomicWriteMode<'_> {
+    fn private_temp(self) -> bool {
+        match self {
+            Self::OwnerOnly => true,
+            Self::PreserveExisting => false,
+            Self::NoFollowExisting { profile, .. } => {
+                #[cfg(unix)]
+                let private = profile.is_some() && config_chmod_enabled();
+                #[cfg(not(unix))]
+                let private = profile.is_some();
+                private
+            }
+        }
+    }
+
+    fn check_profile_bytes(self, path: &Path, mut file: &std::fs::File) -> Result<(), ConfigError> {
+        use std::io::{Read, Seek};
+        // An editor outside the profile lock can write in place whilst the
+        // new file is syncing. Recheck the bytes before the final path checks.
+        // Such a writer can still race the last check and the rename.
+        if let Self::NoFollowExisting {
+            profile: Some(original),
+            ..
+        } = self
+        {
+            file.rewind().map_err(io_to_config_error)?;
+            let mut current = Vec::with_capacity(original.len());
+            file.take(original.len() as u64 + 1)
+                .read_to_end(&mut current)
+                .map_err(io_to_config_error)?;
+            if current != original.as_bytes() {
+                return Err(ConfigError::MergeConflict(format!(
+                    "{} changed during the update",
+                    path.display()
+                )));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Atomically write bytes to a path by writing a sibling temp file then renaming.
@@ -186,7 +230,10 @@ pub fn atomic_write_bytes_no_follow(
     atomic_write_bytes_with_mode(
         path,
         bytes,
-        AtomicWriteMode::NoFollowExisting(identity),
+        AtomicWriteMode::NoFollowExisting {
+            identity,
+            profile: None,
+        },
         open,
     )
 }
@@ -708,12 +755,7 @@ fn finalize_windows_handle(
         // open of the same file.
         HandleKind::OtherReparse => {
             let plain = std::fs::File::open(open_path).map_err(io_to_config_error)?;
-            if crate::file_identity_from_file(&plain) != Some(handle_id) {
-                return Err(ConfigError::ParseError(format!(
-                    "target file changed concurrently at {}",
-                    display_path.display()
-                )));
-            }
+            verify_open_file(display_path, &plain, handle_id)?;
             plain
         }
     };
@@ -781,23 +823,55 @@ fn check_no_follow_leaf(
     }
 }
 
+fn verify_open_file(
+    path: &Path,
+    file: &std::fs::File,
+    expected: crate::FileIdentity,
+) -> Result<(), ConfigError> {
+    if crate::file_identity_from_file(file) != Some(expected) {
+        return Err(ConfigError::ParseError(format!(
+            "target file changed concurrently at {}",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+// Recheck the pathname first and the held identity last. A move on FAT can
+// leave a different file with the same ID in the original directory slot.
+fn verify_publish_target(
+    path: &Path,
+    target: &Path,
+    real_parent: &Path,
+    expected_id: Option<crate::FileIdentity>,
+    held: Option<&std::fs::File>,
+) -> Result<(), ConfigError> {
+    verify_parent_unchanged(path, real_parent)?;
+    check_no_follow_leaf(target, expected_id, expected_id.is_some())?;
+    if let (Some(identity), Some(file)) = (expected_id, held) {
+        verify_open_file(path, file, identity)?;
+    }
+    Ok(())
+}
+
 fn atomic_write_bytes_with_mode(
     path: &Path,
     bytes: &[u8],
-    mode: AtomicWriteMode,
+    mode: AtomicWriteMode<'_>,
     // The replaced file, held open until the last identity check.
     mut held: Option<std::fs::File>,
 ) -> Result<(), ConfigError> {
+    let owner_only = mode.private_temp();
     let (target_buf, expected_parent, expected_id) = match mode {
         AtomicWriteMode::PreserveExisting => (resolve_symlink_target(path), None, None),
         AtomicWriteMode::OwnerOnly => {
             let resolved = resolve_credential_link_target(path).map_err(io_to_config_error)?;
             (resolved, None, None)
         }
-        AtomicWriteMode::NoFollowExisting(expected_id) => {
+        AtomicWriteMode::NoFollowExisting { identity, .. } => {
             let (real_parent, real_path) =
-                verify_no_follow_target(path, expected_id, expected_id.is_some())?;
-            (real_path, Some(real_parent), expected_id)
+                verify_no_follow_target(path, identity, identity.is_some())?;
+            (real_path, Some(real_parent), identity)
         }
     };
     let target = target_buf.as_path();
@@ -806,7 +880,7 @@ fn atomic_write_bytes_with_mode(
             .map_err(|e| ConfigError::ParseError(e.to_string()))?;
     }
     let parent = target_parent(target);
-    if !matches!(mode, AtomicWriteMode::NoFollowExisting(_)) {
+    if expected_parent.is_none() {
         std::fs::create_dir_all(parent).map_err(io_to_config_error)?;
     }
     // A name already taken, by another writer or a crashed run whose pid and
@@ -814,11 +888,7 @@ fn atomic_write_bytes_with_mode(
     let mut attempts = 0;
     let (tmp_path, mut file) = loop {
         let tmp_path = atomic_temp_path(target)?;
-        match create_temp_file(
-            &tmp_path,
-            target,
-            matches!(mode, AtomicWriteMode::OwnerOnly),
-        ) {
+        match create_temp_file(&tmp_path, target, owner_only) {
             Ok(file) => break (tmp_path, file),
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists && attempts < 15 => {
                 attempts += 1;
@@ -832,7 +902,7 @@ fn atomic_write_bytes_with_mode(
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            if matches!(mode, AtomicWriteMode::OwnerOnly) {
+            if owner_only {
                 file.set_permissions(std::fs::Permissions::from_mode(0o600))
                     .map_err(io_to_config_error)?;
             } else if let Ok(existing) = std::fs::symlink_metadata(target) {
@@ -856,24 +926,15 @@ fn atomic_write_bytes_with_mode(
             // so give the new file the replaced file's access list here.
             #[cfg(windows)]
             preserve_access_list(target, &tmp_path, &mut held, path)?;
-            verify_parent_unchanged(path, real_parent)?;
-            check_no_follow_leaf(target, expected_id, expected_id.is_some())?;
-            // FAT derives a file's ID from its directory slot, so the read
-            // file renamed away and a new file in its slot would match above;
-            // the held file must still carry the ID too.
-            if let (Some(expected), Some(existing)) = (expected_id, &held) {
-                if crate::file_identity_from_file(existing) != Some(expected) {
-                    return Err(ConfigError::ParseError(format!(
-                        "target file changed concurrently at {}",
-                        path.display()
-                    )));
-                }
+            if let Some(existing) = &held {
+                mode.check_profile_bytes(path, existing)?;
             }
+            verify_publish_target(path, target, real_parent, expected_id, held.as_ref())?;
         }
         drop(held.take());
         // On Windows an owner-only file is renamed into place with its own
         // DACL: ReplaceFileW, or a copy, would keep the replaced file's.
-        let plain_rename = matches!(mode, AtomicWriteMode::NoFollowExisting(_))
+        let plain_rename = expected_parent.is_some()
             || (cfg!(windows) && matches!(mode, AtomicWriteMode::OwnerOnly));
         replace_temp_file(&tmp_path, target, plain_rename)?;
         #[cfg(unix)]
@@ -1174,12 +1235,12 @@ fn secure_config_file(path: &Path) -> Result<(), ConfigError> {
     }
     use std::os::unix::fs::PermissionsExt;
 
-    let mut permissions = std::fs::metadata(path)
-        .map_err(io_to_config_error)?
-        .permissions();
+    let (file, _) = open_regular_file_no_follow(path, path)?;
+    let mut permissions = file.metadata().map_err(io_to_config_error)?.permissions();
     if permissions.mode() & 0o777 != 0o600 {
         permissions.set_mode(0o600);
-        std::fs::set_permissions(path, permissions).map_err(io_to_config_error)?;
+        file.set_permissions(permissions)
+            .map_err(io_to_config_error)?;
     }
     Ok(())
 }
@@ -2349,7 +2410,7 @@ include!("loader/user_config_patch.rs");
 
 mod config_path;
 mod config_update;
-pub use config_update::persist_model_selection;
+pub use config_update::{persist_model_selection, UserConfigEdit};
 include!("loader/config_write.rs");
 
 // ---------------------------------------------------------------------------

@@ -59,6 +59,11 @@ fn provider_of(block: &Mapping) -> Option<String> {
 // model aliases supplies a name. Never overwrite an unknown container.
 fn model_slot(block: &Mapping) -> Result<(&'static str, Option<&'static str>), ConfigError> {
     if let Some(current) = model_default(block) {
+        // Runtime expansion happens before alias selection. Editing an empty
+        // template here could activate a different provider with the old key.
+        if expand_env_refs_in_str(current.name).trim().is_empty() {
+            return Err(invalid_block());
+        }
         return Ok((current.field, current.nested_field));
     }
     let field = "default";
@@ -78,6 +83,34 @@ fn model_slot(block: &Mapping) -> Result<(&'static str, Option<&'static str>), C
         None | Some(Value::Null | Value::String(_)) => Ok((field, None)),
         _ => Err(invalid_block()),
     }
+}
+
+// A named profile assigns its exact model. A bare name does not request
+// the previous profile's provider. Never silently detach inline credentials.
+pub(super) fn clear_explicit_provider(root: &mut Value) -> Result<(), ConfigError> {
+    let Some(block) = root.get_mut("model").and_then(Value::as_mapping_mut) else {
+        return Ok(());
+    };
+    let (field, inner) = model_slot(block)?;
+    let clear = |map: &mut Mapping| {
+        if ROUTE_SETTINGS.iter().any(|key| map.contains_key(*key)) {
+            return Err(ConfigError::ValidationError(
+                "specify a provider for a profile with inline connection settings".into(),
+            ));
+        }
+        map.remove("provider");
+        map.remove("context_length");
+        Ok(())
+    };
+    clear(block)?;
+    if inner.is_some() {
+        let item = block
+            .get_mut(field)
+            .and_then(Value::as_mapping_mut)
+            .ok_or_else(invalid_block)?;
+        clear(item)?;
+    }
+    Ok(())
 }
 
 fn select_in_block(
@@ -131,8 +164,10 @@ fn select_in_block(
     Ok(true)
 }
 
+const ROUTE_SETTINGS: [&str; 5] = ["base_url", "api_mode", "api_key", "key_env", "api_key_env"];
+
 fn remove_route_settings(block: &mut Mapping) {
-    for key in ["base_url", "api_mode", "api_key", "key_env", "api_key_env"] {
+    for key in ROUTE_SETTINGS {
         block.remove(key);
     }
 }
