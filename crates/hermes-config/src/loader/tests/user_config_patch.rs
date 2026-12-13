@@ -1,4 +1,95 @@
 #[test]
+fn model_edit_compares_resolved_routes_but_preserves_their_templates() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    clear_managed_scope_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("config.yaml");
+    let input = "# unchanged\nmodel: {provider: '${REFORMED_TEST_MODEL_ROUTE}', default: first, base_url: '${ENDPOINT}', api_key_env: LOCAL_ENV}\n";
+    std::fs::write(&path, input).unwrap();
+    set_test_env("REFORMED_TEST_MODEL_ROUTE", "openai");
+    let same = persist_model_selection(&path, "openai:first");
+    let saved = std::fs::read_to_string(&path).unwrap();
+    let new_model = persist_model_selection(&path, "openai:second");
+    remove_test_env("REFORMED_TEST_MODEL_ROUTE");
+    let unknown_route = persist_model_selection(&path, "other:third");
+
+    same.unwrap();
+    assert_eq!(saved, input);
+    new_model.unwrap();
+    assert!(unknown_route.is_err());
+    let yaml: serde_yaml::Value =
+        serde_yaml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(yaml["model"]["default"], "second");
+    assert_eq!(yaml["model"]["provider"], "${REFORMED_TEST_MODEL_ROUTE}");
+    assert_eq!(yaml["model"]["base_url"], "${ENDPOINT}");
+    assert_eq!(yaml["model"]["api_key_env"], "LOCAL_ENV");
+}
+
+#[test]
+fn a_broken_profile_cannot_bypass_a_managed_model_via_the_process_fallback() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    clear_managed_scope_test_env();
+    let user = tempfile::tempdir().unwrap();
+    let managed = tempfile::tempdir().unwrap();
+    let path = user.path().join("config.yaml");
+    let policy = managed.path().join("config.yaml");
+    let broken = "model: [broken";
+    std::fs::write(&path, broken).unwrap();
+    let plain = persist_model_selection(&path, "other:second");
+    set_test_env("HERMES_MANAGED_DIR", managed.path());
+    let mut blocked = Vec::new();
+    for text in ["model: pinned:forced", "model: {provider: pinned}", broken] {
+        std::fs::write(&policy, text).unwrap();
+        blocked.push(persist_model_selection(&path, "other:second"));
+    }
+    clear_managed_scope_test_env();
+
+    assert!(matches!(plain, Err(ConfigError::ParseError(_))));
+    for result in blocked {
+        assert!(matches!(result, Err(ConfigError::ValidationError(_))));
+    }
+    assert_eq!(std::fs::read_to_string(path).unwrap(), broken);
+}
+
+#[test]
+fn model_edit_obeys_managed_provider_and_refuses_locked_or_broken_layers() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    clear_managed_scope_test_env();
+    let user = tempfile::tempdir().unwrap();
+    let managed = tempfile::tempdir().unwrap();
+    let path = user.path().join("config.yaml");
+    let policy = managed.path().join("config.yaml");
+    std::fs::write(&path, "model: old:first\n").unwrap();
+    std::fs::write(&policy, "model: {provider: pinned}\n").unwrap();
+    set_test_env("HERMES_MANAGED_DIR", managed.path());
+
+    let wrong = persist_model_selection(&path, "other:second");
+    let unchanged = std::fs::read_to_string(&path).unwrap();
+    let allowed = persist_model_selection(&path, "second");
+    let expected = std::fs::read_to_string(&path).unwrap();
+    let mut blocked = Vec::new();
+    for text in [
+        "model: pinned:forced\n",
+        "model: [broken",
+        "model: {provider: pinned}\n",
+    ] {
+        std::fs::write(&policy, text).unwrap();
+        if text.contains("provider: pinned") {
+            set_test_env("HERMES_IGNORE_USER_CONFIG", "1");
+        }
+        blocked.push(persist_model_selection(&path, "pinned:third"));
+    }
+    clear_managed_scope_test_env();
+
+    assert!(wrong.is_err());
+    assert_eq!(unchanged, "model: old:first\n");
+    allowed.unwrap();
+    assert!(expected.contains("pinned:second"));
+    assert!(blocked.iter().all(Result::is_err));
+    assert_eq!(std::fs::read_to_string(path).unwrap(), expected);
+}
+
+#[test]
 fn set_user_config_value_preserves_list_siblings_for_indexed_paths() {
     use tempfile::tempdir;
 

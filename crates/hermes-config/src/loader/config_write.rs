@@ -1,18 +1,13 @@
 /// Serialize `GatewayConfig` to YAML. Creates parent directories. Omits `home_dir` from output.
 pub fn save_config_yaml(path: &Path, config: &GatewayConfig) -> Result<(), ConfigError> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(io_to_config_error)?;
-    }
     let mut to_save = config.clone();
     to_save.home_dir = None;
     let yaml = serde_yaml::to_string(&to_save)
         .map(|yaml| normalize_yaml_sequence_indent(&yaml))
         .map_err(yaml_to_config_error)?;
     // The file may have changed since this typed configuration was loaded.
-    require_readable_config_before_write(path)?;
-    atomic_write_bytes(path, yaml.as_bytes())?;
-    secure_config_file(path)?;
-    Ok(())
+    let (update, _) = config_update::Update::open(path)?;
+    update.replace(Some(&yaml))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,18 +84,14 @@ pub fn set_user_config_value(
     };
 
     if writes_config {
-        let mut root = require_readable_config_before_write(&config_path)?;
+        let (update, mut root) = config_update::Update::open(&config_path)?;
         // Only the nested setting is bridged. A literal top-level key with
         // the same spelling must not change the terminal, web or display.
         if key.contains('.') && root.get(key).is_some() {
             env_key = None;
         }
         let changed = config_path::set_yaml_path(&mut root, key, scalar_yaml_value(value))?;
-        validate_user_config_value(&root)?;
-        if changed {
-            atomic_yaml_write(&config_path, &root, None)?;
-        }
-        secure_config_file(&config_path)?;
+        update.save(&root, changed)?;
         result.config_path = Some(config_path);
         result.config_key = Some(key.to_string());
     }
@@ -255,8 +246,8 @@ fn scalar_yaml_value(value: &str) -> serde_yaml::Value {
 
 /// Always check the file being edited. An ignored layer or recovered settings
 /// cannot establish that it is safe to replace the on-disk document.
-fn require_readable_config_before_write(path: &Path) -> Result<serde_yaml::Value, ConfigError> {
-    let Some((map, original)) = read_config_views(path).map_err(ConfigError::ParseError)? else {
+fn editable_config(path: &Path, text: &str) -> Result<serde_yaml::Value, ConfigError> {
+    let Some((map, original)) = parse_config_views(path, text).map_err(ConfigError::ParseError)? else {
         return Ok(serde_yaml::Value::Mapping(serde_yaml::Mapping::new()));
     };
     let emitted = serde_yaml::to_string(&map).map_err(yaml_to_config_error)?;
@@ -269,7 +260,7 @@ fn require_readable_config_before_write(path: &Path) -> Result<serde_yaml::Value
     Ok(serde_yaml::Value::Mapping(map))
 }
 
-fn validate_user_config_value(root: &serde_yaml::Value) -> Result<(), ConfigError> {
+fn validate_user_config_value(root: &serde_yaml::Value) -> Result<GatewayConfig, ConfigError> {
     let mut normalized = root.clone();
     if let serde_yaml::Value::Mapping(ref mut m) = normalized {
         crate::python_yaml_compat::normalize_config_yaml_root(m);
@@ -280,7 +271,8 @@ fn validate_user_config_value(root: &serde_yaml::Value) -> Result<(), ConfigErro
         serde_yaml::from_value(normalized).map_err(yaml_to_config_error)?;
     normalize_platform_aliases(&mut cfg);
     normalize_provider_secrets(&mut cfg);
-    validate_config(&cfg)
+    validate_config(&cfg)?;
+    Ok(cfg)
 }
 
 fn save_env_key_value(path: &Path, key: &str, value: &str) -> Result<(), ConfigError> {

@@ -1606,10 +1606,17 @@ fn read_config_views(
     let Some(text) = read_config_document(path)? else {
         return Ok(None);
     };
-    let Some(map) = config_mapping(path, &text)? else {
+    parse_config_views(path, &text)
+}
+
+fn parse_config_views(
+    path: &Path,
+    text: &str,
+) -> Result<Option<(serde_yaml::Mapping, serde_json::Value)>, String> {
+    let Some(map) = config_mapping(path, text)? else {
         return Ok(None);
     };
-    Ok(Some((map, config_json(path, &text)?)))
+    Ok(Some((map, config_json(path, text)?)))
 }
 
 /// Load raw user config plus managed-scope overlay for standalone runtime readers.
@@ -2341,6 +2348,8 @@ fn normalize_provider_secrets(config: &mut GatewayConfig) {
 include!("loader/user_config_patch.rs");
 
 mod config_path;
+mod config_update;
+pub use config_update::persist_model_selection;
 include!("loader/config_write.rs");
 
 // ---------------------------------------------------------------------------
