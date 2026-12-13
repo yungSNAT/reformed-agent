@@ -208,7 +208,7 @@ mod tests {
         set_user_config_value(dir.path(), r"future.root\\.label", "new").unwrap();
         let text = std::fs::read_to_string(path).unwrap();
         let value: serde_json::Value = serde_yaml::from_str(&text).unwrap();
-        assert_eq!(value["future"][r"root\"]["label"], "new");
+        assert_eq!(value["future"]["root\\"]["label"], "new");
         assert_eq!(value["future"]["root.label"], "keep");
     }
 
