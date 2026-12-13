@@ -202,6 +202,7 @@ fn manager_unix_lifecycle_reattach_isolation_and_close() {
     let owner = test_owner("s-unix");
     let other_owner = test_owner("s-other");
 
+    // Interactive shells can send terminal queries that the test never answers.
     let first = mgr
         .open_or_attach_with_shell(owner.clone(), tmp.path(), 80, 24, 10, Some("/bin/sh"))
         .expect("unix pty open");
