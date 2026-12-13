@@ -202,6 +202,17 @@ pub fn dispatch_case(op: &str, input: &Value) -> Result<Value, String> {
             let model = input["model"].as_str().ok_or("missing input.model")?;
             Ok(hermes_intelligence::model_metadata::get_model_context_length(model).into())
         }
+        "gemini_transcript_text" => {
+            let body = input
+                .get("body")
+                .filter(|body| body.is_object())
+                .ok_or("missing input.body")?;
+            Ok(hermes_intelligence::transcription::gemini_transcript_text(body).into())
+        }
+        "extract_transcript_text" => {
+            let text = input["text"].as_str().ok_or("missing input.text")?;
+            Ok(hermes_intelligence::transcription::extract_transcript_text(text.to_owned()).into())
+        }
         "parse_compress_args" => {
             let args = input["args"].as_str().ok_or("missing input.args")?;
             let request = hermes_intelligence::manual_compression::parse_compress_args(args);
@@ -408,6 +419,18 @@ mod tests {
         assert_eq!(
             dispatch_case("get_model_context_length", &json!({"model": 12})),
             Err("missing input.model".to_string())
+        );
+    }
+
+    #[test]
+    fn transcript_cases_require_a_text_field() {
+        assert_eq!(
+            dispatch_case("gemini_transcript_text", &json!({"body": false})),
+            Err("missing input.body".to_string())
+        );
+        assert_eq!(
+            dispatch_case("extract_transcript_text", &json!({"text": false})),
+            Err("missing input.text".to_string())
         );
     }
 

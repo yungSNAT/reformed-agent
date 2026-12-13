@@ -1,0 +1,103 @@
+{
+  "schema_version": 1,
+  "fixture_group": "transcription",
+  "python_module": "speech/transcription/cloud.py",
+  "cases": [
+    {
+      "id": "join-model-text",
+      "op": "gemini_transcript_text",
+      "input": {"body": {"status": "completed", "steps": [
+        {"type": "user_input", "content": [{"type": "text", "text": "skip"}]},
+        {"type": "model_output", "content": [{"type": "text", "text": " River "}]},
+        {"type": "model_output", "content": [{"type": "audio"}, {"type": "text", "text": "survey. "}]}
+      ]}},
+      "expected": "River survey."
+    },
+    {
+      "id": "silence",
+      "op": "gemini_transcript_text",
+      "input": {"body": {"status": "completed", "steps": [
+        {"type": "model_output", "content": [{"type": "text", "text": " "}]}
+      ]}},
+      "expected": ""
+    },
+    {
+      "id": "plain",
+      "op": "extract_transcript_text",
+      "input": {"text": "  trail notes\n"},
+      "expected": "trail notes"
+    },
+    {
+      "id": "json-dictation",
+      "op": "extract_transcript_text",
+      "input": {"text": " {\"balance\": 7} "},
+      "expected": "{\"balance\": 7}"
+    },
+    {
+      "id": "number",
+      "op": "extract_transcript_text",
+      "input": {"text": "{\"text\":3}"},
+      "expected": "{\"text\":3}"
+    },
+    {
+      "id": "null",
+      "op": "extract_transcript_text",
+      "input": {"text": "{\"text\":null}"},
+      "expected": "{\"text\":null}"
+    },
+    {
+      "id": "malformed",
+      "op": "extract_transcript_text",
+      "input": {"text": " {\"text\":\"cut short\" "},
+      "expected": "{\"text\":\"cut short\""
+    },
+    {
+      "id": "suffix",
+      "op": "extract_transcript_text",
+      "input": {"text": "{\"text\":\"hello\"} and more"},
+      "expected": "{\"text\":\"hello\"} and more"
+    },
+    {
+      "id": "array",
+      "op": "extract_transcript_text",
+      "input": {"text": "[{\"text\":\"preserve array\"}]"},
+      "expected": "[{\"text\":\"preserve array\"}]"
+    },
+    {
+      "id": "blank",
+      "op": "extract_transcript_text",
+      "input": {"text": "{\"text\":\"  \"}"},
+      "expected": ""
+    },
+    {
+      "id": "nested",
+      "op": "extract_transcript_text",
+      "input": {"text": "{\"text\":\"{\\\"text\\\":\\\" 確認済み \\\",\\\"usage\\\":{\\\"seconds\\\":2}}\"}"},
+      "expected": "確認済み"
+    },
+    {
+      "id": "recogniser-header",
+      "op": "extract_transcript_text",
+      "input": {"text": " Language en-AU <audio_language>English</audio_language><asr_text>  First\nsecond. "},
+      "expected": "First\nsecond."
+    },
+    {
+      "id": "plain-header",
+      "op": "extract_transcript_text",
+      "input": {"text": "language classification is useful"},
+      "expected": "language classification is useful"
+    },
+    {
+      "id": "enveloped-header",
+      "op": "extract_transcript_text",
+      "input": {"text": "{\"text\":\"language es<asr_text> Buenos días\"}"},
+      "expected": "Buenos días"
+    },
+    {
+      "id": "raw-only",
+      "op": "extract_transcript_text",
+      "input": {"text": "<asr_text>spoken tag"},
+      "expected": "<asr_text>spoken tag"
+    }
+  ]
+}

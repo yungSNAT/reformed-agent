@@ -78,6 +78,10 @@ impl Default for VoiceFxConfig {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SttProvider {
     Whisper,
+    /// Google Gemini Transcribe. Smart mode applies spoken corrections.
+    GeminiTranscribe {
+        smart: bool,
+    },
     GroqWhisper,
     MistralVoxtral,
     DeepgramNova,
@@ -243,11 +247,22 @@ impl VoiceManager {
     pub async fn transcribe(&self, audio_data: &[u8], format: &str) -> Result<String, AgentError> {
         match &self.config.stt_provider {
             SttProvider::Whisper => self.transcribe_whisper(audio_data, format).await,
+            SttProvider::GeminiTranscribe { smart } => {
+                return hermes_tools::tools::transcription::gemini::transcribe(
+                    audio_data,
+                    format,
+                    self.config.language.as_deref(),
+                    *smart,
+                )
+                .await
+                .map_err(|err| AgentError::LlmApi(err.to_string()));
+            }
             SttProvider::GroqWhisper => self.transcribe_groq(audio_data, format).await,
             SttProvider::MistralVoxtral => self.transcribe_mistral(audio_data, format).await,
             SttProvider::DeepgramNova => self.transcribe_deepgram(audio_data, format).await,
             SttProvider::Custom(url) => self.transcribe_custom(url, audio_data, format).await,
         }
+        .map(hermes_intelligence::transcription::extract_transcript_text)
     }
 
     /// Synthesize text to speech (TTS).

@@ -1,8 +1,8 @@
-//! Speech-to-text transcription through OpenAI-compatible and Voxtral
+//! Speech-to-text transcription through Gemini Transcribe, OpenAI-compatible and Voxtral
 //! `/audio/transcriptions` endpoints, with optional Nous-managed gateway
 //! routing for OpenAI audio.
 //!
-//! Resolution order at request time:
+//! Explicit Gemini configuration pins the destination. For other providers:
 //!
 //! 1. **Managed**: when `HERMES_ENABLE_NOUS_MANAGED_TOOLS` is on AND a
 //!    Nous OAuth token resolves for the `openai-audio` vendor, the call
@@ -28,7 +28,24 @@ use hermes_config::managed_gateway::{
 };
 use hermes_core::{tool_schema, JsonSchema, ToolError, ToolHandler, ToolSchema};
 
+pub mod gemini;
+
 pub struct TranscriptionHandler;
+
+// Bind the operator's choice to this registry. A partially rewritten config
+// or a second profile in the same host must never change where a clip goes.
+struct ProfileTranscription {
+    stt: Option<Value>,
+    provider: Option<String>,
+}
+
+pub(crate) fn for_home(home: &std::path::Path) -> impl ToolHandler {
+    let provider = requested_provider_from_env();
+    ProfileTranscription {
+        stt: gemini::profile(home, provider.as_deref()),
+        provider,
+    }
+}
 
 const OPENAI_STT_MODELS: &[&str] = &["whisper-1", "gpt-4o-mini-transcribe", "gpt-4o-transcribe"];
 const GROQ_STT_MODELS: &[&str] = &[
@@ -186,17 +203,16 @@ pub(crate) fn parse_transcription_response(
     body: &str,
     response_format: &str,
 ) -> Result<String, ToolError> {
-    if response_format.eq_ignore_ascii_case("text") {
-        return Ok(body.trim().to_string());
-    }
-    let json: Value = serde_json::from_str(body)
-        .map_err(|e| ToolError::ExecutionFailed(format!("Whisper JSON: {e}")))?;
-    Ok(json
-        .get("text")
-        .and_then(|t| t.as_str())
-        .unwrap_or("")
-        .trim()
-        .to_string())
+    let text = if response_format.eq_ignore_ascii_case("text") {
+        body.to_owned()
+    } else {
+        let json: Value = serde_json::from_str(body)
+            .map_err(|e| ToolError::ExecutionFailed(format!("Whisper JSON: {e}")))?;
+        json["text"].as_str().unwrap_or_default().to_owned()
+    };
+    Ok(hermes_intelligence::transcription::extract_transcript_text(
+        text,
+    ))
 }
 
 /// Compose the endpoint metadata for a transcription request. Pure helper so
@@ -207,13 +223,9 @@ pub(crate) fn resolve_transcription_endpoint(
     requested_model: Option<&str>,
     requested_response_format: Option<&str>,
 ) -> Result<Option<TranscriptionEndpoint>, ToolError> {
-    let raw_provider = requested_provider
+    let provider = requested_provider
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .or_else(requested_provider_from_env);
-    let provider = raw_provider
-        .as_deref()
         .map(|provider| normalize_provider_name(provider).unwrap_or(provider));
 
     if provider.is_none() || provider == Some("openai") {
@@ -332,7 +344,7 @@ pub(crate) fn resolve_transcription_endpoint(
 }
 
 #[async_trait]
-impl ToolHandler for TranscriptionHandler {
+impl ToolHandler for ProfileTranscription {
     async fn execute(&self, params: Value) -> Result<String, ToolError> {
         let path = params
             .get("audio_path")
@@ -358,18 +370,36 @@ impl ToolHandler for TranscriptionHandler {
             .map(str::trim)
             .filter(|s| !s.is_empty());
 
+        let language = params
+            .get("language")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let stt = self.stt.as_ref().ok_or_else(|| {
+            ToolError::ExecutionFailed("Cannot read speech provider settings".into())
+        })?;
+        let environment = self.provider.as_deref();
+        if let Some(options) = gemini::select(stt, environment, provider, model)? {
+            return options
+                .transcribe_file(path, language, response_format)
+                .await;
+        }
         let managed = resolve_managed_tool_gateway("openai-audio", ResolveOptions::default());
-        let request =
-            resolve_transcription_endpoint(managed.as_ref(), provider, model, response_format)?
-                .ok_or_else(|| {
-                    ToolError::ExecutionFailed(
-                        "Transcription requires a configured STT provider: \
+        let request = resolve_transcription_endpoint(
+            managed.as_ref(),
+            provider.or(environment),
+            model,
+            response_format,
+        )?
+        .ok_or_else(|| {
+            ToolError::ExecutionFailed(
+                "Transcription requires a configured STT provider: \
                          VOICE_TOOLS_OPENAI_KEY / HERMES_OPENAI_API_KEY / OPENAI_API_KEY \
                          for OpenAI, GROQ_API_KEY for Groq, MISTRAL_API_KEY for Mistral, \
                          or a Nous-managed openai-audio gateway."
-                            .into(),
-                    )
-                })?;
+                    .into(),
+            )
+        })?;
 
         let bytes = tokio::fs::read(path)
             .await
@@ -388,12 +418,7 @@ impl ToolHandler for TranscriptionHandler {
         if request.send_response_format {
             form = form.text("response_format", request.response_format.clone());
         }
-        if let Some(language) = params
-            .get("language")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
+        if let Some(language) = language {
             form = form.text("language", language.to_string());
         }
 
@@ -432,6 +457,19 @@ impl ToolHandler for TranscriptionHandler {
     }
 
     fn schema(&self) -> ToolSchema {
+        TranscriptionHandler.schema()
+    }
+}
+
+#[async_trait]
+impl ToolHandler for TranscriptionHandler {
+    async fn execute(&self, params: Value) -> Result<String, ToolError> {
+        for_home(&hermes_config::hermes_home())
+            .execute(params)
+            .await
+    }
+
+    fn schema(&self) -> ToolSchema {
         let mut props = IndexMap::new();
         props.insert(
             "audio_path".into(),
@@ -441,7 +479,7 @@ impl ToolHandler for TranscriptionHandler {
             "provider".into(),
             json!({
                 "type":"string",
-                "description":"STT provider: openai, groq, or mistral/voxtral. Defaults to managed/OpenAI, then Groq, then Mistral based on available credentials.",
+                "description":"Omit to use the configured speech provider. Always omit when Gemini Transcribe is configured.",
                 "enum":["openai","groq","mistral","voxtral"]
             }),
         );
@@ -459,7 +497,7 @@ impl ToolHandler for TranscriptionHandler {
         );
         tool_schema(
             "transcription",
-            "Transcribe audio into text via OpenAI, Groq Whisper, or Mistral Voxtral. \
+            "Transcribe audio into text via OpenAI, Groq Whisper, Mistral Voxtral or configured Gemini Transcribe. \
              Honors VOICE_TOOLS_OPENAI_KEY / HERMES_OPENAI_API_KEY (or OPENAI_API_KEY), \
              GROQ_API_KEY, MISTRAL_API_KEY, provider/model overrides, and routes OpenAI audio \
              through the Nous-managed openai-audio gateway when HERMES_ENABLE_NOUS_MANAGED_TOOLS is enabled.",
@@ -611,6 +649,24 @@ mod tests {
             normalize_stt_model("groq", Some("whisper-1")),
             "whisper-large-v3-turbo"
         );
+    }
+
+    #[test]
+    fn transcription_unwraps_gateway_text_inside_plain_and_json_replies() {
+        let wrapped = json!({"text": "  survey notes  ", "usage": {"seconds": 1}}).to_string();
+        let outer = json!({"text": wrapped}).to_string();
+        for format in ["text", "json", "verbose_json"] {
+            assert_eq!(
+                parse_transcription_response(&outer, format).unwrap(),
+                "survey notes"
+            );
+        }
+        let literal = r#"{"total":42}"#;
+        assert_eq!(
+            parse_transcription_response(literal, "text").unwrap(),
+            literal
+        );
+        assert!(parse_transcription_response("not json", "json").is_err());
     }
 
     #[test]
@@ -786,9 +842,101 @@ mod tests {
         assert!(desc.contains("HERMES_OPENAI_API_KEY"));
         assert!(desc.contains("GROQ_API_KEY"));
         assert!(desc.contains("MISTRAL_API_KEY"));
+        assert!(!desc.contains("\"gemini\""));
         assert!(desc.contains("provider"));
         assert!(desc.contains("model"));
         assert!(desc.contains("HERMES_ENABLE_NOUS_MANAGED_TOOLS"));
+    }
+
+    #[tokio::test]
+    async fn transcription_retains_the_provider_environment_at_registration() {
+        let _scope = EnvScope::new();
+        let home = tempfile::tempdir().unwrap();
+        let original = for_home(home.path());
+        std::env::set_var("STT_PROVIDER", "gemini");
+        let pinned = for_home(home.path());
+        let request = json!({"audio_path":"unused.wav"});
+        let error = original.execute(request).await.unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("requires a configured STT provider"),
+            "{error}"
+        );
+        std::env::set_var("STT_PROVIDER", "openai");
+        let error = pinned
+            .execute(json!({"audio_path":"unused.wav","provider":"openai"}))
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("Conflicting speech providers"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn transcription_rejects_malformed_settings_only_for_the_selected_route() {
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join("config.yaml");
+        for malformed in [
+            "stt: {gemini: true}",
+            "stt: {gemini: {mode: false}}",
+            "stt: {gemini: {base_url: [invalid]}}",
+            "stt: {gemini: {model: 42}}",
+            "stt: {gemini: {language: [fr]}}",
+            "stt: {language: 42}",
+        ] {
+            std::fs::write(&config, malformed).unwrap();
+            assert!(
+                gemini::profile(home.path(), Some("gemini")).is_none(),
+                "{malformed}"
+            );
+            assert!(
+                gemini::profile(home.path(), Some("openai")).is_some(),
+                "{malformed}"
+            );
+        }
+        for malformed in [
+            "stt: []",
+            "stt: {provider: 42}",
+            "stt: {provider: gemini, gemini: {mode: false}}",
+        ] {
+            std::fs::write(&config, malformed).unwrap();
+            assert!(gemini::profile(home.path(), None).is_none(), "{malformed}");
+        }
+    }
+
+    #[tokio::test]
+    async fn transcription_keeps_the_registered_profile_during_a_config_rewrite() {
+        let _scope = EnvScope::new();
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join("config.yaml");
+        std::fs::write(&config, "stt:\n  provider: openai\n").unwrap();
+        let original = for_home(home.path());
+        std::fs::write(&config, "stt:\n  provider: gemini\n").unwrap();
+        let pinned = for_home(home.path());
+        std::fs::write(&config, "stt: [").unwrap();
+        let unreadable = for_home(home.path());
+        let request = json!({"audio_path":"unused.wav","provider":"openai"});
+        let error = original.execute(request.clone()).await.unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("requires a configured STT provider"),
+            "{error}"
+        );
+        let error = pinned.execute(request.clone()).await.unwrap_err();
+        assert!(
+            error.to_string().contains("Conflicting speech providers"),
+            "{error}"
+        );
+        let error = unreadable.execute(request).await.unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("Cannot read speech provider settings"),
+            "{error}"
+        );
     }
 
     #[tokio::test]

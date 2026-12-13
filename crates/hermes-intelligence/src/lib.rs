@@ -22,6 +22,7 @@ pub mod router;
 pub mod session_insights;
 pub mod swarm_runtime;
 pub mod title;
+pub mod transcription;
 pub mod usage;
 pub mod usage_pricing;
 

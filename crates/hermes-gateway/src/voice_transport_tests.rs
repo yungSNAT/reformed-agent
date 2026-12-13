@@ -33,6 +33,14 @@ async fn configured_speech_routes_preserve_provider_response_formats() {
         );
 
         let root = std::env::var(SPEECH_ROOT).unwrap();
+        let custom = VoiceManager::new(VoiceConfig {
+            stt_provider: SttProvider::Custom(format!("{root}/wrapped")),
+            ..VoiceConfig::default()
+        });
+        assert_eq!(
+            custom.transcribe(b"wrapped fixture", "wav").await.unwrap(),
+            "Line one\nLine two"
+        );
         voice.openai_speech_url = format!("{root}/openai/v1/audio/speech").into();
         assert_eq!(
             voice.synthesize("Park survey").await.unwrap(),
@@ -118,6 +126,17 @@ async fn configured_speech_routes_preserve_provider_response_formats() {
 
     let server = MockServer::start().await;
     assert!(server.address().ip().is_loopback());
+    Mock::given(method("POST"))
+        .and(path("/wrapped"))
+        .and(body_bytes(b"wrapped fixture".as_slice()))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "transcript": serde_json::json!({
+                "text": "language en-AU<asr_text> Line one\nLine two "
+            }).to_string()
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
     Mock::given(method("POST"))
         .and(path("/groq/v1/audio/transcriptions"))
         .and(body_string_contains("name=\"response_format\"\r\n\r\ntext"))
@@ -277,11 +296,16 @@ async fn configured_speech_routes_preserve_provider_response_formats() {
     );
 
     let requests = server.received_requests().await.unwrap();
-    assert_eq!(requests.len(), 11);
+    assert_eq!(requests.len(), 12);
     let bearer = format!("Bearer {fixture_value}");
     let token = format!("Token {fixture_value}");
     for request in &requests {
         let (name, expected) = match request.url.path().split('/').nth(1) {
+            Some("wrapped") => {
+                assert!(!request.headers.contains_key("authorization"));
+                assert!(!request.headers.contains_key("xi-api-key"));
+                continue;
+            }
             Some("deepgram") => ("authorization", &token),
             Some("elevenlabs") => ("xi-api-key", &fixture_value),
             _ => ("authorization", &bearer),

@@ -10,6 +10,14 @@
       "fixture_dirs": ["model_metadata"]
     },
     {
+      "id": "transcription",
+      "status": "active",
+      "python": "speech/transcription/cloud.py",
+      "rust": "hermes_intelligence::transcription::extract_transcript_text",
+      "fixture_dirs": ["transcription"],
+      "note": "Normalise provider text after the transport has parsed its response."
+    },
+    {
       "id": "manual_compression",
       "status": "active",
       "python": "agent/conversation_compression_manual.py",

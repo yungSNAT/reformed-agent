@@ -92,6 +92,24 @@ If `faster-whisper` is installed, voice mode works with **zero API keys** for ST
 
 ---
 
+### Gemini Transcribe 1 in the Rust transcription tool
+
+To send audio to Google, choose `gemini` in your Reformed Agent profile and make `GEMINI_API_KEY` or `GOOGLE_API_KEY` available to the process. A key by itself leaves your provider unchanged. Add `voice` to the existing `platform_toolsets.cli` list if the transcription tool is unavailable.
+
+```yaml
+stt:
+  provider: gemini
+  gemini:
+    mode: verbatim
+    language: en-AU
+```
+
+Omit `language` for automatic detection. A language supplied with the tool request takes precedence. The default `verbatim` mode preserves what you said. Set `mode` to `smart` to let Google apply spoken edits. The default model is `gemini-transcribe-1`.
+
+You can also select the provider with `HERMES_STT_PROVIDER=gemini` or `STT_PROVIDER=gemini`. The first takes precedence. A conflicting profile or tool request stops transcription. Use an absolute profile path and restart the CLI after changing speech settings. If it cannot read the profile at startup, transcription stops. The gateway voice manager has a separate choice, `SttProvider::GeminiTranscribe { smart: false }`.
+
+Reformed sends clips of up to 14 MiB inline to Google's [Interactions API](https://ai.google.dev/gemini-api/docs/interactions) with `store: false`. Larger clips need splitting first. The client refuses custom Gemini transcription endpoints and redirects. It never retries a failed Gemini transcription with another provider.
+
 ## CLI Voice Mode
 
 Voice mode is available in both the **classic CLI** (`reformed chat`) and the **TUI** (`reformed --tui`). Behavior is identical across both — same slash commands, same VAD silence detection, same streaming TTS, same hallucination filter. The TUI additionally forwards crash-forensic logs to `~/.reformed-agent/logs/` so push-to-talk failures on exotic audio backends can be reported with a full stack trace rather than disappearing silently.

@@ -742,7 +742,7 @@ pub fn register_builtin_tools_with_data_dir(
         registry,
         "voice",
         Arc::new(HostOnly(
-            Arc::new(crate::tools::transcription::TranscriptionHandler),
+            Arc::new(crate::tools::transcription::for_home(&data_dir)),
             &[],
         )),
         "🎙️",
