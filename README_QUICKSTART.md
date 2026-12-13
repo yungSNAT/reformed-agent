@@ -10,7 +10,8 @@ You do not need to migrate it to use the new command.
 
 ## Install the CLI
 
-Choose one method. Start in an empty working folder. The first 2 examples check
+Choose one method. Start in an empty working folder. Stop if any step fails.
+The first 2 examples check
 the downloaded installer, install the CLI without starting setup and put it on
 the current shell’s path. For later shells, use the installed folder shown by
 the installer. See [Install](./README.md#install) for package managers, manual
@@ -33,13 +34,16 @@ curl -fsSL https://github.com/yungSNAT/reformed-agent/releases/download/v0.23.0/
 For `x86_64`, run in PowerShell 7.
 
 ```powershell
-Invoke-WebRequest 'https://github.com/yungSNAT/reformed-agent/releases/download/v0.23.0/install.ps1' -OutFile install.ps1 -ErrorAction Stop
-if ((Get-FileHash .\install.ps1 -Algorithm SHA256).Hash -ne '712d4821d3e65828ed569d69de1fbbe97c8105da1a28d62abce7c1f6578e8583') {
-    throw 'Installer checksum mismatch'
+& {
+    $ErrorActionPreference = 'Stop'
+    Invoke-WebRequest 'https://github.com/yungSNAT/reformed-agent/releases/download/v0.23.0/install.ps1' -OutFile install.ps1
+    if ((Get-FileHash .\install.ps1 -Algorithm SHA256).Hash -ne '712d4821d3e65828ed569d69de1fbbe97c8105da1a28d62abce7c1f6578e8583') {
+        throw 'Installer checksum mismatch'
+    }
+    $bin = Join-Path $env:LOCALAPPDATA 'Programs\ReformedAgent'
+    .\install.ps1 -Version v0.23.0 -InstallDir $bin -SkipSetup -NoModifyPath
+    $env:Path = "$bin;$env:Path"
 }
-$bin = Join-Path $env:LOCALAPPDATA 'Programs\ReformedAgent'
-.\install.ps1 -Version v0.23.0 -InstallDir $bin -SkipSetup -NoModifyPath -ErrorAction Stop
-$env:Path = "$bin;$env:Path"
 ```
 
 ### Other installation methods
@@ -57,7 +61,8 @@ reformed --version
 reformed config path
 ```
 
-Expect `Reformed Agent 0.23.0`. Check the folder in the second result before
+Stop if the first result is not `Reformed Agent 0.23.0`.
+Check the folder in the second result before
 you run setup or start a session. With no home override, the CLI uses
 `~/.reformed-agent` for a fresh install. If only `~/.hermes-agent-ultra`
 contains a profile, the CLI keeps using it. If both contain profiles, it
@@ -66,7 +71,7 @@ selects `~/.reformed-agent`. The check leaves the earlier profile in place.
 If the folder is unexpected, stop here. Follow the
 [profile selection instructions](./README.md#upgrading-an-existing-install)
 and run `reformed config path` again. Set `HERMES_HOME` to the existing folder
-to use it explicitly.
+before installation and leave it set when running the CLI to use that profile.
 
 ## Set up a provider
 
@@ -96,7 +101,7 @@ reformed doctor --deep --snapshot
 
 Add `--bundle` to create a support bundle. Review it before sharing.
 
-## Run the gateway
+## Run the gateway (optional)
 
 `reformed gateway setup` configures chat platforms. To run the gateway in the
 foreground, use the following command.
