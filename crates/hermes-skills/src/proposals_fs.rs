@@ -216,6 +216,10 @@ where
 }
 
 fn sync_ancestor_chain(abs_dir: &Path) -> Result<(), std::io::Error> {
+    #[cfg(windows)]
+    if platform::sync_profile_ancestors(abs_dir)? {
+        return Ok(());
+    }
     sync_ancestor_chain_with(
         abs_dir,
         platform::same_sync_boundary,
@@ -245,6 +249,13 @@ fn sync_level_parent(level: &Path, parent: &Path) -> Result<(), std::io::Error> 
 }
 
 pub(super) fn ensure_dir_durable(dir: Option<&Path>) -> Result<(), std::io::Error> {
+    ensure_dir_durable_with(dir, sync_ancestor_chain)
+}
+
+fn ensure_dir_durable_with(
+    dir: Option<&Path>,
+    sync_chain: impl Fn(&Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     let Some(dir) = dir else {
         return Ok(());
     };
@@ -254,7 +265,7 @@ pub(super) fn ensure_dir_durable(dir: Option<&Path>) -> Result<(), std::io::Erro
     let abs = resolve_abs_dir(dir)?;
     if abs.exists() {
         let canon = std::fs::canonicalize(&abs)?;
-        return sync_ancestor_chain(&canon);
+        return sync_chain(&canon);
     }
     let mut missing = Vec::new();
     let mut cursor = Some(abs.as_path());
@@ -264,6 +275,12 @@ pub(super) fn ensure_dir_durable(dir: Option<&Path>) -> Result<(), std::io::Erro
         }
         missing.push(path.to_path_buf());
         cursor = path.parent();
+    }
+    // A previous attempt may have made a directory but failed to flush
+    // its parent. Retry those barriers before adding anything below it.
+    #[cfg(windows)]
+    if let Some(existing) = cursor {
+        sync_chain(&std::fs::canonicalize(existing)?)?;
     }
     missing.reverse();
     for level in missing {
@@ -276,7 +293,7 @@ pub(super) fn ensure_dir_durable(dir: Option<&Path>) -> Result<(), std::io::Erro
         sync_level_parent(&level, parent)?;
     }
     let canon = std::fs::canonicalize(&abs)?;
-    sync_ancestor_chain(&canon)
+    sync_chain(&canon)
 }
 
 pub(super) fn parent_dir_for_sync(path: &Path) -> &Path {
@@ -289,6 +306,29 @@ pub(super) fn parent_dir_for_sync(path: &Path) -> &Path {
 #[cfg(test)]
 mod ancestor_sync_tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn failed_parent_barrier_blocks_descendants_until_a_retry_succeeds() {
+        let base = tempfile::tempdir().unwrap();
+        let partial = base.path().join("partly created");
+        std::fs::create_dir(&partial).unwrap();
+        let existing = std::fs::canonicalize(&partial).unwrap();
+        let store = partial.join("store");
+
+        for _ in 0..2 {
+            let err = ensure_dir_durable_with(Some(&store), |dir| {
+                assert_eq!(dir, existing);
+                Err(std::io::ErrorKind::PermissionDenied.into())
+            })
+            .unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+            assert!(!store.exists());
+        }
+        ensure_dir_durable(Some(&store)).unwrap();
+        assert!(store.is_dir());
+        ensure_dir_durable(Some(&store)).unwrap();
+    }
 
     #[test]
     fn sync_ancestor_chain_resolves_relative_paths_and_propagates_errors() {
