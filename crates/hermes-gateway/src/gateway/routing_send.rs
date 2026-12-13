@@ -554,6 +554,22 @@ impl Gateway {
         generation: &SessionGeneration,
         max_messages: usize,
     ) -> Option<CompressionOutcome> {
+        self.compress_context_with_before_replace(
+            session_key,
+            generation,
+            max_messages,
+            std::future::ready(()),
+        )
+        .await
+    }
+
+    async fn compress_context_with_before_replace(
+        &self,
+        session_key: &str,
+        generation: &SessionGeneration,
+        max_messages: usize,
+        before_replace: impl std::future::Future<Output = ()>,
+    ) -> Option<CompressionOutcome> {
         let current = self
             .session_manager
             .turn_messages(session_key, generation)
@@ -591,6 +607,7 @@ impl Gateway {
             }
         }
         compressed.extend(tail);
+        before_replace.await;
 
         let replaced = self
             .session_manager
@@ -1269,6 +1286,40 @@ impl Gateway {
         }
     }
 
+    async fn expire_idle_sessions_with_browsers(
+        sessions: &SessionManager,
+        browsers: &BrowserRetirer,
+        candidates: Vec<(String, SessionGeneration)>,
+    ) -> Vec<(String, Session)> {
+        let mut expired = Vec::new();
+        for (key, generation) in candidates {
+            match sessions
+                .expire_idle_session_with_browser(&key, &generation, browsers)
+                .await
+            {
+                Ok(Some(session)) => expired.push((key, session)),
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::warn!(error, "Could not retire idle gateway browsers");
+                    break;
+                }
+            }
+        }
+        expired
+    }
+
+    fn collect_idle_expiry_join_result(
+        result: Result<usize, tokio::task::JoinError>,
+    ) -> usize {
+        match result {
+            Ok(count) => count,
+            Err(error) => {
+                tracing::warn!(%error, "Gateway idle session lifecycle task failed");
+                0
+            }
+        }
+    }
+
     /// Expire idle sessions once and emit lifecycle finalization hooks for
     /// each removed session using retained session snapshots.
     pub async fn expire_idle_sessions_once(&self, reason: &str) -> usize {
@@ -1278,23 +1329,10 @@ impl Gateway {
         let reason = reason.to_owned();
         // Own committed snapshots through queue waits and notifications.
         // Callbacks never postpone retirement of the other selected sessions.
-        match tokio::spawn(async move {
+        let join_result = tokio::spawn(async move {
             let expired = if let Some(browsers) = browsers {
-                let mut expired = Vec::new();
-                for (key, generation) in sessions.idle_session_generations().await {
-                    match sessions
-                        .expire_idle_session_with_browser(&key, &generation, &browsers)
-                        .await
-                    {
-                        Ok(Some(session)) => expired.push((key, session)),
-                        Ok(None) => {}
-                        Err(error) => {
-                            tracing::warn!(error, "Could not retire idle gateway browsers");
-                            break;
-                        }
-                    }
-                }
-                expired
+                let candidates = sessions.idle_session_generations().await;
+                Self::expire_idle_sessions_with_browsers(&sessions, &browsers, candidates).await
             } else {
                 sessions.expire_idle_session_snapshots().await
             };
@@ -1307,14 +1345,8 @@ impl Gateway {
             }
             count
         })
-        .await
-        {
-            Ok(count) => count,
-            Err(error) => {
-                tracing::warn!(%error, "Gateway idle session lifecycle task failed");
-                0
-            }
-        }
+        .await;
+        Self::collect_idle_expiry_join_result(join_result)
     }
 
     /// Monitors adapter health and attempts reconnect through stop/start.

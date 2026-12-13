@@ -1104,7 +1104,14 @@ impl SessionPersistence {
         self.ensure_db()?;
         let conn = Self::connect(&self.db_path)
             .map_err(|e| AgentError::Io(format!("Failed to open sessions db: {e}")))?;
-        if let Err(err) = Self::optimize_fts_on_conn(&conn) {
+        Self::vacuum_on_conn_with_fts_opt(&conn, Self::optimize_fts_on_conn)
+    }
+
+    fn vacuum_on_conn_with_fts_opt(
+        conn: &rusqlite::Connection,
+        optimize: fn(&rusqlite::Connection) -> Result<u32, AgentError>,
+    ) -> Result<(), AgentError> {
+        if let Err(err) = optimize(conn) {
             tracing::warn!("FTS optimize before VACUUM failed: {}", err);
         }
         conn.execute_batch("VACUUM")
@@ -1662,5 +1669,42 @@ mod coverage_extra {
         let loaded = io_sp.load_session("role-sess").unwrap();
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].role, MessageRole::User);
+
+        // Vacuum tolerates an FTS optimize error (logs warning and still runs VACUUM).
+        let vac_dir = tempfile::tempdir().unwrap();
+        let vac_sp = SessionPersistence::new(vac_dir.path().join("sessions.db"));
+        vac_sp.ensure_db().unwrap();
+        let vac_conn = SessionPersistence::connect(&vac_sp.db_path).unwrap();
+        SessionPersistence::vacuum_on_conn_with_fts_opt(&vac_conn, |_| {
+            Err(AgentError::Io("fts optimize unavailable".into()))
+        })
+        .unwrap();
+        drop(vac_conn);
+        vac_sp.vacuum().unwrap();
+
+        // Missing messages table triggers the prepare error in rewind_active_user_turns_on_conn.
+        fn noop_rewind_record(
+            _: &rusqlite::Transaction<'_>,
+            _: &str,
+            _: i64,
+        ) -> Result<(), AgentError> {
+            Ok(())
+        }
+        let mut bare_conn = rusqlite::Connection::open_in_memory().unwrap();
+        let tx = bare_conn.transaction().unwrap();
+        noop_rewind_record(&tx, "s1", 0).unwrap();
+        drop(tx);
+        let err = SessionPersistence::rewind_active_user_turns_on_conn(
+            &mut bare_conn,
+            "s1",
+            None,
+            None,
+            1,
+            noop_rewind_record,
+        )
+        .unwrap_err();
+        assert!(err
+            .to_string()
+            .contains("Failed to prepare rewind target query"));
     }
 }
