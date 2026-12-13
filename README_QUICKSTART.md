@@ -42,6 +42,7 @@ For `x86_64`, run in PowerShell 7.
     }
     $bin = Join-Path $env:LOCALAPPDATA 'Programs\ReformedAgent'
     .\install.ps1 -Version v0.23.0 -InstallDir $bin -SkipSetup -NoModifyPath
+    if (-not $?) { throw 'Installation failed' }
     $env:Path = "$bin;$env:Path"
 }
 ```
