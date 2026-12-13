@@ -833,7 +833,7 @@ fn truncate_chars(value: &str, max_chars: usize) -> String {
 mod tests {
     use super::*;
 
-    use crate::approval::TEST_ENV_LOCK;
+    use crate::test_env::lock_env;
 
     struct EnvGuard {
         key: &'static str,
@@ -875,7 +875,7 @@ mod tests {
     }
 
     fn handler_with_home() -> (TestEnv, ReplayTraceControlHandler) {
-        let guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = lock_env();
         let dir = tempfile::tempdir().expect("temp hermes home");
         let replay_dir = dir.path().join("logs").join("replay");
         let session = EnvGuard::remove("HERMES_SESSION_ID");
@@ -1283,7 +1283,7 @@ mod tests {
             home.path().join("sub.jsonl")
         );
         {
-            let _lock = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let _lock = lock_env();
             let _session = EnvGuard::remove("HERMES_SESSION_ID");
             let _replay_session = EnvGuard::remove("HERMES_REPLAY_SESSION_ID");
             assert!(export_path(home.path(), &json!({}))
@@ -1320,7 +1320,7 @@ mod tests {
         assert!(export_rows(&home.path().join("missing.jsonl"), Path::new(""), 5).is_err());
 
         // EnvGuard restores an existing value on drop.
-        let _lock = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _lock = lock_env();
         let _outer = EnvGuard::set("HERMES_REPLAY_TEST_VAR", "first");
         {
             let _inner = EnvGuard::set("HERMES_REPLAY_TEST_VAR", "second");

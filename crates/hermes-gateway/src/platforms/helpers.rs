@@ -39,7 +39,11 @@ async fn write_temp_image_file_at(
             "Failed to write temp image file: {e}"
         ))
     })?;
-    let write_res = file.write_all(bytes).await;
+    let write_res = async move {
+        file.write_all(bytes).await?;
+        file.flush().await
+    }
+    .await;
     finish_temp_image_write(temp_path, write_res).await
 }
 
@@ -782,7 +786,7 @@ mod tests {
         let written = write_temp_image_file_in(dir.path(), "test_img", "photo.jpg", b"IMG")
             .await
             .unwrap();
-        assert_eq!(tokio::fs::read(&written).await.unwrap(), b"IMG");
+        assert_eq!(std::fs::read(&written).unwrap(), b"IMG");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
