@@ -1358,9 +1358,7 @@ mod coverage_gen_main_auth_providers;
 
 #[cfg(test)]
 mod vault_hydration_tests {
-    use super::{hydrate_provider_env_from_vault_for_cli_with_options, hydrate_vault_env_var, Cli};
-    use clap::Parser;
-    use std::path::PathBuf;
+    use super::hydrate_vault_env_var;
 
     fn no_oauth_fallback(_: &str) -> Option<String> {
         None
@@ -1396,6 +1394,10 @@ mod vault_hydration_tests {
     #[cfg(unix)]
     #[test]
     fn hydrate_provider_env_marks_oauth_provenance_for_nous_and_anthropic() {
+        use super::{hydrate_provider_env_from_vault_for_cli_with_options, Cli};
+        use clap::Parser;
+        use std::path::PathBuf;
+
         if !crate::isolated_test_profile::enter(
             "vault_hydration_tests::hydrate_provider_env_marks_oauth_provenance_for_nous_and_anthropic",
         ) {

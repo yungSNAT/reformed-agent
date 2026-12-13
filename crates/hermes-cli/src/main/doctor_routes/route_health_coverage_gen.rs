@@ -386,5 +386,13 @@ fn route_learning_autotune_incident_pack_and_rotate_key_branches() {
     run_rotate_provenance_key(cli.clone(), false).unwrap();
 
     // run_incident_pack with snapshot = None and json = false
+    run_incident_pack(cli.clone(), None, None, false).unwrap();
+
+    // run_incident_pack when provenance signing fails (key path is a directory)
+    let key_path = provenance_key_path_for_cli(&cli);
+    if key_path.exists() {
+        std::fs::remove_file(&key_path).unwrap();
+    }
+    std::fs::create_dir_all(&key_path).unwrap();
     run_incident_pack(cli, None, None, false).unwrap();
 }
