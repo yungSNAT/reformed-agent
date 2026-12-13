@@ -1489,7 +1489,16 @@ mod setup_flow_cov_tests {
 
     #[test]
     fn setup_offers_a_login_flow_for_every_oauth_provider() {
-        let offered: std::collections::BTreeSet<_> = setup_provider_defaults()
+        let defaults = setup_provider_defaults();
+        for option in &defaults {
+            assert_eq!(
+                option.oauth_flow().is_some(),
+                provider_supports_oauth(option.provider),
+                "{}",
+                option.provider
+            );
+        }
+        let offered: std::collections::BTreeSet<_> = defaults
             .into_iter()
             .filter(|option| option.oauth_flow().is_some())
             .map(|option| option.provider)

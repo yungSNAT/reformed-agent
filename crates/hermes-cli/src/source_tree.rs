@@ -373,13 +373,14 @@ pub(crate) mod tests {
     #[cfg(unix)]
     #[test]
     fn path_based_open_skips_sockets_and_reports_vanished_files() {
-        let tmp = tempfile::tempdir().unwrap();
-        let socket = tmp.path().join("socket");
-        let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-        let meta = std::fs::symlink_metadata(&socket).unwrap();
-        assert!(matches!(open_file_entry(&socket, &meta), Ok(Entry::Other)));
+        use std::os::{fd::OwnedFd, unix::net::UnixDatagram};
 
+        let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("regular");
+        let socket = UnixDatagram::unbound().unwrap();
+        let meta = File::from(OwnedFd::from(socket)).metadata().unwrap();
+        assert!(matches!(open_file_entry(&path, &meta), Ok(Entry::Other)));
+
         std::fs::write(&path, "contents").unwrap();
         let meta = std::fs::symlink_metadata(&path).unwrap();
         let entry = open_file_entry(&path, &meta).unwrap();

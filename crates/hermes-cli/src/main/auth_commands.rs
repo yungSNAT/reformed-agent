@@ -995,7 +995,16 @@ mod coverage_close_auth_commands {
 
         assert!(read_nous_auth_state().unwrap().is_none());
         let saved = store.get("nous").await.unwrap();
-        let mut result = nous_verify;
+        let expires_at = saved.expires_at.map(hermes_core::time::rfc3339);
+        let mut result = AuthVerifyResult {
+            provider: "nous".into(),
+            outcome: AuthVerifyOutcome::Missing,
+            source: "token_store".into(),
+            credential_present: true,
+            oauth_state_present: false,
+            expires_at: expires_at.clone(),
+            detail: None,
+        };
         let resolution = async {
             let persisted =
                 read_nous_auth_state()?.expect("vault state imported before resolution");
@@ -1007,6 +1016,9 @@ mod coverage_close_auth_commands {
                 .await
                 .unwrap()
         );
+        assert_eq!(result.source, "token_store");
+        assert_eq!(result.expires_at, expires_at);
+        assert!(result.detail.is_none());
         assert!(read_nous_auth_state().unwrap().is_none());
         assert_eq!(
             store.get("nous").await.unwrap().access_token,

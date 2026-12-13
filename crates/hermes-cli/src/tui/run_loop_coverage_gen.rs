@@ -61,6 +61,12 @@ fn log_disk_cleanup_session_end_emits_debug_event_when_present() {
 
 #[tokio::test]
 async fn tui_shutdown_waits_for_an_os_signal() {
+    // Dropping the signal stream does not restore the process's original handlers.
+    if !crate::isolated_test_profile::enter(
+        "tui::coverage_gen_tui_run_loop::tui_shutdown_waits_for_an_os_signal",
+    ) {
+        return;
+    }
     let mut event = std::pin::pin!(super::shutdown_event());
     assert!(futures::poll!(&mut event).is_pending());
 }
