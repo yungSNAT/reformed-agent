@@ -532,17 +532,23 @@ fn honcho_covers_overrides_host_flock_oauth_cache_and_background_errors() {
     dead_plugin.sync_turn("hello user message", "assistant reply", "s1");
     dead_plugin.on_memory_write("add", "user", "remember this");
 
-    let (ok_url, rx) = spawn_server(vec![(200, r#"{"context":""}"#), (200, r#"{"ok":true}"#)]);
+    // The server replies in arrival order. Finish each query before the next request.
+    let (ok_url, rx) = spawn_server(vec![
+        (200, r#"{"context":""}"#),
+        (200, r#"{"results":[]}"#),
+        (200, r#"{"ok":true}"#),
+    ]);
     let ok_plugin = plugin_with(test_config(&ok_url));
     *ok_plugin.prefetch_result.lock().unwrap() = "previous".into();
-    ok_plugin.queue_prefetch("hi", "sess-1");
-    // The server replies in arrival order. Let the query take the empty context.
-    let query = rx.recv_timeout(WAIT).expect("prefetch request");
-    assert!(query.request_line.starts_with("POST /v1/context/query "));
-    assert!(wait_for(
-        || Arc::strong_count(&ok_plugin.prefetch_result) == 1
-    ));
-    assert_eq!(*ok_plugin.prefetch_result.lock().unwrap(), "previous");
+    for prompt in ["empty context", "no results"] {
+        ok_plugin.queue_prefetch(prompt, "sess-1");
+        let query = rx.recv_timeout(WAIT).expect("prefetch request");
+        assert!(query.request_line.starts_with("POST /v1/context/query "));
+        assert!(wait_for(
+            || Arc::strong_count(&ok_plugin.prefetch_result) == 1
+        ));
+        assert_eq!(*ok_plugin.prefetch_result.lock().unwrap(), "previous");
+    }
     ok_plugin.on_session_end(&[json!({"role": "user", "content": "hi"})]);
     let flush = rx.recv_timeout(WAIT).expect("session flush");
     assert!(flush
