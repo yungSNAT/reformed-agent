@@ -95,12 +95,7 @@ struct Run<'a> {
 }
 
 impl Run<'_> {
-    fn verify(
-        &self,
-        plan: &Value,
-        data: &Value,
-        log: impl Fn(&Value) -> Result<String>,
-    ) -> Result<[usize; 4]> {
+    fn planned_mutants(&self, plan: &Value) -> Result<Vec<Value>> {
         let mut expected = plan.as_array().ok_or("bad plan")?.clone();
         require(
             !expected.is_empty(),
@@ -118,6 +113,10 @@ impl Run<'_> {
             )?;
             m.as_object_mut().ok_or("bad mutant")?.remove("diff");
         }
+        Ok(expected)
+    }
+
+    fn scenarios(data: &Value, size: usize) -> Result<&[Value]> {
         let complete = |key: &str| {
             data[key]
                 .as_str()
@@ -128,14 +127,11 @@ impl Run<'_> {
                 && complete("start_time")
                 && complete("end_time")
                 && data["success"] == 0
-                && data["total_mutants"] == expected.len(),
+                && data["total_mutants"] == size,
             "wrong version or incomplete run",
         )?;
         let rows = data["outcomes"].as_array().ok_or("missing outcomes")?;
-        require(
-            rows.len() == expected.len() + 1,
-            "missing or extra scenario",
-        )?;
+        require(rows.len() == size + 1, "missing or extra scenario")?;
         let mut logs = BTreeSet::new();
         for row in rows {
             let path = Path::new(row["log_path"].as_str().ok_or("missing log")?);
@@ -146,11 +142,14 @@ impl Run<'_> {
                 "missing, repeated or invalid log path",
             )?;
         }
-        let base = &rows[0];
+        Ok(rows)
+    }
+
+    fn check_baseline(&self, base: &Value, log: &str) -> Result<()> {
         require(
             base["scenario"] == "Baseline"
                 && base["summary"] == "Success"
-                && check_scenario(base, &log(base)?, &self.names, self.file)? == 1,
+                && check_scenario(base, log, &self.names, self.file)? == 1,
             "baseline did not pass",
         )?;
         for (i, phase) in base["phase_results"]
@@ -171,6 +170,19 @@ impl Run<'_> {
                 "wrong package or cargo invocation",
             )?;
         }
+        Ok(())
+    }
+
+    fn verify(
+        &self,
+        plan: &Value,
+        data: &Value,
+        log: impl Fn(&Value) -> Result<String>,
+    ) -> Result<[usize; 4]> {
+        let mut expected = self.planned_mutants(plan)?;
+        let rows = Self::scenarios(data, expected.len())?;
+        let base = &rows[0];
+        self.check_baseline(base, &log(base)?)?;
         let mut counts = [0; 4];
         for row in &rows[1..] {
             let mutant = &row["scenario"]["Mutant"];
@@ -246,6 +258,10 @@ fn main() -> Result<()> {
             Path::new("mutants.out").join(row["log_path"].as_str().ok_or("missing log")?),
         )?)
     })?;
+    write_report(&data, counts, run.names.len())
+}
+
+fn write_report(data: &Value, counts: [usize; 4], tests: usize) -> Result<()> {
     let [caught, missed, timeout, unviable] = counts;
     let value = score(counts);
     let scope = env::var("SCOPE")?;
@@ -257,10 +273,7 @@ fn main() -> Result<()> {
         "**{value}** from {caught} caught, {missed} missed and {timeout} timed out. \
         Excluded for compilation errors in the mutated source · {unviable}."
     );
-    println!(
-        "\nSelected tests passed in both the clean run and the baseline · {}.",
-        run.names.len()
-    );
+    println!("\nSelected tests passed in both the clean run and the baseline · {tests}.");
     println!("\n| Mutation | Outcome |\n| --- | --- |");
     for row in data["outcomes"]
         .as_array()
