@@ -255,6 +255,17 @@ pub trait PlatformAdapter: Send + Sync {
         self.send_file(chat_id, file_path, caption).await
     }
 
+    /// Try to present marked audio as a voice note. Only return false when
+    /// nothing was sent and the caller should use ordinary file delivery.
+    async fn try_send_voice_note(
+        &self,
+        _chat_id: &str,
+        _file_path: &str,
+        _options: &SendMessageOptions,
+    ) -> Result<bool, GatewayError> {
+        Ok(false)
+    }
+
     /// Send an image by URL using native platform capabilities when possible.
     ///
     /// Default behavior mirrors Python parity fallback: send as plain text

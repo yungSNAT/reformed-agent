@@ -353,6 +353,16 @@ pub fn extract_media_markers(text: &str) -> (String, Vec<MediaMarkerRef>) {
             .map(|m| clean_media_marker_path(m.as_str()))
             .unwrap_or_default();
         if !path.is_empty() {
+            let as_voice = as_voice
+                && std::path::Path::new(&path)
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| {
+                        matches!(
+                            ext.to_ascii_lowercase().as_str(),
+                            "ogg" | "oga" | "opus" | "mp3" | "m2a" | "wav" | "m4a" | "flac"
+                        )
+                    });
             media.push(MediaMarkerRef { path, as_voice });
         }
     }
@@ -589,7 +599,7 @@ mod tests {
                 },
                 MediaMarkerRef {
                     path: "/tmp/screenshot.png".to_string(),
-                    as_voice: true,
+                    as_voice: false,
                 },
             ]
         );

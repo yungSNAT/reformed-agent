@@ -114,6 +114,58 @@ impl PlatformAdapter for TelegramAdapter {
         Ok(())
     }
 
+    async fn try_send_voice_note(
+        &self,
+        chat_id: &str,
+        file_path: &str,
+        options: &hermes_core::traits::SendMessageOptions,
+    ) -> Result<bool, GatewayError> {
+        let (chat_id, inline) = Self::split_gateway_chat_thread(chat_id);
+        let invalid = || GatewayError::SendFailed("Invalid Telegram voice topic".into());
+        if !Self::is_threadable_chat_id(chat_id) || inline.is_some_and(|id| id <= 0) {
+            return Err(invalid());
+        }
+        let explicit = options
+            .thread_id
+            .as_deref()
+            .map(|id| {
+                id.parse::<i64>()
+                    .ok()
+                    .filter(|id| *id > 0)
+                    .ok_or_else(invalid)
+            })
+            .transpose()?;
+        if matches!((inline, explicit), (Some(a), Some(b)) if a != b) {
+            return Err(invalid());
+        }
+        let ext = std::path::Path::new(file_path)
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let (method, field_name) = match ext.as_str() {
+            "mp3" | "m4a" | "ogg" | "oga" => ("sendVoice", "voice"),
+            _ => Self::media_method_for_extension(&ext),
+        };
+        // The normal file helper can retry in the parent chat after a topic
+        // error. Keep marked audio scoped even when delivered as a document.
+        self.send_multipart_once(TelegramMultipartRequest {
+            chat_id,
+            file_path,
+            caption: None,
+            method,
+            field_name,
+            reply_to_message_id: None,
+            message_thread_id: inline.or(explicit),
+        })
+        .await
+        .map_err(|err| match err {
+            GatewayError::RateLimited { .. } => err,
+            _ => GatewayError::SendFailed("Telegram voice attachment failed".into()),
+        })?;
+        Ok(true)
+    }
+
     async fn send_image_url(
         &self,
         chat_id: &str,

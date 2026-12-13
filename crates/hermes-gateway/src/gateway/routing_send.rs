@@ -1093,6 +1093,9 @@ impl Gateway {
         let (without_media, media_files) = extract_media_markers(text);
         let (cleaned, images) = extract_inline_images(&without_media);
         if images.is_empty() && media_files.is_empty() {
+            if without_media.is_empty() && text.contains("[[audio_as_voice]]") {
+                return Ok(());
+            }
             if without_media == text {
                 return Self::send_adapter_text_with_options(
                     &adapter, chat_id, text, parse_mode, options,
@@ -1144,6 +1147,7 @@ impl Gateway {
             }
         }
 
+        let mut voice_error = None;
         for media in media_files {
             let Some(validated_path) = validate_media_delivery_path(&media.path) else {
                 warn!(
@@ -1182,6 +1186,18 @@ impl Gateway {
                 continue;
             };
 
+            if media.as_voice {
+                match adapter.try_send_voice_note(chat_id, validated_path, &options).await {
+                    Ok(true) => continue,
+                    Ok(false) => {}
+                    Err(err @ GatewayError::RateLimited { .. }) => return Err(err),
+                    Err(err) => {
+                        // A rejected clip must not hide an unrelated attachment.
+                        voice_error.get_or_insert(err);
+                        continue;
+                    }
+                }
+            }
             if let Err(err) = adapter
                 .send_file_with_options(chat_id, validated_path, None, options.clone())
                 .await
@@ -1205,7 +1221,7 @@ impl Gateway {
             }
         }
 
-        Ok(())
+        voice_error.map_or(Ok(()), Err)
     }
 
     /// Edit an existing message on a specific platform chat.
