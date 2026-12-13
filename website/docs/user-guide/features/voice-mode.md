@@ -100,15 +100,24 @@ To send audio to Google, choose `gemini` in your Reformed Agent profile and make
 stt:
   provider: gemini
   gemini:
+    model: gemini-transcribe-1
     mode: verbatim
     language: en-AU
 ```
 
-Omit `language` for automatic detection. A language supplied with the tool request takes precedence. The default `verbatim` mode preserves what you said. Set `mode` to `smart` to let Google apply spoken edits. The default model is `gemini-transcribe-1`.
+The language in a tool request takes precedence over `stt.gemini.language`, then `stt.language`. Omit all 3 for automatic detection.
+
+The default `stt.gemini.mode` is `verbatim`, which keeps filler words and self-corrections. Choose `smart` to let Google remove fillers and apply spoken corrections. The tool uses `stt.gemini.model`, which defaults to `gemini-transcribe-1`.
 
 You can also select the provider with `HERMES_STT_PROVIDER=gemini` or `STT_PROVIDER=gemini`. The first takes precedence. A conflicting profile or tool request stops transcription. Use an absolute profile path and restart the CLI after changing speech settings. If it cannot read the profile at startup, transcription stops. The gateway voice manager has a separate choice, `SttProvider::GeminiTranscribe { smart: false }`.
 
 Reformed sends clips of up to 14 MiB inline to Google's [Interactions API](https://ai.google.dev/gemini-api/docs/interactions) with `store: false`. Larger clips need splitting first. The client refuses custom Gemini transcription endpoints and redirects. It never retries a failed Gemini transcription with another provider.
+
+### Telegram voice notes in the Rust gateway
+
+To send a voice note, put `[[audio_as_voice]]` in a reply that already has a `MEDIA:` line for an allowed audio file. The marker applies to all audio attachments in that reply. Keep music in a separate reply if you want the music player.
+
+Reformed uses [Telegram voice messages](https://core.telegram.org/bots/api#sendvoice) for MP3, M4A and Ogg/Opus. It sends other marked audio such as WAV as a file. It does not convert the audio. A failed voice upload in a topic stays in that topic. Reformed reports the failure without posting the local path or retrying in the parent chat.
 
 ## CLI Voice Mode
 
