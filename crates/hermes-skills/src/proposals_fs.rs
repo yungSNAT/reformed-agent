@@ -268,29 +268,25 @@ fn ensure_dir_durable_with(
         return sync_chain(&canon);
     }
     let mut missing = Vec::new();
-    let mut cursor = Some(abs.as_path());
-    while let Some(path) = cursor {
-        if path.as_os_str().is_empty() || path.exists() {
+    let mut cursor = abs.as_path();
+    while let Some(parent) = cursor.parent() {
+        if cursor.exists() {
             break;
         }
-        missing.push(path.to_path_buf());
-        cursor = path.parent();
+        missing.push(cursor);
+        cursor = parent;
     }
     // A previous attempt may have made a directory but failed to flush
     // its parent. Retry those barriers before adding anything below it.
     #[cfg(windows)]
-    if let Some(existing) = cursor {
-        sync_chain(&std::fs::canonicalize(existing)?)?;
-    }
-    missing.reverse();
-    for level in missing {
-        match platform::create_dir_private(&level) {
+    sync_chain(&std::fs::canonicalize(cursor)?)?;
+    for level in missing.into_iter().rev() {
+        match platform::create_dir_private(level) {
             Ok(()) => {}
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(err) => return Err(err),
         }
-        let parent = parent_dir_for_sync(&level);
-        sync_level_parent(&level, parent)?;
+        sync_level_parent(level, parent_dir_for_sync(level))?;
     }
     let canon = std::fs::canonicalize(&abs)?;
     sync_chain(&canon)
@@ -327,7 +323,20 @@ mod ancestor_sync_tests {
         }
         ensure_dir_durable(Some(&store)).unwrap();
         assert!(store.is_dir());
+        let leaf = std::fs::canonicalize(&store).unwrap();
+        let err = ensure_dir_durable_with(Some(&store), |dir| {
+            assert_eq!(dir, leaf);
+            Err(std::io::ErrorKind::PermissionDenied.into())
+        })
+        .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
         ensure_dir_durable(Some(&store)).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_volume_root_outside_the_profile_needs_no_parent_flush() {
+        sync_ancestor_chain(Path::new(r"C:\")).unwrap();
     }
 
     #[test]

@@ -551,19 +551,19 @@ pub(super) fn create_dir_private(path: &Path) -> Result<(), std::io::Error> {
 /// is normally system-owned. Flush the profile and each changed level beneath
 /// it, leaving the ordinary volume walk in place for unrelated paths.
 pub(super) fn sync_profile_ancestors(dir: &Path) -> std::io::Result<bool> {
-    let Some(profile) =
-        directories::BaseDirs::new().and_then(|dirs| std::fs::canonicalize(dirs.home_dir()).ok())
-    else {
-        return Ok(false);
-    };
+    let profile =
+        directories::BaseDirs::new().and_then(|dirs| std::fs::canonicalize(dirs.home_dir()).ok());
     sync_from_profile(dir, profile, sync_dir_exact)
 }
 
 fn sync_from_profile(
     dir: &Path,
-    mut profile: PathBuf,
+    profile: Option<PathBuf>,
     mut flush: impl FnMut(&Path) -> std::io::Result<()>,
 ) -> std::io::Result<bool> {
+    let Some(mut profile) = profile else {
+        return Ok(false);
+    };
     let Ok(relative) = dir.strip_prefix(&profile) else {
         return Ok(false);
     };
