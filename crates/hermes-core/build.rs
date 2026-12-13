@@ -44,9 +44,8 @@ fn checkout_sha(root: &Path) -> Option<String> {
         // A linked checkout can be redirected to a different Git directory.
         println!("cargo:rerun-if-changed={}", metadata.display());
     } else if !metadata.join("HEAD").is_file() {
-        // A source export can later become a checkout. Only an unlabelled
-        // export needs this retry. Explicit build revisions return earlier.
-        println!("cargo:rerun-if-changed={}", metadata.join("HEAD").display());
+        // A source export has no revision to keep fresh. Watching its
+        // missing metadata would rebuild this crate on every run.
         return None;
     }
     let output = Command::new("git")
@@ -65,16 +64,32 @@ fn checkout_sha(root: &Path) -> Option<String> {
             return parse_sha(sha, output.status.success());
         }
     }
-    // Cargo cannot track a path it cannot represent. Retry discovery on the
-    // next build, but still stamp the revision if Git can print it alone.
-    println!("cargo:rerun-if-changed=.git/retry-revision");
+    // Cargo cannot track a path it cannot represent, but Git may still
+    // print the revision alone.
     let plain = Command::new("git")
         .args(["rev-parse", "--short=12", "HEAD"])
         .current_dir(root)
         .output()
-        .ok()?;
-    let sha = std::str::from_utf8(&plain.stdout).ok()?.trim();
-    parse_sha(sha, plain.status.success())
+        .ok();
+    let sha = plain.and_then(|plain| {
+        let sha = std::str::from_utf8(&plain.stdout).ok()?.trim();
+        parse_sha(sha, plain.status.success())
+    });
+    if let Some(path) = retry_watch(&metadata, sha.is_some()) {
+        println!("cargo:rerun-if-changed={}", path.display());
+    }
+    sha
+}
+
+// A missing path makes Cargo run this script on every build. That keeps a
+// revision fresh when its paths cannot be watched. Without a revision, for
+// example without Git, watch only a HEAD that exists.
+fn retry_watch(metadata: &Path, stamped: bool) -> Option<PathBuf> {
+    if stamped {
+        return Some(PathBuf::from(".git/retry-revision"));
+    }
+    let head = metadata.join("HEAD");
+    head.is_file().then_some(head)
 }
 
 // Git can print relative paths, and prints both paths even before the first

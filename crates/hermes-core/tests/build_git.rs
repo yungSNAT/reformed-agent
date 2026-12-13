@@ -149,7 +149,8 @@ fn a_linked_checkout_watches_the_redirect_and_symbolic_refs_with_whitespace() {
     );
 }
 
-#[cfg(unix)]
+// macOS file systems reject names that are not Unicode.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_non_unicode_metadata_path_does_not_hide_the_revision() {
     use std::os::unix::ffi::OsStrExt;
@@ -179,4 +180,15 @@ fn unusable_git_output_is_not_a_revision() {
 fn source_archives_have_no_derived_revision() {
     let root = tempfile::tempdir().unwrap();
     assert_eq!(checkout_sha(root.path()), None);
+}
+
+#[test]
+fn only_a_revision_that_cannot_be_watched_retries_on_every_build() {
+    let root = tempfile::tempdir().unwrap();
+    let metadata = root.path().join(".git");
+    assert_eq!(retry_watch(&metadata, false), None);
+    std::fs::create_dir(&metadata).unwrap();
+    std::fs::write(metadata.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    assert_eq!(retry_watch(&metadata, false), Some(metadata.join("HEAD")));
+    assert!(!retry_watch(&metadata, true).unwrap().exists());
 }
