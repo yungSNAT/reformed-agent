@@ -1536,7 +1536,13 @@ fn read_config_document(path: &Path) -> Result<Option<String>, String> {
 /// comment-only documents, like explicit nulls, have no settings.
 fn config_mapping(path: &Path, text: &str) -> Result<Option<serde_yaml::Mapping>, String> {
     match serde_yaml::from_str(text) {
-        Ok(serde_yaml::Value::Mapping(map)) => Ok(Some(map)),
+        Ok(serde_yaml::Value::Mapping(map)) => {
+            // YAML distinguishes e.g. 16 from '16'. The runtime reads both
+            // as the same string key, so check that view before a value is lost.
+            serde_yaml::from_str::<crate::managed_policy::schema::NoDupJson>(text)
+                .map_err(|err| format!("Failed to parse {}: {err}", path.display()))?;
+            Ok(Some(map))
+        }
         Ok(serde_yaml::Value::Null) => Ok(None),
         Ok(_) => Err(format!(
             "Failed to parse {}: expected a YAML mapping",

@@ -82,6 +82,12 @@ fn config_writers_refuse_to_replace_an_unreadable_or_non_mapping_document() {
         "max_turns: 1\nmax_turns: 2\n",
         "? [a, b]\n: 3\n",
         "future: {0x10: first, '16': second}\n",
+        "future: {16: first, '16': second}\n",
+        "future: {false: first, 'false': second}\n",
+        "future: {null: first, 'null': second}\n",
+        "future: {1.5: first, '1.5': second}\n",
+        "future: [{'4': earlier, 4: later}]\n",
+        "future: {1: first, '1': first}\n",
     ] {
         std::fs::write(&path, document).unwrap();
         assert!(

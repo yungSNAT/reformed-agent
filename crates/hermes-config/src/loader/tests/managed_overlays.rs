@@ -442,6 +442,20 @@ fn full_read_keeps_numeric_key_spellings_distinct() {
 }
 
 #[test]
+fn strict_reads_refuse_keys_that_collapse_in_the_runtime_view() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    clear_managed_scope_test_env();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yaml");
+    std::fs::write(&path, "future: [{16: first, '16': second}]\n").unwrap();
+    assert!(try_load_effective_config_yaml_value(&path).is_err());
+    set_test_env("HERMES_MANAGED_DIR", dir.path());
+    let managed = try_load_effective_config_yaml_value(&dir.path().join("missing.yaml"));
+    clear_managed_scope_test_env();
+    assert!(managed.is_err());
+}
+
+#[test]
 fn strict_config_rejects_broken_managed_settings_and_sees_the_repair() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     clear_managed_scope_test_env();
