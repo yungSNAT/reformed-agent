@@ -1523,83 +1523,87 @@ pub fn managed_scope_dir() -> Option<PathBuf> {
     None
 }
 
-fn load_managed_config_yaml_value(
-) -> Option<(serde_yaml::Value, std::collections::HashMap<String, String>)> {
-    let path = managed_scope_dir()?.join("config.yaml");
-    let contents = match std::fs::read_to_string(&path) {
-        Ok(contents) => contents,
-        Err(err) => {
-            tracing::warn!("managed scope: failed to read {}: {err}", path.display());
-            return None;
-        }
-    };
-    if contents.trim().is_empty() {
-        return None;
-    }
-
-    let mut root: serde_yaml::Value = match serde_yaml::from_str(&contents) {
-        Ok(root) => root,
-        Err(err) => {
-            tracing::warn!("managed scope: failed to parse {}: {err}", path.display());
-            return None;
-        }
-    };
-    let env_sources = collect_normalized_provider_api_key_env_sources(&root);
-    expand_env_vars_in_yaml(&mut root);
-    let serde_yaml::Value::Mapping(ref mut map) = root else {
-        let path_display = path.display();
-        tracing::warn!("managed scope: ignoring non-mapping config at {path_display}");
-        return None;
-    };
-    crate::python_yaml_compat::normalize_config_yaml_root(map);
-    mark_platform_enabled_explicit(&mut root, "slack");
-    mark_platform_enabled_explicit(&mut root, "ntfy");
-    Some((root, env_sources))
-}
-
-fn load_managed_config_overlay_with_sources(
-) -> Option<(serde_json::Value, std::collections::HashMap<String, String>)> {
-    let (yaml, env_sources) = load_managed_config_yaml_value()?;
-    match serde_json::to_value(yaml) {
-        Ok(value) => Some((value, env_sources)),
-        Err(err) => {
-            tracing::warn!("managed scope: failed to convert config overlay: {err}");
-            None
-        }
+/// Read the named file directly, even when runtime settings ignore the user layer.
+fn read_config_document(path: &Path) -> Result<Option<String>, String> {
+    match std::fs::read_to_string(path) {
+        Ok(contents) => Ok(Some(contents)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(format!("Failed to read {}: {err}", path.display())),
     }
 }
 
-fn load_managed_config_overlay_json() -> Option<serde_json::Value> {
-    load_managed_config_overlay_with_sources().map(|(value, _)| value)
-}
-
-/// The user's `config.yaml` as JSON: `None` when it is absent or holds a document that is not a
-/// mapping (read as empty, with a warning), an empty mapping when it is blank. A file that exists
-/// but cannot be read or parsed is an error naming it.
-fn try_read_config_yaml_as_json(path: &Path) -> Result<Option<serde_json::Value>, String> {
-    let contents = match std::fs::read_to_string(path) {
-        Ok(contents) => contents,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(err) => return Err(format!("Failed to read {}: {err}", path.display())),
-    };
-    if contents.trim().is_empty() {
-        return Ok(Some(serde_json::json!({})));
-    }
-    match serde_yaml::from_str::<serde_json::Value>(&contents) {
-        Ok(value) if value.is_object() => Ok(Some(value)),
-        Ok(_) => {
-            tracing::warn!("Ignoring non-mapping config at {}", path.display());
-            Ok(None)
-        }
+/// Parsing a YAML mapping here also detects duplicate keys. Blank and
+/// comment-only documents, like explicit nulls, have no settings.
+fn config_mapping(path: &Path, text: &str) -> Result<Option<serde_yaml::Mapping>, String> {
+    match serde_yaml::from_str(text) {
+        Ok(serde_yaml::Value::Mapping(map)) => Ok(Some(map)),
+        Ok(serde_yaml::Value::Null) => Ok(None),
+        Ok(_) => Err(format!(
+            "Failed to parse {}: expected a YAML mapping",
+            path.display()
+        )),
         Err(err) => Err(format!("Failed to parse {}: {err}", path.display())),
     }
 }
 
-fn read_config_yaml_as_json(path: &Path) -> Option<serde_json::Value> {
-    try_read_config_yaml_as_json(path).unwrap_or_else(|err| {
-        tracing::warn!("{err}");
+type ManagedOverlay = (serde_json::Value, std::collections::HashMap<String, String>);
+
+fn try_load_managed_config_overlay() -> Result<Option<ManagedOverlay>, String> {
+    let Some(dir) = managed_scope_dir() else {
+        return Ok(None);
+    };
+    let path = dir.join("config.yaml");
+    let Some(text) = read_config_document(&path)? else {
+        return Ok(None);
+    };
+    let Some(map) = config_mapping(&path, &text)? else {
+        return Ok(None);
+    };
+    let mut root = serde_yaml::Value::Mapping(map);
+    let env_sources = collect_normalized_provider_api_key_env_sources(&root);
+    expand_env_vars_in_yaml(&mut root);
+    if let serde_yaml::Value::Mapping(ref mut map) = root {
+        crate::python_yaml_compat::normalize_config_yaml_root(map);
+    }
+    mark_platform_enabled_explicit(&mut root, "slack");
+    mark_platform_enabled_explicit(&mut root, "ntfy");
+    let value = serde_json::to_value(root)
+        .map_err(|err| format!("Failed to convert {}: {err}", path.display()))?;
+    Ok(Some((value, env_sources)))
+}
+
+fn load_managed_config_overlay_with_sources() -> Option<ManagedOverlay> {
+    try_load_managed_config_overlay().unwrap_or_else(|err| {
+        tracing::warn!("managed scope: {err}");
         None
     })
+}
+
+// The runtime reads keys as written. Converting parsed YAML to JSON instead
+// could fold two differently spelt keys such as 0x10 and '16' into one.
+fn config_json(path: &Path, text: &str) -> Result<serde_json::Value, String> {
+    serde_yaml::from_str(text).map_err(|err| format!("Failed to parse {}: {err}", path.display()))
+}
+
+fn user_config_layer(path: &Path) -> Result<Option<serde_json::Value>, String> {
+    if user_config_ignored() {
+        return Ok(None);
+    }
+    Ok(read_user_config_document(path)?.map(|(_, value)| value))
+}
+
+/// Validate both views against the same bytes. The raw mapping retains
+/// templates for edits and the runtime view retains the original key names.
+fn read_user_config_document(
+    path: &Path,
+) -> Result<Option<(serde_yaml::Mapping, serde_json::Value)>, String> {
+    let Some(text) = read_config_document(path)? else {
+        return Ok(None);
+    };
+    let Some(map) = config_mapping(path, &text)? else {
+        return Ok(None);
+    };
+    Ok(Some((map, config_json(path, &text)?)))
 }
 
 /// Load raw user config plus managed-scope overlay for standalone runtime readers.
@@ -1608,33 +1612,32 @@ fn read_config_yaml_as_json(path: &Path) -> Option<serde_json::Value> {
 /// narrow subsystems can keep reading upstream-compatible keys that the typed
 /// config model does not own, while still honoring administrator-pinned leaves.
 pub fn load_effective_config_yaml_value(path: &Path) -> Option<serde_json::Value> {
-    let user = if user_config_ignored() {
+    let user = user_config_layer(path).unwrap_or_else(|err| {
+        tracing::warn!("{err}");
         None
-    } else {
-        read_config_yaml_as_json(path)
-    };
-    with_managed_overlay(user)
+    });
+    with_managed_overlay(user, load_managed_config_overlay_with_sources())
 }
 
-/// [`load_effective_config_yaml_value`] for a reader that keeps its own last good settings: a
-/// `config.yaml` that exists but cannot be read or parsed is an error, not an empty user layer.
+/// [`load_effective_config_yaml_value`] for a reader that keeps its last good settings.
+/// A broken user or managed file must not replace the last successful read.
 pub fn try_load_effective_config_yaml_value(
     path: &Path,
 ) -> Result<Option<serde_json::Value>, String> {
-    let user = if user_config_ignored() {
-        None
-    } else {
-        try_read_config_yaml_as_json(path)?
-    };
-    Ok(with_managed_overlay(user))
+    Ok(with_managed_overlay(
+        user_config_layer(path)?,
+        try_load_managed_config_overlay()?,
+    ))
 }
 
-fn with_managed_overlay(user: Option<serde_json::Value>) -> Option<serde_json::Value> {
+fn with_managed_overlay(
+    user: Option<serde_json::Value>,
+    managed: Option<ManagedOverlay>,
+) -> Option<serde_json::Value> {
     let mut base = user.unwrap_or_else(|| serde_json::json!({}));
     let had_user = base.as_object().is_some_and(|obj| !obj.is_empty());
 
-    let managed = load_managed_config_overlay_json();
-    if let Some(overlay) = &managed {
+    if let Some((overlay, _)) = &managed {
         merge_managed_overlay(&mut base, overlay);
     }
 
@@ -1845,7 +1848,11 @@ fn user_model_under_managed_provider(
 /// Skips a configuration file that failed to load, as
 /// [`skip_unloadable_config`] decides.
 fn skip_unloadable_config_file(path: &Path, err: ConfigError) -> Result<(), ConfigError> {
-    let root = read_config_yaml_as_json(path);
+    // Even if duplicate settings prevent a strict read, a named non-local
+    // terminal backend must still prevent falling back to local execution.
+    let root = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_yaml::from_str(&text).ok());
     skip_unloadable_config(&path.display().to_string(), root.as_ref(), &err)
 }
 

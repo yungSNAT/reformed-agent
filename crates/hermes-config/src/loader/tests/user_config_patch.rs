@@ -67,6 +67,64 @@ fn config_set_replaces_incompatible_containers_and_keeps_other_keys() {
 }
 
 #[test]
+fn config_writers_refuse_to_replace_an_unreadable_or_non_mapping_document() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("config.yaml");
+    std::fs::write(&path, "max_turns: 17\n").unwrap();
+    let stale = load_user_config_file(&path).unwrap();
+    for document in [
+        "display",
+        "false",
+        "12",
+        "[]",
+        "- future: preserve\n",
+        "display: [incomplete\n",
+        "max_turns: 1\nmax_turns: 2\n",
+        "? [a, b]\n: 3\n",
+        "future: {0x10: first, '16': second}\n",
+    ] {
+        std::fs::write(&path, document).unwrap();
+        assert!(
+            set_user_config_value(home.path(), "max_turns", "32").is_err(),
+            "{document}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), document.as_bytes());
+        assert!(save_config_yaml(&path, &stale).is_err(), "{document}");
+        assert_eq!(std::fs::read(&path).unwrap(), document.as_bytes());
+    }
+}
+
+#[test]
+fn config_set_accepts_an_empty_document_and_keeps_raw_references() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("config.yaml");
+    for document in ["# new profile\n", "null\n", "---\n"] {
+        std::fs::write(&path, document).unwrap();
+        set_user_config_value(home.path(), "max_turns", "32").unwrap();
+        assert_eq!(load_user_config_file(&path).unwrap().max_turns, 32);
+    }
+    std::fs::write(&path, "future:\n  root: ${HOME}\n").unwrap();
+    set_user_config_value(home.path(), "max_turns", "32").unwrap();
+    let yaml = std::fs::read_to_string(path).unwrap();
+    assert!(yaml.contains("root: ${HOME}"));
+}
+
+#[test]
+fn config_set_keeps_keys_that_yaml_can_round_trip() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("config.yaml");
+    std::fs::write(&path, "future: {null: kept, 1.5: fraction}\n").unwrap();
+    set_user_config_value(home.path(), "max_turns", "32").unwrap();
+    let text = std::fs::read_to_string(path).unwrap();
+    let value: serde_json::Value = serde_yaml::from_str(&text).unwrap();
+    assert_eq!(
+        value["future"],
+        serde_json::json!({"null": "kept", "1.5": "fraction"})
+    );
+    assert_eq!(value["max_turns"], 32);
+}
+
+#[test]
 fn config_set_handles_blank_files_and_preserves_bytes_on_validation_error() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.yaml");

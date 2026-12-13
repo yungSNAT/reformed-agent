@@ -8,6 +8,8 @@ pub fn save_config_yaml(path: &Path, config: &GatewayConfig) -> Result<(), Confi
     let yaml = serde_yaml::to_string(&to_save)
         .map(|yaml| normalize_yaml_sequence_indent(&yaml))
         .map_err(yaml_to_config_error)?;
+    // The file may have changed since this typed configuration was loaded.
+    require_readable_config_before_write(path)?;
     atomic_write_bytes(path, yaml.as_bytes())?;
     secure_config_file(path)?;
     Ok(())
@@ -87,7 +89,7 @@ pub fn set_user_config_value(
     };
 
     if writes_config {
-        let mut root = load_user_config_yaml_value(&config_path)?;
+        let mut root = require_readable_config_before_write(&config_path)?;
         set_yaml_path(&mut root, &split_config_key(key), scalar_yaml_value(value))?;
         validate_user_config_value(&root)?;
         atomic_yaml_write(&config_path, &root, None)?;
@@ -258,15 +260,21 @@ fn scalar_yaml_value(value: &str) -> serde_yaml::Value {
     serde_yaml::Value::String(value.to_string())
 }
 
-fn load_user_config_yaml_value(path: &Path) -> Result<serde_yaml::Value, ConfigError> {
-    if !path.exists() {
+/// Always check the file being edited. An ignored layer or recovered settings
+/// cannot establish that it is safe to replace the on-disk document.
+fn require_readable_config_before_write(path: &Path) -> Result<serde_yaml::Value, ConfigError> {
+    let Some((map, original)) = read_user_config_document(path).map_err(ConfigError::ParseError)?
+    else {
         return Ok(serde_yaml::Value::Mapping(serde_yaml::Mapping::new()));
+    };
+    let emitted = serde_yaml::to_string(&map).map_err(yaml_to_config_error)?;
+    if config_json(path, &emitted).map_err(ConfigError::ParseError)? != original {
+        return Err(ConfigError::ValidationError(format!(
+            "Cannot save {} without changing YAML keys or values",
+            path.display()
+        )));
     }
-    let contents = std::fs::read_to_string(path).map_err(io_to_config_error)?;
-    if contents.trim().is_empty() {
-        return Ok(serde_yaml::Value::Mapping(serde_yaml::Mapping::new()));
-    }
-    serde_yaml::from_str(&contents).map_err(yaml_to_config_error)
+    Ok(serde_yaml::Value::Mapping(map))
 }
 
 fn validate_user_config_value(root: &serde_yaml::Value) -> Result<(), ConfigError> {
