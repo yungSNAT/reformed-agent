@@ -1649,8 +1649,9 @@ mod setup_flow_cov_tests {
         let openrouter_idx = provider_idx("openrouter");
         let default_model = setup_provider_defaults()[openrouter_idx - 1].model;
         for (custom_input, expected_model) in [
-            ("openrouter:custom-1", "openrouter:custom-1"),
-            ("", default_model),
+            (Some("openrouter:custom-1"), "openrouter:custom-1"),
+            (Some(""), default_model),
+            (None, default_model),
         ] {
             let home = tempfile::tempdir().unwrap();
             let config_dir = home.path().join(".hermes");
@@ -1700,9 +1701,13 @@ mod setup_flow_cov_tests {
                     while reader.read_line(&mut line)? > 0 {
                         captured.push_str(&line);
                         if let Some(num) = line.trim().strip_suffix(". Custom model ID…") {
-                            let index =
-                                num.trim().parse::<usize>().map_err(std::io::Error::other)?;
-                            writeln!(stdin, "{index}\n{custom_input}")?;
+                            if let Some(model) = custom_input {
+                                let index =
+                                    num.trim().parse::<usize>().map_err(std::io::Error::other)?;
+                                writeln!(stdin, "{index}\n{model}")?;
+                            } else {
+                                writeln!(stdin, "invalid")?;
+                            }
                             stdin.flush()?;
                         }
                         line.clear();
@@ -1724,8 +1729,9 @@ mod setup_flow_cov_tests {
                 status.success() && stdout.contains(PASS),
                 "mode=run-ok failed ({status}):\nstdout:\n{stdout}\nstderr:\n{stderr}"
             );
-            assert!(
+            assert_eq!(
                 stdout.contains("Custom model ID for OpenRouter"),
+                custom_input.is_some(),
                 "{stdout}"
             );
             let config = load_user_config_file(&config_dir.join("config.yaml")).unwrap();
