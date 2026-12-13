@@ -405,6 +405,7 @@ async fn dispatch_does_not_clamp_on_cross_line_unrelated_field_rejections() {
         "request fields: reasoning_effort=medium\nnot supported: verbosity; supported levels: low, high",
         "request fields: reasoning_effort=medium unsupported verbosity=verbose; supported levels: low, high",
         "request fields: reasoning_effort=medium\ndoes not support verbosity; supported levels: low, high",
+        "request fields: reasoning_effort=medium\ndoes not support reasoning.budget; supported levels: low, high",
     ] {
         let mut budget = ReasoningRejectionBudget::new();
         let res: Result<String, AgentError> =

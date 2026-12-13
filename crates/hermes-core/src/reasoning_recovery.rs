@@ -302,14 +302,18 @@ fn is_cross_line_does_not_support_effort(candidate: &str, requested_lower: &str)
         return false;
     };
     let after_ws = rest.trim_start_matches([' ', '\t', ':', '"', '\'', '`', '\\']);
-    let tok_len = after_ws.bytes().take_while(|&b| is_token_char(b)).count();
-    let tok = &after_ws[..tok_len];
+    // Keep dotted field names intact, but allow sentence-ending punctuation.
+    let tok_len = after_ws
+        .bytes()
+        .take_while(|&b| is_token_char(b) || b == b'.')
+        .count();
+    let tok = after_ws[..tok_len].trim_end_matches('.');
     rest.as_bytes().first().is_none_or(|&b| !is_token_char(b))
         && (tok == requested_lower
             || ladder_index(tok).is_some()
             || matches!(
                 tok,
-                "disable" | "disabled" | "off" | "reasoning" | "thinking"
+                "disable" | "disabled" | "off" | "reasoning" | "reasoning.effort" | "thinking"
             ))
 }
 
