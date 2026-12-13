@@ -47,6 +47,9 @@ impl UserConfigEdit {
                 "profile changed since it was read, reload and try again".into(),
             ));
         }
+        // The update holds its own handle. Without POSIX rename semantics
+        // (FAT, SMB) a second one would stop the rename over this file.
+        drop(self.before);
 
         let original = validate_user_config_value(&root)?;
         let model_changed = original.model != edited.model;
@@ -145,7 +148,10 @@ fn bindings(provider: &crate::LlmProviderConfig) -> impl Iterator<Item = Binding
 
 // Look up the destination by credential, not by the editable provider name.
 // Keep existing shared keys valid at each of their original destinations.
-fn check_provider_routes(old: &GatewayConfig, new: &GatewayConfig) -> Result<(), ConfigError> {
+pub(crate) fn check_provider_routes(
+    old: &GatewayConfig,
+    new: &GatewayConfig,
+) -> Result<(), ConfigError> {
     let mut routes = std::collections::HashMap::<_, Vec<_>>::new();
     for (name, provider) in &old.llm_providers {
         for key in bindings(provider) {
@@ -180,16 +186,39 @@ fn check_aliases(root: &Value, old: &Value, new: &Value) -> Result<(), ConfigErr
     if keys.iter().all(|key| old.get(*key) == new.get(*key)) {
         return Ok(());
     }
-    let actual =
+    let mut actual =
         serde_yaml::to_value(validate_user_config_value(root)?).map_err(yaml_to_config_error)?;
+    let mut expected = new.clone();
+    strip_enabled_markers(&mut actual);
+    strip_enabled_markers(&mut expected);
     for key in keys {
-        if old.get(key) != new.get(key) && actual.get(key) != new.get(key) {
+        if old.get(key) != new.get(key) && actual.get(key) != expected.get(key) {
             return Err(ConfigError::ValidationError(format!(
                 "another setting overrides this edit to {key}, check the profile before retrying"
             )));
         }
     }
     Ok(())
+}
+
+// Reading marks a written `enabled` on these platforms. The marker records
+// the raw shape, so enabling one is not a value another setting overrides.
+fn strip_enabled_markers(config: &mut Value) {
+    for name in ["slack", "ntfy"] {
+        let Some(block) = config
+            .get_mut("platforms")
+            .and_then(|platforms| platforms.get_mut(name))
+            .and_then(Value::as_mapping_mut)
+        else {
+            continue;
+        };
+        if let Some(extra) = block.get_mut("extra").and_then(Value::as_mapping_mut) {
+            extra.remove("_enabled_explicit");
+            if extra.is_empty() {
+                block.remove("extra");
+            }
+        }
+    }
 }
 
 // The typed view contains defaults, normalised aliases and only known fields.

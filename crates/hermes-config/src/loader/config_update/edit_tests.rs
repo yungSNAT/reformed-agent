@@ -136,28 +136,33 @@ fn profile_activation_changes_the_route_and_other_settings_together() {
 fn setup_cannot_report_success_when_a_legacy_value_still_wins() {
     let home = tempdir().unwrap();
     let path = home.path().join("config.yaml");
+    // Without a legacy copy the same edit must be saved.
+    let native =
+        "llm_providers: {office: {base_url: 'https://old.invalid', api_key: synthetic-old}}\n";
     for input in [
         "model: {default: first, provider: office, base_url: 'https://old.invalid', api_key: synthetic-old}\n",
         "providers: {office: {url: 'https://old.invalid', api_key: synthetic-old}}\n",
         "custom_providers: [{name: office, base_url: 'https://old.invalid', api_key: synthetic-old}]\n",
+        native,
     ] {
+        let legacy = input != native;
         fs::write(&path, input).unwrap();
         let (mut settings, edit) = UserConfigEdit::open(&path).unwrap();
         let provider = settings.llm_providers.get_mut("office").unwrap();
         provider.api_key = Some("synthetic-new".into());
         provider.base_url = Some("https://new.invalid".into());
         match edit.save(&settings) {
-            Ok(()) => {
+            Ok(()) if !legacy => {
                 let (after, _) = UserConfigEdit::open(&path).unwrap();
                 let slot = &after.llm_providers["office"];
                 assert_eq!(slot.api_key.as_deref(), Some("synthetic-new"));
                 assert_eq!(slot.base_url.as_deref(), Some("https://new.invalid"));
             }
-            Err(ConfigError::ValidationError(reason)) => {
+            Err(ConfigError::ValidationError(reason)) if legacy => {
                 assert!(!reason.contains("synthetic-"));
                 assert_eq!(fs::read_to_string(&path).unwrap(), input);
             }
-            Err(e) => panic!("{e}"),
+            result => panic!("{input}: {result:?}"),
         }
     }
 }
@@ -175,6 +180,25 @@ fn editing_one_platform_keeps_other_root_blocks_in_place() {
     let mut expected: Value = serde_yaml::from_str(raw).unwrap();
     expected["platforms"]["api_server"]["enabled"] = Value::Bool(true);
     assert_eq!(saved, expected);
+}
+
+#[test]
+fn enabling_slack_or_ntfy_is_not_mistaken_for_an_override() {
+    let home = tempdir().unwrap();
+    let existing = home.path().join("config.yaml");
+    let raw = "platforms: {ntfy: {topic: x}, slack: {enabled: false, extra: {future: 1}}}\n";
+    fs::write(&existing, raw).unwrap();
+    for path in [home.path().join("fresh/config.yaml"), existing] {
+        let (mut settings, edit) = UserConfigEdit::open(&path).unwrap();
+        for name in ["slack", "ntfy"] {
+            settings.platforms.entry(name.into()).or_default().enabled = true;
+        }
+        edit.save(&settings).unwrap();
+        let (after, _) = UserConfigEdit::open(&path).unwrap();
+        assert!(after.platforms["slack"].enabled && after.platforms["ntfy"].enabled);
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(!saved.contains("_enabled_explicit"), "{saved}");
+    }
 }
 
 #[test]

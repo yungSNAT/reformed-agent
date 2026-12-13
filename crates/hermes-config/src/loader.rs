@@ -686,8 +686,17 @@ fn open_regular_file_no_follow(
     open_path: &Path,
     display_path: &Path,
 ) -> Result<(std::fs::File, crate::FileIdentity), ConfigError> {
+    open_regular_file_no_follow_as(open_path, display_path, false)
+}
+
+/// As [`open_regular_file_no_follow`], also open for writing when `write`.
+fn open_regular_file_no_follow_as(
+    open_path: &Path,
+    display_path: &Path,
+    write: bool,
+) -> Result<(std::fs::File, crate::FileIdentity), ConfigError> {
     let mut options = std::fs::OpenOptions::new();
-    options.read(true);
+    options.read(true).write(write);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -888,7 +897,13 @@ fn atomic_write_bytes_with_mode(
     let mut attempts = 0;
     let (tmp_path, mut file) = loop {
         let tmp_path = atomic_temp_path(target)?;
-        match create_temp_file(&tmp_path, target, owner_only) {
+        let created = match mode {
+            AtomicWriteMode::NoFollowExisting { .. } if owner_only => {
+                create_profile_temp_file(&tmp_path, target)
+            }
+            _ => create_temp_file(&tmp_path, target, owner_only),
+        };
+        match created {
             Ok(file) => break (tmp_path, file),
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists && attempts < 15 => {
                 attempts += 1;
@@ -993,6 +1008,18 @@ fn create_temp_file(
     #[cfg(not(unix))]
     let _ = (target, owner_only);
     options.open(tmp_path)
+}
+
+/// A profile file is created owner-only. A Windows volume without access
+/// lists (FAT, exFAT) is not refused, as it is for credential files.
+#[cfg(windows)]
+fn create_profile_temp_file(tmp_path: &Path, _target: &Path) -> std::io::Result<std::fs::File> {
+    crate::owner_only::create_new_or_plain(tmp_path)
+}
+
+#[cfg(not(windows))]
+fn create_profile_temp_file(tmp_path: &Path, target: &Path) -> std::io::Result<std::fs::File> {
+    create_temp_file(tmp_path, target, true)
 }
 
 fn verify_parent_unchanged(path: &Path, real_parent: &Path) -> Result<(), ConfigError> {

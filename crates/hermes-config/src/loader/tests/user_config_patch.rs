@@ -154,6 +154,38 @@ custom_providers:
 }
 
 #[test]
+fn config_set_cannot_move_a_saved_credential_to_another_destination() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("config.yaml");
+    let office =
+        "llm_providers: {office: {base_url: 'https://old.invalid', api_key: synthetic-old}}\n";
+    for (raw, key, value) in [
+        (office, "llm.office.base_url", "https://new.invalid"),
+        (
+            "model: {default: first, provider: office, api_key: synthetic-old}\n",
+            "model.provider",
+            "other",
+        ),
+    ] {
+        std::fs::write(&path, raw).unwrap();
+        let err = set_user_config_value(home.path(), key, value).unwrap_err();
+        assert!(matches!(err, ConfigError::ValidationError(_)), "{key}");
+        assert!(!err.to_string().contains("synthetic-old"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
+    }
+    // A new key at the same endpoint, or an endpoint without a key, is saved.
+    std::fs::write(&path, office).unwrap();
+    set_user_config_value(home.path(), "llm.office.api_key", "synthetic-new").unwrap();
+    std::fs::write(&path, "llm_providers: {office: {base_url: 'https://old.invalid'}}\n").unwrap();
+    set_user_config_value(home.path(), "llm.office.base_url", "https://new.invalid").unwrap();
+    let saved = load_user_config_file(&path).unwrap();
+    assert_eq!(
+        saved.llm_providers["office"].base_url.as_deref(),
+        Some("https://new.invalid")
+    );
+}
+
+#[test]
 fn config_set_replaces_incompatible_containers_and_keeps_other_keys() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.yaml");

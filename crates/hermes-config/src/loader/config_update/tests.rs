@@ -172,6 +172,16 @@ fn lock_timeout_aborted_edit_and_new_file_race_are_non_destructive() {
 }
 
 #[test]
+fn the_profile_lock_is_held_on_a_writable_handle() {
+    let home = tempdir().unwrap();
+    let target = home.path().canonicalize().unwrap().join("config.yaml");
+    let lock = lock_profile(&target, Duration::ZERO).unwrap();
+    // NFS refuses an exclusive lock on a descriptor this call would refuse.
+    lock.set_len(0).unwrap();
+    assert!(!target.exists());
+}
+
+#[test]
 fn concurrent_model_and_key_edits_keep_complete_pairs_and_siblings() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let home = tempdir().unwrap();

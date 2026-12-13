@@ -92,7 +92,19 @@ pub fn set_user_config_value(
         if key.contains('.') && root.get(key).is_some() {
             env_key = None;
         }
+        // A profile that does not validate yet has no routes to compare.
+        let before = validate_user_config_value(&root).ok();
         let changed = config_path::set_yaml_path(&mut root, key, scalar_yaml_value(value))?;
+        if let (Some(before), true) = (before, changed) {
+            let after = validate_user_config_value(&root)?;
+            config_update::check_provider_routes(&before, &after).map_err(|_| {
+                ConfigError::ValidationError(format!(
+                    "{key} would send a saved provider credential to another destination; \
+                     remove the credential from {} first, then set the key again",
+                    config_path.display()
+                ))
+            })?;
+        }
         update.save(&root, changed)?;
         result.config_path = Some(config_path);
         result.config_key = Some(key.to_string());

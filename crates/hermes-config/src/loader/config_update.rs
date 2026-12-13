@@ -1,7 +1,7 @@
 //! Serialise profile edits across processes, including those using a symlink.
 use super::{
-    check_no_follow_leaf, create_temp_file, editable_config, io_to_config_error,
-    normalize_yaml_sequence_indent, open_regular_file_no_follow, read_regular_file_no_follow,
+    check_no_follow_leaf, create_profile_temp_file, editable_config, io_to_config_error,
+    normalize_yaml_sequence_indent, open_regular_file_no_follow_as, read_regular_file_no_follow,
     resolve_credential_link_target, secure_config_file, target_parent,
     try_load_managed_config_overlay, user_config_ignored, validate_user_config_value,
     verify_no_follow_target, yaml_to_config_error, ConfigError, GatewayConfig, NoFollowRead,
@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 mod edit;
 mod model;
 
+pub(super) use edit::check_provider_routes;
 pub use edit::UserConfigEdit;
 
 const LOCK_TIMEOUT: Duration = Duration::from_secs(15);
@@ -35,12 +36,13 @@ fn lock_path(target: &Path) -> PathBuf {
 
 fn lock_profile(target: &Path, timeout: Duration) -> Result<File, ConfigError> {
     let path = lock_path(target);
-    if let Err(err) = create_temp_file(&path, &path, true) {
+    if let Err(err) = create_profile_temp_file(&path, &path) {
         if err.kind() != std::io::ErrorKind::AlreadyExists {
             return Err(io_to_config_error(err));
         }
     }
-    let (file, identity) = open_regular_file_no_follow(&path, &path)?;
+    // NFS emulates an exclusive `flock` with a lock that needs write access.
+    let (file, identity) = open_regular_file_no_follow_as(&path, &path, true)?;
     if identity.links != 1 {
         return Err(ConfigError::ValidationError(
             "profile lock has multiple links".into(),
@@ -154,7 +156,7 @@ fn create_profile(path: &Path, bytes: &[u8]) -> Result<(), ConfigError> {
     let parent = target_parent(path);
     let mut temp = tempfile::Builder::new()
         .prefix(".profile-")
-        .make_in(parent, |tmp| create_temp_file(tmp, path, true))
+        .make_in(parent, |tmp| create_profile_temp_file(tmp, path))
         .map_err(io_to_config_error)?;
     temp.write_all(bytes).map_err(io_to_config_error)?;
     temp.as_file().sync_all().map_err(io_to_config_error)?;
