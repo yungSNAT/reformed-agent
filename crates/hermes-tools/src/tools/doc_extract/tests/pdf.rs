@@ -154,3 +154,26 @@ fn one_pdf_is_parsed_at_a_time() {
     let pages = parse(Duration::from_secs(20), data).unwrap().unwrap();
     assert!(pages[0].contains("Queued"), "{pages:?}");
 }
+
+#[test]
+fn adversarial_malformed_pdfs_fail_promptly_within_bounds() {
+    let nested = format!(
+        "%PDF-1.4\n1 0 obj\n{}{}\nendobj\n%%EOF\n",
+        "[".repeat(4096),
+        "]".repeat(4096)
+    );
+    let cyclic = b"%PDF-1.4\n\
+1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n\
+2 0 obj\n<< /Type /Pages /Kids [2 0 R] /Count 1 >>\nendobj\n\
+trailer\n<< /Root 1 0 R >>\n%%EOF\n";
+    for (name, bytes) in [("nested", nested.into_bytes()), ("cyclic", cyclic.to_vec())] {
+        let start = std::time::Instant::now();
+        let err = pdf(bytes, name).unwrap_err();
+        assert!(err.starts_with("PDF "), "{name}: {err}");
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "{name} took too long: {:?}",
+            start.elapsed()
+        );
+    }
+}
