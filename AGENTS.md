@@ -20,7 +20,7 @@ See [`docs/decisions/0002-rust-runtime-no-python.md`](docs/decisions/0002-rust-r
 
 ## Engineering Conventions
 
-1. **Pure Rust runtime**: implement all runtime behaviour in Rust crates; never introduce Python or Node.js runtime dependencies into the installed binaries.
+1. **Pure Rust runtime**: implement runtime behaviour in Rust crates; avoid adding Python or Node.js runtime dependencies to the installed binaries unless an ADR updates `docs/decisions/0002-rust-runtime-no-python.md` (out-of-band parity governance scripts under `scripts/` are exempt).
 2. **Error handling**: reuse crate error types (`AgentError`, `ToolError`, `std::io::Error`) and return structured errors rather than panicking in production paths.
 3. **Logging**: use `tracing::{debug, info, warn, error}`; reserve `println!` for intentional CLI user output.
 4. **Async runtime**: use **Tokio** consistently across all crates.
@@ -28,10 +28,13 @@ See [`docs/decisions/0002-rust-runtime-no-python.md`](docs/decisions/0002-rust-r
    - Keep source files focused (`<= 500` NLOC/file and `<= 50` NLOC/function for Codacy A).
    - Hard module-size policy gate: `docs/architecture/rust-module-size-policy.md`, checked by `cargo test -p hermes-source-parity-tests --test rust_module_size_policy -- --nocapture`.
    - Maintain 100% `codecov/patch` coverage on changed executable lines, zero Clippy warnings (`cargo clippy --workspace --all-targets -- -D warnings`), clean `cargo fmt --all --check`, and green mutation testing (`cargo-mutants`).
-6. **Workspace hygiene**:
-   - Do not add or split workspace crates without a clear boundary reason and root `Cargo.toml` update.
-   - Keep top-level dependencies aligned with root `Cargo.toml` pins and `deny.toml`.
-   - Keep commits, PRs, and public documentation free of private local paths or internal tracking IDs.
+
+## Boundaries
+
+- Do not introduce Python or Node.js runtime dependencies into the installed binaries unless explicitly authorised by an ADR updating `docs/decisions/0002-rust-runtime-no-python.md`.
+- Do not add or split workspace crates without a clear boundary reason and root `Cargo.toml` update.
+- Do not bypass required quality gates (`cargo fmt`, `cargo clippy`, `rust_module_size_policy`, or `run-repo-ci`) or commit secrets, private local paths, or internal tracking IDs.
+- Keep top-level dependencies aligned with root `Cargo.toml` pins and `deny.toml`; ask before introducing unpinned or unlicensed dependencies.
 
 ## Verification & Parity Commands
 
