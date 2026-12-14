@@ -821,6 +821,11 @@ mod tests {
         let models = provider_curated_models("deepseek");
         assert!(models.contains(&"deepseek-v4-pro"));
         assert!(models.contains(&"deepseek-v4-flash"));
+        assert!(
+            provider_curated_models("openrouter").contains(&"deepseek/deepseek-v4.1-flash-1214")
+        );
+        assert!(provider_curated_models("nous").contains(&"deepseek/deepseek-v4.1-flash-1214"));
+        assert!(provider_curated_models("nous-api").contains(&"deepseek/deepseek-v4.1-flash-1214"));
     }
 
     #[test]
