@@ -1205,9 +1205,8 @@ mod tests {
         }
 
         // A rule written for the registered name holds for its v1.0 name.
-        registry.set_policy(
-            ToolPolicyEngine::new(ToolPolicyMode::Enforce).with_denylist(&["process"]),
-        );
+        registry
+            .set_policy(ToolPolicyEngine::new(ToolPolicyMode::Enforce).with_denylist(&["process"]));
         for result in [
             registry.dispatch("process_manage", json!({})),
             registry.dispatch_async("process_manage", json!({})).await,
