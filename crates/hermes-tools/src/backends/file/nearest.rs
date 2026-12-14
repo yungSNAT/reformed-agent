@@ -6,6 +6,7 @@
 //! linear in the file size for each of the 3 window heights.
 
 use std::collections::HashMap;
+use std::fmt::Write as _;
 
 /// Minimum similarity for a window to be shown.
 const MIN_SIMILARITY: f64 = 0.5;
@@ -17,14 +18,24 @@ const MAX_BYTES: usize = 4096;
 type Counts = HashMap<(char, char), u32>;
 
 fn line_bigrams(line: &str) -> Vec<(char, char)> {
-    let chars: Vec<char> = line
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-        .chain(['\n'])
-        .collect();
-    chars.windows(2).map(|w| (w[0], w[1])).collect()
+    let mut bigrams = Vec::new();
+    let mut prev: Option<char> = None;
+    let mut push = |ch: char| {
+        if let Some(p) = prev {
+            bigrams.push((p, ch));
+        }
+        prev = Some(ch);
+    };
+    for (idx, word) in line.split_whitespace().enumerate() {
+        if idx > 0 {
+            push(' ');
+        }
+        word.chars().for_each(&mut push);
+    }
+    if let Some(p) = prev {
+        bigrams.push((p, '\n'));
+    }
+    bigrams
 }
 
 /// Compare candidate `(start, height, score)` against current best:
@@ -118,24 +129,28 @@ fn best_window(lines: &[&str], needle: &str) -> Option<(usize, usize, f64)> {
 /// Text to append to a not-found error: the closest span of `content` with
 /// 1-based line numbers, or an empty string when nothing is similar enough.
 pub(super) fn closest_span_hint(content: &str, needle: &str) -> String {
-    let lines: Vec<&str> = content.lines().collect();
+    let lines: Vec<&str> = content.split_terminator('\n').collect();
     let Some((start, height, score)) = best_window(&lines, needle) else {
         return String::new();
     };
     let mut body = String::new();
     let (mut shown, mut cut) = (0, false);
     for (offset, line) in lines[start..start + height].iter().enumerate() {
-        let row = format!("{}|{}\n", start + offset + 1, line);
-        if shown == MAX_LINES || body.len() + row.len() > MAX_BYTES {
+        let lineno = start + offset + 1;
+        let row_len = lineno.ilog10() as usize + 3 + line.len();
+        if shown == MAX_LINES || body.len() + row_len > MAX_BYTES {
             break;
         }
-        body.push_str(&row);
+        let _ = writeln!(body, "{lineno}|{line}");
         shown += 1;
     }
     if shown == 0 {
-        let row = format!("{}|{}", start + 1, lines[start]);
-        body = format!("{}\n", &row[..row.floor_char_boundary(MAX_BYTES)]);
-        (shown, cut) = (1, row.len() > MAX_BYTES);
+        let prefix = format!("{}|", start + 1);
+        let budget = MAX_BYTES.saturating_sub(prefix.len());
+        let line = lines[start];
+        let keep = line.floor_char_boundary(budget.min(line.len()));
+        body = format!("{prefix}{}\n", &line[..keep]);
+        (shown, cut) = (1, keep < line.len());
     }
     let last = start + shown;
     let more = if cut || shown < height {
@@ -233,5 +248,51 @@ mod tests {
             );
         }
         assert_eq!(std::fs::read_to_string(path).unwrap(), FILE);
+    }
+
+    #[tokio::test]
+    async fn crlf_hint_retains_cr_and_reproduces_exact_match() {
+        use crate::tools::file::PatchBackend;
+        let crlf_file = FILE.replace('\n', "\r\n");
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = tmp.path().join("crlf.rs");
+        std::fs::write(&path, &crlf_file).expect("write crlf file");
+        let backend = super::super::LocalPatchBackend::new();
+        let path_str = path.to_str().unwrap();
+
+        let err = backend
+            .patch_file(
+                path_str,
+                "let sum = add(1, 2);\n    println!(\"{sum}\");",
+                "replaced",
+                false,
+            )
+            .await
+            .expect_err("no match");
+        let message = err.to_string();
+        assert!(
+            message.contains("2|    let total = compute(1, 2);\r\n3|    println!(\"{total}\");\r"),
+            "{message}"
+        );
+
+        let snippet_start = message.find("2|").expect("snippet start");
+        let copied: String = message[snippet_start..]
+            .split_terminator('\n')
+            .map(|row| row.split_once('|').expect("line prefix").1)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let res = backend
+            .patch_file(
+                path_str,
+                &copied,
+                "    let total = compute(3, 4);\r\n    println!(\"{total}\");\r",
+                false,
+            )
+            .await
+            .expect("copied CRLF snippet must match exactly");
+        assert!(res.contains("\"strategy\":\"exact\""), "{res}");
+        assert!(std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("compute(3, 4);\r\n"));
     }
 }
