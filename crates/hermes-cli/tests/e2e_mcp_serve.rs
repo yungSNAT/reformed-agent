@@ -5,6 +5,7 @@
 #[path = "support/isolated_hermes.rs"]
 mod support;
 
+use std::collections::BTreeSet;
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -93,6 +94,87 @@ async fn mcp_serve_tells_a_host_which_tools_read_change_or_reach_outside() {
         annotations("web_search"),
         Some(json!({"readOnlyHint": true, "destructiveHint": false,
                     "idempotentHint": true, "openWorldHint": true}))
+    );
+
+    // Written out here, not read from `TOOL_HINTS`, so a hint made more
+    // permissive there fails until this list is changed too.
+    let hinted_as = |hint: &str, value: bool| -> BTreeSet<&str> {
+        tools
+            .iter()
+            .filter(|tool| tool["annotations"][hint] == value)
+            .map(|tool| tool["name"].as_str().unwrap())
+            .collect()
+    };
+    let read_only = [
+        "auth_snapshot",
+        "clarify",
+        "credential_files",
+        "ha_get_state",
+        "ha_list_entities",
+        "ha_list_services",
+        "harness_cockpit",
+        "integrations_snapshot",
+        "mission_snapshot",
+        "objective_snapshot",
+        "ops_snapshot",
+        "osv_check",
+        "project_facts",
+        "project_tree",
+        "read_file",
+        "runbook_control",
+        "search_files",
+        "session_search",
+        "skill_view",
+        "skills_list",
+        "spotify_albums",
+        "spotify_search",
+        "telemetry_snapshot",
+        "tool_policy_simulate",
+        "url_safety",
+        "web_crawl",
+        "web_extract",
+        "web_search",
+    ];
+    assert_eq!(hinted_as("readOnlyHint", true), BTreeSet::from(read_only));
+    let mut never_destroys = BTreeSet::from(read_only);
+    never_destroys.extend([
+        "send_message",
+        "spotify_queue",
+        "ultra-feature-1",
+        "ultra-feature-14",
+    ]);
+    assert_eq!(hinted_as("destructiveHint", false), never_destroys);
+    assert_eq!(
+        hinted_as("openWorldHint", false),
+        BTreeSet::from([
+            "auth_snapshot",
+            "clarify",
+            "credential_files",
+            "disk_cleanup",
+            "harness_cockpit",
+            "mission_snapshot",
+            "objective_snapshot",
+            "osv_check",
+            "patch",
+            "process_registry",
+            "project_facts",
+            "project_tree",
+            "raw_trace_control",
+            "replay_trace_control",
+            "runbook_control",
+            "search_files",
+            "skill_view",
+            "skills_list",
+            "telemetry_snapshot",
+            "todo",
+            "tool_result_storage",
+            "ultra-feature-1",
+            "ultra-feature-14",
+            "ultra-feature-2",
+            "ultra-feature-5",
+            "ultra-feature-8",
+            "ultra-feature-9",
+        ])
     );
 
     let mut hinted = 0;

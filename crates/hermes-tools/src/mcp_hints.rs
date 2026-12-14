@@ -43,7 +43,10 @@ const UNSURE: Option<bool> = None;
 
 /// Reads this machine only.
 const READS_HERE: ToolAnnotations = hints(T, F, T, F);
-/// Reads only, through the terminal backend, which may be a remote sandbox.
+/// Reads only, but may reach the terminal backend, which may be a remote
+/// sandbox: `read_file` reads through it, and `ops_snapshot` and
+/// `tool_policy_simulate` check it is up, which for Docker runs
+/// `docker version` against a daemon that may be remote.
 const READS: ToolAnnotations = hints(T, F, T, UNSURE);
 /// Reads only, over the network.
 const READS_ONLINE: ToolAnnotations = hints(T, F, T, T);
@@ -75,7 +78,6 @@ pub const TOOL_HINTS: &[(&str, ToolAnnotations)] = &[
     ("harness_cockpit", READS_HERE),
     ("mission_snapshot", READS_HERE),
     ("objective_snapshot", READS_HERE),
-    ("ops_snapshot", READS_HERE),
     ("osv_check", READS_HERE),
     ("project_facts", READS_HERE),
     ("project_tree", READS_HERE),
@@ -84,8 +86,9 @@ pub const TOOL_HINTS: &[(&str, ToolAnnotations)] = &[
     ("skill_view", READS_HERE),
     ("skills_list", READS_HERE),
     ("telemetry_snapshot", READS_HERE),
-    ("tool_policy_simulate", READS_HERE),
+    ("ops_snapshot", READS),
     ("read_file", READS),
+    ("tool_policy_simulate", READS),
     ("ha_get_state", READS_ONLINE),
     ("ha_list_entities", READS_ONLINE),
     ("ha_list_services", READS_ONLINE),
@@ -110,12 +113,14 @@ pub const TOOL_HINTS: &[(&str, ToolAnnotations)] = &[
     ("ultra-feature-5", CHANGES_HERE),
     ("ultra-feature-8", CHANGES_HERE),
     ("ultra-feature-9", CHANGES_HERE),
-    ("ultra-feature-12", CHANGES_HERE),
     ("cronjob", CHANGES),
     ("dashboard_control", CHANGES),
     ("memory", CHANGES),
     ("process", CHANGES),
     ("skill_manage", CHANGES),
+    // `git worktree add` checks files out, which can run the repository's
+    // hooks and filters and fetch missing objects.
+    ("ultra-feature-12", CHANGES),
     ("write_file", CHANGES),
     ("text_to_speech", WRITES),
     ("ultra-feature-6", WRITES),
