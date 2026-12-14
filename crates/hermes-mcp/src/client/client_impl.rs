@@ -1153,7 +1153,8 @@ impl McpClient {
                 return Ok(false);
             }
         }
-        Self::validate_discovery(response)?;
+        let capabilities = Self::validate_discovery(response)?;
+        self.record_server_capabilities(&capabilities);
         Ok(true)
     }
 
@@ -1164,7 +1165,8 @@ impl McpClient {
         let Some(response) = response else {
             return Ok(false);
         };
-        Self::validate_discovery(response)?;
+        let capabilities = Self::validate_discovery(response)?;
+        self.record_server_capabilities(&capabilities);
         Ok(true)
     }
 
@@ -1172,7 +1174,7 @@ impl McpClient {
         self.modern_stdio || self.modern_http
     }
 
-    fn validate_discovery(response: Value) -> Result<(), McpError> {
+    fn validate_discovery(response: Value) -> Result<Value, McpError> {
         let result = Self::parse_modern_result(response)?;
         let versions = result["supportedVersions"].as_array().filter(|versions| {
             versions.iter().all(Value::is_string)
@@ -1183,7 +1185,6 @@ impl McpClient {
                 message: "MCP discovery response omitted valid versions or capabilities".to_string(),
             });
         }
-        self.record_server_capabilities(&result["capabilities"]);
         if !versions.is_some_and(|versions| {
             versions.iter().any(|version| version == MODERN_PROTOCOL_VERSION)
         }) {
@@ -1192,7 +1193,7 @@ impl McpClient {
                 message: "MCP server did not offer the current protocol version".to_string(),
             });
         }
-        Ok(())
+        Ok(result["capabilities"].clone())
     }
 
     fn transport_mut(&mut self) -> Result<&mut Box<dyn McpTransport>, McpError> {

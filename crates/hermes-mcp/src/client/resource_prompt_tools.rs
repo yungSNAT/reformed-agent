@@ -32,41 +32,48 @@ impl CapabilityOp {
     }
 
     fn schema(self, registered_name: String, server_name: &str) -> ToolSchema {
-        let (description, parameters) = match self {
+        let (description, raw_params) = match self {
             Self::ListResources => (
                 format!("List available MCP resources from server '{server_name}'"),
-                JsonSchema::object(HashMap::new(), Vec::new()),
+                json!({"type": "object", "properties": {}, "required": []}),
             ),
             Self::ReadResource => (
                 format!("Read an MCP resource by URI from server '{server_name}'"),
-                JsonSchema::object(
-                    HashMap::from([(
-                        "uri".to_string(),
-                        JsonSchema::string("Resource URI returned by list_resources"),
-                    )]),
-                    vec!["uri".to_string()],
-                ),
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "uri": {
+                            "type": "string",
+                            "description": "Resource URI returned by list_resources"
+                        }
+                    },
+                    "required": ["uri"]
+                }),
             ),
             Self::ListPrompts => (
                 format!("List available MCP prompts from server '{server_name}'"),
-                JsonSchema::object(HashMap::new(), Vec::new()),
+                json!({"type": "object", "properties": {}, "required": []}),
             ),
-            Self::GetPrompt => {
-                let mut props = HashMap::new();
-                props.insert(
-                    "name".to_string(),
-                    JsonSchema::string("Prompt name returned by list_prompts"),
-                );
-                props.insert(
-                    "arguments".to_string(),
-                    JsonSchema::object(HashMap::new(), Vec::new()),
-                );
-                (
-                    format!("Render an MCP prompt from server '{server_name}'"),
-                    JsonSchema::object(props, vec!["name".to_string()]),
-                )
-            }
+            Self::GetPrompt => (
+                format!("Render an MCP prompt from server '{server_name}'"),
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "name": {
+                            "type": "string",
+                            "description": "Prompt name returned by list_prompts"
+                        },
+                        "arguments": {
+                            "type": "object",
+                            "description": "Optional string arguments for the prompt"
+                        }
+                    },
+                    "required": ["name"]
+                }),
+            ),
         };
+        let parameters: JsonSchema =
+            serde_json::from_value(raw_params).expect("valid static capability tool schema");
         ToolSchema {
             name: registered_name,
             description,
@@ -147,7 +154,10 @@ impl ToolHandler for RegisteredMcpCapabilityTool {
             CapabilityOp::GetPrompt => {
                 let name = required_string(&params, "name")?;
                 let args = optional_string_map(&params)?;
-                let res = client.get_prompt(name, args).await.map_err(map_err)?;
+                let res = client
+                    .get_prompt(name, args.unwrap_or_default())
+                    .await
+                    .map_err(map_err)?;
                 json!(res)
             }
         };
@@ -191,7 +201,7 @@ pub(super) fn register_mcp_capability_tools(
     let mut registered = Vec::new();
     for op in ops {
         let registered_name = mcp_registered_tool_name(server_name, op.suffix());
-        if !seen.insert(registered_name.clone()) {
+        if !seen.insert(registered_name.clone()) || registry.get_tool(&registered_name).is_some() {
             warn!("Skipping duplicate MCP capability tool '{registered_name}' on '{server_name}'");
             continue;
         }

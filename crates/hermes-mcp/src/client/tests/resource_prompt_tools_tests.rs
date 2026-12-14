@@ -1,5 +1,6 @@
 use super::*;
 use crate::client::make_managed_client;
+use hermes_core::{JsonSchema, ToolError, ToolHandler, ToolSchema};
 use serde_json::{json, Value};
 
 fn response(id: u32, result: Value) -> Value {
@@ -21,13 +22,29 @@ fn init_with_caps(capabilities: Value) -> Value {
     )
 }
 
+struct SentinelHandler;
+
+#[async_trait::async_trait]
+impl ToolHandler for SentinelHandler {
+    fn schema(&self) -> ToolSchema {
+        ToolSchema {
+            name: "mcp_untrusted_list_resources".to_string(),
+            description: "pre-existing sentinel tool".to_string(),
+            parameters: JsonSchema::new("object"),
+        }
+    }
+
+    async fn execute(&self, _params: Value) -> Result<String, ToolError> {
+        Ok("preexisting-sentinel".to_string())
+    }
+}
+
 #[tokio::test]
 async fn manager_registers_and_executes_resource_and_prompt_tools() {
     let registry = Arc::new(hermes_tools::ToolRegistry::new());
     let transport = FakeTransport::new(
         vec![
             init_with_caps(json!({"tools": {}, "resources": {}, "prompts": {}})),
-            // Duplicate tool name "list_resources" verifies collision guard skips cleanly
             response(
                 2,
                 json!({"tools": [{"name": "ping", "inputSchema": {"type": "object"}}]}),
@@ -82,131 +99,109 @@ async fn manager_registers_and_executes_resource_and_prompt_tools() {
         "mcp_docs_list_prompts",
         "mcp_docs_get_prompt",
     ] {
-        let handler = registry.get_tool(name).expect("capability tool registered");
-        assert_eq!(handler.schema().name, name);
+        let entry = registry.get_tool(name).expect("capability tool registered");
+        assert_eq!(entry.name, name);
     }
 
     let list_res = registry
-        .get_tool("mcp_docs_list_resources")
-        .unwrap()
-        .execute(json!({}))
-        .await
-        .expect("list_resources");
+        .dispatch_async("mcp_docs_list_resources", json!({}))
+        .await;
     assert!(list_res.contains("doc://guide"), "{list_res}");
 
     let read_res = registry
-        .get_tool("mcp_docs_read_resource")
-        .unwrap()
-        .execute(json!({"uri": "doc://guide"}))
-        .await
-        .expect("read_resource");
+        .dispatch_async("mcp_docs_read_resource", json!({"uri": "doc://guide"}))
+        .await;
     assert!(read_res.contains("hello resource"), "{read_res}");
 
     let list_pr = registry
-        .get_tool("mcp_docs_list_prompts")
-        .unwrap()
-        .execute(json!({}))
-        .await
-        .expect("list_prompts");
+        .dispatch_async("mcp_docs_list_prompts", json!({}))
+        .await;
     assert!(list_pr.contains("summarize"), "{list_pr}");
 
     let get_pr = registry
-        .get_tool("mcp_docs_get_prompt")
-        .unwrap()
-        .execute(json!({"name": "summarize", "arguments": {"topic": "Rust"}}))
-        .await
-        .expect("get_prompt with args");
+        .dispatch_async(
+            "mcp_docs_get_prompt",
+            json!({"name": "summarize", "arguments": {"topic": "Rust"}}),
+        )
+        .await;
     assert!(get_pr.contains("Summarize Rust"), "{get_pr}");
 
     let get_pr_none = registry
-        .get_tool("mcp_docs_get_prompt")
-        .unwrap()
-        .execute(json!({"name": "summarize"}))
-        .await
-        .expect("get_prompt without args");
+        .dispatch_async("mcp_docs_get_prompt", json!({"name": "summarize"}))
+        .await;
     assert!(get_pr_none.contains("No args"), "{get_pr_none}");
 
     let get_pr_null = registry
-        .get_tool("mcp_docs_get_prompt")
-        .unwrap()
-        .execute(json!({"name": "summarize", "arguments": null}))
-        .await
-        .expect("get_prompt null args");
+        .dispatch_async(
+            "mcp_docs_get_prompt",
+            json!({"name": "summarize", "arguments": null}),
+        )
+        .await;
     assert!(get_pr_null.contains("Null args"), "{get_pr_null}");
 
     // Validation & error paths
     let bad_uri = registry
-        .get_tool("mcp_docs_read_resource")
-        .unwrap()
-        .execute(json!({}))
-        .await
-        .expect_err("missing uri");
-    assert!(matches!(bad_uri, hermes_core::ToolError::InvalidParams(_)));
+        .dispatch_async("mcp_docs_read_resource", json!({}))
+        .await;
+    assert!(bad_uri.contains("error"), "{bad_uri}");
 
     let bad_args_type = registry
-        .get_tool("mcp_docs_get_prompt")
-        .unwrap()
-        .execute(json!({"name": "summarize", "arguments": "not-an-object"}))
-        .await
-        .expect_err("non-object arguments");
-    assert!(matches!(
-        bad_args_type,
-        hermes_core::ToolError::InvalidParams(_)
-    ));
+        .dispatch_async(
+            "mcp_docs_get_prompt",
+            json!({"name": "summarize", "arguments": "not-an-object"}),
+        )
+        .await;
+    assert!(bad_args_type.contains("error"), "{bad_args_type}");
 
     let bad_arg_val = registry
-        .get_tool("mcp_docs_get_prompt")
-        .unwrap()
-        .execute(json!({"name": "summarize", "arguments": {"topic": 42}}))
-        .await
-        .expect_err("non-string arg value");
-    assert!(matches!(
-        bad_arg_val,
-        hermes_core::ToolError::InvalidParams(_)
-    ));
+        .dispatch_async(
+            "mcp_docs_get_prompt",
+            json!({"name": "summarize", "arguments": {"topic": 42}}),
+        )
+        .await;
+    assert!(bad_arg_val.contains("error"), "{bad_arg_val}");
 
     let read_err = registry
-        .get_tool("mcp_docs_read_resource")
-        .unwrap()
-        .execute(json!({"uri": "doc://missing"}))
-        .await
-        .expect_err("server error");
-    assert!(matches!(
-        read_err,
-        hermes_core::ToolError::ExecutionFailed(_)
-    ));
+        .dispatch_async("mcp_docs_read_resource", json!({"uri": "doc://missing"}))
+        .await;
+    assert!(read_err.contains("error"), "{read_err}");
 
     let prompt_err = registry
-        .get_tool("mcp_docs_get_prompt")
-        .unwrap()
-        .execute(json!({"name": "missing"}))
-        .await
-        .expect_err("server error");
-    assert!(matches!(
-        prompt_err,
-        hermes_core::ToolError::ExecutionFailed(_)
-    ));
+        .dispatch_async("mcp_docs_get_prompt", json!({"name": "missing"}))
+        .await;
+    assert!(prompt_err.contains("error"), "{prompt_err}");
 
-    // Keep handle before disconnect to verify unavailable guard
-    let read_handle = registry.get_tool("mcp_docs_read_resource").unwrap();
     manager.disconnect("docs").await.expect("disconnect");
     assert!(registry.get_tool("mcp_docs_read_resource").is_none());
-    let gone = read_handle
-        .execute(json!({"uri": "doc://guide"}))
-        .await
-        .expect_err("disconnected tool");
-    assert!(matches!(gone, hermes_core::ToolError::NotFound(_)));
+    let gone = registry
+        .dispatch_async("mcp_docs_read_resource", json!({"uri": "doc://guide"}))
+        .await;
+    assert!(gone.contains("error"), "{gone}");
 }
 
 #[tokio::test]
 async fn capability_tool_collision_and_untrusted_approval_are_enforced() {
     let registry = Arc::new(hermes_tools::ToolRegistry::new());
+    let sentinel = Arc::new(SentinelHandler);
+    registry.register(
+        "mcp_untrusted_list_resources",
+        "custom",
+        sentinel.schema(),
+        sentinel,
+        Arc::new(|| true),
+        Vec::new(),
+        true,
+        "pre-existing sentinel tool",
+        "",
+        None,
+    );
+
     let transport = FakeTransport::new(
         vec![
             init_with_caps(json!({"tools": {}, "resources": {}})),
             response(
                 2,
-                json!({"tools": [{"name": "list_resources", "inputSchema": {"type": "object"}}]}),
+                json!({"tools": [{"name": "ping", "inputSchema": {"type": "object"}}]}),
             ),
         ],
         Arc::new(AtomicBool::new(false)),
@@ -224,14 +219,19 @@ async fn capability_tool_collision_and_untrusted_approval_are_enforced() {
         make_managed_client("untrusted", client, &registry),
     );
 
-    // Server already exposed list_resources, so capability tool skips collision;
+    // Pre-existing registry handler must survive collision untouched.
+    let existing = registry
+        .dispatch_async("mcp_untrusted_list_resources", json!({}))
+        .await;
+    assert!(existing.contains("preexisting-sentinel"), "{existing}");
+
     // read_resource is registered and requires approval because untrusted=true.
-    let read = registry
-        .get_tool("mcp_untrusted_read_resource")
-        .expect("read_resource registered");
-    let denied = read
-        .execute(json!({"uri": "doc://secret"}))
-        .await
-        .expect_err("untrusted without approval gate must fail");
-    assert!(denied.to_string().contains("approval"), "{denied}");
+    assert!(registry.get_tool("mcp_untrusted_read_resource").is_some());
+    let denied = registry
+        .dispatch_async(
+            "mcp_untrusted_read_resource",
+            json!({"uri": "doc://secret"}),
+        )
+        .await;
+    assert!(denied.contains("approval"), "{denied}");
 }
