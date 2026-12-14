@@ -774,26 +774,19 @@ mod tests {
         };
         let pos_zero = row(json!(0.0));
         let neg_zero = row(json!(-0.0));
+        let neg_one = row(json!(-1.0));
         let int_zero = row(json!(0));
         let bool_false = row(json!(false));
 
         // Repeat calls must always match a fresh cold estimate regardless of prior scalar.
-        assert_eq!(
-            estimate_message_tokens(&pos_zero),
-            4 + estimate_tokens_rough(&pos_zero["content"][0].to_string())
-        );
-        assert_eq!(
-            estimate_message_tokens(&neg_zero),
-            4 + estimate_tokens_rough(&neg_zero["content"][0].to_string())
-        );
-        assert_eq!(
-            estimate_message_tokens(&int_zero),
-            4 + estimate_tokens_rough(&int_zero["content"][0].to_string())
-        );
-        assert_eq!(
-            estimate_message_tokens(&bool_false),
-            4 + estimate_tokens_rough(&bool_false["content"][0].to_string())
-        );
+        // (JSON numbers cannot represent NaN/Infinity; serde_json::Number::from_f64 returns None.)
+        assert!(serde_json::Number::from_f64(f64::NAN).is_none());
+        for sample in [&pos_zero, &neg_zero, &neg_one, &int_zero, &bool_false] {
+            assert_eq!(
+                estimate_message_tokens(sample),
+                4 + estimate_tokens_rough(&sample["content"][0].to_string())
+            );
+        }
         assert_ne!(
             pos_zero["content"][0].to_string(),
             neg_zero["content"][0].to_string()
