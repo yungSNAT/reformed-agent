@@ -1193,6 +1193,10 @@ mod tests {
             mgr.next_queued_or_finish("missing", 1, SessionPhase::Idle),
             QueuedOrFinished::Finished { cancelled: false },
         );
+        assert!(matches!(
+            mgr.begin_turn_inner("missing", None, None, false),
+            Some(TurnStart::Missing)
+        ));
 
         assert_eq!(mgr.take_queued_prompts(&id), ["first", "second"]);
         assert_eq!(

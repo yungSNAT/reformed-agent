@@ -314,6 +314,7 @@ mod tests {
     fn singleton_can_be_reset_for_tests() {
         reset_scheduler();
         let first = get_scheduler();
+        assert!(Arc::ptr_eq(&first, &get_scheduler()));
         reset_scheduler();
         let second = get_scheduler();
         assert!(!Arc::ptr_eq(&first, &second));

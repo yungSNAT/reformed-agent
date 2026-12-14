@@ -193,4 +193,18 @@ mod tests {
             Err(CronError::Persistence(message)) if message == "lock unavailable"
         ));
     }
+
+    #[test]
+    fn run_lease_drop_releases_running_reservation() {
+        let running: Running = Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
+        running.lock().unwrap().insert("job-drop".into());
+        {
+            let _lease = RunLease {
+                running: Arc::clone(&running),
+                id: "job-drop".into(),
+                _file: None,
+            };
+        }
+        assert!(!running.lock().unwrap().contains("job-drop"));
+    }
 }

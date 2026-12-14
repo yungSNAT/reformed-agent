@@ -816,4 +816,13 @@ Proceeding now.
         assert_eq!(args["enabled"], true);
         assert_eq!(args["label"], "hello world");
     }
+
+    #[test]
+    fn test_next_call_id_returns_unique_prefixed_ids() {
+        let first = next_call_id();
+        let second = next_call_id();
+        assert!(first.starts_with("call_"));
+        assert!(second.starts_with("call_"));
+        assert_ne!(first, second);
+    }
 }

@@ -529,4 +529,43 @@ mod tests {
         );
         assert_eq!(fallback.mode, "cloud");
     }
+
+    #[test]
+    fn test_next_retain_document_id_and_flush_pending_turns() {
+        let plugin = HindsightPlugin::new();
+        *plugin.document_id.lock().unwrap() = "doc-x".into();
+        assert_eq!(plugin.next_retain_document_id(), "doc-x-batch-1");
+        assert_eq!(plugin.next_retain_document_id(), "doc-x-batch-2");
+
+        *plugin.config.lock().unwrap() = Some(HindsightConfig {
+            api_key: String::new(),
+            api_url: "http://127.0.0.1:1".into(),
+            bank_id: "hermes".into(),
+            bank_id_template: String::new(),
+            budget: "mid".into(),
+            mode: "cloud".into(),
+            memory_mode: "hybrid".into(),
+            prefetch_method: "recall".into(),
+            auto_retain: true,
+            auto_recall: true,
+            retain_every_n_turns: 10,
+            retain_context: "conversation".into(),
+            recall_max_tokens: 4096,
+            recall_max_input_chars: 800,
+            recall_types: default_recall_types(),
+            recall_prompt_preamble: String::new(),
+            bank_mission: String::new(),
+            retain_async: true,
+            retain_tags: Vec::new(),
+            observation_scopes: None,
+            timeout_secs: 1,
+        });
+        plugin
+            .session_turns
+            .lock()
+            .unwrap()
+            .push(hindsight_turn_payload("u", "a", "2026-06-08T00:00:00Z"));
+        plugin.flush_pending_turns("test");
+        assert!(plugin.session_turns.lock().unwrap().is_empty());
+    }
 }

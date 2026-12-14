@@ -747,4 +747,26 @@ mod tests {
         assert_eq!(outcome.stats.sentences_emitted, 1);
         assert_eq!(sink.snapshot(), ["trailing text without delimiter"]);
     }
+
+    #[tokio::test]
+    async fn poll_force_flush_emits_long_buffered_text() {
+        let sink = Arc::new(VecSentenceSink::new());
+        let pipeline = TtsStreamingPipeline::builder()
+            .with_sentence_sink(sink.clone() as Arc<dyn SentenceSink>)
+            .with_buffer_config(SentenceBufferConfig {
+                long_flush_len: 10,
+                ..SentenceBufferConfig::default()
+            })
+            .build()
+            .unwrap();
+
+        pipeline
+            .feed(TextDelta::chunk("long buffered text without punctuation"))
+            .await
+            .unwrap();
+        assert!(sink.snapshot().is_empty());
+
+        pipeline.poll_force_flush().await.unwrap();
+        assert_eq!(sink.snapshot(), ["long buffered text without punctuation"]);
+    }
 }
