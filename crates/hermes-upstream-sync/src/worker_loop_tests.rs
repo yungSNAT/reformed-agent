@@ -360,3 +360,40 @@ fn the_loop_waits_for_a_row_queued_later() {
     conn.execute("DROP TABLE queue_events", []).unwrap();
     assert!(worker.join().unwrap().is_err());
 }
+
+/// (h) A claim that finds the queue locked past its busy budget is not an
+/// error: the loop polls again and takes the row once the lock is gone.
+#[test]
+fn a_claim_locked_past_its_busy_budget_polls_again() {
+    let case = loop_case(
+        "d-1",
+        "",
+        r#""1": {"report": "status: ok\n", "named": true}"#,
+        "",
+    );
+    let root = repository();
+    let work = work(root.path(), &case);
+    let queue = prepare(&work, &case);
+    let mut config = config(root.path(), &case);
+    config.poll_interval = Duration::from_millis(20);
+    let tools = Tools {
+        git: work.tools.git.clone(),
+        gh: work.tools.gh.clone(),
+        timeout: work.tools.timeout,
+        cargo: work.tools.cargo.clone(),
+        cargo_timeout: work.tools.cargo_timeout,
+        bash: work.tools.bash.clone(),
+        stop: Default::default(),
+    };
+    let lock = Connection::open(work.dir.path().join("queue.db")).unwrap();
+    lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let worker = std::thread::spawn(move || run_worker(&tools, &config, &queue, true));
+    std::thread::sleep(Duration::from_secs(6));
+    lock.execute_batch("COMMIT").unwrap();
+    worker.join().unwrap().unwrap();
+    assert!(
+        dumps(&rows(&work), None, false).starts_with(r#"[[1, "d-1", "done", 1"#),
+        "{}",
+        dumps(&rows(&work), None, false)
+    );
+}
