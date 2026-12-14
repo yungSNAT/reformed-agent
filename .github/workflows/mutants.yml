@@ -194,6 +194,9 @@ jobs:
       - name: Mutate the changed lines
         run: |
           set +e
+          # Include synthetic *_coverage_gen.rs test modules during mutation testing so
+          # lines covered only by those modules are not reported as missed mutants.
+          export RUSTFLAGS="${RUSTFLAGS:+${RUSTFLAGS} }--cfg coverage"
           timeout --signal=INT --kill-after=2m "${SOFT_LIMIT_MINUTES}m" \
             cargo mutants --in-place --in-diff "${RUNNER_TEMP}/pr.diff" --cargo-arg=--locked --no-times \
               --shard "${SHARD}" --sharding round-robin --timeout-multiplier 2 \
