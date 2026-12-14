@@ -325,4 +325,38 @@ mod tests {
             Err(ProposalError::ApprovalMismatch(_))
         ));
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn rollback_refuses_symlinked_revision_archive() {
+        use std::os::unix::fs::symlink;
+        let (tmp, _skills, staging, store) = mk_store();
+        let v1 = "---\nname: gamma\ndescription: v1\n---\n# Gamma v1\n";
+        let p1 = store.stage_proposal("p-g1", "gamma", v1).unwrap();
+        let r1 = store
+            .approve_and_promote(&ProposalApproval {
+                proposal_id: p1.proposal_id,
+                target_skill_id: p1.target_skill_id,
+                original_sha256: p1.original_sha256,
+                proposed_sha256: p1.proposed_sha256,
+            })
+            .unwrap();
+
+        let outside = tmp.path().join("outside-v1.md");
+        fs::write(&outside, v1).unwrap();
+        let archive_path = staging
+            .join("revisions")
+            .join("gamma")
+            .join(format!("{}.md", r1.promoted_sha256));
+        fs::remove_file(&archive_path).unwrap();
+        symlink(&outside, &archive_path).unwrap();
+
+        let err = store
+            .rollback_skill_revision("gamma", &r1.promoted_sha256, &r1.promoted_sha256)
+            .unwrap_err();
+        assert!(
+            matches!(err, ProposalError::UnsafePath(_) | ProposalError::Io(_)),
+            "symlinked archive must be rejected: {err:?}"
+        );
+    }
 }
