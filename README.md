@@ -103,6 +103,27 @@ release with the new names it is `reformed-agent-linux-x86_64.tar.gz`:
 gh attestation verify hermes-linux-x86_64.tar.gz --repo yungSNAT/reformed-agent
 ```
 
+### Container image
+
+Releases after v0.23.1 also publish a Linux image (`amd64`, `arm64`) holding the release's
+own binary. `<version>` is the release without its `v`; only stable releases move `latest`.
+The image runs as user 65532 and keeps its profile in `/data`; for a bind mount, add
+`--user "$(id -u):$(id -g)"`.
+
+```bash
+docker run --rm ghcr.io/yungsnat/reformed-agent:<version> --version
+```
+
+To confirm that this repository's release workflow signed and built an image, verify it
+with cosign 3.1.3 or later and the GitHub CLI:
+
+```bash
+cosign verify ghcr.io/yungsnat/reformed-agent:<version> \
+  --certificate-identity-regexp '^https://github\.com/yungSNAT/reformed-agent/\.github/workflows/release\.yml@refs/tags/v' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+gh attestation verify oci://ghcr.io/yungsnat/reformed-agent:<version> --repo yungSNAT/reformed-agent
+```
+
 ### Desktop app
 
 From v0.23.0, download the desktop installer for your platform from

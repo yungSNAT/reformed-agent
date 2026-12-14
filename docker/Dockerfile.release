@@ -1,0 +1,23 @@
+# Release image: packages the release's own Linux binaries; it compiles nothing.
+# The build context holds amd64/reformed (the static musl build),
+# arm64/reformed (the glibc build), the licence files and an empty data/.
+# The aarch64 binary needs glibc 2.39 or later and libgcc_s, which this
+# Debian 13 base provides; it also carries CA certificates and a nonroot user.
+FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd
+
+ARG TARGETARCH
+ARG VERSION
+ARG REVISION
+LABEL org.opencontainers.image.source="https://github.com/yungSNAT/reformed-agent" \
+      org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${REVISION}"
+
+COPY --chmod=0755 ${TARGETARCH}/reformed /usr/local/bin/reformed
+COPY --chmod=0644 LICENSE NOTICE UPSTREAM_ATTRIBUTION.md /usr/share/doc/reformed-agent/
+COPY --chown=65532:65532 data /data
+
+ENV HERMES_HOME=/data
+VOLUME ["/data"]
+USER 65532:65532
+ENTRYPOINT ["/usr/local/bin/reformed"]
