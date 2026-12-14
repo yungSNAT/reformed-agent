@@ -98,21 +98,34 @@ jobs:
 
           tag="v${version}-main.${run_number}"
 
-          # P2: fail closed on mismatched tag target; no-op if already published for this run/SHA.
+          # P2 (R2-01): fail closed on mismatched tag target; skip only when a GitHub
+          # release already exists for this run/SHA, allowing safe recovery if a
+          # prior run created the matching tag before gh release create failed.
+          resuming_tag="false"
           existing_sha="$(git ls-remote --tags origin "refs/tags/${tag}" | awk '{print $1}' | head -n 1 || true)"
           if [ -n "${existing_sha}" ]; then
             if [ "${existing_sha}" != "${sha}" ]; then
               echo "::error::Tag ${tag} already exists at ${existing_sha}, not ${sha}."
               exit 1
             fi
-            echo "Tag ${tag} already published for ${sha}; skipping."
-            echo "publish=false" >> "${GITHUB_OUTPUT}"
-            exit 0
+            if gh release view "${tag}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+              echo "Release ${tag} already published for ${sha}; skipping."
+              echo "publish=false" >> "${GITHUB_OUTPUT}"
+              exit 0
+            fi
+            echo "Tag ${tag} exists at ${sha} without a release; resuming publication."
+            resuming_tag="true"
           fi
 
           latest_run="$(gh api "repos/${GITHUB_REPOSITORY}/git/matching-refs/tags/v" \
             --jq '[.[].ref | capture("^refs/tags/v[0-9]+\\.[0-9]+\\.[0-9]+-main\\.(?<run>[0-9]+)$") | .run | tonumber] | max // 0')"
-          if [ "${run_number}" -le "${latest_run}" ]; then
+          if [ "${resuming_tag}" = "true" ]; then
+            if [ "${run_number}" -lt "${latest_run}" ]; then
+              echo "Unpublished tag run ${run_number} is older than tagged run ${latest_run}; skipping."
+              echo "publish=false" >> "${GITHUB_OUTPUT}"
+              exit 0
+            fi
+          elif [ "${run_number}" -le "${latest_run}" ]; then
             echo "Latest passing run ${run_number} is not newer than tagged run ${latest_run}; skipping."
             echo "publish=false" >> "${GITHUB_OUTPUT}"
             exit 0
@@ -243,10 +256,21 @@ jobs:
             echo "::error::Release ${TAG} already exists; refusing to overwrite."
             exit 1
           fi
-          # P2 (R1-02): atomically create the tag ref (fails with 422 on collision), then verify-tag on release create.
-          gh api --method POST "repos/${GITHUB_REPOSITORY}/git/refs" \
-            -f "ref=refs/tags/${TAG}" \
-            -f "sha=${SHA}" >/dev/null
+          # P2 (R1-02 / R2-01): if the tag already exists at SHA (with no release),
+          # reuse it for recovery; reject any mismatched SHA; otherwise atomically
+          # create the tag ref (fails with 422 on collision) before gh release create --verify-tag.
+          existing_ref_sha="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" --jq '.object.sha' 2>/dev/null || true)"
+          if [ -n "${existing_ref_sha}" ]; then
+            if [ "${existing_ref_sha}" != "${SHA}" ]; then
+              echo "::error::Tag ${TAG} points to ${existing_ref_sha}, not ${SHA}."
+              exit 1
+            fi
+            echo "Reusing verified existing tag ${TAG} at ${SHA} for release creation."
+          else
+            gh api --method POST "repos/${GITHUB_REPOSITORY}/git/refs" \
+              -f "ref=refs/tags/${TAG}" \
+              -f "sha=${SHA}" >/dev/null
+          fi
           gh release create "${TAG}" release-assets/* \
             --repo "${GITHUB_REPOSITORY}" \
             --verify-tag \
