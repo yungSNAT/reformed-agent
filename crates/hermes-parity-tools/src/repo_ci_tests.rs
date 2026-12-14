@@ -144,9 +144,15 @@ fn resolve_program_honours_parity_python_python3_probe_and_windows_bash() {
     let custom = |name: &str| (name == "PARITY_PYTHON").then(|| "/custom/python3.12".to_string());
     let none = |_: &str| None;
     assert_eq!(
-        resolve_python3_with(&custom, &|_| false).unwrap(),
+        resolve_python3_with(&custom, &|c| c == "/custom/python3.12").unwrap(),
         "/custom/python3.12"
     );
+    assert!(resolve_python3_with(&custom, &|_| false)
+        .unwrap_err()
+        .contains("is not a working Python 3 executable"));
+    assert!(!is_python3_executable(
+        "hermes-nonexistent-python-binary-xyz"
+    ));
     assert_eq!(
         resolve_python3_with(&none, &|c| c == "python3").unwrap(),
         "python3"

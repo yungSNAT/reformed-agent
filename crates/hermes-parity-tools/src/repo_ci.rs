@@ -336,7 +336,12 @@ fn resolve_python3_with(
     probe: &dyn Fn(&str) -> bool,
 ) -> Result<String, String> {
     if let Some(custom) = get("PARITY_PYTHON").filter(|value| !value.is_empty()) {
-        return Ok(custom);
+        if probe(&custom) {
+            return Ok(custom);
+        }
+        return Err(format!(
+            "run-repo-ci: PARITY_PYTHON `{custom}` is not a working Python 3 executable."
+        ));
     }
     let candidates: &[&str] = if cfg!(windows) {
         &["python3", "python"]
@@ -375,13 +380,16 @@ fn resolve_program(
 }
 
 fn spawn(root: &Path, command: &[String], quiet: bool) -> i32 {
+    spawn_with_python(root, command, quiet, None)
+}
+
+fn spawn_with_python(root: &Path, command: &[String], quiet: bool, python3: Option<&str>) -> i32 {
     let get = |name: &str| std::env::var(name).ok();
-    let resolved_python = resolve_python3_with(&get, &is_python3_executable).ok();
-    let program = resolve_program(&command[0], &get, resolved_python.as_deref());
+    let program = resolve_program(&command[0], &get, python3);
     let mut process = Command::new(&program);
     process.args(&command[1..]).current_dir(root);
     if get("PARITY_PYTHON").is_none_or(|v| v.is_empty()) {
-        if let Some(py) = resolved_python.as_deref() {
+        if let Some(py) = python3 {
             process.env("PARITY_PYTHON", py);
         }
     }
@@ -420,12 +428,13 @@ pub fn run(args: RepoCiArgs) -> Result<i32, String> {
         .canonicalize()
         .map_err(|error| format!("{}: {error}", root.display()))?;
     let get = |name: &str| std::env::var(name).ok();
+    let python3 = resolve_python3_with(&get, &is_python3_executable)?;
     let mut err = std::io::stderr();
     let config = config(&root, args.skip_upstream_fetch, &get, &mut err)?;
     let mut out = std::io::stdout();
     let code = execute(&config, &mut out, &mut |command, quiet| {
         let _ = std::io::stdout().flush();
-        spawn(&config.root, command, quiet)
+        spawn_with_python(&config.root, command, quiet, Some(&python3))
     });
     Ok(code)
 }
