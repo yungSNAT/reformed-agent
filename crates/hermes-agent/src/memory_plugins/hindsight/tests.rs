@@ -541,9 +541,26 @@ mod tests {
         assert_eq!(plugin.next_retain_document_id(), "doc-x-batch-2");
 
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock hindsight");
+        listener
+            .set_nonblocking(true)
+            .expect("set nonblocking mock hindsight");
         let addr = listener.local_addr().expect("mock addr");
         let server = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().expect("accept retain request");
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(
+                            std::time::Instant::now() < deadline,
+                            "timed out waiting for hindsight retain request"
+                        );
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    Err(e) => panic!("accept retain request: {e}"),
+                }
+            };
+            stream.set_nonblocking(false).ok();
             stream
                 .set_read_timeout(Some(std::time::Duration::from_secs(5)))
                 .ok();
