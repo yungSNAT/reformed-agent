@@ -69,7 +69,10 @@ jobs:
           while IFS= read -r -d '' f; do
             [ -n "$f" ] || continue
             case "$f" in
-              *.rs|Cargo.toml|*/Cargo.toml|Cargo.lock|*/Cargo.lock|rust-toolchain*|.cargo/*)
+              *.md|docs/*|.github/mutation-score/*|.github/dependabot.yml|.github/ISSUE_TEMPLATE/*|.github/assets/*|LICENSE|NOTICE|CHANGELOG*)
+                # Known-safe docs/metadata paths require no CodeQL scan.
+                ;;
+              *.rs|Cargo.toml|*/Cargo.toml|Cargo.lock|*/Cargo.lock|rust-toolchain*|.cargo/*|build.rs|*/build.rs|third_party/*)
                 rust=true
                 ;;
               *.js|*.jsx|*.ts|*.tsx|*.mjs|*.cjs|ui-tui/*|website/*)
@@ -81,6 +84,13 @@ jobs:
                   rust=true
                   js_ts=true
                 fi
+                ;;
+              *)
+                # Fail open on unrecognised paths (generated code, shared build
+                # config, scripts, etc.) so relevant CodeQL scans still run.
+                rust=true
+                js_ts=true
+                actions=true
                 ;;
             esac
           done < "$tmp"

@@ -70,8 +70,18 @@ jobs:
 
           while IFS= read -r -d '' f; do
             [ -n "$f" ] || continue
+            # Whitelist known-safe docs/metadata paths; fail open to rust_changed=true
+            # on any unrecognised path (scripts, tests, config, etc.) so windows-test
+            # and coverage are never bypassed for test-affecting changes.
             case "$f" in
-              *.rs|Cargo.toml|*/Cargo.toml|Cargo.lock|*/Cargo.lock|rust-toolchain*|.cargo/*|third_party/*|build.rs|*/build.rs|.github/workflows/ci.yml|.github/workflows/ci-ready.yml|docs/parity/upstream-reference.txt)
+              *.md|docs/*|website/*|.github/mutation-score/*|.github/dependabot.yml|.github/ISSUE_TEMPLATE/*|.github/assets/*|LICENSE|NOTICE|CHANGELOG*)
+                if [ "$f" = "docs/parity/upstream-reference.txt" ]; then
+                  rust_changed=true
+                fi
+                ;;
+              ui-tui/*)
+                ;;
+              *)
                 rust_changed=true
                 ;;
             esac
@@ -119,6 +129,10 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
   # The workspace tests once more under instrumentation, for Codecov.
+  # On docs/metadata-only ready PRs (rust_changed == 'false'), this job is
+  # skipped while macos-test -> codecov-macos still uploads flags: macos so
+  # Codecov receives a commit upload, carries forward flags: core (per
+  # codecov.yml), and reports the required codecov/patch check as passing.
   coverage:
     needs: [changes]
     if: >-
@@ -520,13 +534,15 @@ jobs:
           }
 
   # Uploads core Linux + Windows coverage to Codecov, keeping the OIDC token
-  # isolated from test execution.
+  # isolated from test execution. Same-repo PRs and pushes authenticate via
+  # OIDC; external fork PRs use Codecov's tokenless public-repo upload with no
+  # privileged credentials exposed. Docs-only PRs satisfy codecov/patch via
+  # codecov-macos + codecov.yml carryforward.
   codecov:
     name: upload coverage to Codecov
     needs: [coverage, windows-test]
     if: >-
-      !cancelled() && needs.coverage.result == 'success' && needs.windows-test.result == 'success' &&
-      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+      !cancelled() && needs.coverage.result == 'success' && needs.windows-test.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     continue-on-error: true
@@ -546,7 +562,7 @@ jobs:
           name: coverage-rust-windows
       - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
-          use_oidc: true
+          use_oidc: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
           flags: core
           files: coverage-rust.lcov,coverage-rust-windows.lcov
           disable_search: true
@@ -805,12 +821,13 @@ jobs:
         if: ${{ !cancelled() }}
         run: cargo test --locked -p hermes-agent --lib plugin_provenance
 
+  # Uploads macOS coverage on every ready PR (including docs-only and fork PRs)
+  # so Codecov always receives a commit upload and evaluates codecov/patch.
   codecov-macos:
     name: upload macOS coverage to Codecov
     needs: [macos-test]
     if: >-
-      !cancelled() && needs.macos-test.result == 'success' &&
-      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+      !cancelled() && needs.macos-test.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     continue-on-error: true
@@ -827,7 +844,7 @@ jobs:
           name: coverage-rust-macos
       - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
-          use_oidc: true
+          use_oidc: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
           flags: macos
           files: coverage-rust-macos.lcov,coverage-rust-macos-reply.lcov
           disable_search: true
