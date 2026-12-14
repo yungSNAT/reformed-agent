@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use rusqlite::config::DbConfig;
 use rusqlite::{params, Connection, ErrorCode, OptionalExtension, TransactionBehavior};
 
 use crate::event::SyncEvent;
@@ -109,6 +110,11 @@ impl SqliteQueue {
     fn connect(&self, timeout: Duration) -> rusqlite::Result<Connection> {
         let conn = Connection::open(&self.path)?;
         conn.busy_timeout(timeout)?;
+        // Each call closes its own connection. Closing the last one would take an exclusive
+        // lock, checkpoint the whole WAL with its own syncs and delete it, whilst other
+        // workers wait; on slow storage that outlasts their busy budget. Commits still sync
+        // the WAL, and SQLite still checkpoints it automatically as it grows.
+        conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
         Ok(conn)
     }
 
@@ -508,6 +514,19 @@ mod tests {
         assert!(queue.enqueue(&event, "h").unwrap());
         assert!(!queue.enqueue(&event, "h").unwrap());
         std::fs::remove_file(&db).unwrap();
+    }
+
+    /// Closing a call's connection leaves the WAL in place, and a later connection reads
+    /// the rows it holds.
+    #[test]
+    fn closing_the_last_connection_leaves_the_wal_for_later() {
+        let scratch = tempfile::tempdir().unwrap();
+        let db = scratch.path().join("queue.sqlite");
+        let queue = SqliteQueue::open(&db).unwrap();
+        assert!(queue.enqueue(&push_event("d-1"), "d-1").unwrap());
+        assert!(scratch.path().join("queue.sqlite-wal").exists());
+        let reopened = SqliteQueue::open(&db).unwrap();
+        assert_eq!(reopened.claim_next().unwrap().unwrap().id, 1);
     }
 
     #[test]
