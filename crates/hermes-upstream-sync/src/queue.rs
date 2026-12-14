@@ -349,9 +349,9 @@ impl Publisher for SqliteQueue {
 }
 
 const BUSY_BUDGET: Duration = Duration::from_secs(5);
-/// The WAL size at which a call's connection checkpoints and empties it: SQLite's default
-/// automatic checkpoint of 1,000 pages of 4 KiB.
-const WAL_LIMIT: u64 = 4 << 20;
+/// The WAL size at which a call's connection checkpoints and empties it: just under SQLite's
+/// default automatic checkpoint of 1,000 frames of 4 KiB pages, so this runs first.
+const WAL_LIMIT: u64 = 1000 * 4096;
 
 fn retry_busy<T>(op: impl FnMut(Duration) -> rusqlite::Result<T>) -> Result<T, String> {
     retry_busy_within(BUSY_BUDGET, op)
@@ -550,9 +550,9 @@ mod tests {
         let queue = SqliteQueue::open(&db).unwrap();
         let wal = scratch.path().join("queue.sqlite-wal");
         let mut peak = 0;
-        for n in 0..400 {
+        for n in 0..100 {
             let event = SyncEvent {
-                compare_url: "x".repeat(16_000),
+                compare_url: "x".repeat(64_000),
                 ..push_event(&format!("d-{n}"))
             };
             assert!(queue.enqueue(&event, &n.to_string()).unwrap());
@@ -564,7 +564,7 @@ mod tests {
         while queue.claim_next().unwrap().is_some() {
             claimed += 1;
         }
-        assert_eq!(claimed, 400);
+        assert_eq!(claimed, 100);
     }
 
     #[test]
