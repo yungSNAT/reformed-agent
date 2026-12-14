@@ -7,7 +7,8 @@ use std::fs::{File, Metadata};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
-use std::time::SystemTime;
+
+use sha2::{Digest, Sha256};
 
 mod archive;
 mod epub;
@@ -105,13 +106,13 @@ pub(crate) fn extract_file(file: &Path, kind: Kind, shown: &str) -> Result<Optio
             "Document too large to convert ({size} bytes, limit is {MAX_DOCUMENT_BYTES})"
         ));
     }
+    let data = read_capped(handle)?;
     let key = Key {
-        file: file.to_owned(),
+        file: std::fs::canonicalize(file).ok(),
         shown: shown.to_owned(),
-        size,
-        modified: meta.modified().ok(),
+        sha256: Sha256::digest(&data).into(),
     };
-    cached(&LAST, key, || extract(kind, read_capped(handle)?, shown)).map(Some)
+    cached(&LAST, key, || extract(kind, data, shown)).map(Some)
 }
 
 /// `file` open for reading, with its metadata, when it is a regular file. The
@@ -138,13 +139,12 @@ fn read_capped(reader: impl Read) -> Result<Vec<u8>, String> {
     Ok(data)
 }
 
-/// Which file, as the model named it, at which size and modification time.
+/// Which canonical file, as the model named it, with which raw-byte digest.
 #[derive(PartialEq)]
 struct Key {
-    file: PathBuf,
+    file: Option<PathBuf>,
     shown: String,
-    size: u64,
-    modified: Option<SystemTime>,
+    sha256: [u8; 32],
 }
 
 type Cache = Mutex<Option<(Key, String)>>;

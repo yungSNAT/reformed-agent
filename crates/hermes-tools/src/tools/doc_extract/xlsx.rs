@@ -134,7 +134,7 @@ fn visible_sheets(package: &mut Package<'_>) -> Result<Vec<(String, String)>, St
 pub(super) fn xlsx(data: &[u8]) -> Result<String, String> {
     let mut package = Package::open(data, "XLSX")?;
     let shared = match package.read("xl/sharedStrings.xml")? {
-        Some(xml) => shared_strings(&xml).unwrap_or_default(),
+        Some(xml) => shared_strings(&xml)?,
         None => Vec::new(),
     };
     let mut out = Vec::new();
@@ -142,10 +142,7 @@ pub(super) fn xlsx(data: &[u8]) -> Result<String, String> {
         let Some(xml) = package.read(&part)? else {
             continue;
         };
-        // A sheet that cannot be parsed is left out, as a hidden one is.
-        let Ok(rows) = sheet_rows(&xml, &part, &shared, &mut package.text) else {
-            continue;
-        };
+        let rows = sheet_rows(&xml, &part, &shared, &mut package.text)?;
         out.push(format!("# ── Sheet: {name} ──"));
         if rows.is_empty() {
             out.push("(empty)".into());

@@ -1,7 +1,6 @@
 use std::io::Read;
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::time::SystemTime;
 
 use crate::tools::doc_extract::{
     cached, read_capped, Budget, Cache, Key, MAX_DOCUMENT_BYTES, MAX_TEXT_BYTES,
@@ -32,10 +31,9 @@ fn reads_stop_at_the_document_limit() {
 
 fn key(size: u64) -> Key {
     Key {
-        file: PathBuf::from("book.pdf"),
+        file: Some(PathBuf::from("book.pdf")),
         shown: "book.pdf".into(),
-        size,
-        modified: Some(SystemTime::UNIX_EPOCH),
+        sha256: [size as u8; 32],
     }
 }
 

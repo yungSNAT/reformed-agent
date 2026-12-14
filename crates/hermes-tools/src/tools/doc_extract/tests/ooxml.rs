@@ -39,7 +39,6 @@ const XLSX_WORKBOOK: &str = r#"<workbook xmlns:r="urn:r"><sheets>
 <sheet name="Data" sheetId="1" r:id="rId1"/>
 <sheet name="Secret" sheetId="2" state="hidden" r:id="rId2"/>
 <sheet name="Blank" sheetId="3" r:id="rId3"/>
-<sheet name="Broken" sheetId="4" r:id="rId4"/>
 <sheet name="Gone" sheetId="5" r:id="rId5"/>
 <sheet name="NoRel" sheetId="7" r:id="rId9"/>
 <sheet name="VeryHidden" sheetId="8" state="veryHidden" r:id="rId1"/>
@@ -50,7 +49,6 @@ const XLSX_RELS: &str = r#"<Relationships>
 <Relationship Id="rId1" Target="worksheets/sheet1.xml"/>
 <Relationship Id="rId2" Target="worksheets/sheet2.xml"/>
 <Relationship Id="rId3" Target="/xl/worksheets/sheet3.xml"/>
-<Relationship Id="rId4" Target="xl/worksheets/sheet4.xml"/>
 <Relationship Id="rId5" Target="worksheets/missing.xml"/>
 <Relationship Id="rId6" Target="worksheets/../worksheets/./sheet6.xml"/>
 </Relationships>"#;
@@ -72,7 +70,6 @@ fn xlsx_fixture(shared: Option<&str>) -> Vec<u8> {
         ("xl/worksheets/sheet1.xml", XLSX_SHEET1),
         ("xl/worksheets/sheet2.xml", "<worksheet><sheetData><row><c t=\"inlineStr\"><is><t>secret</t></is></c></row></sheetData></worksheet>"),
         ("xl/worksheets/sheet3.xml", "<worksheet><sheetData/></worksheet>"),
-        ("xl/worksheets/sheet4.xml", "<worksheet><sheetData><row></sheetData></worksheet>"),
         ("xl/worksheets/sheet6.xml", "<worksheet><sheetData><row><c><v>six</v></c><c><v>6</v></c></row></sheetData></worksheet>"),
     ];
     members.extend(shared.map(|xml| ("xl/sharedStrings.xml", xml)));
@@ -99,11 +96,14 @@ fn xlsx_renders_visible_sheets_as_tab_separated_rows() {
 }
 
 #[test]
-fn xlsx_without_usable_shared_strings_leaves_those_cells_empty() {
-    for shared in [None, Some("<sst><si><t>x</t></sst>")] {
-        let text = xlsx(&xlsx_fixture(shared)).unwrap();
-        assert!(text.contains("\n\t42\t\n"), "{text}");
-    }
+fn xlsx_without_shared_strings_leaves_those_cells_empty() {
+    let text = xlsx(&xlsx_fixture(None)).unwrap();
+    assert!(text.contains("\n\t42\t\n"), "{text}");
+    let bad_shared = xlsx(&xlsx_fixture(Some("<sst><si><t>x</t></sst>"))).unwrap_err();
+    assert!(
+        bad_shared.starts_with("Malformed XML in xl/sharedStrings.xml"),
+        "{bad_shared}"
+    );
 }
 
 #[test]
@@ -121,6 +121,23 @@ fn xlsx_errors_name_the_problem() {
     assert!(xlsx(&broken)
         .unwrap_err()
         .starts_with("Malformed XML in xl/workbook.xml"));
+    let broken_sheet = zip_of(&[
+        (
+            "xl/workbook.xml",
+            r#"<workbook xmlns:r="urn:r"><sheets><sheet name="Broken" sheetId="4" r:id="rId4"/></sheets></workbook>"#,
+        ),
+        (
+            "xl/_rels/workbook.xml.rels",
+            r#"<Relationships><Relationship Id="rId4" Target="xl/worksheets/sheet4.xml"/></Relationships>"#,
+        ),
+        (
+            "xl/worksheets/sheet4.xml",
+            "<worksheet><sheetData><row></sheetData></worksheet>",
+        ),
+    ]);
+    assert!(xlsx(&broken_sheet)
+        .unwrap_err()
+        .starts_with("Malformed XML in xl/worksheets/sheet4.xml"));
 }
 
 #[test]

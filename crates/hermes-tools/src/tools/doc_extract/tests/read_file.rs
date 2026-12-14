@@ -383,9 +383,36 @@ fn a_changed_document_is_extracted_again() {
             .unwrap()
             .unwrap()
     };
-    std::fs::write(&path, docx_of(&paragraphs(&["first"]))).unwrap();
-    assert_eq!(read(), "first\n");
-    assert_eq!(read(), "first\n");
-    std::fs::write(&path, docx_of(&paragraphs(&["second draft"]))).unwrap();
-    assert_eq!(read(), "second draft\n");
+    let first = docx_of(&paragraphs(&["alpha"]));
+    let second = docx_of(&paragraphs(&["omega"]));
+    assert_eq!(first.len(), second.len());
+    std::fs::write(&path, &first).unwrap();
+    assert_eq!(read(), "alpha\n");
+    assert_eq!(read(), "alpha\n");
+    // Same size and immediate rewrite (same mtime resolution): digest misses cache.
+    std::fs::write(&path, &second).unwrap();
+    assert_eq!(read(), "omega\n");
+    #[cfg(unix)]
+    {
+        let target_a = tmp.path().join("a.docx");
+        let target_b = tmp.path().join("b.docx");
+        std::fs::write(&target_a, &first).unwrap();
+        std::fs::write(&target_b, &second).unwrap();
+        let link = tmp.path().join("link.docx");
+        std::os::unix::fs::symlink(&target_a, &link).unwrap();
+        assert_eq!(
+            extract_file(&link, Kind::Docx, "link.docx")
+                .unwrap()
+                .unwrap(),
+            "alpha\n"
+        );
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(&target_b, &link).unwrap();
+        assert_eq!(
+            extract_file(&link, Kind::Docx, "link.docx")
+                .unwrap()
+                .unwrap(),
+            "omega\n"
+        );
+    }
 }

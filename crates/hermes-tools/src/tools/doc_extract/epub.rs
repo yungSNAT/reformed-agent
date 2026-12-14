@@ -83,10 +83,7 @@ pub(super) fn epub(data: &[u8]) -> Result<String, String> {
         let Some(xml) = package.read(&part)? else {
             continue;
         };
-        // A chapter that cannot be parsed is left out.
-        let Ok(lines) = xhtml_text(&xml, &part) else {
-            continue;
-        };
+        let lines = xhtml_text(&xml, &part)?;
         out.extend(lines);
         out.push(String::new());
     }
