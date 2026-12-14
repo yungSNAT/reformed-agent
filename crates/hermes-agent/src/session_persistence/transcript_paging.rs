@@ -33,7 +33,9 @@ pub struct BackwardTranscriptPage {
 impl SessionPersistence {
     /// Count active messages in `session_id` directly in SQL without loading rows.
     pub fn count_active_messages(&self, session_id: &str) -> Result<u64, AgentError> {
-        let conn = self.open_and_init()?;
+        self.ensure_db()?;
+        let conn = Self::connect(&self.db_path)
+            .map_err(|e| AgentError::Io(format!("Failed to open sessions db: {e}")))?;
         let count: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM messages WHERE session_id = ?1 AND active = 1",
@@ -52,7 +54,9 @@ impl SessionPersistence {
         before_cursor: Option<i64>,
         limit: usize,
     ) -> Result<BackwardTranscriptPage, AgentError> {
-        let conn = self.open_and_init()?;
+        self.ensure_db()?;
+        let conn = Self::connect(&self.db_path)
+            .map_err(|e| AgentError::Io(format!("Failed to open sessions db: {e}")))?;
         let page_size = limit.clamp(1, MAX_TRANSCRIPT_PAGE_LIMIT);
         let fetch_limit = (page_size + 1) as i64;
         let mut stmt = conn
@@ -129,7 +133,7 @@ mod tests {
             Message::user("m5"),
         ];
         store
-            .save_session("s1", &msgs, Some("gpt-5"), Some("cli"), None)
+            .persist_session("s1", &msgs, Some("gpt-5"), Some("cli"), None, None)
             .unwrap();
         assert_eq!(store.count_active_messages("s1").unwrap(), 5);
 
