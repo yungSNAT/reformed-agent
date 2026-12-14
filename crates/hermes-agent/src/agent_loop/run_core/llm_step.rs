@@ -200,19 +200,14 @@ impl AgentLoop {
                 )));
             }
             self.deliver_pending_steer(&mut state.ctx, &mut state.steers);
-            let r = match mode
-                .call_llm_attempt(
-                    self,
-                    state,
-                    turn_runtime_route,
-                    active_model,
-                    max_tokens,
-                    inner_attempt,
-                    api_start,
-                    llm_span,
-                )
-                .await
-            {
+            let params = LlmAttemptParams {
+                turn_runtime_route,
+                active_model,
+                max_tokens,
+                inner_attempt,
+                api_start,
+            };
+            let r = match mode.call_llm_attempt(self, state, &params, llm_span).await {
                 LlmAttemptOutcome::Response(r) => r,
                 LlmAttemptOutcome::EarlyReturn(early) => {
                     return SemanticLoopOutcome::EarlyReturn(Box::new(early));

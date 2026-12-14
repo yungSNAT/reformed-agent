@@ -143,6 +143,14 @@ fn emit_delta_chunk(
     });
 }
 
+struct LlmAttemptParams<'a> {
+    turn_runtime_route: Option<&'a TurnRuntimeRoute>,
+    active_model: &'a str,
+    max_tokens: Option<u32>,
+    inner_attempt: u32,
+    api_start: Instant,
+}
+
 impl RunMode {
     fn replay_mode(&self) -> &'static str {
         match self {
@@ -166,11 +174,7 @@ impl RunMode {
         }
     }
 
-    fn update_housekeeping_mute(
-        &self,
-        tool_calls: &[ToolCall],
-        assistant_msg: &Message,
-    ) {
+    fn update_housekeeping_mute(&self, tool_calls: &[ToolCall], assistant_msg: &Message) {
         let Self::Streaming(driver) = self else {
             return;
         };
@@ -197,63 +201,36 @@ impl RunMode {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn call_llm_attempt(
         &self,
         agent: &AgentLoop,
         state: &mut RunLoopState,
-        turn_runtime_route: Option<&TurnRuntimeRoute>,
-        active_model: &str,
-        max_tokens: Option<u32>,
-        inner_attempt: u32,
-        api_start: Instant,
+        params: &LlmAttemptParams<'_>,
         llm_span: &mut otel_genai::LlmSpanRecorder,
     ) -> LlmAttemptOutcome {
         if let Self::Streaming(driver) = self {
-            if inner_attempt == 0 {
-                return call_streaming_attempt(
-                    agent,
-                    state,
-                    driver,
-                    turn_runtime_route,
-                    active_model,
-                    max_tokens,
-                    api_start,
-                    llm_span,
-                )
-                .await;
+            if params.inner_attempt == 0 {
+                return call_streaming_attempt(agent, state, driver, params, llm_span).await;
             }
         }
-        call_blocking_attempt(
-            agent,
-            state,
-            turn_runtime_route,
-            active_model,
-            max_tokens,
-            api_start,
-        )
-        .await
+        call_blocking_attempt(agent, state, params).await
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn call_streaming_attempt(
     agent: &AgentLoop,
     state: &mut RunLoopState,
     driver: &StreamDriver,
-    turn_runtime_route: Option<&TurnRuntimeRoute>,
-    active_model: &str,
-    max_tokens: Option<u32>,
-    api_start: Instant,
+    params: &LlmAttemptParams<'_>,
     llm_span: &mut otel_genai::LlmSpanRecorder,
 ) -> LlmAttemptOutcome {
     match agent
         .collect_stream_llm_response(
             &state.ctx,
             &state.tool_schemas,
-            turn_runtime_route,
-            active_model,
-            max_tokens,
+            params.turn_runtime_route,
+            params.active_model,
+            params.max_tokens,
             &*driver.on_chunk,
         )
         .await
@@ -270,8 +247,13 @@ async fn call_streaming_attempt(
         }
         Err(e @ AgentError::Config(_)) => LlmAttemptOutcome::EarlyReturn(Err(e)),
         Err(e) => {
-            let api_elapsed = api_start.elapsed().as_millis() as u64;
-            agent.update_route_learning(turn_runtime_route, Some(active_model), api_elapsed, false);
+            let api_elapsed = params.api_start.elapsed().as_millis() as u64;
+            agent.update_route_learning(
+                params.turn_runtime_route,
+                Some(params.active_model),
+                api_elapsed,
+                false,
+            );
             LlmAttemptOutcome::EarlyReturn(Err(e))
         }
     }
@@ -300,17 +282,14 @@ fn handle_stream_interrupt(
 async fn call_blocking_attempt(
     agent: &AgentLoop,
     state: &mut RunLoopState,
-    turn_runtime_route: Option<&TurnRuntimeRoute>,
-    active_model: &str,
-    max_tokens: Option<u32>,
-    api_start: Instant,
+    params: &LlmAttemptParams<'_>,
 ) -> LlmAttemptOutcome {
     match agent
         .call_llm_with_retry(
             &state.ctx,
             &state.tool_schemas,
-            turn_runtime_route,
-            max_tokens,
+            params.turn_runtime_route,
+            params.max_tokens,
         )
         .await
     {
@@ -319,8 +298,13 @@ async fn call_blocking_attempt(
             LlmAttemptOutcome::EarlyReturn(Ok(state.graceful_interrupt(agent)))
         }
         Err(e) => {
-            let api_elapsed = api_start.elapsed().as_millis() as u64;
-            agent.update_route_learning(turn_runtime_route, Some(active_model), api_elapsed, false);
+            let api_elapsed = params.api_start.elapsed().as_millis() as u64;
+            agent.update_route_learning(
+                params.turn_runtime_route,
+                Some(params.active_model),
+                api_elapsed,
+                false,
+            );
             LlmAttemptOutcome::EarlyReturn(Err(e))
         }
     }

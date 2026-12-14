@@ -28,7 +28,7 @@ impl AgentLoop {
         self.apply_memory_prefetch_and_preflight(&mut ctx, &tool_schemas, &session_id);
         let (replay, max_turns_limit) = self.init_replay_session(&session_id, mode);
 
-        RunLoopState::new(
+        RunLoopState::new(RunLoopInit {
             ctx,
             session_id,
             task_hint,
@@ -43,8 +43,8 @@ impl AgentLoop {
             review_memory_at_end,
             replay,
             max_turns_limit,
-            self.session_spent_usd(),
-        )
+            spent_before_run_usd: self.session_spent_usd(),
+        })
     }
 
     async fn sanitize_and_expand_input_messages(&self, messages: &mut [Message]) {
