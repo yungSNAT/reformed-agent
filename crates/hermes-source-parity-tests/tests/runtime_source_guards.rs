@@ -141,26 +141,140 @@ fn is_production_rust_file(path: &str) -> bool {
         || name.ends_with("_coverage_gen.rs"))
 }
 
+#[derive(Default)]
+struct BraceScanState {
+    in_string: bool,
+    raw_hashes: Option<usize>,
+    block_comment_depth: usize,
+}
+
+fn advance_in_literal_or_comment(
+    bytes: &[u8],
+    i: usize,
+    state: &mut BraceScanState,
+) -> Option<usize> {
+    if state.block_comment_depth > 0 {
+        if bytes[i..].starts_with(b"/*") {
+            state.block_comment_depth += 1;
+            return Some(i + 2);
+        }
+        if bytes[i..].starts_with(b"*/") {
+            state.block_comment_depth -= 1;
+            return Some(i + 2);
+        }
+        return Some(i + 1);
+    }
+    if let Some(hashes) = state.raw_hashes {
+        if bytes[i] == b'"'
+            && bytes[i + 1..].len() >= hashes
+            && bytes[i + 1..i + 1 + hashes].iter().all(|b| *b == b'#')
+        {
+            state.raw_hashes = None;
+            return Some(i + 1 + hashes);
+        }
+        return Some(i + 1);
+    }
+    if state.in_string {
+        if bytes[i] == b'\\' {
+            return Some(i + 2);
+        }
+        if bytes[i] == b'"' {
+            state.in_string = false;
+        }
+        return Some(i + 1);
+    }
+    None
+}
+
+fn try_enter_literal_or_comment(
+    bytes: &[u8],
+    i: usize,
+    state: &mut BraceScanState,
+) -> Option<usize> {
+    if bytes[i..].starts_with(b"/*") {
+        state.block_comment_depth = 1;
+        return Some(i + 2);
+    }
+    if bytes[i] == b'r' {
+        let mut j = i + 1;
+        while j < bytes.len() && bytes[j] == b'#' {
+            j += 1;
+        }
+        if j < bytes.len() && bytes[j] == b'"' {
+            state.raw_hashes = Some(j - i - 1);
+            return Some(j + 1);
+        }
+    }
+    if bytes[i] == b'"' {
+        state.in_string = true;
+        return Some(i + 1);
+    }
+    if bytes[i] == b'\'' {
+        if i + 3 < bytes.len() && bytes[i + 1] == b'\\' && bytes[i + 3] == b'\'' {
+            return Some(i + 4);
+        }
+        if i + 2 < bytes.len() && bytes[i + 2] == b'\'' {
+            return Some(i + 3);
+        }
+    }
+    None
+}
+
+fn scan_code_braces(line: &str, state: &mut BraceScanState, depth: &mut usize) -> bool {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    let mut saw_open = false;
+    while i < bytes.len() {
+        if let Some(next) = advance_in_literal_or_comment(bytes, i, state) {
+            i = next;
+            continue;
+        }
+        if bytes[i..].starts_with(b"//") {
+            break;
+        }
+        if let Some(next) = try_enter_literal_or_comment(bytes, i, state) {
+            i = next;
+            continue;
+        }
+        match bytes[i] {
+            b'{' => {
+                *depth += 1;
+                saw_open = true;
+            }
+            b'}' => *depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        i += 1;
+    }
+    saw_open
+}
+
 fn strip_cfg_test_blocks(text: &str, cfg_test: &Regex) -> String {
     let mut out = String::with_capacity(text.len());
+    let mut state = BraceScanState::default();
     let mut skip_pending = false;
     let mut brace_depth: usize = 0;
     for line in text.lines() {
         let mut keep = true;
         if brace_depth > 0 {
             keep = false;
-            brace_depth = update_brace_depth(brace_depth, line);
+            scan_code_braces(line, &mut state, &mut brace_depth);
         } else if skip_pending {
             keep = false;
-            if line.contains('{') {
-                brace_depth = update_brace_depth(0, line);
-                skip_pending = false;
-            } else if line.contains(';') {
+            let saw_open = scan_code_braces(line, &mut state, &mut brace_depth);
+            if saw_open
+                || (brace_depth == 0
+                    && !state.in_string
+                    && state.raw_hashes.is_none()
+                    && state.block_comment_depth == 0
+                    && line.contains(';'))
+            {
                 skip_pending = false;
             }
         } else if cfg_test.is_match(line) {
             keep = false;
             skip_pending = true;
+            state = BraceScanState::default();
         }
         if keep {
             out.push_str(line);
@@ -170,28 +284,21 @@ fn strip_cfg_test_blocks(text: &str, cfg_test: &Regex) -> String {
     out
 }
 
-fn update_brace_depth(mut depth: usize, line: &str) -> usize {
-    for ch in line.chars() {
-        match ch {
-            '{' => depth += 1,
-            '}' => depth = depth.saturating_sub(1),
-            _ => {}
-        }
-    }
-    depth
-}
-
 #[test]
 fn strip_cfg_test_blocks_preserves_production_code_after_inline_tests() {
     let cfg_test = Regex::new(r"(?m)^\s*#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]").unwrap();
-    let sample = "\
-fn before() { a.lock_or_recover(); }
+    let sample = r##"fn before() { a.lock_or_recover(); }
 #[cfg(test)]
 mod tests {
+    const OPEN: &str = "{";
+    const RAW: &str = r#"{{"#;
+    const CH: char = '{';
+    // comment with {
+    /* block comment with { */
     fn helper() { b.lock().unwrap(); }
 }
 fn after() { c.lock().unwrap(); }
-";
+"##;
     let stripped = strip_cfg_test_blocks(sample, &cfg_test);
     assert!(!stripped.contains("b.lock().unwrap()"));
     assert!(stripped.contains("c.lock().unwrap()"));
