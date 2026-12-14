@@ -9,6 +9,7 @@
 //!   5. Exchange code for access_token
 //!   6. Persist token to ~/.hermes/lumio.json and configure provider
 
+use hermes_core::sync::MutexExt;
 use std::collections::HashMap;
 use std::io::Write;
 use std::net::TcpListener;
@@ -158,7 +159,7 @@ fn handle_callback_stream(
     if returned_state != state_clone {
         let html = error_page("State validation failed, please retry");
         let _ = write_http_response(stream, 400, &html);
-        if let Some(sender) = tx.lock().unwrap().take() {
+        if let Some(sender) = tx.lock_or_recover().take() {
             let _ = sender.send(login_error("State mismatch (CSRF)"));
         }
         return true;
@@ -175,7 +176,7 @@ fn handle_callback_stream(
         };
         let html = error_page(message);
         let _ = write_http_response(stream, 200, &html);
-        if let Some(sender) = tx.lock().unwrap().take() {
+        if let Some(sender) = tx.lock_or_recover().take() {
             let _ = sender.send(login_error(message));
         }
         return true;
@@ -187,7 +188,7 @@ fn handle_callback_stream(
         _ => {
             let html = error_page("No authorization code received");
             let _ = write_http_response(stream, 400, &html);
-            if let Some(sender) = tx.lock().unwrap().take() {
+            if let Some(sender) = tx.lock_or_recover().take() {
                 let _ = sender.send(login_error("No authorization code"));
             }
             return true;
@@ -200,7 +201,7 @@ fn handle_callback_stream(
         Ok((token, username)) => {
             let html = success_page(&username);
             let _ = write_http_response(stream, 200, &html);
-            if let Some(sender) = tx.lock().unwrap().take() {
+            if let Some(sender) = tx.lock_or_recover().take() {
                 let _ = sender.send(LoginResult {
                     success: true,
                     token: Some(token),
@@ -212,7 +213,7 @@ fn handle_callback_stream(
         Err(e) => {
             let html = error_page(&format!("Token exchange failed: {e}"));
             let _ = write_http_response(stream, 200, &html);
-            if let Some(sender) = tx.lock().unwrap().take() {
+            if let Some(sender) = tx.lock_or_recover().take() {
                 let _ = sender.send(login_error(format!("Token exchange failed: {e}")));
             }
         }
@@ -283,7 +284,7 @@ async fn login_with_options(open_browser: bool, bind_addr: &str, timeout_secs: u
 
         loop {
             if std::time::Instant::now() >= deadline {
-                if let Some(sender) = tx.lock().unwrap().take() {
+                if let Some(sender) = tx.lock_or_recover().take() {
                     let _ = sender.send(login_error("Authorization timed out (5 minutes)"));
                 }
                 return;

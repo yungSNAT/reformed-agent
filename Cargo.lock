@@ -5769,6 +5769,7 @@ dependencies = [
  "futures",
  "getrandom 0.4.3",
  "hermes-config",
+ "hermes-core",
  "hermes-desktop-gateway",
  "libc",
  "rusqlite",

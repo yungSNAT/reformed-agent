@@ -2,6 +2,7 @@
 //!
 //! Maps ACP sessions to Hermes agent instances with persistence support.
 
+use hermes_core::sync::MutexExt;
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -256,7 +257,7 @@ impl SessionManager {
         let mut state = SessionState::new(session_id.clone(), cwd.to_string());
         apply_session_meta(&mut state, update);
         {
-            let mut sessions = self.sessions.lock().unwrap();
+            let mut sessions = self.sessions.lock_or_recover();
             sessions.insert(session_id.clone(), state.clone());
         }
         self.persist(&state);
@@ -266,7 +267,7 @@ impl SessionManager {
 
     /// Get a session by ID, or `None` if not found.
     pub fn get_session(&self, session_id: &str) -> Option<SessionState> {
-        let sessions = self.sessions.lock().unwrap();
+        let sessions = self.sessions.lock_or_recover();
         sessions.get(session_id).cloned()
     }
 
@@ -298,7 +299,7 @@ impl SessionManager {
         session_id: &str,
         update: SessionMetaUpdate,
     ) -> Option<SessionState> {
-        let mut sessions = self.sessions.lock().unwrap();
+        let mut sessions = self.sessions.lock_or_recover();
         if let Some(state) = sessions.get_mut(session_id) {
             apply_session_meta(state, update);
             state.touch();
@@ -313,7 +314,7 @@ impl SessionManager {
 
     /// Update a session's mode identifier.
     pub fn update_mode(&self, session_id: &str, mode: &str) -> Option<SessionState> {
-        let mut sessions = self.sessions.lock().unwrap();
+        let mut sessions = self.sessions.lock_or_recover();
         if let Some(state) = sessions.get_mut(session_id) {
             state.mode = Some(mode.to_string());
             state.touch();
@@ -333,7 +334,7 @@ impl SessionManager {
         key: &str,
         value: &str,
     ) -> Option<SessionState> {
-        let mut sessions = self.sessions.lock().unwrap();
+        let mut sessions = self.sessions.lock_or_recover();
         if let Some(state) = sessions.get_mut(session_id) {
             state
                 .config_options
@@ -350,7 +351,7 @@ impl SessionManager {
 
     /// Update a session's phase.
     pub fn set_phase(&self, session_id: &str, phase: SessionPhase) {
-        let mut sessions = self.sessions.lock().unwrap();
+        let mut sessions = self.sessions.lock_or_recover();
         if let Some(state) = sessions.get_mut(session_id) {
             state.phase = phase;
             state.touch();
@@ -360,7 +361,7 @@ impl SessionManager {
     /// Number the next prompt for the session, in arrival order (`None` for
     /// a session that does not exist).
     pub fn prompt_received(&self, session_id: &str) -> Option<u64> {
-        let mut sessions = self.sessions.lock().unwrap();
+        let mut sessions = self.sessions.lock_or_recover();
         let state = sessions.get_mut(session_id)?;
         state.prompts_received += 1;
         Some(state.prompts_received)
@@ -420,7 +421,7 @@ impl SessionManager {
         queue: Option<&str>,
         wait: bool,
     ) -> Option<TurnStart> {
-        let mut sessions = self.sessions.lock().unwrap();
+        let mut sessions = self.sessions.lock_or_recover();
         let Some(state) = sessions.get_mut(session_id) else {
             return Some(TurnStart::Missing);
         };
@@ -471,8 +472,7 @@ impl SessionManager {
     pub fn finish_turn(&self, session_id: &str, seq: u64, phase: SessionPhase) -> bool {
         let cancelled = self
             .sessions
-            .lock()
-            .unwrap()
+            .lock_or_recover()
             .get_mut(session_id)
             .is_some_and(|state| state.finish_turn(seq, phase));
         self.turn_ended.notify_waiters();
@@ -500,7 +500,7 @@ impl SessionManager {
         seq: u64,
         phase: SessionPhase,
     ) -> QueuedOrFinished {
-        let mut sessions = self.sessions.lock().unwrap();
+        let mut sessions = self.sessions.lock_or_recover();
         let Some(state) = sessions.get_mut(session_id) else {
             return QueuedOrFinished::Finished { cancelled: false };
         };
@@ -519,7 +519,7 @@ impl SessionManager {
     /// queued ones included.
     /// Returns the session as it was before.
     pub fn request_cancel(&self, session_id: &str) -> Option<SessionState> {
-        let mut sessions = self.sessions.lock().unwrap();
+        let mut sessions = self.sessions.lock_or_recover();
         let state = sessions.get_mut(session_id)?;
         let before = state.clone();
         state.phase = SessionPhase::Cancelled;
@@ -532,7 +532,7 @@ impl SessionManager {
 
     /// Whether a cancel covers the running turn.
     pub fn cancel_pending(&self, session_id: &str) -> bool {
-        let sessions = self.sessions.lock().unwrap();
+        let sessions = self.sessions.lock_or_recover();
         sessions.get(session_id).is_some_and(|state| {
             state
                 .turn_seq
@@ -542,7 +542,7 @@ impl SessionManager {
 
     /// Update session history.
     pub fn set_history(&self, session_id: &str, history: Vec<Value>) {
-        let mut sessions = self.sessions.lock().unwrap();
+        let mut sessions = self.sessions.lock_or_recover();
         if let Some(state) = sessions.get_mut(session_id) {
             state.history = history;
             state.touch();
@@ -551,7 +551,7 @@ impl SessionManager {
 
     /// Queue a prompt to execute after the current turn.
     pub fn push_queued_prompt(&self, session_id: &str, prompt: &str) -> bool {
-        let mut sessions = self.sessions.lock().unwrap();
+        let mut sessions = self.sessions.lock_or_recover();
         if let Some(state) = sessions.get_mut(session_id) {
             let prompt = prompt.trim();
             if !prompt.is_empty() {
@@ -565,7 +565,7 @@ impl SessionManager {
 
     /// Queue a prompt to execute before any already queued.
     pub fn push_queued_prompt_front(&self, session_id: &str, prompt: &str) -> bool {
-        let mut sessions = self.sessions.lock().unwrap();
+        let mut sessions = self.sessions.lock_or_recover();
         if let Some(state) = sessions.get_mut(session_id) {
             let prompt = prompt.trim();
             if !prompt.is_empty() {
@@ -579,7 +579,7 @@ impl SessionManager {
 
     /// Drain queued prompts in FIFO order.
     pub fn take_queued_prompts(&self, session_id: &str) -> Vec<String> {
-        let mut sessions = self.sessions.lock().unwrap();
+        let mut sessions = self.sessions.lock_or_recover();
         if let Some(state) = sessions.get_mut(session_id) {
             state.touch();
             return std::mem::take(&mut state.queued_prompts);
@@ -589,7 +589,7 @@ impl SessionManager {
 
     /// Store an interrupted prompt for subsequent `/steer` replay.
     pub fn set_interrupted_prompt_text(&self, session_id: &str, prompt: Option<String>) -> bool {
-        let mut sessions = self.sessions.lock().unwrap();
+        let mut sessions = self.sessions.lock_or_recover();
         if let Some(state) = sessions.get_mut(session_id) {
             state.interrupted_prompt_text = prompt
                 .map(|s| s.trim().to_string())
@@ -602,7 +602,7 @@ impl SessionManager {
 
     /// Take and clear the interrupted prompt text.
     pub fn take_interrupted_prompt_text(&self, session_id: &str) -> Option<String> {
-        let mut sessions = self.sessions.lock().unwrap();
+        let mut sessions = self.sessions.lock_or_recover();
         if let Some(state) = sessions.get_mut(session_id) {
             state.touch();
             return state.interrupted_prompt_text.take();
@@ -637,7 +637,7 @@ impl SessionManager {
         new_state.history = original.history.clone();
         apply_session_meta(&mut new_state, update);
         {
-            let mut sessions = self.sessions.lock().unwrap();
+            let mut sessions = self.sessions.lock_or_recover();
             sessions.insert(new_id.clone(), new_state.clone());
         }
         self.persist(&new_state);
@@ -647,19 +647,19 @@ impl SessionManager {
 
     /// Remove a session.
     pub fn remove_session(&self, session_id: &str) -> bool {
-        let mut sessions = self.sessions.lock().unwrap();
+        let mut sessions = self.sessions.lock_or_recover();
         sessions.remove(session_id).is_some()
     }
 
     /// List all sessions.
     pub fn list_sessions(&self) -> Vec<SessionInfo> {
-        let sessions = self.sessions.lock().unwrap();
+        let sessions = self.sessions.lock_or_recover();
         sessions.values().map(SessionInfo::from).collect()
     }
 
     /// List all session states.
     pub fn list_session_states(&self) -> Vec<SessionState> {
-        let sessions = self.sessions.lock().unwrap();
+        let sessions = self.sessions.lock_or_recover();
         sessions.values().cloned().collect()
     }
 
@@ -672,7 +672,7 @@ impl SessionManager {
 
     /// Accumulate token usage for a session.
     pub fn add_usage(&self, session_id: &str, prompt_tokens: u64, completion_tokens: u64) {
-        let mut sessions = self.sessions.lock().unwrap();
+        let mut sessions = self.sessions.lock_or_recover();
         if let Some(state) = sessions.get_mut(session_id) {
             state.total_prompt_tokens += prompt_tokens;
             state.total_completion_tokens += completion_tokens;

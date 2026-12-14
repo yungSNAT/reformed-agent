@@ -62,8 +62,7 @@ impl AgentLoop {
                             out = format!("\n\n{}", out);
                         }
                         out = scrubber_for_emit
-                            .lock()
-                            .expect("stream scrubber mutex poisoned")
+                            .lock_or_recover()
                             .feed(&out);
                         if out.is_empty() {
                             return;
@@ -87,8 +86,7 @@ impl AgentLoop {
                     return;
                 }
                 let scrubbed_tail = scrubber_for_emit
-                    .lock()
-                    .expect("stream scrubber mutex poisoned")
+                    .lock_or_recover()
                     .flush();
                 if !scrubbed_tail.is_empty() {
                     raw_emit(StreamChunk {

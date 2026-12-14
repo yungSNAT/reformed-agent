@@ -120,3 +120,53 @@ fn rust_runtime_spawns_no_python() {
         hits(&root, &code_execution, &python_default),
     );
 }
+
+fn is_production_rust_file(path: &str) -> bool {
+    if !path.ends_with(".rs") {
+        return false;
+    }
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts
+        .iter()
+        .any(|part| matches!(*part, "tests" | "benches" | "examples"))
+    {
+        return false;
+    }
+    let name = parts.last().copied().unwrap_or_default();
+    !(name == "tests.rs"
+        || name.ends_with("_tests.rs")
+        || name.ends_with("_test.rs")
+        || name.starts_with("tests_")
+        || name.starts_with("test_")
+        || name.ends_with("_coverage_gen.rs"))
+}
+
+fn production_prefix<'a>(text: &'a str, cfg_test: &Regex) -> &'a str {
+    match cfg_test.find(text) {
+        Some(found) => &text[..found.start()],
+        None => text,
+    }
+}
+
+#[test]
+fn production_rust_uses_no_panicking_lock_unwrap() {
+    let root = repo_root();
+    let cfg_test = Regex::new(r"(?m)^\s*#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]").unwrap();
+    let panicking_lock =
+        Regex::new(r"\.(lock|read|write)\(\)\s*\.\s*(unwrap|expect)\s*\(").unwrap();
+    let mut found = Vec::new();
+    for path in repo_files(&root, &["crates"])
+        .into_iter()
+        .filter(|path| is_production_rust_file(path))
+    {
+        let Ok(text) = fs::read_to_string(root.join(&path)) else {
+            continue;
+        };
+        let prod = production_prefix(&text, &cfg_test);
+        for m in panicking_lock.find_iter(prod) {
+            let line = prod[..m.start()].bytes().filter(|b| *b == b'\n').count() + 1;
+            found.push(format!("{path}:{line}: {}", m.as_str().replace('\n', " ")));
+        }
+    }
+    assert_clean("Production panicking lock unwrap/expect", found);
+}

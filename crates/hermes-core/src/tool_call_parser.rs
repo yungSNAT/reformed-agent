@@ -1,3 +1,4 @@
+use crate::sync::MutexExt;
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 
@@ -33,7 +34,7 @@ pub struct HermesToolCallParser;
 static CALL_ID_COUNTER: LazyLock<Mutex<u64>> = LazyLock::new(|| Mutex::new(0));
 
 fn next_call_id() -> String {
-    let mut guard = CALL_ID_COUNTER.lock().unwrap();
+    let mut guard = CALL_ID_COUNTER.lock_or_recover();
     *guard += 1;
     format!("call_{}", guard)
 }
@@ -392,13 +393,13 @@ static PARSER_REGISTRY: LazyLock<Mutex<HashMap<String, Box<dyn ToolCallParser>>>
 
 /// Register a custom parser by name.
 pub fn register_parser(name: impl Into<String>, parser: Box<dyn ToolCallParser>) {
-    let mut registry = PARSER_REGISTRY.lock().unwrap();
+    let mut registry = PARSER_REGISTRY.lock_or_recover();
     registry.insert(name.into(), parser);
 }
 
 /// Retrieve a parser by name from the global registry.
 pub fn get_parser(name: &str) -> Option<Box<dyn ToolCallParser>> {
-    let registry = PARSER_REGISTRY.lock().unwrap();
+    let registry = PARSER_REGISTRY.lock_or_recover();
     registry.get(name).map(|p| p.clone_box())
 }
 
