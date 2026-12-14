@@ -94,9 +94,16 @@ pub(super) fn handle_autoprune_command(
 }
 
 fn autoprune_reply(home: &Path, requested: Option<&str>) -> String {
-    let setting = config_setting("/sessions/auto_prune").and_then(|v| v.as_bool());
+    let root =
+        hermes_config::load_effective_config_yaml_value(&hermes_config::paths::config_path());
+    let setting = root
+        .as_ref()
+        .and_then(|r| r.pointer("/sessions/auto_prune"))
+        .and_then(|v| v.as_bool());
     let on = setting.unwrap_or(false);
-    let days = config_setting("/sessions/retention_days")
+    let days = root
+        .as_ref()
+        .and_then(|r| r.pointer("/sessions/retention_days"))
         .and_then(|v| v.as_u64())
         .unwrap_or(90);
     let state = if on { "on" } else { "off" };

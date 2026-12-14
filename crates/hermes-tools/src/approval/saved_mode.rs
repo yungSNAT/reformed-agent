@@ -26,9 +26,11 @@ pub fn persistent_approval_mode() -> &'static str {
 }
 
 /// Whether the saved `off` lifts approval for a session of this origin and attendance.
+/// Requires explicit `HERMES_INTERACTIVE` attendance (never `HERMES_EXEC_ASK` alone).
 pub(super) fn saved_off_applies(origin: ExecutionOrigin, attendance: ExecutionAttendance) -> bool {
     origin == ExecutionOrigin::Cli
         && attendance == ExecutionAttendance::Interactive
+        && super::env_var_enabled("HERMES_INTERACTIVE")
         && persistent_approval_mode() == "off"
 }
 

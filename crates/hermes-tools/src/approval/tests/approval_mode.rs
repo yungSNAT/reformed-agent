@@ -142,6 +142,8 @@ fn the_local_bypass_request_needs_an_attended_session_for_the_saved_off() {
     assert!(!local_yolo_requested(false, &attended));
     assert!(local_yolo_requested(true, &unattended));
     profile.write("approvals:\n  mode: off\n");
+    assert!(!local_yolo_requested(false, &attended));
+    let _interactive = EnvGuard::set("HERMES_INTERACTIVE", "1");
     assert!(local_yolo_requested(false, &attended));
     assert!(!local_yolo_requested(false, &unattended));
     let applies = saved_mode::saved_off_applies;
@@ -246,4 +248,29 @@ fn the_approval_state_separates_the_saved_mode_from_this_session() {
     assert_eq!(approval_state_from_env(), state("manual", true, true));
     let _unattended = EnvGuard::set("HERMES_UNATTENDED", "1");
     assert_eq!(approval_state_from_env(), state("manual", true, false));
+}
+
+/// `HERMES_EXEC_ASK=1` without `HERMES_INTERACTIVE` must never activate a saved `off`.
+#[test]
+fn exec_ask_alone_does_not_activate_saved_off() {
+    use hermes_core::authority::ApprovalPolicy;
+    let _lock = lock_test_state();
+    let _env_lock = crate::test_env::lock_env();
+    let profile = SavedModeProfile::new();
+    profile.write("approvals:\n  mode: off\n");
+    let _ask = EnvGuard::set("HERMES_EXEC_ASK", "1");
+    assert_eq!(saved_mode_policy(), ApprovalPolicy::Strict);
+    let manager = ApprovalManager::new();
+    let authority = manager.resolve_execution_authority(false, false);
+    let yolo = local_yolo_requested(false, &authority);
+    assert_eq!(
+        manager.check_approval_with_authority(
+            "rm -rf /tmp/hermes-saved-off",
+            "local",
+            yolo,
+            false,
+            &authority,
+        ),
+        ApprovalDecision::RequiresConfirmation
+    );
 }
