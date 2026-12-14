@@ -1,4 +1,3 @@
-use hermes_core::sync::MutexExt;
 /// OpenRouter API provider with support for OpenRouter-specific parameters.
 ///
 /// Adds:
@@ -14,6 +13,8 @@ pub struct OpenRouterProvider {
     /// X-Title header value (required by OpenRouter).
     pub x_title: Option<String>,
 }
+
+use hermes_core::sync::MutexExt;
 
 #[derive(Debug, Clone, Copy)]
 struct OpenRouterResponseCacheControl {

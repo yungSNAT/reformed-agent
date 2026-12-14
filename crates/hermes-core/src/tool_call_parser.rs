@@ -1,10 +1,10 @@
-use crate::sync::MutexExt;
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 
 use regex::Regex;
 
 use crate::errors::AgentError;
+use crate::sync::MutexExt;
 use crate::types::{FunctionCall, ToolCall};
 
 // ---------------------------------------------------------------------------

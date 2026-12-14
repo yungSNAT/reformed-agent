@@ -1,7 +1,8 @@
-use hermes_core::sync::MutexExt;
 // ---------------------------------------------------------------------------
 // TurnMetrics
 // ---------------------------------------------------------------------------
+
+use hermes_core::sync::MutexExt;
 
 /// Timing and usage metrics for a single agent turn.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
