@@ -16,6 +16,9 @@ use std::{
 use hermes_core::{AgentError, AgentResult, Message, MessageRole};
 use jiff::{SignedDuration, Timestamp};
 
+mod transcript_paging;
+pub use transcript_paging::{BackwardTranscriptPage, TranscriptMessageRow};
+
 // ---------------------------------------------------------------------------
 // SessionPersistence
 // ---------------------------------------------------------------------------
