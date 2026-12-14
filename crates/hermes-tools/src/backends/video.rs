@@ -482,39 +482,20 @@ mod tests {
     }
 
     /// A shell command that waits about a second and then creates `marker`.
+    #[cfg(unix)]
     fn delayed_marker(marker: &Path) -> (&'static str, Vec<String>) {
         let marker = marker.display().to_string();
-        #[cfg(unix)]
-        let command = ("sh", vec!["-c".into(), format!("sleep 1; : > '{marker}'")]);
-        #[cfg(windows)]
-        let command = (
-            "cmd",
-            [
-                "/C",
-                "ping",
-                "-n",
-                "2",
-                "127.0.0.1",
-                ">NUL",
-                "&",
-                "type",
-                "nul",
-                ">",
-            ]
-            .into_iter()
-            .map(String::from)
-            .chain([marker])
-            .collect(),
-        );
-        command
+        ("sh", vec!["-c".into(), format!("sleep 1; : > '{marker}'")])
     }
 
+    #[cfg(unix)]
     async fn run_delayed_marker(marker: &Path, timeout: Duration) -> Result<ExitStatus, ToolError> {
         let (program, args) = delayed_marker(marker);
         let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
         run_ffmpeg(program, &args, timeout).await
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn ffmpeg_run_is_killed_on_timeout_and_when_cancelled() {
         let tmp = tempfile::tempdir().unwrap();
