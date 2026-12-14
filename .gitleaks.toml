@@ -104,8 +104,6 @@ paths = [
 description = "generic-credential-uri in the files it was triaged in"
 targetRules = ["generic-credential-uri"]
 paths = [
-  '''^crates/hermes-agent/src/agent_plugins_tests\.rs$''',
-  '''^crates/hermes-cli/src/commands/command_cli_plugins_memory_mcp_catalogue_tests\.rs$''',
   '''^crates/hermes-desktop-gateway/src/chat/host/unix/tests/redact_spans\.rs$''',
   '''^crates/hermes-intelligence/src/redact\.rs$''',
   '''^crates/hermes-tools/src/tools/url_safety\.rs$''',
@@ -116,6 +114,19 @@ paths = [
   '''^tests/tools/test_mcp_tool\.py$''',
   '''^website/docs/user-guide/skills/optional/devops/devops-docker-management\.md$''',
   '''^website/docs/user-guide/skills/optional/research/research-scrapling\.md$''',
+]
+
+[[allowlists]]
+description = "triaged synthetic credential-URL fixtures in plugin tests"
+condition = "AND"
+targetRules = ["generic-credential-uri"]
+paths = [
+  '''^crates/hermes-agent/src/agent_plugins_tests\.rs$''',
+  '''^crates/hermes-cli/src/commands/command_cli_plugins_memory_mcp_catalogue_tests\.rs$''',
+]
+regexes = [
+  '''https://:secret@example\.test/''',
+  '''https://user:token@github\.com/example/tokened-portable''',
 ]
 
 [[allowlists]]
