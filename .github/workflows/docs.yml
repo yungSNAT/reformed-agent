@@ -13,12 +13,18 @@ on:
       - website/**
       - scripts/install.sh
       - scripts/install.ps1
+      - crates/hermes-parity-tools/**
+      - skills/**
+      - optional-skills/**
   pull_request:
     paths:
       - .github/workflows/docs.yml
       - website/**
       - scripts/install.sh
       - scripts/install.ps1
+      - crates/hermes-parity-tools/**
+      - skills/**
+      - optional-skills/**
   workflow_dispatch:
 
 permissions:
