@@ -567,6 +567,26 @@ mod tests {
         assert_eq!(claimed, 100);
     }
 
+    /// A call checkpoints and empties the WAL only once it is over the limit.
+    #[test]
+    fn a_call_empties_the_wal_only_past_the_limit() {
+        for (size, emptied) in [(WAL_LIMIT, false), (WAL_LIMIT + 1, true)] {
+            let scratch = tempfile::tempdir().unwrap();
+            let db = scratch.path().join("queue.sqlite");
+            let queue = SqliteQueue::open(&db).unwrap();
+            Connection::open(&db)
+                .unwrap()
+                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+                .unwrap();
+            // A WAL of zeros has no valid header, so SQLite reads it as empty.
+            let wal = scratch.path().join("queue.sqlite-wal");
+            std::fs::write(&wal, vec![0; usize::try_from(size).unwrap()]).unwrap();
+            assert!(queue.enqueue(&push_event("d-1"), "d-1").unwrap());
+            let len = std::fs::metadata(&wal).unwrap().len();
+            assert_eq!(len < WAL_LIMIT, emptied, "{size}: {len}");
+        }
+    }
+
     #[test]
     fn payload_is_stored_as_python_json_dumps_wrote_it() {
         let scratch = tempfile::tempdir().unwrap();
