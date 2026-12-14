@@ -1060,10 +1060,6 @@ fn powershell_installer_enforces_security_and_coexistence_contracts() {
     for required in [
         "yungSNAT/reformed-agent",
         "reformed-agent-windows-x86_64.zip",
-        "'ARM64' { @('reformed-agent-windows-aarch64.zip') }",
-        "'x86' { @('reformed-agent-windows-i686.zip') }",
-        "if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }",
-        "-AssetNames $assetNames",
         "SHA256SUMS",
         "[string]$Version",
         "[string]$InstallDir",
@@ -1106,4 +1102,21 @@ fn powershell_installer_enforces_security_and_coexistence_contracts() {
         hash_pos < extract_pos,
         "scripts/install.ps1 must verify SHA256SUMS before opening the zip archive"
     );
+}
+
+#[test]
+fn powershell_installer_maps_windows_architectures() {
+    let text = fs::read_to_string(repo_root().join("scripts/install.ps1"))
+        .expect("read scripts/install.ps1");
+    for required in [
+        "'ARM64' { @('reformed-agent-windows-aarch64.zip') }",
+        "'x86' { @('reformed-agent-windows-i686.zip') }",
+        "if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }",
+        "-AssetNames $assetNames",
+    ] {
+        assert!(
+            text.contains(required),
+            "scripts/install.ps1 missing Windows arch marker: {required}"
+        );
+    }
 }

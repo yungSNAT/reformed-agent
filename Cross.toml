@@ -27,6 +27,9 @@ image = "ghcr.io/cross-rs/armv7-unknown-linux-musleabihf@sha256:b6276876971ae3fa
 [target.riscv64gc-unknown-linux-musl]
 image = "ghcr.io/cross-rs/riscv64gc-unknown-linux-musl@sha256:7ba5b94243efdb7f89800007aba3666b0c7b395ba7fa66014adb1ac66cac39dc"
 
+[target.riscv64gc-unknown-linux-musl.env]
+passthrough = ["RUSTFLAGS"]
+
 [target.i686-unknown-linux-musl]
 image = "ghcr.io/cross-rs/i686-unknown-linux-musl@sha256:ed2fca5aaa3bcddcef843f3ce85084a7eea0d50afb5314e2c066f2484e98a79d"
 
