@@ -165,6 +165,18 @@ PATH="${PATH#*:}" exec uname "$@"
         )
         .expect("write fake uname");
 
+        write_executable(
+            &tools_dir.join("dpkg"),
+            r#"#!/usr/bin/env sh
+if [ "$1" = "--print-architecture" ] && [ -n "${HERMES_FAKE_DPKG_ARCH:-}" ]; then
+  printf '%s\n' "$HERMES_FAKE_DPKG_ARCH"
+  exit 0
+fi
+exit 1
+"#,
+        )
+        .expect("write fake dpkg");
+
         Self {
             _temp: temp,
             root,
@@ -194,6 +206,8 @@ PATH="${PATH#*:}" exec uname "$@"
             .env_remove("HERMES_RELEASE_BASE_URL")
             .env_remove("HERMES_FAKE_UNAME_S")
             .env_remove("HERMES_FAKE_UNAME_M")
+            .env_remove("HERMES_FAKE_DPKG_ARCH")
+            .env_remove("HERMES_ARM_ABI")
             .env("HERMES_INSTALL_PROBE_TIMEOUT_SECONDS", "3")
             .env("PATH", fixture_path(&self.tools_dir))
             .stdin(Stdio::null())
@@ -493,12 +507,13 @@ fn each_machine_architecture_downloads_its_own_archive() {
         ("Darwin", "x86_64", "reformed-agent-macos-x86_64.tar.gz"),
     ] {
         let fixture = InstallerFixture::new("arch-map");
-        let output = fixture
-            .command()
-            .env("HERMES_FAKE_UNAME_S", os)
-            .env("HERMES_FAKE_UNAME_M", machine)
-            .output()
-            .expect("run installer");
+        let mut cmd = fixture.command();
+        cmd.env("HERMES_FAKE_UNAME_S", os)
+            .env("HERMES_FAKE_UNAME_M", machine);
+        if machine.starts_with("armv7") {
+            cmd.env("HERMES_FAKE_DPKG_ARCH", "armhf");
+        }
+        let output = cmd.output().expect("run installer");
         let text = output_text(&output);
         assert!(output.status.success(), "{os} {machine}: {text}");
         let urls = fs::read_to_string(fixture.root.join("curl-urls.log")).expect("curl log");
@@ -521,15 +536,38 @@ fn each_machine_architecture_downloads_its_own_archive() {
 fn architectures_without_an_archive_are_refused() {
     for (os, machine) in [("Darwin", "i386"), ("Linux", "mips64"), ("Linux", "armv6l")] {
         let fixture = InstallerFixture::new("arch-unsupported");
-        let output = fixture
-            .command()
-            .env("HERMES_FAKE_UNAME_S", os)
-            .env("HERMES_FAKE_UNAME_M", machine)
-            .output()
-            .expect("run installer");
+        let mut cmd = fixture.command();
+        cmd.env("HERMES_FAKE_UNAME_S", os)
+            .env("HERMES_FAKE_UNAME_M", machine);
+        if machine.starts_with("armv7") {
+            cmd.env("HERMES_FAKE_DPKG_ARCH", "armhf");
+        }
+        let output = cmd.output().expect("run installer");
         let text = output_text(&output);
         assert!(!output.status.success(), "{os} {machine}: {text}");
         assert!(text.contains("Unsupported arch"), "{os} {machine}: {text}");
+        assert!(!fixture.root.join("curl-urls.log").exists(), "{text}");
+        assert!(!fixture.tar_mark.exists(), "{text}");
+    }
+}
+
+#[test]
+fn soft_float_armv7_is_refused() {
+    for (dpkg_arch, abi_override) in [("armel", ""), ("", "sf")] {
+        let fixture = InstallerFixture::new("armv7-softfloat");
+        let mut cmd = fixture.command();
+        cmd.env("HERMES_FAKE_UNAME_S", "Linux")
+            .env("HERMES_FAKE_UNAME_M", "armv7l");
+        if !dpkg_arch.is_empty() {
+            cmd.env("HERMES_FAKE_DPKG_ARCH", dpkg_arch);
+        }
+        if !abi_override.is_empty() {
+            cmd.env("HERMES_ARM_ABI", abi_override);
+        }
+        let output = cmd.output().expect("run installer");
+        let text = output_text(&output);
+        assert!(!output.status.success(), "{text}");
+        assert!(text.contains("hard-float"), "{text}");
         assert!(!fixture.root.join("curl-urls.log").exists(), "{text}");
         assert!(!fixture.tar_mark.exists(), "{text}");
     }
