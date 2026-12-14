@@ -224,6 +224,8 @@ fn head_tail_with_footer(text: &str, len: usize, cap: usize, saved: &Path) -> St
     }
     let rule = "─".repeat(8);
     let path = saved.display();
+    // A JSON string, so a quote or backslash in the path cannot break the call.
+    let quoted = Value::from(path.to_string());
     // read_file counts lines from 1; +2 is the line after the head's last.
     let offset = head.matches('\n').count() + 2;
     format!(
@@ -231,7 +233,7 @@ fn head_tail_with_footer(text: &str, len: usize, cap: usize, saved: &Path) -> St
          {rule} [SUMMARY TRUNCATED] {rule}\n\
          Showing {} chars (head) + {} chars (tail) of {} total — trimmed to protect the parent's context window.\n\
          Full subagent output saved to: {path}\n\
-         To read the omitted middle: read_file path=\"{path}\" offset={offset} limit=200  \
+         To read the omitted middle: read_file path={quoted} offset={offset} limit=200  \
          (the file is the complete summary; raise/lower offset to page through it).\n{}",
         thousands(head.chars().count()),
         thousands(tail.chars().count()),
@@ -360,6 +362,8 @@ mod tests {
         let mut results = batch(&[100, 60_000]);
         apply_archived(&mut results, window(32_000, Some(12_000), 4_000));
         assert_eq!(kept_chars(&results[1]), MAX_RESULT_CHARS);
+        // Upstream's _shared_summary_cap (cb1298072f) gives 5,900 for this
+        // input too: the short result's unused floor is lent.
         assert_eq!(shared_cap(&[100, 60_000], 3_000, 10_000), 5_900);
     }
 
@@ -381,7 +385,8 @@ mod tests {
         assert_eq!(out["result_truncated"], json!(true));
         assert!(text.starts_with("HEAD_MARKER\n") && text.contains("TAIL_MARKER"));
         assert!(text.contains(&format!(
-            "Full subagent output saved to: {path}\nTo read the omitted middle: read_file path=\"{path}\" offset="
+            "Full subagent output saved to: {path}\nTo read the omitted middle: read_file path={} offset=",
+            json!(path)
         )));
         assert!(text.contains(" of 69,023 total — trimmed to protect"));
         assert_eq!(std::fs::read_to_string(path).unwrap(), full);
@@ -493,6 +498,15 @@ mod tests {
         assert_eq!(compaction_room(&ctx), 5_000);
         ctx.add_message(hermes_core::Message::user("y".repeat(9_000)));
         assert_eq!(compaction_room(&ctx), 0);
+    }
+
+    #[test]
+    fn the_read_file_path_is_a_json_string() {
+        let saved = Path::new(r#"/home/a"b\c/cache/pruned/x.txt"#);
+        let text = head_tail_with_footer(&"x".repeat(3_000), 3_000, 2_000, saved);
+        assert!(text.contains(r#"Full subagent output saved to: /home/a"b\c/cache/pruned/x.txt"#));
+        assert!(text
+            .contains(r#"read_file path="/home/a\"b\\c/cache/pruned/x.txt" offset=2 limit=200"#));
     }
 
     #[test]
