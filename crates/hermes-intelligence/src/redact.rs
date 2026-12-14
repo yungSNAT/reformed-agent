@@ -326,6 +326,28 @@ fn has_builtin_patterns(patterns: &[RedactionPattern]) -> bool {
     })
 }
 
+/// Cheap ASCII keyword gate for `ENV_ASSIGN_RE` so progress logs containing
+/// `=` without any secret keyword skip the regex pass. Non-ASCII keeps the
+/// full regex path.
+fn may_have_assignment_key(text: &str) -> bool {
+    if !text.is_ascii() {
+        return true;
+    }
+    let lower = text.to_ascii_lowercase();
+    ["key", "token", "secret", "pass", "credential", "auth"]
+        .iter()
+        .any(|word| lower.contains(word))
+}
+
+/// Cheap ASCII keyword gate for `PASSWORD_ASSIGN_RE`.
+fn may_have_password_key(text: &str) -> bool {
+    if !text.is_ascii() {
+        return true;
+    }
+    let lower = text.to_ascii_lowercase();
+    lower.contains("pass") || lower.contains("pwd")
+}
+
 fn redact_builtin_text(text: &str) -> String {
     if text.is_empty() {
         return String::new();
@@ -339,7 +361,7 @@ fn redact_builtin_text(text: &str) -> String {
         })
         .to_string();
 
-    if result.contains('=') {
+    if result.contains('=') && may_have_assignment_key(&result) {
         result = ENV_ASSIGN_RE
             .replace_all(&result, |caps: &regex::Captures<'_>| {
                 format!(
@@ -423,7 +445,10 @@ fn redact_builtin_text(text: &str) -> String {
 
     result = redact_form_body(&result);
 
-    if !result.contains('&') {
+    if !result.contains('&')
+        && (result.contains('=') || result.contains(':'))
+        && may_have_password_key(&result)
+    {
         result = PASSWORD_ASSIGN_RE
             .replace_all(&result, "[REDACTED_PASSWORD]")
             .to_string();
@@ -916,5 +941,44 @@ mod tests {
         let redactor = Redactor::empty();
         let text = "Nothing to redact here";
         assert_eq!(redactor.redact(text), text);
+    }
+
+    #[test]
+    fn assignment_fast_path_skips_ordinary_progress_and_covers_all_keywords() {
+        let progress = "line42 val=128 ".repeat(200);
+        assert!(!may_have_assignment_key(&progress));
+        assert!(!may_have_password_key(&progress));
+        assert_eq!(redact_sensitive_text(&progress), progress);
+
+        for keyword in [
+            "API_KEY",
+            "APIKEY",
+            "TOKEN",
+            "SECRET",
+            "PASSWORD",
+            "PASSWD",
+            "CREDENTIAL",
+            "AUTH",
+        ] {
+            let line = format!("APP_{keyword}=supersecretvalue12345");
+            assert!(
+                may_have_assignment_key(&line),
+                "gate must pass keyword {keyword}"
+            );
+            assert!(redact_sensitive_text(&line).contains("..."));
+        }
+
+        for keyword in ["password", "passwd", "pwd"] {
+            let line = format!("{keyword}: hunter2value");
+            assert!(
+                may_have_password_key(&line),
+                "password gate must pass {keyword}"
+            );
+            assert_eq!(redact_sensitive_text(&line), "[REDACTED_PASSWORD]");
+        }
+
+        // Non-ASCII text always takes the full regex path.
+        assert!(may_have_assignment_key("进度=10"));
+        assert!(may_have_password_key("进度=10"));
     }
 }
