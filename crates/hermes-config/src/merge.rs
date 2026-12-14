@@ -229,4 +229,28 @@ mod tests {
             reset
         );
     }
+
+    #[test]
+    fn merge_configs_falls_back_to_yaml_when_merged_value_cannot_deserialize() {
+        let mut bad_aux = crate::config::AuxiliaryTaskConfig::default();
+        bad_aux
+            .extra
+            .insert("timeout".into(), serde_json::json!("not-a-number"));
+        let mut yaml_cfg = GatewayConfig {
+            personality: Some("fallback".into()),
+            ..GatewayConfig::default()
+        };
+        yaml_cfg.auxiliary.insert("broken".into(), bad_aux);
+        let mut json_cfg = GatewayConfig::default();
+        json_cfg.llm_providers.insert(
+            "json-only".into(),
+            crate::config::LlmProviderConfig {
+                api_key: Some("json-key".into()),
+                ..crate::config::LlmProviderConfig::default()
+            },
+        );
+        let merged = merge_configs(&yaml_cfg, &json_cfg);
+        assert_eq!(merged.personality.as_deref(), Some("fallback"));
+        assert!(!merged.llm_providers.contains_key("json-only"));
+    }
 }

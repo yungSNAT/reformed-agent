@@ -55,8 +55,10 @@ mod tests {
         config.prompt_caching.cache_ttl = hermes_config::PromptCacheTtl::OneHour;
         config.prompt_caching.keep_alive.max_pings = 3;
         config.prompt_caching.compact_when_cold = true;
+        config.skills.index_desc_limit = Some(120);
 
         let agent_config = build_agent_config(&config, "anthropic:claude-test");
+        assert_eq!(agent_config.skills_index_desc_limit, Some(120));
 
         assert_eq!(agent_config.prompt_caching, config.prompt_caching);
     }
@@ -972,6 +974,36 @@ mod tests {
             Some(serde_json::json!({"extra_body":["legacy", true],"service_tier":"priority"}))
         );
         assert_eq!(merge_service_tier_extra_body(Some(body.clone()), Some("off".into())), Some(body));
+    }
+
+    #[test]
+    fn build_agent_config_with_reasoning_merges_and_overrides_extra_body() {
+        let mut config = GatewayConfig::default();
+        config.llm_providers.insert(
+            "openai".to_string(),
+            hermes_config::LlmProviderConfig {
+                extra_body: Some(serde_json::json!({
+                    "reasoning_effort": "low",
+                    "custom": true
+                })),
+                ..Default::default()
+            },
+        );
+        let default_cfg = build_agent_config_with_reasoning(&config, "openai:gpt-5.4", None);
+        assert_eq!(
+            default_cfg.extra_body,
+            Some(serde_json::json!({"reasoning_effort": "low", "custom": true}))
+        );
+        let overridden = build_agent_config_with_reasoning(&config, "openai:gpt-5.4", Some(" high "));
+        assert_eq!(
+            overridden.extra_body,
+            Some(serde_json::json!({"reasoning_effort": "high", "custom": true}))
+        );
+        let blank = build_agent_config_with_reasoning(&config, "openai:gpt-5.4", Some("   "));
+        assert_eq!(
+            blank.extra_body,
+            Some(serde_json::json!({"reasoning_effort": "low", "custom": true}))
+        );
     }
 
     #[test]

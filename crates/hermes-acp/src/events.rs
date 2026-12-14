@@ -830,4 +830,28 @@ mod tests {
         let empty = plan_entries_from_todo_result(Some(r#"{"todos":[]}"#)).expect("empty plan");
         assert!(empty.is_empty());
     }
+
+    #[test]
+    fn todo_plan_update_rejects_blank_results_and_skips_blank_entries() {
+        assert!(plan_entries_from_todo_result(Some("   ")).is_none());
+        assert!(plan_entries_from_todo_result(None).is_none());
+
+        let entries = plan_entries_from_todo_result(Some(
+            r#"{"todos":[{"content":"  ","status":"pending"},{"id":"kept","status":"cancelled"}]}"#,
+        ))
+        .expect("todo entries");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].content, "[cancelled] kept");
+        assert_eq!(entries[0].status, "completed");
+    }
+
+    #[test]
+    fn event_sink_is_empty_tracks_pushes_and_drains() {
+        let sink = EventSink::default();
+        assert!(sink.is_empty());
+        sink.push(AcpEvent::thinking("s1", "hmm"));
+        assert!(!sink.is_empty());
+        assert_eq!(sink.drain_all().len(), 1);
+        assert!(sink.is_empty());
+    }
 }

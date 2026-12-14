@@ -509,6 +509,10 @@ impl App {
                 .find(|dir| dir.join("crates/hermes-cli/Cargo.toml").is_file())
                 .map(|root| root.join("docs/QUORUM_AGENTS.md"))
         }));
+        Self::first_non_empty_contract(candidates)
+    }
+
+    fn first_non_empty_contract(candidates: Vec<PathBuf>) -> Option<(PathBuf, String)> {
         for path in candidates {
             let Ok(content) = std::fs::read_to_string(&path) else {
                 continue;
@@ -679,6 +683,19 @@ impl App {
         Ok(path)
     }
 
+    fn serialize_quorum_artifact_payload(
+        path: &Path,
+        payload: &impl serde::Serialize,
+    ) -> Result<String, AgentError> {
+        serde_json::to_string_pretty(payload).map_err(|e| {
+            AgentError::Config(format!(
+                "Failed to serialize quorum synthesis artifact {}: {}",
+                path.display(),
+                e
+            ))
+        })
+    }
+
     fn update_quorum_artifact_with_synthesis(
         path: &Path,
         synthesis: &str,
@@ -699,13 +716,7 @@ impl App {
         })?;
         payload["synthesis"] = serde_json::Value::String(synthesis.trim().to_string());
         payload["synthesis_saved_at"] = serde_json::Value::String(hermes_core::time::now_rfc3339());
-        let updated = serde_json::to_string_pretty(&payload).map_err(|e| {
-            AgentError::Config(format!(
-                "Failed to serialize quorum synthesis artifact {}: {}",
-                path.display(),
-                e
-            ))
-        })?;
+        let updated = Self::serialize_quorum_artifact_payload(path, &payload)?;
         std::fs::write(path, updated).map_err(|e| {
             AgentError::Io(format!(
                 "Failed to write quorum synthesis artifact {}: {}",

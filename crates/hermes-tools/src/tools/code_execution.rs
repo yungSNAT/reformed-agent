@@ -143,5 +143,11 @@ mod tests {
             .await
             .expect_err("language is required");
         assert!(err.to_string().contains("Missing 'language' parameter"));
+
+        let err = handler
+            .execute(json!({"language": "javascript"}))
+            .await
+            .expect_err("code is required");
+        assert!(err.to_string().contains("Missing 'code' parameter"));
     }
 }

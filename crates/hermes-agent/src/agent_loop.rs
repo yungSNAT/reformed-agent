@@ -72,6 +72,8 @@ pub use crate::smart_model_routing::{ApiMode, CheapModelRouteConfig, SmartModelR
 use crate::steer::{format_steer_marker, TurnSteers, STEER_CHANNEL_NOTE};
 use crate::tool_call_args::{repair_tool_call_arguments, ToolArgumentRepair};
 
+mod otel_genai;
+
 // Keep these includes in original item order. This split preserves the public
 // `agent_loop` module namespace while separating config, runtime state, loop
 // phases, helper policies, and tests for targeted maintenance.
@@ -83,6 +85,7 @@ include!("agent_loop/methods_session.rs");
 include!("agent_loop/methods_hooks_memory_context.rs");
 include!("agent_loop/methods_runtime_provider.rs");
 include!("agent_loop/methods_prompt_llm.rs");
+include!("agent_loop/methods_run_helpers.rs");
 include!("agent_loop/methods_run.rs");
 include!("agent_loop/methods_run_stream.rs");
 include!("agent_loop/methods_tool_prune.rs");

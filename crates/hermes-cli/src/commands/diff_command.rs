@@ -184,20 +184,40 @@ struct Untracked {
     path: Option<OsString>,
 }
 
+fn check_rev_parse_worktree(result: Git) -> Result<(), String> {
+    match result {
+        Git::Done(Some(0), out) if out.trim_ascii() == b"true" => Ok(()),
+        Git::TimedOut => Err("git rev-parse timed out.".to_string()),
+        Git::Done(..) => Err("Not a git repository.".to_string()),
+    }
+}
+
+fn decode_ls_files(result: Git) -> Result<Vec<Untracked>, String> {
+    let out = match result {
+        Git::Done(Some(0), out) => out,
+        Git::Done(..) => return Ok(Vec::new()),
+        Git::TimedOut => return Err("git ls-files timed out.".to_string()),
+    };
+    Ok(out
+        .split(|byte| *byte == 0)
+        .filter(|name| !name.is_empty())
+        .map(|name| Untracked {
+            shown: String::from_utf8_lossy(name).into_owned(),
+            path: path_from_bytes(name),
+        })
+        .collect())
+}
+
 pub(super) fn collect_working_diff(
     cwd: &Path,
     request: &DiffRequest,
 ) -> Result<WorkingDiff, String> {
-    match git(
+    check_rev_parse_worktree(git(
         cwd,
         GitRead::RevParse,
         ["--is-inside-work-tree"],
         PROBE_TIMEOUT,
-    )? {
-        Git::Done(Some(0), out) if out.trim_ascii() == b"true" => {}
-        Git::TimedOut => return Err("git rev-parse timed out.".to_string()),
-        Git::Done(..) => return Err("Not a git repository.".to_string()),
-    }
+    )?)?;
     let base = request.mode.args();
     let pathspec: Vec<&str> = std::iter::once("--")
         .chain(request.paths.iter().map(String::as_str))
@@ -254,24 +274,12 @@ pub(super) fn collect_working_diff(
 }
 
 fn untracked_files(cwd: &Path) -> Result<Vec<Untracked>, String> {
-    let out = match git(
+    decode_ls_files(git(
         cwd,
         GitRead::LsFiles,
         ["-z", "--others", "--exclude-standard"],
         GIT_TIMEOUT,
-    )? {
-        Git::Done(Some(0), out) => out,
-        Git::Done(..) => return Ok(Vec::new()),
-        Git::TimedOut => return Err("git ls-files timed out.".to_string()),
-    };
-    Ok(out
-        .split(|byte| *byte == 0)
-        .filter(|name| !name.is_empty())
-        .map(|name| Untracked {
-            shown: String::from_utf8_lossy(name).into_owned(),
-            path: path_from_bytes(name),
-        })
-        .collect())
+    )?)
 }
 
 #[cfg(unix)]

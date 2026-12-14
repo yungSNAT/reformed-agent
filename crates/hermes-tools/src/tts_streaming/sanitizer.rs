@@ -381,6 +381,14 @@ mod tests {
     }
 
     #[test]
+    fn think_stripper_buffers_partial_opening_tag_attributes() {
+        let mut s = IncrementalThinkStripper::new();
+        assert_eq!(s.push("hello <think attr"), "hello ");
+        assert_eq!(s.push("='1'>secret</think> world"), " world");
+        assert!(!s.is_inside());
+    }
+
+    #[test]
     fn think_stripper_drops_partial_tag_on_flush() {
         let mut s = IncrementalThinkStripper::new();
         assert_eq!(s.push("hi <th"), "hi ");

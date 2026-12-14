@@ -41,9 +41,11 @@ impl GenericProvider {
             base_url: base_url.into(),
             api_key: api_key.into(),
             model: model.into(),
-            client: Arc::new(Mutex::new(build_provider_http_client(request_timeout))),
+            client: Arc::new(Mutex::new(build_same_origin_provider_http_client(
+                request_timeout,
+            ))),
             request_timeout,
-            transport_policy: HttpTransportPolicy::Default,
+            transport_policy: HttpTransportPolicy::SameOriginRedirect,
             direct_endpoint: false,
             completion_response_limit: None,
             client_refreshed_at: Arc::new(Mutex::new(Instant::now())),
@@ -89,7 +91,10 @@ impl GenericProvider {
     }
 
     /// Apply a transport-level isolation policy (e.g. `LocalOnly` or `NoRedirect`).
-    pub fn with_transport_policy(mut self, policy: HttpTransportPolicy) -> Result<Self, AgentError> {
+    pub fn with_transport_policy(
+        mut self,
+        policy: HttpTransportPolicy,
+    ) -> Result<Self, AgentError> {
         self.transport_policy = policy;
         let client = self.build_client()?;
         self.client = Arc::new(Mutex::new(client));
@@ -266,15 +271,21 @@ impl GenericProvider {
             .clone()
     }
 
-    fn build_client(&self) -> Result<Client, AgentError> {
-        let policy = if self.transport_policy == HttpTransportPolicy::LocalOnly {
+    fn effective_transport_policy(&self) -> HttpTransportPolicy {
+        if self.transport_policy == HttpTransportPolicy::LocalOnly {
             HttpTransportPolicy::LocalOnly
         } else if self.direct_endpoint {
             HttpTransportPolicy::NoRedirectNoProxy
         } else {
             self.transport_policy
-        };
-        build_provider_http_client_with_policy(self.request_timeout, policy)
+        }
+    }
+
+    fn build_client(&self) -> Result<Client, AgentError> {
+        build_provider_http_client_with_policy(
+            self.request_timeout,
+            self.effective_transport_policy(),
+        )
     }
 
     fn refresh_client(&self, reason: &str) {
@@ -321,6 +332,9 @@ impl GenericProvider {
     }
 
     fn is_connection_recoverable(err: &reqwest::Error) -> bool {
+        if err.is_redirect() {
+            return false;
+        }
         if err.is_connect() || err.is_timeout() || err.is_request() {
             return true;
         }
@@ -411,36 +425,34 @@ impl GenericProvider {
                 continue;
             }
             if let Some(tool_calls) = api_msg.get_mut("tool_calls").and_then(|v| v.as_array_mut()) {
-                for tc in tool_calls.iter_mut() {
-                    if let Some(obj) = tc.as_object_mut() {
-                        let id = obj.get("id").cloned();
-                        let function = obj.get("function").cloned().or_else(|| {
-                            let name = obj.get("name").and_then(|v| v.as_str())?.to_string();
-                            let args_raw = obj
-                                .get("arguments")
-                                .cloned()
-                                .unwrap_or_else(|| Value::String("{}".to_string()));
-                            let (args, _) = arguments_value_to_string(Some(&args_raw));
-                            Some(serde_json::json!({
-                                "name": name,
-                                "arguments": args,
-                            }))
-                        });
-                        let mut stripped = serde_json::Map::new();
-                        if let Some(v) = id {
-                            stripped.insert("id".to_string(), v);
-                        }
-                        stripped.insert(
-                            "type".to_string(),
-                            obj.get("type")
-                                .cloned()
-                                .unwrap_or_else(|| Value::String("function".to_string())),
-                        );
-                        if let Some(v) = function {
-                            stripped.insert("function".to_string(), v);
-                        }
-                        *obj = stripped;
+                for obj in tool_calls.iter_mut().filter_map(Value::as_object_mut) {
+                    let id = obj.get("id").cloned();
+                    let function = obj.get("function").cloned().or_else(|| {
+                        let name = obj.get("name").and_then(|v| v.as_str())?.to_string();
+                        let args_raw = obj
+                            .get("arguments")
+                            .cloned()
+                            .unwrap_or_else(|| Value::String("{}".to_string()));
+                        let (args, _) = arguments_value_to_string(Some(&args_raw));
+                        Some(serde_json::json!({
+                            "name": name,
+                            "arguments": args,
+                        }))
+                    });
+                    let mut stripped = serde_json::Map::new();
+                    if let Some(v) = id {
+                        stripped.insert("id".to_string(), v);
                     }
+                    stripped.insert(
+                        "type".to_string(),
+                        obj.get("type")
+                            .cloned()
+                            .unwrap_or_else(|| Value::String("function".to_string())),
+                    );
+                    if let Some(v) = function {
+                        stripped.insert("function".to_string(), v);
+                    }
+                    *obj = stripped;
                 }
             }
             out.push(api_msg);
@@ -583,10 +595,16 @@ impl GenericProvider {
         // Upstream's GMI and xAI profiles name Hermes in the User-Agent, each in its own form.
         match self.provider_profile.as_deref() {
             Some("gmi") => {
-                req = req.header("User-Agent", concat!("HermesAgent/", env!("CARGO_PKG_VERSION")));
+                req = req.header(
+                    "User-Agent",
+                    concat!("HermesAgent/", env!("CARGO_PKG_VERSION")),
+                );
             }
             Some("xai") => {
-                req = req.header("User-Agent", concat!("Hermes-Agent/", env!("CARGO_PKG_VERSION")));
+                req = req.header(
+                    "User-Agent",
+                    concat!("Hermes-Agent/", env!("CARGO_PKG_VERSION")),
+                );
             }
             _ => {}
         }
@@ -619,7 +637,10 @@ impl GenericProvider {
             Ok(resp) => Ok(resp),
             Err(e) => {
                 if !Self::is_connection_recoverable(&e) {
-                    return Err(AgentError::LlmApi(format!("HTTP request failed: {e}")));
+                    return Err(AgentError::LlmApi(format!(
+                        "HTTP request failed: {}",
+                        format_reqwest_error(&e)
+                    )));
                 }
                 self.refresh_client(&format!("recoverable transport error: {e}"));
                 let retry_client = self.current_client();
@@ -628,7 +649,8 @@ impl GenericProvider {
                     .await
                     .map_err(|e2| {
                         AgentError::LlmApi(format!(
-                            "HTTP request failed after reconnect retry: {e2}"
+                            "HTTP request failed after reconnect retry: {}",
+                            format_reqwest_error(&e2)
                         ))
                     })
             }
@@ -868,7 +890,10 @@ async fn bounded_completion_response(
         return Err(AgentError::LlmApi(format!("API error {status}")));
     }
     let too_large = || AgentError::LlmApi("Completion response exceeded its size limit.".into());
-    if response.content_length().is_some_and(|length| length > limit as u64) {
+    if response
+        .content_length()
+        .is_some_and(|length| length > limit as u64)
+    {
         return Err(too_large());
     }
     let mut body = Vec::new();
@@ -922,7 +947,12 @@ impl LlmProvider for GenericProvider {
             .await?;
 
         self.update_rate_limit(resp.headers());
-        mark_if_rate_limited(self.credential_pool.as_deref(), &api_key, resp.status(), resp.headers());
+        mark_if_rate_limited(
+            self.credential_pool.as_deref(),
+            &api_key,
+            resp.status(),
+            resp.headers(),
+        );
         self.capture_nous_credits_headers(resp.headers());
 
         if let Some(limit) = self.completion_response_limit {

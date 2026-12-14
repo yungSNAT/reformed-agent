@@ -398,6 +398,11 @@ pub struct AgentConfig {
     #[serde(default)]
     pub skip_context_files: bool,
 
+    /// Explicit workspace directory for project instruction file loading. When
+    /// unset, callers fall back to `TERMINAL_CWD` or the process working dir.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_dir: Option<std::path::PathBuf>,
+
     /// Coding-context posture mode: auto/focus/on/off.
     #[serde(default = "default_coding_context")]
     pub coding_context: String,
@@ -421,6 +426,11 @@ pub struct AgentConfig {
     /// Optional deny-list for skill discovery/injection.
     #[serde(default)]
     pub disabled_skills: Vec<String>,
+
+    /// Optional character limit for skill descriptions in the system prompt index
+    /// (clamped to `[60, 1024]`, defaulting to `60`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skills_index_desc_limit: Option<usize>,
 
     /// Include session_id in system prompt timestamp block.
     #[serde(default)]
@@ -778,12 +788,14 @@ impl Default for AgentConfig {
             hermes_home: None,
             skip_memory: false,
             skip_context_files: false,
+            workspace_dir: None,
             coding_context: default_coding_context(),
             smart_model_routing: SmartModelRoutingConfig::default(),
             provider: None,
             platform: None,
             enabled_skills: Vec::new(),
             disabled_skills: Vec::new(),
+            skills_index_desc_limit: None,
             pass_session_id: false,
             runtime_providers: HashMap::new(),
             ephemeral_system_prompt: None,

@@ -382,18 +382,13 @@ mod tests {
 
     #[test]
     fn provider_capability_registry_marks_models_dev_merged_providers() {
-        let mut missing = Vec::new();
         for provider in MODELS_DEV_MERGED_PROVIDERS {
             let cap = provider_capability_for(provider).expect("capability");
-            if !cap.models_dev_merged {
-                missing.push(provider.to_string());
-            }
+            assert!(
+                cap.models_dev_merged,
+                "models.dev merged provider missing capability bit: {provider}"
+            );
         }
-        assert!(
-            missing.is_empty(),
-            "models.dev merged providers missing capability bit: {:?}",
-            missing
-        );
     }
 
     #[test]
@@ -501,13 +496,11 @@ mod tests {
             }
             assert!(
                 path.join("__init__.py").exists(),
-                "{} missing __init__.py",
-                path.display()
+                "{path:?} missing __init__.py"
             );
             assert!(
                 path.join("plugin.yaml").exists(),
-                "{} missing plugin.yaml",
-                path.display()
+                "{path:?} missing plugin.yaml"
             );
             plugin_dirs.push(
                 path.file_name()
@@ -516,10 +509,10 @@ mod tests {
                     .to_string(),
             );
         }
+        let plugin_count = plugin_dirs.len();
         assert!(
-            plugin_dirs.len() >= 28,
-            "expected at least 28 bundled provider plugins, got {}",
-            plugin_dirs.len()
+            plugin_count >= 28,
+            "expected at least 28 bundled provider plugins, got {plugin_count}"
         );
 
         let known: BTreeSet<String> = known_providers()

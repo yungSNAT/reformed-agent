@@ -15,7 +15,6 @@
 //!   - `deny`         — deny a pending permission request
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -46,7 +45,6 @@ pub struct BridgeEvent {
 /// The Rust equivalent of Python's `EventBridge`.
 pub struct EventBridge {
     queue: Mutex<Vec<BridgeEvent>>,
-    cursor: AtomicU64,
     notify: tokio::sync::Notify,
 }
 
@@ -54,21 +52,20 @@ impl EventBridge {
     pub fn new() -> Self {
         Self {
             queue: Mutex::new(Vec::new()),
-            cursor: AtomicU64::new(0),
             notify: tokio::sync::Notify::new(),
         }
     }
 
     /// Push an event into the queue. Sets `cursor` automatically.
     pub fn push(&self, event_type: &str, session_key: &str, data: HashMap<String, Value>) {
-        let cursor = self.cursor.fetch_add(1, Ordering::Relaxed) + 1;
+        let mut q = self.queue.lock().unwrap();
+        let cursor = q.last().map_or(1, |event| event.cursor + 1);
         let event = BridgeEvent {
             cursor,
             event_type: event_type.to_string(),
             session_key: session_key.to_string(),
             data,
         };
-        let mut q = self.queue.lock().unwrap();
         q.push(event);
         while q.len() > QUEUE_LIMIT {
             q.remove(0);
@@ -115,10 +112,9 @@ impl EventBridge {
                 }
             }
 
-            let remaining = deadline.checked_duration_since(Instant::now())?;
-            if remaining.is_zero() {
-                return None;
-            }
+            let remaining = deadline
+                .checked_duration_since(Instant::now())
+                .filter(|d| !d.is_zero())?;
 
             tokio::select! {
                 _ = self.notify.notified() => {},
@@ -132,7 +128,11 @@ impl EventBridge {
     }
 
     pub fn current_cursor(&self) -> u64 {
-        self.cursor.load(Ordering::Relaxed)
+        self.queue
+            .lock()
+            .unwrap()
+            .last()
+            .map_or(0, |event| event.cursor)
     }
 }
 
@@ -642,6 +642,31 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_producers_leave_no_gaps_for_single_event_pages() {
+        let bridge = EventBridge::new();
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            for producer in ["first", "second"] {
+                let (bridge, start) = (&bridge, &start);
+                scope.spawn(move || {
+                    for i in 0..100 {
+                        start.wait();
+                        bridge.push(&format!("{producer}-{i}"), "s", HashMap::new());
+                    }
+                });
+            }
+        });
+        let mut names = std::collections::HashSet::new();
+        for cursor in 0..200 {
+            let (events, next) = bridge.poll(cursor, None, 1);
+            assert_eq!(next, cursor + 1);
+            assert!(names.insert(events[0].event_type.clone()));
+        }
+        assert_eq!(bridge.current_cursor(), 200);
+        assert!(bridge.poll(200, None, 1).0.is_empty());
+    }
+
+    #[test]
     fn test_event_bridge_queue_limit() {
         let bridge = EventBridge::new();
         for i in 0..QUEUE_LIMIT + 50 {
@@ -839,5 +864,16 @@ mod tests {
         let text = result["content"][0]["text"].as_str().unwrap_or("");
         let payload: Value = serde_json::from_str(text).expect("tool result json");
         assert_eq!(payload["events"].as_array().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_handle_tool_call_unknown_tool_returns_method_not_found() {
+        let store = Arc::new(InMemorySessionStore::new());
+        let serve = HermesMcpServe::new(store);
+        let err = serve
+            .handle_tool_call("unknown_tool", json!({}))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, McpError::MethodNotFound(name) if name == "unknown_tool"));
     }
 }

@@ -43,8 +43,9 @@ impl AgentLoop {
     pub(crate) fn runtime_wire_model_for_provider(provider: &str, model: &str) -> String {
         let provider = provider.trim().to_ascii_lowercase();
         let canonical = hermes_core::providers::canonical_provider_id(provider.as_str());
-        let is_openai_codex_provider = matches!(provider.as_str(), "openai" | "codex" | "openai-codex")
-            || matches!(canonical.as_str(), "openai" | "codex" | "openai-codex");
+        let is_openai_codex_provider =
+            matches!(provider.as_str(), "openai" | "codex" | "openai-codex")
+                || matches!(canonical.as_str(), "openai" | "codex" | "openai-codex");
         if is_openai_codex_provider && is_openai_dynamic_model_alias(model) {
             OPENAI_CODEX_DYNAMIC_WIRE_MODEL.to_string()
         } else {
@@ -178,7 +179,9 @@ impl AgentLoop {
                         .map(|s| s.trim().to_string())
                         .filter(|s| !s.is_empty())
                         .or_else(|| Some("acp://copilot".to_string()))
-                } else if provider == "qwen-oauth" {
+                } else if crate::provider_profiles::canonical_store_provider_id(provider)
+                    == Some("qwen-oauth")
+                {
                     Some("https://dashscope.aliyuncs.com/compatible-mode/v1".to_string())
                 } else if matches!(
                     provider,
@@ -266,15 +269,7 @@ impl AgentLoop {
 
     /// The `tokens.json` entry that holds `provider`'s OAuth credential.
     fn oauth_store_provider_key(provider: &str) -> Option<&'static str> {
-        Some(match provider {
-            "openai" => "openai",
-            "openai-codex" | "codex" => "openai-codex",
-            "nous" => "nous",
-            "qwen-oauth" => "qwen-oauth",
-            "anthropic" | "claude" | "claude-code" => "anthropic",
-            "google-gemini-cli" | "gemini-cli" | "gemini-oauth" => "google-gemini-cli",
-            _ => return None,
-        })
+        crate::provider_profiles::canonical_store_provider_id(provider)
     }
 
     fn resolve_oauth_store_api_key(&self, provider: &str) -> Option<String> {
@@ -401,7 +396,8 @@ impl OAuthRefresher {
         if expires_at > Timestamp::now() {
             return;
         }
-        self.refresh_oauth_store_entry(store, provider_key, current).await;
+        self.refresh_oauth_store_entry(store, provider_key, current)
+            .await;
     }
 
     /// After a 401 to a request from `provider` that sent `sent`: when `sent`
@@ -611,56 +607,62 @@ impl AgentLoop {
         let same = |a: &OAuthStoreCredential, b: &OAuthStoreCredential| {
             a.access_token == b.access_token && a.refresh_token == b.refresh_token
         };
-        if let Ok(mut unsaved) = UNSAVED_OAUTH_CREDENTIALS.lock() {
-            unsaved.retain(|(store, key), (replaced, kept)| {
-                store != path
-                    || entries
-                        .get(key)
-                        .is_some_and(|stored| same(stored, replaced) || same(stored, kept))
-            });
-            entries.extend(
-                unsaved
-                    .iter()
-                    .filter(|((store, _), _)| store == path)
-                    .map(|((_, key), (_, kept))| (key.clone(), kept.clone())),
-            );
-        }
+        let mut unsaved = UNSAVED_OAUTH_CREDENTIALS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        unsaved.retain(|(store, key), (replaced, kept)| {
+            store != path
+                || entries
+                    .get(key)
+                    .is_some_and(|stored| same(stored, replaced) || same(stored, kept))
+        });
+        entries.extend(
+            unsaved
+                .iter()
+                .filter(|((store, _), _)| store == path)
+                .map(|((_, key), (_, kept))| (key.clone(), kept.clone())),
+        );
     }
 
     /// Writes the unsaved credentials into `tokens.json`, read afresh so that
     /// another writer's entries survive, and forgets those it wrote.
     async fn store_unsaved_oauth_credentials(store: &LockedOAuthStore) {
         let path = store.path.as_path();
-        let pending: Vec<String> = match UNSAVED_OAUTH_CREDENTIALS.lock() {
-            Ok(unsaved) => unsaved
-                .keys()
-                .filter(|(store, _)| store == path)
-                .map(|(_, key)| key.clone())
-                .collect(),
-            Err(_) => return,
-        };
+        let pending: Vec<String> = UNSAVED_OAUTH_CREDENTIALS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .keys()
+            .filter(|(store, _)| store == path)
+            .map(|(_, key)| key.clone())
+            .collect();
         if pending.is_empty() {
             return;
         }
         let stored = match Self::read_oauth_store(path).await {
-            Some(entries) => match serde_json::to_vec_pretty(&entries) {
-                Ok(content) => write_file_private(path, &content).await.map(|()| entries),
-                Err(e) => Err(AgentError::Config(e.to_string())),
-            },
+            Some(entries) => {
+                let content = serde_json::to_vec_pretty(&entries)
+                    .expect("OAuth store serialization is infallible");
+                write_file_private(path, &content).await.map(|()| entries)
+            }
             None => Err(AgentError::Io(format!("{} is unreadable", path.display()))),
         };
         match stored {
             Ok(entries) => {
-                if let Ok(mut unsaved) = UNSAVED_OAUTH_CREDENTIALS.lock() {
-                    // Keep any exchanged since the read.
-                    for key in pending {
-                        let written = entries.get(&key).map(|c| (&c.access_token, &c.refresh_token));
-                        let slot = (path.to_path_buf(), key);
-                        if unsaved.get(&slot).map(|(_, c)| (&c.access_token, &c.refresh_token))
-                            == written
-                        {
-                            unsaved.remove(&slot);
-                        }
+                let mut unsaved = UNSAVED_OAUTH_CREDENTIALS
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                // Keep any exchanged since the read.
+                for key in pending {
+                    let written = entries
+                        .get(&key)
+                        .map(|c| (&c.access_token, &c.refresh_token));
+                    let slot = (path.to_path_buf(), key);
+                    if unsaved
+                        .get(&slot)
+                        .map(|(_, c)| (&c.access_token, &c.refresh_token))
+                        == written
+                    {
+                        unsaved.remove(&slot);
                     }
                 }
             }
@@ -723,7 +725,10 @@ impl OAuthRefresher {
             register("refresh_token", refresh);
         }
         let access_token = refreshed.access_token.clone();
-        if let Ok(mut unsaved) = UNSAVED_OAUTH_CREDENTIALS.lock() {
+        {
+            let mut unsaved = UNSAVED_OAUTH_CREDENTIALS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             // After an earlier exchange that was not written either, the
             // replaced entry is still the one the store holds.
             match unsaved.entry((store.path.clone(), provider_key.to_string())) {
@@ -739,17 +744,30 @@ impl OAuthRefresher {
         Some(access_token)
     }
 
+    fn oauth_refresh_provider_config(&self, provider_key: &str) -> Option<&RuntimeProviderConfig> {
+        if let Some(cfg) = self.runtime_providers.get(provider_key) {
+            return Some(cfg);
+        }
+        let mut matched: Option<&RuntimeProviderConfig> = None;
+        for (name, cfg) in &self.runtime_providers {
+            if crate::provider_profiles::canonical_store_provider_id(name) == Some(provider_key) {
+                if matched.is_some() {
+                    return None;
+                }
+                matched = Some(cfg);
+            }
+        }
+        matched
+    }
+
     fn oauth_refresh_config(&self, provider_key: &str) -> Option<(String, String)> {
         // Preferred source: unified provider config centre (runtime_providers).
-        let cfg_token_url = self
-            .runtime_providers
-            .get(provider_key)
+        let cfg = self.oauth_refresh_provider_config(provider_key);
+        let cfg_token_url = cfg
             .and_then(|c| c.oauth_token_url.as_deref())
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
-        let cfg_client_id = self
-            .runtime_providers
-            .get(provider_key)
+        let cfg_client_id = cfg
             .and_then(|c| c.oauth_client_id.as_deref())
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
@@ -909,11 +927,9 @@ impl AgentLoop {
         note: &str,
     ) -> Result<(), AgentError> {
         let path = self.objective_eval_trend_path();
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| {
-                AgentError::Io(format!("create {} failed: {}", parent.display(), e))
-            })?;
-        }
+        let parent = path.parent().expect("objective eval trend path has parent");
+        std::fs::create_dir_all(parent)
+            .map_err(|e| AgentError::Io(format!("create {} failed: {}", parent.display(), e)))?;
         let mut root: serde_json::Value = if path.exists() {
             std::fs::read_to_string(&path)
                 .ok()
@@ -924,27 +940,13 @@ impl AgentLoop {
         } else {
             serde_json::json!({"updated_at": hermes_core::time::now_rfc3339(), "samples": []})
         };
-        let Some(samples) = root.get_mut("samples").and_then(|v| v.as_array_mut()) else {
-            root = serde_json::json!({"updated_at": hermes_core::time::now_rfc3339(), "samples": []});
-            let samples = root
-                .get_mut("samples")
-                .and_then(|v| v.as_array_mut())
-                .ok_or_else(|| {
-                    AgentError::Config("objective_eval_trend samples field missing".to_string())
-                })?;
-            samples.push(serde_json::json!({
-                "recorded_at": hermes_core::time::now_rfc3339(),
-                "objective_id": objective_id,
-                "objective_state": objective_state,
-                "score": objective_eval_score(objective_state),
-                "note": note,
-            }));
-            root["updated_at"] = serde_json::json!(hermes_core::time::now_rfc3339());
-            let payload = serde_json::to_string_pretty(&root).unwrap_or_else(|_| "{}".to_string());
-            std::fs::write(&path, payload)
-                .map_err(|e| AgentError::Io(format!("write {} failed: {}", path.display(), e)))?;
-            return Ok(());
-        };
+        if !root.get("samples").is_some_and(Value::is_array) {
+            root =
+                serde_json::json!({"updated_at": hermes_core::time::now_rfc3339(), "samples": []});
+        }
+        let samples = root["samples"]
+            .as_array_mut()
+            .expect("samples array initialized above");
         samples.push(serde_json::json!({
             "recorded_at": hermes_core::time::now_rfc3339(),
             "objective_id": objective_id,
@@ -972,9 +974,6 @@ impl AgentLoop {
         let Some(objective) = extract_session_objective(messages) else {
             return Ok(());
         };
-        if objective.trim().is_empty() {
-            return Ok(());
-        }
         let objective_id = short_sha256_hex(&format!("objective:{}", objective))
             .chars()
             .take(12)
@@ -1001,11 +1000,11 @@ impl AgentLoop {
             "evidence_commands": evidence_commands,
         });
         let path = self.objective_runtime_ledger_path();
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| {
-                AgentError::Io(format!("create {} failed: {}", parent.display(), e))
-            })?;
-        }
+        let parent = path
+            .parent()
+            .expect("objective runtime ledger path has parent");
+        std::fs::create_dir_all(parent)
+            .map_err(|e| AgentError::Io(format!("create {} failed: {}", parent.display(), e)))?;
         let mut file = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -1075,14 +1074,16 @@ impl AgentLoop {
                         .filter(|v| !v.is_empty())
                         .unwrap_or_else(|| vec!["--acp".to_string(), "--stdio".to_string()]);
                 }
-                if let Some(cmd) = command.as_deref() {
-                    if let Ok(resolved) = which::which(cmd) {
-                        command = Some(resolved.to_string_lossy().to_string());
-                    }
+                if let Some(resolved) = command.as_deref().and_then(|cmd| which::which(cmd).ok()) {
+                    command = Some(resolved.to_string_lossy().to_string());
                 }
             }
         }
         (command, args)
+    }
+
+    fn runtime_provider_dispatch_target(provider: &str) -> &str {
+        crate::provider_profiles::canonical_store_provider_id(provider).unwrap_or(provider)
     }
 
     #[allow(clippy::too_many_arguments)] // Keep endpoint, auth precedence and route overrides explicit.
@@ -1114,17 +1115,17 @@ impl AgentLoop {
             api_key_env_override,
             explicit_api_key,
         ) {
-                Some(pair) => pair,
-                None if runtime_provider_allows_no_api_key(provider, base_url.as_deref()) => {
-                    ("local-no-key".to_string(), false)
-                }
-                None => {
-                    return Err(AgentError::Config(format!(
-                        "No API key configured for runtime-routed provider '{}'",
-                        provider
-                    )))
-                }
-            };
+            Some(pair) => pair,
+            None if runtime_provider_allows_no_api_key(provider, base_url.as_deref()) => {
+                ("local-no-key".to_string(), false)
+            }
+            None => {
+                return Err(AgentError::Config(format!(
+                    "No API key configured for runtime-routed provider '{}'",
+                    provider
+                )))
+            }
+        };
         let base_url = self.resolve_kimi_runtime_base_url_for_key(
             provider,
             route_base_url,
@@ -1132,8 +1133,9 @@ impl AgentLoop {
             base_url,
         );
         let request_timeout_seconds = self.resolve_runtime_request_timeout_seconds(provider);
-        let use_openai_pro_backend = matches!(provider, "openai-codex" | "codex")
-            || (provider == "openai" && is_codex_chatgpt_token(&api_key));
+        let dispatch_provider = Self::runtime_provider_dispatch_target(provider);
+        let use_openai_pro_backend = dispatch_provider == "openai-codex"
+            || (dispatch_provider == "openai" && is_codex_chatgpt_token(&api_key));
         let mode = if use_openai_pro_backend {
             &ApiMode::CodexResponses
         } else {
@@ -1145,8 +1147,8 @@ impl AgentLoop {
             Self::runtime_wire_model_for_provider(provider, normalized_model_name.as_str());
         let model_name = wire_model_name.as_str();
 
-        let provider_obj: Arc<dyn LlmProvider> = match provider {
-            "openai" | "codex" | "openai-codex" => {
+        let provider_obj: Arc<dyn LlmProvider> = match dispatch_provider {
+            "openai" | "openai-codex" => {
                 if matches!(mode, ApiMode::CodexResponses) {
                     let mut p = if use_openai_pro_backend {
                         CodexProvider::openai_pro(&api_key, model_name)
@@ -1258,7 +1260,11 @@ impl AgentLoop {
                 )
                 .with_model(model_name)
                 .with_optional_request_timeout_seconds(request_timeout_seconds);
-                Arc::new(if provider == "copilot" { p.with_model_catalog() } else { p })
+                Arc::new(if provider == "copilot" {
+                    p.with_model_catalog()
+                } else {
+                    p
+                })
             }
             _ => {
                 let url = base_url.unwrap_or_else(|| "https://api.openai.com/v1".to_string());
@@ -1297,5 +1303,4 @@ impl AgentLoop {
                 .filter(|_| !Self::is_runtime_override(route_base_url, explicit_api_key)),
         )
     }
-
 }

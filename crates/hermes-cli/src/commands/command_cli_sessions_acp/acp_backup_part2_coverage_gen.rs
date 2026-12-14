@@ -162,9 +162,9 @@ fn acp_informational_actions_print_their_own_status_and_guidance() {
 async fn isolated_acp_actions() {
     use std::os::unix::fs::PermissionsExt;
 
-    let Some(sandbox) = std::env::var_os("HERMES_ACP_COVERAGE_SANDBOX").map(PathBuf::from) else {
-        return;
-    };
+    let sandbox = PathBuf::from(
+        std::env::var_os("HERMES_ACP_COVERAGE_SANDBOX").expect("HERMES_ACP_COVERAGE_SANDBOX"),
+    );
     for action in [
         "check",
         "version",
@@ -215,9 +215,9 @@ fn acp_default_action_starts_on_stdio_with_no_terminal_attached() {
 #[tokio::test]
 #[ignore = "run in a subprocess with closed stdin and an isolated home"]
 async fn isolated_acp_start() {
-    let Some(sandbox) = std::env::var_os("HERMES_ACP_COVERAGE_SANDBOX").map(PathBuf::from) else {
-        return;
-    };
+    let sandbox = PathBuf::from(
+        std::env::var_os("HERMES_ACP_COVERAGE_SANDBOX").expect("HERMES_ACP_COVERAGE_SANDBOX"),
+    );
     let cron_dir = hermes_config::cron_dir();
     assert!(cron_dir.starts_with(sandbox.join("home")));
     tokio::time::timeout(
@@ -253,9 +253,9 @@ fn backup_handles_an_absent_home_and_round_trips_a_default_named_archive() {
 #[tokio::test]
 #[ignore = "run in a subprocess with an isolated home and working directory"]
 async fn isolated_backup_and_import() {
-    let Some(sandbox) = std::env::var_os("HERMES_ACP_COVERAGE_SANDBOX").map(PathBuf::from) else {
-        return;
-    };
+    let sandbox = PathBuf::from(
+        std::env::var_os("HERMES_ACP_COVERAGE_SANDBOX").expect("HERMES_ACP_COVERAGE_SANDBOX"),
+    );
     let hermes = sandbox.join("home/.hermes");
     assert_eq!(hermes_config::hermes_home(), hermes);
     assert!(!hermes.exists());

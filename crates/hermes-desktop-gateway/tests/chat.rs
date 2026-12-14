@@ -1572,3 +1572,49 @@ async fn a_seventeenth_staged_image_is_refused() {
     assert_eq!(reply["error"]["code"], 4018, "{reply}");
     assert_eq!(staged_images(started.home.path()).len(), 16);
 }
+
+/// When saving a completed turn fails, message.complete carries a warning and GET messages is 500.
+#[tokio::test]
+async fn an_unwritable_session_store_warns_on_complete_and_returns_500_on_history() {
+    let started = start(vec!["saved-later"], Duration::ZERO).await;
+    let held = started.gate.acquire_many(GATE_PERMITS).await.unwrap();
+    let mut client = connect(started.addr).await;
+    let session = client.create().await;
+    let reply = client
+        .call(
+            2,
+            "prompt.submit",
+            json!({"session_id": session, "text": "hi"}),
+        )
+        .await;
+    assert_eq!(reply["result"]["status"], "streaming", "{reply}");
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while started.requests.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("model request arrived");
+    let db = started.home.path().join("sessions.db");
+    let _ = std::fs::remove_file(&db);
+    std::fs::create_dir(&db).unwrap();
+    drop(held);
+    let events = client.turn_events(&session).await;
+    let complete = events
+        .iter()
+        .find(|(kind, _, _)| kind == "message.complete")
+        .expect("message.complete event");
+    assert_eq!(complete.1["status"], "complete");
+    assert!(complete.1["warning"].is_string(), "{}", complete.1);
+
+    let history = reqwest::Client::new()
+        .get(format!(
+            "http://{}/api/sessions/{session}/messages",
+            started.addr
+        ))
+        .header("X-Hermes-Session-Token", TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(history.status(), 500);
+}

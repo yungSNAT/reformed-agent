@@ -110,16 +110,18 @@ impl OpenRouterProvider {
         headers
     }
 
+    fn is_truthy_flag(v: &str) -> bool {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on" | "enabled"
+        )
+    }
+
     fn openrouter_response_cache_enabled() -> bool {
         std::env::var("HERMES_OPENROUTER_RESPONSE_CACHE")
             .ok()
-            .map(|v| {
-                matches!(
-                    v.trim().to_ascii_lowercase().as_str(),
-                    "1" | "true" | "yes" | "on" | "enabled"
-                )
-            })
-            .unwrap_or(false)
+            .as_deref()
+            .is_some_and(Self::is_truthy_flag)
     }
 
     fn openrouter_response_cache_ttl_secs() -> u64 {
@@ -248,11 +250,13 @@ impl OpenRouterProvider {
         );
         guard.order.retain(|k| k != &key);
         guard.order.push_back(key);
-        while guard.entries.len() > Self::openrouter_response_cache_max_entries() {
+        let excess = guard
+            .entries
+            .len()
+            .saturating_sub(Self::openrouter_response_cache_max_entries());
+        for _ in 0..excess {
             if let Some(evict) = guard.order.pop_front() {
                 guard.entries.remove(&evict);
-            } else {
-                break;
             }
         }
     }
@@ -341,7 +345,12 @@ impl LlmProvider for OpenRouterProvider {
             .await?;
 
         provider.update_rate_limit(resp.headers());
-        mark_if_rate_limited(provider.credential_pool.as_deref(), &api_key, resp.status(), resp.headers());
+        mark_if_rate_limited(
+            provider.credential_pool.as_deref(),
+            &api_key,
+            resp.status(),
+            resp.headers(),
+        );
 
         if !resp.status().is_success() {
             let status = resp.status();

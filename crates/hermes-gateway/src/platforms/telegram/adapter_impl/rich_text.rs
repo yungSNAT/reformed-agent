@@ -23,20 +23,19 @@ impl TelegramAdapter {
         let details = regex::RegexBuilder::new(r"<details\b[^>]*>.*?</details>")
             .case_insensitive(true)
             .dot_matches_new_line(true)
-            .build();
+            .build()
+            .expect("valid details regex");
         let math = regex::RegexBuilder::new(
             r"(\$\$.*?\$\$|\\\[.*?\\\]|\\\(.*?\\\)|\\(?:sum|frac|alpha|beta|gamma|delta|theta|lambda|mu|pi|sigma|int|prod|sqrt|lim|infty|begin\{(?:equation|align|matrix|cases)\}))",
         )
         .case_insensitive(true)
         .dot_matches_new_line(true)
-        .build();
-        let (Ok(details), Ok(math)) = (details, math) else {
-            return false;
-        };
-        let has_crash_shape = details
+        .build()
+        .expect("valid math regex");
+        let found = details
             .find_iter(content)
             .any(|block| math.is_match(block.as_str()));
-        has_crash_shape
+        found
     }
 
     fn has_telegram_desktop_cjk_rich_garble_shape(content: &str) -> bool {
@@ -321,12 +320,10 @@ impl TelegramAdapter {
                         .get("blocks")
                         .map(Self::flatten_rich_blocks)
                         .unwrap_or_default();
-                    if item_text.trim().is_empty() {
-                        continue;
-                    }
-
                     let mut item_lines = item_text.lines();
-                    let Some(first_line) = item_lines.next() else {
+                    let Some(first_line) =
+                        item_lines.next().filter(|_| !item_text.trim().is_empty())
+                    else {
                         continue;
                     };
                     if let Some(label) = item.get("label").and_then(Self::rich_label_text) {
@@ -425,5 +422,4 @@ impl TelegramAdapter {
             format!("{existing}\n\n{caption}")
         }
     }
-
 }

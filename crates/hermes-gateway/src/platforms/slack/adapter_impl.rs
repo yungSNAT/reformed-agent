@@ -53,7 +53,11 @@ impl SlackAdapter {
         builder
             .redirect(reqwest::redirect::Policy::none())
             .build()
-            .map_err(|e| GatewayError::ConnectionFailed(format!("Failed to build Slack file upload client: {e}")))
+            .map_err(|e| {
+                GatewayError::ConnectionFailed(format!(
+                    "Failed to build Slack file upload client: {e}"
+                ))
+            })
     }
 
     fn reactions_enabled(&self) -> bool {
@@ -183,7 +187,9 @@ impl SlackAdapter {
             .form(&[("filename", file_name), ("length", length.as_str())])
             .send()
             .await
-            .map_err(|e| GatewayError::SendFailed(format!("Slack upload URL request failed: {}", e)))?;
+            .map_err(|e| {
+                GatewayError::SendFailed(format!("Slack upload URL request failed: {}", e))
+            })?;
 
         let result: SlackExternalUploadResponse = resp.json().await.map_err(|e| {
             GatewayError::SendFailed(format!("Failed to parse Slack upload URL response: {}", e))
@@ -196,7 +202,9 @@ impl SlackAdapter {
             )));
         }
         let (Some(file_id), Some(upload_url)) = (result.file_id, result.upload_url) else {
-            return Err(GatewayError::SendFailed("Slack upload response is missing the file ID or URL".into()));
+            return Err(GatewayError::SendFailed(
+                "Slack upload response is missing the file ID or URL".into(),
+            ));
         };
         let upload_url = reqwest::Url::parse(&upload_url)
             .ok()
@@ -205,7 +213,9 @@ impl SlackAdapter {
                     && url.username().is_empty()
                     && url.password().is_none()
             })
-            .ok_or_else(|| GatewayError::SendFailed("Slack returned an invalid file upload URL".into()))?;
+            .ok_or_else(|| {
+                GatewayError::SendFailed("Slack returned an invalid file upload URL".into())
+            })?;
         let status = self
             .file_upload_client
             .post(upload_url)
@@ -213,10 +223,14 @@ impl SlackAdapter {
             .body(file_bytes)
             .send()
             .await
-            .map_err(|e| GatewayError::SendFailed(format!("Slack file upload failed: {}", e.without_url())))?
+            .map_err(|e| {
+                GatewayError::SendFailed(format!("Slack file upload failed: {}", e.without_url()))
+            })?
             .status();
         if status != reqwest::StatusCode::OK {
-            return Err(GatewayError::SendFailed(format!("Slack file upload failed: HTTP {status}")));
+            return Err(GatewayError::SendFailed(format!(
+                "Slack file upload failed: HTTP {status}"
+            )));
         }
 
         let mut file = serde_json::json!({ "id": file_id });
@@ -227,7 +241,8 @@ impl SlackAdapter {
         if let Some(ts) = thread_ts {
             body["thread_ts"] = serde_json::json!(ts);
         }
-        self.slack_post("files.completeUploadExternal", &body).await?;
+        self.slack_post("files.completeUploadExternal", &body)
+            .await?;
         Ok(())
     }
 
@@ -723,5 +738,166 @@ impl SlackAdapter {
         }
 
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod slack_plat_b_tests {
+    use super::*;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    fn test_adapter(api_base: String) -> SlackAdapter {
+        let config: SlackConfig =
+            serde_json::from_str(r#"{"token":"xoxb-test","app_token":"xapp-test"}"#).unwrap();
+        let mut adapter = SlackAdapter::new(config).unwrap();
+        adapter.api_base = api_base;
+        adapter.client = Client::builder().no_proxy().build().unwrap();
+        adapter
+    }
+
+    fn closed_local_base() -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        format!("http://127.0.0.1:{port}")
+    }
+
+    #[test]
+    fn slack_config_socket_and_helper_edge_cases() {
+        let cfg: SlackConfig = serde_json::from_str(r#"{"token":"xoxb-test"}"#).unwrap();
+        assert!(cfg.reactions);
+
+        assert!(SlackMediaFile::from_value(&serde_json::json!({})).is_none());
+
+        let mut session = SocketModeSession::new();
+        for env_type in ["interactive", "slash_commands"] {
+            let env = SocketModeEnvelope {
+                envelope_type: env_type.into(),
+                envelope_id: Some("e1".into()),
+                payload: None,
+            };
+            assert_eq!(session.handle_envelope(&env), SocketModeAction::Ack);
+        }
+
+        assert!(parse_slack_mention_pattern_values("   ").is_empty());
+        assert_eq!(
+            parse_slack_mention_pattern_values("[123, true]"),
+            vec!["123"]
+        );
+        assert_eq!(
+            parse_slack_mention_pattern_values(r#"{"a":1}"#),
+            vec![r#"{"a":1}"#]
+        );
+        assert!(compile_slack_mention_patterns(&["[unclosed".into()]).is_empty());
+        assert!(!slack_message_matches_mention_patterns(
+            "   ",
+            &["bot".into()]
+        ));
+        assert_eq!(split_message("日本", 2), vec!["日", "本"]);
+    }
+
+    #[test]
+    fn slack_reactions_enabled_and_poisoned_warning_locks() {
+        let adapter = test_adapter(closed_local_base());
+        let _ = adapter.reactions_enabled();
+
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _g = adapter.group_dm_scope_warned.lock().unwrap();
+            panic!("poison group_dm_scope_warned");
+        }));
+        assert!(!adapter.warn_if_missing_group_dm_scopes("im:history", Some("ws")));
+
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _g = adapter.user_token_warned.lock().unwrap();
+            panic!("poison user_token_warned");
+        }));
+        assert!(!adapter.warn_if_user_token(Some("U1"), None, Some("ws")));
+
+        let err =
+            SlackAdapter::build_file_upload_client(Client::builder().user_agent("\n")).unwrap_err();
+        assert!(err
+            .to_string()
+            .contains("Failed to build Slack file upload client:"));
+    }
+
+    #[tokio::test]
+    async fn slack_adapter_network_parse_and_remove_reaction_paths() {
+        let closed = test_adapter(closed_local_base());
+        assert!(closed.get_socket_mode_url().await.is_err());
+        assert!(closed.list_user_conversations().await.is_err());
+        assert!(closed.get_permalink("C1", "1.0").await.is_err());
+
+        let server = MockServer::start().await;
+        for (verb, route, body) in [
+            ("POST", "/chat.postMessage", r#"{"ok":true}"#),
+            ("POST", "/reactions.remove", r#"{"ok":true}"#),
+            ("POST", "/files.getUploadURLExternal", "not-json"),
+            ("POST", "/apps.connections.open", "not-json"),
+            ("POST", "/auth.test", "not-json"),
+            ("GET", "/users.info", "not-json"),
+            ("GET", "/users.conversations", "not-json"),
+            ("GET", "/chat.getPermalink", "not-json"),
+            ("POST", "/conversations.setTopic", "not-json"),
+        ] {
+            Mock::given(method(verb))
+                .and(path(route))
+                .respond_with(ResponseTemplate::new(200).set_body_string(body))
+                .mount(&server)
+                .await;
+        }
+
+        let adapter = test_adapter(server.uri());
+        assert_eq!(adapter.post_message("C1", "hi", None).await.unwrap(), "");
+        adapter
+            .remove_reaction("C1", "1.0", "thumbsup")
+            .await
+            .unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.txt");
+        tokio::fs::write(&file, b"hi").await.unwrap();
+        assert!(closed
+            .upload_file("C1", file.to_str().unwrap(), None, None)
+            .await
+            .is_err());
+        assert!(adapter
+            .upload_file("C1", file.to_str().unwrap(), None, None)
+            .await
+            .is_err());
+
+        let closed_upload_base = closed_local_base();
+        let upload_server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/files.getUploadURLExternal"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "ok": true,
+                "file_id": "F1",
+                "upload_url": format!("{closed_upload_base}/upload"),
+            })))
+            .expect(1)
+            .mount(&upload_server)
+            .await;
+        let mut upload_err_adapter = test_adapter(upload_server.uri());
+        upload_err_adapter.file_upload_origin = reqwest::Url::parse(&closed_upload_base).unwrap();
+        upload_err_adapter.file_upload_client = Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let upload_err = upload_err_adapter
+            .upload_file("C1", file.to_str().unwrap(), None, None)
+            .await
+            .unwrap_err();
+        assert!(upload_err.to_string().contains("Slack file upload failed:"));
+        assert!(adapter.get_socket_mode_url().await.is_err());
+        assert!(adapter
+            .warn_if_slack_auth_test_health_issues(&server.uri())
+            .await
+            .is_err());
+        assert!(adapter.get_user_info("U1").await.is_err());
+        assert!(adapter.list_user_conversations().await.is_err());
+        assert!(adapter.get_permalink("C1", "1.0").await.is_err());
+        assert!(adapter.set_topic("C1", "topic").await.is_err());
     }
 }

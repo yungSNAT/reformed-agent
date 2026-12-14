@@ -470,10 +470,10 @@ mod tests {
             AcpMethod::from("conversation.create"),
             AcpMethod::CreateConversation
         );
-        match AcpMethod::from("unknown.method") {
-            AcpMethod::Unknown(s) => assert_eq!(s, "unknown.method"),
-            _ => panic!("Expected Unknown"),
-        }
+        assert!(matches!(
+            AcpMethod::from("unknown.method"),
+            AcpMethod::Unknown(s) if s == "unknown.method"
+        ));
     }
 
     #[test]
@@ -512,19 +512,17 @@ mod tests {
             "mimeType": "image/png"
         }))
         .unwrap();
-        match image {
+        assert!(matches!(
+            image,
             ContentBlock::Image {
                 url,
                 data,
                 mime_type,
                 ..
-            } => {
-                assert_eq!(url, "");
-                assert_eq!(data.as_deref(), Some("aGVsbG8="));
-                assert_eq!(mime_type.as_deref(), Some("image/png"));
-            }
-            _ => panic!("expected image block"),
-        }
+            } if url.is_empty()
+                && data.as_deref() == Some("aGVsbG8=")
+                && mime_type.as_deref() == Some("image/png")
+        ));
     }
 
     #[test]

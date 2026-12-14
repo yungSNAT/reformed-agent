@@ -860,13 +860,7 @@ impl TeamsTranscriber for TranscriptionToolTeamsTranscriber {
             .await?;
         let _ = tokio::fs::remove_dir_all(&run_dir).await;
         let parsed: Value = serde_json::from_str(&response)?;
-        let transcript = parsed
-            .get("text")
-            .and_then(Value::as_str)
-            .or_else(|| parsed.get("transcript").and_then(Value::as_str))
-            .unwrap_or("")
-            .trim()
-            .to_string();
+        let transcript = extract_stt_transcript(&parsed);
         if transcript.is_empty() {
             return Err(TeamsPipelineError::Retryable(
                 "STT returned an empty transcript.".into(),
@@ -874,6 +868,16 @@ impl TeamsTranscriber for TranscriptionToolTeamsTranscriber {
         }
         Ok(transcript)
     }
+}
+
+fn extract_stt_transcript(parsed: &Value) -> String {
+    parsed
+        .get("text")
+        .and_then(Value::as_str)
+        .or_else(|| parsed.get("transcript").and_then(Value::as_str))
+        .unwrap_or("")
+        .trim()
+        .to_string()
 }
 
 fn safe_file_name(value: &str) -> String {
@@ -1014,10 +1018,12 @@ pub fn parse_summary_json(content: &str) -> TeamsPipelineResult<SummaryParts> {
     if text.is_empty() {
         return Ok(heuristic_summary(""));
     }
-    if let (Some(start), Some(end)) = (text.find('{'), text.rfind('}')) {
-        if end > start {
-            text = text[start..=end].to_string();
-        }
+    let bounds = text
+        .find('{')
+        .zip(text.rfind('}'))
+        .filter(|(start, end)| end > start);
+    if let Some((start, end)) = bounds {
+        text = text[start..=end].to_string();
     }
     let payload: Value = serde_json::from_str(&text)?;
     Ok(SummaryParts {

@@ -147,7 +147,12 @@ impl HermesAcpHandler {
         // on a slow server it did not name.
         let mut connects = self.mcp_manager.lock().await.start_connects(configs);
         connects.wait().await;
-        let reports = self.mcp_manager.lock().await.finish_connects(connects).await;
+        let reports = self
+            .mcp_manager
+            .lock()
+            .await
+            .finish_connects(connects)
+            .await;
         let connected = reports.iter().filter(|report| report.connected).count();
         let failed = reports.len().saturating_sub(connected);
         if failed > 0 {
@@ -166,7 +171,7 @@ impl HermesAcpHandler {
         }
     }
 
-    fn context_usage_for_state(state: &SessionState) -> Option<(u64, u64)> {
+    fn context_usage_for_state(state: &SessionState) -> (u64, u64) {
         let model = match (state.provider.as_deref(), state.model.as_deref()) {
             (Some(provider), Some(model)) if !model.contains(':') => {
                 format!("{provider}:{model}")
@@ -175,21 +180,17 @@ impl HermesAcpHandler {
             _ => "unknown-model".to_string(),
         };
         let size = get_model_context_length(&model);
-        if size == 0 {
-            return None;
-        }
         let used = estimate_request_tokens_rough(&state.history, "", None);
-        Some((size, used))
+        (size, used)
     }
 
     fn emit_usage_update(&self, session_id: &str) {
         let Some(state) = self.session_manager.get_session(session_id) else {
             return;
         };
-        if let Some((size, used)) = Self::context_usage_for_state(&state) {
-            self.event_sink
-                .push(AcpEvent::usage_update(session_id, size, used));
-        }
+        let (size, used) = Self::context_usage_for_state(&state);
+        self.event_sink
+            .push(AcpEvent::usage_update(session_id, size, used));
     }
 
     fn emit_session_info_update(&self, session_id: &str) {
@@ -518,30 +519,25 @@ impl HermesAcpHandler {
                         roles.get("system").unwrap_or(&0),
                     )]
                 };
-                if let Some((size, used)) = Self::context_usage_for_state(&state) {
-                    let percent = if size == 0 {
-                        0.0
-                    } else {
-                        (used as f64 / size as f64) * 100.0
-                    };
-                    let threshold = ((size as f64) * 0.80).round() as u64;
+                let (size, used) = Self::context_usage_for_state(&state);
+                let percent = (used as f64 / size as f64) * 100.0;
+                let threshold = ((size as f64) * 0.80).round() as u64;
+                lines.push(format!(
+                    "Context usage: ~{} / {} tokens ({percent:.1}%)",
+                    format_token_count_plain(used),
+                    format_token_count_plain(size)
+                ));
+                if used >= threshold {
                     lines.push(format!(
-                        "Context usage: ~{} / {} tokens ({percent:.1}%)",
-                        format_token_count_plain(used),
-                        format_token_count_plain(size)
+                        "Compression: due now (threshold ~{}, 80%). Run /compact.",
+                        format_token_count_plain(threshold)
                     ));
-                    if used >= threshold {
-                        lines.push(format!(
-                            "Compression: due now (threshold ~{}, 80%). Run /compact.",
-                            format_token_count_plain(threshold)
-                        ));
-                    } else {
-                        lines.push(format!(
-                            "Compression: ~{} tokens until threshold (~{}, 80%).",
-                            format_token_count_plain(threshold.saturating_sub(used)),
-                            format_token_count_plain(threshold)
-                        ));
-                    }
+                } else {
+                    lines.push(format!(
+                        "Compression: ~{} tokens until threshold (~{}, 80%).",
+                        format_token_count_plain(threshold.saturating_sub(used)),
+                        format_token_count_plain(threshold)
+                    ));
                 }
                 Some(lines.join("\n"))
             }
@@ -564,9 +560,7 @@ impl HermesAcpHandler {
             "version" => Some(hermes_core::version::version_label()),
             "tools" => {
                 let tools = self.available_tools();
-                if tools.is_empty() {
-                    Some("No tools are currently available.".to_string())
-                } else if args.eq_ignore_ascii_case("json") {
+                if args.eq_ignore_ascii_case("json") {
                     Some(
                         serde_json::to_string_pretty(
                             &tools

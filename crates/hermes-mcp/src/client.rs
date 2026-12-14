@@ -172,11 +172,6 @@ pub struct PromptMessage {
     pub content: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct PromptsListResponse {
-    pub prompts: Vec<PromptInfo>,
-}
-
 // ---------------------------------------------------------------------------
 // Status / probe types
 // ---------------------------------------------------------------------------
@@ -594,21 +589,9 @@ struct McpToolDefinition {
     pub input_schema: Value,
 }
 
-/// Response from tools/list method.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-struct ToolsListResponse {
-    pub tools: Vec<McpToolDefinition>,
-}
-
 fn mcp_input_schema_to_json_schema(input_schema: Value) -> JsonSchema {
     let normalized = normalize_schema_definitions_refs(&input_schema);
     serde_json::from_value(normalized).unwrap_or_else(|_| JsonSchema::new("object"))
-}
-
-/// Response from resources/list method.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-struct ResourcesListResponse {
-    pub resources: Vec<ResourceInfo>,
 }
 
 pub(crate) fn mcp_call_timeout_duration() -> Duration {
@@ -637,7 +620,17 @@ fn is_stale_transport_error(err: &McpError) -> bool {
         .any(|marker| lower.contains(marker))
 }
 
+#[cfg(test)]
+thread_local! {
+    static TEST_IMAGE_CACHE_DIR: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 fn mcp_image_cache_dir() -> PathBuf {
+    #[cfg(test)]
+    if let Some(dir) = TEST_IMAGE_CACHE_DIR.with(|cell| cell.borrow().clone()) {
+        return dir;
+    }
     hermes_config::hermes_home().join("cache").join("images")
 }
 
@@ -698,11 +691,8 @@ fn cache_mcp_image_block(item: &Value, cache_dir: &Path) -> Option<String> {
         return None;
     }
     if let Err(e) = std::fs::create_dir_all(cache_dir) {
-        warn!(
-            "MCP image cache mkdir failed ({}): {}",
-            cache_dir.display(),
-            e
-        );
+        let dir = cache_dir.display();
+        warn!("MCP image cache mkdir failed ({dir}): {e}");
         return None;
     }
     let ts = SystemTime::now()
@@ -712,12 +702,13 @@ fn cache_mcp_image_block(item: &Value, cache_dir: &Path) -> Option<String> {
     let ext = mcp_image_extension_for_mime_type(mime_type);
     let file_name = format!("mcp-image-{}-{}{}", std::process::id(), ts, ext);
     let file_path = cache_dir.join(file_name);
-    if let Err(e) = std::fs::write(&file_path, &bytes) {
-        warn!(
-            "MCP image cache write failed ({}): {}",
-            file_path.display(),
-            e
-        );
+    write_mcp_image_cache_file(&file_path, &bytes)
+}
+
+fn write_mcp_image_cache_file(file_path: &Path, bytes: &[u8]) -> Option<String> {
+    if let Err(e) = std::fs::write(file_path, bytes) {
+        let path = file_path.display();
+        warn!("MCP image cache write failed ({path}): {e}");
         return None;
     }
     Some(format!("MEDIA:{}", file_path.display()))
@@ -740,15 +731,14 @@ fn extract_mcp_error_message(result: &Value) -> String {
             return trimmed.to_string();
         }
     }
-    if let Some(kind) = result
+    if let Some(trimmed) = result
         .get("errorType")
         .or_else(|| result.get("error_type"))
         .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
     {
-        let trimmed = kind.trim();
-        if !trimmed.is_empty() {
-            return format!("{trimmed} (empty error message)");
-        }
+        return format!("{trimmed} (empty error message)");
     }
     "tool call returned error".to_string()
 }
@@ -797,6 +787,7 @@ pub struct McpClient {
 }
 
 include!("client/client_impl.rs");
+mod listing;
 
 include!("client/manager.rs");
 

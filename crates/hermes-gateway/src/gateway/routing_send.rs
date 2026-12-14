@@ -1,13 +1,14 @@
 impl Gateway {
     /// Non-streaming message routing: invoke agent, send complete response.
-    async fn route_non_streaming(
-        &self,
-        incoming: &IncomingMessage,
-        messages: Vec<Message>,
-        session_key: &str,
-        browser: Option<BrowserLease>,
-        generation: &SessionGeneration,
-    ) -> Result<(), GatewayError> {
+    async fn route_non_streaming(&self, turn: TurnDeliveryContext<'_>) -> Result<(), GatewayError> {
+        let TurnDeliveryContext {
+            incoming,
+            messages,
+            session_key,
+            browser,
+            generation,
+            fence,
+        } = turn;
         self.emit_hook_event(
             "agent:start",
             serde_json::json!({
@@ -26,14 +27,16 @@ impl Gateway {
             .await;
         runtime_context.deferred_post_delivery_messages = Some(deferred_messages.clone());
         runtime_context.deferred_post_delivery_released = Some(deferred_release.clone());
-        let pending_reply = self.reply_begin(incoming, session_key).await?;
+        let pending_reply = self
+            .reply_begin(incoming, session_key, fence.clone())
+            .await?;
         let context_handler = self.message_handler_with_context.read().await.clone();
         let response_result = if let Some(handler) = context_handler {
             handler(messages, runtime_context).await
         } else {
             let handler = self.message_handler.read().await;
             let Some(handler) = handler.as_ref() else {
-                self.reply_finish(pending_reply).await;
+                self.reply_finish(pending_reply, fence.clone()).await;
                 return Err(GatewayError::Platform(
                     "No message handler configured".into(),
                 ));
@@ -44,7 +47,7 @@ impl Gateway {
         let response = match response_result {
             Ok(text) => text,
             Err(e) => {
-                self.reply_finish(pending_reply).await;
+                self.reply_finish(pending_reply, fence.clone()).await;
                 self.emit_hook_event(
                     "agent:end",
                     serde_json::json!({
@@ -71,11 +74,12 @@ impl Gateway {
             .await
             .is_some()
         {
-            self.bump_output_usage(session_key, response.chars().count()).await;
+            self.bump_output_usage(session_key, response.chars().count())
+                .await;
         }
 
         // Send response back to the platform
-        self.reply_begin_send(pending_reply.as_ref(), &response)
+        self.reply_begin_send_fenced(pending_reply.as_ref(), &response, fence.clone())
             .await?;
         let reply_thread_id = Self::reply_thread_id(incoming);
         self.send_notify_message_threaded(
@@ -86,7 +90,7 @@ impl Gateway {
             reply_thread_id,
         )
         .await?;
-        self.reply_finish(pending_reply).await;
+        self.reply_finish(pending_reply, fence).await;
         self.flush_post_delivery_messages(
             &incoming.platform,
             &incoming.chat_id,
@@ -113,14 +117,15 @@ impl Gateway {
     }
 
     /// Streaming message routing: progressively edit messages as tokens arrive.
-    async fn route_streaming(
-        &self,
-        incoming: &IncomingMessage,
-        messages: Vec<Message>,
-        session_key: &str,
-        browser: Option<BrowserLease>,
-        generation: &SessionGeneration,
-    ) -> Result<(), GatewayError> {
+    async fn route_streaming(&self, turn: TurnDeliveryContext<'_>) -> Result<(), GatewayError> {
+        let TurnDeliveryContext {
+            incoming,
+            messages,
+            session_key,
+            browser,
+            generation,
+            fence,
+        } = turn;
         self.emit_hook_event(
             "agent:start",
             serde_json::json!({
@@ -147,7 +152,9 @@ impl Gateway {
         // Send an initial streaming anchor message. The anchor and the partial
         // stream sends below preview the reply; the final send is the reply.
         let reply_thread_id = Self::reply_thread_id(incoming).map(str::to_string);
-        let pending_reply = self.reply_begin(incoming, session_key).await?;
+        let pending_reply = self
+            .reply_begin(incoming, session_key, fence.clone())
+            .await?;
         if let Err(e) = self
             .send_message_with_options(
                 &incoming.platform,
@@ -158,7 +165,7 @@ impl Gateway {
             )
             .await
         {
-            self.reply_finish(pending_reply).await;
+            self.reply_finish(pending_reply, fence.clone()).await;
             return Err(e);
         }
 
@@ -185,25 +192,20 @@ impl Gateway {
             let adapters = gateway_adapters.clone();
 
             tokio::spawn(async move {
-                if let Some(should_flush) = sm.update_stream(&sid, &chunk).await {
-                    if should_flush {
-                        if let Some(content) = sm.get_stream_content(&sid).await {
-                            if let Some(adapter) = adapters.get(&platform) {
-                                // For streaming, we'd need the message_id from the initial send.
-                                // This is a simplified version.
-                                let _ = adapter
-                                    .send_message_with_options(
-                                        &chat_id,
-                                        &content,
-                                        None,
-                                        SendMessageOptions::non_conversational_threaded(
-                                            thread_id.as_deref(),
-                                        ),
-                                    )
-                                    .await;
-                            }
-                        }
-                    }
+                if sm.update_stream(&sid, &chunk).await != Some(true) {
+                    return;
+                }
+                if let (Some(content), Some(adapter)) =
+                    (sm.get_stream_content(&sid).await, adapters.get(&platform))
+                {
+                    let _ = adapter
+                        .send_message_with_options(
+                            &chat_id,
+                            &content,
+                            None,
+                            SendMessageOptions::non_conversational_threaded(thread_id.as_deref()),
+                        )
+                        .await;
                 }
             });
         });
@@ -224,7 +226,7 @@ impl Gateway {
         let response = match response_result {
             Ok(text) => text,
             Err(e) => {
-                self.reply_finish(pending_reply).await;
+                self.reply_finish(pending_reply, fence.clone()).await;
                 self.emit_hook_event(
                     "agent:end",
                     serde_json::json!({
@@ -251,10 +253,11 @@ impl Gateway {
             .await
             .is_some()
         {
-            self.bump_output_usage(session_key, response.chars().count()).await;
+            self.bump_output_usage(session_key, response.chars().count())
+                .await;
         }
         if !response.trim().is_empty() {
-            self.reply_begin_send(pending_reply.as_ref(), &response)
+            self.reply_begin_send_fenced(pending_reply.as_ref(), &response, fence.clone())
                 .await?;
             self.send_notify_message_threaded(
                 &incoming.platform,
@@ -265,7 +268,7 @@ impl Gateway {
             )
             .await?;
         }
-        self.reply_finish(pending_reply).await;
+        self.reply_finish(pending_reply, fence).await;
         self.flush_post_delivery_messages(
             &incoming.platform,
             &incoming.chat_id,
@@ -551,52 +554,70 @@ impl Gateway {
         generation: &SessionGeneration,
         max_messages: usize,
     ) -> Option<CompressionOutcome> {
-        let current = self.session_manager.turn_messages(session_key, generation).await?;
+        self.compress_context_with_before_replace(
+            session_key,
+            generation,
+            max_messages,
+            std::future::ready(()),
+        )
+        .await
+    }
+
+    async fn compress_context_with_before_replace(
+        &self,
+        session_key: &str,
+        generation: &SessionGeneration,
+        max_messages: usize,
+        before_replace: impl std::future::Future<Output = ()>,
+    ) -> Option<CompressionOutcome> {
+        let current = self
+            .session_manager
+            .turn_messages(session_key, generation)
+            .await?;
         if current.len() <= max_messages {
             return Some(CompressionOutcome::Unchanged);
         }
 
         let mut compressed = Vec::new();
         let mut head_count = 0usize;
-        if let Some(first) = current.first() {
-            if first.role == MessageRole::System {
-                compressed.push(first.clone());
-                head_count = 1;
-            }
+        if current
+            .first()
+            .is_some_and(|first| first.role == MessageRole::System)
+        {
+            compressed.push(current[0].clone());
+            head_count = 1;
         }
         let keep_tail = max_messages.saturating_sub(compressed.len());
         let mut tail: Vec<Message> = current.iter().rev().take(keep_tail).cloned().collect();
         tail.reverse();
         let tail_start = current.len().saturating_sub(keep_tail);
-        let middle = if tail_start > head_count {
-            &current[head_count..tail_start]
-        } else {
-            &[]
-        };
+        let middle = &current[head_count..tail_start];
         let removed_messages = middle.len();
 
         let mut summary_warning = None;
-        if removed_messages > 0 {
-            match Self::summarize_removed_messages(middle) {
-                Ok(summary) => compressed.push(Message::assistant(&summary)),
-                Err(err) => {
-                    compressed.push(Message::assistant(format!(
-                        "[CONTEXT COMPACTION] Summary generation was unavailable. {removed_messages} message(s) were removed to free context space but could not be summarized. Continue from recent messages and current workspace state."
-                    )));
-                    summary_warning = Some(format!(
-                        "⚠️ Context compression summary failed ({err}). {removed_messages} historical message(s) were removed and replaced with a placeholder."
-                    ));
-                }
+        match Self::summarize_removed_messages(middle) {
+            Ok(summary) => compressed.push(Message::assistant(&summary)),
+            Err(err) => {
+                compressed.push(Message::assistant(format!(
+                    "[CONTEXT COMPACTION] Summary generation was unavailable. {removed_messages} message(s) were removed to free context space but could not be summarized. Continue from recent messages and current workspace state."
+                )));
+                summary_warning = Some(format!(
+                    "⚠️ Context compression summary failed ({err}). {removed_messages} historical message(s) were removed and replaced with a placeholder."
+                ));
             }
         }
         compressed.extend(tail);
+        before_replace.await;
 
         let replaced = self
             .session_manager
             .replace_turn_messages_if_unchanged(session_key, generation, &current, compressed)
             .await?;
         Some(if replaced {
-            CompressionOutcome::Compressed { removed_messages, summary_warning }
+            CompressionOutcome::Compressed {
+                removed_messages,
+                summary_warning,
+            }
         } else {
             CompressionOutcome::HistoryChanged
         })
@@ -767,8 +788,15 @@ impl Gateway {
         // Python `GatewayRunner._run_background_task`: only `user_message=prompt` (fresh session).
         // Python `_run_btw_task`: `conversation_history` snapshot + ephemeral user turn (no tools).
         let original_messages = if isolated_context {
-            let Some(mut history) = self.session_manager.turn_messages(session_key, generation).await else {
-                manager.fail(&task_id_for_task, "The gateway conversation has ended.".to_string());
+            let Some(mut history) = self
+                .session_manager
+                .turn_messages(session_key, generation)
+                .await
+            else {
+                manager.fail(
+                    &task_id_for_task,
+                    "The gateway conversation has ended.".to_string(),
+                );
                 return Ok(true);
             };
             let btw_user = format!(
@@ -1258,6 +1286,40 @@ impl Gateway {
         }
     }
 
+    async fn expire_idle_sessions_with_browsers(
+        sessions: &SessionManager,
+        browsers: &BrowserRetirer,
+        candidates: Vec<(String, SessionGeneration)>,
+    ) -> Vec<(String, Session)> {
+        let mut expired = Vec::new();
+        for (key, generation) in candidates {
+            match sessions
+                .expire_idle_session_with_browser(&key, &generation, browsers)
+                .await
+            {
+                Ok(Some(session)) => expired.push((key, session)),
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::warn!(error, "Could not retire idle gateway browsers");
+                    break;
+                }
+            }
+        }
+        expired
+    }
+
+    fn collect_idle_expiry_join_result(
+        result: Result<usize, tokio::task::JoinError>,
+    ) -> usize {
+        match result {
+            Ok(count) => count,
+            Err(error) => {
+                tracing::warn!(%error, "Gateway idle session lifecycle task failed");
+                0
+            }
+        }
+    }
+
     /// Expire idle sessions once and emit lifecycle finalization hooks for
     /// each removed session using retained session snapshots.
     pub async fn expire_idle_sessions_once(&self, reason: &str) -> usize {
@@ -1267,37 +1329,24 @@ impl Gateway {
         let reason = reason.to_owned();
         // Own committed snapshots through queue waits and notifications.
         // Callbacks never postpone retirement of the other selected sessions.
-        match tokio::spawn(async move {
+        let join_result = tokio::spawn(async move {
             let expired = if let Some(browsers) = browsers {
-                let mut expired = Vec::new();
-                for (key, generation) in sessions.idle_session_generations().await {
-                    match sessions.expire_idle_session_with_browser(&key, &generation, &browsers).await {
-                        Ok(Some(session)) => expired.push((key, session)),
-                        Ok(None) => {}
-                        Err(error) => {
-                            tracing::warn!(error, "Could not retire idle gateway browsers");
-                            break;
-                        }
-                    }
-                }
-                expired
+                let candidates = sessions.idle_session_generations().await;
+                Self::expire_idle_sessions_with_browsers(&sessions, &browsers, candidates).await
             } else {
                 sessions.expire_idle_session_snapshots().await
             };
             let count = expired.len();
             if let Some(registry) = registry {
                 for (key, session) in expired {
-                    Self::notify_finalized_session(&registry, &key, Arc::new(session), &reason).await;
+                    Self::notify_finalized_session(&registry, &key, Arc::new(session), &reason)
+                        .await;
                 }
             }
             count
-        }).await {
-            Ok(count) => count,
-            Err(error) => {
-                tracing::warn!(%error, "Gateway idle session lifecycle task failed");
-                0
-            }
-        }
+        })
+        .await;
+        Self::collect_idle_expiry_join_result(join_result)
     }
 
     /// Monitors adapter health and attempts reconnect through stop/start.

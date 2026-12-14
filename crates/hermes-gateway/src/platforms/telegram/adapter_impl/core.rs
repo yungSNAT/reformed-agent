@@ -105,26 +105,10 @@ impl TelegramAdapter {
             return base.build_client();
         }
 
-        let mut builder =
-            platform_http_client_builder().resolve_to_addrs(TELEGRAM_API_HOST, &valid_fallbacks);
-
-        if let Some(ref http_proxy) = base.proxy.http_proxy {
-            let proxy = reqwest::Proxy::all(http_proxy).map_err(|e| {
-                GatewayError::ConnectionFailed(format!("Invalid HTTP proxy: {}", e))
-            })?;
-            builder = builder.proxy(proxy);
-        }
-
-        if let Some(ref socks_proxy) = base.proxy.socks_proxy {
-            let proxy = reqwest::Proxy::all(socks_proxy).map_err(|e| {
-                GatewayError::ConnectionFailed(format!("Invalid SOCKS proxy: {}", e))
-            })?;
-            builder = builder.proxy(proxy);
-        }
-
-        builder.build().map_err(|e| {
-            GatewayError::ConnectionFailed(format!("Failed to build HTTP client: {}", e))
-        })
+        crate::adapter::build(
+            base.proxied_client_builder()?
+                .resolve_to_addrs(TELEGRAM_API_HOST, &valid_fallbacks),
+        )
     }
 
     pub fn fallback_socket_addrs(raw_ips: &[String]) -> Vec<SocketAddr> {
@@ -262,14 +246,10 @@ impl TelegramAdapter {
             .enumerate()
             .map(|(index, name)| (name, index))
             .collect::<HashMap<_, _>>();
-        let mut seen = HashSet::new();
         let mut commands = all_commands()
             .into_iter()
             .filter_map(|info| {
                 let command = Self::sanitize_bot_command_name(info.name)?;
-                if !seen.insert(command.clone()) {
-                    return None;
-                }
                 Some(TelegramBotCommand {
                     command,
                     description: truncate_chars(info.description.trim(), 256),
@@ -317,5 +297,4 @@ impl TelegramAdapter {
 
         Ok(commands.len())
     }
-
 }

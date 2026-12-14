@@ -87,11 +87,6 @@ impl TelegramAdapter {
 
             if !status.is_success() {
                 let text = resp.text().await.unwrap_or_default();
-                if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-                    return Err(GatewayError::RateLimited {
-                        retry_after_secs: Self::retry_after_from_telegram_body(&text),
-                    });
-                }
                 return Err(GatewayError::SendFailed(format!(
                     "Telegram API returned HTTP {}: {}",
                     status, text

@@ -453,6 +453,9 @@ mod tests {
     fn test_byterover_plugin_name() {
         let plugin = ByteRoverPlugin::new();
         assert_eq!(plugin.name(), "byterover");
+        let _guard = config_io::TEST_ENV_LOCK.lock().expect("env lock");
+        let _g1 = EnvGuard::set("HERMES_BRV_UNIT_PREV", "a");
+        let _g2 = EnvGuard::set("HERMES_BRV_UNIT_PREV", "b");
     }
 
     #[test]

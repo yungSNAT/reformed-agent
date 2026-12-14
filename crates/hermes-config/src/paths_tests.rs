@@ -445,6 +445,9 @@ fn hermes_home_expands_tilde_and_variables() {
     std::env::set_var("HERMES_HOME", "relative/home");
     normalize_hermes_home_env();
     assert_eq!(std::env::var("HERMES_HOME").unwrap(), "relative/home");
+    std::env::set_var("HERMES_HOME", "   ");
+    normalize_hermes_home_env();
+    assert_eq!(std::env::var("HERMES_HOME").unwrap(), "   ");
 
     std::env::remove_var(ROOT_VAR);
     restore_var("HERMES_HOME", original);

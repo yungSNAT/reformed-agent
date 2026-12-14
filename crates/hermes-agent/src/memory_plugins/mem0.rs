@@ -180,10 +180,9 @@ impl Mem0Config {
                     .get("base_url")
                     .or_else(|| raw.get("host"))
                     .and_then(|v| v.as_str())
+                    .filter(|v| !v.is_empty())
                 {
-                    if !base_url.is_empty() {
-                        config.base_url = base_url.to_string();
-                    }
+                    config.base_url = base_url.to_string();
                 }
                 if let Some(timeout) = raw
                     .get("api_timeout_secs")
@@ -298,12 +297,13 @@ impl Mem0MemoryPlugin {
         breaker_open_until: &Arc<Mutex<Option<Instant>>>,
     ) {
         let prev = failures.fetch_add(1, Ordering::Relaxed);
-        if prev + 1 >= BREAKER_THRESHOLD {
+        let count = prev + 1;
+        if count >= BREAKER_THRESHOLD {
             let deadline = Instant::now() + Duration::from_secs(BREAKER_COOLDOWN_SECS);
             *breaker_open_until.lock().unwrap() = Some(deadline);
             tracing::warn!(
                 "Mem0 circuit breaker tripped after {} failures. Pausing for {}s.",
-                prev + 1,
+                count,
                 BREAKER_COOLDOWN_SECS
             );
         }
@@ -432,15 +432,9 @@ impl Mem0MemoryPlugin {
         }
         match Self::search_memories(config, "*", config.rerank, 20) {
             Ok(results) => Ok(results),
-            Err(search_err) => {
-                if !last_error.is_empty() {
-                    Err(format!(
-                        "{last_error}; fallback search failed: {search_err}"
-                    ))
-                } else {
-                    Err(search_err)
-                }
-            }
+            Err(search_err) => Err(format!(
+                "{last_error}; fallback search failed: {search_err}"
+            )),
         }
     }
 
@@ -880,6 +874,20 @@ mod tests {
     fn test_mem0_plugin_name() {
         let plugin = Mem0MemoryPlugin::new();
         assert_eq!(plugin.name(), "mem0");
+        // Cover empty base_url in config, EnvGuard restore, and record_failure_shared trip.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("mem0.json"), r#"{"base_url": ""}"#).unwrap();
+        let cfg = Mem0Config::load(dir.path().to_str().unwrap());
+        assert!(!cfg.base_url.is_empty());
+        {
+            let _guard = config_io::TEST_ENV_LOCK.lock().expect("env lock");
+            let _g1 = EnvGuard::set("HERMES_MEM0_UNIT_PREV", "a");
+            let _g2 = EnvGuard::set("HERMES_MEM0_UNIT_PREV", "b");
+        }
+        let fails = Arc::new(AtomicU32::new(BREAKER_THRESHOLD - 1));
+        let until = Arc::new(Mutex::new(None));
+        Mem0MemoryPlugin::record_failure_shared(&fails, &until);
+        assert!(until.lock().unwrap().is_some());
     }
 
     #[test]

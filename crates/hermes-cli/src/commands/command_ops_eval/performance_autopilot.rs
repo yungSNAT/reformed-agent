@@ -98,12 +98,20 @@ fn contextlattice_orchestrator_url() -> String {
 }
 
 async fn contextlattice_preflight_section() -> serde_json::Value {
+    contextlattice_preflight_section_with_client(
+        reqwest::Client::builder()
+            .timeout(Duration::from_secs(5))
+            .build(),
+    )
+    .await
+}
+
+async fn contextlattice_preflight_section_with_client<E: std::fmt::Display>(
+    client_result: Result<reqwest::Client, E>,
+) -> serde_json::Value {
     let started = jiff::Timestamp::now();
     let base = contextlattice_orchestrator_url();
-    let client = match reqwest::Client::builder()
-        .timeout(Duration::from_secs(5))
-        .build()
-    {
+    let client = match client_result {
         Ok(client) => client,
         Err(err) => {
             let finished = jiff::Timestamp::now();
@@ -617,11 +625,15 @@ fn write_performance_autopilot_markdown(
             }
         }
     }
-    if let Some(parent) = path.parent() {
+    write_autopilot_text_file(path, &format!("{}\n", lines.join("\n").trim()))
+}
+
+fn write_autopilot_text_file(path: &Path, content: &str) -> Result<(), AgentError> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)
             .map_err(|e| AgentError::Io(format!("create {}: {}", parent.display(), e)))?;
     }
-    std::fs::write(path, format!("{}\n", lines.join("\n").trim()))
+    std::fs::write(path, content)
         .map_err(|e| AgentError::Io(format!("write {}: {}", path.display(), e)))
 }
 
@@ -691,12 +703,7 @@ fn write_performance_autopilot_env(
             lines.push(format!("{key}={value}"));
         }
     }
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| AgentError::Io(format!("create {}: {}", parent.display(), e)))?;
-    }
-    std::fs::write(path, format!("{}\n", lines.join("\n")))
-        .map_err(|e| AgentError::Io(format!("write {}: {}", path.display(), e)))
+    write_autopilot_text_file(path, &format!("{}\n", lines.join("\n")))
 }
 
 async fn run_performance_autopilot_native(
@@ -710,16 +717,12 @@ async fn run_performance_autopilot_native(
         6000,
     )
     .await;
-    let (eval_report, eval_path) = run_eval_trend_gate_native(
-        repo_root,
-        None,
-        None,
-        None,
-        EvalTrendGateOptions {
-            allow_missing_baseline: true,
-            ..Default::default()
-        },
-    )?;
+    let eval_opts = EvalTrendGateOptions {
+        allow_missing_baseline: true,
+        ..Default::default()
+    };
+    let (eval_report, eval_path) =
+        run_eval_trend_gate_native(repo_root, None, None, None, eval_opts)?;
     let eval_gate =
         autopilot_native_section_from_report("native eval trend gate", &eval_report, &eval_path);
     let mcp_gate = run_autopilot_probe_command(

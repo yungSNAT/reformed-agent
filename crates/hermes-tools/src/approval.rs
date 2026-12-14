@@ -468,9 +468,6 @@ pub struct DangerousCommandFinding {
 // Patterns that are always denied.
 include!("approval/patterns.rs");
 
-#[cfg(test)]
-pub(crate) static TEST_ENV_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
-
 fn collapse_command(command: &str) -> String {
     command
         .replace("\\\n", " ")
@@ -1626,12 +1623,7 @@ impl ApprovalManager {
         }
 
         // Check denied patterns first (built-in then custom)
-        for re in DENIED_PATTERNS.iter() {
-            if re.is_match(command) {
-                return ApprovalDecision::Denied;
-            }
-        }
-        for re in &self.denied_patterns {
+        for re in DENIED_PATTERNS.iter().chain(self.denied_patterns.iter()) {
             if re.is_match(command) {
                 return ApprovalDecision::Denied;
             }
@@ -1660,30 +1652,7 @@ impl ApprovalManager {
             return ApprovalDecision::RequiresConfirmation;
         }
 
-        let normalized = collapse_command(command);
-        if delete_without_where(&normalized)
-            || pipe_shell::pipes_remote_content_to_shell(command)
-            || pipe_shell::sources_remote_process_substitution(command)
-            || pipe_shell::runs_downloaded_script(command)
-            || pipe_shell::command_lines::command_lines(command)
-                .is_ok_and(|read| read.ask.is_some())
-        {
-            return ApprovalDecision::RequiresConfirmation;
-        }
-
-        // Check confirm patterns (built-in then custom)
-        for re in CONFIRM_PATTERNS.iter() {
-            if re.is_match(&normalized) {
-                return ApprovalDecision::RequiresConfirmation;
-            }
-        }
-        for re in &self.confirm_patterns {
-            if re.is_match(&normalized) {
-                return ApprovalDecision::RequiresConfirmation;
-            }
-        }
-
-        ApprovalDecision::Approved
+        self.evaluate_confirmation_patterns(command)
     }
 
     /// Async version of check_approval (same logic, for trait compatibility).

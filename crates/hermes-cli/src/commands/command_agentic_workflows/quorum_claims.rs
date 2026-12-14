@@ -55,13 +55,17 @@ fn clear_quorum_system_hints(app: &mut App) {
     });
 }
 
+fn join_or(items: &[String], empty: &str) -> String {
+    if items.is_empty() {
+        empty.to_string()
+    } else {
+        items.join(", ")
+    }
+}
+
 fn install_quorum_system_hint(app: &mut App, voters: usize, models: &[String]) {
     clear_quorum_system_hints(app);
-    let model_hint = if models.is_empty() {
-        "current-model-only".to_string()
-    } else {
-        models.join(", ")
-    };
+    let model_hint = join_or(models, "current-model-only");
     app.messages.push(hermes_core::Message::system(format!(
         "[QUORUM_MODE] Quorum reasoning is enabled. For complex decisions, evaluate at least {} independent hypotheses and present: (1) strongest case, (2) strongest counter-case, (3) final synthesis with explicit confidence. Preferred voter models: {}.",
         voters, model_hint
@@ -85,11 +89,7 @@ async fn handle_quorum_command(app: &mut App, args: &[&str]) -> Result<CommandRe
                     policy.enabled,
                     policy.mode,
                     policy.voters,
-                    if policy.models.is_empty() {
-                        "(none)".to_string()
-                    } else {
-                        policy.models.join(", ")
-                    },
+                    join_or(&policy.models, "(none)"),
                     app.quorum_armed_once,
                     policy.updated_at
                 ),
@@ -105,11 +105,7 @@ async fn handle_quorum_command(app: &mut App, args: &[&str]) -> Result<CommandRe
                 format!(
                     "Quorum mode enabled (optional deep reasoning).\nvoters={}\nmodels={}",
                     policy.voters,
-                    if policy.models.is_empty() {
-                        "(current model)".to_string()
-                    } else {
-                        policy.models.join(", ")
-                    }
+                    join_or(&policy.models, "(current model)")
                 ),
             );
         }
@@ -123,11 +119,7 @@ async fn handle_quorum_command(app: &mut App, args: &[&str]) -> Result<CommandRe
                 format!(
                     "Quorum mode disabled.\nvoters={}\nmodels={}",
                     policy.voters,
-                    if policy.models.is_empty() {
-                        "(none)".to_string()
-                    } else {
-                        policy.models.join(", ")
-                    }
+                    join_or(&policy.models, "(none)")
                 ),
             );
         }
@@ -182,18 +174,15 @@ async fn handle_quorum_command(app: &mut App, args: &[&str]) -> Result<CommandRe
                         if !final_model.eq_ignore_ascii_case(&normalized) {
                             notes.push(format!("{} -> {}", normalized, final_model));
                         }
-                    } else if let Some(fallback) = catalog.first() {
+                    } else {
+                        let fallback = &catalog[0];
                         let close = rank_catalog_model_candidates(model_id, &catalog, 3);
                         final_model = format!("{}:{}", provider, fallback.trim());
                         notes.push(format!(
                             "{} -> {} (close: {})",
                             normalized,
                             final_model,
-                            if close.is_empty() {
-                                "(none)".to_string()
-                            } else {
-                                close.join(", ")
-                            }
+                            join_or(&close, "(none)")
                         ));
                     }
                 }
@@ -214,20 +203,12 @@ async fn handle_quorum_command(app: &mut App, args: &[&str]) -> Result<CommandRe
                 if notes.is_empty() {
                     format!(
                         "Quorum models updated: {}",
-                        if policy.models.is_empty() {
-                            "(none)".to_string()
-                        } else {
-                            policy.models.join(", ")
-                        }
+                        join_or(&policy.models, "(none)")
                     )
                 } else {
                     format!(
                         "Quorum models updated: {}\nCatalog remaps: {}",
-                        if policy.models.is_empty() {
-                            "(none)".to_string()
-                        } else {
-                            policy.models.join(", ")
-                        },
+                        join_or(&policy.models, "(none)"),
                         notes.join(" | ")
                     )
                 },
