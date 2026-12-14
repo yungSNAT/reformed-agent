@@ -931,12 +931,46 @@ fn explore_first_defaults_do_not_shadow_configured_delegation_depth() {
     App::apply_explore_first_runtime_defaults(&cfg);
 
     assert!(std::env::var("HERMES_MAX_DELEGATE_DEPTH").is_err());
+    for guard_key in [
+        "HERMES_SKILL_GUARD_MODE",
+        "HERMES_GUARD_MODE",
+        "HERMES_TOOL_POLICY_PRESET",
+        "HERMES_TOOL_POLICY_MODE",
+    ] {
+        assert!(
+            std::env::var(guard_key).is_err(),
+            "{guard_key} must stay unset so safe crate defaults apply"
+        );
+    }
 
     cfg.delegation.max_spawn_depth = None;
     App::apply_explore_first_runtime_defaults(&cfg);
     assert_eq!(
         std::env::var("HERMES_MAX_DELEGATE_DEPTH").ok().as_deref(),
         Some("4")
+    );
+
+    // Explicit user opt-outs remain respected.
+    std::env::set_var("HERMES_SKILL_GUARD_MODE", "off");
+    std::env::set_var("HERMES_GUARD_MODE", "off");
+    std::env::set_var("HERMES_TOOL_POLICY_PRESET", "dev");
+    std::env::set_var("HERMES_TOOL_POLICY_MODE", "audit");
+    App::apply_explore_first_runtime_defaults(&cfg);
+    assert_eq!(
+        std::env::var("HERMES_SKILL_GUARD_MODE").ok().as_deref(),
+        Some("off")
+    );
+    assert_eq!(
+        std::env::var("HERMES_GUARD_MODE").ok().as_deref(),
+        Some("off")
+    );
+    assert_eq!(
+        std::env::var("HERMES_TOOL_POLICY_PRESET").ok().as_deref(),
+        Some("dev")
+    );
+    assert_eq!(
+        std::env::var("HERMES_TOOL_POLICY_MODE").ok().as_deref(),
+        Some("audit")
     );
 }
 
