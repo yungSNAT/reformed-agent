@@ -15,7 +15,7 @@ use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::{Json, Router};
 use eframe::egui;
-use reformed_desktop::app::DesktopApp;
+use reformed_desktop::app::{DesktopApp, GatewayMode, SHARED_NOTE};
 use reformed_desktop::bridge::{Bridge, Status};
 use reformed_desktop::client::{Token, PROTOCOL};
 use reformed_desktop::engine::{
@@ -279,8 +279,26 @@ fn shared_bridge_detaches_without_stopping_gateway_and_reattaches_with_fresh_tic
     let ctx = egui::Context::default();
     let _smoke = DesktopApp::build_attached(&ctx, None, home.path(), make_provider(), true);
     let _attached = DesktopApp::build_attached(&ctx, None, home.path(), make_provider(), false);
-    let _mode_attached = DesktopApp::build_for_mode(&ctx, None, home.path(), true, true);
-    let _mode_owned = DesktopApp::build_for_mode(&ctx, None, home.path(), false, true);
+    for mode in [
+        GatewayMode::AttachOnly,
+        GatewayMode::Private,
+        GatewayMode::Shared,
+    ] {
+        // A one-frame smoke test starts no engine in any mode.
+        let mut smoke = DesktopApp::build_for_mode(&ctx, None, home.path(), mode, true);
+        assert!(smoke.state_mut().engine_status.is_none(), "{mode:?}");
+    }
+    // Attaching needs no engine; the shared and private starts are tested with a stand-in.
+    let mut live =
+        DesktopApp::build_for_mode(&ctx, None, home.path(), GatewayMode::AttachOnly, false);
+    assert!(live.state_mut().engine_status.is_some());
+    assert_eq!(live.state_mut().engine_note.as_deref(), Some(SHARED_NOTE));
+    assert_eq!(GatewayMode::from_flags(false, false), GatewayMode::Shared);
+    assert_eq!(
+        GatewayMode::from_flags(true, false),
+        GatewayMode::AttachOnly
+    );
+    assert_eq!(GatewayMode::from_flags(false, true), GatewayMode::Private);
 
     // A missing local gateway is retryable on supported platforms.
     let local_err = LocalSocketProvider::new(home.path().to_path_buf())

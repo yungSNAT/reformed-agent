@@ -15,6 +15,12 @@ pub const TITLE: &str = "Reformed Agent Desktop";
 /// Shown on the About screen once 'semper' is typed there.
 pub const MOTTO: &str = "Semper reformanda: always reforming.";
 const MOTTO_KEY: &str = "semper";
+/// Asked once per profile before the app first starts its shared gateway.
+pub const KEEP_QUESTION: &str = "Keep turns running after you close this window? This starts \
+     this profile's gateway, which also runs any messaging platforms set up for it and keeps \
+     running until you stop it.";
+/// Shown once 'Keep running' is saved.
+pub const TAKES_EFFECT: &str = "Takes effect when you next open the app.";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Screen {
@@ -35,6 +41,18 @@ pub enum UiAction {
     RefreshProposals,
     ProposalReview(crate::proposal_review::ProposalReviewAction),
     UpdateSessionDefaults(SessionDefaultsPatch),
+    /// The answer to [`KEEP_QUESTION`]: `true` keeps turns running after the window closes.
+    KeepRunning(bool),
+}
+
+/// The one-time question whether this profile's turns keep running after the window closes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeepRunning {
+    /// Not answered yet: [`KEEP_QUESTION`] and its 2 buttons, and why the last answer was not
+    /// saved, if it was not.
+    Ask(Option<String>),
+    /// Answered: when the answer takes effect.
+    Said(String),
 }
 
 #[derive(Debug, Default)]
@@ -46,6 +64,10 @@ pub struct AppState {
     pub motto_shown: bool,
     /// Optional read-only engine status strip supplied by the bridge.
     pub engine_status: Option<bridge::Status>,
+    /// Whether turns outlive the window, shown under the engine status.
+    pub engine_note: Option<String>,
+    /// The question about keeping turns running, shown under the engine status until answered.
+    pub keep_running: Option<KeepRunning>,
     /// Optional read-only chat snapshot supplied by the bridge.
     pub chat: Option<ChatSnapshot>,
     /// Live composer draft, preserved across repaints and failed/uncertain submissions.
@@ -137,6 +159,30 @@ fn home(ui: &mut Ui, state: &mut AppState) {
         }
         if let Some(status) = &state.engine_status {
             ui.label(format!("Engine: {} ({})", status.label(), status.detail()));
+            if let Some(note) = &state.engine_note {
+                ui.label(note);
+            }
+            match &state.keep_running {
+                Some(KeepRunning::Ask(error)) => {
+                    ui.label(KEEP_QUESTION);
+                    // Their own ids, so the engine status changing beside them cannot move a click.
+                    ui.push_id("keep_running", |ui| {
+                        if button(ui, "Keep running").clicked() {
+                            state.actions.push(UiAction::KeepRunning(true));
+                        }
+                        if button(ui, "Stop with the window").clicked() {
+                            state.actions.push(UiAction::KeepRunning(false));
+                        }
+                    });
+                    if let Some(error) = error {
+                        ui.label(error);
+                    }
+                }
+                Some(KeepRunning::Said(line)) => {
+                    ui.label(line);
+                }
+                None => {}
+            }
             let session_disconnected = state
                 .chat
                 .as_ref()

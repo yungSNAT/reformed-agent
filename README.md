@@ -159,31 +159,42 @@ chmod +x reformed-desktop-linux-x86_64.AppImage
 
 #### Keep a turn running after closing the window
 
-The desktop normally starts a private engine.
-Closing the window stops that engine. When you reopen the same profile, the
-app warns you about an interrupted turn. Check whether any tools ran before
-choosing **Dismiss**. The app does not resend the prompt.
+The first time the desktop opens a profile, it runs a private engine and asks
+whether to keep turns running after you close the window. It saves the answer
+in the file `desktop-shared-gateway` in the profile's home folder
+(`~/.reformed-agent` by default), and the answer takes effect the next time the
+app opens. **Stop with the window** keeps the private engine. To change your
+answer, close the app and delete that file; the app asks again when it next
+opens.
 
-On first use, open the desktop without `--attach-gateway`, then close it.
-The desktop creates its profile folder if it is missing.
-
-To let a turn continue, start a shared gateway for an existing profile and
-open the desktop with `--attach-gateway`. On Windows, use matching builds of
-both executables. The v0.23.0 and v0.23.1 installers predate Windows attachment.
+After **Keep running**, the desktop attaches to the profile's shared gateway,
+and starts it with `reformed gateway ensure` when none is running. Closing the
+window leaves the gateway running, so a turn continues; reopen the app with the
+same profile to rejoin it or read its reply. The gateway also runs any
+messaging platforms configured for that profile. To stop it, close the window
+and run
+`reformed gateway stop`; check it with `reformed gateway status`. The Windows
+installer does not add `reformed` to `PATH`:
 
 ```powershell
-$install = Join-Path $env:ProgramFiles 'Reformed Agent Desktop'
-& "$install\reformed.exe" gateway ensure --json
-if ($LASTEXITCODE -eq 0) {
-    & "$install\reformed-desktop.exe" --attach-gateway
-}
+& (Join-Path $env:ProgramFiles 'Reformed Agent Desktop\reformed.exe') gateway stop
 ```
 
-Reopen with the same option and profile. The window can rejoin a running
-turn or show its completed reply. Keep the gateway running until the result
-appears. If the gateway restarts, the app may have to report an unknown
-outcome. Check the gateway with `reformed gateway status` and stop it with
-`reformed gateway stop` when finished.
+The app starts a gateway only when it opens. If the gateway stops whilst the
+window is open, the window keeps trying to reconnect; reopen the app to start
+it again. After upgrading, stop the gateway once so the new version starts.
+
+If the gateway cannot start, the app runs a private engine instead and says so
+under the engine status. A private engine stops when the window closes, and
+cannot see a turn running on the shared gateway. When you reopen the profile
+with a private engine, the app warns about an interrupted turn. Check whether
+any tools ran before choosing **Dismiss**. The app does not resend the prompt.
+
+Two options override the saved answer, and the app does not ask when either is
+used. `--private-engine` always uses a private engine. `--attach-gateway`
+attaches only to a gateway that is already running and never starts one. If
+the gateway restarts during a turn, the app may have to report an unknown
+outcome.
 
 ### Upgrading an existing install
 

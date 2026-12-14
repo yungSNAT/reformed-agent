@@ -40,6 +40,50 @@ fn main() {
         }
         "parent" => return parent(&args[1..]),
         "wrong-version" => std::fs::write(value(2), "started").unwrap(),
+        // `gateway ensure`: says ready only when asked exactly what the app asks.
+        "ensure-ready" => {
+            let asked = ["gateway", "ensure", "--json", "--timeout", "30"];
+            if args[1..] != asked {
+                std::process::exit(9)
+            }
+            println!(r#"{{"detail":null,"reason_code":null,"state":"ready"}}"#);
+            std::process::exit(0)
+        }
+        // Exit 0 with a verdict that is not ready.
+        "ensure-unready" => {
+            println!(r#"{{"detail":null,"reason_code":null,"state":"stopped"}}"#);
+            std::process::exit(0)
+        }
+        "ensure-ready-failed" => {
+            println!(r#"{{"detail":null,"reason_code":null,"state":"ready"}}"#);
+            std::process::exit(3)
+        }
+        "ensure-hang" => forever(),
+        // Adds its arguments after the file's name to the file, one run a line, and stops.
+        "args" => {
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(value(1))
+                .unwrap();
+            writeln!(file, "{}", args[2..].join(" ")).unwrap();
+            std::process::exit(1)
+        }
+        "ensure-refused" => {
+            println!(
+                r#"{{"detail":"no pipe","reason_code":"runtime_exited","state":"inaccessible"}}"#
+            );
+            std::process::exit(7)
+        }
+        "ensure-state" => {
+            println!(r#"{{"detail":null,"reason_code":null,"state":"starting"}}"#);
+            std::process::exit(5)
+        }
+        // A reason the window must not show as given.
+        "ensure-garbled" => {
+            println!(r#"{{"reason_code":"bad\nreason; <b>run</b>","state":"failed"}}"#);
+            std::process::exit(1)
+        }
         _ => {}
     }
     let mut input = std::io::stdin().lock();

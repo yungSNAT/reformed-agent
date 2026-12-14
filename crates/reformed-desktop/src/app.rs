@@ -1,7 +1,7 @@
 //! The eframe application: the screens in [`ui`], and the `--exit-after-first-frame`
 //! hook used by start-up smoke tests.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
@@ -15,6 +15,52 @@ use crate::ui::UiAction;
 use crate::{bridge, ui};
 
 const DEFAULT_VERIFY_RPC_TIMEOUT: Duration = Duration::from_secs(35);
+
+/// Shown whilst the window is attached to the profile's shared gateway.
+pub const SHARED_NOTE: &str = "Turns, and any messaging platforms set up for this profile, keep \
+     running after this window closes. To stop them, close the window and run `gateway stop` \
+     with the `reformed` program installed beside this app.";
+
+/// Where the window's engine comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GatewayMode {
+    /// The profile's shared gateway, started when none answers, once the profile has said yes to
+    /// [`ui::KEEP_QUESTION`]; otherwise, or if it cannot start, a private engine.
+    Shared,
+    /// Only a shared gateway that is already running.
+    AttachOnly,
+    /// A private engine that stops when the window closes.
+    Private,
+}
+
+impl GatewayMode {
+    /// The mode `--attach-gateway` and `--private-engine` ask for; the two conflict.
+    pub fn from_flags(attach_gateway: bool, private_engine: bool) -> Self {
+        match (attach_gateway, private_engine) {
+            (true, _) => GatewayMode::AttachOnly,
+            (_, true) => GatewayMode::Private,
+            _ => GatewayMode::Shared,
+        }
+    }
+}
+
+/// The file in a profile's home that holds its answer to [`ui::KEEP_QUESTION`]: `yes` or `no`.
+pub const SHARED_CHOICE_FILE: &str = "desktop-shared-gateway";
+
+/// The profile's saved answer: `Some(true)` keeps turns running after the window closes,
+/// `Some(false)` stops them with it, and `None` means it has not been asked (or the file says
+/// neither).
+pub fn read_shared_choice(home: &Path) -> Option<bool> {
+    crate::prefs::read_flag(home, SHARED_CHOICE_FILE)
+}
+
+/// Saves the profile's answer, which takes effect the next time the app opens.
+pub fn save_shared_choice(home: &Path, keep: bool) -> std::io::Result<()> {
+    crate::prefs::write_flag(home, SHARED_CHOICE_FILE, keep)
+}
+
+/// The engine `ensure` was run with and its answer, from the start-up thread.
+type StartOutcome = (Result<(), String>, crate::engine::Config);
 
 /// Outcome of an off-paint `skills.proposals.*` JSON-RPC call tagged with its monotonic sequence
 /// number so late responses from earlier selections never overwrite a newer selection.
@@ -142,6 +188,9 @@ pub struct DesktopApp {
     exit_after_first_frame: bool,
     reported: bool,
     close_blocked: bool,
+    pending_start: Option<mpsc::Receiver<StartOutcome>>,
+    /// The home whose answer to [`ui::KEEP_QUESTION`] the window is asking for.
+    choice_home: Option<PathBuf>,
 }
 
 /// The window's size, title and event loop.
@@ -184,6 +233,8 @@ impl DesktopApp {
             exit_after_first_frame,
             reported: false,
             close_blocked: false,
+            pending_start: None,
+            choice_home: None,
         }
     }
 
@@ -208,10 +259,14 @@ impl DesktopApp {
     /// Attaches a live [`bridge::Bridge`] after UI construction, keeping unit tests and
     /// `--exit-after-first-frame` decoupled from engine startup.
     pub fn with_bridge(mut self, bridge: bridge::Bridge) -> Self {
+        self.set_bridge(bridge);
+        self
+    }
+
+    fn set_bridge(&mut self, bridge: bridge::Bridge) {
         self.state.engine_status = Some(bridge.status());
         self.state.chat = Some(bridge.chat_snapshot());
         self.bridge = Some(bridge);
-        self
     }
 
     /// Builds the desktop app for production or smoke-test startup. When
@@ -230,20 +285,91 @@ impl DesktopApp {
         app.with_onboarding(crate::onboarding::detect_initial_onboarding(home))
     }
 
-    /// Builds the desktop app in either owned-ephemeral or attached-shared gateway mode.
+    /// Builds the desktop app for `mode`. A one-frame smoke test starts no engine in any mode.
     pub fn build_for_mode(
         ctx: &egui::Context,
         fonts: Option<egui::FontDefinitions>,
         home: &Path,
-        attach_gateway: bool,
+        mode: GatewayMode,
         exit_after_first_frame: bool,
     ) -> Self {
-        if attach_gateway {
-            let provider = Arc::new(crate::engine::LocalSocketProvider::new(home.to_path_buf()));
-            Self::build_attached(ctx, fonts, home, provider, exit_after_first_frame)
-        } else {
-            Self::build(ctx, fonts, home, exit_after_first_frame)
+        match mode {
+            GatewayMode::Private => Self::build(ctx, fonts, home, exit_after_first_frame),
+            GatewayMode::AttachOnly => {
+                let provider =
+                    Arc::new(crate::engine::LocalSocketProvider::new(home.to_path_buf()));
+                Self::build_attached(ctx, fonts, home, provider, exit_after_first_frame)
+            }
+            GatewayMode::Shared => {
+                let config =
+                    (!exit_after_first_frame).then(|| crate::engine::Config::discover(home));
+                Self::build_shared_from(ctx, fonts, home, config, read_shared_choice(home))
+            }
         }
+    }
+
+    /// Follows the profile's `choice` (see [`read_shared_choice`]) with the engine in `config`.
+    /// `Some(true)` starts the profile's shared gateway off-paint, then attaches to it; if it
+    /// cannot start, runs that engine privately and says turns stop on close. `Some(false)` runs
+    /// the engine privately. `None` runs it privately and asks [`ui::KEEP_QUESTION`] for next
+    /// time. A `config` of `None` is the one-frame smoke test, which starts and asks nothing.
+    pub fn build_shared_from(
+        ctx: &egui::Context,
+        fonts: Option<egui::FontDefinitions>,
+        home: &Path,
+        config: Option<Result<crate::engine::Config, String>>,
+        choice: Option<bool>,
+    ) -> Self {
+        let Some(config) = config else {
+            return Self::build_from(ctx, fonts, None, true);
+        };
+        let mut app = Self::build_from(ctx, fonts, None, false)
+            .with_onboarding(crate::onboarding::detect_initial_onboarding(home));
+        let config = match config {
+            Ok(config) => config,
+            Err(reason) => return app.with_bridge(bridge::Bridge::stopped(reason)),
+        };
+        let wake = app.wake.clone().expect("build_from sets the wake");
+        if choice != Some(true) {
+            if choice.is_none() {
+                app.choice_home = Some(home.to_owned());
+                app.state.keep_running = Some(ui::KeepRunning::Ask(None));
+            }
+            return app.with_bridge(bridge::Bridge::start_from(Ok(config), wake));
+        }
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let outcome = crate::engine::ensure(&config);
+            let _ = tx.send((outcome, config));
+            wake();
+        });
+        app.pending_start = Some(rx);
+        app.state.engine_status = Some(bridge::Status::Starting);
+        app
+    }
+
+    /// Takes the start-up thread's answer, once, and starts the bridge it calls for.
+    fn poll_start(&mut self) {
+        let Some(Ok((outcome, config))) = self.pending_start.as_ref().map(mpsc::Receiver::try_recv)
+        else {
+            return;
+        };
+        let wake = self.wake.clone().expect("build_from sets the wake");
+        let (bridge, note) = match outcome {
+            Ok(()) => {
+                let provider = crate::engine::LocalSocketProvider::new(config.home);
+                let bridge = bridge::Bridge::attach_shared(Arc::new(provider), wake);
+                (bridge, SHARED_NOTE.to_owned())
+            }
+            Err(reason) => (
+                bridge::Bridge::start_from(Ok(config), wake),
+                format!(
+                    "Turns stop when this window closes: the shared gateway did not start ({reason})."
+                ),
+            ),
+        };
+        self.state.engine_note = Some(note);
+        self.set_bridge(bridge);
     }
 
     /// Builds the desktop app attached to an existing shared persistent gateway without
@@ -262,6 +388,7 @@ impl DesktopApp {
         if exit_after_first_frame {
             return app;
         }
+        app.state.engine_note = Some(SHARED_NOTE.to_owned());
         app.with_bridge(bridge::Bridge::attach_shared(provider, wake))
             .with_onboarding(crate::onboarding::detect_initial_onboarding(home))
     }
@@ -385,6 +512,19 @@ impl DesktopApp {
                 UiAction::UpdateSessionDefaults(patch) => {
                     if let Some(bridge) = &self.bridge {
                         let _ = bridge.update_session_defaults(patch);
+                    }
+                }
+                UiAction::KeepRunning(keep) => {
+                    if let Some(home) = &self.choice_home {
+                        self.state.keep_running = match save_shared_choice(home, keep) {
+                            Err(err) => Some(ui::KeepRunning::Ask(Some(format!(
+                                "Your answer was not saved: {err}"
+                            )))),
+                            Ok(()) if keep => {
+                                Some(ui::KeepRunning::Said(ui::TAKES_EFFECT.to_owned()))
+                            }
+                            Ok(()) => None,
+                        };
                     }
                 }
             }
@@ -665,6 +805,7 @@ fn parse_proposal_detail_response(val: serde_json::Value) -> Result<ProposalDeta
 impl eframe::App for DesktopApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let closing = ui.input(|input| input.viewport().close_requested());
+        self.poll_start();
         self.sync_from_bridge(closing);
         ui::show(ui, &mut self.state);
         self.dispatch_actions();
