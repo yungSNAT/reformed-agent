@@ -319,6 +319,7 @@ fn exit_code(status: std::process::ExitStatus) -> i32 {
     status.code().unwrap_or(1)
 }
 
+#[cfg(any(windows, test))]
 fn is_python3_executable(candidate: &str) -> bool {
     Command::new(candidate)
         .args([
@@ -331,6 +332,7 @@ fn is_python3_executable(candidate: &str) -> bool {
         .is_ok_and(|s| s.success())
 }
 
+#[cfg(any(windows, test))]
 fn resolve_python3_with(
     get: &dyn Fn(&str) -> Option<String>,
     probe: &dyn Fn(&str) -> bool,
@@ -343,11 +345,10 @@ fn resolve_python3_with(
             "run-repo-ci: PARITY_PYTHON `{custom}` is not a working Python 3 executable."
         ));
     }
-    let candidates: &[&str] = if cfg!(windows) {
-        &["python3", "python"]
-    } else {
-        &["python3"]
-    };
+    #[cfg(windows)]
+    let candidates: &[&str] = &["python3", "python"];
+    #[cfg(not(windows))]
+    let candidates: &[&str] = &["python3"];
     for candidate in candidates {
         if probe(candidate) {
             return Ok((*candidate).to_string());
@@ -379,6 +380,7 @@ fn resolve_program(
     program.to_string()
 }
 
+#[cfg(test)]
 fn spawn(root: &Path, command: &[String], quiet: bool) -> i32 {
     spawn_with_python(root, command, quiet, None)
 }
@@ -428,13 +430,16 @@ pub fn run(args: RepoCiArgs) -> Result<i32, String> {
         .canonicalize()
         .map_err(|error| format!("{}: {error}", root.display()))?;
     let get = |name: &str| std::env::var(name).ok();
-    let python3 = resolve_python3_with(&get, &is_python3_executable)?;
+    #[cfg(windows)]
+    let python3 = Some(resolve_python3_with(&get, &is_python3_executable)?);
+    #[cfg(not(windows))]
+    let python3: Option<String> = None;
     let mut err = std::io::stderr();
     let config = config(&root, args.skip_upstream_fetch, &get, &mut err)?;
     let mut out = std::io::stdout();
     let code = execute(&config, &mut out, &mut |command, quiet| {
         let _ = std::io::stdout().flush();
-        spawn_with_python(&config.root, command, quiet, Some(&python3))
+        spawn_with_python(&config.root, command, quiet, python3.as_deref())
     });
     Ok(code)
 }

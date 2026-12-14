@@ -166,6 +166,15 @@ fn resolve_program_honours_parity_python_python3_probe_and_windows_bash() {
     );
     assert_eq!(resolve_program("python3", &none, Some("python")), "python");
     assert_eq!(resolve_program("cargo", &none, None), "cargo");
+    assert_eq!(
+        spawn_with_python(
+            Path::new("."),
+            &argv(&["hermes-nonexistent-tool-xyz"]),
+            true,
+            Some("python")
+        ),
+        127
+    );
     #[cfg(windows)]
     {
         assert_eq!(
