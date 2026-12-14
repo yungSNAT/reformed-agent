@@ -30,8 +30,13 @@ pub struct SessionUsageSummary {
     pub cache_write_tokens: u64,
 }
 
-fn clamp_i64(value: u64) -> i64 {
-    i64::try_from(value).unwrap_or(i64::MAX)
+fn checked_i64(field: &str, value: u64) -> Result<i64, AgentError> {
+    i64::try_from(value)
+        .map_err(|_| AgentError::Config(format!("Invalid {field}: {value} exceeds i64::MAX")))
+}
+
+fn clamp_limit_i64(limit: usize) -> i64 {
+    i64::try_from(limit.max(1)).unwrap_or(i64::MAX)
 }
 
 fn nonneg_u64(value: i64) -> u64 {
@@ -47,8 +52,14 @@ impl SessionPersistence {
         model: &str,
         usage: &UsageStats,
     ) -> Result<i64, AgentError> {
-        let conn = self.open_and_init()?;
-        let now = hermes_core::time::now_rfc3339_utc();
+        let prompt_tokens = checked_i64("prompt_tokens", usage.prompt_tokens)?;
+        let completion_tokens = checked_i64("completion_tokens", usage.completion_tokens)?;
+        let cache_read_tokens = checked_i64("cache_read_tokens", usage.cache_read_tokens)?;
+        let cache_write_tokens = checked_i64("cache_write_tokens", usage.cache_write_tokens)?;
+        self.ensure_db()?;
+        let conn = Self::connect(&self.db_path)
+            .map_err(|e| AgentError::Io(format!("Failed to open sessions db: {e}")))?;
+        let now = hermes_core::time::now_rfc3339();
         conn.execute(
             "INSERT INTO request_usage (
                 session_id, provider, model,
@@ -59,10 +70,10 @@ impl SessionPersistence {
                 session_id,
                 provider,
                 model,
-                clamp_i64(usage.prompt_tokens),
-                clamp_i64(usage.completion_tokens),
-                clamp_i64(usage.cache_read_tokens),
-                clamp_i64(usage.cache_write_tokens),
+                prompt_tokens,
+                completion_tokens,
+                cache_read_tokens,
+                cache_write_tokens,
                 now,
             ],
         )
@@ -76,8 +87,10 @@ impl SessionPersistence {
         session_id: &str,
         limit: usize,
     ) -> Result<Vec<RequestUsageRecord>, AgentError> {
-        let conn = self.open_and_init()?;
-        let cap = clamp_i64(limit.max(1) as u64);
+        self.ensure_db()?;
+        let conn = Self::connect(&self.db_path)
+            .map_err(|e| AgentError::Io(format!("Failed to open sessions db: {e}")))?;
+        let cap = clamp_limit_i64(limit);
         let mut stmt = conn
             .prepare(
                 "SELECT id, session_id, provider, model,
@@ -111,32 +124,48 @@ impl SessionPersistence {
         Ok(out)
     }
 
-    /// Summarize all persisted request-usage rows for `session_id` directly in SQL.
+    /// Summarize all persisted request-usage rows for `session_id` without SQLite integer overflow.
     pub fn summarize_session_usage(
         &self,
         session_id: &str,
     ) -> Result<SessionUsageSummary, AgentError> {
-        let conn = self.open_and_init()?;
-        conn.query_row(
-            "SELECT COUNT(*),
-                    COALESCE(SUM(prompt_tokens), 0),
-                    COALESCE(SUM(completion_tokens), 0),
-                    COALESCE(SUM(cache_read_tokens), 0),
-                    COALESCE(SUM(cache_write_tokens), 0)
-             FROM request_usage
-             WHERE session_id = ?1",
-            params![session_id],
-            |row| {
-                Ok(SessionUsageSummary {
-                    request_count: nonneg_u64(row.get(0)?),
-                    prompt_tokens: nonneg_u64(row.get(1)?),
-                    completion_tokens: nonneg_u64(row.get(2)?),
-                    cache_read_tokens: nonneg_u64(row.get(3)?),
-                    cache_write_tokens: nonneg_u64(row.get(4)?),
-                })
-            },
-        )
-        .map_err(|e| AgentError::Io(format!("Failed to summarize session usage: {e}")))
+        self.ensure_db()?;
+        let conn = Self::connect(&self.db_path)
+            .map_err(|e| AgentError::Io(format!("Failed to open sessions db: {e}")))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT prompt_tokens, completion_tokens, cache_read_tokens, cache_write_tokens
+                 FROM request_usage
+                 WHERE session_id = ?1",
+            )
+            .map_err(|e| AgentError::Io(format!("Failed to prepare session usage summary: {e}")))?;
+        let mut rows = stmt
+            .query(params![session_id])
+            .map_err(|e| AgentError::Io(format!("Failed to query session usage summary: {e}")))?;
+        let mut summary = SessionUsageSummary::default();
+        while let Some(row) = rows
+            .next()
+            .map_err(|e| AgentError::Io(format!("Failed to read usage summary row: {e}")))?
+        {
+            let p: i64 = row
+                .get(0)
+                .map_err(|e| AgentError::Io(format!("Failed to read prompt_tokens: {e}")))?;
+            let c: i64 = row
+                .get(1)
+                .map_err(|e| AgentError::Io(format!("Failed to read completion_tokens: {e}")))?;
+            let cr: i64 = row
+                .get(2)
+                .map_err(|e| AgentError::Io(format!("Failed to read cache_read_tokens: {e}")))?;
+            let cw: i64 = row
+                .get(3)
+                .map_err(|e| AgentError::Io(format!("Failed to read cache_write_tokens: {e}")))?;
+            summary.request_count = summary.request_count.saturating_add(1);
+            summary.prompt_tokens = summary.prompt_tokens.saturating_add(nonneg_u64(p));
+            summary.completion_tokens = summary.completion_tokens.saturating_add(nonneg_u64(c));
+            summary.cache_read_tokens = summary.cache_read_tokens.saturating_add(nonneg_u64(cr));
+            summary.cache_write_tokens = summary.cache_write_tokens.saturating_add(nonneg_u64(cw));
+        }
+        Ok(summary)
     }
 }
 
@@ -203,6 +232,57 @@ mod tests {
                 completion_tokens: 800,
                 cache_read_tokens: 2_600,
                 cache_write_tokens: 400,
+            }
+        );
+    }
+
+    #[test]
+    fn rejects_values_above_i64_max_and_aggregates_without_sqlite_overflow() {
+        let tmp = TempDir::new().unwrap();
+        let store = SessionPersistence::new(tmp.path());
+
+        let oversized = UsageStats {
+            prompt_tokens: u64::MAX,
+            completion_tokens: 1,
+            total_tokens: u64::MAX,
+            estimated_cost: None,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+        };
+        let err = store
+            .record_request_usage("sess-overflow", "openai", "gpt-5", &oversized)
+            .unwrap_err();
+        assert!(matches!(err, AgentError::Config(_)), "{err:?}");
+        assert!(store
+            .list_request_usage("sess-overflow", 10)
+            .unwrap()
+            .is_empty());
+
+        let max_valid = UsageStats {
+            prompt_tokens: i64::MAX as u64,
+            completion_tokens: i64::MAX as u64,
+            total_tokens: u64::MAX,
+            estimated_cost: None,
+            cache_read_tokens: i64::MAX as u64,
+            cache_write_tokens: i64::MAX as u64,
+        };
+        store
+            .record_request_usage("sess-overflow", "openai", "gpt-5", &max_valid)
+            .unwrap();
+        store
+            .record_request_usage("sess-overflow", "openai", "gpt-5", &max_valid)
+            .unwrap();
+
+        let expected = (i64::MAX as u64) * 2;
+        let summary = store.summarize_session_usage("sess-overflow").unwrap();
+        assert_eq!(
+            summary,
+            SessionUsageSummary {
+                request_count: 2,
+                prompt_tokens: expected,
+                completion_tokens: expected,
+                cache_read_tokens: expected,
+                cache_write_tokens: expected,
             }
         );
     }
