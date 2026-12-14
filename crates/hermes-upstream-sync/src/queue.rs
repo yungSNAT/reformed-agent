@@ -720,16 +720,12 @@ mod tests {
             .into_iter()
             .map(|queue| {
                 std::thread::spawn(move || {
-                    let mut ids = vec![];
-                    loop {
-                        match queue.claim_next() {
-                            Ok(Some(item)) => ids.push(item.id),
-                            Ok(None) => return ids,
-                            // As `run_worker` does, a claim locked past its budget is tried again.
-                            Err(QueueError::Busy(_)) => {}
-                            Err(QueueError::Failed(error)) => panic!("{error}"),
-                        }
-                    }
+                    std::iter::repeat_with(|| queue.claim_next())
+                        // As `run_worker` does, a claim locked past its budget is tried again.
+                        .filter(|claim| !matches!(claim, Err(QueueError::Busy(_))))
+                        .map_while(|claim| claim.unwrap())
+                        .map(|item| item.id)
+                        .collect::<Vec<_>>()
                 })
             })
             .collect();
