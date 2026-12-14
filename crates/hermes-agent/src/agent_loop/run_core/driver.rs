@@ -6,20 +6,29 @@ impl AgentLoop {
         mode: RunMode,
     ) -> Result<AgentResult, AgentError> {
         let mut state = self.init_run_state(messages, tools, &mode).await;
+        let result = self.run_unified_loop(&mut state, &mode).await;
+        mode.unmute_if_muted();
+        result
+    }
+
+    async fn run_unified_loop(
+        &self,
+        state: &mut RunLoopState,
+        mode: &RunMode,
+    ) -> Result<AgentResult, AgentError> {
         loop {
-            if let Some(early) = self.prepare_turn_or_stop(&mut state).await? {
+            if let Some(early) = self.prepare_turn_or_stop(state, mode).await? {
                 return Ok(early);
             }
-            let (response, turn_governor_runtime) =
-                match self.execute_llm_turn(&mut state, &mode).await {
-                    LlmTurnOutcome::Response {
-                        response,
-                        turn_governor_runtime,
-                    } => (response, turn_governor_runtime),
-                    LlmTurnOutcome::EarlyReturn(res) => return res,
-                };
+            let (response, turn_governor_runtime) = match self.execute_llm_turn(state, mode).await {
+                LlmTurnOutcome::Response {
+                    response,
+                    turn_governor_runtime,
+                } => (response, turn_governor_runtime),
+                LlmTurnOutcome::EarlyReturn(res) => return res,
+            };
             if let Some(res) = self
-                .dispatch_turn_response(&mut state, &mode, response, turn_governor_runtime)
+                .dispatch_turn_response(state, mode, response, turn_governor_runtime)
                 .await
             {
                 return res;
@@ -30,6 +39,7 @@ impl AgentLoop {
     async fn prepare_turn_or_stop(
         &self,
         state: &mut RunLoopState,
+        mode: &RunMode,
     ) -> Result<Option<AgentResult>, AgentError> {
         if self.interrupt.take_interrupt_graceful().is_some() {
             return Ok(Some(state.graceful_interrupt(self)));
@@ -37,7 +47,7 @@ impl AgentLoop {
         if let Some(result) = self.check_max_turns_reached(state).await? {
             return Ok(Some(result));
         }
-        self.begin_next_turn(state).await;
+        self.begin_next_turn(state, mode).await;
         Ok(None)
     }
 
@@ -140,7 +150,7 @@ impl AgentLoop {
         Ok(Some(self.stopped_result(state)))
     }
 
-    async fn begin_next_turn(&self, state: &mut RunLoopState) {
+    async fn begin_next_turn(&self, state: &mut RunLoopState, mode: &RunMode) {
         state.total_turns += 1;
         tracing::debug!("Agent turn {}", state.total_turns);
         self.refresh_oauth_store_tokens_if_needed().await;
@@ -155,13 +165,21 @@ impl AgentLoop {
                 c.iters_since_skill = c.iters_since_skill.saturating_add(1);
             }
         }
-        if self.config.checkpoint_interval_turns > 0
-            && (state.total_turns - 1).is_multiple_of(self.config.checkpoint_interval_turns)
-        {
-            state.last_checkpoint_messages = Some(state.ctx.get_messages().to_vec());
-            state.steers.checkpoint();
+        let record_checkpoint = |state: &mut RunLoopState| {
+            if self.config.checkpoint_interval_turns > 0
+                && (state.total_turns - 1).is_multiple_of(self.config.checkpoint_interval_turns)
+            {
+                state.last_checkpoint_messages = Some(state.ctx.get_messages().to_vec());
+                state.steers.checkpoint();
+            }
+        };
+        if mode.is_streaming() {
+            self.memory_on_turn_start(state.total_turns, "");
+            record_checkpoint(state);
+        } else {
+            record_checkpoint(state);
+            self.memory_on_turn_start(state.total_turns, "");
         }
-        self.memory_on_turn_start(state.total_turns, "");
         if self.config.memory_flush_interval > 0
             && state.total_turns > 0
             && state

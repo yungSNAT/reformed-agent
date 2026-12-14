@@ -334,3 +334,70 @@ async fn unified_driver_matches_on_graceful_interrupt_and_invalid_tool_name() {
         rb2.messages.last().and_then(|m| m.content.as_deref())
     );
 }
+
+#[tokio::test]
+async fn streaming_unmutes_on_max_turns_exit_after_housekeeping_mute() {
+    let mut registry = ToolRegistry::new();
+    registry.register(
+        "todo",
+        ToolSchema::new("todo", "Housekeeping todo", JsonSchema::new("object")),
+        Arc::new(|_| Ok("saved".into())),
+    );
+    let mut msg = Message::assistant("Visible reply before housekeeping");
+    msg.tool_calls = Some(vec![ToolCall {
+        id: "hk-1".into(),
+        function: hermes_core::FunctionCall {
+            name: "todo".into(),
+            arguments: "{}".into(),
+        },
+        extra_content: None,
+    }]);
+    let provider = Arc::new(ScriptedDualProvider::new(vec![
+        LlmResponse {
+            message: msg,
+            usage: Some(UsageStats::default()),
+            model: "gpt-5.5".into(),
+            finish_reason: Some("tool_calls".into()),
+        },
+        text_response("Summary after max turns", 5, 5),
+    ]));
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let config = AgentConfig {
+        hermes_home: Some(tmp.path().to_string_lossy().to_string()),
+        isolated: true,
+        max_turns: 1,
+        ..AgentConfig::default()
+    };
+    let agent = AgentLoop::new(config, Arc::new(registry), provider);
+    let mute_events = Arc::new(Mutex::new(Vec::<bool>::new()));
+    let mute_events_c = mute_events.clone();
+    let res = agent
+        .run_stream(
+            vec![Message::user("do housekeeping")],
+            None,
+            Some(Box::new(move |chunk: StreamChunk| {
+                if let Some(extra) = chunk.delta.and_then(|d| d.extra) {
+                    if extra.get("control").and_then(|v| v.as_str()) == Some("mute_post_response") {
+                        if let Some(enabled) = extra.get("enabled").and_then(|v| v.as_bool()) {
+                            mute_events_c
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .push(enabled);
+                        }
+                    }
+                }
+            })),
+        )
+        .await
+        .expect("max_turns exit");
+    assert!(!res.finished_naturally);
+    let events = mute_events
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    assert_eq!(
+        events,
+        vec![true, false],
+        "must emit mute=false on max-turn exit"
+    );
+}
