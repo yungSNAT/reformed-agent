@@ -57,6 +57,14 @@ jobs:
             exit 1
           fi
 
+          # P1 (R1-03): require the qualified SHA to carry the exact trusted ci.yml from origin/main.
+          main_ci_blob="$(git rev-parse "origin/main:.github/workflows/ci.yml")"
+          sha_ci_blob="$(git rev-parse "${sha}:.github/workflows/ci.yml")"
+          if [ "${sha_ci_blob}" != "${main_ci_blob}" ]; then
+            echo "::error::Qualified SHA ${sha} uses an older ci.yml revision (${sha_ci_blob} != ${main_ci_blob})."
+            exit 1
+          fi
+
           # P1: verify required CI jobs explicitly succeeded (never skipped/neutral).
           jobs_json="$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/jobs" --jq '[.[].jobs[]]')"
           for required in test windows-test; do
@@ -67,11 +75,18 @@ jobs:
             fi
           done
 
-          # P1/P4: verify the exact-SHA secret-scan check explicitly succeeded.
-          checks_json="$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${sha}/check-runs" --jq '[.[].check_runs[]]')"
-          scan_conclusion="$(printf '%s' "${checks_json}" | jq -r '[.[] | select(.name == "secrets" and .status == "completed")][0].conclusion // "missing"')"
-          if [ "${scan_conclusion}" != "success" ]; then
-            echo "::error::Required secret-scan check on ${sha} has conclusion '${scan_conclusion}' (expected success)."
+          # P1/P4 (R1-04): verify the exact GitHub Actions secrets workflow succeeded on push for this SHA.
+          sec_run_id="$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/actions/workflows/secrets.yml/runs?head_sha=${sha}&event=push&status=completed" \
+            --jq '[.[].workflow_runs[] | select(.conclusion == "success" and .path == ".github/workflows/secrets.yml")][0].id // empty')"
+          if [ -z "${sec_run_id}" ]; then
+            echo "::error::No passing push run of .github/workflows/secrets.yml found for ${sha}."
+            exit 1
+          fi
+          sec_jobs="$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/actions/runs/${sec_run_id}/jobs" --jq '[.[].jobs[] | select(.name == "secrets")]')"
+          sec_count="$(printf '%s' "${sec_jobs}" | jq 'length')"
+          sec_conclusion="$(printf '%s' "${sec_jobs}" | jq -r '.[0].conclusion // "missing"')"
+          if [ "${sec_count}" -ne 1 ] || [ "${sec_conclusion}" != "success" ]; then
+            echo "::error::Expected 1 passing 'secrets' job on secrets.yml run ${sec_run_id} (count=${sec_count}, conclusion=${sec_conclusion})."
             exit 1
           fi
 
@@ -151,7 +166,10 @@ jobs:
       - name: Verify tracked-file secret scan (P4)
         if: matrix.os == 'ubuntu-latest'
         shell: bash
-        run: cargo run --locked -q -p hermes-parity-tools -- release_secret_scan --root .
+        run: |
+          cargo run --locked -q -p hermes-parity-tools -- release_secret_scan \
+            --repo-root . \
+            --report .sync-reports/release-secret-scan.json
       - name: Smoke test and package archive
         id: pkg
         shell: bash
@@ -225,9 +243,13 @@ jobs:
             echo "::error::Release ${TAG} already exists; refusing to overwrite."
             exit 1
           fi
+          # P2 (R1-02): atomically create the tag ref (fails with 422 on collision), then verify-tag on release create.
+          gh api --method POST "repos/${GITHUB_REPOSITORY}/git/refs" \
+            -f "ref=refs/tags/${TAG}" \
+            -f "sha=${SHA}" >/dev/null
           gh release create "${TAG}" release-assets/* \
             --repo "${GITHUB_REPOSITORY}" \
-            --target "${SHA}" \
+            --verify-tag \
             --prerelease \
             --generate-notes \
             --title "Reformed Agent ${VERSION} (main build ${RUN_NUMBER})"
