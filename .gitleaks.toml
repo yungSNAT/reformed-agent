@@ -126,8 +126,8 @@ paths = [
   '''^crates/hermes-cli/src/commands/command_cli_plugins_memory_mcp_catalogue_tests\.rs$''',
 ]
 regexes = [
-  '''^https://:secret@example\.test/$''',
-  '''^https://user:token@github\.com/example/tokened-portable$''',
+  '''^https://:secret@example\.test/"$''',
+  '''^https://user:token@github\.com/example/tokened-portable"$''',
 ]
 
 [[allowlists]]
