@@ -140,22 +140,40 @@ fn supported_platforms_include_linux_macos_and_windows() {
 }
 
 #[test]
-fn resolve_program_honours_parity_python_and_windows_bash() {
+fn resolve_program_honours_parity_python_python3_probe_and_windows_bash() {
     let custom = |name: &str| (name == "PARITY_PYTHON").then(|| "/custom/python3.12".to_string());
     let none = |_: &str| None;
-    assert_eq!(resolve_program("python3", &custom), "/custom/python3.12");
-    assert_eq!(resolve_program("cargo", &none), "cargo");
+    assert_eq!(
+        resolve_python3_with(&custom, &|_| false).unwrap(),
+        "/custom/python3.12"
+    );
+    assert_eq!(
+        resolve_python3_with(&none, &|c| c == "python3").unwrap(),
+        "python3"
+    );
+    assert!(resolve_python3_with(&none, &|_| false)
+        .unwrap_err()
+        .contains("PARITY_PYTHON"));
+    assert_eq!(
+        resolve_program("python3", &custom, None),
+        "/custom/python3.12"
+    );
+    assert_eq!(resolve_program("python3", &none, Some("python")), "python");
+    assert_eq!(resolve_program("cargo", &none, None), "cargo");
     #[cfg(windows)]
     {
-        let resolved_bash = resolve_program("bash", &none);
-        assert_eq!(resolved_bash, crate::script_helpers::bash());
-        let resolved_py = resolve_program("python3", &none);
-        assert!(resolved_py == "python3" || resolved_py == "python");
+        assert_eq!(
+            resolve_python3_with(&none, &|c| c == "python").unwrap(),
+            "python"
+        );
+        assert_eq!(
+            resolve_program("bash", &none, None),
+            crate::script_helpers::bash()
+        );
     }
     #[cfg(not(windows))]
     {
-        assert_eq!(resolve_program("bash", &none), "bash");
-        assert_eq!(resolve_program("python3", &none), "python3");
+        assert_eq!(resolve_program("bash", &none, None), "bash");
     }
 }
 

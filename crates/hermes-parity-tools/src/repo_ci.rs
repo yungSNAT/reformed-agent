@@ -319,27 +319,53 @@ fn exit_code(status: std::process::ExitStatus) -> i32 {
     status.code().unwrap_or(1)
 }
 
-#[cfg(windows)]
-fn python3_on_path() -> bool {
-    Command::new("python3")
-        .arg("--version")
+fn is_python3_executable(candidate: &str) -> bool {
+    Command::new(candidate)
+        .args([
+            "-c",
+            "import sys; sys.exit(0 if sys.version_info[0] >= 3 else 1)",
+        ])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
         .is_ok_and(|s| s.success())
 }
 
-fn resolve_program(program: &str, get: &dyn Fn(&str) -> Option<String>) -> String {
+fn resolve_python3_with(
+    get: &dyn Fn(&str) -> Option<String>,
+    probe: &dyn Fn(&str) -> bool,
+) -> Result<String, String> {
+    if let Some(custom) = get("PARITY_PYTHON").filter(|value| !value.is_empty()) {
+        return Ok(custom);
+    }
+    let candidates: &[&str] = if cfg!(windows) {
+        &["python3", "python"]
+    } else {
+        &["python3"]
+    };
+    for candidate in candidates {
+        if probe(candidate) {
+            return Ok((*candidate).to_string());
+        }
+    }
+    Err(
+        "run-repo-ci: Python 3 not found on PATH; install Python 3 or set PARITY_PYTHON."
+            .to_string(),
+    )
+}
+
+fn resolve_program(
+    program: &str,
+    get: &dyn Fn(&str) -> Option<String>,
+    python3: Option<&str>,
+) -> String {
     if program == "python3" {
+        if let Some(resolved) = python3 {
+            return resolved.to_string();
+        }
         if let Some(custom) = get("PARITY_PYTHON").filter(|value| !value.is_empty()) {
             return custom;
         }
-        #[cfg(windows)]
-        return if python3_on_path() {
-            "python3".to_string()
-        } else {
-            "python".to_string()
-        };
     }
     #[cfg(windows)]
     if program == "bash" {
@@ -350,9 +376,15 @@ fn resolve_program(program: &str, get: &dyn Fn(&str) -> Option<String>) -> Strin
 
 fn spawn(root: &Path, command: &[String], quiet: bool) -> i32 {
     let get = |name: &str| std::env::var(name).ok();
-    let program = resolve_program(&command[0], &get);
+    let resolved_python = resolve_python3_with(&get, &is_python3_executable).ok();
+    let program = resolve_program(&command[0], &get, resolved_python.as_deref());
     let mut process = Command::new(&program);
     process.args(&command[1..]).current_dir(root);
+    if get("PARITY_PYTHON").is_none_or(|v| v.is_empty()) {
+        if let Some(py) = resolved_python.as_deref() {
+            process.env("PARITY_PYTHON", py);
+        }
+    }
     if quiet {
         process.stdout(Stdio::null()).stderr(Stdio::null());
     }
