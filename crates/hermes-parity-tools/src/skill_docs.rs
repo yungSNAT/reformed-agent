@@ -302,9 +302,7 @@ fn ticked(value: &Py) -> String {
 fn drop_title_h1(body: &str, label: &str) -> String {
     let (first, rest) = body.split_once('\n').unwrap_or((body, ""));
     match first.strip_prefix("# ") {
-        Some(text) if text.trim().eq_ignore_ascii_case(label.trim()) => {
-            py::strip(rest).to_string()
-        }
+        Some(text) if text.trim().eq_ignore_ascii_case(label.trim()) => py::strip(rest).to_string(),
         _ => body.to_string(),
     }
 }
