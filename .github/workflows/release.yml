@@ -1121,6 +1121,10 @@ jobs:
             fi
             echo "${tag} already names ${DIGEST}."
           elif grep -qi 'not found' inspect.err; then
+            # GHCR has no immutable tags or conditional writes, so this check and
+            # the write can race a writer outside this serialised job (only the
+            # package's owner has that access). Reading the tag back makes a lost
+            # race fail the release (the read-back below) instead of passing silently.
             docker buildx imagetools create --tag "${tag}" "${IMAGE}@${DIGEST}"
           else
             cat inspect.err
