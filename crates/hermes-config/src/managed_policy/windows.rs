@@ -148,14 +148,11 @@ pub(super) fn verify_and_read_windows(
     path: &Path,
     max_bytes: u64,
 ) -> Result<Option<Vec<u8>>, ManagedPolicyError> {
-    let (root_path, parent_segs, leaf) = split_windows_segments(path)?;
+    let (root_path, global_root, parent_segs, leaf) = split_windows_segments(path)?;
     let program_data_id = resolve_program_data_dir()
         .ok()
         .and_then(|p| open_dir_for_identity(&p));
 
-    let global_root = global_nt_path(&root_path).ok_or_else(|| {
-        ManagedPolicyError::UntrustedLocation("managed policy path has no drive root".into())
-    })?;
     let mut cur_dir = nt_open_relative(None, &global_root, true)?.ok_or_else(|| {
         ManagedPolicyError::Unreadable(format!(
             "{} is not a machine-wide drive",
@@ -206,18 +203,20 @@ pub(super) fn verify_and_read_windows(
 
 fn split_windows_segments(
     path: &Path,
-) -> Result<(PathBuf, Vec<OsString>, OsString), ManagedPolicyError> {
+) -> Result<(PathBuf, OsString, Vec<OsString>, OsString), ManagedPolicyError> {
     require_trusted(path.is_absolute(), "managed policy path must be absolute")?;
     let mut root = PathBuf::new();
+    let mut global_root = OsString::new();
     let mut normals: Vec<OsString> = Vec::new();
     for comp in path.components() {
         match comp {
             Component::Prefix(p) => {
-                if !matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)) {
+                let (Prefix::Disk(drive) | Prefix::VerbatimDisk(drive)) = p.kind() else {
                     return Err(ManagedPolicyError::UntrustedLocation(
                         "managed policy path must reside on a local disk volume".into(),
                     ));
-                }
+                };
+                global_root = OsString::from(format!(r"\GLOBAL??\{}:\", char::from(drive)));
                 root.push(p.as_os_str());
             }
             Component::RootDir => {
@@ -236,7 +235,7 @@ fn split_windows_segments(
             "managed policy path has no filename".into(),
         ));
     };
-    Ok((root, parents.to_vec(), leaf.clone()))
+    Ok((root, global_root, parents.to_vec(), leaf.clone()))
 }
 
 /// Rewrites `C:\...` as `\GLOBAL??\C:\...` so `NtCreateFile` resolves the drive letter in the
@@ -654,9 +653,7 @@ mod tests {
         // A spare letter for the system volume, defined outside `\GLOBAL??`, stands in for a
         // `C:` that a standard user redefines in their own logon session.
         let system = default_managed_policy_path().unwrap();
-        let Some(Component::Prefix(drive)) = system.components().next() else {
-            panic!("{system:?} has no drive");
-        };
+        let drive = system.components().next().unwrap().as_os_str();
         // SAFETY: `GetLogicalDrives` takes no arguments.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let used = unsafe { GetLogicalDrives() };
@@ -664,11 +661,11 @@ mod tests {
             .rev()
             .find(|letter| used & (1 << (letter - b'A')) == 0)
             .unwrap();
-        map_process_drive(spare, drive.as_os_str());
+        map_process_drive(spare, drive);
         let policy = |drive: &str| PathBuf::from(format!(r"{drive}\ProgramData\Heron\policy.json"));
         let spare = format!("{}:", char::from(spare));
         assert!(Path::new(&format!(r"{spare}\Windows")).is_dir());
-        let system = drive.as_os_str().to_str().unwrap();
+        let system = drive.to_str().unwrap();
         assert_eq!(verify_and_read_windows(&policy(system), 1024), Ok(None));
         assert!(verify_and_read_windows(&policy(&spare), 1024).is_err());
     }
