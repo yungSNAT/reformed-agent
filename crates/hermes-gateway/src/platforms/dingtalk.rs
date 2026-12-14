@@ -429,7 +429,8 @@ impl DingTalkAdapter {
                     match Self::ws_uri(&endpoint, ticket) {
                         Ok(uri) => {
                             info!("DingTalk stream connecting…");
-                            match tokio_tungstenite::connect_async(&uri).await {
+                            match hermes_tools::tls::connect_ws_with_platform_tls(&uri, None).await
+                            {
                                 Ok((mut ws, _)) => {
                                     while inner.base.is_running() {
                                         tokio::select! {

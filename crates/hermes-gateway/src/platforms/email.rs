@@ -797,13 +797,6 @@ fn smtp_send_raw(req: SmtpSendRaw<'_>) -> Result<(), GatewayError> {
 // Raw IMAP receiver
 // ---------------------------------------------------------------------------
 
-fn build_imap_tls_config() -> Result<rustls::ClientConfig, rustls::Error> {
-    use rustls_platform_verifier::BuilderVerifierExt;
-    rustls::ClientConfig::builder()
-        .with_platform_verifier()
-        .map(|builder| builder.with_no_client_auth())
-}
-
 fn map_tls_init_err(err: rustls::Error) -> GatewayError {
     GatewayError::Platform(format!("TLS init: {err}"))
 }
@@ -829,7 +822,7 @@ fn imap_fetch_unseen(
 
     let addr = format!("{host}:{port}");
 
-    let config = build_imap_tls_config().map_err(map_tls_init_err)?;
+    let config = hermes_tools::tls::platform_tls_client_config().map_err(map_tls_init_err)?;
     let server_name = rustls::pki_types::ServerName::try_from(host.to_owned())
         .map_err(|e| GatewayError::Platform(format!("Invalid server name: {e}")))?;
     let conn =
@@ -1520,7 +1513,7 @@ mod tests {
 
     #[test]
     fn imap_tls_config_uses_platform_verifier_and_maps_errors() {
-        assert!(build_imap_tls_config().is_ok());
+        assert!(hermes_tools::tls::platform_tls_client_config().is_ok());
         let err = map_tls_init_err(rustls::Error::General("boom".into()));
         assert!(matches!(err, GatewayError::Platform(msg) if msg.contains("TLS init:")));
     }
