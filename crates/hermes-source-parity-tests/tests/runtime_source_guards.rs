@@ -141,11 +141,60 @@ fn is_production_rust_file(path: &str) -> bool {
         || name.ends_with("_coverage_gen.rs"))
 }
 
-fn production_prefix<'a>(text: &'a str, cfg_test: &Regex) -> &'a str {
-    match cfg_test.find(text) {
-        Some(found) => &text[..found.start()],
-        None => text,
+fn strip_cfg_test_blocks(text: &str, cfg_test: &Regex) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut skip_pending = false;
+    let mut brace_depth: usize = 0;
+    for line in text.lines() {
+        let mut keep = true;
+        if brace_depth > 0 {
+            keep = false;
+            brace_depth = update_brace_depth(brace_depth, line);
+        } else if skip_pending {
+            keep = false;
+            if line.contains('{') {
+                brace_depth = update_brace_depth(0, line);
+                skip_pending = false;
+            } else if line.contains(';') {
+                skip_pending = false;
+            }
+        } else if cfg_test.is_match(line) {
+            keep = false;
+            skip_pending = true;
+        }
+        if keep {
+            out.push_str(line);
+        }
+        out.push('\n');
     }
+    out
+}
+
+fn update_brace_depth(mut depth: usize, line: &str) -> usize {
+    for ch in line.chars() {
+        match ch {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    depth
+}
+
+#[test]
+fn strip_cfg_test_blocks_preserves_production_code_after_inline_tests() {
+    let cfg_test = Regex::new(r"(?m)^\s*#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]").unwrap();
+    let sample = "\
+fn before() { a.lock_or_recover(); }
+#[cfg(test)]
+mod tests {
+    fn helper() { b.lock().unwrap(); }
+}
+fn after() { c.lock().unwrap(); }
+";
+    let stripped = strip_cfg_test_blocks(sample, &cfg_test);
+    assert!(!stripped.contains("b.lock().unwrap()"));
+    assert!(stripped.contains("c.lock().unwrap()"));
 }
 
 #[test]
@@ -162,8 +211,8 @@ fn production_rust_uses_no_panicking_lock_unwrap() {
         let Ok(text) = fs::read_to_string(root.join(&path)) else {
             continue;
         };
-        let prod = production_prefix(&text, &cfg_test);
-        for m in panicking_lock.find_iter(prod) {
+        let prod = strip_cfg_test_blocks(&text, &cfg_test);
+        for m in panicking_lock.find_iter(&prod) {
             let line = prod[..m.start()].bytes().filter(|b| *b == b'\n').count() + 1;
             found.push(format!("{path}:{line}: {}", m.as_str().replace('\n', " ")));
         }

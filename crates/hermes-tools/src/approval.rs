@@ -430,7 +430,7 @@ impl GatewayApprovalEntry {
     }
 
     pub fn result(&self) -> Option<ApprovalChoice> {
-        *self.result.lock_or_recover()
+        self.result.lock().ok().and_then(|guard| *guard)
     }
 
     pub fn is_resolved(&self) -> bool {
@@ -446,12 +446,15 @@ impl GatewayApprovalEntry {
     }
 
     pub fn wait(&self, timeout: Duration) -> Option<ApprovalChoice> {
-        let result = self.result.lock_or_recover();
-        let (result, _) = self
-            .resolved
-            .wait_timeout_while(result, timeout, |choice| choice.is_none())
-            .expect("gateway approval condvar poisoned");
-        *result
+        self.result
+            .lock()
+            .ok()
+            .and_then(|result| {
+                self.resolved
+                    .wait_timeout_while(result, timeout, |choice| choice.is_none())
+                    .ok()
+            })
+            .and_then(|(result, _)| *result)
     }
 }
 
@@ -553,6 +556,10 @@ pub fn approve_permanent(pattern_key: &str) {
         .insert(pattern_key.to_string());
 }
 
+fn lock_query_fail_closed<T>(mutex: &Mutex<T>, check: impl FnOnce(&T) -> bool) -> bool {
+    mutex.lock().ok().is_some_and(|guard| check(&guard))
+}
+
 /// Return whether a warning pattern is approved in this session or process.
 pub fn is_approved(session_key: &str, pattern_key: &str) -> bool {
     let session_key = session_key.trim();
@@ -560,17 +567,19 @@ pub fn is_approved(session_key: &str, pattern_key: &str) -> bool {
     if pattern_key.is_empty() {
         return false;
     }
-    if PERMANENT_APPROVED.lock_or_recover().contains(pattern_key) {
+    if lock_query_fail_closed(&PERMANENT_APPROVED, |approved| {
+        approved.contains(pattern_key)
+    }) {
         return true;
     }
     if session_key.is_empty() {
         return false;
     }
-    SESSION_APPROVED
-        .lock_or_recover()
-        .get(session_key)
-        .map(|patterns| patterns.contains(pattern_key))
-        .unwrap_or(false)
+    lock_query_fail_closed(&SESSION_APPROVED, |approved| {
+        approved
+            .get(session_key)
+            .is_some_and(|patterns| patterns.contains(pattern_key))
+    })
 }
 
 /// Register a gateway callback that receives newly blocked command approvals.
@@ -848,7 +857,7 @@ pub fn is_session_yolo_enabled(session_key: &str) -> bool {
     if session_key.is_empty() {
         return false;
     }
-    SESSION_YOLO.lock_or_recover().contains(session_key)
+    lock_query_fail_closed(&SESSION_YOLO, |sessions| sessions.contains(session_key))
 }
 
 /// Toggle session approval bypass and return its new state.

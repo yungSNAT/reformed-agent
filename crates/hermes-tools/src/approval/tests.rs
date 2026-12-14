@@ -190,3 +190,44 @@ fn covers_empty_keys_yolo_toggle_tirith_persist_cron_and_authority_branches() {
 
     reset_approval_state_unlocked();
 }
+
+#[test]
+fn lock_query_fail_closed_returns_false_on_poisoned_mutex() {
+    let set = Arc::new(Mutex::new(HashSet::from(["allow_key".to_string()])));
+    assert!(lock_query_fail_closed(&set, |s| s.contains("allow_key")));
+
+    let poisoner = Arc::clone(&set);
+    let _ = std::thread::spawn(move || {
+        let _guard = poisoner.lock().expect("lock before poison");
+        panic!("poison approval mutex");
+    })
+    .join();
+    assert!(set.is_poisoned());
+    assert!(!lock_query_fail_closed(&set, |s| s.contains("allow_key")));
+}
+
+#[test]
+fn gateway_approval_entry_wait_fails_closed_when_poisoned() {
+    let entry = Arc::new(GatewayApprovalEntry {
+        request: GatewayApprovalRequest {
+            request_id: "req-poison".to_string(),
+            session_key: "sess-poison".to_string(),
+            command: "echo test".to_string(),
+            description: "poison test".to_string(),
+            pattern_key: "poison_key".to_string(),
+            pattern_keys: vec!["poison_key".to_string()],
+            allow_permanent: false,
+        },
+        result: Mutex::new(Some(ApprovalChoice::Once)),
+        resolved: Condvar::new(),
+    });
+    let poisoner = Arc::clone(&entry);
+    let _ = std::thread::spawn(move || {
+        let _guard = poisoner.result.lock().expect("lock before poison");
+        panic!("poison gateway entry");
+    })
+    .join();
+    assert!(entry.result.is_poisoned());
+    assert_eq!(entry.result(), None);
+    assert_eq!(entry.wait(Duration::from_millis(10)), None);
+}
