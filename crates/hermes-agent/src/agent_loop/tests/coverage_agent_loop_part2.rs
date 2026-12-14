@@ -445,6 +445,7 @@ mod coverage_agent_loop_part2 {
                         false,
                         None,
                         None,
+                        usize::MAX,
                         &mut errs,
                     )
                     .await;
