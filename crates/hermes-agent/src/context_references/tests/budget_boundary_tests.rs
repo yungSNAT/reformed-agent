@@ -110,7 +110,7 @@ async fn zero_byte_limit_streams_a_chunked_body_past_the_default_limit() {
     let mut raw =
         b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n".to_vec();
     let mut expected = Vec::new();
-    for fill in [b'a', b'b', b'c'] {
+    for fill in *b"abc" {
         let chunk = vec![fill; 256 * 1024];
         raw.extend_from_slice(format!("{:x}\r\n", chunk.len()).as_bytes());
         raw.extend_from_slice(&chunk);
