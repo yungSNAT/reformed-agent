@@ -485,3 +485,29 @@ fn a_sync_record_locked_past_its_busy_budget_is_written_again() {
     });
     assert!(recorded, "the sync was never recorded");
 }
+
+/// (l) Persistent `SQLITE_BUSY` without a stop signal terminates after
+/// `MAX_BUSY_WRITE_ATTEMPTS`, while non-busy errors fail immediately.
+#[test]
+fn persistent_busy_write_stops_at_retry_budget_and_non_busy_fails_immediately() {
+    let case = loop_case("d-2", "", "", "");
+    let root = repository();
+    let work = work(root.path(), &case);
+    let mut busy_calls = 0usize;
+    let err = until_written(&work.tools, || {
+        busy_calls += 1;
+        Err(QueueError::Busy("still locked".into()))
+    })
+    .unwrap_err();
+    assert_eq!(err, "still locked");
+    assert_eq!(busy_calls, crate::worker::MAX_BUSY_WRITE_ATTEMPTS);
+
+    let mut other_calls = 0usize;
+    let err = until_written(&work.tools, || {
+        other_calls += 1;
+        Err(QueueError::Failed("disk full".into()))
+    })
+    .unwrap_err();
+    assert_eq!(err, "disk full");
+    assert_eq!(other_calls, 1);
+}

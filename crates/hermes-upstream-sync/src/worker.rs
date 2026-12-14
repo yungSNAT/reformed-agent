@@ -610,17 +610,27 @@ pub fn process(
     Ok(())
 }
 
+/// Maximum consecutive busy-timeout retries for a single outcome or sync-record
+/// write before giving up and returning the busy error. Each attempt already
+/// waits SQLite's `busy_timeout` (5 s), bounding total wait to ~5 minutes.
+pub(crate) const MAX_BUSY_WRITE_ATTEMPTS: usize = 60;
+
 /// Writes an outcome, or the sync's record, again while the queue stays locked past each
-/// call's busy budget, until the worker is stopped: the write changes the row only while
-/// it is `processing`, and no other worker takes a `processing` row, so a second try
-/// cannot give it a second outcome. A stop is seen between calls, within one busy budget.
+/// call's busy budget, up to [`MAX_BUSY_WRITE_ATTEMPTS`] or until the worker is stopped:
+/// the write changes the row only while it is `processing`, and no other worker takes a
+/// `processing` row, so a second try cannot give it a second outcome. A stop is seen
+/// between calls, within one busy budget.
 pub(crate) fn until_written(
     tools: &Tools,
     mut write: impl FnMut() -> Result<bool, QueueError>,
 ) -> Result<bool, String> {
+    let mut attempts = 0usize;
     loop {
+        attempts += 1;
         match write() {
-            Err(QueueError::Busy(error)) if !tools.stop.load(Ordering::SeqCst) => {
+            Err(QueueError::Busy(error))
+                if attempts < MAX_BUSY_WRITE_ATTEMPTS && !tools.stop.load(Ordering::SeqCst) =>
+            {
                 log(Level::Warning, &format!("{error}; writing it again"));
             }
             written => return written.map_err(String::from),
