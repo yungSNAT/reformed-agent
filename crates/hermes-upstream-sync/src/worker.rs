@@ -624,18 +624,18 @@ pub(crate) fn until_written(
     tools: &Tools,
     mut write: impl FnMut() -> Result<bool, QueueError>,
 ) -> Result<bool, String> {
-    let mut attempts = 0usize;
-    loop {
-        attempts += 1;
-        match write() {
-            Err(QueueError::Busy(error))
-                if attempts < MAX_BUSY_WRITE_ATTEMPTS && !tools.stop.load(Ordering::SeqCst) =>
-            {
-                log(Level::Warning, &format!("{error}; writing it again"));
-            }
-            written => return written.map_err(String::from),
+    let mut last = write();
+    for _ in 1..MAX_BUSY_WRITE_ATTEMPTS {
+        let Err(QueueError::Busy(error)) = last else {
+            return last.map_err(String::from);
+        };
+        if tools.stop.load(Ordering::SeqCst) {
+            return Err(String::from(QueueError::Busy(error)));
         }
+        log(Level::Warning, &format!("{error}; writing it again"));
+        last = write();
     }
+    last.map_err(String::from)
 }
 
 /// `worker --recover`: settles each row a worker left `processing`. The
