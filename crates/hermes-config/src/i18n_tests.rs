@@ -74,6 +74,19 @@ fn bundled_catalogues_match_english() {
             );
         }
     }
+    let h = home();
+    for lang in ["en", "fr"] {
+        for (key, needle) in [
+            ("cli.commands.diff.not_enabled", "{ enabled: true }"),
+            ("cli.commands.rollback.not_enabled", "{ enabled: true }"),
+            ("tips.t256", "{telegram: {tool_progress: all}}"),
+        ] {
+            assert!(
+                translate(h.path(), lang, key, &[]).contains(needle),
+                "{lang} {key}"
+            );
+        }
+    }
 }
 
 #[test]
