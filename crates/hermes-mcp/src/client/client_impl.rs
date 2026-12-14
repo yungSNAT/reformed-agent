@@ -22,6 +22,8 @@ impl McpClient {
             ping_unsupported: false,
             modern_stdio: false,
             modern_http: false,
+            supports_resources: false,
+            supports_prompts: false,
             connect_timeout: Duration::from_secs(MCP_CONNECT_TIMEOUT_SECS),
         }
     }
@@ -132,10 +134,31 @@ impl McpClient {
         self.modern_http = false;
         self.tools.clear();
         self.resources.clear();
+        self.supports_resources = false;
+        self.supports_prompts = false;
         if let Some(mut transport) = self.transport.take() {
             transport.close().await?;
         }
         Ok(())
+    }
+
+    /// Returns `true` if the server advertised MCP resources capability.
+    pub fn supports_resources(&self) -> bool {
+        self.supports_resources
+    }
+
+    /// Returns `true` if the server advertised MCP prompts capability.
+    pub fn supports_prompts(&self) -> bool {
+        self.supports_prompts
+    }
+
+    fn record_server_capabilities(&mut self, capabilities: &Value) {
+        self.supports_resources = capabilities
+            .get("resources")
+            .is_some_and(|v| !v.is_null() && *v != Value::Bool(false));
+        self.supports_prompts = capabilities
+            .get("prompts")
+            .is_some_and(|v| !v.is_null() && *v != Value::Bool(false));
     }
 
     /// Returns `true` if the client is currently connected.
@@ -348,6 +371,8 @@ impl McpClient {
         self.connected_at = None;
         self.tools.clear();
         self.resources.clear();
+        self.supports_resources = false;
+        self.supports_prompts = false;
 
         let mut replacement = McpClient::new(config);
         if let Some(config) = sampling_config {
@@ -1090,6 +1115,8 @@ impl McpClient {
         self.connected_at = None;
         self.tools.clear();
         self.resources.clear();
+        self.supports_resources = false;
+        self.supports_prompts = false;
     }
 
     async fn recover_modern_stdio(&mut self) -> Result<(), McpError> {
@@ -1156,6 +1183,7 @@ impl McpClient {
                 message: "MCP discovery response omitted valid versions or capabilities".to_string(),
             });
         }
+        self.record_server_capabilities(&result["capabilities"]);
         if !versions.is_some_and(|versions| {
             versions.iter().any(|version| version == MODERN_PROTOCOL_VERSION)
         }) {
@@ -1324,6 +1352,7 @@ impl McpClient {
         let result = self.send_legacy_request("initialize", params).await?;
         let init_result: InitializeResult =
             serde_json::from_value(result).map_err(|e| McpError::Serialization(e.to_string()))?;
+        self.record_server_capabilities(&init_result.capabilities);
 
         let version = SUPPORTED_VERSIONS
             .iter()
