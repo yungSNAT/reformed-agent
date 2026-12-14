@@ -468,6 +468,7 @@ fn sudo_permission_listings_are_distinguished_from_power_commands() {
         "sudo -l -- telinit 0",
         "sudo -l su -c reboot",
         "sudo -ll su -c reboot",
+        "sudo -u root -l reboot",
     ]);
     assert_hardline(&[
         "sudo -l /usr/bin/systemctl reboot; sudo -n /usr/bin/systemctl poweroff",
@@ -478,6 +479,10 @@ fn sudo_permission_listings_are_distinguished_from_power_commands() {
         "sudo -p -l reboot",
         "sudo -l echo $(reboot)",
         "sudo -k /sbin/poweroff",
+        "sudo -l reboot && reboot",
+        "sudo -l reboot || poweroff",
+        "sudo -l reboot | reboot",
+        "sudo -u root reboot",
         "systemctl kexec",
     ]);
 }
