@@ -1718,6 +1718,13 @@ mod setup_flow_cov_tests {
             run_child("run-err", &input, &[]);
         }
 
+        let coreweave_input = format!("1\n{}\n\n\ncw-required-model\n", provider_idx("coreweave"));
+        run_child(
+            "run-ok",
+            &coreweave_input,
+            &[("COREWEAVE_API_KEY", "cw-test-env")],
+        );
+
         let openrouter_idx = provider_idx("openrouter");
         let default_model = setup_provider_defaults()[openrouter_idx - 1].model;
         for (custom_input, expected_model) in [
