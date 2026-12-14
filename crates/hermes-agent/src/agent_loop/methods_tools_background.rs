@@ -785,6 +785,7 @@ impl AgentLoop {
         tool_schemas: &[ToolSchema],
         contextlattice_connect_intent: bool,
         parent_budget_remaining_usd: Option<f64>,
+        parent_prompt_tokens: Option<u64>,
         tool_errors: &mut Vec<hermes_core::ToolErrorRecord>,
     ) -> Vec<ToolResult> {
         let mut join_set = JoinSet::new();
@@ -890,6 +891,7 @@ impl AgentLoop {
                 );
                 orchestrated.push(ToolResult::ok(&tc.id, output));
             }
+            orch.budget_results(&mut orchestrated, parent_prompt_tokens);
         }
 
         let record_join =

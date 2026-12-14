@@ -40,6 +40,7 @@ use crate::interrupt::InterruptController;
 
 pub mod continuation;
 mod recovery;
+mod summary_budget;
 
 /// Boxed `Send` future type alias used to short-circuit async-recursion
 /// between parent and child [`AgentLoop::execute_tool_calls`] futures.

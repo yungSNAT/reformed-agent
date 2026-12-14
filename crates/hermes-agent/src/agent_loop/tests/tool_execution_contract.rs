@@ -329,6 +329,7 @@ fn tool_dispatch_accounts_for_errors_and_keeps_valid_results() {
             &[],
             true,
             None,
+            None,
             &mut errors,
         ));
 
@@ -368,6 +369,7 @@ fn tool_dispatch_accounts_for_errors_and_keeps_valid_results() {
         1,
         &[],
         false,
+        None,
         None,
         &mut errors,
     ));

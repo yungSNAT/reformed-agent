@@ -1222,6 +1222,7 @@ impl AgentLoop {
                     self.config
                         .max_cost_usd
                         .map(|limit| (limit - spent_before_run_usd - session_cost_usd).max(0.0)),
+                    response.usage.as_ref().map(|usage| usage.prompt_tokens),
                     &mut tool_errors,
                 )
                 .await;
