@@ -171,8 +171,8 @@ fn deepinfra_catalog_credentials_use_env_token_and_base_url() {
     remove_env("DEEPINFRA_BASE_URL");
     let default_result = openai_compatible_catalog_credentials("deepinfra");
 
-    // An explicit base URL overrides the default and is trimmed.
-    set_env("DEEPINFRA_BASE_URL", "  https://example.invalid/v1  ");
+    // An explicit HTTPS override to a public host replaces the default and is trimmed.
+    set_env("DEEPINFRA_BASE_URL", "  https://1.1.1.1/v1  ");
     let override_result = openai_compatible_catalog_credentials("deepinfra");
 
     // A whitespace-only base URL falls back to the default.
@@ -197,7 +197,7 @@ fn deepinfra_catalog_credentials_use_env_token_and_base_url() {
     assert_eq!(
         override_result,
         Some((
-            "https://example.invalid/v1".to_string(),
+            "https://1.1.1.1/v1".to_string(),
             "deepinfra-token".to_string()
         ))
     );
@@ -239,11 +239,28 @@ fn catalogue_plugin_catalog_credentials_use_their_env_vars() {
         .map(openai_compatible_catalog_credentials)
         .into();
 
-    set_env("TOGETHER_BASE_URL", " https://together.example/v1 ");
-    set_env("REKA_BASE_URL", "https://reka.example/v1");
+    set_env("TOGETHER_BASE_URL", " https://1.1.1.1/v1 ");
+    set_env("REKA_BASE_URL", "https://[2606:4700:4700::1111]/v1");
     let overrides: Vec<_> = ["together", "reka"]
         .map(openai_compatible_catalog_credentials)
         .into();
+
+    let mut rejected = Vec::new();
+    for bad_url in [
+        "http://1.1.1.1/v1",
+        "https://127.0.0.1/v1",
+        "https://169.254.169.254/v1",
+        "https://metadata.google.internal/v1",
+        "not-a-url",
+    ] {
+        set_env("TOGETHER_BASE_URL", bad_url);
+        set_env("REKA_BASE_URL", bad_url);
+        rejected.push((
+            bad_url,
+            openai_compatible_catalog_credentials("together"),
+            openai_compatible_catalog_credentials("reka"),
+        ));
+    }
 
     for (name, value) in names.into_iter().zip(previous) {
         restore_env(name, value);
@@ -262,10 +279,14 @@ fn catalogue_plugin_catalog_credentials_use_their_env_vars() {
     assert_eq!(
         overrides,
         [
-            pair("https://together.example/v1", "tg-token"),
-            pair("https://reka.example/v1", "rk-token"),
+            pair("https://1.1.1.1/v1", "tg-token"),
+            pair("https://[2606:4700:4700::1111]/v1", "rk-token"),
         ]
     );
+    for (bad_url, together, reka) in rejected {
+        assert_eq!(together, None, "together must reject {bad_url}");
+        assert_eq!(reka, None, "reka must reject {bad_url}");
+    }
 }
 
 #[test]

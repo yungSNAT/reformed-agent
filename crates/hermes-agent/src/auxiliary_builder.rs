@@ -56,9 +56,9 @@ mod default_base_urls {
     pub const DEEPINFRA: &str = "https://api.deepinfra.com/v1/openai";
     pub const FIREWORKS: &str = "https://api.fireworks.ai/inference/v1";
     pub const UPSTAGE: &str = "https://api.upstage.ai/v1";
-    pub const COREWEAVE: &str = "https://api.inference.wandb.ai/v1";
-    pub const TOGETHER: &str = "https://api.together.ai/v1";
-    pub const REKA: &str = "https://api.reka.ai/v1";
+    pub const COREWEAVE: &str = crate::provider_profiles::COREWEAVE_BASE_URL;
+    pub const TOGETHER: &str = crate::provider_profiles::TOGETHER_BASE_URL;
+    pub const REKA: &str = crate::provider_profiles::REKA_BASE_URL;
     pub const TENCENT_TOKENHUB: &str = "https://tokenhub.tencentmaas.com/v1";
 }
 

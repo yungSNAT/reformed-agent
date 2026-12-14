@@ -201,6 +201,11 @@ fn openai_compatible_catalog_endpoint(provider: &str) -> Option<CatalogEndpoint>
     Some(endpoint)
 }
 
+fn is_safe_remote_catalog_base_url(url: &str) -> bool {
+    reqwest::Url::parse(url).is_ok_and(|parsed| parsed.scheme() == "https")
+        && hermes_tools::tools::url_safety::is_safe_url(url)
+}
+
 fn openai_compatible_catalog_credentials(provider: &str) -> Option<(String, String)> {
     let (base_env, default_base, key_envs) = openai_compatible_catalog_endpoint(provider)?;
     let token = key_envs.iter().find_map(|name| {
@@ -209,11 +214,19 @@ fn openai_compatible_catalog_credentials(provider: &str) -> Option<(String, Stri
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty())
     })?;
-    let base_url = base_env
+    let base_url = match base_env
         .and_then(|name| std::env::var(name).ok())
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| default_base.to_string());
+    {
+        Some(override_url) => {
+            if !is_safe_remote_catalog_base_url(&override_url) {
+                return None;
+            }
+            override_url
+        }
+        None => default_base.to_string(),
+    };
     Some((base_url, token))
 }
 
