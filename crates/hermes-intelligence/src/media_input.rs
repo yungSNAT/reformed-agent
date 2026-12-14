@@ -80,14 +80,30 @@ impl MediaWireFormat {
     }
 }
 
+/// Strip optional `provider/` or `provider:` prefix to inspect the canonical model name.
+fn canonical_model_leaf(model: &str) -> String {
+    let trimmed = model.trim().to_ascii_lowercase();
+    let after_slash = trimmed.rsplit('/').next().unwrap_or(&trimmed);
+    after_slash
+        .rsplit(':')
+        .next()
+        .unwrap_or(after_slash)
+        .to_string()
+}
+
 /// True when `model` natively accepts inline audio input (GPT-6.3 Astra and peers).
 pub fn model_supports_native_audio(model: &str) -> bool {
-    let lower = model.trim().to_ascii_lowercase();
-    lower.contains("gpt-6.3-astra")
-        || lower.contains("gpt-6.3")
-        || lower.contains("gpt-4o-audio")
-        || lower.contains("gemini-2.")
-        || lower.contains("gemini-3")
+    let leaf = canonical_model_leaf(model);
+    leaf == "gpt-6.3-astra"
+        || leaf.starts_with("gpt-6.3-astra-")
+        || leaf == "gpt-6.3"
+        || leaf.starts_with("gpt-6.3-")
+        || leaf == "gpt-4o-audio"
+        || leaf.starts_with("gpt-4o-audio-")
+        || leaf.starts_with("gemini-2.")
+        || leaf == "gemini-3"
+        || leaf.starts_with("gemini-3-")
+        || leaf.starts_with("gemini-3.")
 }
 
 /// Decide whether a media attachment should be sent natively or as a text path note.
@@ -161,6 +177,9 @@ mod tests {
 
         assert!(model_supports_native_audio("gpt-6.3-astra"));
         assert!(model_supports_native_audio("openai/gpt-6.3-astra"));
+        assert!(model_supports_native_audio("openai:gpt-6.3-astra-preview"));
+        assert!(!model_supports_native_audio("not-gpt-6.3"));
+        assert!(!model_supports_native_audio("my-gpt-6.3-astra-clone"));
         assert!(!model_supports_native_audio("plain-model"));
 
         assert_eq!(
