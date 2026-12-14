@@ -397,3 +397,32 @@ fn a_claim_locked_past_its_busy_budget_polls_again() {
         dumps(&rows(&work), None, false)
     );
 }
+
+/// (i) With `stop_when_empty`, an empty queue ends the loop at once.
+#[test]
+fn an_empty_queue_ends_a_loop_that_stops_when_empty() {
+    let case = loop_case("d-1", "", "", "");
+    let root = repository();
+    let work = work(root.path(), &case);
+    let queue = prepare(&work, &case);
+    Connection::open(work.dir.path().join("queue.db"))
+        .unwrap()
+        .execute("DELETE FROM queue_events", [])
+        .unwrap();
+    let config = config(root.path(), &case);
+    let tools = Tools {
+        git: work.tools.git.clone(),
+        gh: work.tools.gh.clone(),
+        timeout: work.tools.timeout,
+        cargo: work.tools.cargo.clone(),
+        cargo_timeout: work.tools.cargo_timeout,
+        bash: work.tools.bash.clone(),
+        stop: Default::default(),
+    };
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || sender.send(run_worker(&tools, &config, &queue, true)));
+    receiver
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap()
+        .unwrap();
+}

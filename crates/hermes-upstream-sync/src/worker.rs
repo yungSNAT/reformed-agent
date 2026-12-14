@@ -670,23 +670,21 @@ pub fn run_worker(
     let stopped = || tools.stop.load(Ordering::SeqCst);
     while !stopped() {
         match queue.claim_next() {
-            Ok(Some(item)) => {
-                process(tools, config, queue, &item)?;
-                continue;
-            }
+            Ok(Some(item)) => process(tools, config, queue, &item)?,
             Ok(None) if stop_when_empty => return Ok(()),
-            Ok(None) => {}
-            Err(QueueError::Busy(error)) => {
-                log(
-                    Level::Warning,
-                    &format!("{error}; claiming again after the poll interval"),
-                );
-            }
             Err(QueueError::Failed(error)) => return Err(error),
-        }
-        let until = Instant::now() + config.poll_interval;
-        while !stopped() && Instant::now() < until {
-            thread::sleep(Duration::from_millis(50).min(config.poll_interval));
+            claim => {
+                if let Err(QueueError::Busy(error)) = claim {
+                    log(
+                        Level::Warning,
+                        &format!("{error}; claiming again after the poll interval"),
+                    );
+                }
+                let until = Instant::now() + config.poll_interval;
+                while !stopped() && Instant::now() < until {
+                    thread::sleep(Duration::from_millis(50).min(config.poll_interval));
+                }
+            }
         }
     }
     Ok(())
