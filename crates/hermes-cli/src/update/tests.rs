@@ -467,60 +467,15 @@ async fn downloads_stay_on_allowed_hosts_under_size_limits() {
 #[test]
 fn each_release_target_maps_to_its_archive_and_windows_to_none() {
     for (os, arch, musl, want) in [
-        (
-            "linux",
-            "x86_64",
-            false,
-            Some("reformed-agent-linux-x86_64.tar.gz"),
-        ),
-        (
-            "linux",
-            "x86_64",
-            true,
-            Some("reformed-agent-linux-x86_64-musl.tar.gz"),
-        ),
-        (
-            "linux",
-            "aarch64",
-            false,
-            Some("reformed-agent-linux-aarch64.tar.gz"),
-        ),
-        (
-            "linux",
-            "aarch64",
-            true,
-            Some("reformed-agent-linux-aarch64-musl.tar.gz"),
-        ),
-        (
-            "linux",
-            "arm",
-            true,
-            Some("reformed-agent-linux-armv7-musl.tar.gz"),
-        ),
-        (
-            "linux",
-            "riscv64",
-            true,
-            Some("reformed-agent-linux-riscv64-musl.tar.gz"),
-        ),
-        (
-            "linux",
-            "x86",
-            true,
-            Some("reformed-agent-linux-i686-musl.tar.gz"),
-        ),
-        (
-            "macos",
-            "x86_64",
-            false,
-            Some("reformed-agent-macos-x86_64.tar.gz"),
-        ),
-        (
-            "macos",
-            "aarch64",
-            false,
-            Some("reformed-agent-macos-aarch64.tar.gz"),
-        ),
+        ("linux", "x86_64", false, Some("linux-x86_64")),
+        ("linux", "x86_64", true, Some("linux-x86_64-musl")),
+        ("linux", "aarch64", false, Some("linux-aarch64")),
+        ("linux", "aarch64", true, Some("linux-aarch64-musl")),
+        ("linux", "arm", true, Some("linux-armv7-musl")),
+        ("linux", "riscv64", true, Some("linux-riscv64-musl")),
+        ("linux", "x86", true, Some("linux-i686-musl")),
+        ("macos", "x86_64", false, Some("macos-x86_64")),
+        ("macos", "aarch64", false, Some("macos-aarch64")),
         ("linux", "arm", false, None),
         ("linux", "riscv64", false, None),
         ("linux", "x86", false, None),
@@ -528,9 +483,10 @@ fn each_release_target_maps_to_its_archive_and_windows_to_none() {
         ("windows", "aarch64", false, None),
         ("freebsd", "x86_64", false, None),
     ] {
+        let want = want.map(|s| format!("reformed-agent-{s}.tar.gz"));
         assert_eq!(
             release_asset(os, arch, musl),
-            want,
+            want.as_deref(),
             "{os} {arch} musl={musl}"
         );
     }
