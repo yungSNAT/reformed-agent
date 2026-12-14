@@ -408,3 +408,35 @@ fn a_typed_edit_never_swaps_a_mapping_and_a_scalar() {
     assert!(edit::apply_changes(&mut raw, &old, &new).is_err());
     assert_eq!(raw, yaml("{section: plain}"));
 }
+
+#[test]
+fn a_second_provider_reusing_a_key_needs_the_first_endpoint() {
+    let home = tempdir().unwrap();
+    let path = home.path().join("config.yaml");
+    let raw = "llm_providers:\n  office: {base_url: 'https://office.invalid', api_key_env: SYNTHETIC_OFFICE_KEY}\n";
+    fs::write(&path, raw).unwrap();
+
+    // Without an endpoint of its own, the new name would pick the destination.
+    let (mut settings, edit) = UserConfigEdit::open(&path).unwrap();
+    let mut second = settings.llm_providers["office"].clone();
+    second.base_url = None;
+    settings.llm_providers.insert("second".into(), second);
+    let error = edit.save(&settings).unwrap_err();
+    assert!(matches!(error, ConfigError::ValidationError(_)));
+    assert_eq!(fs::read_to_string(&path).unwrap(), raw);
+
+    // At the first provider's endpoint the key goes where it already goes.
+    let (mut settings, edit) = UserConfigEdit::open(&path).unwrap();
+    let same = settings.llm_providers["office"].clone();
+    settings.llm_providers.insert("second".into(), same);
+    edit.save(&settings).unwrap();
+    let (after, _) = UserConfigEdit::open(&path).unwrap();
+    for name in ["office", "second"] {
+        let provider = &after.llm_providers[name];
+        assert_eq!(provider.base_url.as_deref(), Some("https://office.invalid"));
+        assert_eq!(
+            provider.api_key_env.as_deref(),
+            Some("SYNTHETIC_OFFICE_KEY")
+        );
+    }
+}

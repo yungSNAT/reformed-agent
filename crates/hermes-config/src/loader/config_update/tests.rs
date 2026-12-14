@@ -317,3 +317,22 @@ fn a_changed_managed_policy_or_a_failed_lock_stops_the_save() {
     ));
     assert!(matches!(publish_failed(io()), ConfigError::ParseError(_)));
 }
+
+#[test]
+fn a_new_provider_does_not_inherit_the_previous_inline_endpoint_on_reload() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let home = tempdir().unwrap();
+    let path = home.path().join("config.yaml");
+    let inline = "model: {default: first, provider: source, base_url: 'https://source.invalid/v1', api_key: source-sentinel}\n";
+    fs::write(&path, inline).unwrap();
+
+    let saved = persist_model_selection(&path, "elsewhere:second").unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(!text.contains("source"), "{text}");
+    // The selection stands. Its provider must bring its own endpoint and key.
+    for config in [saved, crate::load_user_config_file(&path).unwrap()] {
+        assert_eq!(config.model.as_deref(), Some("elsewhere:second"));
+        let routes = serde_yaml::to_string(&config.llm_providers).unwrap();
+        assert!(!routes.contains("source"), "{routes}");
+    }
+}
