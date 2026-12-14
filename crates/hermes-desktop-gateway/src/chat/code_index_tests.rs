@@ -61,7 +61,8 @@ async fn a_second_turn_refreshes_the_first_turns_index_reading_no_unchanged_file
 async fn a_running_turn_holds_the_index_until_it_ends() {
     let home = tempfile::tempdir().unwrap();
     let (listener, api) = silent_model();
-    let listener = Arc::new(listener);
+    listener.set_nonblocking(true).unwrap();
+    let listener = tokio::net::TcpListener::from_std(listener).unwrap();
     let chat = indexing_gateway(home.path(), &api);
     let (conn, mut events) = canonical(1);
     let session = create(&chat, &conn).await;
@@ -72,12 +73,9 @@ async fn a_running_turn_holds_the_index_until_it_ends() {
             .await
             .unwrap();
         // The turn has refreshed its index and waits for the model.
-        let listener = Arc::clone(&listener);
-        let waiting = tokio::task::spawn_blocking(move || listener.accept().map(|(s, _)| s));
-        let _request = tokio::time::timeout(Duration::from_secs(10), waiting)
+        let (_request, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
             .await
             .expect("the turn reaches the model")
-            .unwrap()
             .unwrap();
         assert!(kept(&chat).is_none(), "{submission}: the index is taken");
         chat.call(&conn, "session.interrupt", json!({"session_id": session}))
