@@ -222,7 +222,7 @@ impl CodeIndex {
                     };
                     // The listing's stamp, taken before the read: a change after it shows as
                     // a new stamp in the next listing, so the file is read again.
-                    IndexedFile { stamp, ..file }
+                    with_listing_stamp(file, stamp)
                 }
             };
             stats.files_indexed += 1;
@@ -377,20 +377,19 @@ fn collect_source_files(root: &Path, max_files: usize) -> Vec<(PathBuf, Option<S
             continue;
         };
         for entry in entries.flatten() {
-            let Ok(ft) = entry.file_type() else {
-                continue;
-            };
-            let path = entry.path();
-            if ft.is_dir() {
-                if should_skip_dir(&path) {
-                    continue;
-                }
-                stack.push(path);
-            } else if ft.is_file() && is_indexable_source_path(&path) {
-                let stamp = entry.metadata().ok().as_ref().and_then(Stamp::of);
-                out.push((path, stamp));
-                if out.len() >= max_files {
-                    return out;
+            if let Ok(ft) = entry.file_type() {
+                let path = entry.path();
+                if ft.is_dir() {
+                    if should_skip_dir(&path) {
+                        continue;
+                    }
+                    stack.push(path);
+                } else if ft.is_file() && is_indexable_source_path(&path) {
+                    let stamp = entry.metadata().ok().as_ref().and_then(Stamp::of);
+                    out.push((path, stamp));
+                    if out.len() >= max_files {
+                        return out;
+                    }
                 }
             }
         }
@@ -445,6 +444,11 @@ fn language_for_ext(path: &Path) -> &'static str {
         "swift" => "swift",
         _ => "text",
     }
+}
+
+fn with_listing_stamp(mut file: IndexedFile, stamp: Option<Stamp>) -> IndexedFile {
+    file.stamp = stamp;
+    file
 }
 
 fn index_file(path: &Path, max_file_bytes: usize) -> Option<IndexedFile> {
@@ -869,5 +873,23 @@ const VERSION: &str = "1";
         for gone in ["c.rs", "d.rs", "fn b "] {
             assert!(!map.contains(gone), "{gone} in {map}");
         }
+    }
+
+    #[test]
+    fn with_listing_stamp_replaces_read_stamp_with_listing_stamp() {
+        let temp = tempfile::tempdir().unwrap();
+        let file_path = temp.path().join("a.rs");
+        fs::write(&file_path, "fn a() {}\n").unwrap();
+        let indexed = index_file(&file_path, 4096).unwrap();
+        let older = Stamp {
+            len: 1,
+            modified: SystemTime::UNIX_EPOCH,
+        };
+        assert_ne!(indexed.stamp, Some(older));
+        assert_eq!(
+            with_listing_stamp(indexed.clone(), Some(older)).stamp,
+            Some(older)
+        );
+        assert_eq!(with_listing_stamp(indexed, None).stamp, None);
     }
 }
