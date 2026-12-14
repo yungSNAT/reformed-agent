@@ -671,7 +671,6 @@ pub fn run_worker(
     while !stopped() {
         match queue.claim_next() {
             Ok(Some(item)) => process(tools, config, queue, &item)?,
-            Ok(None) if stop_when_empty => return Ok(()),
             Err(QueueError::Failed(error)) => return Err(error),
             claim => {
                 if let Err(QueueError::Busy(error)) = claim {
@@ -679,6 +678,8 @@ pub fn run_worker(
                         Level::Warning,
                         &format!("{error}; claiming again after the poll interval"),
                     );
+                } else if stop_when_empty {
+                    return Ok(());
                 }
                 let until = Instant::now() + config.poll_interval;
                 while !stopped() && Instant::now() < until {
