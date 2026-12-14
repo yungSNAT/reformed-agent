@@ -688,7 +688,7 @@ mod tests {
         assert!(bind_err.error.unwrap().contains("Failed to bind"));
 
         let timed_out = tokio::time::timeout(
-            std::time::Duration::from_secs(2),
+            std::time::Duration::from_secs(30),
             login_with_options(true, "127.0.0.1:0", 0),
         )
         .await

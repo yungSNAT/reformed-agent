@@ -532,14 +532,29 @@ mod tests {
 
     #[test]
     fn test_next_retain_document_id_and_flush_pending_turns() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
         let plugin = HindsightPlugin::new();
         *plugin.document_id.lock().unwrap() = "doc-x".into();
         assert_eq!(plugin.next_retain_document_id(), "doc-x-batch-1");
         assert_eq!(plugin.next_retain_document_id(), "doc-x-batch-2");
 
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock hindsight");
+        let addr = listener.local_addr().expect("mock addr");
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept retain request");
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .ok();
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
+        });
+
         *plugin.config.lock().unwrap() = Some(HindsightConfig {
             api_key: String::new(),
-            api_url: "http://127.0.0.1:1".into(),
+            api_url: format!("http://{addr}"),
             bank_id: "hermes".into(),
             bank_id_template: String::new(),
             budget: "mid".into(),
@@ -558,7 +573,7 @@ mod tests {
             retain_async: true,
             retain_tags: Vec::new(),
             observation_scopes: None,
-            timeout_secs: 1,
+            timeout_secs: 5,
         });
         plugin
             .session_turns
@@ -567,5 +582,6 @@ mod tests {
             .push(hindsight_turn_payload("u", "a", "2026-06-08T00:00:00Z"));
         plugin.flush_pending_turns("test");
         assert!(plugin.session_turns.lock().unwrap().is_empty());
+        server.join().expect("mock hindsight server finished");
     }
 }
