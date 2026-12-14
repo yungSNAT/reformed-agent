@@ -55,16 +55,20 @@ fn lock_profile(target: &Path, timeout: Duration) -> Result<File, ConfigError> {
             Err(TryLockError::WouldBlock) if start.elapsed() < timeout => {
                 std::thread::sleep(Duration::from_millis(10));
             }
-            Err(TryLockError::WouldBlock) => {
-                return Err(ConfigError::MergeConflict(
-                    "timed out waiting for profile lock".into(),
-                ));
-            }
-            Err(TryLockError::Error(err)) => return Err(io_to_config_error(err)),
+            Err(err) => return Err(lock_failed(err)),
         }
     }
     check_no_follow_leaf(&path, Some(identity), true)?;
     Ok(file)
+}
+
+fn lock_failed(err: TryLockError) -> ConfigError {
+    match err {
+        TryLockError::WouldBlock => {
+            ConfigError::MergeConflict("timed out waiting for profile lock".into())
+        }
+        TryLockError::Error(err) => io_to_config_error(err),
+    }
 }
 
 fn resolve_profile(path: &Path) -> Result<PathBuf, ConfigError> {
@@ -163,13 +167,15 @@ fn create_profile(path: &Path, bytes: &[u8]) -> Result<(), ConfigError> {
     super::verify_parent_unchanged(path, parent)?;
     temp.into_temp_path()
         .persist_noclobber(path)
-        .map_err(|err| {
-            if err.error.kind() == std::io::ErrorKind::AlreadyExists {
-                ConfigError::MergeConflict("another writer created the profile".into())
-            } else {
-                io_to_config_error(err.error)
-            }
-        })
+        .map_err(|err| publish_failed(err.error))
+}
+
+fn publish_failed(err: std::io::Error) -> ConfigError {
+    if err.kind() == std::io::ErrorKind::AlreadyExists {
+        ConfigError::MergeConflict("another writer created the profile".into())
+    } else {
+        io_to_config_error(err)
+    }
 }
 
 /// Save a global model selection without serialising the effective settings.

@@ -154,6 +154,13 @@ mod tests {
     use super::super::{set_user_config_value, ConfigError};
 
     #[test]
+    fn a_literal_key_longer_than_the_requested_path_is_not_a_match() {
+        let parts = ["a".to_owned(), "b".to_owned()];
+        assert_eq!(super::literal_path_len("a.b.c", &parts), None);
+        assert_eq!(super::literal_path_len("a.b", &parts), Some(2));
+    }
+
+    #[test]
     fn config_set_prefers_the_longest_literal_key_and_can_create_escaped_keys() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.yaml");

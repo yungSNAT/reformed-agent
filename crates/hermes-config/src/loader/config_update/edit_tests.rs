@@ -394,3 +394,17 @@ fn the_same_bytes_at_a_replaced_path_do_not_revalidate_an_old_edit() {
     ));
     assert_eq!(fs::read_to_string(&path).unwrap(), raw);
 }
+
+#[test]
+fn a_typed_edit_never_swaps_a_mapping_and_a_scalar() {
+    let yaml = |text: &str| serde_yaml::from_str::<Value>(text).unwrap();
+    // The profile holds a mapping where the settings held a scalar.
+    let mut raw = yaml("{future: kept}");
+    assert!(edit::apply_changes(&mut raw, &yaml("old"), &yaml("new")).is_err());
+    assert_eq!(raw, yaml("{future: kept}"));
+    // The profile holds a scalar where the settings hold a mapping.
+    let mut raw = yaml("{section: plain}");
+    let (old, new) = (yaml("{section: {a: 1}}"), yaml("{section: {a: 2}}"));
+    assert!(edit::apply_changes(&mut raw, &old, &new).is_err());
+    assert_eq!(raw, yaml("{section: plain}"));
+}

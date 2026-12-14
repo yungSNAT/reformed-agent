@@ -91,12 +91,11 @@ fn patch_settings(
     check_provider_routes(&original, &desired)?;
     let old = serde_yaml::to_value(original).map_err(yaml_to_config_error)?;
     let mut new = serde_yaml::to_value(desired).map_err(yaml_to_config_error)?;
-    if old.get("platforms") != new.get("platforms") {
-        if let Some(map) = root.as_mapping_mut() {
-            crate::python_yaml_compat::lift_root_platform_blocks(map, |name| {
-                old["platforms"].get(name) != new["platforms"].get(name)
-            });
-        }
+    let platforms_changed = old.get("platforms") != new.get("platforms");
+    if let Some(map) = root.as_mapping_mut().filter(|_| platforms_changed) {
+        crate::python_yaml_compat::lift_root_platform_blocks(map, |name| {
+            old["platforms"].get(name) != new["platforms"].get(name)
+        });
     }
     if old.get("mcp_servers") != new.get("mcp_servers") {
         preserve_servers(root, &old, &mut new);
@@ -224,7 +223,7 @@ fn strip_enabled_markers(config: &mut Value) {
 // The typed view contains defaults, normalised aliases and only known fields.
 // Walk the difference so an unrelated edit cannot replace a raw model block,
 // inject defaults or remove keys belonging to a newer version of the profile.
-fn apply_changes(raw: &mut Value, old: &Value, new: &Value) -> Result<(), ConfigError> {
+pub(super) fn apply_changes(raw: &mut Value, old: &Value, new: &Value) -> Result<(), ConfigError> {
     if old == new {
         return Ok(());
     }

@@ -264,3 +264,56 @@ fn refuses_linked_locks_and_a_looping_config_symlink() {
     assert!(path.is_symlink());
     assert_eq!(fs::read_to_string(other).unwrap(), "unchanged");
 }
+
+#[test]
+fn selection_keeps_a_managed_provider_nested_defaults_and_inline_routes() {
+    // A managed provider accepts its own name, and a repeat changes nothing.
+    let mut root = yaml("model: other:old\n");
+    assert!(model::select(&mut root, "managed:new", Some("managed")).unwrap());
+    assert_eq!(root["model"], "managed:new");
+    assert!(!model::select(&mut root, "managed:new", None).unwrap());
+
+    // An empty nested default is completed in place. An unknown shape is not.
+    let mut root = yaml("model: {default: {default: null}}\n");
+    assert!(model::select(&mut root, "new", None).unwrap());
+    assert_eq!(root["model"]["default"]["default"], "new");
+    let mut root = yaml("model: {default: {model: [1]}}\n");
+    assert!(model::select(&mut root, "new", None).is_err());
+
+    // A bare name cannot drop the provider of an inline endpoint.
+    let inline = "model: {default: old, provider: p, base_url: https://p.invalid/v1}\n";
+    let mut root = yaml(inline);
+    assert!(model::clear_explicit_provider(&mut root).is_err());
+    assert_eq!(root, yaml(inline));
+}
+
+#[test]
+fn a_changed_managed_policy_or_a_failed_lock_stops_the_save() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let home = tempdir().unwrap();
+    let path = home.path().join("config.yaml");
+    fs::write(&path, "model: first\n").unwrap();
+
+    // The caller read a managed policy that is no longer the current one.
+    let stale = serde_json::json!({});
+    let (update, root) = Update::open(&path).unwrap();
+    let result = save_selection(update, root, "second", Some(&stale), false);
+    assert!(matches!(result, Err(ConfigError::MergeConflict(_))));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "model: first\n");
+
+    // No lock file can be created in a missing folder.
+    let missing = home.path().join("missing/config.yaml");
+    assert!(lock_profile(&missing, Duration::ZERO).is_err());
+    assert!(!home.path().join("missing").exists());
+
+    let io = || std::io::Error::other("synthetic");
+    assert!(matches!(
+        lock_failed(TryLockError::WouldBlock),
+        ConfigError::MergeConflict(_)
+    ));
+    assert!(matches!(
+        lock_failed(TryLockError::Error(io())),
+        ConfigError::ParseError(_)
+    ));
+    assert!(matches!(publish_failed(io()), ConfigError::ParseError(_)));
+}
