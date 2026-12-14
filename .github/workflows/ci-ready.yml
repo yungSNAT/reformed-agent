@@ -163,7 +163,7 @@ jobs:
           rustup toolchain install
           rustup component add llvm-tools
       - name: Install cargo-llvm-cov and cargo-nextest
-        uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: cargo-llvm-cov@0.9.1,cargo-nextest@0.9.150
           fallback: none
@@ -264,7 +264,7 @@ jobs:
         run: rustup toolchain install --component llvm-tools
       - name: Install cargo-llvm-cov and cargo-nextest
         if: env.RUN_RUST == 'true'
-        uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: cargo-llvm-cov@0.9.1,cargo-nextest@0.9.150
           fallback: none
@@ -341,7 +341,8 @@ jobs:
                 'tool_script_reference_rejects_windows_rooted_drive_unc_and_verbatim_paths',
                 'test_script_path_is_the_checked_path_without_the_verbatim_prefix',
                 'catalog_seed_lists_pending_and_is_idempotent',
-                'two_schedulers_observe_pauses_removals_edits_and_one_shot_completion'
+                'two_schedulers_observe_pauses_removals_edits_and_one_shot_completion',
+                'lifecycle_guard::'
               )
             },
             @{
@@ -757,7 +758,7 @@ jobs:
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install --component llvm-tools
       - name: Install cargo-llvm-cov
-        uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: cargo-llvm-cov@0.9.1
           fallback: none
