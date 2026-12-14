@@ -29,8 +29,8 @@ UPSTREAM_URL           Upstream remote URL (default: NousResearch/hermes-agent).
 UPSTREAM_REVISION      Upstream commit or branch to gate against (default: the\n                         \
 pinned revision; use main to measure current drift).\n  \
 SKIP_UPSTREAM_FETCH    true/false; use the existing upstream/parity-reference.\n\n\
-Tested on Linux; written for macOS too, but no CI job runs it there. Not\n\
-supported on Windows, where it exits with an error before any step.",
+Tested on Linux and Windows (requires Git Bash and Python 3 on Windows; set\n\
+PARITY_PYTHON if python3 is not on PATH); written for macOS too.",
     args_override_self = true
 )]
 pub struct RepoCiArgs {
@@ -319,8 +319,39 @@ fn exit_code(status: std::process::ExitStatus) -> i32 {
     status.code().unwrap_or(1)
 }
 
+#[cfg(windows)]
+fn python3_on_path() -> bool {
+    Command::new("python3")
+        .arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+fn resolve_program(program: &str, get: &dyn Fn(&str) -> Option<String>) -> String {
+    if program == "python3" {
+        if let Some(custom) = get("PARITY_PYTHON").filter(|value| !value.is_empty()) {
+            return custom;
+        }
+        #[cfg(windows)]
+        return if python3_on_path() {
+            "python3".to_string()
+        } else {
+            "python".to_string()
+        };
+    }
+    #[cfg(windows)]
+    if program == "bash" {
+        return crate::script_helpers::bash();
+    }
+    program.to_string()
+}
+
 fn spawn(root: &Path, command: &[String], quiet: bool) -> i32 {
-    let mut process = Command::new(&command[0]);
+    let get = |name: &str| std::env::var(name).ok();
+    let program = resolve_program(&command[0], &get);
+    let mut process = Command::new(&program);
     process.args(&command[1..]).current_dir(root);
     if quiet {
         process.stdout(Stdio::null()).stderr(Stdio::null());
@@ -341,12 +372,13 @@ fn spawn(root: &Path, command: &[String], quiet: bool) -> i32 {
     }
 }
 
-/// Windows is refused before any step: see the after-help.
+/// Supported host platforms: Linux, macOS, and Windows.
 fn check_platform(os: &str) -> Result<(), String> {
-    if os == "windows" {
-        return Err("run-repo-ci: not supported on Windows; run it on Linux.".to_string());
+    if matches!(os, "linux" | "macos" | "windows") {
+        Ok(())
+    } else {
+        Err(format!("run-repo-ci: unsupported host OS `{os}`."))
     }
-    Ok(())
 }
 
 pub fn run(args: RepoCiArgs) -> Result<i32, String> {

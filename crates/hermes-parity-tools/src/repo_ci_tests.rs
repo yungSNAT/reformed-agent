@@ -132,22 +132,31 @@ fn a_non_default_remote_and_url_reach_every_call_that_names_them() {
 }
 
 #[test]
-fn windows_is_refused_before_any_step() {
-    assert!(check_platform("windows")
-        .unwrap_err()
-        .contains("not supported on Windows"));
+fn supported_platforms_include_linux_macos_and_windows() {
     assert_eq!(check_platform("linux"), Ok(()));
     assert_eq!(check_platform("macos"), Ok(()));
+    assert_eq!(check_platform("windows"), Ok(()));
+    assert!(check_platform("plan9").unwrap_err().contains("unsupported"));
 }
 
-#[cfg(windows)]
 #[test]
-fn run_exits_with_the_refusal_on_windows() {
-    let error = run(RepoCiArgs {
-        skip_upstream_fetch: true,
-    })
-    .unwrap_err();
-    assert!(error.contains("not supported on Windows"));
+fn resolve_program_honours_parity_python_and_windows_bash() {
+    let custom = |name: &str| (name == "PARITY_PYTHON").then(|| "/custom/python3.12".to_string());
+    let none = |_: &str| None;
+    assert_eq!(resolve_program("python3", &custom), "/custom/python3.12");
+    assert_eq!(resolve_program("cargo", &none), "cargo");
+    #[cfg(windows)]
+    {
+        let resolved_bash = resolve_program("bash", &none);
+        assert_eq!(resolved_bash, crate::script_helpers::bash());
+        let resolved_py = resolve_program("python3", &none);
+        assert!(resolved_py == "python3" || resolved_py == "python");
+    }
+    #[cfg(not(windows))]
+    {
+        assert_eq!(resolve_program("bash", &none), "bash");
+        assert_eq!(resolve_program("python3", &none), "python3");
+    }
 }
 
 /// Commands that the hosted job and local runner execute in the same form.
