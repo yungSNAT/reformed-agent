@@ -21,31 +21,33 @@ fn the_label_shows_a_bolt_on_mains_power_and_a_battery_otherwise() {
 
 #[test]
 fn a_windows_power_status_reads_only_a_known_battery() {
+    let _ = read();
+    assert_eq!(windows_reading(false, 1, 8, 50), None);
     assert_eq!(
-        windows_reading(1, 8, 50),
+        windows_reading(true, 1, 8, 50),
         Some(Reading {
             percent: 50,
             plugged: true
         })
     );
     assert_eq!(
-        windows_reading(0, 0, 100),
+        windows_reading(true, 0, 0, 100),
         Some(Reading {
             percent: 100,
             plugged: false
         })
     );
     assert_eq!(
-        windows_reading(255, 1, 0),
+        windows_reading(true, 255, 1, 0),
         Some(Reading {
             percent: 0,
             plugged: false
         })
     );
-    assert_eq!(windows_reading(1, 128, 50), None);
-    assert_eq!(windows_reading(1, 255, 50), None);
-    assert_eq!(windows_reading(1, 0, 101), None);
-    assert_eq!(windows_reading(1, 0, 255), None);
+    assert_eq!(windows_reading(true, 1, 128, 50), None);
+    assert_eq!(windows_reading(true, 1, 255, 50), None);
+    assert_eq!(windows_reading(true, 1, 0, 101), None);
+    assert_eq!(windows_reading(true, 1, 0, 255), None);
 }
 
 #[test]

@@ -60,10 +60,9 @@ pub fn read() -> Option<Reading> {
     let mut status: SYSTEM_POWER_STATUS = unsafe { std::mem::zeroed() };
     // SAFETY: `status` is a live, writable SYSTEM_POWER_STATUS for the call's duration.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    if unsafe { GetSystemPowerStatus(&mut status) } == 0 {
-        return None;
-    }
+    let ok = unsafe { GetSystemPowerStatus(&mut status) } != 0;
     windows_reading(
+        ok,
         status.ACLineStatus,
         status.BatteryFlag,
         status.BatteryLifePercent,
@@ -141,8 +140,8 @@ fn read_sysfs(root: &std::path::Path) -> Option<Reading> {
 /// A `SYSTEM_POWER_STATUS` as a reading: flag 128 is no battery, 255 and a percentage of 255
 /// are unknown, and AC line status 1 is mains power.
 #[cfg(any(windows, test))]
-fn windows_reading(ac_line: u8, flag: u8, percent: u8) -> Option<Reading> {
-    if flag == 128 || flag == 255 || percent > 100 {
+fn windows_reading(ok: bool, ac_line: u8, flag: u8, percent: u8) -> Option<Reading> {
+    if !ok || flag == 128 || flag == 255 || percent > 100 {
         return None;
     }
     Some(Reading {
