@@ -162,11 +162,21 @@ fn adversarial_malformed_pdfs_fail_promptly_within_bounds() {
         "[".repeat(4096),
         "]".repeat(4096)
     );
-    let cyclic = b"%PDF-1.4\n\
-1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n\
-2 0 obj\n<< /Type /Pages /Kids [2 0 R] /Count 1 >>\nendobj\n\
-trailer\n<< /Root 1 0 R >>\n%%EOF\n";
-    for (name, bytes) in [("nested", nested.into_bytes()), ("cyclic", cyclic.to_vec())] {
+    // Structurally valid PDF with exact xref/startxref whose /Pages tree is cyclic.
+    let mut cyclic = b"%PDF-1.4\n".to_vec();
+    let o1 = cyclic.len();
+    cyclic.extend(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+    let o2 = cyclic.len();
+    cyclic.extend(b"2 0 obj\n<< /Type /Pages /Kids [2 0 R] /Count 1 >>\nendobj\n");
+    let xref = cyclic.len();
+    cyclic.extend(
+        format!(
+            "xref\n0 3\n0000000000 65535 f \n{o1:010} 00000 n \n{o2:010} 00000 n \n\
+             trailer\n<< /Size 3 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+        )
+        .as_bytes(),
+    );
+    for (name, bytes) in [("nested", nested.into_bytes()), ("cyclic", cyclic)] {
         let start = std::time::Instant::now();
         let err = pdf(bytes, name).unwrap_err();
         assert!(err.starts_with("PDF "), "{name}: {err}");
