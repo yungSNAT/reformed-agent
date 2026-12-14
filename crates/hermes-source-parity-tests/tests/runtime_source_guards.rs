@@ -220,68 +220,80 @@ fn try_enter_literal_or_comment(
     None
 }
 
-fn scan_code_braces(line: &str, state: &mut BraceScanState, depth: &mut usize) -> bool {
-    let bytes = line.as_bytes();
-    let mut i = 0;
-    let mut saw_open = false;
-    while i < bytes.len() {
-        if let Some(next) = advance_in_literal_or_comment(bytes, i, state) {
-            i = next;
-            continue;
+fn blank_range(out: &mut [u8], start: usize, end: usize) {
+    for b in &mut out[start..end] {
+        if *b != b'\n' {
+            *b = b' ';
         }
-        if bytes[i..].starts_with(b"//") {
-            break;
-        }
-        if let Some(next) = try_enter_literal_or_comment(bytes, i, state) {
-            i = next;
-            continue;
-        }
-        match bytes[i] {
-            b'{' => {
-                *depth += 1;
-                saw_open = true;
-            }
-            b'}' => *depth = depth.saturating_sub(1),
-            _ => {}
-        }
-        i += 1;
     }
-    saw_open
+}
+
+fn step_skipped_token(
+    bytes: &[u8],
+    i: usize,
+    state: &mut BraceScanState,
+    skip_pending: &mut bool,
+    brace_depth: &mut usize,
+) -> usize {
+    if let Some(next) = advance_in_literal_or_comment(bytes, i, state) {
+        return next.min(bytes.len());
+    }
+    if bytes[i..].starts_with(b"//") {
+        let mut j = i + 2;
+        while j < bytes.len() && bytes[j] != b'\n' {
+            j += 1;
+        }
+        return j;
+    }
+    if let Some(next) = try_enter_literal_or_comment(bytes, i, state) {
+        return next.min(bytes.len());
+    }
+    match bytes[i] {
+        b'{' => {
+            *brace_depth += 1;
+            *skip_pending = false;
+        }
+        b'}' => *brace_depth = brace_depth.saturating_sub(1),
+        b';' if *skip_pending && *brace_depth == 0 => *skip_pending = false,
+        _ => {}
+    }
+    i + 1
 }
 
 fn strip_cfg_test_blocks(text: &str, cfg_test: &Regex) -> String {
-    let mut out = String::with_capacity(text.len());
+    let bytes = text.as_bytes();
+    let mut out = bytes.to_vec();
+    let mut attr_ranges = cfg_test
+        .find_iter(text)
+        .map(|m| (m.start(), m.end()))
+        .peekable();
     let mut state = BraceScanState::default();
     let mut skip_pending = false;
     let mut brace_depth: usize = 0;
-    for line in text.lines() {
-        let mut keep = true;
-        if brace_depth > 0 {
-            keep = false;
-            scan_code_braces(line, &mut state, &mut brace_depth);
-        } else if skip_pending {
-            keep = false;
-            let saw_open = scan_code_braces(line, &mut state, &mut brace_depth);
-            if saw_open
-                || (brace_depth == 0
-                    && !state.in_string
-                    && state.raw_hashes.is_none()
-                    && state.block_comment_depth == 0
-                    && line.contains(';'))
-            {
-                skip_pending = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        while attr_ranges.peek().is_some_and(|&(s, _)| s < i) {
+            attr_ranges.next();
+        }
+        if !skip_pending && brace_depth == 0 {
+            if let Some(&(s, e)) = attr_ranges.peek() {
+                if s == i {
+                    attr_ranges.next();
+                    blank_range(&mut out, s, e);
+                    skip_pending = true;
+                    state = BraceScanState::default();
+                    i = e;
+                    continue;
+                }
             }
-        } else if cfg_test.is_match(line) {
-            keep = false;
-            skip_pending = true;
-            state = BraceScanState::default();
+            i += 1;
+            continue;
         }
-        if keep {
-            out.push_str(line);
-        }
-        out.push('\n');
+        let next = step_skipped_token(bytes, i, &mut state, &mut skip_pending, &mut brace_depth);
+        blank_range(&mut out, i, next);
+        i = next;
     }
-    out
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 #[test]
@@ -289,6 +301,7 @@ fn strip_cfg_test_blocks_preserves_production_code_after_inline_tests() {
     let cfg_test = Regex::new(r"(?m)^\s*#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]").unwrap();
     let sample = r##"fn before() { a.lock_or_recover(); }
 #[cfg(test)]
+// comment with ; should not terminate skip_pending
 mod tests {
     const OPEN: &str = "{";
     const RAW: &str = r#"{{"#;
@@ -296,11 +309,12 @@ mod tests {
     // comment with {
     /* block comment with { */
     fn helper() { b.lock().unwrap(); }
-}
+} fn same_line_after() { d.lock().unwrap(); }
 fn after() { c.lock().unwrap(); }
 "##;
     let stripped = strip_cfg_test_blocks(sample, &cfg_test);
     assert!(!stripped.contains("b.lock().unwrap()"));
+    assert!(stripped.contains("d.lock().unwrap()"));
     assert!(stripped.contains("c.lock().unwrap()"));
 }
 
