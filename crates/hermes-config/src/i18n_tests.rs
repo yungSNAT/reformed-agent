@@ -154,6 +154,7 @@ fn language_ids_cannot_name_a_path() {
 
 #[test]
 fn overlay_files_name_languages() {
+    let _guard = crate::managed_gateway::test_lock::lock();
     let home = home();
     let h = home.path();
     write_overlay(h, "pl.yaml", b"a: b\n");
@@ -171,6 +172,7 @@ fn overlay_files_name_languages() {
 
 #[test]
 fn overlay_wins_key_by_key_and_english_fills_the_rest() {
+    let _guard = crate::managed_gateway::test_lock::lock();
     let home = home();
     let h = home.path();
     write_overlay(
@@ -199,7 +201,94 @@ fn overlay_wins_key_by_key_and_english_fills_the_rest() {
 }
 
 #[test]
+fn english_overlays_cannot_change_the_background_fields() {
+    let _guard = crate::managed_gateway::test_lock::lock();
+    let home = home();
+    let h = home.path();
+    let key = "gateway.background.started";
+    let args: &[Arg] = &[("preview", &"sum up"), ("task_id", &"bg_1")];
+    let original = translate(h, "en", key, args);
+    assert!(original.contains("Task ID: bg_1"));
+    for bad in [
+        "{preview}",
+        "{preview} {task_id} {other}",
+        "{preview} {task_id} }",
+    ] {
+        write_overlay(
+            h,
+            "en.yaml",
+            format!("gateway.background.started: '{bad}'\ngateway.retry.no_previous: Custom\n")
+                .as_bytes(),
+        );
+        reset_language_cache(h);
+        assert_eq!(translate(h, "en", key, args), original);
+        assert_eq!(translate(h, "pl", key, args), original);
+        assert_eq!(translate(h, "en", RETRY, &[]), "Custom");
+        write_overlay(h, "fr.yaml", b"gateway.background.started: '{preview}'\n");
+        assert_eq!(translate(h, "fr", key, args), original);
+        assert!(translate(h, "de", key, args).contains("bg_1"));
+    }
+    write_overlay(
+        h,
+        "en.yaml",
+        b"gateway.background.started: '{task_id}: {preview}'\n",
+    );
+    reset_language_cache(h);
+    for lang in ["en", "pl", "fr"] {
+        assert_eq!(translate(h, lang, key, args), "bg_1: sum up");
+    }
+}
+
+#[test]
+fn concurrent_first_reads_warn_once() {
+    let _guard = crate::managed_gateway::test_lock::lock();
+    let home = home();
+    let h = home.path();
+    write_overlay(h, "de.yaml", b"bad: [\n");
+    let start = std::sync::Barrier::new(8);
+    let (_, logs) = with_logs(|| {
+        let dispatch = tracing::dispatcher::get_default(Clone::clone);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    tracing::dispatcher::with_default(&dispatch, || {
+                        start.wait();
+                        assert_eq!(translate(h, "de", RETRY, &[]), RETRY_DE);
+                    })
+                });
+            }
+        });
+    });
+    assert_eq!(
+        logs.matches("Failed to load the i18n overlay").count(),
+        1,
+        "{logs}"
+    );
+}
+
+#[test]
+fn an_unreadable_overlay_warns_but_a_missing_file_does_not() {
+    let _guard = crate::managed_gateway::test_lock::lock();
+    let home = home();
+    let h = home.path();
+    std::fs::create_dir_all(h.join("locales/de.yaml")).unwrap();
+    let (text, logs) = with_logs(|| translate(h, "de", RETRY, &[]));
+    assert_eq!(text, RETRY_DE);
+    assert!(logs.contains("expected a regular file"), "{logs}");
+    // Windows reports a non-directory parent as NotFound.
+    #[cfg(unix)]
+    {
+        let other = self::home();
+        std::fs::write(other.path().join("locales"), b"not a directory").unwrap();
+        let (text, logs) = with_logs(|| translate(other.path(), "en", RETRY, &[]));
+        assert_eq!(text, RETRY_EN);
+        assert!(logs.contains("Failed to load the i18n overlay"), "{logs}");
+    }
+}
+
+#[test]
 fn a_malformed_overlay_falls_back_to_bundled_text_and_logs_once() {
+    let _guard = crate::managed_gateway::test_lock::lock();
     let home = home();
     let h = home.path();
     write_overlay(h, "de.yaml", b"gateway: [unclosed\n");
@@ -266,6 +355,11 @@ fn every_alias_names_a_bundled_catalogue() {
 fn an_unclosed_brace_names_no_placeholder() {
     assert!(placeholders("left {open").is_empty());
     assert_eq!(placeholders("{a} then {b"), BTreeSet::from(["a"]));
+    assert!(placeholders(&"{x".repeat(100_000)).is_empty());
+    assert_eq!(
+        placeholders("left {open {inner}"),
+        BTreeSet::from(["inner"])
+    );
 }
 
 #[test]
@@ -297,6 +391,7 @@ fn placeholders_are_filled_as_python_formats_them() {
 
 #[test]
 fn a_translation_that_cannot_be_filled_never_loses_the_value() {
+    let _guard = crate::managed_gateway::test_lock::lock();
     let home = home();
     let h = home.path();
     let cmd: &dyn Display = &"rm -rf /";
@@ -342,6 +437,7 @@ fn a_translation_that_cannot_be_filled_never_loses_the_value() {
 
 #[test]
 fn reset_forgets_only_that_home() {
+    let _guard = crate::managed_gateway::test_lock::lock();
     let (a, b) = (home(), home());
     for home in [&a, &b] {
         write_overlay(
@@ -368,7 +464,12 @@ fn reset_forgets_only_that_home() {
 #[test]
 fn hermes_language_overrides_display_language() {
     let _guard = crate::managed_gateway::test_lock::lock();
-    let saved = ["HERMES_HOME", "HERMES_LANGUAGE"].map(|k| (k, std::env::var_os(k)));
+    let saved = [
+        "HERMES_HOME",
+        "HERMES_LANGUAGE",
+        "HERMES_IGNORE_USER_CONFIG",
+    ]
+    .map(|k| (k, std::env::var_os(k)));
     let home = home();
     let h = home.path();
     // SAFETY: tests that change the environment hold the crate's test lock.
@@ -399,6 +500,21 @@ fn hermes_language_overrides_display_language() {
     assert_eq!(t(RETRY, &[]), RETRY_EN);
     crate::set_user_config_value(h, "display.language", "true").unwrap();
     assert_eq!(t(RETRY, &[]), RETRY_EN);
+
+    write_overlay(h, "en.yaml", b"gateway.retry.no_previous: Custom\n");
+    write_overlay(h, "pl.yaml", b"gateway.retry.no_previous: Inne\n");
+    reset_language_cache(h);
+    assert_eq!(t(RETRY, &[]), "Custom");
+    assert_eq!(resolve_language_id("pl", h).as_deref(), Some("pl"));
+    // SAFETY: as above.
+    unsafe { std::env::set_var("HERMES_IGNORE_USER_CONFIG", "1") };
+    let ignored = t(RETRY, &[]);
+    let custom = resolve_language_id("pl", h);
+    // SAFETY: as above.
+    unsafe { std::env::remove_var("HERMES_IGNORE_USER_CONFIG") };
+    assert_eq!(ignored, RETRY_EN);
+    assert_eq!(custom, None);
+    assert_eq!(t(RETRY, &[]), "Custom");
 
     for (key, value) in saved {
         // SAFETY: as above.

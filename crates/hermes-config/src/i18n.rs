@@ -10,7 +10,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::{Display, Write as _};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock};
 
 /// The language every lookup falls back to.
 const DEFAULT_LANGUAGE: &str = "en";
@@ -118,12 +118,13 @@ const ALIASES: &[(&str, &str)] = &[
 ];
 
 type Catalog = Arc<HashMap<String, String>>;
+type CatalogSlot = Arc<OnceLock<Catalog>>;
 
 /// Everything read from a profile home, kept until [`reset_language_cache`] for that home.
 #[derive(Default)]
 struct Cache {
-    catalogs: HashMap<(PathBuf, String), Catalog>,
-    config_language: HashMap<PathBuf, String>,
+    catalogs: HashMap<(Option<PathBuf>, String), CatalogSlot>,
+    config_language: HashMap<(PathBuf, bool), String>,
     overlay_languages: HashMap<PathBuf, Arc<BTreeSet<String>>>,
 }
 
@@ -144,8 +145,12 @@ pub fn t(key: &str, args: &[Arg]) -> String {
 /// display.language` calls this; edit an overlay file and the next process sees it.
 pub fn reset_language_cache(home: &Path) {
     let mut cache = cache();
-    cache.catalogs.retain(|(cached, _), _| cached != home);
-    cache.config_language.remove(home);
+    cache
+        .catalogs
+        .retain(|(cached, _), _| cached.as_deref() != Some(home));
+    cache
+        .config_language
+        .retain(|(cached, _), _| cached != home);
     cache.overlay_languages.remove(home);
 }
 
@@ -158,7 +163,8 @@ fn language_in(home: &Path) -> String {
 
 /// `display.language` of `home`, resolved; `en` when unset or not text.
 fn config_language(home: &Path) -> String {
-    if let Some(cached) = cache().config_language.get(home) {
+    let key = (home.to_path_buf(), crate::user_config_ignored());
+    if let Some(cached) = cache().config_language.get(&key) {
         return cached.clone();
     }
     let config = crate::load_effective_config_yaml_value(&home.join("config.yaml"));
@@ -167,9 +173,7 @@ fn config_language(home: &Path) -> String {
         .and_then(|config| config["display"]["language"].as_str())
         .unwrap_or_default();
     let language = normalize_lang(value, home);
-    cache()
-        .config_language
-        .insert(home.to_path_buf(), language.clone());
+    cache().config_language.insert(key, language.clone());
     language
 }
 
@@ -194,7 +198,8 @@ fn is_language_id(id: &str) -> bool {
 }
 
 fn supports(home: &Path, id: &str) -> bool {
-    BUNDLED.iter().any(|(bundled, _)| *bundled == id) || overlay_languages(home).contains(id)
+    BUNDLED.iter().any(|(bundled, _)| *bundled == id)
+        || (!crate::user_config_ignored() && overlay_languages(home).contains(id))
 }
 
 /// The supported id `value` names (code, alias or regional tag), or `None`
@@ -243,22 +248,21 @@ fn overlay_languages(home: &Path) -> Arc<BTreeSet<String>> {
     ids
 }
 
-/// The overlay over the bundled catalogue for `lang` in `home`, read once per (home, lang).
-fn catalog(home: &Path, lang: &str) -> Catalog {
-    let key = (home.to_path_buf(), lang.to_string());
-    if let Some(cached) = cache().catalogs.get(&key) {
-        return cached.clone();
-    }
-    // Every bundled catalogue parses: `bundled_catalogues_match_english` checks it.
-    let mut merged = BUNDLED
-        .iter()
-        .find(|(id, _)| *id == lang)
-        .and_then(|(_, text)| parse_catalog(text).ok())
-        .unwrap_or_default();
-    merged.extend(overlay(home, lang));
-    let merged = Arc::new(merged);
-    cache().catalogs.insert(key, merged.clone());
-    merged
+/// Keep bundled text (no home) separate so an overlay cannot replace the format contract.
+fn catalog(home: Option<&Path>, lang: &str) -> Catalog {
+    let key = (home.map(Path::to_path_buf), lang.to_string());
+    let slot = cache().catalogs.entry(key).or_default().clone();
+    slot.get_or_init(|| {
+        Arc::new(match home {
+            Some(home) => overlay(home, lang),
+            None => BUNDLED
+                .iter()
+                .find(|(id, _)| *id == lang)
+                .and_then(|(_, text)| parse_catalog(text).ok())
+                .unwrap_or_default(),
+        })
+    })
+    .clone()
 }
 
 /// `<home>/locales/<lang>.yaml` flattened; empty when missing, and empty with one warning when
@@ -268,17 +272,19 @@ fn overlay(home: &Path, lang: &str) -> HashMap<String, String> {
         return HashMap::new();
     }
     let path = overlay_dir(home).join(format!("{lang}.yaml"));
-    if !path.is_file() {
-        return HashMap::new();
-    }
-    std::fs::read_to_string(&path)
-        .map_err(|error| error.to_string())
-        .and_then(|text| parse_catalog(&text))
-        .unwrap_or_else(|error| {
-            let path = path.display();
-            tracing::warn!("Failed to load the i18n overlay {path}: {error}");
-            HashMap::new()
-        })
+    let result = match std::fs::metadata(&path) {
+        Ok(meta) if meta.is_file() => std::fs::read_to_string(&path)
+            .map_err(|error| error.to_string())
+            .and_then(|text| parse_catalog(&text)),
+        Ok(_) => Err("expected a regular file".to_string()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return HashMap::new(),
+        Err(error) => Err(error.to_string()),
+    };
+    result.unwrap_or_else(|error| {
+        let path = path.display();
+        tracing::warn!("Failed to load the i18n overlay {path}: {error}");
+        HashMap::new()
+    })
 }
 
 /// A locale document as `{dotted.key: text}`; leaves that are not text are dropped.
@@ -319,41 +325,56 @@ fn flatten(node: &serde_yaml::Value, prefix: &str, out: &mut HashMap<String, Str
 /// the value would otherwise be lost; text no layer can fill is returned unfilled, as
 /// upstream does.
 fn translate(home: &Path, lang: &str, key: &str, args: &[Arg]) -> String {
-    let own = catalog(home, lang).get(key).cloned();
-    let english = if lang == DEFAULT_LANGUAGE {
+    let profile = (!crate::user_config_ignored()).then_some(home);
+    let overlay_text = |id: &str| profile.and_then(|h| catalog(Some(h), id).get(key).cloned());
+    let own = if lang == DEFAULT_LANGUAGE {
         None
     } else {
-        catalog(home, DEFAULT_LANGUAGE).get(key).cloned()
+        overlay_text(lang).or_else(|| catalog(None, lang).get(key).cloned())
     };
-    let Some(text) = own.as_deref().or(english.as_deref()) else {
+    let english = overlay_text(DEFAULT_LANGUAGE);
+    if args.is_empty() {
+        if let Some(text) = own.as_ref().or(english.as_ref()) {
+            return text.clone();
+        }
+    }
+    let bundled = catalog(None, DEFAULT_LANGUAGE);
+    let fallback = bundled.get(key).or(english.as_ref()).or(own.as_ref());
+    let Some(fallback) = fallback else {
         tracing::debug!("i18n miss: key={key:?} lang={lang:?}");
         return key.to_string();
     };
-    if args.is_empty() {
-        return text.to_string();
-    }
-    if let (Some(own), Some(english)) = (own.as_deref(), english.as_deref()) {
-        let dropped: Vec<&str> = placeholders(english)
-            .difference(&placeholders(own))
-            .copied()
-            .collect();
-        let filled = if dropped.is_empty() {
-            fill(own, args)
-        } else {
-            Err(format!("it lacks {}", dropped.join(", ")))
-        };
-        match filled {
+    for (id, candidate) in [(lang, own.as_ref()), (DEFAULT_LANGUAGE, english.as_ref())] {
+        let Some(text) = candidate else { continue };
+        if text == fallback {
+            break;
+        }
+        match fill_translation(text, fallback, args) {
             Ok(filled) => return filled,
             Err(error) => {
-                tracing::warn!("i18n: {lang} text for {key:?} unusable ({error}); using English");
+                tracing::warn!("i18n: {id} text for {key:?} unusable ({error}); using English");
             }
         }
     }
-    let english = english.as_deref().unwrap_or(text);
-    fill(english, args).unwrap_or_else(|error| {
+    if args.is_empty() {
+        return fallback.clone();
+    }
+    fill(fallback, args).unwrap_or_else(|error| {
         tracing::warn!("i18n format failed for {key:?} in {lang}: {error}");
-        text.to_string()
+        fallback.clone()
     })
+}
+
+fn fill_translation(text: &str, english: &str, args: &[Arg]) -> Result<String, String> {
+    let required = placeholders(english);
+    let actual = placeholders(text);
+    if let Some(name) = required.difference(&actual).next() {
+        return Err(format!("it lacks {name}"));
+    }
+    if let Some(name) = actual.difference(&required).next() {
+        return Err(format!("no value for {{{name}}} in English"));
+    }
+    fill(text, args)
 }
 
 /// Names of the `{name}` placeholders in `text`.
@@ -366,11 +387,13 @@ fn placeholders(text: &str) -> BTreeSet<&str> {
             rest = after;
             continue;
         }
-        if let Some((candidate, _)) = rest.split_once('}') {
-            if is_identifier(candidate) {
-                names.insert(candidate);
-            }
+        let Some(end) = rest.find(['{', '}']) else {
+            break;
+        };
+        if rest.as_bytes()[end] == b'}' && is_identifier(&rest[..end]) {
+            names.insert(&rest[..end]);
         }
+        rest = &rest[end..];
     }
     names
 }
