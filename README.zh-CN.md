@@ -208,7 +208,8 @@ reformed import-agent codex --apply          # the same for Codex
 ## 安全
 
 - 技能在安装前和使用前都会经过安全扫描。技能防护模式：`strict`（默认）、`relaxed`（只拦截破坏性的 `rm` 操作）、`off`。
-- 工具执行策略模式：`off`、`audit`、`simulate`、`enforce`；预设：`strict`、`balanced`、`dev`、`relaxed`。
+- 工具执行策略模式：`off`、`audit`（记录本应拦截的调用，但仍放行）、`simulate`、`enforce`；预设：`strict`、`balanced`、`dev`、`relaxed`。
+- 安全默认值适用于所有入口（包括 `reformed` CLI）：当 `HERMES_SKILL_GUARD_MODE` 和 `HERMES_GUARD_MODE` 未设置或为空时，技能防护默认为 `strict`；当 `HERMES_TOOL_POLICY_PRESET` 和 `HERMES_TOOL_POLICY_MODE` 未设置或为空时，工具策略默认为 `enforce` 模式下的 `relaxed` 预设。如需使用 `off`、`dev` 或 `audit`，请显式设置对应变量；CLI 不会覆盖你配置的值。
 - `security.tool_guard` 可以指定一个使用 Claude Code PreToolUse 钩子格式的程序；设置后，本地终端命令、`write_file`、`patch` 和定时任务脚本都会先询问它，只有明确允许时才运行。
 - 已加载的密钥值会被精确匹配：名称表明是凭据的环境变量（如 `*_API_KEY`、`*_TOKEN`）以及 `config.yaml` 中凭据类键的值，在工具输出中显示为 `***`；参数中包含这些值的工具调用会被拒绝。少于 8 个字符的值、短单词、路径、`${VAR}` 引用和文档中的占位符不计入；经过编码或被拆分的副本不会被匹配。
 - 追踪和日志中的敏感字段会被脱敏；另有针对路径遍历、不安全文件操作和运行时边界违规的防护。
