@@ -839,6 +839,11 @@ mod tests {
         let models = provider_curated_models("deepseek");
         assert!(models.contains(&"deepseek-v4-pro"));
         assert!(models.contains(&"deepseek-v4-flash"));
+        assert!(
+            provider_curated_models("openrouter").contains(&"deepseek/deepseek-v4.1-flash-1214")
+        );
+        assert!(provider_curated_models("nous").contains(&"deepseek/deepseek-v4.1-flash-1214"));
+        assert!(provider_curated_models("nous-api").contains(&"deepseek/deepseek-v4.1-flash-1214"));
     }
 
     #[test]
@@ -1185,6 +1190,7 @@ mod tests {
                 "qwen/qwen3.6-max-preview-20260420".to_string(),
                 "qwen/qwen3.6-max-preview".to_string(),
                 "deepseek/deepseek-v4-pro".to_string(),
+                "deepseek/deepseek-v4.1-flash-1214".to_string(),
                 "moonshotai/kimi-k2.6".to_string(),
                 "nousresearch/hermes-3-llama-3.1-405b".to_string(),
                 "nousresearch/hermes-4-405b".to_string(),
@@ -1741,6 +1747,6 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "model_switch_coverage_gen.rs"]
 mod coverage_gen_model_switch;
