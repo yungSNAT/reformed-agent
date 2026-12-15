@@ -6,7 +6,7 @@
 //! - **BearerTokenAuth**: Simple bearer token authentication
 
 use std::future::Future;
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -14,12 +14,18 @@ use tokio::time::Instant;
 use tracing::{debug, info};
 
 use crate::http_security::{
-    build_pinned_resource_client_builder, is_loopback_host, read_bounded_body, remaining_timeout,
-    resolve_public_addrs, system_lookup_host, validate_configured_http_url,
-    validate_public_https_url, BodyReadError, ConfiguredHttpClient, PublicTarget,
-    OAUTH_CONNECT_TIMEOUT, OAUTH_TOKEN_MAX_BYTES, OAUTH_TOTAL_TIMEOUT,
+    build_pinned_resource_client_builder, is_loopback_host, prepare_public_resource_client,
+    read_bounded_body, remaining_timeout, system_lookup_host, validate_configured_http_url,
+    BodyReadError, ResourceFetchConfig, OAUTH_CONNECT_TIMEOUT, OAUTH_TOKEN_MAX_BYTES,
+    OAUTH_TOTAL_TIMEOUT,
 };
 use crate::McpError;
+
+const OAUTH_FETCH_CONFIG: ResourceFetchConfig = ResourceFetchConfig {
+    connect_timeout: OAUTH_CONNECT_TIMEOUT,
+    total_timeout: OAUTH_TOTAL_TIMEOUT,
+    max_bytes: OAUTH_TOKEN_MAX_BYTES,
+};
 
 // ---------------------------------------------------------------------------
 // McpAuthProvider trait
@@ -233,22 +239,19 @@ where
 {
     let url = validate_configured_http_url(raw_token_url, "OAuth token endpoint")?;
     if url.host_str().is_some_and(is_loopback_host) {
-        let clients = ConfiguredHttpClient::new(OAUTH_CONNECT_TIMEOUT);
-        return Ok((url.clone(), clients.for_url(&url).clone()));
-    }
-    let (public_url, target) = validate_public_https_url(raw_token_url)?;
-    let pinned = match target {
-        PublicTarget::Ip(_) => None,
-        PublicTarget::Domain { host, port } => {
-            let addrs = resolve_public_addrs(&host, port, deadline, resolver).await?;
-            Some((host, addrs))
-        }
-    };
-    let pin_ref = pinned.as_ref().map(|(h, a)| (h.as_str(), a.as_slice()));
-    let client = build_pinned_resource_client_builder(pin_ref, OAUTH_CONNECT_TIMEOUT)
+        let loopback_addrs = [
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+            SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 0),
+        ];
+        let client = build_pinned_resource_client_builder(
+            Some(("localhost", &loopback_addrs)),
+            OAUTH_CONNECT_TIMEOUT,
+        )
         .build()
         .expect("HTTP client builds as Client::new() does");
-    Ok((public_url, client))
+        return Ok((url, client));
+    }
+    prepare_public_resource_client(raw_token_url, OAUTH_FETCH_CONFIG, deadline, resolver).await
 }
 
 fn ensure_auth_deadline(deadline: Instant) -> Result<(), McpError> {

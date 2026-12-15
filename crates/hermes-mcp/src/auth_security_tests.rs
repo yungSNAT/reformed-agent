@@ -84,6 +84,16 @@ async fn oauth_client_prep_blocks_ssrf_ips_forbidden_domains_and_userinfo() {
             .await
             .expect("public IP literal allowed");
     assert_eq!(ip_url.host_str(), Some("93.184.216.34"));
+    for loopback_https in [
+        "https://localhost/token",
+        "https://127.0.0.1/token",
+        "https://[::1]/token",
+    ] {
+        let (lb_url, _lb_client) = prep_with_counting_dns(loopback_https, deadline, &dns_calls)
+            .await
+            .expect("loopback https uses pinned no-proxy client");
+        assert_eq!(lb_url.scheme(), "https");
+    }
     assert_eq!(dns_calls.load(Ordering::SeqCst), 0);
 
     let (dom_url, _dom_client) =
