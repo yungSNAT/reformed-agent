@@ -253,7 +253,7 @@ fn network_accessibility_hostname_resolution_is_fail_closed() {
 }
 
 #[test]
-fn bind_guard_enforces_token_length_and_hygiene_for_network_and_loopback_hosts() {
+fn bind_guard_requires_token_only_for_network_accessible_hosts() {
     assert!(validate_bind_auth_token("127.0.0.1", None).is_ok());
     assert!(validate_bind_auth_token("::1", Some(" ")).is_ok());
     assert!(validate_bind_auth_token("127.0.0.1", Some("short-local")).is_ok());
