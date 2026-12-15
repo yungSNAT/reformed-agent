@@ -1532,4 +1532,28 @@ mod tests {
             None
         );
     }
+
+    #[test]
+    fn local_control_key_for_profile_strips_reasoning_for_reasoning_profiles() {
+        for profile in [
+            "kimi-coding",
+            "kimi-coding-cn",
+            "nous",
+            "openrouter",
+            "deepseek",
+            "deepinfra",
+            "fireworks",
+            "upstage",
+            "reka",
+        ] {
+            assert!(local_control_key_for_profile(Some(profile), "reasoning"));
+            assert!(local_control_key_for_profile(
+                Some(profile),
+                "reasoning_effort"
+            ));
+            assert!(!local_control_key_for_profile(Some(profile), "temperature"));
+        }
+        assert!(!local_control_key_for_profile(Some("openai"), "reasoning"));
+        assert!(!local_control_key_for_profile(None, "reasoning_effort"));
+    }
 }
