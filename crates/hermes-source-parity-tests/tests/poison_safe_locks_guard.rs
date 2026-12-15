@@ -169,15 +169,8 @@ fn skip_line_comment(bytes: &[u8], i: usize) -> Option<usize> {
     Some(j)
 }
 
-fn step_skipped_token(bytes: &[u8], i: usize, state: &mut BraceScanState) -> usize {
-    if let Some(next) = advance_block_comment(bytes, i, state)
-        .or_else(|| advance_in_string(bytes, i, state))
-        .or_else(|| skip_line_comment(bytes, i))
-        .or_else(|| try_enter_literal_or_comment(bytes, i, state))
-    {
-        return next.min(bytes.len());
-    }
-    match bytes[i] {
+fn step_skipped_token(byte: u8, state: &mut BraceScanState) {
+    match byte {
         b'{' => {
             state.brace_depth += 1;
             state.skip_pending = false;
@@ -186,7 +179,6 @@ fn step_skipped_token(bytes: &[u8], i: usize, state: &mut BraceScanState) -> usi
         b';' if state.skip_pending && state.brace_depth == 0 => state.skip_pending = false,
         _ => {}
     }
-    i + 1
 }
 
 fn strip_cfg_test_blocks(text: &str, cfg_test: &Regex) -> String {
@@ -199,6 +191,17 @@ fn strip_cfg_test_blocks(text: &str, cfg_test: &Regex) -> String {
     let mut state = BraceScanState::default();
     let mut i = 0;
     while i < bytes.len() {
+        // Comments and literals can contain both fake attributes and lock calls.
+        if let Some(next) = advance_block_comment(bytes, i, &mut state)
+            .or_else(|| advance_in_string(bytes, i, &mut state))
+            .or_else(|| skip_line_comment(bytes, i))
+            .or_else(|| try_enter_literal_or_comment(bytes, i, &mut state))
+        {
+            let next = next.min(bytes.len());
+            blank_range(&mut out, i, next);
+            i = next;
+            continue;
+        }
         while attr_ranges.peek().is_some_and(|&(s, _)| s < i) {
             attr_ranges.next();
         }
@@ -218,9 +221,9 @@ fn strip_cfg_test_blocks(text: &str, cfg_test: &Regex) -> String {
             i += 1;
             continue;
         }
-        let next = step_skipped_token(bytes, i, &mut state);
-        blank_range(&mut out, i, next);
-        i = next;
+        step_skipped_token(bytes[i], &mut state);
+        blank_range(&mut out, i, i + 1);
+        i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
 }
@@ -230,6 +233,15 @@ fn strip_cfg_test_blocks_preserves_production_code_after_inline_tests() {
     let cfg_test = Regex::new(r"(?m)^\s*#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]").unwrap();
     let sample = [
         "fn before() { a.lock_or_recover(); }",
+        "/*",
+        "#[cfg(test)]",
+        "example.lock().unwrap() */",
+        "fn real() { actual.lock().unwrap(); }",
+        "const HELP: &str = r#\"",
+        "#[cfg(test)]",
+        "fake.read().unwrap()\"#;",
+        "// comment.write().unwrap()",
+        "fn also_real() { actual.read().unwrap(); }",
         "#[cfg(test)]",
         "// comment with ; should not terminate skip_pending",
         "mod tests {",
@@ -244,6 +256,12 @@ fn strip_cfg_test_blocks_preserves_production_code_after_inline_tests() {
     ]
     .join("\n");
     let stripped = strip_cfg_test_blocks(&sample, &cfg_test);
+    assert!(!stripped.contains("example.lock()"));
+    assert!(!stripped.contains("fake.read()"));
+    assert!(!stripped.contains("comment.write()"));
+    assert!(stripped.contains("actual.lock().unwrap()"));
+    assert!(stripped.contains("actual.read().unwrap()"));
+    assert_eq!(stripped.lines().count(), sample.lines().count());
     assert!(!stripped.contains("b.lock().unwrap()"));
     assert!(stripped.contains("d.lock().unwrap()"));
     assert!(stripped.contains("c.lock().unwrap()"));

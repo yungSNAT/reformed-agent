@@ -110,14 +110,9 @@ mod tests {
         });
         assert!(out.lock().unwrap().is_empty());
 
-        retain_hindsight_turns_with_client(
-            &cfg,
-            "s1",
-            "doc-1",
-            &["turn".into()],
-            "test",
-            |_| Err("client build failed".into()),
-        );
+        retain_hindsight_turns_with_client(&cfg, "s1", "doc-1", &["turn".into()], "test", |_| {
+            Err("client build failed".into())
+        });
     }
 
     #[test]
@@ -530,48 +525,10 @@ mod tests {
         assert_eq!(fallback.mode, "cloud");
     }
 
-    #[test]
-    fn test_next_retain_document_id_and_flush_pending_turns() {
-        use std::io::{Read, Write};
-        use std::net::TcpListener;
-
-        let plugin = HindsightPlugin::new();
-        *plugin.document_id.lock().unwrap() = "doc-x".into();
-        assert_eq!(plugin.next_retain_document_id(), "doc-x-batch-1");
-        assert_eq!(plugin.next_retain_document_id(), "doc-x-batch-2");
-
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock hindsight");
-        listener
-            .set_nonblocking(true)
-            .expect("set nonblocking mock hindsight");
-        let addr = listener.local_addr().expect("mock addr");
-        let server = std::thread::spawn(move || {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-            let mut stream = loop {
-                match listener.accept() {
-                    Ok((stream, _)) => break stream,
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        assert!(
-                            std::time::Instant::now() < deadline,
-                            "timed out waiting for hindsight retain request"
-                        );
-                        std::thread::sleep(std::time::Duration::from_millis(10));
-                    }
-                    Err(e) => panic!("accept retain request: {e}"),
-                }
-            };
-            stream.set_nonblocking(false).ok();
-            stream
-                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
-                .ok();
-            let mut buf = [0u8; 4096];
-            let _ = stream.read(&mut buf);
-            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
-        });
-
-        *plugin.config.lock().unwrap() = Some(HindsightConfig {
+    fn retain_config(api_url: String) -> HindsightConfig {
+        HindsightConfig {
             api_key: String::new(),
-            api_url: format!("http://{addr}"),
+            api_url,
             bank_id: "hermes".into(),
             bank_id_template: String::new(),
             budget: "mid".into(),
@@ -591,14 +548,40 @@ mod tests {
             retain_tags: Vec::new(),
             observation_scopes: None,
             timeout_secs: 5,
-        });
-        plugin
-            .session_turns
-            .lock()
-            .unwrap()
-            .push(hindsight_turn_payload("u", "a", "2026-06-08T00:00:00Z"));
+        }
+    }
+
+    #[tokio::test]
+    async fn test_next_retain_document_id_and_flush_pending_turns() {
+        use wiremock::matchers::{body_json, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let turn = hindsight_turn_payload("u", "a", "2026-06-08T00:00:00Z");
+        let post = Mock::given(method("POST"))
+            .and(path("/v1/default/banks/hermes/memories"))
+            .and(body_json(json!({
+                "items": [{"content": format!("[{turn}]"), "context": "conversation"}],
+                "document_id": "doc-x-batch-3",
+                "async": true
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .expect(1)
+            .mount_as_scoped(&server)
+            .await;
+        let plugin = HindsightPlugin::new();
+        *plugin.config.lock().unwrap() = Some(retain_config(server.uri()));
+        *plugin.document_id.lock().unwrap() = "doc-x".into();
+        assert_eq!(plugin.next_retain_document_id(), "doc-x-batch-1");
+        assert_eq!(plugin.next_retain_document_id(), "doc-x-batch-2");
+        plugin.session_turns.lock().unwrap().push(turn);
         plugin.flush_pending_turns("test");
         assert!(plugin.session_turns.lock().unwrap().is_empty());
-        server.join().expect("mock hindsight server finished");
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            post.wait_until_satisfied(),
+        )
+        .await
+        .expect("no matching retain request");
     }
 }
