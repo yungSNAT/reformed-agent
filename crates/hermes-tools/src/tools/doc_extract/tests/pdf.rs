@@ -176,14 +176,91 @@ fn adversarial_malformed_pdfs_fail_promptly_within_bounds() {
         )
         .as_bytes(),
     );
+    // Verify lopdf actually loads the cyclic fixture via its xref table and
+    // traverses /Pages without looping or failing early at parse time.
+    let loaded = lopdf::Document::load_mem_with_options(
+        &cyclic,
+        lopdf::LoadOptions::with_max_decompressed_size(
+            crate::tools::doc_extract::pdf::PDF_STREAM_LIMIT,
+        ),
+    )
+    .expect("cyclic fixture must be structurally valid for lopdf");
+    assert!(
+        loaded.get_pages().is_empty(),
+        "cyclic /Pages must terminate with 0 pages"
+    );
+
     for (name, bytes) in [("nested", nested.into_bytes()), ("cyclic", cyclic)] {
         let start = std::time::Instant::now();
         let err = pdf(bytes, name).unwrap_err();
-        assert!(err.starts_with("PDF "), "{name}: {err}");
+        let elapsed = start.elapsed();
+        if name == "cyclic" {
+            assert!(
+                err.starts_with("PDF has no extractable text layer;"),
+                "cyclic fixture must complete traversal (not timeout/load-fail): {err}"
+            );
+        } else {
+            assert!(err.starts_with("PDF "), "{name}: {err}");
+        }
         assert!(
-            start.elapsed() < Duration::from_secs(5),
-            "{name} took too long: {:?}",
-            start.elapsed()
+            elapsed < Duration::from_secs(5),
+            "{name} took too long: {elapsed:?}"
         );
+        // Worker thread must have released PDF_PARSE cleanly so a follow-up parse succeeds.
+        let followup = pdf(
+            pdf_with("BT /F1 24 Tf 72 700 Td (AfterMalformed) Tj ET"),
+            "after.pdf",
+        )
+        .expect("follow-up PDF parse must succeed after malformed input");
+        assert!(followup.contains("AfterMalformed"), "{followup:?}");
+    }
+}
+
+#[test]
+fn repeated_timeouts_release_pdf_parse_and_workers_exit() {
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::Arc;
+
+    struct ActiveGuard(Arc<AtomicUsize>);
+    impl Drop for ActiveGuard {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    let active_workers = Arc::new(AtomicUsize::new(0));
+    for round in 0..3 {
+        let active = Arc::clone(&active_workers);
+        let outcome = run_bounded(Duration::from_millis(30), move |cancel| {
+            active.fetch_add(1, Ordering::SeqCst);
+            let _active_guard = ActiveGuard(active);
+            let _lock = PDF_PARSE
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            while !cancel.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        });
+        assert!(
+            outcome
+                .unwrap_err()
+                .contains("parsing did not finish within"),
+            "round {round} should time out"
+        );
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while active_workers.load(Ordering::SeqCst) != 0 && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            active_workers.load(Ordering::SeqCst),
+            0,
+            "round {round} worker did not exit after cancellation"
+        );
+        let recovered = pdf(
+            pdf_with("BT /F1 24 Tf 72 700 Td (Recovered) Tj ET"),
+            "recovered.pdf",
+        )
+        .expect("PDF parse must recover after timed-out worker exits");
+        assert!(recovered.contains("Recovered"), "{recovered:?}");
     }
 }
