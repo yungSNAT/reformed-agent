@@ -422,7 +422,7 @@ impl PatchBackend for LocalPatchBackend {
                     "Could not find '{}' in '{}'{}",
                     &old_string[..old_string.floor_char_boundary(100)],
                     path,
-                    nearest::closest_span_hint(content, old_string)
+                    nearest::readable_span_hint(&target_path, content, old_string).await
                 )));
             }
             let new_content = content.replace(old_string, new_string);
@@ -443,7 +443,7 @@ impl PatchBackend for LocalPatchBackend {
                 return Err(ToolError::ExecutionFailed(format!(
                     "Could not find a match for the specified text in '{}'{}",
                     path,
-                    nearest::closest_span_hint(content, old_string)
+                    nearest::readable_span_hint(&target_path, content, old_string).await
                 )));
             };
             let mut new_content = String::with_capacity(content.len());
