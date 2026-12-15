@@ -438,7 +438,7 @@ impl GatewayApprovalEntry {
     }
 
     fn resolve(&self, choice: ApprovalChoice) {
-        let mut result = self.result.lock_or_recover();
+        let mut result = approval_write(&self.result);
         if result.is_none() {
             *result = Some(choice);
             self.resolved.notify_all();
@@ -531,6 +531,17 @@ fn env_var_enabled(key: &str) -> bool {
         .unwrap_or(false)
 }
 
+// Never trust approvals left by a panicking writer. Readers deny access until
+// a fresh write resets the affected state and clears poison under the lock.
+fn approval_write<T: Default>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poisoned| {
+        let mut state = poisoned.into_inner();
+        *state = T::default();
+        mutex.clear_poison();
+        state
+    })
+}
+
 /// Approve a warning pattern for this session only.
 pub fn approve_session(session_key: &str, pattern_key: &str) {
     let session_key = session_key.trim();
@@ -538,8 +549,7 @@ pub fn approve_session(session_key: &str, pattern_key: &str) {
     if session_key.is_empty() || pattern_key.is_empty() {
         return;
     }
-    SESSION_APPROVED
-        .lock_or_recover()
+    approval_write(&SESSION_APPROVED)
         .entry(session_key.to_string())
         .or_default()
         .insert(pattern_key.to_string());
@@ -551,9 +561,7 @@ pub fn approve_permanent(pattern_key: &str) {
     if pattern_key.is_empty() {
         return;
     }
-    PERMANENT_APPROVED
-        .lock_or_recover()
-        .insert(pattern_key.to_string());
+    approval_write(&PERMANENT_APPROVED).insert(pattern_key.to_string());
 }
 
 fn lock_query_fail_closed<T>(mutex: &Mutex<T>, check: impl FnOnce(&T) -> bool) -> bool {
@@ -825,9 +833,7 @@ pub fn enable_session_yolo(session_key: &str) {
     if session_key.is_empty() {
         return;
     }
-    SESSION_YOLO
-        .lock_or_recover()
-        .insert(session_key.to_string());
+    approval_write(&SESSION_YOLO).insert(session_key.to_string());
 }
 
 /// Disable yolo approval bypass for a single session key.
@@ -836,7 +842,7 @@ pub fn disable_session_yolo(session_key: &str) {
     if session_key.is_empty() {
         return;
     }
-    SESSION_YOLO.lock_or_recover().remove(session_key);
+    approval_write(&SESSION_YOLO).remove(session_key);
 }
 
 /// Remove approval state associated with a session boundary.
@@ -846,7 +852,7 @@ pub fn clear_session(session_key: &str) {
     if session_key.is_empty() {
         return;
     }
-    SESSION_APPROVED.lock_or_recover().remove(session_key);
+    approval_write(&SESSION_APPROVED).remove(session_key);
     cancel_gateway_approvals(session_key, ApprovalChoice::Deny);
     crate::gateway_approval::clear(session_key);
 }
@@ -866,7 +872,17 @@ pub fn toggle_session_yolo(session_key: &str) -> bool {
     if session_key.is_empty() {
         return false;
     }
-    let mut sessions = SESSION_YOLO.lock_or_recover();
+    toggle_yolo(&SESSION_YOLO, session_key)
+}
+
+fn toggle_yolo(state: &Mutex<HashSet<String>>, session_key: &str) -> bool {
+    let mut sessions = state.lock_or_recover();
+    // An ambiguous toggle must never enable bypass after a failed write.
+    if state.is_poisoned() {
+        sessions.clear();
+        state.clear_poison();
+        return false;
+    }
     if sessions.remove(session_key) {
         false
     } else {

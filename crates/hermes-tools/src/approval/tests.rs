@@ -204,6 +204,24 @@ fn lock_query_fail_closed_returns_false_on_poisoned_mutex() {
     .join();
     assert!(set.is_poisoned());
     assert!(!lock_query_fail_closed(&set, |s| s.contains("allow_key")));
+    approval_write(&set).insert("fresh".into());
+    assert!(!set.is_poisoned());
+    assert!(!lock_query_fail_closed(&set, |s| s.contains("allow_key")));
+    assert!(lock_query_fail_closed(&set, |s| s.contains("fresh")));
+}
+
+#[test]
+fn toggling_poisoned_bypass_resets_to_off() {
+    let sessions = Mutex::new(HashSet::from(["old".to_string()]));
+    let panic = std::panic::catch_unwind(|| {
+        let _guard = sessions.lock().unwrap();
+        panic!("interrupted bypass update");
+    });
+    assert!(panic.is_err());
+    assert!(!toggle_yolo(&sessions, "new"));
+    assert!(sessions.lock().unwrap().is_empty());
+    assert!(toggle_yolo(&sessions, "new"));
+    assert!(!toggle_yolo(&sessions, "new"));
 }
 
 #[test]
@@ -230,4 +248,9 @@ fn gateway_approval_entry_wait_fails_closed_when_poisoned() {
     assert!(entry.result.is_poisoned());
     assert_eq!(entry.result(), None);
     assert_eq!(entry.wait(Duration::from_millis(10)), None);
+    entry.resolve(ApprovalChoice::Deny);
+    assert_eq!(entry.result(), Some(ApprovalChoice::Deny));
+    assert_eq!(entry.wait(Duration::ZERO), Some(ApprovalChoice::Deny));
+    entry.resolve(ApprovalChoice::Always);
+    assert_eq!(entry.result(), Some(ApprovalChoice::Deny));
 }
