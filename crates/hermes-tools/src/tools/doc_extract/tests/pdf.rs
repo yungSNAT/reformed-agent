@@ -177,18 +177,20 @@ fn adversarial_malformed_pdfs_fail_promptly_within_bounds() {
         .as_bytes(),
     );
     // Verify lopdf actually loads the cyclic fixture via its xref table and
-    // traverses /Pages without looping or failing early at parse time.
-    let loaded = lopdf::Document::load_mem_with_options(
-        &cyclic,
-        lopdf::LoadOptions::with_max_decompressed_size(
-            crate::tools::doc_extract::pdf::PDF_STREAM_LIMIT,
-        ),
-    )
-    .expect("cyclic fixture must be structurally valid for lopdf");
-    assert!(
-        loaded.get_pages().is_empty(),
-        "cyclic /Pages must terminate with 0 pages"
-    );
+    // traverses /Pages without looping or failing early at parse time (bounded).
+    let cyclic_check = cyclic.clone();
+    let page_count = run_bounded(Duration::from_secs(5), move |_| {
+        let loaded = lopdf::Document::load_mem_with_options(
+            &cyclic_check,
+            lopdf::LoadOptions::with_max_decompressed_size(
+                crate::tools::doc_extract::pdf::PDF_STREAM_LIMIT,
+            ),
+        )
+        .expect("cyclic fixture must be structurally valid for lopdf");
+        loaded.get_pages().len()
+    })
+    .expect("bounded direct lopdf cyclic traversal must not time out");
+    assert_eq!(page_count, 0, "cyclic /Pages must terminate with 0 pages");
 
     for (name, bytes) in [("nested", nested.into_bytes()), ("cyclic", cyclic)] {
         let start = std::time::Instant::now();
@@ -218,25 +220,16 @@ fn adversarial_malformed_pdfs_fail_promptly_within_bounds() {
 
 #[test]
 fn repeated_timeouts_release_pdf_parse_and_workers_exit() {
-    use std::sync::atomic::AtomicUsize;
-    use std::sync::Arc;
+    use crate::tools::doc_extract::pdf::run_bounded_inner;
 
-    struct ActiveGuard(Arc<AtomicUsize>);
-    impl Drop for ActiveGuard {
-        fn drop(&mut self) {
-            self.0.fetch_sub(1, Ordering::SeqCst);
-        }
-    }
-
-    let active_workers = Arc::new(AtomicUsize::new(0));
     for round in 0..3 {
-        let active = Arc::clone(&active_workers);
-        let outcome = run_bounded(Duration::from_millis(30), move |cancel| {
-            active.fetch_add(1, Ordering::SeqCst);
-            let _active_guard = ActiveGuard(active);
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (outcome, handle) = run_bounded_inner(Duration::from_millis(150), move |cancel| {
             let _lock = PDF_PARSE
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let held_before_cancel = !cancel.load(Ordering::Relaxed);
+            let _ = started_tx.send(held_before_cancel);
             while !cancel.load(Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_millis(2));
             }
@@ -247,15 +240,14 @@ fn repeated_timeouts_release_pdf_parse_and_workers_exit() {
                 .contains("parsing did not finish within"),
             "round {round} should time out"
         );
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while active_workers.load(Ordering::SeqCst) != 0 && std::time::Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(5));
-        }
         assert_eq!(
-            active_workers.load(Ordering::SeqCst),
-            0,
-            "round {round} worker did not exit after cancellation"
+            started_rx.recv_timeout(Duration::from_secs(5)),
+            Ok(true),
+            "round {round} worker must have acquired PDF_PARSE before timeout"
         );
+        handle
+            .join()
+            .expect("timed-out worker thread must exit cleanly");
         let recovered = pdf(
             pdf_with("BT /F1 24 Tf 72 700 Td (Recovered) Tj ET"),
             "recovered.pdf",

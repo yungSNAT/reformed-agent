@@ -28,18 +28,26 @@ pub(super) fn run_bounded<T: Send + 'static>(
     limit: Duration,
     job: impl FnOnce(&AtomicBool) -> T + Send + 'static,
 ) -> Result<T, String> {
+    run_bounded_inner(limit, job).0
+}
+
+pub(super) fn run_bounded_inner<T: Send + 'static>(
+    limit: Duration,
+    job: impl FnOnce(&AtomicBool) -> T + Send + 'static,
+) -> (Result<T, String>, std::thread::JoinHandle<()>) {
     let cancel = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&cancel);
     let (send, receive) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
+    let handle = std::thread::spawn(move || {
         let run = std::panic::AssertUnwindSafe(|| job(&flag));
         let _ = send.send(std::panic::catch_unwind(run));
     });
     let outcome = receive.recv_timeout(limit);
     cancel.store(outcome.is_err(), Ordering::Relaxed);
-    outcome
-        .map_err(|_| format!("parsing did not finish within {} seconds", limit.as_secs()))?
-        .map_err(|_| "parser crashed on this file".to_owned())
+    let result = outcome
+        .map_err(|_| format!("parsing did not finish within {} seconds", limit.as_secs()))
+        .and_then(|res| res.map_err(|_| "parser crashed on this file".to_owned()));
+    (result, handle)
 }
 
 /// An error once `cancel` is set.
