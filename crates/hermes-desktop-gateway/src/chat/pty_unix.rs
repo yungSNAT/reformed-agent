@@ -130,19 +130,23 @@ pub(super) fn configure_child_pty() -> io::Result<()> {
     )
 }
 
+fn is_safe_signal_group(pgid: libc::pid_t, own_group: libc::pid_t) -> bool {
+    pgid > 1 && pgid != own_group
+}
+
 pub(super) fn kill_and_reap(child_slot: &Mutex<Option<Child>>) {
     let mut guard = child_slot.lock().unwrap_or_else(|e| e.into_inner());
     let Some(mut child) = guard.take() else {
         return;
     };
-    let pid = child.id() as libc::pid_t;
-    // SAFETY: getpgid/getpgrp/killpg take plain integers; skip non-positive or own pgrp.
-    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    unsafe {
-        let pgid = libc::getpgid(pid);
-        if pgid > 0 && pgid != libc::getpgrp() {
-            libc::killpg(pgid, libc::SIGHUP);
-            libc::killpg(pgid, libc::SIGKILL);
+    if let Ok(pgid) = libc::pid_t::try_from(child.id()) {
+        // SAFETY: getpgrp/killpg take plain integers; skip unsafe or own pgrp.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        unsafe {
+            if is_safe_signal_group(pgid, libc::getpgrp()) {
+                libc::killpg(pgid, libc::SIGHUP);
+                libc::killpg(pgid, libc::SIGKILL);
+            }
         }
     }
     let _ = child.kill();
@@ -478,9 +482,15 @@ mod tests {
 
     #[test]
     fn kill_and_reap_never_signals_own_process_group() {
-        let child = Command::new("sleep").arg("30").spawn().expect("spawn");
-        let slot = Mutex::new(Some(child));
-        kill_and_reap(&slot);
-        assert!(slot.lock().unwrap_or_else(|e| e.into_inner()).is_none());
+        // SAFETY: getpgrp reads no memory of ours.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        let own_group = unsafe { libc::getpgrp() };
+        for bad in [0, -1, 1, libc::pid_t::MIN, own_group] {
+            assert!(!is_safe_signal_group(bad, own_group));
+        }
+        assert!(is_safe_signal_group(
+            own_group.wrapping_add(1).max(2),
+            own_group
+        ));
     }
 }

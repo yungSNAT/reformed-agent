@@ -438,11 +438,16 @@ fn child_group_kill_refuses_non_positive_and_own_process_group() {
     // SAFETY: getpgrp reads no memory of ours.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let own_group = unsafe { libc::getpgrp() };
-    for bad in [0, -1, own_group] {
+    for bad in [0, -1, 1, libc::pid_t::MIN, own_group] {
+        assert!(!ChildGroup::is_safe_signal_group(bad, own_group));
         let mut group = ChildGroup {
             child: None,
             pgid: bad,
         };
         assert!(!group.kill_group(), "must refuse pgid {bad}");
     }
+    assert!(ChildGroup::is_safe_signal_group(
+        own_group.wrapping_add(1).max(2),
+        own_group
+    ));
 }

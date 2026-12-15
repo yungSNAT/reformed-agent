@@ -483,9 +483,16 @@ fn kill_group_refuses_non_positive_and_own_process_group() {
     // SAFETY: getpgrp reads no memory of ours.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let own_group = unsafe { libc::getpgrp() };
-    for bad in [0, -1, own_group] {
+    for bad in [0, -1, 1, i32::MIN, own_group] {
+        assert!(!super::super::supervise_wait::is_safe_signal_group(
+            bad, own_group
+        ));
         let err = super::super::supervise_wait::kill_group(bad)
-            .expect_err("non-positive or own process group must be refused");
+            .expect_err("unsafe or own process group must be refused");
         assert!(err.contains("refusing to signal"), "{err}");
     }
+    assert!(super::super::supervise_wait::is_safe_signal_group(
+        own_group.wrapping_add(1).max(2),
+        own_group
+    ));
 }

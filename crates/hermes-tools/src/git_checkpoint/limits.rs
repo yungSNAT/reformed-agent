@@ -410,23 +410,26 @@ pub(crate) fn run_git_checked(
     Ok(out.stdout)
 }
 
-/// Returns `true` when `path` is a filesystem root (`/` on Unix or a drive /
-/// UNC root such as `C:\`, `D:/`, `\\?\C:\` on Windows).
+/// Returns `true` when `path` is a platform-native filesystem root (`/` on Unix
+/// or a drive / UNC root such as `C:\`, `\\?\C:\`, `\\server\share\` on Windows).
 pub(crate) fn is_filesystem_root(path: &Path) -> bool {
-    if path.parent().is_none() {
-        return true;
+    let mut saw_root = false;
+    for component in path.components() {
+        if component == Component::RootDir {
+            saw_root = true;
+        } else if !matches!(component, Component::Prefix(_)) {
+            return false;
+        }
     }
-    let raw = path.to_string_lossy();
-    let trimmed = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
-    let bytes = trimmed.as_bytes();
-    bytes.len() == 3
-        && bytes[0].is_ascii_alphabetic()
-        && bytes[1] == b':'
-        && matches!(bytes[2], b'\\' | b'/')
+    saw_root
 }
 
 pub(crate) fn reject_filesystem_root(path: &Path) -> Result<(), CheckpointError> {
-    if is_filesystem_root(path) {
+    if is_filesystem_root(path)
+        || path
+            .canonicalize()
+            .is_ok_and(|canon| is_filesystem_root(&canon))
+    {
         return Err(CheckpointError::InvalidPath(format!(
             "refusing to checkpoint filesystem root: {}",
             path.display()
