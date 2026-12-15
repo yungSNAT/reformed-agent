@@ -410,14 +410,31 @@ pub(crate) fn run_git_checked(
     Ok(out.stdout)
 }
 
+#[cfg(windows)]
+fn is_rooted_prefix(component: Component<'_>) -> bool {
+    matches!(
+        component,
+        Component::Prefix(p)
+            if matches!(
+                p.kind(),
+                std::path::Prefix::UNC(..) | std::path::Prefix::VerbatimUNC(..)
+            )
+    )
+}
+
 /// Returns `true` when `path` is a platform-native filesystem root (`/` on Unix
-/// or a drive / UNC root such as `C:\`, `\\?\C:\`, `\\server\share\` on Windows).
+/// or a drive / UNC root such as `C:\`, `\\?\C:\`, `\\server\share` on Windows).
 pub(crate) fn is_filesystem_root(path: &Path) -> bool {
     let mut saw_root = false;
     for component in path.components() {
         if component == Component::RootDir {
             saw_root = true;
-        } else if !matches!(component, Component::Prefix(_)) {
+        } else {
+            #[cfg(windows)]
+            if matches!(component, Component::Prefix(_)) {
+                saw_root |= is_rooted_prefix(component);
+                continue;
+            }
             return false;
         }
     }

@@ -361,7 +361,9 @@ fn filesystem_roots_including_windows_drive_roots_are_rejected_for_checkpoints()
             Path::new(r"C:\"),
             Path::new("D:/"),
             Path::new(r"\\?\C:\"),
+            Path::new(r"\\server\share"),
             Path::new(r"\\server\share\"),
+            Path::new(r"\\?\UNC\server\share"),
             Path::new(r"\\?\UNC\server\share\"),
         ] {
             assert!(
@@ -375,6 +377,9 @@ fn filesystem_roots_including_windows_drive_roots_are_rejected_for_checkpoints()
         }
         assert!(!super::limits::is_filesystem_root(Path::new("C:")));
         assert!(!super::limits::is_filesystem_root(Path::new(r"C:\repo")));
+        assert!(!super::limits::is_filesystem_root(Path::new(
+            r"\\server\share\repo"
+        )));
         assert!(matches!(
             super::limits::reject_filesystem_root(Path::new(r"C:\Windows\..")),
             Err(CheckpointError::InvalidPath(_))
