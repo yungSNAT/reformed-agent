@@ -149,6 +149,59 @@ impl FileTokenStore {
         self.flush().await
     }
 
+    /// Reloads `provider` from disk under the store lock so concurrent updates
+    /// from other processes or logins are visible before spending a refresh token.
+    pub async fn reload_provider(
+        &self,
+        provider: &str,
+    ) -> Result<Option<OAuthCredential>, AgentError> {
+        let _lock = lock_store_file(&self.path).await?;
+        let (current, _) = load_token_cache(&self.path, &self.key).await?;
+        register_secrets(&current);
+        let found = current.get(provider).cloned();
+        *self.cache.write().await = current;
+        Ok(found)
+    }
+
+    /// Commits `replacement` for `provider` under the store lock only if the
+    /// on-disk entry still carries the exact `(access_token, refresh_token)`
+    /// pair in `expected`. When another writer saved a newer credential while
+    /// the refresh was in flight, keeps and returns that on-disk credential
+    /// without overwriting it. When `provider` was removed, returns `Ok(None)`
+    /// without resurrecting it.
+    pub async fn compare_and_swap_refresh(
+        &self,
+        provider: &str,
+        expected: &OAuthCredential,
+        replacement: OAuthCredential,
+    ) -> Result<Option<OAuthCredential>, AgentError> {
+        let _lock = lock_store_file(&self.path).await?;
+        let (mut current, _) = load_token_cache(&self.path, &self.key).await?;
+        let outcome = match current.get(provider) {
+            Some(on_disk)
+                if on_disk.access_token == expected.access_token
+                    && on_disk.refresh_token == expected.refresh_token =>
+            {
+                current.insert(provider.to_string(), replacement.clone());
+                register_secrets(&current);
+                *self.cache.write().await = current;
+                self.flush().await?;
+                Some(replacement)
+            }
+            Some(newer) => {
+                let kept = newer.clone();
+                register_secrets(&current);
+                *self.cache.write().await = current;
+                Some(kept)
+            }
+            None => {
+                *self.cache.write().await = current;
+                None
+            }
+        };
+        Ok(outcome)
+    }
+
     pub async fn list_providers(&self) -> Vec<String> {
         let mut providers: Vec<String> = self.cache.read().await.keys().cloned().collect();
         providers.sort();
@@ -407,6 +460,15 @@ impl AuthManager {
         };
 
         if credential.is_expired(30) {
+            // Re-read disk under the lock before spending a single-use refresh
+            // token: another process or login may already have replaced it.
+            let Some(latest) = self.store.reload_provider(provider).await? else {
+                return Ok(None);
+            };
+            credential = latest;
+            if !credential.is_expired(30) {
+                return Ok(Some(credential.access_token));
+            }
             let Some(refresh_token) = credential.refresh_token.clone() else {
                 return Ok(None);
             };
@@ -419,8 +481,15 @@ impl AuthManager {
                 .ok_or_else(|| {
                     AgentError::AuthFailed(format!("no refresh handler for {}", provider))
                 })?;
-            credential = handler(provider.to_string(), refresh_token).await?;
-            self.store.upsert(credential.clone()).await?;
+            let refreshed = handler(provider.to_string(), refresh_token).await?;
+            let Some(active) = self
+                .store
+                .compare_and_swap_refresh(provider, &credential, refreshed)
+                .await?
+            else {
+                return Ok(None);
+            };
+            return Ok(Some(active.access_token));
         }
 
         Ok(Some(credential.access_token))
@@ -1162,3 +1231,7 @@ mod tests {
         assert!(err.contains("line 1"), "{err}");
     }
 }
+
+#[cfg(test)]
+#[path = "tests/refresh_cas_tests.rs"]
+mod refresh_cas_tests;
