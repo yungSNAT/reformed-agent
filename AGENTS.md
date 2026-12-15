@@ -21,10 +21,12 @@ See [`docs/decisions/0002-rust-runtime-no-python.md`](docs/decisions/0002-rust-r
 ## Engineering Conventions
 
 1. **Pure Rust runtime**: implement runtime behaviour in Rust crates; avoid adding Python or Node.js runtime dependencies to the installed binaries unless an ADR updates `docs/decisions/0002-rust-runtime-no-python.md` (out-of-band parity governance scripts under `scripts/` are exempt).
-2. **Error handling**: reuse crate error types (`AgentError`, `ToolError`, `std::io::Error`) and return structured errors rather than panicking in production paths.
-3. **Logging**: use `tracing::{debug, info, warn, error}`; reserve `println!` for intentional CLI user output.
-4. **Async runtime**: use **Tokio** consistently across all crates.
-5. **Module size & quality gates**:
+2. **Upstream parity & fixtures**: before porting behaviour, read the corresponding source in upstream `NousResearch/hermes-agent` at the pinned revision in `docs/parity/upstream-reference.txt` (using a sibling `../hermes-agent` checkout when recording golden fixtures under `crates/hermes-parity-tests/fixtures/<module>/*.json` via `crates/hermes-parity-tests/src/recorder.rs`).
+3. **Error handling**: reuse crate error types (`AgentError`, `ToolError`, `std::io::Error`) and return structured errors rather than panicking in production paths.
+4. **Logging**: use `tracing::{debug, info, warn, error}`; reserve `println!` for intentional CLI user output.
+5. **Async runtime**: use **Tokio** consistently across all crates.
+6. **Commit messages**: use Conventional Commits (for example `fix(tools): ...`, `feat(cli): ...`) and keep each pull request scoped to a cohesive module or change.
+7. **Module size & quality gates**:
    - Keep source files focused (`<= 500` NLOC/file and `<= 50` NLOC/function for Codacy A).
    - Hard module-size policy gate: `docs/architecture/rust-module-size-policy.md`, checked by `cargo test -p hermes-source-parity-tests --test rust_module_size_policy -- --nocapture`.
    - Maintain 100% `codecov/patch` coverage on changed executable lines, zero Clippy warnings (`cargo clippy --workspace --all-targets -- -D warnings`), clean `cargo fmt --all --check`, and green mutation testing (`cargo-mutants`).
