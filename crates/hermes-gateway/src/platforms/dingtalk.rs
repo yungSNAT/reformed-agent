@@ -948,7 +948,7 @@ mod dingtalk_ack_tests {
         let ws_peer = tokio::spawn(async move {
             let (stream, _) = ws_listener.accept().await.unwrap();
             let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
-            let _ = ws.close(None).await;
+            ws.close(None).await.unwrap();
         });
         let server = MockServer::start().await;
         Mock::given(method("POST"))
@@ -971,6 +971,9 @@ mod dingtalk_ack_tests {
                 .await
                 .expect("stream_once timed out");
         assert_eq!(outcome, (true, false));
-        ws_peer.await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), ws_peer)
+            .await
+            .expect("ws_peer timed out")
+            .unwrap();
     }
 }
