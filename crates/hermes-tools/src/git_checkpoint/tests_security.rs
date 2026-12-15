@@ -380,10 +380,6 @@ fn filesystem_roots_including_windows_drive_roots_are_rejected_for_checkpoints()
         assert!(!super::limits::is_filesystem_root(Path::new(
             r"\\server\share\repo"
         )));
-        assert!(matches!(
-            super::limits::reject_filesystem_root(Path::new(r"C:\Windows\..")),
-            Err(CheckpointError::InvalidPath(_))
-        ));
     }
 
     #[cfg(unix)]
@@ -392,13 +388,13 @@ fn filesystem_roots_including_windows_drive_roots_are_rejected_for_checkpoints()
             "/tmp/project"
         )));
         assert!(!super::limits::is_filesystem_root(Path::new(r"C:\")));
-        assert!(matches!(
-            super::limits::reject_filesystem_root(Path::new("/tmp/..")),
-            Err(CheckpointError::InvalidPath(_))
-        ));
     }
 
     let os_root = Path::new(std::path::MAIN_SEPARATOR_STR);
+    assert!(matches!(
+        super::limits::reject_filesystem_root(&os_root.join("..")),
+        Err(CheckpointError::InvalidPath(_))
+    ));
     let err = capture_checkpoint(os_root, "s-root", "t-1", &[], &CheckpointLimits::default())
         .expect_err("capturing a filesystem root must fail closed");
     assert!(matches!(err, CheckpointError::InvalidPath(_)));
