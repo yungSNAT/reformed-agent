@@ -92,13 +92,6 @@ fn unix_pty_syscall_and_classifier_helpers_cover_all_branches() {
 
     let empty_child = Mutex::new(None);
     kill_and_reap(&empty_child);
-    let child = Command::new("/bin/sh")
-        .args(["-c", "exit 0"])
-        .spawn()
-        .unwrap();
-    let child_slot = Mutex::new(Some(child));
-    kill_and_reap(&child_slot);
-    assert!(child_slot.into_inner().unwrap().is_none());
     let err = spawn_with_child_cleanup(&empty_child, || -> io::Result<()> {
         Err(io::Error::other("spawn boom"))
     })
@@ -171,6 +164,30 @@ fn unix_pty_syscall_and_classifier_helpers_cover_all_branches() {
         },
     ));
     assert_eq!(step_ring.lock().unwrap().read_since(0).bytes, b"abc");
+}
+
+#[test]
+fn pty_cleanup_terminates_the_whole_child_group() {
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+
+    let child = Command::new("sleep")
+        .arg("5")
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let mut member = Command::new("sleep")
+        .arg("5")
+        .process_group(child.id().try_into().unwrap())
+        .spawn()
+        .unwrap();
+    let child_slot = Mutex::new(Some(child));
+    kill_and_reap(&child_slot);
+    assert!(child_slot.into_inner().unwrap().is_none());
+    let status = member.wait().unwrap();
+    assert!(matches!(
+        status.signal(),
+        Some(libc::SIGHUP | libc::SIGKILL)
+    ));
 }
 
 #[test]
