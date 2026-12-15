@@ -185,7 +185,11 @@ mod tests {
         .is_err());
         assert!(validate_pem_private_key(&sample_pem(pkcs8, "QUJD", rsa)).is_err());
         assert!(validate_pem_private_key(&format!(
-            "{PEM_BEGIN_PREFIX}{pkcs8}-----\n{PEM_BEGIN_PREFIX}{pkcs8}-----\n"
+            "{PEM_BEGIN_PREFIX}{pkcs8}-----\nQUJD\n{PEM_BEGIN_PREFIX}{rsa}-----\n{PEM_END_PREFIX}{pkcs8}-----\n"
+        ))
+        .is_err());
+        assert!(validate_pem_private_key(&format!(
+            "{PEM_BEGIN_PREFIX}{pkcs8}-----\nQUJD\n{PEM_END_PREFIX}{rsa}-----\n{PEM_END_PREFIX}{pkcs8}-----\n"
         ))
         .is_err());
         assert!(
