@@ -177,7 +177,8 @@ fn step_skipped_token(byte: u8, state: &mut BraceScanState) {
         match byte {
             b'(' | b'[' | b'<' => state.delimiter_depth += 1,
             b')' | b']' | b'>' => state.delimiter_depth = state.delimiter_depth.saturating_sub(1),
-            b',' | b';' | b'}' if state.delimiter_depth == 0 => state.skip_pending = false,
+            _ if state.delimiter_depth != 0 => return,
+            b',' | b';' | b'}' => state.skip_pending = false,
             _ => {}
         }
     }
@@ -257,6 +258,8 @@ fn strip_cfg_test_blocks_preserves_production_code_after_inline_tests() {
         "    resolver: HashMap<String, usize>,",
         "    timeout: Duration,",
         "    #[cfg(test)]",
+        "    bytes: [u8; { 1 }],",
+        "    #[cfg(test)]",
         "    flag: bool",
         "}",
         "impl Default for Policy { fn default() -> Self { policy.lock().unwrap() } }",
@@ -284,6 +287,7 @@ fn strip_cfg_test_blocks_preserves_production_code_after_inline_tests() {
     assert!(!stripped.contains("resolver:"));
     assert!(!stripped.contains("usize>"));
     assert!(stripped.contains("timeout: Duration"));
+    assert!(!stripped.contains("],"));
     assert!(stripped.contains("policy.lock().unwrap()"));
     assert!(!stripped.contains("pair.lock()"));
     assert_eq!(stripped.lines().count(), sample.lines().count());
