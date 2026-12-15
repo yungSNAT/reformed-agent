@@ -437,6 +437,12 @@ fn root_rejection_aborts_restore_before_writing() {
         restore_checkpoint(root, &record, None, None, &limits),
         Err(CheckpointError::ProvenanceMismatch(_))
     ));
+    // Recovery of an older journal must also refuse a root. The caller
+    // must keep the journal pending because earlier writes may have landed.
+    assert!(matches!(
+        rollback_pending_checkpoint(root, &record, &record, &[], &limits),
+        Err(CheckpointError::InvalidPath(_))
+    ));
     assert!(matches!(
         restore_checkpoint(&repo.path().join("missing"), &record, None, None, &limits),
         Err(CheckpointError::Io(_))
