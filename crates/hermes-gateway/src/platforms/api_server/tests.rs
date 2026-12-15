@@ -257,7 +257,7 @@ fn bind_guard_enforces_token_length_and_hygiene_for_network_and_loopback_hosts()
     assert!(validate_bind_auth_token("127.0.0.1", None).is_ok());
     assert!(validate_bind_auth_token("::1", Some(" ")).is_ok());
     assert!(validate_bind_auth_token("127.0.0.1", Some("short-local")).is_ok());
-    assert!(validate_bind_auth_token("127.0.0.1", Some("bad\ntoken")).is_err());
+    assert!(validate_bind_auth_token("127.0.0.1", Some("bad\x1btoken")).is_err());
     assert!(validate_bind_auth_token("127.0.0.1", Some("bad token")).is_err());
 
     assert!(validate_bind_auth_token("0.0.0.0", None).is_err());

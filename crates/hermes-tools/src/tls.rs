@@ -2,6 +2,7 @@
 //! WebSocket (`tokio-tungstenite`) clients, matching `reqwest`'s
 //! `rustls-platform-verifier` trust store.
 
+use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
 use tokio::net::TcpStream;
@@ -14,6 +15,7 @@ use tokio_tungstenite::{Connector, MaybeTlsStream, WebSocketStream};
 
 /// Maximum accepted size for a PEM-encoded TLS private key file (64 KiB).
 pub const MAX_TLS_KEY_BYTES: u64 = 65_536;
+const MAX_TLS_KEY_READ_BYTES: u64 = 65_537;
 
 const PEM_BEGIN_PREFIX: &str = "-----BEGIN ";
 const PEM_END_PREFIX: &str = "-----END ";
@@ -54,14 +56,26 @@ pub fn validate_pem_private_key(pem: &str) -> Result<(), String> {
 }
 
 /// Validates a TLS private key file on disk before loading it into a server
-/// listener: refuses symlinks and non-regular files, enforces owner-only mode
-/// (`0o600` / no group or world bits) on Unix, caps size to
-/// [`MAX_TLS_KEY_BYTES`], and verifies PEM private-key framing.
+/// listener: opens once with `O_NOFOLLOW` on Unix, inspects the open file
+/// descriptor (`is_file()` and Unix owner-only `0600` mode), reads at most
+/// [`MAX_TLS_KEY_BYTES`] bytes via a bounded reader, and verifies PEM
+/// private-key framing.
 pub fn validate_tls_private_key_file(path: &Path) -> Result<String, String> {
-    let meta =
-        std::fs::symlink_metadata(path).map_err(|e| format!("cannot stat TLS private key: {e}"))?;
-    if meta.file_type().is_symlink() || !meta.is_file() {
-        return Err("TLS private key must be a regular file, not a symlink".to_string());
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = opts
+        .open(path)
+        .map_err(|e| format!("cannot open TLS private key: {e}"))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("cannot stat TLS private key: {e}"))?;
+    if !meta.is_file() {
+        return Err("TLS private key must be a regular file".to_string());
     }
     #[cfg(unix)]
     {
@@ -74,12 +88,16 @@ pub fn validate_tls_private_key_file(path: &Path) -> Result<String, String> {
             ));
         }
     }
-    if meta.len() == 0 || meta.len() > MAX_TLS_KEY_BYTES {
+    let mut buf = Vec::new();
+    file.take(MAX_TLS_KEY_READ_BYTES)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("cannot read TLS private key: {e}"))?;
+    if buf.is_empty() || buf.len() as u64 > MAX_TLS_KEY_BYTES {
         return Err(format!(
             "TLS private key size must be between 1 and {MAX_TLS_KEY_BYTES} bytes"
         ));
     }
-    let pem = std::fs::read_to_string(path)
+    let pem = String::from_utf8(buf)
         .map_err(|e| format!("cannot read TLS private key as UTF-8 PEM: {e}"))?;
     validate_pem_private_key(&pem)?;
     Ok(pem)
