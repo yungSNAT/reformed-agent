@@ -220,38 +220,33 @@ fn adversarial_malformed_pdfs_fail_promptly_within_bounds() {
 
 #[test]
 fn repeated_timeouts_release_pdf_parse_and_workers_exit() {
-    use crate::tools::doc_extract::pdf::run_bounded_inner;
+    use crate::tools::doc_extract::pdf::run_bounded_after_ready;
 
     for round in 0..3 {
-        // Wait for any parallel PDF test holding PDF_PARSE before starting the timed window.
-        drop(
-            PDF_PARSE
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let (outcome, handle) = run_bounded_after_ready(
+            ready_rx,
+            Duration::from_secs(5),
+            Duration::from_millis(30),
+            move |cancel| {
+                let _lock = PDF_PARSE
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                assert!(
+                    !cancel.load(Ordering::Relaxed),
+                    "worker must not be cancelled before signalling readiness"
+                );
+                let _ = ready_tx.send(());
+                while !cancel.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            },
         );
-        let (started_tx, started_rx) = std::sync::mpsc::channel();
-        // 500ms exceeds sibling `one_pdf_is_parsed_at_a_time`'s 200ms hold so the worker
-        // deterministically acquires PDF_PARSE before the timeout fires under parallel test runs.
-        let (outcome, handle) = run_bounded_inner(Duration::from_millis(500), move |cancel| {
-            let _lock = PDF_PARSE
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let held_before_cancel = !cancel.load(Ordering::Relaxed);
-            let _ = started_tx.send(held_before_cancel);
-            while !cancel.load(Ordering::Relaxed) {
-                std::thread::sleep(Duration::from_millis(2));
-            }
-        });
         assert!(
             outcome
                 .unwrap_err()
                 .contains("parsing did not finish within"),
             "round {round} should time out"
-        );
-        assert_eq!(
-            started_rx.recv_timeout(Duration::from_secs(5)),
-            Ok(true),
-            "round {round} worker must have acquired PDF_PARSE before timeout"
         );
         let exit_deadline = std::time::Instant::now() + Duration::from_secs(5);
         while !handle.is_finished() && std::time::Instant::now() < exit_deadline {

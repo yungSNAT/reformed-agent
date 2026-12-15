@@ -28,10 +28,24 @@ pub(super) fn run_bounded<T: Send + 'static>(
     limit: Duration,
     job: impl FnOnce(&AtomicBool) -> T + Send + 'static,
 ) -> Result<T, String> {
-    run_bounded_inner(limit, job).0
+    let cancel = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&cancel);
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let run = std::panic::AssertUnwindSafe(|| job(&flag));
+        let _ = send.send(std::panic::catch_unwind(run));
+    });
+    let outcome = receive.recv_timeout(limit);
+    cancel.store(outcome.is_err(), Ordering::Relaxed);
+    outcome
+        .map_err(|_| format!("parsing did not finish within {} seconds", limit.as_secs()))?
+        .map_err(|_| "parser crashed on this file".to_owned())
 }
 
-pub(super) fn run_bounded_inner<T: Send + 'static>(
+#[cfg(test)]
+pub(super) fn run_bounded_after_ready<T: Send + 'static>(
+    ready_rx: std::sync::mpsc::Receiver<()>,
+    ready_wait: Duration,
     limit: Duration,
     job: impl FnOnce(&AtomicBool) -> T + Send + 'static,
 ) -> (Result<T, String>, std::thread::JoinHandle<()>) {
@@ -42,6 +56,9 @@ pub(super) fn run_bounded_inner<T: Send + 'static>(
         let run = std::panic::AssertUnwindSafe(|| job(&flag));
         let _ = send.send(std::panic::catch_unwind(run));
     });
+    ready_rx
+        .recv_timeout(ready_wait)
+        .expect("worker did not signal readiness before timeout");
     let outcome = receive.recv_timeout(limit);
     cancel.store(outcome.is_err(), Ordering::Relaxed);
     let result = outcome
