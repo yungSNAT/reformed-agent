@@ -95,6 +95,7 @@ hermes-rust
 Some code in Reformed Agent is adapted from hermes-rust
 (https://github.com/DonMikone/hermes-rust), another Rust port of Hermes Agent,
 at commit 270bb913. Adapted code:
+- crates/hermes-config/src/i18n.rs: is_language_id
 - crates/hermes-gateway/src/multiplex.rs: ProfileRoute, ProfileRoute::matches,
   ProfileRoute::specificity, match_profile_route, route_text,
   parse_profile_routes, profile_is_parked, profile_is_standalone,
