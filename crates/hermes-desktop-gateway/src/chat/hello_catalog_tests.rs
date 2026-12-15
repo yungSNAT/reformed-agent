@@ -12,7 +12,10 @@ fn local_conn(id: u64, canonical: bool) -> (Conn, mpsc::UnboundedReceiver<super:
 }
 
 fn test_chat(home: &std::path::Path) -> std::sync::Arc<Chat> {
-    let cfg = hermes_config::load_config(home.to_str()).unwrap();
+    let cfg = hermes_config::GatewayConfig {
+        home_dir: Some(home.to_string_lossy().into_owned()),
+        ..hermes_config::GatewayConfig::default()
+    };
     std::sync::Arc::new(Chat::new(cfg))
 }
 
@@ -262,7 +265,11 @@ async fn model_catalog_changed_emits_on_key_mutations_and_prunes_disconnected_wa
     );
     assert!(rx1.try_recv().is_err());
 
-    std::fs::write(dir.path().join(".env"), "OPENAI_API_KEY=demo-val-two\n").unwrap();
+    std::fs::write(
+        dir.path().join(".env"),
+        "HERMES_OPENAI_API_KEY=demo-val-two\n",
+    )
+    .unwrap();
     assert_eq!(
         chat.call(&conn1, "reload.env", json!({})).await.unwrap()["updated"],
         1
