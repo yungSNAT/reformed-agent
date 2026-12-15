@@ -71,6 +71,17 @@ fn parse_bounded_usize(
     Ok(raw as usize)
 }
 
+pub(super) fn validate_path_input(
+    trimmed: &str,
+    max_len: usize,
+    msg: &'static str,
+) -> Result<(), RpcError> {
+    if trimmed.is_empty() || trimmed.len() > max_len || trimmed.contains('\0') {
+        return Err(invalid(msg));
+    }
+    Ok(())
+}
+
 fn resolve_root(
     default_workspace: Option<&Path>,
     params: &Map<String, Value>,
@@ -81,9 +92,7 @@ fn resolve_root(
             .ok_or_else(|| invalid("root must be a non-empty directory path"))?,
         Some(Value::String(s)) => {
             let trimmed = s.trim();
-            if trimmed.is_empty() || trimmed.len() > MAX_ROOT_LEN || trimmed.contains('\0') {
-                return Err(invalid("root must be a valid non-empty path"));
-            }
+            validate_path_input(trimmed, MAX_ROOT_LEN, "root must be a valid non-empty path")?;
             PathBuf::from(trimmed)
         }
         Some(_) => return Err(invalid("root must be a string")),
@@ -113,9 +122,11 @@ fn resolve_subpath(
     if trimmed.is_empty() {
         return Ok((canon_root.to_path_buf(), String::new()));
     }
-    if trimmed.len() > MAX_SUBPATH_LEN || trimmed.contains('\0') {
-        return Err(invalid("subpath is too long or contains NUL"));
-    }
+    validate_path_input(
+        trimmed,
+        MAX_SUBPATH_LEN,
+        "subpath is too long or contains NUL",
+    )?;
     let rel = Path::new(trimmed);
     let mut parts = Vec::new();
     for comp in rel.components() {

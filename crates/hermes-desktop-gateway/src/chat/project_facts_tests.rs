@@ -250,6 +250,34 @@ async fn projects_tree_rejects_invalid_params_and_root_escapes() {
             .unwrap_err();
         assert_eq!(err.0, INVALID_PARAMS, "expected INVALID_PARAMS for {case}");
     }
+
+    for root_case in [
+        json!({ "root": "   " }),
+        json!({ "root": "a\0b" }),
+        json!({ "root": "x".repeat(4097) }),
+    ] {
+        let err = chat
+            .call(&conn, "projects.tree", root_case)
+            .await
+            .unwrap_err();
+        assert_eq!(err.1, "root must be a valid non-empty path");
+    }
+    for sub_case in [
+        json!({ "subpath": "a\0b" }),
+        json!({ "subpath": "s".repeat(1025) }),
+    ] {
+        let err = chat
+            .call(&conn, "projects.tree", sub_case)
+            .await
+            .unwrap_err();
+        assert_eq!(err.1, "subpath is too long or contains NUL");
+    }
+    assert!(super::project_facts::validate_path_input("", 4096, "bad").is_err());
+    assert!(super::project_facts::validate_path_input(&"a".repeat(4096), 4096, "bad").is_ok());
+    assert!(super::project_facts::validate_path_input(&"a".repeat(4097), 4096, "bad").is_err());
+    assert!(super::project_facts::validate_path_input("a\0b", 4096, "bad").is_err());
+    assert!(super::project_facts::validate_path_input(&"a".repeat(1024), 1024, "bad").is_ok());
+    assert!(super::project_facts::validate_path_input(&"a".repeat(1025), 1024, "bad").is_err());
 }
 
 #[cfg(unix)]
