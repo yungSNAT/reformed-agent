@@ -254,3 +254,10 @@ fn gateway_approval_entry_wait_fails_closed_when_poisoned() {
     entry.resolve(ApprovalChoice::Always);
     assert_eq!(entry.result(), Some(ApprovalChoice::Deny));
 }
+
+#[test]
+fn unregister_approval_observer_returns_false_when_missing() {
+    let id = register_approval_observer(|_| {});
+    assert!(unregister_approval_observer(id));
+    assert!(!unregister_approval_observer(id));
+}

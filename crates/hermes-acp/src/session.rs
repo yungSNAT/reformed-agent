@@ -54,6 +54,20 @@ pub enum TurnStart {
     Missing,
 }
 
+enum TurnAttempt {
+    Ready(TurnStart),
+    Wait,
+}
+
+impl TurnAttempt {
+    fn or_busy(self) -> TurnStart {
+        match self {
+            Self::Ready(start) => start,
+            Self::Wait => TurnStart::Busy,
+        }
+    }
+}
+
 /// What [`SessionManager::next_queued_or_finish`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QueuedOrFinished {
@@ -373,7 +387,7 @@ impl SessionManager {
     /// does not start or queue, whether or not another turn runs.
     pub fn begin_turn(&self, session_id: &str, seq: Option<u64>) -> TurnStart {
         self.begin_turn_inner(session_id, seq, None, false)
-            .unwrap_or(TurnStart::Busy)
+            .or_busy()
     }
 
     /// [`Self::begin_turn`], queueing `prompt` for the running turn when the
@@ -387,7 +401,7 @@ impl SessionManager {
         prompt: &str,
     ) -> TurnStart {
         self.begin_turn_inner(session_id, seq, Some(prompt), false)
-            .unwrap_or(TurnStart::Busy)
+            .or_busy()
     }
 
     /// [`Self::begin_turn_or_queue`], except that the lowest numbered prompt
@@ -405,25 +419,27 @@ impl SessionManager {
         loop {
             let mut ended = std::pin::pin!(self.turn_ended.notified());
             ended.as_mut().enable();
-            if let Some(start) = self.begin_turn_inner(session_id, seq, Some(prompt), true) {
+            if let TurnAttempt::Ready(start) =
+                self.begin_turn_inner(session_id, seq, Some(prompt), true)
+            {
                 return start;
             }
             ended.await;
         }
     }
 
-    /// `None` for a prompt that must wait out a cancelled turn (only when
-    /// `wait` is set).
+    /// Returns [`TurnAttempt::Wait`] for a prompt that must wait out a cancelled
+    /// turn (only when `wait` is set).
     fn begin_turn_inner(
         &self,
         session_id: &str,
         seq: Option<u64>,
         queue: Option<&str>,
         wait: bool,
-    ) -> Option<TurnStart> {
+    ) -> TurnAttempt {
         let mut sessions = self.sessions.lock_or_recover();
         let Some(state) = sessions.get_mut(session_id) else {
-            return Some(TurnStart::Missing);
+            return TurnAttempt::Ready(TurnStart::Missing);
         };
         let seq = seq.unwrap_or_else(|| {
             state.prompts_received += 1;
@@ -436,7 +452,7 @@ impl SessionManager {
             if state.turn_seq.is_none() {
                 state.phase = SessionPhase::Idle;
             }
-            return Some(TurnStart::Cancelled);
+            return TurnAttempt::Ready(TurnStart::Cancelled);
         }
         // With no turn running, a prompt numbered below the waiter starts now;
         // the waiter, woken by the cancelled turn's end, then queues into its turn.
@@ -453,17 +469,17 @@ impl SessionManager {
                 state.after_cancel = Some(seq);
             }
             if state.after_cancel == Some(seq) {
-                return None;
+                return TurnAttempt::Wait;
             }
             if let Some(prompt) = queue.map(str::trim).filter(|p| !p.is_empty()) {
                 state.queued_prompts.push(prompt.to_string());
             }
-            return Some(TurnStart::Busy);
+            return TurnAttempt::Ready(TurnStart::Busy);
         }
         state.after_cancel = None;
         state.turn_seq = Some(seq);
         state.phase = SessionPhase::Active;
-        Some(TurnStart::Started(seq))
+        TurnAttempt::Ready(TurnStart::Started(seq))
     }
 
     /// Finish the turn numbered `seq`, if it is the running one, leaving the
@@ -903,6 +919,7 @@ mod tests {
                 QueuedOrFinished::Finished { cancelled: false }
             );
         }
+        assert_eq!(TurnAttempt::Wait.or_busy(), TurnStart::Busy);
     }
 
     #[test]
@@ -1195,7 +1212,7 @@ mod tests {
         );
         assert!(matches!(
             mgr.begin_turn_inner("missing", None, None, false),
-            Some(TurnStart::Missing)
+            TurnAttempt::Ready(TurnStart::Missing)
         ));
 
         assert_eq!(mgr.take_queued_prompts(&id), ["first", "second"]);

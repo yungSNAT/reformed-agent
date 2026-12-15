@@ -545,4 +545,26 @@ mod tests {
         .await
         .expect("no matching retain request");
     }
+
+    #[test]
+    fn build_hindsight_client_enforces_configured_timeout() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("local addr");
+        let srv = std::thread::spawn(move || {
+            if let Ok((mut s, _)) = listener.accept() {
+                let mut buf = [0u8; 512];
+                let _ = s.read(&mut buf);
+                std::thread::sleep(Duration::from_millis(1600));
+                let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+            }
+        });
+        let client = build_hindsight_client(1).expect("client");
+        let err = client
+            .get(format!("http://{addr}/slow"))
+            .send()
+            .expect_err("1s timeout must fire before delayed response");
+        assert!(err.is_timeout(), "expected timeout error, got {err}");
+        srv.join().expect("server thread");
+    }
 }

@@ -928,6 +928,7 @@ mod tests {
         let _ = ContextLatticeConfig::load(dir.path().to_str().unwrap());
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
         let addr = listener.local_addr().unwrap();
         let srv = std::thread::spawn(move || {
             let responses = [
@@ -942,7 +943,21 @@ mod tests {
                 ("200 OK", r#"{"ok":true}"#),
             ];
             for (status, body) in responses {
-                let (mut s, _) = listener.accept().unwrap();
+                let deadline = std::time::Instant::now() + Duration::from_secs(3);
+                let mut s = loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => break stream,
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            assert!(
+                                std::time::Instant::now() < deadline,
+                                "expected ContextLattice HTTP request did not arrive"
+                            );
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                        Err(e) => panic!("accept failed: {e}"),
+                    }
+                };
+                let _ = s.set_nonblocking(false);
                 let mut buf = [0u8; 4096];
                 let _ = s.read(&mut buf);
                 let resp = format!(
