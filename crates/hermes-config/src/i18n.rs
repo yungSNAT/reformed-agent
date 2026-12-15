@@ -360,15 +360,15 @@ fn translate(home: &Path, lang: &str, key: &str, args: &[Arg]) -> String {
 fn placeholders(text: &str) -> BTreeSet<&str> {
     let mut names = BTreeSet::new();
     let mut rest = text;
-    while let Some(open) = rest.find('{') {
-        rest = &rest[open + 1..];
+    while let Some((_, after_open)) = rest.split_once('{') {
+        rest = after_open;
         if let Some(after) = rest.strip_prefix('{') {
             rest = after;
             continue;
         }
-        if let Some(close) = rest.find('}') {
-            if is_identifier(&rest[..close]) {
-                names.insert(&rest[..close]);
+        if let Some((candidate, _)) = rest.split_once('}') {
+            if is_identifier(candidate) {
+                names.insert(candidate);
             }
         }
     }
