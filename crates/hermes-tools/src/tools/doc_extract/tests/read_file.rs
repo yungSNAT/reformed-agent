@@ -97,6 +97,7 @@ fn read_file_pages_extracted_text() {
         result.unwrap()
     };
     assert_eq!(page(json!({"path": path})), "p1\np2\np3\np4\np5");
+    assert_eq!(page(json!({"path": path, "offset": 0, "limit": 1})), "p1");
     assert_eq!(
         page(json!({"path": path, "offset": 2, "limit": 2})),
         "p2\np3"
@@ -241,6 +242,7 @@ fn read_file_guards_run_before_extraction() {
         ("HERMES_HOME", Some(hermes_home.as_path())),
     ];
 
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut candidates: Vec<PathBuf> = vec![secret.clone()];
     #[cfg(unix)]
     {
@@ -350,9 +352,24 @@ fn a_raw_read_shows_a_notebooks_json_and_lets_write_file_replace_it() {
     assert_eq!(raw, notebook);
     write_over(&path).expect("a raw read did not earn write credit");
 
-    let text = write_file(tmp.path(), "plain.txt", b"text");
+    let text = write_file(tmp.path(), "plain.txt", b"line1\nline2\n");
     let refused = write_over(&text).unwrap_err().to_string();
     assert!(!refused.contains("raw: true"), "{refused}");
+    // Partial read of an unchanged file: last_read == current, must report unseen rather than modified.
+    let partial_disk = Arc::new(hermes_environments::LocalBackend::new(30, 100_000));
+    let _ = delivered_read(
+        partial_disk,
+        json!({ "path": text, "offset": 1, "limit": 1 }),
+    );
+    let partial_refused = write_over(&text).unwrap_err().to_string();
+    assert!(
+        !partial_refused.contains("modified since"),
+        "{partial_refused}"
+    );
+    assert!(
+        partial_refused.contains("has not seen its full current content"),
+        "{partial_refused}"
+    );
 }
 
 #[test]

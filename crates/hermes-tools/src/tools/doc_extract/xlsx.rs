@@ -53,7 +53,6 @@ fn shared_strings(xml: &[u8]) -> Result<Vec<String>, String> {
     let (mut strings, mut current) = (Vec::new(), String::new());
     let (mut in_text, mut phonetic) = (0usize, 0usize);
     walk_xml(xml, "xl/sharedStrings.xml", |node| match node {
-        Xml::Open("si", _) => current.clear(),
         Xml::Close("si") => strings.push(std::mem::take(&mut current)),
         Xml::Open("t", _) => in_text += 1,
         Xml::Close("t") => in_text -= 1,
@@ -76,8 +75,12 @@ pub(super) fn sheet_rows(
     let (mut rows, mut row, mut cell) = (Vec::<Vec<String>>::new(), Vec::new(), Cell::default());
     let (mut in_value, mut in_text, mut phonetic) = (0usize, 0usize, 0usize);
     walk_xml(xml, part, |node| match node {
-        Xml::Open("row", _) => row.clear(),
-        Xml::Close("row") if rows.len() < MAX_ROWS_PER_SHEET => rows.push(std::mem::take(&mut row)),
+        Xml::Close("row") => {
+            let finished = std::mem::take(&mut row);
+            if rows.len() < MAX_ROWS_PER_SHEET {
+                rows.push(finished);
+            }
+        }
         Xml::Open("c", tag) => {
             cell = Cell {
                 col: attr(tag, "r", false).map_or(row.len(), |r| column_index(&r)),

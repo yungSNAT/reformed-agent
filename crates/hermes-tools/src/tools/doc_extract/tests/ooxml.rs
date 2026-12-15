@@ -239,3 +239,33 @@ fn xlsx_shared_strings_stop_at_the_text_budget() {
     assert_eq!(rows[0].len(), shared[0].len() + MAX_COLS - 1);
     assert!(budget.charge(0).is_err());
 }
+
+#[test]
+fn ooxml_xlsx_phonetic_bounds_and_joined_newline_budget() {
+    // Shared strings and inline strings ignore text outside <t> and inside <rPh>,
+    // then resume collecting text in subsequent <t> elements after </rPh>.
+    let shared = "<sst><si>stray<t>a</t>mid<rPh><t>furi</t></rPh><t>b</t>end</si></sst>";
+    let sheet = "<worksheet><sheetData><row>\
+        <c r=\"A1\" t=\"s\"><v>0</v></c>\
+        <c r=\"B1\" t=\"inlineStr\"><is>pre<t>x</t>gap<rPh><t>skip</t></rPh><t>y</t>post</is></c>\
+        </row></sheetData></worksheet>";
+    let book = zip_of(&[
+        ("xl/workbook.xml", XLSX_WORKBOOK),
+        ("xl/_rels/workbook.xml.rels", XLSX_RELS),
+        ("xl/sharedStrings.xml", shared),
+        ("xl/worksheets/sheet1.xml", sheet),
+    ]);
+    assert_eq!(xlsx(&book).unwrap(), "# ── Sheet: Data ──\nab\txy\n");
+
+    // A <br/> inside skipped <pPr> must not emit a newline.
+    let doc = docx_of("<w:p><w:pPr><w:br/></w:pPr><w:r><w:t>ok</w:t></w:r></w:p>");
+    assert_eq!(docx(&doc).unwrap(), "ok\n");
+
+    // `joined` charges 1 byte per line for the joining newline (`line.len() + 1`).
+    let mut budget = Budget::default();
+    budget.charge(MAX_TEXT_BYTES - 3).unwrap();
+    assert!(
+        crate::tools::doc_extract::joined(vec!["a".into(), "b".into()], "empty", &mut budget)
+            .is_err()
+    );
+}

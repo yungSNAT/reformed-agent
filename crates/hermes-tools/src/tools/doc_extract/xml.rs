@@ -28,6 +28,15 @@ pub(super) fn walk_xml(
         let event = reader
             .read_event()
             .map_err(|e| format!("Malformed XML in {part}: {e}"))?;
+        if matches!(event, Event::Eof) {
+            return if depth > 0 {
+                Err(format!(
+                    "Malformed XML in {part}: the document ends inside an element"
+                ))
+            } else {
+                Ok(())
+            };
+        }
         match event {
             Event::Start(tag) => {
                 depth += 1;
@@ -47,12 +56,6 @@ pub(super) fn walk_xml(
             Event::DocType(doctype) if doctype.contains("<!ENTITY") => {
                 return Err(format!("Refused XML (entity declarations) in {part}"));
             }
-            Event::Eof if depth > 0 => {
-                return Err(format!(
-                    "Malformed XML in {part}: the document ends inside an element"
-                ));
-            }
-            Event::Eof => return Ok(()),
             _ => {}
         }
     }

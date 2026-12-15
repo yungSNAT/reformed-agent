@@ -3,8 +3,8 @@ use std::time::Duration;
 
 use super::pdf_with;
 use crate::tools::doc_extract::pdf::{
-    page_ranges, pdf, pdf_pages, pdf_text, run_bounded, MAX_PAGE_RANGES, PDF_EMPTY_PAGE_CHARS,
-    PDF_PARSE,
+    page_ranges, pdf, pdf_pages, pdf_text, run_bounded, run_bounded_after_ready, MAX_PAGE_RANGES,
+    PDF_EMPTY_PAGE_CHARS, PDF_PARSE,
 };
 
 // ── Safety 4: PDF ───────────────────────────────────────────────────────
@@ -219,9 +219,29 @@ fn adversarial_malformed_pdfs_fail_promptly_within_bounds() {
 }
 
 #[test]
-fn repeated_timeouts_release_pdf_parse_and_workers_exit() {
-    use crate::tools::doc_extract::pdf::run_bounded_after_ready;
+fn a_readiness_timeout_cancels_the_worker_before_panicking() {
+    use std::sync::mpsc::channel;
 
+    let (_ready_tx, ready_rx) = channel();
+    let (release, wait) = channel();
+    let (report, observed) = channel();
+    let panic = std::panic::catch_unwind(move || {
+        run_bounded_after_ready(ready_rx, Duration::ZERO, Duration::ZERO, move |cancel| {
+            // Read the flag only after the caller has caught the readiness panic.
+            wait.recv().unwrap();
+            report.send(cancel.load(Ordering::Relaxed)).unwrap();
+        })
+    })
+    .unwrap_err();
+    release.send(()).unwrap();
+    assert_eq!(observed.recv_timeout(Duration::from_secs(5)), Ok(true));
+    assert!(panic
+        .downcast_ref::<String>()
+        .is_some_and(|s| s.starts_with("worker did not signal readiness before timeout")));
+}
+
+#[test]
+fn repeated_timeouts_release_pdf_parse_and_workers_exit() {
     for round in 0..3 {
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         let (outcome, handle) = run_bounded_after_ready(
