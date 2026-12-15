@@ -28,6 +28,7 @@ pub mod multiplex;
 pub mod pairing;
 pub mod platforms;
 pub mod relay;
+pub mod relay_scope;
 pub mod reply_recovery;
 pub mod session;
 pub mod session_control;
@@ -91,6 +92,9 @@ pub use relay::{
     validate_relay_dial_redirect_hop, RelayCloseDisposition, RelayIdentityProviderConfig,
     RelayIdentityTokenError, RelayIdentityTokenMode, RelayPassthroughForward, RelayRelevancePolicy,
     RELAY_UNAUTHORIZED_CLOSE_CODE,
+};
+pub use relay_scope::{
+    looks_like_telegram_private_chat_id, relay_with_cached_scope, RelayCachedScope,
 };
 pub use sticker_cache::{StickerCache, StickerMeta};
 
