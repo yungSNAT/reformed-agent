@@ -371,7 +371,7 @@ fn filesystem_roots_including_windows_drive_roots_are_rejected_for_checkpoints()
                 "expected {root:?} to be detected as a filesystem root"
             );
             assert!(matches!(
-                super::limits::reject_filesystem_root(root),
+                super::limits::checked_worktree_path(root),
                 Err(CheckpointError::InvalidPath(_))
             ));
         }
@@ -392,7 +392,7 @@ fn filesystem_roots_including_windows_drive_roots_are_rejected_for_checkpoints()
 
     let os_root = Path::new(std::path::MAIN_SEPARATOR_STR);
     assert!(matches!(
-        super::limits::reject_filesystem_root(&os_root.join("..")),
+        super::limits::checked_worktree_path(&os_root.join("..")),
         Err(CheckpointError::InvalidPath(_))
     ));
     let err = capture_checkpoint(os_root, "s-root", "t-1", &[], &CheckpointLimits::default())
@@ -403,21 +403,44 @@ fn filesystem_roots_including_windows_drive_roots_are_rejected_for_checkpoints()
 #[test]
 fn checkpoint_roots_must_resolve_to_a_non_root_directory() {
     let repo = init_repo();
-    assert!(super::limits::reject_filesystem_root(repo.path()).is_ok());
+    assert_eq!(
+        super::limits::checked_worktree_path(repo.path()).unwrap(),
+        repo.path().canonicalize().unwrap()
+    );
     let missing = repo.path().join("missing");
     assert!(matches!(
-        super::limits::reject_filesystem_root(&missing),
+        super::limits::checked_worktree_path(&missing),
         Err(CheckpointError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound
     ));
     #[cfg(unix)]
     {
         let alias = repo.path().join("root");
+        std::os::unix::fs::symlink(repo.path(), &alias).unwrap();
+        let checked = super::limits::checked_worktree_path(&alias).unwrap();
+        std::fs::remove_file(&alias).unwrap();
         std::os::unix::fs::symlink("/", &alias).unwrap();
+        assert_eq!(checked, repo.path().canonicalize().unwrap());
         assert!(matches!(
-            super::limits::reject_filesystem_root(&alias),
+            super::limits::checked_worktree_path(&alias),
             Err(CheckpointError::InvalidPath(_))
         ));
     }
+}
+
+#[test]
+fn root_rejection_aborts_restore_before_writing() {
+    let repo = init_repo();
+    let limits = CheckpointLimits::default();
+    let record = capture_checkpoint(repo.path(), "s-root", "t-1", &[], &limits).unwrap();
+    let root = std::path::Path::new(std::path::MAIN_SEPARATOR_STR);
+    assert!(matches!(
+        restore_checkpoint(root, &record, None, None, &limits),
+        Err(CheckpointError::ProvenanceMismatch(_))
+    ));
+    assert!(matches!(
+        restore_checkpoint(&repo.path().join("missing"), &record, None, None, &limits),
+        Err(CheckpointError::Io(_))
+    ));
 }
 
 #[cfg(unix)]
