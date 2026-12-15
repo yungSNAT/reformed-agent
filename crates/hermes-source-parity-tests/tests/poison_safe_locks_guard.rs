@@ -66,6 +66,7 @@ struct BraceScanState {
     raw_hashes: Option<usize>,
     block_comment_depth: usize,
     skip_pending: bool,
+    delimiter_depth: usize,
     brace_depth: usize,
 }
 
@@ -170,13 +171,22 @@ fn skip_line_comment(bytes: &[u8], i: usize) -> Option<usize> {
 }
 
 fn step_skipped_token(byte: u8, state: &mut BraceScanState) {
+    // A field ends at a comma or the enclosing brace. Commas inside a
+    // signature, tuple or generic type do not end the attributed item.
+    if state.skip_pending {
+        match byte {
+            b'(' | b'[' | b'<' => state.delimiter_depth += 1,
+            b')' | b']' | b'>' => state.delimiter_depth = state.delimiter_depth.saturating_sub(1),
+            b',' | b';' | b'}' if state.delimiter_depth == 0 => state.skip_pending = false,
+            _ => {}
+        }
+    }
     match byte {
         b'{' => {
             state.brace_depth += 1;
             state.skip_pending = false;
         }
         b'}' => state.brace_depth = state.brace_depth.saturating_sub(1),
-        b';' if state.skip_pending && state.brace_depth == 0 => state.skip_pending = false,
         _ => {}
     }
 }
@@ -242,6 +252,16 @@ fn strip_cfg_test_blocks_preserves_production_code_after_inline_tests() {
         "fake.read().unwrap()\"#;",
         "// comment.write().unwrap()",
         "fn also_real() { actual.read().unwrap(); }",
+        "struct Policy {",
+        "    #[cfg(test)]",
+        "    resolver: HashMap<String, usize>,",
+        "    timeout: Duration,",
+        "    #[cfg(test)]",
+        "    flag: bool",
+        "}",
+        "impl Default for Policy { fn default() -> Self { policy.lock().unwrap() } }",
+        "#[cfg(test)]",
+        "fn pair(a: u8, b: u8) { pair.lock().unwrap(); }",
         "#[cfg(test)]",
         "// comment with ; should not terminate skip_pending",
         "mod tests {",
@@ -261,6 +281,11 @@ fn strip_cfg_test_blocks_preserves_production_code_after_inline_tests() {
     assert!(!stripped.contains("comment.write()"));
     assert!(stripped.contains("actual.lock().unwrap()"));
     assert!(stripped.contains("actual.read().unwrap()"));
+    assert!(!stripped.contains("resolver:"));
+    assert!(!stripped.contains("usize>"));
+    assert!(stripped.contains("timeout: Duration"));
+    assert!(stripped.contains("policy.lock().unwrap()"));
+    assert!(!stripped.contains("pair.lock()"));
     assert_eq!(stripped.lines().count(), sample.lines().count());
     assert!(!stripped.contains("b.lock().unwrap()"));
     assert!(stripped.contains("d.lock().unwrap()"));

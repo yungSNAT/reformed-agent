@@ -889,7 +889,10 @@ fn hindsight_sync_turn_body(
 }
 
 fn build_hindsight_client(timeout_secs: u64) -> Result<Client, String> {
-    Client::builder()
+    let builder = Client::builder();
+    #[cfg(test)]
+    let builder = builder.no_proxy();
+    builder
         .timeout(Duration::from_secs(timeout_secs))
         .build()
         .map_err(|e| format!("HTTP client: {e}"))
