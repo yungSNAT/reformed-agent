@@ -227,6 +227,10 @@ async fn capability_tool_collision_and_untrusted_approval_are_enforced() {
 
     // read_resource is registered and requires approval because untrusted=true.
     assert!(registry.get_tool("mcp_untrusted_read_resource").is_some());
+    assert!(registry
+        .get_definitions()
+        .iter()
+        .any(|d| d.name == "mcp_untrusted_read_resource"));
     let denied = registry
         .dispatch_async(
             "mcp_untrusted_read_resource",

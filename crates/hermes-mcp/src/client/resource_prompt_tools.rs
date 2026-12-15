@@ -211,7 +211,7 @@ pub(super) fn register_mcp_capability_tools(
             client: Arc::clone(&client),
             server_name: server_name.to_string(),
             op,
-            schema: schema.clone(),
+            schema,
             available: Arc::clone(&available),
             untrusted: config.untrusted,
             approval_gate: config.approval_gate.clone(),
@@ -219,7 +219,7 @@ pub(super) fn register_mcp_capability_tools(
         registry.register(
             &registered_name,
             &toolset_name,
-            schema,
+            handler.schema(),
             handler,
             {
                 let available = Arc::clone(&available);
