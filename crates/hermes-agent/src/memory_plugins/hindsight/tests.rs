@@ -414,28 +414,11 @@ mod tests {
     #[test]
     fn test_sync_turn_buffers_until_retain_threshold_then_drains() {
         let plugin = HindsightPlugin::new();
+        // Buffer tests use a relative URL so the background worker cannot
+        // contact a service. The loopback test below checks the request.
         *plugin.config.lock().unwrap() = Some(HindsightConfig {
-            api_key: "test".into(),
-            api_url: DEFAULT_API_URL.into(),
-            bank_id: "hermes".into(),
-            bank_id_template: String::new(),
-            budget: "mid".into(),
-            mode: "cloud".into(),
-            memory_mode: "hybrid".into(),
-            prefetch_method: "recall".into(),
-            auto_retain: true,
-            auto_recall: true,
             retain_every_n_turns: 3,
-            retain_context: "conversation".into(),
-            recall_max_tokens: 4096,
-            recall_max_input_chars: 800,
-            recall_types: default_recall_types(),
-            recall_prompt_preamble: String::new(),
-            bank_mission: String::new(),
-            retain_async: true,
-            retain_tags: Vec::new(),
-            observation_scopes: None,
-            timeout_secs: DEFAULT_TIMEOUT_SECS,
+            ..retain_config(String::new())
         });
 
         plugin.sync_turn("u1", "a1", "session-1");
@@ -449,29 +432,7 @@ mod tests {
     #[test]
     fn test_session_switch_flushes_pending_turns_and_clears_prefetch() {
         let plugin = HindsightPlugin::new();
-        *plugin.config.lock().unwrap() = Some(HindsightConfig {
-            api_key: "test".into(),
-            api_url: DEFAULT_API_URL.into(),
-            bank_id: "hermes".into(),
-            bank_id_template: String::new(),
-            budget: "mid".into(),
-            mode: "cloud".into(),
-            memory_mode: "hybrid".into(),
-            prefetch_method: "recall".into(),
-            auto_retain: true,
-            auto_recall: true,
-            retain_every_n_turns: 10,
-            retain_context: "conversation".into(),
-            recall_max_tokens: 4096,
-            recall_max_input_chars: 800,
-            recall_types: default_recall_types(),
-            recall_prompt_preamble: String::new(),
-            bank_mission: String::new(),
-            retain_async: true,
-            retain_tags: Vec::new(),
-            observation_scopes: None,
-            timeout_secs: DEFAULT_TIMEOUT_SECS,
-        });
+        *plugin.config.lock().unwrap() = Some(retain_config(String::new()));
         *plugin.session_id.lock().unwrap() = "old-session".into();
         *plugin.document_id.lock().unwrap() = "old-doc".into();
         *plugin.prefetch_result.lock().unwrap() = "stale context".into();

@@ -67,6 +67,7 @@ struct BraceScanState {
     block_comment_depth: usize,
     skip_pending: bool,
     delimiter_depth: usize,
+    generic_depth: usize,
     brace_depth: usize,
 }
 
@@ -170,15 +171,29 @@ fn skip_line_comment(bytes: &[u8], i: usize) -> Option<usize> {
     Some(j)
 }
 
-fn step_skipped_token(byte: u8, state: &mut BraceScanState) {
+fn step_skipped_token(bytes: &[u8], i: usize, state: &mut BraceScanState) {
+    let byte = bytes[i];
     // A field ends at a comma or the enclosing brace. Commas inside a
     // signature, tuple or generic type do not end the attributed item.
     if state.skip_pending {
         match byte {
-            b'(' | b'[' | b'<' => state.delimiter_depth += 1,
-            b')' | b']' | b'>' => state.delimiter_depth = state.delimiter_depth.saturating_sub(1),
+            b'(' | b'[' => state.delimiter_depth += 1,
+            b'{' if state.delimiter_depth != 0 || state.generic_depth != 0 => {
+                state.delimiter_depth += 1;
+                return;
+            }
+            b')' | b']' | b'}' if state.delimiter_depth != 0 => {
+                state.delimiter_depth -= 1;
+                return;
+            }
+            // Comparisons inside const expressions are not generic arguments.
             _ if state.delimiter_depth != 0 => return,
-            b',' | b';' | b'}' => state.skip_pending = false,
+            b'<' => state.generic_depth += 1,
+            b'>' if !bytes[..i].ends_with(b"-") => {
+                state.generic_depth = state.generic_depth.saturating_sub(1)
+            }
+            b',' if state.generic_depth == 0 => state.skip_pending = false,
+            b';' | b'}' => state.skip_pending = false,
             _ => {}
         }
     }
@@ -232,7 +247,7 @@ fn strip_cfg_test_blocks(text: &str, cfg_test: &Regex) -> String {
             i += 1;
             continue;
         }
-        step_skipped_token(bytes[i], &mut state);
+        step_skipped_token(bytes, i, &mut state);
         blank_range(&mut out, i, i + 1);
         i += 1;
     }
@@ -258,13 +273,13 @@ fn strip_cfg_test_blocks_preserves_production_code_after_inline_tests() {
         "    resolver: HashMap<String, usize>,",
         "    timeout: Duration,",
         "    #[cfg(test)]",
-        "    bytes: [u8; { 1 }],",
+        "    bytes: [u8; if 1 < 2 { 1 } else { 2 }],",
         "    #[cfg(test)]",
         "    flag: bool",
         "}",
         "impl Default for Policy { fn default() -> Self { policy.lock().unwrap() } }",
         "#[cfg(test)]",
-        "fn pair(a: u8, b: u8) { pair.lock().unwrap(); }",
+        "fn pair<F: Fn() -> u8, T>(a: F, b: T) { pair.lock().unwrap(); }",
         "#[cfg(test)]",
         "// comment with ; should not terminate skip_pending",
         "mod tests {",
