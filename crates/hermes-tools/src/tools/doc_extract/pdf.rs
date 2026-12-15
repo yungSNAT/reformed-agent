@@ -56,9 +56,10 @@ pub(super) fn run_bounded_after_ready<T: Send + 'static>(
         let run = std::panic::AssertUnwindSafe(|| job(&flag));
         let _ = send.send(std::panic::catch_unwind(run));
     });
-    ready_rx
-        .recv_timeout(ready_wait)
-        .expect("worker did not signal readiness before timeout");
+    if let Err(err) = ready_rx.recv_timeout(ready_wait) {
+        cancel.store(true, Ordering::Relaxed);
+        panic!("worker did not signal readiness before timeout: {err}");
+    }
     let outcome = receive.recv_timeout(limit);
     cancel.store(outcome.is_err(), Ordering::Relaxed);
     let result = outcome
