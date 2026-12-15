@@ -49,10 +49,12 @@ fn is_better(
         return true;
     };
     let (cs, ch, cscore) = candidate;
-    if cscore != bscore {
-        return cscore > bscore;
+    match cscore.total_cmp(&bscore) {
+        std::cmp::Ordering::Equal => {
+            (ch.abs_diff(needle_lines), cs) < (bh.abs_diff(needle_lines), bs)
+        }
+        ord => ord.is_gt(),
     }
-    (ch.abs_diff(needle_lines), cs) < (bh.abs_diff(needle_lines), bs)
 }
 
 fn slide_height(
@@ -111,17 +113,17 @@ fn best_window(lines: &[&str], needle: &str) -> Option<(usize, usize, f64)> {
     }
     let grams: Vec<Vec<(char, char)>> = lines.iter().map(|l| line_bigrams(l)).collect();
     let mut best: Option<(usize, usize, f64)> = None;
-    for height in [needle_lines, needle_lines - 1, needle_lines + 1] {
-        if height > 0 && height <= lines.len() {
-            slide_height(
-                &grams,
-                &wanted,
-                wanted_total,
-                height,
-                needle_lines,
-                &mut best,
-            );
-        }
+    let min_height = needle_lines.saturating_sub(1).max(1);
+    let max_height = (needle_lines + 1).min(lines.len());
+    for height in min_height..=max_height {
+        slide_height(
+            &grams,
+            &wanted,
+            wanted_total,
+            height,
+            needle_lines,
+            &mut best,
+        );
     }
     best.filter(|(_, _, score)| *score >= MIN_SIMILARITY)
 }
@@ -176,6 +178,7 @@ mod tests {
     fn one_changed_word_points_at_the_right_lines() {
         let hint = closest_span_hint(FILE, "fn compute(a: i64, b: i32) -> i32 {\n    a + b\n}");
         assert!(hint.contains("Closest match (lines 6-8,"), "{hint}");
+        assert!(!hint.contains("(truncated)"), "{hint}");
         assert!(hint.contains("6|fn compute(a: i32, b: i32) -> i32 {\n7|    a + b\n8|}"));
     }
 
@@ -294,5 +297,84 @@ mod tests {
         assert!(std::fs::read_to_string(&path)
             .unwrap()
             .contains("compute(3, 4);\r\n"));
+    }
+
+    #[test]
+    fn helpers_and_boundary_conditions_are_exact() {
+        // line_bigrams inserts spaces only between words (idx > 0).
+        assert_eq!(
+            line_bigrams("ab cd ef"),
+            vec![
+                ('a', 'b'),
+                ('b', ' '),
+                (' ', 'c'),
+                ('c', 'd'),
+                ('d', ' '),
+                (' ', 'e'),
+                ('e', 'f'),
+                ('f', '\n'),
+            ]
+        );
+
+        // is_better tie-breaking: identical candidate is not better; earlier start / closer height wins.
+        assert!(!is_better((1, 2, 0.8), Some((1, 2, 0.8)), 2));
+        assert!(is_better((0, 2, 0.8), Some((1, 2, 0.8)), 2));
+        assert!(!is_better((2, 2, 0.8), Some((1, 2, 0.8)), 2));
+        assert!(is_better((5, 2, 0.8), Some((0, 3, 0.8)), 2));
+
+        // best_window rejects either empty lines or empty needle.
+        assert_eq!(best_window(&[], "hello world"), None);
+        assert_eq!(best_window(&["hello world"], ""), None);
+
+        // best_window tries both needle_lines - 1 and needle_lines + 1.
+        let shorter = best_window(
+            &["fn alpha_one()", "fn beta_two()"],
+            "fn alpha_one()\nfn beta_two()\nfn gamma_three()",
+        )
+        .expect("shorter window matches");
+        assert_eq!((shorter.0, shorter.1), (0, 2));
+
+        let taller = best_window(
+            &["fn alpha_one()", "x", "fn beta_two()"],
+            "fn alpha_one()\nfn beta_two()",
+        )
+        .expect("taller window matches");
+        assert_eq!((taller.0, taller.1), (0, 3));
+
+        // Exact MAX_BYTES across 2 lines: 2 * ("1|" + 2045 + "\n") = 4096 (not truncated).
+        let a = "a".repeat(2045);
+        let b = "b".repeat(2045);
+        let two_exact = format!("{a}\n{b}\n");
+        let hint_exact = closest_span_hint(&two_exact, &format!("{a}\n{b}!"));
+        assert!(
+            hint_exact.contains("Closest match (lines 1-2,") && !hint_exact.contains("(truncated)"),
+            "{hint_exact}"
+        );
+
+        // 10 lines totalling MAX_BYTES + 1 (4097): line 10 prefix is "10|" (len 3 + '\n' = 4),
+        // so ilog10() + 3 must be 4 (not 1 * 3 = 3) to trigger truncation before line 10.
+        let mut ten_lines = Vec::new();
+        for i in 1..=9 {
+            // Each line 1..=9: "i|" (2) + 407 + "\n" (1) = 410 bytes; 9 * 410 = 3690 bytes.
+            ten_lines.push(format!("{}{}", i, "x".repeat(406)));
+        }
+        // Line 10: "10|" (3) + 403 + "\n" (1) = 407 bytes; 3690 + 407 = 4097 > 4096.
+        ten_lines.push(format!("z{}", "y".repeat(402)));
+        let ten_content = ten_lines.join("\n") + "\n";
+        let ten_needle = ten_lines.join("\n") + "!";
+        let hint_ten = closest_span_hint(&ten_content, &ten_needle);
+        assert!(
+            hint_ten.contains("Closest match (lines 1-9,") && hint_ten.contains("(truncated)"),
+            "{hint_ten}"
+        );
+
+        // Single line of length MAX_BYTES - 2 (4094): loop breaks (4094 + 3 = 4097 > 4096),
+        // fallback keeps all 4094 bytes (keep == line.len(), so cut must be false).
+        let edge_line = "q".repeat(MAX_BYTES - 2);
+        let hint_edge = closest_span_hint(&format!("{edge_line}\n"), &format!("{edge_line}!"));
+        assert!(
+            hint_edge.contains("Closest match (lines 1-1,") && !hint_edge.contains("(truncated)"),
+            "{hint_edge}"
+        );
     }
 }
