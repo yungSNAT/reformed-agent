@@ -135,12 +135,13 @@ pub(super) fn kill_and_reap(child_slot: &Mutex<Option<Child>>) {
     let Some(mut child) = guard.take() else {
         return;
     };
-    if let Ok(pgid) = hermes_core::subprocess::checked_signal_group(child.id() as libc::pid_t) {
+    let pid = child.id() as libc::pid_t;
+    if hermes_core::subprocess::validate_signal_group(pid).is_ok() {
         // SAFETY: the unreaped child owns this group and remains under lock.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         unsafe {
-            libc::killpg(pgid.get(), libc::SIGHUP);
-            libc::killpg(pgid.get(), libc::SIGKILL);
+            libc::killpg(pid, libc::SIGHUP);
+            libc::killpg(pid, libc::SIGKILL);
         }
     }
     let _ = child.kill();

@@ -180,9 +180,8 @@ pub(super) fn wait_unreaped_until(pid: i32, cancel: &AtomicBool) -> Result<bool,
 }
 
 pub(super) fn kill_group(leader: i32) -> Result<(), String> {
-    let group = hermes_core::subprocess::checked_signal_group(leader).map_err(|e| e.to_string())?;
-    kill_group_with(group.get(), |pgid| {
-        // SAFETY: killpg takes plain integers for a group > 1 distinct from our own.
+    kill_group_with(leader, |pgid| {
+        // SAFETY: killpg takes plain integers and touches no memory of ours.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         if unsafe { libc::killpg(pgid, libc::SIGKILL) } == 0 {
             Ok(())
@@ -196,6 +195,7 @@ pub(super) fn kill_group_with(
     leader: i32,
     killpg_fn: impl FnOnce(i32) -> std::io::Result<()>,
 ) -> Result<(), String> {
+    hermes_core::subprocess::validate_signal_group(leader).map_err(|e| e.to_string())?;
     // Darwin answers EPERM, not ESRCH, for a group whose members have all exited but are not yet
     // reaped, so there it means nothing is left to kill.
     let gone =

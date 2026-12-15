@@ -92,6 +92,13 @@ fn unix_pty_syscall_and_classifier_helpers_cover_all_branches() {
 
     let empty_child = Mutex::new(None);
     kill_and_reap(&empty_child);
+    let child = Command::new("/bin/sh")
+        .args(["-c", "exit 0"])
+        .spawn()
+        .unwrap();
+    let child_slot = Mutex::new(Some(child));
+    kill_and_reap(&child_slot);
+    assert!(child_slot.into_inner().unwrap().is_none());
     let err = spawn_with_child_cleanup(&empty_child, || -> io::Result<()> {
         Err(io::Error::other("spawn boom"))
     })

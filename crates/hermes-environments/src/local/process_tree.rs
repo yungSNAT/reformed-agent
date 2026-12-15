@@ -379,7 +379,7 @@ impl ProcessTree {
 /// non-positive, broadcast (`1`), or this process's own process group.
 #[cfg(unix)]
 fn kill_group(group: libc::pid_t, signal: libc::c_int) -> io::Result<()> {
-    let group = hermes_core::subprocess::checked_signal_group(group)?.get();
+    hermes_core::subprocess::validate_signal_group(group)?;
     // SAFETY: kill(2) with a negative group > 1 signals another
     // process group and touches no memory.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage

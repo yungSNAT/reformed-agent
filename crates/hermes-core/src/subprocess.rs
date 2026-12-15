@@ -14,18 +14,17 @@ pub fn windows_no_window_creation_flags(existing: u32) -> u32 {
 /// Reject special IDs and our own process group before signalling a child group.
 /// The caller must still establish that the group belongs to its child.
 #[cfg(unix)]
-pub fn checked_signal_group(group: libc::pid_t) -> std::io::Result<std::num::NonZeroI32> {
+pub fn validate_signal_group(group: libc::pid_t) -> std::io::Result<()> {
     // SAFETY: getpgrp takes no arguments and always succeeds.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let own_group = unsafe { libc::getpgrp() };
-    std::num::NonZeroI32::new(group)
-        .filter(|id| id.get() > 1 && id.get() != own_group)
-        .ok_or_else(|| {
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                format!("refusing to signal unsafe or own process group {group}"),
-            )
-        })
+    if group <= 1 || group == own_group {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("refusing to signal unsafe or own process group {group}"),
+        ));
+    }
+    Ok(())
 }
 
 pub trait CommandNoWindowExt {
@@ -65,13 +64,13 @@ mod tests {
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let own = unsafe { libc::getpgrp() };
         for group in [i32::MIN, -1, 0, 1, own] {
-            let err = checked_signal_group(group).unwrap_err();
+            let err = validate_signal_group(group).unwrap_err();
             assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
             assert!(err.to_string().contains(&group.to_string()));
         }
         for group in [2, 3, i32::MAX] {
             if group != own {
-                assert_eq!(checked_signal_group(group).unwrap().get(), group);
+                validate_signal_group(group).unwrap();
             }
         }
     }
