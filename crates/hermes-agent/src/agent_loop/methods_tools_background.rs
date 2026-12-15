@@ -1069,6 +1069,25 @@ impl AgentLoop {
         results
     }
 
+    fn subfolder_context_note(
+        &self,
+        tool_calls: &[ToolCall],
+        results: &[ToolResult],
+    ) -> Option<String> {
+        let root = self.context_workspace()?;
+        let tool_dir = std::env::var_os("TERMINAL_CWD")
+            .filter(|cwd| !cwd.is_empty())
+            .map(std::path::PathBuf::from);
+        let mut tracker = self.subfolder_instructions.lock().ok()?;
+        crate::subfolder_context::instructions_for_results(
+            &root,
+            tool_dir.as_deref().unwrap_or(&root),
+            &mut tracker,
+            tool_calls,
+            results,
+        )
+    }
+
     fn resolve_max_delegate_depth(&self) -> u32 {
         std::env::var("HERMES_MAX_DELEGATE_DEPTH")
             .ok()
