@@ -222,6 +222,15 @@ fn is_python3_executable_accepts_zero_exit_and_rejects_missing() {
         "cargo"
     );
     assert_eq!(resolve_platform_program("bash", None), "bash");
+    let script_str = script.to_str().unwrap().to_string();
+    let with_script = move |name: &str| (name == "PARITY_PYTHON").then(|| script_str.clone());
+    #[cfg(windows)]
+    assert_eq!(
+        resolve_host_python3(&with_script),
+        Ok(Some(script.to_str().unwrap().to_string()))
+    );
+    #[cfg(not(windows))]
+    assert_eq!(resolve_host_python3(&with_script), Ok(None));
 }
 
 /// Commands that the hosted job and local runner execute in the same form.

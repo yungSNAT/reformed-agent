@@ -396,10 +396,8 @@ fn spawn_with_python(root: &Path, command: &[String], quiet: bool, python3: Opti
     let program = resolve_program(&command[0], &get, python3);
     let mut process = Command::new(&program);
     process.args(&command[1..]).current_dir(root);
-    if get("PARITY_PYTHON").is_none_or(|v| v.is_empty()) {
-        if let Some(py) = python3 {
-            process.env("PARITY_PYTHON", py);
-        }
+    if let Some(py) = python3.filter(|_| get("PARITY_PYTHON").is_none_or(|v| v.is_empty())) {
+        process.env("PARITY_PYTHON", py);
     }
     if quiet {
         process.stdout(Stdio::null()).stderr(Stdio::null());
@@ -429,6 +427,18 @@ fn check_platform(os: &str) -> Result<(), String> {
     }
 }
 
+fn resolve_host_python3(get: &dyn Fn(&str) -> Option<String>) -> Result<Option<String>, String> {
+    #[cfg(windows)]
+    {
+        resolve_python3_with(get, &is_python3_executable).map(Some)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = get;
+        Ok(None)
+    }
+}
+
 pub fn run(args: RepoCiArgs) -> Result<i32, String> {
     check_platform(std::env::consts::OS)?;
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -436,10 +446,7 @@ pub fn run(args: RepoCiArgs) -> Result<i32, String> {
         .canonicalize()
         .map_err(|error| format!("{}: {error}", root.display()))?;
     let get = |name: &str| std::env::var(name).ok();
-    #[cfg(windows)]
-    let python3 = Some(resolve_python3_with(&get, &is_python3_executable)?);
-    #[cfg(not(windows))]
-    let python3: Option<String> = None;
+    let python3 = resolve_host_python3(&get)?;
     let mut err = std::io::stderr();
     let config = config(&root, args.skip_upstream_fetch, &get, &mut err)?;
     let mut out = std::io::stdout();
