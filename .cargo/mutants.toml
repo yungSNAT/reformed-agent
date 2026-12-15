@@ -7,4 +7,5 @@ all_features = true
 # compiled or executed there and would otherwise produce false-negative misses.
 exclude_globs = [
     "crates/hermes-config/src/managed_policy/windows.rs",
+    "crates/hermes-cli/src/main/windows_bin_cov_tests.rs",
 ]

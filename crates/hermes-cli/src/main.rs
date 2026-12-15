@@ -183,6 +183,9 @@ include!("main/status_debug_profile.rs");
 include!("main/desktop_gateway.rs");
 #[cfg(test)]
 mod isolated_test_profile;
+#[cfg(all(test, windows))]
+#[path = "main/windows_bin_cov_tests.rs"]
+mod windows_bin_cov_tests;
 
 #[cfg(test)]
 mod test_subprocess_helpers {
