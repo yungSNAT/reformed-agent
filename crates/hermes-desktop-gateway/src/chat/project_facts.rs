@@ -252,14 +252,14 @@ fn walk_tree(limits: &WalkLimits<'_>, start_dir: &Path) -> WalkState {
     if has_git_marker(start_dir) {
         state.git_repos.push(".".to_string());
     }
+    if limits.max_depth == 0 {
+        return state;
+    }
     state
         .queue
         .push_back((start_dir.to_path_buf(), String::new(), 0usize));
 
     while let Some((dir, rel_dir, depth)) = state.queue.pop_front() {
-        if depth >= limits.max_depth {
-            continue;
-        }
         for item in read_sorted_children(&dir) {
             if item.name == ".git" {
                 continue;

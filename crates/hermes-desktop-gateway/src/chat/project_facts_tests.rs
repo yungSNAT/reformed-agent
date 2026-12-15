@@ -171,6 +171,17 @@ async fn projects_tree_enforces_depth_and_entry_bounds_and_truncation() {
     assert_eq!(max_ok["entry_count"], 6);
     assert_eq!(max_ok["truncated"], false);
 
+    let depth_one = chat
+        .call(
+            &conn,
+            "projects.tree",
+            json!({ "max_depth": 1, "max_entries": 10 }),
+        )
+        .await
+        .expect("depth 1 non-truncated succeeds");
+    assert_eq!(depth_one["entry_count"], 3);
+    assert_eq!(depth_one["truncated"], false);
+
     let trunc = chat
         .call(
             &conn,
