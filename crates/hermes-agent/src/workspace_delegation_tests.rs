@@ -179,7 +179,7 @@ fn mover_persists_atomically_enforces_cross_root_and_rejects_bad_ids_and_oversiz
     fs::write(&exact_path, &exact_payload).unwrap();
     assert_eq!(
         SessionWorkspaceMover::load_record(&meta_dir, "exact_max").unwrap(),
-        Some(rec4)
+        Some(rec4.clone())
     );
 
     // Oversized or corrupt metadata files fail cleanly.
@@ -200,15 +200,21 @@ fn mover_persists_atomically_enforces_cross_root_and_rejects_bad_ids_and_oversiz
         WorkspaceMoveError::Io(_)
     ));
 
-    // Write failure when target path is a directory triggers temp-file cleanup and Io error.
+    // Direct write_record_atomic failure when target path is a directory triggers temp-file cleanup and Io error.
     let dir_target = meta_dir.join("dir_target.workspace.json");
     fs::create_dir_all(&dir_target).unwrap();
     assert!(matches!(
-        strict
-            .move_session_workspace(&meta_dir, "dir_target", &a1)
-            .unwrap_err(),
+        write_record_atomic(&meta_dir, "dir_target", &rec4).unwrap_err(),
         WorkspaceMoveError::Io(_)
     ));
+    let leftover_tmp = fs::read_dir(&meta_dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .any(|e| e.file_name().to_string_lossy().ends_with(".tmp"));
+    assert!(
+        !leftover_tmp,
+        "failed write_record_atomic must remove temp file"
+    );
 
     // Write failure when meta_dir is a regular file returns Io error.
     let file_as_dir = tmp.path().join("meta_file");
