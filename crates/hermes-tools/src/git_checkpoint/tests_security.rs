@@ -344,6 +344,44 @@ fn tracked_symlink_in_index_is_explicitly_rejected() {
     assert!(matches!(err, CheckpointError::SymlinkOrSpecialFile(_)));
 }
 
+#[test]
+fn filesystem_roots_including_windows_drive_roots_are_rejected_for_checkpoints() {
+    for root in [
+        std::path::Path::new("/"),
+        std::path::Path::new(r"C:\"),
+        std::path::Path::new("D:/"),
+        std::path::Path::new(r"\\?\C:\"),
+    ] {
+        assert!(
+            super::limits::is_filesystem_root(root),
+            "expected {root:?} to be detected as a filesystem root"
+        );
+        let err = super::limits::reject_filesystem_root(root)
+            .expect_err("filesystem root must be rejected");
+        assert!(matches!(err, CheckpointError::InvalidPath(_)));
+    }
+    for non_root in [
+        std::path::Path::new("/tmp/project"),
+        std::path::Path::new(r"C:\repo"),
+        std::path::Path::new("D:/work/app"),
+        std::path::Path::new("relative/dir"),
+    ] {
+        assert!(
+            !super::limits::is_filesystem_root(non_root),
+            "expected {non_root:?} not to be treated as a filesystem root"
+        );
+        assert!(super::limits::reject_filesystem_root(non_root).is_ok());
+    }
+    let os_root = if cfg!(windows) {
+        std::path::Path::new(r"C:\")
+    } else {
+        std::path::Path::new("/")
+    };
+    let err = capture_checkpoint(os_root, "s-root", "t-1", &[], &CheckpointLimits::default())
+        .expect_err("capturing a filesystem root must fail closed");
+    assert!(matches!(err, CheckpointError::InvalidPath(_)));
+}
+
 #[cfg(unix)]
 #[test]
 fn unix_fifo_is_rejected_without_blocking() {

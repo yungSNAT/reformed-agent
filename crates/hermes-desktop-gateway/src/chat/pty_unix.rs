@@ -136,11 +136,14 @@ pub(super) fn kill_and_reap(child_slot: &Mutex<Option<Child>>) {
         return;
     };
     let pid = child.id() as libc::pid_t;
-    // SAFETY: terminating un-reaped child process group while still owned under lock.
+    // SAFETY: getpgid/getpgrp/killpg take plain integers; skip non-positive or own pgrp.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     unsafe {
-        libc::killpg(pid, libc::SIGHUP);
-        libc::killpg(pid, libc::SIGKILL);
+        let pgid = libc::getpgid(pid);
+        if pgid > 0 && pgid != libc::getpgrp() {
+            libc::killpg(pgid, libc::SIGHUP);
+            libc::killpg(pgid, libc::SIGKILL);
+        }
     }
     let _ = child.kill();
     let _ = child.wait();
@@ -467,4 +470,17 @@ pub(super) fn spawn_native_pty(
         terminated,
         reader_join: Mutex::new(Some(reader_join)),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kill_and_reap_never_signals_own_process_group() {
+        let child = Command::new("sleep").arg("30").spawn().expect("spawn");
+        let slot = Mutex::new(Some(child));
+        kill_and_reap(&slot);
+        assert!(slot.lock().unwrap_or_else(|e| e.into_inner()).is_none());
+    }
 }

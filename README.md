@@ -146,6 +146,19 @@ docker run --rm "$image@$digest" --version
 The release workflow signs the image index and each platform's image, so `cosign verify`
 also accepts the digest of any one platform's image.
 
+### Raspberry Pi and single-board computers
+
+Reformed Agent publishes static musl binaries and container images for **64-bit Arm** (`aarch64`, Raspberry Pi 3, 4, 5, Zero 2 W on 64-bit Raspberry Pi OS or Ubuntu Server), **32-bit Arm** (`armv7`, 32-bit Raspberry Pi OS), and **RISC-V** (`riscv64`):
+
+```bash
+uname -m          # aarch64, armv7l, or riscv64
+curl -fsSL https://raw.githubusercontent.com/yungSNAT/reformed-agent/main/scripts/install.sh | bash
+reformed setup
+reformed up
+```
+
+`install.sh` selects the matching `armv7` or `riscv64` static musl archive automatically; on older 64-bit Arm distributions (glibc older than 2.39), download `reformed-agent-linux-aarch64-musl.tar.gz` from [Releases](https://github.com/yungSNAT/reformed-agent/releases). For always-on systemd user services on headless boards, enable linger once with `sudo loginctl enable-linger "$USER"`.
+
 ### Desktop app
 
 From v0.23.0, download the desktop installer for your platform from

@@ -180,8 +180,16 @@ pub(super) fn wait_unreaped_until(pid: i32, cancel: &AtomicBool) -> Result<bool,
 }
 
 pub(super) fn kill_group(leader: i32) -> Result<(), String> {
+    // SAFETY: getpgrp takes no pointers and touches no memory of ours.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let own_group = unsafe { libc::getpgrp() };
+    if leader <= 0 || leader == own_group {
+        return Err(format!(
+            "refusing to signal non-positive or own process group {leader}"
+        ));
+    }
     kill_group_with(leader, |pgid| {
-        // SAFETY: killpg takes plain integers and touches no memory of ours.
+        // SAFETY: killpg takes plain integers for a positive group distinct from our own.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         if unsafe { libc::killpg(pgid, libc::SIGKILL) } == 0 {
             Ok(())

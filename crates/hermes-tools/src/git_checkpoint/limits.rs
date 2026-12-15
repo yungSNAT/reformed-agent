@@ -410,6 +410,31 @@ pub(crate) fn run_git_checked(
     Ok(out.stdout)
 }
 
+/// Returns `true` when `path` is a filesystem root (`/` on Unix or a drive /
+/// UNC root such as `C:\`, `D:/`, `\\?\C:\` on Windows).
+pub(crate) fn is_filesystem_root(path: &Path) -> bool {
+    if path.parent().is_none() {
+        return true;
+    }
+    let raw = path.to_string_lossy();
+    let trimmed = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+    let bytes = trimmed.as_bytes();
+    bytes.len() == 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/')
+}
+
+pub(crate) fn reject_filesystem_root(path: &Path) -> Result<(), CheckpointError> {
+    if is_filesystem_root(path) {
+        return Err(CheckpointError::InvalidPath(format!(
+            "refusing to checkpoint filesystem root: {}",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
 /// Resolves canonical absolute worktree root, Git dir, common Git dir and HEAD OID,
 /// distinguishing a genuinely unborn repository from corrupt refs or operational failures.
 pub(crate) fn resolve_worktree_info(
@@ -417,6 +442,7 @@ pub(crate) fn resolve_worktree_info(
     hooks_dir: &Path,
     deadline: Instant,
 ) -> Result<WorktreeInfo, CheckpointError> {
+    reject_filesystem_root(worktree_root)?;
     let mut top_cmd = hardened_git_cmd(worktree_root, hooks_dir, None)?;
     top_cmd.args([
         "rev-parse",
@@ -433,6 +459,7 @@ pub(crate) fn resolve_worktree_info(
         .map_err(|_| CheckpointError::GitFailed("non-UTF-8 rev-parse output".into()))?;
     let mut lines = text.lines();
     let top = PathBuf::from(lines.next().ok_or(CheckpointError::NotAGitRepo)?.trim());
+    reject_filesystem_root(&top)?;
     let git_dir = PathBuf::from(lines.next().ok_or(CheckpointError::NotAGitRepo)?.trim());
     let common_dir = PathBuf::from(lines.next().ok_or(CheckpointError::NotAGitRepo)?.trim());
     let mut head_cmd = hardened_git_cmd(&top, hooks_dir, None)?;

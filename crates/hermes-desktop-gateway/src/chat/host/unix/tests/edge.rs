@@ -477,3 +477,15 @@ fn a_new_session_makes_the_process_its_leader_and_only_once() {
         "the child ran no test: {stdout}"
     );
 }
+
+#[test]
+fn kill_group_refuses_non_positive_and_own_process_group() {
+    // SAFETY: getpgrp reads no memory of ours.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let own_group = unsafe { libc::getpgrp() };
+    for bad in [0, -1, own_group] {
+        let err = super::super::supervise_wait::kill_group(bad)
+            .expect_err("non-positive or own process group must be refused");
+        assert!(err.contains("refusing to signal"), "{err}");
+    }
+}

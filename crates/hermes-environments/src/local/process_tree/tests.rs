@@ -402,3 +402,15 @@ fn group_has_exited_in_handles_missing_proc_unreadable_and_hidden_stats() {
         |_| (42, None),
     ));
 }
+
+#[test]
+fn kill_group_refuses_non_positive_and_own_process_group() {
+    // SAFETY: getpgrp reads no memory.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let own_group = unsafe { libc::getpgrp() };
+    for bad in [0, -1, own_group] {
+        let err = super::kill_group(bad, libc::SIGTERM)
+            .expect_err("non-positive or own process group must be refused");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    }
+}

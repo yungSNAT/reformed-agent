@@ -375,11 +375,21 @@ impl ProcessTree {
     }
 }
 
-/// Sends `signal` to every process in group `group`.
+/// Sends `signal` to every process in group `group`, refusing to signal a
+/// non-positive group or this process's own process group.
 #[cfg(unix)]
 fn kill_group(group: libc::pid_t, signal: libc::c_int) -> io::Result<()> {
-    // SAFETY: kill(2) with a negative pid signals a process group and
-    // touches no memory.
+    // SAFETY: getpgrp reads no memory.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let own_group = unsafe { libc::getpgrp() };
+    if group <= 0 || group == own_group {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("refusing to signal non-positive or own process group {group}"),
+        ));
+    }
+    // SAFETY: kill(2) with a negative positive-group pid signals another
+    // process group and touches no memory.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     if unsafe { libc::kill(-group, signal) } == 0 {
         Ok(())
