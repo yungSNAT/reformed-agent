@@ -355,7 +355,7 @@ mod tests {
             .rollback_skill_revision("gamma", &r1.promoted_sha256, &r1.promoted_sha256)
             .unwrap_err();
         assert!(
-            matches!(err, ProposalError::UnsafePath(_) | ProposalError::Io(_)),
+            matches!(err, ProposalError::UnsafeFile(_) | ProposalError::Io(_)),
             "symlinked archive must be rejected: {err:?}"
         );
     }
