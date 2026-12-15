@@ -196,7 +196,7 @@ fn truthy_values() {
 
 #[test]
 fn weixin_account_path_shape() {
-    let p = weixin_account_file_path("acct-1");
+    let p = weixin_account_file_path("acct-1").unwrap();
     assert!(p.ends_with(
         std::path::Path::new("weixin")
             .join("accounts")
@@ -208,7 +208,7 @@ fn weixin_account_path_shape() {
 fn qqbot_portal_host_resolution() {
     let gw = gw_with(
         "qqbot",
-        &[("portal_host", "  "), ("qq_portal_host", " alt.host ")],
+        &[("portal_host", ""), ("qq_portal_host", "alt.host")],
     );
     assert_eq!(qqbot_portal_host_from_disk(&gw), "alt.host");
     let gw = gw_with("qqbot", &[("portal_host", "main.host")]);
@@ -225,7 +225,7 @@ fn qqbot_onboard_endpoint_resolution() {
     let gw = gw_with(
         "qqbot",
         &[
-            ("onboard_create_path", " "),
+            ("onboard_create_path", ""),
             ("qr_create_path", "/custom/create"),
             ("onboard_poll_path", "/custom/poll"),
         ],
@@ -328,11 +328,16 @@ fn qqbot_url_helpers() {
         "ReformedAgent/qqbot-onboard"
     );
     assert_eq!(
-        qqbot_join_https_url(" host.com/ ", "/a/b"),
+        qqbot_join_https_url("host.com", "/a/b").unwrap().as_str(),
         "https://host.com/a/b"
     );
-    assert_eq!(qqbot_join_https_url("host.com", "c"), "https://host.com/c");
-    assert!(qqbot_connect_url("t 1").contains("task_id=t%201"));
+    assert_eq!(
+        qqbot_join_https_url("host.com", "c").unwrap().as_str(),
+        "https://host.com/c"
+    );
+    assert!(qqbot_join_https_url(" host.com/ ", "/a/b").is_err());
+    assert!(qqbot_connect_url("t-1").unwrap().contains("task_id=t-1"));
+    assert!(qqbot_connect_url("t 1").is_err());
 }
 
 #[tokio::test]
@@ -341,7 +346,8 @@ async fn qqbot_binding_requests_parse_created_and_confirmed_tasks() {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     let server = MockServer::start().await;
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let policy = qqbot_default_http_policy();
+    let deadline = hermes_cli::auth_http::compute_deadline(std::time::Duration::from_secs(10)).unwrap();
     Mock::given(method("POST"))
         .and(path("/create"))
         .and(body_json(serde_json::json!({"key": "fixture-bind-value"})))
@@ -367,13 +373,16 @@ async fn qqbot_binding_requests_parse_created_and_confirmed_tasks() {
         .mount(&server)
         .await;
     let origin = server.uri();
-    let task = qqbot_create_bind_task(&client, &format!("{origin}/create"), "fixture-bind-value")
+    let create_ep = hermes_cli::auth_http::validate_http_url(&format!("{origin}/create"), false).unwrap();
+    let poll_ep = hermes_cli::auth_http::validate_http_url(&format!("{origin}/poll"), false).unwrap();
+    let task = qqbot_create_bind_task(&create_ep, "fixture-bind-value", &policy, deadline)
         .await
         .unwrap();
     assert_eq!(task, "fixture-task");
     let (status, app_id, sealed_value, user) =
-        qqbot_poll_bind_result(&client, &format!("{origin}/poll"), &task)
+        qqbot_poll_bind_result(&poll_ep, &task, &policy, deadline)
             .await
+            .ok()
             .unwrap();
     assert_eq!(status, 2);
     assert_eq!(app_id, "fixture-app");
@@ -387,7 +396,7 @@ async fn qqbot_onboarding_rejects_a_malformed_portal_address() {
     let result = qqbot_qr_login_flow("[invalid-portal", "/create", "/poll", 0).await;
     assert!(matches!(
         result,
-        Err(AgentError::Io(message)) if message.contains("qqbot create_bind_task request failed")
+        Err(AgentError::Config(message)) if message.contains("qqbot invalid portal host")
     ));
 }
 
@@ -400,11 +409,7 @@ async fn qqbot_onboarding_decrypts_the_confirmed_fixture_after_one_pending_poll(
 
     let server = MockServer::start().await;
     let origin = server.uri();
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(std::time::Duration::from_secs(5))
-        .build()
-        .unwrap();
+    let policy = qqbot_default_http_policy();
 
     let sealed = Arc::new(Mutex::new(None));
     let create_value = Arc::clone(&sealed);
@@ -445,11 +450,14 @@ async fn qqbot_onboarding_decrypts_the_confirmed_fixture_after_one_pending_poll(
         .mount(&server)
         .await;
 
-    let identity = qqbot_qr_login_with_client(
-        &client,
-        &format!("{origin}/create"),
-        &format!("{origin}/poll"),
+    let create_ep = hermes_cli::auth_http::validate_http_url(&format!("{origin}/create"), false).unwrap();
+    let poll_ep = hermes_cli::auth_http::validate_http_url(&format!("{origin}/poll"), false).unwrap();
+    let identity = qqbot_qr_login_with_endpoints(
+        &create_ep,
+        &poll_ep,
         30,
+        std::time::Duration::from_millis(10),
+        &policy,
     )
     .await
     .unwrap();
@@ -469,11 +477,7 @@ async fn qqbot_onboarding_reports_expiry_incomplete_confirmation_and_deadline() 
     use wiremock::matchers::{body_json, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(std::time::Duration::from_secs(5))
-        .build()
-        .unwrap();
+    let policy = qqbot_default_http_policy();
     let cases = [
         (3, 30, 4, 4, "qqbot qr expired too many times (max 3)"),
         (
@@ -483,7 +487,7 @@ async fn qqbot_onboarding_reports_expiry_incomplete_confirmation_and_deadline() 
             1,
             "qqbot qr confirmed but payload missing app_id/encrypted_secret",
         ),
-        (0, 0, 1, 0, "qqbot qr login timed out after 0s"),
+        (0, 0, 0, 0, "qqbot qr login timed out after 0s"),
     ];
     for (status, timeout, create_count, poll_count, expected) in cases {
         let server = MockServer::start().await;
@@ -506,11 +510,14 @@ async fn qqbot_onboarding_reports_expiry_incomplete_confirmation_and_deadline() 
             .mount(&server)
             .await;
 
-        let error = qqbot_qr_login_with_client(
-            &client,
-            &format!("{origin}/create"),
-            &format!("{origin}/poll"),
+        let create_ep = hermes_cli::auth_http::validate_http_url(&format!("{origin}/create"), false).unwrap();
+        let poll_ep = hermes_cli::auth_http::validate_http_url(&format!("{origin}/poll"), false).unwrap();
+        let error = qqbot_qr_login_with_endpoints(
+            &create_ep,
+            &poll_ep,
             timeout,
+            std::time::Duration::from_millis(10),
+            &policy,
         )
         .await
         .unwrap_err();
@@ -532,23 +539,27 @@ async fn qqbot_binding_requests_report_service_and_response_errors() {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     let server = MockServer::start().await;
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
-    for (route, response, detail) in [
+    let policy = qqbot_default_http_policy();
+    let deadline = hermes_cli::auth_http::compute_deadline(std::time::Duration::from_secs(10)).unwrap();
+    for (route, response, create_detail, poll_is_transient) in [
         (
             "/unavailable",
-            ResponseTemplate::new(503).set_body_json(serde_json::json!({"msg": "try later"})),
-            "failed (503 Service Unavailable)",
+            ResponseTemplate::new(503).set_body_json(serde_json::json!({"msg": "try-later-canary"})),
+            "status 503",
+            true,
         ),
         (
             "/incomplete",
-            ResponseTemplate::new(200).set_body_string("{"),
-            "parse failed",
+            ResponseTemplate::new(200).set_body_string("{secret-canary"),
+            "not valid JSON",
+            false,
         ),
         (
             "/busy",
             ResponseTemplate::new(200)
-                .set_body_json(serde_json::json!({"retcode": 7, "message": "try later"})),
-            "retcode=7: try later",
+                .set_body_json(serde_json::json!({"retcode": 7, "message": "try-later-canary"})),
+            "retcode=7",
+            false,
         ),
     ] {
         Mock::given(method("POST"))
@@ -557,23 +568,22 @@ async fn qqbot_binding_requests_report_service_and_response_errors() {
             .expect(2)
             .mount(&server)
             .await;
-        let url = format!("{}{route}", server.uri());
-        let err = qqbot_create_bind_task(&client, &url, "fixture-bind-value")
+        let ep = hermes_cli::auth_http::validate_http_url(&format!("{}{route}", server.uri()), false)
+            .unwrap();
+        let err = qqbot_create_bind_task(&ep, "fixture-bind-value", &policy, deadline)
             .await
             .unwrap_err();
-        assert!(
-            err.to_string()
-                .contains(&format!("create_bind_task {detail}")),
-            "{err}"
-        );
-        let err = qqbot_poll_bind_result(&client, &url, "fixture-task")
-            .await
-            .unwrap_err();
-        assert!(
-            err.to_string()
-                .contains(&format!("poll_bind_result {detail}")),
-            "{err}"
-        );
+        let msg = err.to_string();
+        assert!(msg.contains(create_detail), "{msg}");
+        assert!(!msg.contains("canary"), "leaked body in {msg}");
+        match qqbot_poll_bind_result(&ep, "fixture-task", &policy, deadline).await {
+            Err(QqbotPollError::Transient) => assert!(poll_is_transient),
+            Err(QqbotPollError::Permanent(e)) => {
+                assert!(!poll_is_transient);
+                assert!(!e.to_string().contains("canary"));
+            }
+            other => panic!("unexpected poll outcome for {route}: {:?}", other.is_ok()),
+        }
     }
     server.verify().await;
 }
@@ -592,9 +602,9 @@ async fn qqbot_app_id_and_secret_from_existing() {
 
 #[test]
 fn weixin_base_url_resolution() {
-    let gw = gw_with("weixin", &[("base_url", " https://wx.example ")]);
+    let gw = gw_with("weixin", &[("base_url", "https://wx.example")]);
     assert_eq!(weixin_login_base_url_from_disk(&gw), "https://wx.example");
-    let blank = gw_with("weixin", &[("base_url", "  ")]);
+    let blank = gw_with("weixin", &[("base_url", "")]);
     let expected = env_or("WEIXIN_BASE_URL", "https://ilinkai.weixin.qq.com");
     assert_eq!(weixin_login_base_url_from_disk(&blank), expected);
     let empty = hermes_config::GatewayConfig::default();
@@ -606,7 +616,7 @@ fn weixin_endpoint_resolution() {
     let gw = gw_with(
         "weixin",
         &[
-            ("qr_start_endpoint", " start/x "),
+            ("qr_start_endpoint", "start/x"),
             ("qr_get_qrcode_status_endpoint", "poll/y"),
         ],
     );
@@ -617,7 +627,7 @@ fn weixin_endpoint_resolution() {
     let gw = gw_with(
         "weixin",
         &[
-            ("qr_get_bot_qrcode_endpoint", " "),
+            ("qr_get_bot_qrcode_endpoint", ""),
             ("qr_poll_endpoint", "p2"),
         ],
     );
@@ -673,7 +683,7 @@ async fn weixin_qr_fetch_http_error() {
     let msg = config_msg(err);
     assert!(msg.contains("get_bot_qrcode failed"));
     assert!(msg.contains("500"));
-    assert!(msg.contains("boom"));
+    assert!(!msg.contains("boom"));
 }
 
 #[tokio::test]
@@ -683,13 +693,25 @@ async fn weixin_qr_fetch_missing_qrcode() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/start"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"qrcode": "  "})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"qrcode": ""})))
         .mount(&server)
         .await;
     let err = weixin_qr_login_flow(&server.uri(), "start", "poll", Some("hint"))
         .await
         .unwrap_err();
     assert!(config_msg(err).contains("missing qrcode"));
+
+    Mock::given(method("GET"))
+        .and(path("/start-blank"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({"qrcode": "  "})),
+        )
+        .mount(&server)
+        .await;
+    let err = weixin_qr_login_flow(&server.uri(), "start-blank", "poll", None)
+        .await
+        .unwrap_err();
+    assert!(config_msg(err).contains("invalid qrcode"));
 }
 
 #[tokio::test]
@@ -717,7 +739,8 @@ async fn qqbot_create_missing_task_id_and_poll_error_retry() {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     let server = MockServer::start().await;
-    let client = reqwest::Client::new();
+    let policy = qqbot_default_http_policy();
+    let deadline = hermes_cli::auth_http::compute_deadline(std::time::Duration::from_secs(10)).unwrap();
 
     Mock::given(method("POST"))
         .and(path("/create-missing"))
@@ -727,7 +750,10 @@ async fn qqbot_create_missing_task_id_and_poll_error_retry() {
         })))
         .mount(&server)
         .await;
-    let err = qqbot_create_bind_task(&client, &format!("{}/create-missing", server.uri()), "k")
+    let miss_ep =
+        hermes_cli::auth_http::validate_http_url(&format!("{}/create-missing", server.uri()), false)
+            .unwrap();
+    let err = qqbot_create_bind_task(&miss_ep, "k", &policy, deadline)
         .await
         .unwrap_err();
     assert!(config_msg(err).contains("missing data.task_id"));
@@ -757,12 +783,17 @@ async fn qqbot_create_missing_task_id_and_poll_error_retry() {
         .mount(&server)
         .await;
 
-    let err = qqbot_qr_login_with_client_interval(
-        &client,
-        &format!("{}/create-ok", server.uri()),
-        &format!("{}/poll", server.uri()),
+    let ok_ep =
+        hermes_cli::auth_http::validate_http_url(&format!("{}/create-ok", server.uri()), false)
+            .unwrap();
+    let poll_ep =
+        hermes_cli::auth_http::validate_http_url(&format!("{}/poll", server.uri()), false).unwrap();
+    let err = qqbot_qr_login_with_endpoints(
+        &ok_ep,
+        &poll_ep,
         5,
         std::time::Duration::from_millis(10),
+        &policy,
     )
     .await
     .unwrap_err();
@@ -791,16 +822,21 @@ async fn weixin_qr_redirect_transport_error_timeout_and_refresh_missing_qrcode()
         .mount(&server)
         .await;
 
-    let err = weixin_qr_login_flow_with_timing(
-        &server.uri(),
-        "start-redir",
-        "poll-redir",
-        None,
-        std::time::Duration::from_millis(10),
-        std::time::Duration::from_millis(80),
-    )
-    .await
-    .unwrap_err();
+    let closed_ep = hermes_cli::auth_http::validate_http_url("http://127.0.0.1:1", false).unwrap();
+    let err = TEST_WEIXIN_REDIRECT_ORIGIN
+        .scope(
+            Some(closed_ep),
+            weixin_qr_login_flow_with_policy(
+                &server.uri(),
+                "start-redir",
+                "poll-redir",
+                std::time::Duration::from_millis(10),
+                std::time::Duration::from_millis(80),
+                &weixin_default_http_policy(),
+            ),
+        )
+        .await
+        .unwrap_err();
     assert!(config_msg(err).contains("timed out"));
 
     Mock::given(method("GET"))

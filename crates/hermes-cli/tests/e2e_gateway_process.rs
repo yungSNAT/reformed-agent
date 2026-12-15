@@ -531,7 +531,8 @@ mod unix {
                     .success();
                 let output = assertion.get_output();
                 let stdout = String::from_utf8_lossy(&output.stdout);
-                assert!(stdout.contains("fixture QR service down"), "{stdout}");
+                assert!(stdout.contains("status 503"), "{stdout}");
+                assert!(!stdout.contains("fixture QR service down"), "{stdout}");
                 assert!(stdout.contains("Gateway setup complete."), "{stdout}");
                 assert!(!stdout.contains("fixture-weixin-token"));
                 assert!(!String::from_utf8_lossy(&output.stderr).contains("fixture-weixin-token"));

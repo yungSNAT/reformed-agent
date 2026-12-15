@@ -10,7 +10,7 @@ mod tests {
     static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     /// For plain `#[test]` functions. Panics if called inside a Tokio runtime.
-    fn env_lock() -> tokio::sync::MutexGuard<'static, ()> {
+    pub(crate) fn env_lock() -> tokio::sync::MutexGuard<'static, ()> {
         ENV_LOCK.blocking_lock()
     }
 

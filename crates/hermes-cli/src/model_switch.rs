@@ -634,36 +634,72 @@ mod tests {
     const TEST_PROVENANCE_SIGNING_KEY: &str =
         "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
 
+    const LOCAL_PROVIDER_BASE_URL_ENVS: &[&str] = &[
+        "OLLAMA_BASE_URL",
+        "LLAMA_CPP_BASE_URL",
+        "VLLM_BASE_URL",
+        "MLX_BASE_URL",
+        "APPLE_ANE_BASE_URL",
+        "SGLANG_BASE_URL",
+        "TGI_BASE_URL",
+        "LMSTUDIO_BASE_URL",
+        "LMDEPLOY_BASE_URL",
+        "LOCALAI_BASE_URL",
+        "KOBOLDCPP_BASE_URL",
+        "TEXT_GENERATION_WEBUI_BASE_URL",
+        "TABBYAPI_BASE_URL",
+    ];
+
+    const CATALOG_CLEARED_ENVS: &[&str] = &[
+        "NOUS_API_KEY",
+        "NOUS_INFERENCE_BASE_URL",
+        "HF_TOKEN",
+        "HUGGINGFACE_API_KEY",
+        "HF_BASE_URL",
+        "HUGGINGFACE_BASE_URL",
+        "GMI_API_KEY",
+        "GMI_BASE_URL",
+        "ARCEEAI_API_KEY",
+        "ARCEE_API_KEY",
+        "ARCEE_BASE_URL",
+        "DEEPINFRA_API_KEY",
+        "DEEPINFRA_BASE_URL",
+        "UPSTAGE_API_KEY",
+        "UPSTAGE_BASE_URL",
+        "XIAOMI_API_KEY",
+        "XIAOMI_BASE_URL",
+        "TOKENHUB_API_KEY",
+        "TOKENHUB_BASE_URL",
+    ];
+
     struct ScopedCatalogEnv {
-        prior_home: Option<String>,
-        prior_signing: Option<String>,
+        _guard: test_env_lock::EnvGuard,
     }
 
     impl ScopedCatalogEnv {
         fn new(home: &std::path::Path) -> Self {
-            let prior_home = std::env::var("HERMES_HOME").ok();
-            let prior_signing = std::env::var("HERMES_PROVENANCE_SIGNING_KEY").ok();
+            let mut keys = vec![
+                "HERMES_HOME",
+                "HERMES_AUTH_FILE",
+                "HERMES_NOUS_OAUTH_FILE",
+                "HERMES_PROVENANCE_SIGNING_KEY",
+                "HERMES_HF_CATALOG_DISABLE_LIVE",
+            ];
+            keys.extend_from_slice(LOCAL_PROVIDER_BASE_URL_ENVS);
+            keys.extend_from_slice(CATALOG_CLEARED_ENVS);
+            let guard = test_env_lock::EnvGuard::capture(&keys);
             std::env::set_var("HERMES_HOME", home);
+            std::env::set_var("HERMES_AUTH_FILE", home.join("auth.json"));
+            std::env::set_var("HERMES_NOUS_OAUTH_FILE", home.join("nous-oauth.json"));
             std::env::set_var("HERMES_PROVENANCE_SIGNING_KEY", TEST_PROVENANCE_SIGNING_KEY);
-            Self {
-                prior_home,
-                prior_signing,
+            std::env::set_var("HERMES_HF_CATALOG_DISABLE_LIVE", "1");
+            for key in LOCAL_PROVIDER_BASE_URL_ENVS {
+                std::env::set_var(key, "disabled");
             }
-        }
-    }
-
-    impl Drop for ScopedCatalogEnv {
-        fn drop(&mut self) {
-            if let Some(value) = self.prior_home.take() {
-                std::env::set_var("HERMES_HOME", value);
-            } else {
-                std::env::remove_var("HERMES_HOME");
+            for key in CATALOG_CLEARED_ENVS {
+                std::env::remove_var(key);
             }
-            if let Some(value) = self.prior_signing.take() {
-                std::env::set_var("HERMES_PROVENANCE_SIGNING_KEY", value);
-            } else {
-                std::env::remove_var("HERMES_PROVENANCE_SIGNING_KEY");
-            }
+            Self { _guard: guard }
         }
     }
 
@@ -1282,11 +1318,18 @@ mod tests {
 
     #[tokio::test]
     async fn configured_provider_falls_back_to_explicit_models_when_probe_empty() {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path("/v1/models"))
+            .respond_with(wiremock::ResponseTemplate::new(503))
+            .expect(1)
+            .mount(&server)
+            .await;
         let mut cfg = hermes_config::GatewayConfig::default();
         cfg.llm_providers.insert(
             "my-gateway".to_string(),
             hermes_config::LlmProviderConfig {
-                base_url: Some("https://gateway.example.com/v1".to_string()),
+                base_url: Some(format!("{}/v1", server.uri())),
                 api_key: Some("sk-test".to_string()),
                 models: vec!["fallback-a".to_string(), "fallback-b".to_string()],
                 ..hermes_config::LlmProviderConfig::default()
@@ -1296,6 +1339,7 @@ mod tests {
         let out = provider_model_ids_for_config("my-gateway", &cfg).await;
 
         assert_eq!(out, vec!["fallback-a", "fallback-b"]);
+        server.verify().await;
     }
 
     #[tokio::test]

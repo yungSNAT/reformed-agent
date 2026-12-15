@@ -14,6 +14,7 @@ pub mod agent_import;
 pub mod alpha_runtime;
 pub mod app;
 pub mod auth;
+pub mod auth_http;
 pub mod banner;
 pub mod billing;
 pub mod checklist;
