@@ -286,11 +286,14 @@ mod tests {
             })
             .unwrap();
 
-        // Invalid sha256 rejected.
-        assert!(matches!(
-            store.rollback_skill_revision("beta", "not-a-hash", &r1.promoted_sha256),
-            Err(ProposalError::InvalidIdentifier(_))
-        ));
+        // Invalid sha256 rejected (wrong length, 64-char non-hex, and short valid hex).
+        let non_hex_64 = "g".repeat(64);
+        for bad_hash in ["not-a-hash", non_hex_64.as_str(), "abcdef"] {
+            assert!(matches!(
+                store.rollback_skill_revision("beta", bad_hash, &r1.promoted_sha256),
+                Err(ProposalError::InvalidIdentifier(_))
+            ));
+        }
 
         // Missing skill rejected.
         assert!(matches!(
