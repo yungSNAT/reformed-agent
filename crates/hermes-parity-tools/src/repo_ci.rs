@@ -360,6 +360,20 @@ fn resolve_python3_with(
     )
 }
 
+#[cfg(windows)]
+fn resolve_platform_program(program: &str) -> String {
+    if program == "bash" {
+        crate::script_helpers::bash()
+    } else {
+        program.to_string()
+    }
+}
+
+#[cfg(not(windows))]
+fn resolve_platform_program(program: &str) -> String {
+    program.to_string()
+}
+
 fn resolve_program(
     program: &str,
     get: &dyn Fn(&str) -> Option<String>,
@@ -373,11 +387,7 @@ fn resolve_program(
             return custom;
         }
     }
-    #[cfg(windows)]
-    if program == "bash" {
-        return crate::script_helpers::bash();
-    }
-    program.to_string()
+    resolve_platform_program(program)
 }
 
 #[cfg(test)]

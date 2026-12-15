@@ -192,6 +192,29 @@ fn resolve_program_honours_parity_python_python3_probe_and_windows_bash() {
     }
 }
 
+#[test]
+fn is_python3_executable_accepts_zero_exit_and_rejects_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    #[cfg(windows)]
+    let script = {
+        let path = dir.path().join("fake_py.cmd");
+        std::fs::write(&path, "@exit /b 0\r\n").unwrap();
+        path
+    };
+    #[cfg(not(windows))]
+    let script = {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.path().join("fake_py");
+        std::fs::write(&path, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    };
+    assert!(is_python3_executable(script.to_str().unwrap()));
+    assert!(!is_python3_executable(
+        "hermes-nonexistent-python-binary-xyz"
+    ));
+}
+
 /// Commands that the hosted job and local runner execute in the same form.
 const SHARED_GATES: [&str; 19] = [
     "bash scripts/run-python-parity-governance-tests.sh",
