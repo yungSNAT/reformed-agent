@@ -26,14 +26,14 @@ Reformed Agent is a Rust-first autonomous agent runtime based on Hermes Agent th
 
 ### Prebuilt binaries
 
-Linux and macOS (`x86_64`, `aarch64`), and Linux on `armv7`, `i686` and `riscv64`:
+Linux and macOS (`x86_64` and `aarch64` in v0.24.0):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/yungSNAT/reformed-agent/main/scripts/install.sh -o install.sh
 bash install.sh
 ```
 
-Windows (`x86_64`, `aarch64`, `i686`, PowerShell):
+Windows (`x86_64` in v0.24.0, PowerShell):
 
 ```powershell
 irm https://raw.githubusercontent.com/yungSNAT/reformed-agent/main/scripts/install.ps1 -OutFile install.ps1
@@ -67,13 +67,11 @@ Rocky Linux 9, Fedora 42). The `aarch64` packages hold the glibc build, which ne
 (Ubuntu 24.04, Debian 13, Fedora 40, Rocky Linux 10), and declare it. Check the file against `SHA256SUMS` first, as for an archive. Remove it with
 `sudo dpkg --purge reformed-agent` or `sudo rpm -e reformed-agent`. The packages run no scripts.
 
-From the first release after v0.23.1, each release also carries static musl archives for Linux on
-`aarch64`, `armv7`, `i686` and `riscv64` (`reformed-agent-linux-<arch>-musl.tar.gz`) and Windows archives for
-`aarch64` and `i686`. `install.sh` picks the musl archive on `armv7`, `i686` and `riscv64`; on `aarch64` it
-still installs the glibc build, so on an older Arm distribution download
-`reformed-agent-linux-aarch64-musl.tar.gz` yourself. The release workflow runs each of these on its own
-architecture before publishing, except `armv7` and `riscv64`, which it runs under QEMU user emulation:
-they are untested on real hardware.
+After v0.24.0 the release workflow added Linux musl targets for `aarch64`, `armv7`,
+`i686` and `riscv64` and Windows targets for `aarch64` and `i686`. Check the
+[release assets](https://github.com/yungSNAT/reformed-agent/releases) for your
+architecture before installing. The workflow tests `armv7` and `riscv64` under
+QEMU user emulation. We have no test results from physical boards for those targets.
 
 Before unpacking a release asset, both `install.sh` and [`scripts/install.ps1`](./scripts/install.ps1)
 verify it against the release's `SHA256SUMS` and, when `cosign` is on `PATH`, verify `SHA256SUMS`
@@ -115,8 +113,9 @@ gh attestation verify hermes-linux-x86_64.tar.gz --repo yungSNAT/reformed-agent
 
 ### Container image
 
-From v0.24.0, releases also publish a Linux image (`amd64`, `arm64`, `arm/v7`, `386` and `riscv64`)
-holding the release's own binary on Debian 13 with `sh`, `bash` and `git` for the agent's terminal and git tools.
+The v0.24.0 Linux image supports `amd64` and `arm64`. The release workflow added
+`arm/v7`, `386` and `riscv64` after that tag. The image includes the release binary
+on Debian 13 with `sh`, `bash` and `git` for the agent's terminal and Git tools.
 `<version>` is the release without its `v`; `latest` names the highest stable release.
 The image runs as user 10000 and keeps its profile in `/data`; for a bind mount, add
 `--user "$(id -u):$(id -g)"`.
@@ -148,17 +147,24 @@ also accepts the digest of any one platform's image.
 
 ### Raspberry Pi and single-board computers
 
-Run `uname -m` to check your board. The installer selects a static musl build for
-32-bit Arm (`armv7l`, hard float) and RISC-V (`riscv64`). On 64-bit Arm (`aarch64`),
-it needs glibc 2.39 or later. Check the version with `getconf GNU_LIBC_VERSION`.
+Run `uname -m` to check your board. On 64-bit Arm (`aarch64`), the installer
+needs glibc 2.39 or later. Check the version with `getconf GNU_LIBC_VERSION`.
+On 32-bit Arm (`armv7l`, hard float) and RISC-V (`riscv64`), it needs a matching
+musl archive. v0.24.0 lacks those archives and the 64-bit Arm musl archive.
 
-**Older 64-bit Arm systems** should skip the installer. Download
+**If your release lacks a suitable binary**, install Rust and build from source.
+
+```bash
+cargo install --git https://github.com/yungSNAT/reformed-agent hermes-cli --locked --bin reformed --root "$HOME/.local"
+```
+
+**Older 64-bit Arm systems** can also use a static archive when available. Download
 `reformed-agent-linux-aarch64-musl.tar.gz` and `SHA256SUMS` from the same
 [release](https://github.com/yungSNAT/reformed-agent/releases). Verify the archive
 against the checksum before unpacking it. From the directory containing the
 extracted binary, run `install -Dm755 reformed "$HOME/.local/bin/reformed"`.
 
-**Other supported boards** can use the installer.
+**Boards with a compatible release archive** can use the installer.
 
 ```bash
 (
@@ -170,7 +176,7 @@ extracted binary, run `install -Dm755 reformed "$HOME/.local/bin/reformed"`.
 )
 ```
 
-After either installation, configure the agent and run the gateway in the foreground.
+After installation, configure the agent and run the gateway in the foreground.
 
 ```bash
 "$HOME/.local/bin/reformed" setup
@@ -522,7 +528,7 @@ What Reformed has against [OpenClaw v2026.11.4](https://github.com/openclaw/open
 ## Status
 
 - **Base.** Reformed Agent continues Shea Winkler's Rust port from commit `c002f8c4`.
-- **Releases.** [GitHub Releases](https://github.com/yungSNAT/reformed-agent/releases) has published checksummed, cosign-signed archives for Linux x86_64/aarch64/musl, macOS x86_64/aarch64 and Windows x86_64 since [v0.22.0](https://github.com/yungSNAT/reformed-agent/releases/tag/v0.22.0). That tag includes `install.sh` and its original Homebrew formula. See [Install](#install) for the current formula. Releases after v0.23.1 add Linux aarch64 musl, armv7, i686 and riscv64, and Windows aarch64 and i686.
+- **Releases.** [GitHub Releases](https://github.com/yungSNAT/reformed-agent/releases) has published checksummed, cosign-signed archives for Linux x86_64/aarch64/musl, macOS x86_64/aarch64 and Windows x86_64 since [v0.22.0](https://github.com/yungSNAT/reformed-agent/releases/tag/v0.22.0). That tag includes `install.sh` and its original Homebrew formula. See [Install](#install) for the current formula and additional build targets.
 - **Command and home.** Run `reformed`. Its default home is `~/.reformed-agent`.
 - **Parity:** the [parity dashboard](./docs/parity/PARITY_DASHBOARD.md) reports the latest checked comparison against the [pinned upstream revision](./docs/parity/upstream-reference.txt). See the [slash-command divergences](./docs/parity/slash-command-divergence.json) for missing commands, the [intentional divergence rules](./docs/parity/intentional-divergence.json) for omitted files, the [shared-file backlog](./docs/parity/shared-diff-backlog.md) for deferred reviews and the [test coverage audit](./docs/parity/test-coverage-audit.md) for missing or outdated evidence. The [global parity proof](./docs/parity/global-parity-proof.md) records the release gate result and the checks that determine it.
 - **Drift:** upstream has moved since the pin. The daily [Parity Audit](https://github.com/yungSNAT/reformed-agent/actions/workflows/parity-audit.yml) run reports the current gap against upstream `main` in its job summary.
