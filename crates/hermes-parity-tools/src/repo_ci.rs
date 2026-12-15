@@ -427,14 +427,14 @@ fn check_platform(os: &str) -> Result<(), String> {
     }
 }
 
-fn resolve_host_python3(get: &dyn Fn(&str) -> Option<String>) -> Result<Option<String>, String> {
-    #[cfg(windows)]
-    {
-        resolve_python3_with(get, &is_python3_executable).map(Some)
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = get;
+fn resolve_host_python3(
+    os: &str,
+    get: &dyn Fn(&str) -> Option<String>,
+    probe: &dyn Fn(&str) -> bool,
+) -> Result<Option<String>, String> {
+    if os == "windows" {
+        resolve_python3_with(get, probe).map(Some)
+    } else {
         Ok(None)
     }
 }
@@ -446,7 +446,7 @@ pub fn run(args: RepoCiArgs) -> Result<i32, String> {
         .canonicalize()
         .map_err(|error| format!("{}: {error}", root.display()))?;
     let get = |name: &str| std::env::var(name).ok();
-    let python3 = resolve_host_python3(&get)?;
+    let python3 = resolve_host_python3(std::env::consts::OS, &get, &is_python3_executable)?;
     let mut err = std::io::stderr();
     let config = config(&root, args.skip_upstream_fetch, &get, &mut err)?;
     let mut out = std::io::stdout();

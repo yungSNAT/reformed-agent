@@ -224,13 +224,14 @@ fn is_python3_executable_accepts_zero_exit_and_rejects_missing() {
     assert_eq!(resolve_platform_program("bash", None), "bash");
     let script_str = script.to_str().unwrap().to_string();
     let with_script = move |name: &str| (name == "PARITY_PYTHON").then(|| script_str.clone());
-    #[cfg(windows)]
     assert_eq!(
-        resolve_host_python3(&with_script),
+        resolve_host_python3("windows", &with_script, &is_python3_executable),
         Ok(Some(script.to_str().unwrap().to_string()))
     );
-    #[cfg(not(windows))]
-    assert_eq!(resolve_host_python3(&with_script), Ok(None));
+    assert_eq!(
+        resolve_host_python3("linux", &with_script, &is_python3_executable),
+        Ok(None)
+    );
 }
 
 /// Commands that the hosted job and local runner execute in the same form.
