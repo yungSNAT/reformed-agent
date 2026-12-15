@@ -407,7 +407,7 @@ detect_target() {
     fi
   fi
   if [[ "$os" == "linux" && "$arch" == "armv7-musl" ]] && ! is_linux_armhf; then
-    echo "Unsupported arch: $(uname -m) requires a hard-float (armhf/eabihf) Linux ABI; build from source with --from-source." >&2
+    echo "Unsupported arch: the Armv7 archive requires a hard-float (armhf/eabihf) Linux ABI. Build from source with Cargo." >&2
     exit 1
   fi
 

@@ -664,7 +664,7 @@ Reformed Agent keeps parity work separate from intentional extensions.
 
 - `Runtime policy engine`: enforce/audit/simulate tool policy decisions at runtime
 - `Session branching + time-travel`: checkpoint/rollback/replay navigation from the TUI
-  - Keep the Git worktree below the filesystem root. Checkpoints and automatic recovery refuse drive, share and Unix roots. If an older version interrupted a revert at a root, preserve the journal and backup and review the affected files before resuming work.
+  - Keep the Git worktree below the filesystem root. Checkpoint capture, restore and rollback of pending file changes refuse drive, share and Unix roots. If a revert started in an older version is still pending at a root, preserve the journal and backup and review the affected files before resuming work.
 - `Tool-call simulator`: preview policy allow/deny outcomes before running risky tool invocations
 - `Adaptive repo-review budget controls`: tune discovery-loop trimming live (`balanced/aggressive/relaxed/off`)
 - `Semantic repo graph`: inspect dependency hubs/edges with inline Mermaid preview

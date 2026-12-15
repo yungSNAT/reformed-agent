@@ -558,6 +558,8 @@ fn linux_arm_archive_matches_user_space_on_a_64_bit_kernel() {
         if asset.is_empty() {
             assert!(!output.status.success(), "{text}");
             assert!(text.contains("hard-float"), "{text}");
+            assert!(text.contains("Build from source with Cargo"), "{text}");
+            assert!(!text.contains("--from-source"), "{text}");
             assert!(!fixture.root.join("curl-urls.log").exists());
         } else {
             assert!(output.status.success(), "{text}");
