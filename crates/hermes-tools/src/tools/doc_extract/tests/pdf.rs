@@ -223,8 +223,16 @@ fn repeated_timeouts_release_pdf_parse_and_workers_exit() {
     use crate::tools::doc_extract::pdf::run_bounded_inner;
 
     for round in 0..3 {
+        // Wait for any parallel PDF test holding PDF_PARSE before starting the timed window.
+        drop(
+            PDF_PARSE
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
         let (started_tx, started_rx) = std::sync::mpsc::channel();
-        let (outcome, handle) = run_bounded_inner(Duration::from_millis(150), move |cancel| {
+        // 500ms exceeds sibling `one_pdf_is_parsed_at_a_time`'s 200ms hold so the worker
+        // deterministically acquires PDF_PARSE before the timeout fires under parallel test runs.
+        let (outcome, handle) = run_bounded_inner(Duration::from_millis(500), move |cancel| {
             let _lock = PDF_PARSE
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -244,6 +252,14 @@ fn repeated_timeouts_release_pdf_parse_and_workers_exit() {
             started_rx.recv_timeout(Duration::from_secs(5)),
             Ok(true),
             "round {round} worker must have acquired PDF_PARSE before timeout"
+        );
+        let exit_deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !handle.is_finished() && std::time::Instant::now() < exit_deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            handle.is_finished(),
+            "round {round} timed-out worker thread did not exit within 5s"
         );
         handle
             .join()
