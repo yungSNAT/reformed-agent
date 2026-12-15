@@ -220,6 +220,12 @@ async fn battery_toggles_the_status_bar_reading_and_saves_it() {
     let mut cli = SettingsApp::new(&["HERMES_IGNORE_USER_CONFIG"]).await;
     crate::battery::set_visible(false);
     let now = settings_commands::battery_now();
+    assert!(
+        now.starts_with("Now: ")
+            || now == "No battery found, so nothing is shown."
+            || now == "This platform has no battery reader, so nothing is shown.",
+        "{now}"
+    );
     let on = format!("Battery in the status bar: on. {now}");
 
     assert_eq!(

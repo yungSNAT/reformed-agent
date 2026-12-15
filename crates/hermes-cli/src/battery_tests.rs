@@ -123,6 +123,34 @@ fn sysfs_reads_mains_power_from_the_battery_status() {
 }
 
 #[test]
+fn battery_cache_refreshes_at_the_expiry_instant() {
+    let now = Instant::now();
+    let mut cache = None;
+    let reading = Reading {
+        percent: 16,
+        plugged: true,
+    };
+    assert_eq!(
+        cached_reading(&mut cache, now, || Some(reading)),
+        Some(reading)
+    );
+    let just_before = now + CACHE_TTL - Duration::from_millis(1);
+    assert_eq!(
+        cached_reading(&mut cache, just_before, || panic!(
+            "recent reading should be reused"
+        )),
+        Some(reading)
+    );
+    assert_eq!(cached_reading(&mut cache, now + CACHE_TTL, || None), None);
+    assert_eq!(
+        cached_reading(&mut cache, now + CACHE_TTL, || panic!(
+            "absence should be cached"
+        )),
+        None
+    );
+}
+
+#[test]
 fn the_status_bar_shows_the_battery_only_when_on_and_reuses_a_recent_reading() {
     let _lock = lock();
     let _env = EnvGuard::capture(&["HERMES_HOME", "HERMES_IGNORE_USER_CONFIG"]);

@@ -5,6 +5,9 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+mod hardware;
+pub use hardware::read;
+
 /// Whether this platform has a battery reader.
 pub const SUPPORTED: bool = cfg!(any(target_os = "linux", windows));
 
@@ -45,36 +48,6 @@ pub fn set_visible(on: bool) {
     VISIBLE.store(u8::from(on), Ordering::Relaxed);
 }
 
-/// A fresh reading, or `None` with no battery.
-#[cfg(target_os = "linux")]
-pub fn read() -> Option<Reading> {
-    read_sysfs(std::path::Path::new("/sys/class/power_supply"))
-}
-
-/// A fresh reading, or `None` with no battery.
-#[cfg(windows)]
-pub fn read() -> Option<Reading> {
-    use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
-    // SAFETY: an all-zero SYSTEM_POWER_STATUS is a valid value of this plain C struct.
-    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let mut status: SYSTEM_POWER_STATUS = unsafe { std::mem::zeroed() };
-    // SAFETY: `status` is a live, writable SYSTEM_POWER_STATUS for the call's duration.
-    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let ok = unsafe { GetSystemPowerStatus(&mut status) } != 0;
-    windows_reading(
-        ok,
-        status.ACLineStatus,
-        status.BatteryFlag,
-        status.BatteryLifePercent,
-    )
-}
-
-/// No reader on this platform.
-#[cfg(not(any(target_os = "linux", windows)))]
-pub fn read() -> Option<Reading> {
-    None
-}
-
 /// `🔋 82%`, or `⚡ 82%` on mains power.
 pub fn format(reading: Reading) -> String {
     let glyph = if reading.plugged {
@@ -93,15 +66,22 @@ pub fn status_label() -> Option<String> {
     let mut cache = CACHE
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let reading = match *cache {
-        Some((at, reading)) if at.elapsed() < CACHE_TTL => reading,
-        _ => {
-            let reading = read();
-            *cache = Some((Instant::now(), reading));
-            reading
+    cached_reading(&mut cache, Instant::now(), read).map(format)
+}
+
+fn cached_reading(
+    cache: &mut Option<(Instant, Option<Reading>)>,
+    now: Instant,
+    read: impl FnOnce() -> Option<Reading>,
+) -> Option<Reading> {
+    if let Some((at, reading)) = *cache {
+        if now.duration_since(at) < CACHE_TTL {
+            return reading;
         }
-    };
-    reading.map(format)
+    }
+    let reading = read();
+    *cache = Some((now, reading));
+    reading
 }
 
 /// `line` with the battery label in front while `/battery` is on.
