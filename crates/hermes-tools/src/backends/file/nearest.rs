@@ -11,7 +11,7 @@ use std::path::Path;
 /// Minimum similarity for a window to be shown.
 const MIN_SIMILARITY: f64 = 0.5;
 /// Bound the optional scan while a file edit is waiting on this result.
-const MAX_INPUT_BYTES: usize = 128 * 1024;
+const MAX_INPUT_BYTES: usize = 131_072;
 
 type Counts = HashMap<(char, char), u64>;
 
