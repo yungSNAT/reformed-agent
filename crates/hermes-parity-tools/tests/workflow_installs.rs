@@ -3,7 +3,8 @@ use std::{fs, path::Path};
 #[test]
 fn recurring_ci_uses_prebuilt_tools() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows");
-    let install = regex::Regex::new(r"\bcargo\s+(?:[+-][^;&|\n]*?\s+)?install\b").unwrap();
+    let install = regex::Regex::new(r#"\bcargo\s+(?:["']?[+-][^;&|\n]*?\s+)?install\b"#).unwrap();
+    assert!(install.is_match(r#"cargo "+$NIGHTLY" install cargo-fuzz"#));
     // Only build the pinned cross revision on a cache miss.
     let cached_cross = regex::Regex::new(concat!(
         r"^if ! command -v cross >/dev/null 2>&1; then\s+",
