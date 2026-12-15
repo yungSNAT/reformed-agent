@@ -5,6 +5,13 @@ fn recurring_ci_uses_prebuilt_tools() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows");
     let install = regex::Regex::new(r#"\bcargo\s+(?:["']?[+-][^;&|\n]*?\s+)?install\b"#).unwrap();
     assert!(install.is_match(r#"cargo "+$NIGHTLY" install cargo-fuzz"#));
+    let verified_archive = regex::Regex::new(concat!(
+        r"(?m)^curl --proto '=https' --proto-redir '=https' [^\n]* -o cargo-fuzz\.tar\.gz\s+",
+        r"https://github\.com/rust-fuzz/cargo-fuzz/releases/download/\S+\n",
+        r"echo '[0-9a-f]{64}  cargo-fuzz\.tar\.gz' \| sha256sum --check --strict\n",
+        r"tar -xzf cargo-fuzz\.tar\.gz ",
+    ))
+    .unwrap();
     // Only build the pinned cross revision on a cache miss.
     let cached_cross = regex::Regex::new(concat!(
         r"^if ! command -v cross >/dev/null 2>&1; then\s+",
@@ -25,6 +32,7 @@ fn recurring_ci_uses_prebuilt_tools() {
             let Some(steps) = spec["steps"].as_sequence() else {
                 continue;
             };
+            let mut verified = false;
             for step in steps {
                 let uses = step["uses"].as_str().unwrap_or_default();
                 if uses.starts_with("taiki-e/install-action@") {
@@ -34,6 +42,17 @@ fn recurring_ci_uses_prebuilt_tools() {
                     );
                 }
                 let run = step["run"].as_str().unwrap_or_default().replace("\\\n", "");
+                for command in run.lines().filter(|line| line.contains(" fuzz run ")) {
+                    assert!(
+                        verified,
+                        "{file}: verify the HTTPS archive before extraction"
+                    );
+                    assert!(
+                        command.contains("--target x86_64-unknown-linux-gnu "),
+                        "{file}: do not inherit the prebuilt tool's musl target"
+                    );
+                }
+                verified |= verified_archive.is_match(&run);
                 assert!(
                     !install.is_match(&run)
                         || (file == "ci-ready.yml"
