@@ -468,7 +468,7 @@ impl SessionManager {
                 }
                 state.after_cancel = Some(seq);
             }
-            if state.after_cancel == Some(seq) {
+            if state.after_cancel.is_some_and(|first| first == seq) {
                 return TurnAttempt::Wait;
             }
             if let Some(prompt) = queue.map(str::trim).filter(|p| !p.is_empty()) {
