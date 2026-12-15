@@ -15,7 +15,7 @@ const MAX_LINES: usize = 40;
 /// Most bytes of file content shown in a hint.
 const MAX_BYTES: usize = 4096;
 
-type Counts = HashMap<(char, char), u32>;
+type Counts = HashMap<(char, char), u64>;
 
 fn line_bigrams(line: &str) -> Vec<(char, char)> {
     let mut bigrams = Vec::new();
