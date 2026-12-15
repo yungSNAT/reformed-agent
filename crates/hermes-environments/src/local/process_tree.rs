@@ -375,24 +375,11 @@ impl ProcessTree {
     }
 }
 
-#[cfg(unix)]
-fn is_safe_signal_group(group: libc::pid_t, own_group: libc::pid_t) -> bool {
-    group > 1 && group != own_group
-}
-
 /// Sends `signal` to every process in group `group`, refusing to signal a
 /// non-positive, broadcast (`1`), or this process's own process group.
 #[cfg(unix)]
 fn kill_group(group: libc::pid_t, signal: libc::c_int) -> io::Result<()> {
-    // SAFETY: getpgrp reads no memory.
-    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let own_group = unsafe { libc::getpgrp() };
-    if !is_safe_signal_group(group, own_group) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("refusing to signal unsafe or own process group {group}"),
-        ));
-    }
+    let group = hermes_core::subprocess::checked_signal_group(group)?.get();
     // SAFETY: kill(2) with a negative group > 1 signals another
     // process group and touches no memory.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage

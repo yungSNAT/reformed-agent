@@ -130,23 +130,17 @@ pub(super) fn configure_child_pty() -> io::Result<()> {
     )
 }
 
-fn is_safe_signal_group(pgid: libc::pid_t, own_group: libc::pid_t) -> bool {
-    pgid > 1 && pgid != own_group
-}
-
 pub(super) fn kill_and_reap(child_slot: &Mutex<Option<Child>>) {
     let mut guard = child_slot.lock().unwrap_or_else(|e| e.into_inner());
     let Some(mut child) = guard.take() else {
         return;
     };
-    if let Ok(pgid) = libc::pid_t::try_from(child.id()) {
-        // SAFETY: getpgrp/killpg take plain integers; skip unsafe or own pgrp.
+    if let Ok(pgid) = hermes_core::subprocess::checked_signal_group(child.id() as libc::pid_t) {
+        // SAFETY: the unreaped child owns this group and remains under lock.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         unsafe {
-            if is_safe_signal_group(pgid, libc::getpgrp()) {
-                libc::killpg(pgid, libc::SIGHUP);
-                libc::killpg(pgid, libc::SIGKILL);
-            }
+            libc::killpg(pgid.get(), libc::SIGHUP);
+            libc::killpg(pgid.get(), libc::SIGKILL);
         }
     }
     let _ = child.kill();
@@ -474,23 +468,4 @@ pub(super) fn spawn_native_pty(
         terminated,
         reader_join: Mutex::new(Some(reader_join)),
     }))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn kill_and_reap_never_signals_own_process_group() {
-        // SAFETY: getpgrp reads no memory of ours.
-        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        let own_group = unsafe { libc::getpgrp() };
-        for bad in [0, -1, 1, libc::pid_t::MIN, own_group] {
-            assert!(!is_safe_signal_group(bad, own_group));
-        }
-        assert!(is_safe_signal_group(
-            own_group.wrapping_add(1).max(2),
-            own_group
-        ));
-    }
 }

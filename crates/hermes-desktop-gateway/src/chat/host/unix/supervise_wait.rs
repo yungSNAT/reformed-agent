@@ -179,20 +179,9 @@ pub(super) fn wait_unreaped_until(pid: i32, cancel: &AtomicBool) -> Result<bool,
     Ok(false)
 }
 
-pub(super) fn is_safe_signal_group(leader: i32, own_group: i32) -> bool {
-    leader > 1 && leader != own_group
-}
-
 pub(super) fn kill_group(leader: i32) -> Result<(), String> {
-    // SAFETY: getpgrp takes no pointers and touches no memory of ours.
-    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let own_group = unsafe { libc::getpgrp() };
-    if !is_safe_signal_group(leader, own_group) {
-        return Err(format!(
-            "refusing to signal unsafe or own process group {leader}"
-        ));
-    }
-    kill_group_with(leader, |pgid| {
+    let group = hermes_core::subprocess::checked_signal_group(leader).map_err(|e| e.to_string())?;
+    kill_group_with(group.get(), |pgid| {
         // SAFETY: killpg takes plain integers for a group > 1 distinct from our own.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         if unsafe { libc::killpg(pgid, libc::SIGKILL) } == 0 {

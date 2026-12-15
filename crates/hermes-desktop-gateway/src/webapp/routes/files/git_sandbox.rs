@@ -241,21 +241,13 @@ impl ChildGroup {
         }
     }
 
-    fn is_safe_signal_group(pgid: libc::pid_t, own_group: libc::pid_t) -> bool {
-        pgid > 1 && pgid != own_group
-    }
-
     fn kill_group(&mut self) -> bool {
         let pgid = std::mem::replace(&mut self.pgid, 0);
-        // SAFETY: getpgrp reads no memory of ours.
-        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        let own_group = unsafe { libc::getpgrp() };
-        if !Self::is_safe_signal_group(pgid, own_group) {
-            return false;
-        }
-        // SAFETY: `pgid` is a process group > 1 distinct from our own.
-        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        unsafe { libc::killpg(pgid, libc::SIGKILL) == 0 }
+        hermes_core::subprocess::checked_signal_group(pgid).is_ok_and(|pid| {
+            // SAFETY: `pid` is the child's dedicated process group from `setpgid(0, 0)`.
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+            unsafe { libc::killpg(pid.get(), libc::SIGKILL) == 0 }
+        })
     }
 
     fn wait_until(&mut self, deadline: Instant) -> Option<std::process::ExitStatus> {

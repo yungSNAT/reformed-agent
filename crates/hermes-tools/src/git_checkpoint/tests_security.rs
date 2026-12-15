@@ -398,17 +398,30 @@ fn filesystem_roots_including_windows_drive_roots_are_rejected_for_checkpoints()
         ));
     }
 
-    let repo = init_repo();
-    assert!(super::limits::reject_filesystem_root(repo.path()).is_ok());
-
-    let os_root = if cfg!(windows) {
-        Path::new(r"C:\")
-    } else {
-        Path::new("/")
-    };
+    let os_root = Path::new(std::path::MAIN_SEPARATOR_STR);
     let err = capture_checkpoint(os_root, "s-root", "t-1", &[], &CheckpointLimits::default())
         .expect_err("capturing a filesystem root must fail closed");
     assert!(matches!(err, CheckpointError::InvalidPath(_)));
+}
+
+#[test]
+fn checkpoint_roots_must_resolve_to_a_non_root_directory() {
+    let repo = init_repo();
+    assert!(super::limits::reject_filesystem_root(repo.path()).is_ok());
+    let missing = repo.path().join("missing");
+    assert!(matches!(
+        super::limits::reject_filesystem_root(&missing),
+        Err(CheckpointError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound
+    ));
+    #[cfg(unix)]
+    {
+        let alias = repo.path().join("root");
+        std::os::unix::fs::symlink("/", &alias).unwrap();
+        assert!(matches!(
+            super::limits::reject_filesystem_root(&alias),
+            Err(CheckpointError::InvalidPath(_))
+        ));
+    }
 }
 
 #[cfg(unix)]
