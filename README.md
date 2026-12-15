@@ -150,10 +150,15 @@ also accepts the digest of any one platform's image.
 
 Run `uname -m` to check your board. The installer selects a static musl build for
 32-bit Arm (`armv7l`, hard float) and RISC-V (`riscv64`). On 64-bit Arm (`aarch64`),
-it needs glibc 2.39 or later. For older systems, use
-`reformed-agent-linux-aarch64-musl.tar.gz` from [Releases](https://github.com/yungSNAT/reformed-agent/releases).
+it needs glibc 2.39 or later. Check the version with `getconf GNU_LIBC_VERSION`.
 
-These commands install Reformed Agent for your Linux user and run the gateway in the foreground.
+**Older 64-bit Arm systems** should skip the installer. Download
+`reformed-agent-linux-aarch64-musl.tar.gz` and `SHA256SUMS` from the same
+[release](https://github.com/yungSNAT/reformed-agent/releases). Verify the archive
+against the checksum before unpacking it. From the directory containing the
+extracted binary, run `install -Dm755 reformed "$HOME/.local/bin/reformed"`.
+
+**Other supported boards** can use the installer.
 
 ```bash
 (
@@ -162,9 +167,14 @@ These commands install Reformed Agent for your Linux user and run the gateway in
   trap 'rm -f -- "$installer"' EXIT
   curl -fsSL https://raw.githubusercontent.com/yungSNAT/reformed-agent/main/scripts/install.sh -o "$installer"
   bash "$installer" --dir "$HOME/.local/bin" --skip-setup
-  "$HOME/.local/bin/reformed" setup
-  "$HOME/.local/bin/reformed" gateway run
 )
+```
+
+After either installation, configure the agent and run the gateway in the foreground.
+
+```bash
+"$HOME/.local/bin/reformed" setup
+"$HOME/.local/bin/reformed" gateway run
 ```
 
 Keep the terminal open whilst the gateway runs. For an unattended board, use
