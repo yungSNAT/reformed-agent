@@ -9,8 +9,8 @@ use std::borrow::Cow;
 use std::path::Path;
 
 use super::{
-    continuation_dir, load_continuation, save_continuation, validate_sub_agent_id,
-    ContinuationLock, SubAgentContinuationRecord, SubAgentResumeError,
+    continuation_dir, load_continuation, save_continuation, ContinuationLock,
+    SubAgentContinuationRecord, SubAgentResumeError,
 };
 
 /// Preserves an existing on-disk `cancelled_reason` tombstone if a late
@@ -60,9 +60,6 @@ pub fn supersede_continuations_for_session(
         else {
             continue;
         };
-        if validate_sub_agent_id(stem).is_err() {
-            continue;
-        }
         let Ok(candidate) = load_continuation(hermes_home, stem) else {
             continue;
         };
@@ -210,5 +207,14 @@ mod tests {
             err,
             SubAgentResumeError::Cancelled { ref reason } if reason == "parent stopped"
         ));
+
+        // An explicit new cancellation reason replaces the prior reason cleanly.
+        rec.cancelled_reason = Some("explicit override".into());
+        save_continuation(tmp.path(), &rec).unwrap();
+        let overridden = load_continuation(tmp.path(), "sub-late").unwrap();
+        assert_eq!(
+            overridden.cancelled_reason.as_deref(),
+            Some("explicit override")
+        );
     }
 }
