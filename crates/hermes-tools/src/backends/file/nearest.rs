@@ -108,7 +108,7 @@ fn best_window(lines: &[&str], needle: &str) -> Option<(usize, usize, f64)> {
         *wanted.entry(gram).or_default() += 1;
         wanted_total += 1;
     }
-    if wanted_total == 0 || lines.is_empty() {
+    if wanted_total == 0 {
         return None;
     }
     let grams: Vec<Vec<(char, char)>> = lines.iter().map(|l| line_bigrams(l)).collect();
