@@ -147,10 +147,14 @@ also accepts the digest of any one platform's image.
 
 ### Raspberry Pi and single-board computers
 
-Run `uname -m` to check your board. On 64-bit Arm (`aarch64`), the installer
-needs glibc 2.39 or later. Check the version with `getconf GNU_LIBC_VERSION`.
-On 32-bit Arm (`armv7l`, hard float) and RISC-V (`riscv64`), it needs a matching
-musl archive. v0.24.0 lacks those archives and the 64-bit Arm musl archive.
+Check the kernel with `uname -m` and the user space with `getconf LONG_BIT`.
+A Pi with an `aarch64` kernel can still run 32-bit Raspberry Pi OS. If
+`dpkg --print-architecture` reports `armhf`, use the Armv7 hard-float build.
+
+For 64-bit Arm user space, the installer needs glibc 2.39 or later. Check
+the version with `getconf GNU_LIBC_VERSION`. For Armv7 hard float and RISC-V
+(`riscv64`), it needs a matching musl archive. v0.24.0 lacks those archives
+and the 64-bit Arm musl archive.
 
 **If your release lacks a suitable binary**, install Rust and build from source.
 
