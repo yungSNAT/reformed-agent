@@ -41,6 +41,10 @@ pub struct AgentLoop {
     last_turn_meter: Arc<Mutex<Option<crate::resource_meter::TurnResourceMeter>>>,
     /// Cached formatted skill index invalidated whenever `skills_index_desc_limit` or skills change.
     skill_index_cache: Arc<Mutex<hermes_skills::SkillIndexCache>>,
+    /// Policy governing capability and `:free`-tier eligibility for fallback candidates.
+    fallback_policy: crate::fallback::FallbackPolicy,
+    /// Optional capability lookup override for fallback policy evaluation.
+    fallback_capability_lookup: Option<Arc<dyn crate::fallback::ModelCapabilityLookup>>,
 }
 
 #[derive(Debug, Clone)]

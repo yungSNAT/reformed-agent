@@ -84,6 +84,7 @@ include!("agent_loop/agent_struct.rs");
 include!("agent_loop/methods_session.rs");
 include!("agent_loop/methods_hooks_memory_context.rs");
 include!("agent_loop/methods_runtime_provider.rs");
+include!("agent_loop/fallback_dispatch.rs");
 include!("agent_loop/methods_prompt_llm.rs");
 include!("agent_loop/methods_run_helpers.rs");
 include!("agent_loop/methods_run.rs");

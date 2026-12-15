@@ -43,19 +43,19 @@ pub(crate) fn env_test_lock() -> MutexGuard<'static, ()> {
         .expect("env test lock poisoned")
 }
 
-struct EnvVarGuard {
+pub(super) struct EnvVarGuard {
     key: &'static str,
     previous: Option<String>,
 }
 
 impl EnvVarGuard {
-    fn set(key: &'static str, value: &str) -> Self {
+    pub(super) fn set(key: &'static str, value: &str) -> Self {
         let previous = std::env::var(key).ok();
         std::env::set_var(key, value);
         Self { key, previous }
     }
 
-    fn remove(key: &'static str) -> Self {
+    pub(super) fn remove(key: &'static str) -> Self {
         let previous = std::env::var(key).ok();
         std::env::remove_var(key);
         Self { key, previous }
