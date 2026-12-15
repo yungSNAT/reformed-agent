@@ -640,16 +640,20 @@ mod tests {
         let pool = CredentialPool::new(vec!["primary".into(), "backup".into()]);
         assert_eq!(pool.get_preferred_key(), "primary");
         assert_eq!(pool.get_preferred_key(), "primary");
+        assert_eq!(pool.inner.lock().unwrap().keys[0].use_count, 2);
 
         pool.mark_rate_limited("primary", Duration::from_secs(60));
         assert_eq!(pool.get_preferred_key(), "backup");
+        assert_eq!(pool.inner.lock().unwrap().keys[1].use_count, 1);
 
-        // All keys rate-limited -> picks soonest expiring.
+        // All keys rate-limited -> picks soonest expiring and increments use_count.
         pool.mark_rate_limited("backup", Duration::from_secs(120));
         assert_eq!(pool.get_preferred_key(), "primary");
+        assert_eq!(pool.inner.lock().unwrap().keys[0].use_count, 3);
 
         // Once primary cooldown expires, get_preferred_key immediately reclaims primary.
         pool.clear_rate_limit("primary");
         assert_eq!(pool.get_preferred_key(), "primary");
+        assert_eq!(pool.inner.lock().unwrap().keys[0].use_count, 4);
     }
 }

@@ -173,5 +173,11 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["m1"]
         );
+
+        // Exact-size page must report has_more = false (kills `>` -> `>=` mutant).
+        let exact = store.load_transcript_page_backward("s1", None, 5).unwrap();
+        assert_eq!(exact.messages.len(), 5);
+        assert!(!exact.has_more);
+        assert_eq!(exact.next_cursor, None);
     }
 }
