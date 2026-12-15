@@ -213,6 +213,15 @@ fn is_python3_executable_accepts_zero_exit_and_rejects_missing() {
     assert!(!is_python3_executable(
         "hermes-nonexistent-python-binary-xyz"
     ));
+    assert_eq!(
+        resolve_platform_program("bash", Some("/win/bash.exe")),
+        "/win/bash.exe"
+    );
+    assert_eq!(
+        resolve_platform_program("cargo", Some("/win/bash.exe")),
+        "cargo"
+    );
+    assert_eq!(resolve_platform_program("bash", None), "bash");
 }
 
 /// Commands that the hosted job and local runner execute in the same form.
