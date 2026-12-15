@@ -156,10 +156,15 @@ it needs glibc 2.39 or later. For older systems, use
 These commands install Reformed Agent for your Linux user and run the gateway in the foreground.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/yungSNAT/reformed-agent/main/scripts/install.sh -o install.sh
-bash install.sh --dir "$HOME/.local/bin" --skip-setup
-"$HOME/.local/bin/reformed" setup
-"$HOME/.local/bin/reformed" gateway run
+(
+  set -e
+  installer=$(mktemp)
+  trap 'rm -f -- "$installer"' EXIT
+  curl -fsSL https://raw.githubusercontent.com/yungSNAT/reformed-agent/main/scripts/install.sh -o "$installer"
+  bash "$installer" --dir "$HOME/.local/bin" --skip-setup
+  "$HOME/.local/bin/reformed" setup
+  "$HOME/.local/bin/reformed" gateway run
+)
 ```
 
 Keep the terminal open whilst the gateway runs. For an unattended board, use
