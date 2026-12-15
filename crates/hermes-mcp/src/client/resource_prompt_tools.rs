@@ -235,3 +235,31 @@ pub(super) fn register_mcp_capability_tools(
     }
     registered
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn required_string_and_optional_string_map_validate_and_extract_values() {
+        assert_eq!(
+            required_string(&json!({"uri": " doc://a "}), "uri").unwrap(),
+            "doc://a"
+        );
+        assert!(required_string(&json!({"uri": "   "}), "uri").is_err());
+        assert!(required_string(&json!({}), "uri").is_err());
+
+        assert_eq!(optional_string_map(&json!({})).unwrap(), None);
+        assert_eq!(
+            optional_string_map(&json!({"arguments": null})).unwrap(),
+            None
+        );
+        let args = optional_string_map(&json!({"arguments": {"topic": "rust"}}))
+            .unwrap()
+            .expect("expected map");
+        assert_eq!(args.len(), 1);
+        assert_eq!(args.get("topic").map(String::as_str), Some("rust"));
+        assert!(optional_string_map(&json!({"arguments": 42})).is_err());
+        assert!(optional_string_map(&json!({"arguments": {"topic": 42}})).is_err());
+    }
+}
