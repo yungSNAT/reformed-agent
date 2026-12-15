@@ -43,14 +43,16 @@ async fn run_loopback_exchange(
     let ep = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/token", ep.local_addr().unwrap());
     let cfg = OAuthConfig::new("cid", "csec", "about:blank", url);
-    let (res, _) = timeout(Duration::from_secs(5), async {
-        tokio::join!(
-            cfg.fetch_token_with_limits(client, Duration::from_secs(5), max_bytes),
-            answer_once_with_body(&ep, reply)
-        )
-    })
+    let srv = tokio::spawn(async move {
+        answer_once_with_body(&ep, reply).await;
+    });
+    let res = timeout(
+        Duration::from_secs(5),
+        cfg.fetch_token_with_limits(client, Duration::from_secs(5), max_bytes),
+    )
     .await
     .expect("loopback exchange timed out");
+    srv.abort();
     res
 }
 
@@ -184,11 +186,13 @@ async fn oauth_get_token_works_end_to_end_on_loopback_and_rejects_expired_deadli
         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()
     );
-    let (res, _) = timeout(Duration::from_secs(5), async {
-        tokio::join!(cfg.get_token(), answer_once_with_body(&ep, reply))
-    })
-    .await
-    .expect("loopback get_token timed out");
+    let srv = tokio::spawn(async move {
+        answer_once_with_body(&ep, reply).await;
+    });
+    let res = timeout(Duration::from_secs(5), cfg.get_token())
+        .await
+        .expect("loopback get_token timed out");
+    srv.abort();
     assert_eq!(res.expect("loopback get_token"), "loopback-ok");
 
     let calls = Arc::new(AtomicUsize::new(0));
