@@ -172,6 +172,16 @@ fn mover_persists_atomically_enforces_cross_root_and_rejects_bad_ids_and_oversiz
         .unwrap();
     assert_eq!(rec4.move_epoch, 4);
 
+    // Exact MAX_WORKSPACE_META_BYTES metadata file loads cleanly; +1 byte fails.
+    let mut exact_payload = serde_json::to_vec(&rec4).unwrap();
+    exact_payload.resize(MAX_WORKSPACE_META_BYTES as usize, b' ');
+    let exact_path = meta_dir.join("exact_max.workspace.json");
+    fs::write(&exact_path, &exact_payload).unwrap();
+    assert_eq!(
+        SessionWorkspaceMover::load_record(&meta_dir, "exact_max").unwrap(),
+        Some(rec4)
+    );
+
     // Oversized or corrupt metadata files fail cleanly.
     let oversized_path = meta_dir.join("oversized.workspace.json");
     fs::write(

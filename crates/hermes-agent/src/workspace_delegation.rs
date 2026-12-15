@@ -343,6 +343,8 @@ impl DelegationPauseController {
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
             let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             if !self.is_paused(session_id) {
                 return true;
             }
