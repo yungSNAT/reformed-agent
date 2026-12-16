@@ -336,10 +336,10 @@ fn may_have_assignment_key(text: &str) -> bool {
     if !text.is_ascii() {
         return true;
     }
-    let lower = text.to_ascii_lowercase();
-    ["key", "token", "secret", "pass", "credential", "auth"]
+    // ENV_ASSIGN_RE matches uppercase names only.
+    ["KEY", "TOKEN", "SECRET", "PASS", "CREDENTIAL", "AUTH"]
         .iter()
-        .any(|word| lower.contains(word))
+        .any(|word| text.contains(word))
 }
 
 /// Cheap ASCII keyword gate for `PASSWORD_ASSIGN_RE`.
@@ -951,6 +951,7 @@ mod tests {
         let progress = "line42 val=128 ".repeat(200);
         assert!(!may_have_assignment_key(&progress));
         assert!(!may_have_assignment_key("APP_TOKEN without equals"));
+        assert!(!may_have_assignment_key("token_count=20"));
         assert!(!may_have_password_key(&progress));
         assert_eq!(redact_sensitive_text(&progress), progress);
 
@@ -964,15 +965,18 @@ mod tests {
             "CREDENTIAL",
             "AUTH",
         ] {
-            let line = format!("APP_{keyword}=supersecretvalue12345");
+            let value = "examplevaluetoredact";
+            let line = format!("APP_{keyword}={value}");
             assert!(
                 may_have_assignment_key(&line),
                 "gate must pass keyword {keyword}"
             );
-            assert!(redact_sensitive_text(&line).contains("..."));
+            let masked = redact_sensitive_text(&line);
+            assert!(!masked.contains(value));
+            assert!(masked.contains("..."));
         }
 
-        for keyword in ["password", "passwd", "pwd"] {
+        for keyword in ["password", "passwd", "pwd", "PaSsWoRd", "PwD"] {
             let line = format!("{keyword}: hunter2value");
             assert!(
                 may_have_password_key(&line),
