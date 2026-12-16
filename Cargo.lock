@@ -3033,6 +3033,7 @@ dependencies = [
  "hermes-core",
  "hermes-tools",
  "jsonwebtoken",
+ "regex",
  "reqwest",
  "serde",
  "serde_json",

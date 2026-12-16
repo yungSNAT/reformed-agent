@@ -197,8 +197,17 @@ pub async fn handle_cli_chat(
         let kanban_binding = crate::kanban::KanbanWorkerBinding::from_env();
         crate::kanban::register_kanban_tools(&tool_registry, &config, kanban_binding.clone());
         wire_stdio_clarify_backend(&tool_registry);
-        connect_configured_mcp_servers(&config, &hermes_config::hermes_home(), &tool_registry)
-            .await;
+        // A person at this terminal can answer an MCP server's questions.
+        use std::io::IsTerminal;
+        let attended = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+        let elicitation = crate::mcp_elicitation::terminal_elicitation_callback(attended);
+        connect_configured_mcp_servers(
+            &config,
+            &hermes_config::hermes_home(),
+            &tool_registry,
+            elicitation,
+        )
+        .await;
         let cron_data_dir = hermes_config::cron_dir();
         tokio::fs::create_dir_all(&cron_data_dir)
             .await
