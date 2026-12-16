@@ -770,31 +770,23 @@ mod tests {
 
     #[test]
     fn estimate_message_tokens_distinguishes_signed_zero_and_scalar_forms() {
-        let row = |v: Value| {
-            json!({
+        // The 28-character block with 0.0 costs 7 tokens plus 4 for the role.
+        // The minus sign starts another token. Revisit both after other scalars.
+        for (amount, expected) in [
+            (json!(0.0), 11),
+            (json!(-0.0), 12),
+            (json!(0), 11),
+            (json!(-1.0), 12),
+            (json!(false), 12),
+            (json!(0.0), 11),
+            (json!(-0.0), 12),
+        ] {
+            let message = json!({
                 "role": "tool",
-                "content": [{"type": "data", "value": v}]
-            })
-        };
-        let pos_zero = row(json!(0.0));
-        let neg_zero = row(json!(-0.0));
-        let neg_one = row(json!(-1.0));
-        let int_zero = row(json!(0));
-        let bool_false = row(json!(false));
-
-        // Repeat calls must always match a fresh cold estimate regardless of prior scalar.
-        // (JSON numbers cannot represent NaN/Infinity; serde_json::Number::from_f64 returns None.)
-        assert!(serde_json::Number::from_f64(f64::NAN).is_none());
-        for sample in [&pos_zero, &neg_zero, &neg_one, &int_zero, &bool_false] {
-            assert_eq!(
-                estimate_message_tokens(sample),
-                4 + estimate_tokens_rough(&sample["content"][0].to_string())
-            );
+                "content": [{"type": "data", "amount": amount}]
+            });
+            assert_eq!(estimate_message_tokens(&message), expected, "{message}");
         }
-        assert_ne!(
-            pos_zero["content"][0].to_string(),
-            neg_zero["content"][0].to_string()
-        );
     }
 
     #[test]
