@@ -573,6 +573,12 @@ async fn read_extract_response(
     Ok(format!("{result:#}"))
 }
 
+/// Fuzzing entrypoint for the HTML tag stripper.
+#[cfg(any(test, feature = "fuzzing"))]
+pub fn fuzz_strip_html_tags(html: &str) -> String {
+    strip_html_tags(html)
+}
+
 /// Minimal HTML tag stripper for producing readable text from HTML.
 fn strip_html_tags(html: &str) -> String {
     let mut result = String::with_capacity(html.len());
@@ -1940,6 +1946,14 @@ mod redirect_tests {
         .await
         .expect_err("the hops together outlast the deadline");
         assert!(matches!(err, ToolError::Timeout(_)), "{err}");
+    }
+
+    #[test]
+    fn fuzz_strip_html_tags_strips_markup() {
+        assert_eq!(
+            fuzz_strip_html_tags("<p>hello <b>world</b></p>"),
+            "hello world"
+        );
     }
 }
 
