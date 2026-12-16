@@ -106,19 +106,21 @@ jobs:
           mkdir "$RUNNER_TEMP/betterleaks"
           tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/betterleaks" betterleaks
           echo "$RUNNER_TEMP/betterleaks" >> "$GITHUB_PATH"
+      - name: Betterleaks (tracked files)
+        # Beside the scan below, not instead of it: its patterns catch some
+        # token shapes betterleaks's rules do not, such as a short sk-ant- key
+        # or a Telegram bot token with no keyword nearby. Runs before cargo so
+        # the checkout holds only tracked files and no target/ build artifacts.
+        # Findings are redacted in the report.
+        run: |
+          mkdir -p .sync-reports
+          betterleaks dir . --config .gitleaks.toml --redact --no-banner \
+            --report-format json --report-path .sync-reports/release-betterleaks.json
       - name: Secret scan (tracked files)
         run: |
           cargo run --locked -q -p hermes-parity-tools -- release_secret_scan \
             --repo-root . \
             --report .sync-reports/release-secret-scan.json
-      - name: Betterleaks (tracked files)
-        # Beside the scan above, not instead of it: its patterns catch some
-        # token shapes betterleaks's rules do not, such as a short sk-ant- key
-        # or a Telegram bot token with no keyword nearby. The checkout holds
-        # only tracked files. Findings are redacted in the report.
-        run: |
-          betterleaks dir . --config .gitleaks.toml --redact --no-banner \
-            --report-format json --report-path .sync-reports/release-betterleaks.json
       - name: Config redaction tests (CLI)
         run: |
           cargo test -p hermes-cli secret_stdout_gate_defaults_false -- --nocapture
