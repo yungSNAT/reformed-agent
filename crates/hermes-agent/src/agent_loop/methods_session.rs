@@ -409,7 +409,7 @@ impl AgentLoop {
 
     fn save_route_learning_state(&self, entries: &HashMap<String, RouteLearningStats>) {
         let path = route_learning_state_path(&self.config);
-        let parent = path.parent().expect("route learning path has parent");
+        let parent = path.parent().unwrap_or(std::path::Path::new("."));
         if let Err(err) = std::fs::create_dir_all(parent) {
             let parent_display = parent.display();
             tracing::warn!(
