@@ -47,13 +47,7 @@ pub trait ContextEngine: Send + Sync {
 
     /// Estimate the total token count for a list of messages.
     fn estimate_tokens(&self, messages: &[Value]) -> u64 {
-        messages
-            .iter()
-            .map(|m| {
-                let content = m.get("content").and_then(|c| c.as_str()).unwrap_or("");
-                estimate_tokens_rough(content)
-            })
-            .sum()
+        messages.iter().map(message_payload_tokens).sum()
     }
 
     /// Name for logging/diagnostics.
@@ -293,13 +287,7 @@ impl ContextEngine for DefaultContextEngine {
         let removed_count = messages.len() - keep_count;
 
         // Count tokens in removed messages for the summary
-        let removed_tokens: u64 = messages[..removed_count]
-            .iter()
-            .map(|m| {
-                let content = m.get("content").and_then(|c| c.as_str()).unwrap_or("");
-                estimate_tokens_rough(content)
-            })
-            .sum();
+        let removed_tokens = self.estimate_tokens(&messages[..removed_count]);
 
         let summary = self
             .maybe_generate_summary(
@@ -407,8 +395,7 @@ impl ContextEngine for ImportanceBasedEngine {
             .enumerate()
             .map(|(i, m)| {
                 let score = self.score_message(m, i, total);
-                let tokens =
-                    estimate_tokens_rough(m.get("content").and_then(|c| c.as_str()).unwrap_or(""));
+                let tokens = message_payload_tokens(m);
                 (i, score, tokens)
             })
             .collect();
@@ -464,7 +451,7 @@ impl ContextEngine for ImportanceBasedEngine {
 // Token counting helpers
 // ---------------------------------------------------------------------------
 
-fn is_image_content_block(block: &Value) -> bool {
+pub(crate) fn is_image_content_block(block: &Value) -> bool {
     matches!(
         block.get("type").and_then(|t| t.as_str()),
         Some("image") | Some("image_url") | Some("input_image")
@@ -502,7 +489,10 @@ pub fn count_content_tokens(content: &Value) -> u64 {
 
 /// Estimate total tokens for a full message including role overhead.
 pub fn estimate_message_tokens(msg: &Value) -> u64 {
-    let role_overhead: u64 = 4; // ~4 tokens for role metadata
+    4 + message_payload_tokens(msg)
+}
+
+fn message_payload_tokens(msg: &Value) -> u64 {
     let content_tokens = msg.get("content").map(count_content_tokens).unwrap_or(0);
     let tool_calls_tokens = msg
         .get("tool_calls")
@@ -515,7 +505,7 @@ pub fn estimate_message_tokens(msg: &Value) -> u64 {
         })
         .unwrap_or(0);
 
-    role_overhead + content_tokens + tool_calls_tokens
+    content_tokens + tool_calls_tokens
 }
 
 // ---------------------------------------------------------------------------
@@ -526,6 +516,31 @@ pub fn estimate_message_tokens(msg: &Value) -> u64 {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn compression_prices_mixed_content_by_duration_before_selecting_messages() {
+        let audio = json!({"role":"user","content":[
+            {"type":"input_audio","input_audio":{"duration_secs":12.5, "data":"fixture"}},
+            {"type":"text", "text":"note"}
+        ]});
+        let messages = [
+            audio,
+            json!({"role":"assistant","content":"done"}),
+            json!({"role":"user","content":"next"}),
+        ];
+        let engine = DefaultContextEngine::new();
+        assert_eq!(engine.estimate_tokens(&messages), 128);
+        let summary = engine.compress(&messages, 100).await.unwrap();
+        assert!(summary[0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("~126 tokens"));
+        let selected = ImportanceBasedEngine::new()
+            .compress(&messages, 2)
+            .await
+            .unwrap();
+        assert_eq!(selected[1..], messages[1..]);
+    }
 
     #[test]
     fn heuristic_summary_without_text_keeps_only_the_header() {
@@ -766,6 +781,10 @@ mod tests {
         let second = estimate_tokens_rough(&calls[1].to_string());
         let msg = json!({"role": "assistant", "content": null, "tool_calls": calls});
         assert_eq!(estimate_message_tokens(&msg), 4 + first + second);
+        assert_eq!(
+            DefaultContextEngine::new().estimate_tokens(&[msg]),
+            first + second
+        );
     }
 
     #[test]
