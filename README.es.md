@@ -10,7 +10,7 @@
 <div align="center">
 
 [![CI](https://github.com/yungSNAT/reformed-agent/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/yungSNAT/reformed-agent/actions/workflows/ci.yml?query=branch%3Amain) [![Codecov](https://codecov.io/gh/yungSNAT/reformed-agent/branch/main/graph/badge.svg)](https://app.codecov.io/gh/yungSNAT/reformed-agent/tree/main) [![Mutation score (cron notifications)](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2FyungSNAT%2Freformed-agent%2Fmain%2F.github%2Fmutation-score%2Fbadge.json)](.github/mutation-score/report.md) [![Audit](https://github.com/yungSNAT/reformed-agent/actions/workflows/audit.yml/badge.svg?branch=main)](https://github.com/yungSNAT/reformed-agent/actions/workflows/audit.yml?query=branch%3Amain) [![SonarCloud](https://sonarcloud.io/api/project_badges/measure?project=yungSNAT_reformed-agent&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=yungSNAT_reformed-agent)<br> [![VirusTotal lookup](.github/assets/badges/virustotal.svg)](https://www.virustotal.com/gui/home/search)
-[![rust: 1.99.1](.github/assets/badges/rust.svg)](rust-toolchain.toml) [![licence: MIT](.github/assets/badges/licence.svg)](#licencia)
+[![rust: 1.100.1](.github/assets/badges/rust.svg)](docs/releases/v0.25.0.md#rust-11001) [![licence: MIT](.github/assets/badges/licence.svg)](#licencia)
 
 [![CodeQL](https://github.com/yungSNAT/reformed-agent/actions/workflows/github-code-scanning/codeql/badge.svg?branch=main)](https://github.com/yungSNAT/reformed-agent/actions/workflows/github-code-scanning/codeql) [![OpenSSF Scorecard](https://img.shields.io/ossf-scorecard/github.com/yungSNAT/reformed-agent?label=Scorecard&labelColor=000000&style=flat)](https://scorecard.dev/viewer/?uri=github.com/yungSNAT/reformed-agent)
 
@@ -58,14 +58,14 @@ curl -fsSL https://github.com/yungSNAT/reformed-agent/releases/latest/download/r
 brew install local/reformed/reformed-agent
 ```
 
-Debian, Ubuntu, Fedora y Rocky Linux (`x86_64`, `aarch64`): a partir de la primera versión posterior a v0.22.0, cada versión incluye también un `.deb` y un `.rpm` por arquitectura (v0.22.0 no los tiene). Instalan `reformed` en `/usr/bin`:
+Debian, Ubuntu, Fedora y Rocky Linux (`x86_64`, `aarch64`): a partir de la primera versión posterior a v0.22.0, cada versión incluye también un `.deb` y un `.rpm` por arquitectura (v0.22.0 no los tiene). Instalan `reformed` en `/usr/bin`; instálalos con el gestor de paquetes del sistema (con privilegios de administrador):
 
 ```bash
-sudo dpkg -i reformed-agent-linux-x86_64.deb     # Debian, Ubuntu (installs or upgrades)
-sudo rpm -U reformed-agent-linux-x86_64.rpm      # Fedora, Rocky Linux, RHEL
+dpkg -i reformed-agent-linux-x86_64.deb     # Debian, Ubuntu (installs or upgrades)
+rpm -U reformed-agent-linux-x86_64.rpm      # Fedora, Rocky Linux, RHEL
 ```
 
-Los paquetes `x86_64` contienen la compilación estática con musl, por lo que se instalan sobre cualquier glibc; los `aarch64` contienen la compilación con glibc y requieren glibc 2.39 o posterior. Antes de instalar, comprueba el archivo con `SHA256SUMS`. Para desinstalar, usa `sudo dpkg --purge reformed-agent` o `sudo rpm -e reformed-agent`. Los paquetes no ejecutan ningún script.
+Los paquetes `x86_64` contienen la compilación estática con musl, por lo que se instalan sobre cualquier glibc; los `aarch64` contienen la compilación con glibc y requieren glibc 2.39 o posterior. Antes de instalar, comprueba el archivo con `SHA256SUMS`. Para desinstalar, usa `dpkg --purge reformed-agent` o `rpm -e reformed-agent`. Los paquetes no ejecutan ningún script.
 
 **Verificación y firmas.** Antes de desempaquetar, `install.sh` y [`scripts/install.ps1`](./scripts/install.ps1) comprueban el archivo con el `SHA256SUMS` de la versión y, si `cosign` está en el `PATH`, verifican también la firma de `SHA256SUMS`. Las versiones posteriores a v0.22.0 se firman con cosign 3: verifícalas con cosign 3.0 o posterior. Con `HERMES_REQUIRE_SIGNATURE=true` se rechaza cualquier instalación que no pueda verificarse así. `install.sh` rechaza un cosign anterior a 3.1.3 (2.6.5 en la serie 2), porque esas versiones pueden aceptar un paquete de firma falsificado.
 
@@ -91,7 +91,7 @@ Para verificar la firma, la procedencia de la compilación y el SBOM de la image
 
 ### Aplicación de escritorio
 
-Desde v0.23.0, descarga el instalador de escritorio desde [Releases](https://github.com/yungSNAT/reformed-agent/releases) y compruébalo con `SHA256SUMS`: el MSI para Windows x86_64, el DMG para Mac con Apple silicon o la AppImage para Linux x86_64. Si el instalador de Windows terminó pero v0.23.0 no se abrió, instala [v0.23.1](./docs/releases/v0.23.1.md) o posterior. En Linux, la AppImage necesita `libxkbcommon-x11` para abrir una ventana en X11; en Debian o Ubuntu, instálalo con `sudo apt install libxkbcommon-x11-0`.
+Desde v0.23.0, descarga el instalador de escritorio desde [Releases](https://github.com/yungSNAT/reformed-agent/releases) y compruébalo con `SHA256SUMS`: el MSI para Windows x86_64, el DMG para Mac con Apple silicon o la AppImage para Linux x86_64. Si el instalador de Windows terminó pero v0.23.0 no se abrió, instala [v0.23.1](./docs/releases/v0.23.1.md) o posterior. En Linux, la AppImage necesita `libxkbcommon-x11` para abrir una ventana en X11; en Debian o Ubuntu, instala el paquete `libxkbcommon-x11-0` mediante `apt install libxkbcommon-x11-0` (con privilegios de administrador).
 
 ```bash
 chmod +x reformed-desktop-linux-x86_64.AppImage
