@@ -266,6 +266,59 @@ impl Default for DefaultContextEngine {
     }
 }
 
+// A call and all its results share the call's index. Match by ID so parallel
+// results can arrive out of order, even across a system note.
+fn message_owners(messages: &[Value]) -> Vec<usize> {
+    let mut pending = std::collections::HashMap::new();
+    messages
+        .iter()
+        .enumerate()
+        .map(|(i, message)| {
+            match message["role"].as_str() {
+                Some("assistant") => {
+                    if let Some(calls) = message["tool_calls"].as_array() {
+                        for id in calls.iter().filter_map(|call| call["id"].as_str()) {
+                            pending.insert(id, i);
+                        }
+                    }
+                }
+                Some("tool") => {
+                    if let Some(owner) = message["tool_call_id"]
+                        .as_str()
+                        .and_then(|id| pending.remove(id))
+                    {
+                        return owner;
+                    }
+                }
+                _ => {}
+            }
+            i
+        })
+        .collect()
+}
+
+// Prefer the complete recent exchange when it fits. Otherwise move the
+// summary boundary past every result that belongs to a removed call.
+fn summary_cut(tokens: &[u64], owners: &[usize], cut: usize, budget: u64) -> usize {
+    let mut before = cut;
+    for (i, &owner) in owners.iter().enumerate().rev() {
+        if i < before {
+            break;
+        }
+        before = before.min(owner);
+    }
+    if before == cut || tokens[before..].iter().sum::<u64>() <= budget {
+        return before;
+    }
+    let mut after = cut;
+    for (i, &owner) in owners.iter().enumerate().skip(cut) {
+        if owner < after {
+            after = i + 1;
+        }
+    }
+    after
+}
+
 #[async_trait]
 impl ContextEngine for DefaultContextEngine {
     async fn compress(
@@ -277,53 +330,43 @@ impl ContextEngine for DefaultContextEngine {
             return Err(ContextError::TooSmall(messages.len()));
         }
 
-        let current_tokens = self.estimate_tokens(messages);
+        let tokens: Vec<_> = messages.iter().map(message_payload_tokens).collect();
+        let current_tokens: u64 = tokens.iter().sum();
         if current_tokens <= target_tokens {
             return Ok(messages.to_vec());
         }
 
-        // Keep the last `keep_ratio` fraction of messages
-        let keep_count = std::cmp::max(2, (messages.len() as f64 * self.keep_ratio) as usize);
-        let removed_count = messages.len() - keep_count;
-
-        // Count tokens in removed messages for the summary
-        let removed_tokens = self.estimate_tokens(&messages[..removed_count]);
-
-        let summary = self
-            .maybe_generate_summary(
-                &messages[..removed_count],
-                removed_count,
-                removed_tokens,
-                keep_count,
-            )
+        let owners = message_owners(messages);
+        let cut = |at| summary_cut(&tokens, &owners, at, target_tokens);
+        let keep_count = 2.max((messages.len() as f64 * self.keep_ratio) as usize);
+        let mut removed = cut(messages.len().saturating_sub(keep_count));
+        let kept = messages.len() - removed;
+        let removed_tokens = tokens[..removed].iter().sum();
+        let mut summary = self
+            .maybe_generate_summary(&messages[..removed], removed, removed_tokens, kept)
             .await;
 
-        let mut result = Vec::with_capacity(keep_count + 1);
-        result.push(serde_json::json!({
-            "role": "system",
-            "content": summary,
-        }));
-        result.extend_from_slice(&messages[removed_count..]);
-
-        // If still over target, progressively remove more
-        let new_tokens = self.estimate_tokens(&result);
-        if new_tokens > target_tokens && result.len() > 3 {
-            let excess_ratio = new_tokens as f64 / target_tokens as f64;
-            let additional_remove =
-                ((result.len() - 2) as f64 * (1.0 - 1.0 / excess_ratio)) as usize;
-            if additional_remove > 0 && additional_remove < result.len() - 1 {
-                let second_summary = format!(
-                    "[Additional compression: {} more messages removed to fit context window.]",
-                    additional_remove,
-                );
-                result[0] = serde_json::json!({
-                    "role": "system",
-                    "content": format!("{}\n{}", summary, second_summary),
-                });
-                result.drain(1..=additional_remove);
+        // Decide the final boundary before cloning any retained media.
+        if kept > 2 {
+            let new_tokens = current_tokens - removed_tokens + estimate_tokens_rough(&summary);
+            // Drop the over-budget fraction of the earlier messages, rounded down.
+            // Widen the product so a zero target and large payloads are safe.
+            let excess = new_tokens.saturating_sub(target_tokens);
+            let extra =
+                ((kept - 1) as u128 * u128::from(excess) / u128::from(new_tokens.max(1))) as usize;
+            let end = cut(removed + extra);
+            if end > removed {
+                summary.push_str(&format!(
+                    "\n[Additional compression: {} more messages removed to fit context window.]",
+                    end - removed,
+                ));
+                removed = end;
             }
         }
 
+        let mut result = Vec::with_capacity(messages.len() - removed + 1);
+        result.push(serde_json::json!({"role": "system", "content": summary}));
+        result.extend_from_slice(&messages[removed..]);
         Ok(result)
     }
 
@@ -400,43 +443,53 @@ impl ContextEngine for ImportanceBasedEngine {
             })
             .collect();
 
-        // Sort by importance (descending), keep adding until budget filled
+        let owners = message_owners(messages);
+        for (i, &owner) in owners.iter().enumerate() {
+            if owner != i {
+                let (_, score, tokens) = scored[i];
+                scored[owner].1 = scored[owner].1.max(score);
+                scored[owner].2 += tokens;
+            }
+        }
+        scored.retain(|&(i, _, _)| owners[i] == i);
+
+        // Rank whole exchanges by their most important message.
         scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
 
         let mut budget = target_tokens;
-        let mut keep_indices: Vec<usize> = Vec::new();
+        let mut keep = vec![false; total];
 
-        for (idx, _score, tokens) in &scored {
-            if *tokens <= budget {
-                keep_indices.push(*idx);
+        for (idx, _, tokens) in scored {
+            if tokens <= budget {
+                keep[idx] = true;
                 budget -= tokens;
             }
         }
 
-        // Restore original order
-        keep_indices.sort();
-
-        if keep_indices.is_empty() {
+        let kept = owners.iter().filter(|&&owner| keep[owner]).count();
+        if kept == 0 {
             return Err(ContextError::CompressionFailed(
                 "Could not fit any messages within target tokens".into(),
             ));
         }
 
-        let dropped = total - keep_indices.len();
-        let mut result = Vec::with_capacity(keep_indices.len() + 1);
+        let dropped = total - kept;
+        let mut result = Vec::with_capacity(kept + 1);
 
         if dropped > 0 {
             result.push(serde_json::json!({
                 "role": "system",
                 "content": format!(
                     "[Context compressed: {} of {} messages retained (dropped {} low-priority messages).]",
-                    keep_indices.len(), total, dropped,
+                    kept, total, dropped,
                 ),
             }));
         }
 
-        for &idx in &keep_indices {
-            result.push(messages[idx].clone());
+        for (message, owner) in messages.iter().zip(owners) {
+            if keep[owner] {
+                result.push(message.clone());
+            }
         }
 
         Ok(result)
@@ -516,6 +569,122 @@ fn message_payload_tokens(msg: &Value) -> u64 {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn the_second_cut_prices_the_summary_and_the_remaining_payload_once() {
+        let engine = DefaultContextEngine::new().with_keep_ratio(0.9);
+        let mut messages = vec![json!({"role":"user","content":[{"type":"image_url"}]})];
+        messages.extend((0..6).map(|i| json!({"role":"user","content":i.to_string().repeat(72)})));
+
+        let first = engine
+            .compress(&messages, IMAGE_TOKEN_ESTIMATE)
+            .await
+            .unwrap();
+        assert_eq!(first[1..], messages[1..]);
+        assert!(!first[0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Additional compression"));
+        let cost = engine.estimate_tokens(&first);
+        // Five messages are eligible for the second cut. At 104/130 tokens
+        // the previous floating-point ratio dropped zero instead of one.
+        assert_eq!(cost, 130);
+        for (budget, kept) in [(cost, 6), (104, 5), (cost / 2, 4), (1, 2), (0, 1)] {
+            let compressed = engine.compress(&messages, budget).await.unwrap();
+            assert_eq!(
+                compressed[1..],
+                messages[messages.len() - kept..],
+                "{budget}"
+            );
+        }
+
+        let minimal = engine.compress(&messages[..3], 0).await.unwrap();
+        assert_eq!(minimal[1..], messages[1..3]);
+    }
+
+    #[tokio::test]
+    async fn importance_keeps_the_note_without_buying_half_the_parallel_exchange() {
+        let messages = [
+            json!({"role":"assistant","tool_calls":[{"id":"a"},{"id":"b"}]}),
+            json!({"role":"tool","tool_call_id":"a","content":"x"}),
+            json!({"role":"system","content":"note"}),
+            json!({"role":"tool","tool_call_id":"b","content":"y".repeat(100)}),
+        ];
+        let engine = ImportanceBasedEngine::new();
+        let budget = engine.estimate_tokens(&messages) - 1;
+        let kept = engine.compress(&messages, budget).await.unwrap();
+        assert_eq!(kept[1..], messages[2..3]);
+        assert_eq!(
+            engine.compress(&messages, budget + 1).await.unwrap(),
+            messages
+        );
+    }
+
+    fn tool_turn() -> [Value; 3] {
+        [
+            json!({"role":"assistant","content":null,"tool_calls":[
+                {"id":"c1","type":"function","function":{"name":"lookup","arguments":"{}"}}
+            ]}),
+            json!({"role":"tool","tool_call_id":"c1","content":"ok"}),
+            json!({"role":"user","content":"next"}),
+        ]
+    }
+
+    #[tokio::test]
+    async fn default_compression_never_orphans_the_result_of_an_expensive_call() {
+        let messages = tool_turn();
+        let compressed = DefaultContextEngine::new()
+            .compress(&messages, 2)
+            .await
+            .unwrap();
+        assert_eq!(compressed[0]["role"], "system");
+        assert_eq!(compressed[1..], messages[2..]);
+    }
+
+    #[tokio::test]
+    async fn importance_compression_never_orphans_the_result_of_an_expensive_call() {
+        let messages = tool_turn();
+        let compressed = ImportanceBasedEngine::new()
+            .compress(&messages, 2)
+            .await
+            .unwrap();
+        assert_eq!(compressed[0]["role"], "system");
+        assert_eq!(compressed[1..], messages[2..]);
+    }
+
+    #[tokio::test]
+    async fn the_second_summary_cut_also_keeps_tool_exchanges_whole() {
+        let mut messages = vec![json!({"role":"user","content":"old"})];
+        messages.extend(tool_turn());
+        let compressed = DefaultContextEngine::new()
+            .with_keep_ratio(0.9)
+            .compress(&messages, 2)
+            .await
+            .unwrap();
+        assert_eq!(compressed[1..], messages[3..]);
+    }
+
+    #[tokio::test]
+    async fn parallel_results_and_their_call_survive_a_cut_through_the_batch() {
+        let messages = [
+            json!({"role":"user","content":"old".repeat(150)}),
+            json!({"role":"assistant","tool_calls":[{"id":"a"},{"id":"b"}]}),
+            json!({"role":"system","content":"note"}),
+            json!({"role":"tool","tool_call_id":"b","content":"B"}),
+            json!({"role":"tool","tool_call_id":"a","content":"A"}),
+        ];
+        let default = DefaultContextEngine::new();
+        let importance = ImportanceBasedEngine::new();
+        let budget = default.estimate_tokens(&messages[1..]);
+        for engine in [&default as &dyn ContextEngine, &importance] {
+            let kept = engine.compress(&messages, budget).await.unwrap();
+            assert_eq!(kept[1..], messages[1..]);
+            assert_eq!(
+                engine.compress(&messages[1..], budget).await.unwrap(),
+                messages[1..]
+            );
+        }
+    }
 
     #[tokio::test]
     async fn compression_prices_mixed_content_by_duration_before_selecting_messages() {
