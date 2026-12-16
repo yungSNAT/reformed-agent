@@ -54,6 +54,20 @@ pub fn supersede_continuations_for_session_report(
     parent_session_id: &str,
     reason: &str,
 ) -> Result<SessionCancellationReport, SubAgentResumeError> {
+    supersede_with_lock(
+        hermes_home,
+        parent_session_id,
+        reason,
+        ContinuationLock::acquire,
+    )
+}
+
+fn supersede_with_lock(
+    hermes_home: &Path,
+    parent_session_id: &str,
+    reason: &str,
+    acquire: impl Fn(&Path, &str) -> Result<ContinuationLock, SubAgentResumeError>,
+) -> Result<SessionCancellationReport, SubAgentResumeError> {
     let dir = continuation_dir(hermes_home);
     let entries = match std::fs::read_dir(&dir) {
         Ok(entries) => entries,
@@ -81,7 +95,7 @@ pub fn supersede_continuations_for_session_report(
         if !pending(&candidate) {
             continue;
         }
-        let lock = match ContinuationLock::acquire(hermes_home, stem) {
+        let lock = match acquire(hermes_home, stem) {
             Ok(lock) => lock,
             Err(SubAgentResumeError::Busy(_)) => {
                 report.pending_locked_ids.push(stem.to_string());
@@ -283,6 +297,29 @@ mod tests {
         save_continuation(tmp.path(), &record).unwrap();
         record.cancelled_reason = stopped.cancelled_reason;
         assert_eq!(load_continuation(tmp.path(), "child").unwrap(), record);
+    }
+
+    #[test]
+    fn stop_skips_children_reparented_or_cancelled_before_lock_acquisition() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paused_at = "2026-12-15T01:00:00Z".parse().unwrap();
+        for id in ["moved", "stopped"] {
+            save_continuation(tmp.path(), &make_record(id, "parent", paused_at)).unwrap();
+        }
+        let moved = make_record("moved", "other", paused_at);
+        let mut stopped = make_record("stopped", "parent", paused_at);
+        stopped.cancelled_reason = Some("earlier stop".into());
+
+        let report = supersede_with_lock(tmp.path(), "parent", "stop", |home, id| {
+            // Commit the competing save after the scan, before Stop takes the lock.
+            save_continuation(home, if id == "moved" { &moved } else { &stopped })?;
+            ContinuationLock::acquire(home, id)
+        })
+        .unwrap();
+
+        assert_eq!(report, SessionCancellationReport::default());
+        assert_eq!(load_continuation(tmp.path(), "moved").unwrap(), moved);
+        assert_eq!(load_continuation(tmp.path(), "stopped").unwrap(), stopped);
     }
 
     #[test]
