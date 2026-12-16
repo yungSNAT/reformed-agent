@@ -10,9 +10,7 @@ use std::fmt;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use hermes_config::{
-    atomic_write_owner_only, create_dir_owner_only, read_regular_file_no_follow, ConfigError,
-};
+use hermes_config::{atomic_write_owner_only, read_regular_file_no_follow, ConfigError};
 use reqwest::header::{HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
 
@@ -240,9 +238,6 @@ impl HttpMcpServerStore {
     }
 
     fn save_map(&self, servers: &BTreeMap<String, NamedHttpMcpServer>) -> Result<(), McpError> {
-        if let Some(parent) = self.path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            create_dir_owner_only(parent).map_err(|err| McpError::Io(err.to_string()))?;
-        }
         let payload = StoredServersFile {
             version: STORE_SCHEMA_VERSION,
             servers: servers.clone(),
