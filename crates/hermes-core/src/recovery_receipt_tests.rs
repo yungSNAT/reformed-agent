@@ -8,12 +8,44 @@ fn a_write_requires_an_existing_state_root_and_accepts_partial_session_setup() {
     let open = || WriteReceiptJournal::open(&state, "fresh").unwrap();
     let write = || open().record_dispatch("a", "fixture", "a", "hash", 1);
     assert!(open().inspect_unresolved().unwrap().is_empty());
-    assert!(matches!(write(), Err(RecoveryReceiptError::Io(_))));
+    assert!(matches!(
+        write(),
+        Err(RecoveryReceiptError::Io(msg)) if msg.starts_with("create receipt directory: ")
+    ));
     assert!(!state.exists());
 
     fs::create_dir_all(state.join("sessions")).unwrap();
     let first = write().unwrap();
     assert_eq!(open().inspect_unresolved().unwrap(), [first]);
+}
+
+#[test]
+fn directory_sync_supports_relative_names_and_reports_a_missing_parent() {
+    sync_parent_dir(Path::new("journal.json")).unwrap();
+    let root = tempdir().unwrap();
+    let missing = root.path().join("missing/journal.json");
+    assert_eq!(
+        sync_parent_dir(&missing).unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+    );
+}
+
+#[test]
+fn a_reparse_point_is_rejected_with_or_without_other_attributes() {
+    for attrs in [0, 0x0010, 0x0080] {
+        assert!(!is_reparse_point(attrs));
+        assert!(is_reparse_point(attrs | 0x0400));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn no_follow_preserves_existing_open_flags() {
+    for flags in [libc::O_DIRECTORY, libc::O_NONBLOCK] {
+        let guarded = no_follow(flags);
+        assert_eq!(guarded, flags | libc::O_NOFOLLOW);
+        assert_eq!(no_follow(guarded), guarded);
+    }
 }
 
 #[cfg(windows)]
@@ -184,8 +216,11 @@ fn rejects_redirected_journal_directories_without_touching_the_target() {
         } else {
             sessions
         };
-        symlink(target.path(), link).unwrap();
+        symlink(target.path(), &link).unwrap();
         fs::set_permissions(target.path(), fs::Permissions::from_mode(0o750)).unwrap();
+        assert!(is_redirect(&fs::symlink_metadata(&link).unwrap()));
+        assert!(sync_parent_dir(&link.join("journal.json")).is_err());
+        assert!(set_owner_only_dir(&link).is_err());
         let journal = WriteReceiptJournal::open(root.path(), "shared").unwrap();
         assert!(matches!(
             journal.inspect_unresolved(),
@@ -583,7 +618,7 @@ fn confirms_rejects_mismatches_invalid_ids_and_corrupt_or_oversized_journals() {
     fs::create_dir_all(dir_journal.path()).unwrap();
     assert!(matches!(
         dir_journal.inspect_unresolved().unwrap_err(),
-        RecoveryReceiptError::Io(_)
+        RecoveryReceiptError::Io(msg) if msg.contains("must be a regular non-symlink file")
     ));
     assert!(matches!(
         dir_journal.save_records(BTreeMap::new(), 0).unwrap_err(),
@@ -599,6 +634,10 @@ fn confirms_rejects_mismatches_invalid_ids_and_corrupt_or_oversized_journals() {
     let blocked_root = tempdir().unwrap();
     fs::write(blocked_root.path().join("sessions"), b"not-a-dir").unwrap();
     let blocked = WriteReceiptJournal::open(blocked_root.path(), "sess-blocked").unwrap();
+    assert!(matches!(
+        blocked.inspect_unresolved(),
+        Err(RecoveryReceiptError::Io(msg)) if msg == "invalid receipt journal directory"
+    ));
     #[cfg(unix)]
     assert!(matches!(
         blocked.load_records(),

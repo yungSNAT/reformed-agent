@@ -30,8 +30,6 @@ pub const MAX_JOURNAL_BYTES: u64 = 1_048_576;
 const MAX_OUTCOME_GROWTH: u64 = (MAX_ID_LEN + 4 * MAX_TEXT_CHARS + 128) as u64;
 const JOURNAL_VERSION: u32 = 1;
 
-#[cfg(unix)]
-const LOCK_OPEN_FLAGS: i32 = libc::O_NOFOLLOW | libc::O_NONBLOCK;
 #[cfg(windows)]
 const LOCK_OPEN_FLAGS: u32 = 0x0020_0000; // FILE_FLAG_OPEN_REPARSE_POINT
 
@@ -346,7 +344,12 @@ impl WriteReceiptJournal {
                 match fs::create_dir(link) {
                     Ok(()) => {}
                     Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
-                    Err(e) => return Err(e),
+                    Err(e) => {
+                        return Err(std::io::Error::new(
+                            e.kind(),
+                            format!("create receipt directory: {e}"),
+                        ));
+                    }
                 }
             }
             let meta = fs::symlink_metadata(link)?;
@@ -371,8 +374,8 @@ impl WriteReceiptJournal {
         let mut opts = OpenOptions::new();
         opts.read(true).write(true).create(true).truncate(false);
         #[cfg(unix)]
-        opts.mode(0o600);
-        #[cfg(any(unix, windows))]
+        opts.mode(0o600).custom_flags(no_follow(libc::O_NONBLOCK));
+        #[cfg(windows)]
         opts.custom_flags(LOCK_OPEN_FLAGS);
         let lock = opts
             .open(self.journal_path.with_extension("lock"))
@@ -421,12 +424,22 @@ fn check_journal_size(bytes: u64) -> Result<(), RecoveryReceiptError> {
     Ok(())
 }
 
+#[cfg(unix)]
+fn no_follow(flags: i32) -> i32 {
+    flags | libc::O_NOFOLLOW
+}
+
+#[cfg(any(windows, test))]
+fn is_reparse_point(attributes: u32) -> bool {
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
 fn is_redirect(meta: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-        meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        is_reparse_point(meta.file_attributes())
     }
     #[cfg(not(windows))]
     meta.file_type().is_symlink()
@@ -441,7 +454,7 @@ fn sync_parent_dir(path: &Path) -> std::io::Result<()> {
     #[cfg(not(windows))]
     opts.read(true);
     #[cfg(unix)]
-    opts.custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW);
+    opts.custom_flags(no_follow(libc::O_DIRECTORY));
     #[cfg(windows)]
     // Directory access and backup semantics, as for the turn checkpoint journal.
     opts.access_mode(0x0010_0083).custom_flags(0x0220_0000);
@@ -466,7 +479,7 @@ fn set_owner_only_dir(dir: &Path) -> Result<(), RecoveryReceiptError> {
     use std::os::unix::fs::PermissionsExt;
     OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .custom_flags(no_follow(libc::O_DIRECTORY))
         .open(dir)
         .and_then(|file| file.set_permissions(fs::Permissions::from_mode(0o700)))
         .map_err(|e| RecoveryReceiptError::Io(e.to_string()))
