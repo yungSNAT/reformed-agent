@@ -94,14 +94,10 @@ fn canonical_model_leaf(model: &str) -> String {
 /// True when `model` natively accepts inline audio input (GPT-6.3 Astra and peers).
 pub fn model_supports_native_audio(model: &str) -> bool {
     let leaf = canonical_model_leaf(model);
-    leaf == "gpt-6.3-astra"
-        || leaf.starts_with("gpt-6.3-astra-")
-        || leaf == "gpt-6.3"
+    matches!(leaf.as_str(), "gpt-6.3" | "gpt-4o-audio" | "gemini-3")
         || leaf.starts_with("gpt-6.3-")
-        || leaf == "gpt-4o-audio"
         || leaf.starts_with("gpt-4o-audio-")
         || leaf.starts_with("gemini-2.")
-        || leaf == "gemini-3"
         || leaf.starts_with("gemini-3-")
         || leaf.starts_with("gemini-3.")
 }
@@ -175,9 +171,17 @@ mod tests {
         assert_eq!(MediaInputMode::parse("text"), Some(MediaInputMode::Text));
         assert_eq!(MediaInputMode::parse("bogus"), None);
 
+        assert_eq!(MAX_INLINE_MEDIA_BYTES, 52_428_800);
+        assert!(model_supports_native_audio("gpt-6.3"));
         assert!(model_supports_native_audio("gpt-6.3-astra"));
         assert!(model_supports_native_audio("openai/gpt-6.3-astra"));
         assert!(model_supports_native_audio("openai:gpt-6.3-astra-preview"));
+        assert!(model_supports_native_audio("gpt-4o-audio"));
+        assert!(model_supports_native_audio("gpt-4o-audio-preview"));
+        assert!(model_supports_native_audio("gemini-2.5-pro"));
+        assert!(model_supports_native_audio("gemini-3"));
+        assert!(model_supports_native_audio("gemini-3-flash"));
+        assert!(model_supports_native_audio("gemini-3.5-pro"));
         assert!(!model_supports_native_audio("not-gpt-6.3"));
         assert!(!model_supports_native_audio("my-gpt-6.3-astra-clone"));
         assert!(!model_supports_native_audio("plain-model"));
@@ -251,6 +255,13 @@ mod tests {
             "input_audio": { "data": big_b64, "format": "mp3", "duration_secs": 3.0 }
         });
         assert!(is_audio_content_block(&with_duration));
+        assert!(is_audio_content_block(&json!({ "type": "audio" })));
+        assert!(is_audio_content_block(
+            &json!({ "input_audio": { "data": "AA" } })
+        ));
+        assert!(!is_audio_content_block(
+            &json!({ "type": "text", "text": "hi" })
+        ));
         assert_eq!(audio_block_token_estimate(&with_duration), 30);
 
         let without_duration = json!({
