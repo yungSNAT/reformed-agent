@@ -315,4 +315,16 @@ mod tests {
         )
         .is_ok());
     }
+
+    #[test]
+    fn supersede_report_propagates_non_busy_lock_storage_error() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let paused_at: Timestamp = "2026-12-15T01:00:00Z".parse().expect("ts");
+        save_continuation(tmp.path(), &make_record("child-err", "sess-err", paused_at)).unwrap();
+        std::fs::create_dir(continuation_dir(tmp.path()).join("child-err.lock"))
+            .expect("create blocking directory at lock path");
+        let err = supersede_continuations_for_session_report(tmp.path(), "sess-err", "stop")
+            .expect_err("directory at lock path must return storage error");
+        assert!(matches!(err, SubAgentResumeError::Storage(_)));
+    }
 }
