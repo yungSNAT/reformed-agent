@@ -87,14 +87,15 @@ async fn start(pieces: Vec<&'static str>, delay: Duration) -> Started {
     start_with(pieces, delay, None, "").await
 }
 
-/// As [`start`], with the gateway's socket write timeout when given and `extra_config` appended
-/// to `config.yaml`. Its turns are offered no tools (`platform_toolsets` turns the desktop's
-/// off): these tests follow the turn itself, and `chat/tools_tests.rs` its tools.
+const NATIVE_IMAGES: &str = "  image_input_mode: native\n";
+
+/// As [`start`], with optional socket timeout and agent settings. These tests follow
+/// the turn itself. Tool and index tests exercise the workspace separately.
 async fn start_with(
     pieces: Vec<&'static str>,
     delay: Duration,
     write_timeout: Option<Duration>,
-    extra_config: &str,
+    agent_config: &str,
 ) -> Started {
     let requests = Arc::new(Mutex::new(Vec::new()));
     let gate = Arc::new(tokio::sync::Semaphore::new(GATE_PERMITS as usize));
@@ -118,7 +119,7 @@ async fn start_with(
             "model:\n  default: mock-model\n  provider: mock\nproviders:\n  mock:\n    \
              api: http://{model_addr}/v1\n    name: Mock\n    api_mode: chat_completions\n    \
              key_env: DESKTOP_CHAT_TEST_KEY\n    models:\n      mock-model: {{}}\n\
-             platform_toolsets:\n  desktop: []\n{extra_config}"
+             platform_toolsets:\n  desktop: []\nagent:\n  code_index_enabled: false\n{agent_config}"
         ),
     )
     .unwrap();
@@ -988,8 +989,7 @@ fn staged_images(home: &std::path::Path) -> Vec<std::path::PathBuf> {
 #[tokio::test]
 async fn an_attached_image_goes_to_the_model_with_the_next_prompt() {
     // As the spec's backend: mock-model has no vision support, so only `native` sends the parts.
-    let native = "agent:\n  image_input_mode: native\n";
-    let started = start_with(vec!["saw it"], Duration::ZERO, None, native).await;
+    let started = start_with(vec!["saw it"], Duration::ZERO, None, NATIVE_IMAGES).await;
     let mut client = connect(started.addr).await;
     let session = client.create().await;
     let image = png("client-only");
@@ -1056,8 +1056,7 @@ async fn an_attached_image_goes_to_the_model_with_the_next_prompt() {
 /// A failed turn with an image keeps its prompt as text, as a turn that completes does.
 #[tokio::test]
 async fn a_failed_image_turn_keeps_its_prompt_as_text() {
-    let native = "agent:\n  image_input_mode: native\n";
-    let started = start_with(vec!["x"], Duration::ZERO, None, native).await;
+    let started = start_with(vec!["x"], Duration::ZERO, None, NATIVE_IMAGES).await;
     let mut client = connect(started.addr).await;
     let session = client.create().await;
     let params = json!({"session_id": session, "content_base64": b64(&png("x"))});
@@ -1171,8 +1170,7 @@ async fn an_empty_content_base64_gives_way_to_data() {
 /// the session keeps the prompt's words, as for any failed turn.
 #[tokio::test]
 async fn an_unreadable_staged_image_fails_the_turn_and_keeps_its_words() {
-    let native = "agent:\n  image_input_mode: native\n";
-    let started = start_with(vec!["x"], Duration::ZERO, None, native).await;
+    let started = start_with(vec!["x"], Duration::ZERO, None, NATIVE_IMAGES).await;
     let mut client = connect(started.addr).await;
     let session = client.create().await;
     let params = json!({"session_id": session, "content_base64": b64(&png("gone"))});
@@ -1195,8 +1193,7 @@ async fn an_unreadable_staged_image_fails_the_turn_and_keeps_its_words() {
 /// a turn included.
 #[tokio::test]
 async fn staged_images_go_with_their_own_sessions_next_prompt_once() {
-    let native = "agent:\n  image_input_mode: native\n";
-    let started = start_with(vec!["ok"], Duration::from_millis(1000), None, native).await;
+    let started = start_with(vec!["ok"], Duration::from_millis(1000), None, NATIVE_IMAGES).await;
     let mut client = connect(started.addr).await;
     let (a, b) = (client.create().await, client.create().await);
     let attach =
@@ -1306,13 +1303,7 @@ async fn events_since_replays_what_a_client_missed() {
 
 #[tokio::test]
 async fn session_status_reports_the_requested_sessions_model_title_and_running_turn() {
-    let started = start_with(
-        vec!["done"],
-        Duration::ZERO,
-        None,
-        "agent:\n  code_index_enabled: false\n",
-    )
-    .await;
+    let started = start(vec!["done"], Duration::ZERO).await;
     let held = started.gate.acquire_many(GATE_PERMITS).await.unwrap();
     let mut client = connect(started.addr).await;
     let active = client.create().await;
