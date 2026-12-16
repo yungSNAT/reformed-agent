@@ -787,7 +787,7 @@ async fn wait_for_saved_reply(db: &rusqlite::Connection, session: &str) {
 /// A finished turn keeps its slot until its events are written, so readers that stop reading
 /// cannot pile up finished replies past the turn cap; a write that waits past the timeout
 /// closes the connection and frees the slot.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test]
 async fn a_stalled_reader_holds_its_turn_slot_until_it_is_closed() {
     // 4 MiB streamed and the same again in message.complete: more than a loopback socket's
     // buffers hold, so each stalled connection's writes stop. The reply streams as 4 frames
@@ -816,8 +816,12 @@ async fn a_stalled_reader_holds_its_turn_slot_until_it_is_closed() {
     let reply = client.submit(2, &session, "hi").await;
     assert_eq!(reply["error"]["code"], 4090, "{reply}");
 
-    // Once the stalled writes time out, their connections close and the slots free.
+    // Use real time until all 8 replies are saved and a ninth turn is refused.
+    // Advance only the write timeout, then let the sockets close in real time.
     let deadline = tokio::time::Instant::now() + timeout * 4;
+    tokio::time::pause();
+    tokio::time::advance(timeout).await;
+    tokio::time::resume();
     let mut id = 3;
     let mut reply = client.submit(id, &session, "hi").await;
     while reply["result"]["status"] != "streaming" {
