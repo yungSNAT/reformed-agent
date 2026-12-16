@@ -69,7 +69,11 @@ mod tests {
         context.truncate_to_budget(&budget);
         assert_eq!(
             context.get_messages(),
-            &[messages[0].clone(), messages[2].clone(), messages[3].clone()]
+            &[
+                messages[0].clone(),
+                messages[2].clone(),
+                messages[3].clone()
+            ]
         );
     }
 
@@ -183,7 +187,10 @@ mod tests {
             cm.add_message(message);
         }
         cm.compress();
-        (cm.take_compressed_transcripts().len(), cm.get_messages().to_vec())
+        (
+            cm.take_compressed_transcripts().len(),
+            cm.get_messages().to_vec(),
+        )
     }
 
     /// A history whose last assistant turn calls a tool 6 times with results
@@ -198,9 +205,8 @@ mod tests {
             Message::assistant_with_tool_calls(None, (1..=6).map(terminal_call).collect()),
         ];
         history.extend(note.map(Message::system));
-        history.extend(
-            (1..=6).map(|n| Message::tool_result(format!("call_{n}"), "x".repeat(40_000))),
-        );
+        history
+            .extend((1..=6).map(|n| Message::tool_result(format!("call_{n}"), "x".repeat(40_000))));
         history
     }
 
@@ -316,8 +322,12 @@ mod tests {
         cm.protect_prefill(0..1);
         cm.reset();
         for i in 0..10 {
-            cm.add_message(Message::user(format!("question {i}, long enough to fill the budget")));
-            cm.add_message(Message::assistant(format!("answer {i}, long enough to fill the budget")));
+            cm.add_message(Message::user(format!(
+                "question {i}, long enough to fill the budget"
+            )));
+            cm.add_message(Message::assistant(format!(
+                "answer {i}, long enough to fill the budget"
+            )));
         }
         cm.compress();
         assert_eq!(cm.take_compressed_transcripts().len(), 1);
@@ -349,7 +359,11 @@ mod tests {
         let mut replaced = vec![Message::system("System prompt")];
         replaced.extend(turns);
         assert_eq!(cm.take_compressed_transcripts(), vec![replaced]);
-        assert_eq!(cm.get_messages()[1..3], prefill, "the model still sees the prefill");
+        assert_eq!(
+            cm.get_messages()[1..3],
+            prefill,
+            "the model still sees the prefill"
+        );
     }
 
     #[test]
@@ -461,7 +475,13 @@ mod tests {
                 let summary = messages[1].content.as_deref().unwrap();
                 assert!(summary.contains("Ship the design"));
                 assert!(summary.chars().count() <= 2051);
-                assert_eq!(messages.iter().filter(|m| m.role == MessageRole::System).count(), 2);
+                assert_eq!(
+                    messages
+                        .iter()
+                        .filter(|m| m.role == MessageRole::System)
+                        .count(),
+                    2
+                );
             }
         }
     }
@@ -718,6 +738,113 @@ mod tests {
 
         let prompt = builder.build();
         assert_eq!(prompt, "Identity");
+    }
+
+    #[test]
+    fn attached_memories_follow_this_homes_and_repeat_once() {
+        let (own, upstream) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        for (home, memory, user) in [
+            (own.path(), "Own note\n§\nShared note", None),
+            (
+                upstream.path(),
+                "Shared note\n§\nUpstream note",
+                Some("Lives in Hobart"),
+            ),
+        ] {
+            std::fs::create_dir_all(home.join("memories")).unwrap();
+            std::fs::write(home.join("memories/MEMORY.md"), memory).unwrap();
+            if let Some(user) = user {
+                std::fs::write(home.join("memories/USER.md"), user).unwrap();
+            }
+        }
+        let (memory, user) = load_memory_snapshot_with(own.path(), Some(upstream.path()));
+        let memory = memory.unwrap();
+        assert!(
+            memory.ends_with("Own note\n§\nShared note\n§\nUpstream note"),
+            "{memory}"
+        );
+        assert!(user.unwrap().ends_with("Lives in Hobart"));
+        let (memory, user) = load_memory_snapshot_with(own.path(), None);
+        assert!(memory.unwrap().ends_with("Own note\n§\nShared note"));
+        assert_eq!(user, None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn attached_memory_snapshot_refuses_symlinks_to_external_canary() {
+        let own = tempfile::tempdir().unwrap();
+        let attached = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let canary = outside.path().join("secret.md");
+        std::fs::write(&canary, "TOP_SECRET_CANARY").unwrap();
+        std::fs::create_dir_all(attached.path().join("memories")).unwrap();
+        std::os::unix::fs::symlink(&canary, attached.path().join("memories/MEMORY.md")).unwrap();
+        let (memory, user) = load_memory_snapshot_with(own.path(), Some(attached.path()));
+        assert_eq!(memory, None);
+        assert_eq!(user, None);
+        assert_eq!(
+            read_attached_memory_file_portable(attached.path(), "MEMORY.md"),
+            None
+        );
+    }
+
+    #[test]
+    fn portable_attached_memory_reads_only_regular_utf8_files() {
+        let home = tempfile::tempdir().unwrap();
+        let memories = home.path().join("memories");
+        let note = memories.join("MEMORY.md");
+        assert_eq!(
+            read_attached_memory_file_portable(home.path(), "MEMORY.md"),
+            None
+        );
+        std::fs::create_dir(&memories).unwrap();
+        std::fs::write(&note, [0xff]).unwrap();
+        assert_eq!(
+            read_attached_memory_file_portable(home.path(), "MEMORY.md"),
+            None
+        );
+        std::fs::write(&note, "note").unwrap();
+        assert_eq!(
+            read_attached_memory_file_portable(home.path(), "MEMORY.md").as_deref(),
+            Some("note")
+        );
+        assert_eq!(read_attached_memory_file_portable(&note, "MEMORY.md"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn attached_memory_reader_refuses_linked_directories() {
+        let home = tempfile::tempdir().unwrap();
+        let sibling = tempfile::tempdir().unwrap();
+        let memories = home.path().join("memories");
+        std::fs::create_dir(&memories).unwrap();
+        std::fs::write(memories.join("MEMORY.md"), "fixture").unwrap();
+        assert_eq!(
+            read_attached_memory_file(home.path(), "MEMORY.md").as_deref(),
+            Some("fixture")
+        );
+        assert_eq!(read_attached_memory_file(home.path(), "absent.md"), None);
+        assert!(std::process::Command::new("mkfifo")
+            .arg(memories.join("USER.md"))
+            .status()
+            .unwrap()
+            .success());
+        assert_eq!(read_attached_memory_file(home.path(), "USER.md"), None);
+        std::fs::create_dir(memories.join("directory")).unwrap();
+        assert_eq!(read_attached_memory_file(home.path(), "directory"), None);
+        let linked_home = sibling.path().join("home");
+        std::os::unix::fs::symlink(home.path(), &linked_home).unwrap();
+        assert_eq!(read_attached_memory_file(&linked_home, "MEMORY.md"), None);
+        assert_eq!(
+            read_attached_memory_file_portable(&linked_home, "MEMORY.md"),
+            None
+        );
+        std::os::unix::fs::symlink(memories, sibling.path().join("memories")).unwrap();
+        assert_eq!(read_attached_memory_file(sibling.path(), "MEMORY.md"), None);
+        assert_eq!(
+            read_attached_memory_file_portable(sibling.path(), "MEMORY.md"),
+            None
+        );
     }
 
     #[test]

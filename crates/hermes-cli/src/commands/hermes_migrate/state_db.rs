@@ -6,12 +6,12 @@
 //! Errors name a session and a fixed reason, never a stored value.
 
 use std::collections::HashSet;
-use std::fs;
-use std::path::{Path, PathBuf};
 
 use hermes_core::AgentError;
+pub(super) use hermes_tools::backends::attached_home::open_state_db as open;
+use hermes_tools::backends::attached_home::state_db_failure as failure;
 use rusqlite::types::ValueRef;
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::Connection;
 use serde_json::{Map, Value};
 
 use super::super::hermes_history::{safe_session_id, ExportSession, SessionImporter};
@@ -42,92 +42,6 @@ const MESSAGE_FIELDS: [&str; 8] = [
 ];
 /// Hermes marks JSON-encoded message content with this prefix.
 const CONTENT_JSON_PREFIX: &str = "\u{0}json:";
-
-fn sidecar(path: &Path, suffix: &str) -> PathBuf {
-    let mut name = path.as_os_str().to_owned();
-    name.push(suffix);
-    PathBuf::from(name)
-}
-
-/// A sidecar's state: absent, an empty or non-empty regular file, or something
-/// else (a link or special file), which SQLite would follow and is refused.
-enum Sidecar {
-    Absent,
-    Empty,
-    Full,
-    Other,
-}
-
-fn sidecar_state(path: &Path) -> Sidecar {
-    match fs::symlink_metadata(path) {
-        Err(_) => Sidecar::Absent,
-        Ok(meta) if !meta.is_file() => Sidecar::Other,
-        Ok(meta) if meta.len() == 0 => Sidecar::Empty,
-        Ok(_) => Sidecar::Full,
-    }
-}
-
-pub(super) fn open(path: &Path) -> Result<Connection, String> {
-    const RERUN: &str = "start and stop Hermes once, then run this again";
-    let (journal, wal, shm) = (
-        sidecar_state(&sidecar(path, "-journal")),
-        sidecar_state(&sidecar(path, "-wal")),
-        sidecar_state(&sidecar(path, "-shm")),
-    );
-    if [&journal, &wal, &shm]
-        .iter()
-        .any(|state| matches!(state, Sidecar::Other))
-    {
-        return Err("a state.db sidecar file is a link or special file".into());
-    }
-    if matches!(journal, Sidecar::Full) {
-        return Err(format!(
-            "an unfinished write is in state.db-journal; {RERUN}"
-        ));
-    }
-    // A read-only open of a WAL database still writes, and can create,
-    // state.db-shm; only the immutable open leaves the Hermes home as it is.
-    if matches!(wal, Sidecar::Full) {
-        return Err(format!(
-            "unapplied changes are in state.db-wal; stop Hermes if it runs, else {RERUN}"
-        ));
-    }
-    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
-        | OpenFlags::SQLITE_OPEN_NO_MUTEX
-        | OpenFlags::SQLITE_OPEN_URI;
-    Connection::open_with_flags(immutable_uri(path)?, flags).map_err(|error| failure(&error))
-}
-
-fn failure(error: &rusqlite::Error) -> String {
-    match error.sqlite_error_code() {
-        Some(code) => format!("could not be read as a Hermes session database ({code:?})"),
-        None => "could not be read as a Hermes session database".into(),
-    }
-}
-
-/// `file:` URI with every byte outside the unreserved set percent-encoded.
-fn immutable_uri(path: &Path) -> Result<String, String> {
-    let text = path.to_str().ok_or("its path is not valid Unicode")?;
-    #[cfg(windows)]
-    let text = {
-        let text = text.strip_prefix(r"\\?\").unwrap_or(text);
-        let drive = text.as_bytes();
-        if drive.len() < 3 || !drive[0].is_ascii_alphabetic() || &drive[1..3] != b":\\" {
-            return Err("it is not on a local drive; copy the Hermes home to one first".into());
-        }
-        format!("/{}", text.replace('\\', "/"))
-    };
-    let mut uri = String::from("file:");
-    for byte in text.bytes() {
-        if byte.is_ascii_alphanumeric() || b"-._~/:".contains(&byte) {
-            uri.push(char::from(byte));
-        } else {
-            uri.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    uri.push_str("?mode=ro&immutable=1");
-    Ok(uri)
-}
 
 fn columns(conn: &Connection, table: &str) -> rusqlite::Result<HashSet<String>> {
     let mut statement = conn.prepare(&format!("PRAGMA table_info({table})"))?;
@@ -176,34 +90,14 @@ fn message(row: &rusqlite::Row<'_>, names: &[&str]) -> Result<Value, &'static st
     Ok(Value::Object(fields))
 }
 
-/// Feeds every session to `importer` in one read transaction and returns the
-/// number of message rows that belong to no session.
-pub(super) fn read(
-    conn: &Connection,
-    importer: &mut SessionImporter<'_>,
-) -> Result<usize, AgentError> {
-    let unreadable = |error: rusqlite::Error| AgentError::Config(failure(&error));
-    let tx = conn.unchecked_transaction().map_err(unreadable)?;
-    let session_columns = columns(&tx, "sessions").map_err(unreadable)?;
-    let message_columns = columns(&tx, "messages").map_err(unreadable)?;
-    if !["id", "started_at"]
-        .iter()
-        .all(|name| session_columns.contains(*name))
-        || !["session_id", "role", "timestamp"]
-            .iter()
-            .all(|name| message_columns.contains(*name))
-    {
-        return Err(AgentError::Config(
-            "could not be read: it lacks the session or message columns Hermes writes".into(),
-        ));
-    }
-    let prompts: bool = tx
-        .query_row(
-            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'system_prompts')",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(unreadable)?;
+/// The sessions query for the columns this `state.db` has, with each
+/// session's system prompt from `system_prompts` where Hermes keeps it there.
+fn sessions_query(tx: &Connection, session_columns: &HashSet<String>) -> rusqlite::Result<String> {
+    let prompts: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'system_prompts')",
+        [],
+        |row| row.get(0),
+    )?;
     let session_field = |name: &str| {
         if session_columns.contains(name) {
             format!("s.{name}")
@@ -218,7 +112,7 @@ pub(super) fn read(
         (false, true) => "s.system_prompt",
         (false, false) => "NULL",
     };
-    let sessions_sql = format!(
+    Ok(format!(
         "SELECT {}, {prompt} FROM sessions s{} ORDER BY s.id",
         SESSION_FIELDS.map(session_field).join(", "),
         if joined {
@@ -226,7 +120,27 @@ pub(super) fn read(
         } else {
             ""
         }
-    );
+    ))
+}
+
+/// The sessions and messages queries, and the message fields the second
+/// reads; a `state.db` without the columns Hermes always writes is refused.
+fn queries(tx: &Connection) -> Result<(String, String, Vec<&'static str>), AgentError> {
+    let unreadable = |error: rusqlite::Error| AgentError::Config(failure(&error));
+    let session_columns = columns(tx, "sessions").map_err(unreadable)?;
+    let message_columns = columns(tx, "messages").map_err(unreadable)?;
+    if !["id", "started_at"]
+        .iter()
+        .all(|name| session_columns.contains(*name))
+        || !["session_id", "role", "timestamp"]
+            .iter()
+            .all(|name| message_columns.contains(*name))
+    {
+        return Err(AgentError::Config(
+            "could not be read: it lacks the session or message columns Hermes writes".into(),
+        ));
+    }
+    let sessions_sql = sessions_query(tx, &session_columns).map_err(unreadable)?;
     let message_names: Vec<&str> = MESSAGE_FIELDS
         .into_iter()
         .filter(|name| message_columns.contains(*name))
@@ -235,6 +149,45 @@ pub(super) fn read(
         "SELECT {} FROM messages WHERE session_id = ?1 ORDER BY rowid",
         message_names.join(", ")
     );
+    Ok((sessions_sql, messages_sql, message_names))
+}
+
+/// A session row and its messages as an export record.
+fn session(
+    row: &rusqlite::Row<'_>,
+    id: &str,
+    messages: &mut rusqlite::Statement<'_>,
+    message_names: &[&str],
+    invalid: &dyn Fn(&str) -> AgentError,
+) -> Result<ExportSession, AgentError> {
+    let unreadable = |error: rusqlite::Error| AgentError::Config(failure(&error));
+    let mut record = Map::new();
+    for (index, name) in SESSION_FIELDS
+        .iter()
+        .chain(["system_prompt"].iter())
+        .enumerate()
+    {
+        let field = value(row.get_ref(index).map_err(unreadable)?).map_err(invalid)?;
+        record.insert((*name).to_string(), field);
+    }
+    let mut transcript = Vec::new();
+    let mut message_rows = messages.query([id]).map_err(unreadable)?;
+    while let Some(message_row) = message_rows.next().map_err(unreadable)? {
+        transcript.push(message(message_row, message_names).map_err(invalid)?);
+    }
+    record.insert("messages".into(), Value::Array(transcript));
+    serde_json::from_value(Value::Object(record)).map_err(|_| invalid("invalid session record"))
+}
+
+/// Feeds every session to `importer` in one read transaction and returns the
+/// number of message rows that belong to no session.
+pub(super) fn read(
+    conn: &Connection,
+    importer: &mut SessionImporter<'_>,
+) -> Result<usize, AgentError> {
+    let unreadable = |error: rusqlite::Error| AgentError::Config(failure(&error));
+    let tx = conn.unchecked_transaction().map_err(unreadable)?;
+    let (sessions_sql, messages_sql, message_names) = queries(&tx)?;
     let mut sessions = tx.prepare(&sessions_sql).map_err(unreadable)?;
     let mut messages = tx.prepare(&messages_sql).map_err(unreadable)?;
     let mut rows = sessions.query([]).map_err(unreadable)?;
@@ -251,23 +204,7 @@ pub(super) fn read(
             .unwrap_or_else(|| format!("#{position}"));
         let invalid = |reason: &str| AgentError::Config(format!("session {label}: {reason}"));
         let id = id.ok_or_else(|| invalid("invalid session ID"))?;
-        let mut record = Map::new();
-        for (index, name) in SESSION_FIELDS
-            .iter()
-            .chain(["system_prompt"].iter())
-            .enumerate()
-        {
-            let field = value(row.get_ref(index).map_err(unreadable)?).map_err(invalid)?;
-            record.insert((*name).to_string(), field);
-        }
-        let mut transcript = Vec::new();
-        let mut message_rows = messages.query([&id]).map_err(unreadable)?;
-        while let Some(message_row) = message_rows.next().map_err(unreadable)? {
-            transcript.push(message(message_row, &message_names).map_err(invalid)?);
-        }
-        record.insert("messages".into(), Value::Array(transcript));
-        let exported: ExportSession = serde_json::from_value(Value::Object(record))
-            .map_err(|_| invalid("invalid session record"))?;
+        let exported = session(row, &id, &mut messages, &message_names, &invalid)?;
         importer.add(exported, &invalid)?;
     }
     let orphans: i64 = tx
@@ -285,30 +222,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn open_readonly_rejects_nonempty_journal_and_encodes_uri_bytes() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = dir.path().join("state.db");
-        fs::write(&db, b"").unwrap();
-        fs::write(dir.path().join("state.db-journal"), b"pending").unwrap();
-        let err = open(&db).unwrap_err();
-        assert!(err.contains("state.db-journal"), "{err}");
-
-        assert!(failure(&rusqlite::Error::InvalidQuery).ends_with("database"));
-        assert!(failure(&rusqlite::Error::SqliteFailure(
-            rusqlite::ffi::Error::new(1),
-            None
-        ))
-        .contains('('));
-
-        #[cfg(unix)]
-        let uri = immutable_uri(Path::new("/tmp/my db#1/state.db")).unwrap();
-        #[cfg(windows)]
-        let uri = immutable_uri(Path::new(r"C:\tmp\my db#1\state.db")).unwrap();
-        assert!(uri.contains("%20") && uri.contains("%23"), "{uri}");
-        #[cfg(windows)]
-        assert!(immutable_uri(Path::new(r"\\server\share\state.db"))
-            .unwrap_err()
-            .contains("local drive"));
+    fn binary_values_are_refused() {
         assert_eq!(value(ValueRef::Blob(b"x")).unwrap_err(), "a binary value");
     }
 

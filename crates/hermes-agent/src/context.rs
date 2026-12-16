@@ -1076,23 +1076,80 @@ fn render_memory_block(target: &str, entries: &[String]) -> Option<String> {
 pub fn load_builtin_memory_snapshot(
     hermes_home_override: Option<&str>,
 ) -> (Option<String>, Option<String>) {
-    let base = resolve_hermes_home(hermes_home_override);
-    let memory_dir = base.join("memories");
-    let memory_path = memory_dir.join("MEMORY.md");
-    let user_path = memory_dir.join("USER.md");
+    load_memory_snapshot_with(
+        &resolve_hermes_home(hermes_home_override),
+        hermes_config::paths::attached_hermes_home().as_deref(),
+    )
+}
 
-    let memory_entries = std::fs::read_to_string(&memory_path)
-        .ok()
-        .map(|s| dedup_entries(parse_memory_entries(&s)))
-        .unwrap_or_default();
-    let user_entries = std::fs::read_to_string(&user_path)
-        .ok()
-        .map(|s| dedup_entries(parse_memory_entries(&s)))
-        .unwrap_or_default();
+/// Reads `<base>/memories/<file>` without following symlinks on `base`, `memories` or `file`.
+/// On Unix, each component is traversed via directory FDs + `openat(..., O_NOFOLLOW | O_CLOEXEC)`
+/// so intermediate symlink swaps cannot race the open. On non-Unix (Windows), symlink checks
+/// operate within the same-user local home trust boundary.
+#[cfg(unix)]
+fn read_attached_memory_file(base: &Path, file: &str) -> Option<String> {
+    use rustix::fs::{openat, Mode, OFlags, CWD};
 
+    let common = OFlags::RDONLY
+        .union(OFlags::NOFOLLOW)
+        .union(OFlags::CLOEXEC);
+    let directory = common.union(OFlags::DIRECTORY);
+    let base_fd = openat(CWD, base, directory, Mode::empty()).ok()?;
+    let mem_fd = openat(&base_fd, "memories", directory, Mode::empty()).ok()?;
+    let fd = openat(&mem_fd, file, common | OFlags::NONBLOCK, Mode::empty()).ok()?;
+    let mut handle = std::fs::File::from(fd);
+    handle.metadata().ok().filter(|m| m.is_file())?;
+    let mut raw = String::new();
+    std::io::Read::read_to_string(&mut handle, &mut raw).ok()?;
+    Some(raw)
+}
+
+#[cfg(not(unix))]
+use read_attached_memory_file_portable as read_attached_memory_file;
+
+#[cfg(any(not(unix), test))]
+fn read_attached_memory_file_portable(base: &Path, file: &str) -> Option<String> {
+    std::fs::symlink_metadata(base)
+        .ok()
+        .filter(|m| m.is_dir())?;
+    let base_canon = std::fs::canonicalize(base).ok()?;
+    let mut cur = base_canon.clone();
+    for seg in ["memories", file] {
+        cur.push(seg);
+        std::fs::symlink_metadata(&cur)
+            .ok()
+            .filter(|m| !m.file_type().is_symlink())?;
+    }
+    std::fs::canonicalize(&cur)
+        .ok()
+        .filter(|canon| canon.starts_with(&base_canon))?;
+    let mut handle = std::fs::File::open(&cur).ok()?;
+    handle.metadata().ok().filter(|m| m.is_file())?;
+    let mut raw = String::new();
+    std::io::Read::read_to_string(&mut handle, &mut raw).ok()?;
+    Some(raw)
+}
+
+/// [`load_builtin_memory_snapshot`] for `home`, with an attached upstream
+/// home's entries after `home`'s own; an entry in both appears once, as
+/// `home`'s. The attached home is only read.
+pub fn load_memory_snapshot_with(
+    home: &Path,
+    attached: Option<&Path>,
+) -> (Option<String>, Option<String>) {
+    let entries = |file: &str| {
+        let own = std::fs::read_to_string(home.join("memories").join(file)).ok();
+        let extra = attached.and_then(|base| read_attached_memory_file(base, file));
+        dedup_entries(
+            own.into_iter()
+                .chain(extra)
+                .flat_map(|raw| parse_memory_entries(&raw))
+                .collect(),
+        )
+    };
     (
-        render_memory_block("memory", &memory_entries),
-        render_memory_block("user", &user_entries),
+        render_memory_block("memory", &entries("MEMORY.md")),
+        render_memory_block("user", &entries("USER.md")),
     )
 }
 
