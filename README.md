@@ -26,14 +26,14 @@ Reformed Agent is a Rust-first autonomous agent runtime based on Hermes Agent th
 
 ### Prebuilt binaries
 
-Linux and macOS (`x86_64` and `aarch64` in v0.24.0):
+Linux (`x86_64`, `aarch64`, `armv7` hard float, `i686` and `riscv64`) and macOS (`x86_64` and `aarch64`):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/yungSNAT/reformed-agent/main/scripts/install.sh -o install.sh
 bash install.sh
 ```
 
-Windows (`x86_64` in v0.24.0, PowerShell):
+Windows (`x86_64`, `aarch64` and `i686`, PowerShell):
 
 ```powershell
 irm https://raw.githubusercontent.com/yungSNAT/reformed-agent/main/scripts/install.ps1 -OutFile install.ps1
@@ -67,8 +67,8 @@ Rocky Linux 9, Fedora 42). The `aarch64` packages hold the glibc build, which ne
 (Ubuntu 24.04, Debian 13, Fedora 40, Rocky Linux 10), and declare it. Check the file against `SHA256SUMS` first, as for an archive. Remove it with
 `dpkg --purge reformed-agent` or `rpm -e reformed-agent`. The packages run no scripts.
 
-After v0.24.0 the release workflow added Linux musl targets for `aarch64`, `armv7`,
-`i686` and `riscv64` and Windows targets for `aarch64` and `i686`. Check the
+[v0.25.0](./docs/releases/v0.25.0.md) adds Linux musl archives for `aarch64`,
+`armv7`, `i686` and `riscv64` and Windows archives for `aarch64` and `i686`. Check the
 [release assets](https://github.com/yungSNAT/reformed-agent/releases) for your
 architecture before installing. The workflow tests `armv7` and `riscv64` under
 QEMU user emulation. We have no test results from physical boards for those targets.
@@ -113,8 +113,8 @@ gh attestation verify hermes-linux-x86_64.tar.gz --repo yungSNAT/reformed-agent
 
 ### Container image
 
-The v0.24.0 Linux image supports `amd64` and `arm64`. The release workflow added
-`arm/v7`, `386` and `riscv64` after that tag. The image includes the release binary
+The v0.25.0 Linux image supports `amd64`, `arm64`, `arm/v7`, `386` and
+`riscv64`. The image includes the release binary
 on Debian 13 with `sh`, `bash` and `git` for the agent's terminal and Git tools.
 `<version>` is the release without its `v`; `latest` names the highest stable release.
 The image runs as user 10000 and keeps its profile in `/data`; for a bind mount, add
@@ -153,8 +153,8 @@ A Pi with an `aarch64` kernel can still run 32-bit Raspberry Pi OS. If
 
 For 64-bit Arm user space, the installer needs glibc 2.39 or later. Check
 the version with `getconf GNU_LIBC_VERSION`. For Armv7 hard float and RISC-V
-(`riscv64`), it needs a matching musl archive. v0.24.0 lacks those archives
-and the 64-bit Arm musl archive.
+(`riscv64`), it needs a matching musl archive. Use v0.25.0 or later for
+those archives and the 64-bit Arm musl archive.
 
 **If your release lacks a suitable binary**, install Rust and build from source.
 
