@@ -171,8 +171,7 @@ jobs:
           save-if: "false"
       - name: Install mold linker
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends mold clang
+          ./scripts/ci-install-build-deps.sh mold
           echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang" >> "$GITHUB_ENV"
           echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
       - name: Install cargo-mutants and cargo-nextest
