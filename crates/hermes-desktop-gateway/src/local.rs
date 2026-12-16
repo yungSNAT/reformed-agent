@@ -1181,7 +1181,13 @@ impl Read for ReadBy {
             .checked_duration_since(Instant::now())
             .filter(|left| !left.is_zero())
             .ok_or(std::io::ErrorKind::TimedOut)?;
-        self.0.set_read_timeout(Some(left))?;
+        match self.0.set_read_timeout(Some(left)) {
+            // Darwin rejects socket options after the peer closes, even with a reply queued.
+            // Drain it without risking a blocking read if the timeout was never installed.
+            #[cfg(target_vendor = "apple")]
+            Err(e) if e.raw_os_error() == Some(libc::EINVAL) => self.0.set_nonblocking(true)?,
+            result => result?,
+        }
         self.0.read(buf)
     }
 }
@@ -1411,6 +1417,21 @@ mod tests {
         assert_eq!(verdict.reason_code, Some("invalid_home"));
         assert!(verdict.detail.is_some_and(|detail| !detail.is_empty()));
         assert!(verdict.endpoint.is_none());
+    }
+
+    #[test]
+    fn reads_a_queued_reply_after_the_owner_closes() {
+        use std::io::{Read, Write};
+        use std::os::unix::net::UnixStream;
+
+        let (client, mut owner) = UnixStream::pair().unwrap();
+        owner.write_all(b"ready\n").unwrap();
+        drop(owner);
+
+        let mut reader = super::ReadBy(client, std::time::Instant::now() + super::CONTROL_TIMEOUT);
+        let mut reply = Vec::new();
+        reader.read_to_end(&mut reply).unwrap();
+        assert_eq!(reply, b"ready\n");
     }
 
     #[test]
