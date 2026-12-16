@@ -302,6 +302,7 @@ struct ResumeSessionPayload {
     resolved_id: String,
     source_path: PathBuf,
     session_id: String,
+    cwd: Option<String>,
     model: Option<String>,
     personality: Option<String>,
     system_prompt: Option<String>,
@@ -338,7 +339,7 @@ async fn run_resume(cli: Cli, requested_session_id: Option<String>) -> Result<()
         .personality
         .clone()
         .filter(|name| !name.trim().is_empty());
-    app.resume_session_id(hermes_cli::app::resumed_session_id(&payload.session_id));
+    app.resume_session_in(hermes_cli::app::resumed_session_id(&payload.session_id), payload.cwd);
     app.messages = payload.messages;
     app.ui_messages.clear();
     app.input_history.clear();
@@ -380,7 +381,8 @@ fn load_resume_payload(
             }
         };
     let mut payload = parse_resume_payload_file(resolved_id, source_path)?;
-    if is_latest_resume_request(requested) && payload.messages.is_empty() {
+    let automatic = is_latest_resume_request(requested);
+    if automatic && payload.messages.is_empty() {
         if let Some(fallback_payload) =
             resolve_latest_nonempty_session_file_with_legacy_fallback(&sessions_dir)
                 .ok()
@@ -395,12 +397,12 @@ fn load_resume_payload(
             payload = fallback_payload;
         }
     }
-    payload = follow_resume_compression_tip(payload)?;
-    Ok(payload)
+    follow_resume_compression_tip(payload, automatic)
 }
 
 fn follow_resume_compression_tip(
     payload: ResumeSessionPayload,
+    automatic: bool,
 ) -> Result<ResumeSessionPayload, AgentError> {
     let Some(source_sessions_dir) = payload.source_path.parent() else {
         return Ok(payload);
@@ -424,6 +426,17 @@ fn follow_resume_compression_tip(
         return Ok(payload);
     }
     match resolve_resume_session_file(source_sessions_dir, Some(&tip)) {
+        Ok((resolved_id, source_path)) if automatic => {
+            let workspace = hermes_cli::commands::snapshot_workspace();
+            let Some((_, raw)) = hermes_cli::app::read_interactive_snapshot(
+                &source_path,
+                workspace.as_deref(),
+                !payload.messages.is_empty(),
+            ) else {
+                return Ok(payload);
+            };
+            parse_resume_payload(resolved_id, source_path, &raw)
+        }
         Ok((resolved_id, source_path)) => parse_resume_payload_file(resolved_id, source_path),
         Err(err) => {
             tracing::debug!(
@@ -448,7 +461,15 @@ fn parse_resume_payload_file(
             e
         ))
     })?;
-    let doc: serde_json::Value = serde_json::from_str(&raw).map_err(|e| {
+    parse_resume_payload(resolved_id, source_path, raw.as_bytes())
+}
+
+fn parse_resume_payload(
+    resolved_id: String,
+    source_path: PathBuf,
+    raw: &[u8],
+) -> Result<ResumeSessionPayload, AgentError> {
+    let doc: serde_json::Value = serde_json::from_slice(raw).map_err(|e| {
         AgentError::Config(format!(
             "Failed to parse session file {}: {}",
             source_path.display(),
@@ -460,8 +481,9 @@ fn parse_resume_payload_file(
     let session_id = info
         .and_then(|v| v.get("session_id"))
         .and_then(|v| v.as_str())
-        .filter(|s| !s.trim().is_empty())
-        .map(|s| s.to_string())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
         .unwrap_or_else(|| resolved_id.clone());
     let model = info
         .and_then(|v| v.get("model"))
@@ -510,12 +532,13 @@ fn parse_resume_payload_file(
             ))
         })?;
 
-    let messages = parse_resume_messages(messages_value);
+    let messages = hermes_cli::app::resume_snapshot_messages(messages_value);
 
     Ok(ResumeSessionPayload {
         resolved_id,
         source_path,
         session_id,
+        cwd: hermes_cli::app::snapshot_cwd(&doc).map(str::to_owned),
         model,
         personality,
         system_prompt,
@@ -583,10 +606,8 @@ fn should_resume_fallback_to_fresh(requested: Option<&str>, err: &AgentError) ->
     }
 }
 
-fn resolve_latest_nonempty_session_file(
-    sessions_dir: &Path,
-) -> Result<(String, PathBuf), AgentError> {
-    let mut candidates: Vec<(PathBuf, std::time::SystemTime)> = Vec::new();
+fn collect_interactive_snapshot_candidates(sessions_dir: &Path) -> Result<Vec<PathBuf>, AgentError> {
+    let mut entries: Vec<(PathBuf, std::time::SystemTime)> = Vec::new();
     let rd = std::fs::read_dir(sessions_dir).map_err(|e| {
         AgentError::Io(format!(
             "Failed to read sessions directory {}: {}",
@@ -596,74 +617,57 @@ fn resolve_latest_nonempty_session_file(
     })?;
     for entry in rd.filter_map(|entry| entry.ok()) {
         let path = entry.path();
-        if !path.extension().map(|ext| ext == "json").unwrap_or(false)
-            || hermes_cli::app::is_oneshot_snapshot_path(&path)
-        {
+        if path.extension().is_none_or(|ext| ext != "json") {
             continue;
         }
         let modified = std::fs::metadata(&path)
             .and_then(|m| m.modified())
             .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-        candidates.push((path, modified));
+        entries.push((path, modified));
     }
-    candidates.sort_by_key(|c| std::cmp::Reverse(c.1));
-    // Prefer canonical snapshots: file stem == session_info.session_id.
-    for (path, _) in candidates {
-        if session_file_summary(&path).is_some_and(|s| s.message_count > 0 && s.canonical) {
-            let resolved_id = path
-                .file_stem()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "latest".to_string());
-            return Ok((resolved_id, path));
-        }
-    }
-    Err(AgentError::Config(format!(
-        "No non-empty saved sessions found in {}.",
-        sessions_dir.display()
-    )))
+    entries.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    Ok(entries.into_iter().map(|(path, _)| path).collect())
 }
 
-#[derive(Debug, Clone, Default)]
-struct SessionFileSummary {
-    message_count: usize,
-    canonical: bool,
-    session_id: Option<String>,
-}
-
-fn session_file_summary(path: &Path) -> Option<SessionFileSummary> {
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        return None;
-    };
-    let Ok(doc) = serde_json::from_str::<serde_json::Value>(&raw) else {
-        return None;
-    };
-    let message_count = doc
-        .get("messages")
-        .and_then(|v| v.as_array())
-        .map(|arr| arr.len())
-        .unwrap_or(0);
-    let stem = path
+fn stem_and_path(path: &Path) -> (String, PathBuf) {
+    let resolved_id = path
         .file_stem()
-        .and_then(|v| v.to_str())
-        .map(str::trim)
-        .unwrap_or_default();
-    let session_id = doc
-        .get("session_info")
-        .and_then(|v| v.get("session_id"))
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-        .map(str::to_string);
-    let canonical = !stem.is_empty()
-        && session_id
-            .as_deref()
-            .is_some_and(|id| stem.eq_ignore_ascii_case(id));
-    Some(SessionFileSummary {
-        message_count,
-        canonical,
-        session_id,
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "latest".to_string());
+    (resolved_id, path.to_path_buf())
+}
+
+fn select_latest_for_workspace(
+    candidates: &[PathBuf],
+    workspace: Option<&Path>,
+    require_nonempty: bool,
+) -> Option<(String, PathBuf)> {
+    let paths = candidates.iter().map(PathBuf::as_path);
+    hermes_cli::app::latest_interactive_snapshot(paths, workspace, require_nonempty)
+        .map(|index| stem_and_path(&candidates[index]))
+}
+
+fn resolve_latest_nonempty_session_file(
+    sessions_dir: &Path,
+) -> Result<(String, PathBuf), AgentError> {
+    let workspace = hermes_cli::commands::snapshot_workspace();
+    resolve_latest_nonempty_session_file_in(sessions_dir, workspace.as_deref())
+}
+
+fn resolve_latest_nonempty_session_file_in(
+    sessions_dir: &Path,
+    workspace: Option<&Path>,
+) -> Result<(String, PathBuf), AgentError> {
+    let candidates = collect_interactive_snapshot_candidates(sessions_dir)?;
+    select_latest_for_workspace(&candidates, workspace, true).ok_or_else(|| {
+        AgentError::Config(format!(
+            "No non-empty saved sessions found in {}.",
+            sessions_dir.display()
+        ))
     })
 }
+
+use hermes_cli::app::{session_file_summary, SessionFileSummary};
 
 fn resume_session_id_match_score(
     query: &str,
@@ -751,60 +755,32 @@ fn resolve_resume_session_file(
     sessions_dir: &Path,
     requested: Option<&str>,
 ) -> Result<(String, PathBuf), AgentError> {
+    let workspace = hermes_cli::commands::snapshot_workspace();
+    resolve_resume_session_file_in(sessions_dir, requested, workspace.as_deref())
+}
+
+fn resolve_resume_session_file_in(
+    sessions_dir: &Path,
+    requested: Option<&str>,
+    workspace: Option<&Path>,
+) -> Result<(String, PathBuf), AgentError> {
     let req = requested.unwrap_or("latest").trim();
     if req.is_empty() || req.eq_ignore_ascii_case("latest") {
-        let mut candidates: Vec<(PathBuf, std::time::SystemTime)> = Vec::new();
-        let rd = std::fs::read_dir(sessions_dir).map_err(|e| {
-            AgentError::Io(format!(
-                "Failed to read sessions directory {}: {}",
-                sessions_dir.display(),
-                e
-            ))
-        })?;
-        for entry in rd.filter_map(|entry| entry.ok()) {
-            let path = entry.path();
-            if !path.extension().map(|ext| ext == "json").unwrap_or(false)
-                || hermes_cli::app::is_oneshot_snapshot_path(&path)
-            {
-                continue;
+        let candidates = collect_interactive_snapshot_candidates(sessions_dir)?;
+        return select_latest_for_workspace(&candidates, workspace, false).ok_or_else(|| {
+            if let Some(dir) = workspace.filter(|_| !candidates.is_empty()) {
+                AgentError::Config(format!(
+                    "No saved sessions found for workspace {} in {}.",
+                    dir.display(),
+                    sessions_dir.display()
+                ))
+            } else {
+                AgentError::Config(format!(
+                    "No saved sessions found in {}.",
+                    sessions_dir.display()
+                ))
             }
-            let modified = std::fs::metadata(&path)
-                .and_then(|m| m.modified())
-                .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-            candidates.push((path, modified));
-        }
-        candidates.sort_by_key(|c| std::cmp::Reverse(c.1));
-        // 1) newest canonical non-empty snapshot
-        for (path, _) in &candidates {
-            if session_file_summary(path).is_some_and(|s| s.canonical && s.message_count > 0) {
-                let resolved_id = path
-                    .file_stem()
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "latest".to_string());
-                return Ok((resolved_id, path.clone()));
-            }
-        }
-        // 2) newest canonical snapshot (may be startup empty snapshot)
-        for (path, _) in &candidates {
-            if session_file_summary(path).is_some_and(|s| s.canonical) {
-                let resolved_id = path
-                    .file_stem()
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "latest".to_string());
-                return Ok((resolved_id, path.clone()));
-            }
-        }
-        let Some((path, _)) = candidates.into_iter().next() else {
-            return Err(AgentError::Config(format!(
-                "No saved sessions found in {}.",
-                sessions_dir.display()
-            )));
-        };
-        let resolved_id = path
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "latest".to_string());
-        return Ok((resolved_id, path));
+        });
     }
 
     if req.contains('/') || req.contains('\\') {
@@ -833,66 +809,6 @@ fn resolve_resume_session_file(
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| req.to_string());
     Ok((resolved_id, path))
-}
-
-fn parse_resume_messages(items: &[serde_json::Value]) -> Vec<hermes_core::Message> {
-    let mut messages = Vec::new();
-    for item in items {
-        let role = item
-            .get("role")
-            .and_then(|v| v.as_str())
-            .unwrap_or("user")
-            .trim()
-            .to_ascii_lowercase();
-        let content = item
-            .get("content")
-            .or_else(|| item.get("text"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-
-        let message = match role.as_str() {
-            "system" => (!content.is_empty()).then(|| hermes_core::Message::system(content)),
-            "assistant" => {
-                let tool_calls = item.get("tool_calls").and_then(|value| {
-                    serde_json::from_value::<Vec<hermes_core::ToolCall>>(value.clone()).ok()
-                });
-                match tool_calls {
-                    Some(calls) => Some(hermes_core::Message::assistant_with_tool_calls(
-                        (!content.is_empty()).then_some(content),
-                        calls,
-                    )),
-                    None => (!content.is_empty()).then(|| hermes_core::Message::assistant(content)),
-                }
-            }
-            "tool" => {
-                let supplied_id = item.get("tool_call_id").and_then(|v| v.as_str());
-                let has_text = item
-                    .get("content")
-                    .is_some_and(serde_json::Value::is_string);
-                (!content.is_empty() || (has_text && supplied_id.is_some_and(|id| !id.is_empty())))
-                    .then(|| {
-                        hermes_core::Message::tool_result(
-                            supplied_id.unwrap_or("tool_call"),
-                            content,
-                        )
-                    })
-            }
-            _ => (!content.is_empty()).then(|| hermes_core::Message::user(content)),
-        };
-        if let Some(mut message) = message {
-            message.name = item
-                .get("name")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_owned);
-            message.reasoning_content = item
-                .get("reasoning_content")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_owned);
-            messages.push(message);
-        }
-    }
-    messages
 }
 
 fn extract_session_objective(messages: &[hermes_core::Message]) -> Option<String> {

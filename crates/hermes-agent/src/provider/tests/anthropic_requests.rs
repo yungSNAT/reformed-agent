@@ -212,7 +212,7 @@ fn test_anthropic_convert_messages_preserves_ordered_content_blocks() {
             (block_type, key)
         })
         .collect();
-    assert_eq!(
+        assert_eq!(
         order,
         vec![
             ("thinking", "sig-1".to_string()),
@@ -221,6 +221,134 @@ fn test_anthropic_convert_messages_preserves_ordered_content_blocks() {
             ("tool_use", "toolu_2".to_string()),
         ]
     );
+}
+
+#[test]
+fn test_anthropic_signed_thinking_replays_only_to_matching_issuer() {
+    let raw = serde_json::json!({
+        "model": "claude-opus-4-6",
+        "stop_reason": "tool_use",
+        "content": [
+            {"type": "thinking", "thinking": "verify first", "signature": "sig-opus"},
+            {"type": "tool_use", "id": "toolu_1", "name": "read_file", "input": {"path": "a.rs"}}
+        ]
+    });
+    let parsed = AnthropicProvider::parse_response_for_issuer(
+        &raw,
+        Some("https://api.anthropic.com"),
+        Some("claude-opus-4-6"),
+    )
+    .expect("parse response");
+    let messages = vec![parsed.message];
+
+    // Matching host + model replays signed thinking block without internal issuer keys.
+    let (_, same_issuer) = AnthropicProvider::convert_messages_for_issuer(
+        &messages,
+        Some("https://api.anthropic.com"),
+        Some("claude-opus-4-6"),
+    );
+    let same_blocks = same_issuer[0]["content"].as_array().unwrap();
+    assert_eq!(same_blocks[0]["type"], "thinking");
+    assert_eq!(same_blocks[0]["signature"], "sig-opus");
+    assert!(same_blocks[0].get("_issuer_kind").is_none());
+    assert!(same_blocks[0].get("_issuer_model").is_none());
+
+    // Different model or different host drops foreign signed thinking and keeps clean tool_use.
+    for (host, model) in [
+        ("https://api.anthropic.com", "claude-sonnet-4-6"),
+        ("https://api.minimax.io/anthropic", "claude-opus-4-6"),
+    ] {
+        let (_, switched) = AnthropicProvider::convert_messages_for_issuer(
+            &messages,
+            Some(host),
+            Some(model),
+        );
+        let blocks = switched[0]["content"].as_array().unwrap();
+        assert!(
+            !blocks.iter().any(|b| b["type"] == "thinking"),
+            "foreign signed thinking must not replay to {host} / {model}"
+        );
+        assert_eq!(blocks[0]["type"], "tool_use");
+        assert_eq!(blocks[0]["id"], "toolu_1");
+    }
+}
+
+#[tokio::test]
+async fn anthropic_signed_thinking_follows_the_wire_model_override() {
+    use futures::StreamExt;
+    use wiremock::matchers::{body_partial_json, method};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    let provider = AnthropicProvider::new("fixture")
+        .with_base_url(server.uri())
+        .with_model("default");
+    let from = serde_json::json!({"model":"claude-opus-4-6"});
+    let to = serde_json::json!({"model":"claude-sonnet-4-6"});
+    Mock::given(method("POST"))
+        .and(body_partial_json(&from))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "stop_reason":"tool_use",
+            "content":[{"type":"thinking","thinking":"private","signature":"sig"},
+                {"type":"tool_use","id":"t","name":"read_file","input":{}}]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(&to))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            "event: message_delta\ndata: {\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n",
+            "text/event-stream",
+        ))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let model = Some("alias");
+    let reply = provider
+        .chat_completion(&[Message::user("hi")], &[], None, None, model, Some(&from))
+        .await
+        .unwrap();
+    assert_eq!(
+        reply.message.anthropic_content_blocks.as_ref().unwrap()[0]["_issuer_model"],
+        from["model"]
+    );
+    let mut stream =
+        provider.chat_completion_stream(&[reply.message], &[], None, None, model, Some(&to));
+    assert_eq!(
+        stream
+            .next()
+            .await
+            .unwrap()
+            .unwrap()
+            .finish_reason
+            .as_deref(),
+        Some("stop")
+    );
+    let requests = server.received_requests().await.unwrap();
+    let sent: Value = requests[1].body_json().unwrap();
+    let blocks = sent["messages"][0]["content"].as_array().unwrap();
+    assert_eq!(blocks.len(), 1);
+    assert_eq!(blocks[0]["type"], "tool_use");
+    assert_eq!(provider.request_model(None, None).unwrap(), "default");
+    assert_eq!(
+        provider
+            .request_model(model, Some(&serde_json::json!({})))
+            .unwrap(),
+        "alias"
+    );
+    for bad in [serde_json::json!(null), serde_json::json!(" ")] {
+        let body = serde_json::json!({"model":bad});
+        assert!(provider
+            .chat_completion(&[], &[], None, None, model, Some(&body))
+            .await
+            .is_err());
+        let mut stream = provider.chat_completion_stream(&[], &[], None, None, model, Some(&body));
+        assert!(stream.next().await.unwrap().is_err());
+        assert!(stream.next().await.is_none());
+    }
+    assert_eq!(server.received_requests().await.unwrap().len(), 2);
 }
 
 #[test]

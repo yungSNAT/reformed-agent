@@ -287,6 +287,7 @@ impl App {
             stem,
             &self.session_info(),
             None,
+            self.session_cwd.as_deref(),
             &self.messages,
         )?;
         if name_override.is_none() && !self.messages.is_empty() {
@@ -312,6 +313,23 @@ impl App {
 }
 
 const ONESHOT_SESSION_ID_PREFIX: &str = "oneshot-";
+const BACKGROUND_SESSION_ID_PREFIXES: &[&str] = &[
+    "cronjob-",
+    "cron-",
+    "delegate-",
+    "subagent-",
+    "kanban-",
+];
+const BACKGROUND_SESSION_SOURCES: &[&str] = &[
+    "oneshot",
+    "cron",
+    "cronjob",
+    "delegate",
+    "delegated",
+    "subagent",
+    "kanban",
+    "tool",
+];
 
 /// Whether `id` names a one-shot run (`hermes -z`, `chat "<q>"`): the
 /// `oneshot-` prefix and a UUID, as `save_oneshot_session` assigns. Other
@@ -321,11 +339,179 @@ pub fn is_oneshot_session_id(id: &str) -> bool {
         .is_some_and(|rest| Uuid::parse_str(rest).is_ok())
 }
 
+/// Whether `id` belongs to a background or automated run (`oneshot-<uuid>`,
+/// `cronjob-*`, `cron-*`, `delegate-*`, `subagent-*`, `kanban-*`) that
+/// `--resume latest` and bare `/resume` should skip.
+pub fn is_background_session_id(id: &str) -> bool {
+    if is_oneshot_session_id(id) {
+        return true;
+    }
+    let lower = id.trim().to_ascii_lowercase();
+    BACKGROUND_SESSION_ID_PREFIXES
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
+}
+
+/// Whether a snapshot `source` or `platform` tag denotes a non-interactive
+/// background run.
+pub fn is_background_session_source(source: &str) -> bool {
+    let lower = source.trim().to_ascii_lowercase();
+    BACKGROUND_SESSION_SOURCES.contains(&lower.as_str())
+}
+
 /// Whether a snapshot file belongs to a one-shot run.
 pub fn is_oneshot_snapshot_path(path: &Path) -> bool {
     path.file_stem()
         .and_then(|stem| stem.to_str())
         .is_some_and(is_oneshot_session_id)
+}
+
+/// Whether a snapshot file name belongs to a non-interactive background run.
+pub fn is_non_interactive_snapshot_path(path: &Path) -> bool {
+    path.file_stem()
+        .and_then(|stem| stem.to_str())
+        .is_some_and(is_background_session_id)
+}
+
+/// Keep spaces in path components, including at the end of a directory name.
+pub fn snapshot_cwd(doc: &Value) -> Option<&str> {
+    recorded_cwd(doc.get("cwd").and_then(Value::as_str), doc.get("session_info"))
+}
+
+fn recorded_cwd<'a>(cwd: Option<&'a str>, info: Option<&'a Value>) -> Option<&'a str> {
+    [cwd, info.and_then(|v| v.get("cwd")).and_then(Value::as_str)]
+        .into_iter()
+        .flatten()
+        .find(|cwd| !cwd.trim().is_empty())
+}
+
+/// Metadata for selecting saved sessions without allocating their transcripts.
+pub struct SessionFileSummary {
+    pub session_id: Option<String>,
+    pub canonical: bool,
+    background: bool,
+    cwd: Option<String>,
+    nonempty: bool,
+}
+
+pub fn session_file_summary(path: &Path) -> Option<SessionFileSummary> {
+    read_snapshot(path).map(|(summary, _)| summary)
+}
+
+fn read_snapshot(path: &Path) -> Option<(SessionFileSummary, Vec<u8>)> {
+    #[derive(serde::Deserialize)]
+    struct Header {
+        #[serde(default)]
+        session_info: Value,
+        source: Option<String>,
+        platform: Option<String>,
+        cwd: Option<String>,
+        #[serde(deserialize_with = "snapshot_replay::snapshot_has_messages")]
+        messages: bool,
+    }
+
+    let raw = std::fs::read(path).ok()?;
+    let header: Header = serde_json::from_slice(&raw).ok()?;
+    let info = &header.session_info;
+    let session_id = info
+        .get("session_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty());
+    let canonical = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .zip(session_id)
+        .is_some_and(|(stem, id)| stem.trim().eq_ignore_ascii_case(id));
+    let background = session_id.map_or_else(
+        || is_non_interactive_snapshot_path(path),
+        is_background_session_id,
+    )
+        || [
+            header.source.as_deref(),
+            header.platform.as_deref(),
+            info.get("source").and_then(Value::as_str),
+            info.get("platform").and_then(Value::as_str),
+        ]
+        .into_iter()
+        .flatten()
+        .any(is_background_session_source);
+    let summary = SessionFileSummary {
+        session_id: session_id.map(str::to_owned),
+        canonical,
+        background,
+        cwd: recorded_cwd(header.cwd.as_deref(), Some(info)).map(str::to_owned),
+        nonempty: header.messages,
+    };
+    Some((summary, raw))
+}
+
+/// Return the exact bytes that passed automatic resume selection.
+pub fn read_interactive_snapshot(
+    path: &Path,
+    workspace: Option<&Path>,
+    require_nonempty: bool,
+) -> Option<(SessionFileSummary, Vec<u8>)> {
+    if is_oneshot_snapshot_path(path) {
+        return None;
+    }
+    let (summary, raw) = read_snapshot(path)?;
+    if summary.background || (require_nonempty && !(summary.canonical && summary.nonempty)) {
+        return None;
+    }
+    if let (Some(dir), Some(cwd)) = (workspace, summary.cwd.as_deref()) {
+        if !snapshot_cwd_matches(cwd, dir) {
+            return None;
+        }
+    }
+    Some((summary, raw))
+}
+
+/// Prefer populated canonical sessions. Within each group, prefer the
+/// current workspace over untagged history. Never switch workspaces.
+pub fn latest_interactive_snapshot<'a>(
+    paths: impl IntoIterator<Item = &'a Path>,
+    workspace: Option<&Path>,
+    require_nonempty: bool,
+) -> Option<usize> {
+    let mut best = None;
+    for (index, path) in paths.into_iter().enumerate() {
+        let Some((summary, _)) = read_interactive_snapshot(path, workspace, require_nonempty) else {
+            continue;
+        };
+        let legacy = workspace.is_some() && summary.cwd.is_none();
+        let populated = summary.canonical && summary.nonempty;
+        if populated && !legacy {
+            return Some(index);
+        }
+        let rank = (!populated, legacy, !summary.canonical);
+        if best.is_none_or(|(previous, _)| rank < previous) {
+            best = Some((rank, index));
+        }
+    }
+    best.map(|(_, index)| index)
+}
+
+/// Returns whether a snapshot's recorded `cwd` refers to `workspace`.
+pub fn snapshot_cwd_matches(recorded: &str, workspace: &Path) -> bool {
+    if recorded.trim().is_empty() {
+        return false;
+    }
+    let rec_path = Path::new(recorded);
+    if rec_path == workspace {
+        return true;
+    }
+    if let (Ok(a), Ok(b)) = (rec_path.canonicalize(), workspace.canonicalize()) {
+        return a == b;
+    }
+    #[cfg(windows)]
+    {
+        recorded.eq_ignore_ascii_case(&workspace.to_string_lossy())
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
 }
 
 /// The session id to save under after resuming the snapshot of session `id`.
@@ -345,6 +531,7 @@ fn write_session_snapshot(
     stem: &str,
     session_info: &SessionInfo,
     source: Option<&str>,
+    session_cwd: Option<&str>,
     messages: &[hermes_core::Message],
 ) -> Result<PathBuf, AgentError> {
     let sessions_dir = state_root.join("sessions");
@@ -371,6 +558,11 @@ fn write_session_snapshot(
     });
     if let Some(source) = source {
         payload["source"] = Value::from(source);
+    }
+    if let Some(cwd) = session_cwd.filter(|cwd| !cwd.trim().is_empty()) {
+        payload["cwd"] = Value::from(cwd);
+    } else if let Some(cwd) = crate::commands::snapshot_workspace() {
+        payload["cwd"] = Value::from(cwd.to_string_lossy().into_owned());
     }
     let json = serde_json::to_string_pretty(&payload)
         .map_err(|e| AgentError::Config(format!("Failed to serialize session snapshot: {e}")))?;
@@ -417,6 +609,7 @@ pub fn save_oneshot_session(
         &session_id,
         &session_info,
         Some("oneshot"),
+        None,
         messages,
     )?;
     Ok(path.exists())

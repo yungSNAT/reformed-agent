@@ -507,7 +507,7 @@ fn write_test_snapshot(root: &Path, stem: &str) -> Result<PathBuf, AgentError> {
     };
     let source = is_oneshot_session_id(stem).then_some("oneshot");
     let messages = [hermes_core::Message::user("snapshot payload")];
-    write_session_snapshot(root, stem, &info, source, &messages)
+    write_session_snapshot(root, stem, &info, source, None, &messages)
 }
 
 /// Date a snapshot `age_minutes` ago, so retention order never depends on
@@ -2611,6 +2611,30 @@ async fn test_app_impl_edge_branches_across_quorum_objective_snapshots_and_ui() 
     .unwrap();
     assert!(!App::snapshot_file_is_empty_session(&wrong_id, "s1"));
     assert!(remove_snapshot_file(&tmp.path().join("does-not-exist.json")).is_err());
+
+    // Resume skips generated one-shot files even when older snapshots have no source tag.
+    let generated = tmp.path().join(format!("{}.json", oneshot_id(1)));
+    assert!(is_non_interactive_snapshot_path(&generated));
+    assert!(!is_non_interactive_snapshot_path(&tmp.path().join("oneshot-notes.json")));
+
+    let missing = tmp.path().join("Absent");
+    let recorded = missing.to_string_lossy();
+    assert_eq!(
+        snapshot_cwd_matches(&recorded, &tmp.path().join("absent")),
+        cfg!(windows)
+    );
+    assert!(!snapshot_cwd_matches(&recorded, &tmp.path().join("other")));
+    assert!(!snapshot_cwd_matches(&format!("{recorded} "), &missing));
+    assert_eq!(snapshot_cwd(&serde_json::json!({"cwd": "  "})), None);
+    assert_eq!(
+        snapshot_cwd(&serde_json::json!({"session_info": {"cwd": "repo "}})),
+        Some("repo ")
+    );
+    assert_eq!(
+        snapshot_cwd(&serde_json::json!({"cwd": "top", "session_info": {"cwd": "nested"}})),
+        Some("top")
+    );
+
     assert!(!app.discard_session_if_empty("   ", 0, false));
     let blocker = tmp.path().join("blocker-file");
     std::fs::write(&blocker, b"x").unwrap();

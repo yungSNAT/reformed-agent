@@ -1001,6 +1001,8 @@
     }
 
     const STREAM_UNREPRESENTABLE_ARGUMENT: &str = r#"{"value":1e999}"#;
+    const PARTIAL_TOOL_TEXT: &str =
+        r#"Partial. <tool_call name="fixture_tool"><argument name="value">hi</argument></tool_call>"#;
 
     #[derive(Clone, Copy)]
     enum StreamRetryScenario {
@@ -1024,6 +1026,8 @@
         BufferedContextTail { text: &'static str, finish: bool },
         MalformedToolArgs,
         TruncatedToolArguments,
+        ExplicitLength(&'static str),
+        TextAtTokenLimit,
         InvalidArgumentBatch,
         SlowStream,
         SlowRetry,
@@ -1393,6 +1397,16 @@
                         "{\"command\":\"ls -la\",\"timeout\":30",
                     )),
                     Ok(stream_chunk_finish("tool_calls")),
+                ],
+                StreamRetryScenario::TextAtTokenLimit => vec![
+                    Ok(stream_chunk_content(PARTIAL_TOOL_TEXT)),
+                    Ok(stream_chunk_finish("max_tokens")),
+                ],
+                StreamRetryScenario::ExplicitLength(reason) => vec![
+                    Ok(stream_chunk_content("The reply was cut short.")),
+                    Ok(stream_chunk_tool_name(0, "truncated-fixture", "fixture_tool")),
+                    Ok(stream_chunk_tool_args(0, r#"{"value":"looks complete"}"#)),
+                    Ok(stream_chunk_finish(reason)),
                 ],
                 StreamRetryScenario::TruncatedToolArguments if attempt == 1 => vec![
                     Ok(stream_chunk_tool_name(
@@ -2171,6 +2185,22 @@
 
     #[tokio::test]
     async fn streaming_retries_truncated_arguments_before_running_the_tool() {
+        assert_stream_retry(StreamRetryScenario::TruncatedToolArguments).await;
+    }
+
+    #[tokio::test]
+    async fn streaming_never_runs_calls_after_an_explicit_length_limit() {
+        for reason in ["length", "max_tokens"] {
+            assert_stream_retry(StreamRetryScenario::ExplicitLength(reason)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn streaming_keeps_text_at_the_token_limit_out_of_tool_dispatch() {
+        assert_stream_retry(StreamRetryScenario::TextAtTokenLimit).await;
+    }
+
+    async fn assert_stream_retry(scenario: StreamRetryScenario) {
         let executed = Arc::new(Mutex::new(Vec::new()));
         let captured = Arc::clone(&executed);
         let mut registry = ToolRegistry::new();
@@ -2196,9 +2226,7 @@
             ..AgentConfig::default()
         };
         let _home = isolate_route_learning_home(&mut config);
-        let provider = Arc::new(StreamRetryProvider::new(
-            StreamRetryScenario::TruncatedToolArguments,
-        ));
+        let provider = Arc::new(StreamRetryProvider::new(scenario));
         let notices = Arc::new(Mutex::new(Vec::new()));
         let captured = Arc::clone(&notices);
         let agent = AgentLoop::new(config, Arc::new(registry), provider.clone()).with_callbacks(
@@ -2221,11 +2249,16 @@
             .await
             .unwrap();
         assert!(result.finished_naturally && !result.interrupted);
-        assert_eq!(*provider.calls.lock().unwrap(), 3);
-        assert_eq!(
-            executed.lock().unwrap().as_slice(),
-            [serde_json::json!({"value": "complete"})]
-        );
+        if matches!(scenario, StreamRetryScenario::TextAtTokenLimit) {
+            assert_eq!(*provider.calls.lock().unwrap(), 1);
+            assert!(executed.lock().unwrap().is_empty());
+            assert!(notices.lock().unwrap().is_empty());
+            assert_eq!(
+                result.messages.last().and_then(|row| row.content.as_deref()),
+                Some(PARTIAL_TOOL_TEXT)
+            );
+            return;
+        }
         assert_eq!(
             notices.lock().unwrap().as_slice(),
             ["Truncated tool arguments — retrying (1/1)"]
@@ -2238,6 +2271,20 @@
                     .flatten()
                     .all(|call| call.id != "truncated-fixture")
         }));
+        if matches!(scenario, StreamRetryScenario::ExplicitLength(_)) {
+            assert_eq!(*provider.calls.lock().unwrap(), 2);
+            assert!(executed.lock().unwrap().is_empty());
+            assert_eq!(
+                result.messages.last().and_then(|row| row.content.as_deref()),
+                Some("The reply was cut short.")
+            );
+            return;
+        }
+        assert_eq!(*provider.calls.lock().unwrap(), 3);
+        assert_eq!(
+            executed.lock().unwrap().as_slice(),
+            [serde_json::json!({"value": "complete"})]
+        );
         assert!(result.messages.iter().any(|row| {
             row.tool_call_id.as_deref() == Some("recovered-fixture")
                 && row.content.as_deref() == Some("Fixture input recorded")
@@ -2347,6 +2394,64 @@
             result.messages.last().and_then(|row| row.content.as_deref()),
             Some("Recovered after the tool result")
         );
+    }
+
+    #[tokio::test]
+    async fn streamed_responses_report_the_serving_model_and_only_measured_usage() {
+        use crate::api_bridge::CodexProvider;
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        for (status, model, usage, expected) in [
+            (
+                "incomplete",
+                "served",
+                json!({"input_tokens": 7, "output_tokens": 2}),
+                Some(9),
+            ),
+            ("incomplete", "served", json!(null), None),
+            ("completed", "served", json!({"output_tokens": 0}), Some(0)),
+            ("completed", "  ", json!({}), None),
+        ] {
+            let server = MockServer::start().await;
+            let data = json!({"response": {
+                "status": status, "model": model, "usage": usage,
+                "output": [
+                    {"type":"reasoning","summary":[{"text":"Checked"}]},
+                    {"type":"message","summary":[{"text":"Ignore"}]},
+                    {"type":"reasoning","summary":[{"text":"Done"}]}
+                ]
+            }});
+            let body = format!(
+                    "event: response.output_text.delta\ndata: {{\"delta\":\"visible\"}}\n\nevent: response.{status}\ndata: {data}\n\n"
+                );
+            Mock::given(method("POST"))
+                .respond_with(ResponseTemplate::new(200).set_body_raw(body, "text/event-stream"))
+                .mount(&server)
+                .await;
+            let provider = CodexProvider::openai_pro("fixture", "dynamic").with_base_url(server.uri());
+            let config = AgentConfig {
+                model: "dynamic".into(),
+                ..AgentConfig::default()
+            };
+            let agent = AgentLoop::new(config, Arc::new(ToolRegistry::new()), Arc::new(provider));
+            let mut ctx = ContextManager::default_budget();
+            ctx.add_message(Message::user("test"));
+            let out = agent
+                .collect_stream_llm_response(&ctx, &[], None, "dynamic", None, &|_| {})
+                .await
+                .unwrap();
+            let StreamCollectOutcome::Complete(reply) = out else {
+                panic!("expected a visible reply");
+            };
+            assert_eq!(reply.message.content.as_deref(), Some("visible"));
+            assert_eq!(reply.message.reasoning_content.as_deref(), Some("Checked\nDone"));
+            assert_eq!(
+                reply.model,
+                if model == "served" { model } else { "dynamic" }
+            );
+            assert_eq!(reply.usage.map(|usage| usage.total_tokens), expected);
+        }
     }
 
     #[tokio::test]

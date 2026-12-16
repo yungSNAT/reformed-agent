@@ -15,9 +15,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hermes_core::{
-    AgentError, FunctionCall, FunctionCallDelta, LlmProvider, LlmResponse, Message, MessageRole,
-    StreamChunk, StreamDelta, ToolCall, ToolCallDelta, ToolSchema, UsageStats,
+    AgentError, LlmProvider, LlmResponse, Message, MessageRole, StreamChunk, StreamDelta,
+    ToolSchema, UsageStats,
 };
+#[cfg(test)]
+use hermes_core::{FunctionCall, ToolCall};
 
 use crate::credential_pool::{mark_if_rate_limited, CredentialPool, ReplacedKey};
 use crate::provider::{
@@ -27,6 +29,11 @@ use crate::provider::{
 };
 use crate::rate_limit::RateLimitTracker;
 use crate::sse_buffer::SseEvents;
+
+#[path = "api_bridge/codex_guard.rs"]
+mod codex_guard;
+pub use codex_guard::is_official_codex_base_url;
+pub(crate) use codex_guard::is_official_openai_api_base_url;
 
 const CODEX_RESPONSES_BETA_HEADER: &str = "responses=2026-02-06";
 
@@ -57,6 +64,9 @@ pub struct CodexProvider {
     replaced_api_key: ReplacedKey,
     /// Whether `api_key` was loaded from the OAuth token store.
     credential_from_oauth_store: bool,
+    /// Deferred client construction error so builder calls never silently
+    /// retain a previous redirect-capable client.
+    client_build_error: Option<String>,
 }
 
 impl CodexProvider {
@@ -75,13 +85,61 @@ impl CodexProvider {
             credential_pool: None,
             replaced_api_key: ReplacedKey::default(),
             credential_from_oauth_store: false,
+            client_build_error: None,
+        }
+    }
+
+    fn policy_allows_redirects(policy: HttpTransportPolicy) -> bool {
+        matches!(
+            policy,
+            HttpTransportPolicy::Default | HttpTransportPolicy::SameOriginRedirect
+        )
+    }
+
+    fn effective_transport_policy(&self) -> HttpTransportPolicy {
+        if self.credential_from_oauth_store()
+            && Self::policy_allows_redirects(self.transport_policy)
+        {
+            HttpTransportPolicy::NoRedirect
+        } else {
+            self.transport_policy
+        }
+    }
+
+    fn rebuild_client_with(
+        &mut self,
+        build: impl FnOnce(Option<Duration>, HttpTransportPolicy) -> Result<Client, AgentError>,
+    ) {
+        match build(self.request_timeout, self.effective_transport_policy()) {
+            Ok(client) => {
+                self.client = client;
+                self.client_build_error = None;
+            }
+            Err(err) => self.client_build_error = Some(err.to_string()),
         }
     }
 
     /// Record whether this provider's credential came from the OAuth store.
+    /// OAuth-backed Codex requests never follow redirects so credentials cannot
+    /// leave the official endpoint, while preserving stricter no-proxy policies.
     pub fn with_oauth_store_credential(mut self, from_oauth_store: bool) -> Self {
         self.credential_from_oauth_store = from_oauth_store;
+        if from_oauth_store {
+            self.rebuild_client_with(build_provider_http_client_with_policy);
+        }
         self
+    }
+
+    fn ensure_oauth_endpoint_allowed(&self) -> Result<(), AgentError> {
+        if let Some(err) = &self.client_build_error {
+            return Err(AgentError::Config(err.clone()));
+        }
+        if self.credential_from_oauth_store() && !is_official_codex_base_url(&self.base_url) {
+            return Err(AgentError::AuthFailed(
+                "Refusing to send Codex OAuth credentials to a non-official endpoint; configure an explicit API key for custom endpoints.".to_string(),
+            ));
+        }
+        Ok(())
     }
 
     pub fn with_model(mut self, model: impl Into<String>) -> Self {
@@ -101,23 +159,26 @@ impl CodexProvider {
 
     pub fn with_optional_request_timeout_seconds(mut self, seconds: Option<f64>) -> Self {
         self.request_timeout = request_timeout_duration(seconds);
-        if let Ok(client) =
-            build_provider_http_client_with_policy(self.request_timeout, self.transport_policy)
-        {
-            self.client = client;
-        }
+        self.rebuild_client_with(build_provider_http_client_with_policy);
         self
     }
 
     /// Apply a transport-level isolation policy (e.g. `LocalOnly`, `NoRedirect`,
-    /// or explicit `Default` opt-out).
+    /// or explicit `Default` opt-out). Rejects redirect-enabling policies when
+    /// OAuth store credentials are active.
     pub fn with_transport_policy(
         mut self,
         policy: HttpTransportPolicy,
     ) -> Result<Self, AgentError> {
+        if self.credential_from_oauth_store() && Self::policy_allows_redirects(policy) {
+            return Err(AgentError::Config(
+                "Codex OAuth credentials require a no-redirect transport policy.".to_string(),
+            ));
+        }
         self.transport_policy = policy;
-        self.client =
-            build_provider_http_client_with_policy(self.request_timeout, self.transport_policy)?;
+        let effective = self.effective_transport_policy();
+        self.client = build_provider_http_client_with_policy(self.request_timeout, effective)?;
+        self.client_build_error = None;
         Ok(self)
     }
 
@@ -146,12 +207,7 @@ impl CodexProvider {
     }
 
     fn uses_chatgpt_codex_backend(&self) -> bool {
-        self.chatgpt_codex_backend
-            || self
-                .base_url
-                .trim()
-                .to_ascii_lowercase()
-                .contains("chatgpt.com/backend-api/codex")
+        self.chatgpt_codex_backend || is_official_codex_base_url(&self.base_url)
     }
 
     fn effective_wire_model(&self, requested_model: &str) -> String {
@@ -377,87 +433,36 @@ impl CodexProvider {
 
     /// Parse a Responses API response.
     fn parse_response(json: &Value) -> Result<LlmResponse, AgentError> {
-        let mut content_text = String::new();
-        let mut tool_calls: Vec<ToolCall> = Vec::new();
-
-        if let Some(output) = json.get("output").and_then(|o| o.as_array()) {
-            for item in output {
-                let item_type = item.get("type").and_then(|t| t.as_str()).unwrap_or("");
-                match item_type {
-                    "message" => {
-                        if let Some(content) = item.get("content").and_then(|c| c.as_array()) {
-                            for block in content {
-                                if let Some(text) = block.get("text").and_then(|t| t.as_str()) {
-                                    content_text.push_str(text);
-                                }
-                            }
-                        }
-                    }
-                    "function_call" => {
-                        let id = item
-                            .get("call_id")
-                            .and_then(|i| i.as_str())
-                            .unwrap_or("")
-                            .to_string();
-                        let name = item
-                            .get("name")
-                            .and_then(|n| n.as_str())
-                            .unwrap_or("")
-                            .to_string();
-                        let arguments = item
-                            .get("arguments")
-                            .and_then(|a| a.as_str())
-                            .unwrap_or("{}")
-                            .to_string();
-                        let extra_content =
-                            item.get("extra_content").filter(|v| !v.is_null()).cloned();
-                        tool_calls.push(ToolCall {
-                            id,
-                            function: FunctionCall { name, arguments },
-                            extra_content,
-                        });
-                    }
-                    _ => {}
-                }
-            }
-        }
-
-        let usage = json.get("usage").map(responses_usage);
-
+        let mut items = codex_guard::parse_output_items(json);
+        let usage = json.get("usage").and_then(responses_usage);
         let model = json
             .get("model")
-            .and_then(|m| m.as_str())
+            .and_then(Value::as_str)
             .unwrap_or("unknown")
             .to_string();
-
-        let stop_reason = json
-            .get("status")
-            .and_then(|s| s.as_str())
-            .map(|s| match s {
-                "completed" => "stop".to_string(),
-                "incomplete" => "length".to_string(),
-                other => other.to_string(),
-            });
-
+        let raw_status = json.get("status").and_then(Value::as_str);
+        let incomplete_reason = codex_guard::extract_incomplete_reason(json);
+        if codex_guard::response_status_is_cut_off(raw_status) || items.has_incomplete_tool {
+            items.tool_calls.clear();
+        }
+        let stop_reason = if items.has_incomplete_tool
+            && raw_status.is_none_or(|s| s.eq_ignore_ascii_case("completed"))
+        {
+            Some("incomplete".to_string())
+        } else {
+            raw_status.map(|s| codex_guard::map_responses_status(s, incomplete_reason))
+        };
+        let reasoning_content = codex_guard::reasoning_summary(json);
         let message = Message {
             role: MessageRole::Assistant,
-            content: if content_text.is_empty() {
-                None
-            } else {
-                Some(content_text)
-            },
-            tool_calls: if tool_calls.is_empty() {
-                None
-            } else {
-                Some(tool_calls)
-            },
+            content: (!items.content_text.is_empty()).then_some(items.content_text),
+            tool_calls: (!items.tool_calls.is_empty()).then_some(items.tool_calls),
             tool_call_id: None,
             name: None,
-            reasoning_content: None,
+            reasoning_content,
             anthropic_content_blocks: None,
             cache_control: None,
         };
-
         Ok(LlmResponse {
             message,
             usage,
@@ -487,54 +492,52 @@ impl CodexProvider {
         Some((event_type, json))
     }
 
-    async fn collect_streaming_response(
-        &self,
-        resp: reqwest::Response,
+    fn apply_stream_fallbacks(
+        mut parsed: LlmResponse,
+        content_text: String,
         effective_model: &str,
-    ) -> Result<LlmResponse, AgentError> {
-        let mut events = SseEvents::open(resp).await?;
-        let mut content_text = String::new();
-        let mut completed_response: Option<Value> = None;
-
-        while let Some(event_block) = events.next().await {
-            let event_block = event_block?;
-            let Some((event_type, json)) = Self::parse_sse_event_block(&event_block) else {
-                continue;
-            };
-
-            match event_type.as_str() {
-                "response.output_text.delta" => {
-                    if let Some(delta) = json.get("delta").and_then(|d| d.as_str()) {
-                        content_text.push_str(delta);
-                    }
-                }
-                "response.completed" => {
-                    completed_response = json.get("response").cloned();
-                }
-                "response.failed" => {
-                    return Err(AgentError::LlmApi(format!("response failed: {json}")));
-                }
-                _ => {}
-            }
+    ) -> LlmResponse {
+        if parsed.message.content.is_none() && !content_text.is_empty() {
+            parsed.message.content = Some(content_text);
         }
+        if parsed.model == "unknown" {
+            parsed.model = effective_model.to_string();
+        }
+        parsed
+    }
 
-        if let Some(parsed) = completed_response
-            .and_then(|response| Self::parse_response(&response).ok())
-            .filter(|parsed| {
-                parsed.message.content.is_some() || parsed.message.tool_calls.is_some()
-            })
+    fn finalize_collected_stream(
+        completed_response: Option<Value>,
+        incomplete_response: Option<Value>,
+        content_text: String,
+        effective_model: &str,
+        saw_completed: bool,
+    ) -> LlmResponse {
+        if let Some((response, mut parsed)) = incomplete_response
+            .as_ref()
+            .and_then(|response| Self::parse_response(response).ok().map(|p| (response, p)))
         {
-            return Ok(parsed);
+            parsed.message.tool_calls = None;
+            if parsed.finish_reason.is_none() || parsed.finish_reason.as_deref() == Some("stop") {
+                let reason = codex_guard::extract_incomplete_reason(response);
+                parsed.finish_reason =
+                    Some(codex_guard::map_responses_status("incomplete", reason));
+            }
+            return Self::apply_stream_fallbacks(parsed, content_text, effective_model);
         }
-
-        Ok(LlmResponse {
+        if let Some(mut parsed) =
+            completed_response.and_then(|response| Self::parse_response(&response).ok())
+        {
+            parsed
+                .finish_reason
+                .get_or_insert_with(|| "stop".to_string());
+            return Self::apply_stream_fallbacks(parsed, content_text, effective_model);
+        }
+        let finish_reason = if saw_completed { "stop" } else { "incomplete" };
+        LlmResponse {
             message: Message {
                 role: MessageRole::Assistant,
-                content: if content_text.is_empty() {
-                    None
-                } else {
-                    Some(content_text)
-                },
+                content: (!content_text.is_empty()).then_some(content_text),
                 tool_calls: None,
                 tool_call_id: None,
                 name: None,
@@ -544,8 +547,53 @@ impl CodexProvider {
             },
             usage: None,
             model: effective_model.to_string(),
-            finish_reason: Some("stop".to_string()),
-        })
+            finish_reason: Some(finish_reason.to_string()),
+        }
+    }
+
+    async fn collect_streaming_response(
+        &self,
+        resp: reqwest::Response,
+        effective_model: &str,
+    ) -> Result<LlmResponse, AgentError> {
+        let mut events = SseEvents::open(resp).await?;
+        let mut content_text = String::new();
+        let mut completed_response: Option<Value> = None;
+        let mut incomplete_response: Option<Value> = None;
+        let mut saw_completed = false;
+
+        while let Some(event_block) = events.next().await {
+            let event_block = event_block?;
+            let Some((event_type, json)) = Self::parse_sse_event_block(&event_block) else {
+                continue;
+            };
+            match event_type.as_str() {
+                "response.output_text.delta" => {
+                    if let Some(delta) = json.get("delta").and_then(|d| d.as_str()) {
+                        content_text.push_str(delta);
+                    }
+                }
+                "response.completed" => {
+                    saw_completed = true;
+                    completed_response = json.get("response").cloned();
+                }
+                "response.incomplete" => {
+                    incomplete_response = Some(json["response"].clone());
+                    break;
+                }
+                "response.failed" => {
+                    return Err(AgentError::LlmApi(format!("response failed: {json}")));
+                }
+                _ => {}
+            }
+        }
+        Ok(Self::finalize_collected_stream(
+            completed_response,
+            incomplete_response,
+            content_text,
+            effective_model,
+            saw_completed,
+        ))
     }
 }
 
@@ -574,6 +622,7 @@ impl LlmProvider for CodexProvider {
         model: Option<&str>,
         extra_body: Option<&Value>,
     ) -> Result<LlmResponse, AgentError> {
+        self.ensure_oauth_endpoint_allowed()?;
         self.check_rate_limit().await;
         let effective_model = self.effective_wire_model(model.unwrap_or(&self.model));
         let api_key = self.effective_api_key();
@@ -647,6 +696,10 @@ impl LlmProvider for CodexProvider {
         let extra_body = extra_body.cloned();
 
         async_stream::stream! {
+            if let Err(err) = provider.ensure_oauth_endpoint_allowed() {
+                yield Err(err);
+                return;
+            }
             provider.check_rate_limit().await;
             let effective_model = provider.effective_wire_model(model.as_deref().unwrap_or(&provider.model));
             let api_key = provider.effective_api_key();
@@ -689,6 +742,7 @@ impl LlmProvider for CodexProvider {
                 }
             };
 
+            let mut tool_buffer = codex_guard::StreamToolCallBuffer::default();
             while let Some(event_block) = events.next().await {
                 let event_block = match event_block {
                     Ok(block) => block,
@@ -715,62 +769,109 @@ impl LlmProvider for CodexProvider {
                             });
                         }
                     }
+                    "response.output_item.added" | "response.output_item.done" => {
+                        tool_buffer.push_output_item(&json);
+                    }
                     "response.function_call_arguments.delta" => {
-                        let call_id = json.get("call_id").and_then(|i| i.as_str()).map(|s| s.to_string());
-                        let name = json.get("name").and_then(|n| n.as_str()).map(|s| s.to_string());
-                        let args_delta = json.get("delta").and_then(|d| d.as_str()).map(|s| s.to_string());
-                        yield Ok(StreamChunk {
-                            delta: Some(StreamDelta {
-                                content: None,
-                                tool_calls: Some(vec![ToolCallDelta {
-                                    index: 0,
-                                    id: call_id,
-                                    function: Some(FunctionCallDelta {
-                                        name,
-                                        arguments: args_delta,
-                                    }),
-                                }]),
-                                extra: None,
-                            }),
-                            finish_reason: None,
-                            usage: None,
-                        });
+                        tool_buffer.push_arguments_delta(&json);
+                    }
+                    "response.function_call_arguments.done" => {
+                        tool_buffer.finish_arguments(&json);
                     }
                     "response.completed" => {
-                        let usage = json.get("response").and_then(|r| r.get("usage")).map(responses_usage);
-                        yield Ok(StreamChunk {
-                            delta: None,
-                            finish_reason: Some("stop".to_string()),
-                            usage,
-                        });
+                        let resp_obj = json.get("response");
+                        let (validated_calls, finish_reason) =
+                            tool_buffer.finalize_completed(resp_obj);
+                        if !validated_calls.is_empty() {
+                            yield Ok(StreamChunk {
+                                delta: Some(StreamDelta {
+                                    content: None,
+                                    tool_calls: Some(validated_calls),
+                                    extra: None,
+                                }),
+                                finish_reason: None,
+                                usage: None,
+                            });
+                        }
+                        yield Ok(responses_terminal(resp_obj, finish_reason));
+                        return;
+                    }
+                    "response.incomplete" => {
+                        let resp_obj = json.get("response");
+                        let reason = resp_obj
+                            .and_then(codex_guard::extract_incomplete_reason);
+                        let mapped = codex_guard::map_responses_status("incomplete", reason);
+                        yield Ok(responses_terminal(resp_obj, mapped));
+                        return;
+                    }
+                    "response.failed" => {
+                        yield Err(AgentError::LlmApi(format!("response failed: {json}")));
                         return;
                     }
                     _ => {}
                 }
             }
+            yield Ok(StreamChunk {
+                delta: None,
+                finish_reason: Some("incomplete".to_string()),
+                usage: None,
+            });
         }
         .boxed()
     }
 }
 
+fn responses_terminal(response: Option<&Value>, reason: String) -> StreamChunk {
+    let response = response.unwrap_or(&Value::Null);
+    let mut extra = serde_json::Map::new();
+    if let Some(model) = response
+        .get("model")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|model| !model.is_empty())
+    {
+        extra.insert("response_model".into(), model.into());
+    }
+    if let Some(summary) = codex_guard::reasoning_summary(response) {
+        extra.insert("thinking".into(), summary.into());
+    }
+    let delta = (!extra.is_empty()).then_some(StreamDelta {
+        content: None,
+        tool_calls: None,
+        extra: Some(Value::Object(extra)),
+    });
+    StreamChunk {
+        delta,
+        finish_reason: Some(reason),
+        usage: response.get("usage").and_then(responses_usage),
+    }
+}
+
 /// Usage from a Responses API `usage` object. Its `input_tokens` includes the
 /// `input_tokens_details` counts read from and written to the prompt cache.
-fn responses_usage(u: &Value) -> UsageStats {
-    let count = |pointer: &str| u.pointer(pointer).and_then(Value::as_u64).unwrap_or(0);
+fn responses_usage(u: &Value) -> Option<UsageStats> {
+    let count = |pointer: &str| u.pointer(pointer).and_then(Value::as_u64);
     let input = count("/input_tokens");
     let output = count("/output_tokens");
+    if input.is_none() && output.is_none() {
+        return None;
+    }
+    let (input, output) = (input.unwrap_or(0), output.unwrap_or(0));
     let total_tokens = input.saturating_add(output);
-    let cache_read_tokens = count("/input_tokens_details/cached_tokens").min(input);
-    let cache_write_tokens =
-        count("/input_tokens_details/cache_write_tokens").min(input - cache_read_tokens);
-    UsageStats {
+    let cache_read_tokens = count("/input_tokens_details/cached_tokens")
+        .unwrap_or(0)
+        .min(input);
+    let cache_write_tokens = count("/input_tokens_details/cache_write_tokens")
+        .unwrap_or(0)
+        .min(input - cache_read_tokens);
+    Some(UsageStats {
         prompt_tokens: input,
         completion_tokens: output,
         total_tokens,
         estimated_cost: None,
         cache_read_tokens,
         cache_write_tokens,
-    }
+    })
 }
 
 #[cfg(test)]
@@ -1054,6 +1155,25 @@ mod tests {
     }
 
     #[test]
+    fn responses_usage_distinguishes_measured_zero_from_absent_counts() {
+        for (usage, expected) in [
+            (serde_json::json!(null), None),
+            (
+                serde_json::json!({"input_tokens": -1, "output_tokens": "0"}),
+                None,
+            ),
+            (serde_json::json!({"input_tokens": 0}), Some(0)),
+            (serde_json::json!({"output_tokens": 3}), Some(3)),
+        ] {
+            let response = CodexProvider::parse_response(&serde_json::json!({
+                "status":"incomplete", "usage":usage
+            }))
+            .unwrap();
+            assert_eq!(response.usage.map(|usage| usage.total_tokens), expected);
+        }
+    }
+
+    #[test]
     fn responses_usage_counts_cached_prompt_tokens() {
         let json = serde_json::json!({
             "output": [],
@@ -1077,7 +1197,8 @@ mod tests {
         let clamped = |details: Value| {
             let usage = responses_usage(&serde_json::json!({
                 "input_tokens": 10, "output_tokens": 1, "input_tokens_details": details
-            }));
+            }))
+            .unwrap();
             (usage.cache_read_tokens, usage.cache_write_tokens)
         };
         assert_eq!(clamped(serde_json::json!({"cached_tokens": 99})), (10, 0));
@@ -1181,6 +1302,18 @@ mod tests {
         assert!(streamed.message.content.is_none());
     }
 }
+
+#[cfg(test)]
+#[path = "api_bridge/codex_guard_tests.rs"]
+mod codex_guard_tests;
+
+#[cfg(test)]
+#[path = "api_bridge/codex_guard_identity_tests.rs"]
+mod codex_guard_identity_tests;
+
+#[cfg(test)]
+#[path = "api_bridge/codex_guard_stream_tests.rs"]
+mod codex_guard_stream_tests;
 
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "api_bridge_coverage_gen.rs"]
