@@ -266,6 +266,8 @@ fn confirms_rejects_mismatches_invalid_ids_and_corrupt_or_oversized_journals() {
 #[cfg(unix)]
 #[test]
 fn rejects_symlink_journal_file_on_unix() {
+    use std::os::unix::fs::PermissionsExt;
+
     let root = tempdir().unwrap();
     let journal = WriteReceiptJournal::open(root.path(), "symlink-sess").unwrap();
     let parent = journal.path().parent().unwrap();
@@ -275,6 +277,33 @@ fn rejects_symlink_journal_file_on_unix() {
     std::os::unix::fs::symlink(&outside, journal.path()).unwrap();
     assert!(matches!(
         journal.inspect_unresolved().unwrap_err(),
+        RecoveryReceiptError::Io(_)
+    ));
+
+    // Verify owner-only permissions (0700 dir, 0600 journal file) on Unix.
+    let perm_journal = WriteReceiptJournal::open(root.path(), "perm-sess").unwrap();
+    perm_journal
+        .record_dispatch("intent-p", "tool", "idem-p", "hash-p", 1)
+        .unwrap();
+    let dir_mode = fs::metadata(perm_journal.path().parent().unwrap())
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    let file_mode = fs::metadata(perm_journal.path())
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(dir_mode, 0o700);
+    assert_eq!(file_mode, 0o600);
+
+    // Non-directory parent component returns ENOTDIR (non-NotFound Io error) on Unix.
+    let blocked_root = tempdir().unwrap();
+    fs::write(blocked_root.path().join("sessions"), b"not-a-dir").unwrap();
+    let blocked = WriteReceiptJournal::open(blocked_root.path(), "sess-enotdir").unwrap();
+    assert!(matches!(
+        blocked.inspect_unresolved().unwrap_err(),
         RecoveryReceiptError::Io(_)
     ));
 }
