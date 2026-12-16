@@ -319,7 +319,6 @@ fn exit_code(status: std::process::ExitStatus) -> i32 {
     status.code().unwrap_or(1)
 }
 
-#[cfg(any(windows, test))]
 fn is_python3_executable(candidate: &str) -> bool {
     Command::new(candidate)
         .args([
@@ -332,7 +331,6 @@ fn is_python3_executable(candidate: &str) -> bool {
         .is_ok_and(|s| s.success())
 }
 
-#[cfg(any(windows, test))]
 fn resolve_python3_with(
     get: &dyn Fn(&str) -> Option<String>,
     probe: &dyn Fn(&str) -> bool,
