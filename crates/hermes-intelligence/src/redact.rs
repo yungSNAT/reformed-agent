@@ -330,6 +330,9 @@ fn has_builtin_patterns(patterns: &[RedactionPattern]) -> bool {
 /// `=` without any secret keyword skip the regex pass. Non-ASCII keeps the
 /// full regex path.
 fn may_have_assignment_key(text: &str) -> bool {
+    if !text.contains('=') {
+        return false;
+    }
     if !text.is_ascii() {
         return true;
     }
@@ -361,7 +364,7 @@ fn redact_builtin_text(text: &str) -> String {
         })
         .to_string();
 
-    if result.contains('=') && may_have_assignment_key(&result) {
+    if may_have_assignment_key(&result) {
         result = ENV_ASSIGN_RE
             .replace_all(&result, |caps: &regex::Captures<'_>| {
                 format!(
@@ -947,6 +950,7 @@ mod tests {
     fn assignment_fast_path_skips_ordinary_progress_and_covers_all_keywords() {
         let progress = "line42 val=128 ".repeat(200);
         assert!(!may_have_assignment_key(&progress));
+        assert!(!may_have_assignment_key("APP_TOKEN without equals"));
         assert!(!may_have_password_key(&progress));
         assert_eq!(redact_sensitive_text(&progress), progress);
 
