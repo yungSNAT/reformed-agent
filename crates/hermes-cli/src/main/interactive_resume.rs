@@ -393,7 +393,11 @@ fn load_resume_payload(
         }
     };
     let mut payload = parse_resume_payload_file(resolved_id, source_path)?;
-    if is_latest_resume_request(requested) && payload.messages.is_empty() {
+    // With only the legacy directory, the first lookup already preferred its nonempty history.
+    if is_latest_resume_request(requested)
+        && payload.messages.is_empty()
+        && (legacy_lock.is_none() || sessions_dir.try_exists()?)
+    {
         match resolve_with_legacy_fallback(
             &sessions_dir,
             &mut legacy_lock,

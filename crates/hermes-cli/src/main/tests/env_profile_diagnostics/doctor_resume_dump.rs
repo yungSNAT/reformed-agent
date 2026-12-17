@@ -661,6 +661,23 @@ fn load_resume_payload_latest_falls_back_to_legacy_nonempty_when_primary_empty_o
     assert_eq!(payload.messages.len(), 1);
     assert!(payload.source_path.starts_with(&legacy_sessions));
 
+    std::fs::rename(&sessions_dir, tmp.path().join("archived")).unwrap();
+    std::fs::write(
+        &legacy_non_empty,
+        r#"{"session_info":{"session_id":"legacy-rich"},"messages":[]}"#,
+    )
+    .unwrap();
+    let empty = load_resume_payload(&cli, Some("latest")).unwrap();
+    assert_eq!(empty.source_path, legacy_non_empty);
+    assert!(empty.messages.is_empty());
+    assert!(!sessions_dir.exists());
+
+    std::fs::write(&sessions_dir, "not a directory").unwrap();
+    assert!(matches!(
+        load_resume_payload(&cli, None),
+        Err(AgentError::Io(_))
+    ));
+
     match prev_home {
         Some(home) => std::env::set_var("HOME", home),
         None => std::env::remove_var("HOME"),
