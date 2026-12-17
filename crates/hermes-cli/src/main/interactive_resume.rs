@@ -368,32 +368,40 @@ fn load_resume_payload(
 ) -> Result<ResumeSessionPayload, AgentError> {
     let state_root = hermes_state_root(cli);
     let sessions_dir = state_root.join("sessions");
-    let (resolved_id, source_path) =
-        match resolve_resume_session_file_with_legacy_fallback(&sessions_dir, requested) {
-            Ok(found) => found,
-            // A compressed session's older turns sit in rows without a
-            // snapshot; resuming one of them continues the session.
-            Err(err) => {
-                let tip = requested.and_then(|id| {
-                    SessionPersistence::new(&state_root)
-                        .resolve_resume_session_id(id)
-                        .ok()
-                        .filter(|tip| tip != id)
-                });
-                let Some(tip) = tip else {
-                    return Err(err);
-                };
-                resolve_resume_session_file_with_legacy_fallback(&sessions_dir, Some(&tip))
-                    .map_err(|_| err)?
-            }
-        };
+    // Keep a fallback snapshot protected through parsing and compression-tip lookup.
+    let mut legacy_lock = None;
+    let mut locate = |id: Option<&str>| {
+        resolve_with_legacy_fallback(&sessions_dir, &mut legacy_lock, |dir| {
+            resolve_resume_session_file(dir, id)
+        })
+    };
+    let (resolved_id, source_path) = match locate(requested) {
+        Ok(found) => found,
+        // A compressed session's older turns sit in rows without a
+        // snapshot; resuming one of them continues the session.
+        Err(err) => {
+            let tip = requested.and_then(|id| {
+                SessionPersistence::new(&state_root)
+                    .resolve_resume_session_id(id)
+                    .ok()
+                    .filter(|tip| tip != id)
+            });
+            let Some(tip) = tip else {
+                return Err(err);
+            };
+            locate(Some(&tip)).map_err(|_| err)?
+        }
+    };
     let mut payload = parse_resume_payload_file(resolved_id, source_path)?;
     if is_latest_resume_request(requested) && payload.messages.is_empty() {
-        if let Some(fallback_payload) =
-            resolve_latest_nonempty_session_file_with_legacy_fallback(&sessions_dir)
-                .ok()
-                .filter(|(_, p)| p != &payload.source_path)
-                .and_then(|(id, p)| parse_resume_payload_file(id, p).ok())
+        if let Some(fallback_payload) = resolve_with_legacy_fallback(
+            &sessions_dir,
+            &mut legacy_lock,
+            resolve_latest_nonempty_session_file,
+        )
+        .ok()
+        .filter(|(_, p)| p != &payload.source_path)
+        .and_then(|(id, p)| parse_resume_payload_file(id, p).ok())
         {
             let fallback_id = &fallback_payload.session_id;
             let fallback_source = fallback_payload.source_path.display();
@@ -532,46 +540,27 @@ fn parse_resume_payload_file(
     })
 }
 
-fn legacy_sessions_dir() -> Option<PathBuf> {
-    std::env::var("HOME")
-        .ok()
-        .map(PathBuf::from)
-        .map(|home| home.join(".hermes").join("sessions"))
-}
-
-fn resolve_resume_session_file_with_legacy_fallback(
+fn resolve_with_legacy_fallback(
     sessions_dir: &Path,
-    requested: Option<&str>,
+    legacy_lock: &mut Option<std::fs::File>,
+    resolve: impl Fn(&Path) -> Result<(String, PathBuf), AgentError>,
 ) -> Result<(String, PathBuf), AgentError> {
-    match resolve_resume_session_file(sessions_dir, requested) {
-        Ok(found) => Ok(found),
-        Err(primary_err) => {
-            let Some(legacy_dir) = legacy_sessions_dir() else {
-                return Err(primary_err);
-            };
-            if legacy_dir == sessions_dir || !legacy_dir.exists() {
-                return Err(primary_err);
-            }
-            resolve_resume_session_file(&legacy_dir, requested).map_err(|_| primary_err)
-        }
+    let primary_err = match resolve(sessions_dir) {
+        Ok(found) => return Ok(found),
+        Err(err) => err,
+    };
+    let Ok(home) = std::env::var("HOME") else {
+        return Err(primary_err);
+    };
+    let root = PathBuf::from(home).join(".hermes");
+    let legacy_dir = root.join("sessions");
+    if legacy_dir == sessions_dir || !legacy_dir.exists() {
+        return Err(primary_err);
     }
-}
-
-fn resolve_latest_nonempty_session_file_with_legacy_fallback(
-    sessions_dir: &Path,
-) -> Result<(String, PathBuf), AgentError> {
-    match resolve_latest_nonempty_session_file(sessions_dir) {
-        Ok(found) => Ok(found),
-        Err(primary_err) => {
-            let Some(legacy_dir) = legacy_sessions_dir() else {
-                return Err(primary_err);
-            };
-            if legacy_dir == sessions_dir || !legacy_dir.exists() {
-                return Err(primary_err);
-            }
-            resolve_latest_nonempty_session_file(&legacy_dir).map_err(|_| primary_err)
-        }
+    if legacy_lock.is_none() {
+        *legacy_lock = Some(SessionPersistence::new(root).lock_snapshots(false)?);
     }
+    resolve(&legacy_dir).map_err(|_| primary_err)
 }
 
 fn is_latest_resume_request(requested: Option<&str>) -> bool {

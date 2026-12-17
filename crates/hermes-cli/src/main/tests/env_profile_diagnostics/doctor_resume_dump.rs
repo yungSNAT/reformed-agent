@@ -502,11 +502,35 @@ fn load_resume_payload_falls_back_to_legacy_sessions_dir() {
     std::env::set_var("HOME", &fake_home);
     let state_root = tmp.path().join("ultra-state");
     let cli = cli_for_temp_state_root(&state_root);
+    let store = SessionPersistence::new(fake_home.join(".hermes"));
+    let pruning = store.lock_snapshots(true).unwrap();
+    let error = load_resume_payload(&cli, Some("legacy-abc")).unwrap_err();
+    assert!(
+        error.to_string().contains("snapshots are in use"),
+        "{error}"
+    );
+    let primary = hermes_state_root(&cli).join("sessions");
+    std::fs::create_dir_all(&primary).unwrap();
+    std::fs::copy(&legacy_path, primary.join("primary.json")).unwrap();
+    let local = load_resume_payload(&cli, Some("primary")).unwrap();
+    assert_eq!(local.source_path, primary.join("primary.json"));
+    drop(pruning);
+
     let payload = load_resume_payload(&cli, Some("legacy-abc")).expect("load payload");
     assert_eq!(payload.resolved_id, "legacy-abc");
     assert_eq!(payload.session_id, "legacy-session");
     assert_eq!(payload.messages.len(), 1);
     assert!(payload.source_path.starts_with(&legacy_sessions));
+
+    let mut guard = None;
+    let (_, path) = resolve_with_legacy_fallback(&primary, &mut guard, |dir| {
+        resolve_resume_session_file(dir, Some("legacy-abc"))
+    })
+    .unwrap();
+    assert_eq!(path, legacy_path);
+    assert!(store.lock_snapshots(true).is_err());
+    drop(guard);
+    assert!(store.lock_snapshots(true).is_ok());
 
     match prev_home {
         Some(home) => std::env::set_var("HOME", home),

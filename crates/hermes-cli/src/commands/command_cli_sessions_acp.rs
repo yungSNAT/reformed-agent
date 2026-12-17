@@ -935,7 +935,9 @@ fn check_interactive_session(home: &Path) -> Result<(), AgentError> {
     // Older interactive clients publish a PID but no session ID.
     if home.join(INTERACTIVE_SESSION_LOCK_FILE).try_exists()? {
         return Err(AgentError::Config(
-            "Close the interactive session before pruning snapshots.".into(),
+            "An interactive session lock is present. Close the session before pruning snapshots. \
+             If it already stopped, start and quit an interactive session to clear the stale lock."
+                .into(),
         ));
     }
     Ok(())
@@ -1000,6 +1002,21 @@ fn confirmed_prune_selection(
     Ok(candidates)
 }
 
+fn prepare_prune_writer(conn: &rusqlite::Connection) -> Result<(), AgentError> {
+    // SQLite can silently fall back to a read-only handle even with READ_WRITE.
+    if conn
+        .is_readonly(rusqlite::MAIN_DB)
+        .map_err(prune_status_error)?
+    {
+        return Err(AgentError::Io(
+            "Cannot prune snapshots while the session database is read-only.".into(),
+        ));
+    }
+    // A busy writer may be resuming the session. Do not wait per file.
+    conn.busy_timeout(Duration::ZERO)
+        .map_err(prune_status_error)
+}
+
 fn prune_selected_snapshots(
     home: &Path,
     candidates: Vec<SessionSnapshotEntry>,
@@ -1022,9 +1039,7 @@ fn prune_selected_snapshots(
         .transpose()
         .map_err(prune_status_error)?;
     if let Some(conn) = &db {
-        // A busy writer may be resuming the session. Do not wait per file.
-        conn.busy_timeout(Duration::ZERO)
-            .map_err(prune_status_error)?;
+        prepare_prune_writer(conn)?;
     }
     // Hold the writer slot from the last status check through removal, never
     // across the prompt, terminal output or the next snapshot.

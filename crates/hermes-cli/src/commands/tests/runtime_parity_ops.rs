@@ -1597,6 +1597,18 @@ fn cli_sessions_prune_rejects_duplicate_and_invalid_days() {
     assert!(prune_cutoff_for_sessions(None, None, None, Some("no")).is_err());
 }
 
+#[test]
+fn cli_sessions_prune_requires_a_writable_status_database() {
+    let home = tempdir().unwrap();
+    let db = home.path().join("sessions.db");
+    prepare_prune_writer(&rusqlite::Connection::open(&db).unwrap()).unwrap();
+    let reader =
+        rusqlite::Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    let error = prepare_prune_writer(&reader).unwrap_err();
+    assert!(error.to_string().contains("read-only"), "{error}");
+}
+
 #[tokio::test]
 async fn cli_sessions_prune_protects_live_snapshots_and_named_copies() {
     let _guard = test_env_lock::lock_async().await;
@@ -1625,7 +1637,12 @@ async fn cli_sessions_prune_protects_live_snapshots_and_named_copies() {
     let lock = tmp.path().join("interactive.session.lock");
     std::fs::write(&lock, std::process::id().to_string()).unwrap();
     let error = handle_cli_sessions(prune()).await.unwrap_err();
-    assert!(error.to_string().contains("interactive"), "{error}");
+    assert!(
+        error.to_string().contains("interactive session lock"),
+        "{error}"
+    );
+    assert!(error.to_string().contains("start and quit"), "{error}");
+    assert!(lock.is_file());
     assert!(!db.exists());
     std::fs::remove_file(lock).unwrap();
     let conn = rusqlite::Connection::open(&db).unwrap();
