@@ -230,6 +230,27 @@ pub(super) fn open_regular(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
+/// Reads a regular file up to `MAX_DOCUMENT_BYTES`, rejecting files already
+/// larger than the limit before reading and still capping reads if the file
+/// grows whilst open. Returns `Ok(None)` when oversized.
+fn read_document(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    let file = open_regular(path)?;
+    let len = file.metadata()?.len();
+    read_bounded(file, len, MAX_DOCUMENT_BYTES)
+}
+
+fn read_bounded<R: Read>(reader: R, reported_len: u64, limit: u64) -> io::Result<Option<Vec<u8>>> {
+    if reported_len > limit {
+        return Ok(None);
+    }
+    let mut bytes = Vec::new();
+    reader.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Ok(None);
+    }
+    Ok(Some(bytes))
+}
+
 /// Every entry this run created, so a failure removes exactly those.
 #[derive(Default)]
 struct Writer {
@@ -528,14 +549,10 @@ impl<'a> Run<'a> {
             }
             Source::File => {}
         }
-        let mut bytes = Vec::new();
-        open_regular(&from)?
-            .take(MAX_DOCUMENT_BYTES + 1)
-            .read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > MAX_DOCUMENT_BYTES {
+        let Some(bytes) = read_document(&from)? else {
             self.problem("cron/jobs.json: larger than 64 MiB".into());
             return Ok(());
-        }
+        };
         let jobs = match cron::jobs(&bytes) {
             Ok(jobs) => jobs,
             Err(reason) => {
@@ -703,5 +720,42 @@ mod hermes_migrate_unit_tests {
         run.record_state_db_error(AgentError::Io("disk".into()));
         assert!(run.report.failed);
         assert!(run.report.lines.iter().any(|line| line.contains("disk")));
+    }
+
+    #[test]
+    fn read_bounded_rejects_oversized_before_reading_and_caps_growth() {
+        struct CountingReader<'a> {
+            inner: io::Cursor<&'a [u8]>,
+            reads: usize,
+        }
+        impl Read for CountingReader<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                self.reads += 1;
+                self.inner.read(buf)
+            }
+        }
+        let mut oversized = CountingReader {
+            inner: io::Cursor::new(b"123456789"),
+            reads: 0,
+        };
+        assert_eq!(read_bounded(&mut oversized, 9, 8).unwrap(), None);
+        assert_eq!(oversized.reads, 0);
+
+        let mut exact = CountingReader {
+            inner: io::Cursor::new(b"12345678"),
+            reads: 0,
+        };
+        assert_eq!(
+            read_bounded(&mut exact, 8, 8).unwrap(),
+            Some(b"12345678".to_vec())
+        );
+        assert!(exact.reads > 0);
+
+        let mut growing = CountingReader {
+            inner: io::Cursor::new(b"123456789"),
+            reads: 0,
+        };
+        assert_eq!(read_bounded(&mut growing, 0, 8).unwrap(), None);
+        assert!(growing.reads > 0);
     }
 }

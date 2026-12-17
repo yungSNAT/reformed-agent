@@ -1,24 +1,20 @@
 //! Convert Hermes' named MCP servers into the two files read by the Rust CLI.
 //! Never include a parser diagnostic, a server name or a value in a report.
 
-use super::{open_regular, present, Run};
+use super::{present, read_document, Run};
 use crate::mcp_config::parse_mcp_config_json;
 use serde_yaml::{Mapping, Value};
-use std::io::{self, Read};
+use std::io;
 
 const RECORDS: &str = "mcp_servers.json";
 const CONFIG: &str = "config.yaml";
 
 impl Run<'_> {
     pub(super) fn config(&mut self) -> io::Result<()> {
-        let mut bytes = Vec::new();
-        open_regular(&self.from.join(CONFIG))?
-            .take(super::MAX_DOCUMENT_BYTES + 1)
-            .read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > super::MAX_DOCUMENT_BYTES {
+        let Some(mut bytes) = read_document(&self.from.join(CONFIG))? else {
             self.problem("config.yaml: larger than 64 MiB".into());
             return Ok(());
-        }
+        };
         let records = match convert(&mut bytes) {
             Ok(records) => records,
             Err(reason) => {
