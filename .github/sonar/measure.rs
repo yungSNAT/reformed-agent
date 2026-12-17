@@ -119,7 +119,7 @@ pub(super) fn confirm(
         .split_once('\t')
         .ok_or("missing metrics")?;
     let lines = lines.parse::<u64>()?;
-    if lines == 0 && paths.is_empty() && !pr.is_empty() {
+    if lines == 0 && percentage.is_empty() && paths.is_empty() && !pr.is_empty() {
         return Ok("No new coverable lines".to_owned());
     }
     let coverage = percentage.parse::<f64>().unwrap_or_default();
@@ -142,9 +142,12 @@ fn confirm_file(
         r#".paging.total, (.components[] | select(.language == "rust" and
         any(.measures[]; .metric == "{prefix}coverage" and ((.value // .periods[0].value) | tonumber) > 0)) | .path)"#
     );
+    const PAGE_SIZE: u64 = 100;
     for page in 1_u64.. {
         let files = get(
-            &format!("measures/component_tree?{query}&qualifiers=FIL&ps=500&p={page}"),
+            &format!(
+                "measures/component_tree?{query}&qualifiers=FIL&q=.rs&ps={PAGE_SIZE}&p={page}"
+            ),
             &filter,
         )?;
         let mut entries = files.lines();
@@ -155,7 +158,7 @@ fn confirm_file(
         if entries.any(|path| paths.contains(path)) {
             return Ok(());
         }
-        if page * 500 >= total {
+        if page * PAGE_SIZE >= total {
             break;
         }
     }

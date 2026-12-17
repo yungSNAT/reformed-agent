@@ -145,7 +145,31 @@ fn reject_stale_missing_or_unrelated_service_results() {
         }
     }
     assert!(cases("9", SHA, "0\t", "true", false).is_ok());
+    assert!(cases("9", SHA, "0\t0.0", "0", false).is_err());
     assert!(cases("", SHA, "0\t", "true", false).is_err());
+}
+
+#[test]
+fn checks_later_pages_for_a_matching_rust_file() {
+    let paths = HashSet::from(["crates/a.rs".to_owned()]);
+    let check = |last: &str| {
+        measure::confirm(SHA, "", &paths, |endpoint, _| {
+            if endpoint.starts_with("measures/component_tree") {
+                assert!(endpoint.contains("&q=.rs&ps=100&"));
+                match endpoint.split_once("&p=").unwrap().1 {
+                    "1" => Ok("101\ncrates/another.rs".into()),
+                    "2" => Ok(format!("101\n{last}")),
+                    _ => panic!("requested a page beyond the reported total"),
+                }
+            } else if endpoint.starts_with("measures/component?") {
+                Ok("101\t72".into())
+            } else {
+                Ok(SHA.into())
+            }
+        })
+    };
+    assert!(check("crates/a.rs").is_ok());
+    assert!(check("crates/b.rs").is_err());
 }
 
 #[test]
