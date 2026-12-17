@@ -394,21 +394,22 @@ fn load_resume_payload(
     };
     let mut payload = parse_resume_payload_file(resolved_id, source_path)?;
     if is_latest_resume_request(requested) && payload.messages.is_empty() {
-        if let Some(fallback_payload) = resolve_with_legacy_fallback(
+        match resolve_with_legacy_fallback(
             &sessions_dir,
             &mut legacy_lock,
             resolve_latest_nonempty_session_file,
-        )
-        .ok()
-        .filter(|(_, p)| p != &payload.source_path)
-        .and_then(|(id, p)| parse_resume_payload_file(id, p).ok())
-        {
-            let fallback_id = &fallback_payload.session_id;
-            let fallback_source = fallback_payload.source_path.display();
-            tracing::info!(
-                "resume latest selected non-empty snapshot {fallback_id} from {fallback_source}"
-            );
-            payload = fallback_payload;
+        ) {
+            Ok((id, path)) if path != payload.source_path => {
+                payload = parse_resume_payload_file(id, path)?;
+                let fallback_id = &payload.session_id;
+                let fallback_source = payload.source_path.display();
+                tracing::info!(
+                    "resume latest selected non-empty snapshot {fallback_id} from {fallback_source}"
+                );
+            }
+            // An empty startup snapshot is valid when there is no saved history.
+            Ok(_) | Err(AgentError::Config(_)) => {}
+            Err(err) => return Err(err),
         }
     }
     payload = follow_resume_compression_tip(payload)?;
@@ -554,13 +555,16 @@ fn resolve_with_legacy_fallback(
     };
     let root = PathBuf::from(home).join(".hermes");
     let legacy_dir = root.join("sessions");
-    if legacy_dir == sessions_dir || !legacy_dir.exists() {
+    if legacy_dir == sessions_dir || !legacy_dir.try_exists()? {
         return Err(primary_err);
     }
     if legacy_lock.is_none() {
         *legacy_lock = Some(SessionPersistence::new(root).lock_snapshots(false)?);
     }
-    resolve(&legacy_dir).map_err(|_| primary_err)
+    resolve(&legacy_dir).map_err(|err| match err {
+        AgentError::Config(_) => primary_err,
+        other => other,
+    })
 }
 
 fn is_latest_resume_request(requested: Option<&str>) -> bool {
