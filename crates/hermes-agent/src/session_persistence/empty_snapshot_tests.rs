@@ -16,7 +16,10 @@ fn snapshot_pruning_excludes_only_the_first_database_open() {
     let interactive = store.lock_snapshots(false).unwrap();
     store.ensure_db().unwrap();
     assert!(store.lock_snapshots(true).is_err());
+    let save = store.lock_for_snapshot_save().unwrap();
     drop(interactive);
+    assert!(store.lock_snapshots(true).is_err());
+    drop(save);
 
     // SQLite coordinates existing database access during file cleanup.
     let _prune = store.lock_snapshots(true).unwrap();

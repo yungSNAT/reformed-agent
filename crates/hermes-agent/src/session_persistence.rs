@@ -581,16 +581,29 @@ impl SessionPersistence {
         &self.db_path
     }
 
-    /// Interactive sessions and initial database creation can run together.
-    /// Pruning needs the snapshots to itself, even before sessions.db exists.
-    pub fn lock_snapshots(&self, pruning: bool) -> Result<std::fs::File, AgentError> {
+    fn open_snapshot_lock(&self) -> std::io::Result<std::fs::File> {
         let path = self.db_path.with_file_name(".session-snapshots.lock");
-        let file = std::fs::File::options()
+        std::fs::File::options()
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
-            .open(path)?;
+            .open(path)
+    }
+
+    /// A completed reply must wait for the current removal before opening SQLite.
+    /// Keep this guard through both the database and snapshot writes.
+    pub fn lock_for_snapshot_save(&self) -> Result<std::fs::File, AgentError> {
+        std::fs::create_dir_all(self.db_path.parent().expect("sessions db path has parent"))?;
+        let file = self.open_snapshot_lock()?;
+        file.lock_shared()?;
+        Ok(file)
+    }
+
+    /// Interactive sessions and initial database creation can run together.
+    /// Pruning needs the snapshots to itself, even before sessions.db exists.
+    pub fn lock_snapshots(&self, pruning: bool) -> Result<std::fs::File, AgentError> {
+        let file = self.open_snapshot_lock()?;
         let held = if pruning {
             file.try_lock()
         } else {

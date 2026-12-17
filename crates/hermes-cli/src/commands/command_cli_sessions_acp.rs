@@ -1026,7 +1026,6 @@ fn prune_selected_snapshots(
         return Ok(());
     }
     let store = SessionPersistence::new(home);
-    let _snapshots = store.lock_snapshots(true)?;
     let mut db = store
         .db_path()
         .try_exists()?
@@ -1041,9 +1040,13 @@ fn prune_selected_snapshots(
     if let Some(conn) = &db {
         prepare_prune_writer(conn)?;
     }
-    // Hold the writer slot from the last status check through removal, never
-    // across the prompt, terminal output or the next snapshot.
+    // Release both locks before terminal output or the next snapshot. Read
+    // large copies before taking SQLite's writer slot so other work can save.
     let mut remove_ended = |entry: &SessionSnapshotEntry| -> Result<(), AgentError> {
+        let _snapshots = store.lock_snapshots(true)?;
+        // A named copy can change its embedded session ID without changing
+        // its length or timestamp. Only unlink the bytes we checked.
+        let current = Sha256::digest(std::fs::read(&entry.path)?);
         let writer = db
             .as_mut()
             .map(|db| db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate))
@@ -1057,9 +1060,6 @@ fn prune_selected_snapshots(
             return Err(AgentError::Io("A session database appeared.".into()));
         }
         check_interactive_session(home)?;
-        // A named copy can change its embedded session ID without changing
-        // its length or timestamp. Only unlink the bytes we checked.
-        let current = Sha256::digest(std::fs::read(&entry.path)?);
         if entry.content_hash != Some(current.into())
             || std::fs::metadata(&entry.path)?.modified()? != entry.modified
         {

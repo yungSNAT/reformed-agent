@@ -6,6 +6,9 @@ use std::time::Duration;
 
 use support::isolated_hermes;
 
+// Under Windows coverage a single model query can take longer than 15 seconds.
+const QUERY_TIMEOUT: Duration = Duration::from_secs(if cfg!(windows) { 30 } else { 15 });
+
 async fn run_prune(home: &Path, flags: &[&str]) -> std::process::Output {
     tokio::time::timeout(
         Duration::from_secs(20),
@@ -207,7 +210,7 @@ async fn offline_oneshot_app_and_chat_stdin_print_the_model_reply() {
         .env("HERMES_ONESHOT_APP_RUNTIME", "1")
         .env("HTTPS_PROXY", "http://127.0.0.1:0")
         .args(["--oneshot", "Where did the heron nest?"]);
-    let output = tokio::time::timeout(Duration::from_secs(15), oneshot.output())
+    let output = tokio::time::timeout(QUERY_TIMEOUT, oneshot.output())
         .await
         .expect("one-shot app query timed out")
         .unwrap();
@@ -232,7 +235,7 @@ async fn offline_oneshot_app_and_chat_stdin_print_the_model_reply() {
         .await
         .unwrap();
     drop(input);
-    let output = tokio::time::timeout(Duration::from_secs(15), child.wait_with_output())
+    let output = tokio::time::timeout(QUERY_TIMEOUT, child.wait_with_output())
         .await
         .expect("chat stdin query timed out")
         .unwrap();
@@ -387,7 +390,7 @@ async fn offline_chat_prints_tool_preview_and_completion() {
         "--query",
         prompt,
     ]);
-    let output = tokio::time::timeout(Duration::from_secs(15), chat.output())
+    let output = tokio::time::timeout(QUERY_TIMEOUT, chat.output())
         .await
         .expect("query with a fixture tool timed out")
         .unwrap();
