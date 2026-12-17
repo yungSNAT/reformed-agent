@@ -1,17 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
 import { findStableBoundary } from '../components/streamingMarkdown.js'
-// We test the pure boundary logic by rendering the component's ref
-// behaviour through repeated calls. Since React isn't being rendered here,
-// we reach into the module to test findStableBoundary via its exported
-// behaviour — but the pure helper isn't exported. So test the component's
-// observable output: pass sequential text values and verify the stable
-// prefix never retreats.
-//
-// Strategy: mount StreamingMd in isolation and observe which <Md>
-// instances it renders (by text prop). Without a DOM renderer that's
-// heavy, so we validate the helper behaviour by directly invoking the
-// fence/boundary logic via a re-exported surface.
 import { DEFAULT_THEME } from '../theme.js'
 
 describe('findStableBoundary', () => {
@@ -55,13 +44,33 @@ describe('findStableBoundary', () => {
     expect(text.slice(idx)).toBe('narration continues')
   })
 
-  it('walks backwards through nested fence boundaries safely', () => {
-    // Two closed fences + narration + one new open fence. The only legal
-    // split is before the open fence, not between the closed ones.
+  it('keeps the last safe split before an open fence', () => {
     const text = '```js\na\n```\n\nmid text\n\n```python\nstill open'
     const idx = findStableBoundary(text)
 
     expect(text.slice(0, idx)).toBe('```js\na\n```\n\nmid text\n\n')
+  })
+
+  it('keeps the prefix across many blank lines inside an unfinished block', () => {
+    const prefix = 'summary\n\n\n'
+    const text = prefix + '~~~\n' + 'x\n\n'.repeat(2000)
+
+    expect(findStableBoundary(text)).toBe(prefix.length)
+    expect(findStableBoundary(text + '~~~\n\ntail')).toBe(text.length + 5)
+  })
+
+  it.each(['~~~', '~~~~ language', '````'])('ignores %s inside a longer tilde fence', line => {
+    const prefix = 'intro\n\n'
+    const text = prefix + '~~~~\n' + line + '\n\nstill code'
+
+    expect(findStableBoundary(text)).toBe(prefix.length)
+    expect(findStableBoundary(text + '\n~~~~~  \n\ntail')).toBe(text.length + 10)
+  })
+
+  it('keeps code markers inside display maths from opening another block', () => {
+    const prefix = '$$\n~~~\n\nx\n$$\n\n'
+
+    expect(findStableBoundary(prefix + 'tail')).toBe(prefix.length)
   })
 
   it('handles empty input', () => {
