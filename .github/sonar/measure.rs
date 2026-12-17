@@ -2,7 +2,11 @@
 use super::{command, sha, Result};
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader};
-use std::{env, fs::File, path::Path};
+use std::{
+    env,
+    fs::{self, File},
+    path::Path,
+};
 
 const KEY: &str = "yungSNAT_reformed-agent";
 
@@ -29,17 +33,189 @@ fn changed(diff: &str) -> Result<HashMap<&str, Vec<std::ops::Range<u32>>>> {
     Ok(changes)
 }
 
+enum Glob {
+    AnyDirs,
+    Any,
+    Segment,
+    One,
+    Lit(char),
+}
+
+fn parse_properties(text: &str) -> HashMap<String, String> {
+    let mut props = HashMap::new();
+    let mut logical = String::new();
+    let mut continuing = false;
+    for raw in text.lines() {
+        let line = if continuing {
+            raw.trim_start()
+        } else {
+            let trimmed = raw.trim_start();
+            if trimmed.is_empty() || trimmed.starts_with(['#', '!']) {
+                continue;
+            }
+            trimmed
+        };
+        let slashes = line.bytes().rev().take_while(|&b| b == b'\\').count();
+        if slashes % 2 == 1 {
+            logical.push_str(&line[..line.len() - 1]);
+            continuing = true;
+            continue;
+        }
+        logical.push_str(line);
+        continuing = false;
+        if let Some((key, value)) = logical.split_once(['=', ':']) {
+            props.insert(key.trim().to_owned(), value.trim().to_owned());
+        }
+        logical.clear();
+    }
+    if let Some((key, value)) = logical.split_once(['=', ':']) {
+        props.insert(key.trim().to_owned(), value.trim().to_owned());
+    }
+    props
+}
+
+pub(super) fn exclusions(properties: &str) -> Vec<String> {
+    let props = parse_properties(properties);
+    ["sonar.exclusions", "sonar.coverage.exclusions"]
+        .into_iter()
+        .filter_map(|key| props.get(key))
+        .flat_map(|value| value.split(','))
+        .map(str::trim)
+        .filter(|pattern| !pattern.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+pub(super) fn load_exclusions(candidates: &[&Path]) -> Result<Vec<String>> {
+    for path in candidates {
+        if path.is_file() {
+            return Ok(exclusions(&fs::read_to_string(path)?));
+        }
+    }
+    Err("missing .sonarcloud.properties".into())
+}
+
+fn tokenize_glob(pattern: &str) -> Vec<Glob> {
+    let mut trimmed = pattern.trim();
+    while let Some(rest) = trimmed
+        .strip_prefix("./")
+        .or_else(|| trimmed.strip_prefix('/'))
+    {
+        trimmed = rest;
+    }
+    let chars: Vec<char> = trimmed.chars().collect();
+    let mut tokens = Vec::with_capacity(chars.len() + 1);
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '*' && chars.get(i + 1) == Some(&'*') {
+            if (i == 0 || chars[i - 1] == '/') && chars.get(i + 2) == Some(&'/') {
+                tokens.push(Glob::AnyDirs);
+                i += 3;
+            } else {
+                tokens.push(Glob::Any);
+                i += 2;
+            }
+        } else if chars[i] == '*' {
+            tokens.push(Glob::Segment);
+            i += 1;
+        } else if chars[i] == '?' {
+            tokens.push(Glob::One);
+            i += 1;
+        } else {
+            tokens.push(Glob::Lit(chars[i]));
+            i += 1;
+        }
+    }
+    if trimmed.ends_with('/') {
+        tokens.push(Glob::Any);
+    }
+    tokens
+}
+
+fn advance_glob(token: Glob, text: &[char], dp: &[bool]) -> Vec<bool> {
+    let n = text.len();
+    let mut next = vec![false; n + 1];
+    match token {
+        Glob::Lit(c) => (0..n).for_each(|j| next[j + 1] = dp[j] && text[j] == c),
+        Glob::One => (0..n).for_each(|j| next[j + 1] = dp[j] && text[j] != '/'),
+        Glob::Segment => {
+            let mut active = false;
+            for j in 0..=n {
+                active |= dp[j];
+                next[j] = active;
+                if j < n && text[j] == '/' {
+                    active = false;
+                }
+            }
+        }
+        Glob::Any => {
+            let mut active = false;
+            for j in 0..=n {
+                active |= dp[j];
+                next[j] = active;
+            }
+        }
+        Glob::AnyDirs => {
+            let mut active = false;
+            for j in 0..=n {
+                if dp[j] {
+                    next[j] = true;
+                    active = true;
+                }
+                if active && j > 0 && text[j - 1] == '/' {
+                    next[j] = true;
+                }
+            }
+        }
+    }
+    next
+}
+
+fn matches_pattern(pattern: &str, path: &str) -> bool {
+    let text: Vec<char> = path.trim_start_matches('/').chars().collect();
+    let mut dp = vec![false; text.len() + 1];
+    dp[0] = true;
+    for token in tokenize_glob(pattern) {
+        dp = advance_glob(token, &text, &dp);
+    }
+    dp[text.len()]
+}
+
+fn is_excluded(path: &str, patterns: &[String]) -> bool {
+    patterns
+        .iter()
+        .any(|pattern| matches_pattern(pattern, path))
+}
+
 pub(super) fn expected(report: impl BufRead, diff: Option<&str>) -> Result<HashSet<String>> {
+    // Read the trusted scope from control/ in workflow runs, or repo root in local tests.
+    let ignored = load_exclusions(&[
+        Path::new("control/.sonarcloud.properties"),
+        Path::new(".sonarcloud.properties"),
+    ])?;
+    expected_with(report, diff, &ignored)
+}
+
+pub(super) fn expected_with(
+    report: impl BufRead,
+    diff: Option<&str>,
+    ignored: &[String],
+) -> Result<HashSet<String>> {
     let changes = changed(diff.unwrap_or_default())?;
     let mut paths = HashSet::new();
     let mut path = String::new();
+    let mut excluded = false;
     for line in report.lines() {
         let line = line?;
         if let Some(file) = line.strip_prefix("SF:") {
+            excluded = is_excluded(file, ignored);
             path = file.to_owned();
         } else if let Some(data) = line.strip_prefix("DA:") {
             let (line, count) = data.split_once(',').ok_or("invalid line record")?;
             let line = line.parse::<u32>()?;
+            if excluded {
+                continue;
+            }
             let applies = match diff {
                 Some(_) => changes
                     .get(path.as_str())
@@ -76,35 +252,43 @@ fn fetch(endpoint: &str, filter: &str) -> Result<String> {
     command("jq", &["-r", filter, file])
 }
 
+fn verify_revision(
+    revision: &str,
+    pr: Option<u64>,
+    get: &impl Fn(&str, &str) -> Result<String>,
+) -> Result<()> {
+    let actual = match pr {
+        None => get(
+            &format!("project_analyses/search?project={KEY}&ps=1"),
+            ".analyses[0].revision",
+        )?,
+        Some(id) => get(
+            &format!("project_pull_requests/list?project={KEY}"),
+            &format!(r#".pullRequests[] | select(.key=="{id}") | .commit.sha"#),
+        )?,
+    };
+    if actual.trim() != revision {
+        return Err("SonarCloud revision does not match the measured commit".into());
+    }
+    Ok(())
+}
+
 pub(super) fn confirm(
     revision: &str,
     pr: &str,
     paths: &HashSet<String>,
     get: impl Fn(&str, &str) -> Result<String>,
 ) -> Result<String> {
-    let (actual, selector, prefix) = if pr.is_empty() {
-        (
-            get(
-                &format!("project_analyses/search?project={KEY}&ps=1"),
-                ".analyses[0].revision",
-            )?,
-            "branch=main".to_owned(),
-            "",
-        )
+    let pr_id = if pr.is_empty() {
+        None
     } else {
-        let id = pr.parse::<u64>()?;
-        (
-            get(
-                &format!("project_pull_requests/list?project={KEY}"),
-                &format!(r#".pullRequests[] | select(.key=="{id}") | .commit.sha"#),
-            )?,
-            format!("pullRequest={id}"),
-            "new_",
-        )
+        Some(pr.parse::<u64>()?)
     };
-    if actual.trim() != revision {
-        return Err("SonarCloud revision does not match the measured commit".into());
-    }
+    let (selector, prefix) = match pr_id {
+        None => ("branch=main".to_owned(), ""),
+        Some(id) => (format!("pullRequest={id}"), "new_"),
+    };
+    verify_revision(revision, pr_id, &get)?;
     let query =
         format!("component={KEY}&{selector}&metricKeys={prefix}lines_to_cover,{prefix}coverage");
     let totals = get(
@@ -119,7 +303,8 @@ pub(super) fn confirm(
         .split_once('\t')
         .ok_or("missing metrics")?;
     let lines = lines.parse::<u64>()?;
-    if lines == 0 && percentage.is_empty() && paths.is_empty() && !pr.is_empty() {
+    if lines == 0 && percentage.is_empty() && paths.is_empty() && pr_id.is_some() {
+        verify_revision(revision, pr_id, &get)?;
         return Ok("No new coverable lines".to_owned());
     }
     let coverage = percentage.parse::<f64>().unwrap_or_default();
@@ -127,8 +312,9 @@ pub(super) fn confirm(
         return Err("missing or empty coverage for measured Rust files".into());
     }
     if !paths.is_empty() {
-        confirm_file(&query, prefix, paths, get)?;
+        confirm_file(&query, prefix, paths, &get)?;
     }
+    verify_revision(revision, pr_id, &get)?;
     Ok(format!("Coverage: {percentage}% at {revision}"))
 }
 
@@ -136,7 +322,7 @@ fn confirm_file(
     query: &str,
     prefix: &str,
     paths: &HashSet<String>,
-    get: impl Fn(&str, &str) -> Result<String>,
+    get: &impl Fn(&str, &str) -> Result<String>,
 ) -> Result<()> {
     let filter = format!(
         r#".paging.total, (.components[] | select(.language == "rust" and

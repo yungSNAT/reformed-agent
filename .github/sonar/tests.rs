@@ -1,5 +1,7 @@
 use super::*;
+use std::cell::Cell;
 use std::collections::HashSet;
+use std::path::Path;
 
 const SHA: &str = "0123456789012345678901234567890123456789";
 const BASE: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -183,4 +185,143 @@ fn a_matching_reader_file_cannot_substitute_for_the_application() {
     let reader = "+++ b/.github/sonar/main.rs\n@@ -1 +1 @@";
     let paths = measure::expected(&both[..], Some(reader)).unwrap();
     assert_eq!(paths, HashSet::from([".github/sonar/main.rs".into()]));
+}
+
+#[test]
+fn exclusions_parse_properties_continuations_and_coverage_keys() {
+    let props = "\
+        # comment ending with backslash \\\n\
+        ! another comment\n\
+        \n\
+        sonar.exclusions = old/**\n\
+        sonar.exclusions = third_party/**, \\\n\
+          **/*_coverage_gen.rs , , trailing\\\\\n\
+        sonar.coverage.exclusions: crates/**/gen/, \\\n\
+          crates/extra?.rs\\";
+    assert_eq!(
+        measure::exclusions(props),
+        vec![
+            "third_party/**",
+            "**/*_coverage_gen.rs",
+            "trailing\\\\",
+            "crates/**/gen/",
+            "crates/extra?.rs",
+        ]
+    );
+    assert!(measure::load_exclusions(&[Path::new("nonexistent.properties")]).is_err());
+    let real = measure::load_exclusions(&[Path::new(".sonarcloud.properties")]).unwrap();
+    assert!(real.iter().any(|p| p == "third_party/**"));
+    assert!(real.iter().any(|p| p == "**/*_coverage_gen.rs"));
+}
+
+#[test]
+fn excluded_only_pr_reaches_zero_new_lines_and_keeps_in_scope_files() {
+    let gen = "crates/hermes-tools/src/tools/ultra_features_coverage_gen.rs";
+    let vendor = "third_party/vendored/src/lib.rs";
+    let app = "crates/hermes-tools/src/lib.rs";
+    let reader = ".github/sonar/measure.rs";
+    let report =
+        format!("SF:{gen}\nDA:10,1\nSF:{vendor}\nDA:5,1\nSF:{app}\nDA:2,1\nSF:{reader}\nDA:1,1\n");
+    let gen_diff = format!("+++ b/{gen}\n@@ -10 +10 @@");
+    let gen_only = measure::expected(report.as_bytes(), Some(&gen_diff)).unwrap();
+    assert!(gen_only.is_empty());
+    let zero = measure::confirm(SHA, "9", &gen_only, |endpoint, _| {
+        if endpoint.starts_with("measures/component?") {
+            Ok("0\t".into())
+        } else {
+            Ok(SHA.into())
+        }
+    });
+    assert_eq!(zero.unwrap(), "No new coverable lines");
+
+    let vendor_diff = format!("+++ b/{vendor}\n@@ -5 +5 @@");
+    assert!(measure::expected(report.as_bytes(), Some(&vendor_diff))
+        .unwrap()
+        .is_empty());
+
+    let mixed_app = format!("{gen_diff}\n+++ b/{app}\n@@ -2 +2 @@");
+    assert_eq!(
+        measure::expected(report.as_bytes(), Some(&mixed_app)).unwrap(),
+        HashSet::from([app.to_owned()])
+    );
+    let mixed_reader = format!("{gen_diff}\n+++ b/{reader}\n@@ -1 +1 @@");
+    assert_eq!(
+        measure::expected(report.as_bytes(), Some(&mixed_reader)).unwrap(),
+        HashSet::from([reader.to_owned()])
+    );
+    assert_eq!(
+        measure::expected(report.as_bytes(), None).unwrap(),
+        HashSet::from([app.to_owned()])
+    );
+}
+
+#[test]
+fn glob_patterns_match_wildcards_and_directory_bounds() {
+    let patterns = measure::exclusions(
+        "sonar.exclusions=/third_party/**,./generated/,crates/**/gen/*.rs,crates/a?.rs,a**/b.rs,**/*_coverage_gen.rs",
+    );
+    let candidates = [
+        ("third_party/x/lib.rs", true),
+        ("third_party_extra/lib.rs", false),
+        ("generated/a/b.rs", true),
+        ("generated_other/a.rs", false),
+        ("crates/gen/one.rs", true),
+        ("crates/p/q/gen/two.rs", true),
+        ("crates/gen/sub/two.rs", false),
+        ("crates/my_gen/one.rs", false),
+        ("crates/a1.rs", true),
+        ("crates/a.rs", false),
+        ("crates/a12.rs", false),
+        ("crates/a/.rs", false),
+        ("a/b.rs", true),
+        ("ax/y/b.rs", true),
+        ("ab.rs", false),
+        ("root_coverage_gen.rs", true),
+        ("crates/x/y_coverage_gen.rs", true),
+        ("crates/x/y_coverage_gen.rs.bak", false),
+    ];
+    for (path, excluded) in candidates {
+        let report = format!("SF:{path}\nDA:1,1\n");
+        let diff = format!("+++ b/{path}\n@@ -1 +1 @@\n");
+        let got = measure::expected_with(report.as_bytes(), Some(&diff), &patterns).unwrap();
+        assert_eq!(got.is_empty(), excluded, "unexpected match for {path}");
+    }
+}
+
+#[test]
+fn rejects_revision_shift_during_measure_reads() {
+    let run = |pr: &str, second: &str, totals: &str, has_paths: bool| {
+        let checks = Cell::new(0usize);
+        let paths = if has_paths {
+            HashSet::from(["crates/a.rs".to_owned()])
+        } else {
+            HashSet::new()
+        };
+        let result = measure::confirm(SHA, pr, &paths, |endpoint, _| {
+            if endpoint.starts_with("measures/component_tree") {
+                Ok("1\ncrates/a.rs".into())
+            } else if endpoint.starts_with("measures/component?") {
+                Ok(totals.into())
+            } else {
+                let n = checks.get() + 1;
+                checks.set(n);
+                Ok(if n == 1 { SHA } else { second }.into())
+            }
+        });
+        (result, checks.get())
+    };
+    for pr in ["", "9"] {
+        let (ok, count) = run(pr, SHA, "1\t100", true);
+        assert!(ok.is_ok());
+        assert_eq!(count, 2);
+        let (shifted, count) = run(pr, BASE, "1\t100", true);
+        assert!(shifted.is_err());
+        assert_eq!(count, 2);
+    }
+    let (zero_ok, count) = run("9", SHA, "0\t", false);
+    assert_eq!(zero_ok.unwrap(), "No new coverable lines");
+    assert_eq!(count, 2);
+    let (zero_shifted, count) = run("9", BASE, "0\t", false);
+    assert!(zero_shifted.is_err());
+    assert_eq!(count, 2);
 }
