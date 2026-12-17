@@ -382,3 +382,7 @@ impl MemoryProviderPlugin for HonchoProvider {
 #[cfg(test)]
 #[path = "honcho_provider_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "honcho_provider_mutants_tests.rs"]
+mod mutants_tests;
