@@ -5,8 +5,7 @@
     "/loop",
     "/palette",
     "/pause",
-    "/wake",
-    "/worktree"
+    "/wake"
   ],
   "reasons": {
     "/discard": "Not ported at the v0.23.5 re-pin. Upstream: 'Drop a turn lost when Hermes restarted so this chat's queue runs again'.",
@@ -14,7 +13,6 @@
     "/loop": "Not ported at the v0.23.5 re-pin. Upstream: 'Re-run a prompt on a recurring interval in this session'.",
     "/palette": "Not ported at the v0.23.5 re-pin. Upstream: 'Open the fuzzy command palette (also Ctrl+P)'.",
     "/pause": "Not ported at the v0.23.5 re-pin. Upstream: 'Pause new work globally (emergency stop); '/pause off' resumes'.",
-    "/wake": "Not ported at the v0.23.5 re-pin. Upstream: 'Toggle the 'Hey Hermes' wake word listener'.",
-    "/worktree": "Not ported at the v0.23.5 re-pin. Upstream: 'Show, list, create, or prune isolated git worktrees'."
+    "/wake": "Not ported at the v0.23.5 re-pin. Upstream: 'Toggle the 'Hey Hermes' wake word listener'."
   }
 }
