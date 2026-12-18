@@ -186,25 +186,71 @@ pub(super) fn is_gfm_table_row(line: &str) -> bool {
 pub(super) fn gfm_table_header_matches_divider(header: &str, divider: &str) -> bool {
     is_gfm_table_row(header)
         && is_gfm_table_divider(divider)
-        && gfm_table_separator_count(header) == gfm_table_separator_count(divider)
+        && gfm_table_cell_count(header) == gfm_table_cell_count(divider)
 }
 
-fn gfm_table_separator_count(line: &str) -> usize {
+pub(super) fn gfm_table_cell_count(line: &str) -> usize {
+    let bytes = line.as_bytes();
+    if !bytes.contains(&b'`') && !bytes.contains(&b'\\') {
+        return count_plain_table_cells(line);
+    }
+    count_escaped_table_cells(line)
+}
+
+pub(super) fn count_plain_table_cells(line: &str) -> usize {
     let trimmed = line.trim();
     let inner = trimmed.strip_prefix('|').unwrap_or(trimmed);
     let inner = inner.strip_suffix('|').unwrap_or(inner);
-    let mut pipes = 0usize;
-    let mut escaped = false;
-    for b in inner.bytes() {
-        if escaped {
-            escaped = false;
-        } else if b == b'\\' {
-            escaped = true;
-        } else if b == b'|' {
-            pipes += 1;
-        }
+    inner.split('|').count()
+}
+
+pub(super) fn count_escaped_table_cells(line: &str) -> usize {
+    let trimmed = line.trim();
+    let bytes = trimmed.as_bytes();
+    let mut seps = 0usize;
+    let mut first_sep = None;
+    let mut last_sep = None;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let next = match bytes[i] {
+            b'\\' => (i + 2).min(bytes.len()),
+            b'`' => skip_inline_code_or_run(bytes, i),
+            b'|' => {
+                seps += 1;
+                first_sep.get_or_insert(i);
+                last_sep = Some(i);
+                i + 1
+            }
+            _ => i + 1,
+        };
+        assert!(next > i, "count_escaped_table_cells must advance");
+        i = next;
     }
-    pipes
+    let leading = first_sep == Some(0);
+    let trailing = last_sep.is_some_and(|idx| idx + 1 == bytes.len());
+    cell_count_from_borders(seps, leading, trailing)
+}
+
+fn cell_count_from_borders(seps: usize, leading: bool, trailing: bool) -> usize {
+    let borders = usize::from(leading) + usize::from(trailing);
+    (seps + 1).saturating_sub(borders).max(1)
+}
+
+fn skip_inline_code_or_run(bytes: &[u8], start: usize) -> usize {
+    let run = bytes[start..].iter().take_while(|&&b| b == b'`').count();
+    let mut j = start + run;
+    while j < bytes.len() {
+        if bytes[j] != b'`' {
+            j += 1;
+            continue;
+        }
+        let close_run = bytes[j..].iter().take_while(|&&b| b == b'`').count();
+        if close_run == run {
+            return j + close_run;
+        }
+        j += close_run;
+    }
+    start + run
 }
 
 pub(super) fn is_gfm_table_divider(line: &str) -> bool {
@@ -266,6 +312,9 @@ pub(super) fn find_crossing_link_start(text: &str, pos: usize) -> Option<usize> 
     let para_start = text[..pos].rfind("\n\n").map_or(0, |i| i + 2);
     let para_end = text[pos..].find("\n\n").map_or(text.len(), |i| pos + i);
     let bytes = &text.as_bytes()[para_start..para_end];
+    if !bytes.contains(&b'[') {
+        return None;
+    }
     let mut i = 0;
     while let Some((&byte, after_open)) = bytes.get(i..).and_then(<[u8]>::split_first) {
         let next = if byte == b'[' {
