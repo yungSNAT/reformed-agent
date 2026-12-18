@@ -10,6 +10,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
+use hermes_core::runtime_lifecycle::estop::{EstopMarker, EstopState, EstopStatus};
 use regex::Regex;
 
 use crate::job::CronJob;
@@ -104,6 +105,27 @@ static PIPE_TO_INTERPRETER: LazyLock<Regex> = LazyLock::new(|| {
 const BLOCKED_MESSAGE: &str = "Blocked: cron job contains a gateway lifecycle command or persistent launchctl submit operation. This is blocked to prevent agent-driven SIGTERM-respawn loops under launchd/systemd supervision. Run `reformed gateway restart` from a shell outside the running gateway instead.";
 const CLOUD_SCRIPT_MESSAGE: &str = "Blocked: the cron script lives on a cloud-synced path (iCloud Drive / ~/Library/CloudStorage). Opening an evicted FileProvider placeholder can hang the guard's preflight scan indefinitely, so it is refused without being read. Move the script to a local, non-cloud path (e.g. ~/.reformed-agent/scripts/) and recreate the job.";
 
+fn segment_has_gateway_lifecycle(segment: &[String]) -> bool {
+    // A quoted phrase is one argument: its words must not join the segment's other tokens.
+    let words: Vec<String> = segment
+        .iter()
+        .map(|token| token.replace(char::is_whitespace, "_"))
+        .collect();
+    let joined = words.join(" ");
+    let stripped = ARGV_LIST_PUNCTUATION.replace_all(&joined, " ");
+    let by_path = executed_command_index(segment).is_some_and(|index| {
+        let name = executable_name(&segment[index]);
+        let command = format!("{name} {}", words[index + 1..].join(" "));
+        GATEWAY_CLI_RUN.is_match(command.trim_end())
+    });
+    by_path
+        || LIFECYCLE_PATTERN.is_match(&joined)
+        || LIFECYCLE_PATTERN.is_match(&stripped)
+        || segment
+            .iter()
+            .any(|token| token.contains(char::is_whitespace) && LIFECYCLE_PATTERN.is_match(token))
+}
+
 /// Whether `text` holds a gateway lifecycle command: the raw-text pattern, the same pattern on each
 /// shell-tokenized segment (quotes and escapes resolved, so `kick"start"` is `kickstart`) and on
 /// each quoted phrase alone (`eval "reformed gateway restart"`), with argv-list punctuation
@@ -114,30 +136,42 @@ fn contains_gateway_lifecycle_command(text: &str) -> bool {
     if LIFECYCLE_PATTERN.is_match(&normalized) {
         return true;
     }
-    let tokenized = command_segments(&normalized).into_iter().any(|segment| {
-        // A quoted phrase is one argument: its words must not join the segment's other tokens.
-        let words: Vec<String> = segment
-            .iter()
-            .map(|token| token.replace(char::is_whitespace, "_"))
-            .collect();
-        let joined = words.join(" ");
-        let stripped = ARGV_LIST_PUNCTUATION.replace_all(&joined, " ");
-        let by_path = executed_command_index(&segment).is_some_and(|index| {
-            let name = executable_name(&segment[index]);
-            let command = format!("{name} {}", words[index + 1..].join(" "));
-            GATEWAY_CLI_RUN.is_match(command.trim_end())
-        });
-        by_path
-            || LIFECYCLE_PATTERN.is_match(&joined)
-            || LIFECYCLE_PATTERN.is_match(&stripped)
-            || segment.iter().any(|token| {
-                token.contains(char::is_whitespace) && LIFECYCLE_PATTERN.is_match(token)
-            })
-    });
+    let tokenized = command_segments(&normalized)
+        .iter()
+        .any(|segment| segment_has_gateway_lifecycle(segment));
     tokenized
         || (LAUNCHCTL_LIFECYCLE_VERBS.is_match(&normalized)
             && GATEWAY_LABEL_PATTERN.is_match(&normalized))
         || contains_gateway_image_kill(&normalized)
+}
+
+fn is_safe_data_sink_segment(segment: &[String], index: usize) -> bool {
+    DATA_SINK_EXECUTABLES.contains(&executable_name(&segment[index]))
+        && !segment[index + 1..].iter().any(|argument| {
+            DOT_COMMAND_ARGUMENT.is_match(argument)
+                || UNSAFE_DATA_ARG_MARKERS.iter().any(|m| argument.contains(m))
+        })
+}
+
+fn mask_line_data_sinks(line: &str) -> (String, bool) {
+    let tokens = match shlex_tokens(line) {
+        Ok(tokens) if !PIPE_TO_INTERPRETER.is_match(line) => tokens,
+        _ => return (line.to_string(), false),
+    };
+    let mut changed = false;
+    let mut rebuilt = Vec::new();
+    for mut segment in split_segments(tokens, true) {
+        if let Some(index) =
+            command_token_index(&segment).filter(|&i| is_safe_data_sink_segment(&segment, i))
+        {
+            changed = true;
+            for argument in &mut segment[index + 1..] {
+                *argument = String::from("arg");
+            }
+        }
+        rebuilt.extend(segment);
+    }
+    (rebuilt.join(" "), changed)
 }
 
 /// Replace a data sink's arguments with a placeholder, so a match that survives is a real command.
@@ -148,27 +182,9 @@ fn mask_data_sink_arguments(text: &str) -> String {
     let masked: Vec<String> = physical_lines(text)
         .into_iter()
         .map(|line| {
-            let tokens = match shlex_tokens(line) {
-                Ok(tokens) if !PIPE_TO_INTERPRETER.is_match(line) => tokens,
-                _ => return line.to_string(),
-            };
-            let mut rebuilt = Vec::new();
-            for mut segment in split_segments(tokens, true) {
-                if let Some(index) = command_token_index(&segment).filter(|&index| {
-                    DATA_SINK_EXECUTABLES.contains(&executable_name(&segment[index]))
-                        && !segment[index + 1..].iter().any(|argument| {
-                            DOT_COMMAND_ARGUMENT.is_match(argument)
-                                || UNSAFE_DATA_ARG_MARKERS.iter().any(|m| argument.contains(m))
-                        })
-                }) {
-                    changed = true;
-                    for argument in &mut segment[index + 1..] {
-                        *argument = String::from("arg");
-                    }
-                }
-                rebuilt.extend(segment);
-            }
-            rebuilt.join(" ")
+            let (out, line_changed) = mask_line_data_sinks(line);
+            changed |= line_changed;
+            out
         })
         .collect();
     if changed {
@@ -222,6 +238,61 @@ pub(crate) fn check_job(job: &CronJob) -> Result<(), CronError> {
     .map_err(CronError::InvalidJob)
 }
 
+struct ResolvedJobScript {
+    text: String,
+    python_script: bool,
+    cwd: Option<PathBuf>,
+    refusal: Option<String>,
+}
+
+fn resolve_job_script(
+    script: &str,
+    home: &Path,
+    default_cwd: Option<PathBuf>,
+) -> Result<ResolvedJobScript, String> {
+    // Relative script paths live under `<home>/scripts/`, where the runner looks for them.
+    // A device path is never probed: `exists` would open it.
+    let path = expand_candidate_path(script)
+        .map(|path| home.join("scripts").join(path))
+        .filter(|path| is_device_path(path) || path.exists());
+    let Some(path) = path else {
+        return Ok(ResolvedJobScript {
+            text: script.to_string(),
+            python_script: false,
+            cwd: default_cwd,
+            refusal: None,
+        });
+    };
+    if on_cloud_path(&path) {
+        return Err(CLOUD_SCRIPT_MESSAGE.into());
+    }
+    let python_script = path.extension().is_some_and(|ext| ext == "py");
+    let cwd = path.parent().map(Path::to_path_buf);
+    let (text, refusal) = match read_script(&path, walk::MAX_REFERENCED_SCRIPT_BYTES, home) {
+        ScriptRead::Text(text) => (text, None),
+        ScriptRead::Nothing => (String::new(), None),
+        ScriptRead::Unsafe(reason) | ScriptRead::Stalled(reason) => (String::new(), Some(reason)),
+    };
+    Ok(ResolvedJobScript {
+        text,
+        python_script,
+        cwd,
+        refusal,
+    })
+}
+
+fn scan_python_lifecycle(combined: &str, limits: Limits) -> (bool, Option<String>) {
+    // Python never runs through a shell, and the shell walk misreads its sources; the direct
+    // scan still reads the whole text, under the same budget.
+    let mut budget = Budget::new(limits);
+    let unsafe_job = if budget.charge_text(combined, false) {
+        lifecycle_scan_with_data_exemption(combined)
+    } else {
+        budget.exhausted("text", 0)
+    };
+    (unsafe_job, budget.refusal)
+}
+
 fn check_gateway_lifecycle(
     prompt: &str,
     script: Option<&str>,
@@ -233,52 +304,21 @@ fn check_gateway_lifecycle(
     let mut python_script = false;
     let mut refusal = None;
     let mut cwd = workdir.map(PathBuf::from);
-    if let Some(script) = script.map(str::trim).filter(|script| !script.is_empty()) {
-        // Relative script paths live under `<home>/scripts/`, where the runner looks for them.
-        // A device path is never probed: `exists` would open it.
-        let path = expand_candidate_path(script)
-            .map(|path| home.join("scripts").join(path))
-            .filter(|path| is_device_path(path) || path.exists());
-        let text = match path {
-            Some(path) => {
-                if on_cloud_path(&path) {
-                    return Err(CLOUD_SCRIPT_MESSAGE.into());
-                }
-                python_script = path.extension().is_some_and(|ext| ext == "py");
-                cwd = path.parent().map(Path::to_path_buf);
-                match read_script(&path, walk::MAX_REFERENCED_SCRIPT_BYTES, home) {
-                    ScriptRead::Text(text) => text,
-                    ScriptRead::Nothing => String::new(),
-                    ScriptRead::Unsafe(reason) | ScriptRead::Stalled(reason) => {
-                        refusal = Some(reason);
-                        String::new()
-                    }
-                }
-            }
-            None => script.to_string(),
-        };
-        if !text.is_empty() {
-            combined = format!("{combined}\n{text}");
+    if let Some(script) = script.map(str::trim).filter(|s| !s.is_empty()) {
+        let resolved = resolve_job_script(script, home, cwd)?;
+        python_script = resolved.python_script;
+        cwd = resolved.cwd;
+        refusal = resolved.refusal;
+        if !resolved.text.is_empty() {
+            combined = format!("{combined}\n{}", resolved.text);
         }
     }
-    let unsafe_job = if refusal.is_some() {
-        true
+    let (unsafe_job, refusal) = if refusal.is_some() {
+        (true, refusal)
     } else if python_script {
-        // Python never runs through a shell, and the shell walk misreads its sources; the direct
-        // scan still reads the whole text, under the same budget.
-        let mut budget = Budget::new(limits);
-        let unsafe_job = if budget.charge_text(&combined, false) {
-            lifecycle_scan_with_data_exemption(&combined)
-        } else {
-            budget.exhausted("text", 0)
-        };
-        refusal = budget.refusal;
-        unsafe_job
+        scan_python_lifecycle(&combined, limits)
     } else {
-        let (unsafe_job, walk_refusal) =
-            scan_gateway_lifecycle(&combined, cwd.as_deref(), home, limits);
-        refusal = walk_refusal;
-        unsafe_job
+        scan_gateway_lifecycle(&combined, cwd.as_deref(), home, limits)
     };
     match (unsafe_job, refusal) {
         (false, _) => Ok(()),
@@ -288,6 +328,88 @@ fn check_gateway_lifecycle(
         (true, None) => Err(BLOCKED_MESSAGE.into()),
     }
 }
+
+/// Dispatch decision produced by the fail-closed Emergency Stop (`estop`) cron gate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CronDispatchGate {
+    /// No emergency stop is active; due cron jobs may dispatch normally.
+    Allow,
+    /// Emergency stop is explicitly engaged; due cron jobs defer cleanly without running.
+    DeferEngaged(EstopState),
+    /// Emergency-stop marker is unreadable, symlinked, oversized, or corrupt; fail closed.
+    DeferCorruptFailClosed { reason: String },
+}
+
+impl CronDispatchGate {
+    /// Returns `true` only when due cron dispatch is explicitly allowed.
+    #[must_use]
+    pub(crate) const fn is_allowed(&self) -> bool {
+        matches!(self, Self::Allow)
+    }
+
+    /// Human-readable deferral message when ESTOP blocks dispatch.
+    #[must_use]
+    pub(crate) fn deferral_message(&self) -> Option<String> {
+        match self {
+            Self::Allow => None,
+            Self::DeferEngaged(state) => Some(format!(
+                "Deferred due cron dispatch: emergency stop engaged by '{}' at {}ms ({})",
+                state.actor, state.engaged_at_ms, state.reason
+            )),
+            Self::DeferCorruptFailClosed { reason } => Some(format!(
+                "Deferred due cron dispatch (fail-closed): corrupt or unsafe emergency stop marker ({reason})"
+            )),
+        }
+    }
+
+    /// Convert this gate decision into a scheduler error when ESTOP blocks dispatch.
+    pub(crate) fn into_result(self) -> Result<(), CronError> {
+        match self.deferral_message() {
+            None => Ok(()),
+            Some(msg) => Err(CronError::Scheduler(msg)),
+        }
+    }
+}
+
+fn gate_from_estop_status(status: EstopStatus) -> CronDispatchGate {
+    match status {
+        EstopStatus::Clear => CronDispatchGate::Allow,
+        EstopStatus::Engaged(state) => CronDispatchGate::DeferEngaged(state),
+        EstopStatus::CorruptFailClosed { reason } => {
+            CronDispatchGate::DeferCorruptFailClosed { reason }
+        }
+    }
+}
+
+/// Check `<hermes_home>/estop.json` before dispatching due cron jobs.
+#[must_use]
+pub(crate) fn check_dispatch_estop(hermes_home: &Path) -> CronDispatchGate {
+    gate_from_estop_status(EstopMarker::for_hermes_home(hermes_home).status())
+}
+
+/// Async fail-closed ESTOP check executed on Tokio's blocking pool (zero blocking I/O on executor).
+pub(crate) async fn check_dispatch_estop_async(hermes_home: PathBuf) -> CronDispatchGate {
+    gate_from_estop_status(
+        EstopMarker::for_hermes_home(hermes_home)
+            .status_async()
+            .await,
+    )
+}
+
+/// Convenience result-returning ESTOP gate for callers that surface deferral as [`CronError`].
+pub(crate) fn check_dispatch_allowed(hermes_home: &Path) -> Result<(), CronError> {
+    check_dispatch_estop(hermes_home).into_result()
+}
+
+/// Check the configured default `HERMES_HOME` emergency-stop marker for due cron dispatch.
+#[must_use]
+pub(crate) fn check_default_dispatch_estop() -> CronDispatchGate {
+    check_dispatch_estop(&hermes_config::hermes_home())
+}
+
+#[cfg(test)]
+#[path = "lifecycle_guard/estop_tests.rs"]
+mod estop_tests;
 
 #[cfg(test)]
 #[path = "lifecycle_guard/tests.rs"]

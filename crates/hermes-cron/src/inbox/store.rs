@@ -9,9 +9,13 @@ use rusqlite::{
 use uuid::Uuid;
 
 use super::{
-    truncate_utf8_bytes, InboxDeliveryRequest, InboxError, InboxItem, InboxItemKind, InboxLimits,
-    InboxOwnerScope, InboxPage, PublicationStatus,
+    truncate_utf8_bytes, InboxDeliveryRequest, InboxError, InboxItem, InboxLimits, InboxOwnerScope,
+    InboxPage, PublicationStatus,
 };
+
+#[path = "store_outcomes.rs"]
+mod store_outcomes;
+pub use store_outcomes::InboxDeliveryOutcomeRecord;
 
 const SQL_INIT: &str = "CREATE TABLE IF NOT EXISTS cron_inbox (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -30,15 +34,19 @@ const SQL_INIT: &str = "CREATE TABLE IF NOT EXISTS cron_inbox (
     unread INTEGER NOT NULL DEFAULT 1,
     delivered_at TEXT NOT NULL,
     read_at TEXT,
+    delivery_outcome TEXT,
+    delivery_detail TEXT,
     UNIQUE(profile_id, owner_key, job_id, run_id)
 );
 CREATE INDEX IF NOT EXISTS idx_cron_inbox_owner_seq
     ON cron_inbox(profile_id, owner_key, seq DESC);";
 
-const SQL_COMMIT_PUBLISHED: &str = "UPDATE cron_inbox SET status = 'published'
+const SQL_COMMIT_PUBLISHED: &str =
+    "UPDATE cron_inbox SET status = 'published', delivery_outcome = 'delivered', delivery_detail = NULL
     WHERE profile_id = ?1 AND owner_key = ?2 AND job_id = ?3 AND run_id = ?4";
 
-const SQL_COMMIT_PUBLISHED_BY_ID: &str = "UPDATE cron_inbox SET status = 'published'
+const SQL_COMMIT_PUBLISHED_BY_ID: &str =
+    "UPDATE cron_inbox SET status = 'published', delivery_outcome = 'delivered', delivery_detail = NULL
     WHERE id = ?1 AND profile_id = ?2 AND owner_key = ?3";
 
 const SQL_DELETE_PENDING_BY_ID: &str = "DELETE FROM cron_inbox
@@ -85,8 +93,9 @@ const SQL_PAGE_ROWS: &str = "SELECT id, profile_id, owner_key, job_id, job_name,
 
 const SQL_INSERT_ROW: &str = "INSERT INTO cron_inbox (
     id, profile_id, owner_key, job_id, job_name, run_id, session_id,
-    kind, preview, output, payload_bytes, status, unread, delivered_at, read_at
-    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 1, ?13, NULL)";
+    kind, preview, output, payload_bytes, status, unread, delivered_at, read_at,
+    delivery_outcome, delivery_detail
+    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 1, ?13, NULL, ?14, NULL)";
 
 const SQL_BY_DEDUPE_KEY: &str = "SELECT id, profile_id, owner_key, job_id, job_name, run_id,
     session_id, kind, preview, output, status, unread, delivered_at, read_at
@@ -149,6 +158,7 @@ impl CronInboxStore {
             conn.pragma_update(None, "synchronous", "FULL")?;
             let tx = conn.transaction_with_behavior(Immediate)?;
             tx.execute_batch(SQL_INIT)?;
+            store_outcomes::ensure_outcome_columns(&tx)?;
             tx.commit()
         })?;
         Ok(Self { conn, limits })
@@ -279,23 +289,35 @@ impl CronInboxStore {
         Ok(())
     }
 
+    fn commit_new_row(
+        limits: InboxLimits,
+        tx: &Transaction<'_>,
+        scope: &InboxOwnerScope,
+        req: &InboxDeliveryRequest,
+        prepared: (String, String, usize),
+        status: PublicationStatus,
+    ) -> Result<InboxItem, InboxError> {
+        let (preview, output, payload_bytes) = prepared;
+        Self::prune_owner_oldest(limits, tx, scope, payload_bytes)?;
+        Self::ensure_profile_quota(limits, tx, scope, payload_bytes)?;
+        let item = build_inbox_item(scope, req, preview, output, status);
+        insert_row(tx, &item, payload_bytes)?;
+        Ok(item)
+    }
+
     fn insert_with_status(
         &mut self,
         scope: &InboxOwnerScope,
         req: &InboxDeliveryRequest,
         status: PublicationStatus,
     ) -> Result<InboxItem, InboxError> {
-        let (preview, output, payload_bytes) = self.prepare_payload(req)?;
+        let prepared = self.prepare_payload(req)?;
         let limits = self.limits;
         let tx = self.conn.transaction_with_behavior(Immediate)?;
-        if let Some(existing) = load_by_dedupe_key(&tx, scope, req)? {
-            tx.commit()?;
-            return Ok(existing);
-        }
-        Self::prune_owner_oldest(limits, &tx, scope, payload_bytes)?;
-        Self::ensure_profile_quota(limits, &tx, scope, payload_bytes)?;
-        let item = build_inbox_item(scope, req, preview, output, status);
-        insert_row(&tx, &item, payload_bytes)?;
+        let item = match load_by_dedupe_key(&tx, scope, req)? {
+            Some(existing) => existing,
+            None => Self::commit_new_row(limits, &tx, scope, req, prepared, status)?,
+        };
         tx.commit()?;
         Ok(item)
     }
@@ -487,6 +509,7 @@ fn insert_row(
     item: &InboxItem,
     payload_bytes: usize,
 ) -> Result<(), InboxError> {
+    let outcome = store_outcomes::initial_delivery_outcome(item.status).as_str();
     let args = params![
         item.id,
         item.profile_id,
@@ -501,6 +524,7 @@ fn insert_row(
         payload_bytes as i64,
         item.status.as_str(),
         item.delivered_at,
+        outcome,
     ];
     tx.execute(SQL_INSERT_ROW, args)?;
     Ok(())
@@ -533,31 +557,5 @@ fn load_by_dedupe_key(
 }
 
 fn row_to_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<InboxItem, InboxError>> {
-    let kind_raw: String = row.get(7)?;
-    let status_raw: String = row.get(10)?;
-    let unread_int: i64 = row.get(11)?;
-    let kind = match InboxItemKind::parse(&kind_raw) {
-        Ok(k) => k,
-        Err(e) => return Ok(Err(e)),
-    };
-    let status = match PublicationStatus::parse(&status_raw) {
-        Ok(s) => s,
-        Err(e) => return Ok(Err(e)),
-    };
-    Ok(Ok(InboxItem {
-        id: row.get(0)?,
-        profile_id: row.get(1)?,
-        owner_key: row.get(2)?,
-        job_id: row.get(3)?,
-        job_name: row.get(4)?,
-        run_id: row.get(5)?,
-        session_id: row.get(6)?,
-        kind,
-        preview: row.get(8)?,
-        output: row.get(9)?,
-        status,
-        unread: unread_int != 0,
-        delivered_at: row.get(12)?,
-        read_at: row.get(13)?,
-    }))
+    store_outcomes::decode_inbox_row(row)
 }

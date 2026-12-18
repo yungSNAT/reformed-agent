@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::completion::{classify_delivery_error, DeliveryOutcome};
 use crate::inbox::{
     validate_segment, CronInboxStore, InboxDeliveryRequest, InboxError, InboxItem, InboxItemKind,
     InboxLimits, InboxOwnerScope, PublicationStatus,
@@ -81,13 +82,107 @@ fn commit_acknowledged_item(
     Ok(())
 }
 
+fn validate_delivery_scope(
+    config: &InboxDeliveryConfig,
+    owner: Option<&CronJobOwner>,
+    deliver: &DeliverConfig,
+    req: &InboxDeliveryRequest,
+) -> Result<InboxOwnerScope, CronError> {
+    if deliver.target != DeliverTarget::Inbox {
+        return Err(CronError::InvalidJob(
+            "inbox delivery requires DeliverTarget::Inbox".to_string(),
+        ));
+    }
+    let validated = validate_owner_for_delivery(owner, deliver)?;
+    let scope = InboxOwnerScope::from_validated_owner(&config.profile_id, validated)?;
+    validate_request_identity(req)?;
+    Ok(scope)
+}
+
+fn record_failed_ack_outcome(
+    store: &mut CronInboxStore,
+    scope: &InboxOwnerScope,
+    item_id: &str,
+    err: &CronError,
+) -> (DeliveryOutcome, String) {
+    let detail = err.to_string();
+    let outcome = classify_delivery_error(&detail);
+    let _ = store.set_delivery_outcome_by_id(scope, item_id, outcome, Some(&detail));
+    (outcome, detail)
+}
+
+/// Structured outcome returned by [`publish_inbox_delivery_with_outcome`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InboxPublishOutcome {
+    pub item: Option<InboxItem>,
+    pub outcome: DeliveryOutcome,
+    pub detail: Option<String>,
+}
+
+enum PublishStep {
+    Suppressed,
+    Published(InboxItem),
+    AckFailed {
+        item: InboxItem,
+        outcome: DeliveryOutcome,
+        detail: String,
+        err: CronError,
+    },
+}
+
+fn open_and_publish_step<F>(
+    config: &InboxDeliveryConfig,
+    scope: &InboxOwnerScope,
+    req: &InboxDeliveryRequest,
+    ack: F,
+) -> Result<PublishStep, CronError>
+where
+    F: FnOnce(&InboxItem) -> Result<(), CronError>,
+{
+    let mut store = CronInboxStore::open(&config.db_path, config.limits)?;
+    let mut item = store.begin_pending_publication(scope, req)?;
+    if item.status == PublicationStatus::Published {
+        return Ok(PublishStep::Published(item));
+    }
+    if let Err(err) = ack(&item) {
+        let (outcome, detail) = record_failed_ack_outcome(&mut store, scope, &item.id, &err);
+        return Ok(PublishStep::AckFailed {
+            item,
+            outcome,
+            detail,
+            err,
+        });
+    }
+    commit_acknowledged_item(&mut store, scope, &mut item)?;
+    Ok(PublishStep::Published(item))
+}
+
+fn run_inbox_publish_pipeline<F>(
+    config: &InboxDeliveryConfig,
+    owner: Option<&CronJobOwner>,
+    deliver: &DeliverConfig,
+    req: &InboxDeliveryRequest,
+    ack: F,
+) -> Result<PublishStep, CronError>
+where
+    F: FnOnce(&InboxItem) -> Result<(), CronError>,
+{
+    let scope = validate_delivery_scope(config, owner, deliver, req)?;
+    if should_suppress_inbox_item(req.kind, &req.output) {
+        tracing::debug!("Suppressing silent cron Inbox delivery");
+        return Ok(PublishStep::Suppressed);
+    }
+    open_and_publish_step(config, &scope, req, ack)
+}
+
 /// Persist an Inbox delivery via two-phase publication:
 /// 1. Fire-validate `owner`, `deliver`, scope, and request identifiers (fail closed).
 /// 2. Suppress silent or empty `InboxItemKind::Result` payloads cleanly (`Ok(None)`),
 ///    never suppressing `InboxItemKind::Error` payloads.
 /// 3. Atomically insert a `Pending` row via [`CronInboxStore::begin_pending_publication`].
 /// 4. Return immediately if the deduplicated row is already `Published`.
-/// 5. Invoke `ack` (if `ack` fails, the row remains durably `Pending` for replay).
+/// 5. Invoke `ack` (if `ack` fails, persist the classified [`DeliveryOutcome`] on the
+///    durable `Pending` row for replay and inspection).
 /// 6. Transition the exact row ID to `Published` via [`CronInboxStore::commit_published_by_id`].
 pub fn publish_inbox_delivery_with_ack<F>(
     config: &InboxDeliveryConfig,
@@ -99,26 +194,48 @@ pub fn publish_inbox_delivery_with_ack<F>(
 where
     F: FnOnce(&InboxItem) -> Result<(), CronError>,
 {
-    if deliver.target != DeliverTarget::Inbox {
-        return Err(CronError::InvalidJob(
-            "inbox delivery requires DeliverTarget::Inbox".to_string(),
-        ));
+    match run_inbox_publish_pipeline(config, owner, deliver, req, ack)? {
+        PublishStep::Suppressed => Ok(None),
+        PublishStep::Published(item) => Ok(Some(item)),
+        PublishStep::AckFailed { err, .. } => Err(err),
     }
-    let validated = validate_owner_for_delivery(owner, deliver)?;
-    let scope = InboxOwnerScope::from_validated_owner(&config.profile_id, validated)?;
-    validate_request_identity(req)?;
-    if should_suppress_inbox_item(req.kind, &req.output) {
-        tracing::debug!("Suppressing silent cron Inbox delivery");
-        return Ok(None);
+}
+
+/// Persist an Inbox delivery and return an explicit [`InboxPublishOutcome`]
+/// distinguishing `[SILENT]` suppressions, confirmed deliveries, unconfirmed
+/// mid-send interruptions (`UnknownUnconfirmed`), and confirmed refusals (`Failed`).
+pub fn publish_inbox_delivery_with_outcome<F>(
+    config: &InboxDeliveryConfig,
+    owner: Option<&CronJobOwner>,
+    deliver: &DeliverConfig,
+    req: &InboxDeliveryRequest,
+    ack: F,
+) -> Result<InboxPublishOutcome, CronError>
+where
+    F: FnOnce(&InboxItem) -> Result<(), CronError>,
+{
+    match run_inbox_publish_pipeline(config, owner, deliver, req, ack)? {
+        PublishStep::Suppressed => Ok(InboxPublishOutcome {
+            item: None,
+            outcome: DeliveryOutcome::Suppressed,
+            detail: Some("suppressed by silent response gate".to_owned()),
+        }),
+        PublishStep::Published(item) => Ok(InboxPublishOutcome {
+            item: Some(item),
+            outcome: DeliveryOutcome::Delivered,
+            detail: None,
+        }),
+        PublishStep::AckFailed {
+            item,
+            outcome,
+            detail,
+            ..
+        } => Ok(InboxPublishOutcome {
+            item: Some(item),
+            outcome,
+            detail: Some(detail),
+        }),
     }
-    let mut store = CronInboxStore::open(&config.db_path, config.limits)?;
-    let mut item = store.begin_pending_publication(&scope, req)?;
-    if item.status == PublicationStatus::Published {
-        return Ok(Some(item));
-    }
-    ack(&item)?;
-    commit_acknowledged_item(&mut store, &scope, &mut item)?;
-    Ok(Some(item))
 }
 
 /// Persist and commit an Inbox delivery with immediate acknowledgement.
@@ -147,7 +264,10 @@ where
             store.delete_pending_by_id(scope, &item.id)?;
             continue;
         }
-        ack(&item)?;
+        if let Err(err) = ack(&item) {
+            record_failed_ack_outcome(store, scope, &item.id, &err);
+            return Err(err);
+        }
         commit_acknowledged_item(store, scope, &mut item)?;
         committed.push(item);
     }
@@ -226,3 +346,7 @@ where
         None => Ok(committed),
     }
 }
+
+#[cfg(test)]
+#[path = "delivery_outcomes_tests.rs"]
+mod outcomes_tests;

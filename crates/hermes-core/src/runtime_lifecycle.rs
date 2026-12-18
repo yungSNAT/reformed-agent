@@ -11,6 +11,8 @@ use crate::authority::{ExecutionAuthority, ExecutionOrigin};
 #[path = "runtime_lifecycle_tests.rs"]
 mod tests;
 
+pub mod estop;
+
 /// Maximum UTF-8 byte length for a trusted OSC 7501/7577 payload.
 pub const MAX_OSC_PAYLOAD_BYTES: usize = 256;
 /// Maximum UTF-8 byte length for a single validated OSC metadata label.
