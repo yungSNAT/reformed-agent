@@ -9,8 +9,10 @@ use std::time::Duration;
 
 use hermes_core::AgentError;
 
-use super::verify::run;
+use super::verify::{apply_minimal_probe_env, run};
 use super::{refused, MAX_ARCHIVE_BYTES, PACKAGED_NAME};
+
+mod lock_holder;
 
 /// Homebrew keeps binaries under a `Cellar` folder (`/home/linuxbrew` on Linux); Nix and
 /// Guix in their stores; MacPorts under `/opt/local`; `cargo install` in `~/.cargo/bin`;
@@ -53,18 +55,19 @@ impl Drop for Lock {
     }
 }
 
-/// Creates `.hermes-update.lock` beside the binary, or refuses: another update holds it,
-/// or the folder cannot be written. `create_new` never follows a link at that path.
+/// Creates `.hermes-update.lock` beside the binary with structured holder metadata,
+/// or refuses: another update holds it, its metadata is unreadable/corrupt, or the
+/// folder cannot be written. Creation never follows symlinks or reparse points.
 pub(super) fn lock(dir: &Path) -> Result<Lock, AgentError> {
-    let path = dir.join(".hermes-update.lock");
-    match File::create_new(&path) {
-        Ok(_) => Ok(Lock(path)),
-        Err(e) if e.kind() == ErrorKind::AlreadyExists => Err(refused(format!(
-            "another update is running ({} exists); if none is, delete that file and try again",
-            path.display()
-        ))),
-        Err(e) => Err(refused(format!(
-            "cannot write to {} ({e}); reinstall with scripts/install.sh --dir <folder you own>",
+    let path = dir.join(lock_holder::UPDATE_LOCK_FILE);
+    let holder = lock_holder::LockHolderMetadata::current();
+    match lock_holder::create_lock_file(dir, &holder) {
+        Ok(created) => Ok(Lock(created)),
+        Err(err) if err.kind() == ErrorKind::AlreadyExists => {
+            Err(refused(lock_holder::describe_existing_lock(&path)))
+        }
+        Err(err) => Err(refused(format!(
+            "cannot write to {} ({err}); reinstall with scripts/install.sh --dir <folder you own>",
             dir.display()
         ))),
     }
@@ -104,9 +107,15 @@ pub(super) fn extract_binary(archive: &[u8], out: &mut File) -> Result<(), Agent
     }
 }
 
-/// Runs `binary --version` and requires `version` as one of the words it prints.
-async fn reports_version(binary: &Path, version: &str, limit: Duration) -> Result<(), String> {
+/// Runs `binary --version` under a scrubbed probe environment and requires `version`
+/// as one of the words it prints.
+pub(super) async fn reports_version(
+    binary: &Path,
+    version: &str,
+    limit: Duration,
+) -> Result<(), String> {
     let mut command = tokio::process::Command::new(binary);
+    apply_minimal_probe_env(&mut command);
     command.arg("--version");
     let output = run(command, limit).await?;
     let printed = String::from_utf8_lossy(&output.stdout);
