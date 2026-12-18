@@ -5,6 +5,7 @@
 //! ONNX models via the forthcoming `LocalOnnxTtsBackend` (Sprint 6) or
 //! OpenAI's cheap `tts-1` endpoint.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -12,8 +13,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use reqwest::Client;
 use serde_json::{json, Value};
-use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 use tokio::time::timeout;
 
 use crate::tools::tts::TtsBackend;
@@ -25,10 +26,18 @@ use hermes_config::managed_gateway::{
 };
 use hermes_core::{subprocess::CommandNoWindowExt, ToolError};
 
+mod http_guard;
+mod process_guard;
+#[cfg(test)]
+mod security_tests;
+#[cfg(test)]
+mod tests;
+
 pub const FALLBACK_MAX_TEXT_LENGTH: usize = 4_000;
 pub const DEFAULT_COMMAND_TTS_MAX_TEXT_LENGTH: usize = 15_000;
 pub const DEFAULT_COMMAND_TTS_OUTPUT_FORMAT: &str = "mp3";
 pub const DEFAULT_COMMAND_TTS_TIMEOUT_SECONDS: u64 = 60;
+const MAX_COMMAND_TTS_TIMEOUT_SECONDS: f64 = 3_600.0;
 pub const COMMAND_TTS_OUTPUT_FORMATS: &[&str] = &["mp3", "wav", "ogg", "flac"];
 
 const BUILTIN_TTS_PROVIDERS: &[&str] = &[
@@ -311,7 +320,8 @@ fn resolve_tts_provider_name(
 fn command_tts_timeout(config: &Value) -> Duration {
     let seconds = number_from_config(config.get("timeout_seconds"))
         .or_else(|| number_from_config(config.get("timeout")))
-        .filter(|v| *v > 0.0)
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .map(|v| v.min(MAX_COMMAND_TTS_TIMEOUT_SECONDS))
         .unwrap_or(DEFAULT_COMMAND_TTS_TIMEOUT_SECONDS as f64);
     Duration::from_secs_f64(seconds)
 }
@@ -425,38 +435,47 @@ fn render_command_tts_template(template: &str, placeholders: &BTreeMap<&str, Str
     })
 }
 
+fn match_placeholder(
+    rest: &str,
+    idx: usize,
+    placeholders: &BTreeMap<&str, String>,
+    substitute: &impl Fn(usize, &str) -> String,
+) -> Option<(String, usize)> {
+    let close = rest.find('}')?;
+    let value = placeholders.get(&rest[1..close])?;
+    Some((substitute(idx, value), close + 1))
+}
+
 fn render_tts_template(
     template: &str,
     placeholders: &BTreeMap<&str, String>,
     substitute: impl Fn(usize, &str) -> String,
 ) -> String {
     let mut out = String::with_capacity(template.len());
-    let mut idx = 0;
-    while idx < template.len() {
-        let rest = &template[idx..];
-        if rest.starts_with("{{") {
+    let mut rest = template;
+    while let Some(ch) = rest.chars().next() {
+        if let Some(after) = rest.strip_prefix("{{") {
             out.push('{');
-            idx += 2;
+            rest = after;
             continue;
         }
-        if rest.starts_with("}}") {
+        if let Some(after) = rest.strip_prefix("}}") {
             out.push('}');
-            idx += 2;
+            rest = after;
             continue;
         }
-        if rest.starts_with('{') {
-            if let Some(close) = rest.find('}') {
-                let key = &rest[1..close];
-                if let Some(value) = placeholders.get(key) {
-                    out.push_str(&substitute(idx, value));
-                    idx += close + 1;
-                    continue;
-                }
+        let idx = template.len() - rest.len();
+        if ch == '{' {
+            if let Some((rendered, consumed)) =
+                match_placeholder(rest, idx, placeholders, &substitute)
+            {
+                out.push_str(&rendered);
+                rest = &rest[consumed..];
+                continue;
             }
         }
-        let ch = rest.chars().next().expect("non-empty rest");
         out.push(ch);
-        idx += ch.len_utf8();
+        rest = &rest[ch.len_utf8()..];
     }
     out
 }
@@ -522,53 +541,203 @@ fn load_tts_config_from_env_or_file() -> Value {
         .unwrap_or(Value::Null)
 }
 
+#[cfg(test)]
 async fn save_tts_audio_response(
     response: reqwest::Response,
     output_path: Option<&str>,
     service: &str,
 ) -> Result<(PathBuf, usize), ToolError> {
-    let status = response.status();
-    if !status.is_success() {
-        let text = response.text().await.unwrap_or_default();
-        return Err(ToolError::ExecutionFailed(format!(
-            "{service} error ({status}): {text}"
-        )));
-    }
+    http_guard::save_tts_audio_response_bounded(
+        response,
+        output_path,
+        service,
+        http_guard::TTS_MAX_ERROR_BODY_BYTES,
+        http_guard::TTS_MAX_AUDIO_BYTES,
+        None,
+    )
+    .await
+}
 
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|e| ToolError::ExecutionFailed(format!("Failed to read audio: {}", e)))?;
-    let path = output_path.map(PathBuf::from).unwrap_or_else(|| {
-        std::env::temp_dir().join(format!("hermes_tts_{}.mp3", uuid::Uuid::new_v4()))
-    });
-    tokio::fs::write(&path, &bytes)
-        .await
-        .map_err(|e| ToolError::ExecutionFailed(format!("Failed to write audio: {}", e)))?;
-    Ok((path, bytes.len()))
+fn resolve_piper_model(voice: Option<&str>) -> Result<String, ToolError> {
+    voice
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            std::env::var("PIPER_MODEL")
+                .ok()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+        })
+        .ok_or_else(|| {
+            ToolError::ExecutionFailed(
+                "Piper requires a model. Set provider='piper' with voice='<model-path-or-name>' \
+                 or set PIPER_MODEL."
+                    .into(),
+            )
+        })
+}
+
+fn build_piper_command(binary: &str, model: &str, output_path: &Path) -> Command {
+    let mut cmd = Command::new(binary);
+    cmd.arg("--model")
+        .arg(model)
+        .arg("--output_file")
+        .arg(output_path)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped());
+    for (env_key, flag) in [
+        ("PIPER_CONFIG", "--config"),
+        ("PIPER_SPEAKER", "--speaker"),
+        ("PIPER_LENGTH_SCALE", "--length_scale"),
+        ("PIPER_NOISE_SCALE", "--noise_scale"),
+        ("PIPER_NOISE_W", "--noise_w"),
+    ] {
+        if let Ok(v) = std::env::var(env_key) {
+            let v = v.trim();
+            if !v.is_empty() {
+                cmd.arg(flag).arg(v);
+            }
+        }
+    }
+    cmd.suppress_windows_console();
+    cmd
+}
+
+fn map_command_input_result(
+    res: Result<std::io::Result<tempfile::TempPath>, tokio::task::JoinError>,
+) -> Result<tempfile::TempPath, ToolError> {
+    let io_res =
+        res.map_err(|e| ToolError::ExecutionFailed(format!("prepare TTS command input: {e}")))?;
+    io_res.map_err(|e| ToolError::ExecutionFailed(format!("write TTS command input: {e}")))
+}
+
+async fn write_command_tts_input(text: String) -> Result<tempfile::TempPath, ToolError> {
+    // Keep creation, writing and cleanup ownership in one task, even if the caller cancels.
+    let res = tokio::task::spawn_blocking(move || {
+        let mut input = tempfile::Builder::new()
+            .prefix("hermes_tts_input_")
+            .suffix(".txt")
+            .tempfile()?;
+        std::io::Write::write_all(&mut input, text.as_bytes())?;
+        Ok::<_, std::io::Error>(input.into_temp_path())
+    })
+    .await;
+    map_command_input_result(res)
+}
+
+fn build_command_placeholders(
+    input_path: &Path,
+    output_path: &Path,
+    format: &str,
+    voice: Option<&str>,
+    provider: &CommandTtsProviderConfig,
+    tts_config: &Value,
+    speed: Option<f64>,
+) -> BTreeMap<&'static str, String> {
+    let mut placeholders = BTreeMap::new();
+    placeholders.insert("input_path", input_path.display().to_string());
+    placeholders.insert("text_path", input_path.display().to_string());
+    placeholders.insert("output_path", output_path.display().to_string());
+    placeholders.insert("format", format.to_string());
+    placeholders.insert("voice", voice.unwrap_or("").to_string());
+    placeholders.insert(
+        "model",
+        provider
+            .config
+            .get("model")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+    );
+    placeholders.insert(
+        "speed",
+        speed
+            .or_else(|| tts_speed_for_provider(&provider.name, tts_config, None))
+            .unwrap_or(1.0)
+            .to_string(),
+    );
+    placeholders
+}
+
+fn format_exit_detail(prefix: String, stderr: &str) -> ToolError {
+    let suffix = if stderr.is_empty() {
+        String::new()
+    } else {
+        format!(": {stderr}")
+    };
+    ToolError::ExecutionFailed(format!("{prefix}{suffix}"))
+}
+
+fn unsupported_provider_error(provider: &str) -> ToolError {
+    if matches!(
+        provider,
+        "edge" | "edge_tts" | "edge-tts" | "neutts" | "kittentts"
+    ) {
+        return ToolError::InvalidParams(format!(
+            "{provider} is not supported in hermes-agent-rust (zero-Python). \
+             Use provider='openai' (HERMES_OPENAI_API_KEY or OPENAI_API_KEY), \
+             'elevenlabs' (ELEVENLABS_API_KEY), 'minimax' (MINIMAX_API_KEY), \
+             or 'piper' (local piper binary + PIPER_MODEL)."
+        ));
+    }
+    ToolError::InvalidParams(format!(
+        "Unknown TTS provider: '{provider}'. Use 'openai', 'elevenlabs', 'minimax', or 'piper'.",
+    ))
+}
+
+fn truncate_tts_text<'a>(text: &'a str, provider: &str, tts_config: &Value) -> Cow<'a, str> {
+    let max_len = resolve_max_text_length(Some(provider), tts_config);
+    if text.chars().count() > max_len {
+        tracing::warn!(provider, max_len, "truncating TTS input to provider limit");
+        Cow::Owned(text.chars().take(max_len).collect())
+    } else {
+        Cow::Borrowed(text)
+    }
 }
 
 /// TTS backend that dispatches to ElevenLabs, OpenAI, or MiniMax based on
 /// the `provider` argument. Defaults to `openai` when no API keys hint at a
 /// preferred provider.
 pub struct MultiTtsBackend {
+    #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
+    #[allow(dead_code)]
     client: Client,
+    remote_client: Result<Client, String>,
+    loopback_client: Result<Client, String>,
     elevenlabs_key: Option<String>,
     elevenlabs_base_url: String,
     openai_base_url: String,
     minimax: MiniMaxTtsBackend,
     minimax_available: bool,
     tts_config: Value,
+    http_limits: http_guard::TtsHttpLimits,
+    process_limits: process_guard::ProcessLimits,
 }
 
 impl MultiTtsBackend {
     pub fn new() -> Self {
+        let http_limits = http_guard::TtsHttpLimits::default();
+        let remote_client = http_guard::build_tts_http_client(
+            false,
+            http_limits.connect_timeout,
+            http_limits.request_timeout,
+        );
+        let loopback_client = http_guard::build_tts_http_client(
+            true,
+            http_limits.connect_timeout,
+            http_limits.request_timeout,
+        );
         let minimax_available = std::env::var("MINIMAX_API_KEY")
             .ok()
             .filter(|v| !v.trim().is_empty())
             .is_some();
         Self {
-            client: Client::new(),
+            #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
+            client: loopback_client.clone().unwrap_or_default(),
+            remote_client,
+            loopback_client,
             elevenlabs_key: std::env::var("ELEVENLABS_API_KEY").ok(),
             elevenlabs_base_url: "https://api.elevenlabs.io/v1".to_string(),
             openai_base_url: std::env::var("OPENAI_BASE_URL")
@@ -576,6 +745,8 @@ impl MultiTtsBackend {
             minimax: MiniMaxTtsBackend::from_env(),
             minimax_available,
             tts_config: load_tts_config_from_env_or_file(),
+            http_limits,
+            process_limits: process_guard::ProcessLimits::default(),
         }
     }
 
@@ -587,69 +758,102 @@ impl MultiTtsBackend {
         }
     }
 
+    #[cfg(test)]
+    fn with_http_limits(mut self, http_limits: http_guard::TtsHttpLimits) -> Self {
+        self.remote_client = http_guard::build_tts_http_client(
+            false,
+            http_limits.connect_timeout,
+            http_limits.request_timeout,
+        );
+        self.loopback_client = http_guard::build_tts_http_client(
+            true,
+            http_limits.connect_timeout,
+            http_limits.request_timeout,
+        );
+        self.http_limits = http_limits;
+        self
+    }
+
+    #[cfg(test)]
+    fn with_process_limits(mut self, process_limits: process_guard::ProcessLimits) -> Self {
+        self.process_limits = process_limits;
+        self
+    }
+
+    fn select_http_client(&self, is_loopback: bool) -> Result<&Client, ToolError> {
+        let client = if is_loopback {
+            &self.loopback_client
+        } else {
+            &self.remote_client
+        };
+        client
+            .as_ref()
+            .map_err(|e| ToolError::ExecutionFailed(e.clone()))
+    }
+
     async fn elevenlabs_tts(
         &self,
         text: &str,
         voice: &str,
         output_path: Option<&str>,
     ) -> Result<String, ToolError> {
+        let safe_voice = http_guard::validate_elevenlabs_voice(voice)?;
         let api_key = self
             .elevenlabs_key
             .as_ref()
             .ok_or_else(|| ToolError::ExecutionFailed("ELEVENLABS_API_KEY not set".into()))?;
-
+        let (base_url, is_loopback) =
+            http_guard::validate_tts_endpoint_url(&self.elevenlabs_base_url, "ElevenLabs")?;
+        let endpoint = http_guard::format_elevenlabs_endpoint(&base_url, safe_voice);
+        let client = self.select_http_client(is_loopback)?;
         let body = json!({
             "text": text,
             "model_id": "eleven_monolingual_v1",
         });
-
-        let resp = self
-            .client
-            .post(format!(
-                "{}/text-to-speech/{voice}",
-                self.elevenlabs_base_url
-            ))
+        let resp = client
+            .post(endpoint)
             .header("xi-api-key", api_key)
             .json(&body)
             .send()
             .await
-            .map_err(|e| ToolError::ExecutionFailed(format!("ElevenLabs API failed: {}", e)))?;
-
-        let (output_path, byte_count) =
-            save_tts_audio_response(resp, output_path, "ElevenLabs").await?;
-
+            .map_err(|e| http_guard::format_request_send_error("ElevenLabs", e, Some(api_key)))?;
+        let (output_path, byte_count) = http_guard::save_tts_audio_response_bounded(
+            resp,
+            output_path,
+            "ElevenLabs",
+            self.http_limits.max_error_bytes,
+            self.http_limits.max_audio_bytes,
+            Some(api_key),
+        )
+        .await?;
         Ok(json!({
             "provider": "elevenlabs",
             "file": output_path.display().to_string(),
-            "voice": voice,
+            "voice": safe_voice,
             "bytes": byte_count,
         })
         .to_string())
     }
 
-    async fn openai_tts(
-        &self,
-        text: &str,
-        voice: &str,
-        output_path: Option<&str>,
-        speed: Option<f64>,
-    ) -> Result<String, ToolError> {
+    fn resolve_openai_transport(&self) -> Result<(String, String, &'static str, bool), ToolError> {
         // Resolve transport in priority order:
         // 1. Managed Nous gateway (HERMES_ENABLE_NOUS_MANAGED_TOOLS + Nous token)
         // 2. Direct OpenAI with VOICE_TOOLS_OPENAI_KEY override, then
         //    HERMES_OPENAI_API_KEY, then legacy OPENAI_API_KEY.
         // `tts.use_gateway: true` allows only the managed gateway.
-        let managed = resolve_managed_tool_gateway("openai-audio", ResolveOptions::default());
-        let (endpoint, bearer, transport) = match managed {
-            Some(cfg) => Self::openai_audio_managed_endpoint(&cfg),
-            None if tts_uses_gateway(&self.tts_config) => {
-                return Err(ToolError::ExecutionFailed(
-                    "tts is configured to use nous (set via reformed tools), but the Nous Tool \
-                     Gateway is not available (not entitled or unreachable). Run 'reformed \
-                     tools' to change it."
-                        .into(),
-                ));
+        match resolve_managed_tool_gateway("openai-audio", ResolveOptions::default()) {
+            Some(cfg) => {
+                let (endpoint, token, kind) = Self::openai_audio_managed_endpoint(&cfg);
+                let (url, is_loopback) =
+                    http_guard::validate_tts_endpoint_url(&endpoint, "OpenAI TTS")?;
+                Ok((url.into(), token, kind, is_loopback))
             }
+            None if tts_uses_gateway(&self.tts_config) => Err(ToolError::ExecutionFailed(
+                "tts is configured to use nous (set via reformed tools), but the Nous Tool \
+                 Gateway is not available (not entitled or unreachable). Run 'reformed \
+                 tools' to change it."
+                    .into(),
+            )),
             None => {
                 let key = resolve_openai_audio_api_key();
                 if key.is_empty() {
@@ -659,14 +863,23 @@ impl MultiTtsBackend {
                             .into(),
                     ));
                 }
-                (
-                    format!("{}/audio/speech", self.openai_base_url),
-                    key,
-                    "direct",
-                )
+                let (base_url, is_loopback) =
+                    http_guard::validate_tts_endpoint_url(&self.openai_base_url, "OpenAI TTS")?;
+                let endpoint = format!("{}/audio/speech", base_url.as_str().trim_end_matches('/'));
+                Ok((endpoint, key, "direct", is_loopback))
             }
-        };
+        }
+    }
 
+    async fn openai_tts(
+        &self,
+        text: &str,
+        voice: &str,
+        output_path: Option<&str>,
+        speed: Option<f64>,
+    ) -> Result<String, ToolError> {
+        let (endpoint, bearer, transport, is_loopback) = self.resolve_openai_transport()?;
+        let client = self.select_http_client(is_loopback)?;
         let mut body = json!({
             "model": "tts-1",
             "input": text,
@@ -675,19 +888,22 @@ impl MultiTtsBackend {
         if let Some(speed) = tts_speed_for_provider("openai", &self.tts_config, speed) {
             body["speed"] = json!(speed);
         }
-
-        let resp = self
-            .client
+        let resp = client
             .post(&endpoint)
-            .header("Authorization", format!("Bearer {}", bearer))
+            .header("Authorization", format!("Bearer {bearer}"))
             .json(&body)
             .send()
             .await
-            .map_err(|e| ToolError::ExecutionFailed(format!("OpenAI TTS API failed: {}", e)))?;
-
-        let (output_path, byte_count) =
-            save_tts_audio_response(resp, output_path, "OpenAI TTS").await?;
-
+            .map_err(|e| http_guard::format_request_send_error("OpenAI TTS", e, Some(&bearer)))?;
+        let (output_path, byte_count) = http_guard::save_tts_audio_response_bounded(
+            resp,
+            output_path,
+            "OpenAI TTS",
+            self.http_limits.max_error_bytes,
+            self.http_limits.max_audio_bytes,
+            Some(&bearer),
+        )
+        .await?;
         Ok(json!({
             "provider": "openai",
             "transport": transport,
@@ -709,89 +925,30 @@ impl MultiTtsBackend {
             .map(|v| v.trim().to_string())
             .filter(|v| !v.is_empty())
             .unwrap_or_else(|| "piper".to_string());
-
-        let model = voice
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-            .map(|v| v.to_string())
-            .or_else(|| {
-                std::env::var("PIPER_MODEL")
-                    .ok()
-                    .map(|v| v.trim().to_string())
-                    .filter(|v| !v.is_empty())
-            })
-            .ok_or_else(|| {
-                ToolError::ExecutionFailed(
-                    "Piper requires a model. Set provider='piper' with voice='<model-path-or-name>' \
-                     or set PIPER_MODEL."
-                        .into(),
-                )
-            })?;
-
+        let model = resolve_piper_model(voice)?;
         let output_path = output_path.map(PathBuf::from).unwrap_or_else(|| {
             std::env::temp_dir().join(format!("hermes_tts_{}.wav", uuid::Uuid::new_v4()))
         });
-        let mut cmd = Command::new(&binary);
-        cmd.arg("--model")
-            .arg(&model)
-            .arg("--output_file")
-            .arg(&output_path)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::piped());
-
-        for (env_key, flag) in [
-            ("PIPER_CONFIG", "--config"),
-            ("PIPER_SPEAKER", "--speaker"),
-            ("PIPER_LENGTH_SCALE", "--length_scale"),
-            ("PIPER_NOISE_SCALE", "--noise_scale"),
-            ("PIPER_NOISE_W", "--noise_w"),
-        ] {
-            if let Ok(v) = std::env::var(env_key) {
-                let v = v.trim();
-                if !v.is_empty() {
-                    cmd.arg(flag).arg(v);
-                }
-            }
-        }
-        cmd.suppress_windows_console();
-
-        let mut child = cmd.spawn().map_err(|e| {
-            ToolError::ExecutionFailed(format!("Failed to start piper binary '{}': {}", binary, e))
-        })?;
-
-        let mut stdin = child.stdin.take().expect("piper stdin piped");
+        let cmd = build_piper_command(&binary, &model, &output_path);
         let payload = format!("{text}\n");
-        stdin.write_all(payload.as_bytes()).await.map_err(|e| {
-            ToolError::ExecutionFailed(format!("Failed writing to piper stdin: {}", e))
-        })?;
-        drop(stdin);
-
-        let output = child
-            .wait_with_output()
-            .await
-            .map_err(|e| ToolError::ExecutionFailed(format!("piper process failed: {}", e)))?;
+        let output =
+            process_guard::run_bounded_process(cmd, Some(payload.as_bytes()), self.process_limits)
+                .await
+                .map_err(|e| process_guard::map_piper_error(e, &binary))?;
         if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-            return Err(ToolError::ExecutionFailed(format!(
-                "piper exited with status {}{}",
-                output.status,
-                if stderr.is_empty() {
-                    String::new()
-                } else {
-                    format!(": {}", stderr)
-                }
-            )));
+            let stderr =
+                process_guard::format_bounded_stderr(&output.stderr, output.stderr_truncated);
+            return Err(format_exit_detail(
+                format!("piper exited with status {}", output.status),
+                &stderr,
+            ));
         }
-
         let bytes = tokio::fs::read(&output_path).await.map_err(|e| {
             ToolError::ExecutionFailed(format!(
-                "piper completed but failed reading output {}: {}",
-                output_path.display(),
-                e
+                "piper completed but failed reading output {}: {e}",
+                output_path.display()
             ))
         })?;
-
         Ok(json!({
             "provider": "piper",
             "transport": "local",
@@ -815,84 +972,49 @@ impl MultiTtsBackend {
         let output_path = output_hint.unwrap_or_else(|| {
             std::env::temp_dir().join(format!("hermes_tts_{}.{}", uuid::Uuid::new_v4(), format))
         });
-        // Keep creation, writing and cleanup ownership in one task, even if the caller cancels.
-        let text = text.to_owned();
-        let input_path = tokio::task::spawn_blocking(move || {
-            let mut input = tempfile::Builder::new()
-                .prefix("hermes_tts_input_")
-                .suffix(".txt")
-                .tempfile()?;
-            std::io::Write::write_all(&mut input, text.as_bytes())?;
-            Ok::<_, std::io::Error>(input.into_temp_path())
-        })
-        .await
-        .map_err(|e| ToolError::ExecutionFailed(format!("prepare TTS command input: {e}")))?
-        .map_err(|e| ToolError::ExecutionFailed(format!("write TTS command input: {e}")))?;
-
-        let mut placeholders = BTreeMap::new();
-        placeholders.insert("input_path", input_path.display().to_string());
-        placeholders.insert("text_path", input_path.display().to_string());
-        placeholders.insert("output_path", output_path.display().to_string());
-        placeholders.insert("format", format.to_string());
-        placeholders.insert("voice", voice.unwrap_or("").to_string());
-        placeholders.insert(
-            "model",
-            provider
-                .config
-                .get("model")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string(),
+        let input_path = write_command_tts_input(text.to_owned()).await?;
+        let placeholders = build_command_placeholders(
+            &input_path,
+            &output_path,
+            format,
+            voice,
+            provider,
+            &self.tts_config,
+            speed,
         );
-        placeholders.insert(
-            "speed",
-            speed
-                .or_else(|| tts_speed_for_provider(&provider.name, &self.tts_config, None))
-                .unwrap_or(1.0)
-                .to_string(),
-        );
-
         let mut cmd = command_tts_process(&provider.command, &placeholders)?;
         cmd.kill_on_drop(true)
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::piped());
         cmd.suppress_windows_console();
-
-        let duration = command_tts_timeout(&provider.config);
-        let output = timeout(duration, cmd.output())
+        let limits = process_guard::ProcessLimits {
+            timeout: command_tts_timeout(&provider.config),
+            ..self.process_limits
+        };
+        let output = process_guard::run_bounded_process(cmd, None, limits)
             .await
-            .map_err(|_| {
-                ToolError::ExecutionFailed(format!(
-                    "TTS command provider '{}' timed out after {:.1}s",
-                    provider.name,
-                    duration.as_secs_f64()
-                ))
-            })?
-            .map_err(|e| {
-                ToolError::ExecutionFailed(format!(
-                    "TTS command provider '{}' failed to start: {e}",
-                    provider.name
-                ))
-            })?;
-        let status = output.status;
-        let diagnostics = output.stderr;
+            .map_err(|e| process_guard::map_command_error(e, &provider.name))?;
         drop(input_path);
-
-        if !status.success() {
-            let stderr = String::from_utf8_lossy(&diagnostics).trim().to_string();
-            return Err(ToolError::ExecutionFailed(format!(
-                "TTS command provider '{}' exited with code {}{}",
-                provider.name,
-                status.code().unwrap_or(-1),
-                if stderr.is_empty() {
-                    String::new()
-                } else {
-                    format!(": {}", stderr)
-                }
-            )));
+        if !output.status.success() {
+            let stderr =
+                process_guard::format_bounded_stderr(&output.stderr, output.stderr_truncated);
+            let code = output.status.code().unwrap_or(-1);
+            let prefix = format!(
+                "TTS command provider '{}' exited with code {code}",
+                provider.name
+            );
+            return Err(format_exit_detail(prefix, &stderr));
         }
+        Self::finish_command_tts_output(provider, &output_path, format, voice).await
+    }
 
-        let metadata = tokio::fs::metadata(&output_path).await.map_err(|e| {
+    async fn finish_command_tts_output(
+        provider: &CommandTtsProviderConfig,
+        output_path: &Path,
+        format: &str,
+        voice: Option<&str>,
+    ) -> Result<String, ToolError> {
+        let metadata = tokio::fs::metadata(output_path).await.map_err(|e| {
             ToolError::ExecutionFailed(format!(
                 "TTS command provider '{}' produced no output at {}: {e}",
                 provider.name,
@@ -905,8 +1027,12 @@ impl MultiTtsBackend {
                 provider.name
             )));
         }
-
         let voice_compatible = command_tts_voice_compatible(&provider.config);
+        let tag_prefix = if voice_compatible {
+            "[[audio_as_voice]]"
+        } else {
+            "[[audio]]"
+        };
         Ok(json!({
             "provider": provider.name,
             "transport": "command",
@@ -916,11 +1042,7 @@ impl MultiTtsBackend {
             "voice": voice.unwrap_or(""),
             "bytes": metadata.len(),
             "voice_compatible": voice_compatible,
-            "media_tag": if voice_compatible {
-                format!("[[audio_as_voice]]{}", output_path.display())
-            } else {
-                format!("[[audio]]{}", output_path.display())
-            },
+            "media_tag": format!("{tag_prefix}{}", output_path.display()),
         })
         .to_string())
     }
@@ -967,27 +1089,15 @@ impl TtsBackend for MultiTtsBackend {
         speed: Option<f64>,
     ) -> Result<String, ToolError> {
         // Default provider preference:
-        // 1. ELEVENLABS_API_KEY set → elevenlabs (highest quality)
+        // 1. ELEVENLABS_API_KEY set -> elevenlabs (highest quality)
         // 2. Otherwise OpenAI (cheapest HTTP-only path)
-        // Zero-Python: edge_tts removed entirely — callers asking for
+        // Zero-Python: edge_tts removed entirely - callers asking for
         // "edge_tts" receive a clear migration error.
         let resolved_provider_key =
             resolve_tts_provider_name(provider, &self.tts_config, self.elevenlabs_key.is_some());
         let resolved_provider = resolved_provider_key.as_str();
-
-        let max_len = resolve_max_text_length(Some(resolved_provider), &self.tts_config);
-        let text_buf;
-        let text = if text.chars().count() > max_len {
-            tracing::warn!(
-                provider = resolved_provider,
-                max_text_length = max_len,
-                "truncating TTS input to provider limit"
-            );
-            text_buf = text.chars().take(max_len).collect::<String>();
-            text_buf.as_str()
-        } else {
-            text
-        };
+        let text = truncate_tts_text(text, resolved_provider, &self.tts_config);
+        let text = text.as_ref();
 
         if let Some(command_provider) =
             resolve_command_provider_config(resolved_provider, &self.tts_config)
@@ -1015,386 +1125,8 @@ impl TtsBackend for MultiTtsBackend {
                     .await
             }
             "piper" => self.piper_tts(text, voice, output_path).await,
-            "edge" | "edge_tts" | "edge-tts" | "neutts" | "kittentts" => {
-                Err(ToolError::InvalidParams(format!(
-                    "{resolved_provider} is not supported in hermes-agent-rust (zero-Python). \
-                 Use provider='openai' (HERMES_OPENAI_API_KEY or OPENAI_API_KEY), \
-                 'elevenlabs' (ELEVENLABS_API_KEY), 'minimax' (MINIMAX_API_KEY), \
-                 or 'piper' (local piper binary + PIPER_MODEL)."
-                )))
-            }
-            other => Err(ToolError::InvalidParams(format!(
-                "Unknown TTS provider: '{other}'. Use 'openai', 'elevenlabs', 'minimax', or 'piper'.",
-            ))),
+            other => Err(unsupported_provider_error(other)),
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn openai_audio_managed_endpoint_appends_audio_speech() {
-        let cfg = ManagedToolGatewayConfig {
-            vendor: "openai-audio".into(),
-            gateway_origin: "https://openai-audio-gateway.example.com/".into(),
-            nous_user_token: "tok-xyz".into(),
-            managed_mode: true,
-        };
-        let (endpoint, bearer, transport) = MultiTtsBackend::openai_audio_managed_endpoint(&cfg);
-        assert_eq!(
-            endpoint,
-            "https://openai-audio-gateway.example.com/audio/speech"
-        );
-        assert_eq!(bearer, "tok-xyz");
-        assert_eq!(transport, "managed");
-    }
-
-    #[test]
-    fn command_provider_resolution_matches_upstream_contracts() {
-        let cfg = json!({
-            "providers": {
-                "openai": {"type": "command", "command": "echo no"},
-                "piper": {"type": "command", "command": "echo no"},
-                "piper-cli": {"command": "piper-cli foo"},
-                "broken": {"type": "command", "command": "   "}
-            },
-            "voxcpm": {"type": "command", "command": "voxcpm"}
-        });
-
-        assert!(resolve_command_provider_config("openai", &cfg).is_none());
-        assert!(resolve_command_provider_config("piper", &cfg).is_none());
-        assert!(resolve_command_provider_config("broken", &cfg).is_none());
-        assert_eq!(
-            resolve_command_provider_config("PIPER-CLI", &cfg)
-                .unwrap()
-                .command,
-            "piper-cli foo"
-        );
-        let names: Vec<_> = iter_command_providers(&cfg)
-            .into_iter()
-            .map(|p| p.name)
-            .collect();
-        assert_eq!(names, vec!["piper-cli".to_string(), "voxcpm".to_string()]);
-    }
-
-    #[test]
-    fn tts_max_text_length_is_provider_and_model_specific() {
-        assert_eq!(resolve_max_text_length(Some("OpenAI"), &json!({})), 4_096);
-        assert_eq!(resolve_max_text_length(Some("xai"), &json!({})), 15_000);
-        assert_eq!(resolve_max_text_length(Some("minimax"), &json!({})), 10_000);
-        assert_eq!(
-            resolve_max_text_length(
-                Some("elevenlabs"),
-                &json!({"elevenlabs": {"model_id": "eleven_flash_v2_5"}})
-            ),
-            40_000
-        );
-        assert_eq!(
-            resolve_max_text_length(
-                Some("elevenlabs"),
-                &json!({"elevenlabs": {"model_id": "eleven_v3"}})
-            ),
-            5_000
-        );
-        assert_eq!(
-            resolve_max_text_length(Some("openai"), &json!({"openai": {"max_text_length": 99}})),
-            99
-        );
-        assert_eq!(
-            resolve_max_text_length(
-                Some("cmd"),
-                &json!({"providers": {"cmd": {"command": "cp {input_path} {output_path}"}}})
-            ),
-            DEFAULT_COMMAND_TTS_MAX_TEXT_LENGTH
-        );
-        assert_eq!(
-            resolve_max_text_length(None, &json!({})),
-            FALLBACK_MAX_TEXT_LENGTH
-        );
-    }
-
-    #[test]
-    fn command_template_rendering_quotes_placeholders_by_context() {
-        let mut placeholders = BTreeMap::new();
-        placeholders.insert("input_path", "/tmp/Jane Doe/in.txt".to_string());
-        placeholders.insert("output_path", "/tmp/out; rm -rf /".to_string());
-        placeholders.insert("voice", "$(whoami)".to_string());
-
-        assert_eq!(shell_quote_context("tts '{output_path}'", 5), Some('\''));
-        assert_eq!(shell_quote_context("tts \"{output_path}\"", 5), Some('"'));
-
-        let rendered = render_command_tts_template(
-            "tts --voice {voice} --in {input_path} --out {output_path} '{{literal}}'",
-            &placeholders,
-        );
-        assert!(rendered.contains("'$(whoami)'"));
-        assert!(rendered.contains("'/tmp/Jane Doe/in.txt'"));
-        assert!(rendered.contains("'/tmp/out; rm -rf /'"));
-        assert!(rendered.contains("'{literal}'"));
-
-        let rendered = render_command_tts_template("tts --voice \"{voice}\"", &placeholders);
-        assert!(rendered.contains("\"\\$(whoami)\""));
-    }
-
-    #[tokio::test]
-    async fn command_provider_writes_output_and_reports_voice_compatibility() {
-        let tmp = tempfile::tempdir().unwrap();
-        let output = tmp.path().join("croft manor & clip %!.ogg");
-        #[cfg(windows)]
-        let command = "esentutl.exe /y {input_path} /d {output_path} /o";
-        #[cfg(not(windows))]
-        let command = "cp {input_path} {output_path}";
-        let backend = MultiTtsBackend::with_tts_config(json!({
-            "provider": "copy-tts",
-            "providers": {
-                "copy-tts": {
-                    "type": "command",
-                    "command": command,
-                    "output_format": "ogg",
-                    "voice_compatible": true
-                }
-            }
-        }));
-
-        let out = backend
-            .synthesize(
-                "hello command",
-                Some("voice-a"),
-                None,
-                Some(output.to_str().unwrap()),
-                Some(1.2),
-            )
-            .await
-            .unwrap();
-        let data: Value = serde_json::from_str(&out).unwrap();
-        assert_eq!(data["provider"], "copy-tts");
-        assert_eq!(data["transport"], "command");
-        assert_eq!(data["voice_compatible"], true);
-        assert!(data["media_tag"]
-            .as_str()
-            .unwrap()
-            .starts_with("[[audio_as_voice]]"));
-        assert_eq!(std::fs::read_to_string(output).unwrap(), "hello command");
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn windows_command_keeps_substitutions_in_one_argument() {
-        let value = r#"a voice "& echo %PATH% !X!""#;
-        let placeholders = BTreeMap::from([("voice", value.to_owned())]);
-        let command = command_tts_process("tts --voice='{voice}'", &placeholders).unwrap();
-        assert_eq!(command.as_std().get_program(), "tts.exe");
-        let expected = format!("--voice={value}");
-        assert_eq!(
-            command.as_std().get_args().collect::<Vec<_>>(),
-            [expected.as_str()]
-        );
-        for template in ["cmd /c echo {voice}", "tts.bat {voice}", "tts < {voice}"] {
-            assert!(
-                command_tts_process(template, &placeholders).is_err(),
-                "{template}"
-            );
-        }
-    }
-
-    #[cfg(windows)]
-    #[tokio::test]
-    async fn command_provider_reports_a_missing_executable() {
-        let tmp = tempfile::tempdir().unwrap();
-        let output = tmp.path().join("clip.ogg");
-        let executable = tmp.path().join("missing.exe");
-        let backend = MultiTtsBackend::with_tts_config(json!({
-            "provider": "missing-tts",
-            "providers": {"missing-tts": {
-                "command": format!("'{}' {{input_path}} {{output_path}}", executable.display()),
-                "output_format": "ogg"
-            }}
-        }));
-        let error = backend
-            .synthesize("synthetic speech", None, None, output.to_str(), None)
-            .await
-            .unwrap_err();
-        assert!(error.to_string().contains("failed to start"), "{error}");
-        assert!(!output.exists());
-    }
-
-    #[test]
-    fn tts_speed_prefers_provider_then_global_and_clamps() {
-        let cfg = json!({"speed": 1.5, "openai": {"speed": 10.0}});
-        assert_eq!(tts_speed_for_provider("openai", &cfg, None), Some(4.0));
-        assert_eq!(tts_speed_for_provider("piper", &cfg, None), Some(1.5));
-        assert_eq!(
-            tts_speed_for_provider("openai", &cfg, Some(0.1)),
-            Some(0.25)
-        );
-    }
-
-    #[test]
-    fn tts_provider_resolution_treats_null_and_missing_as_default() {
-        assert_eq!(
-            resolve_tts_provider_name(None, &json!({"provider": null}), false),
-            "openai"
-        );
-        assert_eq!(
-            resolve_tts_provider_name(None, &json!({}), true),
-            "elevenlabs"
-        );
-        assert_eq!(
-            resolve_tts_provider_name(Some(" OPENAI "), &json!({"provider": "piper"}), true),
-            "openai"
-        );
-        assert_eq!(
-            resolve_tts_provider_name(None, &json!({"provider": " PIPER "}), false),
-            "piper"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_edge_tts_returns_migration_error() {
-        let backend = MultiTtsBackend::new();
-        let err = backend
-            .synthesize("hello", None, Some("edge_tts"), None, None)
-            .await
-            .unwrap_err();
-        let msg = err.to_string();
-        assert!(msg.contains("not supported") || msg.contains("zero-Python"));
-        assert!(msg.contains("openai") || msg.contains("elevenlabs"));
-    }
-
-    #[tokio::test]
-    async fn test_neutts_returns_migration_error() {
-        let backend = MultiTtsBackend::new();
-        let err = backend
-            .synthesize("hi", None, Some("neutts"), None, None)
-            .await
-            .unwrap_err();
-        let msg = err.to_string();
-        assert!(msg.contains("not supported") || msg.contains("zero-Python"));
-    }
-
-    #[tokio::test]
-    async fn test_unknown_provider_errors() {
-        let backend = MultiTtsBackend::new();
-        let err = backend
-            .synthesize("hello", None, Some("bogus"), None, None)
-            .await
-            .unwrap_err();
-        assert!(err.to_string().contains("Unknown"));
-    }
-
-    #[tokio::test]
-    async fn test_piper_requires_model_hint() {
-        let backend = MultiTtsBackend::new();
-        let _guard = EnvVarGuard::new("PIPER_MODEL");
-        std::env::remove_var("PIPER_MODEL");
-        let err = backend
-            .synthesize("hello", None, Some("piper"), None, None)
-            .await
-            .unwrap_err();
-        assert!(err.to_string().contains("PIPER_MODEL"));
-    }
-
-    struct EnvVarGuard {
-        key: &'static str,
-        old: Option<String>,
-    }
-
-    impl EnvVarGuard {
-        fn new(key: &'static str) -> Self {
-            Self {
-                key,
-                old: std::env::var(key).ok(),
-            }
-        }
-    }
-
-    impl Drop for EnvVarGuard {
-        fn drop(&mut self) {
-            if let Some(v) = &self.old {
-                std::env::set_var(self.key, v);
-            } else {
-                std::env::remove_var(self.key);
-            }
-        }
-    }
-
-    #[test]
-    fn tts_invalid_json_managed_openai_piper_stdin_error_and_env_restore() {
-        let _lock = hermes_config::managed_gateway::test_lock::lock();
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        rt.block_on(async {
-            std::env::set_var("HERMES_TTS_TEST_RESTORE", "orig");
-            {
-                let _g = EnvVarGuard::new("HERMES_TTS_TEST_RESTORE");
-                std::env::set_var("HERMES_TTS_TEST_RESTORE", "new");
-            }
-            assert_eq!(
-                std::env::var("HERMES_TTS_TEST_RESTORE").as_deref(),
-                Ok("orig")
-            );
-            std::env::remove_var("HERMES_TTS_TEST_RESTORE");
-
-            {
-                let _g = EnvVarGuard::new("HERMES_TTS_CONFIG_JSON");
-                std::env::set_var("HERMES_TTS_CONFIG_JSON", "{invalid");
-                let _ = load_tts_config_from_env_or_file();
-            }
-
-            {
-                let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-                let addr = closed.local_addr().unwrap();
-                drop(closed);
-                let _e1 = EnvVarGuard::new("HERMES_ENABLE_NOUS_MANAGED_TOOLS");
-                let _e2 = EnvVarGuard::new("TOOL_GATEWAY_USER_TOKEN");
-                let _e3 = EnvVarGuard::new("OPENAI_AUDIO_GATEWAY_URL");
-                std::env::set_var("HERMES_ENABLE_NOUS_MANAGED_TOOLS", "1");
-                std::env::set_var("TOOL_GATEWAY_USER_TOKEN", "nous-tok");
-                std::env::set_var("OPENAI_AUDIO_GATEWAY_URL", format!("http://{addr}/"));
-                let out = tempfile::tempdir().unwrap().path().join("o.mp3");
-                let err = MultiTtsBackend::new()
-                    .synthesize(
-                        "hello",
-                        None,
-                        Some("openai"),
-                        Some(out.to_str().unwrap()),
-                        None,
-                    )
-                    .await
-                    .unwrap_err();
-                assert!(!err.to_string().is_empty());
-            }
-
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let tmp = tempfile::tempdir().unwrap();
-                let fake_piper = tmp.path().join("fake-piper");
-                std::fs::write(&fake_piper, "#!/bin/sh\nexit 0\n").unwrap();
-                std::fs::set_permissions(&fake_piper, std::fs::Permissions::from_mode(0o755))
-                    .unwrap();
-                let model = tmp.path().join("m.onnx");
-                std::fs::write(&model, b"m").unwrap();
-                let _b = EnvVarGuard::new("PIPER_BINARY");
-                let _m = EnvVarGuard::new("PIPER_MODEL");
-                std::env::set_var("PIPER_BINARY", &fake_piper);
-                std::env::set_var("PIPER_MODEL", &model);
-                let big = "a".repeat(512 * 1024);
-                let out = tmp.path().join("p.wav");
-                let err = MultiTtsBackend::new()
-                    .piper_tts(&big, None, Some(out.to_str().unwrap()))
-                    .await
-                    .unwrap_err();
-                assert!(
-                    err.to_string().contains("Failed writing to piper stdin"),
-                    "{err}"
-                );
-            }
-        });
     }
 }
 
