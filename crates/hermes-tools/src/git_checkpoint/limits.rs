@@ -1,5 +1,6 @@
 //! Budgets, path/identifier validation and hardened internal Git runner (`T3C-1`).
 
+use std::ffi::OsString;
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -11,6 +12,8 @@ use hermes_core::subprocess::CommandNoWindowExt;
 use tempfile::TempDir;
 use thiserror::Error;
 
+pub use super::fs_ops::{hardened_windows_cmd, resolve_windows_cmd_path};
+
 /// Hidden ref namespace for internal turn checkpoints.
 /// Note: hidden refs live in the Git object database and are not private storage.
 pub const CHECKPOINT_REF_PREFIX: &str = "refs/reformed-checkpoints";
@@ -20,21 +23,41 @@ const MAX_STDERR_BYTES: u64 = 64 * 1024;
 /// Default maximum stdout bytes for metadata Git commands (4 MiB).
 pub(crate) const MAX_META_STDOUT_BYTES: u64 = 4 * 1024 * 1024;
 
-/// Inherited Git environment variables cleared before every internal Git call.
-const CLEARED_GIT_ENV: [&str; 13] = [
-    "GIT_DIR",
-    "GIT_WORK_TREE",
-    "GIT_INDEX_FILE",
-    "GIT_OBJECT_DIRECTORY",
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    "GIT_COMMON_DIR",
-    "GIT_CONFIG_GLOBAL",
-    "GIT_CONFIG_PARAMETERS",
-    "GIT_CONFIG_COUNT",
-    "GIT_GRAFT_FILE",
-    "GIT_REPLACE_REF_BASE",
-    "GIT_NAMESPACE",
-    "GIT_EXEC_PATH",
+/// Minimal parent environment allowlist forwarded to checkpoint subprocesses.
+const ALLOWED_SUBPROCESS_ENV_KEYS: [&str; 11] = [
+    "PATH",
+    "HOME",
+    "USERPROFILE",
+    "SYSTEMROOT",
+    "WINDIR",
+    "PATHEXT",
+    "COMSPEC",
+    "TEMP",
+    "TMP",
+    "TMPDIR",
+    "LANG",
+];
+
+/// Static Git hardening flags passed on every internal checkpoint invocation.
+const HARDENED_GIT_FLAGS: [&str; 18] = [
+    "--no-replace-objects",
+    "--no-optional-locks",
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "core.autocrlf=false",
+    "-c",
+    "core.safecrlf=false",
+    "-c",
+    "core.symlinks=false",
+    "-c",
+    "diff.external=",
+    "-c",
+    "diff.textconv=false",
+    "-c",
+    "protocol.allow=never",
+    "-c",
+    "core.sshCommand=false",
 ];
 
 /// Windows reserved device base names rejected in relative checkpoint paths.
@@ -156,7 +179,7 @@ pub(crate) fn validate_checkpoint_ref_or_oid(raw: &str) -> Result<&str, Checkpoi
     )))
 }
 
-fn is_unsafe_segment(s: &str) -> bool {
+pub(super) fn is_unsafe_segment(s: &str) -> bool {
     if s.eq_ignore_ascii_case(".git")
         || s.to_ascii_lowercase().starts_with(".hermes-cp-restore-")
         || s.contains(':')
@@ -268,8 +291,33 @@ pub(crate) fn empty_hooks_dir() -> Result<TempDir, CheckpointError> {
     Ok(TempDir::new()?)
 }
 
-/// Builds a hardened internal Git command with cleared `GIT_*` env, empty hooks dir,
-/// disabled fsmonitor/filters/external diff/network protocols and `--no-lazy-fetch`.
+/// Returns whether `key` is part of the minimal subprocess environment allowlist.
+pub(crate) fn is_allowed_subprocess_env_key(key: &str) -> bool {
+    ALLOWED_SUBPROCESS_ENV_KEYS
+        .iter()
+        .any(|allowed| key.eq_ignore_ascii_case(allowed))
+        || (key.len() > 3 && key.get(..3).is_some_and(|p| p.eq_ignore_ascii_case("LC_")))
+}
+
+/// Filters `vars` down to the minimal non-secret subprocess environment allowlist.
+pub(crate) fn filter_scrubbed_env<I>(vars: I) -> Vec<(OsString, OsString)>
+where
+    I: IntoIterator<Item = (OsString, OsString)>,
+{
+    vars.into_iter()
+        .filter(|(k, _)| k.to_str().is_some_and(is_allowed_subprocess_env_key))
+        .collect()
+}
+
+/// Clears inherited parent environment variables and forwards only the allowlist.
+pub(crate) fn apply_scrubbed_subprocess_env(cmd: &mut Command) {
+    cmd.env_clear();
+    cmd.envs(filter_scrubbed_env(std::env::vars_os()));
+}
+
+/// Builds a hardened internal Git command with a scrubbed minimal environment,
+/// empty hooks dir, disabled fsmonitor/filters/external diff/network protocols
+/// and `--no-lazy-fetch`.
 pub(crate) fn hardened_git_cmd(
     worktree_root: &Path,
     hooks_dir: &Path,
@@ -277,9 +325,7 @@ pub(crate) fn hardened_git_cmd(
 ) -> Result<Command, CheckpointError> {
     let guard = lazy_fetch_guard().ok_or(CheckpointError::UnsupportedGitVersion)?;
     let mut cmd = Command::new("git");
-    for key in CLEARED_GIT_ENV {
-        cmd.env_remove(key);
-    }
+    apply_scrubbed_subprocess_env(&mut cmd);
     let now_epoch = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(1_700_000_000, |d| d.as_secs());
@@ -301,28 +347,8 @@ pub(crate) fn hardened_git_cmd(
     if guard == LazyFetchGuard::Flag {
         cmd.arg("--no-lazy-fetch");
     }
-    cmd.args([
-        "--no-replace-objects",
-        "--no-optional-locks",
-        "-c",
-        "core.fsmonitor=false",
-        "-c",
-        &format!("core.hooksPath={}", hooks_dir.display()),
-        "-c",
-        "core.autocrlf=false",
-        "-c",
-        "core.safecrlf=false",
-        "-c",
-        "core.symlinks=false",
-        "-c",
-        "diff.external=",
-        "-c",
-        "diff.textconv=false",
-        "-c",
-        "protocol.allow=never",
-        "-c",
-        "core.sshCommand=false",
-    ]);
+    cmd.args(HARDENED_GIT_FLAGS)
+        .args(["-c", &format!("core.hooksPath={}", hooks_dir.display())]);
     if let Some(idx) = index_file {
         cmd.env("GIT_INDEX_FILE", idx);
     }
