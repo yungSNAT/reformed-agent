@@ -14,6 +14,7 @@ const CLEANUP_TIMEOUT_SECS: u64 = 10;
 const MOUNT_INSPECT_TIMEOUT_SECS: u64 = 10;
 
 mod mount_guard;
+mod probe_env;
 
 struct ContainerSlot {
     id: String,
@@ -23,6 +24,7 @@ struct ContainerSlot {
 /// A `docker` command with `args`, killed when dropped, as a timeout drops it.
 fn docker<S: AsRef<std::ffi::OsStr>>(args: impl IntoIterator<Item = S>) -> TokioCommand {
     let mut command = TokioCommand::new("docker");
+    probe_env::apply_docker_probe_env(&mut command);
     command
         .args(args)
         .kill_on_drop(true)
@@ -614,51 +616,15 @@ mod mount_guard_tests;
 mod mount_guard_hardening_tests;
 
 #[cfg(test)]
-mod quote_tests {
-    use super::mount_guard_tests::SavedEnv;
-    use super::*;
+#[path = "docker/probe_env_tests.rs"]
+mod probe_env_tests;
 
-    #[test]
-    fn build_run_args_include_terminal_config_env_and_resource_flags() {
-        let _lock = hermes_config::managed_gateway::test_lock::lock();
-        let _env = SavedEnv::set(&[("HERMES_DOCKER_FORWARD_TEST", Some(Path::new("forwarded")))]);
-        let backend = DockerBackend::new(
-            None,
-            Some("rust:1.90".to_string()),
-            true,
-            true,
-            Some(2),
-            Some(4096),
-            Some(51200),
-            true,
-            Some("FOO=bar,BAZ=qux".to_string()),
-            vec!["HERMES_DOCKER_FORWARD_TEST".to_string()],
-            vec!["/host/cache:/cache".to_string()],
-            120,
-            1_048_576,
-        );
-        let args = backend.build_run_args("rust:1.90");
-        assert!(args.windows(2).any(|w| w == ["--cpus", "2"]));
-        assert!(args.windows(2).any(|w| w == ["--memory", "4096m"]));
-        assert!(args
-            .windows(2)
-            .any(|w| w == ["--storage-opt", "size=51200m"]));
-        assert!(args.windows(2).any(|w| w == ["-e", "FOO=bar"]));
-        assert!(args.windows(2).any(|w| w == ["-e", "BAZ=qux"]));
-        assert!(args
-            .windows(2)
-            .any(|w| w == ["-e", "HERMES_DOCKER_FORWARD_TEST=forwarded"]));
-        assert!(args.windows(2).any(|w| w == ["-v", "/host/cache:/cache"]));
-        let cwd = std::env::current_dir().unwrap();
-        let workspace_mount = format!("{}:/workspace", cwd.display());
-        let image_index = args.iter().position(|arg| arg == "rust:1.90").unwrap();
-        let options = &args[..image_index];
-        assert!(options
-            .windows(2)
-            .any(|w| w == ["-v", workspace_mount.as_str()]));
-        assert!(options.windows(2).any(|w| w == ["-w", "/workspace"]));
-        assert!(!args.iter().any(|arg| arg == "--rm"));
-        #[cfg(unix)]
-        assert!(args.iter().any(|arg| arg == "--user"));
-    }
+#[cfg(test)]
+#[path = "docker/quote_tests.rs"]
+mod quote_tests;
+
+#[cfg(test)]
+#[test]
+fn build_run_args_include_terminal_config_env_and_resource_flags() {
+    quote_tests::assert_build_run_args_include_terminal_config_env_and_resource_flags();
 }

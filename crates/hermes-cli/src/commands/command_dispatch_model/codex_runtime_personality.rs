@@ -121,14 +121,90 @@ fn write_codex_runtime_config(path: &Path, root: &serde_yaml::Value) -> Result<(
         .map_err(|e| AgentError::Io(format!("write {}: {}", path.display(), e)))
 }
 
-fn check_codex_binary_status() -> (bool, String) {
-    let output = std::process::Command::new("codex")
-        .arg("--version")
+/// Minimal OS, locale, and XDG environment variables required to run native
+/// CLI version probes without exposing parent API keys or tokens.
+const CODEX_PROBE_BASE_ENV_KEYS: &[&str] = &[
+    "PATH",
+    "HOME",
+    "TMPDIR",
+    "TMP",
+    "TEMP",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TZ",
+    "XDG_CONFIG_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_DATA_HOME",
+    "XDG_RUNTIME_DIR",
+    "XDG_STATE_HOME",
+    "SYSTEMROOT",
+    "SYSTEMDRIVE",
+    "WINDIR",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "COMSPEC",
+    "PATHEXT",
+    "PROGRAMDATA",
+    "PROGRAMFILES",
+];
+
+fn codex_probe_env_key_matches(key: &str, allowed: &str, ignore_ascii_case: bool) -> bool {
+    if ignore_ascii_case {
+        key.eq_ignore_ascii_case(allowed)
+    } else {
+        key == allowed
+    }
+}
+
+fn is_allowed_codex_probe_env_key(key: &str, ignore_ascii_case: bool) -> bool {
+    CODEX_PROBE_BASE_ENV_KEYS
+        .iter()
+        .any(|allowed| codex_probe_env_key_matches(key, allowed, ignore_ascii_case))
+}
+
+fn codex_probe_base_env_from<I, K, V>(
+    vars: I,
+    ignore_ascii_case: bool,
+) -> Vec<(std::ffi::OsString, std::ffi::OsString)>
+where
+    I: IntoIterator<Item = (K, V)>,
+    K: Into<std::ffi::OsString>,
+    V: Into<std::ffi::OsString>,
+{
+    vars.into_iter()
+        .map(|(key, value)| (key.into(), value.into()))
+        .filter(|(key, _)| {
+            key.to_str()
+                .is_some_and(|name| is_allowed_codex_probe_env_key(name, ignore_ascii_case))
+        })
+        .collect()
+}
+
+fn codex_probe_base_env() -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+    codex_probe_base_env_from(std::env::vars_os(), cfg!(windows))
+}
+
+fn apply_codex_probe_env(cmd: &mut std::process::Command) {
+    let preserved = codex_probe_base_env();
+    cmd.env_clear().envs(preserved);
+}
+
+fn build_codex_version_probe_command() -> std::process::Command {
+    let program = find_node_executable("codex").unwrap_or_else(|| PathBuf::from("codex"));
+    let mut cmd = std::process::Command::new(program);
+    apply_codex_probe_env(&mut cmd);
+    cmd.arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .suppress_windows_console()
-        .output();
+        .suppress_windows_console();
+    cmd
+}
+
+fn check_codex_binary_status() -> (bool, String) {
+    let output = build_codex_version_probe_command().output();
     match output {
         Ok(output) if output.status.success() => {
             let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
@@ -256,6 +332,10 @@ fn handle_personality_command(app: &mut App, args: &[&str]) -> Result<CommandRes
     }
     Ok(CommandResult::Handled)
 }
+
+#[cfg(test)]
+#[path = "codex_runtime_personality_probe_tests.rs"]
+mod codex_runtime_personality_probe_tests;
 
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "codex_runtime_personality_coverage_gen.rs"]

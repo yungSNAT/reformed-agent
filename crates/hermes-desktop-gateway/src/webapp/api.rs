@@ -9,8 +9,14 @@
 //! layer of their own, set no fallback and never see a credential: [`Ctx`] exists only for a
 //! request the guard admitted.
 
+use std::net::IpAddr;
+use std::net::Ipv4Addr;
+use std::net::Ipv6Addr;
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::OnceLock;
+use std::time::Duration;
 
 use axum::extract::{FromRequestParts, Request};
 use axum::http::request::Parts;
@@ -144,6 +150,44 @@ fn merge<S: Clone + Send + Sync + 'static>(groups: &[Group], served: &Served) ->
         .with_state(())
 }
 
+/// Connect timeout for loopback HTTP requests made through [`loopback_http_client`].
+pub const LOOPBACK_HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Overall request timeout for loopback HTTP requests made through [`loopback_http_client`].
+pub const LOOPBACK_HTTP_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+const LOOPBACK_ADDRS: [SocketAddr; 2] = [
+    SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+    SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 0),
+];
+
+static LOOPBACK_HTTP_CLIENT: OnceLock<Result<reqwest::Client, reqwest::Error>> = OnceLock::new();
+
+/// Builds a pooled [`reqwest::Client`] for loopback gateway HTTP calls with
+/// explicit connect and request timeouts, redirect following disabled,
+/// `localhost` pinned to loopback addresses, and ambient proxies bypassed.
+pub fn build_loopback_http_client(
+    connect_timeout: Duration,
+    request_timeout: Duration,
+) -> Result<reqwest::Client, reqwest::Error> {
+    reqwest::Client::builder()
+        .connect_timeout(connect_timeout)
+        .timeout(request_timeout)
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .resolve_to_addrs("localhost", &LOOPBACK_ADDRS)
+        .build()
+}
+
+/// Returns the shared pooled [`reqwest::Client`] for loopback gateway HTTP calls.
+pub fn loopback_http_client() -> Result<&'static reqwest::Client, &'static reqwest::Error> {
+    LOOPBACK_HTTP_CLIENT
+        .get_or_init(|| {
+            build_loopback_http_client(LOOPBACK_HTTP_CONNECT_TIMEOUT, LOOPBACK_HTTP_REQUEST_TIMEOUT)
+        })
+        .as_ref()
+}
+
 /// Runs inside the credential guard, which records the caller: a browser credential, or a
 /// request with no recorded caller, is refused.
 async fn native_only(request: Request, next: Next) -> Response {
@@ -205,7 +249,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let client = reqwest::Client::new();
+        let client = loopback_http_client().expect("pooled loopback HTTP client");
         for (path, caller, want) in [
             ("/native", "browser", 403),
             ("/native", "none", 403),
@@ -234,3 +278,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod loopback_tests;
