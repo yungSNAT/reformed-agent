@@ -25,7 +25,12 @@
             let taps_file = hermes_config::hermes_home().join("skill_taps.json");
             let subscriptions_file = skills_dir.join("subscriptions.json");
             let merged_taps = effective_skill_taps(&taps_file, &subscriptions_file);
-            let client = reqwest::Client::new();
+            let client = crate::alpha_runtime::build_http_client(
+                reqwest::redirect::Policy::limited(5),
+                false,
+                (15, 60),
+            )
+            .map_err(crate::alpha_runtime::map_client_err)?;
 
             struct PendingUpdate {
                 entry: SkillHubInstalledEntry,

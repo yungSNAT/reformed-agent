@@ -7,7 +7,12 @@
             let (skill_name, _requested_version) = parse_skill_name_and_version(&skill_spec);
             println!("Installing skill: {}", skill_name);
 
-            let client = reqwest::Client::new();
+            let client = crate::alpha_runtime::build_http_client(
+                reqwest::redirect::Policy::limited(5),
+                false,
+                (15, 60),
+            )
+            .map_err(crate::alpha_runtime::map_client_err)?;
             let registry_prefixed = parse_registry_prefixed_skill(&skill_name);
             let explicit = if registry_prefixed.is_some() {
                 None

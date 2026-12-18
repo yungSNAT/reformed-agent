@@ -236,40 +236,138 @@ pub fn refresh_loop_runtime_state(
     Ok(state)
 }
 
+fn has_disallowed_url_chars(raw: &str) -> bool {
+    let bad = |c: char| c.is_control() || c.is_whitespace() || c == '\\';
+    raw.is_empty() || raw.contains(['?', '#']) || raw.chars().any(bad)
+}
+
+fn extract_raw_url_host(raw: &str) -> Option<&str> {
+    let auth = raw.split_once("://")?.1.split('/').next()?;
+    if auth.is_empty() || auth.contains(['@', '%']) || auth.ends_with(':') {
+        return None;
+    }
+    if auth.starts_with('[') {
+        return auth.find(']').map(|end| &auth[..=end]);
+    }
+    auth.split(':').next()
+}
+
+fn is_canonical_host_match(raw_host: &str, url: &reqwest::Url) -> Option<bool> {
+    let host = url.host_str().unwrap_or("");
+    let bare = host.trim_end_matches('.');
+    let (canon, any) = match host.trim_matches(['[', ']']).parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(ip)) => (ip.is_loopback(), ip.is_loopback()),
+        Ok(std::net::IpAddr::V6(ip)) => (
+            host == "[::1]",
+            ip.is_loopback() || ip.to_ipv4().is_some_and(|v4| v4.is_loopback()),
+        ),
+        Err(_) => (
+            host == "localhost",
+            bare == "localhost" || bare.ends_with(".localhost"),
+        ),
+    };
+    (raw_host.eq_ignore_ascii_case(host) && url.port() != Some(0) && canon == any).then_some(canon)
+}
+
+pub(crate) fn validate_endpoint_url(raw: &str) -> Result<(reqwest::Url, bool), &'static str> {
+    if has_disallowed_url_chars(raw) {
+        return Err("invalid endpoint URL");
+    }
+    let raw_host = extract_raw_url_host(raw).ok_or("invalid endpoint URL")?;
+    let url = reqwest::Url::parse(raw).map_err(|_| "invalid endpoint URL")?;
+    let loopback = is_canonical_host_match(raw_host, &url).ok_or("non-canonical endpoint URL")?;
+    if url.scheme() == "https" || (url.scheme() == "http" && loopback) {
+        return Ok((url, loopback));
+    }
+    Err("endpoint URL requires HTTPS or canonical loopback HTTP")
+}
+
+pub(crate) fn build_http_client(
+    redirect: reqwest::redirect::Policy,
+    loopback: bool,
+    timeouts: (u64, u64),
+) -> Result<reqwest::Client, reqwest::Error> {
+    let mut b = reqwest::Client::builder()
+        .redirect(redirect)
+        .connect_timeout(std::time::Duration::from_secs(timeouts.0))
+        .timeout(std::time::Duration::from_secs(timeouts.1));
+    if loopback {
+        let v4 = std::net::SocketAddr::from(([127, 0, 0, 1], 0));
+        let v6 = std::net::SocketAddr::from(([0u16, 0, 0, 0, 0, 0, 0, 1], 0));
+        b = b.no_proxy().resolve_to_addrs("localhost", &[v4, v6]);
+    }
+    b.build()
+}
+
+pub(crate) fn map_client_err(err: reqwest::Error) -> AgentError {
+    AgentError::Io(format!("HTTP client init failed: {err}"))
+}
+
+pub(crate) async fn read_bounded_body(
+    mut resp: reqwest::Response,
+    max: usize,
+) -> Result<(Vec<u8>, bool), reqwest::Error> {
+    let mut buf = Vec::new();
+    while let Some(chunk) = resp.chunk().await? {
+        let take = chunk.len().min(max.saturating_sub(buf.len()));
+        buf.extend_from_slice(&chunk[..take]);
+        if take < chunk.len() {
+            return Ok((buf, true));
+        }
+    }
+    Ok((buf, false))
+}
+
+async fn read_health_status(base: &str, resp: reqwest::Response) -> String {
+    let s = resp.status();
+    match (s.is_redirection(), s.is_success()) {
+        (true, _) => format!("contextlattice: unhealthy (status {s} redirect blocked)"),
+        (_, false) => format!("contextlattice: unhealthy (status {s})"),
+        _ => match read_bounded_body(resp, 16 * 1024).await {
+            Ok((_, true)) => "contextlattice: unhealthy (response exceeds size limit)".into(),
+            Ok((_, false)) => format!("contextlattice: healthy ({base})"),
+            Err(e) => format!("contextlattice: unreachable ({})", e.without_url()),
+        },
+    }
+}
+
 async fn probe_contextlattice_health(
     base_url: &str,
     client_result: Result<reqwest::Client, reqwest::Error>,
 ) -> String {
-    match client_result {
-        Ok(client) => match client.get(format!("{base_url}/health")).send().await {
-            Ok(resp) if resp.status().is_success() => {
-                format!("contextlattice: healthy ({base_url})")
-            }
-            Ok(resp) => format!("contextlattice: unhealthy (status {})", resp.status()),
-            Err(err) => format!("contextlattice: unreachable ({})", err),
-        },
-        Err(err) => format!("contextlattice: client_error ({})", err),
+    let client = match client_result {
+        Ok(c) => c,
+        Err(err) => return format!("contextlattice: client_error ({err})"),
+    };
+    let Ok((mut url, _)) = validate_endpoint_url(base_url) else {
+        return "contextlattice: unreachable (invalid endpoint URL)".into();
+    };
+    url.set_path(&format!("{}/health", url.path().trim_end_matches('/')));
+    match client.get(url).send().await {
+        Ok(resp) => read_health_status(base_url, resp).await,
+        Err(err) => format!("contextlattice: unreachable ({})", err.without_url()),
     }
 }
 
-pub async fn contextlattice_status() -> ContextLatticeStatus {
-    let base_url = std::env::var("CONTEXTLATTICE_ORCHESTRATOR_URL")
+fn resolve_contextlattice_base_url() -> String {
+    let raw = std::env::var("CONTEXTLATTICE_ORCHESTRATOR_URL")
         .or_else(|_| std::env::var("MEMMCP_ORCHESTRATOR_URL"))
-        .unwrap_or_else(|_| "http://127.0.0.1:8075".to_string())
-        .trim_end_matches('/')
-        .to_string();
-    let health_line = probe_contextlattice_health(
-        &base_url,
-        reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(2))
-            .build(),
-    )
-    .await;
+        .unwrap_or_else(|_| "http://127.0.0.1:8075".into());
+    raw.trim_end_matches('/').to_string()
+}
 
-    let preflight_line = format!(
-        "contextlattice preflight: Rust-native memory write endpoint {base_url}/memory/write"
-    );
-
+pub async fn contextlattice_status() -> ContextLatticeStatus {
+    let u = resolve_contextlattice_base_url();
+    let health_line = match validate_endpoint_url(&u) {
+        Ok((_, lo)) => {
+            let c = build_http_client(reqwest::redirect::Policy::none(), lo, (2, 2));
+            probe_contextlattice_health(&u, c).await
+        }
+        Err(reason) => format!("contextlattice: unreachable ({reason})"),
+    };
+    let s = u.split_once('@').map_or(u.as_str(), |_| "<invalid-url>");
+    let preflight_line =
+        format!("contextlattice preflight: Rust-native memory write endpoint {s}/memory/write");
     ContextLatticeStatus {
         health_line,
         preflight_line,
@@ -423,3 +521,10 @@ include!("runtime_status_mission_board.rs");
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "runtime_status_coverage_gen.rs"]
 mod coverage_gen_alpha_runtime_runtime_status;
+
+#[path = "../commands/command_cli_chat_skills/publish_impl.rs"]
+pub(crate) mod command_cli_chat_skills_publish;
+
+#[cfg(test)]
+#[path = "runtime_status_sec_tests.rs"]
+mod runtime_status_sec_tests;
