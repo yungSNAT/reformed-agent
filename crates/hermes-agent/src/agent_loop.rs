@@ -113,5 +113,9 @@ pub(crate) mod tests {
 mod guard_contract_tests;
 
 #[cfg(test)]
+#[path = "agent_loop/tests/read_file_focus.rs"]
+mod read_file_focus;
+
+#[cfg(test)]
 #[path = "agent_loop/tests/unified_run_parity.rs"]
 mod unified_run_parity_tests;

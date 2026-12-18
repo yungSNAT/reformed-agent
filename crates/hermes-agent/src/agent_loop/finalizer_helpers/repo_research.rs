@@ -43,6 +43,57 @@ fn explicit_task_anchors(messages: &[Message]) -> Vec<String> {
     anchors
 }
 
+// With "Use read_file on sample.txt", the only lexical anchor is the tool
+// name. An answer can instead name the exact file the user asked us to read.
+fn answer_names_requested_read(messages: &[Message], answer: &str) -> bool {
+    let user = latest_user_content(messages).unwrap_or_default();
+    let names_file = |text: &str, path: &str| {
+        text.match_indices(path).any(|(at, _)| {
+            // Keep leading dots and internal spaces, even inside quotes.
+            let before = text[..at].trim_end_matches(['`', '\'', '"', '(', '[']);
+            let after = text[at + path.len()..]
+                .trim_start_matches(['`', '\'', '"', ')', ']', ',', ';', ':', '.', '?', '!']);
+            before.chars().next_back().is_none_or(char::is_whitespace)
+                && after.chars().next().is_none_or(char::is_whitespace)
+        })
+    };
+    let mut completed = HashSet::new();
+    for msg in messages
+        .iter()
+        .rev()
+        .take_while(|m| m.role != MessageRole::User)
+    {
+        if msg.role == MessageRole::Tool && msg.name.as_deref() == Some("read_file") {
+            if let (Some(id), Some(body)) = (&msg.tool_call_id, &msg.content) {
+                if serde_json::from_str::<Value>(body)
+                    .is_ok_and(|v| v.get("error").is_none() && v["result"].is_string())
+                {
+                    completed.insert(id);
+                }
+            }
+        }
+        if msg.role != MessageRole::Assistant {
+            continue;
+        }
+        for call in msg.tool_calls.iter().flatten() {
+            if call.function.name != "read_file" || !completed.contains(&call.id) {
+                continue;
+            }
+            if let Ok(args) = serde_json::from_str::<Value>(&call.function.arguments) {
+                if let Some(path) = args["path"].as_str() {
+                    if !path.trim().is_empty()
+                        && names_file(&user, path)
+                        && names_file(answer, path)
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
 fn finalizer_task_focus_requires_retry(
     messages: &[Message],
     assistant_text: &str,
@@ -59,7 +110,9 @@ fn finalizer_task_focus_requires_retry(
         return false;
     }
     let lower = assistant_text.to_ascii_lowercase();
-    if lower.contains("blocked")
+    if (anchors.as_slice() == ["read_file"]
+        && answer_names_requested_read(messages, assistant_text))
+        || lower.contains("blocked")
         || lower.contains("unproven")
         || lower.contains("cannot verify")
         || lower.contains("not authenticated")
