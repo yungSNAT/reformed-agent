@@ -1,4 +1,41 @@
 use super::*;
+use std::sync::LazyLock;
+
+static DETAILS_BLOCK_RE: LazyLock<Option<regex::Regex>> = LazyLock::new(|| {
+    regex::RegexBuilder::new(r"<details\b[^>]*>.*?</details>")
+        .case_insensitive(true)
+        .dot_matches_new_line(true)
+        .build()
+        .ok()
+});
+
+static DETAILS_MATH_RE: LazyLock<Option<regex::Regex>> = LazyLock::new(|| {
+    regex::RegexBuilder::new(
+        r"(\$\$.*?\$\$|\\\[.*?\\\]|\\\(.*?\\\)|\\(?:sum|frac|alpha|beta|gamma|delta|theta|lambda|mu|pi|sigma|int|prod|sqrt|lim|infty|begin\{(?:equation|align|matrix|cases)\}))",
+    )
+    .case_insensitive(true)
+    .dot_matches_new_line(true)
+    .build()
+    .ok()
+});
+
+static TASK_LIST_RE: LazyLock<Option<regex::Regex>> =
+    LazyLock::new(|| regex::Regex::new(r"(?m)^\s*[-*]\s+\[[ xX]\]\s+").ok());
+
+static DETAILS_SUMMARY_TAG_RE: LazyLock<Option<regex::Regex>> = LazyLock::new(|| {
+    regex::RegexBuilder::new(r"(?m)^</?details\b|^</?summary\b")
+        .case_insensitive(true)
+        .build()
+        .ok()
+});
+
+fn has_non_table_rich_construct(content: &str) -> bool {
+    TASK_LIST_RE.as_ref().is_some_and(|re| re.is_match(content))
+        || DETAILS_SUMMARY_TAG_RE
+            .as_ref()
+            .is_some_and(|re| re.is_match(content))
+        || content.contains("$$")
+}
 
 impl TelegramAdapter {
     pub(in super::super) fn rich_send_is_disabled(&self) -> bool {
@@ -22,22 +59,14 @@ impl TelegramAdapter {
         if content.trim().is_empty() || !content.to_ascii_lowercase().contains("<details") {
             return false;
         }
-        let details = regex::RegexBuilder::new(r"<details\b[^>]*>.*?</details>")
-            .case_insensitive(true)
-            .dot_matches_new_line(true)
-            .build()
-            .expect("valid details regex");
-        let math = regex::RegexBuilder::new(
-            r"(\$\$.*?\$\$|\\\[.*?\\\]|\\\(.*?\\\)|\\(?:sum|frac|alpha|beta|gamma|delta|theta|lambda|mu|pi|sigma|int|prod|sqrt|lim|infty|begin\{(?:equation|align|matrix|cases)\}))",
-        )
-        .case_insensitive(true)
-        .dot_matches_new_line(true)
-        .build()
-        .expect("valid math regex");
-        let found = details
-            .find_iter(content)
-            .any(|block| math.is_match(block.as_str()));
-        found
+        DETAILS_BLOCK_RE
+            .as_ref()
+            .zip(DETAILS_MATH_RE.as_ref())
+            .is_some_and(|(details, math)| {
+                details
+                    .find_iter(content)
+                    .any(|block| math.is_match(block.as_str()))
+            })
     }
 
     pub(in super::super) fn has_telegram_desktop_cjk_rich_garble_shape(content: &str) -> bool {
@@ -58,27 +87,10 @@ impl TelegramAdapter {
         if content.trim().is_empty() {
             return false;
         }
-        if content
+        content
             .lines()
             .any(Self::looks_like_markdown_table_separator)
-        {
-            return true;
-        }
-        if regex::Regex::new(r"(?m)^\s*[-*]\s+\[[ xX]\]\s+")
-            .map(|re| re.is_match(content))
-            .unwrap_or(false)
-        {
-            return true;
-        }
-        if regex::RegexBuilder::new(r"(?m)^</?details\b|^</?summary\b")
-            .case_insensitive(true)
-            .build()
-            .map(|re| re.is_match(content))
-            .unwrap_or(false)
-        {
-            return true;
-        }
-        content.contains("$$")
+            || has_non_table_rich_construct(content)
     }
 
     pub(in super::super) fn content_is_pipe_table_primary(content: &str) -> bool {
@@ -89,21 +101,7 @@ impl TelegramAdapter {
         {
             return false;
         }
-        if regex::Regex::new(r"(?m)^\s*[-*]\s+\[[ xX]\]\s+")
-            .map(|re| re.is_match(content))
-            .unwrap_or(false)
-        {
-            return false;
-        }
-        if regex::RegexBuilder::new(r"(?m)^</?details\b|^</?summary\b")
-            .case_insensitive(true)
-            .build()
-            .map(|re| re.is_match(content))
-            .unwrap_or(false)
-        {
-            return false;
-        }
-        !content.contains("$$")
+        !has_non_table_rich_construct(content)
     }
 
     fn looks_like_markdown_table_separator(line: &str) -> bool {
@@ -427,3 +425,6 @@ impl TelegramAdapter {
         }
     }
 }
+
+#[cfg(test)]
+mod regex_cache_tests;
