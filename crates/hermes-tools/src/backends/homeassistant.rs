@@ -289,3 +289,7 @@ impl HomeAssistantBackend for HaRestBackend {
 #[cfg(test)]
 #[path = "homeassistant_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "homeassistant_mutants_tests.rs"]
+mod mutants_tests;

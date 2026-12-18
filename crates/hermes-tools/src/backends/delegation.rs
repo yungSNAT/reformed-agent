@@ -354,3 +354,7 @@ impl DelegationBackend for RpcDelegationBackend {
 #[cfg(test)]
 #[path = "delegation_tests.rs"]
 pub(super) mod tests;
+
+#[cfg(test)]
+#[path = "delegation_mutants_tests.rs"]
+mod mutants_tests;
