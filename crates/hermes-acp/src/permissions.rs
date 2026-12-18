@@ -10,6 +10,15 @@ use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
+#[path = "permission_grants.rs"]
+mod permission_grants;
+
+use permission_grants::TurnGrantLedger;
+pub use permission_grants::{
+    turn_scoped_approval_callback, turn_scoped_permission_options, TurnGrantAuthorization,
+    TurnGrantDecision, TurnGrantError, TurnGrantKind, TurnGrantRecord, TurnGrantScope,
+};
+
 // ---------------------------------------------------------------------------
 // Permission types
 // ---------------------------------------------------------------------------
@@ -196,6 +205,7 @@ pub fn auto_allow_callback() -> ApprovalCallback {
 pub struct PermissionStore {
     pending: Mutex<Vec<PermissionRequest>>,
     resolved: Mutex<Vec<(String, PermissionOutcome)>>,
+    turn_grants: Mutex<TurnGrantLedger>,
 }
 
 impl PermissionStore {
@@ -203,12 +213,33 @@ impl PermissionStore {
         Self {
             pending: Mutex::new(Vec::new()),
             resolved: Mutex::new(Vec::new()),
+            turn_grants: Mutex::new(TurnGrantLedger::new()),
         }
     }
 
     /// Add a new pending permission request.
     pub fn add_pending(&self, request: PermissionRequest) {
         self.pending.lock_or_recover().push(request);
+    }
+
+    /// Add a pending permission request bound strictly to a turn-scoped grant tuple.
+    pub fn add_scoped_pending(
+        &self,
+        request: PermissionRequest,
+        scope: TurnGrantScope,
+    ) -> Result<(), TurnGrantError> {
+        scope.validate()?;
+        if request.session_id != scope.session_id {
+            return Err(TurnGrantError::CrossSessionRequest {
+                request_session: request.session_id,
+                scope_session: scope.session_id,
+            });
+        }
+        let mut pending = self.pending.lock_or_recover();
+        let mut ledger = self.turn_grants.lock_or_recover();
+        ledger.register_pending_scope(request.id.clone(), scope, request.options.clone())?;
+        pending.push(request);
+        Ok(())
     }
 
     /// List all pending permission requests.
@@ -224,7 +255,11 @@ impl PermissionStore {
             pending.remove(idx);
             self.resolved
                 .lock_or_recover()
-                .push((request_id.to_string(), outcome));
+                .push((request_id.to_string(), outcome.clone()));
+            let _ = self
+                .turn_grants
+                .lock_or_recover()
+                .resolve_pending_scope(request_id, &outcome);
             true
         } else {
             false
@@ -235,6 +270,67 @@ impl PermissionStore {
     pub fn drain_resolved(&self) -> Vec<(String, PermissionOutcome)> {
         let mut resolved = self.resolved.lock_or_recover();
         std::mem::take(&mut *resolved)
+    }
+
+    /// Issue a turn-scoped approval grant bound to `(session_id, turn_id, tool_name, target_scope)`.
+    pub fn grant_turn_permission(
+        &self,
+        scope: TurnGrantScope,
+        kind: TurnGrantKind,
+    ) -> Result<String, TurnGrantError> {
+        self.turn_grants.lock_or_recover().grant(scope, kind)
+    }
+
+    /// Check and, for `AllowOnce`, atomically consume a matching active turn grant.
+    pub fn authorize_turn_tool(&self, scope: &TurnGrantScope) -> TurnGrantDecision {
+        self.turn_grants.lock_or_recover().authorize(scope)
+    }
+
+    /// Return whether an active turn-scoped grant currently covers `scope`.
+    #[must_use]
+    pub fn has_active_turn_grant(&self, scope: &TurnGrantScope) -> bool {
+        self.turn_grants.lock_or_recover().has_active_grant(scope)
+    }
+
+    /// Snapshot all currently active grants for `(session_id, turn_id)`.
+    #[must_use]
+    pub fn active_turn_grants(&self, session_id: &str, turn_id: u64) -> Vec<TurnGrantRecord> {
+        self.turn_grants
+            .lock_or_recover()
+            .active_grants_for_turn(session_id, turn_id)
+    }
+
+    /// Revoke all grants and expire pending scoped approvals for one turn.
+    pub fn revoke_turn(&self, session_id: &str, turn_id: u64) -> usize {
+        self.apply_revocation(|ledger| ledger.revoke_turn(session_id, turn_id))
+    }
+
+    /// Revoke all grants and pending scoped approvals for turns `<= cancel_through`.
+    pub fn revoke_turns_through(&self, session_id: &str, cancel_through: u64) -> usize {
+        self.apply_revocation(|ledger| ledger.revoke_turns_through(session_id, cancel_through))
+    }
+
+    /// Revoke all grants and pending scoped approvals for a torn-down session.
+    pub fn revoke_session(&self, session_id: &str) -> usize {
+        self.apply_revocation(|ledger| ledger.revoke_session(session_id))
+    }
+
+    fn apply_revocation(
+        &self,
+        revoke: impl FnOnce(&mut TurnGrantLedger) -> (usize, Vec<String>),
+    ) -> usize {
+        let mut pending = self.pending.lock_or_recover();
+        let mut resolved = self.resolved.lock_or_recover();
+        let mut ledger = self.turn_grants.lock_or_recover();
+        let (removed_grants, expired_ids) = revoke(&mut ledger);
+        if expired_ids.is_empty() {
+            return removed_grants;
+        }
+        pending.retain(|req| !expired_ids.contains(&req.id));
+        for req_id in expired_ids {
+            resolved.push((req_id, PermissionOutcome::Denied));
+        }
+        removed_grants
     }
 }
 

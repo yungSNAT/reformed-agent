@@ -6,6 +6,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::Value;
 
+#[path = "tools_scope.rs"]
+mod tools_scope;
+
+pub use tools_scope::{
+    classify_editor_tool, tool_requires_mutation_grant, AuthorizedToolCall, EditorToolClass,
+    ToolApprovalPolicy, ToolScopeError, TurnScopeGuard, TurnToolScope,
+};
+
 const TOOL_KIND_MAP: &[(&str, &str)] = &[
     ("read_file", "read"),
     ("search_files", "search"),

@@ -6,107 +6,82 @@ fn acp_mcp_servers_from_params(p: Option<&serde_json::Map<String, Value>>) -> Ve
         tracing::warn!("ACP mcp_servers parameter was not an array; ignoring");
         return Vec::new();
     };
+    let workspace = p
+        .and_then(|params| params.get("cwd"))
+        .and_then(Value::as_str)
+        .and_then(|cwd| crate::session::WorkspaceBoundary::bind("acp-mcp-params", cwd).ok());
+    let mut seen_names = std::collections::HashSet::new();
     items
         .iter()
-        .map(|item| {
-            // ACP's stdio server has no `type`; only http and sse name one.
-            let mut item = item.clone();
-            if let Some(server) = item.as_object_mut() {
-                if !server.contains_key("type") {
-                    server.insert("type".to_string(), Value::from("stdio"));
-                }
-            }
-            item
-        })
-        .filter_map(
-            |item| match serde_json::from_value::<McpServerConfig>(item) {
-                Ok(server) => Some(server),
-                Err(err) => {
-                    tracing::warn!("Ignoring invalid ACP MCP server entry: {}", err);
-                    None
-                }
-            },
-        )
+        .filter_map(parse_acp_mcp_server_item)
+        .filter(|server| accept_session_mcp_server(server, &mut seen_names, workspace.as_ref()))
         .collect()
 }
 
-fn bearer_token_from_headers(headers: &[EnvVar]) -> Option<String> {
-    headers
-        .iter()
-        .find(|header| header.name.eq_ignore_ascii_case("authorization"))
-        // Only the start: a trailing space must survive so "Bearer " strips to an empty token.
-        .map(|header| header.value.trim_start())
-        .filter(|value| !value.is_empty())
-        .map(|value| {
-            value
-                .strip_prefix("Bearer ")
-                .or_else(|| value.strip_prefix("bearer "))
-                .unwrap_or(value)
-                .trim()
-                .to_string()
-        })
-        .filter(|value| !value.is_empty())
+fn accept_session_mcp_server(
+    server: &McpServerConfig,
+    seen_names: &mut std::collections::HashSet<String>,
+    workspace: Option<&crate::session::WorkspaceBoundary>,
+) -> bool {
+    let dedup_key = mcp_config_validation::sanitized_server_name_for_dedup(server);
+    if !dedup_key.is_empty() && !seen_names.insert(dedup_key.clone()) {
+        tracing::warn!("Ignoring duplicate ACP MCP server '{}'", dedup_key);
+        return false;
+    }
+    if let Some(boundary) = workspace {
+        if let Err(err) = mcp_config_validation::validate_stdio_workspace_binding(server, boundary)
+        {
+            tracing::warn!("Ignoring workspace-escaping ACP MCP server: {}", err);
+            return false;
+        }
+    }
+    true
+}
+
+fn parse_acp_mcp_server_item(item: &Value) -> Option<McpServerConfig> {
+    // ACP's stdio server has no `type`; only http and sse name one.
+    let mut item = item.clone();
+    if let Some(server) = item.as_object_mut() {
+        if !server.contains_key("type") {
+            server.insert("type".to_string(), Value::from("stdio"));
+        }
+    }
+    match serde_json::from_value::<McpServerConfig>(item) {
+        Ok(server) => Some(server),
+        Err(err) => {
+            tracing::warn!("Ignoring invalid ACP MCP server entry: {}", err);
+            None
+        }
+    }
 }
 
 fn acp_mcp_server_to_hermes_config(
     server: &McpServerConfig,
 ) -> Option<(String, HermesMcpServerConfig)> {
-    match server {
-        McpServerConfig::Stdio {
-            name,
-            command,
-            args,
-            env,
-        } => {
-            let name = sanitize_mcp_name_component(name.trim());
-            if name.is_empty() || command.trim().is_empty() {
-                return None;
-            }
-            let mut config = HermesMcpServerConfig::stdio(command.trim(), args.clone());
-            for item in env {
-                if !item.name.trim().is_empty() {
-                    config = config.with_env(item.name.trim(), item.value.clone());
-                }
-            }
-            Some((name, config))
-        }
-        McpServerConfig::Http {
-            name,
-            url,
-            headers,
-            keepalive_interval,
-        }
-        | McpServerConfig::Sse {
-            name,
-            url,
-            headers,
-            keepalive_interval,
-        } => {
-            let name = sanitize_mcp_name_component(name.trim());
-            if name.is_empty() || url.trim().is_empty() {
-                return None;
-            }
-            let mut config = HermesMcpServerConfig::http(url.trim());
-            if let Some(seconds) = keepalive_interval {
-                config = config.with_keepalive_interval(*seconds);
-            }
-            if let Some(token) = bearer_token_from_headers(headers) {
-                config = config.with_auth(Arc::new(BearerTokenAuth::new(token)));
-            }
-            // Other headers the client names (an API key header, say) go
-            // with every request; Authorization travels as the token above.
-            config.headers = headers
-                .iter()
-                .filter(|h| {
-                    !h.name.trim().is_empty()
-                        && !h.name.trim().eq_ignore_ascii_case("authorization")
-                })
-                .map(|h| (h.name.trim().to_string(), h.value.clone()))
-                .collect();
-            Some((name, config))
+    match mcp_config_validation::validate_mcp_server_config(server, None) {
+        Ok(config) => Some(config),
+        Err(err) => {
+            tracing::warn!("Ignoring invalid ACP MCP server config: {}", err);
+            None
         }
     }
 }
+
+fn bearer_auth_from_headers(headers: &[EnvVar]) -> Option<Arc<BearerTokenAuth>> {
+    mcp_config_validation::bearer_token_from_headers(headers)
+        .map(|token| Arc::new(BearerTokenAuth::new(token)))
+}
+
+#[path = "mcp_config_validation.rs"]
+mod mcp_config_validation;
+
+pub use mcp_config_validation::{
+    validate_mcp_server_config, validate_session_mcp_servers, McpConfigValidationError,
+};
+
+#[cfg(test)]
+#[path = "mcp_config_tests.rs"]
+mod mcp_config_tests;
 
 fn expand_acp_enabled_toolsets(
     toolsets: impl IntoIterator<Item = String>,

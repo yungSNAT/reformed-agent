@@ -4,11 +4,20 @@
 
 use hermes_core::sync::MutexExt;
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+use crate::permissions::PermissionStore;
+
+#[path = "session_workspace.rs"]
+mod session_workspace;
+
+pub(crate) use session_workspace::validate_raw_path_str;
+pub use session_workspace::{PathRejection, WorkspaceBoundary, WorkspaceBoundaryError};
 
 // ---------------------------------------------------------------------------
 // SessionPhase
@@ -86,6 +95,7 @@ pub enum QueuedOrFinished {
 pub struct SessionState {
     pub session_id: String,
     pub cwd: String,
+    canonical_workspace_root: Option<PathBuf>,
     pub model: Option<String>,
     pub provider: Option<String>,
     pub api_mode: Option<String>,
@@ -143,9 +153,11 @@ impl SessionState {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
+        let canonical_workspace_root = try_bind_workspace_root(&session_id, &cwd);
         Self {
             session_id,
             cwd,
+            canonical_workspace_root,
             model: None,
             provider: None,
             api_mode: None,
@@ -177,15 +189,47 @@ impl SessionState {
             .as_secs();
     }
 
-    /// Finish the turn numbered `seq`, if it is the running one; whether a
-    /// cancel covers it.
-    fn finish_turn(&mut self, seq: u64, phase: SessionPhase) -> bool {
-        if self.turn_seq == Some(seq) {
+    /// Canonical workspace root bound to this session, if `cwd` resolved to an existing directory.
+    #[must_use]
+    pub fn canonical_workspace_root(&self) -> Option<&Path> {
+        self.canonical_workspace_root.as_deref()
+    }
+
+    /// Return the validated workspace boundary for this session, failing closed if unbound.
+    pub fn workspace_boundary(&self) -> Result<WorkspaceBoundary, WorkspaceBoundaryError> {
+        if let Some(root) = &self.canonical_workspace_root {
+            return Ok(WorkspaceBoundary::from_canonical_root(
+                self.session_id.clone(),
+                root.clone(),
+            ));
+        }
+        WorkspaceBoundary::bind(&self.session_id, &self.cwd).map_err(|err| {
+            WorkspaceBoundaryError::UnboundSession {
+                session_id: self.session_id.clone(),
+                reason: err.to_string(),
+            }
+        })
+    }
+
+    /// Validate and resolve `target` inside this session's canonical workspace boundary.
+    pub fn resolve_workspace_path(
+        &self,
+        target: impl AsRef<Path>,
+    ) -> Result<PathBuf, WorkspaceBoundaryError> {
+        self.workspace_boundary()?
+            .validate_for_session(&self.session_id, target)
+    }
+
+    /// Finish the turn numbered `seq`, if it is the running one; returns
+    /// `(was_running, cancelled)`.
+    fn finish_turn(&mut self, seq: u64, phase: SessionPhase) -> (bool, bool) {
+        let was_running = self.turn_seq == Some(seq);
+        if was_running {
             self.turn_seq = None;
             self.phase = phase;
             self.touch();
         }
-        seq <= self.cancel_through
+        (was_running, seq <= self.cancel_through)
     }
 }
 
@@ -238,6 +282,7 @@ type PersistCallback = dyn Fn(&SessionState) + Send + Sync;
 pub struct SessionManager {
     sessions: Mutex<HashMap<String, SessionState>>,
     on_persist: Option<Box<PersistCallback>>,
+    permission_store: Mutex<Option<Arc<PermissionStore>>>,
     /// Woken whenever a turn ends, for prompts waiting out a cancelled one.
     turn_ended: tokio::sync::Notify,
 }
@@ -247,8 +292,84 @@ impl SessionManager {
         Self {
             sessions: Mutex::new(HashMap::new()),
             on_persist: None,
+            permission_store: Mutex::new(None),
             turn_ended: tokio::sync::Notify::new(),
         }
+    }
+
+    /// Attach a [`PermissionStore`] whose per-turn grants are automatically revoked
+    /// on turn completion, turn cancellation, and session teardown.
+    #[must_use]
+    pub fn with_permission_store(self, store: Arc<PermissionStore>) -> Self {
+        *self.permission_store.lock_or_recover() = Some(store);
+        self
+    }
+
+    /// Attach or replace the [`PermissionStore`] notified on session lifecycle events.
+    pub fn attach_permission_store(&self, store: Arc<PermissionStore>) {
+        *self.permission_store.lock_or_recover() = Some(store);
+    }
+
+    /// Create a new session only if `cwd` binds to a valid canonical workspace directory.
+    pub fn create_bound_session(&self, cwd: &str) -> Result<SessionState, WorkspaceBoundaryError> {
+        let session_id = uuid::Uuid::new_v4().to_string();
+        let boundary = WorkspaceBoundary::bind(&session_id, cwd)?;
+        let mut state = SessionState::new(session_id.clone(), cwd.trim().to_string());
+        state.canonical_workspace_root = Some(boundary.into_root());
+        {
+            let mut sessions = self.sessions.lock_or_recover();
+            sessions.insert(session_id.clone(), state.clone());
+        }
+        self.persist(&state);
+        Ok(state)
+    }
+
+    /// Re-bind an existing session to a validated canonical workspace root.
+    pub fn bind_session_workspace(
+        &self,
+        session_id: &str,
+        cwd: &str,
+    ) -> Result<WorkspaceBoundary, WorkspaceBoundaryError> {
+        let boundary = WorkspaceBoundary::bind(session_id, cwd)?;
+        let snapshot = {
+            let mut sessions = self.sessions.lock_or_recover();
+            let Some(state) = sessions.get_mut(session_id) else {
+                return Err(WorkspaceBoundaryError::UnboundSession {
+                    session_id: session_id.to_string(),
+                    reason: "session not found".to_string(),
+                });
+            };
+            state.cwd = cwd.trim().to_string();
+            state.canonical_workspace_root = Some(boundary.root().to_path_buf());
+            state.touch();
+            state.clone()
+        };
+        self.persist(&snapshot);
+        Ok(boundary)
+    }
+
+    /// Return the validated workspace boundary for `session_id`, failing closed if missing or unbound.
+    pub fn workspace_boundary(
+        &self,
+        session_id: &str,
+    ) -> Result<WorkspaceBoundary, WorkspaceBoundaryError> {
+        let Some(state) = self.get_session(session_id) else {
+            return Err(WorkspaceBoundaryError::UnboundSession {
+                session_id: session_id.to_string(),
+                reason: "session not found".to_string(),
+            });
+        };
+        state.workspace_boundary()
+    }
+
+    /// Resolve `target` strictly inside `session_id`'s canonical workspace boundary.
+    pub fn resolve_session_path(
+        &self,
+        session_id: &str,
+        target: impl AsRef<Path>,
+    ) -> Result<PathBuf, WorkspaceBoundaryError> {
+        self.workspace_boundary(session_id)?
+            .validate_for_session(session_id, target)
     }
 
     /// Set a callback invoked whenever a session is persisted.
@@ -269,7 +390,7 @@ impl SessionManager {
     pub fn create_session_with_meta(&self, cwd: &str, update: SessionMetaUpdate) -> SessionState {
         let session_id = uuid::Uuid::new_v4().to_string();
         let mut state = SessionState::new(session_id.clone(), cwd.to_string());
-        apply_session_meta(&mut state, update);
+        apply_session_meta_and_workspace(&mut state, update);
         {
             let mut sessions = self.sessions.lock_or_recover();
             sessions.insert(session_id.clone(), state.clone());
@@ -315,7 +436,7 @@ impl SessionManager {
     ) -> Option<SessionState> {
         let mut sessions = self.sessions.lock_or_recover();
         if let Some(state) = sessions.get_mut(session_id) {
-            apply_session_meta(state, update);
+            apply_session_meta_and_workspace(state, update);
             state.touch();
             let cloned = state.clone();
             drop(sessions);
@@ -486,11 +607,14 @@ impl SessionManager {
     /// session in `phase`. Returns whether a cancel covers it, read under
     /// the same lock, so a cancel cannot fall between the two.
     pub fn finish_turn(&self, session_id: &str, seq: u64, phase: SessionPhase) -> bool {
-        let cancelled = self
+        let (was_running, cancelled) = self
             .sessions
             .lock_or_recover()
             .get_mut(session_id)
-            .is_some_and(|state| state.finish_turn(seq, phase));
+            .map_or((false, false), |state| state.finish_turn(seq, phase));
+        if was_running {
+            self.revoke_turn_permissions(session_id, seq);
+        }
         self.turn_ended.notify_waiters();
         cancelled
     }
@@ -505,7 +629,10 @@ impl SessionManager {
         seq: u64,
         phase: SessionPhase,
     ) -> QueuedOrFinished {
-        let next = self.pop_queued_or_finish(session_id, seq, phase);
+        let (next, finished_running) = self.pop_queued_or_finish(session_id, seq, phase);
+        if finished_running {
+            self.revoke_turn_permissions(session_id, seq);
+        }
         self.turn_ended.notify_waiters();
         next
     }
@@ -515,34 +642,40 @@ impl SessionManager {
         session_id: &str,
         seq: u64,
         phase: SessionPhase,
-    ) -> QueuedOrFinished {
+    ) -> (QueuedOrFinished, bool) {
         let mut sessions = self.sessions.lock_or_recover();
         let Some(state) = sessions.get_mut(session_id) else {
-            return QueuedOrFinished::Finished { cancelled: false };
+            return (QueuedOrFinished::Finished { cancelled: false }, false);
         };
         // A cancelled turn leaves the prompts sent after the cancel for the
         // turn that starts after it.
         if seq > state.cancel_through && !state.queued_prompts.is_empty() {
             state.touch();
-            return QueuedOrFinished::Queued(state.queued_prompts.remove(0));
+            return (
+                QueuedOrFinished::Queued(state.queued_prompts.remove(0)),
+                false,
+            );
         }
-        QueuedOrFinished::Finished {
-            cancelled: state.finish_turn(seq, phase),
-        }
+        let (was_running, cancelled) = state.finish_turn(seq, phase);
+        (QueuedOrFinished::Finished { cancelled }, was_running)
     }
 
     /// Mark the session cancelled, covering every prompt received so far,
     /// queued ones included.
     /// Returns the session as it was before.
     pub fn request_cancel(&self, session_id: &str) -> Option<SessionState> {
-        let mut sessions = self.sessions.lock_or_recover();
-        let state = sessions.get_mut(session_id)?;
-        let before = state.clone();
-        state.phase = SessionPhase::Cancelled;
-        state.cancel_through = state.prompts_received;
-        state.queued_prompts.clear();
-        state.after_cancel = None;
-        state.touch();
+        let (before, cancel_through) = {
+            let mut sessions = self.sessions.lock_or_recover();
+            let state = sessions.get_mut(session_id)?;
+            let before = state.clone();
+            state.phase = SessionPhase::Cancelled;
+            state.cancel_through = state.prompts_received;
+            state.queued_prompts.clear();
+            state.after_cancel = None;
+            state.touch();
+            (before, state.cancel_through)
+        };
+        self.revoke_turns_through_permissions(session_id, cancel_through);
         Some(before)
     }
 
@@ -651,7 +784,7 @@ impl SessionManager {
         new_state.mode = original.mode.clone();
         new_state.config_options = original.config_options.clone();
         new_state.history = original.history.clone();
-        apply_session_meta(&mut new_state, update);
+        apply_session_meta_and_workspace(&mut new_state, update);
         {
             let mut sessions = self.sessions.lock_or_recover();
             sessions.insert(new_id.clone(), new_state.clone());
@@ -661,10 +794,16 @@ impl SessionManager {
         Some(new_state)
     }
 
-    /// Remove a session.
+    /// Remove a session and revoke any turn-scoped permissions bound to it.
     pub fn remove_session(&self, session_id: &str) -> bool {
-        let mut sessions = self.sessions.lock_or_recover();
-        sessions.remove(session_id).is_some()
+        let removed = {
+            let mut sessions = self.sessions.lock_or_recover();
+            sessions.remove(session_id).is_some()
+        };
+        if removed {
+            self.revoke_session_permissions(session_id);
+        }
+        removed
     }
 
     /// List all sessions.
@@ -700,6 +839,42 @@ impl SessionManager {
         if let Some(ref cb) = self.on_persist {
             cb(state);
         }
+    }
+
+    fn attached_permission_store(&self) -> Option<Arc<PermissionStore>> {
+        self.permission_store.lock_or_recover().clone()
+    }
+
+    fn revoke_turn_permissions(&self, session_id: &str, turn_id: u64) {
+        if let Some(store) = self.attached_permission_store() {
+            let _ = store.revoke_turn(session_id, turn_id);
+        }
+    }
+
+    fn revoke_turns_through_permissions(&self, session_id: &str, cancel_through: u64) {
+        if let Some(store) = self.attached_permission_store() {
+            let _ = store.revoke_turns_through(session_id, cancel_through);
+        }
+    }
+
+    fn revoke_session_permissions(&self, session_id: &str) {
+        if let Some(store) = self.attached_permission_store() {
+            let _ = store.revoke_session(session_id);
+        }
+    }
+}
+
+fn try_bind_workspace_root(session_id: &str, cwd: &str) -> Option<PathBuf> {
+    WorkspaceBoundary::bind(session_id, cwd)
+        .ok()
+        .map(WorkspaceBoundary::into_root)
+}
+
+fn apply_session_meta_and_workspace(state: &mut SessionState, update: SessionMetaUpdate) {
+    let cwd_changed = update.cwd.is_some();
+    apply_session_meta(state, update);
+    if cwd_changed {
+        state.canonical_workspace_root = try_bind_workspace_root(&state.session_id, &state.cwd);
     }
 }
 
