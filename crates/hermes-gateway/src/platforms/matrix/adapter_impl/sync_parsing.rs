@@ -200,7 +200,8 @@ impl MatrixAdapter {
     fn kill_process_tree(child: &mut std::process::Child) -> bool {
         let pid = child.id();
         #[cfg(unix)]
-        let killed = Command::new("kill")
+        let killed = Command::new(resolve_unix_kill_path_with(std::path::Path::exists))
+            .env_clear()
             .args(["-s", "KILL", "--", &format!("-{pid}")])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -208,14 +209,21 @@ impl MatrixAdapter {
             .status()
             .is_ok_and(|s| s.success());
         #[cfg(windows)]
-        let killed = Command::new("taskkill")
-            .args(["/F", "/T", "/PID", &pid.to_string()])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .suppress_windows_console()
-            .status()
-            .is_ok_and(|s| s.success());
+        let killed = {
+            let env_root = std::env::var("SystemRoot").ok();
+            let system_root = resolve_windows_system_root(env_root.as_deref());
+            let taskkill = resolve_windows_taskkill_path(env_root.as_deref());
+            Command::new(taskkill)
+                .env_clear()
+                .env("SystemRoot", system_root)
+                .args(["/F", "/T", "/PID", &pid.to_string()])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .suppress_windows_console()
+                .status()
+                .is_ok_and(|s| s.success())
+        };
         #[cfg(not(any(unix, windows)))]
         let killed = false;
         let _ = child.kill();
@@ -391,4 +399,63 @@ impl MatrixAdapter {
             thread::sleep(Duration::from_millis(10));
         }
     }
+}
+
+#[cfg(any(windows, test))]
+const DEFAULT_WINDOWS_SYSTEM_ROOT: &str = "C:\\Windows";
+
+#[cfg(any(unix, test))]
+const UNIX_KILL_CANDIDATES: &[&str] = &["/bin/kill", "/usr/bin/kill"];
+
+#[cfg(any(windows, test))]
+fn has_windows_drive_root(root: &str) -> bool {
+    let bytes = root.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/')
+}
+
+#[cfg(any(windows, test))]
+fn is_valid_windows_system_root(root: &str) -> bool {
+    #[cfg(windows)]
+    let rooted = std::path::Path::new(root).is_absolute() && has_windows_drive_root(root);
+    #[cfg(not(windows))]
+    let rooted = has_windows_drive_root(root);
+
+    rooted
+        && !root.contains('\0')
+        && !root[3..].trim_matches(['\\', '/']).is_empty()
+        && !root[3..].split(['\\', '/']).any(|segment| segment == "..")
+}
+
+#[cfg(any(windows, test))]
+fn resolve_windows_system_root(system_root: Option<&str>) -> String {
+    match system_root
+        .map(str::trim)
+        .filter(|root| is_valid_windows_system_root(root))
+    {
+        Some(root) => root.trim_end_matches(['\\', '/']).to_string(),
+        None => DEFAULT_WINDOWS_SYSTEM_ROOT.to_string(),
+    }
+}
+
+#[cfg(any(windows, test))]
+fn resolve_windows_taskkill_path(system_root: Option<&str>) -> std::path::PathBuf {
+    let root = resolve_windows_system_root(system_root);
+    std::path::PathBuf::from(format!("{root}\\System32\\taskkill.exe"))
+}
+
+#[cfg(any(unix, test))]
+fn resolve_unix_kill_path_with<F>(exists: F) -> std::path::PathBuf
+where
+    F: Fn(&std::path::Path) -> bool,
+{
+    for candidate in UNIX_KILL_CANDIDATES {
+        let path = std::path::Path::new(candidate);
+        if exists(path) {
+            return path.to_path_buf();
+        }
+    }
+    std::path::PathBuf::from(UNIX_KILL_CANDIDATES[0])
 }

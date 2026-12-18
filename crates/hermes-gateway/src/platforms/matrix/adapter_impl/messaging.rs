@@ -1,18 +1,21 @@
 impl MatrixAdapter {
-    /// Send a plain-text or HTML message to a Matrix room.
-    pub async fn send_text(
+    async fn put_matrix_json(
         &self,
-        room_id: &str,
-        text: &str,
-        parse_mode: Option<ParseMode>,
-    ) -> Result<String, GatewayError> {
-        let txn_id = self.next_txn_id();
-        let url = format!(
-            "{}/_matrix/client/v3/rooms/{}/send/m.room.message/{}",
-            self.config.homeserver_url, room_id, txn_id
-        );
+        url: &str,
+        body: &serde_json::Value,
+        err_prefix: &str,
+    ) -> Result<reqwest::Response, GatewayError> {
+        self.client
+            .put(url)
+            .header("Authorization", self.auth_header())
+            .json(body)
+            .send()
+            .await
+            .map_err(|e| GatewayError::SendFailed(format!("{err_prefix}: {e}")))
+    }
 
-        let body = match parse_mode {
+    fn build_text_payload(text: &str, parse_mode: Option<ParseMode>) -> serde_json::Value {
+        match parse_mode {
             Some(ParseMode::Html) => serde_json::json!({
                 "msgtype": "m.text",
                 "body": text,
@@ -29,34 +32,28 @@ impl MatrixAdapter {
                 })
             }
             _ => serde_json::json!({ "msgtype": "m.text", "body": text }),
-        };
+        }
+    }
+
+    /// Send a plain-text or HTML message to a Matrix room.
+    pub async fn send_text(
+        &self,
+        room_id: &str,
+        text: &str,
+        parse_mode: Option<ParseMode>,
+    ) -> Result<String, GatewayError> {
+        let txn_id = self.next_txn_id();
+        let url = format!(
+            "{}/_matrix/client/v3/rooms/{}/send/m.room.message/{}",
+            self.config.homeserver_url, room_id, txn_id
+        );
+        let body = Self::build_text_payload(text, parse_mode);
 
         let resp = self
-            .client
-            .put(&url)
-            .header("Authorization", self.auth_header())
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| GatewayError::SendFailed(format!("Matrix send failed: {e}")))?;
+            .put_matrix_json(&url, &body, "Matrix send failed")
+            .await?;
 
-        if !resp.status().is_success() {
-            let text = resp.text().await.unwrap_or_default();
-            return Err(GatewayError::SendFailed(format!(
-                "Matrix API error: {text}"
-            )));
-        }
-
-        let result: serde_json::Value = resp
-            .json()
-            .await
-            .map_err(|e| GatewayError::SendFailed(format!("Matrix parse failed: {e}")))?;
-
-        Ok(result
-            .get("event_id")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string())
+        read_matrix_event_id(resp, "Matrix API error", "Matrix parse failed").await
     }
 
     /// Edit a message in a Matrix room using `m.replace` relation.
@@ -80,20 +77,10 @@ impl MatrixAdapter {
         });
 
         let resp = self
-            .client
-            .put(&url)
-            .header("Authorization", self.auth_header())
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| GatewayError::SendFailed(format!("Matrix edit failed: {e}")))?;
+            .put_matrix_json(&url, &body, "Matrix edit failed")
+            .await?;
 
-        if !resp.status().is_success() {
-            let text = resp.text().await.unwrap_or_default();
-            return Err(GatewayError::SendFailed(format!(
-                "Matrix edit API error: {text}"
-            )));
-        }
+        check_matrix_status(resp, "Matrix edit API error", GatewayError::SendFailed).await?;
         Ok(())
     }
 
@@ -123,31 +110,10 @@ impl MatrixAdapter {
         });
 
         let resp = self
-            .client
-            .put(&url)
-            .header("Authorization", self.auth_header())
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| GatewayError::SendFailed(format!("Matrix reaction failed: {e}")))?;
+            .put_matrix_json(&url, &body, "Matrix reaction failed")
+            .await?;
 
-        if !resp.status().is_success() {
-            let text = resp.text().await.unwrap_or_default();
-            return Err(GatewayError::SendFailed(format!(
-                "Matrix reaction error: {text}"
-            )));
-        }
-
-        let result: serde_json::Value = resp
-            .json()
-            .await
-            .map_err(|e| GatewayError::SendFailed(format!("Matrix reaction parse: {e}")))?;
-
-        Ok(result
-            .get("event_id")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string())
+        read_matrix_event_id(resp, "Matrix reaction error", "Matrix reaction parse").await
     }
 
     // -----------------------------------------------------------------------
@@ -173,31 +139,10 @@ impl MatrixAdapter {
         };
 
         let resp = self
-            .client
-            .put(&url)
-            .header("Authorization", self.auth_header())
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| GatewayError::SendFailed(format!("Matrix redact failed: {e}")))?;
+            .put_matrix_json(&url, &body, "Matrix redact failed")
+            .await?;
 
-        if !resp.status().is_success() {
-            let text = resp.text().await.unwrap_or_default();
-            return Err(GatewayError::SendFailed(format!(
-                "Matrix redact error: {text}"
-            )));
-        }
-
-        let result: serde_json::Value = resp
-            .json()
-            .await
-            .map_err(|e| GatewayError::SendFailed(format!("Matrix redact parse: {e}")))?;
-
-        Ok(result
-            .get("event_id")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string())
+        read_matrix_event_id(resp, "Matrix redact error", "Matrix redact parse").await
     }
 
     // -----------------------------------------------------------------------
@@ -224,12 +169,7 @@ impl MatrixAdapter {
             .await
             .map_err(|e| GatewayError::SendFailed(format!("Matrix read receipt failed: {e}")))?;
 
-        if !resp.status().is_success() {
-            let text = resp.text().await.unwrap_or_default();
-            return Err(GatewayError::SendFailed(format!(
-                "Matrix read receipt error: {text}"
-            )));
-        }
+        check_matrix_status(resp, "Matrix read receipt error", GatewayError::SendFailed).await?;
 
         debug!(room_id, event_id, "Read receipt sent");
         Ok(())
@@ -259,25 +199,12 @@ impl MatrixAdapter {
         };
 
         let resp = self
-            .client
-            .put(&url)
-            .header("Authorization", self.auth_header())
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| {
-                GatewayError::SendFailed(format!("Matrix typing indicator failed: {e}"))
-            })?;
+            .put_matrix_json(&url, &body, "Matrix typing indicator failed")
+            .await?;
 
-        if !resp.status().is_success() {
-            let text = resp.text().await.unwrap_or_default();
-            return Err(GatewayError::SendFailed(format!(
-                "Matrix typing error: {text}"
-            )));
-        }
+        check_matrix_status(resp, "Matrix typing error", GatewayError::SendFailed).await?;
 
         debug!(room_id, typing, "Typing indicator sent");
         Ok(())
     }
-
 }

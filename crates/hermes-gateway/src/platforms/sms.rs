@@ -14,6 +14,7 @@ use hermes_core::traits::{ParseMode, PlatformAdapter};
 use crate::adapter::{AdapterProxyConfig, BasePlatformAdapter};
 
 const TWILIO_API_BASE: &str = "https://api.twilio.com/2010-04-01";
+const TWILIO_ERROR_BODY_MAX_BYTES: usize = 8 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SmsConfig {
@@ -37,7 +38,10 @@ impl SmsAdapter {
     pub fn new(config: SmsConfig) -> Result<Self, GatewayError> {
         let base = BasePlatformAdapter::new(&config.account_sid).with_proxy(config.proxy.clone());
         base.validate_token()?;
-        let client = base.build_client()?;
+        let builder = base
+            .proxied_client_builder()?
+            .redirect(reqwest::redirect::Policy::none());
+        let client = crate::adapter::build(builder)?;
         let messages_url = format!(
             "{TWILIO_API_BASE}/Accounts/{}/Messages.json",
             urlencoding::encode(&config.account_sid)
@@ -94,6 +98,31 @@ fn request_error(label: &str, e: reqwest::Error) -> GatewayError {
     }
 }
 
+async fn read_twilio_error_body(mut resp: reqwest::Response, max_bytes: usize) -> String {
+    let mut out = Vec::new();
+    let mut exceeded = false;
+    loop {
+        match resp.chunk().await {
+            Ok(Some(chunk)) if chunk.len() <= max_bytes.saturating_sub(out.len()) => {
+                out.extend_from_slice(&chunk);
+            }
+            Ok(Some(chunk)) => {
+                let keep = max_bytes.saturating_sub(out.len());
+                out.extend_from_slice(&chunk[..keep]);
+                exceeded = true;
+                break;
+            }
+            Ok(None) | Err(_) => break,
+        }
+    }
+    let text = String::from_utf8_lossy(&out);
+    if exceeded {
+        format!("{text}...[truncated]")
+    } else {
+        text.into_owned()
+    }
+}
+
 /// Map a Twilio rejection so `send_error_kind` sees rate limits and the status.
 async fn twilio_rejection(resp: reqwest::Response, label: &str) -> GatewayError {
     let status = resp.status();
@@ -102,7 +131,7 @@ async fn twilio_rejection(resp: reqwest::Response, label: &str) -> GatewayError 
         let retry_after_secs = retry_after.and_then(|v| v.to_str().ok()?.parse().ok());
         return GatewayError::RateLimited { retry_after_secs };
     }
-    let text = resp.text().await.unwrap_or_default();
+    let text = read_twilio_error_body(resp, TWILIO_ERROR_BODY_MAX_BYTES).await;
     GatewayError::SendFailed(format!("{label}: HTTP {status}: {text}"))
 }
 
@@ -198,3 +227,7 @@ impl PlatformAdapter for SmsAdapter {
 #[cfg(test)]
 #[path = "sms_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "sms_sec_tests.rs"]
+mod sec_tests;
