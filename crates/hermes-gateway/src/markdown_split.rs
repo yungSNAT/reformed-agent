@@ -13,7 +13,8 @@ mod scan;
 
 #[cfg(test)]
 use scan::{
-    find_crossing_link_start, gfm_table_header_matches_divider, has_unclosed_inline_code,
+    count_escaped_table_cells, count_plain_table_cells, find_crossing_link_start,
+    gfm_table_cell_count, gfm_table_header_matches_divider, has_unclosed_inline_code,
     is_gfm_table_divider, is_in_code_block,
 };
 use scan::{

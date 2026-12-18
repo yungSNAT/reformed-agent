@@ -500,3 +500,61 @@ fn split_gfm_table_cells_with_unpaired_stars_preserve_header_carry() {
         assert!(!chunk.contains("\n*|"), "spurious star reopen in {chunk:?}");
     }
 }
+
+#[test]
+fn link_scan_fast_path_skips_plain_paragraphs_and_preserves_link_matches() {
+    for (text, pos, expected) in [
+        ("plain text without brackets", 10, None),
+        (
+            "prev [link](https://a.test)\n\nplain second paragraph",
+            36,
+            None,
+        ),
+        ("plain first paragraph\n\n[link](https://a.test)", 10, None),
+        ("see [guide](https://a.test) ok", 8, Some(4)),
+    ] {
+        assert_eq!(find_crossing_link_start(text, pos), expected, "{text:?}");
+    }
+}
+
+#[test]
+fn gfm_table_plain_fast_path_matches_inline_code_scanner_and_preserves_empty_cells() {
+    for (expected, rows) in [
+        (1, &["", "a", "|", "||", "| a |", "| a", "a |"][..]),
+        (2, &["|||", "| a | b |", "| a ||", "|| a |"]),
+        (3, &["| a | | c |", "a | b | c", "  | a | | c |  "]),
+    ] {
+        for &row in rows {
+            assert_eq!(count_plain_table_cells(row), expected, "plain {row:?}");
+            assert_eq!(count_escaped_table_cells(row), expected, "escaped {row:?}");
+            assert_eq!(gfm_table_cell_count(row), expected, "dispatch {row:?}");
+        }
+    }
+
+    assert_eq!(gfm_table_cell_count("| `|` |"), 1);
+    assert_eq!(gfm_table_cell_count("| `a | b` | | c |"), 3);
+    for row in [
+        "| `a | b` | c |",
+        "| ``a `|` b`` | c |",
+        "| don`t | b |",
+        "| \\`a | b` |",
+        "| a | b \\|",
+        "| a | b \\\\|",
+        "\\| a | b |",
+        "| a | b \\",
+    ] {
+        assert_eq!(gfm_table_cell_count(row), 2, "special {row:?}");
+    }
+
+    assert!(gfm_table_header_matches_divider(
+        "| `a | b` | c |",
+        "| --- | --- |"
+    ));
+    assert!(gfm_table_header_matches_divider(
+        "| a | | c |",
+        "| --- | --- | --- |"
+    ));
+    let table = "| `a | b` | c |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |";
+    let chunks = split_markdown(table, 40);
+    assert!(chunks.len() >= 2 && chunks[1].starts_with("| `a | b` | c |\n| --- | --- |\n"));
+}
