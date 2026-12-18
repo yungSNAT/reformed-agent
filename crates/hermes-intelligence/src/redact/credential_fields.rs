@@ -98,6 +98,10 @@ fn is_non_secret_value(raw: &str) -> bool {
             .any(|l| v.eq_ignore_ascii_case(l))
 }
 
+fn is_skip_value(raw: &str, normalize_redacted: bool) -> bool {
+    !(normalize_redacted && raw == "[REDACTED]") && is_non_secret_value(raw)
+}
+
 fn is_camel_split(bytes: &[u8], idx: usize) -> bool {
     if !bytes[idx].is_ascii_uppercase() {
         return false;
@@ -248,7 +252,7 @@ fn try_redact_json_quoted(text: &str, hdr: &JsonKeyHeader) -> Option<(usize, Str
     }
     let close_end = find_closing_quote(bytes, quote_pos + 1, val_quote, hdr.close_slashes)?;
     let inner = &text[quote_pos + 1..close_end - 1 - hdr.close_slashes];
-    if is_non_secret_value(inner) {
+    if is_skip_value(inner, hdr.key_quote == b'"' && val_quote == b'"') {
         return None;
     }
     let (esc, q) = (&text[hdr.val_start..quote_pos], val_quote as char);
@@ -369,7 +373,8 @@ fn match_env_assign(text: &str, start: usize) -> Option<(usize, usize, String)> 
     }
     let (inner_s, inner_e, total_e) = scan_assign_value(text, key_end, true)?;
     let inner = &text[inner_s..inner_e];
-    if is_non_secret_value(inner) {
+    let quoted = b"\"'".contains(&bytes[inner_s - 1]);
+    if is_skip_value(inner, quoted) {
         return None;
     }
     let masked = mask_scalar(inner);

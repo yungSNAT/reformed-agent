@@ -27,12 +27,8 @@ fn test_env_assignments_preserve_non_secrets_and_code() {
 
     let result = redact_sensitive_text("export SECRET_TOKEN=mypassword");
     assert!(
-        result.starts_with("export "),
-        "expected export prefix: {result}"
-    );
-    assert!(
-        result.contains("SECRET_TOKEN="),
-        "expected key kept: {result}"
+        result.starts_with("export ") && result.contains("SECRET_TOKEN="),
+        "expected export prefix and key: {result}"
     );
     assert!(!result.contains("mypassword"), "secret leaked: {result}");
 }
@@ -52,16 +48,7 @@ fn assignment_fast_path_skips_ordinary_progress_and_covers_all_keywords() {
     assert!(!may_have_password_key(&progress));
     assert_eq!(redact_sensitive_text(&progress), progress);
 
-    for keyword in [
-        "API_KEY",
-        "APIKEY",
-        "TOKEN",
-        "SECRET",
-        "PASSWORD",
-        "PASSWD",
-        "CREDENTIAL",
-        "AUTH",
-    ] {
+    for keyword in "API_KEY|APIKEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH".split('|') {
         let value = "examplevaluetoredact";
         let line = format!("APP_{keyword}={value}");
         assert!(may_have_assignment_key(&line), "gate must pass {keyword}");
@@ -146,24 +133,10 @@ fn json_bare_numeric_and_scalar_credentials_mask_as_valid_json() {
     let parsed: serde_json::Value =
         serde_json::from_str(&out).expect("numeric redaction must keep valid json");
 
-    for secret in [
-        "918273645546372819",
-        "987654",
-        "98765432",
-        "3.14159",
-        "123456",
-        "1.5e12",
-    ] {
+    for secret in "918273645546372819|987654|98765432|3.14159|123456|1.5e12".split('|') {
         assert!(!out.contains(secret), "bare number leaked {secret}: {out}");
     }
-    for key in [
-        "api_key",
-        "pin",
-        "secret",
-        "client_secret",
-        "password",
-        "signing_key",
-    ] {
+    for key in "api_key|pin|secret|client_secret|password|signing_key".split('|') {
         assert_eq!(parsed[key], "***", "expected masked {key}");
     }
     assert_eq!(parsed["max_tokens"], 4096);
@@ -213,7 +186,7 @@ fn json_escaped_nested_and_single_quoted_repr_credentials_are_masked() {
 fn json_preserves_harmless_values_code_and_handles_edges_in_linear_time() {
     let harmless = concat!(
         r#"{"api_key": null, "token": true, "secret": false, "pin": "", "#,
-        r#""client_secret": "[REDACTED]", "private_key": "${PRIV_KEY}", "#,
+        r#""client_secret": "[REDACTED_SECRET]", "private_key": "${PRIV_KEY}", "#,
         r#""bot_token": "***", "auth_token": "{{ secrets.TOK }}", "signing_key": "$SIGN_KEY"}"#
     );
     assert_eq!(redact_sensitive_text(harmless), harmless);
@@ -421,4 +394,68 @@ fn utf8_credentials_redact_safely_without_panicking() {
         redact_password_assignments("ключ password: пароль123"),
         "ключ [REDACTED_PASSWORD]"
     );
+}
+
+fn assert_idempotent_redaction(cases: &[(&str, &str)]) {
+    for &(input, expected) in cases {
+        let once = redact_sensitive_text(input);
+        assert_eq!(once, expected, "first pass mismatch for {input:?}");
+        assert_eq!(
+            redact_sensitive_text(&once),
+            expected,
+            "second pass mismatch for {input:?}"
+        );
+    }
+}
+
+#[test]
+fn desktop_gateway_env_span_markers_normalize_to_stars() {
+    assert_idempotent_redaction(&[
+        ("ok MY_TOKEN=\"[REDACTED]", "ok MY_TOKEN=\"***"),
+        ("MY_TOKEN=\"[REDACTED]\"\n", "MY_TOKEN=\"***\"\n"),
+        ("id;MY_TOKEN=\"[REDACTED]\"\n", "id;MY_TOKEN=\"***\"\n"),
+        (
+            "MY_TOKEN=\"[REDACTED]\": \"[REDACTED]\"\n",
+            "MY_TOKEN=\"***\": \"[REDACTED]\"\n",
+        ),
+        (
+            "PASSWORD=\"[REDACTED]\": \"[REDACTED]\"\n",
+            "PASSWORD=\"***\": \"[REDACTED]\"\n",
+        ),
+        (
+            "pre MY_TOKEN=\"[REDACTED]\"\nx\n",
+            "pre MY_TOKEN=\"***\"\nx\n",
+        ),
+        ("MY_TOKEN=\"[REDACTED]", "MY_TOKEN=\"***"),
+        ("id MY_TOKEN=\"[REDACTED]", "id MY_TOKEN=\"***"),
+        ("echo \"TOKEN=\"[REDACTED]\"\n", "echo \"TOKEN=\"***\"\n"),
+        ("echo 'TOKEN='[REDACTED]'\n", "echo 'TOKEN='***'\n"),
+    ]);
+}
+
+#[test]
+fn desktop_gateway_json_and_preserved_span_markers_match_contract() {
+    assert_idempotent_redaction(&[
+        (
+            "=\"x\" \"token\": \"[REDACTED]\" \"secret\": \"[REDACTED]\", \"after\": 1\n",
+            "=\"x\" \"token\": \"***\" \"secret\": \"***\", \"after\": 1\n",
+        ),
+        (
+            "[REDACTED PRIVATE KEY]\n\"password\": \"[REDACTED]\"\n",
+            "[REDACTED PRIVATE KEY]\n\"password\": \"***\"\n",
+        ),
+        (
+            r#"{"client_secret": "[REDACTED]"}"#,
+            r#"{"client_secret": "***"}"#,
+        ),
+        (
+            "{'password': '[REDACTED]'}\n",
+            "{'password': '[REDACTED]'}\n",
+        ),
+        (
+            "api_key = \"[REDACTED]\" ok\n",
+            "api_key = \"[REDACTED]\" ok\n",
+        ),
+        ("id \"[REDACTED]", "id \"[REDACTED]"),
+    ]);
 }
