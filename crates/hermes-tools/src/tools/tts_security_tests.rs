@@ -5,7 +5,7 @@ async fn empty_nul_directory_like_drive_relative_and_namespace_paths_are_refused
     for raw in ["", "   ", "bad\0name.mp3"] {
         assert_invalid_param(raw, "Invalid output_path").await;
     }
-    for raw in ["/", ".", "audio/", r"audio\", "audio/.", r"audio\."] {
+    for raw in ["/", ".", "audio/", "audio\\", "audio/.", r"audio\."] {
         assert_invalid_param(raw, "not a directory").await;
     }
     for raw in [
@@ -36,7 +36,7 @@ async fn empty_nul_directory_like_drive_relative_and_namespace_paths_are_refused
 
 #[tokio::test]
 async fn tilde_paths_expand_to_home_and_fail_closed_on_invalid_forms() {
-    for raw in ["~", "~/", r"~\", "~///"] {
+    for raw in ["~", "~/", "~\\", "~///"] {
         assert_invalid_param(raw, "not a directory").await;
     }
     for raw in ["~/.bashrc", r"~\.bashrc", "~root/speech.mp3", "~alice"] {
@@ -264,9 +264,21 @@ fn metadata_and_path_helpers_handle_edge_cases() {
         PathBuf::from(r"C:\audio\speech.mp3")
     );
     assert_eq!(
-        simplify_canonical_path(PathBuf::from(r"\\?\UNC\server\share\a.mp3")),
-        PathBuf::from(r"\\?\UNC\server\share\a.mp3")
+        simplify_canonical_path(PathBuf::from(r"\\?\C:")),
+        PathBuf::from("C:")
     );
+    for unchanged in [
+        r"\\?\C:relative",
+        r"\\?\ab\foo",
+        r"\\?\C",
+        r"\\?\1:\foo",
+        r"\\?\UNC\server\share\a.mp3",
+    ] {
+        assert_eq!(
+            simplify_canonical_path(PathBuf::from(unchanged)),
+            PathBuf::from(unchanged)
+        );
+    }
     assert!(matches!(
         path_to_utf8(&bad_utf8, "speech.mp3"),
         Err(ToolError::InvalidParams(msg)) if msg.contains("UTF-8")
@@ -277,7 +289,6 @@ fn metadata_and_path_helpers_handle_edge_cases() {
 fn stub_fs_target_error_paths_fail_closed() {
     let raw = "/hermes-stub/sub/speech.mp3";
     let abs = normalize_path_lexical(Path::new(raw));
-
     let fail_abs = StubFs {
         fail_absolute: true,
         ..StubFs::default()
@@ -286,14 +297,12 @@ fn stub_fs_target_error_paths_fail_closed() {
         check_output_path_with(raw, &fail_abs, false),
         Err(ToolError::InvalidParams(msg)) if msg.contains("cwd unavailable")
     ));
-
     let mut fail_target_stat = StubFs::default();
     fail_target_stat.denied_entries.push(abs.clone());
     assert!(matches!(
         check_output_path_with(raw, &fail_target_stat, false),
         Err(ToolError::ExecutionFailed(msg)) if msg.contains("cannot inspect output_path")
     ));
-
     let mut fail_existing_canon = StubFs::default();
     fail_existing_canon
         .entries
@@ -302,7 +311,6 @@ fn stub_fs_target_error_paths_fail_closed() {
         check_output_path_with(raw, &fail_existing_canon, false),
         Err(ToolError::ExecutionFailed(msg)) if msg.contains("cannot resolve output_path")
     ));
-
     let mut unc_symlink = StubFs::default();
     unc_symlink
         .entries
@@ -314,7 +322,6 @@ fn stub_fs_target_error_paths_fail_closed() {
         check_output_path_with(raw, &unc_symlink, true),
         Err(ToolError::ExecutionFailed(msg)) if msg.contains("namespace")
     ));
-
     let mut loop_symlink = StubFs::default();
     loop_symlink
         .entries
@@ -376,4 +383,112 @@ fn stub_fs_ancestor_error_paths_fail_closed() {
         check_output_path_with(raw, &non_utf8_anc, false),
         Err(ToolError::InvalidParams(msg)) if msg.contains("UTF-8")
     ));
+}
+
+#[test]
+fn stub_fs_resolved_safe_root_enforces_canonical_containment() {
+    let alias = normalize_path_lexical(Path::new("/hermes-stub/alias"));
+    let sub = alias.join("sub");
+    let real = normalize_path_lexical(Path::new("/hermes-stub/real"));
+    let real_sub = real.join("sub");
+    let outside = normalize_path_lexical(Path::new("/hermes-stub/outside"));
+
+    let mut ok_stub = StubFs {
+        safe_root: Some(alias.clone()),
+        ..StubFs::default()
+    };
+    ok_stub.canonicals.insert(alias.clone(), real.clone());
+    ok_stub
+        .entries
+        .insert(sub.clone(), Some(PathEntryKind::Symlink));
+    ok_stub.canonicals.insert(sub.clone(), real_sub.clone());
+    ok_stub
+        .entries
+        .insert(real_sub.clone(), Some(PathEntryKind::Directory));
+    assert_eq!(
+        check_output_path_with("/hermes-stub/alias/sub/speech.mp3", &ok_stub, false).unwrap(),
+        real_sub.join("speech.mp3").to_str().unwrap()
+    );
+
+    ok_stub.canonicals.insert(sub, outside.clone());
+    ok_stub
+        .entries
+        .insert(outside, Some(PathEntryKind::Directory));
+    assert!(matches!(
+        check_output_path_with("/hermes-stub/alias/sub/speech.mp3", &ok_stub, false),
+        Err(ToolError::ExecutionFailed(msg)) if msg.contains("Write denied")
+    ));
+
+    let guard = CredentialGuard::path_only();
+    for bad in [
+        real.join(".env"),
+        real.join(".env."),
+        PathBuf::from("/etc/passwd"),
+    ] {
+        assert!(matches!(
+            check_resolved_credential_guard(&guard, &bad, &ok_stub, false),
+            Err(ToolError::ExecutionFailed(msg)) if msg.contains("Write denied")
+        ));
+    }
+}
+
+#[test]
+fn stub_fs_safe_root_error_paths_fail_closed() {
+    let guard = CredentialGuard::path_only();
+    let alias = normalize_path_lexical(Path::new("/hermes-stub/alias"));
+    let target = normalize_path_lexical(Path::new("/hermes-stub/real/speech.mp3"));
+
+    let fail_abs = StubFs {
+        safe_root: Some(alias.clone()),
+        fail_absolute: true,
+        ..StubFs::default()
+    };
+    assert!(check_resolved_credential_guard(&guard, &target, &fail_abs, false).is_err());
+
+    let mut denied_root = StubFs {
+        safe_root: Some(alias.clone()),
+        ..StubFs::default()
+    };
+    denied_root.denied_entries.push(alias.clone());
+    assert!(check_resolved_credential_guard(&guard, &target, &denied_root, false).is_err());
+
+    let mut dangling = StubFs {
+        safe_root: Some(alias.clone()),
+        ..StubFs::default()
+    };
+    dangling
+        .entries
+        .insert(alias.clone(), Some(PathEntryKind::Symlink));
+    assert!(check_resolved_credential_guard(&guard, &target, &dangling, false).is_err());
+
+    let mut unc = StubFs {
+        safe_root: Some(alias.clone()),
+        ..StubFs::default()
+    };
+    unc.canonicals
+        .insert(alias, PathBuf::from(r"\\?\UNC\evil\share"));
+    assert!(check_resolved_credential_guard(&guard, &target, &unc, true).is_err());
+}
+
+#[test]
+fn stub_fs_safe_root_handles_non_utf8_and_tilde_home() {
+    let guard = CredentialGuard::path_only();
+    let real = normalize_path_lexical(Path::new("/hermes-stub/real"));
+    let target = real.join("speech.mp3");
+
+    let bad_utf8 = non_utf8_path();
+    let mut non_utf8 = StubFs {
+        safe_root: Some(bad_utf8.clone()),
+        ..StubFs::default()
+    };
+    non_utf8.canonicals.insert(bad_utf8, real.clone());
+    assert!(check_resolved_credential_guard(&guard, &target, &non_utf8, false).is_ok());
+
+    let mut tilde = StubFs {
+        home: Some(real.clone()),
+        safe_root: Some(PathBuf::from("~")),
+        ..StubFs::default()
+    };
+    tilde.canonicals.insert(real.clone(), real);
+    assert!(check_resolved_credential_guard(&guard, &target, &tilde, false).is_ok());
 }

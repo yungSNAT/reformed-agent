@@ -113,6 +113,10 @@ impl OutputPathFs for HomeOverrideFs {
         Some(self.home.clone())
     }
 
+    fn safe_root(&self) -> Option<PathBuf> {
+        RealOutputPathFs.safe_root()
+    }
+
     fn absolute(&self, path: &Path) -> io::Result<PathBuf> {
         RealOutputPathFs.absolute(path)
     }
@@ -133,6 +137,7 @@ impl OutputPathFs for HomeOverrideFs {
 #[derive(Default)]
 pub(super) struct StubFs {
     pub(super) home: Option<PathBuf>,
+    pub(super) safe_root: Option<PathBuf>,
     pub(super) fail_absolute: bool,
     pub(super) entries: HashMap<PathBuf, Option<PathEntryKind>>,
     pub(super) denied_entries: Vec<PathBuf>,
@@ -143,6 +148,10 @@ pub(super) struct StubFs {
 impl OutputPathFs for StubFs {
     fn home_dir(&self) -> Option<PathBuf> {
         self.home.clone()
+    }
+
+    fn safe_root(&self) -> Option<PathBuf> {
+        self.safe_root.clone()
     }
 
     fn absolute(&self, path: &Path) -> io::Result<PathBuf> {
@@ -265,7 +274,6 @@ async fn symlink_final_component_is_refused_for_protected_and_ordinary_targets()
     let work = tmp.path().join("work");
     tokio::fs::create_dir_all(&ssh_dir).await.unwrap();
     tokio::fs::create_dir_all(&work).await.unwrap();
-
     let env_file = project.join(".env");
     tokio::fs::write(&env_file, "SECRET=1").await.unwrap();
     tokio::fs::write(ssh_dir.join("existing.mp3"), "secret")
@@ -308,4 +316,110 @@ async fn symlink_final_component_is_refused_for_protected_and_ordinary_targets()
         "SECRET=1"
     );
     assert_eq!(tokio::fs::read_to_string(&victim).await.unwrap(), "keep");
+}
+
+fn create_dir_symlink_sync(target: &Path, link: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_dir(target, link).unwrap();
+}
+
+async fn assert_symlinked_safe_root_cases(alias: &Path, real: &Path, real_canon: &Path) {
+    let nested = Path::new("nested").join("new.mp3");
+    for rel in [Path::new("new.mp3"), nested.as_path()] {
+        let (res, called, got) = run_with_output_path(&alias.join(rel).to_string_lossy()).await;
+        assert_eq!((res.unwrap(), called), ("synthesized".into(), true));
+        assert_eq!(got.as_deref(), real_canon.join(rel).to_str());
+    }
+    for blocked in [
+        alias.join("escape").join("new.mp3"),
+        real.join("new.mp3"),
+        alias.join(".env"),
+        alias.join("ssh_link").join("new.mp3"),
+    ] {
+        assert_exec_denied(&blocked.to_string_lossy(), "Write denied").await;
+    }
+    assert_exec_denied(
+        &alias.join("existing.mp3").to_string_lossy(),
+        "already exists",
+    )
+    .await;
+    assert_invalid_param(&alias.join("subdir").to_string_lossy(), "not a directory").await;
+}
+
+#[test]
+fn symlinked_safe_root_allows_contained_writes_and_blocks_escapes() {
+    let test = "symlinked_safe_root_allows_contained_writes_and_blocks_escapes";
+    if crate::test_env::run_isolated_test(module_path!(), test) {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let (real, outside, alias) = (
+        tmp.path().join("real"),
+        tmp.path().join("outside"),
+        tmp.path().join("alias"),
+    );
+    for dir in [real.join("subdir"), real.join(".ssh"), outside.clone()] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    std::fs::write(real.join("existing.mp3"), "keep").unwrap();
+    for (target, link) in [
+        (&real, alias.clone()),
+        (&outside, real.join("escape")),
+        (&real.join(".ssh"), real.join("ssh_link")),
+    ] {
+        create_dir_symlink_sync(target, &link);
+    }
+    let real_canon = simplify_canonical_path(std::fs::canonicalize(&real).unwrap());
+
+    crate::test_env::with_env(&[("HERMES_WRITE_SAFE_ROOT", Some(&alias))], || {
+        assert_eq!(RealOutputPathFs.safe_root(), Some(alias.clone()));
+        tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(assert_symlinked_safe_root_cases(&alias, &real, &real_canon));
+        let guard = CredentialGuard::path_only();
+        assert!(check_resolved_credential_guard(
+            &guard,
+            &outside.join("new.mp3"),
+            &RealOutputPathFs,
+            cfg!(windows),
+        )
+        .is_err());
+    });
+}
+
+#[test]
+fn safe_root_empty_and_nonexistent_under_symlink_behave_consistently() {
+    if crate::test_env::run_isolated_test(
+        module_path!(),
+        "safe_root_empty_and_nonexistent_under_symlink_behave_consistently",
+    ) {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let real = tmp.path().join("real");
+    let alias = tmp.path().join("alias");
+    std::fs::create_dir_all(&real).unwrap();
+    create_dir_symlink_sync(&real, &alias);
+    let real_canon = simplify_canonical_path(std::fs::canonicalize(&real).unwrap());
+
+    crate::test_env::with_env(&[("HERMES_WRITE_SAFE_ROOT", Some(Path::new("")))], || {
+        assert_eq!(RealOutputPathFs.safe_root(), None);
+    });
+    let future_safe = alias.join("future_safe");
+    crate::test_env::with_env(&[("HERMES_WRITE_SAFE_ROOT", Some(&future_safe))], || {
+        let ok = check_output_path(&future_safe.join("new.mp3").to_string_lossy()).unwrap();
+        assert_eq!(
+            ok,
+            real_canon
+                .join("future_safe")
+                .join("new.mp3")
+                .to_str()
+                .unwrap()
+        );
+        let err =
+            check_output_path(&alias.join("other").join("new.mp3").to_string_lossy()).unwrap_err();
+        assert!(matches!(err, ToolError::ExecutionFailed(msg) if msg.contains("Write denied")));
+    });
 }
