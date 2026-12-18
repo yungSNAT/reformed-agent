@@ -1,3 +1,5 @@
+mod generic_sse;
+
 /// A generic LLM provider that can be configured for any OpenAI-compatible API.
 ///
 /// This is the primary provider used by the agent loop. It supports
@@ -990,111 +992,16 @@ impl LlmProvider for GenericProvider {
         model: Option<&str>,
         extra_body: Option<&Value>,
     ) -> BoxStream<'static, Result<StreamChunk, AgentError>> {
-        let provider = self.clone();
-        let messages = messages.to_vec();
-        let tools = tools.to_vec();
-        let model = model.map(|s| s.to_string());
-        let extra_body = extra_body.cloned();
-
-        async_stream::stream! {
-            provider.check_rate_limit().await;
-
-            let api_key = provider.effective_api_key();
-            let effective_model = resolve_openai_compatible_dynamic_wire_model(
-                model.as_deref().unwrap_or(&provider.model),
-                &api_key,
-                &provider.base_url,
-            );
-            let mut body = provider.chat_request_body(ChatRequestParams {
-                messages: &messages,
-                tools: &tools,
+        generic_sse::stream_chat_completion(
+            self.clone(),
+            generic_sse::StreamRequest {
+                messages: messages.to_vec(),
+                tools: tools.to_vec(),
                 max_tokens,
                 temperature,
-                effective_model: effective_model.as_str(),
-                extra_body: extra_body.as_ref(),
-                stream: true,
-            });
-            // Request usage in the final streaming chunk
-            body["stream_options"] = serde_json::json!({"include_usage": true});
-
-            let url = format!("{}/chat/completions", provider.base_url.trim_end_matches('/'));
-
-            let resp = match provider
-                .send_with_dead_connection_recovery(&url, &api_key, &body)
-                .await
-            {
-                Ok(r) => r,
-                Err(e) => {
-                    yield Err(e);
-                    return;
-                }
-            };
-
-            provider.update_rate_limit(resp.headers());
-            mark_if_rate_limited(provider.credential_pool.as_deref(), &api_key, resp.status(), resp.headers());
-            provider.capture_nous_credits_headers(resp.headers());
-
-            let mut events = match SseEvents::open(resp).await {
-                Ok(events) => events,
-                Err(e) => {
-                    yield Err(e);
-                    return;
-                }
-            };
-
-            // Process complete SSE events (separated by double newlines)
-            while let Some(event_block) = events.next().await {
-                let event_block = match event_block {
-                    Ok(block) => block,
-                    Err(e) => {
-                        yield Err(e);
-                        return;
-                    }
-                };
-                for line in event_block.lines() {
-                    let line = line.trim();
-                    if line.is_empty() || line.starts_with(':') {
-                        continue;
-                    }
-                    if let Some(data) = line.strip_prefix("data: ") {
-                        let data = data.trim();
-                        if data == "[DONE]" {
-                            // Stream finished
-                            return;
-                        }
-                        match serde_json::from_str::<Value>(data) {
-                            Ok(json) => {
-                                if let Some(chunk) = parse_sse_chunk(&json) {
-                                    yield Ok(chunk);
-                                }
-                            }
-                            Err(e) => {
-                                tracing::warn!("Failed to parse SSE data: {e}");
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Process any remaining data in the buffer
-            let rest = events.rest();
-            if !rest.trim().is_empty() {
-                for line in rest.lines() {
-                    let line = line.trim();
-                    if let Some(data) = line.strip_prefix("data: ") {
-                        let data = data.trim();
-                        if data == "[DONE]" {
-                            return;
-                        }
-                        if let Ok(json) = serde_json::from_str::<Value>(data) {
-                            if let Some(chunk) = parse_sse_chunk(&json) {
-                                yield Ok(chunk);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        .boxed()
+                model: model.map(str::to_string),
+                extra_body: extra_body.cloned(),
+            },
+        )
     }
 }
