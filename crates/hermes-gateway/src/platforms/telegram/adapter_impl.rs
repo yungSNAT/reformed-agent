@@ -8,6 +8,7 @@ mod image_approval;
 include!("adapter_impl/media_delivery.rs");
 mod message_parsing;
 include!("adapter_impl/message_routing.rs");
+pub(super) mod draft_stream;
 mod polling;
 mod rich_text;
 mod text_delivery;
