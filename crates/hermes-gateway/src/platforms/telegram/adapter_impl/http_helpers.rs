@@ -1,5 +1,9 @@
 use super::*;
 
+use crate::relay::http_guard::{
+    read_bounded_json, read_bounded_text, PLATFORM_JSON_MAX_BYTES, SMALL_HTTP_BODY_MAX_BYTES,
+};
+
 impl TelegramAdapter {
     /// POST JSON to a Telegram API endpoint and deserialize the response.
     ///
@@ -42,6 +46,42 @@ impl TelegramAdapter {
         self.post_json_with_request_timeout(url, body, None).await
     }
 
+    async fn send_json_request(
+        &self,
+        url: &str,
+        body: &serde_json::Value,
+        request_timeout: Option<Duration>,
+    ) -> Result<reqwest::Response, GatewayError> {
+        let mut request = self.client.post(url).json(body);
+        if let Some(timeout) = request_timeout {
+            request = request.timeout(timeout);
+        }
+        request.send().await.map_err(|e| {
+            // Only a connect-phase failure is safe to retry; after that
+            // Telegram may have acted on the request.
+            let connect = e.is_connect();
+            let text = format!("Telegram API request failed: {}", e.without_url());
+            if connect {
+                GatewayError::ConnectionFailed(text)
+            } else {
+                GatewayError::SendFailed(text)
+            }
+        })
+    }
+
+    async fn read_rate_limit_retry_after(resp: reqwest::Response) -> u64 {
+        let text = read_bounded_text(resp, SMALL_HTTP_BODY_MAX_BYTES)
+            .await
+            .unwrap_or_default();
+        Self::retry_after_from_telegram_body(&text).unwrap_or(5)
+    }
+
+    async fn read_error_body(resp: reqwest::Response) -> String {
+        match read_bounded_text(resp, SMALL_HTTP_BODY_MAX_BYTES).await {
+            Ok(text) | Err(text) => text,
+        }
+    }
+
     pub(in super::super) async fn post_json_with_request_timeout<T: serde::de::DeserializeOwned>(
         &self,
         url: &str,
@@ -51,29 +91,11 @@ impl TelegramAdapter {
         let mut retries = 0u32;
 
         loop {
-            let mut request = self.client.post(url).json(body);
-            if let Some(timeout) = request_timeout {
-                request = request.timeout(timeout);
-            }
-            let resp = request.send().await.map_err(|e| {
-                // Only a connect-phase failure is safe to retry; after that
-                // Telegram may have acted on the request.
-                let connect = e.is_connect();
-                let text = format!("Telegram API request failed: {}", e.without_url());
-                if connect {
-                    GatewayError::ConnectionFailed(text)
-                } else {
-                    GatewayError::SendFailed(text)
-                }
-            })?;
-
+            let resp = self.send_json_request(url, body, request_timeout).await?;
             let status = resp.status();
 
             if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-                let text = resp.text().await.unwrap_or_default();
-
-                let retry_after = Self::retry_after_from_telegram_body(&text).unwrap_or(5);
-
+                let retry_after = Self::read_rate_limit_retry_after(resp).await;
                 retries += 1;
                 if retries > RATE_LIMIT_MAX_RETRIES {
                     return Err(GatewayError::RateLimited {
@@ -81,29 +103,25 @@ impl TelegramAdapter {
                     });
                 }
 
-                warn!(
-                    retry_after_secs = retry_after,
-                    attempt = retries,
-                    "Telegram API rate limited, backing off"
-                );
-                tokio::time::sleep(tokio::time::Duration::from_secs(retry_after)).await;
+                warn!(retry_after, retries, "Telegram API rate limited");
+                tokio::time::sleep(Duration::from_secs(retry_after)).await;
                 continue;
             }
 
             if !status.is_success() {
-                let text = resp.text().await.unwrap_or_default();
+                let text = Self::read_error_body(resp).await;
                 return Err(GatewayError::SendFailed(format!(
-                    "Telegram API returned HTTP {}: {}",
-                    status, text
+                    "Telegram API returned HTTP {status}: {text}"
                 )));
             }
 
-            return resp.json::<TelegramResponse<T>>().await.map_err(|e| {
-                GatewayError::ConnectionFailed(format!(
-                    "Failed to parse Telegram API response: {}",
-                    e.without_url()
-                ))
-            });
+            return read_bounded_json(resp, PLATFORM_JSON_MAX_BYTES)
+                .await
+                .map_err(|err| {
+                    GatewayError::ConnectionFailed(format!(
+                        "Failed to parse Telegram API response: {err}"
+                    ))
+                });
         }
     }
 
@@ -140,3 +158,6 @@ impl TelegramAdapter {
         }
     }
 }
+
+#[cfg(test)]
+mod bounds_tests;
