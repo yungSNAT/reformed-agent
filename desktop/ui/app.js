@@ -29,6 +29,53 @@ const SAMPLE_MARKDOWN = [
   "```",
 ].join("\n");
 
+/**
+ * @typedef {{
+ *   id: string;
+ *   title?: string;
+ *   preview?: string;
+ *   message_count: number;
+ *   source?: string;
+ * }} SessionSummary
+ */
+
+/**
+ * @typedef {{
+ *   id: string;
+ *   role: string;
+ *   content: string;
+ *   blocks?: Array<Record<string, unknown>>;
+ *   status?: string;
+ * }} ChatMessage
+ */
+
+/**
+ * @typedef {{
+ *   targetSessionId: string | null;
+ *   adoptedSessionId: string | null;
+ *   priorMessageIds: Set<string>;
+ *   completed: boolean;
+ * }} PendingSendContext
+ */
+
+/**
+ * @typedef {{
+ *   view: string;
+ *   theme: string;
+ *   motto: string;
+ *   mottoBuffer: string;
+ *   tauriAvailable: boolean;
+ *   gatewayConnected: boolean;
+ *   onboarding: { visible: boolean; blocking: boolean; reason: string; dismissed?: boolean };
+ *   sessions: SessionSummary[];
+ *   activeSessionId: string | null;
+ *   messages: ChatMessage[];
+ *   streaming: boolean;
+ *   pendingSend: PendingSendContext | null;
+ * }} AppState
+ */
+
+/** @type {AppState} */
 const appState = {
   view: "workspace",
   theme: "system",
@@ -469,6 +516,30 @@ function matchOrAdoptStreamSession(sessionId) {
   return false;
 }
 
+function getOrCreateAssistantMessage(messageId, initialStatus) {
+  const existing = appState.messages.find((m) => m.id === messageId);
+  if (existing) {
+    return existing;
+  }
+  const created = {
+    id: messageId,
+    role: "assistant",
+    content: "",
+    blocks: [],
+    status: initialStatus,
+  };
+  appState.messages.push(created);
+  return created;
+}
+
+function claimPendingSend(sendContext) {
+  if (appState.pendingSend !== sendContext) {
+    return false;
+  }
+  appState.pendingSend = null;
+  return true;
+}
+
 function handleStreamEvent(event) {
   if (!event || typeof event !== "object") {
     return;
@@ -496,17 +567,7 @@ function handleStreamEvent(event) {
       if (!matchOrAdoptStreamSession(event.session_id)) {
         return;
       }
-      let target = appState.messages.find((m) => m.id === event.message_id);
-      if (!target) {
-        target = {
-          id: event.message_id,
-          role: "assistant",
-          content: "",
-          blocks: [],
-          status: "streaming",
-        };
-        appState.messages.push(target);
-      }
+      const target = getOrCreateAssistantMessage(event.message_id, "streaming");
       target.content += event.delta || "";
       target.blocks = Array.isArray(event.blocks) ? event.blocks : [];
       target.status = "streaming";
@@ -518,17 +579,10 @@ function handleStreamEvent(event) {
       if (!matchOrAdoptStreamSession(event.session_id)) {
         return;
       }
-      let target = appState.messages.find((m) => m.id === event.message_id);
-      if (!target) {
-        target = {
-          id: event.message_id,
-          role: "assistant",
-          content: "",
-          blocks: [],
-          status: event.status || "complete",
-        };
-        appState.messages.push(target);
-      }
+      const target = getOrCreateAssistantMessage(
+        event.message_id,
+        event.status || "complete"
+      );
       target.content = event.content || target.content;
       target.blocks = Array.isArray(event.blocks) ? event.blocks : target.blocks;
       target.status = event.status || "complete";
@@ -662,8 +716,7 @@ async function handleSendMessage(event) {
       text,
     });
     optimisticMsg.id = `user-${ack.submission_id}`;
-    if (appState.pendingSend === sendContext) {
-      appState.pendingSend = null;
+    if (claimPendingSend(sendContext)) {
       appState.activeSessionId = ack.session_id;
       const ackedReply = ack.admission_id
         ? appState.messages.find((m) => m.id === ack.admission_id)
@@ -683,9 +736,7 @@ async function handleSendMessage(event) {
     if (idx !== -1) {
       appState.messages.splice(idx, 1);
     }
-    if (appState.pendingSend === sendContext) {
-      appState.pendingSend = null;
-    }
+    claimPendingSend(sendContext);
     if (inputEl && !inputEl.value) {
       inputEl.value = text;
     }
