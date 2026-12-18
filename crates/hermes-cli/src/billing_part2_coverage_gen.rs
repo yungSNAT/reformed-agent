@@ -83,33 +83,32 @@ async fn confirmed_charge_without_key_generates_uuid_key() {
 }
 
 #[tokio::test]
-async fn non_charge_redirects_are_followed() {
-    if run_isolated("non_charge_redirects_are_followed") {
+async fn non_charge_redirects_are_rejected() {
+    if run_isolated("non_charge_redirects_are_rejected") {
         return;
     }
 
     let _guard = test_env_lock::lock_async().await;
     let server = MockServer::start().await;
     let _env = store_env(&server.uri());
+    let dest = format!("{}/api/billing/charge/final", server.uri());
     Mock::given(method("GET"))
         .and(path("/api/billing/charge/redir"))
-        .respond_with(ResponseTemplate::new(307).insert_header(
-            "Location",
-            format!("{}/api/billing/charge/final", server.uri()).as_str(),
-        ))
+        .respond_with(ResponseTemplate::new(307).insert_header("Location", dest.as_str()))
         .expect(1)
         .mount(&server)
         .await;
     Mock::given(method("GET"))
         .and(path("/api/billing/charge/final"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"status": "pending"})))
-        .expect(1)
+        .expect(0)
         .mount(&server)
         .await;
     let client =
         NousBillingClient::from_state(&sample_state("access", server.uri())).expect("client");
-    let payload = client.get_charge_status("redir").await.expect("status");
-    assert_eq!(payload, json!({"status": "pending"}));
+    let err = client.get_charge_status("redir").await.expect_err("307");
+    assert_eq!(err.status, Some(307));
+    assert_eq!(err.error.as_deref(), Some("redirect_rejected"));
 }
 
 #[test]
