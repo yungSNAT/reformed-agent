@@ -19,6 +19,7 @@
 //! see a result twice; none is lost. A run whose messages the caller later
 //! discards still counts as having received its results.
 
+use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -27,6 +28,12 @@ use jiff::Timestamp;
 use sha2::{Digest, Sha256};
 
 use super::{SubAgentLineage, SubAgentStatus};
+
+mod attempts;
+#[cfg(test)]
+mod attempts_tests;
+
+use attempts::{AttemptStep, PendingMarker, MAX_LINEAGE_BYTES, MAX_RECOVERED_RECORDS_PER_NOTE};
 
 /// Opens the block a recovering run receives.
 pub const RECOVERED_RESULTS_OPEN: &str = "<recovered-sub-agent-results>";
@@ -73,9 +80,7 @@ pub(super) fn write_lineage(hermes_home: &Path, lineage: &SubAgentLineage) {
     };
     let marker = pending_dir(hermes_home, session).join(&lineage.sub_agent_id);
     if lineage.delivered == Some(false) {
-        let made = std::fs::create_dir_all(pending_dir(hermes_home, session))
-            .and_then(|()| std::fs::write(&marker, b""));
-        if let Err(e) = made {
+        if let Err(e) = attempts::write_marker(&marker, &PendingMarker::default()) {
             tracing::debug!(error = %e, "sub-agent pending marker write failed");
         }
     } else {
@@ -84,18 +89,17 @@ pub(super) fn write_lineage(hermes_home: &Path, lineage: &SubAgentLineage) {
 }
 
 fn read_lineage(hermes_home: &Path, sub_agent_id: &str) -> Option<SubAgentLineage> {
-    let body = std::fs::read(record_path(hermes_home, sub_agent_id)).ok()?;
+    let path = record_path(hermes_home, sub_agent_id);
+    let body = attempts::read_bounded_regular_file(&path, MAX_LINEAGE_BYTES).ok()?;
     serde_json::from_slice(&body).ok()
 }
 
 /// This session's records that a parent turn has not received.
 fn undelivered(hermes_home: &Path, session_id: &str) -> Vec<SubAgentLineage> {
-    let Ok(markers) = std::fs::read_dir(pending_dir(hermes_home, session_id)) else {
-        return Vec::new();
-    };
-    let mut records: Vec<SubAgentLineage> = markers
-        .flatten()
-        .filter_map(|m| read_lineage(hermes_home, &m.file_name().to_string_lossy()))
+    let dir = pending_dir(hermes_home, session_id);
+    let mut records: Vec<SubAgentLineage> = attempts::list_marker_names(&dir)
+        .into_iter()
+        .filter_map(|id| read_lineage(hermes_home, &id))
         .filter(|r| {
             r.delivered == Some(false) && r.parent_session_id.as_deref() == Some(session_id)
         })
@@ -135,6 +139,129 @@ fn defang(text: &str) -> String {
     out
 }
 
+struct RecoveryContext<'a> {
+    hermes_home: &'a Path,
+    session_id: &'a str,
+    dir: PathBuf,
+    limit: Duration,
+    now: Timestamp,
+}
+
+struct RecoveryCandidate {
+    record: SubAgentLineage,
+    marker_path: PathBuf,
+    marker: PendingMarker,
+    status: String,
+}
+
+fn record_status_label(
+    record: &SubAgentLineage,
+    limit: Duration,
+    now: Timestamp,
+) -> Option<String> {
+    if interrupted(record, limit, now) {
+        Some("interrupted".to_string())
+    } else if record.status == SubAgentStatus::Started {
+        None
+    } else {
+        Some(
+            serde_json::to_value(record.status)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_string))
+                .unwrap_or_default(),
+        )
+    }
+}
+
+fn format_outcome(hermes_home: &Path, record: &SubAgentLineage, status: &str) -> String {
+    match (&record.result, &record.error) {
+        (Some(result), _) if result.chars().count() > RECOVERED_RESULT_MAX_CHARS => format!(
+            "{} (cut at 4,000 characters; full record: {})",
+            result
+                .chars()
+                .take(RECOVERED_RESULT_MAX_CHARS)
+                .collect::<String>(),
+            record_path(hermes_home, &record.sub_agent_id).display()
+        ),
+        (Some(result), _) => result.clone(),
+        (None, Some(error)) => format!("error: {error}"),
+        (None, None) if status == "interrupted" => {
+            "the process running it stopped before it finished".to_string()
+        }
+        (None, None) => "no result recorded".to_string(),
+    }
+}
+
+fn load_candidate(ctx: &RecoveryContext<'_>, id: &str) -> Option<RecoveryCandidate> {
+    let marker_path = ctx.dir.join(id);
+    let mut marker = match attempts::read_marker(&marker_path) {
+        Ok(marker) => marker,
+        Err(err) => {
+            tracing::warn!(error = %err, id, "skipping unreadable recovery marker");
+            return None;
+        }
+    };
+    if marker.is_exhausted() {
+        attempts::abandon_if_needed(&marker_path, &mut marker);
+        return None;
+    }
+    let record = read_lineage(ctx.hermes_home, id)?;
+    if record.delivered != Some(false)
+        || record.parent_session_id.as_deref() != Some(ctx.session_id)
+    {
+        return None;
+    }
+    let status = record_status_label(&record, ctx.limit, ctx.now)?;
+    Some(RecoveryCandidate {
+        record,
+        marker_path,
+        marker,
+        status,
+    })
+}
+
+fn render_candidates(
+    hermes_home: &Path,
+    candidates: Vec<RecoveryCandidate>,
+    omitted: usize,
+) -> Option<(String, Vec<String>)> {
+    let mut lines = Vec::new();
+    let mut ids = Vec::new();
+    for mut candidate in candidates {
+        let step = candidate.marker.record_attempt();
+        if let Err(err) = attempts::write_marker(&candidate.marker_path, &candidate.marker) {
+            let id = candidate.record.sub_agent_id.as_str();
+            tracing::warn!(error = %err, id, "recovery attempt persist failed");
+            continue;
+        }
+        let outcome = format_outcome(hermes_home, &candidate.record, &candidate.status);
+        let suffix = match step {
+            AttemptStep::Resurface => String::new(),
+            AttemptStep::FinalAttempt(attempt) => attempts::format_final_attempt_suffix(attempt),
+        };
+        lines.push(format!(
+            "- [{}] {} ({}): {}{}",
+            candidate.status,
+            defang(&candidate.record.task),
+            candidate.record.sub_agent_id,
+            defang(&outcome),
+            suffix
+        ));
+        ids.push(candidate.record.sub_agent_id);
+    }
+    if lines.is_empty() {
+        return None;
+    }
+    if omitted > 0 {
+        lines.push(attempts::format_omitted_notice(omitted));
+    }
+    let note = format!(
+        "{RECOVERED_RESULTS_OPEN}\n{RECOVERED_RESULTS_HEADING}\n{}\n{RECOVERED_RESULTS_CLOSE}",
+        lines.join("\n")
+    );
+    Some((note, ids))
+}
+
 /// The block listing this session's undelivered results, and the ids it
 /// lists; `None` when there are none.
 pub(super) fn recover(
@@ -142,52 +269,29 @@ pub(super) fn recover(
     session_id: &str,
     limit: Duration,
 ) -> Option<(String, Vec<String>)> {
-    let now = Timestamp::now();
-    let mut lines = Vec::new();
-    let mut ids = Vec::new();
-    for record in undelivered(hermes_home, session_id) {
-        let status = if interrupted(&record, limit, now) {
-            "interrupted".to_string()
-        } else if record.status == SubAgentStatus::Started {
-            continue;
-        } else {
-            serde_json::to_value(record.status)
-                .ok()
-                .and_then(|v| v.as_str().map(str::to_string))
-                .unwrap_or_default()
-        };
-        let outcome = match (&record.result, &record.error) {
-            (Some(result), _) if result.chars().count() > RECOVERED_RESULT_MAX_CHARS => format!(
-                "{} (cut at 4,000 characters; full record: {})",
-                result
-                    .chars()
-                    .take(RECOVERED_RESULT_MAX_CHARS)
-                    .collect::<String>(),
-                record_path(hermes_home, &record.sub_agent_id).display()
-            ),
-            (Some(result), _) => result.clone(),
-            (None, Some(error)) => format!("error: {error}"),
-            (None, None) if status == "interrupted" => {
-                "the process running it stopped before it finished".to_string()
-            }
-            (None, None) => "no result recorded".to_string(),
-        };
-        lines.push(format!(
-            "- [{status}] {} ({}): {}",
-            defang(&record.task),
-            record.sub_agent_id,
-            defang(&outcome)
-        ));
-        ids.push(record.sub_agent_id);
-    }
-    if lines.is_empty() {
+    let ctx = RecoveryContext {
+        hermes_home,
+        session_id,
+        dir: pending_dir(hermes_home, session_id),
+        limit,
+        now: Timestamp::now(),
+    };
+    let mut candidates: Vec<RecoveryCandidate> = attempts::list_marker_names(&ctx.dir)
+        .into_iter()
+        .filter_map(|id| load_candidate(&ctx, &id))
+        .collect();
+    if candidates.is_empty() {
         return None;
     }
-    let note = format!(
-        "{RECOVERED_RESULTS_OPEN}\n{RECOVERED_RESULTS_HEADING}\n{}\n{RECOVERED_RESULTS_CLOSE}",
-        lines.join("\n")
-    );
-    Some((note, ids))
+    candidates.sort_by(|a, b| {
+        (Reverse(a.record.started_at), a.record.sub_agent_id.as_str())
+            .cmp(&(Reverse(b.record.started_at), b.record.sub_agent_id.as_str()))
+    });
+    let omitted = candidates
+        .len()
+        .saturating_sub(MAX_RECOVERED_RECORDS_PER_NOTE);
+    candidates.truncate(MAX_RECOVERED_RECORDS_PER_NOTE);
+    render_candidates(hermes_home, candidates, omitted)
 }
 
 /// Mark the listed records delivered and drop their answers: the parent's
