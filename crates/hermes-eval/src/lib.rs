@@ -58,12 +58,18 @@ pub mod runner;
 pub mod tblite;
 pub mod verifier;
 
+pub mod ab_attribution;
+
+pub use ab_attribution::{
+    pair_run_records, rank_treatments, AttributionReport, CoverageVerdict, PairedTaskOutcome,
+    SampleCoverage, TreatmentKind, WilsonInterval,
+};
 pub use adapter::{BenchmarkAdapter, BenchmarkMetadata, TaskSpec};
 #[cfg(feature = "agent-loop")]
 pub use agent_rollout::AgentLoopRollout;
 pub use configured::{ConfiguredBenchmarkAdapter, ConfiguredTask, ConfiguredVerifier};
 pub use error::{EvalError, EvalResult};
-pub use reporter::{JsonReporter, Reporter};
+pub use reporter::{render_attribution_json, render_attribution_markdown, JsonReporter, Reporter};
 pub use result::{AggregateMetrics, RunRecord, TaskResult, TaskStatus};
 pub use runner::{Runner, RunnerConfig, TaskRollout};
 pub use tblite::{
