@@ -11,8 +11,10 @@ tests/test_shipped_script_hardening.py``.
 from __future__ import annotations
 
 import importlib.util
+import sqlite3
 import ssl
 import sys
+import tempfile
 import types
 import unittest
 from pathlib import Path
@@ -41,6 +43,82 @@ def _load(relative: str, stubs: dict[str, dict[str, object]] | None = None) -> t
     with mock.patch.dict(sys.modules, modules):
         spec.loader.exec_module(module)
     return module
+
+
+class PluginAuthLogTests(unittest.TestCase):
+    def test_device_poll_retries_without_printing_provider_data(self) -> None:
+        auth = _load("plugins/platforms/photon/auth.py", {"httpx": {}})
+        auth.httpx.RequestError = ConnectionError
+        auth.httpx.post = mock.Mock(side_effect=[
+            ConnectionError("private detail"),
+            types.SimpleNamespace(status_code=503, text="private detail"),
+            types.SimpleNamespace(status_code=200, json=lambda: {"access_token": "ok"}),
+        ])
+        code = auth.DeviceCode("device", "user", "https://example.org", None, 30, 0)
+        with self.assertLogs(auth.logger) as logs:
+            self.assertEqual(auth.poll_for_token(code, interval=0), "ok")
+        output = "\n".join(logs.output)
+        self.assertNotIn("private detail", output)
+        self.assertIn("ConnectionError", output)
+        self.assertIn("503", output)
+
+    def test_device_errors_only_display_recognised_codes(self) -> None:
+        auth = _load("plugins/platforms/photon/auth.py", {"httpx": {}})
+        code = auth.DeviceCode("device", "user", "https://example.org", None, 30, 0)
+        for body, reason in (
+            ({"error": "access_denied"}, "access_denied"),
+            ({"message": "private detail"}, "HTTP 400"),
+            (["private detail"], "HTTP 400"),
+        ):
+            with self.subTest(body=body):
+                auth.httpx.post = mock.Mock(return_value=types.SimpleNamespace(
+                    status_code=400, text="private detail", json=mock.Mock(return_value=body),
+                ))
+                with self.assertRaisesRegex(RuntimeError, reason) as raised:
+                    auth.poll_for_token(code, interval=0)
+                self.assertNotIn("private detail", str(raised.exception))
+
+    def test_google_oauth_logs_omit_the_account_and_exception_message(self) -> None:
+        oauth = _load("plugins/platforms/google_chat/oauth.py")
+        creds = mock.Mock()
+        creds.to_json.side_effect = ValueError("private detail")
+        with self.assertLogs(oauth.logger, "DEBUG") as logs:
+            oauth._persist_credentials(creds, Path("person@example.org.json"))
+        output = "\n".join(logs.output)
+        self.assertIn("ValueError", output)
+        self.assertNotIn("private detail", output)
+        self.assertNotIn("person@example.org", output)
+
+
+class LineLogTests(unittest.IsolatedAsyncioTestCase):
+    async def test_reply_fallback_keeps_status_but_not_provider_data(self) -> None:
+        line = _load("plugins/platforms/line/adapter.py", {
+            "gateway.platforms.base": {
+                "BasePlatformAdapter": object, "MessageEvent": object,
+                "MessageType": mock.Mock(), "SendResult": types.SimpleNamespace,
+                "cache_image_from_bytes": mock.Mock(),
+            },
+            "gateway.config": {"Platform": mock.Mock()},
+            "gateway.session": {"SessionSource": object},
+        })
+        client = mock.AsyncMock()
+        client.reply.side_effect = line._LineStatusError("reply", 403)
+        adapter = types.SimpleNamespace(
+            _client=client, _consume_reply_token=lambda chat: ("example", True),
+        )
+        send = line.LineAdapter._send_text_chunks
+        with self.assertLogs(line.logger, "INFO") as logs:
+            result = await send(adapter, "chat", "hello", force_push=False)
+        self.assertTrue(result.success)
+        client.push.assert_awaited_once()
+        self.assertIn("HTTP 403", "\n".join(logs.output))
+
+        client.push.side_effect = ValueError("private detail")
+        with self.assertLogs(line.logger, "ERROR") as logs:
+            result = await send(adapter, "chat", "hello", force_push=True)
+        self.assertFalse(result.success)
+        self.assertEqual(result.error, "ValueError")
+        self.assertNotIn("private detail", "\n".join(logs.output))
 
 
 class DomainIntelTlsTests(unittest.TestCase):
@@ -259,6 +337,236 @@ class HonchoKeyStateTests(unittest.TestCase):
         output = self._output_until_first_prompt(self.module.cmd_migrate, _resolve_api_key=lambda _cfg: KEY)
         self.assertIn("Honcho API key already configured.", output)
         self.assertNotIn(KEY[-4:], output)
+
+
+class HolographicRetrievalTests(unittest.TestCase):
+    def setUp(self):
+        root = "plugins/memory/holographic"
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.row_factory = sqlite3.Row
+        db.executescript(_load(f"{root}/store.py", {"holographic": {}})._SCHEMA)
+        db.execute("INSERT INTO entities(name) VALUES ('Sydney')")
+        for i, category in enumerate(["work's", "work's", "other", "work's"], 1):
+            db.execute("INSERT INTO facts(content, category, hrr_vector) VALUES (?, ?, ?)",
+                       (f"notes {i}", category, b"vector"))
+            db.execute("INSERT INTO fact_entities VALUES (?, 1)", (i,))
+        self.sql = []
+        db.set_trace_callback(self.sql.append)
+        self.decode = mock.Mock(return_value=1)
+        self.encode = mock.Mock(return_value=1)
+        module = _load(f"{root}/retrieval.py", {"holographic": {
+            "_HAS_NUMPY": True, "bytes_to_phases": self.decode, "encode_text": self.encode,
+            "encode_atom": mock.Mock(return_value=1), "bind": int.__add__, "unbind": int.__sub__,
+            "similarity": lambda a, b: -1.0,
+        }})
+        self.retriever = module.FactRetriever(types.SimpleNamespace(_conn=db))
+
+    def test_filters_before_scoring_and_reuses_query_vectors(self):
+        r = self.retriever
+        self.assertEqual(len(r.search("notes", category="work's")), 3)
+        self.encode.assert_called_once_with("notes", 1024)
+        for method, query in [(r.probe, "notes"), (r.related, "notes"), (r.reason, ["notes", "x"])]:
+            rows = method(query, category="work's", limit=3)
+            self.assertEqual([row["fact_id"] for row in rows], [1, 2, 4])
+            self.assertTrue(all("hrr_vector" not in row for row in rows))
+
+    def test_pairs_keep_tie_order_and_load_each_vector_once(self):
+        pairs = self.retriever.contradict(category="work's", limit=2)
+        self.assertEqual([(p["fact_a"]["fact_id"], p["fact_b"]["fact_id"]) for p in pairs],
+                         [(1, 2), (1, 4)])
+        self.assertEqual(pairs[0]["shared_entities"], ["sydney"])
+        self.assertNotIn("hrr_vector", pairs[0]["fact_a"])
+        self.assertEqual(self.decode.call_count, 3)
+        self.assertEqual(sum("JOIN entities" in sql for sql in self.sql), 1)
+
+    def test_newest_fact_can_arrive_after_the_first_batch(self):
+        db = self.retriever.store._conn
+        db.execute("UPDATE facts SET updated_at = '2000-01-01'")
+        db.executemany(
+            "INSERT INTO facts(content, updated_at, hrr_vector) VALUES (?, ?, ?)",
+            [(str(i), "2001-01-01", b"v") for i in range(498)],
+        )
+        db.execute("UPDATE facts SET updated_at = '2002-01-01' WHERE fact_id = 502")
+        db.execute("INSERT INTO fact_entities VALUES (502, 1)")
+        pairs = self.retriever.contradict()
+        self.assertEqual([(p["fact_a"]["fact_id"], p["fact_b"]["fact_id"]) for p in pairs],
+                         [(502, 1), (502, 2), (1, 2)])
+
+    def test_sqlite_without_json_keeps_category_filter_and_other_errors_propagate(self):
+        db = self.retriever.store._conn
+        expected = self.retriever.contradict(category="work's")
+        self.retriever.store._conn = mock.Mock(wraps=db)
+
+        def execute(query, params):
+            if "json_each" in query:
+                raise sqlite3.OperationalError("no such table: json_each")
+            return db.execute(query, params)
+
+        self.retriever.store._conn.execute.side_effect = execute
+        self.assertEqual(self.retriever.contradict(category="work's"), expected)
+        self.retriever.store._conn = db
+        db.execute("DROP TABLE fact_entities")
+        with self.assertRaisesRegex(sqlite3.OperationalError, "fact_entities"):
+            self.retriever.contradict()
+
+
+class MapsRouteTests(unittest.TestCase):
+    def test_only_directions_request_steps_and_empty_routes_fail(self):
+        maps = _load("skills/productivity/maps/scripts/maps_client.py")
+        args = types.SimpleNamespace(origin=["A"], to=["B"], mode="walking")
+        maps.geocode_single = lambda query: (1, 2, query) if query == "A" else (3, 4, query)
+        maps.print_json = mock.Mock()
+        maps.http_get = mock.Mock(return_value={"code": "Ok", "routes": [{"distance": 2500}]})
+        url = f"{maps.OSRM_BASE}/foot/2,1;4,3?overview=false&steps="
+        maps.cmd_distance(args)
+        maps.http_get.assert_called_once_with(url + "false")
+        self.assertEqual(maps.print_json.call_args.args[0]["distance_km"], 2.5)
+        maps.cmd_directions(args)
+        maps.http_get.assert_called_with(url + "true")
+        self.assertEqual(maps.print_json.call_args.args[0]["step_count"], 0)
+        maps.http_get.return_value = {"code": "Ok", "routes": []}
+        with self.assertRaises(SystemExit):
+            maps.cmd_distance(args)
+        self.assertEqual(maps.print_json.call_args.args[0]["status"], "error")
+
+
+class FalProviderTests(unittest.TestCase):
+    def setUp(self):
+        host = {
+            "DEFAULT_ASPECT_RATIO": "1:1",
+            "ImageGenProvider": object,
+            "resolve_aspect_ratio": lambda value: value,
+        }
+        self.fal = _load("plugins/image_gen/fal/__init__.py", {"agent.image_gen_provider": host})
+        self.provider = self.fal.FalImageGenProvider()
+
+    def test_missing_pipeline_does_not_break_the_picker_or_generation(self):
+        with mock.patch.dict(sys.modules, {"tools.image_generation_tool": None}):
+            self.assertFalse(self.provider.is_available())
+            self.assertEqual(self.provider.list_models(), [])
+            self.assertIsNone(self.provider.default_model())
+            with self.assertLogs(self.fal.logger, "WARNING"):
+                result = self.provider.generate("test")
+        self.assertFalse(result["success"])
+        self.assertEqual(result["provider"], "fal")
+        self.assertEqual(result["error_type"], "ModuleNotFoundError")
+
+    def test_installed_pipeline_keeps_its_model_and_generation_options(self):
+        tool = mock.Mock(return_value='{"success":true,"model":"chosen"}')
+        pipeline = types.ModuleType("tools.image_generation_tool")
+        pipeline.image_generate_tool = tool
+        pipeline.check_fal_api_key = lambda: True
+        pipeline.FAL_MODELS = {"chosen": {}}
+        pipeline.DEFAULT_MODEL = "chosen"
+        modules = _stub_modules({"tools": {"image_generation_tool": pipeline}})
+        modules[pipeline.__name__] = pipeline
+        with mock.patch.dict(sys.modules, modules):
+            self.assertTrue(self.provider.is_available())
+            self.assertEqual(self.provider.list_models()[0]["id"], self.provider.default_model())
+            result = self.provider.generate("test", seed=0, num_images=None, ignored=True)
+        tool.assert_called_once_with(prompt="test", aspect_ratio="1:1", seed=0)
+        self.assertEqual(result["model"], "chosen")
+
+
+class MementoTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.cards = _load("optional-skills/productivity/memento-flashcards/scripts/memento_cards.py")
+        self.cards.DATA_DIR = Path(directory.name)
+        self.store = self.cards.CARDS_FILE = self.cards.DATA_DIR / "cards.json"
+        self.cards._out = mock.Mock()
+
+    def invoke(self, *args, ok=True):
+        self.cards._out.reset_mock()
+        with mock.patch.object(sys, "argv", ["memento", *args]):
+            if ok:
+                self.cards.main()
+            else:
+                with self.assertRaises(SystemExit) as failure:
+                    self.cards.main()
+                self.assertEqual(failure.exception.code, 1)
+        self.cards._out.assert_called_once()
+        result = self.cards._out.call_args.args[0]
+        self.assertIs(result["ok"], ok)
+        return result
+
+    def test_only_a_missing_store_starts_empty(self):
+        self.assertEqual(self.invoke("stats")["total"], 0)
+        for contents in (b"{", b"\xff", b"{}", b'{"cards":{}}', b'{"cards":[null]}', b'{"cards":[],"version":2}'):
+            with self.subTest(contents=contents):
+                self.store.write_bytes(contents)
+                self.invoke("add", "--question", "Q", "--answer", "A", ok=False)
+                self.assertEqual(self.store.read_bytes(), contents)
+        self.store.unlink()
+        self.store.mkdir()
+        self.invoke("list", ok=False)
+
+    def test_export_cannot_replace_the_store(self):
+        self.invoke("export", "--output", str(self.store), ok=False)
+        self.assertFalse(self.store.exists())
+        self.invoke("add", "--question", "Q", "--answer", "A")
+        before = self.store.read_bytes()
+        self.invoke("export", "--output", str(self.store), ok=False)
+        alias = self.store.with_suffix(".csv")
+        self.cards.os.link(self.store, alias)
+        self.invoke("export", "--output", str(alias), ok=False)
+        self.assertEqual(self.store.read_bytes(), before)
+
+    def test_failed_save_leaves_the_store_and_no_temporary_file(self):
+        card = self.invoke("add", "--question", "Q", "--answer", "A")["card"]
+        before = self.store.read_bytes()
+        with mock.patch.object(self.cards.os, "replace", side_effect=OSError("busy")):
+            self.invoke("rate", "--id", card["id"], "--rating", "easy", ok=False)
+        self.assertEqual(list(self.store.parent.iterdir()), [self.store])
+        self.assertEqual(self.store.read_bytes(), before)
+
+    def test_failed_export_preserves_the_previous_backup(self):
+        self.invoke("add", "--question", "Q", "--answer", "A")
+        backup = self.store.with_suffix(".csv")
+        backup.write_bytes(b"original")
+        with mock.patch.object(self.cards.os, "replace", side_effect=OSError("busy")):
+            self.invoke("export", "--output", str(backup), ok=False)
+        self.assertEqual(backup.read_bytes(), b"original")
+        self.assertEqual(set(self.store.parent.iterdir()), {self.store, backup})
+
+    def test_transcript_errors_keep_the_json_contract(self):
+        quiz = _load("optional-skills/productivity/memento-flashcards/scripts/youtube_quiz.py")
+        quiz._out = mock.Mock()
+        client = mock.Mock()
+        modules = _stub_modules({"youtube_transcript_api": {"YouTubeTranscriptApi": client}})
+        transcript = client.return_value.fetch.return_value
+        for failure in (transcript.to_raw_data, client.return_value.fetch, client):
+            failure.side_effect = ValueError("fixture")
+            with mock.patch.dict(sys.modules, modules), self.assertRaises(SystemExit) as result:
+                quiz.cmd_fetch(types.SimpleNamespace(video_id="clip"))
+            failure.side_effect = None
+            self.assertEqual(result.exception.code, 1)
+            self.assertEqual(quiz._out.call_args.args[0]["error"], "transcript_unavailable")
+            quiz._out.reset_mock()
+
+    def test_quiz_is_atomic_and_deduplicated(self):
+        quiz = ("add-quiz", "--video-id", "clip", "--questions")
+        pair = '{"question":"Q","answer":"A"}'
+        for invalid in ("null", pair, f'[{pair},{{}}]', '[{"question":" ","answer":"A"}]'):
+            with self.subTest(invalid=invalid):
+                self.invoke(*quiz, invalid, ok=False)
+                self.assertFalse(self.store.exists())
+        self.assertEqual(self.invoke(*quiz, f"[{pair}]")["created_count"], 1)
+        self.assertEqual(self.invoke(*quiz, f"[{pair}]")["existing_count"], 1)
+
+    def test_import_reports_skips_and_round_trips_quoted_fields(self):
+        source = self.store.with_suffix(".csv")
+        source.write_bytes(b'bad\n"Q,1","A\n1",Deck\n,missing\nQ2,"A\r2"\n')
+        result = self.invoke("import", "--file", str(source))
+        self.assertEqual((result["imported"], result["skipped"]), (2, 2))
+        self.assertEqual(self.invoke("stats")["collections"], {"Deck": 1, "Imported": 1})
+        self.assertEqual(self.invoke("due")["count"], 2)
+        self.invoke("export", "--output", str(source))
+        self.assertEqual(source.read_bytes(), b'"Q,1","A\n1",Deck\r\nQ2,"A\r2",Imported\r\n')
+        self.invoke("import", "--file", str(source))
+        self.assertEqual(self.invoke("list")["cards"][-1]["answer"], "A\r2")
 
 
 class StopAtPrompt(Exception):
