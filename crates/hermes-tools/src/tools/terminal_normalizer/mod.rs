@@ -5,8 +5,12 @@
 //! and skips normalization when the executed command already invokes `rtk`.
 
 mod parse;
+mod test_summary;
 pub use parse::is_already_compressed_command;
 use parse::{is_stack_frame, strip_leading_timestamp};
+pub use test_summary::{
+    detect_hidden_test_failure, summarize_diagnostic_header, HIDDEN_TEST_FAILURE_BANNER,
+};
 
 pub const MAX_LINE_BYTES: usize = 1024 * 1024;
 pub const GIANT_JSON_BYTES: usize = 2000;
@@ -77,6 +81,57 @@ pub fn normalize_terminal_stream(text: &str, exit_code: i32, already_compressed:
         &raw_lines[..]
     };
 
+    let (processed, signals, any_line_bounded) = process_stream_lines(line_slice);
+    let bounded_baseline =
+        any_line_bounded.then(|| build_bounded_baseline(&processed, trailing_nl));
+    let collapsed = collapse_repeats_and_progress(&processed);
+    let (head_cap, tail_cap) = select_budget(exit_code, signals);
+    let preserve_middle = signals.saw_error || signals.saw_warning || exit_code != 0;
+    let mut rendered = apply_head_tail_budget(&collapsed, head_cap, tail_cap, preserve_middle);
+    let was_compacted = collapsed.len() < processed.len() || collapsed.len() > head_cap + tail_cap;
+    maybe_prepend_diagnostic_header(&mut rendered, text, was_compacted);
+
+    finalize_stream_output(
+        &rendered,
+        trailing_nl,
+        bounded_baseline.as_deref().unwrap_or(text),
+    )
+}
+
+fn maybe_prepend_diagnostic_header(rendered: &mut Vec<String>, text: &str, was_compacted: bool) {
+    if !was_compacted {
+        return;
+    }
+    if let Some(header) = summarize_diagnostic_header(text) {
+        rendered.insert(0, header);
+    }
+}
+
+/// Normalizes a single redacted terminal stream with command context.
+///
+/// Preserves [`normalize_terminal_stream`] behavior and prepends a non-mutating
+/// [`HIDDEN_TEST_FAILURE_BANNER`] line when `exit_code == 0`, `command` invokes a
+/// recognized test runner, and `stream` reports test failures.
+#[must_use]
+pub fn normalize_terminal_stream_with_command(
+    command: &str,
+    exit_code: i32,
+    stream: &str,
+    already_compressed: bool,
+) -> String {
+    if stream.is_empty() {
+        return String::new();
+    }
+    let normalized = normalize_terminal_stream(stream, exit_code, already_compressed);
+    if detect_hidden_test_failure(command, exit_code, stream)
+        && !normalized.starts_with(HIDDEN_TEST_FAILURE_BANNER)
+    {
+        return format!("{HIDDEN_TEST_FAILURE_BANNER}\n{normalized}");
+    }
+    normalized
+}
+
+fn process_stream_lines(line_slice: &[&str]) -> (Vec<LineItem>, StreamSignals, bool) {
     let mut signals = StreamSignals::default();
     let mut processed = Vec::with_capacity(line_slice.len());
     let mut any_line_bounded = false;
@@ -97,33 +152,27 @@ pub fn normalize_terminal_stream(text: &str, exit_code: i32, already_compressed:
             is_warning: line_warn,
         });
     }
+    (processed, signals, any_line_bounded)
+}
 
-    let bounded_baseline = if any_line_bounded {
-        let mut s = processed
-            .iter()
-            .map(|l| l.text.as_str())
-            .collect::<Vec<_>>()
-            .join("\n");
-        if trailing_nl && !s.ends_with('\n') {
-            s.push('\n');
-        }
-        Some(s)
-    } else {
-        None
-    };
+fn build_bounded_baseline(processed: &[LineItem], trailing_nl: bool) -> String {
+    let mut s = processed
+        .iter()
+        .map(|l| l.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    if trailing_nl && !s.ends_with('\n') {
+        s.push('\n');
+    }
+    s
+}
 
-    let collapsed = collapse_repeats_and_progress(&processed);
-    let (head_cap, tail_cap) = select_budget(exit_code, signals);
-    let preserve_middle = signals.saw_error || signals.saw_warning || exit_code != 0;
-    let rendered = apply_head_tail_budget(&collapsed, head_cap, tail_cap, preserve_middle);
-
+fn finalize_stream_output(rendered: &[String], trailing_nl: bool, baseline: &str) -> String {
     let mut out = rendered.join("\n");
     if trailing_nl && !out.ends_with('\n') {
         out.push('\n');
     }
-
     // Enforce the hard line-size bound independently of the optional compression guard.
-    let baseline = bounded_baseline.as_deref().unwrap_or(text);
     if out.len() < baseline.len() {
         out
     } else {

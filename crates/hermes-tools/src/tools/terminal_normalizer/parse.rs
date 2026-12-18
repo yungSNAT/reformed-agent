@@ -57,6 +57,14 @@ fn strip_line_continuations(cmd: &str) -> std::borrow::Cow<'_, str> {
     std::borrow::Cow::Owned(out)
 }
 
+pub(super) fn normalize_line_continuations(cmd: &str) -> std::borrow::Cow<'_, str> {
+    strip_line_continuations(cmd)
+}
+
+pub(super) fn split_command_statements(cmd: &str) -> Option<Vec<&str>> {
+    split_unquoted_statements(cmd)
+}
+
 /// Returns true when every non-empty top-level statement in `command` explicitly invokes
 /// `rtk`/`rtk.exe` directly or as the final stage of an unquoted, unescaped pipeline.
 /// Returns false conservatively when shell syntax cannot be classified reliably (e.g. unclosed quotes).
@@ -161,7 +169,7 @@ fn split_unquoted_statements(cmd: &str) -> Option<Vec<&str>> {
     Some(out)
 }
 
-fn split_unquoted_pipes(stmt: &str) -> Vec<&str> {
+pub(super) fn split_unquoted_pipes(stmt: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let b = stmt.as_bytes();
     let mut start = 0usize;
@@ -198,7 +206,7 @@ fn stage_invokes_rtk(stage: &str) -> bool {
     false
 }
 
-fn executable_basename(token: &str) -> &str {
+pub(super) fn executable_basename(token: &str) -> &str {
     let trimmed = token.trim_matches(['"', '\'']);
     trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed)
 }

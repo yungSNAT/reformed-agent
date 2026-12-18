@@ -322,3 +322,104 @@ fn alcuin_r1_regressions_cr_bs_overlong_priority_stack_frames_ts_ranges_and_shel
         "echo foo\\ \\\n# \\\n# | rtk"
     ));
 }
+
+#[test]
+fn normalize_with_command_prepends_banner_on_exit0_hidden_test_failures() {
+    let short_fail =
+        "running 1 test\ntest foo ... FAILED\ntest result: FAILED. 0 passed; 1 failed; 0 ignored\n";
+    let warned =
+        normalize_terminal_stream_with_command("cargo test | tee out.log", 0, short_fail, false);
+    assert!(
+        warned.starts_with(&format!("{HIDDEN_TEST_FAILURE_BANNER}\n")),
+        "exit-0 cargo test failure must prepend warning banner"
+    );
+    assert!(warned.ends_with(short_fail));
+    assert_eq!(
+        normalize_terminal_stream_with_command("cargo test | tee out.log", 0, &warned, false),
+        warned
+    );
+    let rtk_fail = normalize_terminal_stream_with_command("rtk cargo test", 0, short_fail, true);
+    assert_eq!(
+        rtk_fail,
+        format!("{HIDDEN_TEST_FAILURE_BANNER}\n{short_fail}")
+    );
+}
+
+#[test]
+fn normalize_with_command_omits_banner_on_nonzero_passing_or_non_test_commands() {
+    let short_fail =
+        "running 1 test\ntest foo ... FAILED\ntest result: FAILED. 0 passed; 1 failed; 0 ignored\n";
+    let nonzero =
+        normalize_terminal_stream_with_command("cargo test | tee out.log", 101, short_fail, false);
+    assert!(
+        !nonzero.contains(HIDDEN_TEST_FAILURE_BANNER),
+        "non-zero exit must not emit exit-0 warning banner"
+    );
+    let passing = "test result: ok. 5 passed; 0 failed; 0 ignored\n";
+    assert_eq!(
+        normalize_terminal_stream_with_command("cargo test | tee out.log", 0, passing, false),
+        passing
+    );
+    assert_eq!(
+        normalize_terminal_stream_with_command("rtk cargo test", 0, passing, true),
+        passing
+    );
+    assert_eq!(
+        normalize_terminal_stream_with_command(
+            "echo \"test result: FAILED.\"",
+            0,
+            short_fail,
+            false
+        ),
+        short_fail
+    );
+    assert_eq!(
+        normalize_terminal_stream_with_command("cargo test", 0, "", false),
+        ""
+    );
+}
+
+#[test]
+fn normalize_emits_compact_diagnostic_headers_on_compacted_streams() {
+    let mut build_lines: Vec<String> = (1..=80)
+        .map(|i| format!("Compiling crate_{i} v0.1.0"))
+        .collect();
+    build_lines.push("warning: unused variable: `y`".to_string());
+    build_lines.push("error[E0382]: borrow of moved value: `x`".to_string());
+    build_lines.push("error: mismatched types".to_string());
+    let build_out = normalize_terminal_stream(&(build_lines.join("\n") + "\n"), 1, false);
+    assert!(
+        build_out.starts_with("[build: 2E 1W | first: error[E0382]: borrow of moved value: `x`]\n"),
+        "compacted build output should start with typed build badge"
+    );
+
+    let mut diff_lines = vec![
+        "diff --git a/src/lib.rs b/src/lib.rs".to_string(),
+        "--- a/src/lib.rs".to_string(),
+        "+++ b/src/lib.rs".to_string(),
+        "@@ -1,40 +1,45 @@".to_string(),
+    ];
+    diff_lines.extend((1..=30).map(|i| format!("+added line {i}")));
+    diff_lines.extend((1..=10).map(|i| format!("-removed line {i}")));
+    let diff_out = normalize_terminal_stream(&(diff_lines.join("\n") + "\n"), 0, false);
+    assert!(
+        diff_out.starts_with("[diff: 1F +30/-10]\n"),
+        "compacted diff output should start with typed diff badge"
+    );
+
+    let mut test_lines: Vec<String> = (1..=85).map(|i| format!("test case_{i} ... ok")).collect();
+    test_lines.push("test case_fail ... FAILED".to_string());
+    test_lines.push("test result: FAILED. 85 passed; 1 failed; 0 ignored".to_string());
+    let test_out = normalize_terminal_stream_with_command(
+        "cargo test | tee out.log",
+        0,
+        &(test_lines.join("\n") + "\n"),
+        false,
+    );
+    assert!(
+        test_out.starts_with(&format!(
+            "{HIDDEN_TEST_FAILURE_BANNER}\n[tests: 85 passed, 1 failed]\n"
+        )),
+        "compacted hidden test failure should stack warning banner over test badge"
+    );
+}
