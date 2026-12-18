@@ -66,13 +66,23 @@ const SLACK_EXT_TO_AUDIO_MIME: &[(&str, &str)] = &[
     (".flac", "audio/flac"),
 ];
 
+mod approval_callback;
+mod approval_cards;
+pub use approval_cards::*;
+mod approval_store;
+pub use approval_store::*;
 mod config_media;
 pub use config_media::*;
+mod session_title;
+pub use session_title::*;
 mod socket_blocks;
 pub use socket_blocks::*;
 mod adapter_impl;
 pub use adapter_impl::*;
+mod thread_context;
+pub use thread_context::*;
 mod helpers;
+mod thread_context_fetch;
 mod trait_impls;
 use helpers::*;
 #[cfg(test)]
