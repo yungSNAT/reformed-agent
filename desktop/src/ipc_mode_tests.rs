@@ -27,11 +27,14 @@ use tempfile::TempDir;
 use crate::gateway::GATEWAY_PROTOCOL;
 use crate::gateway::SHARED_GATEWAY_PROTOCOL;
 use crate::rpc::GatewayToken;
+use crate::rpc::RpcClient;
+use crate::rpc::RpcConfig;
 use crate::rpc::TOKEN_FILE_NAME;
 use crate::rpc::mock_server::BlockingMockGateway;
 use crate::rpc::mock_server::MockBehavior;
 use crate::rpc::mock_server::MockFaults;
 use crate::rpc::mock_server::SetupMode;
+use crate::rpc::resolve_loopback_target;
 use crate::sessions::CHAT_STREAM_EVENT;
 use crate::sessions::ConnectOutcome;
 use crate::sessions::MessageStatus;
@@ -214,23 +217,45 @@ fn fails_connect_when_gateway_drops_during_history_load_and_guards_live_status()
         );
         assert!(!emitted);
     });
+}
 
+#[test]
+fn stale_connect_init_does_not_overwrite_active_onboarding() {
     let healthy = BlockingMockGateway::start(None, SetupMode::Ready, MockFaults::default(), false);
-    let _: ConnectOutcome = invoke_ok(&webview, "connect_gateway", json!({ "url": healthy.url }));
+    let stale_unconfigured =
+        BlockingMockGateway::start(None, SetupMode::Unconfigured, MockFaults::default(), false);
+    let webview = build_webview(AppState::new(false, false, None));
+    let connected: ConnectOutcome =
+        invoke_ok(&webview, "connect_gateway", json!({ "url": healthy.url }));
+    assert!(!connected.onboarding.needs_setup);
+    assert_eq!(connected.onboarding.reason, "ready");
+
+    let state = webview.state::<AppState>();
     tauri::async_runtime::block_on(async {
         assert!(state.live_status_for(999).await.is_none());
-        let client = state.active_client().await.expect("active client");
+        let stale_target =
+            resolve_loopback_target(&stale_unconfigured.url).expect("stale target should resolve");
+        let (stale_client, _events, _) =
+            RpcClient::connect(&stale_target, None, RpcConfig::default())
+                .await
+                .expect("stale client should connect");
         let stale_init = finish_connect_init(
             webview.app_handle(),
             &state,
-            &client,
+            &stale_client,
             999,
             "ep-stale".to_owned(),
         )
         .await;
+        stale_client.close();
         assert!(
             stale_init.is_err(),
             "superseded generation must fail initialization instead of returning stale status"
+        );
+        let preserved = state.onboarding_status();
+        assert!(
+            !preserved.needs_setup && preserved.reason == "ready",
+            "stale setup.status must not overwrite the active connection's onboarding state"
         );
     });
 }

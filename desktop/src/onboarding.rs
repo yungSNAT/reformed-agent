@@ -126,11 +126,13 @@ enum ConfigSection {
 }
 
 fn has_configured_provider_lines(yaml: &str) -> bool {
+    let mut root_indent: Option<usize> = None;
     let mut section: Option<(usize, ConfigSection)> = None;
     for line in yaml.lines() {
         let Some((indent, key, val)) = parse_yaml_entry(line) else {
             continue;
         };
+        let doc_root = *root_indent.get_or_insert(indent);
         if section.is_some_and(|(base, _)| indent <= base) {
             section = None;
         }
@@ -140,7 +142,7 @@ fn has_configured_provider_lines(yaml: &str) -> bool {
             }
             continue;
         }
-        if top_level_entry_is_configured(indent, key, val, &mut section) {
+        if top_level_entry_is_configured(indent, doc_root, key, val, &mut section) {
             return true;
         }
     }
@@ -149,11 +151,12 @@ fn has_configured_provider_lines(yaml: &str) -> bool {
 
 fn top_level_entry_is_configured(
     indent: usize,
+    root_indent: usize,
     key: &str,
     val: &str,
     section: &mut Option<(usize, ConfigSection)>,
 ) -> bool {
-    if indent != 0 {
+    if indent != root_indent {
         return false;
     }
     match key {
@@ -210,10 +213,73 @@ fn is_flow_map(val: &str) -> bool {
     val.starts_with('{') && val.ends_with('}')
 }
 
+#[derive(Default)]
+struct FlowState {
+    depth: usize,
+    quote: Option<u8>,
+    escaped: bool,
+}
+
+impl FlowState {
+    fn step(&mut self, byte: u8) {
+        if let Some(quote) = self.quote {
+            self.step_quoted(byte, quote);
+            return;
+        }
+        match byte {
+            b'\'' | b'"' => self.quote = Some(byte),
+            b'{' | b'[' => self.depth += 1,
+            b'}' | b']' => self.depth = self.depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+
+    fn step_quoted(&mut self, byte: u8, quote: u8) {
+        if self.escaped {
+            self.escaped = false;
+        } else if quote == b'"' && byte == b'\\' {
+            self.escaped = true;
+        } else if byte == quote {
+            self.quote = None;
+        }
+    }
+
+    fn at_top_level(&self) -> bool {
+        self.depth == 0 && self.quote.is_none()
+    }
+}
+
+fn split_flow_entries(inner: &str) -> Vec<&str> {
+    let mut entries = Vec::new();
+    let mut state = FlowState::default();
+    let mut start = 0;
+    for (idx, byte) in inner.bytes().enumerate() {
+        if byte == b',' && state.at_top_level() {
+            entries.push(&inner[start..idx]);
+            start = idx + 1;
+        } else {
+            state.step(byte);
+        }
+    }
+    entries.push(&inner[start..]);
+    entries
+}
+
+fn split_flow_pair(entry: &str) -> Option<(&str, &str)> {
+    let mut state = FlowState::default();
+    for (idx, byte) in entry.bytes().enumerate() {
+        if byte == b':' && state.at_top_level() {
+            return Some((&entry[..idx], &entry[idx + 1..]));
+        }
+        state.step(byte);
+    }
+    None
+}
+
 fn flow_map_has_selection(raw: &str, allowed_keys: &[&str]) -> bool {
     let inner = raw[1..raw.len() - 1].trim();
-    inner.split(',').any(|entry| {
-        let Some((raw_key, raw_val)) = entry.split_once(':') else {
+    split_flow_entries(inner).into_iter().any(|entry| {
+        let Some((raw_key, raw_val)) = split_flow_pair(entry) else {
             return false;
         };
         let key = trim_quotes(raw_key.trim());
@@ -348,7 +414,7 @@ mod tests {
     }
 
     #[test]
-    fn treats_empty_model_blocks_as_unset_and_populated_blocks_as_ready() {
+    fn treats_empty_and_nested_unset_configs_as_no_model() {
         let temp = TempDir::new().expect("tempdir");
         let cfg_path = temp.path().join(CONFIG_FILE_NAME);
 
@@ -359,8 +425,13 @@ mod tests {
             "model: null\n",
             "model: \"\" # unset\n",
             "model: # comment only\nother: value\n  indented: ignored\n",
+            "  other:\n    model: nested-ignored\n",
             "llm_providers: {}\n",
             "llm_providers:\n  openai: {}\n",
+            "llm_providers: {openai: {api_key: '', base_url: ''}}\n",
+            "llm_providers: {'a:b': ''}\n",
+            "model: {tags: ['a', 'b'], default: ''}\n",
+            "model: {note: \"a\\\", default: ignored\", default: \"\"}\n",
             "provider: \"\"\n",
             "model: {not_a_pair}\n",
             "- plain-list-item\n",
@@ -373,13 +444,22 @@ mod tests {
             );
             assert_eq!(status.reason, "no_model", "yaml: {unset_yaml:?}");
         }
+    }
+
+    #[test]
+    fn detects_populated_and_indented_root_configs_as_ready() {
+        let temp = TempDir::new().expect("tempdir");
+        let cfg_path = temp.path().join(CONFIG_FILE_NAME);
 
         for ready_yaml in [
             "model: \"openai:gpt-5\"\n",
+            " model: openai:gpt-4o\n",
+            "---\n  other: true\n  model:\n    default: indented-root-demo\n",
             "model: { default: demo-model }\n",
             "model: { default: { model: nested-demo } }\n",
             "model:\n  default:\n    model: nested-block\n    provider: openai\n",
             "llm_providers:\n  ollama:\n    base_url: http://127.0.0.1:11434/v1 # local\n",
+            "llm_providers: {openai: {api_key: 'sk-demo', base_url: ''}}\n",
             "providers: { local: { base_url: 'http://127.0.0.1:11434/v1' } }\n",
             "provider: openai\n",
         ] {

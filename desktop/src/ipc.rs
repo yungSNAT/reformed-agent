@@ -189,7 +189,7 @@ async fn finish_connect_init<R: Runtime>(
     generation: u64,
     replay_epoch: String,
 ) -> Result<ConnectOutcome, String> {
-    let onboarding = refresh_setup_status(client, state).await;
+    let onboarding = refresh_setup_status(client, state, generation).await;
     let page = fetch_sessions_page(client, None, None).await?;
     let active_session = load_latest_session(client, &page.sessions).await?;
     let status = state
@@ -341,11 +341,17 @@ async fn load_gateway_token_async(
         .map_err(|err| err.to_string())
 }
 
-async fn refresh_setup_status(client: &RpcClient, state: &AppState) -> OnboardingStatus {
+async fn refresh_setup_status(
+    client: &RpcClient,
+    state: &AppState,
+    generation: u64,
+) -> OnboardingStatus {
     match client.request::<Value>("setup.status", json!({})).await {
         Ok(reply) => match sessions::parse_setup_status(&reply) {
             Some((ready, reason, configured)) => {
-                state.apply_gateway_setup(ready, &reason, configured)
+                state
+                    .apply_gateway_setup_for(generation, ready, &reason, configured)
+                    .await
             }
             None => state.onboarding_status(),
         },

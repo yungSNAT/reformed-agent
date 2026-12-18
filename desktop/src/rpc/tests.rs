@@ -334,7 +334,7 @@ async fn handles_refused_port_close_frame_dropped_socket_and_ws_mapping() {
 
 #[tokio::test]
 async fn connects_to_shared_token_mode_gateway() {
-    let shared_tok = "0123456789abcdef0123456789abcdef".to_owned();
+    let shared_tok = "0123456789abcdef0123456789ab+/==".to_owned();
     let shared_srv = MockGateway::start(
         MockBehavior::SharedToken,
         Some(shared_tok.clone()),

@@ -42,7 +42,7 @@ pub struct WsAuthHeaders {
 }
 
 impl GatewayToken {
-    /// Validates a bearer session token (32 to 4095 URL-safe ASCII characters).
+    /// Validates a bearer session token (32 to 4095 visible ASCII characters).
     pub fn bearer(raw: String) -> Result<Self, RpcError> {
         Self::checked(raw, TokenKind::Bearer)
     }
@@ -61,11 +61,18 @@ impl GatewayToken {
     fn checked(raw: String, kind: TokenKind) -> Result<Self, RpcError> {
         let value = Zeroizing::new(raw);
         let valid_len = (MIN_TOKEN_LEN..=MAX_TOKEN_LEN).contains(&value.len());
-        let valid_chars = value.chars().all(is_valid_token_char);
+        let (valid_chars, message) = match kind {
+            TokenKind::Bearer => (
+                value.chars().all(is_valid_bearer_char),
+                "bearer token must be 32 to 4095 visible ASCII characters",
+            ),
+            TokenKind::Ticket => (
+                value.chars().all(is_valid_ticket_char),
+                "ticket must be 32 to 4095 URL-safe ASCII characters",
+            ),
+        };
         if !valid_len || !valid_chars {
-            return Err(RpcError::InvalidToken(
-                "token must be 32 to 4095 URL-safe ASCII characters".to_owned(),
-            ));
+            return Err(RpcError::InvalidToken(message.to_owned()));
         }
         Ok(Self { value, kind })
     }
@@ -84,11 +91,12 @@ impl GatewayToken {
                 } else {
                     '?'
                 };
+                let encoded = percent_encode_query_value(self.value.as_str());
                 let url = Zeroizing::new(format!(
                     "ws://{}{}{sep}token={}",
                     target.host_header,
                     target.path_and_query,
-                    self.value.as_str()
+                    encoded.as_str()
                 ));
                 let bearer = Zeroizing::new(self.value.as_str().to_owned());
                 let protocol = offer_protocol.then(|| Zeroizing::new(GATEWAY_PROTOCOL.to_owned()));
@@ -116,8 +124,27 @@ impl fmt::Debug for GatewayToken {
     }
 }
 
-fn is_valid_token_char(ch: char) -> bool {
+fn is_valid_bearer_char(ch: char) -> bool {
+    ch.is_ascii_graphic()
+}
+
+fn is_valid_ticket_char(ch: char) -> bool {
     ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '~' | '-')
+}
+
+fn percent_encode_query_value(raw: &str) -> Zeroizing<String> {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut encoded = Zeroizing::new(String::with_capacity(raw.len()));
+    for byte in raw.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            encoded.push(char::from(byte));
+        } else {
+            encoded.push('%');
+            encoded.push(char::from(HEX[usize::from(byte >> 4)]));
+            encoded.push(char::from(HEX[usize::from(byte & 0x0f)]));
+        }
+    }
+    encoded
 }
 
 /// Loads a bearer token from a regular, non-symlink file bounded to 4096 bytes.
@@ -225,10 +252,34 @@ mod tests {
     }
 
     #[test]
+    fn accepts_visible_ascii_bearer_tokens_and_keeps_tickets_strict() {
+        let raw_bearer = format!("{}+/=%&#", "a".repeat(32));
+        let token = GatewayToken::bearer(raw_bearer.clone())
+            .expect("gateway-valid visible ASCII bearer token must pass");
+        let target = resolve_loopback_target("ws://127.0.0.1:9120/api/ws").expect("target");
+        let headers = token.prepare_ws_headers(&target, false);
+        let expected_query = format!("?token={}%2B%2F%3D%25%26%23", "a".repeat(32));
+        assert!(
+            headers.url.ends_with(&expected_query),
+            "expected percent-encoded query value, got: {}",
+            headers.url.as_str()
+        );
+        assert_eq!(
+            headers.bearer.as_deref().map(String::as_str),
+            Some(raw_bearer.as_str())
+        );
+        assert!(
+            GatewayToken::ticket(format!("{}=", "a".repeat(32))).is_err(),
+            "subprotocol ticket must continue rejecting '=' and non-RFC-6455 token characters"
+        );
+    }
+
+    #[test]
     fn rejects_short_long_and_invalid_character_tokens() {
         assert!(GatewayToken::bearer("short".to_owned()).is_err());
         assert!(GatewayToken::bearer("a".repeat(4096)).is_err());
         assert!(GatewayToken::bearer("0123456789abcdef 123456789abcdef".to_owned()).is_err());
+        assert!(GatewayToken::bearer(format!("{}é", "a".repeat(32))).is_err());
         assert!(GatewayToken::ticket("bad\n".repeat(10)).is_err());
     }
 

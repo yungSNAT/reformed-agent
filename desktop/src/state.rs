@@ -331,6 +331,27 @@ impl AppState {
         self.onboarding_status()
     }
 
+    /// Updates onboarding state from an authoritative live gateway `setup.status` reply
+    /// only while `generation` remains the active connection under the connection lock.
+    pub async fn apply_gateway_setup_for(
+        &self,
+        generation: u64,
+        ready: bool,
+        reason: &str,
+        provider_configured: bool,
+    ) -> OnboardingStatus {
+        let guard = self.live_client.lock().await;
+        if guard
+            .as_ref()
+            .is_some_and(|(active_gen, _)| *active_gen == generation)
+        {
+            self.onboarding.send_modify(|status| {
+                *status = status.with_gateway_setup(ready, reason, provider_configured);
+            });
+        }
+        self.onboarding_status()
+    }
+
     /// Marks first-frame readiness; returns true only on the first call when auto-exit is armed.
     pub fn mark_first_frame_ready(&self) -> bool {
         let was_signaled = self.first_frame_signaled.swap(true, Ordering::SeqCst);

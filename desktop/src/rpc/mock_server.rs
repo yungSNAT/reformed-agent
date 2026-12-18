@@ -234,10 +234,9 @@ fn authorize_handshake(
     if behavior == MockBehavior::Ticket {
         return authorize_ticket(req, token);
     }
-    let query_ok = req
-        .uri()
-        .query()
-        .is_some_and(|q| q.split('&').any(|part| part == format!("token={token}")));
+    let query_ok = req.uri().query().is_some_and(|q| {
+        url::form_urlencoded::parse(q.as_bytes()).any(|(k, v)| k == "token" && v == token)
+    });
     if behavior == MockBehavior::SharedToken {
         return query_ok;
     }

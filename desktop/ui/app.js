@@ -71,6 +71,7 @@ const SAMPLE_MARKDOWN = [
  *   sessions: SessionSummary[];
  *   sessionsNextOffset: number | null;
  *   sessionsLoadingMore: boolean;
+ *   sessionsRefreshing: boolean;
  *   sessionsGeneration: number;
  *   selectionGen: number;
  *   activeSessionId: string | null;
@@ -92,6 +93,7 @@ const appState = {
   sessions: [],
   sessionsNextOffset: null,
   sessionsLoadingMore: false,
+  sessionsRefreshing: false,
   sessionsGeneration: 0,
   selectionGen: 0,
   activeSessionId: null,
@@ -384,6 +386,21 @@ function mergeSessionsDeduplicated(existing, incoming) {
   return merged;
 }
 
+function setSessionsLoading(loading) {
+  const loadingEl = document.getElementById("sessions-loading");
+  if (loadingEl) {
+    loadingEl.hidden = !loading;
+  }
+}
+
+function invalidateSessionRequests() {
+  appState.sessionsGeneration += 1;
+  appState.sessionsLoadingMore = false;
+  appState.sessionsRefreshing = false;
+  setSessionsLoading(false);
+  renderSessionPagination();
+}
+
 function renderSessionPagination() {
   const paginationEl = document.getElementById("sessions-pagination");
   const loadMoreBtn = document.getElementById("sessions-load-more-btn");
@@ -391,7 +408,7 @@ function renderSessionPagination() {
     paginationEl.hidden = !appState.gatewayConnected || appState.sessionsNextOffset === null;
   }
   if (loadMoreBtn) {
-    loadMoreBtn.disabled = appState.sessionsLoadingMore;
+    loadMoreBtn.disabled = appState.sessionsLoadingMore || appState.sessionsRefreshing;
     loadMoreBtn.textContent = appState.sessionsLoadingMore
       ? "Loading more..."
       : "Load more sessions";
@@ -673,8 +690,7 @@ function handleStreamEvent(event) {
       appState.gatewayConnected = false;
       appState.pendingSend = null;
       appState.selectionGen += 1;
-      appState.sessionsGeneration += 1;
-      appState.sessionsLoadingMore = false;
+      invalidateSessionRequests();
       updateStreamingControls(false);
       renderSessionSidebar();
       const stateEl = document.getElementById("gw-state");
@@ -694,14 +710,16 @@ async function refreshSessions() {
     return;
   }
   const requestGen = ++appState.sessionsGeneration;
+  appState.sessionsLoadingMore = false;
+  appState.sessionsRefreshing = true;
   const targetCount = Math.max(SESSION_PAGE_SIZE, appState.sessions.length);
-  const loadingEl = document.getElementById("sessions-loading");
   const errorEl = document.getElementById("sessions-error");
   if (errorEl) {
     errorEl.hidden = true;
     errorEl.textContent = "";
   }
-  if (loadingEl) loadingEl.hidden = false;
+  setSessionsLoading(true);
+  renderSessionPagination();
 
   try {
     /** @type {SessionSummary[]} */
@@ -739,8 +757,10 @@ async function refreshSessions() {
       errorEl.hidden = false;
     }
   } finally {
-    if (requestGen === appState.sessionsGeneration && loadingEl) {
-      loadingEl.hidden = true;
+    if (requestGen === appState.sessionsGeneration) {
+      appState.sessionsRefreshing = false;
+      setSessionsLoading(false);
+      renderSessionPagination();
     }
   }
 }
@@ -750,6 +770,7 @@ async function loadMoreSessions() {
     !appState.tauriAvailable ||
     !appState.gatewayConnected ||
     appState.sessionsLoadingMore ||
+    appState.sessionsRefreshing ||
     appState.sessionsNextOffset === null
   ) {
     return;
@@ -919,6 +940,7 @@ async function reconcileGatewayStatus() {
   const statusBadge = document.getElementById("header-status");
   if (!appState.tauriAvailable) {
     appState.gatewayConnected = false;
+    invalidateSessionRequests();
     updateStreamingControls(false);
     renderSessionSidebar();
     return;
@@ -932,6 +954,7 @@ async function reconcileGatewayStatus() {
       setBadge(statusBadge, "Connected", "badge-ok");
       updateStreamingControls(appState.streaming);
     } else {
+      invalidateSessionRequests();
       updateStreamingControls(false);
       const label = liveStatus.state === "disconnected" ? "Disconnected" : "Standby";
       const variant = liveStatus.state === "disconnected" ? "badge-error" : "badge-neutral";
@@ -940,6 +963,7 @@ async function reconcileGatewayStatus() {
     renderSessionSidebar();
   } catch {
     appState.gatewayConnected = false;
+    invalidateSessionRequests();
     updateStreamingControls(false);
     setBadge(statusBadge, "Disconnected", "badge-error");
     renderSessionSidebar();
@@ -959,8 +983,7 @@ async function handleConnectGateway(explicitUrl) {
     });
     appState.gatewayConnected = true;
     appState.selectionGen += 1;
-    appState.sessionsGeneration += 1;
-    appState.sessionsLoadingMore = false;
+    invalidateSessionRequests();
     updateGatewayCard(outcome.status);
     renderOnboardingBanner(outcome.onboarding);
     appState.sessions = Array.isArray(outcome.sessions) ? outcome.sessions : [];

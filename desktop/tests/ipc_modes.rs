@@ -127,10 +127,9 @@ fn check_mode_auth(req: &Request, mode: GatewayAuthMode, secret: &str) -> bool {
             let has_ticket_proto = protos
                 .iter()
                 .any(|p| p.starts_with("hermes-gateway-ticket."));
-            let has_query_token = req
-                .uri()
-                .query()
-                .is_some_and(|q| q.split('&').any(|part| part == format!("token={secret}")));
+            let has_query_token = req.uri().query().is_some_and(|q| {
+                url::form_urlencoded::parse(q.as_bytes()).any(|(k, v)| k == "token" && v == secret)
+            });
             !has_ticket_proto && has_query_token
         }
         GatewayAuthMode::TicketCanonical => {
@@ -353,7 +352,7 @@ fn build_e2e_webview(
 
 #[test]
 fn e2e_shared_token_mode_gateway_connects_paginates_and_preserves_warning() {
-    let token = "11112222333344445555666677778888".to_owned();
+    let token = "11112222333344445555666677778888=".to_owned();
     let temp = TempDir::new().expect("tempdir");
     fs::write(temp.path().join(TOKEN_FILE_NAME), &token).expect("write token");
     let server = ModeGateway::start(GatewayAuthMode::SharedToken, token);

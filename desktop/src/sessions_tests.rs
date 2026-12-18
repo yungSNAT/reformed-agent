@@ -310,3 +310,41 @@ fn falls_back_to_sequence_id_for_anonymous_delta() {
         Some(StreamEvent::MessageDelta { message_id, .. }) if message_id == "assistant-13"
     ));
 }
+
+#[test]
+fn skips_active_turn_tracking_when_session_id_is_missing() {
+    let mut acc = StreamAccumulator::default();
+    let mut start_note = make_note(
+        "message.start",
+        20,
+        None,
+        json!({ "turn_id": "turn-empty" }),
+    );
+    start_note.session_id = None;
+    let start = acc.translate(&start_note);
+    assert!(matches!(
+        start,
+        Some(StreamEvent::MessageStart {
+            session_id,
+            message_id,
+            ..
+        }) if session_id.is_empty() && message_id == "turn-empty"
+    ));
+
+    let mut complete_note = make_note(
+        "message.complete",
+        21,
+        None,
+        json!({ "text": "Done", "status": "complete" }),
+    );
+    complete_note.session_id = None;
+    let complete = acc.translate(&complete_note);
+    assert!(matches!(
+        complete,
+        Some(StreamEvent::MessageComplete {
+            session_id,
+            message_id,
+            ..
+        }) if session_id.is_empty() && message_id == "assistant-21"
+    ));
+}
