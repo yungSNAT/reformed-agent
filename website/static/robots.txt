@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://yungsnat.github.io/reformed-agent/sitemap.xml
