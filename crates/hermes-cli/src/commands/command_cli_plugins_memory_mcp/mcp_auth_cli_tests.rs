@@ -1,0 +1,173 @@
+use std::fs;
+use std::sync::{Arc, Mutex};
+
+use serde_json::json;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+use super::mcp_auth::{
+    resolve_bound_mcp_auth_token, store_mcp_auth_token, McpAuthLookup, MCP_AUTH_FILENAME,
+};
+use super::{handle_mcp_remove, handle_mcp_test, reliquary_yaml_status};
+
+fn dynamic_token(label: &str) -> String {
+    format!("cli-mcp-{label}-fixture")
+}
+
+async fn spawn_auth_capture_server() -> (String, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&captured);
+    tokio::spawn(async move {
+        if let Ok((mut stream, _)) = listener.accept().await {
+            let mut buf = [0u8; 2048];
+            let n = stream.read(&mut buf).await.unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+            seen.lock().expect("lock").push(req);
+            let _ = stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                .await;
+        }
+    });
+    (format!("http://{addr}/mcp"), captured)
+}
+
+#[tokio::test]
+async fn mcp_test_sends_token_only_to_matching_bound_url_and_refuses_url_b_and_legacy() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let servers_path = dir.path().join("mcp_servers.json");
+    let auth_path = dir.path().join(MCP_AUTH_FILENAME);
+    let token_a = dynamic_token("server-a");
+
+    let (url_a, reqs_a) = spawn_auth_capture_server().await;
+    fs::write(&servers_path, json!({ "reports": { "url": url_a } }).to_string()).expect("cfg a");
+    store_mcp_auth_token(&auth_path, "reports", &token_a, Some(&url_a)).expect("bind a");
+
+    handle_mcp_test(dir.path(), Some("reports".into()))
+        .await
+        .expect("test server a");
+    let seen_a = reqs_a.lock().expect("lock").join("\n").to_ascii_lowercase();
+    assert!(
+        seen_a.contains(&format!("authorization: bearer {}", token_a.to_ascii_lowercase())),
+        "bound URL A should receive bearer token:\n{seen_a}"
+    );
+
+    let (url_b, reqs_b) = spawn_auth_capture_server().await;
+    fs::write(&servers_path, json!({ "reports": { "url": url_b } }).to_string()).expect("cfg b");
+    handle_mcp_test(dir.path(), Some("reports".into()))
+        .await
+        .expect("test server b");
+    let seen_b = reqs_b.lock().expect("lock").join("\n").to_ascii_lowercase();
+    assert!(
+        !seen_b.contains("authorization:") && !seen_b.contains(&token_a.to_ascii_lowercase()),
+        "changed URL B must never receive token minted for URL A:\n{seen_b}"
+    );
+
+    let (url_c, reqs_c) = spawn_auth_capture_server().await;
+    fs::write(&servers_path, json!({ "reports": { "url": url_c } }).to_string()).expect("cfg c");
+    fs::write(
+        &auth_path,
+        json!({ "reports": { "token": token_a, "updated_at": "2026-01-01T00:00:00Z" } }).to_string(),
+    )
+    .expect("write legacy");
+    handle_mcp_test(dir.path(), Some("reports".into()))
+        .await
+        .expect("test legacy");
+    let seen_c = reqs_c.lock().expect("lock").join("\n").to_ascii_lowercase();
+    assert!(
+        !seen_c.contains("authorization:") && !seen_c.contains(&token_a.to_ascii_lowercase()),
+        "legacy unbound token must never be sent:\n{seen_c}"
+    );
+}
+
+#[tokio::test]
+async fn mcp_test_handles_non_object_auth_without_sending_token_and_fails_on_io_error() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let servers_path = dir.path().join("mcp_servers.json");
+    let auth_path = dir.path().join(MCP_AUTH_FILENAME);
+
+    let (url, reqs) = spawn_auth_capture_server().await;
+    fs::write(&servers_path, json!({ "reports": { "url": url } }).to_string()).expect("cfg");
+    fs::write(&auth_path, "[]").expect("non-object auth");
+    handle_mcp_test(dir.path(), Some("reports".into()))
+        .await
+        .expect("non-object auth should refuse credentials and continue probe");
+    let seen = reqs.lock().expect("lock").join("\n").to_ascii_lowercase();
+    assert!(!seen.contains("authorization:"), "{seen}");
+
+    fs::remove_file(&auth_path).expect("rm file");
+    fs::create_dir(&auth_path).expect("dir as auth file");
+    let err = handle_mcp_test(dir.path(), Some("reports".into()))
+        .await
+        .expect_err("directory at mcp_auth.json must fail closed");
+    assert!(matches!(err, hermes_core::AgentError::Io(_)), "{err}");
+}
+
+#[tokio::test]
+async fn mcp_remove_uses_hardened_auth_cleanup_and_re_enables_original_url_before_removal() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let servers_path = dir.path().join("mcp_servers.json");
+    let auth_path = dir.path().join(MCP_AUTH_FILENAME);
+    let token = dynamic_token("revert");
+    let url_a = "https://reports-a.example/mcp";
+    let url_b = "https://reports-b.example/mcp";
+
+    fs::write(
+        &servers_path,
+        json!({
+            "reports": { "url": url_a },
+            "other": { "url": url_b }
+        })
+        .to_string(),
+    )
+    .expect("write servers");
+    store_mcp_auth_token(&auth_path, "reports", &token, Some(url_a)).expect("store reports");
+    store_mcp_auth_token(&auth_path, "other", &dynamic_token("other"), Some(url_b))
+        .expect("store other");
+
+    assert!(matches!(
+        resolve_bound_mcp_auth_token(&auth_path, "reports", url_b).expect("mismatch"),
+        McpAuthLookup::UrlMismatch { .. }
+    ));
+    assert!(matches!(
+        resolve_bound_mcp_auth_token(&auth_path, "reports", url_a).expect("reverted"),
+        McpAuthLookup::Bound { .. }
+    ));
+
+    handle_mcp_remove(dir.path(), Some("reports".into()))
+        .await
+        .expect("remove reports");
+    assert_eq!(
+        resolve_bound_mcp_auth_token(&auth_path, "reports", url_a).expect("removed"),
+        McpAuthLookup::Missing
+    );
+    assert!(matches!(
+        resolve_bound_mcp_auth_token(&auth_path, "other", url_b).expect("other kept"),
+        McpAuthLookup::Bound { .. }
+    ));
+}
+
+#[test]
+fn reliquary_yaml_status_reports_missing_error_absent_and_present() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let yaml_path = dir.path().join("config.yaml");
+    assert_eq!(reliquary_yaml_status(&yaml_path), "no");
+
+    fs::create_dir(&yaml_path).expect("dir as yaml");
+    assert_eq!(reliquary_yaml_status(&yaml_path), "error");
+    fs::remove_dir(&yaml_path).expect("rmdir");
+
+    fs::write(&yaml_path, "mcp_servers: [unclosed").expect("corrupt yaml");
+    assert_eq!(reliquary_yaml_status(&yaml_path), "error");
+
+    fs::write(&yaml_path, "mcp_servers: []\n").expect("empty servers");
+    assert_eq!(reliquary_yaml_status(&yaml_path), "no");
+
+    fs::write(
+        &yaml_path,
+        "mcp_servers:\n  - name: reliquary\n    command: reliquary mcp\n",
+    )
+    .expect("present reliquary");
+    assert_eq!(reliquary_yaml_status(&yaml_path), "yes");
+}
