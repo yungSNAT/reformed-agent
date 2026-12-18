@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 
 pub const STATUS_OK: &str = "ok";
 pub const STATUS_EXHAUSTED: &str = "exhausted";
+pub const STATUS_DEAD: &str = "dead";
 
 pub const AUTH_TYPE_OAUTH: &str = "oauth";
 pub const AUTH_TYPE_API_KEY: &str = "api_key";
@@ -134,6 +135,11 @@ impl PooledCredential {
         self.last_status.as_deref() == Some(STATUS_EXHAUSTED)
     }
 
+    /// Whether this credential is permanently revoked or disabled.
+    pub fn is_dead(&self) -> bool {
+        self.last_status.as_deref() == Some(STATUS_DEAD)
+    }
+
     /// The unix timestamp until which this credential is exhausted.
     pub fn exhausted_until(&self) -> Option<f64> {
         if !self.is_exhausted() {
@@ -203,6 +209,35 @@ impl CredentialPool {
     /// Return all entries.
     pub fn entries(&self) -> &[PooledCredential] {
         &self.entries
+    }
+
+    /// Look up an entry by credential ID.
+    pub fn entry(&self, credential_id: &str) -> Option<&PooledCredential> {
+        self.entries.iter().find(|e| e.id == credential_id)
+    }
+
+    /// Remove an entry by credential ID, clearing any active selection or lease.
+    pub fn remove_by_id(&mut self, credential_id: &str) -> Option<PooledCredential> {
+        let pos = self.entries.iter().position(|e| e.id == credential_id)?;
+        let removed = self.entries.remove(pos);
+        for (i, entry) in self.entries.iter_mut().enumerate() {
+            entry.priority = i as i32;
+        }
+        if self.current_id.as_deref() == Some(credential_id) {
+            self.current_id = None;
+        }
+        self.active_leases.remove(credential_id);
+        Some(removed)
+    }
+
+    /// Replace an existing entry with matching ID, returning `true` when updated.
+    pub fn replace_entry(&mut self, mut updated: PooledCredential) -> bool {
+        let Some(existing) = self.entries.iter_mut().find(|e| e.id == updated.id) else {
+            return false;
+        };
+        updated.priority = existing.priority;
+        *existing = updated;
+        true
     }
 
     /// Return the currently selected credential.
@@ -386,6 +421,9 @@ impl CredentialPool {
         self.entries
             .iter()
             .filter(|e| {
+                if e.is_dead() {
+                    return false;
+                }
                 if !e.is_exhausted() {
                     return true;
                 }
