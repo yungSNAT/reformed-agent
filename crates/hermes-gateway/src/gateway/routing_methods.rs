@@ -434,40 +434,16 @@ impl Gateway {
         command: &str,
         timeout_secs: u64,
     ) -> Result<String, GatewayError> {
-        let child = tokio::process::Command::new(shell)
-            .env_clear()
+        let mut cmd = tokio::process::Command::new(shell);
+        cmd.env_clear()
             .envs(hermes_core::subprocess_env::hermes_subprocess_env(false))
-            .arg("-c")
-            .arg(command)
+            .args(["-c", command])
             .kill_on_drop(true)
+            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .suppress_windows_console()
-            .output();
-        let output = match tokio::time::timeout(Duration::from_secs(timeout_secs), child).await {
-            Ok(result) => result.map_err(|e| {
-                GatewayError::Platform(format!("quick command `{name}` failed: {e}"))
-            })?,
-            Err(_) => {
-                return Ok(format!(
-                    "Quick command `{name}` timed out after {timeout_secs}s."
-                ));
-            }
-        };
-
-        let stdout = String::from_utf8_lossy(&output.stdout)
-            .trim_end()
-            .to_string();
-        if !stdout.trim().is_empty() {
-            return Ok(stdout);
-        }
-        let stderr = String::from_utf8_lossy(&output.stderr)
-            .trim_end()
-            .to_string();
-        if !stderr.trim().is_empty() {
-            return Ok(stderr);
-        }
-        Ok("Quick command completed with no output.".to_string())
+            .suppress_windows_console();
+        exec_bounds::execute_quick_command(&mut cmd, name, Duration::from_secs(timeout_secs)).await
     }
 
     pub(super) async fn resolve_quick_command(
@@ -538,3 +514,7 @@ impl Gateway {
         }
     }
 }
+
+mod exec_bounds;
+#[cfg(test)]
+mod exec_bounds_tests;
