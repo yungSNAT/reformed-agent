@@ -1,5 +1,29 @@
 use super::*;
 
+const TELEGRAM_BOT_COMMAND_API_MAX: usize = 100;
+const TELEGRAM_COMMAND_MENU_PRIORITY: &[&str] = &[
+    "start",
+    "new",
+    "help",
+    "stop",
+    "status",
+    "resume",
+    "sessions",
+    "model",
+    "update",
+    "verbose",
+    "commands",
+    "approve",
+    "deny",
+    "queue",
+    "steer",
+    "background",
+    "reasoning",
+    "usage",
+    "platform",
+    "profile",
+];
+
 impl TelegramAdapter {
     pub fn new(config: TelegramConfig) -> Result<Self, GatewayError> {
         Self::validate_webhook_secret(&config)?;
@@ -25,6 +49,8 @@ impl TelegramAdapter {
             approval_counter: AtomicU64::new(1),
             rich_send_disabled: Mutex::new(false),
             topic_bindings: Mutex::new(TelegramTopicBindingStore::default()),
+            draft_id_counter: AtomicU64::new(0),
+            draft_unsupported_chats: Mutex::new(HashSet::new()),
         })
     }
 
