@@ -415,13 +415,10 @@ async fn fetch_gemini_user_email_from(
     timeout_seconds: f64,
 ) -> Option<String> {
     let timeout = default_http_timeout_seconds(timeout_seconds, 15.0);
-    let client = reqwest::Client::builder()
-        .user_agent(format!("reformed-agent/{}", env!("CARGO_PKG_VERSION")))
-        .timeout(Duration::from_secs_f64(timeout))
-        .build()
-        .ok()?;
+    let (mut url, client) = prepare_oauth_http_client(endpoint, timeout).ok()?;
+    url.query_pairs_mut().append_pair("alt", "json");
     let response = client
-        .get(format!("{endpoint}?alt=json"))
+        .get(url)
         .bearer_auth(access_token)
         .header(reqwest::header::ACCEPT, "application/json")
         .send()
@@ -430,14 +427,82 @@ async fn fetch_gemini_user_email_from(
     if !response.status().is_success() {
         return None;
     }
-    let body = response.text().await.ok()?;
+    let body = read_oauth_response_text(response, "Google OAuth userinfo")
+        .await
+        .ok()?;
     let payload: Value = serde_json::from_str(&body).ok()?;
-    payload
-        .get("email")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
+    json_trimmed_str(payload.as_object()?, "email")
+}
+
+struct GeminiOAuthClientConfig {
+    token_url: String,
+    client_id: String,
+    client_secret: String,
+}
+
+struct GeminiTokenExchange {
+    access_token: String,
+    refresh_token: String,
+    expires_in_seconds: i64,
+}
+
+fn resolve_gemini_oauth_client_config() -> GeminiOAuthClientConfig {
+    GeminiOAuthClientConfig {
+        token_url: env_or_default("HERMES_GEMINI_OAUTH_TOKEN_URL", GEMINI_TOKEN_ENDPOINT),
+        client_id: env_or_else("HERMES_GEMINI_CLIENT_ID", default_gemini_client_id),
+        client_secret: env_or_else("HERMES_GEMINI_CLIENT_SECRET", default_gemini_client_secret),
+    }
+}
+
+async fn post_gemini_oauth_form(
+    token_url: &str,
+    timeout: f64,
+    form: &[(&str, &str)],
+    error_prefix: &str,
+    read_label: &str,
+) -> Result<String, AgentError> {
+    let (endpoint, client) = prepare_oauth_http_client_for(token_url, timeout, error_prefix)?;
+    let response = client
+        .post(endpoint)
+        .header(reqwest::header::ACCEPT, "application/json")
+        .form(form)
+        .send()
+        .await
+        .map_err(|e| AgentError::AuthFailed(format!("{error_prefix}: {e}")))?;
+    read_oauth_checked_body(response, read_label, error_prefix).await
+}
+
+fn parse_gemini_token_payload(
+    body: &str,
+    fallback_refresh: Option<&str>,
+    kind: &str,
+    parse_err_prefix: &str,
+) -> Result<GeminiTokenExchange, AgentError> {
+    let payload: Value = serde_json::from_str(body)
+        .map_err(|e| AgentError::AuthFailed(format!("{parse_err_prefix}: {e}")))?;
+    let object = payload
+        .as_object()
+        .ok_or_else(|| AgentError::AuthFailed(format!("{kind} response is not a JSON object")))?;
+    let access_token = json_trimmed_str(object, "access_token")
+        .ok_or_else(|| AgentError::AuthFailed(format!("{kind} response missing access_token")))?;
+    let refresh_token = json_trimmed_str(object, "refresh_token")
+        .or_else(|| fallback_refresh.map(str::to_string))
+        .ok_or_else(|| {
+            AgentError::AuthFailed(
+                "Google OAuth token response missing refresh_token; re-run login and grant offline access."
+                    .into(),
+            )
+        })?;
+    let expires_in_seconds = object
+        .get("expires_in")
+        .and_then(value_as_i64)
+        .unwrap_or(3600)
+        .max(60);
+    Ok(GeminiTokenExchange {
+        access_token,
+        refresh_token,
+        expires_in_seconds,
+    })
 }
 
 async fn refresh_gemini_cli_state(
@@ -458,95 +523,52 @@ async fn refresh_gemini_cli_state_with_userinfo(
             "Google OAuth refresh token missing. Re-run `hermes auth google-gemini-cli`.".into(),
         )
     })?;
-    let token_url = std::env::var("HERMES_GEMINI_OAUTH_TOKEN_URL")
-        .ok()
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| GEMINI_TOKEN_ENDPOINT.to_string());
-    let client_id = std::env::var("HERMES_GEMINI_CLIENT_ID")
-        .ok()
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(default_gemini_client_id);
-    let client_secret = std::env::var("HERMES_GEMINI_CLIENT_SECRET")
-        .ok()
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(default_gemini_client_secret);
-
+    let cfg = resolve_gemini_oauth_client_config();
     let timeout = default_http_timeout_seconds(timeout_seconds, 20.0);
-    let client = reqwest::Client::builder()
-        .user_agent(format!("reformed-agent/{}", env!("CARGO_PKG_VERSION")))
-        .timeout(Duration::from_secs_f64(timeout))
-        .build()
-        .map_err(|e| AgentError::Io(format!("build Google OAuth client: {}", e)))?;
+    let form = [
+        ("grant_type", "refresh_token"),
+        ("refresh_token", refresh_token.as_str()),
+        ("client_id", cfg.client_id.as_str()),
+        ("client_secret", cfg.client_secret.as_str()),
+    ];
+    let body = post_gemini_oauth_form(
+        &cfg.token_url,
+        timeout,
+        &form,
+        "Google OAuth refresh failed",
+        "Google OAuth refresh",
+    )
+    .await?;
+    let exchanged = parse_gemini_token_payload(
+        &body,
+        Some(&refresh_token),
+        "Google OAuth refresh",
+        "Google OAuth refresh JSON parse failed",
+    )?;
+    build_refreshed_gemini_state(state, exchanged, userinfo_endpoint, timeout).await
+}
 
-    let mut form: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-    form.insert("grant_type".to_string(), "refresh_token".to_string());
-    form.insert("refresh_token".to_string(), refresh_token.clone());
-    form.insert("client_id".to_string(), client_id);
-    if !client_secret.is_empty() {
-        form.insert("client_secret".to_string(), client_secret);
-    }
-    let response = client
-        .post(token_url)
-        .header(reqwest::header::ACCEPT, "application/json")
-        .form(&form)
-        .send()
-        .await
-        .map_err(|e| AgentError::AuthFailed(format!("Google OAuth refresh failed: {}", e)))?;
-    let status = response.status();
-    let body = response
-        .text()
-        .await
-        .map_err(|e| AgentError::AuthFailed(format!("Google OAuth refresh read failed: {}", e)))?;
-    if !status.is_success() {
-        let detail = extract_error_message(&body).unwrap_or(body);
-        return Err(AgentError::AuthFailed(format!(
-            "Google OAuth refresh failed ({}): {}",
-            status, detail
-        )));
-    }
-    let payload: Value = serde_json::from_str(&body).map_err(|e| {
-        AgentError::AuthFailed(format!("Google OAuth refresh JSON parse failed: {}", e))
-    })?;
-    let object = payload.as_object().ok_or_else(|| {
-        AgentError::AuthFailed("Google OAuth refresh response is not a JSON object".into())
-    })?;
-    let access_token = object
-        .get("access_token")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            AgentError::AuthFailed("Google OAuth refresh response missing access_token".into())
-        })?
-        .to_string();
-    let refreshed_refresh_token = object
-        .get("refresh_token")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(refresh_token.as_str())
-        .to_string();
-    let expires_in_seconds = object
-        .get("expires_in")
-        .and_then(value_as_i64)
-        .unwrap_or(3600)
-        .max(60);
-    let email = if state.email.is_some() {
-        state.email.clone()
-    } else {
-        fetch_gemini_user_email_from(userinfo_endpoint, &access_token, timeout).await
+async fn build_refreshed_gemini_state(
+    state: &GeminiOAuthFileState,
+    exchanged: GeminiTokenExchange,
+    userinfo_endpoint: &str,
+    timeout: f64,
+) -> Result<GeminiOAuthFileState, AgentError> {
+    let email = match state.email.as_ref() {
+        Some(existing) => Some(existing.clone()),
+        None => {
+            fetch_gemini_user_email_from(userinfo_endpoint, &exchanged.access_token, timeout).await
+        }
     };
+    let expires = jiff::Timestamp::now().as_millisecond() + exchanged.expires_in_seconds * 1000;
     Ok(GeminiOAuthFileState {
         refresh: pack_gemini_refresh(
-            Some(refreshed_refresh_token.as_str()),
+            Some(exchanged.refresh_token.as_str()),
             state.project_id.as_deref(),
             state.managed_project_id.as_deref(),
         ),
-        access: Some(access_token),
-        expires: Some(jiff::Timestamp::now().as_millisecond() + expires_in_seconds * 1000),
+        access: Some(exchanged.access_token),
+        expires: Some(expires),
         email,
         project_id: state.project_id.clone(),
         managed_project_id: state.managed_project_id.clone(),
@@ -662,25 +684,94 @@ where
     }
 }
 
+fn build_gemini_authorize_url(
+    auth_endpoint: &str,
+    client_id: &str,
+    redirect_uri: &str,
+    state_token: &str,
+    code_challenge: &str,
+) -> Result<String, AgentError> {
+    let mut auth_url = reqwest::Url::parse(auth_endpoint)
+        .map_err(|e| AgentError::Config(format!("invalid Google OAuth authorize URL: {e}")))?;
+    {
+        let mut pairs = auth_url.query_pairs_mut();
+        pairs.append_pair("client_id", client_id);
+        pairs.append_pair("redirect_uri", redirect_uri);
+        pairs.append_pair("response_type", "code");
+        pairs.append_pair("scope", GEMINI_OAUTH_SCOPE);
+        pairs.append_pair("state", state_token);
+        pairs.append_pair("code_challenge", code_challenge);
+        pairs.append_pair("code_challenge_method", "S256");
+        pairs.append_pair("access_type", "offline");
+        pairs.append_pair("prompt", "consent");
+    }
+    Ok(auth_url.to_string())
+}
+
+async fn exchange_gemini_login_code(
+    cfg: &GeminiOAuthClientConfig,
+    code: &str,
+    code_verifier: &str,
+    redirect_uri: &str,
+    timeout: f64,
+) -> Result<GeminiTokenExchange, AgentError> {
+    let form = [
+        ("grant_type", "authorization_code"),
+        ("code", code),
+        ("code_verifier", code_verifier),
+        ("client_id", cfg.client_id.as_str()),
+        ("redirect_uri", redirect_uri),
+        ("client_secret", cfg.client_secret.as_str()),
+    ];
+    let token_body = post_gemini_oauth_form(
+        &cfg.token_url,
+        timeout,
+        &form,
+        "Google OAuth token exchange failed",
+        "Google OAuth token",
+    )
+    .await?;
+    parse_gemini_token_payload(
+        &token_body,
+        None,
+        "Google OAuth token",
+        "invalid Google OAuth token response",
+    )
+}
+
+async fn finalize_gemini_login_credentials(
+    token: GeminiTokenExchange,
+    timeout: f64,
+) -> Result<GeminiRuntimeCredentials, AgentError> {
+    let email = fetch_gemini_user_email(&token.access_token, timeout).await;
+    let project_id = resolve_gemini_project_id_from_env();
+    let state = GeminiOAuthFileState {
+        refresh: pack_gemini_refresh(Some(&token.refresh_token), project_id.as_deref(), None),
+        access: Some(token.access_token.clone()),
+        expires: Some(jiff::Timestamp::now().as_millisecond() + token.expires_in_seconds * 1000),
+        email: email.clone(),
+        project_id: project_id.clone(),
+        managed_project_id: None,
+    };
+    let auth_file = save_gemini_cli_state(&state)?;
+    Ok(GeminiRuntimeCredentials {
+        provider: "google-gemini-cli".to_string(),
+        base_url: DEFAULT_GEMINI_CLOUDCODE_BASE_URL.to_string(),
+        api_key: token.access_token,
+        source: "google-oauth".to_string(),
+        expires_at_ms: state.expires,
+        auth_file,
+        email,
+        project_id,
+        refresh_token: Some(token.refresh_token),
+    })
+}
+
 pub async fn login_google_gemini_cli_oauth(
     options: GeminiOAuthLoginOptions,
 ) -> Result<GeminiRuntimeCredentials, AgentError> {
     let timeout = default_http_timeout_seconds(options.timeout_seconds, 20.0);
-    let client_id = std::env::var("HERMES_GEMINI_CLIENT_ID")
-        .ok()
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(default_gemini_client_id);
-    let client_secret = std::env::var("HERMES_GEMINI_CLIENT_SECRET")
-        .ok()
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(default_gemini_client_secret);
-    let token_url = std::env::var("HERMES_GEMINI_OAUTH_TOKEN_URL")
-        .ok()
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| GEMINI_TOKEN_ENDPOINT.to_string());
+    let cfg = resolve_gemini_oauth_client_config();
 
     let (code_verifier, code_challenge) = build_oauth_pkce_pair();
     let state_token = build_oauth_state_token();
@@ -696,118 +787,26 @@ pub async fn login_google_gemini_cli_oauth(
         GEMINI_CALLBACK_HOST, callback_port, GEMINI_CALLBACK_PATH
     );
 
-    let mut auth_url = reqwest::Url::parse(GEMINI_AUTH_ENDPOINT)
-        .map_err(|e| AgentError::Config(format!("invalid Google OAuth authorize URL: {}", e)))?;
-    {
-        let mut pairs = auth_url.query_pairs_mut();
-        pairs.append_pair("client_id", &client_id);
-        pairs.append_pair("redirect_uri", &redirect_uri);
-        pairs.append_pair("response_type", "code");
-        pairs.append_pair("scope", GEMINI_OAUTH_SCOPE);
-        pairs.append_pair("state", &state_token);
-        pairs.append_pair("code_challenge", &code_challenge);
-        pairs.append_pair("code_challenge_method", "S256");
-        pairs.append_pair("access_type", "offline");
-        pairs.append_pair("prompt", "consent");
-    }
-    let auth_url = auth_url.to_string();
+    let auth_url = build_gemini_authorize_url(
+        GEMINI_AUTH_ENDPOINT,
+        &cfg.client_id,
+        &redirect_uri,
+        &state_token,
+        &code_challenge,
+    )?;
 
     println!();
     println!("Authorize Hermes with Google (Gemini CLI OAuth).");
     println!("Open this URL:");
-    println!("  {}", auth_url);
+    println!("  {auth_url}");
     maybe_open_browser(&auth_url, options.open_browser);
 
     let callback_code =
         wait_for_gemini_oauth_callback(&listener, &state_token, GEMINI_CALLBACK_WAIT_SECS)?;
     let code = resolve_gemini_oauth_code(callback_code, prompt_line_blocking)?;
-
-    let client = reqwest::Client::builder()
-        .user_agent(format!("reformed-agent/{}", env!("CARGO_PKG_VERSION")))
-        .timeout(Duration::from_secs_f64(timeout))
-        .build()
-        .map_err(|e| AgentError::Io(format!("build Google OAuth client: {}", e)))?;
-    let mut form: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-    form.insert("grant_type".to_string(), "authorization_code".to_string());
-    form.insert("code".to_string(), code.clone());
-    form.insert("code_verifier".to_string(), code_verifier.clone());
-    form.insert("client_id".to_string(), client_id.clone());
-    form.insert("redirect_uri".to_string(), redirect_uri.clone());
-    if !client_secret.is_empty() {
-        form.insert("client_secret".to_string(), client_secret.clone());
-    }
-    let token_response = client
-        .post(token_url)
-        .header(reqwest::header::ACCEPT, "application/json")
-        .form(&form)
-        .send()
-        .await
-        .map_err(|e| {
-            AgentError::AuthFailed(format!("Google OAuth token exchange failed: {}", e))
-        })?;
-    let token_status = token_response.status();
-    let token_body = read_oauth_response_text(token_response, "Google OAuth token").await?;
-    if !token_status.is_success() {
-        let detail = extract_error_message(&token_body).unwrap_or(token_body);
-        return Err(AgentError::AuthFailed(format!(
-            "Google OAuth token exchange failed ({}): {}",
-            token_status, detail
-        )));
-    }
-    let token_payload: Value = serde_json::from_str(&token_body).map_err(|e| {
-        AgentError::AuthFailed(format!("invalid Google OAuth token response: {}", e))
-    })?;
-    let object = token_payload.as_object().ok_or_else(|| {
-        AgentError::AuthFailed("Google OAuth token response is not a JSON object".into())
-    })?;
-    let access_token = object
-        .get("access_token")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            AgentError::AuthFailed("Google OAuth token response missing access_token".into())
-        })?
-        .to_string();
-    let refresh_token = object
-        .get("refresh_token")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            AgentError::AuthFailed(
-                "Google OAuth token response missing refresh_token; re-run login and grant offline access."
-                    .into(),
-            )
-        })?
-        .to_string();
-    let expires_in_seconds = object
-        .get("expires_in")
-        .and_then(value_as_i64)
-        .unwrap_or(3600)
-        .max(60);
-    let email = fetch_gemini_user_email(&access_token, timeout).await;
-    let project_id = resolve_gemini_project_id_from_env();
-    let state = GeminiOAuthFileState {
-        refresh: pack_gemini_refresh(Some(&refresh_token), project_id.as_deref(), None),
-        access: Some(access_token.clone()),
-        expires: Some(jiff::Timestamp::now().as_millisecond() + expires_in_seconds * 1000),
-        email: email.clone(),
-        project_id: project_id.clone(),
-        managed_project_id: None,
-    };
-    let auth_file = save_gemini_cli_state(&state)?;
-    Ok(GeminiRuntimeCredentials {
-        provider: "google-gemini-cli".to_string(),
-        base_url: DEFAULT_GEMINI_CLOUDCODE_BASE_URL.to_string(),
-        api_key: access_token,
-        source: "google-oauth".to_string(),
-        expires_at_ms: state.expires,
-        auth_file,
-        email,
-        project_id,
-        refresh_token: Some(refresh_token),
-    })
+    let token =
+        exchange_gemini_login_code(&cfg, &code, &code_verifier, &redirect_uri, timeout).await?;
+    finalize_gemini_login_credentials(token, timeout).await
 }
 
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]

@@ -1,47 +1,32 @@
 pub async fn login_anthropic_oauth(
     options: AnthropicOAuthLoginOptions,
 ) -> Result<AnthropicOAuthState, AgentError> {
-    let timeout = default_http_timeout_seconds(options.timeout_seconds, 20.0);
-    let authorize_url = std::env::var("HERMES_ANTHROPIC_OAUTH_AUTHORIZE_URL")
-        .ok()
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| ANTHROPIC_OAUTH_AUTHORIZE_URL.to_string());
-    let token_url = std::env::var("HERMES_ANTHROPIC_OAUTH_TOKEN_URL")
-        .ok()
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| ANTHROPIC_OAUTH_TOKEN_URL.to_string());
-    let client_id = std::env::var("HERMES_ANTHROPIC_OAUTH_CLIENT_ID")
-        .ok()
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| ANTHROPIC_OAUTH_CLIENT_ID.to_string());
+    login_anthropic_oauth_with_prompt(options, prompt_line_blocking).await
+}
 
-    let (code_verifier, code_challenge) = build_oauth_pkce_pair();
-    let mut auth_url = reqwest::Url::parse(&authorize_url)
-        .map_err(|e| AgentError::Config(format!("invalid Anthropic authorize URL: {}", e)))?;
+fn build_anthropic_authorize_url(
+    authorize_url: &str,
+    client_id: &str,
+    code_challenge: &str,
+    code_verifier: &str,
+) -> Result<String, AgentError> {
+    let mut auth_url = reqwest::Url::parse(authorize_url)
+        .map_err(|e| AgentError::Config(format!("invalid Anthropic authorize URL: {e}")))?;
     {
         let mut pairs = auth_url.query_pairs_mut();
         pairs.append_pair("code", "true");
-        pairs.append_pair("client_id", &client_id);
+        pairs.append_pair("client_id", client_id);
         pairs.append_pair("response_type", "code");
         pairs.append_pair("redirect_uri", ANTHROPIC_OAUTH_REDIRECT_URI);
         pairs.append_pair("scope", ANTHROPIC_OAUTH_SCOPE);
-        pairs.append_pair("code_challenge", &code_challenge);
+        pairs.append_pair("code_challenge", code_challenge);
         pairs.append_pair("code_challenge_method", "S256");
-        pairs.append_pair("state", &code_verifier);
+        pairs.append_pair("state", code_verifier);
     }
-    let auth_url = auth_url.to_string();
+    Ok(auth_url.to_string())
+}
 
-    println!();
-    println!("Authorize Hermes with Claude Pro/Max.");
-    println!("Open this URL:");
-    println!("  {}", auth_url);
-    maybe_open_browser(&auth_url, options.open_browser);
-    println!();
-    println!("After authorizing, Claude will show a code. Paste it below.");
-    let raw_input = prompt_line_blocking("Authorization code: ")?;
+fn parse_anthropic_auth_code(raw_input: &str) -> Result<(String, String), AgentError> {
     if raw_input.trim().is_empty() {
         return Err(AgentError::AuthFailed(
             "No authorization code entered for Anthropic OAuth".into(),
@@ -55,58 +40,19 @@ pub async fn login_anthropic_oauth(
             "Anthropic OAuth authorization code is empty".into(),
         ));
     }
+    Ok((code, state))
+}
 
-    let client = reqwest::Client::builder()
-        .user_agent(format!("reformed-agent/{}", env!("CARGO_PKG_VERSION")))
-        .timeout(Duration::from_secs_f64(timeout))
-        .build()
-        .map_err(|e| AgentError::Io(format!("build Anthropic OAuth client: {}", e)))?;
-    let exchange_payload = serde_json::json!({
-        "grant_type": "authorization_code",
-        "client_id": client_id,
-        "code": code,
-        "state": state,
-        "redirect_uri": ANTHROPIC_OAUTH_REDIRECT_URI,
-        "code_verifier": code_verifier,
-    });
-    let response = client
-        .post(token_url)
-        .header(reqwest::header::ACCEPT, "application/json")
-        .json(&exchange_payload)
-        .send()
-        .await
-        .map_err(|e| {
-            AgentError::AuthFailed(format!("Anthropic OAuth token exchange failed: {}", e))
-        })?;
-    let status = response.status();
-    let body = read_oauth_response_text(response, "Anthropic OAuth").await?;
-    if !status.is_success() {
-        let detail = extract_error_message(&body).unwrap_or(body);
-        return Err(AgentError::AuthFailed(format!(
-            "Anthropic OAuth token exchange failed ({}): {}",
-            status, detail
-        )));
-    }
-    let payload: Value = serde_json::from_str(&body)
-        .map_err(|e| AgentError::AuthFailed(format!("invalid Anthropic OAuth response: {}", e)))?;
+fn parse_anthropic_token_state(body: &str) -> Result<AnthropicOAuthState, AgentError> {
+    let payload: Value = serde_json::from_str(body)
+        .map_err(|e| AgentError::AuthFailed(format!("invalid Anthropic OAuth response: {e}")))?;
     let object = payload.as_object().ok_or_else(|| {
         AgentError::AuthFailed("Anthropic OAuth response is not a JSON object".into())
     })?;
-    let access_token = object
-        .get("access_token")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            AgentError::AuthFailed("Anthropic OAuth response missing access_token".into())
-        })?
-        .to_string();
-    let refresh_token = object
-        .get("refresh_token")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
+    let access_token = json_trimmed_str(object, "access_token").ok_or_else(|| {
+        AgentError::AuthFailed("Anthropic OAuth response missing access_token".into())
+    })?;
+    let refresh_token = json_trimmed_str(object, "refresh_token");
     let expires_at_ms = object
         .get("expires_in")
         .and_then(value_as_i64)
@@ -117,6 +63,74 @@ pub async fn login_anthropic_oauth(
         refresh_token,
         expires_at_ms,
     })
+}
+
+async fn exchange_anthropic_oauth_token(
+    client: &reqwest::Client,
+    token_endpoint: reqwest::Url,
+    exchange_payload: &Value,
+) -> Result<AnthropicOAuthState, AgentError> {
+    let response = client
+        .post(token_endpoint)
+        .header(reqwest::header::ACCEPT, "application/json")
+        .json(exchange_payload)
+        .send()
+        .await
+        .map_err(|e| {
+            AgentError::AuthFailed(format!("Anthropic OAuth token exchange failed: {e}"))
+        })?;
+    let body = read_oauth_checked_body(
+        response,
+        "Anthropic OAuth",
+        "Anthropic OAuth token exchange failed",
+    )
+    .await?;
+    parse_anthropic_token_state(&body)
+}
+
+async fn login_anthropic_oauth_with_prompt<F>(
+    options: AnthropicOAuthLoginOptions,
+    prompt: F,
+) -> Result<AnthropicOAuthState, AgentError>
+where
+    F: FnOnce(&str) -> Result<String, AgentError>,
+{
+    let timeout = default_http_timeout_seconds(options.timeout_seconds, 20.0);
+    let authorize_url = env_or_default(
+        "HERMES_ANTHROPIC_OAUTH_AUTHORIZE_URL",
+        ANTHROPIC_OAUTH_AUTHORIZE_URL,
+    );
+    let token_url = env_or_default(
+        "HERMES_ANTHROPIC_OAUTH_TOKEN_URL",
+        ANTHROPIC_OAUTH_TOKEN_URL,
+    );
+    let client_id = env_or_default(
+        "HERMES_ANTHROPIC_OAUTH_CLIENT_ID",
+        ANTHROPIC_OAUTH_CLIENT_ID,
+    );
+    let (code_verifier, code_challenge) = build_oauth_pkce_pair();
+    let auth_url =
+        build_anthropic_authorize_url(&authorize_url, &client_id, &code_challenge, &code_verifier)?;
+    let (token_endpoint, client) = prepare_oauth_http_client_for(
+        &token_url,
+        timeout,
+        "Anthropic OAuth token exchange failed",
+    )?;
+
+    println!("\nAuthorize Hermes with Claude Pro/Max.\nOpen this URL:\n  {auth_url}");
+    maybe_open_browser(&auth_url, options.open_browser);
+    println!("\nAfter authorizing, Claude will show a code. Paste it below.");
+    let raw_input = prompt("Authorization code: ")?;
+    let (code, state) = parse_anthropic_auth_code(&raw_input)?;
+    let exchange_payload = serde_json::json!({
+        "grant_type": "authorization_code",
+        "client_id": client_id,
+        "code": code,
+        "state": state,
+        "redirect_uri": ANTHROPIC_OAUTH_REDIRECT_URI,
+        "code_verifier": code_verifier,
+    });
+    exchange_anthropic_oauth_token(&client, token_endpoint, &exchange_payload).await
 }
 
 pub async fn get_anthropic_oauth_status() -> AnthropicOAuthStatus {
@@ -216,220 +230,177 @@ fn extract_error_message(body: &str) -> Option<String> {
 
 use crate::try_open_url;
 
-pub async fn login_nous_device_code(
-    options: NousDeviceCodeOptions,
-) -> Result<NousAuthState, AgentError> {
-    let portal_base_url = options
-        .portal_base_url
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| s.trim_end_matches('/').to_string())
+struct ResolvedNousDeviceOptions {
+    portal_base_url: String,
+    requested_inference_base_url: String,
+    client_id: String,
+    scope: String,
+    timeout_secs: f64,
+    open_browser: bool,
+}
+
+struct NousDeviceGrant {
+    device_code: String,
+    user_code: String,
+    verification_uri: String,
+    expires_in: u64,
+    poll_interval: u64,
+}
+
+fn resolve_nous_device_options(options: NousDeviceCodeOptions) -> ResolvedNousDeviceOptions {
+    let portal_base_url = trimmed_non_empty(options.portal_base_url.as_deref())
         .unwrap_or_else(|| {
             env_or_default(
                 "HERMES_PORTAL_BASE_URL",
                 &env_or_default("NOUS_PORTAL_BASE_URL", DEFAULT_NOUS_PORTAL_URL),
             )
-            .trim_end_matches('/')
-            .to_string()
-        });
-    let requested_inference_base_url = options
-        .inference_base_url
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| s.trim_end_matches('/').to_string())
-        .unwrap_or_else(|| env_or_default("NOUS_INFERENCE_BASE_URL", DEFAULT_NOUS_INFERENCE_URL));
-    let client_id = options
-        .client_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(DEFAULT_NOUS_CLIENT_ID)
+        })
+        .trim_end_matches('/')
         .to_string();
-    let scope = options
-        .scope
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(DEFAULT_NOUS_SCOPE)
+    let requested_inference_base_url = trimmed_non_empty(options.inference_base_url.as_deref())
+        .unwrap_or_else(|| env_or_default("NOUS_INFERENCE_BASE_URL", DEFAULT_NOUS_INFERENCE_URL))
+        .trim_end_matches('/')
         .to_string();
-    let timeout_secs = default_http_timeout_seconds(options.timeout_seconds, 15.0);
-    let client = reqwest::Client::builder()
-        .user_agent(format!("reformed-agent/{}", env!("CARGO_PKG_VERSION")))
-        .timeout(Duration::from_secs_f64(timeout_secs))
-        .build()
-        .map_err(|e| AgentError::Io(format!("build oauth client: {}", e)))?;
-
-    println!("Starting Hermes login via Nous Portal...");
-    println!("Portal: {}", portal_base_url);
-
-    let mut device_form: std::collections::HashMap<String, String> =
-        std::collections::HashMap::new();
-    device_form.insert("client_id".to_string(), client_id.clone());
-    if !scope.is_empty() {
-        device_form.insert("scope".to_string(), scope.clone());
+    let client_id = trimmed_non_empty(options.client_id.as_deref())
+        .unwrap_or_else(|| DEFAULT_NOUS_CLIENT_ID.to_string());
+    let scope = trimmed_non_empty(options.scope.as_deref())
+        .unwrap_or_else(|| DEFAULT_NOUS_SCOPE.to_string());
+    ResolvedNousDeviceOptions {
+        portal_base_url,
+        requested_inference_base_url,
+        client_id,
+        scope,
+        timeout_secs: default_http_timeout_seconds(options.timeout_seconds, 15.0),
+        open_browser: options.open_browser,
     }
+}
 
+async fn request_nous_device_grant(
+    client: &reqwest::Client,
+    device_url: reqwest::Url,
+    client_id: &str,
+    scope: &str,
+) -> Result<NousDeviceGrant, AgentError> {
     let device_resp = client
-        .post(format!("{portal_base_url}/api/oauth/device/code"))
-        .form(&device_form)
+        .post(device_url)
+        .form(&[("client_id", client_id), ("scope", scope)])
         .send()
         .await
-        .map_err(|e| AgentError::AuthFailed(format!("device code request failed: {}", e)))?;
-    let device_status = device_resp.status();
-    let device_body = device_resp
-        .text()
-        .await
-        .map_err(|e| AgentError::AuthFailed(format!("device code response read failed: {}", e)))?;
-    if !device_status.is_success() {
-        let detail = extract_error_message(&device_body).unwrap_or(device_body);
-        return Err(AgentError::AuthFailed(format!(
-            "Nous device code request failed ({}): {}",
-            device_status, detail
-        )));
-    }
+        .map_err(|e| AgentError::AuthFailed(format!("device code request failed: {e}")))?;
+    let device_body = read_oauth_checked_body(
+        device_resp,
+        "device code",
+        "Nous device code request failed",
+    )
+    .await?;
     let device_data: NousDeviceCodeResponse = serde_json::from_str(&device_body)
-        .map_err(|e| AgentError::AuthFailed(format!("invalid device code response: {}", e)))?;
-
-    let device_code = device_data
-        .device_code
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| AgentError::AuthFailed("device code response missing device_code".into()))?
-        .to_string();
-    let user_code = device_data
-        .user_code
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| AgentError::AuthFailed("device code response missing user_code".into()))?
-        .to_string();
-    let verification_uri = device_data
-        .verification_uri_complete
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            device_data
-                .verification_uri
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-        })
+        .map_err(|e| AgentError::AuthFailed(format!("invalid device code response: {e}")))?;
+    let device_code = trimmed_non_empty(device_data.device_code.as_deref())
+        .ok_or_else(|| AgentError::AuthFailed("device code response missing device_code".into()))?;
+    let user_code = trimmed_non_empty(device_data.user_code.as_deref())
+        .ok_or_else(|| AgentError::AuthFailed("device code response missing user_code".into()))?;
+    let verification_uri = trimmed_non_empty(device_data.verification_uri_complete.as_deref())
+        .or_else(|| trimmed_non_empty(device_data.verification_uri.as_deref()))
         .ok_or_else(|| {
             AgentError::AuthFailed("device code response missing verification_uri".into())
-        })?
-        .to_string();
+        })?;
     let expires_in = device_data.expires_in.unwrap_or(900).max(60) as u64;
-    let mut poll_interval = (device_data.interval.unwrap_or(5).max(1) as u64)
+    let poll_interval = (device_data.interval.unwrap_or(5).max(1) as u64)
         .min(NOUS_DEVICE_AUTH_POLL_INTERVAL_CAP_SECONDS);
+    Ok(NousDeviceGrant {
+        device_code,
+        user_code,
+        verification_uri,
+        expires_in,
+        poll_interval,
+    })
+}
 
-    println!();
-    println!("To continue:");
-    println!("  1. Open: {}", verification_uri);
-    println!("  2. If prompted, enter code: {}", user_code);
-    println!("  3. Click Connect/Refresh in Nous Portal before the code expires.");
-    maybe_open_browser(&verification_uri, options.open_browser);
-    println!("Waiting for approval (polling every {}s)...", poll_interval);
+fn handle_nous_poll_error(
+    status: reqwest::StatusCode,
+    body: &str,
+    poll_interval: &mut u64,
+) -> Result<(), AgentError> {
+    let parsed: Option<NousTokenResponse> = serde_json::from_str(body).ok();
+    match parsed.as_ref().and_then(|p| p.error.as_deref()) {
+        Some("authorization_pending") => Ok(()),
+        Some("slow_down") => {
+            *poll_interval = (*poll_interval + 1).min(30);
+            Ok(())
+        }
+        _ => {
+            let detail = parsed
+                .and_then(|p| p.error_description.or(p.error))
+                .or_else(|| extract_error_message(body))
+                .unwrap_or_else(|| format!("status {status}: {body}"));
+            Err(AgentError::AuthFailed(format!(
+                "Nous token exchange failed: {detail}"
+            )))
+        }
+    }
+}
 
-    let deadline = Instant::now() + Duration::from_secs(expires_in);
-    let token_payload = loop {
+fn parse_nous_poll_token(body: &str) -> Result<(NousTokenResponse, String), AgentError> {
+    let payload: NousTokenResponse = serde_json::from_str(body)
+        .map_err(|e| AgentError::AuthFailed(format!("invalid token response: {e}")))?;
+    let access_token = trimmed_non_empty(payload.access_token.as_deref())
+        .ok_or_else(|| AgentError::AuthFailed("token response missing access_token".into()))?;
+    Ok((payload, access_token))
+}
+
+async fn poll_nous_device_token(
+    client: &reqwest::Client,
+    token_url: &reqwest::Url,
+    client_id: &str,
+    grant: &NousDeviceGrant,
+) -> Result<(NousTokenResponse, String), AgentError> {
+    let mut poll_interval = grant.poll_interval;
+    let deadline = Instant::now() + Duration::from_secs(grant.expires_in);
+    let form = [
+        ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+        ("client_id", client_id),
+        ("device_code", grant.device_code.as_str()),
+    ];
+    loop {
         check_device_auth_deadline(deadline)?;
         tokio::time::sleep(Duration::from_secs(poll_interval)).await;
-
-        let mut token_form: std::collections::HashMap<String, String> =
-            std::collections::HashMap::new();
-        token_form.insert(
-            "grant_type".to_string(),
-            "urn:ietf:params:oauth:grant-type:device_code".to_string(),
-        );
-        token_form.insert("client_id".to_string(), client_id.clone());
-        token_form.insert("device_code".to_string(), device_code.clone());
-
         let token_resp = client
-            .post(format!("{portal_base_url}/api/oauth/token"))
-            .form(&token_form)
+            .post(token_url.clone())
+            .form(&form)
             .send()
             .await
-            .map_err(|e| AgentError::AuthFailed(format!("token poll request failed: {}", e)))?;
+            .map_err(|e| AgentError::AuthFailed(format!("token poll request failed: {e}")))?;
         let status = token_resp.status();
         let body = read_oauth_response_text(token_resp, "token poll").await?;
         if status.is_success() {
-            let payload: NousTokenResponse = serde_json::from_str(&body)
-                .map_err(|e| AgentError::AuthFailed(format!("invalid token response: {}", e)))?;
-            let has_access_token = payload
-                .access_token
-                .as_deref()
-                .map(str::trim)
-                .is_some_and(|s| !s.is_empty());
-            if !has_access_token {
-                return Err(AgentError::AuthFailed(
-                    "token response missing access_token".into(),
-                ));
-            }
-            break payload;
+            return parse_nous_poll_token(&body);
         }
-        let payload: NousTokenResponse = serde_json::from_str(&body).unwrap_or(NousTokenResponse {
-            access_token: None,
-            refresh_token: None,
-            token_type: None,
-            scope: None,
-            expires_in: None,
-            inference_base_url: None,
-            error: None,
-            error_description: extract_error_message(&body),
-        });
-        match payload.error.as_deref() {
-            Some("authorization_pending") => continue,
-            Some("slow_down") => {
-                poll_interval = (poll_interval + 1).min(30);
-                continue;
-            }
-            _ => {
-                let detail = payload
-                    .error_description
-                    .or(payload.error)
-                    .unwrap_or_else(|| format!("status {}: {}", status, body));
-                return Err(AgentError::AuthFailed(format!(
-                    "Nous token exchange failed: {}",
-                    detail
-                )));
-            }
-        }
-    };
+        handle_nous_poll_error(status, &body, &mut poll_interval)?;
+    }
+}
 
-    let access_token = token_payload
-        .access_token
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| AgentError::AuthFailed("token response missing access_token".into()))?
-        .to_string();
+fn build_nous_auth_state(
+    cfg: ResolvedNousDeviceOptions,
+    token_payload: NousTokenResponse,
+    access_token: String,
+) -> Result<NousAuthState, AgentError> {
     let access_expires_in = token_payload.expires_in.filter(|v| *v > 0);
     let now = Timestamp::now();
     let access_expires_at = access_expires_in
         .map(|secs| nous_access_expires_at(now, secs))
         .transpose()?;
-
     // The token response is network provenance: a URL outside the allowlist would receive the
     // inference bearer, so it falls back to the requested URL as an absent one does.
     let resolved_inference_url = token_payload
         .inference_base_url
         .as_deref()
         .and_then(trusted_nous_inference_url)
-        .unwrap_or_else(|| {
-            requested_inference_base_url
-                .trim_end_matches('/')
-                .to_string()
-        });
-
+        .unwrap_or(cfg.requested_inference_base_url);
     let mut state = NousAuthState {
-        portal_base_url,
+        portal_base_url: cfg.portal_base_url,
         inference_base_url: resolved_inference_url,
-        client_id,
-        scope: token_payload.scope.or(Some(scope)),
+        client_id: cfg.client_id,
+        scope: token_payload.scope.or(Some(cfg.scope)),
         token_type: token_payload
             .token_type
             .unwrap_or_else(|| "Bearer".to_string()),
@@ -451,181 +422,190 @@ pub async fn login_nous_device_code(
     Ok(state)
 }
 
+pub async fn login_nous_device_code(
+    options: NousDeviceCodeOptions,
+) -> Result<NousAuthState, AgentError> {
+    let cfg = resolve_nous_device_options(options);
+    let (device_url, client) = prepare_oauth_http_client_for(
+        &format!("{}/api/oauth/device/code", cfg.portal_base_url),
+        cfg.timeout_secs,
+        "Nous device code request failed",
+    )?;
+    let token_url = validate_oauth_endpoint_url_for(
+        &format!("{}/api/oauth/token", cfg.portal_base_url),
+        "Nous token exchange failed",
+    )?;
+
+    println!("Starting Hermes login via Nous Portal...");
+    println!("Portal: {}", cfg.portal_base_url);
+    let grant = request_nous_device_grant(&client, device_url, &cfg.client_id, &cfg.scope).await?;
+    println!();
+    println!("To continue:");
+    println!("  1. Open: {}", grant.verification_uri);
+    println!("  2. If prompted, enter code: {}", grant.user_code);
+    println!("  3. Click Connect/Refresh in Nous Portal before the code expires.");
+    maybe_open_browser(&grant.verification_uri, cfg.open_browser);
+    println!(
+        "Waiting for approval (polling every {}s)...",
+        grant.poll_interval
+    );
+
+    let (token_payload, access_token) =
+        poll_nous_device_token(&client, &token_url, &cfg.client_id, &grant).await?;
+    build_nous_auth_state(cfg, token_payload, access_token)
+}
+
+struct CodexDeviceGrant {
+    user_code: String,
+    device_auth_id: String,
+    poll_interval: u64,
+}
+
+struct CodexDeviceApproval {
+    authorization_code: String,
+    code_verifier: String,
+}
+
 pub async fn login_openai_codex_device_code(
     options: CodexDeviceCodeOptions,
 ) -> Result<CodexAuthState, AgentError> {
+    login_codex_device_code_for_urls(DEFAULT_CODEX_ISSUER, CODEX_OAUTH_TOKEN_URL, options).await
+}
+
+async fn login_codex_device_code_for_urls(
+    issuer: &str,
+    token_url: &str,
+    options: CodexDeviceCodeOptions,
+) -> Result<CodexAuthState, AgentError> {
     let timeout_secs = default_http_timeout_seconds(options.timeout_seconds, 15.0);
-    let client = reqwest::Client::builder()
-        .user_agent(format!("reformed-agent/{}", env!("CARGO_PKG_VERSION")))
-        .timeout(Duration::from_secs_f64(timeout_secs))
-        .build()
-        .map_err(|e| AgentError::Io(format!("build oauth client: {}", e)))?;
+    let (issuer_url, client) =
+        prepare_oauth_http_client_for(issuer, timeout_secs, "failed to request codex device code")?;
+    let token_endpoint = validate_oauth_endpoint_url_for(token_url, "codex token exchange failed")?;
+    let issuer_base = issuer_url.as_str().trim_end_matches('/');
     login_codex_device_code_with_client(
         &client,
-        DEFAULT_CODEX_ISSUER,
-        CODEX_OAUTH_TOKEN_URL,
+        issuer_base,
+        token_endpoint.as_str(),
         options.open_browser,
     )
     .await
 }
 
-async fn login_codex_device_code_with_client(
+async fn request_codex_device_usercode(
     client: &reqwest::Client,
     issuer: &str,
-    token_url: &str,
-    open_browser: bool,
-) -> Result<CodexAuthState, AgentError> {
+) -> Result<CodexDeviceGrant, AgentError> {
     let usercode_resp = client
         .post(format!("{issuer}/api/accounts/deviceauth/usercode"))
-        .json(&serde_json::json!({
-            "client_id": CODEX_OAUTH_CLIENT_ID,
-        }))
+        .json(&serde_json::json!({ "client_id": CODEX_OAUTH_CLIENT_ID }))
         .send()
         .await
-        .map_err(|e| {
-            AgentError::AuthFailed(format!("failed to request codex device code: {}", e))
-        })?;
-    let usercode_status = usercode_resp.status();
-    let usercode_body = read_oauth_response_text(usercode_resp, "codex device code").await?;
-    if !usercode_status.is_success() {
-        let detail = extract_error_message(&usercode_body).unwrap_or(usercode_body);
-        return Err(AgentError::AuthFailed(format!(
-            "codex device code request failed ({}): {}",
-            usercode_status, detail
-        )));
-    }
-    let usercode_payload: CodexDeviceUserCodeResponse = serde_json::from_str(&usercode_body)
-        .map_err(|e| {
-            AgentError::AuthFailed(format!("invalid codex device code response: {}", e))
-        })?;
-    let user_code = usercode_payload
-        .user_code
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            AgentError::AuthFailed("codex device code response missing user_code".into())
-        })?
-        .to_string();
-    let device_auth_id = usercode_payload
-        .device_auth_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            AgentError::AuthFailed("codex device code response missing device_auth_id".into())
-        })?
-        .to_string();
-    let poll_interval = usercode_payload.interval.unwrap_or(5).max(1) as u64;
+        .map_err(|e| AgentError::AuthFailed(format!("failed to request codex device code: {e}")))?;
+    let usercode_body = read_oauth_checked_body(
+        usercode_resp,
+        "codex device code",
+        "codex device code request failed",
+    )
+    .await?;
+    let payload: CodexDeviceUserCodeResponse = serde_json::from_str(&usercode_body)
+        .map_err(|e| AgentError::AuthFailed(format!("invalid codex device code response: {e}")))?;
+    let user_code = trimmed_non_empty(payload.user_code.as_deref()).ok_or_else(|| {
+        AgentError::AuthFailed("codex device code response missing user_code".into())
+    })?;
+    let device_auth_id = trimmed_non_empty(payload.device_auth_id.as_deref()).ok_or_else(|| {
+        AgentError::AuthFailed("codex device code response missing device_auth_id".into())
+    })?;
+    Ok(CodexDeviceGrant {
+        user_code,
+        device_auth_id,
+        poll_interval: payload.interval.unwrap_or(5).max(1) as u64,
+    })
+}
 
-    let verify_url = format!("{issuer}/codex/device");
-    println!("To continue, follow these steps:\n");
-    println!("  1. Open this URL in your browser:");
-    println!("     {}", verify_url);
-    println!("\n  2. Enter this code:");
-    println!("     {}", user_code);
-    println!("\nWaiting for sign-in... (press Ctrl+C to cancel)");
-    maybe_open_browser(&verify_url, open_browser);
+fn parse_codex_poll_approval(body: &str) -> Result<CodexDeviceApproval, AgentError> {
+    let payload: CodexDevicePollResponse = serde_json::from_str(body)
+        .map_err(|e| AgentError::AuthFailed(format!("invalid codex poll response: {e}")))?;
+    let authorization_code =
+        trimmed_non_empty(payload.authorization_code.as_deref()).ok_or_else(|| {
+            AgentError::AuthFailed("codex poll response missing authorization_code".into())
+        })?;
+    let code_verifier = trimmed_non_empty(payload.code_verifier.as_deref()).ok_or_else(|| {
+        AgentError::AuthFailed("codex poll response missing code_verifier".into())
+    })?;
+    Ok(CodexDeviceApproval {
+        authorization_code,
+        code_verifier,
+    })
+}
 
-    let deadline = Instant::now() + Duration::from_secs(15 * 60);
-    let mut code_payload: Option<CodexDevicePollResponse> = None;
+async fn poll_codex_device_authorization(
+    client: &reqwest::Client,
+    issuer: &str,
+    grant: &CodexDeviceGrant,
+    deadline: Instant,
+) -> Result<CodexDeviceApproval, AgentError> {
+    let poll_url = format!("{issuer}/api/accounts/deviceauth/token");
     while Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_secs(poll_interval)).await;
+        tokio::time::sleep(Duration::from_secs(grant.poll_interval)).await;
         let poll_resp = client
-            .post(format!("{issuer}/api/accounts/deviceauth/token"))
+            .post(&poll_url)
             .json(&serde_json::json!({
-                "device_auth_id": device_auth_id,
-                "user_code": user_code,
+                "device_auth_id": grant.device_auth_id,
+                "user_code": grant.user_code,
             }))
             .send()
             .await
-            .map_err(|e| AgentError::AuthFailed(format!("codex device poll failed: {}", e)))?;
+            .map_err(|e| AgentError::AuthFailed(format!("codex device poll failed: {e}")))?;
         match poll_resp.status().as_u16() {
             200 => {
                 let body = read_oauth_response_text(poll_resp, "codex poll").await?;
-                let payload: CodexDevicePollResponse =
-                    serde_json::from_str(&body).map_err(|e| {
-                        AgentError::AuthFailed(format!("invalid codex poll response: {}", e))
-                    })?;
-                code_payload = Some(payload);
-                break;
+                return parse_codex_poll_approval(&body);
             }
             403 | 404 => continue,
             status => {
                 return Err(AgentError::AuthFailed(format!(
-                    "codex device poll failed with status {}",
-                    status
+                    "codex device poll failed with status {status}"
                 )));
             }
         }
     }
-    let code_payload = code_payload
-        .ok_or_else(|| AgentError::AuthFailed("codex device login timed out".into()))?;
-    let authorization_code = code_payload
-        .authorization_code
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            AgentError::AuthFailed("codex poll response missing authorization_code".into())
-        })?
-        .to_string();
-    let code_verifier = code_payload
-        .code_verifier
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| AgentError::AuthFailed("codex poll response missing code_verifier".into()))?
-        .to_string();
+    Err(AgentError::AuthFailed(
+        "codex device login timed out".into(),
+    ))
+}
 
+async fn exchange_codex_oauth_token(
+    client: &reqwest::Client,
+    token_url: &str,
+    approval: &CodexDeviceApproval,
+) -> Result<CodexAuthState, AgentError> {
     let token_resp = client
         .post(token_url)
         .form(&[
             ("grant_type", "authorization_code"),
-            ("code", authorization_code.as_str()),
+            ("code", approval.authorization_code.as_str()),
             (
                 "redirect_uri",
                 "https://auth.openai.com/deviceauth/callback",
             ),
             ("client_id", CODEX_OAUTH_CLIENT_ID),
-            ("code_verifier", code_verifier.as_str()),
+            ("code_verifier", approval.code_verifier.as_str()),
         ])
         .send()
         .await
-        .map_err(|e| AgentError::AuthFailed(format!("codex token exchange failed: {}", e)))?;
-    let token_status = token_resp.status();
-    let token_body = token_resp
-        .text()
-        .await
-        .map_err(|e| AgentError::AuthFailed(format!("codex token response read failed: {}", e)))?;
-    if !token_status.is_success() {
-        let detail = extract_error_message(&token_body).unwrap_or(token_body);
-        return Err(AgentError::AuthFailed(format!(
-            "codex token exchange failed ({}): {}",
-            token_status, detail
-        )));
-    }
+        .map_err(|e| AgentError::AuthFailed(format!("codex token exchange failed: {e}")))?;
+    let token_body =
+        read_oauth_checked_body(token_resp, "codex token", "codex token exchange failed").await?;
     let token_payload: CodexTokenResponse = serde_json::from_str(&token_body)
-        .map_err(|e| AgentError::AuthFailed(format!("invalid codex token response: {}", e)))?;
-    let access_token = token_payload
-        .access_token
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| AgentError::AuthFailed("codex token response missing access_token".into()))?
+        .map_err(|e| AgentError::AuthFailed(format!("invalid codex token response: {e}")))?;
+    let access_token =
+        trimmed_non_empty(token_payload.access_token.as_deref()).ok_or_else(|| {
+            AgentError::AuthFailed("codex token response missing access_token".into())
+        })?;
+    let refresh_token = trimmed_non_empty(token_payload.refresh_token.as_deref());
+    let base_url = env_or_default("HERMES_CODEX_BASE_URL", DEFAULT_CODEX_BASE_URL)
+        .trim_end_matches('/')
         .to_string();
-    let refresh_token = token_payload
-        .refresh_token
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_string());
-
-    let base_url = std::env::var("HERMES_CODEX_BASE_URL")
-        .ok()
-        .map(|v| v.trim().trim_end_matches('/').to_string())
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| DEFAULT_CODEX_BASE_URL.to_string());
     Ok(CodexAuthState {
         tokens: CodexTokens {
             access_token,
@@ -639,14 +619,25 @@ async fn login_codex_device_code_with_client(
     })
 }
 
-async fn read_oauth_response_text(
-    response: reqwest::Response,
-    label: &str,
-) -> Result<String, AgentError> {
-    response
-        .text()
-        .await
-        .map_err(|e| AgentError::AuthFailed(format!("{label} response read failed: {e}")))
+async fn login_codex_device_code_with_client(
+    client: &reqwest::Client,
+    issuer: &str,
+    token_url: &str,
+    open_browser: bool,
+) -> Result<CodexAuthState, AgentError> {
+    let grant = request_codex_device_usercode(client, issuer).await?;
+    let verify_url = format!("{issuer}/codex/device");
+    println!("To continue, follow these steps:\n");
+    println!("  1. Open this URL in your browser:");
+    println!("     {verify_url}");
+    println!("\n  2. Enter this code:");
+    println!("     {}", grant.user_code);
+    println!("\nWaiting for sign-in... (press Ctrl+C to cancel)");
+    maybe_open_browser(&verify_url, open_browser);
+
+    let deadline = Instant::now() + Duration::from_secs(15 * 60);
+    let approval = poll_codex_device_authorization(client, issuer, &grant, deadline).await?;
+    exchange_codex_oauth_token(client, token_url, &approval).await
 }
 
 fn check_device_auth_deadline(deadline: Instant) -> Result<(), AgentError> {
