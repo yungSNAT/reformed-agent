@@ -422,10 +422,11 @@ mod tests {
         let stderr = String::from_utf8_lossy(&out.stderr);
         let ok = out.status.success() && stdout.contains("1 passed; 0 failed");
         assert!(ok, "{stdout}\n{stderr}");
-        assert_eq!(
-            proxy_task.await.unwrap(),
-            "CONNECT oidc-proxy.invalid:443 HTTP/1.1"
-        );
+        let request_line = tokio::time::timeout(Duration::from_secs(5), proxy_task)
+            .await
+            .expect("proxy did not receive non-loopback HTTPS CONNECT request")
+            .expect("proxy task failed");
+        assert_eq!(request_line, "CONNECT oidc-proxy.invalid:443 HTTP/1.1");
         assert_eq!(proxy_hits.load(Ordering::SeqCst), 1);
     }
 }

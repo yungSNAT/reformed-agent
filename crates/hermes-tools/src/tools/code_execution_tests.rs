@@ -187,7 +187,8 @@ fn msix_git_path_prefers_existing_non_msix_git_on_path() {
     touch(&join_segments(&path_git, &["cmd", "git.exe"]));
     let (other_cmd, misc) = (join_segments(root, &["Other", "cmd"]), root.join("misc"));
     let (pg_cmd, pg_bin) = (path_git.join("cmd"), path_git.join("bin"));
-    for dir in [&pg_bin, &other_cmd, &non_git_bin] {
+    touch(&pg_bin.join("git.exe"));
+    for dir in [&other_cmd, &non_git_bin] {
         std::fs::create_dir_all(dir).expect("mkdir");
     }
     let mut env = BTreeMap::from([(
@@ -337,4 +338,188 @@ fn non_msix_git_root_from_entry_accepts_bin_and_rejects_misc_or_windowsapps() {
     );
     assert_eq!(non_msix_git_root_from_entry("rel/cmd", |_| true), None);
     assert_eq!(non_msix_git_root_from_entry("//cmd", |_| true), None);
+}
+
+#[test]
+fn msix_git_replacement_requires_git_exe_for_direct_git_entries() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    let pkg = join_segments(root, &["WindowsApps", "Pkg", "git"]);
+    let (pkg_bin, pkg_usr_bin) = (pkg.join("bin"), join_segments(&pkg, &["usr", "bin"]));
+    for exe in [
+        pkg.join("cmd").join("git.exe"),
+        pkg_bin.join("git.exe"),
+        pkg_usr_bin.join("git.exe"),
+    ] {
+        touch(&exe);
+    }
+    let pkg_no_git = join_segments(root, &["WindowsApps", "Pkg", "git-no-bin"]);
+    let pkg_no_git_bin = pkg_no_git.join("bin");
+    touch(&join_segments(&pkg_no_git, &["cmd", "git.exe"]));
+    std::fs::create_dir_all(&pkg_no_git_bin).expect("pkg_no_git_bin");
+
+    let hermes = root.join("hermes-home");
+    let copy = join_segments(&hermes, &["tools", "git"]);
+    let (copy_cmd, copy_bin, copy_usr_bin) = (
+        copy.join("cmd"),
+        copy.join("bin"),
+        join_segments(&copy, &["usr", "bin"]),
+    );
+    touch(&copy_cmd.join("git.exe"));
+    std::fs::create_dir_all(&copy_bin).expect("empty copy bin");
+    std::fs::create_dir_all(&copy_usr_bin).expect("empty copy usr bin");
+
+    let mut env = BTreeMap::from([("PATH".into(), path_list(&[&pkg_bin]))]);
+    rewrite(&mut env, Some(&hermes));
+    assert_eq!(env["PATH"], path_list(&[&copy_cmd, &pkg_bin]));
+
+    let mut env = BTreeMap::from([("PATH".into(), path_list(&[&pkg_usr_bin]))]);
+    rewrite(&mut env, Some(&hermes));
+    assert_eq!(env["PATH"], path_list(&[&copy_cmd, &pkg_usr_bin]));
+
+    let mut env = BTreeMap::from([("PATH".into(), path_list(&[&pkg_no_git_bin]))]);
+    rewrite(&mut env, Some(&hermes));
+    assert_eq!(env["PATH"], copy_bin.to_string_lossy());
+
+    touch(&copy_usr_bin.join("git.exe"));
+    let mut env = BTreeMap::from([("PATH".into(), path_list(&[&pkg_usr_bin]))]);
+    rewrite(&mut env, Some(&hermes));
+    assert_eq!(env["PATH"], copy_usr_bin.to_string_lossy());
+}
+
+#[test]
+fn msix_git_entry_detects_direct_git_in_usr_bin() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    let pkg1 = join_segments(root, &["WindowsApps", "Pkg", "git1"]);
+    let pkg1_usr_bin = join_segments(&pkg1, &["usr", "bin"]);
+    touch(&join_segments(&pkg1, &["cmd", "git.exe"]));
+    std::fs::create_dir_all(&pkg1_usr_bin).expect("pkg1 usr bin");
+    assert_eq!(
+        msix_git_entry(&pkg1_usr_bin.to_string_lossy(), Path::is_file),
+        Some(MsixGitEntry::PackagedSubdir {
+            rel: &["usr", "bin"],
+            has_direct_git: false,
+        })
+    );
+
+    touch(&pkg1_usr_bin.join("git.exe"));
+    assert_eq!(
+        msix_git_entry(&pkg1_usr_bin.to_string_lossy(), Path::is_file),
+        Some(MsixGitEntry::PackagedSubdir {
+            rel: &["usr", "bin"],
+            has_direct_git: true,
+        })
+    );
+
+    let pkg2_usr_bin = join_segments(root, &["WindowsApps", "Pkg", "git2", "usr", "bin"]);
+    touch(&pkg2_usr_bin.join("git.exe"));
+    assert_eq!(
+        msix_git_entry(&pkg2_usr_bin.to_string_lossy(), Path::is_file),
+        Some(MsixGitEntry::PackagedSubdir {
+            rel: &["usr", "bin"],
+            has_direct_git: true,
+        })
+    );
+
+    let hermes = root.join("hermes-home");
+    let copy_cmd = join_segments(&hermes, &["tools", "git", "cmd"]);
+    touch(&copy_cmd.join("git.exe"));
+    let mut env = BTreeMap::from([("PATH".into(), path_list(&[&pkg1_usr_bin]))]);
+    rewrite(&mut env, Some(&hermes));
+    assert_eq!(env["PATH"], path_list(&[&copy_cmd, &pkg1_usr_bin]));
+}
+
+#[test]
+fn windows_path_parsing_respects_quoted_semicolons_for_shell_lookup() {
+    assert_eq!(
+        split_path_entries("\"C:\\Dev;Tools\\Git\\cmd\";C:\\Other", ';'),
+        vec!["\"C:\\Dev;Tools\\Git\\cmd\"", "C:\\Other"]
+    );
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let semi = tmp.path().join("Dev;Tools");
+    let git_cmd = join_segments(&semi, &["Git", "cmd"]);
+    let git_bash = join_segments(&semi, &["Git", "usr", "bin", "bash.exe"]);
+    let untouched = semi.join("Other");
+    touch(&git_cmd.join("git.exe"));
+    touch(&git_bash);
+    std::fs::create_dir_all(&untouched).expect("untouched");
+    let shell_env = BTreeMap::from([(
+        "Path".into(),
+        format!("\"{}\";\"{}\"", untouched.display(), git_cmd.display()),
+    )]);
+    assert_eq!(
+        resolve_windows_shell_or_default("bash", "bash", &shell_env, Some(';'), Path::is_file),
+        git_bash.to_string_lossy()
+    );
+}
+
+#[test]
+fn msix_git_rewrite_quotes_semicolon_replacements_and_dedups_idempotently() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    let semi = root.join("Dev;Tools");
+    let git_cmd = join_segments(&semi, &["Git", "cmd"]);
+    let untouched = semi.join("Other");
+    let pkg_cmd = join_segments(root, &["WindowsApps", "Pkg", "git", "cmd"]);
+    let pkg_bin = join_segments(root, &["WindowsApps", "Pkg", "git", "bin"]);
+    for exe in [
+        git_cmd.join("git.exe"),
+        pkg_cmd.join("git.exe"),
+        pkg_bin.join("git.exe"),
+    ] {
+        touch(&exe);
+    }
+    let quoted_cmd = format!("\"{}\"", git_cmd.display());
+    let quoted_other = format!("\"{}\"", untouched.display());
+    let mut env = BTreeMap::from([
+        ("ProgramFiles".into(), semi.to_string_lossy().into_owned()),
+        (
+            "PATH".into(),
+            format!("{quoted_other};{};{}", pkg_bin.display(), pkg_cmd.display()),
+        ),
+    ]);
+    rewrite(&mut env, None);
+    let expected = format!(
+        "{quoted_other};{quoted_cmd};{};{quoted_cmd}",
+        pkg_bin.display()
+    );
+    assert_eq!(env["PATH"], expected);
+    rewrite(&mut env, None);
+    assert_eq!(env["PATH"], expected);
+
+    let mut from_path =
+        BTreeMap::from([("PATH".into(), format!("{quoted_cmd};{}", pkg_bin.display()))]);
+    rewrite(&mut from_path, None);
+    assert_eq!(
+        from_path["PATH"],
+        format!("{quoted_cmd};{}", pkg_bin.display())
+    );
+}
+
+#[test]
+fn msix_git_rewrite_removes_duplicate_path_spellings() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    let pkg_cmd = join_segments(root, &["WindowsApps", "Pkg", "git", "cmd"]);
+    let copy_cmd = join_segments(root, &["ProgramFiles", "Git", "cmd"]);
+    touch(&pkg_cmd.join("git.exe"));
+    touch(&copy_cmd.join("git.exe"));
+    let raw = pkg_cmd.to_string_lossy().into_owned();
+    let mut env = BTreeMap::from([
+        ("Path".into(), raw.clone()),
+        ("PATH".into(), raw.clone()),
+        ("path".into(), raw),
+        (
+            "ProgramFiles".into(),
+            root.join("ProgramFiles").to_string_lossy().into_owned(),
+        ),
+        ("KEEP_ME".into(), "1".into()),
+    ]);
+    rewrite(&mut env, None);
+    assert_eq!(env["PATH"], copy_cmd.to_string_lossy());
+    assert!(!env.contains_key("Path"));
+    assert!(!env.contains_key("path"));
+    assert!(env.contains_key("ProgramFiles"));
+    assert_eq!(env["KEEP_ME"], "1");
 }
