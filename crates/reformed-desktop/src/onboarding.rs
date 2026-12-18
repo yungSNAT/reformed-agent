@@ -9,16 +9,22 @@
 
 use std::fmt;
 
-use eframe::egui::{self, Ui};
+use eframe::egui::Ui;
 use zeroize::Zeroizing;
 
-use crate::palette;
-
 mod detect;
+mod endpoint;
+mod modal;
+#[cfg(test)]
+mod modal_tests;
 mod security;
+#[cfg(test)]
+mod tests;
+
 pub use detect::detect_initial_onboarding;
+pub use endpoint::{validate_custom_base_url, CustomEndpointError};
 pub use security::is_strict_loopback_http_url;
-use security::{canonicalize_endpoint_url, masked_secret_input, ZeroizingTextBuffer};
+use security::{canonicalize_endpoint_url, ZeroizingTextBuffer};
 
 /// Default local Ollama OpenAI-compatible endpoint shown first in onboarding.
 pub const DEFAULT_OLLAMA_BASE_URL: &str = "http://127.0.0.1:11434/v1";
@@ -31,15 +37,17 @@ pub enum ProviderChoice {
     OpenAi,
     Anthropic,
     OpenRouter,
+    Custom,
 }
 
 impl ProviderChoice {
-    /// Ordered list with local Ollama first.
-    pub const ALL: [Self; 4] = [
+    /// Ordered list with local Ollama first and custom OpenAI-compatible last.
+    pub const ALL: [Self; 5] = [
         Self::Ollama,
         Self::OpenAi,
         Self::Anthropic,
         Self::OpenRouter,
+        Self::Custom,
     ];
 
     pub const fn id(self) -> &'static str {
@@ -48,6 +56,7 @@ impl ProviderChoice {
             Self::OpenAi => "openai",
             Self::Anthropic => "anthropic",
             Self::OpenRouter => "openrouter",
+            Self::Custom => "custom",
         }
     }
 
@@ -57,6 +66,7 @@ impl ProviderChoice {
             Self::OpenAi => "OpenAI",
             Self::Anthropic => "Anthropic",
             Self::OpenRouter => "OpenRouter",
+            Self::Custom => "Custom OpenAI-compatible",
         }
     }
 
@@ -64,10 +74,20 @@ impl ProviderChoice {
         matches!(self, Self::Ollama)
     }
 
+    /// Returns `true` when this provider accepts a user-supplied OpenAI-compatible base URL.
+    #[must_use]
+    pub const fn uses_custom_base_url(self) -> bool {
+        matches!(self, Self::Custom)
+    }
+
+    const fn accepts_base_url(self) -> bool {
+        matches!(self, Self::Ollama | Self::Custom)
+    }
+
     pub const fn default_base_url(self) -> &'static str {
         match self {
             Self::Ollama => DEFAULT_OLLAMA_BASE_URL,
-            Self::OpenAi | Self::Anthropic | Self::OpenRouter => "",
+            Self::OpenAi | Self::Anthropic | Self::OpenRouter | Self::Custom => "",
         }
     }
 }
@@ -272,20 +292,72 @@ impl OnboardingFlow {
         self.state = OnboardingState::SelectProvider;
     }
 
+    /// Dismisses onboarding for the current session without completing provider verification.
+    ///
+    /// Zeroizes any buffered API key and invalidates any in-flight verification request.
+    pub fn dismiss(&mut self) {
+        if !self.is_active() {
+            return;
+        }
+        self.api_key.clear_zeroized();
+        self.generation += 1;
+        self.active = false;
+        self.state = OnboardingState::SelectProvider;
+    }
+
+    /// Returns `true` when onboarding was dismissed without completing verification.
+    #[must_use]
+    pub fn is_dismissed(&self) -> bool {
+        !self.active && self.state != OnboardingState::Complete
+    }
+
+    /// Returns the validation error for the current custom OpenAI-compatible base URL, if any.
+    #[must_use]
+    pub fn custom_base_url_error(&self) -> Option<CustomEndpointError> {
+        if !self.provider.uses_custom_base_url() {
+            return None;
+        }
+        validate_custom_base_url(&self.base_url, self.cloud_escalation_blocked).err()
+    }
+
     /// True when the active policy blocks the currently targeted provider or endpoint.
     pub fn is_destination_blocked(&self) -> bool {
         if !self.cloud_escalation_blocked {
             return false;
         }
-        !self.provider.is_local() || !is_strict_loopback_http_url(&self.base_url)
+        if self.provider.is_local() {
+            return !is_strict_loopback_http_url(&self.base_url);
+        }
+        if self.provider.uses_custom_base_url() {
+            return matches!(
+                validate_custom_base_url(&self.base_url, true),
+                Err(CustomEndpointError::LoopbackRequired)
+            );
+        }
+        true
     }
 
     fn canonical_base_url(&self) -> Option<String> {
         if self.provider.is_local() {
             canonicalize_endpoint_url(&self.base_url, self.cloud_escalation_blocked)
+        } else if self.provider.uses_custom_base_url() {
+            validate_custom_base_url(&self.base_url, self.cloud_escalation_blocked).ok()
         } else {
             None
         }
+    }
+
+    fn has_required_credentials(&self) -> bool {
+        if self.provider.is_local() {
+            return self.canonical_base_url().is_some();
+        }
+        if self.provider.uses_custom_base_url() {
+            let Some(url) = self.canonical_base_url() else {
+                return false;
+            };
+            return is_strict_loopback_http_url(&url) || !self.api_key.as_str().trim().is_empty();
+        }
+        !self.api_key.as_str().trim().is_empty()
     }
 
     pub fn can_verify(&self) -> bool {
@@ -298,36 +370,32 @@ impl OnboardingFlow {
         {
             return false;
         }
-        if self.provider.is_local() {
-            self.canonical_base_url().is_some()
-        } else {
-            !self.api_key.as_str().trim().is_empty()
+        self.has_required_credentials()
+    }
+
+    fn matches_in_flight_request(&self, req: &ProviderVerificationInput) -> bool {
+        self.active
+            && self.state
+                == (OnboardingState::Verifying {
+                    request_id: req.request_id,
+                })
+            && req.request_id == self.generation
+            && req.provider == self.provider.id()
+    }
+
+    fn request_endpoint_matches(&self, req: &ProviderVerificationInput) -> bool {
+        if !self.provider.accepts_base_url() {
+            return req.base_url.is_none();
         }
+        self.canonical_base_url()
+            .is_some_and(|expected| req.base_url.as_deref() == Some(expected.as_str()))
     }
 
     /// Revalidates a queued verification request and its actual destination before dispatch.
     pub fn can_dispatch_request(&self, req: &ProviderVerificationInput) -> bool {
-        if !self.active
-            || self.state
-                != (OnboardingState::Verifying {
-                    request_id: req.request_id,
-                })
-            || req.request_id != self.generation
-            || req.provider != self.provider.id()
-            || self.is_destination_blocked()
-        {
-            return false;
-        }
-        if self.provider.is_local() {
-            let expected = self.canonical_base_url();
-            req.base_url.is_some()
-                && req.base_url == expected
-                && req.base_url.as_deref().is_some_and(|u| {
-                    canonicalize_endpoint_url(u, self.cloud_escalation_blocked).is_some()
-                })
-        } else {
-            req.base_url.is_none()
-        }
+        self.matches_in_flight_request(req)
+            && !self.is_destination_blocked()
+            && self.request_endpoint_matches(req)
     }
 
     /// Transitions to [`OnboardingState::Verifying`] and builds the immutable verification payload.
@@ -377,7 +445,19 @@ impl OnboardingFlow {
         true
     }
 
-    fn invalidate_in_flight(&mut self) {
+    pub(super) fn base_url_mut(&mut self) -> &mut String {
+        &mut self.base_url
+    }
+
+    pub(super) fn model_mut(&mut self) -> &mut String {
+        &mut self.model
+    }
+
+    pub(super) fn api_key_buffer_mut(&mut self) -> &mut ZeroizingTextBuffer {
+        &mut self.api_key
+    }
+
+    pub(super) fn invalidate_in_flight(&mut self) {
         self.generation += 1;
         if matches!(
             self.state,
@@ -387,72 +467,8 @@ impl OnboardingFlow {
         }
     }
 
-    /// Renders the interaction-blocking egui onboarding modal when active.
+    /// Renders the dismissible egui onboarding modal when active.
     pub fn show(&mut self, ui: &mut Ui) -> Option<ProviderVerificationInput> {
-        if !self.is_active() {
-            return None;
-        }
-        let styled_btn = |label: &str| {
-            egui::Button::new(egui::RichText::new(label).color(palette::PLATINUM))
-                .fill(palette::TYRIAN_PURPLE)
-        };
-        let mut emitted = None;
-        egui::Modal::new(ui.scope_id().with("onboarding_modal")).show(ui.ctx(), |ui| {
-            ui.heading("Configure your provider");
-            ui.label("Choose how your local agent connects to a model.");
-            ui.separator();
-
-            if matches!(self.state, OnboardingState::SelectProvider) {
-                for choice in ProviderChoice::ALL {
-                    if ui.add(styled_btn(choice.label())).clicked() {
-                        self.select_provider(choice);
-                    }
-                }
-            } else {
-                ui.label(format!("Selected provider: {}", self.provider.label()));
-                if self.is_destination_blocked() {
-                    ui.label(
-                        "Remote endpoint verification is disabled by the active cloud escalation policy. Use a local loopback Ollama endpoint to continue.",
-                    );
-                }
-                if let OnboardingState::VerificationFailed { message } = &self.state {
-                    ui.label(format!("Verification failed: {message}"));
-                }
-                if matches!(self.state, OnboardingState::Verifying { .. }) {
-                    ui.label("Verifying provider connection...");
-                }
-
-                if self.provider.is_local() {
-                    ui.label("Local endpoint URL (gateway-configured)");
-                    ui.monospace(&self.base_url);
-                } else {
-                    ui.label("API key");
-                    if masked_secret_input(ui, "API key", &mut self.api_key) {
-                        self.invalidate_in_flight();
-                    }
-                }
-
-                let model_label = ui.label("Model (optional)");
-                let resp = ui
-                    .add(egui::TextEdit::singleline(&mut self.model))
-                    .labelled_by(model_label.id);
-                if resp.changed() {
-                    self.invalidate_in_flight();
-                }
-
-                ui.horizontal(|ui| {
-                    if ui.add(styled_btn("Back")).clicked() {
-                        self.go_back();
-                    }
-                    if ui
-                        .add_enabled(self.can_verify(), styled_btn("Verify & continue"))
-                        .clicked()
-                    {
-                        emitted = self.begin_verify();
-                    }
-                });
-            }
-        });
-        emitted
+        modal::show_modal(self, ui)
     }
 }
