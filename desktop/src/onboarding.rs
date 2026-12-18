@@ -218,19 +218,32 @@ struct FlowState {
     depth: usize,
     quote: Option<u8>,
     escaped: bool,
+    in_plain: bool,
 }
 
 impl FlowState {
     fn step(&mut self, byte: u8) {
         if let Some(quote) = self.quote {
             self.step_quoted(byte, quote);
-            return;
+        } else {
+            self.step_unquoted(byte);
         }
+    }
+
+    fn step_unquoted(&mut self, byte: u8) {
         match byte {
-            b'\'' | b'"' => self.quote = Some(byte),
-            b'{' | b'[' => self.depth += 1,
-            b'}' | b']' => self.depth = self.depth.saturating_sub(1),
-            _ => {}
+            b'\'' | b'"' if !self.in_plain => self.quote = Some(byte),
+            b'{' | b'[' => {
+                self.depth += 1;
+                self.in_plain = false;
+            }
+            b'}' | b']' => {
+                self.depth = self.depth.saturating_sub(1);
+                self.in_plain = false;
+            }
+            b',' | b':' => self.in_plain = false,
+            _ if byte.is_ascii_whitespace() => {}
+            _ => self.in_plain = true,
         }
     }
 
@@ -257,6 +270,7 @@ fn split_flow_entries(inner: &str) -> Vec<&str> {
         if byte == b',' && state.at_top_level() {
             entries.push(&inner[start..idx]);
             start = idx + 1;
+            state = FlowState::default();
         } else {
             state.step(byte);
         }
@@ -432,6 +446,7 @@ mod tests {
             "llm_providers: {'a:b': ''}\n",
             "model: {tags: ['a', 'b'], default: ''}\n",
             "model: {note: \"a\\\", default: ignored\", default: \"\"}\n",
+            "model: {api_key: demo'key, default: ''}\n",
             "provider: \"\"\n",
             "model: {not_a_pair}\n",
             "- plain-list-item\n",
@@ -456,6 +471,8 @@ mod tests {
             " model: openai:gpt-4o\n",
             "---\n  other: true\n  model:\n    default: indented-root-demo\n",
             "model: { default: demo-model }\n",
+            "model: {api_key: demo'key, default: gpt-4o}\n",
+            "model: {api_key: demo\"key, default: gpt-4o}\n",
             "model: { default: { model: nested-demo } }\n",
             "model:\n  default:\n    model: nested-block\n    provider: openai\n",
             "llm_providers:\n  ollama:\n    base_url: http://127.0.0.1:11434/v1 # local\n",

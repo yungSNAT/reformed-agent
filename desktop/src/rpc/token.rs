@@ -258,11 +258,14 @@ mod tests {
             .expect("gateway-valid visible ASCII bearer token must pass");
         let target = resolve_loopback_target("ws://127.0.0.1:9120/api/ws").expect("target");
         let headers = token.prepare_ws_headers(&target, false);
-        let expected_query = format!("?token={}%2B%2F%3D%25%26%23", "a".repeat(32));
-        assert!(
-            headers.url.ends_with(&expected_query),
-            "expected percent-encoded query value, got: {}",
-            headers.url.as_str()
+        let expected_url = format!(
+            "ws://127.0.0.1:9120/api/ws?token={}%2B%2F%3D%25%26%23",
+            "a".repeat(32)
+        );
+        assert_eq!(
+            headers.url.as_str(),
+            expected_url,
+            "query token must be percent-encoded"
         );
         assert_eq!(
             headers.bearer.as_deref().map(String::as_str),

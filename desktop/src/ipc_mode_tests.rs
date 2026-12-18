@@ -6,6 +6,8 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use futures_util::SinkExt;
+use futures_util::StreamExt;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use serde_json::json;
@@ -23,6 +25,13 @@ use tauri::test::mock_context;
 use tauri::test::noop_assets;
 use tauri::webview::InvokeRequest;
 use tempfile::TempDir;
+use tokio::net::TcpListener;
+use tokio::sync::Notify;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::handshake::server::ErrorResponse;
+use tokio_tungstenite::tungstenite::handshake::server::Request;
+use tokio_tungstenite::tungstenite::handshake::server::Response;
+use tokio_tungstenite::tungstenite::http::HeaderValue;
 
 use crate::gateway::GATEWAY_PROTOCOL;
 use crate::gateway::SHARED_GATEWAY_PROTOCOL;
@@ -256,6 +265,109 @@ fn stale_connect_init_does_not_overwrite_active_onboarding() {
         assert!(
             !preserved.needs_setup && preserved.reason == "ready",
             "stale setup.status must not overwrite the active connection's onboarding state"
+        );
+    });
+}
+
+async fn start_paused_list_gateway(entered_list: Arc<Notify>, resume_list: Arc<Notify>) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("paused test listener should bind");
+    let addr = listener.local_addr().expect("listener addr");
+    tokio::spawn(async move {
+        let Ok((stream, _)) = listener.accept().await else {
+            return;
+        };
+        let cb = |_req: &Request, mut resp: Response| -> Result<Response, ErrorResponse> {
+            resp.headers_mut().insert(
+                "Sec-WebSocket-Protocol",
+                HeaderValue::from_static(GATEWAY_PROTOCOL),
+            );
+            Ok(resp)
+        };
+        let Ok(mut ws) = tokio_tungstenite::accept_hdr_async(stream, cb).await else {
+            return;
+        };
+        let ready = json!({
+            "jsonrpc": "2.0",
+            "method": "event",
+            "params": {
+                "type": "gateway.ready",
+                "payload": { "session_authority": true, "replay_epoch": "ep-pause" }
+            }
+        });
+        let _ = ws.send(Message::text(ready.to_string())).await;
+        serve_paused_list_requests(&mut ws, &entered_list, &resume_list).await;
+    });
+    format!("ws://{addr}/api/ws")
+}
+
+async fn serve_paused_list_requests(
+    ws: &mut tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
+    entered_list: &Notify,
+    resume_list: &Notify,
+) {
+    while let Some(Ok(Message::Text(text))) = ws.next().await {
+        let Ok(req) = serde_json::from_str::<Value>(text.as_str()) else {
+            continue;
+        };
+        let id = req["id"].as_u64().unwrap_or(0);
+        let reply = match req["method"].as_str().unwrap_or_default() {
+            "setup.status" => json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": { "ready": false, "reason": "no_key", "provider_configured": false }
+            }),
+            "session.list" => {
+                entered_list.notify_one();
+                resume_list.notified().await;
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": { "sessions": [], "next_offset": null }
+                })
+            }
+            _ => continue,
+        };
+        let _ = ws.send(Message::text(reply.to_string())).await;
+    }
+}
+
+#[test]
+fn connect_init_preserves_onboarding_dismissed_while_sessions_load() {
+    let webview = build_webview(AppState::new(false, false, None));
+    let state = webview.state::<AppState>();
+    let app = webview.app_handle().clone();
+    tauri::async_runtime::block_on(async move {
+        let entered_list = Arc::new(Notify::new());
+        let resume_list = Arc::new(Notify::new());
+        let url =
+            start_paused_list_gateway(Arc::clone(&entered_list), Arc::clone(&resume_list)).await;
+        let target = resolve_loopback_target(&url).expect("paused gateway target");
+        let (client, _events, epoch) = RpcClient::connect(&target, None, RpcConfig::default())
+            .await
+            .expect("client should connect");
+        let (generation, _) = state
+            .install_client(client.clone(), target.normalized_url)
+            .await;
+
+        let init_fut = finish_connect_init(&app, &state, &client, generation, epoch);
+        let dismiss_fut = async {
+            entered_list.notified().await;
+            assert!(
+                state.onboarding_status().visible,
+                "unconfigured setup.status must show onboarding before dismissal"
+            );
+            let dismissed = state.dismiss_onboarding();
+            assert!(!dismissed.visible && dismissed.dismissed);
+            resume_list.notify_one();
+        };
+        let (outcome_res, ()) = tokio::join!(init_fut, dismiss_fut);
+        client.close();
+        let outcome = outcome_res.expect("connect init should finish cleanly");
+        assert!(
+            outcome.onboarding.dismissed && !outcome.onboarding.visible,
+            "ConnectOutcome must reflect dismissal made while session list was loading"
         );
     });
 }

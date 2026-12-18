@@ -168,15 +168,7 @@ pub async fn connect_gateway<R: Runtime>(
         Ok(outcome) => Ok(outcome),
         Err(err) => {
             client.close();
-            let reason = err.clone();
-            state
-                .disconnect_and_emit(generation, || {
-                    let _ = app.emit(
-                        CHAT_STREAM_EVENT,
-                        &StreamEvent::GatewayDisconnected { reason },
-                    );
-                })
-                .await;
+            disconnect_generation(&app, &state, generation, err.clone()).await;
             Err(err)
         }
     }
@@ -189,13 +181,14 @@ async fn finish_connect_init<R: Runtime>(
     generation: u64,
     replay_epoch: String,
 ) -> Result<ConnectOutcome, String> {
-    let onboarding = refresh_setup_status(client, state, generation).await;
+    refresh_setup_status(client, state, generation).await;
     let page = fetch_sessions_page(client, None, None).await?;
     let active_session = load_latest_session(client, &page.sessions).await?;
     let status = state
         .live_status_for(generation)
         .await
         .ok_or_else(|| "Gateway connection closed during initialization".to_owned())?;
+    let onboarding = state.onboarding_status();
 
     Ok(ConnectOutcome {
         status,
@@ -341,21 +334,13 @@ async fn load_gateway_token_async(
         .map_err(|err| err.to_string())
 }
 
-async fn refresh_setup_status(
-    client: &RpcClient,
-    state: &AppState,
-    generation: u64,
-) -> OnboardingStatus {
-    match client.request::<Value>("setup.status", json!({})).await {
-        Ok(reply) => match sessions::parse_setup_status(&reply) {
-            Some((ready, reason, configured)) => {
-                state
-                    .apply_gateway_setup_for(generation, ready, &reason, configured)
-                    .await
-            }
-            None => state.onboarding_status(),
-        },
-        Err(_) => state.onboarding_status(),
+async fn refresh_setup_status(client: &RpcClient, state: &AppState, generation: u64) {
+    if let Ok(reply) = client.request::<Value>("setup.status", json!({})).await
+        && let Some((ready, reason, configured)) = sessions::parse_setup_status(&reply)
+    {
+        let _ = state
+            .apply_gateway_setup_for(generation, ready, &reason, configured)
+            .await;
     }
 }
 
@@ -447,16 +432,25 @@ async fn forward_rpc_event<R: Runtime>(
             }
         }
         RpcEvent::Disconnected { reason } => {
-            state
-                .disconnect_and_emit(generation, || {
-                    let _ = app.emit(
-                        CHAT_STREAM_EVENT,
-                        &StreamEvent::GatewayDisconnected { reason },
-                    );
-                })
-                .await;
+            disconnect_generation(app, &state, generation, reason).await;
         }
     }
+}
+
+async fn disconnect_generation<R: Runtime>(
+    app: &AppHandle<R>,
+    state: &AppState,
+    generation: u64,
+    reason: String,
+) {
+    state
+        .disconnect_and_emit(generation, || {
+            let _ = app.emit(
+                CHAT_STREAM_EVENT,
+                &StreamEvent::GatewayDisconnected { reason },
+            );
+        })
+        .await;
 }
 
 fn dispatch_sync_command<R: Runtime>(invoke: Invoke<R>) -> bool {

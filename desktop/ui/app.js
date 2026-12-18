@@ -7,6 +7,8 @@ const THEME_LABELS = {
 const MOTTO_TRIGGER = "semper";
 const CHAT_STREAM_EVENT = "desktop://chat-stream";
 const SESSION_PAGE_SIZE = 50;
+const MAX_BUFFERED_SESSIONS = 64;
+const MAX_BUFFERED_EVENTS_PER_SESSION = 512;
 const SAMPLE_MARKDOWN = [
   "# Reformed Agent Desktop",
   "",
@@ -53,7 +55,7 @@ const SAMPLE_MARKDOWN = [
 /**
  * @typedef {{
  *   targetSessionId: string | null;
- *   adoptedSessionId: string | null;
+ *   bufferedBySession: Map<string, Array<Record<string, unknown>>>;
  *   priorMessageIds: Set<string>;
  *   completed: boolean;
  * }} PendingSendContext
@@ -545,6 +547,8 @@ function renderTranscript() {
 
 function applySessionHistory(history) {
   appState.pendingSend = null;
+  const sendBtn = document.getElementById("chat-send-btn");
+  if (sendBtn) sendBtn.disabled = false;
   if (!history) {
     appState.activeSessionId = null;
     appState.messages = [];
@@ -560,23 +564,34 @@ function applySessionHistory(history) {
   renderTranscript();
 }
 
-function matchOrAdoptStreamSession(sessionId) {
-  if (!sessionId) {
-    return true;
+function bufferPendingStreamEvent(event) {
+  const pending = appState.pendingSend;
+  if (!pending || pending.targetSessionId !== null) {
+    return;
   }
-  if (appState.activeSessionId === sessionId) {
-    return true;
+  const sid = typeof event.session_id === "string" ? event.session_id : "";
+  if (!sid) {
+    return;
   }
-  if (
-    appState.activeSessionId === null &&
-    appState.pendingSend &&
-    appState.pendingSend.targetSessionId === null
-  ) {
-    appState.activeSessionId = sessionId;
-    appState.pendingSend.adoptedSessionId = sessionId;
-    renderSessionSidebar();
-    return true;
+  let queue = pending.bufferedBySession.get(sid);
+  if (!queue) {
+    if (pending.bufferedBySession.size >= MAX_BUFFERED_SESSIONS) {
+      return;
+    }
+    queue = [];
+    pending.bufferedBySession.set(sid, queue);
   }
+  if (queue.length < MAX_BUFFERED_EVENTS_PER_SESSION) {
+    queue.push(event);
+  }
+}
+
+function canApplyStreamEvent(event) {
+  const sid = typeof event.session_id === "string" ? event.session_id : "";
+  if (appState.activeSessionId !== null) {
+    return !sid || appState.activeSessionId === sid;
+  }
+  bufferPendingStreamEvent(event);
   return false;
 }
 
@@ -604,15 +619,9 @@ function claimPendingSend(sendContext) {
   return true;
 }
 
-function handleStreamEvent(event) {
-  if (!event || typeof event !== "object") {
-    return;
-  }
+function applyMessageStreamEvent(event, options = {}) {
   switch (event.kind) {
     case "message_start": {
-      if (!matchOrAdoptStreamSession(event.session_id)) {
-        return;
-      }
       const existing = appState.messages.find((m) => m.id === event.message_id);
       if (!existing) {
         appState.messages.push({
@@ -628,9 +637,6 @@ function handleStreamEvent(event) {
       break;
     }
     case "message_delta": {
-      if (!matchOrAdoptStreamSession(event.session_id)) {
-        return;
-      }
       const target = getOrCreateAssistantMessage(event.message_id, "streaming");
       target.content += event.delta || "";
       target.blocks = Array.isArray(event.blocks) ? event.blocks : [];
@@ -640,9 +646,6 @@ function handleStreamEvent(event) {
       break;
     }
     case "message_complete": {
-      if (!matchOrAdoptStreamSession(event.session_id)) {
-        return;
-      }
       const target = getOrCreateAssistantMessage(
         event.message_id,
         event.status || "complete"
@@ -652,7 +655,7 @@ function handleStreamEvent(event) {
       target.status = event.status || "complete";
       if (
         appState.pendingSend &&
-        (!event.session_id || event.session_id === appState.pendingSend.adoptedSessionId) &&
+        (!event.session_id || event.session_id === appState.pendingSend.targetSessionId) &&
         !appState.pendingSend.priorMessageIds.has(event.message_id)
       ) {
         appState.pendingSend.completed = true;
@@ -683,12 +686,35 @@ function handleStreamEvent(event) {
       }
       updateStreamingControls(false);
       renderTranscript();
-      void refreshSessions();
+      if (!options.skipRefresh) {
+        void refreshSessions();
+      }
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+function handleStreamEvent(event) {
+  if (!event || typeof event !== "object") {
+    return;
+  }
+  switch (event.kind) {
+    case "message_start":
+    case "message_delta":
+    case "message_complete": {
+      if (!canApplyStreamEvent(event)) {
+        return;
+      }
+      applyMessageStreamEvent(event);
       break;
     }
     case "gateway_disconnected": {
       appState.gatewayConnected = false;
       appState.pendingSend = null;
+      const sendBtn = document.getElementById("chat-send-btn");
+      if (sendBtn) sendBtn.disabled = false;
       appState.selectionGen += 1;
       invalidateSessionRequests();
       updateStreamingControls(false);
@@ -870,7 +896,7 @@ async function handleSendMessage(event) {
   };
   const sendContext = {
     targetSessionId,
-    adoptedSessionId: targetSessionId,
+    bufferedBySession: new Map(),
     priorMessageIds,
     completed: false,
   };
@@ -888,6 +914,16 @@ async function handleSendMessage(event) {
     optimisticMsg.id = `user-${ack.submission_id}`;
     if (claimPendingSend(sendContext)) {
       appState.activeSessionId = ack.session_id;
+      const buffered = sendContext.bufferedBySession.get(ack.session_id) || [];
+      for (const bufferedEvent of buffered) {
+        if (
+          bufferedEvent.kind === "message_complete" &&
+          !sendContext.priorMessageIds.has(bufferedEvent.message_id)
+        ) {
+          sendContext.completed = true;
+        }
+        applyMessageStreamEvent(bufferedEvent, { skipRefresh: true });
+      }
       const ackedReply = ack.admission_id
         ? appState.messages.find((m) => m.id === ack.admission_id)
         : null;
@@ -902,23 +938,25 @@ async function handleSendMessage(event) {
     }
     void refreshSessions();
   } catch (err) {
-    claimPendingSend(sendContext);
-    if (inputEl && !inputEl.value) {
-      const idx = appState.messages.indexOf(optimisticMsg);
-      if (idx !== -1) {
-        appState.messages.splice(idx, 1);
+    const ownsSend = claimPendingSend(sendContext);
+    if (ownsSend) {
+      if (inputEl && !inputEl.value) {
+        const idx = appState.messages.indexOf(optimisticMsg);
+        if (idx !== -1) {
+          appState.messages.splice(idx, 1);
+        }
+        inputEl.value = text;
+      } else if (appState.messages.includes(optimisticMsg)) {
+        optimisticMsg.status = "failed";
       }
-      inputEl.value = text;
-    } else if (appState.messages.includes(optimisticMsg)) {
-      optimisticMsg.status = "failed";
-    }
-    renderTranscript();
-    if (errorEl) {
-      errorEl.textContent = String(err);
-      errorEl.hidden = false;
+      renderTranscript();
+      if (errorEl) {
+        errorEl.textContent = String(err);
+        errorEl.hidden = false;
+      }
     }
   } finally {
-    if (sendBtn) sendBtn.disabled = false;
+    if (sendBtn) sendBtn.disabled = Boolean(appState.pendingSend);
   }
 }
 
