@@ -11,6 +11,12 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+#[path = "code_execution_limits.rs"]
+mod limits;
+
+pub(crate) use limits::resolve_effective_timeout;
+pub use limits::{ToolCallBudget, DEFAULT_EXECUTION_TIMEOUT_SECS};
+
 // ---------------------------------------------------------------------------
 // CodeExecutionBackend trait
 // ---------------------------------------------------------------------------
@@ -25,6 +31,27 @@ pub trait CodeExecutionBackend: Send + Sync {
         language: Option<&str>,
         timeout: Option<u64>,
     ) -> Result<String, ToolError>;
+
+    /// Default execution timeout in seconds. A value of `0` disables the default deadline.
+    fn default_timeout_secs(&self) -> u64 {
+        DEFAULT_EXECUTION_TIMEOUT_SECS
+    }
+
+    /// Maximum nested tool calls allowed per execution, or `None` when unbounded.
+    fn max_tool_calls(&self) -> Option<usize> {
+        None
+    }
+
+    /// Execute code while recording nested tool-call dispatches and refusals in `budget`.
+    async fn execute_with_budget(
+        &self,
+        code: &str,
+        language: Option<&str>,
+        timeout: Option<u64>,
+        _budget: &mut ToolCallBudget,
+    ) -> Result<String, ToolError> {
+        self.execute(code, language, timeout).await
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -59,12 +86,19 @@ impl ToolHandler for ExecuteCodeHandler {
                         .into(),
                 )
             })?;
-        let timeout = params.get("timeout").and_then(|v| v.as_u64());
+        let timeout = limits::parse_timeout_param(params.get("timeout"))?;
+        let mut budget = ToolCallBudget::new(self.backend.max_tool_calls());
+        let output = self
+            .backend
+            .execute_with_budget(code, Some(language), timeout, &mut budget)
+            .await?;
 
-        self.backend.execute(code, Some(language), timeout).await
+        Ok(budget.decorate_output(output))
     }
 
     fn schema(&self) -> ToolSchema {
+        let default_timeout_secs = self.backend.default_timeout_secs();
+        let max_tool_calls = self.backend.max_tool_calls();
         let mut props = IndexMap::new();
         props.insert(
             "code".into(),
@@ -83,16 +117,12 @@ impl ToolHandler for ExecuteCodeHandler {
         );
         props.insert(
             "timeout".into(),
-            json!({
-                "type": "integer",
-                "description": "Execution timeout in seconds (default: 30)",
-                "default": 30
-            }),
+            limits::timeout_param_schema(default_timeout_secs),
         );
 
         tool_schema(
             "execute_code",
-            "Execute code in a sandboxed environment. Supports JavaScript, TypeScript, and shell snippets; Python execution is disabled in Reformed Agent's Rust-only runtime.",
+            limits::format_tool_description(default_timeout_secs, max_tool_calls),
             JsonSchema::object(props, vec!["code".into(), "language".into()]),
         )
     }
@@ -445,3 +475,7 @@ pub(crate) fn apply_msix_git_path_in_env(
 #[cfg(test)]
 #[path = "code_execution_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "code_execution_limits_tests.rs"]
+mod limits_tests;
