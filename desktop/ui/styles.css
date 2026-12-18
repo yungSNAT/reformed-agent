@@ -328,6 +328,14 @@ button:disabled {
   margin-bottom: var(--space-3);
 }
 
+.sidebar-pagination {
+  margin-top: var(--space-3);
+}
+
+.sidebar-pagination button {
+  width: 100%;
+}
+
 .session-list {
   list-style: none;
   margin: var(--space-3) 0 0 0;
@@ -406,6 +414,14 @@ button:disabled {
 
 .chat-message.role-assistant {
   border-inline-start: 4px solid var(--color-st-patricks-blue);
+}
+
+.chat-message.role-system {
+  border-inline-start: 4px solid var(--color-dark-gold);
+}
+
+.chat-message.status-failed {
+  border-color: var(--color-decision-red);
 }
 
 .chat-message.role-error {

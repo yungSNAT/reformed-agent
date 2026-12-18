@@ -153,9 +153,29 @@ async fn rejects_non_loopback_and_unauthenticated_servers() {
 }
 
 #[tokio::test]
+async fn ticket_dial_fails_closed_without_subprotocol() {
+    let ticket = GatewayToken::ticket("fedcba9876543210fedcba9876543210".to_owned())
+        .expect("synthetic test ticket must validate");
+    let no_proto_srv =
+        MockGateway::start(MockBehavior::NoSubprotocol, None, SetupMode::Ready, false).await;
+    let no_proto_tgt = resolve_loopback_target(&no_proto_srv.url).expect("target");
+    let ticket_err = RpcClient::connect(&no_proto_tgt, Some(&ticket), RpcConfig::default())
+        .await
+        .err()
+        .expect("ticket dial must fail closed without subprotocol");
+    assert!(
+        ticket_err
+            .to_string()
+            .contains("subprotocol not negotiated"),
+        "got: {ticket_err}"
+    );
+}
+
+#[tokio::test]
 async fn rejects_invalid_handshake_ready_frames_and_handshake_timeout() {
     for (behavior, expected_msg) in [
-        (MockBehavior::NoSubprotocol, "subprotocol not negotiated"),
+        (MockBehavior::WrongSubprotocol, "subprotocol not negotiated"),
+        (MockBehavior::SharedFalseAuthority, "missing gateway.ready"),
         (MockBehavior::WrongReady, "missing gateway.ready"),
         (MockBehavior::BinaryReady, "expected text gateway.ready"),
     ] {
@@ -186,14 +206,14 @@ async fn rejects_invalid_handshake_ready_frames_and_handshake_timeout() {
     let slow_srv = MockGateway::start(MockBehavior::SlowReady, None, SetupMode::Ready, false).await;
     let slow_tgt = resolve_loopback_target(&slow_srv.url).expect("target");
     let fast_cfg = RpcConfig {
-        handshake_timeout: Duration::from_millis(20),
+        handshake_timeout: Duration::from_millis(10),
         ..RpcConfig::default()
     };
     assert_eq!(
         RpcClient::connect(&slow_tgt, None, fast_cfg).await.err(),
         Some(RpcError::Timeout)
     );
-    tokio::time::sleep(Duration::from_millis(35)).await;
+    tokio::time::sleep(Duration::from_millis(45)).await;
 }
 
 #[tokio::test]
@@ -310,4 +330,75 @@ async fn handles_refused_port_close_frame_dropped_socket_and_ws_mapping() {
         ),
     ));
     assert_eq!(mapped, RpcError::Protocol("subprotocol not negotiated"));
+}
+
+#[tokio::test]
+async fn connects_to_shared_token_mode_gateway() {
+    let shared_tok = "0123456789abcdef0123456789abcdef".to_owned();
+    let shared_srv = MockGateway::start(
+        MockBehavior::SharedToken,
+        Some(shared_tok.clone()),
+        SetupMode::Ready,
+        true,
+    )
+    .await;
+    let shared_tgt = resolve_loopback_target(&shared_srv.url).expect("shared target");
+    let bearer = GatewayToken::bearer(shared_tok).expect("bearer");
+    let (shared_client, mut shared_events, shared_epoch) =
+        RpcClient::connect(&shared_tgt, Some(&bearer), RpcConfig::default())
+            .await
+            .expect("shared token gateway should connect cleanly");
+    assert_eq!(shared_epoch, "epoch-shared-1");
+    assert!(!shared_client.has_session_authority());
+    assert_eq!(shared_client.protocol_name(), "json-rpc-2.0");
+    let list: Value = shared_client
+        .request("session.list", json!({ "limit": 10, "offset": 0 }))
+        .await
+        .expect("session.list on shared gateway");
+    assert_eq!(list["sessions"].as_array().map(Vec::len), Some(1));
+    assert!(matches!(
+        shared_client
+            .request::<Value>(
+                "prompt.submit",
+                json!({
+                    "session_id": "20261218_100000_cedar01",
+                    "text": "rejected",
+                    "submission_id": "sub-not-allowed",
+                }),
+            )
+            .await,
+        Err(RpcError::Rpc { code: 4000, .. })
+    ));
+    shared_client.close();
+    let _ = shared_events.recv().await;
+}
+
+#[tokio::test]
+async fn connects_to_ticket_mode_gateway_and_rejects_query_token() {
+    let ticket_str = "fedcba9876543210fedcba9876543210".to_owned();
+    let ticket_srv = MockGateway::start(
+        MockBehavior::Ticket,
+        Some(ticket_str.clone()),
+        SetupMode::Ready,
+        true,
+    )
+    .await;
+    let ticket_tgt = resolve_loopback_target(&ticket_srv.url).expect("ticket target");
+    let bearer = test_token();
+    assert_eq!(
+        RpcClient::connect(&ticket_tgt, Some(&bearer), RpcConfig::default())
+            .await
+            .err(),
+        Some(RpcError::Connect("HTTP 401".to_owned()))
+    );
+    let ticket = GatewayToken::ticket(ticket_str).expect("ticket");
+    let (ticket_client, mut ticket_events, ticket_epoch) =
+        RpcClient::connect(&ticket_tgt, Some(&ticket), RpcConfig::default())
+            .await
+            .expect("ticket gateway should negotiate canonical wire");
+    assert_eq!(ticket_epoch, "epoch-mock-1");
+    assert!(ticket_client.has_session_authority());
+    assert_eq!(ticket_client.protocol_name(), "hermes-gateway-v1");
+    ticket_client.close();
+    let _ = ticket_events.recv().await;
 }

@@ -108,6 +108,7 @@ pub struct ConnectOutcome {
     pub status: GatewayStatus,
     pub replay_epoch: String,
     pub sessions: Vec<SessionSummary>,
+    pub next_offset: Option<usize>,
     pub active_session: Option<SessionHistory>,
     pub onboarding: OnboardingStatus,
 }
@@ -135,6 +136,8 @@ pub enum StreamEvent {
         blocks: Vec<MarkdownBlock>,
         status: MessageStatus,
         error: Option<String>,
+        warning: Option<String>,
+        reply_saved: bool,
         seq: Option<u64>,
     },
     GatewayDisconnected {
@@ -253,10 +256,11 @@ pub fn parse_setup_status(value: &Value) -> Option<(bool, String, bool)> {
 #[derive(Debug, Default)]
 pub struct StreamAccumulator {
     in_flight: HashMap<String, String>,
+    active_turns: HashMap<String, String>,
 }
 
 impl StreamAccumulator {
-    /// Translates one `hermes-gateway-v1` notification into a WebView-safe `StreamEvent`.
+    /// Translates one gateway notification into a WebView-safe `StreamEvent`.
     pub fn translate(&mut self, note: &GatewayNotification) -> Option<StreamEvent> {
         match note.kind.as_str() {
             "message.start" => Some(self.on_start(note)),
@@ -269,6 +273,14 @@ impl StreamAccumulator {
     fn ensure_capacity(&mut self, message_id: &str) {
         if self.in_flight.len() >= MAX_ACTIVE_STREAMS && !self.in_flight.contains_key(message_id) {
             self.in_flight.clear();
+            self.active_turns.clear();
+        }
+    }
+
+    fn remember_active_turn(&mut self, session_id: &str, message_id: &str) {
+        if !session_id.is_empty() {
+            self.active_turns
+                .insert(session_id.to_owned(), message_id.to_owned());
         }
     }
 
@@ -277,6 +289,7 @@ impl StreamAccumulator {
         let message_id = resolve_message_id(note);
         self.ensure_capacity(&message_id);
         self.in_flight.entry(message_id.clone()).or_default();
+        self.remember_active_turn(&session_id, &message_id);
         StreamEvent::MessageStart {
             session_id,
             message_id,
@@ -295,6 +308,7 @@ impl StreamAccumulator {
         buf.push_str(bounded);
         let delta = bounded.to_owned();
         let blocks = markdown::render_markdown(buf).blocks;
+        self.remember_active_turn(&session_id, &message_id);
         StreamEvent::MessageDelta {
             session_id,
             message_id,
@@ -306,7 +320,10 @@ impl StreamAccumulator {
 
     fn on_complete(&mut self, note: &GatewayNotification) -> StreamEvent {
         let session_id = note.session_id.clone().unwrap_or_default();
-        let message_id = resolve_message_id(note);
+        let active_for_session = self.active_turns.remove(&session_id);
+        let message_id = explicit_message_id(note)
+            .or(active_for_session)
+            .unwrap_or_else(|| format!("assistant-{}", note.seq.unwrap_or(0)));
         let accumulated = self.in_flight.remove(&message_id).unwrap_or_default();
         let wire_text = note.payload["text"]
             .as_str()
@@ -319,6 +336,12 @@ impl StreamAccumulator {
         let blocks = markdown::render_markdown(&final_text).blocks;
         let status = parse_completion_status(note.payload["status"].as_str().unwrap_or("complete"));
         let error = note.payload["error"].as_str().map(str::to_owned);
+        let warning = note.payload["warning"]
+            .as_str()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned);
+        let reply_saved = note.payload["reply_saved"].as_bool().unwrap_or(true);
         StreamEvent::MessageComplete {
             session_id,
             message_id,
@@ -326,21 +349,24 @@ impl StreamAccumulator {
             blocks,
             status,
             error,
+            warning,
+            reply_saved,
             seq: note.seq,
         }
     }
 }
 
-fn resolve_message_id(note: &GatewayNotification) -> String {
+fn explicit_message_id(note: &GatewayNotification) -> Option<String> {
     note.admission_id
         .as_deref()
         .or_else(|| note.payload["admission_id"].as_str())
         .or_else(|| note.payload["turn_id"].as_str())
         .filter(|id| !id.is_empty())
-        .map_or_else(
-            || format!("assistant-{}", note.seq.unwrap_or(0)),
-            str::to_owned,
-        )
+        .map(str::to_owned)
+}
+
+fn resolve_message_id(note: &GatewayNotification) -> String {
+    explicit_message_id(note).unwrap_or_else(|| format!("assistant-{}", note.seq.unwrap_or(0)))
 }
 
 fn parse_completion_status(raw: &str) -> MessageStatus {

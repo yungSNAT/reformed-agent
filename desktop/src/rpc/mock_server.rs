@@ -30,7 +30,11 @@ use crate::gateway::GATEWAY_PROTOCOL;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MockBehavior {
     Standard,
+    SharedToken,
+    Ticket,
     NoSubprotocol,
+    WrongSubprotocol,
+    SharedFalseAuthority,
     WrongReady,
     BinaryReady,
     CloseImmediately,
@@ -53,6 +57,7 @@ pub(crate) struct MockFaults {
     pub(crate) fail_create: bool,
     pub(crate) empty_create_id: bool,
     pub(crate) ghost_listed_session: bool,
+    pub(crate) drop_on_resume: bool,
 }
 
 #[derive(Clone)]
@@ -124,16 +129,26 @@ impl BlockingMockGateway {
         faults: MockFaults,
         seed_imported: bool,
     ) -> Self {
-        let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
-        let shutdown = Arc::new(Notify::new());
-        let stop_signal = Arc::clone(&shutdown);
-        let state = build_state(
+        Self::start_with_behavior(
             MockBehavior::Standard,
             expected_token,
             setup_mode,
             faults,
             seed_imported,
-        );
+        )
+    }
+
+    pub(crate) fn start_with_behavior(
+        behavior: MockBehavior,
+        expected_token: Option<String>,
+        setup_mode: SetupMode,
+        faults: MockFaults,
+        seed_imported: bool,
+    ) -> Self {
+        let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
+        let shutdown = Arc::new(Notify::new());
+        let stop_signal = Arc::clone(&shutdown);
+        let state = build_state(behavior, expected_token, setup_mode, faults, seed_imported);
         let thread = std::thread::spawn(move || {
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -208,38 +223,61 @@ async fn accept_loop(listener: TcpListener, state: ServerState, shutdown: Arc<No
     }
 }
 
-fn authorize_handshake(req: &Request, expected_token: Option<&str>) -> bool {
+fn authorize_handshake(
+    req: &Request,
+    behavior: MockBehavior,
+    expected_token: Option<&str>,
+) -> bool {
     let Some(token) = expected_token else {
         return true;
     };
+    if behavior == MockBehavior::Ticket {
+        return authorize_ticket(req, token);
+    }
+    let query_ok = req
+        .uri()
+        .query()
+        .is_some_and(|q| q.split('&').any(|part| part == format!("token={token}")));
+    if behavior == MockBehavior::SharedToken {
+        return query_ok;
+    }
     let expected_auth = format!("Bearer {token}");
     let auth_ok = req
         .headers()
         .get("Authorization")
         .and_then(|val| val.to_str().ok())
         == Some(expected_auth.as_str());
-    let query_ok = req
+    auth_ok && query_ok
+}
+
+fn authorize_ticket(req: &Request, expected_ticket: &str) -> bool {
+    let has_token_query = req
         .uri()
         .query()
-        .is_some_and(|q| q.split('&').any(|part| part == format!("token={token}")));
-    auth_ok && query_ok
+        .is_some_and(|q| q.split('&').any(|part| part.starts_with("token=")));
+    if has_token_query {
+        return false;
+    }
+    let offered = req
+        .headers()
+        .get("Sec-WebSocket-Protocol")
+        .and_then(|val| val.to_str().ok())
+        .unwrap_or_default();
+    let parts: Vec<&str> = offered.split(',').map(str::trim).collect();
+    let expected_proto = format!("hermes-gateway-ticket.{expected_ticket}");
+    parts.contains(&GATEWAY_PROTOCOL) && parts.contains(&expected_proto.as_str())
 }
 
 async fn handle_connection(stream: TcpStream, state: ServerState) {
     let behavior = state.behavior;
     let expected = state.expected_token.clone();
     let callback = move |req: &Request, mut resp: Response| -> Result<Response, ErrorResponse> {
-        if !authorize_handshake(req, expected.as_deref()) {
+        if !authorize_handshake(req, behavior, expected.as_deref()) {
             let mut denied = ErrorResponse::new(None);
             *denied.status_mut() = StatusCode::UNAUTHORIZED;
             return Err(denied);
         }
-        if behavior != MockBehavior::NoSubprotocol {
-            resp.headers_mut().insert(
-                "Sec-WebSocket-Protocol",
-                HeaderValue::from_static(GATEWAY_PROTOCOL),
-            );
-        }
+        apply_response_subprotocol(behavior, &mut resp);
         Ok(resp)
     };
     let Ok(mut ws) = tokio_tungstenite::accept_hdr_async(stream, callback).await else {
@@ -247,6 +285,26 @@ async fn handle_connection(stream: TcpStream, state: ServerState) {
     };
     if send_initial_frame(&mut ws, behavior).await {
         serve_text_requests(&mut ws, &state).await;
+    }
+}
+
+fn apply_response_subprotocol(behavior: MockBehavior, resp: &mut Response) {
+    match behavior {
+        MockBehavior::NoSubprotocol
+        | MockBehavior::SharedToken
+        | MockBehavior::SharedFalseAuthority => {}
+        MockBehavior::WrongSubprotocol => {
+            resp.headers_mut().insert(
+                "Sec-WebSocket-Protocol",
+                HeaderValue::from_static("wrong-protocol-v9"),
+            );
+        }
+        _ => {
+            resp.headers_mut().insert(
+                "Sec-WebSocket-Protocol",
+                HeaderValue::from_static(GATEWAY_PROTOCOL),
+            );
+        }
     }
 }
 
@@ -267,25 +325,49 @@ async fn serve_text_requests(
     }
 }
 
-async fn send_initial_frame(
-    ws: &mut tokio_tungstenite::WebSocketStream<TcpStream>,
-    behavior: MockBehavior,
-) -> bool {
-    let ready = json!({
+fn canonical_ready_frame() -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "method": "event",
+        "params": {
+            "type": "gateway.ready",
+            "payload": { "session_authority": true, "replay_epoch": "epoch-mock-1" }
+        }
+    })
+}
+
+fn shared_ready_frame() -> Value {
+    json!({
         "jsonrpc": "2.0",
         "method": "event",
         "params": {
             "type": "gateway.ready",
             "payload": {
-                "session_authority": true,
-                "replay_epoch": "epoch-mock-1"
+                "skin": {},
+                "change_events": false,
+                "replay_epoch": "epoch-shared-1",
+                "supported_methods": [
+                    "setup.status",
+                    "session.list",
+                    "session.create",
+                    "session.resume",
+                    "prompt.submit",
+                    "session.interrupt"
+                ]
             }
         }
-    });
+    })
+}
+
+async fn send_initial_frame(
+    ws: &mut tokio_tungstenite::WebSocketStream<TcpStream>,
+    behavior: MockBehavior,
+) -> bool {
+    let ready = canonical_ready_frame();
     match behavior {
         MockBehavior::CloseImmediately => false,
         MockBehavior::SlowReady => {
-            time::sleep(Duration::from_millis(45)).await;
+            time::sleep(Duration::from_millis(25)).await;
             false
         }
         MockBehavior::WrongReady => {
@@ -303,8 +385,18 @@ async fn send_initial_frame(
             let _ = ws.send(Message::text("x".repeat(4096))).await;
             false
         }
-        MockBehavior::Standard | MockBehavior::NoSubprotocol => {
-            ws.send(Message::text(ready.to_string())).await.is_ok()
+        MockBehavior::SharedToken => ws
+            .send(Message::text(shared_ready_frame().to_string()))
+            .await
+            .is_ok(),
+        MockBehavior::SharedFalseAuthority => {
+            let bad = r#"{"jsonrpc":"2.0","method":"event","params":{"type":"gateway.ready","payload":{"session_authority":false,"replay_epoch":"epoch-bad"}}}"#;
+            let _ = ws.send(Message::text(bad)).await;
+            false
         }
+        MockBehavior::Standard
+        | MockBehavior::Ticket
+        | MockBehavior::NoSubprotocol
+        | MockBehavior::WrongSubprotocol => ws.send(Message::text(ready.to_string())).await.is_ok(),
     }
 }

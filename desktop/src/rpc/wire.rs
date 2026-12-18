@@ -14,6 +14,20 @@ use crate::gateway;
 use crate::rpc::error::RpcError;
 
 const DEFAULT_WS_PATH: &str = "/api/ws";
+const REQUIRED_SHARED_METHODS: &[&str] = &[
+    "session.list",
+    "session.create",
+    "session.resume",
+    "prompt.submit",
+    "session.interrupt",
+];
+
+/// Verified metadata parsed from the initial `gateway.ready` announcement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadyInfo {
+    pub replay_epoch: String,
+    pub session_authority: bool,
+}
 
 /// Strictly loopback TCP destination and WebSocket request coordinates.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -146,23 +160,64 @@ pub fn parse_frame(text: &str) -> Result<RpcFrame, RpcError> {
     }
 }
 
+/// Validates the initial `gateway.ready` frame for either canonical (`session_authority: true`)
+/// or ordinary shared token-mode gateways (which omit `session_authority` and announce a
+/// `replay_epoch` and supported session methods).
+#[must_use]
+pub fn parse_ready_info(text: &str, require_session_authority: bool) -> Option<ReadyInfo> {
+    let Ok(RpcFrame::Event(event)) = parse_frame(text) else {
+        return None;
+    };
+    if event.kind != "gateway.ready" {
+        return None;
+    }
+    let payload = event.payload.as_object()?;
+    let session_authority = extract_session_authority(payload, require_session_authority)?;
+    let replay_epoch = payload
+        .get("replay_epoch")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    Some(ReadyInfo {
+        replay_epoch,
+        session_authority,
+    })
+}
+
+fn extract_session_authority(
+    payload: &serde_json::Map<String, Value>,
+    require_session_authority: bool,
+) -> Option<bool> {
+    match payload.get("session_authority") {
+        Some(Value::Bool(true)) => Some(true),
+        Some(_) => None,
+        None if require_session_authority => None,
+        None => shared_ready_is_valid(payload).then_some(false),
+    }
+}
+
+fn shared_ready_is_valid(payload: &serde_json::Map<String, Value>) -> bool {
+    let has_epoch = payload
+        .get("replay_epoch")
+        .and_then(Value::as_str)
+        .is_some_and(|epoch| !epoch.is_empty());
+    let methods_ok = match payload.get("supported_methods") {
+        None => true,
+        Some(Value::Array(items)) => REQUIRED_SHARED_METHODS.iter().all(|required| {
+            items
+                .iter()
+                .any(|item| item.as_str().is_some_and(|name| name == *required))
+        }),
+        Some(_) => false,
+    };
+    has_epoch && methods_ok
+}
+
 /// Validates the initial `gateway.ready` frame carrying `session_authority: true` and returns
 /// its `replay_epoch`.
 #[must_use]
 pub fn parse_ready_epoch(text: &str) -> Option<String> {
-    match parse_frame(text) {
-        Ok(RpcFrame::Event(event))
-            if event.kind == "gateway.ready" && event.payload["session_authority"] == true =>
-        {
-            Some(
-                event.payload["replay_epoch"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_owned(),
-            )
-        }
-        _ => None,
-    }
+    parse_ready_info(text, true).map(|info| info.replay_epoch)
 }
 
 #[cfg(test)]
@@ -176,10 +231,12 @@ mod tests {
 
     use crate::rpc::error::RpcError;
 
+    use super::ReadyInfo;
     use super::RpcFrame;
     use super::encode_request;
     use super::parse_frame;
     use super::parse_ready_epoch;
+    use super::parse_ready_info;
     use super::resolve_loopback_target;
 
     #[test]
@@ -263,5 +320,38 @@ mod tests {
         assert!(parse_frame("not json").is_err());
         assert!(parse_frame(r#"{"jsonrpc":"2.0","method":"other"}"#).is_err());
         assert!(parse_frame(r#"{"jsonrpc":"2.0","method":"event","params":{}}"#).is_err());
+    }
+
+    #[test]
+    fn validates_canonical_and_shared_token_ready_announcements() {
+        let shared = r#"{"jsonrpc":"2.0","method":"event","params":{"type":"gateway.ready","payload":{"replay_epoch":"ep-shared","supported_methods":["setup.status","session.list","session.create","session.resume","prompt.submit","session.interrupt"]}}}"#;
+        assert_eq!(parse_ready_info(shared, true), None);
+        assert_eq!(
+            parse_ready_info(shared, false),
+            Some(ReadyInfo {
+                replay_epoch: "ep-shared".to_owned(),
+                session_authority: false,
+            })
+        );
+
+        let shared_no_methods = r#"{"jsonrpc":"2.0","method":"event","params":{"type":"gateway.ready","payload":{"replay_epoch":"ep-min"}}}"#;
+        assert_eq!(
+            parse_ready_info(shared_no_methods, false),
+            Some(ReadyInfo {
+                replay_epoch: "ep-min".to_owned(),
+                session_authority: false,
+            })
+        );
+
+        for invalid in [
+            r#"{"jsonrpc":"2.0","method":"event","params":{"type":"other.event","payload":{"replay_epoch":"ep"}}}"#,
+            r#"{"jsonrpc":"2.0","method":"event","params":{"type":"gateway.ready","payload":"bad"}}"#,
+            r#"{"jsonrpc":"2.0","method":"event","params":{"type":"gateway.ready","payload":{"session_authority":false,"replay_epoch":"ep"}}}"#,
+            r#"{"jsonrpc":"2.0","method":"event","params":{"type":"gateway.ready","payload":{"replay_epoch":""}}}"#,
+            r#"{"jsonrpc":"2.0","method":"event","params":{"type":"gateway.ready","payload":{"replay_epoch":"ep","supported_methods":["setup.status"]}}}"#,
+            r#"{"jsonrpc":"2.0","method":"event","params":{"type":"gateway.ready","payload":{"replay_epoch":"ep","supported_methods":"bad"}}}"#,
+        ] {
+            assert_eq!(parse_ready_info(invalid, false), None, "input: {invalid}");
+        }
     }
 }

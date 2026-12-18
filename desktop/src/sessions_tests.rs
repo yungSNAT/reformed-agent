@@ -244,3 +244,69 @@ fn caps_emitted_delta_to_max_input_bytes() {
         Some(StreamEvent::MessageDelta { delta, .. }) if delta.is_empty()
     ));
 }
+
+#[test]
+fn preserves_persistence_warning_and_correlates_shared_turn_completion() {
+    let mut acc = StreamAccumulator::default();
+    let start = acc.translate(&make_note(
+        "message.start",
+        10,
+        None,
+        json!({ "turn_id": "turn-shared-1" }),
+    ));
+    assert!(matches!(
+        start,
+        Some(StreamEvent::MessageStart { message_id, .. }) if message_id == "turn-shared-1"
+    ));
+
+    let delta = acc.translate(&make_note(
+        "message.delta",
+        11,
+        None,
+        json!({ "turn_id": "turn-shared-1", "text": "Unsaved **reply**" }),
+    ));
+    assert!(matches!(
+        delta,
+        Some(StreamEvent::MessageDelta { message_id, .. }) if message_id == "turn-shared-1"
+    ));
+
+    let complete = acc.translate(&make_note(
+        "message.complete",
+        12,
+        None,
+        json!({
+            "text": "Unsaved **reply**",
+            "status": "complete",
+            "warning": "The reply was not saved: disk full",
+            "reply_saved": false
+        }),
+    ));
+    assert!(matches!(
+        complete,
+        Some(StreamEvent::MessageComplete {
+            message_id,
+            content,
+            status: MessageStatus::Complete,
+            warning: Some(warn),
+            reply_saved: false,
+            ..
+        }) if message_id == "turn-shared-1"
+            && content == "Unsaved **reply**"
+            && warn.contains("disk full")
+    ));
+}
+
+#[test]
+fn falls_back_to_sequence_id_for_anonymous_delta() {
+    let mut acc = StreamAccumulator::default();
+    let anon_delta = acc.translate(&make_note(
+        "message.delta",
+        13,
+        None,
+        json!({ "text": "x" }),
+    ));
+    assert!(matches!(
+        anon_delta,
+        Some(StreamEvent::MessageDelta { message_id, .. }) if message_id == "assistant-13"
+    ));
+}

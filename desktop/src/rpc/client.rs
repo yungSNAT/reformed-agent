@@ -21,6 +21,8 @@ use tokio_tungstenite::tungstenite::Utf8Bytes;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 
+use crate::gateway::GATEWAY_PROTOCOL;
+use crate::gateway::SHARED_GATEWAY_PROTOCOL;
 use crate::rpc::connect;
 use crate::rpc::connect::RpcConfig;
 use crate::rpc::connect::WsStream;
@@ -50,23 +52,25 @@ enum ClientCommand {
     Close,
 }
 
-/// Cloneable handle to an active loopback `hermes-gateway-v1` WebSocket session.
+/// Cloneable handle to an active loopback gateway WebSocket session.
 #[derive(Clone)]
 pub struct RpcClient {
     commands: mpsc::UnboundedSender<ClientCommand>,
     next_id: Arc<AtomicU64>,
     request_timeout: Duration,
+    session_authority: bool,
 }
 
 impl RpcClient {
-    /// Connects to a validated loopback gateway, negotiates `hermes-gateway-v1`, and spawns
-    /// the multiplexed I/O loop. Returns the client handle, event stream, and `replay_epoch`.
+    /// Connects to a validated loopback gateway, verifies the handshake and `gateway.ready`
+    /// announcement, and spawns the multiplexed I/O loop. Returns the client handle, event
+    /// stream, and `replay_epoch`.
     pub async fn connect(
         target: &LoopbackTarget,
         token: Option<&GatewayToken>,
         config: RpcConfig,
     ) -> Result<(Self, mpsc::Receiver<RpcEvent>, String), RpcError> {
-        let (socket, replay_epoch) = connect::open_websocket(target, token, &config).await?;
+        let (socket, ready) = connect::open_websocket(target, token, &config).await?;
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let (evt_tx, evt_rx) = mpsc::channel(config.event_capacity.max(1));
 
@@ -76,8 +80,25 @@ impl RpcClient {
             commands: cmd_tx,
             next_id: Arc::new(AtomicU64::new(1)),
             request_timeout: config.request_timeout,
+            session_authority: ready.session_authority,
         };
-        Ok((client, evt_rx, replay_epoch))
+        Ok((client, evt_rx, ready.replay_epoch))
+    }
+
+    /// Returns whether this connection negotiated canonical `session_authority` semantics.
+    #[must_use]
+    pub fn has_session_authority(&self) -> bool {
+        self.session_authority
+    }
+
+    /// Returns the wire protocol label negotiated for this connection.
+    #[must_use]
+    pub fn protocol_name(&self) -> &'static str {
+        if self.session_authority {
+            GATEWAY_PROTOCOL
+        } else {
+            SHARED_GATEWAY_PROTOCOL
+        }
     }
 
     /// Sends one typed JSON-RPC 2.0 request and awaits its reply within `request_timeout`.
@@ -187,6 +208,9 @@ async fn handle_command(
     else {
         return Ok(false);
     };
+    if reply.is_closed() {
+        return Ok(true);
+    }
     if pending.len() >= config.max_pending {
         pending.retain(|_, waiter| !waiter.is_closed());
         if pending.len() >= config.max_pending {
@@ -246,4 +270,55 @@ async fn write_message(
         sink.send(message).await.map_err(connect::map_ws_error)
     })
     .await
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use std::collections::HashMap;
+
+    use futures_util::StreamExt;
+    use serde_json::json;
+    use tokio::sync::oneshot;
+
+    use crate::rpc::connect::RpcConfig;
+    use crate::rpc::connect::open_websocket;
+    use crate::rpc::mock_server::MockBehavior;
+    use crate::rpc::mock_server::MockGateway;
+    use crate::rpc::mock_server::SetupMode;
+    use crate::rpc::wire::resolve_loopback_target;
+
+    use super::ClientCommand;
+    use super::handle_command;
+
+    #[tokio::test]
+    async fn skips_queued_command_whose_caller_already_dropped() {
+        let srv = MockGateway::start(MockBehavior::Standard, None, SetupMode::Ready, false).await;
+        let tgt = resolve_loopback_target(&srv.url).expect("target");
+        let cfg = RpcConfig::default();
+        let (ws, _) = open_websocket(&tgt, None, &cfg).await.expect("open ws");
+        let (mut sink, _stream) = ws.split();
+        let mut pending = HashMap::new();
+        let (reply_tx, reply_rx) = oneshot::channel();
+        drop(reply_rx);
+
+        let keep_going = handle_command(
+            Some(ClientCommand::Request {
+                id: 77,
+                method: "prompt.submit".to_owned(),
+                params: json!({ "session_id": "s1", "text": "must not send" }),
+                reply: reply_tx,
+            }),
+            &mut sink,
+            &mut pending,
+            &cfg,
+        )
+        .await
+        .expect("closed waiter should be skipped cleanly");
+
+        assert!(keep_going);
+        assert!(
+            pending.is_empty(),
+            "closed waiter must not be inserted into pending"
+        );
+    }
 }

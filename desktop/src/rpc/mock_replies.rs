@@ -10,6 +10,7 @@ use tokio::time;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 
+use super::MockBehavior;
 use super::MockSession;
 use super::ServerState;
 use super::SetupMode;
@@ -25,7 +26,7 @@ pub(super) async fn handle_rpc_call(
         "setup.status" => reply_setup_status(ws, state.setup_mode, id).await,
         "session.list" => reply_session_list(ws, state, id, params).await,
         "session.create" => reply_session_create(ws, state, id).await,
-        "session.resume" => reply_session_resume(ws, state, id, params).await,
+        "session.resume" => return reply_session_resume(ws, state, id, params).await,
         "prompt.submit" => reply_prompt_submit(ws, state, id, params).await,
         "session.interrupt" => reply_interrupt(ws, id, params).await,
         _ => return handle_special_test_method(ws, id, method).await,
@@ -198,7 +199,11 @@ async fn reply_session_resume(
     state: &ServerState,
     id: u64,
     params: &Value,
-) {
+) -> bool {
+    if state.faults.drop_on_resume {
+        let _ = ws.send(Message::Close(None)).await;
+        return true;
+    }
     let target_id = params["session_id"].as_str().unwrap_or_default();
     let guard = state.sessions.lock().await;
     let reply = match guard.iter().find(|sess| sess.id == target_id) {
@@ -226,6 +231,7 @@ async fn reply_session_resume(
         }),
     };
     let _ = ws.send(Message::text(reply.to_string())).await;
+    false
 }
 
 async fn reply_prompt_submit(
@@ -236,40 +242,107 @@ async fn reply_prompt_submit(
 ) {
     let sid = params["session_id"].as_str().unwrap_or_default().to_owned();
     let text = params["text"].as_str().unwrap_or_default().to_owned();
-    if text == "__fail_submit__" {
-        let err = json!({
-            "jsonrpc": "2.0", "id": id,
-            "error": { "code": 4009, "message": "session busy" }
-        });
+    if let Some(err) = submit_error_reply(state.behavior, id, params, &text) {
         let _ = ws.send(Message::text(err.to_string())).await;
         return;
     }
     let adm = format!("adm-{id}");
     let reply_text = format!("Echo: **{text}**");
+    record_mock_turn(state, &sid, &text, &reply_text).await;
+    emit_submit_turn(ws, state.behavior, id, &sid, &adm, &text, &reply_text).await;
+}
 
-    {
-        let mut guard = state.sessions.lock().await;
-        if let Some(sess) = guard.iter_mut().find(|s| s.id == sid) {
-            sess.messages.push(("user".to_owned(), text.clone()));
-            sess.messages
-                .push(("assistant".to_owned(), reply_text.clone()));
-        }
+fn submit_error_reply(
+    behavior: MockBehavior,
+    id: u64,
+    params: &Value,
+    text: &str,
+) -> Option<Value> {
+    if behavior == MockBehavior::SharedToken && params.get("submission_id").is_some() {
+        return Some(json!({
+            "jsonrpc": "2.0", "id": id,
+            "error": { "code": 4000, "message": "submission_id is not accepted by this backend" }
+        }));
     }
+    if text == "__fail_submit__" {
+        return Some(json!({
+            "jsonrpc": "2.0", "id": id,
+            "error": { "code": 4009, "message": "session busy" }
+        }));
+    }
+    None
+}
 
-    let receipt = json!({
-        "jsonrpc": "2.0",
-        "id": id,
-        "result": {
-            "admission_id": adm,
-            "status": "started",
-            "outcome": null,
-            "sequence": id
+async fn record_mock_turn(state: &ServerState, sid: &str, text: &str, reply_text: &str) {
+    let mut guard = state.sessions.lock().await;
+    if let Some(sess) = guard.iter_mut().find(|s| s.id == sid) {
+        sess.messages.push(("user".to_owned(), text.to_owned()));
+        sess.messages
+            .push(("assistant".to_owned(), reply_text.to_owned()));
+    }
+}
+
+async fn emit_submit_turn(
+    ws: &mut WebSocketStream<TcpStream>,
+    behavior: MockBehavior,
+    id: u64,
+    sid: &str,
+    adm: &str,
+    text: &str,
+    reply_text: &str,
+) {
+    if behavior == MockBehavior::SharedToken {
+        let receipt = json!({
+            "jsonrpc": "2.0", "id": id,
+            "result": { "status": "streaming" }
+        });
+        let _ = ws.send(Message::text(receipt.to_string())).await;
+        for frame in shared_turn_frames(sid, adm, text, reply_text) {
+            let _ = ws.send(Message::text(frame.to_string())).await;
         }
+        return;
+    }
+    let receipt = json!({
+        "jsonrpc": "2.0", "id": id,
+        "result": { "admission_id": adm, "status": "started", "outcome": null, "sequence": id }
     });
     let _ = ws.send(Message::text(receipt.to_string())).await;
-    for frame in stream_turn_frames(&sid, &adm, &text, &reply_text) {
+    for frame in stream_turn_frames(sid, adm, text, reply_text) {
         let _ = ws.send(Message::text(frame.to_string())).await;
     }
+}
+
+fn shared_turn_frames(sid: &str, turn_id: &str, text: &str, reply_text: &str) -> [Value; 4] {
+    let event = |kind: &str, seq: u64, payload: Value| {
+        json!({
+            "jsonrpc": "2.0",
+            "method": "event",
+            "params": {
+                "type": kind,
+                "session_id": sid,
+                "seq": seq,
+                "payload": payload
+            }
+        })
+    };
+    [
+        event("message.start", 1, json!({ "turn_id": turn_id })),
+        event(
+            "message.delta",
+            2,
+            json!({ "turn_id": turn_id, "text": "Echo: " }),
+        ),
+        event(
+            "message.delta",
+            3,
+            json!({ "turn_id": turn_id, "text": format!("**{text}**") }),
+        ),
+        event(
+            "message.complete",
+            4,
+            json!({ "text": reply_text, "status": "complete" }),
+        ),
+    ]
 }
 
 fn stream_turn_frames(sid: &str, adm: &str, text: &str, reply_text: &str) -> [Value; 5] {

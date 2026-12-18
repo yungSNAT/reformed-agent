@@ -1,11 +1,16 @@
 //! Application state shared across Tauri IPC commands without poisoning mutexes.
 
+use std::collections::hash_map::RandomState;
 use std::ffi::OsString;
+use std::hash::BuildHasher;
+use std::hash::Hasher;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU8;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
+use std::time::SystemTime;
+use std::time::UNIX_EPOCH;
 
 use serde::Deserialize;
 use serde::Serialize;
@@ -17,6 +22,7 @@ use crate::gateway::GatewayMode;
 use crate::gateway::GatewayStatus;
 use crate::onboarding;
 use crate::onboarding::OnboardingStatus;
+use crate::rpc::GatewayToken;
 use crate::rpc::RpcClient;
 
 /// Window title matching the existing desktop identity.
@@ -87,6 +93,8 @@ pub struct AppState {
     onboarding: watch::Sender<OnboardingStatus>,
     connection_gen: AtomicU64,
     live_client: Mutex<Option<(u64, RpcClient)>>,
+    pending_ticket: Box<Mutex<Option<GatewayToken>>>,
+    launch_id: Box<str>,
     op_counter: AtomicU64,
 }
 
@@ -149,8 +157,20 @@ impl AppState {
             onboarding: onboarding_tx,
             connection_gen: AtomicU64::new(0),
             live_client: Mutex::new(None),
+            pending_ticket: Box::new(Mutex::new(None)),
+            launch_id: generate_launch_id().into_boxed_str(),
             op_counter: AtomicU64::new(1),
         }
+    }
+
+    /// Stores a one-use local-mode ticket in Rust memory for the next `connect_gateway` dial.
+    pub async fn set_pending_ticket(&self, ticket: GatewayToken) {
+        *self.pending_ticket.lock().await = Some(ticket);
+    }
+
+    /// Takes and consumes any pending one-use ticket stored for the next dial.
+    pub async fn take_pending_ticket(&self) -> Option<GatewayToken> {
+        self.pending_ticket.lock().await.take()
     }
 
     /// Returns the configured Hermes home directory, if known.
@@ -199,12 +219,14 @@ impl AppState {
         client: RpcClient,
         endpoint: String,
     ) -> (u64, GatewayStatus) {
+        let protocol = client.protocol_name().to_owned();
         let (generation, previous, status) = {
             let mut guard = self.live_client.lock().await;
             let generation = self.connection_gen.fetch_add(1, Ordering::AcqRel) + 1;
             let previous = guard.replace((generation, client));
             self.gateway_status.send_modify(|st| {
                 st.state = "connected".to_owned();
+                st.protocol = protocol;
                 st.endpoint = Some(endpoint);
             });
             (generation, previous, self.gateway_status())
@@ -221,16 +243,44 @@ impl AppState {
         self.connection_gen.load(Ordering::Acquire) == generation
     }
 
-    /// Clears the live client and records disconnect only when `generation` is still current.
-    pub async fn mark_gateway_disconnected(&self, generation: u64) -> bool {
+    /// Returns the live gateway status only when `generation` is still installed and active.
+    pub async fn live_status_for(&self, generation: u64) -> Option<GatewayStatus> {
+        let guard = self.live_client.lock().await;
+        let (active_gen, _) = guard.as_ref()?;
+        if *active_gen != generation {
+            return None;
+        }
+        Some(self.gateway_status())
+    }
+
+    /// Runs `emit` while holding the connection lock only if `generation` is still current.
+    pub async fn with_current_connection(&self, generation: u64, emit: impl FnOnce()) -> bool {
+        let guard = self.live_client.lock().await;
+        if guard
+            .as_ref()
+            .is_none_or(|(active_gen, _)| *active_gen != generation)
+        {
+            return false;
+        }
+        emit();
+        true
+    }
+
+    /// Clears the live client, updates status to disconnected, and invokes `emit` while holding
+    /// the connection lock, only when `generation` is still current.
+    pub async fn disconnect_and_emit(&self, generation: u64, emit: impl FnOnce()) -> bool {
         let mut guard = self.live_client.lock().await;
-        if self.connection_gen.load(Ordering::Acquire) != generation {
+        if guard
+            .as_ref()
+            .is_none_or(|(active_gen, _)| *active_gen != generation)
+        {
             return false;
         }
         guard.take();
         self.gateway_status.send_modify(|status| {
             status.state = "disconnected".to_owned();
         });
+        emit();
         true
     }
 
@@ -246,12 +296,12 @@ impl AppState {
             })
     }
 
-    /// Allocates a canonical client operation identifier (`>= 16` ASCII characters).
+    /// Allocates a canonical client operation identifier (`>= 16` ASCII characters) scoped to
+    /// this launch's random namespace so sequence numbers never collide across restarts.
     #[must_use]
     pub fn next_op_id(&self, prefix: &str) -> String {
         let seq = self.op_counter.fetch_add(1, Ordering::Relaxed);
-        let pid = std::process::id();
-        format!("desktop-{prefix}-{pid:08x}-{seq:08x}")
+        format!("desktop-{prefix}-{}-{seq:08x}", self.launch_id)
     }
 
     /// Returns the current non-blocking onboarding status snapshot.
@@ -286,6 +336,23 @@ impl AppState {
         let was_signaled = self.first_frame_signaled.swap(true, Ordering::SeqCst);
         self.exit_after_first_frame && !was_signaled
     }
+}
+
+fn generate_launch_id() -> String {
+    let pid = std::process::id();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let mut parts = [0_u64; 2];
+    for (idx, slot) in parts.iter_mut().enumerate() {
+        let mut hasher = RandomState::new().build_hasher();
+        hasher.write_u32(pid);
+        hasher.write_u128(nanos);
+        hasher.write_usize(idx);
+        *slot = hasher.finish();
+    }
+    format!("{:016x}{:016x}", parts[0], parts[1])
 }
 
 /// Resolves the active Hermes home directory from an explicit override or user home fallback.
@@ -364,7 +431,13 @@ mod tests {
         assert_eq!(status.endpoint.as_deref(), Some("ws://127.0.0.1:9120/ws"));
         assert!(attached.is_current_connection(0));
         assert!(!attached.is_current_connection(1));
-        assert!(attached.next_op_id("req").len() >= 16);
+        let op1 = attached.next_op_id("req");
+        let op2 = owned.next_op_id("req");
+        assert!(op1.len() >= 16 && op1.len() <= 128);
+        assert_ne!(
+            op1, op2,
+            "separate launches must use distinct random operation namespaces"
+        );
 
         let initial_ob = attached.onboarding_status();
         assert!(initial_ob.visible);

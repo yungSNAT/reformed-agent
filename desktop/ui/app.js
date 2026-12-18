@@ -6,6 +6,7 @@ const THEME_LABELS = {
 };
 const MOTTO_TRIGGER = "semper";
 const CHAT_STREAM_EVENT = "desktop://chat-stream";
+const SESSION_PAGE_SIZE = 50;
 const SAMPLE_MARKDOWN = [
   "# Reformed Agent Desktop",
   "",
@@ -68,6 +69,10 @@ const SAMPLE_MARKDOWN = [
  *   gatewayConnected: boolean;
  *   onboarding: { visible: boolean; blocking: boolean; reason: string; dismissed?: boolean };
  *   sessions: SessionSummary[];
+ *   sessionsNextOffset: number | null;
+ *   sessionsLoadingMore: boolean;
+ *   sessionsGeneration: number;
+ *   selectionGen: number;
  *   activeSessionId: string | null;
  *   messages: ChatMessage[];
  *   streaming: boolean;
@@ -85,6 +90,10 @@ const appState = {
   gatewayConnected: false,
   onboarding: { visible: false, blocking: false, reason: "ready" },
   sessions: [],
+  sessionsNextOffset: null,
+  sessionsLoadingMore: false,
+  sessionsGeneration: 0,
+  selectionGen: 0,
   activeSessionId: null,
   messages: [],
   streaming: false,
@@ -359,6 +368,36 @@ async function dismissOnboardingBanner() {
   renderOnboardingBanner({ ...appState.onboarding, visible: false, dismissed: true });
 }
 
+function normalizeNextOffset(value) {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : null;
+}
+
+function mergeSessionsDeduplicated(existing, incoming) {
+  const seen = new Set(existing.map((s) => s.id));
+  const merged = existing.slice();
+  for (const item of incoming) {
+    if (item && typeof item.id === "string" && !seen.has(item.id)) {
+      seen.add(item.id);
+      merged.push(item);
+    }
+  }
+  return merged;
+}
+
+function renderSessionPagination() {
+  const paginationEl = document.getElementById("sessions-pagination");
+  const loadMoreBtn = document.getElementById("sessions-load-more-btn");
+  if (paginationEl) {
+    paginationEl.hidden = !appState.gatewayConnected || appState.sessionsNextOffset === null;
+  }
+  if (loadMoreBtn) {
+    loadMoreBtn.disabled = appState.sessionsLoadingMore;
+    loadMoreBtn.textContent = appState.sessionsLoadingMore
+      ? "Loading more..."
+      : "Load more sessions";
+  }
+}
+
 function renderSessionSidebar() {
   const listEl = document.getElementById("session-list");
   const emptyEl = document.getElementById("sessions-empty");
@@ -366,12 +405,16 @@ function renderSessionSidebar() {
   if (!listEl) return;
 
   if (countEl) {
-    countEl.textContent = String(appState.sessions.length);
+    countEl.textContent =
+      appState.sessionsNextOffset === null
+        ? String(appState.sessions.length)
+        : `${appState.sessions.length}+`;
   }
 
   listEl.replaceChildren();
   if (appState.sessions.length === 0) {
     if (emptyEl) emptyEl.hidden = false;
+    renderSessionPagination();
     return;
   }
   if (emptyEl) emptyEl.hidden = true;
@@ -404,6 +447,7 @@ function renderSessionSidebar() {
     fragment.appendChild(li);
   }
   listEl.appendChild(fragment);
+  renderSessionPagination();
 }
 
 function updateStreamingControls(isStreaming) {
@@ -450,7 +494,10 @@ function renderTranscript() {
   const fragment = document.createDocumentFragment();
   for (const msg of appState.messages) {
     const article = document.createElement("article");
-    article.className = `chat-message role-${msg.role}`;
+    article.className =
+      msg.status === "failed"
+        ? `chat-message role-${msg.role} status-failed`
+        : `chat-message role-${msg.role}`;
 
     const head = document.createElement("div");
     head.className = "chat-message-head";
@@ -602,6 +649,21 @@ function handleStreamEvent(event) {
           status: "failed",
         });
       }
+      const persistenceWarning =
+        event.warning ||
+        (event.reply_saved === false
+          ? "The reply is visible, but could not be saved to session history."
+          : "");
+      if (persistenceWarning) {
+        appState.messages.push({
+          id: `warn-${event.message_id}`,
+          role: "system",
+          content: persistenceWarning,
+          blocks: [],
+          status: "warning",
+        });
+        announce(persistenceWarning);
+      }
       updateStreamingControls(false);
       renderTranscript();
       void refreshSessions();
@@ -610,7 +672,11 @@ function handleStreamEvent(event) {
     case "gateway_disconnected": {
       appState.gatewayConnected = false;
       appState.pendingSend = null;
+      appState.selectionGen += 1;
+      appState.sessionsGeneration += 1;
+      appState.sessionsLoadingMore = false;
       updateStreamingControls(false);
+      renderSessionSidebar();
       const stateEl = document.getElementById("gw-state");
       if (stateEl) stateEl.textContent = "disconnected";
       const headerStatus = document.getElementById("header-status");
@@ -627,6 +693,8 @@ async function refreshSessions() {
   if (!appState.tauriAvailable || !appState.gatewayConnected) {
     return;
   }
+  const requestGen = ++appState.sessionsGeneration;
+  const targetCount = Math.max(SESSION_PAGE_SIZE, appState.sessions.length);
   const loadingEl = document.getElementById("sessions-loading");
   const errorEl = document.getElementById("sessions-error");
   if (errorEl) {
@@ -636,20 +704,94 @@ async function refreshSessions() {
   if (loadingEl) loadingEl.hidden = false;
 
   try {
-    const page = await invokeCommand("list_sessions", { limit: 50, offset: 0 });
-    appState.sessions = Array.isArray(page.sessions) ? page.sessions : [];
+    /** @type {SessionSummary[]} */
+    let collected = [];
+    /** @type {number | null} */
+    let offset = 0;
+    /** @type {number | null} */
+    let nextOffset = null;
+
+    while (offset !== null && collected.length < targetCount) {
+      const page = await invokeCommand("list_sessions", {
+        limit: SESSION_PAGE_SIZE,
+        offset,
+      });
+      if (requestGen !== appState.sessionsGeneration) {
+        return;
+      }
+      const rows = Array.isArray(page.sessions) ? page.sessions : [];
+      collected = mergeSessionsDeduplicated(collected, rows);
+      const candidate = normalizeNextOffset(page.next_offset);
+      nextOffset = candidate !== null && candidate > offset ? candidate : null;
+      offset = nextOffset;
+    }
+
+    if (requestGen !== appState.sessionsGeneration) {
+      return;
+    }
+    appState.sessions = collected;
+    appState.sessionsNextOffset = nextOffset;
+    appState.sessionsLoadingMore = false;
     renderSessionSidebar();
   } catch (err) {
-    if (errorEl) {
+    if (requestGen === appState.sessionsGeneration && errorEl) {
       errorEl.textContent = String(err);
       errorEl.hidden = false;
     }
   } finally {
-    if (loadingEl) loadingEl.hidden = true;
+    if (requestGen === appState.sessionsGeneration && loadingEl) {
+      loadingEl.hidden = true;
+    }
+  }
+}
+
+async function loadMoreSessions() {
+  if (
+    !appState.tauriAvailable ||
+    !appState.gatewayConnected ||
+    appState.sessionsLoadingMore ||
+    appState.sessionsNextOffset === null
+  ) {
+    return;
+  }
+  const requestGen = appState.sessionsGeneration;
+  const offset = appState.sessionsNextOffset;
+  const errorEl = document.getElementById("sessions-error");
+  if (errorEl) {
+    errorEl.hidden = true;
+    errorEl.textContent = "";
+  }
+  appState.sessionsLoadingMore = true;
+  renderSessionSidebar();
+
+  try {
+    const page = await invokeCommand("list_sessions", {
+      limit: SESSION_PAGE_SIZE,
+      offset,
+    });
+    if (requestGen !== appState.sessionsGeneration) {
+      return;
+    }
+    const rows = Array.isArray(page.sessions) ? page.sessions : [];
+    appState.sessions = mergeSessionsDeduplicated(appState.sessions, rows);
+    const candidate = normalizeNextOffset(page.next_offset);
+    appState.sessionsNextOffset = candidate !== null && candidate > offset ? candidate : null;
+    announce(`Loaded ${appState.sessions.length} session(s).`);
+  } catch (err) {
+    if (requestGen === appState.sessionsGeneration && errorEl) {
+      errorEl.textContent = String(err);
+      errorEl.hidden = false;
+    }
+  } finally {
+    if (requestGen === appState.sessionsGeneration) {
+      appState.sessionsLoadingMore = false;
+      renderSessionSidebar();
+    }
   }
 }
 
 async function handleSelectSession(sessionId) {
+  const requestGen = ++appState.selectionGen;
   const errorEl = document.getElementById("chat-error");
   if (errorEl) {
     errorEl.hidden = true;
@@ -657,9 +799,15 @@ async function handleSelectSession(sessionId) {
   }
   try {
     const history = await invokeCommand("load_session_history", { sessionId });
+    if (requestGen !== appState.selectionGen) {
+      return;
+    }
     applySessionHistory(history);
     announce(`Loaded session ${history.session_id}.`);
   } catch (err) {
+    if (requestGen !== appState.selectionGen) {
+      return;
+    }
     if (errorEl) {
       errorEl.textContent = String(err);
       errorEl.hidden = false;
@@ -690,6 +838,7 @@ async function handleSendMessage(event) {
   }
 
   const targetSessionId = appState.activeSessionId;
+  appState.selectionGen += 1;
   const priorMessageIds = new Set(appState.messages.map((m) => m.id));
   const optimisticMsg = {
     id: `pending-user-${++pendingSendSeq}`,
@@ -732,13 +881,15 @@ async function handleSendMessage(event) {
     }
     void refreshSessions();
   } catch (err) {
-    const idx = appState.messages.indexOf(optimisticMsg);
-    if (idx !== -1) {
-      appState.messages.splice(idx, 1);
-    }
     claimPendingSend(sendContext);
     if (inputEl && !inputEl.value) {
+      const idx = appState.messages.indexOf(optimisticMsg);
+      if (idx !== -1) {
+        appState.messages.splice(idx, 1);
+      }
       inputEl.value = text;
+    } else if (appState.messages.includes(optimisticMsg)) {
+      optimisticMsg.status = "failed";
     }
     renderTranscript();
     if (errorEl) {
@@ -764,6 +915,37 @@ async function handleCancelTurn() {
   }
 }
 
+async function reconcileGatewayStatus() {
+  const statusBadge = document.getElementById("header-status");
+  if (!appState.tauriAvailable) {
+    appState.gatewayConnected = false;
+    updateStreamingControls(false);
+    renderSessionSidebar();
+    return;
+  }
+  try {
+    const liveStatus = await invokeCommand("gateway_status", {});
+    const isConnected = liveStatus.state === "connected";
+    appState.gatewayConnected = isConnected;
+    updateGatewayCard(liveStatus);
+    if (isConnected) {
+      setBadge(statusBadge, "Connected", "badge-ok");
+      updateStreamingControls(appState.streaming);
+    } else {
+      updateStreamingControls(false);
+      const label = liveStatus.state === "disconnected" ? "Disconnected" : "Standby";
+      const variant = liveStatus.state === "disconnected" ? "badge-error" : "badge-neutral";
+      setBadge(statusBadge, label, variant);
+    }
+    renderSessionSidebar();
+  } catch {
+    appState.gatewayConnected = false;
+    updateStreamingControls(false);
+    setBadge(statusBadge, "Disconnected", "badge-error");
+    renderSessionSidebar();
+  }
+}
+
 async function handleConnectGateway(explicitUrl) {
   const inputEl = document.getElementById("gateway-url-input");
   const resultEl = document.getElementById("gateway-url-result");
@@ -776,9 +958,13 @@ async function handleConnectGateway(explicitUrl) {
       url: url || null,
     });
     appState.gatewayConnected = true;
+    appState.selectionGen += 1;
+    appState.sessionsGeneration += 1;
+    appState.sessionsLoadingMore = false;
     updateGatewayCard(outcome.status);
     renderOnboardingBanner(outcome.onboarding);
     appState.sessions = Array.isArray(outcome.sessions) ? outcome.sessions : [];
+    appState.sessionsNextOffset = normalizeNextOffset(outcome.next_offset);
     applySessionHistory(outcome.active_session);
 
     const statusBadge = document.getElementById("header-status");
@@ -791,7 +977,7 @@ async function handleConnectGateway(explicitUrl) {
     }
     announce("Connected to loopback gateway.");
   } catch (err) {
-    appState.gatewayConnected = false;
+    await reconcileGatewayStatus();
     if (resultEl) {
       resultEl.hidden = false;
       resultEl.classList.remove("is-valid");
@@ -969,6 +1155,7 @@ function wireEvents() {
   const newChatBtn = document.getElementById("new-chat-btn");
   if (newChatBtn) {
     newChatBtn.addEventListener("click", () => {
+      appState.selectionGen += 1;
       applySessionHistory(null);
       const chatInput = document.getElementById("chat-input");
       if (chatInput) chatInput.focus();
@@ -979,6 +1166,12 @@ function wireEvents() {
   if (refreshBtn) {
     refreshBtn.addEventListener("click", () => {
       void refreshSessions();
+    });
+  }
+  const loadMoreBtn = document.getElementById("sessions-load-more-btn");
+  if (loadMoreBtn) {
+    loadMoreBtn.addEventListener("click", () => {
+      void loadMoreSessions();
     });
   }
 

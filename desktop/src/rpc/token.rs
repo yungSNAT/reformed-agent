@@ -37,7 +37,7 @@ pub struct GatewayToken {
 /// Prepared WebSocket request URI and authentication headers in zeroising buffers.
 pub struct WsAuthHeaders {
     pub url: Zeroizing<String>,
-    pub protocol: Zeroizing<String>,
+    pub protocol: Option<Zeroizing<String>>,
     pub bearer: Option<Zeroizing<String>>,
 }
 
@@ -50,6 +50,12 @@ impl GatewayToken {
     /// Validates a one-use local-mode ticket sent via `Sec-WebSocket-Protocol`.
     pub fn ticket(raw: String) -> Result<Self, RpcError> {
         Self::checked(raw, TokenKind::Ticket)
+    }
+
+    /// Returns whether this credential is a one-use subprotocol ticket.
+    #[must_use]
+    pub fn is_ticket(&self) -> bool {
+        self.kind == TokenKind::Ticket
     }
 
     fn checked(raw: String, kind: TokenKind) -> Result<Self, RpcError> {
@@ -66,7 +72,11 @@ impl GatewayToken {
 
     /// Builds the loopback WebSocket URL and subprotocol/Bearer headers without exposing raw text.
     #[must_use]
-    pub fn prepare_ws_headers(&self, target: &LoopbackTarget) -> WsAuthHeaders {
+    pub fn prepare_ws_headers(
+        &self,
+        target: &LoopbackTarget,
+        offer_protocol: bool,
+    ) -> WsAuthHeaders {
         match self.kind {
             TokenKind::Bearer => {
                 let sep = if target.path_and_query.contains('?') {
@@ -81,18 +91,19 @@ impl GatewayToken {
                     self.value.as_str()
                 ));
                 let bearer = Zeroizing::new(self.value.as_str().to_owned());
+                let protocol = offer_protocol.then(|| Zeroizing::new(GATEWAY_PROTOCOL.to_owned()));
                 WsAuthHeaders {
                     url,
-                    protocol: Zeroizing::new(GATEWAY_PROTOCOL.to_owned()),
+                    protocol,
                     bearer: Some(bearer),
                 }
             }
             TokenKind::Ticket => WsAuthHeaders {
                 url: Zeroizing::new(target.ws_url()),
-                protocol: Zeroizing::new(format!(
+                protocol: Some(Zeroizing::new(format!(
                     "{GATEWAY_PROTOCOL}, {TICKET_PROTOCOL_PREFIX}{}",
                     self.value.as_str()
-                )),
+                ))),
                 bearer: None,
             },
         }
@@ -176,26 +187,40 @@ mod tests {
     #[test]
     fn validates_bearer_and_ticket_tokens_and_redacts_debug() {
         let token = GatewayToken::bearer(sample_token()).expect("valid bearer token");
+        assert!(!token.is_ticket());
         assert_eq!(format!("{token:?}"), "GatewayToken(..)");
 
         let target = resolve_loopback_target("ws://127.0.0.1:9120/api/ws").expect("target");
-        let headers = token.prepare_ws_headers(&target);
+        let headers = token.prepare_ws_headers(&target, true);
         assert!(headers.url.contains("?token="));
-        assert_eq!(headers.protocol.as_str(), "hermes-gateway-v1");
+        assert_eq!(
+            headers.protocol.as_deref().map(String::as_str),
+            Some("hermes-gateway-v1")
+        );
         assert_eq!(
             headers.bearer.as_deref().map(String::as_str),
             Some(sample_token().as_str())
         );
 
+        let shared_headers = token.prepare_ws_headers(&target, false);
+        assert!(shared_headers.url.contains("?token="));
+        assert!(shared_headers.protocol.is_none());
+
         let with_query =
             resolve_loopback_target("ws://127.0.0.1:9120/api/ws?profile=default").expect("target");
-        let headers_q = token.prepare_ws_headers(&with_query);
+        let headers_q = token.prepare_ws_headers(&with_query, true);
         assert!(headers_q.url.contains("&token="));
 
         let ticket = GatewayToken::ticket(sample_token()).expect("valid ticket");
-        let ticket_headers = ticket.prepare_ws_headers(&target);
+        assert!(ticket.is_ticket());
+        let ticket_headers = ticket.prepare_ws_headers(&target, true);
         assert_eq!(ticket_headers.url.as_str(), "ws://127.0.0.1:9120/api/ws");
-        assert!(ticket_headers.protocol.contains("hermes-gateway-ticket."));
+        assert!(
+            ticket_headers
+                .protocol
+                .as_deref()
+                .is_some_and(|proto| proto.contains("hermes-gateway-ticket."))
+        );
         assert!(ticket_headers.bearer.is_none());
     }
 

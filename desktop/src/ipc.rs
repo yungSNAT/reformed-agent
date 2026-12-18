@@ -143,8 +143,8 @@ pub fn dismiss_onboarding(state: State<'_, AppState>) -> OnboardingStatus {
     state.dismiss_onboarding()
 }
 
-/// Connects to a validated loopback `hermes-gateway-v1` WebSocket endpoint using Rust-only
-/// credentials, loads onboarding status, lists sessions, and hydrates the latest session history.
+/// Connects to a validated loopback gateway WebSocket endpoint using Rust-only credentials,
+/// loads onboarding status, lists sessions, and hydrates the latest session history.
 pub async fn connect_gateway<R: Runtime>(
     app: AppHandle<R>,
     url: Option<String>,
@@ -152,26 +152,56 @@ pub async fn connect_gateway<R: Runtime>(
     let state = app.state::<AppState>();
     let candidate = resolve_connect_url(url, state.gateway_status().endpoint)?;
     let target = rpc::resolve_loopback_target(&candidate).map_err(|err| err.to_string())?;
-    let token = load_gateway_token_async(state.home_dir()).await?;
+    let token = resolve_gateway_credential(&state).await?;
 
     let (client, events, replay_epoch) =
         RpcClient::connect(&target, token.as_ref(), RpcConfig::default())
             .await
             .map_err(|err| err.to_string())?;
 
-    let (generation, status) = state
+    let (generation, _) = state
         .install_client(client.clone(), target.normalized_url)
         .await;
     spawn_stream_forwarder(app.clone(), generation, events);
 
-    let onboarding = refresh_setup_status(&client, &state).await;
-    let page = fetch_sessions_page(&client, None, None).await?;
-    let active_session = load_latest_session(&client, &page.sessions).await;
+    match finish_connect_init(&app, &state, &client, generation, replay_epoch).await {
+        Ok(outcome) => Ok(outcome),
+        Err(err) => {
+            client.close();
+            let reason = err.clone();
+            state
+                .disconnect_and_emit(generation, || {
+                    let _ = app.emit(
+                        CHAT_STREAM_EVENT,
+                        &StreamEvent::GatewayDisconnected { reason },
+                    );
+                })
+                .await;
+            Err(err)
+        }
+    }
+}
+
+async fn finish_connect_init<R: Runtime>(
+    _app: &AppHandle<R>,
+    state: &AppState,
+    client: &RpcClient,
+    generation: u64,
+    replay_epoch: String,
+) -> Result<ConnectOutcome, String> {
+    let onboarding = refresh_setup_status(client, state).await;
+    let page = fetch_sessions_page(client, None, None).await?;
+    let active_session = load_latest_session(client, &page.sessions).await?;
+    let status = state
+        .live_status_for(generation)
+        .await
+        .ok_or_else(|| "Gateway connection closed during initialization".to_owned())?;
 
     Ok(ConnectOutcome {
         status,
         replay_epoch,
         sessions: page.sessions,
+        next_offset: page.next_offset,
         active_session,
         onboarding,
     })
@@ -220,15 +250,20 @@ pub async fn send_message<R: Runtime>(
     let client = state.active_client().await?;
     let sid = resolve_or_create_session(&client, &state, session_id).await?;
     let submission_id = state.next_op_id("sub");
+    let params = if client.has_session_authority() {
+        json!({
+            "session_id": sid,
+            "text": text,
+            "submission_id": submission_id,
+        })
+    } else {
+        json!({
+            "session_id": sid,
+            "text": text,
+        })
+    };
     let reply: Value = client
-        .request(
-            "prompt.submit",
-            json!({
-                "session_id": sid,
-                "text": text,
-                "submission_id": submission_id,
-            }),
-        )
+        .request("prompt.submit", params)
         .await
         .map_err(|err| err.to_string())?;
     Ok(sessions::parse_submit_ack(sid, submission_id, &reply))
@@ -289,6 +324,13 @@ fn resolve_connect_url(
         .ok_or_else(|| "No loopback gateway URL configured".to_owned())
 }
 
+async fn resolve_gateway_credential(state: &AppState) -> Result<Option<rpc::GatewayToken>, String> {
+    if let Some(ticket) = state.take_pending_ticket().await {
+        return Ok(Some(ticket));
+    }
+    load_gateway_token_async(state.home_dir()).await
+}
+
 async fn load_gateway_token_async(
     home: Option<PathBuf>,
 ) -> Result<Option<rpc::GatewayToken>, String> {
@@ -330,13 +372,18 @@ async fn fetch_sessions_page(
 async fn load_latest_session(
     client: &RpcClient,
     listed: &[sessions::SessionSummary],
-) -> Option<SessionHistory> {
-    let newest = listed.first()?;
-    let reply = client
+) -> Result<Option<SessionHistory>, String> {
+    let Some(newest) = listed.first() else {
+        return Ok(None);
+    };
+    match client
         .request::<Value>("session.resume", json!({ "session_id": newest.id }))
         .await
-        .ok()?;
-    sessions::parse_session_history(&newest.id, reply).ok()
+    {
+        Ok(reply) => Ok(sessions::parse_session_history(&newest.id, reply).ok()),
+        Err(rpc::RpcError::Rpc { .. }) => Ok(None),
+        Err(err) => Err(err.to_string()),
+    }
 }
 
 async fn resolve_or_create_session(
@@ -347,12 +394,13 @@ async fn resolve_or_create_session(
     if let Some(existing) = session_id.filter(|s| !s.trim().is_empty()) {
         return Ok(existing.trim().to_owned());
     }
-    let request_id = state.next_op_id("req");
+    let params = if client.has_session_authority() {
+        json!({ "request_id": state.next_op_id("req"), "source": "gui" })
+    } else {
+        json!({})
+    };
     let created: Value = client
-        .request(
-            "session.create",
-            json!({ "request_id": request_id, "source": "gui" }),
-        )
+        .request("session.create", params)
         .await
         .map_err(|err| err.to_string())?;
     created["session_id"]
@@ -384,20 +432,23 @@ async fn forward_rpc_event<R: Runtime>(
     let state = app.state::<AppState>();
     match event {
         RpcEvent::Notification(note) => {
-            if !state.is_current_connection(generation) {
-                return;
-            }
             if let Some(stream_event) = accumulator.translate(&note) {
-                let _ = app.emit(CHAT_STREAM_EVENT, &stream_event);
+                state
+                    .with_current_connection(generation, || {
+                        let _ = app.emit(CHAT_STREAM_EVENT, &stream_event);
+                    })
+                    .await;
             }
         }
         RpcEvent::Disconnected { reason } => {
-            if state.mark_gateway_disconnected(generation).await {
-                let _ = app.emit(
-                    CHAT_STREAM_EVENT,
-                    &StreamEvent::GatewayDisconnected { reason },
-                );
-            }
+            state
+                .disconnect_and_emit(generation, || {
+                    let _ = app.emit(
+                        CHAT_STREAM_EVENT,
+                        &StreamEvent::GatewayDisconnected { reason },
+                    );
+                })
+                .await;
         }
     }
 }
@@ -455,3 +506,7 @@ pub fn configure_builder<R: Runtime>(builder: Builder<R>, state: AppState) -> Bu
 #[cfg(test)]
 #[path = "ipc_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "ipc_mode_tests.rs"]
+mod mode_tests;

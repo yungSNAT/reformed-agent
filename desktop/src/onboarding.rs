@@ -12,7 +12,7 @@ use serde::Serialize;
 
 const CONFIG_FILE_NAME: &str = "config.yaml";
 const MAX_CONFIG_SCAN_BYTES: u64 = 1024 * 1024;
-const PROVIDER_KEYS: &[&str] = &["model:", "llm_providers:", "provider:", "base_url:"];
+const MODEL_SELECTION_KEYS: &[&str] = &["default", "name", "model", "provider", "base_url"];
 
 /// Non-blocking onboarding status snapshot returned over Tauri IPC.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -119,13 +119,154 @@ fn read_config_yaml(path: &Path) -> ConfigRead {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ConfigSection {
+    Model,
+    Providers,
+}
+
 fn has_configured_provider_lines(yaml: &str) -> bool {
-    yaml.lines().any(|line| {
-        let trimmed = line.trim();
-        !trimmed.is_empty()
-            && !trimmed.starts_with('#')
-            && PROVIDER_KEYS.iter().any(|key| trimmed.starts_with(key))
+    let mut section: Option<(usize, ConfigSection)> = None;
+    for line in yaml.lines() {
+        let Some((indent, key, val)) = parse_yaml_entry(line) else {
+            continue;
+        };
+        if section.is_some_and(|(base, _)| indent <= base) {
+            section = None;
+        }
+        if let Some((_, active)) = section {
+            if section_entry_is_configured(active, key, val) {
+                return true;
+            }
+            continue;
+        }
+        if top_level_entry_is_configured(indent, key, val, &mut section) {
+            return true;
+        }
+    }
+    false
+}
+
+fn top_level_entry_is_configured(
+    indent: usize,
+    key: &str,
+    val: &str,
+    section: &mut Option<(usize, ConfigSection)>,
+) -> bool {
+    if indent != 0 {
+        return false;
+    }
+    match key {
+        "model" => check_block_or_value(
+            indent,
+            val,
+            ConfigSection::Model,
+            MODEL_SELECTION_KEYS,
+            section,
+        ),
+        "llm_providers" | "providers" => {
+            check_block_or_value(indent, val, ConfigSection::Providers, &[], section)
+        }
+        "provider" | "base_url" => is_meaningful_scalar(val),
+        _ => false,
+    }
+}
+
+fn check_block_or_value(
+    indent: usize,
+    val: &str,
+    kind: ConfigSection,
+    keys: &[&str],
+    section: &mut Option<(usize, ConfigSection)>,
+) -> bool {
+    if val.is_empty() {
+        *section = Some((indent, kind));
+        return false;
+    }
+    if is_flow_map(val) {
+        return flow_map_has_selection(val, keys);
+    }
+    kind == ConfigSection::Model && is_meaningful_scalar(val)
+}
+
+fn section_entry_is_configured(active: ConfigSection, key: &str, val: &str) -> bool {
+    match active {
+        ConfigSection::Model => {
+            MODEL_SELECTION_KEYS.contains(&key) && value_has_selection(val, MODEL_SELECTION_KEYS)
+        }
+        ConfigSection::Providers => value_has_selection(val, &[]),
+    }
+}
+
+fn value_has_selection(val: &str, keys: &[&str]) -> bool {
+    if is_flow_map(val) {
+        flow_map_has_selection(val, keys)
+    } else {
+        is_meaningful_scalar(val)
+    }
+}
+
+fn is_flow_map(val: &str) -> bool {
+    val.starts_with('{') && val.ends_with('}')
+}
+
+fn flow_map_has_selection(raw: &str, allowed_keys: &[&str]) -> bool {
+    let inner = raw[1..raw.len() - 1].trim();
+    inner.split(',').any(|entry| {
+        let Some((raw_key, raw_val)) = entry.split_once(':') else {
+            return false;
+        };
+        let key = trim_quotes(raw_key.trim());
+        let val = raw_val.trim();
+        let key_ok = allowed_keys.is_empty() || allowed_keys.contains(&key);
+        key_ok && !key.is_empty() && value_has_selection(val, allowed_keys)
     })
+}
+
+fn parse_yaml_entry(line: &str) -> Option<(usize, &str, &str)> {
+    let trimmed = line.trim_start();
+    if trimmed.is_empty() || trimmed.starts_with('#') {
+        return None;
+    }
+    let indent = line.len() - trimmed.len();
+    let colon = trimmed.match_indices(':').find_map(|(idx, _)| {
+        trimmed
+            .as_bytes()
+            .get(idx + 1)
+            .is_none_or(u8::is_ascii_whitespace)
+            .then_some(idx)
+    })?;
+    let key = trim_quotes(trimmed[..colon].trim());
+    let val = strip_yaml_comment(trimmed[colon + 1..].trim());
+    (!key.is_empty()).then_some((indent, key, val))
+}
+
+fn strip_yaml_comment(val: &str) -> &str {
+    let bytes = val.as_bytes();
+    if let Some(&quote @ (b'"' | b'\'')) = bytes.first() {
+        return bytes[1..]
+            .iter()
+            .position(|&byte| byte == quote)
+            .map_or(val, |end| &val[..=end + 1]);
+    }
+    if val.starts_with('#') {
+        return "";
+    }
+    val.find(" #").map_or(val, |pos| val[..pos].trim_end())
+}
+
+fn is_meaningful_scalar(raw: &str) -> bool {
+    let unquoted = trim_quotes(raw.trim()).trim();
+    !unquoted.is_empty() && !matches!(unquoted, "{}" | "[]" | "null" | "~")
+}
+
+fn trim_quotes(raw: &str) -> &str {
+    let bytes = raw.as_bytes();
+    if bytes.len() >= 2 && bytes[0] == bytes[bytes.len() - 1] && matches!(bytes[0], b'"' | b'\'') {
+        &raw[1..raw.len() - 1]
+    } else {
+        raw
+    }
 }
 
 #[cfg(test)]
@@ -204,5 +345,51 @@ mod tests {
         assert!(!now_ready.visible);
         assert!(now_ready.provider_configured);
         assert_eq!(now_ready.reason, "ready");
+    }
+
+    #[test]
+    fn treats_empty_model_blocks_as_unset_and_populated_blocks_as_ready() {
+        let temp = TempDir::new().expect("tempdir");
+        let cfg_path = temp.path().join(CONFIG_FILE_NAME);
+
+        for unset_yaml in [
+            "model: {}\n",
+            "model: {persist_switch_by_default: true}\nmax_turns: 7\n",
+            "model:\n  persist_switch_by_default: true\n",
+            "model: null\n",
+            "model: \"\" # unset\n",
+            "model: # comment only\nother: value\n  indented: ignored\n",
+            "llm_providers: {}\n",
+            "llm_providers:\n  openai: {}\n",
+            "provider: \"\"\n",
+            "model: {not_a_pair}\n",
+            "- plain-list-item\n",
+        ] {
+            fs::write(&cfg_path, unset_yaml).expect("write unset yaml");
+            let status = detect_local_onboarding(Some(temp.path()));
+            assert!(
+                status.needs_setup,
+                "expected unset config to require setup: {unset_yaml:?}"
+            );
+            assert_eq!(status.reason, "no_model", "yaml: {unset_yaml:?}");
+        }
+
+        for ready_yaml in [
+            "model: \"openai:gpt-5\"\n",
+            "model: { default: demo-model }\n",
+            "model: { default: { model: nested-demo } }\n",
+            "model:\n  default:\n    model: nested-block\n    provider: openai\n",
+            "llm_providers:\n  ollama:\n    base_url: http://127.0.0.1:11434/v1 # local\n",
+            "providers: { local: { base_url: 'http://127.0.0.1:11434/v1' } }\n",
+            "provider: openai\n",
+        ] {
+            fs::write(&cfg_path, ready_yaml).expect("write ready yaml");
+            let status = detect_local_onboarding(Some(temp.path()));
+            assert!(
+                !status.needs_setup,
+                "expected populated config to be ready: {ready_yaml:?}"
+            );
+            assert_eq!(status.reason, "ready", "yaml: {ready_yaml:?}");
+        }
     }
 }
