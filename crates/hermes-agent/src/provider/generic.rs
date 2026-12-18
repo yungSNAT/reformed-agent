@@ -1,5 +1,3 @@
-mod generic_sse;
-
 /// A generic LLM provider that can be configured for any OpenAI-compatible API.
 ///
 /// This is the primary provider used by the agent loop. It supports
@@ -1005,3 +1003,5 @@ impl LlmProvider for GenericProvider {
         )
     }
 }
+
+mod generic_sse;
