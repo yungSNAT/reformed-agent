@@ -1,0 +1,207 @@
+use super::*;
+
+fn temp_replay_store(name: &str) -> (tempfile::TempDir, PathBuf, WebhookReplayStore) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join(name);
+    let store = WebhookReplayStore::open(db.clone()).expect("open replay store");
+    (dir, db, store)
+}
+
+#[test]
+fn replay_open_flags_include_nofollow_and_rw_create() {
+    let flags = replay_open_flags();
+    assert!(flags.contains(OpenFlags::SQLITE_OPEN_NOFOLLOW));
+    assert!(flags.contains(OpenFlags::SQLITE_OPEN_READ_WRITE));
+    assert!(flags.contains(OpenFlags::SQLITE_OPEN_CREATE));
+    assert!(flags.contains(OpenFlags::SQLITE_OPEN_NO_MUTEX));
+    assert!(ensure_not_symlink(false, Path::new("replay.db")).is_ok());
+    let Err(sym_err) = ensure_not_symlink(true, Path::new("replay.db-wal")) else {
+        panic!("symlink path must fail closed");
+    };
+    assert!(sym_err.contains("refuses symlink path"), "{sym_err}");
+}
+
+#[test]
+fn open_enforces_trusted_schema_off_and_secure_delete_on() {
+    let (_dir, _db, store) = temp_replay_store("hardened.db");
+    assert!(store
+        .check_and_record("default", "hook", "digest-1", 1000)
+        .expect("record digest"));
+
+    let conn = store.conn.lock().expect("lock replay connection");
+    let trusted_schema = query_pragma_i64(&conn, "PRAGMA trusted_schema;", "trusted_schema")
+        .expect("trusted_schema");
+    let secure_delete =
+        query_pragma_i64(&conn, "PRAGMA secure_delete;", "secure_delete").expect("secure_delete");
+    assert_eq!(trusted_schema, 0, "PRAGMA trusted_schema must be OFF (0)");
+    assert_eq!(secure_delete, 1, "PRAGMA secure_delete must be ON (1)");
+}
+
+#[test]
+fn verify_connection_hardening_rejects_relaxed_pragmas() {
+    assert!(verify_connection_hardening(0, 1).is_ok());
+
+    let Err(trusted_err) = verify_connection_hardening(1, 1) else {
+        panic!("trusted_schema=1 must fail closed");
+    };
+    assert!(trusted_err.contains("trusted_schema=OFF"), "{trusted_err}");
+
+    let Err(delete_off) = verify_connection_hardening(0, 0) else {
+        panic!("secure_delete=0 must fail closed");
+    };
+    assert!(delete_off.contains("secure_delete=ON"), "{delete_off}");
+
+    let Err(delete_fast) = verify_connection_hardening(0, 2) else {
+        panic!("secure_delete=2 (FAST) must fail closed");
+    };
+    assert!(delete_fast.contains("secure_delete=ON"), "{delete_fast}");
+}
+
+#[test]
+fn open_configured_and_schema_reject_invalid_targets() {
+    let (dir, _db, store) = temp_replay_store("seed.db");
+    drop(store);
+
+    let Err(dir_err) = open_configured(dir.path()) else {
+        panic!("opening directory as database must fail");
+    };
+    assert!(
+        dir_err.contains("failed to open replay store database"),
+        "{dir_err}"
+    );
+
+    let empty = dir.path().join("empty.db");
+    drop(Connection::open(&empty).expect("create empty db"));
+    let ro_conn =
+        Connection::open_with_flags(&empty, OpenFlags::SQLITE_OPEN_READ_ONLY).expect("open ro");
+    let Err(schema_err) = initialise_replay_schema(&ro_conn) else {
+        panic!("initialising schema on read-only connection must fail");
+    };
+    assert!(
+        schema_err.contains("failed to initialise replay store schema"),
+        "{schema_err}"
+    );
+}
+
+#[test]
+fn verify_replay_connection_rejects_readonly_query_only_and_bad_pragmas() {
+    let (_dir, db, store) = temp_replay_store("verify.db");
+    drop(store);
+
+    let ro_conn =
+        Connection::open_with_flags(&db, OpenFlags::SQLITE_OPEN_READ_ONLY).expect("open ro");
+    ro_conn
+        .execute_batch(
+            "PRAGMA trusted_schema = OFF; PRAGMA secure_delete = ON; PRAGMA synchronous = FULL;",
+        )
+        .expect("configure ro pragmas");
+    let Err(ro_err) = verify_replay_connection(&ro_conn) else {
+        panic!("read-only database must fail verification");
+    };
+    assert!(ro_err.contains("opened read-only"), "{ro_err}");
+
+    let Err(i64_err) = query_pragma_i64(&ro_conn, "SELECT 'bad'", "test_i64") else {
+        panic!("non-integer row must fail query_pragma_i64");
+    };
+    assert!(i64_err.contains("test_i64"), "{i64_err}");
+
+    let Err(str_err) = query_pragma_string(&ro_conn, "SELECT NULL", "test_str") else {
+        panic!("NULL row must fail query_pragma_string");
+    };
+    assert!(str_err.contains("test_str"), "{str_err}");
+
+    let rw_conn = open_configured(&db).expect("reopen rw");
+    rw_conn
+        .execute_batch("PRAGMA query_only = ON;")
+        .expect("enable query_only");
+    let Err(writable_err) = verify_replay_connection(&rw_conn) else {
+        panic!("query_only connection must fail write check");
+    };
+    assert!(writable_err.contains("not writable"), "{writable_err}");
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_open_enforces_0600_mode_and_refuses_symlinks() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (dir, db, store) = temp_replay_store("mode.db");
+    assert!(store
+        .check_and_record("p", "r", "d1", 1000)
+        .expect("write wal"));
+    let mode = fs::metadata(&db).expect("db metadata").permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600, "new replay db should be 0600");
+
+    fs::set_permissions(&db, fs::Permissions::from_mode(0o644)).expect("loosen mode");
+    let reopened = WebhookReplayStore::open(db.clone()).expect("reopen db");
+    drop(reopened);
+    let tightened = fs::metadata(&db).expect("db metadata").permissions().mode() & 0o777;
+    assert_eq!(tightened, 0o600, "reopened replay db should be 0600");
+    assert_sidecar_modes_0600(&db);
+
+    let link = dir.path().join("link.db");
+    std::os::unix::fs::symlink(&db, &link).expect("create symlink");
+    assert!(
+        WebhookReplayStore::open(link.clone()).is_err(),
+        "symlink replay store path must be rejected"
+    );
+    assert!(restrict_regular_file_0600(&link).is_err());
+
+    let wal_host = dir.path().join("wal-symlink.db");
+    let wal_link = replay_sidecar_path(&wal_host, "-wal");
+    std::os::unix::fs::symlink(&db, &wal_link).expect("create wal symlink");
+    let Err(wal_err) = WebhookReplayStore::open(wal_host) else {
+        panic!("pre-planted -wal symlink must fail closed");
+    };
+    assert!(wal_err.contains("refuses symlink path"), "{wal_err}");
+
+    let missing = dir.path().join("no-such-dir").join("replay.db");
+    assert!(precreate_owner_only(&missing).is_err());
+    assert!(restrict_replay_permissions(&missing).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_concurrent_first_open_tolerates_already_exists_race() {
+    use std::sync::{Arc, Barrier};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = Arc::new(dir.path().join("concurrent-first-open.db"));
+    let barrier = Arc::new(Barrier::new(8));
+    let handles: Vec<_> = (0..8)
+        .map(|_| {
+            let path = Arc::clone(&db);
+            let gate = Arc::clone(&barrier);
+            std::thread::spawn(move || {
+                gate.wait();
+                WebhookReplayStore::open((*path).clone())
+            })
+        })
+        .collect();
+    for handle in handles {
+        let store = handle
+            .join()
+            .expect("join thread")
+            .expect("concurrent open must succeed");
+        assert_eq!(store.path(), db.as_path());
+    }
+}
+
+#[cfg(unix)]
+fn assert_sidecar_modes_0600(db: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+
+    for suffix in ["-wal", "-shm"] {
+        let mut sidecar = db.as_os_str().to_os_string();
+        sidecar.push(suffix);
+        let sidecar_path = PathBuf::from(sidecar);
+        if sidecar_path.exists() {
+            let sidecar_mode = fs::metadata(&sidecar_path)
+                .expect("sidecar metadata")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(sidecar_mode, 0o600, "sidecar {suffix} should be 0600");
+        }
+    }
+}
