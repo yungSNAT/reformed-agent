@@ -99,6 +99,24 @@ fn format_mcp_remove_message(
     }
 }
 
+fn remove_mcp_auth_and_json_locked(
+    dir: &Path,
+    mcp_config_path: &Path,
+    mcp_auth_path: &Path,
+    srv: &str,
+    config_lock: &mut mcp_auth::McpConfigLockGuard,
+) -> Result<(bool, JsonRemoveStatus), hermes_core::AgentError> {
+    if mcp_auth::has_existing_auth_or_stage_in(dir, mcp_auth_path)? {
+        return mcp_auth::with_mcp_auth_remove_lock_in(dir, mcp_auth_path, srv, || {
+            config_lock.bump_generation()?;
+            remove_mcp_server_json_entry_sync(mcp_config_path, srv)
+        });
+    }
+    config_lock.bump_generation()?;
+    let status = remove_mcp_server_json_entry_sync(mcp_config_path, srv)?;
+    Ok((false, status))
+}
+
 fn remove_mcp_auth_and_json_sync(
     dir: &Path,
     srv: &str,
@@ -112,8 +130,8 @@ fn remove_mcp_auth_and_json_sync(
     if json_missing && !mcp_auth::has_existing_auth_or_stage_in(dir, &mcp_auth_path)? {
         return Ok((false, JsonRemoveStatus::FileMissing));
     }
-    mcp_auth::with_mcp_auth_remove_lock_in(dir, &mcp_auth_path, srv, || {
-        remove_mcp_server_json_entry_sync(&mcp_config_path, srv)
+    mcp_auth::with_mcp_config_lock_in(dir, |config_lock| {
+        remove_mcp_auth_and_json_locked(dir, &mcp_config_path, &mcp_auth_path, srv, config_lock)
     })
 }
 

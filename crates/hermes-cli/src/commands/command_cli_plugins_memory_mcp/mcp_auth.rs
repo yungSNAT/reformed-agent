@@ -31,6 +31,7 @@ use storage::{
     acquire_auth_lock, has_existing_auth_or_stage, open_anchored_parent, open_unanchored_parent,
     read_mcp_auth_text_pinned, write_mcp_auth_bytes_locked, McpAuthLockGuard, PinnedAuthTarget,
 };
+pub(crate) use storage::{with_mcp_config_lock_in, McpConfigLockGuard};
 
 /// Filename of the MCP authentication store under the profile home directory.
 pub const MCP_AUTH_FILENAME: &str = "mcp_auth.json";
@@ -381,19 +382,6 @@ fn remove_mcp_auth_entry_locked(
     Ok(true)
 }
 
-/// Runs `op` while holding the exclusive auth-store lock anchored at
-/// `config_dir`, serialising `mcp_servers.json` updates against `login` and
-/// `remove`.
-pub(crate) fn with_mcp_auth_lock_in<R>(
-    config_dir: &Path,
-    path: &Path,
-    op: impl FnOnce() -> Result<R, AgentError>,
-) -> Result<R, AgentError> {
-    let target = open_anchored_parent(config_dir, path)?;
-    let _lock = acquire_auth_lock(&target)?;
-    op()
-}
-
 /// Returns true when either the auth file or staging directory already exists
 /// under `config_dir`, inspected relative to the pinned parent handle.
 pub(crate) fn has_existing_auth_or_stage_in(
@@ -609,3 +597,7 @@ mod tests;
 #[cfg(test)]
 #[path = "mcp_auth_r2_tests.rs"]
 mod r2_tests;
+
+#[cfg(test)]
+#[path = "mcp_auth_storage_r4_tests.rs"]
+mod r4_storage_tests;

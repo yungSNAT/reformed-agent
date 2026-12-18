@@ -9,7 +9,7 @@
 
 use std::ffi::OsStr;
 use std::fs::{self, File};
-use std::io::{self, ErrorKind};
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -22,6 +22,8 @@ use super::MAX_MCP_AUTH_BYTES;
 /// staging files. Covered by `file_safety`, `credential_guard`, and image guards.
 pub(crate) const MCP_AUTH_STAGE_DIR: &str = "mcp-tokens";
 pub(crate) const MCP_AUTH_LOCK_FILENAME: &str = ".mcp_auth.lock";
+pub(crate) const MCP_CONFIG_LOCK_FILENAME: &str = ".mcp_servers.lock";
+pub(super) const MAX_LOCK_GEN_BYTES: u64 = 32;
 
 static STAGE_NONCE: AtomicU64 = AtomicU64::new(0);
 
@@ -38,13 +40,24 @@ pub(super) struct McpAuthLockGuard {
     pub(super) stage_path: PathBuf,
 }
 
+/// Exclusive lock over `<config_dir>/.mcp_servers.lock` carrying a monotonic
+/// configuration generation counter that invalidates in-flight logins on
+/// concurrent server removal or reconfiguration.
+pub(crate) struct McpConfigLockGuard {
+    lock: File,
+}
+
 pub(super) struct StagedTempGuard {
     path: Option<PathBuf>,
+    slot_dir: Option<PathBuf>,
 }
 
 impl StagedTempGuard {
-    pub(super) fn new(path: PathBuf) -> Self {
-        Self { path: Some(path) }
+    pub(super) fn new(path: PathBuf, slot_dir: Option<PathBuf>) -> Self {
+        Self {
+            path: Some(path),
+            slot_dir,
+        }
     }
 
     pub(super) fn disarm(&mut self) {
@@ -56,6 +69,9 @@ impl Drop for StagedTempGuard {
     fn drop(&mut self) {
         if let Some(path) = self.path.take() {
             let _ = fs::remove_file(path);
+        }
+        if let Some(slot_dir) = self.slot_dir.take() {
+            let _ = fs::remove_dir(slot_dir);
         }
     }
 }
@@ -263,13 +279,24 @@ fn ensure_stage_dir(
     Ok((dir, stage_path))
 }
 
-fn create_lock_file_new(path: &Path) -> io::Result<File> {
+fn create_exclusive_stage_dir(path: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(path)
+}
+
+fn create_exclusive_stage_file(path: &Path) -> io::Result<File> {
     let mut opts = fs::OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
+        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
     let file = opts.open(path)?;
     #[cfg(unix)]
@@ -297,22 +324,95 @@ pub(super) fn require_locked_file(lock: Option<File>, path: &Path) -> Result<Fil
     })
 }
 
-pub(super) fn acquire_auth_lock(target: &PinnedAuthTarget) -> Result<McpAuthLockGuard, AgentError> {
-    let (stage_dir, stage_path) = ensure_stage_dir(&target.dir, &target.parent_path)?;
-    let lock_path = stage_path.join(MCP_AUTH_LOCK_FILENAME);
-    let lock = match stage_dir
-        .lock_existing_regular_file(MCP_AUTH_LOCK_FILENAME)
+fn lock_regular_file_in_dir(
+    dir: &PinnedDir,
+    dir_path: &Path,
+    file_name: &str,
+) -> Result<File, AgentError> {
+    let lock_path = dir_path.join(file_name);
+    match dir
+        .lock_existing_regular_file(file_name)
         .map_err(io_to_agent_err)?
     {
-        Some(file) => file,
+        Some(file) => Ok(file),
         None => {
-            ignore_already_exists(create_lock_file_new(&lock_path))?;
-            let locked = stage_dir
-                .lock_existing_regular_file(MCP_AUTH_LOCK_FILENAME)
+            ignore_already_exists(create_exclusive_stage_file(&lock_path))?;
+            let locked = dir
+                .lock_existing_regular_file(file_name)
                 .map_err(io_to_agent_err)?;
-            require_locked_file(locked, &lock_path)?
+            require_locked_file(locked, &lock_path)
         }
-    };
+    }
+}
+
+pub(super) fn parse_lock_generation(raw: &str) -> Result<u64, AgentError> {
+    if raw.len() as u64 > MAX_LOCK_GEN_BYTES {
+        return Err(AgentError::Io(
+            "MCP config lock file contains invalid generation counter".into(),
+        ));
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(0);
+    }
+    trimmed.parse::<u64>().map_err(|_| {
+        AgentError::Io("MCP config lock file contains invalid generation counter".into())
+    })
+}
+
+pub(super) fn next_lock_generation(current: u64) -> Result<u64, AgentError> {
+    current
+        .checked_add(1)
+        .ok_or_else(|| AgentError::Io("MCP config generation counter overflow".into()))
+}
+
+impl McpConfigLockGuard {
+    pub(crate) fn read_generation(&mut self) -> Result<u64, AgentError> {
+        self.lock
+            .seek(SeekFrom::Start(0))
+            .map_err(io_to_agent_err)?;
+        let mut raw = String::new();
+        Read::take(&mut self.lock, MAX_LOCK_GEN_BYTES + 1)
+            .read_to_string(&mut raw)
+            .map_err(io_to_agent_err)?;
+        parse_lock_generation(&raw)
+    }
+
+    pub(crate) fn bump_generation(&mut self) -> Result<u64, AgentError> {
+        let next = next_lock_generation(self.read_generation()?)?;
+        self.lock
+            .seek(SeekFrom::Start(0))
+            .map_err(io_to_agent_err)?;
+        self.lock.set_len(0).map_err(io_to_agent_err)?;
+        self.lock
+            .write_all(format!("{next}\n").as_bytes())
+            .map_err(io_to_agent_err)?;
+        self.lock.flush().map_err(io_to_agent_err)?;
+        self.lock.sync_all().map_err(io_to_agent_err)?;
+        Ok(next)
+    }
+}
+
+fn acquire_config_lock(config_dir: &Path) -> Result<McpConfigLockGuard, AgentError> {
+    let resolved = fs::canonicalize(config_dir).map_err(io_to_agent_err)?;
+    let dir = open_pinned_anchor(&resolved)?;
+    let lock = lock_regular_file_in_dir(&dir, &resolved, MCP_CONFIG_LOCK_FILENAME)?;
+    Ok(McpConfigLockGuard { lock })
+}
+
+/// Runs `op` while holding the exclusive configuration lock over the resolved
+/// and pinned profile root, without touching the auth staging directory.
+pub(crate) fn with_mcp_config_lock_in<R>(
+    config_dir: &Path,
+    op: impl FnOnce(&mut McpConfigLockGuard) -> Result<R, AgentError>,
+) -> Result<R, AgentError> {
+    let mut lock = acquire_config_lock(config_dir)?;
+    op(&mut lock)
+}
+
+pub(super) fn acquire_auth_lock(target: &PinnedAuthTarget) -> Result<McpAuthLockGuard, AgentError> {
+    let (stage_dir, stage_path) = ensure_stage_dir(&target.dir, &target.parent_path)?;
+    let lock = lock_regular_file_in_dir(&stage_dir, &stage_path, MCP_AUTH_LOCK_FILENAME)?;
     Ok(McpAuthLockGuard {
         _lock: lock,
         stage_dir,
@@ -342,23 +442,38 @@ fn sweep_stale_stage_temps(
     Ok(())
 }
 
+pub(super) fn stage_temp_bytes_at(
+    stage_path: &Path,
+    slot_name: &str,
+    file_name: &str,
+    bytes: &[u8],
+) -> Result<(PathBuf, StagedTempGuard), AgentError> {
+    let slot_path = stage_path.join(slot_name);
+    create_exclusive_stage_dir(&slot_path).map_err(io_to_agent_err)?;
+    let tmp_path = slot_path.join(file_name);
+    let guard = StagedTempGuard::new(tmp_path.clone(), Some(slot_path.clone()));
+    let mut file = create_exclusive_stage_file(&tmp_path).map_err(io_to_agent_err)?;
+    file.write_all(bytes).map_err(io_to_agent_err)?;
+    file.flush().map_err(io_to_agent_err)?;
+    file.sync_all().map_err(io_to_agent_err)?;
+    drop(file);
+    hermes_config::create_dir_owner_only(&slot_path).map_err(io_to_agent_err)?;
+    Ok((tmp_path, guard))
+}
+
 fn stage_temp_bytes(
     stage_path: &Path,
     file_name: &str,
     bytes: &[u8],
 ) -> Result<(PathBuf, StagedTempGuard), AgentError> {
     let nonce = STAGE_NONCE.fetch_add(1, Ordering::Relaxed);
-    let tmp_name = format!(
+    let slot_name = format!(
         "{}{}.{}",
         stage_temp_prefix(file_name),
         std::process::id(),
         nonce
     );
-    let tmp_path = stage_path.join(tmp_name);
-    let guard = StagedTempGuard::new(tmp_path.clone());
-    hermes_config::atomic_write_owner_only(&tmp_path, bytes)
-        .map_err(|err| AgentError::Io(err.to_string()))?;
-    Ok((tmp_path, guard))
+    stage_temp_bytes_at(stage_path, &slot_name, file_name, bytes)
 }
 
 pub(super) fn write_mcp_auth_bytes_locked(
@@ -377,6 +492,7 @@ pub(super) fn write_mcp_auth_bytes_locked(
         .map_err(io_to_agent_err)?;
     sweep_stale_stage_temps(&lock.stage_dir, &lock.stage_path, &target.file_name)?;
     let (tmp_path, mut guard) = stage_temp_bytes(&lock.stage_path, &target.file_name, bytes)?;
+    hermes_config::check_owner_only_hard_links(&tmp_path, &tmp_path).map_err(io_to_agent_err)?;
     fs::rename(&tmp_path, &target.target_path).map_err(io_to_agent_err)?;
     guard.disarm();
     #[cfg(unix)]

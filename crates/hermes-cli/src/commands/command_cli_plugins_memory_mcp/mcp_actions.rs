@@ -164,9 +164,10 @@ async fn handle_mcp_add(
     let entry_name = spec.entry_name.clone();
     let entry = spec.entry;
     tokio::task::spawn_blocking(move || {
-        let mcp_auth_path = dir.join(mcp_auth::MCP_AUTH_FILENAME);
-        mcp_auth::with_mcp_auth_lock_in(&dir, &mcp_auth_path, || {
-            upsert_mcp_server_json_sync(&config_path_clone, &entry_name, entry)
+        mcp_auth::with_mcp_config_lock_in(&dir, |config_lock| {
+            upsert_mcp_server_json_sync(&config_path_clone, &entry_name, entry)?;
+            config_lock.bump_generation()?;
+            Ok(())
         })
     })
     .await
@@ -310,118 +311,7 @@ fn handle_mcp_configure(
     Ok(())
 }
 
-fn read_mcp_login_token(srv: &str) -> Result<String, hermes_core::AgentError> {
-    let env_key = format!("MCP_{}_TOKEN", srv.to_uppercase().replace('-', "_"));
-    let token_from_env = std::env::var(&env_key)
-        .ok()
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty());
-    if let Some(value) = token_from_env {
-        return Ok(value);
-    }
-    use std::io::{self, Write};
-    print!("Token for '{}': ", crate::mcp_config::redact_display(srv));
-    let _ = io::stdout().flush();
-    let mut buf = String::new();
-    io::stdin()
-        .read_line(&mut buf)
-        .map_err(|e| hermes_core::AgentError::Io(e.to_string()))?;
-    Ok(buf.trim().to_string())
-}
-
-fn resolve_login_server_url(
-    mcp_config_path: &Path,
-    srv: &str,
-) -> Result<Option<String>, hermes_core::AgentError> {
-    if !mcp_config_path.exists() {
-        return Err(hermes_core::AgentError::Config(format!(
-            "No MCP config found at {}",
-            mcp_config_path.display()
-        )));
-    }
-    let config = load_mcp_config(mcp_config_path)?;
-    let Some(entry) = config.get(srv) else {
-        return Err(hermes_core::AgentError::Config(format!(
-            "MCP server '{}' is not configured",
-            crate::mcp_config::redact_display(srv)
-        )));
-    };
-    if let Some(ref url) = entry.url {
-        mcp_auth::canonicalize_mcp_server_url(url)?;
-    }
-    Ok(entry.url.clone())
-}
-
-fn resolve_login_canonical_url(
-    mcp_config_path: &Path,
-    srv: &str,
-) -> Result<Option<mcp_auth::CanonicalMcpServerUrl>, hermes_core::AgentError> {
-    let raw = resolve_login_server_url(mcp_config_path, srv)?;
-    raw.as_deref()
-        .map(mcp_auth::canonicalize_mcp_server_url)
-        .transpose()
-}
-
-async fn commit_mcp_login_token(
-    config_dir: &Path,
-    srv: &str,
-    token: String,
-    expected_url: Option<String>,
-) -> Result<(), hermes_core::AgentError> {
-    let dir = config_dir.to_path_buf();
-    let mcp_config_path = dir.join("mcp_servers.json");
-    let mcp_auth_path = dir.join(mcp_auth::MCP_AUTH_FILENAME);
-    let expected_canonical = expected_url
-        .as_deref()
-        .map(mcp_auth::canonicalize_mcp_server_url)
-        .transpose()?;
-    let server_name = srv.to_string();
-    let server_name_check = server_name.clone();
-    tokio::task::spawn_blocking(move || {
-        mcp_auth::store_mcp_auth_token_verified_in(
-            &dir,
-            &mcp_auth_path,
-            &server_name,
-            &token,
-            expected_url.as_deref(),
-            || {
-                let current = resolve_login_canonical_url(&mcp_config_path, &server_name_check)?;
-                if current != expected_canonical {
-                    return Err(hermes_core::AgentError::Config(format!(
-                        "MCP server '{}' configuration changed during login; re-run `hermes mcp login`",
-                        crate::mcp_config::redact_display(&server_name_check)
-                    )));
-                }
-                Ok(())
-            },
-        )
-    })
-    .await
-    .expect("MCP auth login commit task did not panic")?;
-    Ok(())
-}
-
-async fn handle_mcp_login(
-    config_dir: &Path,
-    selected: Option<String>,
-) -> Result<(), hermes_core::AgentError> {
-    let mcp_config_path = config_dir.join("mcp_servers.json");
-    let mcp_auth_path = config_dir.join(mcp_auth::MCP_AUTH_FILENAME);
-    let srv = selected.ok_or_else(|| {
-        hermes_core::AgentError::Config(
-            "Missing server name. Usage: hermes mcp login <name>".into(),
-        )
-    })?;
-    let server_url = resolve_login_server_url(&mcp_config_path, &srv)?;
-    let token = read_mcp_login_token(&srv)?;
-    commit_mcp_login_token(config_dir, &srv, token, server_url).await?;
-    println!(
-        "Stored MCP auth token for '{}' in {}",
-        crate::mcp_config::redact_display(&srv),
-        mcp_auth_path.display()
-    );
-    Ok(())
-}
+include!("mcp_login_actions.rs");
 
 fn print_unknown_mcp_action(other: &str) {
     println!("MCP action '{}' is not recognized.", other);

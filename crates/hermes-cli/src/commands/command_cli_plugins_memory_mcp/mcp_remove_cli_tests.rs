@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 
 use super::super::mcp_auth::{
     remove_mcp_auth_entry, resolve_bound_mcp_auth_token, store_mcp_auth_token,
-    with_mcp_auth_lock_in, with_mcp_auth_remove_lock_in, McpAuthLookup, MAX_MCP_AUTH_BYTES,
+    with_mcp_auth_remove_lock_in, with_mcp_config_lock_in, McpAuthLookup, MAX_MCP_AUTH_BYTES,
     MCP_AUTH_FILENAME,
 };
 use super::super::{handle_mcp_add, remove_mcp_server, McpCoreArgs};
@@ -283,16 +283,15 @@ fn add_url_args(name: &str, url: &str) -> McpCoreArgs {
 }
 
 #[tokio::test]
-async fn mcp_add_shares_auth_lock_and_writes_atomically() {
+async fn mcp_add_shares_config_lock_and_writes_atomically() {
     let dir = tempfile::tempdir().expect("tempdir");
     let servers_path = dir.path().join("mcp_servers.json");
-    let auth_path = dir.path().join(MCP_AUTH_FILENAME);
 
     let (tx_locked, rx_locked) = std::sync::mpsc::channel();
     let (tx_release, rx_release) = std::sync::mpsc::channel();
-    let (hold_dir, hold_auth) = (dir.path().to_path_buf(), auth_path.clone());
+    let hold_dir = dir.path().to_path_buf();
     let holder = std::thread::spawn(move || {
-        with_mcp_auth_lock_in(&hold_dir, &hold_auth, || {
+        with_mcp_config_lock_in(&hold_dir, |_| {
             tx_locked.send(()).expect("signal locked");
             rx_release.recv().expect("wait release");
             Ok(())
@@ -306,7 +305,7 @@ async fn mcp_add_shares_auth_lock_and_writes_atomically() {
         handle_mcp_add(&add_dir, add_url_args("reports", "https://reports-b.example/mcp")).await
     });
     tokio::time::sleep(std::time::Duration::from_millis(40)).await;
-    assert!(!servers_path.exists(), "add must wait for auth lock");
+    assert!(!servers_path.exists(), "add must wait for config lock");
     tx_release.send(()).expect("release lock");
     holder.join().expect("holder join");
     add_task.await.expect("add join").expect("add ok");

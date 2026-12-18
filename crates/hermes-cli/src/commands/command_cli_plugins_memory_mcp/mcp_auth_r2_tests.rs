@@ -150,8 +150,8 @@ fn staged_temp_guard_and_storage_helpers_cover_error_branches() {
     fs::write(&drop_file, b"x").expect("drop_file");
     fs::write(&keep_file, b"y").expect("keep_file");
     {
-        let _armed = StagedTempGuard::new(drop_file.clone());
-        let mut disarmed = StagedTempGuard::new(keep_file.clone());
+        let _armed = StagedTempGuard::new(drop_file.clone(), None);
+        let mut disarmed = StagedTempGuard::new(keep_file.clone(), None);
         disarmed.disarm();
     }
     assert!(!drop_file.exists());

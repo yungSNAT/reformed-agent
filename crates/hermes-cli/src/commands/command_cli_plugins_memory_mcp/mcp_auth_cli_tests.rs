@@ -11,12 +11,15 @@ use super::mcp_auth::{
     store_mcp_auth_token, McpAuthLookup, MAX_MCP_AUTH_BYTES, MCP_AUTH_FILENAME,
 };
 use super::{
-    commit_mcp_login_token, handle_mcp_remove, handle_mcp_test, reliquary_yaml_status,
-    resolve_login_server_url,
+    commit_mcp_login_token, handle_mcp_remove, handle_mcp_test, prepare_mcp_login,
+    reliquary_yaml_status, resolve_login_server_url,
 };
 
 #[path = "mcp_remove_cli_tests.rs"]
 mod remove_tests;
+
+#[path = "mcp_auth_r4_tests.rs"]
+mod r4_tests;
 
 pub(super) fn dynamic_token(label: &str) -> String {
     format!("cli-mcp-{label}-fixture")
@@ -312,25 +315,39 @@ async fn mcp_login_commit_rejects_removed_or_changed_server_after_prompt() {
         json!({ "reports": { "url": url_a } }).to_string(),
     )
     .expect("cfg a");
-    let resolved = resolve_login_server_url(&servers_path, "reports").expect("precheck");
+    let prepared = prepare_mcp_login(dir.path(), "reports")
+        .await
+        .expect("precheck");
 
     fs::write(
         &servers_path,
         json!({ "reports": { "url": url_b } }).to_string(),
     )
     .expect("mutate url");
-    let changed_err = commit_mcp_login_token(dir.path(), "reports", tok.clone(), resolved.clone())
-        .await
-        .expect_err("changed url must abort login commit");
+    let changed_err = commit_mcp_login_token(
+        dir.path(),
+        "reports",
+        tok.clone(),
+        prepared.server_url.clone(),
+        prepared.generation,
+    )
+    .await
+    .expect_err("changed url must abort login commit");
     assert!(changed_err.to_string().contains("changed during login"));
     assert!(!auth_path.exists());
 
     handle_mcp_remove(dir.path(), Some("reports".into()))
         .await
         .expect("remove server");
-    let removed_err = commit_mcp_login_token(dir.path(), "reports", tok, resolved)
-        .await
-        .expect_err("removed server must abort login commit");
+    let removed_err = commit_mcp_login_token(
+        dir.path(),
+        "reports",
+        tok,
+        prepared.server_url,
+        prepared.generation,
+    )
+    .await
+    .expect_err("removed server must abort login commit");
     assert!(removed_err.to_string().contains("is not configured"));
     assert!(!auth_path.exists());
 }
