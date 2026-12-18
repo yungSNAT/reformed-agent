@@ -6,6 +6,8 @@ use tokio::process::Command as TokioCommand;
 use crate::shell::{bounded, output_with_stdin, quote_path, read_command, write_command};
 use hermes_core::{subprocess::CommandNoWindowExt, AgentError, CommandOutput, TerminalBackend};
 
+mod env_guard;
+
 /// A [`TerminalBackend`] that runs commands inside a Singularity (Apptainer) container.
 ///
 /// This backend is well-suited for HPC environments where Docker is not
@@ -119,6 +121,7 @@ impl SingularityBackend {
     /// dropped, as a timeout drops it.
     fn sh_command(&self, workdir: Option<&str>, script: &str) -> Result<TokioCommand, AgentError> {
         let mut command = TokioCommand::new(self.binary());
+        env_guard::apply_scrubbed_env(&mut command);
         command
             .args(self.build_exec_args(workdir)?)
             .args(["sh", "-c", script])
@@ -144,13 +147,19 @@ impl TerminalBackend for SingularityBackend {
             cmd.stdin(std::process::Stdio::null());
         }
 
-        bounded(timeout_secs, "Singularity command", async {
-            let output = cmd.output().await.map_err(|e| {
-                AgentError::Io(format!("Failed to execute singularity command: {}", e))
-            })?;
+        let capture_limit = self
+            .max_output_size
+            .saturating_add(env_guard::OUTPUT_TAIL_MARGIN_BYTES);
 
-            let stdout = self.truncate_output(String::from_utf8_lossy(&output.stdout).to_string());
-            let stderr = self.truncate_output(String::from_utf8_lossy(&output.stderr).to_string());
+        bounded(timeout_secs, "Singularity command", async {
+            let output = env_guard::run_bounded_output(&mut cmd, capture_limit, capture_limit)
+                .await
+                .map_err(|e| {
+                    AgentError::Io(format!("Failed to execute singularity command: {}", e))
+                })?;
+
+            let stdout = self.truncate_output(String::from_utf8_lossy(&output.stdout).into_owned());
+            let stderr = self.truncate_output(String::from_utf8_lossy(&output.stderr).into_owned());
 
             Ok(CommandOutput {
                 exit_code: output.status.code().unwrap_or(-1),
@@ -168,11 +177,16 @@ impl TerminalBackend for SingularityBackend {
         limit: Option<u64>,
     ) -> Result<String, AgentError> {
         let mut command = self.sh_command(None, &read_command(path, offset, limit))?;
+        let stdout_limit = self.max_output_size.max(env_guard::MAX_READ_FILE_BYTES);
 
         bounded(self.default_timeout, "Singularity read_file", async {
-            let output = command.output().await.map_err(|e| {
-                AgentError::Io(format!("Failed to read file via singularity: {}", e))
-            })?;
+            let output = env_guard::run_bounded_output(
+                &mut command,
+                stdout_limit,
+                env_guard::MAX_DIAG_OUTPUT_BYTES,
+            )
+            .await
+            .map_err(|e| AgentError::Io(format!("Failed to read file via singularity: {}", e)))?;
 
             if !output.status.success() {
                 let stderr = String::from_utf8_lossy(&output.stderr);
@@ -182,7 +196,7 @@ impl TerminalBackend for SingularityBackend {
                 )));
             }
 
-            Ok(String::from_utf8_lossy(&output.stdout).to_string())
+            Ok(String::from_utf8_lossy(&output.stdout).into_owned())
         })
         .await
     }
@@ -201,20 +215,7 @@ impl TerminalBackend for SingularityBackend {
 
         bounded(self.default_timeout, "Singularity write_file", async {
             if let Some(mkdir) = mkdir.as_mut() {
-                let mkdir_output = mkdir.output().await.map_err(|e| {
-                    AgentError::Io(format!(
-                        "Failed to create parent dir via singularity: {}",
-                        e
-                    ))
-                })?;
-
-                if !mkdir_output.status.success() {
-                    let stderr = String::from_utf8_lossy(&mkdir_output.stderr);
-                    return Err(AgentError::Io(format!(
-                        "Failed to create parent directory '{}': {}",
-                        parent_dir, stderr
-                    )));
-                }
+                env_guard::ensure_parent_dir(mkdir, &parent_dir).await?;
             }
 
             let output = output_with_stdin(&mut write, content.as_bytes())
@@ -240,9 +241,11 @@ impl TerminalBackend for SingularityBackend {
         let mut command = self.sh_command(None, &format!("test -e {}", quote_path(path)))?;
 
         bounded(self.default_timeout, "Singularity file_exists", async {
-            let output = command.output().await.map_err(|e| {
-                AgentError::Io(format!("Failed to check file via singularity: {}", e))
-            })?;
+            let output = env_guard::run_bounded_output(&mut command, 0, 0)
+                .await
+                .map_err(|e| {
+                    AgentError::Io(format!("Failed to check file via singularity: {}", e))
+                })?;
             Ok(output.status.success())
         })
         .await

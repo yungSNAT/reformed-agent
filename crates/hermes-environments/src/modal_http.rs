@@ -1,17 +1,30 @@
 //! Shared HTTP client, configured-endpoint validation, and timeout helpers for
 //! the Modal terminal backends.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
 use reqwest::redirect::Policy;
-use reqwest::{Client, Method, RequestBuilder, Response, Url};
+use reqwest::{Client, ClientBuilder, Method, RequestBuilder, Response, Url};
 use serde::de::DeserializeOwned;
 
 use hermes_core::AgentError;
 
 pub(crate) const MODAL_API_ROOT: &str = "https://api.modal.com";
 const TIMEOUT_BUFFER_SECS: u64 = 10;
+pub(crate) const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
+pub(crate) const MAX_JSON_BODY_BYTES: usize = 16 * 1024 * 1024;
+const LOOPBACK_ADDRS: [SocketAddr; 2] = [
+    SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+    SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 0),
+];
+
+pub(crate) fn loopback_client_builder() -> ClientBuilder {
+    Client::builder()
+        .redirect(Policy::none())
+        .no_proxy()
+        .resolve_to_addrs("localhost", &LOOPBACK_ADDRS)
+}
 
 pub(crate) struct ModalRequestSpec<'a> {
     pub(crate) method: Method,
@@ -34,16 +47,14 @@ impl ModalHttpClient {
             .redirect(Policy::none())
             .build()
             .expect("initialise Modal HTTPS client");
-        let loopback = Client::builder()
-            .redirect(Policy::none())
-            .no_proxy()
+        let loopback = loopback_client_builder()
             .build()
             .expect("initialise Modal loopback HTTP client");
         Self { https, loopback }
     }
 
     pub(crate) fn for_url(&self, url: &Url) -> &Client {
-        if url.scheme() == "http" {
+        if url.scheme() == "http" || is_loopback_host(url) {
             &self.loopback
         } else {
             &self.https
@@ -209,23 +220,81 @@ pub(crate) async fn send_request(
         .map_err(|err| map_http_error(operation, err))
 }
 
-pub(crate) async fn read_error_body(resp: Response, operation: &str) -> Result<String, AgentError> {
-    match resp.text().await {
-        Ok(text) => Ok(text),
-        Err(err) if err.is_timeout() => Err(map_http_error(operation, err)),
-        Err(_) => Ok(String::new()),
+enum BoundedReadError {
+    Oversized(usize),
+    Transport(reqwest::Error),
+}
+
+async fn read_bounded_bytes(
+    mut resp: Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, BoundedReadError> {
+    if resp
+        .content_length()
+        .is_some_and(|len| len > max_bytes as u64)
+    {
+        return Err(BoundedReadError::Oversized(max_bytes));
     }
+    let mut body = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(BoundedReadError::Transport)? {
+        if chunk.len() > max_bytes.saturating_sub(body.len()) {
+            return Err(BoundedReadError::Oversized(max_bytes));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
+async fn read_error_body_with_limit(
+    resp: Response,
+    operation: &str,
+    max_bytes: usize,
+) -> Result<String, AgentError> {
+    match read_bounded_bytes(resp, max_bytes).await {
+        Ok(bytes) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
+        Err(BoundedReadError::Oversized(limit)) => Err(AgentError::Io(format!(
+            "{operation} error body exceeded {limit} byte limit"
+        ))),
+        Err(BoundedReadError::Transport(err)) if err.is_timeout() => {
+            Err(map_http_error(operation, err))
+        }
+        Err(BoundedReadError::Transport(_)) => Ok(String::new()),
+    }
+}
+
+pub(crate) async fn read_error_body(resp: Response, operation: &str) -> Result<String, AgentError> {
+    read_error_body_with_limit(resp, operation, MAX_ERROR_BODY_BYTES).await
+}
+
+async fn parse_json_with_limit<T: DeserializeOwned>(
+    resp: Response,
+    operation: &str,
+    max_bytes: usize,
+) -> Result<T, AgentError> {
+    let bytes = match read_bounded_bytes(resp, max_bytes).await {
+        Ok(bytes) => bytes,
+        Err(BoundedReadError::Oversized(limit)) => {
+            return Err(AgentError::Io(format!(
+                "{operation} response exceeded {limit} byte limit"
+            )));
+        }
+        Err(BoundedReadError::Transport(err)) => return Err(map_http_error(operation, err)),
+    };
+    serde_json::from_slice(&bytes)
+        .map_err(|err| AgentError::Io(format!("{operation} failed: {err}")))
 }
 
 pub(crate) async fn parse_json<T: DeserializeOwned>(
     resp: Response,
     operation: &str,
 ) -> Result<T, AgentError> {
-    resp.json()
-        .await
-        .map_err(|err| map_http_error(operation, err))
+    parse_json_with_limit(resp, operation, MAX_JSON_BODY_BYTES).await
 }
 
 #[cfg(test)]
 #[path = "modal_http_tests.rs"]
 pub(crate) mod tests;
+
+#[cfg(test)]
+#[path = "modal_http_bounds_tests.rs"]
+mod bounds_tests;

@@ -1,5 +1,6 @@
 //! Compute Engine metadata probing/fetching and bounded `gcloud` project lookup.
 
+use std::ffi::OsString;
 use std::time::Duration;
 
 use hermes_core::subprocess::CommandNoWindowExt;
@@ -29,6 +30,64 @@ const MAX_GCLOUD_STDOUT_BYTES: usize = 4096;
 const GCLOUD_REAP_TIMEOUT: Duration = Duration::from_millis(250);
 const RETRYABLE_STATUS_CODES: [u16; 5] = [500, 503, 504, 408, 429];
 const GCE_PRODUCT_NAME_FILE: &str = "/sys/class/dmi/id/product_name";
+const GCLOUD_ENV_EXACT: &[&str] = &[
+    "PATH",
+    "HOME",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "SYSTEMROOT",
+    "WINDIR",
+    "TMP",
+    "TEMP",
+    "PATHEXT",
+    "LANG",
+];
+const GCLOUD_ENV_PREFIXES: &[&str] = &["CLOUDSDK_", "GOOGLE_", "LC_"];
+
+pub(super) fn is_allowed_gcloud_env_key(key: &str, case_insensitive: bool) -> bool {
+    let equal = |lhs: &str, rhs: &str| {
+        if case_insensitive {
+            lhs.eq_ignore_ascii_case(rhs)
+        } else {
+            lhs == rhs
+        }
+    };
+    GCLOUD_ENV_EXACT.iter().any(|name| equal(key, name))
+        || GCLOUD_ENV_PREFIXES.iter().any(|prefix| {
+            key.len() > prefix.len()
+                && key
+                    .get(..prefix.len())
+                    .is_some_and(|head| equal(head, prefix))
+        })
+}
+
+pub(super) fn scrubbed_gcloud_env<I>(vars: I, case_insensitive: bool) -> Vec<(OsString, OsString)>
+where
+    I: IntoIterator<Item = (OsString, OsString)>,
+{
+    let mut kept = Vec::new();
+    for (key, value) in vars {
+        if key
+            .to_str()
+            .is_some_and(|name| is_allowed_gcloud_env_key(name, case_insensitive))
+        {
+            kept.push((key, value));
+        }
+    }
+    kept
+}
+
+pub(super) fn apply_gcloud_env_from<I>(
+    cmd: &mut tokio::process::Command,
+    vars: I,
+    case_insensitive: bool,
+) where
+    I: IntoIterator<Item = (OsString, OsString)>,
+{
+    cmd.env_clear()
+        .envs(scrubbed_gcloud_env(vars, case_insensitive));
+}
 
 pub(super) fn gcloud_program(is_windows: bool) -> &'static str {
     if is_windows {
@@ -67,6 +126,7 @@ pub(super) async fn gcloud_config_project_with(
     timeout: Duration,
 ) -> Option<String> {
     let mut cmd = tokio::process::Command::new(program);
+    apply_gcloud_env_from(&mut cmd, std::env::vars_os(), cfg!(windows));
     cmd.args(args);
     gcloud_config_project_cmd(cmd, timeout).await
 }
@@ -313,3 +373,7 @@ fn finish_metadata_response(
         .map_err(|_| "could not read the Compute Engine metadata response".to_string())?;
     Ok((status, text))
 }
+
+#[cfg(test)]
+#[path = "metadata_env_tests.rs"]
+mod env_tests;
