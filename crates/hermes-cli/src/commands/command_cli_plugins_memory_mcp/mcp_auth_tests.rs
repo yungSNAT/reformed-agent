@@ -14,9 +14,18 @@ fn read_json(path: &Path) -> Value {
     serde_json::from_str(&raw).expect("parse auth json")
 }
 
+fn sorted_dir_names(path: &Path) -> Vec<std::ffi::OsString> {
+    let mut entries: Vec<_> = fs::read_dir(path)
+        .expect("readdir")
+        .map(|e| e.expect("entry").file_name())
+        .collect();
+    entries.sort();
+    entries
+}
+
 #[test]
 fn canonicalize_normalizes_equivalent_urls_and_preserves_trailing_slash() {
-    let a = canonicalize_mcp_server_url("  HTTPS://Example.COM:443/a/../mcp?token=abc#frag ")
+    let a = canonicalize_mcp_server_url("  HTTPS://Example.COM:443/a/../mcp#frag ")
         .expect("canonical https");
     let b = canonicalize_mcp_server_url("https://example.com/mcp").expect("canonical base");
     assert_eq!(a, b);
@@ -140,7 +149,7 @@ fn store_and_resolve_bind_tokens_and_reject_all_url_mismatches() {
     let resolved = resolve_bound_mcp_auth_token(
         &auth_path,
         "reports",
-        "HTTPS://REPORTS-A.EXAMPLE:8443/tenant-a/mcp/?foo=bar",
+        "HTTPS://REPORTS-A.EXAMPLE:8443/tenant-a/mcp/#section",
     )
     .expect("resolve matching url");
     assert_eq!(
@@ -152,11 +161,11 @@ fn store_and_resolve_bind_tokens_and_reject_all_url_mismatches() {
     );
     assert!(resolved.reauth_prompt("reports").is_none());
     let dbg = format!("{resolved:?}");
-    assert!(dbg.contains("[REDACTED]"), "{dbg}");
-    assert!(!dbg.contains(&token_a), "{dbg}");
+    assert!(dbg.contains("[REDACTED]") && !dbg.contains(&token_a));
 
     for wrong_url in [
         "https://reports-a.example:8443/tenant-a/mcp",
+        "https://reports-a.example:8443/tenant-a/mcp/?foo=bar",
         "https://reports-b.example:8443/tenant-a/mcp/",
         "https://reports-a.example:9443/tenant-a/mcp/",
         "https://reports-a.example/tenant-a/mcp/",
@@ -165,13 +174,10 @@ fn store_and_resolve_bind_tokens_and_reject_all_url_mismatches() {
     ] {
         let lookup =
             resolve_bound_mcp_auth_token(&auth_path, "reports", wrong_url).expect("mismatch");
-        assert!(
-            matches!(lookup, McpAuthLookup::UrlMismatch { .. }),
-            "{wrong_url}: {lookup:?}"
-        );
+        assert!(matches!(lookup, McpAuthLookup::UrlMismatch { .. }));
         let prompt = lookup.reauth_prompt("reports").expect("reauth prompt");
-        assert!(prompt.contains("hermes mcp login reports"), "{prompt}");
-        assert!(prompt.contains("different server URL"), "{prompt}");
+        assert!(prompt.contains("hermes mcp login reports"));
+        assert!(prompt.contains("different server URL"));
     }
 }
 
@@ -402,6 +408,7 @@ async fn async_wrappers_store_resolve_and_remove_without_leaking_temp_files() {
     assert!(!remove_mcp_auth_entry_async(path.clone(), "a".into())
         .await
         .expect("remove absent file"));
+    assert!(!dir.path().join(storage::MCP_AUTH_STAGE_DIR).exists());
     let bound =
         store_mcp_auth_token_async(path.clone(), "a".into(), tok_a.clone(), Some(url_a.into()))
             .await
@@ -430,11 +437,14 @@ async fn async_wrappers_store_resolve_and_remove_without_leaking_temp_files() {
         .expect("remove a"));
     let stored = read_json(&path);
     assert!(stored.get("a").is_none() && stored["b"]["token"] == tok_b);
-    let entries: Vec<_> = fs::read_dir(dir.path())
-        .expect("readdir")
-        .map(|e| e.expect("entry").file_name())
-        .collect();
-    assert_eq!(entries, vec![std::ffi::OsStr::new(MCP_AUTH_FILENAME)]);
+    assert_eq!(
+        sorted_dir_names(dir.path()),
+        vec![storage::MCP_AUTH_STAGE_DIR, MCP_AUTH_FILENAME]
+    );
+    assert_eq!(
+        sorted_dir_names(&dir.path().join(storage::MCP_AUTH_STAGE_DIR)),
+        vec![storage::MCP_AUTH_LOCK_FILENAME]
+    );
 }
 
 #[cfg(unix)]
@@ -455,13 +465,15 @@ fn unix_enforces_0600_tightens_loose_files_and_refuses_hardlinks() {
     let dir = tempfile::tempdir().expect("tempdir");
     let auth_path = dir.path().join(MCP_AUTH_FILENAME);
     let tok = synthetic_token("unix-perm");
+    let stage = dir.path().join(storage::MCP_AUTH_STAGE_DIR);
 
     store_mcp_auth_token(&auth_path, "a", &tok, Some("https://a.example/mcp")).expect("store");
-    assert_eq!(file_mode(&auth_path), 0o600, "fresh file must be 0600");
+    assert_eq!((file_mode(&auth_path), file_mode(&stage)), (0o600, 0o700));
 
+    fs::set_permissions(&stage, fs::Permissions::from_mode(0o755)).expect("loosen stage");
     fs::set_permissions(&auth_path, fs::Permissions::from_mode(0o644)).expect("loosen");
     store_mcp_auth_token(&auth_path, "b", &tok, Some("https://b.example/mcp")).expect("rewrite");
-    assert_eq!(file_mode(&auth_path), 0o600, "rewritten file must be 0600");
+    assert_eq!((file_mode(&auth_path), file_mode(&stage)), (0o600, 0o700));
 
     fs::set_permissions(&auth_path, fs::Permissions::from_mode(0o644)).expect("loosen again");
     assert!(remove_mcp_auth_entry(&auth_path, "a").expect("remove"));

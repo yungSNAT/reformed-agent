@@ -1,22 +1,36 @@
 //! URL-bound MCP authentication storage and hardened secret-file persistence.
 //!
 //! Stores per-server tokens in `mcp_auth.json` bound to each HTTP server's
-//! canonical URL and origin, using atomic same-directory temp writes with
-//! owner-only permissions (`0o600` on Unix; protected owner-only DACL on
-//! Windows) and symlink refusal on both the target file and parent directory.
+//! canonical URL (including query parameters) and origin, using anchored
+//! handle-pinned directory traversal, exclusive locking, and protected atomic
+//! staging under `mcp-tokens/` with owner-only permissions (`0o600` on Unix;
+//! protected owner-only DACL on Windows).
 
 use std::fmt;
-use std::fs;
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use hermes_config::pinned_dir::PinnedDir;
-use hermes_config::ConfigError;
 use hermes_core::AgentError;
 use reqwest::Url;
 use serde_json::{Map, Value};
 
 use crate::mcp_config::redact_display;
+
+#[path = "mcp_auth_probe.rs"]
+mod probe;
+#[path = "mcp_auth_storage.rs"]
+mod storage;
+
+pub(crate) use probe::probe_mcp_http_server_in;
+#[cfg(test)]
+pub(crate) use probe::{
+    build_probe_client_builder, is_loopback_http_bearer_target, probe_mcp_http_server,
+    probe_mcp_http_server_with_client,
+};
+
+use storage::{
+    acquire_auth_lock, has_existing_auth_or_stage, open_anchored_parent, open_unanchored_parent,
+    read_mcp_auth_text_pinned, write_mcp_auth_bytes_locked, McpAuthLockGuard, PinnedAuthTarget,
+};
 
 /// Filename of the MCP authentication store under the profile home directory.
 pub const MCP_AUTH_FILENAME: &str = "mcp_auth.json";
@@ -29,8 +43,9 @@ const REDACTED_TOKEN: &str = "[REDACTED]";
 /// Canonicalised HTTP/HTTPS MCP server URL and origin used to bind stored tokens.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CanonicalMcpServerUrl {
-    /// Normalised `scheme://host[:port][path]` without userinfo, query, or fragment,
-    /// preserving case-sensitive paths including trailing slashes.
+    /// Normalised `scheme://host[:port][path][?query]` without userinfo or
+    /// fragment, preserving case-sensitive paths (including trailing slashes)
+    /// and query parameters verbatim.
     pub url: String,
     /// ASCII serialisation of the `(scheme, host, port)` origin tuple.
     pub origin: String,
@@ -39,9 +54,11 @@ pub struct CanonicalMcpServerUrl {
 /// Validated HTTP/HTTPS MCP server URL safe to probe with `reqwest`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidatedMcpProbeUrl {
-    /// Parsed URL guaranteed to use `http://` or `https://` without embedded credentials.
+    /// Parsed URL guaranteed to use `http://` or `https://` without embedded
+    /// credentials or fragments.
     pub request_url: Url,
-    /// Canonical URL and origin without query or fragment, preserving exact paths.
+    /// Canonical URL and origin without fragment, preserving exact paths and
+    /// query strings.
     pub canonical: CanonicalMcpServerUrl,
     /// True when `request_url` uses `https://` or loopback `http://`
     /// (`localhost`, `127.0.0.1`, or `::1`).
@@ -77,7 +94,7 @@ impl fmt::Debug for McpAuthLookup {
             Self::Bound { server_url, .. } => f
                 .debug_struct("Bound")
                 .field("token", &REDACTED_TOKEN)
-                .field("server_url", server_url)
+                .field("server_url", &redact_display(server_url))
                 .finish(),
             Self::Missing => f.write_str("Missing"),
             Self::UnboundLegacy => f.write_str("UnboundLegacy"),
@@ -86,8 +103,8 @@ impl fmt::Debug for McpAuthLookup {
                 expected_url,
             } => f
                 .debug_struct("UrlMismatch")
-                .field("stored_url", stored_url)
-                .field("expected_url", expected_url)
+                .field("stored_url", &redact_display(stored_url))
+                .field("expected_url", &redact_display(expected_url))
                 .finish(),
         }
     }
@@ -121,9 +138,9 @@ fn allows_bearer_transport(parsed: &Url) -> bool {
 /// Validates an HTTP/HTTPS MCP server URL before constructing an outbound probe.
 ///
 /// Rejects non-HTTP(S) schemes, non-canonical authority delimiters, control
-/// characters, backslashes, and embedded userinfo credentials. Strips query
-/// parameters, fragments, and default ports (`80` / `443`) in `canonical` while
-/// preserving case-sensitive paths including trailing slashes.
+/// characters, backslashes, and embedded userinfo credentials. Strips fragments
+/// and default ports (`80` / `443`) while preserving case-sensitive paths
+/// (including trailing slashes) and query strings verbatim.
 pub fn validate_mcp_probe_url(raw: &str) -> Result<ValidatedMcpProbeUrl, AgentError> {
     if raw.bytes().any(|b| b.is_ascii_control() || b == b'\\') {
         return Err(AgentError::Config("invalid MCP server URL".into()));
@@ -132,7 +149,7 @@ pub fn validate_mcp_probe_url(raw: &str) -> Result<ValidatedMcpProbeUrl, AgentEr
     if trimmed.is_empty() {
         return Err(AgentError::Config("invalid MCP server URL".into()));
     }
-    let parsed = Url::parse(trimmed).map_err(|_| {
+    let mut parsed = Url::parse(trimmed).map_err(|_| {
         AgentError::Config(format!(
             "invalid MCP server URL '{}'",
             redact_display(trimmed)
@@ -149,8 +166,13 @@ pub fn validate_mcp_probe_url(raw: &str) -> Result<ValidatedMcpProbeUrl, AgentEr
             "MCP server URL must use http(s)://host without embedded credentials".into(),
         ));
     }
+    parsed.set_fragment(None);
     let origin = parsed.origin().ascii_serialization();
-    let url = format!("{origin}{}", parsed.path());
+    let mut url = format!("{origin}{}", parsed.path());
+    if let Some(query) = parsed.query() {
+        url.push('?');
+        url.push_str(query);
+    }
     let allows_bearer_auth = allows_bearer_transport(&parsed);
     Ok(ValidatedMcpProbeUrl {
         request_url: parsed,
@@ -187,86 +209,6 @@ fn has_embedded_authority_credentials(trimmed: &str, parsed: &Url) -> bool {
     has_parsed_userinfo || authority.is_empty() || authority.contains('@')
 }
 
-fn config_err_to_io(err: ConfigError) -> AgentError {
-    AgentError::Io(err.to_string())
-}
-
-fn verify_parent_dir_no_symlink(path: &Path) -> Result<&Path, AgentError> {
-    let parent = path
-        .parent()
-        .filter(|dir| !dir.as_os_str().is_empty())
-        .ok_or_else(|| {
-            AgentError::Io(format!(
-                "MCP auth path has no parent directory: {}",
-                path.display()
-            ))
-        })?;
-    if path.file_name().is_none() {
-        return Err(AgentError::Io(format!(
-            "MCP auth path has no file name: {}",
-            path.display()
-        )));
-    }
-    match PinnedDir::open_existing(parent) {
-        Ok(Some(_dir)) => Ok(parent),
-        Ok(None) => Err(AgentError::Io(format!(
-            "MCP auth directory does not exist: {}",
-            parent.display()
-        ))),
-        Err(err) => Err(AgentError::Io(format!(
-            "refusing unsafe MCP auth directory {}: {err}",
-            parent.display()
-        ))),
-    }
-}
-
-fn verify_target_file_no_symlink(path: &Path) -> Result<bool, AgentError> {
-    let meta = match fs::symlink_metadata(path) {
-        Ok(meta) => meta,
-        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(false),
-        Err(err) => {
-            return Err(AgentError::Io(format!(
-                "cannot inspect {}: {err}",
-                path.display()
-            )));
-        }
-    };
-    if !meta.file_type().is_file() {
-        return Err(AgentError::Io(format!(
-            "refusing symlink or non-regular file at {}",
-            path.display()
-        )));
-    }
-    if meta.len() > MAX_MCP_AUTH_BYTES {
-        return Err(AgentError::Io(format!(
-            "MCP auth file {} exceeds {MAX_MCP_AUTH_BYTES} bytes",
-            path.display()
-        )));
-    }
-    Ok(true)
-}
-
-fn read_mcp_auth_text(path: &Path) -> Result<Option<String>, AgentError> {
-    verify_parent_dir_no_symlink(path)?;
-    if !verify_target_file_no_symlink(path)? {
-        return Ok(None);
-    }
-    let read = hermes_config::read_regular_file_no_follow(path).map_err(config_err_to_io)?;
-    Ok(Some(read.content))
-}
-
-fn write_mcp_auth_bytes(path: &Path, bytes: &[u8]) -> Result<(), AgentError> {
-    verify_parent_dir_no_symlink(path)?;
-    verify_target_file_no_symlink(path)?;
-    if bytes.len() as u64 > MAX_MCP_AUTH_BYTES {
-        return Err(AgentError::Config(format!(
-            "MCP auth payload for {} exceeds {MAX_MCP_AUTH_BYTES} bytes",
-            path.display()
-        )));
-    }
-    hermes_config::atomic_write_owner_only(path, bytes).map_err(config_err_to_io)
-}
-
 fn parse_mcp_auth_object(path: &Path, raw: &str) -> Result<Map<String, Value>, AgentError> {
     let parsed: Value = serde_json::from_str(raw).map_err(|err| {
         let at = hermes_core::secret_values::json_error_at(&err);
@@ -294,24 +236,29 @@ fn validate_token_value(raw: &str) -> Result<String, AgentError> {
     Ok(token.to_string())
 }
 
-/// Stores an MCP auth token for `server_name` in `path`, binding HTTP servers
-/// to their canonical `server_url` and `server_origin` using hardened atomic
-/// owner-only writes.
-pub fn store_mcp_auth_token(
-    path: &Path,
-    server_name: &str,
-    token: &str,
-    server_url: Option<&str>,
-) -> Result<Option<CanonicalMcpServerUrl>, AgentError> {
-    let token = validate_token_value(token)?;
-    let bound = server_url.map(canonicalize_mcp_server_url).transpose()?;
-    let mut map = match read_mcp_auth_text(path)? {
-        Some(raw) => parse_mcp_auth_object(path, &raw)?,
-        None => Map::new(),
-    };
+fn serialize_mcp_auth_map(
+    map: &Map<String, Value>,
+    allow_compact_fallback: bool,
+) -> Result<String, AgentError> {
+    let pretty = serde_json::to_string_pretty(map).expect("serializing JSON object cannot fail");
+    if pretty.len() as u64 <= MAX_MCP_AUTH_BYTES {
+        return Ok(pretty);
+    }
+    if allow_compact_fallback {
+        let compact = serde_json::to_string(map).expect("serializing JSON object cannot fail");
+        if compact.len() as u64 <= MAX_MCP_AUTH_BYTES {
+            return Ok(compact);
+        }
+    }
+    Err(AgentError::Config(format!(
+        "MCP auth payload exceeds {MAX_MCP_AUTH_BYTES} bytes"
+    )))
+}
+
+fn build_auth_entry(token: String, bound: Option<&CanonicalMcpServerUrl>) -> Value {
     let mut entry = Map::new();
     entry.insert("token".into(), Value::String(token));
-    if let Some(ref canonical) = bound {
+    if let Some(canonical) = bound {
         entry.insert("server_url".into(), Value::String(canonical.url.clone()));
         entry.insert(
             "server_origin".into(),
@@ -322,30 +269,183 @@ pub fn store_mcp_auth_token(
         "updated_at".into(),
         Value::String(hermes_core::time::now_rfc3339()),
     );
-    map.insert(server_name.to_string(), Value::Object(entry));
-    let payload = serde_json::to_string_pretty(&Value::Object(map))
-        .expect("serializing JSON object cannot fail");
-    write_mcp_auth_bytes(path, payload.as_bytes())?;
+    Value::Object(entry)
+}
+
+fn store_mcp_auth_token_with_target(
+    target: &PinnedAuthTarget,
+    server_name: &str,
+    token: String,
+    bound: Option<CanonicalMcpServerUrl>,
+    verify_under_lock: impl FnOnce() -> Result<(), AgentError>,
+) -> Result<Option<CanonicalMcpServerUrl>, AgentError> {
+    let lock = acquire_auth_lock(target)?;
+    verify_under_lock()?;
+    let mut map = match read_mcp_auth_text_pinned(target)? {
+        Some(raw) => parse_mcp_auth_object(&target.target_path, &raw)?,
+        None => Map::new(),
+    };
+    map.insert(
+        server_name.to_string(),
+        build_auth_entry(token, bound.as_ref()),
+    );
+    let payload = serialize_mcp_auth_map(&map, false)?;
+    write_mcp_auth_bytes_locked(target, &lock, payload.as_bytes())?;
     Ok(bound)
+}
+
+/// Stores an MCP auth token anchored under `config_dir`, running
+/// `verify_under_lock` while holding the exclusive auth-store lock before
+/// reading and publishing `mcp_auth.json`.
+pub(crate) fn store_mcp_auth_token_verified_in(
+    config_dir: &Path,
+    path: &Path,
+    server_name: &str,
+    token: &str,
+    server_url: Option<&str>,
+    verify_under_lock: impl FnOnce() -> Result<(), AgentError>,
+) -> Result<Option<CanonicalMcpServerUrl>, AgentError> {
+    let token = validate_token_value(token)?;
+    let bound = server_url.map(canonicalize_mcp_server_url).transpose()?;
+    let target = open_anchored_parent(config_dir, path)?;
+    store_mcp_auth_token_with_target(&target, server_name, token, bound, verify_under_lock)
+}
+
+/// Stores an MCP auth token for `server_name` in `path` anchored at `config_dir`.
+pub fn store_mcp_auth_token_in(
+    config_dir: &Path,
+    path: &Path,
+    server_name: &str,
+    token: &str,
+    server_url: Option<&str>,
+) -> Result<Option<CanonicalMcpServerUrl>, AgentError> {
+    store_mcp_auth_token_verified_in(config_dir, path, server_name, token, server_url, || Ok(()))
+}
+
+/// Stores an MCP auth token for `server_name` in `path`, binding HTTP servers
+/// to their canonical `server_url` and `server_origin` using hardened atomic
+/// owner-only writes staged inside `mcp-tokens/`.
+pub fn store_mcp_auth_token(
+    path: &Path,
+    server_name: &str,
+    token: &str,
+    server_url: Option<&str>,
+) -> Result<Option<CanonicalMcpServerUrl>, AgentError> {
+    let token = validate_token_value(token)?;
+    let bound = server_url.map(canonicalize_mcp_server_url).transpose()?;
+    let target = open_unanchored_parent(path)?;
+    store_mcp_auth_token_with_target(&target, server_name, token, bound, || Ok(()))
+}
+
+fn remove_matching_auth_keys(map: &mut Map<String, Value>, server_name: &str) -> bool {
+    let before = map.len();
+    let trimmed = server_name.trim();
+    map.retain(|key, _| {
+        if trimmed.is_empty() {
+            key != server_name
+        } else {
+            key.trim() != trimmed
+        }
+    });
+    map.len() != before
+}
+
+fn remove_mcp_auth_entry_locked(
+    target: &PinnedAuthTarget,
+    lock: &McpAuthLockGuard,
+    server_name: &str,
+) -> Result<bool, AgentError> {
+    let Some(raw) = read_mcp_auth_text_pinned(target)? else {
+        return Ok(false);
+    };
+    let Ok(Value::Object(mut map)) = serde_json::from_str::<Value>(&raw) else {
+        return Ok(false);
+    };
+    if !remove_matching_auth_keys(&mut map, server_name) {
+        return Ok(false);
+    }
+    let payload = serialize_mcp_auth_map(&map, true)?;
+    write_mcp_auth_bytes_locked(target, lock, payload.as_bytes())?;
+    Ok(true)
+}
+
+fn needs_remove_lock(target: &PinnedAuthTarget, force_lock: bool) -> Result<bool, AgentError> {
+    if force_lock {
+        return Ok(true);
+    }
+    has_existing_auth_or_stage(target)
+}
+
+/// Retires any saved auth entry for `server_name` first and then executes
+/// `after_auth_removed` under the same exclusive auth-store lock so config
+/// deletion and credential retirement share a commit boundary with `login`.
+pub(crate) fn with_mcp_auth_remove_lock_in<R>(
+    config_dir: &Path,
+    path: &Path,
+    server_name: &str,
+    force_lock: bool,
+    after_auth_removed: impl FnOnce() -> Result<R, AgentError>,
+) -> Result<(bool, R), AgentError> {
+    let target = open_anchored_parent(config_dir, path)?;
+    if !needs_remove_lock(&target, force_lock)? {
+        return Ok((false, after_auth_removed()?));
+    }
+    let lock = acquire_auth_lock(&target)?;
+    let removed_auth = remove_mcp_auth_entry_locked(&target, &lock, server_name)?;
+    let result = after_auth_removed()?;
+    Ok((removed_auth, result))
+}
+
+/// Removes any saved MCP auth entry for `server_name` from `path` anchored at
+/// `config_dir`.
+pub fn remove_mcp_auth_entry_in(
+    config_dir: &Path,
+    path: &Path,
+    server_name: &str,
+) -> Result<bool, AgentError> {
+    let (removed, ()) =
+        with_mcp_auth_remove_lock_in(config_dir, path, server_name, false, || Ok(()))?;
+    Ok(removed)
 }
 
 /// Removes any saved MCP auth entry for `server_name` from `path` using
 /// hardened atomic owner-only writes. Returns `Ok(true)` when an entry was
 /// removed, or `Ok(false)` when the file or entry was absent (or non-object).
 pub fn remove_mcp_auth_entry(path: &Path, server_name: &str) -> Result<bool, AgentError> {
-    let Some(raw) = read_mcp_auth_text(path)? else {
-        return Ok(false);
-    };
-    let Ok(Value::Object(mut map)) = serde_json::from_str::<Value>(&raw) else {
-        return Ok(false);
-    };
-    if map.remove(server_name).is_none() {
+    let target = open_unanchored_parent(path)?;
+    if !has_existing_auth_or_stage(&target)? {
         return Ok(false);
     }
-    let payload = serde_json::to_string_pretty(&Value::Object(map))
-        .expect("serializing JSON object cannot fail");
-    write_mcp_auth_bytes(path, payload.as_bytes())?;
-    Ok(true)
+    let lock = acquire_auth_lock(&target)?;
+    remove_mcp_auth_entry_locked(&target, &lock, server_name)
+}
+
+fn resolve_bound_with_target(
+    target: &PinnedAuthTarget,
+    server_name: &str,
+    expected: &CanonicalMcpServerUrl,
+) -> Result<McpAuthLookup, AgentError> {
+    let Some(raw) = read_mcp_auth_text_pinned(target)? else {
+        return Ok(McpAuthLookup::Missing);
+    };
+    let map = parse_mcp_auth_object(&target.target_path, &raw)?;
+    let Some(entry_val) = map.get(server_name) else {
+        return Ok(McpAuthLookup::Missing);
+    };
+    evaluate_auth_entry(entry_val, expected)
+}
+
+/// Resolves a stored MCP auth token for `server_name` against `configured_url`
+/// anchored at `config_dir`.
+pub fn resolve_bound_mcp_auth_token_in(
+    config_dir: &Path,
+    path: &Path,
+    server_name: &str,
+    configured_url: &str,
+) -> Result<McpAuthLookup, AgentError> {
+    let expected = canonicalize_mcp_server_url(configured_url)?;
+    let target = open_anchored_parent(config_dir, path)?;
+    resolve_bound_with_target(&target, server_name, &expected)
 }
 
 /// Resolves a stored MCP auth token for `server_name` against `configured_url`.
@@ -358,14 +458,8 @@ pub fn resolve_bound_mcp_auth_token(
     configured_url: &str,
 ) -> Result<McpAuthLookup, AgentError> {
     let expected = canonicalize_mcp_server_url(configured_url)?;
-    let Some(raw) = read_mcp_auth_text(path)? else {
-        return Ok(McpAuthLookup::Missing);
-    };
-    let map = parse_mcp_auth_object(path, &raw)?;
-    let Some(entry_val) = map.get(server_name) else {
-        return Ok(McpAuthLookup::Missing);
-    };
-    evaluate_auth_entry(entry_val, &expected)
+    let target = open_unanchored_parent(path)?;
+    resolve_bound_with_target(&target, server_name, &expected)
 }
 
 fn evaluate_auth_entry(
@@ -458,69 +552,30 @@ pub async fn resolve_bound_mcp_auth_token_async(
     run_blocking(move || resolve_bound_mcp_auth_token(&path, &server_name, &configured_url)).await
 }
 
-async fn attach_bound_mcp_auth(
-    req: reqwest::RequestBuilder,
-    mcp_auth_path: &Path,
-    srv: &str,
-    url: &str,
-) -> Result<reqwest::RequestBuilder, AgentError> {
-    match resolve_bound_mcp_auth_token_async(
-        mcp_auth_path.to_path_buf(),
-        srv.to_string(),
-        url.to_string(),
-    )
+/// Async wrapper around [`resolve_bound_mcp_auth_token_in`] running filesystem I/O on the blocking pool.
+pub async fn resolve_bound_mcp_auth_token_in_async(
+    config_dir: PathBuf,
+    path: PathBuf,
+    server_name: String,
+    configured_url: String,
+) -> Result<McpAuthLookup, AgentError> {
+    run_blocking(move || {
+        resolve_bound_mcp_auth_token_in(&config_dir, &path, &server_name, &configured_url)
+    })
     .await
-    {
-        Ok(McpAuthLookup::Bound { token, .. }) => Ok(req.bearer_auth(token)),
-        Ok(other) => {
-            if let Some(prompt) = other.reauth_prompt(srv) {
-                println!("  Auth: refused ({prompt})");
-            }
-            Ok(req)
-        }
-        Err(AgentError::Config(reason)) => {
-            println!("  Auth: refused ({reason})");
-            Ok(req)
-        }
-        Err(err) => Err(err),
-    }
 }
 
-pub(crate) async fn probe_mcp_http_server_with_client(
-    client: &reqwest::Client,
-    mcp_auth_path: &Path,
-    srv: &str,
-    url: &str,
-) -> Result<(), AgentError> {
-    let target = validate_mcp_probe_url(url)?;
-    let mut req = client
-        .get(target.request_url)
-        .timeout(std::time::Duration::from_secs(5));
-    if target.allows_bearer_auth {
-        req = attach_bound_mcp_auth(req, mcp_auth_path, srv, url).await?;
-    } else {
-        println!("  Auth: withheld (bearer tokens require https:// or loopback http://)");
-    }
-    match req.send().await {
-        Ok(resp) => println!("  Status: {} (reachable)", resp.status()),
-        // The error would otherwise print the unredacted URL.
-        Err(e) => println!("  Status: unreachable ({})", e.without_url()),
-    }
-    Ok(())
-}
-
-pub(crate) async fn probe_mcp_http_server(
-    mcp_auth_path: &Path,
-    srv: &str,
-    url: &str,
-) -> Result<(), AgentError> {
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .expect("HTTP client builds as Client::new() does");
-    probe_mcp_http_server_with_client(&client, mcp_auth_path, srv, url).await
+#[cfg(test)]
+fn write_mcp_auth_bytes(path: &Path, bytes: &[u8]) -> Result<(), AgentError> {
+    let target = open_unanchored_parent(path)?;
+    let lock = acquire_auth_lock(&target)?;
+    write_mcp_auth_bytes_locked(&target, &lock, bytes)
 }
 
 #[cfg(test)]
 #[path = "mcp_auth_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "mcp_auth_r2_tests.rs"]
+mod r2_tests;

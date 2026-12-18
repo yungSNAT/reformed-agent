@@ -79,6 +79,7 @@ async fn mcp_remove_matches_trimmed_object_keys_and_handles_non_object_and_dir_e
     assert_eq!(empty_msg, "No MCP config to modify.");
     assert!(!dir.path().join("config.yaml").exists());
     assert!(!dir.path().join(MCP_AUTH_FILENAME).exists());
+    assert!(!dir.path().join("mcp-tokens").exists());
 
     fs::write(
         &servers_path,
@@ -111,51 +112,28 @@ async fn mcp_remove_matches_trimmed_object_keys_and_handles_non_object_and_dir_e
 #[tokio::test]
 async fn mcp_remove_retries_incomplete_auth_cleanup_idempotently() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let servers_path = dir.path().join("mcp_servers.json");
-    let yaml_path = dir.path().join("config.yaml");
-    let auth_path = dir.path().join(MCP_AUTH_FILENAME);
-    let backup_path = dir.path().join("mcp_auth.backup.json");
-    let url_a = "https://reports-a.example/mcp";
-    let url_b = "https://reports-b.example/mcp";
+    let (servers_path, yaml_path) = (dir.path().join("mcp_servers.json"), dir.path().join("config.yaml"));
+    let (auth_path, backup_path) = (dir.path().join(MCP_AUTH_FILENAME), dir.path().join("mcp_auth.backup.json"));
+    let (url_a, url_b) = ("https://reports-a.example/mcp", "https://reports-b.example/mcp");
 
-    fs::write(
-        &servers_path,
-        json!({ "reports": { "url": url_a }, "other": { "url": url_b } }).to_string(),
-    )
-    .expect("write json");
-    fs::write(
-        &yaml_path,
-        format!("mcp_servers:\n  - name: reports\n    url: {url_a}\n  - name: other\n    url: {url_b}\n"),
-    )
-    .expect("write yaml");
+    fs::write(&servers_path, json!({ "reports": { "url": url_a }, "other": { "url": url_b } }).to_string()).expect("json");
+    fs::write(&yaml_path, format!("mcp_servers:\n  - name: reports\n    url: {url_a}\n  - name: other\n    url: {url_b}\n")).expect("yaml");
     store_mcp_auth_token(&auth_path, "reports", &dynamic_token("r"), Some(url_a)).expect("tok r");
     store_mcp_auth_token(&auth_path, "other", &dynamic_token("o"), Some(url_b)).expect("tok o");
 
     fs::rename(&auth_path, &backup_path).expect("backup auth");
     fs::create_dir(&auth_path).expect("break auth path");
-    let err = remove_mcp_server(dir.path(), Some("reports".into()))
-        .await
-        .expect_err("auth fails");
+    let err = remove_mcp_server(dir.path(), Some("reports".into())).await.expect_err("auth fails");
     assert!(matches!(err, hermes_core::AgentError::Io(_)), "{err}");
+    assert!(read_json(&servers_path).get("reports").is_some());
+    assert!(hermes_config::load_user_config_file(&yaml_path).expect("yaml").mcp_servers.iter().any(|e| e.name == "reports"));
 
     fs::remove_dir(&auth_path).expect("clear dir");
     fs::rename(&backup_path, &auth_path).expect("restore auth");
-    let retry = remove_mcp_server(dir.path(), Some("reports".into()))
-        .await
-        .expect("retry ok");
-    assert_eq!(retry, "MCP server 'reports' removed.");
-    assert_eq!(
-        resolve_bound_mcp_auth_token(&auth_path, "reports", url_a).expect("cleaned"),
-        McpAuthLookup::Missing
-    );
-    assert!(matches!(
-        resolve_bound_mcp_auth_token(&auth_path, "other", url_b).expect("kept"),
-        McpAuthLookup::Bound { .. }
-    ));
-    let third = remove_mcp_server(dir.path(), Some("reports".into()))
-        .await
-        .expect("third ok");
-    assert_eq!(third, "MCP server 'reports' not found.");
+    assert_eq!(remove_mcp_server(dir.path(), Some("reports".into())).await.expect("retry"), "MCP server 'reports' removed.");
+    assert_eq!(resolve_bound_mcp_auth_token(&auth_path, "reports", url_a).expect("gone"), McpAuthLookup::Missing);
+    assert!(matches!(resolve_bound_mcp_auth_token(&auth_path, "other", url_b).expect("kept"), McpAuthLookup::Bound { .. }));
+    assert_eq!(remove_mcp_server(dir.path(), Some("reports".into())).await.expect("third"), "MCP server 'reports' not found.");
 }
 
 #[tokio::test]
@@ -241,10 +219,53 @@ fn mcp_auth_write_rejects_oversized_serialized_payload_for_store_and_remove() {
     compact.push('}');
     assert!(compact.len() as u64 <= MAX_MCP_AUTH_BYTES);
     fs::write(&remove_path, &compact).expect("write compact store");
-    let err = remove_mcp_auth_entry(&remove_path, "drop").expect_err("pretty expansion > 1 MiB");
-    assert!(matches!(err, hermes_core::AgentError::Config(_)), "{err}");
+    assert!(remove_mcp_auth_entry(&remove_path, "drop")
+        .expect("compact fallback allows removing from near-limit store"));
+    let updated_raw = fs::read_to_string(&remove_path).expect("read updated compact");
+    assert!(updated_raw.len() as u64 <= MAX_MCP_AUTH_BYTES);
+    let updated_json: Value = serde_json::from_str(&updated_raw).expect("valid json");
+    assert!(updated_json.get("drop").is_none());
+    assert_eq!(updated_json["k0"]["t"], 1);
+    assert_eq!(updated_json["k44999"]["t"], 1);
+}
+
+#[tokio::test]
+async fn mcp_remove_matches_padded_yaml_and_auth_server_names() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let servers_path = dir.path().join("mcp_servers.json");
+    let yaml_path = dir.path().join("config.yaml");
+    let auth_path = dir.path().join(MCP_AUTH_FILENAME);
+    let url_a = "https://reports-a.example/mcp";
+    let url_b = "https://reports-b.example/mcp";
+
+    fs::write(
+        &servers_path,
+        json!({ " reports ": { "url": url_a }, "other": { "url": url_b } }).to_string(),
+    )
+    .expect("json");
+    fs::write(
+        &yaml_path,
+        format!("mcp_servers:\n  - name: \" reports \"\n    url: {url_a}\n  - name: other\n    url: {url_b}\n"),
+    )
+    .expect("yaml");
+    store_mcp_auth_token(&auth_path, " reports ", &dynamic_token("pad"), Some(url_a))
+        .expect("auth padded");
+    store_mcp_auth_token(&auth_path, "other", &dynamic_token("keep"), Some(url_b))
+        .expect("auth other");
+
+    let msg = remove_mcp_server(dir.path(), Some("reports".into()))
+        .await
+        .expect("remove padded");
+    assert_eq!(msg, "MCP server 'reports' removed.");
     assert_eq!(
-        fs::read_to_string(&remove_path).expect("unchanged"),
-        compact
+        read_json(&servers_path),
+        json!({ "other": { "url": url_b } })
     );
+    let yaml = hermes_config::load_user_config_file(&yaml_path)
+        .expect("yaml")
+        .mcp_servers;
+    assert_eq!(yaml.len(), 1);
+    assert_eq!(yaml[0].name, "other");
+    assert!(read_json(&auth_path).get(" reports ").is_none());
+    assert!(read_json(&auth_path).get("other").is_some());
 }

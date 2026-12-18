@@ -177,121 +177,7 @@ async fn handle_mcp_add(
     Ok(())
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum JsonRemoveStatus {
-    FileMissing,
-    NotFound,
-    Removed,
-}
-
-fn remove_named_server_from_json(servers: &mut serde_json::Value, srv: &str) -> bool {
-    let Some(obj) = servers.as_object_mut() else {
-        return false;
-    };
-    if let Some(array) = obj
-        .get_mut("servers")
-        .and_then(serde_json::Value::as_array_mut)
-    {
-        let before = array.len();
-        array.retain(|item| {
-            item.get("name")
-                .and_then(serde_json::Value::as_str)
-                .map(str::trim)
-                != Some(srv)
-        });
-        return array.len() != before;
-    }
-    let before = obj.len();
-    obj.retain(|key, _| key.trim() != srv);
-    obj.len() != before
-}
-
-async fn remove_mcp_server_json_entry(
-    mcp_config_path: &Path,
-    srv: &str,
-) -> Result<JsonRemoveStatus, hermes_core::AgentError> {
-    let content = match tokio::fs::read_to_string(mcp_config_path).await {
-        Ok(content) => content,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(JsonRemoveStatus::FileMissing);
-        }
-        Err(err) => return Err(hermes_core::AgentError::Io(err.to_string())),
-    };
-    let mut servers: serde_json::Value =
-        serde_json::from_str(&content).unwrap_or(serde_json::json!({}));
-    if !remove_named_server_from_json(&mut servers, srv) {
-        return Ok(JsonRemoveStatus::NotFound);
-    }
-    let json = serde_json::to_string_pretty(&servers)
-        .map_err(|e| hermes_core::AgentError::Config(e.to_string()))?;
-    tokio::fs::write(mcp_config_path, json)
-        .await
-        .map_err(|e| hermes_core::AgentError::Io(e.to_string()))?;
-    Ok(JsonRemoveStatus::Removed)
-}
-
-async fn remove_yaml_mcp_server_if_present(
-    config_dir: &Path,
-    srv: &str,
-) -> Result<bool, hermes_core::AgentError> {
-    let dir = config_dir.to_path_buf();
-    let name = srv.to_string();
-    tokio::task::spawn_blocking(move || {
-        let yaml_path = dir.join("config.yaml");
-        let cfg = hermes_config::load_user_config_file(&yaml_path)
-            .map_err(|e| hermes_core::AgentError::Config(e.to_string()))?;
-        if !cfg.mcp_servers.iter().any(|entry| entry.name == name) {
-            return Ok(false);
-        }
-        update_yaml_mcp_server(&dir, &name, None, None, false, None, true)?;
-        Ok(true)
-    })
-    .await
-    .expect("YAML MCP removal task did not panic")
-}
-
-fn format_mcp_remove_message(
-    srv: &str,
-    json_status: JsonRemoveStatus,
-    removed_extra: bool,
-) -> String {
-    let shown = crate::mcp_config::redact_display(srv);
-    match (json_status, removed_extra) {
-        (JsonRemoveStatus::Removed, _) | (_, true) => format!("MCP server '{shown}' removed."),
-        (JsonRemoveStatus::FileMissing, false) => "No MCP config to modify.".to_string(),
-        (JsonRemoveStatus::NotFound, false) => format!("MCP server '{shown}' not found."),
-    }
-}
-
-async fn remove_mcp_server(
-    config_dir: &Path,
-    selected: Option<String>,
-) -> Result<String, hermes_core::AgentError> {
-    let mcp_config_path = config_dir.join("mcp_servers.json");
-    let mcp_auth_path = config_dir.join(mcp_auth::MCP_AUTH_FILENAME);
-    let srv = selected.ok_or_else(|| {
-        hermes_core::AgentError::Config(
-            "Missing server name. Usage: hermes mcp remove <name>".into(),
-        )
-    })?;
-    let json_status = remove_mcp_server_json_entry(&mcp_config_path, &srv).await?;
-    let removed_yaml = remove_yaml_mcp_server_if_present(config_dir, &srv).await?;
-    let removed_auth = mcp_auth::remove_mcp_auth_entry_async(mcp_auth_path, srv.clone()).await?;
-    Ok(format_mcp_remove_message(
-        &srv,
-        json_status,
-        removed_yaml || removed_auth,
-    ))
-}
-
-async fn handle_mcp_remove(
-    config_dir: &Path,
-    selected: Option<String>,
-) -> Result<(), hermes_core::AgentError> {
-    let msg = remove_mcp_server(config_dir, selected).await?;
-    println!("{msg}");
-    Ok(())
-}
+include!("mcp_remove_actions.rs");
 
 async fn handle_mcp_serve() -> Result<(), hermes_core::AgentError> {
     use hermes_skills::{FileSkillStore, SkillManager};
@@ -367,7 +253,7 @@ async fn handle_mcp_test(
     print_mcp_server_details(&srv, entry);
     if entry.transport_kind() == McpTransportKind::Http {
         let url = entry.url.as_deref().unwrap_or_default();
-        mcp_auth::probe_mcp_http_server(&mcp_auth_path, &srv, url).await?;
+        mcp_auth::probe_mcp_http_server_in(config_dir, &mcp_auth_path, &srv, url).await?;
     } else {
         println!("  Status: stdio transport (not testable via HTTP)");
     }
@@ -452,6 +338,55 @@ fn resolve_login_server_url(
     Ok(entry.url.clone())
 }
 
+fn resolve_login_canonical_url(
+    mcp_config_path: &Path,
+    srv: &str,
+) -> Result<Option<mcp_auth::CanonicalMcpServerUrl>, hermes_core::AgentError> {
+    let raw = resolve_login_server_url(mcp_config_path, srv)?;
+    raw.as_deref()
+        .map(mcp_auth::canonicalize_mcp_server_url)
+        .transpose()
+}
+
+async fn commit_mcp_login_token(
+    config_dir: &Path,
+    srv: &str,
+    token: String,
+    expected_url: Option<String>,
+) -> Result<(), hermes_core::AgentError> {
+    let dir = config_dir.to_path_buf();
+    let mcp_config_path = dir.join("mcp_servers.json");
+    let mcp_auth_path = dir.join(mcp_auth::MCP_AUTH_FILENAME);
+    let expected_canonical = expected_url
+        .as_deref()
+        .map(mcp_auth::canonicalize_mcp_server_url)
+        .transpose()?;
+    let server_name = srv.to_string();
+    let server_name_check = server_name.clone();
+    tokio::task::spawn_blocking(move || {
+        mcp_auth::store_mcp_auth_token_verified_in(
+            &dir,
+            &mcp_auth_path,
+            &server_name,
+            &token,
+            expected_url.as_deref(),
+            || {
+                let current = resolve_login_canonical_url(&mcp_config_path, &server_name_check)?;
+                if current != expected_canonical {
+                    return Err(hermes_core::AgentError::Config(format!(
+                        "MCP server '{}' configuration changed during login; re-run `hermes mcp login`",
+                        crate::mcp_config::redact_display(&server_name_check)
+                    )));
+                }
+                Ok(())
+            },
+        )
+    })
+    .await
+    .expect("MCP auth login commit task did not panic")?;
+    Ok(())
+}
+
 async fn handle_mcp_login(
     config_dir: &Path,
     selected: Option<String>,
@@ -465,8 +400,7 @@ async fn handle_mcp_login(
     })?;
     let server_url = resolve_login_server_url(&mcp_config_path, &srv)?;
     let token = read_mcp_login_token(&srv)?;
-    mcp_auth::store_mcp_auth_token_async(mcp_auth_path.clone(), srv.clone(), token, server_url)
-        .await?;
+    commit_mcp_login_token(config_dir, &srv, token, server_url).await?;
     println!(
         "Stored MCP auth token for '{}' in {}",
         crate::mcp_config::redact_display(&srv),

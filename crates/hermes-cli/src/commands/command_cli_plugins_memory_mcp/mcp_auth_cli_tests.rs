@@ -8,9 +8,12 @@ use tokio::net::TcpListener;
 
 use super::mcp_auth::{
     probe_mcp_http_server, probe_mcp_http_server_with_client, resolve_bound_mcp_auth_token,
-    store_mcp_auth_token, McpAuthLookup, MCP_AUTH_FILENAME,
+    store_mcp_auth_token, McpAuthLookup, MAX_MCP_AUTH_BYTES, MCP_AUTH_FILENAME,
 };
-use super::{handle_mcp_remove, handle_mcp_test, reliquary_yaml_status, resolve_login_server_url};
+use super::{
+    commit_mcp_login_token, handle_mcp_remove, handle_mcp_test, reliquary_yaml_status,
+    resolve_login_server_url,
+};
 
 #[path = "mcp_remove_cli_tests.rs"]
 mod remove_tests;
@@ -194,29 +197,116 @@ async fn mcp_test_rejects_credential_urls_before_sending_and_handles_unreachable
 }
 
 #[tokio::test]
-async fn mcp_test_handles_non_object_auth_without_sending_token_and_fails_on_io_error() {
+async fn mcp_test_withholds_bearer_for_query_mismatch_and_sends_for_exact_query() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let servers_path = dir.path().join("mcp_servers.json");
+    let auth_path = dir.path().join(MCP_AUTH_FILENAME);
+    let token = dynamic_token("query");
+
+    let (base_a, reqs_a) = spawn_auth_capture_server().await;
+    let url_tenant_a = format!("{base_a}?tenant=a");
+    store_mcp_auth_token(&auth_path, "reports", &token, Some(&url_tenant_a)).expect("bind q");
+
+    let url_tenant_b = format!("{base_a}?tenant=b");
+    fs::write(
+        &servers_path,
+        json!({ "reports": { "url": url_tenant_b } }).to_string(),
+    )
+    .expect("cfg b");
+    handle_mcp_test(dir.path(), Some("reports".into()))
+        .await
+        .expect("probe query mismatch");
+    let seen_b = captured_lower(&reqs_a);
+    assert!(seen_b.contains("get /mcp?tenant=b "), "{seen_b}");
+    assert!(
+        !seen_b.contains("authorization:") && !seen_b.contains(&token),
+        "{seen_b}"
+    );
+
+    let (base_ok, reqs_ok) = spawn_auth_capture_server().await;
+    let bound_ok = format!("{base_ok}?tenant=a");
+    store_mcp_auth_token(&auth_path, "reports", &token, Some(&bound_ok)).expect("bind ok");
+    fs::write(
+        &servers_path,
+        json!({ "reports": { "url": format!("{bound_ok}#frag") } }).to_string(),
+    )
+    .expect("cfg ok");
+    handle_mcp_test(dir.path(), Some("reports".into()))
+        .await
+        .expect("probe exact query");
+    let seen_ok = captured_lower(&reqs_ok);
+    let expected = format!("authorization: bearer {}", token.to_ascii_lowercase());
+    assert!(seen_ok.contains("get /mcp?tenant=a "), "{seen_ok}");
+    assert!(seen_ok.contains(&expected), "{seen_ok}");
+}
+
+#[tokio::test]
+async fn mcp_test_handles_non_object_and_io_auth_errors_without_sending_token() {
     let dir = tempfile::tempdir().expect("tempdir");
     let servers_path = dir.path().join("mcp_servers.json");
     let auth_path = dir.path().join(MCP_AUTH_FILENAME);
 
     let (url, reqs) = spawn_auth_capture_server().await;
-    fs::write(
-        &servers_path,
-        json!({ "reports": { "url": url } }).to_string(),
-    )
-    .expect("cfg");
+    fs::write(&servers_path, json!({ "reports": { "url": url } }).to_string()).expect("cfg");
     fs::write(&auth_path, "[]").expect("non-object auth");
-    handle_mcp_test(dir.path(), Some("reports".into()))
-        .await
-        .expect("non-object auth refuses credentials and probes");
+    handle_mcp_test(dir.path(), Some("reports".into())).await.expect("non-object");
     assert!(!captured_lower(&reqs).contains("authorization:"));
 
-    fs::remove_file(&auth_path).expect("rm file");
-    fs::create_dir(&auth_path).expect("dir as auth file");
-    let err = handle_mcp_test(dir.path(), Some("reports".into()))
+    for make_broken in [true, false] {
+        let (target_url, seen_reqs) = spawn_auth_capture_server().await;
+        fs::write(&servers_path, json!({ "reports": { "url": target_url } }).to_string())
+            .expect("cfg");
+        if make_broken {
+            fs::write(&auth_path, vec![b' '; (MAX_MCP_AUTH_BYTES + 1) as usize]).expect("big");
+        } else {
+            fs::remove_file(&auth_path).expect("rm file");
+            fs::create_dir(&auth_path).expect("dir as auth file");
+        }
+        assert!(matches!(
+            resolve_bound_mcp_auth_token(&auth_path, "reports", &target_url),
+            Err(hermes_core::AgentError::Io(_))
+        ));
+        handle_mcp_test(dir.path(), Some("reports".into())).await.expect("io probes unauth");
+        let seen = captured_lower(&seen_reqs);
+        assert!(seen.contains("get /mcp ") && !seen.contains("authorization:"), "{seen}");
+    }
+}
+
+#[tokio::test]
+async fn mcp_login_commit_rejects_removed_or_changed_server_after_prompt() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let servers_path = dir.path().join("mcp_servers.json");
+    let auth_path = dir.path().join(MCP_AUTH_FILENAME);
+    let url_a = "https://reports-a.example/mcp";
+    let url_b = "https://reports-b.example/mcp";
+    let tok = dynamic_token("late-commit");
+
+    fs::write(
+        &servers_path,
+        json!({ "reports": { "url": url_a } }).to_string(),
+    )
+    .expect("cfg a");
+    let resolved = resolve_login_server_url(&servers_path, "reports").expect("precheck");
+
+    fs::write(
+        &servers_path,
+        json!({ "reports": { "url": url_b } }).to_string(),
+    )
+    .expect("mutate url");
+    let changed_err = commit_mcp_login_token(dir.path(), "reports", tok.clone(), resolved.clone())
         .await
-        .expect_err("directory at mcp_auth.json fails closed");
-    assert!(matches!(err, hermes_core::AgentError::Io(_)), "{err}");
+        .expect_err("changed url must abort login commit");
+    assert!(changed_err.to_string().contains("changed during login"));
+    assert!(!auth_path.exists());
+
+    handle_mcp_remove(dir.path(), Some("reports".into()))
+        .await
+        .expect("remove server");
+    let removed_err = commit_mcp_login_token(dir.path(), "reports", tok, resolved)
+        .await
+        .expect_err("removed server must abort login commit");
+    assert!(removed_err.to_string().contains("is not configured"));
+    assert!(!auth_path.exists());
 }
 
 #[test]
