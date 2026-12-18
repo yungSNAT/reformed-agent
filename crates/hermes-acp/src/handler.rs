@@ -1,8 +1,6 @@
 //! Full ACP request handler that implements the ACP protocol methods.
 
 use std::collections::HashMap;
-use std::fs::File;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -30,6 +28,8 @@ use crate::protocol::*;
 use crate::session::{
     QueuedOrFinished, SessionManager, SessionMetaUpdate, SessionPhase, SessionState, TurnStart,
 };
+
+mod resource_io;
 
 /// Trait for handling ACP requests.
 #[async_trait::async_trait]
@@ -159,5 +159,7 @@ impl AcpHandler for DefaultAcpHandler {
     }
 }
 
+#[cfg(test)]
+mod resource_io_tests;
 #[cfg(test)]
 mod tests;
