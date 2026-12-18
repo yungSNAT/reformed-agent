@@ -8,8 +8,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::Duration;
 
-use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, Connection, ErrorCode, OpenFlags, OptionalExtension, TransactionBehavior};
 
 /// Minimum retention window for admitted authenticated request digests (seconds).
 pub const REPLAY_TTL_SECS: i64 = 600;
@@ -271,27 +272,61 @@ fn restrict_replay_permissions(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn initialise_replay_schema(conn: &Connection) -> Result<(), String> {
-    conn.execute_batch(
-        "PRAGMA trusted_schema = OFF;
-         PRAGMA secure_delete = ON;
-         PRAGMA busy_timeout = 5000;
-         PRAGMA journal_mode = WAL;
-         PRAGMA synchronous = FULL;
-         CREATE TABLE IF NOT EXISTS webhook_replays (
-             profile TEXT NOT NULL,
-             route TEXT NOT NULL,
-             digest TEXT NOT NULL,
-             seen_at INTEGER NOT NULL,
-             PRIMARY KEY (profile, route, digest)
-         ) WITHOUT ROWID;
-         CREATE INDEX IF NOT EXISTS idx_webhook_replays_seen_at
-             ON webhook_replays (seen_at);
-         CREATE TABLE IF NOT EXISTS webhook_replay_meta (
-             id INTEGER PRIMARY KEY CHECK (id = 1),
-             max_seen_at INTEGER NOT NULL
-         ) WITHOUT ROWID;",
+const SCHEMA_INIT_MAX_ATTEMPTS: u32 = 20;
+const SCHEMA_INIT_RETRY_DELAY: Duration = Duration::from_millis(10);
+
+fn is_sqlite_busy_or_locked(err: &rusqlite::Error) -> bool {
+    matches!(
+        err.sqlite_error_code(),
+        Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
     )
+}
+
+fn retry_sqlite_busy<T, F>(
+    max_attempts: u32,
+    base_delay: Duration,
+    mut op: F,
+) -> Result<T, rusqlite::Error>
+where
+    F: FnMut() -> Result<T, rusqlite::Error>,
+{
+    let attempts = max_attempts.max(1);
+    let mut attempt = 1;
+    loop {
+        match op() {
+            Ok(value) => return Ok(value),
+            Err(err) if attempt < attempts && is_sqlite_busy_or_locked(&err) => {
+                std::thread::sleep(base_delay.saturating_mul(attempt));
+                attempt += 1;
+            }
+            Err(err) => return Err(err),
+        }
+    }
+}
+
+fn initialise_replay_schema(conn: &Connection) -> Result<(), String> {
+    retry_sqlite_busy(SCHEMA_INIT_MAX_ATTEMPTS, SCHEMA_INIT_RETRY_DELAY, || {
+        conn.execute_batch(
+            "PRAGMA trusted_schema = OFF;
+             PRAGMA secure_delete = ON;
+             PRAGMA busy_timeout = 5000;
+             PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = FULL;
+             CREATE TABLE IF NOT EXISTS webhook_replays (
+                 profile TEXT NOT NULL,
+                 route TEXT NOT NULL,
+                 digest TEXT NOT NULL,
+                 seen_at INTEGER NOT NULL,
+                 PRIMARY KEY (profile, route, digest)
+             ) WITHOUT ROWID;
+             CREATE INDEX IF NOT EXISTS idx_webhook_replays_seen_at
+                 ON webhook_replays (seen_at);
+             CREATE TABLE IF NOT EXISTS webhook_replay_meta (
+                 id INTEGER PRIMARY KEY CHECK (id = 1),
+                 max_seen_at INTEGER NOT NULL
+             ) WITHOUT ROWID;",
+        )
+    })
     .map_err(|e| format!("failed to initialise replay store schema: {e}"))
 }
 

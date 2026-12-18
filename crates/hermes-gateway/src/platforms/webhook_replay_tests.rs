@@ -120,6 +120,115 @@ fn verify_replay_connection_rejects_readonly_query_only_and_bad_pragmas() {
     assert!(writable_err.contains("not writable"), "{writable_err}");
 }
 
+fn sqlite_failure(code: std::ffi::c_int) -> rusqlite::Error {
+    rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(code), None)
+}
+
+#[test]
+fn is_sqlite_busy_or_locked_classifies_only_busy_and_locked_codes() {
+    assert!(is_sqlite_busy_or_locked(&sqlite_failure(
+        rusqlite::ffi::SQLITE_BUSY
+    )));
+    assert!(is_sqlite_busy_or_locked(&sqlite_failure(
+        rusqlite::ffi::SQLITE_BUSY_RECOVERY
+    )));
+    assert!(is_sqlite_busy_or_locked(&sqlite_failure(
+        rusqlite::ffi::SQLITE_LOCKED
+    )));
+    assert!(!is_sqlite_busy_or_locked(&sqlite_failure(
+        rusqlite::ffi::SQLITE_READONLY
+    )));
+    assert!(!is_sqlite_busy_or_locked(
+        &rusqlite::Error::QueryReturnedNoRows
+    ));
+}
+
+#[test]
+fn retry_sqlite_busy_retries_transient_busy_and_locked_until_ok() {
+    let mut calls = 0u32;
+    let value = retry_sqlite_busy(5, Duration::ZERO, || {
+        calls += 1;
+        match calls {
+            1 => Err(sqlite_failure(rusqlite::ffi::SQLITE_BUSY)),
+            2 => Err(sqlite_failure(rusqlite::ffi::SQLITE_LOCKED)),
+            _ => Ok("initialised"),
+        }
+    })
+    .expect("transient busy errors should succeed on retry");
+    assert_eq!(value, "initialised");
+    assert_eq!(calls, 3);
+}
+
+#[test]
+fn retry_sqlite_busy_stops_when_exhausted_or_non_busy() {
+    let mut exhausted_calls = 0u32;
+    let Err(exhausted_err) = retry_sqlite_busy(3, Duration::ZERO, || {
+        exhausted_calls += 1;
+        Err::<(), _>(sqlite_failure(rusqlite::ffi::SQLITE_BUSY))
+    }) else {
+        panic!("exhausted busy retries must return Err");
+    };
+    assert_eq!(exhausted_calls, 3);
+    assert!(is_sqlite_busy_or_locked(&exhausted_err));
+
+    let mut zero_cap_calls = 0u32;
+    assert!(retry_sqlite_busy(0, Duration::ZERO, || {
+        zero_cap_calls += 1;
+        Err::<(), _>(sqlite_failure(rusqlite::ffi::SQLITE_LOCKED))
+    })
+    .is_err());
+    assert_eq!(zero_cap_calls, 1);
+
+    let mut readonly_calls = 0u32;
+    let Err(readonly_err) = retry_sqlite_busy(5, Duration::ZERO, || {
+        readonly_calls += 1;
+        Err::<(), _>(sqlite_failure(rusqlite::ffi::SQLITE_READONLY))
+    }) else {
+        panic!("non-busy sqlite error must fail immediately");
+    };
+    assert_eq!(readonly_calls, 1);
+    assert!(!is_sqlite_busy_or_locked(&readonly_err));
+
+    let mut other_calls = 0u32;
+    assert!(retry_sqlite_busy(5, Duration::ZERO, || {
+        other_calls += 1;
+        Err::<(), _>(rusqlite::Error::QueryReturnedNoRows)
+    })
+    .is_err());
+    assert_eq!(other_calls, 1);
+}
+
+#[test]
+fn concurrent_first_open_and_record_tolerates_wal_init_contention() {
+    use std::sync::{Arc, Barrier};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = Arc::new(dir.path().join("wal-contention.db"));
+    let start = Arc::new(Barrier::new(8));
+    let workers: Vec<_> = (0usize..8)
+        .map(|idx| {
+            let db_path = Arc::clone(&db);
+            let ready = Arc::clone(&start);
+            std::thread::spawn(move || {
+                ready.wait();
+                let store = WebhookReplayStore::open(db_path.to_path_buf())
+                    .expect("concurrent WAL first open must succeed");
+                let digest = format!("wal-race-{idx}");
+                let first = store
+                    .check_and_record("p", "r", &digest, 5000)
+                    .expect("first admission");
+                let second = store
+                    .check_and_record("p", "r", &digest, 5000)
+                    .expect("replay check");
+                (first, second)
+            })
+        })
+        .collect();
+    for worker in workers {
+        assert_eq!(worker.join().expect("worker join"), (true, false));
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn unix_open_enforces_0600_mode_and_refuses_symlinks() {
