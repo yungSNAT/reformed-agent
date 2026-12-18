@@ -16,7 +16,7 @@
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use sha2::{Digest, Sha256};
@@ -24,6 +24,10 @@ use sha2::{Digest, Sha256};
 use super::defaults::{DefaultsStoreError, FieldPatch, SessionDefaults, TurnModelConfig};
 use super::session::Queued;
 use crate::attach::StagedImage;
+
+mod sqlite_guard;
+#[cfg(test)]
+mod sqlite_guard_tests;
 
 /// The store's file in the Hermes home.
 const FILE: &str = "desktop_admissions.db";
@@ -165,62 +169,41 @@ fn unix_now() -> i64 {
         .map_or(0, |since| since.as_secs() as i64)
 }
 
-/// Creates `path` empty and owner-only (mode 0600 on Unix, `owner_only` on Windows) when
-/// nothing has the name; leaves an entry that does as it is.
-fn create_owner_only(path: &Path) -> std::io::Result<()> {
-    if std::fs::symlink_metadata(path).is_ok() {
-        return Ok(());
-    }
-    #[cfg(windows)]
-    let created = crate::attach::owner_only::create_new(path);
-    #[cfg(not(windows))]
-    let created = {
-        let mut options = File::options();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        options.open(path)
-    };
-    created.map(drop)
+/// The store at `db`, verified before open, each commit synced, its journal's removal included,
+/// and removed content overwritten.
+fn open(db: &Path, _flags: OpenFlags) -> rusqlite::Result<Connection> {
+    sqlite_guard::open_guarded(db, BUSY_TIMEOUT)
 }
 
-/// The store at `db`, each commit synced, its journal's removal included, and removed content
-/// overwritten.
-fn open(db: &Path, flags: OpenFlags) -> rusqlite::Result<Connection> {
-    let db = Connection::open_with_flags(db, flags)?;
-    db.busy_timeout(BUSY_TIMEOUT)?;
-    db.pragma_update(None, "synchronous", "EXTRA")?;
-    db.pragma_update(None, "secure_delete", "ON")?;
-    Ok(db)
+fn delete_session_rows(db: &Connection, session_id: &str) -> rusqlite::Result<()> {
+    let _ = db.execute(
+        "DELETE FROM desktop_session_policy WHERE session_id = ?1",
+        [session_id],
+    );
+    db.execute(
+        "DELETE FROM desktop_admissions WHERE session_id = ?1",
+        [session_id],
+    )?;
+    match db.execute(
+        "DELETE FROM desktop_session_defaults WHERE session_id = ?1",
+        [session_id],
+    ) {
+        Ok(_) => Ok(()),
+        Err(err) if err.to_string().starts_with("no such table") => Ok(()),
+        Err(err) => Err(err),
+    }
 }
 
 /// Removes session `session_id`'s admissions from the store in `home`, when it has one
 /// (`hermes sessions delete`).
 pub fn forget(home: &Path, session_id: &str) -> Result<(), String> {
-    let db = home.join(FILE);
-    if !db.exists() {
+    let Some(db) = sqlite_guard::prepare_forget(home, FILE)
+        .map_err(|text| format!("the session's desktop prompts were not removed: {text}"))?
+    else {
         return Ok(());
-    }
+    };
     open(&db, OpenFlags::SQLITE_OPEN_READ_WRITE)
-        .and_then(|db| {
-            let _ = db.execute(
-                "DELETE FROM desktop_session_policy WHERE session_id = ?1",
-                [session_id],
-            );
-            db.execute(
-                "DELETE FROM desktop_admissions WHERE session_id = ?1",
-                [session_id],
-            )?;
-            if let Err(err) = db.execute(
-                "DELETE FROM desktop_session_defaults WHERE session_id = ?1",
-                [session_id],
-            ) {
-                if !err.to_string().starts_with("no such table") {
-                    return Err(err);
-                }
-            }
-            Ok(())
-        })
+        .and_then(|conn| delete_session_rows(&conn, session_id))
         .or_else(|e| match e.to_string() {
             // A file whose gateway stopped before its first statement holds nothing.
             text if text.starts_with("no such table") => Ok(()),
@@ -230,27 +213,29 @@ pub fn forget(home: &Path, session_id: &str) -> Result<(), String> {
         })
 }
 
+fn apply_schema(db: &Connection) -> rusqlite::Result<()> {
+    sqlite_guard::retry_on_sqlite_busy(sqlite_guard::BUSY_RETRY_ATTEMPTS, || {
+        db.execute_batch(SCHEMA)
+    })?;
+    // Upgrade pre-M1 databases idempotently; ignore only duplicate-column errors.
+    for ddl in [
+        "ALTER TABLE desktop_admissions ADD COLUMN reasoning_effort TEXT",
+        "ALTER TABLE desktop_admissions ADD COLUMN settings_revision INTEGER NOT NULL DEFAULT 0",
+    ] {
+        match db.execute(ddl, []) {
+            Ok(_) => {}
+            Err(err) if err.to_string().contains("duplicate column name") => {}
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(())
+}
+
 impl Admissions {
     /// Takes `<home>/desktop_admissions.lock`, waiting up to [`LOCK_WAIT`] for a gateway that
     /// is stopping; refused whilst another gateway holds it.
     pub(super) fn claim(home: &Path) -> Result<Self, String> {
-        let path = home.join("desktop_admissions.lock");
-        let db = home.join(FILE);
-        for file in [&path, &db] {
-            create_owner_only(file)
-                .map_err(|e| format!("cannot create {}: {e}", file.display()))?;
-        }
-        let lock = File::options()
-            .write(true)
-            .open(&path)
-            .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
-        let deadline = Instant::now() + LOCK_WAIT;
-        while let Err(error) = lock.try_lock() {
-            if Instant::now() >= deadline {
-                return Err(format!("cannot lock {}: {error}", path.display()));
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        let (db, lock) = sqlite_guard::claim_store(home, FILE, LOCK_WAIT)?;
         Ok(Self {
             db,
             _lock: lock,
@@ -264,21 +249,9 @@ impl Admissions {
     ) -> Result<T, String> {
         open(&self.db, OpenFlags::default())
             .and_then(|db| {
-                db.execute_batch(SCHEMA)?;
-                // Upgrade pre-M1 databases idempotently; ignore only duplicate-column errors.
-                for ddl in [
-                    "ALTER TABLE desktop_admissions ADD COLUMN reasoning_effort TEXT",
-                    "ALTER TABLE desktop_admissions ADD COLUMN settings_revision INTEGER NOT NULL DEFAULT 0",
-                ] {
-                    if let Err(err) = db.execute(ddl, []) {
-                        if !err.to_string().contains("duplicate column name") {
-                            return Err(err);
-                        }
-                    }
-                }
-                Ok(db)
+                apply_schema(&db)?;
+                work(&db)
             })
-            .and_then(|db| work(&db))
             .map_err(|e| e.to_string())
     }
 
@@ -614,30 +587,4 @@ fn row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
         reasoning_effort: row.get(13)?,
         settings_revision: row.get::<_, Option<i64>>(14)?.unwrap_or(0) as u64,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn alter_table_non_duplicate_error_propagates() {
-        let home = tempfile::tempdir().unwrap();
-        let store = Admissions::claim(home.path()).unwrap();
-        let noop = |_: &Connection| Ok(());
-        store.with(noop).unwrap();
-        let conn = Connection::open(&store.db).unwrap();
-        conn.execute("DROP TABLE desktop_admissions", []).unwrap();
-        let extra_cols: String = (0..1998).map(|i| format!(", c{i} INTEGER")).collect();
-        conn.execute(
-            &format!(
-                "CREATE TABLE desktop_admissions (session_id TEXT, input_id TEXT{extra_cols})"
-            ),
-            [],
-        )
-        .unwrap();
-        drop(conn);
-        let err = store.with(noop).unwrap_err();
-        assert!(err.contains("too many columns"), "{err}");
-    }
 }
