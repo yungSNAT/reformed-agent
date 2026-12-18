@@ -6,6 +6,8 @@ const THEME_LABELS = {
 };
 const MOTTO_TRIGGER = "semper";
 const CHAT_STREAM_EVENT = "desktop://chat-stream";
+const GATEWAY_STATUS_EVENT = "desktop://gateway-status";
+const GATEWAY_CONNECTED_EVENT = "desktop://gateway-connected";
 const SESSION_PAGE_SIZE = 50;
 const MAX_BUFFERED_SESSIONS = 64;
 const MAX_BUFFERED_EVENTS_PER_SESSION = 512;
@@ -69,6 +71,8 @@ const SAMPLE_MARKDOWN = [
  *   mottoBuffer: string;
  *   tauriAvailable: boolean;
  *   gatewayConnected: boolean;
+ *   gatewayEventEpoch: number;
+ *   onboardingEpoch: number;
  *   onboarding: { visible: boolean; blocking: boolean; reason: string; dismissed?: boolean };
  *   sessions: SessionSummary[];
  *   sessionsNextOffset: number | null;
@@ -91,6 +95,8 @@ const appState = {
   mottoBuffer: "",
   tauriAvailable: false,
   gatewayConnected: false,
+  gatewayEventEpoch: 0,
+  onboardingEpoch: 0,
   onboarding: { visible: false, blocking: false, reason: "ready" },
   sessions: [],
   sessionsNextOffset: null,
@@ -345,6 +351,7 @@ function formatOnboardingReason(reason) {
 }
 
 function renderOnboardingBanner(status) {
+  appState.onboardingEpoch += 1;
   appState.onboarding = status;
   const banner = document.getElementById("onboarding-banner");
   const reasonEl = document.getElementById("onboarding-reason");
@@ -711,6 +718,7 @@ function handleStreamEvent(event) {
       break;
     }
     case "gateway_disconnected": {
+      appState.gatewayEventEpoch += 1;
       appState.gatewayConnected = false;
       appState.pendingSend = null;
       const sendBtn = document.getElementById("chat-send-btn");
@@ -974,6 +982,78 @@ async function handleCancelTurn() {
   }
 }
 
+function gatewayBadgeForState(state, version) {
+  switch (state) {
+    case "connected":
+      return { text: "Connected", variant: "badge-ok" };
+    case "starting":
+      return { text: "Starting engine", variant: "badge-neutral" };
+    case "connecting":
+      return { text: "Connecting", variant: "badge-neutral" };
+    case "restarting":
+      return { text: "Restarting", variant: "badge-external" };
+    case "stopped":
+      return { text: "Stopped", variant: "badge-error" };
+    case "disconnected":
+      return { text: "Disconnected", variant: "badge-error" };
+    default:
+      return {
+        text: typeof version === "string" && version ? `Ready v${version}` : "Standby",
+        variant: "badge-neutral",
+      };
+  }
+}
+
+function applyConnectOutcome(outcome) {
+  if (!outcome || typeof outcome !== "object") {
+    return;
+  }
+  appState.gatewayConnected = true;
+  appState.selectionGen += 1;
+  invalidateSessionRequests();
+  if (outcome.status && typeof outcome.status === "object") {
+    updateGatewayCard(outcome.status);
+  }
+  if (outcome.onboarding && typeof outcome.onboarding === "object") {
+    renderOnboardingBanner(outcome.onboarding);
+  }
+  appState.sessions = Array.isArray(outcome.sessions) ? outcome.sessions : [];
+  appState.sessionsNextOffset = normalizeNextOffset(outcome.next_offset);
+  applySessionHistory(outcome.active_session || null);
+  const statusBadge = document.getElementById("header-status");
+  setBadge(statusBadge, "Connected", "badge-ok");
+}
+
+function handleGatewayStatusEvent(status) {
+  if (!status || typeof status !== "object") {
+    return;
+  }
+  appState.gatewayEventEpoch += 1;
+  const isConnected = status.state === "connected";
+  appState.gatewayConnected = isConnected;
+  updateGatewayCard(status);
+  const statusBadge = document.getElementById("header-status");
+  const badge = gatewayBadgeForState(status.state, null);
+  setBadge(statusBadge, badge.text, badge.variant);
+  if (!isConnected) {
+    invalidateSessionRequests();
+    updateStreamingControls(false);
+    renderSessionSidebar();
+  }
+  if (typeof status.detail === "string" && status.detail) {
+    announce(status.detail);
+  }
+}
+
+function handleGatewayConnectedEvent(outcome) {
+  if (!outcome || typeof outcome !== "object") {
+    return;
+  }
+  appState.gatewayEventEpoch += 1;
+  applyConnectOutcome(outcome);
+  announce("Connected to managed local gateway.");
+}
+
 async function reconcileGatewayStatus() {
   const statusBadge = document.getElementById("header-status");
   if (!appState.tauriAvailable) {
@@ -994,9 +1074,8 @@ async function reconcileGatewayStatus() {
     } else {
       invalidateSessionRequests();
       updateStreamingControls(false);
-      const label = liveStatus.state === "disconnected" ? "Disconnected" : "Standby";
-      const variant = liveStatus.state === "disconnected" ? "badge-error" : "badge-neutral";
-      setBadge(statusBadge, label, variant);
+      const badge = gatewayBadgeForState(liveStatus.state, null);
+      setBadge(statusBadge, badge.text, badge.variant);
     }
     renderSessionSidebar();
   } catch {
@@ -1019,17 +1098,7 @@ async function handleConnectGateway(explicitUrl) {
     const outcome = await invokeCommand("connect_gateway", {
       url: url || null,
     });
-    appState.gatewayConnected = true;
-    appState.selectionGen += 1;
-    invalidateSessionRequests();
-    updateGatewayCard(outcome.status);
-    renderOnboardingBanner(outcome.onboarding);
-    appState.sessions = Array.isArray(outcome.sessions) ? outcome.sessions : [];
-    appState.sessionsNextOffset = normalizeNextOffset(outcome.next_offset);
-    applySessionHistory(outcome.active_session);
-
-    const statusBadge = document.getElementById("header-status");
-    setBadge(statusBadge, "Connected", "badge-ok");
+    applyConnectOutcome(outcome);
     if (resultEl && explicitUrl === undefined) {
       resultEl.hidden = false;
       resultEl.classList.remove("is-invalid");
@@ -1329,7 +1398,13 @@ async function bootstrap() {
   }
 
   try {
-    await listenTauriEvent(CHAT_STREAM_EVENT, handleStreamEvent);
+    await Promise.all([
+      listenTauriEvent(CHAT_STREAM_EVENT, handleStreamEvent),
+      listenTauriEvent(GATEWAY_STATUS_EVENT, handleGatewayStatusEvent),
+      listenTauriEvent(GATEWAY_CONNECTED_EVENT, handleGatewayConnectedEvent),
+    ]);
+    const preBootstrapGatewayEpoch = appState.gatewayEventEpoch;
+    const preBootstrapOnboardingEpoch = appState.onboardingEpoch;
     const [info, gwStatus, obStatus] = await Promise.all([
       invokeCommand("app_info", {}),
       invokeCommand("gateway_status", {}),
@@ -1337,12 +1412,32 @@ async function bootstrap() {
     ]);
     setTheme(info.theme);
     updateAboutCard(info);
-    updateGatewayCard(gwStatus);
-    renderOnboardingBanner(obStatus);
-    setBadge(statusBadge, `Ready v${info.version}`, "badge-ok");
+    if (appState.onboardingEpoch === preBootstrapOnboardingEpoch) {
+      renderOnboardingBanner(obStatus);
+    }
+    if (appState.gatewayEventEpoch === preBootstrapGatewayEpoch) {
+      updateGatewayCard(gwStatus);
+      const initialBadge =
+        gwStatus.state === "standby"
+          ? { text: `Ready v${info.version}`, variant: "badge-ok" }
+          : gatewayBadgeForState(gwStatus.state, info.version);
+      setBadge(statusBadge, initialBadge.text, initialBadge.variant);
 
-    if (gwStatus.endpoint) {
-      await handleConnectGateway(gwStatus.endpoint);
+      if (gwStatus.state === "connected") {
+        appState.gatewayConnected = true;
+        updateStreamingControls(false);
+        await refreshSessions();
+        if (
+          appState.gatewayConnected &&
+          appState.gatewayEventEpoch === preBootstrapGatewayEpoch &&
+          appState.sessions.length > 0 &&
+          appState.activeSessionId === null
+        ) {
+          await handleSelectSession(appState.sessions[0].id);
+        }
+      } else if (gwStatus.endpoint && gwStatus.state === "standby") {
+        await handleConnectGateway(gwStatus.endpoint);
+      }
     }
   } catch (err) {
     setBadge(statusBadge, "IPC error", "badge-error");

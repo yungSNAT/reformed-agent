@@ -1,11 +1,13 @@
 //! Reformed Agent Desktop (Tauri v2 shell) library modules and pre-window bootstrap.
 
 pub mod cli;
+pub mod engine;
 pub mod gateway;
 pub mod instance;
 pub mod ipc;
 pub mod markdown;
 pub mod onboarding;
+pub mod owned;
 pub mod rpc;
 pub mod sessions;
 pub mod state;

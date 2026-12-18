@@ -93,6 +93,7 @@ pub struct AppState {
     onboarding: watch::Sender<OnboardingStatus>,
     connection_gen: AtomicU64,
     live_client: Mutex<Option<(u64, RpcClient)>>,
+    active_handle: watch::Sender<Option<RpcClient>>,
     pending_ticket: Box<Mutex<Option<GatewayToken>>>,
     launch_id: Box<str>,
     op_counter: AtomicU64,
@@ -143,10 +144,12 @@ impl AppState {
             protocol: GATEWAY_PROTOCOL.to_owned(),
             loopback_only: true,
             endpoint: gateway_endpoint,
+            detail: None,
         };
         let initial_onboarding = onboarding::detect_local_onboarding(home_dir.as_deref());
         let (gateway_status, _) = watch::channel(initial_gateway);
         let (onboarding_tx, _) = watch::channel(initial_onboarding);
+        let (active_handle, _) = watch::channel(None);
         Self {
             theme: AtomicU8::new(ThemePreference::System.to_u8()),
             first_frame_signaled: AtomicBool::new(false),
@@ -157,6 +160,7 @@ impl AppState {
             onboarding: onboarding_tx,
             connection_gen: AtomicU64::new(0),
             live_client: Mutex::new(None),
+            active_handle,
             pending_ticket: Box::new(Mutex::new(None)),
             launch_id: generate_launch_id().into_boxed_str(),
             op_counter: AtomicU64::new(1),
@@ -171,6 +175,12 @@ impl AppState {
     /// Takes and consumes any pending one-use ticket stored for the next dial.
     pub async fn take_pending_ticket(&self) -> Option<GatewayToken> {
         self.pending_ticket.lock().await.take()
+    }
+
+    /// Returns whether this instance owns an ephemeral child gateway rather than attaching.
+    #[must_use]
+    pub fn is_owned_mode(&self) -> bool {
+        !self.attach_gateway
     }
 
     /// Returns the configured Hermes home directory, if known.
@@ -213,6 +223,45 @@ impl AppState {
         self.gateway_status.borrow().clone()
     }
 
+    /// Updates the gateway status snapshot from the owned engine supervisor.
+    pub fn update_owned_status(
+        &self,
+        state_label: &str,
+        endpoint: Option<String>,
+        detail: Option<String>,
+    ) -> GatewayStatus {
+        self.gateway_status.send_modify(|status| {
+            status.state = state_label.to_owned();
+            status.endpoint = endpoint;
+            status.detail = detail;
+        });
+        self.gateway_status()
+    }
+
+    /// Synchronously requests closure of any active RPC client without blocking or poisoning.
+    pub fn close_active_client_now(&self) {
+        if let Some(client) = self.active_handle.send_replace(None) {
+            client.close();
+        }
+    }
+
+    /// Closes and clears the installed RPC client only if `generation` is still current.
+    pub async fn close_client_for_generation(&self, generation: u64) -> bool {
+        let client = {
+            let mut guard = self.live_client.lock().await;
+            if guard
+                .as_ref()
+                .is_none_or(|(active_gen, _)| *active_gen != generation)
+            {
+                return false;
+            }
+            self.active_handle.send_replace(None);
+            guard.take().expect("active generation verified above").1
+        };
+        client.close();
+        true
+    }
+
     /// Installs a new live RPC client, marks the gateway connected, and closes any prior socket.
     pub async fn install_client(
         &self,
@@ -223,11 +272,13 @@ impl AppState {
         let (generation, previous, status) = {
             let mut guard = self.live_client.lock().await;
             let generation = self.connection_gen.fetch_add(1, Ordering::AcqRel) + 1;
+            self.active_handle.send_replace(Some(client.clone()));
             let previous = guard.replace((generation, client));
             self.gateway_status.send_modify(|st| {
                 st.state = "connected".to_owned();
                 st.protocol = protocol;
                 st.endpoint = Some(endpoint);
+                st.detail = None;
             });
             (generation, previous, self.gateway_status())
         };
@@ -277,8 +328,10 @@ impl AppState {
             return false;
         }
         guard.take();
+        self.active_handle.send_replace(None);
         self.gateway_status.send_modify(|status| {
             status.state = "disconnected".to_owned();
+            status.detail = None;
         });
         emit();
         true

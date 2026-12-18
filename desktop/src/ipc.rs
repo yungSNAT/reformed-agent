@@ -149,10 +149,24 @@ pub async fn connect_gateway<R: Runtime>(
     app: AppHandle<R>,
     url: Option<String>,
 ) -> Result<ConnectOutcome, String> {
+    connect_gateway_with_credential(app, url, None)
+        .await
+        .map(|(_, outcome)| outcome)
+}
+
+pub(crate) async fn connect_gateway_with_credential<R: Runtime>(
+    app: AppHandle<R>,
+    url: Option<String>,
+    credential: Option<rpc::GatewayToken>,
+) -> Result<(u64, ConnectOutcome), String> {
     let state = app.state::<AppState>();
     let candidate = resolve_connect_url(url, state.gateway_status().endpoint)?;
     let target = rpc::resolve_loopback_target(&candidate).map_err(|err| err.to_string())?;
-    let token = resolve_gateway_credential(&state).await?;
+    let token = if let Some(tok) = credential {
+        Some(tok)
+    } else {
+        resolve_gateway_credential(&state).await?
+    };
 
     let (client, events, replay_epoch) =
         RpcClient::connect(&target, token.as_ref(), RpcConfig::default())
@@ -165,7 +179,7 @@ pub async fn connect_gateway<R: Runtime>(
     spawn_stream_forwarder(app.clone(), generation, events);
 
     match finish_connect_init(&app, &state, &client, generation, replay_epoch).await {
-        Ok(outcome) => Ok(outcome),
+        Ok(outcome) => Ok((generation, outcome)),
         Err(err) => {
             client.close();
             disconnect_generation(&app, &state, generation, err.clone()).await;
@@ -443,7 +457,7 @@ async fn disconnect_generation<R: Runtime>(
     generation: u64,
     reason: String,
 ) {
-    state
+    let disconnected = state
         .disconnect_and_emit(generation, || {
             let _ = app.emit(
                 CHAT_STREAM_EVENT,
@@ -451,6 +465,9 @@ async fn disconnect_generation<R: Runtime>(
             );
         })
         .await;
+    if disconnected {
+        crate::owned::notify_connection_lost(app, generation);
+    }
 }
 
 fn dispatch_sync_command<R: Runtime>(invoke: Invoke<R>) -> bool {
@@ -470,37 +487,40 @@ fn dispatch_sync_command<R: Runtime>(invoke: Invoke<R>) -> bool {
 /// Wires managed state and all Phase 1 and Phase 2 IPC commands onto a real or mock builder.
 #[must_use]
 pub fn configure_builder<R: Runtime>(builder: Builder<R>, state: AppState) -> Builder<R> {
-    builder.manage(state).invoke_handler(move |invoke| {
-        match invoke.message.command() {
-            "connect_gateway" => {
-                dispatch_async(invoke, |app, args: ConnectGatewayArgs| {
-                    connect_gateway(app, args.url)
-                });
+    builder
+        .manage(state)
+        .manage(crate::owned::OwnedGateway::new())
+        .invoke_handler(move |invoke| {
+            match invoke.message.command() {
+                "connect_gateway" => {
+                    dispatch_async(invoke, |app, args: ConnectGatewayArgs| {
+                        connect_gateway(app, args.url)
+                    });
+                }
+                "list_sessions" => {
+                    dispatch_async(invoke, |app, args: ListSessionsArgs| {
+                        list_sessions(app, args.limit, args.offset)
+                    });
+                }
+                "load_session_history" => {
+                    dispatch_async(invoke, |app, args: SessionIdArgs| {
+                        load_session_history(app, args.session_id)
+                    });
+                }
+                "send_message" => {
+                    dispatch_async(invoke, |app, args: SendMessageArgs| {
+                        send_message(app, args.session_id, args.text)
+                    });
+                }
+                "cancel_turn" => {
+                    dispatch_async(invoke, |app, args: SessionIdArgs| {
+                        cancel_turn(app, args.session_id)
+                    });
+                }
+                _ => return dispatch_sync_command(invoke),
             }
-            "list_sessions" => {
-                dispatch_async(invoke, |app, args: ListSessionsArgs| {
-                    list_sessions(app, args.limit, args.offset)
-                });
-            }
-            "load_session_history" => {
-                dispatch_async(invoke, |app, args: SessionIdArgs| {
-                    load_session_history(app, args.session_id)
-                });
-            }
-            "send_message" => {
-                dispatch_async(invoke, |app, args: SendMessageArgs| {
-                    send_message(app, args.session_id, args.text)
-                });
-            }
-            "cancel_turn" => {
-                dispatch_async(invoke, |app, args: SessionIdArgs| {
-                    cancel_turn(app, args.session_id)
-                });
-            }
-            _ => return dispatch_sync_command(invoke),
-        }
-        true
-    })
+            true
+        })
 }
 
 #[cfg(test)]

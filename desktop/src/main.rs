@@ -6,6 +6,7 @@ use std::process::ExitCode;
 
 use reformed_desktop_tauri::LaunchPlan;
 use reformed_desktop_tauri::ipc;
+use reformed_desktop_tauri::owned;
 use reformed_desktop_tauri::prepare_launch;
 
 fn main() -> ExitCode {
@@ -27,13 +28,24 @@ fn main() -> ExitCode {
         }
     };
 
-    let result =
-        ipc::configure_builder(tauri::Builder::default(), state).run(tauri::generate_context!());
-    match result {
-        Ok(()) => ExitCode::SUCCESS,
+    let app = match ipc::configure_builder(tauri::Builder::default(), state)
+        .setup(|app| {
+            owned::start_owned_for_app(app.handle());
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+    {
+        Ok(app) => app,
         Err(err) => {
             eprintln!("Couldn't open the window: {err}");
-            ExitCode::FAILURE
+            return ExitCode::FAILURE;
         }
-    }
+    };
+
+    app.run(|app_handle, event| {
+        if matches!(event, tauri::RunEvent::Exit) {
+            owned::shutdown(app_handle);
+        }
+    });
+    ExitCode::SUCCESS
 }
