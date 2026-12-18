@@ -419,83 +419,44 @@ fn collect_debug_report(cli: &Cli, lines: u32) -> Result<String, AgentError> {
     Ok(report)
 }
 
-async fn run_dashboard(
-    cli: Cli,
-    host: String,
-    port: u16,
-    no_open: bool,
-    insecure: bool,
-) -> Result<(), AgentError> {
-    let host_trimmed = host.trim().to_string();
-    let local_host = matches!(host_trimmed.as_str(), "127.0.0.1" | "localhost" | "::1");
-    if !local_host && !insecure {
-        return Err(AgentError::Config(
-            "dashboard refused non-localhost bind without --insecure".into(),
-        ));
-    }
+/// `reformed dashboard` (and `serve`): the read-only web dashboard on its own loopback listener,
+/// until Ctrl+C. It writes nothing to `config.yaml`; the API server keeps its own setting
+/// (`platforms.api_server`).
+async fn run_dashboard(cli: Cli, host: String, port: u16, no_open: bool) -> Result<(), AgentError> {
+    use hermes_desktop_gateway::dashboard::{self, Dashboard};
+    use hermes_desktop_gateway::webapp::handoff;
 
-    let cfg_path = hermes_state_root(&cli).join("config.yaml");
-    let (mut disk, edit) = hermes_config::UserConfigEdit::open(&cfg_path).map_err(|e| AgentError::Config(e.to_string()))?;
-    let api = disk
-        .platforms
-        .entry("api_server".to_string())
-        .or_insert_with(PlatformConfig::default);
-    api.enabled = true;
-    api.extra.insert(
-        "host".to_string(),
-        serde_json::Value::String(host_trimmed.clone()),
-    );
-    api.extra
-        .insert("port".to_string(), serde_json::Value::Number(port.into()));
-    validate_config(&disk).map_err(|e| AgentError::Config(e.to_string()))?;
-    edit.save(&disk).map_err(|e| AgentError::Config(e.to_string()))?;
-
-    let display_host = if host_trimmed == "0.0.0.0" {
-        "127.0.0.1"
+    let listener = dashboard::bind(&host, port).map_err(AgentError::Config)?;
+    let board = std::sync::Arc::new(Dashboard::new(
+        hermes_state_root(&cli),
+        listener.local_addr()?,
+        running_gateway_pid,
+    ));
+    // As `reformed webapp`: a link goes to a browser launcher only where the connection that
+    // spends it can be checked as this user's; elsewhere it is printed.
+    let open = !no_open && !hermes_cli::browser_open_disabled() && handoff::launch_links_checked();
+    let link = board.launch_link(open).map_err(AgentError::Config)?;
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(dashboard::serve(listener, board, async move {
+        let _ = stop_rx.await;
+    }));
+    tokio::task::yield_now().await;
+    if open && try_open_url(&link).is_ok() {
+        println!("Opened the dashboard in your browser.");
     } else {
-        host_trimmed.as_str()
-    };
-    let url = format!("http://{}:{}/", display_host, port);
-    println!(
-        "Dashboard config written to {} (api_server enabled).",
-        cfg_path.display()
-    );
-    println!("Dashboard URL: {}", url);
-
-    if !no_open {
-        let url_for_open = url.clone();
-        tokio::spawn(open_dashboard_url_after_delay(
-            url_for_open,
-            std::time::Duration::from_millis(1200),
-            try_open_url,
-        ));
+        println!(
+            "Open the dashboard with this link within {} seconds. It works once and signs the browser in as you, so keep it private:",
+            handoff::LAUNCH_TTL.as_secs()
+        );
+        println!("  {link}");
     }
-
-    run_gateway(
-        cli,
-        Some("run".to_string()),
-        None,
-        false,
-        false,
-        false,
-        None,
-        false,
-        false,
-        false,
-        false,
-    )
-    .await
-}
-
-async fn open_dashboard_url_after_delay(
-    url: String,
-    delay: std::time::Duration,
-    opener: impl FnOnce(&str) -> Result<(), AgentError>,
-) {
-    tokio::time::sleep(delay).await;
-    if let Err(e) = opener(&url) {
-        eprintln!("Dashboard auto-open failed: {}", e);
-    }
+    println!("Press Ctrl+C to stop the dashboard.");
+    let _ = tokio::signal::ctrl_c().await;
+    let _ = stop_tx.send(());
+    server
+        .await
+        .map_err(|err| AgentError::Config(format!("dashboard server task failed: {err}")))?
+        .map_err(AgentError::from)
 }
 
 fn debug_paste_upload_request() -> reqwest::RequestBuilder {
@@ -1678,8 +1639,9 @@ async fn run_profile(
                 ))
             })?;
             let value = load_profile_yaml(&path)?;
-            let (mut disk, edit) = hermes_config::UserConfigEdit::open(&config_dir.join("config.yaml"))
-                .map_err(|e| AgentError::Config(e.to_string()))?;
+            let (mut disk, edit) =
+                hermes_config::UserConfigEdit::open(&config_dir.join("config.yaml"))
+                    .map_err(|e| AgentError::Config(e.to_string()))?;
             if let Some(map) = value.as_mapping() {
                 if let Some(v) = map
                     .get(serde_yaml::Value::String("model".to_string()))
