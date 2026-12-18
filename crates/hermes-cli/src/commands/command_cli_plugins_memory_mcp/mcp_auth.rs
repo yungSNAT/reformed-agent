@@ -39,6 +39,18 @@ pub const MCP_AUTH_FILENAME: &str = "mcp_auth.json";
 pub const MAX_MCP_AUTH_BYTES: u64 = 1_048_576;
 
 const REDACTED_TOKEN: &str = "[REDACTED]";
+const REDACTED_INVALID_URL: &str = "[REDACTED_URL]";
+
+fn redact_url_for_debug(raw: &str) -> String {
+    let Ok(parsed) = Url::parse(raw) else {
+        return REDACTED_INVALID_URL.to_string();
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return REDACTED_INVALID_URL.to_string();
+    }
+    let origin_and_path = format!("{}{}", parsed.origin().ascii_serialization(), parsed.path());
+    redact_display(&origin_and_path)
+}
 
 /// Canonicalised HTTP/HTTPS MCP server URL and origin used to bind stored tokens.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,7 +106,7 @@ impl fmt::Debug for McpAuthLookup {
             Self::Bound { server_url, .. } => f
                 .debug_struct("Bound")
                 .field("token", &REDACTED_TOKEN)
-                .field("server_url", &redact_display(server_url))
+                .field("server_url", &redact_url_for_debug(server_url))
                 .finish(),
             Self::Missing => f.write_str("Missing"),
             Self::UnboundLegacy => f.write_str("UnboundLegacy"),
@@ -103,8 +115,8 @@ impl fmt::Debug for McpAuthLookup {
                 expected_url,
             } => f
                 .debug_struct("UrlMismatch")
-                .field("stored_url", &redact_display(stored_url))
-                .field("expected_url", &redact_display(expected_url))
+                .field("stored_url", &redact_url_for_debug(stored_url))
+                .field("expected_url", &redact_url_for_debug(expected_url))
                 .finish(),
         }
     }
@@ -369,11 +381,27 @@ fn remove_mcp_auth_entry_locked(
     Ok(true)
 }
 
-fn needs_remove_lock(target: &PinnedAuthTarget, force_lock: bool) -> Result<bool, AgentError> {
-    if force_lock {
-        return Ok(true);
-    }
-    has_existing_auth_or_stage(target)
+/// Runs `op` while holding the exclusive auth-store lock anchored at
+/// `config_dir`, serialising `mcp_servers.json` updates against `login` and
+/// `remove`.
+pub(crate) fn with_mcp_auth_lock_in<R>(
+    config_dir: &Path,
+    path: &Path,
+    op: impl FnOnce() -> Result<R, AgentError>,
+) -> Result<R, AgentError> {
+    let target = open_anchored_parent(config_dir, path)?;
+    let _lock = acquire_auth_lock(&target)?;
+    op()
+}
+
+/// Returns true when either the auth file or staging directory already exists
+/// under `config_dir`, inspected relative to the pinned parent handle.
+pub(crate) fn has_existing_auth_or_stage_in(
+    config_dir: &Path,
+    path: &Path,
+) -> Result<bool, AgentError> {
+    let target = open_anchored_parent(config_dir, path)?;
+    Ok(has_existing_auth_or_stage(&target))
 }
 
 /// Retires any saved auth entry for `server_name` first and then executes
@@ -383,17 +411,24 @@ pub(crate) fn with_mcp_auth_remove_lock_in<R>(
     config_dir: &Path,
     path: &Path,
     server_name: &str,
-    force_lock: bool,
     after_auth_removed: impl FnOnce() -> Result<R, AgentError>,
 ) -> Result<(bool, R), AgentError> {
     let target = open_anchored_parent(config_dir, path)?;
-    if !needs_remove_lock(&target, force_lock)? {
-        return Ok((false, after_auth_removed()?));
-    }
     let lock = acquire_auth_lock(&target)?;
     let removed_auth = remove_mcp_auth_entry_locked(&target, &lock, server_name)?;
     let result = after_auth_removed()?;
     Ok((removed_auth, result))
+}
+
+fn remove_mcp_auth_with_target(
+    target: &PinnedAuthTarget,
+    server_name: &str,
+) -> Result<bool, AgentError> {
+    if !has_existing_auth_or_stage(target) {
+        return Ok(false);
+    }
+    let lock = acquire_auth_lock(target)?;
+    remove_mcp_auth_entry_locked(target, &lock, server_name)
 }
 
 /// Removes any saved MCP auth entry for `server_name` from `path` anchored at
@@ -403,9 +438,8 @@ pub fn remove_mcp_auth_entry_in(
     path: &Path,
     server_name: &str,
 ) -> Result<bool, AgentError> {
-    let (removed, ()) =
-        with_mcp_auth_remove_lock_in(config_dir, path, server_name, false, || Ok(()))?;
-    Ok(removed)
+    let target = open_anchored_parent(config_dir, path)?;
+    remove_mcp_auth_with_target(&target, server_name)
 }
 
 /// Removes any saved MCP auth entry for `server_name` from `path` using
@@ -413,11 +447,7 @@ pub fn remove_mcp_auth_entry_in(
 /// removed, or `Ok(false)` when the file or entry was absent (or non-object).
 pub fn remove_mcp_auth_entry(path: &Path, server_name: &str) -> Result<bool, AgentError> {
     let target = open_unanchored_parent(path)?;
-    if !has_existing_auth_or_stage(&target)? {
-        return Ok(false);
-    }
-    let lock = acquire_auth_lock(&target)?;
-    remove_mcp_auth_entry_locked(&target, &lock, server_name)
+    remove_mcp_auth_with_target(&target, server_name)
 }
 
 fn resolve_bound_with_target(

@@ -28,6 +28,19 @@ fn remove_named_server_from_json(servers: &mut serde_json::Value, srv: &str) -> 
     obj.len() != before
 }
 
+fn atomic_write_mcp_servers_json(
+    mcp_config_path: &Path,
+    json: &str,
+) -> Result<(), hermes_core::AgentError> {
+    hermes_config::atomic_write_bytes(mcp_config_path, json.as_bytes())
+        .map_err(|e| hermes_core::AgentError::Io(e.to_string()))?;
+    #[cfg(unix)]
+    if let Some(parent) = hermes_config::resolve_symlink_target(mcp_config_path).parent() {
+        let _ = std::fs::File::open(parent).and_then(|dir| dir.sync_all());
+    }
+    Ok(())
+}
+
 fn remove_mcp_server_json_entry_sync(
     mcp_config_path: &Path,
     srv: &str,
@@ -46,8 +59,7 @@ fn remove_mcp_server_json_entry_sync(
     }
     let json = serde_json::to_string_pretty(&servers)
         .map_err(|e| hermes_core::AgentError::Config(e.to_string()))?;
-    std::fs::write(mcp_config_path, json)
-        .map_err(|e| hermes_core::AgentError::Io(e.to_string()))?;
+    atomic_write_mcp_servers_json(mcp_config_path, &json)?;
     Ok(JsonRemoveStatus::Removed)
 }
 
@@ -87,6 +99,24 @@ fn format_mcp_remove_message(
     }
 }
 
+fn remove_mcp_auth_and_json_sync(
+    dir: &Path,
+    srv: &str,
+) -> Result<(bool, JsonRemoveStatus), hermes_core::AgentError> {
+    let mcp_config_path = dir.join("mcp_servers.json");
+    let mcp_auth_path = dir.join(mcp_auth::MCP_AUTH_FILENAME);
+    let json_missing = matches!(
+        std::fs::symlink_metadata(&mcp_config_path),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound
+    );
+    if json_missing && !mcp_auth::has_existing_auth_or_stage_in(dir, &mcp_auth_path)? {
+        return Ok((false, JsonRemoveStatus::FileMissing));
+    }
+    mcp_auth::with_mcp_auth_remove_lock_in(dir, &mcp_auth_path, srv, || {
+        remove_mcp_server_json_entry_sync(&mcp_config_path, srv)
+    })
+}
+
 async fn remove_mcp_server(
     config_dir: &Path,
     selected: Option<String>,
@@ -98,20 +128,10 @@ async fn remove_mcp_server(
     })?;
     let dir = config_dir.to_path_buf();
     let srv_clone = srv.clone();
-    let (removed_auth, json_status) = tokio::task::spawn_blocking(move || {
-        let mcp_config_path = dir.join("mcp_servers.json");
-        let mcp_auth_path = dir.join(mcp_auth::MCP_AUTH_FILENAME);
-        let force_lock = mcp_config_path.try_exists().unwrap_or(true);
-        mcp_auth::with_mcp_auth_remove_lock_in(
-            &dir,
-            &mcp_auth_path,
-            &srv_clone,
-            force_lock,
-            || remove_mcp_server_json_entry_sync(&mcp_config_path, &srv_clone),
-        )
-    })
-    .await
-    .expect("MCP removal task did not panic")?;
+    let (removed_auth, json_status) =
+        tokio::task::spawn_blocking(move || remove_mcp_auth_and_json_sync(&dir, &srv_clone))
+            .await
+            .expect("MCP removal task did not panic")?;
     let removed_yaml = remove_yaml_mcp_server_if_present(config_dir, &srv).await?;
     Ok(format_mcp_remove_message(
         &srv,

@@ -22,27 +22,53 @@ pub(super) fn dynamic_token(label: &str) -> String {
     format!("cli-mcp-{label}-fixture")
 }
 
+const MAX_CAPTURE_HEAD_BYTES: usize = 16 * 1024;
+const CAPTURE_TIMEOUT: Duration = Duration::from_secs(5);
+
+async fn read_complete_http_head(stream: &mut tokio::net::TcpStream) -> String {
+    let deadline = tokio::time::Instant::now() + CAPTURE_TIMEOUT;
+    let mut data = Vec::new();
+    let mut chunk = [0u8; 1024];
+    loop {
+        if let Some(end) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+            return String::from_utf8_lossy(&data[..end + 4]).into_owned();
+        }
+        assert!(
+            data.len() < MAX_CAPTURE_HEAD_BYTES,
+            "HTTP request head exceeded {MAX_CAPTURE_HEAD_BYTES} bytes"
+        );
+        let n = tokio::time::timeout_at(deadline, stream.read(&mut chunk))
+            .await
+            .expect("HTTP head read timeout")
+            .expect("HTTP head read");
+        assert!(n > 0, "EOF before complete HTTP request head");
+        data.extend_from_slice(&chunk[..n]);
+    }
+}
+
 async fn spawn_auth_capture_server() -> (String, Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
     let captured = Arc::new(Mutex::new(Vec::new()));
     let seen = Arc::clone(&captured);
     tokio::spawn(async move {
-        if let Ok((mut stream, _)) = listener.accept().await {
-            let mut buf = [0u8; 2048];
-            let n = stream.read(&mut buf).await.unwrap_or(0);
-            let req = String::from_utf8_lossy(&buf[..n]).into_owned();
-            seen.lock().expect("lock").push(req);
-            let _ = stream
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
-                .await;
-        }
+        let (mut stream, _) = tokio::time::timeout(CAPTURE_TIMEOUT, listener.accept())
+            .await
+            .expect("accept timeout")
+            .expect("accept");
+        let req = read_complete_http_head(&mut stream).await;
+        seen.lock().expect("lock").push(req);
+        let _ = stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+            .await;
     });
     (format!("http://{addr}/mcp"), captured)
 }
 
 fn captured_lower(reqs: &Arc<Mutex<Vec<String>>>) -> String {
-    reqs.lock().expect("lock").join("\n").to_ascii_lowercase()
+    let guard = reqs.lock().expect("lock");
+    assert!(!guard.is_empty(), "capture server did not receive a complete HTTP head");
+    guard.join("\n").to_ascii_lowercase()
 }
 
 #[tokio::test]

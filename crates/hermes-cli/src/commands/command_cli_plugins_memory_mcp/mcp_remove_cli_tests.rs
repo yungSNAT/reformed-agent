@@ -4,10 +4,11 @@ use std::fs;
 use serde_json::{json, Value};
 
 use super::super::mcp_auth::{
-    remove_mcp_auth_entry, resolve_bound_mcp_auth_token, store_mcp_auth_token, McpAuthLookup,
-    MAX_MCP_AUTH_BYTES, MCP_AUTH_FILENAME,
+    remove_mcp_auth_entry, resolve_bound_mcp_auth_token, store_mcp_auth_token,
+    with_mcp_auth_lock_in, with_mcp_auth_remove_lock_in, McpAuthLookup, MAX_MCP_AUTH_BYTES,
+    MCP_AUTH_FILENAME,
 };
-use super::super::remove_mcp_server;
+use super::super::{handle_mcp_add, remove_mcp_server, McpCoreArgs};
 use super::dynamic_token;
 
 fn read_json(path: &std::path::Path) -> Value {
@@ -268,4 +269,118 @@ async fn mcp_remove_matches_padded_yaml_and_auth_server_names() {
     assert_eq!(yaml[0].name, "other");
     assert!(read_json(&auth_path).get(" reports ").is_none());
     assert!(read_json(&auth_path).get("other").is_some());
+}
+
+fn add_url_args(name: &str, url: &str) -> McpCoreArgs {
+    McpCoreArgs {
+        selected: None,
+        name: Some(name.into()),
+        server: None,
+        url: Some(url.into()),
+        command: None,
+        parallel_tools: false,
+    }
+}
+
+#[tokio::test]
+async fn mcp_add_shares_auth_lock_and_writes_atomically() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let servers_path = dir.path().join("mcp_servers.json");
+    let auth_path = dir.path().join(MCP_AUTH_FILENAME);
+
+    let (tx_locked, rx_locked) = std::sync::mpsc::channel();
+    let (tx_release, rx_release) = std::sync::mpsc::channel();
+    let (hold_dir, hold_auth) = (dir.path().to_path_buf(), auth_path.clone());
+    let holder = std::thread::spawn(move || {
+        with_mcp_auth_lock_in(&hold_dir, &hold_auth, || {
+            tx_locked.send(()).expect("signal locked");
+            rx_release.recv().expect("wait release");
+            Ok(())
+        })
+        .expect("hold lock");
+    });
+    rx_locked.recv().expect("lock held");
+
+    let add_dir = dir.path().to_path_buf();
+    let add_task = tokio::spawn(async move {
+        handle_mcp_add(&add_dir, add_url_args("reports", "https://reports-b.example/mcp")).await
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+    assert!(!servers_path.exists(), "add must wait for auth lock");
+    tx_release.send(()).expect("release lock");
+    holder.join().expect("holder join");
+    add_task.await.expect("add join").expect("add ok");
+    assert_eq!(read_json(&servers_path)["reports"]["url"], "https://reports-b.example/mcp");
+    let leftovers = fs::read_dir(dir.path())
+        .expect("readdir")
+        .filter_map(Result::ok)
+        .any(|e| e.file_name().to_string_lossy().contains(".tmp."));
+    assert!(!leftovers);
+}
+
+#[tokio::test]
+async fn mcp_add_propagates_io_error_when_config_path_is_directory() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    fs::create_dir(dir.path().join("mcp_servers.json")).expect("dir as json");
+    let dir_err = handle_mcp_add(
+        dir.path(),
+        add_url_args("reports", "https://reports-b.example/mcp"),
+    )
+    .await
+    .expect_err("dir json must fail");
+    assert!(matches!(dir_err, hermes_core::AgentError::Io(_)), "{dir_err}");
+}
+
+#[test]
+fn remove_lock_wrapper_always_acquires_lock_on_empty_profile() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let auth_path = dir.path().join(MCP_AUTH_FILENAME);
+    let (removed, ran) =
+        with_mcp_auth_remove_lock_in(dir.path(), &auth_path, "reports", || {
+            assert!(
+                dir.path().join("mcp-tokens").join(".mcp_auth.lock").is_file(),
+                "callback must run under acquired auth lock"
+            );
+            Ok(true)
+        })
+        .expect("locked remove");
+    assert!(!removed && ran);
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_case_insensitive_auth_filename_is_read_preserved_and_removed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let upper_path = dir.path().join("MCP_AUTH.JSON");
+    let auth_path = dir.path().join(MCP_AUTH_FILENAME);
+    let tok_a = dynamic_token("upper-a");
+    let tok_b = dynamic_token("upper-b");
+    let url_a = "https://upper-a.example/mcp";
+    let url_b = "https://upper-b.example/mcp";
+
+    fs::write(
+        &upper_path,
+        json!({ "a": { "token": tok_a, "server_url": url_a, "server_origin": "https://upper-a.example" } })
+            .to_string(),
+    )
+    .expect("seed uppercase store");
+    assert!(matches!(
+        resolve_bound_mcp_auth_token(&auth_path, "a", url_a).expect("read upper"),
+        McpAuthLookup::Bound { .. }
+    ));
+
+    store_mcp_auth_token(&auth_path, "b", &tok_b, Some(url_b)).expect("preserve a and add b");
+    assert!(matches!(
+        resolve_bound_mcp_auth_token(&auth_path, "a", url_a).expect("a preserved"),
+        McpAuthLookup::Bound { .. }
+    ));
+    assert!(matches!(
+        resolve_bound_mcp_auth_token(&auth_path, "b", url_b).expect("b present"),
+        McpAuthLookup::Bound { .. }
+    ));
+    assert!(remove_mcp_auth_entry(&auth_path, "a").expect("remove a"));
+    assert_eq!(
+        resolve_bound_mcp_auth_token(&auth_path, "a", url_a).expect("a removed"),
+        McpAuthLookup::Missing
+    );
 }

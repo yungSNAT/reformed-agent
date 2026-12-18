@@ -132,6 +132,24 @@ fn build_mcp_add_spec(args: McpCoreArgs) -> Result<McpAddSpec, hermes_core::Agen
     })
 }
 
+fn upsert_mcp_server_json_sync(
+    mcp_config_path: &Path,
+    entry_name: &str,
+    entry: serde_json::Value,
+) -> Result<(), hermes_core::AgentError> {
+    let mut servers: serde_json::Value = match std::fs::read_to_string(mcp_config_path) {
+        Ok(content) => serde_json::from_str(&content).unwrap_or(serde_json::json!({})),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
+        Err(err) => return Err(hermes_core::AgentError::Io(err.to_string())),
+    };
+    if let Some(obj) = servers.as_object_mut() {
+        obj.insert(entry_name.to_string(), entry);
+    }
+    let json = serde_json::to_string_pretty(&servers)
+        .map_err(|e| hermes_core::AgentError::Config(e.to_string()))?;
+    atomic_write_mcp_servers_json(mcp_config_path, &json)
+}
+
 async fn handle_mcp_add(
     config_dir: &Path,
     args: McpCoreArgs,
@@ -141,22 +159,18 @@ async fn handle_mcp_add(
     // A legacy `--server <url>` entry is named after its URL.
     let shown_name = crate::mcp_config::redact_display(&spec.entry_name);
     println!("Adding MCP server: {shown_name}");
-    let mut servers: serde_json::Value = if mcp_config_path.exists() {
-        let content = tokio::fs::read_to_string(&mcp_config_path)
-            .await
-            .map_err(|e| hermes_core::AgentError::Io(e.to_string()))?;
-        serde_json::from_str(&content).unwrap_or(serde_json::json!({}))
-    } else {
-        serde_json::json!({})
-    };
-    if let Some(obj) = servers.as_object_mut() {
-        obj.insert(spec.entry_name.clone(), spec.entry);
-    }
-    let json = serde_json::to_string_pretty(&servers)
-        .map_err(|e| hermes_core::AgentError::Config(e.to_string()))?;
-    tokio::fs::write(&mcp_config_path, json)
-        .await
-        .map_err(|e| hermes_core::AgentError::Io(e.to_string()))?;
+    let dir = config_dir.to_path_buf();
+    let config_path_clone = mcp_config_path.clone();
+    let entry_name = spec.entry_name.clone();
+    let entry = spec.entry;
+    tokio::task::spawn_blocking(move || {
+        let mcp_auth_path = dir.join(mcp_auth::MCP_AUTH_FILENAME);
+        mcp_auth::with_mcp_auth_lock_in(&dir, &mcp_auth_path, || {
+            upsert_mcp_server_json_sync(&config_path_clone, &entry_name, entry)
+        })
+    })
+    .await
+    .expect("MCP add task did not panic")?;
     update_yaml_mcp_server(
         config_dir,
         &spec.entry_name,

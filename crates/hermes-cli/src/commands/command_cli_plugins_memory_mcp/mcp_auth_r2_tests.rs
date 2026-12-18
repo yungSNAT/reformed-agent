@@ -13,8 +13,8 @@ use tokio::net::TcpListener;
 
 use super::storage::{
     acquire_auth_lock, ignore_already_exists, open_anchored_parent, require_locked_file,
-    require_opened_dir, stage_temp_prefix, StagedTempGuard, MCP_AUTH_LOCK_FILENAME,
-    MCP_AUTH_STAGE_DIR,
+    require_opened_dir, stage_temp_prefix, validate_auth_file_meta, StagedTempGuard,
+    MCP_AUTH_LOCK_FILENAME, MCP_AUTH_STAGE_DIR,
 };
 use super::*;
 
@@ -47,26 +47,55 @@ fn canonicalize_preserves_query_verbatim_and_strips_fragment_from_request_url() 
 }
 
 #[test]
-fn query_only_changes_mismatch_and_debug_redacts_query_secrets() {
+fn query_only_changes_mismatch_and_debug_omits_query_and_invalid_urls() {
     let dir = tempfile::tempdir().expect("tempdir");
     let auth_path = dir.path().join(MCP_AUTH_FILENAME);
     let tok = r2_token("query-secret");
-    let url_a = "https://mcp.example/v1?tenant=alpha&token=qsecret111";
+    let url_a = "https://mcp.example/v1?tenant=alpha&session_id=sess999&token=qsecret111";
 
     store_mcp_auth_token(&auth_path, "srv", &tok, Some(url_a)).expect("store");
     let bound =
         resolve_bound_mcp_auth_token(&auth_path, "srv", &format!("{url_a}#frag")).expect("bound");
     assert!(matches!(bound, McpAuthLookup::Bound { .. }));
     let bound_dbg = format!("{bound:?}");
-    assert!(!bound_dbg.contains("qsecret111"), "{bound_dbg}");
-    assert!(!bound_dbg.contains(&tok), "{bound_dbg}");
+    assert!(bound_dbg.contains("https://mcp.example/v1"), "{bound_dbg}");
+    for leaked in ["qsecret111", "sess999", "session_id", "tenant", "?", &tok] {
+        assert!(!bound_dbg.contains(leaked), "{bound_dbg}");
+    }
 
-    let url_b = "https://mcp.example/v1?tenant=beta&token=qsecret222";
+    let url_b = "https://mcp.example/v1?tenant=beta&session_id=sess888&token=qsecret222";
     let mismatch = resolve_bound_mcp_auth_token(&auth_path, "srv", url_b).expect("mismatch");
     assert!(matches!(mismatch, McpAuthLookup::UrlMismatch { .. }));
     let mismatch_dbg = format!("{mismatch:?}");
-    assert!(!mismatch_dbg.contains("qsecret111"), "{mismatch_dbg}");
-    assert!(!mismatch_dbg.contains("qsecret222"), "{mismatch_dbg}");
+    for leaked in [
+        "qsecret111",
+        "qsecret222",
+        "sess999",
+        "sess888",
+        "session_id",
+        "tenant",
+        "?",
+    ] {
+        assert!(!mismatch_dbg.contains(leaked), "{mismatch_dbg}");
+    }
+
+    for bad_stored in [
+        "not a valid url?session_id=s1",
+        "ftp://evil.example/mcp?session_id=s2",
+    ] {
+        let bad_dbg = format!(
+            "{:?}",
+            McpAuthLookup::UrlMismatch {
+                stored_url: bad_stored.into(),
+                expected_url: url_b.into(),
+            }
+        );
+        assert!(bad_dbg.contains("[REDACTED_URL]"), "{bad_dbg}");
+        assert!(
+            !bad_dbg.contains("session_id") && !bad_dbg.contains("evil"),
+            "{bad_dbg}"
+        );
+    }
 }
 
 #[test]
@@ -127,6 +156,9 @@ fn staged_temp_guard_and_storage_helpers_cover_error_branches() {
     }
     assert!(!drop_file.exists());
     assert!(keep_file.exists());
+    let dir_target = dir.path().join("dir_as_auth");
+    fs::create_dir(&dir_target).expect("mkdir dir_as_auth");
+    assert!(write_mcp_auth_bytes(&dir_target, b"{}").is_err());
 
     assert!(require_opened_dir(PinnedDirOpen::Missing, dir.path()).is_err());
     assert!(require_opened_dir(PinnedDirOpen::Link, dir.path()).is_err());
@@ -164,7 +196,17 @@ fn stage_dir_and_lock_file_refuse_non_regular_entries() {
     let stage_path = dir.path().join(MCP_AUTH_STAGE_DIR);
     let tok = r2_token("stage-bad");
 
+    assert!(!has_existing_auth_or_stage_in(dir.path(), &auth_path).expect("empty"));
+    assert_eq!(
+        validate_auth_file_meta(&auth_path, false, true, MAX_MCP_AUTH_BYTES).expect("exact limit"),
+        MAX_MCP_AUTH_BYTES
+    );
+    assert!(validate_auth_file_meta(&auth_path, true, true, 1).is_err());
+    assert!(validate_auth_file_meta(&auth_path, false, false, 1).is_err());
+    assert!(validate_auth_file_meta(&auth_path, false, true, MAX_MCP_AUTH_BYTES + 1).is_err());
+
     fs::write(&stage_path, b"not-a-dir").expect("file as stage dir");
+    assert!(has_existing_auth_or_stage_in(dir.path(), &auth_path).expect("stage only"));
     assert!(store_mcp_auth_token(&auth_path, "s", &tok, None).is_err());
     assert!(remove_mcp_auth_entry(&auth_path, "s").is_err());
 
@@ -308,51 +350,89 @@ impl reqwest::dns::Resolve for CountingResolver {
     }
 }
 
+const MAX_TEST_HTTP_HEAD_BYTES: usize = 16 * 1024;
+const TEST_HTTP_TIMEOUT: Duration = Duration::from_secs(5);
+
 async fn read_http_head(listener: &TcpListener) -> (tokio::net::TcpStream, String) {
-    let (mut stream, _) = listener.accept().await.expect("accept");
-    let mut buf = [0u8; 2048];
-    let n = stream.read(&mut buf).await.unwrap_or(0);
-    (stream, String::from_utf8_lossy(&buf[..n]).into_owned())
+    let deadline = tokio::time::Instant::now() + TEST_HTTP_TIMEOUT;
+    let (mut stream, _) = tokio::time::timeout_at(deadline, listener.accept())
+        .await
+        .expect("accept timeout")
+        .expect("accept");
+    let mut data = Vec::new();
+    let mut chunk = [0u8; 1024];
+    loop {
+        if let Some(end) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+            let head = String::from_utf8_lossy(&data[..end + 4]).into_owned();
+            return (stream, head);
+        }
+        assert!(
+            data.len() < MAX_TEST_HTTP_HEAD_BYTES,
+            "HTTP request head exceeded {MAX_TEST_HTTP_HEAD_BYTES} bytes"
+        );
+        let n = tokio::time::timeout_at(deadline, stream.read(&mut chunk))
+            .await
+            .expect("HTTP head read timeout")
+            .expect("HTTP head read");
+        assert!(n > 0, "EOF before complete HTTP request head");
+        data.extend_from_slice(&chunk[..n]);
+    }
+}
+
+fn spawn_ok_head_server(server: TcpListener) -> tokio::task::JoinHandle<String> {
+    tokio::spawn(async move {
+        let (mut s, h) = read_http_head(&server).await;
+        s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+            .await
+            .expect("reply");
+        h
+    })
 }
 
 #[tokio::test]
 async fn loopback_probe_client_pins_localhost_without_calling_custom_dns_resolver() {
     let https_t = validate_mcp_probe_url("https://example.com/mcp").expect("https");
     let remote_t = validate_mcp_probe_url("http://example.com/mcp").expect("remote");
-    assert!(!is_loopback_http_bearer_target(&https_t));
-    assert!(!is_loopback_http_bearer_target(&remote_t));
+    assert!(
+        !is_loopback_http_bearer_target(&https_t) && !is_loopback_http_bearer_target(&remote_t)
+    );
 
     let dir = tempfile::tempdir().expect("tempdir");
     let auth_path = dir.path().join(MCP_AUTH_FILENAME);
     let server = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let port = server.local_addr().expect("addr").port();
-    let url = format!("http://localhost:{port}/mcp");
+    let url = format!(
+        "http://localhost:{}/mcp",
+        server.local_addr().expect("addr").port()
+    );
     let tok = r2_token("pin-localhost");
     store_mcp_auth_token(&auth_path, "local", &tok, Some(&url)).expect("store");
 
     let target = validate_mcp_probe_url(&url).expect("target");
     assert!(is_loopback_http_bearer_target(&target));
     let calls = Arc::new(AtomicUsize::new(0));
-    let fallback: SocketAddr = "127.0.0.1:1".parse().expect("addr");
     let client = build_probe_client_builder(&target)
         .dns_resolver(Arc::new(CountingResolver {
             calls: Arc::clone(&calls),
-            fallback,
+            fallback: "127.0.0.1:1".parse().expect("addr"),
         }))
         .build()
         .expect("client");
 
-    let (res, head) = tokio::join!(
+    let server_task = spawn_ok_head_server(server);
+    let res = tokio::time::timeout(
+        TEST_HTTP_TIMEOUT,
         probe_mcp_http_server_with_client(&client, &auth_path, "local", &url),
-        async {
-            let (mut s, h) = read_http_head(&server).await;
-            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
-                .await
-                .expect("reply");
-            h
-        }
-    );
+    )
+    .await
+    .expect("probe timeout");
+    if res.is_err() {
+        server_task.abort();
+    }
     res.expect("probe ok");
+    let head = tokio::time::timeout(TEST_HTTP_TIMEOUT, server_task)
+        .await
+        .expect("server timeout")
+        .expect("server task");
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     assert!(head.to_ascii_lowercase().contains(&format!(
         "authorization: bearer {}",

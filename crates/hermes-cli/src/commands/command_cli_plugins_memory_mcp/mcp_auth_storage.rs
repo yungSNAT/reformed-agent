@@ -9,11 +9,11 @@
 
 use std::ffi::OsStr;
 use std::fs::{self, File};
-use std::io::{self, ErrorKind, Write};
+use std::io::{self, ErrorKind};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use hermes_config::pinned_dir::{PinnedDir, PinnedDirOpen, PinnedEntryKind, PinnedEntryStat};
+use hermes_config::pinned_dir::{PinnedDir, PinnedDirOpen, PinnedEntryKind};
 use hermes_core::AgentError;
 
 use super::MAX_MCP_AUTH_BYTES;
@@ -170,40 +170,61 @@ pub(super) fn open_unanchored_parent(path: &Path) -> Result<PinnedAuthTarget, Ag
     open_anchored_parent(parent, path)
 }
 
-fn find_pinned_entry(dir: &PinnedDir, name: &str) -> Result<Option<PinnedEntryStat>, AgentError> {
-    let entries = dir.list_entries_with_stats().map_err(io_to_agent_err)?;
-    Ok(entries
-        .into_iter()
-        .find(|entry| entry.name == OsStr::new(name)))
+fn pinned_child_exists(dir: &PinnedDir, name: &str) -> bool {
+    !matches!(
+        dir.open_child_dir_checked(OsStr::new(name)),
+        PinnedDirOpen::Missing
+    )
 }
 
-pub(super) fn has_existing_auth_or_stage(target: &PinnedAuthTarget) -> Result<bool, AgentError> {
-    let entries = target
-        .dir
-        .list_entries_with_stats()
-        .map_err(io_to_agent_err)?;
-    Ok(entries.iter().any(|entry| {
-        entry.name == OsStr::new(&target.file_name) || entry.name == OsStr::new(MCP_AUTH_STAGE_DIR)
-    }))
+pub(super) fn has_existing_auth_or_stage(target: &PinnedAuthTarget) -> bool {
+    pinned_child_exists(&target.dir, &target.file_name)
+        || pinned_child_exists(&target.dir, MCP_AUTH_STAGE_DIR)
+}
+
+pub(super) fn validate_auth_file_meta(
+    path: &Path,
+    is_symlink: bool,
+    is_file: bool,
+    len: u64,
+) -> Result<u64, AgentError> {
+    if is_symlink || !is_file {
+        return Err(AgentError::Io(format!(
+            "refusing symlink or non-regular file at {}",
+            path.display()
+        )));
+    }
+    if len > MAX_MCP_AUTH_BYTES {
+        return Err(AgentError::Io(format!(
+            "MCP auth file {} exceeds {MAX_MCP_AUTH_BYTES} bytes",
+            path.display()
+        )));
+    }
+    Ok(len)
 }
 
 fn inspect_pinned_target(target: &PinnedAuthTarget) -> Result<Option<u64>, AgentError> {
-    let Some(entry) = find_pinned_entry(&target.dir, &target.file_name)? else {
-        return Ok(None);
-    };
-    if entry.kind != PinnedEntryKind::RegularFile {
-        return Err(AgentError::Io(format!(
-            "refusing symlink or non-regular file at {}",
-            target.target_path.display()
-        )));
+    match target
+        .dir
+        .open_child_dir_checked(OsStr::new(&target.file_name))
+    {
+        PinnedDirOpen::Missing => return Ok(None),
+        PinnedDirOpen::Opened(_) | PinnedDirOpen::Link => {
+            return Err(AgentError::Io(format!(
+                "refusing symlink or non-regular file at {}",
+                target.target_path.display()
+            )));
+        }
+        PinnedDirOpen::Other(_) => {}
     }
-    if entry.len > MAX_MCP_AUTH_BYTES {
-        return Err(AgentError::Io(format!(
-            "MCP auth file {} exceeds {MAX_MCP_AUTH_BYTES} bytes",
-            target.target_path.display()
-        )));
-    }
-    Ok(Some(entry.len))
+    let meta = fs::symlink_metadata(&target.target_path).map_err(io_to_agent_err)?;
+    validate_auth_file_meta(
+        &target.target_path,
+        meta.file_type().is_symlink(),
+        meta.is_file(),
+        meta.len(),
+    )
+    .map(Some)
 }
 
 pub(super) fn read_mcp_auth_text_pinned(
@@ -216,6 +237,7 @@ pub(super) fn read_mcp_auth_text_pinned(
         .dir
         .read_regular_file(&target.file_name)
         .map_err(io_to_agent_err)?;
+    validate_auth_file_meta(&target.target_path, false, true, bytes.len() as u64)?;
     String::from_utf8(bytes)
         .map(Some)
         .map_err(utf8_to_agent_err)
@@ -241,22 +263,21 @@ fn ensure_stage_dir(
     Ok((dir, stage_path))
 }
 
-fn create_owner_only_new(path: &Path) -> io::Result<File> {
+fn create_lock_file_new(path: &Path) -> io::Result<File> {
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        let file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(path)?;
-        file.set_permissions(fs::Permissions::from_mode(0o600))?;
-        Ok(file)
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
     }
-    #[cfg(windows)]
+    let file = opts.open(path)?;
+    #[cfg(unix)]
     {
-        hermes_config::owner_only::create_new(path)
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
     }
+    Ok(file)
 }
 
 pub(super) fn ignore_already_exists(res: io::Result<File>) -> Result<(), AgentError> {
@@ -285,7 +306,7 @@ pub(super) fn acquire_auth_lock(target: &PinnedAuthTarget) -> Result<McpAuthLock
     {
         Some(file) => file,
         None => {
-            ignore_already_exists(create_owner_only_new(&lock_path))?;
+            ignore_already_exists(create_lock_file_new(&lock_path))?;
             let locked = stage_dir
                 .lock_existing_regular_file(MCP_AUTH_LOCK_FILENAME)
                 .map_err(io_to_agent_err)?;
@@ -334,11 +355,9 @@ fn stage_temp_bytes(
         nonce
     );
     let tmp_path = stage_path.join(tmp_name);
-    let mut file = create_owner_only_new(&tmp_path).map_err(io_to_agent_err)?;
     let guard = StagedTempGuard::new(tmp_path.clone());
-    file.write_all(bytes).map_err(io_to_agent_err)?;
-    file.sync_all().map_err(io_to_agent_err)?;
-    drop(file);
+    hermes_config::atomic_write_owner_only(&tmp_path, bytes)
+        .map_err(|err| AgentError::Io(err.to_string()))?;
     Ok((tmp_path, guard))
 }
 
