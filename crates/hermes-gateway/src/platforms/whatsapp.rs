@@ -19,6 +19,7 @@ use hermes_core::traits::{ParseMode, PlatformAdapter};
 use crate::adapter::{AdapterProxyConfig, BasePlatformAdapter};
 
 mod context_trust;
+pub(super) mod http_guard;
 mod status_callbacks;
 pub use context_trust::{
     VerifiedWhatsAppMessage, WhatsAppContextKind, WhatsAppContextTrust, WhatsAppQuotedContext,
@@ -131,7 +132,11 @@ impl WhatsAppAdapter {
     pub fn new(config: WhatsAppConfig) -> Result<Self, GatewayError> {
         let base = BasePlatformAdapter::new(&config.token).with_proxy(config.proxy.clone());
         base.validate_token()?;
-        let client = base.build_client()?;
+        let api_base = config
+            .api_base_url
+            .as_deref()
+            .unwrap_or(DEFAULT_WHATSAPP_API_BASE);
+        let client = http_guard::build_https_or_loopback_client(&base, api_base, "WhatsApp API")?;
 
         Ok(Self {
             base,
@@ -275,34 +280,73 @@ impl WhatsAppAdapter {
         cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
     }
 
-    /// Send a text message via WhatsApp Cloud API.
-    pub async fn send_text(&self, to: &str, text: &str) -> Result<(), GatewayError> {
+    async fn post_cloud_json(
+        &self,
+        body: &serde_json::Value,
+        send_label: &str,
+        err_label: &str,
+    ) -> Result<(), GatewayError> {
         let phone_id = self
             .config
             .phone_number_id
             .as_deref()
             .ok_or_else(|| GatewayError::SendFailed("phone_number_id not configured".into()))?;
-
         let url = self.phone_endpoint(phone_id, "messages");
-        let body = build_text_body(to, text);
-
         let resp = self
             .client
             .post(&url)
             .header("Authorization", format!("Bearer {}", self.config.token))
-            .json(&body)
+            .json(body)
             .send()
             .await
-            .map_err(|e| GatewayError::SendFailed(format!("WhatsApp send failed: {}", e)))?;
-
+            .map_err(|e| GatewayError::SendFailed(format!("{send_label}: {e}")))?;
         if !resp.status().is_success() {
-            let text = resp.text().await.unwrap_or_default();
-            return Err(GatewayError::SendFailed(format!(
-                "WhatsApp API error: {}",
-                text
-            )));
+            return Err(whatsapp_error_from_response(resp, err_label).await);
         }
         Ok(())
+    }
+
+    async fn upload_media(
+        &self,
+        phone_id: &str,
+        file_path: &str,
+        file_name: &str,
+        mime: &str,
+    ) -> Result<String, GatewayError> {
+        let file_bytes = tokio::fs::read(file_path)
+            .await
+            .map_err(|e| GatewayError::SendFailed(format!("Failed to read file: {e}")))?;
+        let upload_url = self.phone_endpoint(phone_id, "media");
+        let part = build_media_part(file_bytes, file_name.to_string(), mime)?;
+        let form = reqwest::multipart::Form::new()
+            .text("messaging_product", "whatsapp")
+            .part("file", part);
+        let resp = self
+            .client
+            .post(&upload_url)
+            .header("Authorization", format!("Bearer {}", self.config.token))
+            .multipart(form)
+            .send()
+            .await
+            .map_err(|e| GatewayError::SendFailed(format!("WhatsApp media upload failed: {e}")))?;
+        if !resp.status().is_success() {
+            return Err(whatsapp_error_from_response(resp, "WhatsApp media upload error").await);
+        }
+        let result = http_guard::read_bounded_json_value(resp, http_guard::API_JSON_MAX_BYTES)
+            .await
+            .map_err(|e| GatewayError::SendFailed(format!("WhatsApp upload parse failed: {e}")))?;
+        Ok(result
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string())
+    }
+
+    /// Send a text message via WhatsApp Cloud API.
+    pub async fn send_text(&self, to: &str, text: &str) -> Result<(), GatewayError> {
+        let body = build_text_body(to, text);
+        self.post_cloud_json(&body, "WhatsApp send failed", "WhatsApp API error")
+            .await
     }
 
     fn dm_allows(&self, sender_id: &str) -> bool {
@@ -463,38 +507,17 @@ impl WhatsAppAdapter {
 
     /// Mark a message as read via the WhatsApp Cloud API.
     pub async fn mark_as_read(&self, message_id: &str) -> Result<(), GatewayError> {
-        let phone_id = self
-            .config
-            .phone_number_id
-            .as_deref()
-            .ok_or_else(|| GatewayError::SendFailed("phone_number_id not configured".into()))?;
-
-        let url = self.phone_endpoint(phone_id, "messages");
         let body = serde_json::json!({
             "messaging_product": "whatsapp",
             "status": "read",
             "message_id": message_id
         });
-
-        let resp = self
-            .client
-            .post(&url)
-            .header("Authorization", format!("Bearer {}", self.config.token))
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| {
-                GatewayError::SendFailed(format!("WhatsApp mark_as_read failed: {}", e))
-            })?;
-
-        if !resp.status().is_success() {
-            let text = resp.text().await.unwrap_or_default();
-            return Err(GatewayError::SendFailed(format!(
-                "WhatsApp mark_as_read error: {}",
-                text
-            )));
-        }
-        Ok(())
+        self.post_cloud_json(
+            &body,
+            "WhatsApp mark_as_read failed",
+            "WhatsApp mark_as_read error",
+        )
+        .await
     }
 
     /// Send a reaction emoji to a specific message.
@@ -504,34 +527,13 @@ impl WhatsAppAdapter {
         message_id: &str,
         emoji: &str,
     ) -> Result<(), GatewayError> {
-        let phone_id = self
-            .config
-            .phone_number_id
-            .as_deref()
-            .ok_or_else(|| GatewayError::SendFailed("phone_number_id not configured".into()))?;
-
-        let url = self.phone_endpoint(phone_id, "messages");
         let body = build_reaction_body(to, message_id, emoji);
-
-        let resp = self
-            .client
-            .post(&url)
-            .header("Authorization", format!("Bearer {}", self.config.token))
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| {
-                GatewayError::SendFailed(format!("WhatsApp reaction send failed: {}", e))
-            })?;
-
-        if !resp.status().is_success() {
-            let text = resp.text().await.unwrap_or_default();
-            return Err(GatewayError::SendFailed(format!(
-                "WhatsApp reaction error: {}",
-                text
-            )));
-        }
-        Ok(())
+        self.post_cloud_json(
+            &body,
+            "WhatsApp reaction send failed",
+            "WhatsApp reaction error",
+        )
+        .await
     }
 
     /// Send a media message (image/document) via WhatsApp Cloud API.
@@ -542,32 +544,9 @@ impl WhatsAppAdapter {
         media_url: &str,
         caption: Option<&str>,
     ) -> Result<(), GatewayError> {
-        let phone_id = self
-            .config
-            .phone_number_id
-            .as_deref()
-            .ok_or_else(|| GatewayError::SendFailed("phone_number_id not configured".into()))?;
-
-        let url = self.phone_endpoint(phone_id, "messages");
         let body = build_link_media_body(to, media_type, media_url, caption);
-
-        let resp = self
-            .client
-            .post(&url)
-            .header("Authorization", format!("Bearer {}", self.config.token))
-            .json(&body)
-            .send()
+        self.post_cloud_json(&body, "WhatsApp media send failed", "WhatsApp API error")
             .await
-            .map_err(|e| GatewayError::SendFailed(format!("WhatsApp media send failed: {}", e)))?;
-
-        if !resp.status().is_success() {
-            let text = resp.text().await.unwrap_or_default();
-            return Err(GatewayError::SendFailed(format!(
-                "WhatsApp API error: {}",
-                text
-            )));
-        }
-        Ok(())
     }
 }
 
@@ -673,6 +652,26 @@ fn build_reaction_body(to: &str, message_id: &str, emoji: &str) -> serde_json::V
     })
 }
 
+fn build_media_part(
+    file_bytes: Vec<u8>,
+    file_name: String,
+    mime: &str,
+) -> Result<reqwest::multipart::Part, GatewayError> {
+    reqwest::multipart::Part::bytes(file_bytes)
+        .file_name(file_name)
+        .mime_str(mime)
+        .map_err(|e| GatewayError::SendFailed(format!("Invalid media MIME type: {e}")))
+}
+
+async fn whatsapp_error_from_response(resp: reqwest::Response, err_label: &str) -> GatewayError {
+    let status = resp.status();
+    if status.is_redirection() {
+        return GatewayError::SendFailed(format!("{err_label} redirect blocked ({status})"));
+    }
+    let text = http_guard::read_bounded_error_body(resp, http_guard::ERROR_BODY_MAX_BYTES).await;
+    GatewayError::SendFailed(format!("{err_label}: {text}"))
+}
+
 fn build_uploaded_media_body(
     to: &str,
     media_type: &str,
@@ -738,56 +737,16 @@ impl PlatformAdapter for WhatsAppAdapter {
             .phone_number_id
             .as_deref()
             .ok_or_else(|| GatewayError::SendFailed("phone_number_id not configured".into()))?;
-
         let path = std::path::Path::new(file_path);
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
         let mime = mime_from_extension(ext);
-        let file_bytes = tokio::fs::read(file_path)
-            .await
-            .map_err(|e| GatewayError::SendFailed(format!("Failed to read file: {e}")))?;
         let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
 
-        // Step 1: Upload media to WhatsApp Cloud API
-        let upload_url = self.phone_endpoint(phone_id, "media");
-        let part = reqwest::multipart::Part::bytes(file_bytes)
-            .file_name(file_name.to_string())
-            .mime_str(mime)
-            .expect("static MIME type is valid");
-        let form = reqwest::multipart::Form::new()
-            .text("messaging_product", "whatsapp")
-            .part("file", part);
+        let media_id = self
+            .upload_media(phone_id, file_path, file_name, mime)
+            .await?;
 
-        let resp = self
-            .client
-            .post(&upload_url)
-            .header("Authorization", format!("Bearer {}", self.config.token))
-            .multipart(form)
-            .send()
-            .await
-            .map_err(|e| GatewayError::SendFailed(format!("WhatsApp media upload failed: {e}")))?;
-
-        if !resp.status().is_success() {
-            let text = resp.text().await.unwrap_or_default();
-            return Err(GatewayError::SendFailed(format!(
-                "WhatsApp media upload error: {text}"
-            )));
-        }
-
-        let result: serde_json::Value = resp
-            .json()
-            .await
-            .map_err(|e| GatewayError::SendFailed(format!("WhatsApp upload parse failed: {e}")))?;
-        let media_id = result.get("id").and_then(|v| v.as_str()).unwrap_or("");
-
-        // Step 2: Send message with uploaded media ID
-        let media_type = match media_category(ext) {
-            "image" => "image",
-            "video" => "video",
-            "audio" => "audio",
-            _ => "document",
-        };
-
-        let send_url = self.phone_endpoint(phone_id, "messages");
+        let media_type = media_category(ext);
         let mut media_obj = serde_json::json!({ "id": media_id });
         if let Some(cap) = caption {
             media_obj["caption"] = serde_json::Value::String(cap.to_string());
@@ -795,25 +754,13 @@ impl PlatformAdapter for WhatsAppAdapter {
         if media_type == "document" {
             media_obj["filename"] = serde_json::Value::String(file_name.to_string());
         }
-
         let body = build_uploaded_media_body(chat_id, media_type, media_obj);
-
-        let resp = self
-            .client
-            .post(&send_url)
-            .header("Authorization", format!("Bearer {}", self.config.token))
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| GatewayError::SendFailed(format!("WhatsApp media send failed: {e}")))?;
-
-        if !resp.status().is_success() {
-            let text = resp.text().await.unwrap_or_default();
-            return Err(GatewayError::SendFailed(format!(
-                "WhatsApp media send error: {text}"
-            )));
-        }
-        Ok(())
+        self.post_cloud_json(
+            &body,
+            "WhatsApp media send failed",
+            "WhatsApp media send error",
+        )
+        .await
     }
 
     async fn send_image_url(
@@ -945,412 +892,4 @@ fn contains_normalized_whatsapp_id(list: &[String], candidate: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    mod cloud_contract;
-    mod trust_contract;
-
-    use super::*;
-    use wiremock::matchers::{body_json, header, method, path};
-    use wiremock::{Mock, MockServer, ResponseTemplate};
-
-    fn config() -> WhatsAppConfig {
-        WhatsAppConfig {
-            token: "token".to_string(),
-            phone_number_id: Some("phone-1".to_string()),
-            business_account_id: None,
-            api_base_url: None,
-            verify_token: None,
-            reply_prefix: None,
-            require_mention: false,
-            mention_patterns: Vec::new(),
-            free_response_chats: Vec::new(),
-            dm_policy: "open".to_string(),
-            allow_from: Vec::new(),
-            group_policy: "open".to_string(),
-            group_allow_from: Vec::new(),
-            proxy: AdapterProxyConfig::default(),
-        }
-    }
-
-    #[test]
-    fn build_link_media_body_with_caption() {
-        let body = build_link_media_body(
-            "+1 (555) 123-4567",
-            "image",
-            "https://example.com/preview.png",
-            Some("Status update"),
-        );
-
-        assert_eq!(body["messaging_product"], "whatsapp");
-        assert_eq!(body["to"], "15551234567");
-        assert_eq!(body["type"], "image");
-        assert_eq!(body["image"]["link"], "https://example.com/preview.png");
-        assert_eq!(body["image"]["caption"], "Status update");
-    }
-
-    #[test]
-    fn build_link_media_body_omits_blank_caption() {
-        let body = build_link_media_body(
-            "15551234567",
-            "image",
-            "https://example.com/preview.png",
-            Some("   "),
-        );
-
-        assert_eq!(body["type"], "image");
-        assert_eq!(body["image"]["link"], "https://example.com/preview.png");
-        assert!(body["image"]["caption"].is_null());
-    }
-
-    #[test]
-    fn outbound_payload_builders_normalize_cloud_recipients() {
-        let text = build_text_body("+1 555 123 4567", "hello");
-        assert_eq!(text["to"], "15551234567");
-        assert_eq!(text["text"]["body"], "hello");
-
-        let reaction = build_reaction_body("15551234567:7@s.whatsapp.net", "wamid.1", "👍");
-        assert_eq!(reaction["to"], "15551234567");
-        assert_eq!(reaction["reaction"]["message_id"], "wamid.1");
-
-        let uploaded = build_uploaded_media_body(
-            "+1 (555) 123-4567",
-            "document",
-            serde_json::json!({"id": "media-1"}),
-        );
-        assert_eq!(uploaded["to"], "15551234567");
-        assert_eq!(uploaded["document"]["id"], "media-1");
-    }
-
-    #[test]
-    fn normalize_cloud_recipient_accepts_phone_like_values() {
-        assert_eq!(
-            normalize_cloud_recipient(" +1 (555) 123-4567 "),
-            "15551234567"
-        );
-        assert_eq!(normalize_cloud_recipient("1555.123.4567"), "15551234567");
-    }
-
-    #[test]
-    fn normalize_cloud_recipient_converts_user_jids_to_cloud_phone() {
-        assert_eq!(
-            normalize_cloud_recipient("15551234567:11@s.whatsapp.net"),
-            "15551234567"
-        );
-        assert_eq!(
-            normalize_cloud_recipient("+15551234567@s.whatsapp.net"),
-            "15551234567"
-        );
-    }
-
-    #[test]
-    fn normalize_cloud_recipient_preserves_non_cloud_group_targets() {
-        assert_eq!(
-            normalize_cloud_recipient("120363001234567890@g.us"),
-            "120363001234567890@g.us"
-        );
-        assert_eq!(
-            normalize_cloud_recipient("status@broadcast"),
-            "status@broadcast"
-        );
-    }
-
-    #[test]
-    fn format_message_converts_markdown_without_touching_code() {
-        let text =
-            "## Title\nbefore **bold** and ~~gone~~ [docs](https://example.com) `**raw**`\n```python\n**raw**\n```";
-        let formatted = WhatsAppAdapter::format_message(text);
-
-        assert!(formatted.starts_with("*Title*"));
-        assert!(formatted.contains("*bold*"));
-        assert!(formatted.contains("~gone~"));
-        assert!(formatted.contains("docs (https://example.com)"));
-        assert!(formatted.contains("`**raw**`"));
-        assert!(formatted.contains("```python\n**raw**\n```"));
-    }
-
-    #[test]
-    fn formatted_outbound_text_applies_reply_prefix() {
-        let cfg = WhatsAppConfig {
-            reply_prefix: Some("Hermes Bot".to_string()),
-            ..config()
-        };
-        let adapter = WhatsAppAdapter::new(cfg).expect("adapter");
-
-        assert_eq!(
-            adapter.formatted_outbound_text("**hello**"),
-            "Hermes Bot\n*hello*"
-        );
-    }
-
-    #[test]
-    fn split_message_chunks_respects_char_boundary_limit() {
-        let chunks = WhatsAppAdapter::split_message_chunks("ååååå", 2);
-        assert_eq!(chunks, vec!["åå", "åå", "å"]);
-    }
-
-    #[test]
-    fn should_process_message_applies_dm_and_group_policies() {
-        let adapter = WhatsAppAdapter::new(WhatsAppConfig {
-            require_mention: true,
-            dm_policy: "allowlist".to_string(),
-            allow_from: vec!["6281234567890".to_string()],
-            group_policy: "allowlist".to_string(),
-            group_allow_from: vec!["120363001234567890@g.us".to_string()],
-            mention_patterns: vec![r"^\s*chompy\b".to_string()],
-            ..config()
-        })
-        .expect("adapter");
-
-        assert!(adapter.should_process_message(&serde_json::json!({
-            "isGroup": false,
-            "senderId": "6281234567890@s.whatsapp.net",
-            "body": "hello"
-        })));
-        assert!(!adapter.should_process_message(&serde_json::json!({
-            "isGroup": false,
-            "senderId": "6289999999999@s.whatsapp.net",
-            "body": "hello"
-        })));
-        assert!(adapter.should_process_message(&serde_json::json!({
-            "isGroup": true,
-            "chatId": "120363001234567890@g.us",
-            "body": "chompy status",
-            "mentionedIds": [],
-            "botIds": ["15551230000@s.whatsapp.net"]
-        })));
-        assert!(!adapter.should_process_message(&serde_json::json!({
-            "isGroup": true,
-            "chatId": "999999@g.us",
-            "body": "chompy status",
-            "mentionedIds": [],
-            "botIds": ["15551230000@s.whatsapp.net"]
-        })));
-    }
-
-    #[test]
-    fn clean_bot_mention_text_removes_configured_bot_phone() {
-        let adapter = WhatsAppAdapter::new(config()).expect("adapter");
-        let cleaned = adapter.clean_bot_mention_text(
-            "@15551230000 what is the weather?",
-            &serde_json::json!({"botIds": ["15551230000@s.whatsapp.net"]}),
-        );
-        assert_eq!(cleaned, "what is the weather?");
-    }
-
-    #[tokio::test]
-    async fn send_file_uploads_then_sends_native_image_payload() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/phone-1/media"))
-            .and(header("authorization", "Bearer token"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "id": "media-123"
-            })))
-            .expect(1)
-            .mount(&server)
-            .await;
-        Mock::given(method("POST"))
-            .and(path("/phone-1/messages"))
-            .and(header("authorization", "Bearer token"))
-            .and(body_json(serde_json::json!({
-                "messaging_product": "whatsapp",
-                "to": "15551234567",
-                "type": "image",
-                "image": {
-                    "id": "media-123",
-                    "caption": "native caption"
-                }
-            })))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "messages": [{"id": "wamid.1"}]
-            })))
-            .expect(1)
-            .mount(&server)
-            .await;
-
-        let dir = tempfile::tempdir().expect("tempdir");
-        let image_path = dir.path().join("photo.png");
-        tokio::fs::write(&image_path, b"fake-png")
-            .await
-            .expect("write image");
-        let adapter = WhatsAppAdapter::new(WhatsAppConfig {
-            api_base_url: Some(server.uri()),
-            ..config()
-        })
-        .expect("adapter");
-
-        adapter
-            .send_file(
-                "+1 (555) 123-4567",
-                image_path.to_str().expect("utf8 path"),
-                Some("native caption"),
-            )
-            .await
-            .expect("send native image");
-        server.verify().await;
-    }
-
-    #[test]
-    fn whatsapp_policy_mention_format_and_recipient_edge_cases() {
-        // default_whatsapp_open_policy via serde default
-        let deserialized: WhatsAppConfig =
-            serde_json::from_value(serde_json::json!({ "token": "tok" })).expect("cfg");
-        assert_eq!(deserialized.dm_policy, "open");
-        assert_eq!(deserialized.group_policy, "open");
-
-        assert_eq!(WhatsAppAdapter::format_message(""), "");
-        assert!(WhatsAppAdapter::split_message_chunks("", 10).is_empty());
-
-        let open_adapter = WhatsAppAdapter::new(deserialized).expect("open adapter");
-        assert!(open_adapter.should_process_message(&serde_json::json!({
-            "senderId": "15551234567",
-            "isGroup": false,
-            "body": "hi"
-        })));
-        assert!(open_adapter.should_process_message(&serde_json::json!({
-            "chatId": "123@g.us",
-            "isGroup": true,
-            "body": "hi"
-        })));
-
-        let mut mention_cfg = config();
-        mention_cfg.group_policy = "open".into();
-        mention_cfg.require_mention = true;
-        let mention_adapter = WhatsAppAdapter::new(mention_cfg).expect("mention adapter");
-        assert!(mention_adapter.should_process_message(&serde_json::json!({
-            "chatId": "123@g.us",
-            "body": "/status"
-        })));
-        assert!(mention_adapter.should_process_message(&serde_json::json!({
-            "chatId": "123@g.us",
-            "body": "hey",
-            "mentionedIds": ["bot@s.whatsapp.net"],
-            "botIds": ["bot@s.whatsapp.net"]
-        })));
-        assert!(mention_adapter.should_process_message(&serde_json::json!({
-            "chatId": "123@g.us",
-            "body": "hey",
-            "quoted_participant": "bot@s.whatsapp.net",
-            "bot_ids": "bot@s.whatsapp.net"
-        })));
-        assert!(!mention_adapter.should_process_message(&serde_json::json!({
-            "chatId": "123@g.us",
-            "body": "hey",
-            "botIds": ["bot@s.whatsapp.net"]
-        })));
-
-        assert_eq!(string_array(Some(&serde_json::json!("one"))), vec!["one"]);
-        assert!(string_array(None).is_empty());
-        assert_eq!(normalize_cloud_recipient("   "), "");
-        assert_eq!(normalize_cloud_recipient("abc@lid"), "abc");
-        assert_eq!(
-            normalize_cloud_recipient("user@example.com"),
-            "user@example.com"
-        );
-        assert_eq!(normalize_cloud_recipient("---"), "---");
-        assert_eq!(normalize_cloud_recipient("not-a-phone"), "not-a-phone");
-    }
-
-    #[tokio::test]
-    async fn whatsapp_transport_and_send_file_error_branches() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-        // send_file without phone_number_id
-        let no_phone = WhatsAppAdapter::new(WhatsAppConfig {
-            phone_number_id: None,
-            ..config()
-        })
-        .expect("no_phone");
-        assert!(no_phone
-            .send_file("15551234567", "/x.txt", None)
-            .await
-            .is_err());
-
-        // send_file missing file
-        let server = MockServer::start().await;
-        let adapter = WhatsAppAdapter::new(WhatsAppConfig {
-            api_base_url: Some(server.uri()),
-            ..config()
-        })
-        .expect("adapter");
-        assert!(adapter
-            .send_file("15551234567", "/nonexistent/wa.txt", None)
-            .await
-            .is_err());
-
-        // send_file invalid JSON on upload
-        Mock::given(method("POST"))
-            .and(path("/phone-1/media"))
-            .respond_with(ResponseTemplate::new(200).set_body_string("not-json"))
-            .up_to_n_times(1)
-            .mount(&server)
-            .await;
-        let tmp = tempfile::Builder::new()
-            .suffix(".txt")
-            .tempfile()
-            .expect("tmp");
-        std::fs::write(tmp.path(), b"hello").expect("write");
-        assert!(adapter
-            .send_file("15551234567", tmp.path().to_str().unwrap(), None)
-            .await
-            .is_err());
-
-        // transport errors: mark_as_read, send_reaction, send_file upload (closed port)
-        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let closed_addr = closed.local_addr().unwrap();
-        drop(closed);
-        let closed_adapter = WhatsAppAdapter::new(WhatsAppConfig {
-            api_base_url: Some(format!("http://{closed_addr}")),
-            ..config()
-        })
-        .expect("closed");
-        assert!(closed_adapter.mark_as_read("m1").await.is_err());
-        assert!(closed_adapter
-            .send_reaction("1555", "m1", "👍")
-            .await
-            .is_err());
-        assert!(closed_adapter
-            .send_file("15551234567", tmp.path().to_str().unwrap(), None)
-            .await
-            .is_err());
-
-        // transport error on send_file step 2 (/messages)
-        let drop_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let drop_addr = drop_listener.local_addr().unwrap();
-        let mut srv = tokio::spawn(async move {
-            let accept_timeout = std::time::Duration::from_secs(5);
-            let (mut s1, _) = tokio::time::timeout(accept_timeout, drop_listener.accept())
-                .await
-                .expect("accept upload timed out")
-                .expect("accept upload");
-            let mut buf = [0u8; 4096];
-            let _ = s1.read(&mut buf).await;
-            let body = r#"{"id":"m1"}"#;
-            let resp = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                body.len(),
-                body
-            );
-            let _ = s1.write_all(resp.as_bytes()).await;
-            drop(s1);
-            let (s2, _) = tokio::time::timeout(accept_timeout, drop_listener.accept())
-                .await
-                .expect("accept send timed out")
-                .expect("accept send");
-            drop(s2);
-        });
-        let drop_adapter = WhatsAppAdapter::new(WhatsAppConfig {
-            api_base_url: Some(format!("http://{drop_addr}")),
-            ..config()
-        })
-        .expect("drop");
-        assert!(drop_adapter
-            .send_file("15551234567", tmp.path().to_str().unwrap(), None)
-            .await
-            .is_err());
-        let res = tokio::time::timeout(std::time::Duration::from_secs(5), &mut srv).await;
-        srv.abort();
-        res.expect("drop server task timed out")
-            .expect("drop server task failed");
-    }
-}
+mod tests;

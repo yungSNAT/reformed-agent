@@ -26,6 +26,14 @@ use hermes_core::traits::{ParseMode, PlatformAdapter};
 use crate::adapter::{AdapterProxyConfig, BasePlatformAdapter};
 use crate::gateway::IncomingMessage;
 
+#[cfg(all(not(feature = "whatsapp"), feature = "homeassistant"))]
+use super::homeassistant::http_guard;
+#[cfg(feature = "whatsapp")]
+use super::whatsapp::http_guard;
+#[cfg(not(any(feature = "whatsapp", feature = "homeassistant")))]
+#[path = "whatsapp/http_guard.rs"]
+pub(super) mod http_guard;
+
 const CHATBOT_TOPIC: &str = "/v1.0/im/bot/messages/get";
 const SESSION_WEBHOOK_RE: &str = r"^https://api\.dingtalk\.com/";
 const MAX_MARKDOWN: usize = 20_000;
@@ -126,7 +134,11 @@ impl DingTalkAdapter {
         }
         let base = BasePlatformAdapter::new(&config.client_id).with_proxy(config.proxy.clone());
         base.validate_token()?;
-        let client = base.build_client()?;
+        let client = http_guard::build_https_or_loopback_client(
+            &base,
+            &config.openapi_endpoint,
+            "DingTalk OpenAPI",
+        )?;
         let inner = Arc::new(DingTalkInner {
             config,
             client,
@@ -182,15 +194,23 @@ impl DingTalkAdapter {
                 GatewayError::ConnectionFailed(format!("DingTalk open_connection: {e}"))
             })?;
         let status = resp.status();
+        if status.is_redirection() {
+            return Err(GatewayError::ConnectionFailed(format!(
+                "DingTalk open_connection redirect blocked ({status})"
+            )));
+        }
         if !status.is_success() {
-            let t = resp.text().await.unwrap_or_default();
+            let t =
+                http_guard::read_bounded_error_body(resp, http_guard::ERROR_BODY_MAX_BYTES).await;
             return Err(GatewayError::ConnectionFailed(format!(
                 "DingTalk open_connection HTTP {status}: {t}"
             )));
         }
-        resp.json().await.map_err(|e| {
-            GatewayError::ConnectionFailed(format!("DingTalk open_connection json: {e}"))
-        })
+        http_guard::read_bounded_json_value(resp, http_guard::API_JSON_MAX_BYTES)
+            .await
+            .map_err(|e| {
+                GatewayError::ConnectionFailed(format!("DingTalk open_connection json: {e}"))
+            })
     }
 
     fn ws_uri(endpoint: &str, ticket: &str) -> Result<String, GatewayError> {
@@ -510,8 +530,14 @@ impl DingTalkAdapter {
             .await
             .map_err(|e| GatewayError::SendFailed(format!("DingTalk session webhook: {e}")))?;
         let status = resp.status();
+        if status.is_redirection() {
+            return Err(GatewayError::SendFailed(format!(
+                "DingTalk session webhook redirect blocked ({status})"
+            )));
+        }
         if !status.is_success() {
-            let t = resp.text().await.unwrap_or_default();
+            let t =
+                http_guard::read_bounded_error_body(resp, http_guard::ERROR_BODY_MAX_BYTES).await;
             return Err(GatewayError::SendFailed(format!(
                 "DingTalk session webhook HTTP {status}: {t}"
             )));
@@ -596,384 +622,5 @@ impl PlatformAdapter for DingTalkAdapter {
 }
 
 #[cfg(test)]
-mod dingtalk_ack_tests {
-    use super::*;
-
-    mod stream_contract {
-        include!("dingtalk_stream_contract.rs");
-    }
-
-    fn sample_cfg() -> DingTalkConfig {
-        DingTalkConfig {
-            client_id: "test_client".into(),
-            client_secret: "test_secret".into(),
-            openapi_endpoint: "https://api.dingtalk.com".into(),
-            proxy: AdapterProxyConfig::default(),
-        }
-    }
-
-    fn callback_frame_json(message_id: &str, msg_id: &str, text: &str) -> String {
-        let data = serde_json::json!({
-            "conversationId": "conv-1",
-            "senderId": "user-1",
-            "conversationType": "1",
-            "msgtype": "text",
-            "text": { "content": text },
-            "msgId": msg_id,
-            "sessionWebhook": "https://api.dingtalk.com/v1.0/robot/oapi/inbound/xxx",
-        });
-        serde_json::json!({
-            "type": "CALLBACK",
-            "headers": {
-                "topic": CHATBOT_TOPIC,
-                "messageId": message_id,
-            },
-            "data": data.to_string(),
-        })
-        .to_string()
-    }
-
-    #[test]
-    fn build_ack_shape_matches_stream_contract() {
-        let v = DingTalkAdapter::build_ack(Some("abc-123"));
-        assert_eq!(v.get("code"), Some(&serde_json::json!(200)));
-        assert_eq!(v.get("message"), Some(&serde_json::json!("OK")));
-        let headers = v.get("headers").unwrap();
-        assert_eq!(
-            headers.get("messageId"),
-            Some(&serde_json::json!("abc-123"))
-        );
-        assert_eq!(
-            headers.get("contentType"),
-            Some(&serde_json::json!("application/json"))
-        );
-        let data = v.get("data").and_then(|d| d.as_str()).unwrap();
-        let parsed: Value = serde_json::from_str(data).unwrap();
-        assert_eq!(parsed.get("response"), Some(&serde_json::json!("OK")));
-
-        let v2 = DingTalkAdapter::build_ack(None);
-        assert_eq!(
-            v2.pointer("/headers/messageId").and_then(|x| x.as_str()),
-            Some("")
-        );
-    }
-
-    #[tokio::test]
-    async fn handle_ws_callback_returns_ack_with_message_id() {
-        let adapter = DingTalkAdapter::new(sample_cfg()).unwrap();
-        let inner = adapter.test_inner();
-        let frame = callback_frame_json("ws-mid-9", "ding-1", "hello");
-        let ack_line = DingTalkAdapter::handle_ws_message(&inner, &frame)
-            .await
-            .unwrap()
-            .expect("ack expected");
-        let ack: Value = serde_json::from_str(&ack_line).unwrap();
-        assert_eq!(
-            ack.pointer("/headers/messageId").and_then(|x| x.as_str()),
-            Some("ws-mid-9")
-        );
-    }
-
-    #[tokio::test]
-    async fn handle_ws_callback_empty_text_still_acks() {
-        let adapter = DingTalkAdapter::new(sample_cfg()).unwrap();
-        let inner = adapter.test_inner();
-        let frame = callback_frame_json("mid-empty", "m2", "   ");
-        let ack = DingTalkAdapter::handle_ws_message(&inner, &frame)
-            .await
-            .unwrap()
-            .expect("ack");
-        let v: Value = serde_json::from_str(&ack).unwrap();
-        assert_eq!(
-            v.pointer("/headers/messageId").and_then(|x| x.as_str()),
-            Some("mid-empty")
-        );
-    }
-
-    #[tokio::test]
-    async fn handle_ws_callback_dup_still_acks() {
-        let adapter = DingTalkAdapter::new(sample_cfg()).unwrap();
-        let inner = adapter.test_inner();
-        let frame = callback_frame_json("mid-dup", "same-msg", "x");
-        let a1 = DingTalkAdapter::handle_ws_message(&inner, &frame)
-            .await
-            .unwrap();
-        let a2 = DingTalkAdapter::handle_ws_message(&inner, &frame)
-            .await
-            .unwrap();
-        assert!(a1.is_some());
-        assert!(a2.is_some());
-    }
-
-    #[tokio::test]
-    async fn handle_ws_wrong_topic_no_ack() {
-        let adapter = DingTalkAdapter::new(sample_cfg()).unwrap();
-        let inner = adapter.test_inner();
-        let v = serde_json::json!({
-            "type": "CALLBACK",
-            "headers": { "topic": "/other/topic", "messageId": "x" },
-            "data": "{}",
-        });
-        let out = DingTalkAdapter::handle_ws_message(&inner, &v.to_string())
-            .await
-            .unwrap();
-        assert!(out.is_none());
-    }
-
-    #[tokio::test]
-    async fn handle_ws_system_disconnect_errors() {
-        let adapter = DingTalkAdapter::new(sample_cfg()).unwrap();
-        let inner = adapter.test_inner();
-        let v = serde_json::json!({
-            "type": "SYSTEM",
-            "headers": { "topic": "disconnect" },
-        });
-        let err = DingTalkAdapter::handle_ws_message(&inner, &v.to_string())
-            .await
-            .unwrap_err();
-        match err {
-            GatewayError::ConnectionFailed(s) => assert!(s.contains("disconnect")),
-            e => panic!("unexpected {e:?}"),
-        }
-    }
-
-    #[tokio::test]
-    async fn dingtalk_config_parsing_dedup_and_stream_edge_cases() {
-        use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
-
-        let adapter = DingTalkAdapter::new(DingTalkConfig {
-            openapi_endpoint: "http://127.0.0.1:1".into(),
-            ..sample_cfg()
-        })
-        .unwrap();
-        assert_eq!(adapter.config().client_id, "test_client");
-        assert_eq!(adapter.platform_name(), "dingtalk");
-        adapter.edit_message("c", "m", "t").await.unwrap();
-
-        let inner = adapter.test_inner();
-        assert!(DingTalkAdapter::open_connection(&inner).await.is_err());
-
-        // parse_callback_data richText without array + unknown msgtype
-        let rt_empty =
-            serde_json::json!({"conversationId": "c", "msgtype": "richText", "content": {}});
-        assert_eq!(
-            DingTalkAdapter::parse_callback_data(&rt_empty)
-                .unwrap()
-                .text,
-            ""
-        );
-        let unknown = serde_json::json!({"conversationId": "c", "msgtype": "image"});
-        assert_eq!(
-            DingTalkAdapter::parse_callback_data(&unknown).unwrap().text,
-            ""
-        );
-
-        // is_dup eviction when len > DEDUP_MAX
-        {
-            let mut map = inner.seen.write().await;
-            let now = Instant::now();
-            for i in 0..=DEDUP_MAX {
-                map.insert(format!("old-{i}"), now);
-            }
-        }
-        assert!(!DingTalkAdapter::is_dup(&inner, "fresh-id").await);
-
-        // SYSTEM non-disconnect, CALLBACK missing conversationId, non-matching webhook
-        let sys_ping = serde_json::json!({"type": "SYSTEM", "headers": {"topic": "ping"}});
-        assert!(
-            DingTalkAdapter::handle_ws_message(&inner, &sys_ping.to_string())
-                .await
-                .unwrap()
-                .is_none()
-        );
-        let no_conv = serde_json::json!({
-            "type": "CALLBACK",
-            "headers": {"topic": CHATBOT_TOPIC, "messageId": "m1"},
-            "data": {}
-        });
-        assert!(
-            DingTalkAdapter::handle_ws_message(&inner, &no_conv.to_string())
-                .await
-                .unwrap()
-                .is_some()
-        );
-        let bad_wh = serde_json::json!({
-            "type": "CALLBACK",
-            "headers": {"topic": CHATBOT_TOPIC, "messageId": "m2"},
-            "data": {
-                "conversationId": "c2",
-                "senderId": "u",
-                "msgtype": "text",
-                "text": {"content": "hi"},
-                "sessionWebhook": "https://evil.invalid/hook"
-            }
-        });
-        assert!(
-            DingTalkAdapter::handle_ws_message(&inner, &bad_wh.to_string())
-                .await
-                .unwrap()
-                .is_some()
-        );
-
-        // handle_ws_stream_item Close, Err, Binary
-        let mut sink = futures::sink::drain::<WsMessage>();
-        assert!(
-            !DingTalkAdapter::handle_ws_stream_item(
-                &inner,
-                &mut sink,
-                Some(Ok(WsMessage::Close(None))),
-            )
-            .await
-        );
-        assert!(
-            !DingTalkAdapter::handle_ws_stream_item(
-                &inner,
-                &mut sink,
-                Some(Err(tokio_tungstenite::tungstenite::Error::ConnectionClosed)),
-            )
-            .await
-        );
-        assert!(
-            DingTalkAdapter::handle_ws_stream_item(
-                &inner,
-                &mut sink,
-                Some(Ok(WsMessage::Binary(Default::default()))),
-            )
-            .await
-        );
-
-        // stream_once error branches via wiremock
-        for (status, body) in [
-            (500, serde_json::json!({})),
-            (200, serde_json::json!({"endpoint": "", "ticket": ""})),
-            (
-                200,
-                serde_json::json!({"endpoint": "not a url", "ticket": "t"}),
-            ),
-            (
-                200,
-                serde_json::json!({"endpoint": "ws://127.0.0.1:1", "ticket": "t"}),
-            ),
-        ] {
-            let server = MockServer::start().await;
-            Mock::given(method("POST"))
-                .and(path("/v1.0/gateway/connections/open"))
-                .respond_with(ResponseTemplate::new(status).set_body_json(body))
-                .mount(&server)
-                .await;
-            let a = DingTalkAdapter::new(DingTalkConfig {
-                openapi_endpoint: server.uri(),
-                ..sample_cfg()
-            })
-            .unwrap();
-            assert_eq!(
-                DingTalkAdapter::stream_once(&a.test_inner()).await,
-                (false, false)
-            );
-        }
-
-        // stream_once stop.notified() while connected to loopback WS + stream_loop exit
-        let ws_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let ws_addr = ws_listener.local_addr().unwrap();
-        let (conn_tx, conn_rx) = tokio::sync::oneshot::channel();
-        let ws_peer = tokio::spawn(async move {
-            let (stream, _) = ws_listener.accept().await.unwrap();
-            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
-            let _ = conn_tx.send(());
-            let _ = ws.next().await;
-        });
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/v1.0/gateway/connections/open"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "endpoint": format!("ws://{ws_addr}"),
-                "ticket": "t"
-            })))
-            .mount(&server)
-            .await;
-        let a = DingTalkAdapter::new(DingTalkConfig {
-            openapi_endpoint: server.uri(),
-            ..sample_cfg()
-        })
-        .unwrap();
-        let inner_stop = a.test_inner();
-        inner_stop.base.mark_running();
-        let stopper = inner_stop.clone();
-        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let done_clone = done.clone();
-        let notify_task = tokio::spawn(async move {
-            let _ = conn_rx.await;
-            while !done_clone.load(std::sync::atomic::Ordering::Relaxed) {
-                stopper.stop.notify_waiters();
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        });
-        tokio::time::timeout(
-            Duration::from_secs(5),
-            DingTalkAdapter::stream_loop(inner_stop.clone()),
-        )
-        .await
-        .expect("stream_loop timed out");
-        done.store(true, std::sync::atomic::Ordering::Relaxed);
-        notify_task.await.unwrap();
-        ws_peer.abort();
-        // Cover stream_loop exit when already stopped
-        inner_stop.base.mark_stopped();
-        DingTalkAdapter::stream_loop(inner_stop).await;
-
-        // Cover PlatformAdapter::start() spawned task exiting cleanly when stopped.
-        let adapter_start = DingTalkAdapter::new(DingTalkConfig {
-            openapi_endpoint: server.uri(),
-            ..sample_cfg()
-        })
-        .unwrap();
-        adapter_start.start().await.unwrap();
-        adapter_start.inner.base.mark_stopped();
-        adapter_start.inner.stop.notify_waiters();
-        let handle = adapter_start.run_task.write().await.take().unwrap();
-        tokio::time::timeout(Duration::from_secs(5), handle)
-            .await
-            .expect("start task timed out")
-            .unwrap();
-    }
-
-    #[tokio::test]
-    async fn stream_once_returns_connected_on_clean_ws_close() {
-        use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
-
-        let ws_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let ws_addr = ws_listener.local_addr().unwrap();
-        let ws_peer = tokio::spawn(async move {
-            let (stream, _) = ws_listener.accept().await.unwrap();
-            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
-            ws.close(None).await.unwrap();
-        });
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/v1.0/gateway/connections/open"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "endpoint": format!("ws://{ws_addr}"),
-                "ticket": "t"
-            })))
-            .mount(&server)
-            .await;
-        let adapter = DingTalkAdapter::new(DingTalkConfig {
-            openapi_endpoint: server.uri(),
-            ..sample_cfg()
-        })
-        .unwrap();
-        let inner = adapter.test_inner();
-        inner.base.mark_running();
-        let outcome =
-            tokio::time::timeout(Duration::from_secs(5), DingTalkAdapter::stream_once(&inner))
-                .await
-                .expect("stream_once timed out");
-        assert_eq!(outcome, (true, false));
-        tokio::time::timeout(Duration::from_secs(5), ws_peer)
-            .await
-            .expect("ws_peer timed out")
-            .unwrap();
-    }
-}
+#[path = "dingtalk/tests.rs"]
+mod dingtalk_ack_tests;

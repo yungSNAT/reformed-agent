@@ -23,6 +23,20 @@ use hermes_core::traits::{ParseMode, PlatformAdapter, SendMessageOptions};
 use crate::adapter::{AdapterProxyConfig, BasePlatformAdapter};
 use crate::gateway::IncomingMessage;
 
+#[cfg(all(
+    not(feature = "whatsapp"),
+    not(feature = "homeassistant"),
+    feature = "dingtalk"
+))]
+use super::dingtalk::http_guard;
+#[cfg(all(not(feature = "whatsapp"), feature = "homeassistant"))]
+use super::homeassistant::http_guard;
+#[cfg(feature = "whatsapp")]
+use super::whatsapp::http_guard;
+#[cfg(not(any(feature = "whatsapp", feature = "homeassistant", feature = "dingtalk")))]
+#[path = "whatsapp/http_guard.rs"]
+mod http_guard;
+
 pub const DEFAULT_SERVER: &str = "https://ntfy.sh";
 pub const ECHO_TAG: &str = "hermes-agent";
 pub const MAX_MESSAGE_LENGTH: usize = 4096;
@@ -169,7 +183,8 @@ impl NtfyAdapter {
         let base =
             BasePlatformAdapter::new(config.token.clone().unwrap_or_else(|| config.topic.clone()))
                 .with_proxy(config.proxy.clone());
-        let client = base.build_client()?;
+        let client =
+            http_guard::build_https_or_loopback_client(&base, &config.server, "ntfy server")?;
         let inner = Arc::new(NtfyInner {
             config,
             client,
@@ -194,18 +209,6 @@ impl NtfyAdapter {
 
     pub async fn handle_event(&self, event: NtfyEvent) -> Result<bool, GatewayError> {
         Self::process_event(self.inner.clone(), event).await
-    }
-
-    fn build_headers(
-        &self,
-        include_echo_tag: bool,
-        markdown: bool,
-    ) -> Result<HeaderMap, GatewayError> {
-        build_headers(
-            self.inner.config.token.as_deref(),
-            include_echo_tag,
-            markdown,
-        )
     }
 
     fn publish_topic_for(&self, chat_id: &str, explicit_chat_id: bool) -> String {
@@ -301,6 +304,28 @@ impl NtfyAdapter {
         }
     }
 
+    async fn drain_stream_lines(inner: &Arc<NtfyInner>, buffer: &mut Vec<u8>) {
+        let mut remaining = buffer.as_slice();
+        while let Some(pos) = remaining.iter().position(|&byte| byte == b'\n') {
+            let line = String::from_utf8_lossy(&remaining[..pos]);
+            remaining = &remaining[pos + 1..];
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            match serde_json::from_str::<NtfyEvent>(line) {
+                Ok(event) => {
+                    if let Err(e) = Self::process_event(inner.clone(), event).await {
+                        warn!("ntfy event dispatch failed: {}", e);
+                    }
+                }
+                Err(e) => debug!("ntfy ignored malformed event line: {}", e),
+            }
+        }
+        let consumed = buffer.len() - remaining.len();
+        buffer.drain(..consumed);
+    }
+
     async fn consume_stream(inner: Arc<NtfyInner>) -> Result<(), GatewayError> {
         let url = format!(
             "{}/{}/json",
@@ -317,23 +342,7 @@ impl NtfyAdapter {
             .send()
             .await
             .map_err(|e| GatewayError::ConnectionFailed(format!("ntfy stream connect: {e}")))?;
-        let status = response.status();
-        if status == reqwest::StatusCode::UNAUTHORIZED {
-            return Err(GatewayError::Auth(
-                "ntfy server rejected auth (401). Check NTFY_TOKEN.".into(),
-            ));
-        }
-        if status == reqwest::StatusCode::NOT_FOUND {
-            return Err(GatewayError::ConnectionFailed(format!(
-                "ntfy topic '{}' returned 404",
-                inner.config.topic
-            )));
-        }
-        if !status.is_success() {
-            return Err(GatewayError::ConnectionFailed(format!(
-                "ntfy stream HTTP {status}"
-            )));
-        }
+        check_stream_status(response.status(), &inner.config.topic)?;
 
         let mut stream = response.bytes_stream();
         let mut buffer = Vec::new();
@@ -345,27 +354,27 @@ impl NtfyAdapter {
                 chunk.map_err(|e| GatewayError::ConnectionFailed(format!("ntfy stream: {e}")))?;
             // A response chunk can end inside a UTF-8 character.
             buffer.extend_from_slice(&chunk);
-            let mut remaining = buffer.as_slice();
-            while let Some(pos) = remaining.iter().position(|&byte| byte == b'\n') {
-                let line = String::from_utf8_lossy(&remaining[..pos]);
-                remaining = &remaining[pos + 1..];
-                let line = line.trim();
-                if line.is_empty() {
-                    continue;
-                }
-                match serde_json::from_str::<NtfyEvent>(line) {
-                    Ok(event) => {
-                        if let Err(e) = Self::process_event(inner.clone(), event).await {
-                            warn!("ntfy event dispatch failed: {}", e);
-                        }
-                    }
-                    Err(e) => debug!("ntfy ignored malformed event line: {}", e),
-                }
-            }
-            let consumed = buffer.len() - remaining.len();
-            buffer.drain(..consumed);
+            Self::drain_stream_lines(&inner, &mut buffer).await;
         }
         Ok(())
+    }
+}
+
+fn check_stream_status(status: reqwest::StatusCode, topic: &str) -> Result<(), GatewayError> {
+    match status {
+        s if s.is_redirection() => Err(GatewayError::ConnectionFailed(format!(
+            "ntfy stream redirect blocked ({s})"
+        ))),
+        reqwest::StatusCode::UNAUTHORIZED => Err(GatewayError::Auth(
+            "ntfy server rejected auth (401). Check NTFY_TOKEN.".into(),
+        )),
+        reqwest::StatusCode::NOT_FOUND => Err(GatewayError::ConnectionFailed(format!(
+            "ntfy topic '{topic}' returned 404"
+        ))),
+        s if !s.is_success() => Err(GatewayError::ConnectionFailed(format!(
+            "ntfy stream HTTP {s}"
+        ))),
+        _ => Ok(()),
     }
 }
 
@@ -454,7 +463,7 @@ impl PlatformAdapter for NtfyAdapter {
         }
         let markdown =
             self.inner.config.markdown || matches!(parse_mode, Some(ParseMode::Markdown));
-        let headers = self.build_headers(true, markdown)?;
+        let headers = build_headers(self.inner.config.token.as_deref(), true, markdown)?;
         let url = format!(
             "{}/{}",
             self.inner.config.server.trim_end_matches('/'),
@@ -470,9 +479,16 @@ impl PlatformAdapter for NtfyAdapter {
             .send()
             .await
             .map_err(|e| GatewayError::SendFailed(format!("ntfy publish failed: {e}")))?;
-        if !response.status().is_success() {
-            let status = response.status();
-            let body = response.text().await.unwrap_or_default();
+        let status = response.status();
+        if status.is_redirection() {
+            return Err(GatewayError::SendFailed(format!(
+                "ntfy publish redirect blocked ({status})"
+            )));
+        }
+        if !status.is_success() {
+            let body =
+                http_guard::read_bounded_error_body(response, http_guard::ERROR_BODY_MAX_BYTES)
+                    .await;
             return Err(GatewayError::SendFailed(format!(
                 "ntfy HTTP {status}: {}",
                 body.chars().take(200).collect::<String>()
@@ -525,276 +541,4 @@ impl PlatformAdapter for NtfyAdapter {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use tokio::sync::mpsc;
-    use wiremock::matchers::{body_string, header, method, path};
-    use wiremock::{Mock, MockServer, ResponseTemplate};
-
-    fn test_config(server: String) -> NtfyConfig {
-        NtfyConfig {
-            server,
-            topic: "hermes-in".to_string(),
-            publish_topic: None,
-            token: None,
-            markdown: false,
-            stream_timeout_secs: STREAM_TIMEOUT_SECONDS,
-            proxy: AdapterProxyConfig::default(),
-        }
-    }
-
-    #[tokio::test]
-    async fn echo_tagged_event_is_skipped() {
-        let adapter = NtfyAdapter::new(test_config(DEFAULT_SERVER.to_string())).unwrap();
-        let (tx, mut rx) = mpsc::channel(1);
-        adapter.set_inbound_sender(tx).await;
-
-        let dispatched = adapter
-            .handle_event(NtfyEvent {
-                event: "message".into(),
-                id: Some("echo-1".into()),
-                topic: Some("hermes-in".into()),
-                message: Some("own reply".into()),
-                tags: vec![ECHO_TAG.into()],
-                time: None,
-            })
-            .await
-            .unwrap();
-
-        assert!(!dispatched);
-        assert!(rx.try_recv().is_err());
-    }
-
-    #[tokio::test]
-    async fn event_with_other_tags_is_dispatched() {
-        let adapter = NtfyAdapter::new(test_config(DEFAULT_SERVER.to_string())).unwrap();
-        let (tx, mut rx) = mpsc::channel(1);
-        adapter.set_inbound_sender(tx).await;
-
-        let dispatched = adapter
-            .handle_event(NtfyEvent {
-                event: "message".into(),
-                id: Some("user-1".into()),
-                topic: Some("hermes-in".into()),
-                message: Some("hello".into()),
-                tags: vec!["warning".into()],
-                time: None,
-            })
-            .await
-            .unwrap();
-
-        assert!(dispatched);
-        let incoming = rx.recv().await.unwrap();
-        assert_eq!(incoming.platform, "ntfy");
-        assert_eq!(incoming.chat_id, "hermes-in");
-        assert_eq!(incoming.user_id, "hermes-in");
-        assert_eq!(incoming.text, "hello");
-        assert_eq!(incoming.message_id.as_deref(), Some("user-1"));
-    }
-
-    #[tokio::test]
-    async fn send_message_emits_echo_tag_header() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/hermes-in"))
-            .and(header("X-Tags", ECHO_TAG))
-            .and(body_string("Hello!"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "id": "id-1"
-            })))
-            .expect(1)
-            .mount(&server)
-            .await;
-
-        let adapter = NtfyAdapter::new(test_config(server.uri())).unwrap();
-        adapter
-            .send_message("hermes-in", "Hello!", None)
-            .await
-            .unwrap();
-    }
-
-    #[tokio::test]
-    async fn send_message_uses_configured_publish_topic_for_non_explicit_reply() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/configured-topic"))
-            .and(header("X-Tags", ECHO_TAG))
-            .and(body_string("done"))
-            .respond_with(ResponseTemplate::new(200))
-            .expect(1)
-            .mount(&server)
-            .await;
-
-        let mut config = test_config(server.uri());
-        config.publish_topic = Some("configured-topic".into());
-        let adapter = NtfyAdapter::new(config).unwrap();
-        adapter
-            .send_message("hermes-in", "done", None)
-            .await
-            .unwrap();
-    }
-
-    #[tokio::test]
-    async fn explicit_send_overrides_configured_publish_topic() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/alerts-channel"))
-            .and(header("X-Tags", ECHO_TAG))
-            .and(body_string("done"))
-            .respond_with(ResponseTemplate::new(200))
-            .expect(1)
-            .mount(&server)
-            .await;
-
-        let mut config = test_config(server.uri());
-        config.publish_topic = Some("configured-topic".into());
-        let adapter = NtfyAdapter::new(config).unwrap();
-        adapter
-            .send_message_with_options(
-                "alerts-channel",
-                "done",
-                None,
-                SendMessageOptions {
-                    explicit_chat_id: true,
-                    ..SendMessageOptions::default()
-                },
-            )
-            .await
-            .unwrap();
-    }
-
-    #[tokio::test]
-    async fn explicit_file_send_overrides_configured_publish_topic() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/alerts-channel"))
-            .and(header("X-Tags", ECHO_TAG))
-            .and(body_string("[Attachment: /tmp/report.pdf]"))
-            .respond_with(ResponseTemplate::new(200))
-            .expect(1)
-            .mount(&server)
-            .await;
-
-        let mut config = test_config(server.uri());
-        config.publish_topic = Some("configured-topic".into());
-        let adapter = NtfyAdapter::new(config).unwrap();
-        adapter
-            .send_file_with_options(
-                "alerts-channel",
-                "/tmp/report.pdf",
-                None,
-                SendMessageOptions {
-                    explicit_chat_id: true,
-                    ..SendMessageOptions::default()
-                },
-            )
-            .await
-            .unwrap();
-    }
-
-    #[tokio::test]
-    async fn send_message_emits_auth_and_markdown_headers() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/hermes-in"))
-            .and(header("Authorization", "Bearer mytoken"))
-            .and(header("X-Markdown", "true"))
-            .and(header("X-Tags", ECHO_TAG))
-            .respond_with(ResponseTemplate::new(200))
-            .expect(1)
-            .mount(&server)
-            .await;
-
-        let mut config = test_config(server.uri());
-        config.token = Some("mytoken".into());
-        config.markdown = true;
-        let adapter = NtfyAdapter::new(config).unwrap();
-        adapter
-            .send_message("hermes-in", "**bold**", None)
-            .await
-            .unwrap();
-    }
-
-    #[tokio::test]
-    async fn ntfy_extra_auth_dedup_stream_and_publish_edge_cases() {
-        let mut extra = HashMap::new();
-        extra.insert("bad".into(), serde_json::json!(null));
-        assert_eq!(extra_bool(&extra, "bad"), None);
-
-        let headers = build_headers(Some("user:pass"), false, false).unwrap();
-        assert!(headers
-            .get(AUTHORIZATION)
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .starts_with("Basic "));
-
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
-        let closed_adapter =
-            NtfyAdapter::new(test_config(format!("http://127.0.0.1:{port}"))).unwrap();
-        assert!(closed_adapter
-            .send_message("topic", "hi", None)
-            .await
-            .is_err());
-
-        // Start and cleanly stop the background stream task so run_stream exits naturally.
-        closed_adapter.start().await.unwrap();
-        closed_adapter.inner.base.mark_stopped();
-        closed_adapter.inner.stop.notify_waiters();
-        let handle = closed_adapter
-            .run_task
-            .write()
-            .await
-            .take()
-            .expect("start spawns run_task");
-        let _ = tokio::time::timeout(Duration::from_secs(5), handle).await;
-
-        // Dedup pruning when seen exceeds DEDUP_MAX, and process_event with unset inbound_tx.
-        {
-            let mut seen = closed_adapter.inner.seen.write().await;
-            let now = Instant::now();
-            for i in 0..=DEDUP_MAX {
-                seen.insert(format!("old-{i}"), now);
-            }
-        }
-        assert!(!NtfyAdapter::is_duplicate(&closed_adapter.inner, "fresh").await);
-        let event = NtfyEvent {
-            event: "message".into(),
-            id: Some("unset-tx-id".into()),
-            topic: None,
-            message: Some("hello".into()),
-            tags: vec![],
-            time: None,
-        };
-        assert!(!closed_adapter.handle_event(event).await.unwrap());
-
-        // consume_stream: break immediately when stopped; warn when inbound channel is closed.
-        let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path("/hermes-in/json"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_string("{\"event\":\"message\",\"id\":\"s1\",\"message\":\"hi\"}\n"),
-            )
-            .mount(&server)
-            .await;
-
-        let adapter = NtfyAdapter::new(test_config(server.uri())).unwrap();
-        adapter.inner.base.mark_stopped();
-        NtfyAdapter::consume_stream(adapter.inner.clone())
-            .await
-            .unwrap();
-
-        let (tx, rx) = mpsc::channel(1);
-        drop(rx);
-        adapter.set_inbound_sender(tx).await;
-        adapter.inner.base.mark_running();
-        NtfyAdapter::consume_stream(adapter.inner.clone())
-            .await
-            .unwrap();
-    }
-
-    include!("ntfy_stream_tests.rs");
-}
+mod tests;
