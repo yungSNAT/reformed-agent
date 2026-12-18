@@ -5,6 +5,7 @@ const THEME_LABELS = {
   dark: "Dark",
 };
 const MOTTO_TRIGGER = "semper";
+const CHAT_STREAM_EVENT = "desktop://chat-stream";
 const SAMPLE_MARKDOWN = [
   "# Reformed Agent Desktop",
   "",
@@ -34,7 +35,15 @@ const appState = {
   motto: "",
   mottoBuffer: "",
   tauriAvailable: false,
+  gatewayConnected: false,
+  onboarding: { visible: false, blocking: false, reason: "ready" },
+  sessions: [],
+  activeSessionId: null,
+  messages: [],
+  streaming: false,
+  pendingSend: null,
 };
+let pendingSendSeq = 0;
 
 function hasTauriIpc() {
   return (
@@ -52,11 +61,49 @@ async function invokeCommand(command, args = {}) {
   return window.__TAURI_INTERNALS__.invoke(command, args);
 }
 
+async function listenTauriEvent(eventName, onPayload) {
+  if (
+    !hasTauriIpc() ||
+    typeof window.__TAURI_INTERNALS__.transformCallback !== "function"
+  ) {
+    return () => {};
+  }
+  const handlerId = window.__TAURI_INTERNALS__.transformCallback((event) => {
+    if (event && typeof event === "object" && "payload" in event) {
+      onPayload(event.payload);
+    }
+  }, false);
+  const eventId = await window.__TAURI_INTERNALS__.invoke("plugin:event|listen", {
+    event: eventName,
+    target: { kind: "Any" },
+    handler: handlerId,
+  });
+  return async () => {
+    try {
+      await window.__TAURI_INTERNALS__.invoke("plugin:event|unlisten", {
+        event: eventName,
+        eventId,
+      });
+    } finally {
+      if (typeof window.__TAURI_INTERNALS__.unregisterCallback === "function") {
+        window.__TAURI_INTERNALS__.unregisterCallback(handlerId);
+      }
+    }
+  };
+}
+
 function announce(message) {
   const live = document.getElementById("sr-live");
   if (live) {
     live.textContent = message;
   }
+}
+
+function setBadge(el, text, variant) {
+  if (!el) return;
+  el.textContent = text;
+  el.classList.remove("badge-neutral", "badge-ok", "badge-error", "badge-external");
+  el.classList.add(variant);
 }
 
 function setTheme(theme) {
@@ -222,6 +269,489 @@ function renderBlocksInto(container, blocks) {
   container.appendChild(fragment);
 }
 
+function formatOnboardingReason(reason) {
+  switch (reason) {
+    case "no_config":
+      return "No provider configuration was found in your profile. Navigation, About, Gateway settings and saved sessions remain fully accessible.";
+    case "no_key":
+      return "A model is configured, but its provider key is missing. You can still browse About, Gateway settings and saved sessions.";
+    case "key_removed":
+      return "The configured provider key was removed. Update your provider or inspect Gateway and About without interruption.";
+    case "no_model":
+      return "Select or configure a default model before sending live prompts. Navigation remains unlocked.";
+    default:
+      return "Complete provider setup before starting a live chat. Navigation, About and saved sessions remain accessible.";
+  }
+}
+
+function renderOnboardingBanner(status) {
+  appState.onboarding = status;
+  const banner = document.getElementById("onboarding-banner");
+  const reasonEl = document.getElementById("onboarding-reason");
+  if (!banner) return;
+  if (reasonEl) {
+    reasonEl.textContent = formatOnboardingReason(status.reason);
+  }
+  banner.hidden = !status.visible;
+}
+
+async function dismissOnboardingBanner() {
+  if (!appState.onboarding.visible) {
+    return;
+  }
+  if (appState.tauriAvailable) {
+    try {
+      const updated = await invokeCommand("dismiss_onboarding", {});
+      renderOnboardingBanner(updated);
+      announce("Onboarding notice dismissed.");
+      return;
+    } catch (err) {
+      announce(`Could not dismiss notice: ${String(err)}`);
+    }
+  }
+  renderOnboardingBanner({ ...appState.onboarding, visible: false, dismissed: true });
+}
+
+function renderSessionSidebar() {
+  const listEl = document.getElementById("session-list");
+  const emptyEl = document.getElementById("sessions-empty");
+  const countEl = document.getElementById("sessions-count");
+  if (!listEl) return;
+
+  if (countEl) {
+    countEl.textContent = String(appState.sessions.length);
+  }
+
+  listEl.replaceChildren();
+  if (appState.sessions.length === 0) {
+    if (emptyEl) emptyEl.hidden = false;
+    return;
+  }
+  if (emptyEl) emptyEl.hidden = true;
+
+  const fragment = document.createDocumentFragment();
+  for (const session of appState.sessions) {
+    const li = document.createElement("li");
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "session-item";
+    if (session.id === appState.activeSessionId) {
+      btn.setAttribute("aria-current", "true");
+    }
+
+    const titleSpan = document.createElement("span");
+    titleSpan.className = "session-item-title";
+    titleSpan.textContent = session.title || session.preview || session.id;
+
+    const metaSpan = document.createElement("span");
+    metaSpan.className = "session-item-meta tabular";
+    const countLabel = session.message_count === 1 ? "1 msg" : `${session.message_count} msgs`;
+    metaSpan.textContent = session.source ? `${countLabel} | ${session.source}` : countLabel;
+
+    btn.appendChild(titleSpan);
+    btn.appendChild(metaSpan);
+    btn.addEventListener("click", () => {
+      void handleSelectSession(session.id);
+    });
+    li.appendChild(btn);
+    fragment.appendChild(li);
+  }
+  listEl.appendChild(fragment);
+}
+
+function updateStreamingControls(isStreaming) {
+  appState.streaming = isStreaming;
+  const badge = document.getElementById("chat-stream-badge");
+  const stopBtn = document.getElementById("chat-stop-btn");
+  if (stopBtn) {
+    stopBtn.disabled = !isStreaming || !appState.activeSessionId;
+  }
+  if (isStreaming) {
+    setBadge(badge, "Streaming", "badge-external");
+  } else if (appState.gatewayConnected) {
+    setBadge(badge, "Connected", "badge-ok");
+  } else {
+    setBadge(badge, "Idle", "badge-neutral");
+  }
+}
+
+function renderTranscript() {
+  const transcriptEl = document.getElementById("chat-transcript");
+  const emptyEl = document.getElementById("chat-empty");
+  const titleEl = document.getElementById("workspace-heading");
+  if (!transcriptEl) return;
+
+  if (titleEl) {
+    const active = appState.sessions.find((s) => s.id === appState.activeSessionId);
+    titleEl.textContent = active
+      ? active.title || active.id
+      : appState.activeSessionId
+        ? `Session ${appState.activeSessionId}`
+        : "Conversation";
+  }
+
+  transcriptEl.replaceChildren();
+  if (appState.messages.length === 0) {
+    transcriptEl.hidden = true;
+    if (emptyEl) emptyEl.hidden = false;
+    return;
+  }
+
+  if (emptyEl) emptyEl.hidden = true;
+  transcriptEl.hidden = false;
+
+  const fragment = document.createDocumentFragment();
+  for (const msg of appState.messages) {
+    const article = document.createElement("article");
+    article.className = `chat-message role-${msg.role}`;
+
+    const head = document.createElement("div");
+    head.className = "chat-message-head";
+    const roleLabel = document.createElement("span");
+    roleLabel.textContent = msg.role.toUpperCase();
+    const statusLabel = document.createElement("span");
+    statusLabel.textContent = msg.status || "complete";
+    head.appendChild(roleLabel);
+    head.appendChild(statusLabel);
+
+    const body = document.createElement("div");
+    body.className = "prose";
+    if (Array.isArray(msg.blocks) && msg.blocks.length > 0) {
+      renderBlocksInto(body, msg.blocks);
+    } else {
+      const p = document.createElement("p");
+      p.textContent = msg.content || "";
+      body.appendChild(p);
+    }
+
+    article.appendChild(head);
+    article.appendChild(body);
+    fragment.appendChild(article);
+  }
+  transcriptEl.appendChild(fragment);
+  transcriptEl.scrollTop = transcriptEl.scrollHeight;
+}
+
+function applySessionHistory(history) {
+  appState.pendingSend = null;
+  if (!history) {
+    appState.activeSessionId = null;
+    appState.messages = [];
+    updateStreamingControls(false);
+    renderSessionSidebar();
+    renderTranscript();
+    return;
+  }
+  appState.activeSessionId = history.session_id;
+  appState.messages = Array.isArray(history.messages) ? history.messages : [];
+  updateStreamingControls(Boolean(history.running));
+  renderSessionSidebar();
+  renderTranscript();
+}
+
+function matchOrAdoptStreamSession(sessionId) {
+  if (!sessionId) {
+    return true;
+  }
+  if (appState.activeSessionId === sessionId) {
+    return true;
+  }
+  if (
+    appState.activeSessionId === null &&
+    appState.pendingSend &&
+    appState.pendingSend.targetSessionId === null
+  ) {
+    appState.activeSessionId = sessionId;
+    appState.pendingSend.adoptedSessionId = sessionId;
+    renderSessionSidebar();
+    return true;
+  }
+  return false;
+}
+
+function handleStreamEvent(event) {
+  if (!event || typeof event !== "object") {
+    return;
+  }
+  switch (event.kind) {
+    case "message_start": {
+      if (!matchOrAdoptStreamSession(event.session_id)) {
+        return;
+      }
+      const existing = appState.messages.find((m) => m.id === event.message_id);
+      if (!existing) {
+        appState.messages.push({
+          id: event.message_id,
+          role: "assistant",
+          content: "",
+          blocks: [],
+          status: "streaming",
+        });
+      }
+      updateStreamingControls(true);
+      renderTranscript();
+      break;
+    }
+    case "message_delta": {
+      if (!matchOrAdoptStreamSession(event.session_id)) {
+        return;
+      }
+      let target = appState.messages.find((m) => m.id === event.message_id);
+      if (!target) {
+        target = {
+          id: event.message_id,
+          role: "assistant",
+          content: "",
+          blocks: [],
+          status: "streaming",
+        };
+        appState.messages.push(target);
+      }
+      target.content += event.delta || "";
+      target.blocks = Array.isArray(event.blocks) ? event.blocks : [];
+      target.status = "streaming";
+      updateStreamingControls(true);
+      renderTranscript();
+      break;
+    }
+    case "message_complete": {
+      if (!matchOrAdoptStreamSession(event.session_id)) {
+        return;
+      }
+      let target = appState.messages.find((m) => m.id === event.message_id);
+      if (!target) {
+        target = {
+          id: event.message_id,
+          role: "assistant",
+          content: "",
+          blocks: [],
+          status: event.status || "complete",
+        };
+        appState.messages.push(target);
+      }
+      target.content = event.content || target.content;
+      target.blocks = Array.isArray(event.blocks) ? event.blocks : target.blocks;
+      target.status = event.status || "complete";
+      if (
+        appState.pendingSend &&
+        (!event.session_id || event.session_id === appState.pendingSend.adoptedSessionId) &&
+        !appState.pendingSend.priorMessageIds.has(event.message_id)
+      ) {
+        appState.pendingSend.completed = true;
+      }
+      if (event.error) {
+        appState.messages.push({
+          id: `err-${event.message_id}`,
+          role: "error",
+          content: event.error,
+          blocks: [],
+          status: "failed",
+        });
+      }
+      updateStreamingControls(false);
+      renderTranscript();
+      void refreshSessions();
+      break;
+    }
+    case "gateway_disconnected": {
+      appState.gatewayConnected = false;
+      appState.pendingSend = null;
+      updateStreamingControls(false);
+      const stateEl = document.getElementById("gw-state");
+      if (stateEl) stateEl.textContent = "disconnected";
+      const headerStatus = document.getElementById("header-status");
+      setBadge(headerStatus, "Disconnected", "badge-error");
+      announce(`Gateway disconnected: ${event.reason || "connection closed"}`);
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+async function refreshSessions() {
+  if (!appState.tauriAvailable || !appState.gatewayConnected) {
+    return;
+  }
+  const loadingEl = document.getElementById("sessions-loading");
+  const errorEl = document.getElementById("sessions-error");
+  if (errorEl) {
+    errorEl.hidden = true;
+    errorEl.textContent = "";
+  }
+  if (loadingEl) loadingEl.hidden = false;
+
+  try {
+    const page = await invokeCommand("list_sessions", { limit: 50, offset: 0 });
+    appState.sessions = Array.isArray(page.sessions) ? page.sessions : [];
+    renderSessionSidebar();
+  } catch (err) {
+    if (errorEl) {
+      errorEl.textContent = String(err);
+      errorEl.hidden = false;
+    }
+  } finally {
+    if (loadingEl) loadingEl.hidden = true;
+  }
+}
+
+async function handleSelectSession(sessionId) {
+  const errorEl = document.getElementById("chat-error");
+  if (errorEl) {
+    errorEl.hidden = true;
+    errorEl.textContent = "";
+  }
+  try {
+    const history = await invokeCommand("load_session_history", { sessionId });
+    applySessionHistory(history);
+    announce(`Loaded session ${history.session_id}.`);
+  } catch (err) {
+    if (errorEl) {
+      errorEl.textContent = String(err);
+      errorEl.hidden = false;
+    }
+  }
+}
+
+async function handleSendMessage(event) {
+  event.preventDefault();
+  if (appState.pendingSend) {
+    return;
+  }
+  const inputEl = document.getElementById("chat-input");
+  const errorEl = document.getElementById("chat-error");
+  const sendBtn = document.getElementById("chat-send-btn");
+  const text = inputEl ? inputEl.value.trim() : "";
+
+  if (errorEl) {
+    errorEl.hidden = true;
+    errorEl.textContent = "";
+  }
+  if (!text) {
+    if (errorEl) {
+      errorEl.textContent = "Enter a message before sending.";
+      errorEl.hidden = false;
+    }
+    return;
+  }
+
+  const targetSessionId = appState.activeSessionId;
+  const priorMessageIds = new Set(appState.messages.map((m) => m.id));
+  const optimisticMsg = {
+    id: `pending-user-${++pendingSendSeq}`,
+    role: "user",
+    content: text,
+    blocks: [],
+    status: "complete",
+  };
+  const sendContext = {
+    targetSessionId,
+    adoptedSessionId: targetSessionId,
+    priorMessageIds,
+    completed: false,
+  };
+  appState.pendingSend = sendContext;
+  appState.messages.push(optimisticMsg);
+  if (inputEl) inputEl.value = "";
+  renderTranscript();
+
+  if (sendBtn) sendBtn.disabled = true;
+  try {
+    const ack = await invokeCommand("send_message", {
+      sessionId: targetSessionId,
+      text,
+    });
+    optimisticMsg.id = `user-${ack.submission_id}`;
+    if (appState.pendingSend === sendContext) {
+      appState.pendingSend = null;
+      appState.activeSessionId = ack.session_id;
+      const ackedReply = ack.admission_id
+        ? appState.messages.find((m) => m.id === ack.admission_id)
+        : null;
+      const alreadyDone =
+        sendContext.completed ||
+        Boolean(ackedReply && ackedReply.status && ackedReply.status !== "streaming");
+      if (!alreadyDone) {
+        updateStreamingControls(true);
+      }
+      renderSessionSidebar();
+      renderTranscript();
+    }
+    void refreshSessions();
+  } catch (err) {
+    const idx = appState.messages.indexOf(optimisticMsg);
+    if (idx !== -1) {
+      appState.messages.splice(idx, 1);
+    }
+    if (appState.pendingSend === sendContext) {
+      appState.pendingSend = null;
+    }
+    if (inputEl && !inputEl.value) {
+      inputEl.value = text;
+    }
+    renderTranscript();
+    if (errorEl) {
+      errorEl.textContent = String(err);
+      errorEl.hidden = false;
+    }
+  } finally {
+    if (sendBtn) sendBtn.disabled = false;
+  }
+}
+
+async function handleCancelTurn() {
+  if (!appState.activeSessionId) return;
+  const errorEl = document.getElementById("chat-error");
+  try {
+    await invokeCommand("cancel_turn", { sessionId: appState.activeSessionId });
+    announce("Requested turn stop.");
+  } catch (err) {
+    if (errorEl) {
+      errorEl.textContent = String(err);
+      errorEl.hidden = false;
+    }
+  }
+}
+
+async function handleConnectGateway(explicitUrl) {
+  const inputEl = document.getElementById("gateway-url-input");
+  const resultEl = document.getElementById("gateway-url-result");
+  const connectBtn = document.getElementById("gateway-connect-btn");
+  const url = typeof explicitUrl === "string" ? explicitUrl : inputEl ? inputEl.value.trim() : "";
+
+  if (connectBtn) connectBtn.disabled = true;
+  try {
+    const outcome = await invokeCommand("connect_gateway", {
+      url: url || null,
+    });
+    appState.gatewayConnected = true;
+    updateGatewayCard(outcome.status);
+    renderOnboardingBanner(outcome.onboarding);
+    appState.sessions = Array.isArray(outcome.sessions) ? outcome.sessions : [];
+    applySessionHistory(outcome.active_session);
+
+    const statusBadge = document.getElementById("header-status");
+    setBadge(statusBadge, "Connected", "badge-ok");
+    if (resultEl && explicitUrl === undefined) {
+      resultEl.hidden = false;
+      resultEl.classList.remove("is-invalid");
+      resultEl.classList.add("is-valid");
+      resultEl.textContent = `Connected to ${outcome.status.endpoint} (${appState.sessions.length} session(s)).`;
+    }
+    announce("Connected to loopback gateway.");
+  } catch (err) {
+    appState.gatewayConnected = false;
+    if (resultEl) {
+      resultEl.hidden = false;
+      resultEl.classList.remove("is-valid");
+      resultEl.classList.add("is-invalid");
+      resultEl.textContent = `Connection failed: ${String(err)}`;
+    }
+  } finally {
+    if (connectBtn) connectBtn.disabled = false;
+  }
+}
+
 async function handleRenderMarkdown() {
   const inputEl = document.getElementById("md-input");
   const errorEl = document.getElementById("md-error");
@@ -291,6 +821,7 @@ function updateGatewayCard(status) {
   const protoEl = document.getElementById("gw-protocol");
   const boundaryEl = document.getElementById("gw-boundary");
   const endpointEl = document.getElementById("gw-endpoint");
+  const inputEl = document.getElementById("gateway-url-input");
 
   if (modeEl) modeEl.textContent = status.mode;
   if (stateEl) stateEl.textContent = status.state;
@@ -300,6 +831,9 @@ function updateGatewayCard(status) {
   }
   if (endpointEl) {
     endpointEl.textContent = status.endpoint || "None configured";
+  }
+  if (inputEl && status.endpoint && !inputEl.value) {
+    inputEl.value = status.endpoint;
   }
 }
 
@@ -314,15 +848,24 @@ function updateAboutCard(info) {
   appState.motto = info.motto || "";
 }
 
-function handleAboutKeydown(event) {
-  if (appState.view !== "about") {
-    return;
-  }
+function handleGlobalKeydown(event) {
   if (event.key === "Escape") {
-    switchView("workspace");
-    return;
+    if (appState.onboarding.visible) {
+      void dismissOnboardingBanner();
+      return;
+    }
+    if (appState.view === "about") {
+      switchView("workspace");
+      return;
+    }
   }
-  if (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
+  if (
+    appState.view === "about" &&
+    event.key.length === 1 &&
+    !event.ctrlKey &&
+    !event.metaKey &&
+    !event.altKey
+  ) {
     appState.mottoBuffer = (appState.mottoBuffer + event.key.toLowerCase()).slice(
       -MOTTO_TRIGGER.length
     );
@@ -337,8 +880,7 @@ function handleAboutKeydown(event) {
 }
 
 function wireEvents() {
-  const navButtons = document.querySelectorAll(".nav-btn");
-  for (const btn of navButtons) {
+  for (const btn of document.querySelectorAll(".nav-btn")) {
     btn.addEventListener("click", () => switchView(btn.dataset.view));
   }
 
@@ -358,31 +900,78 @@ function wireEvents() {
     });
   }
 
+  const obGatewayBtn = document.getElementById("onboarding-gateway-btn");
+  if (obGatewayBtn) {
+    obGatewayBtn.addEventListener("click", () => switchView("gateway"));
+  }
+  const obAboutBtn = document.getElementById("onboarding-about-btn");
+  if (obAboutBtn) {
+    obAboutBtn.addEventListener("click", () => switchView("about"));
+  }
+  const obDismissBtn = document.getElementById("onboarding-dismiss-btn");
+  if (obDismissBtn) {
+    obDismissBtn.addEventListener("click", () => {
+      void dismissOnboardingBanner();
+    });
+  }
+
+  const newChatBtn = document.getElementById("new-chat-btn");
+  if (newChatBtn) {
+    newChatBtn.addEventListener("click", () => {
+      applySessionHistory(null);
+      const chatInput = document.getElementById("chat-input");
+      if (chatInput) chatInput.focus();
+      announce("Started new conversation draft.");
+    });
+  }
+  const refreshBtn = document.getElementById("sessions-refresh-btn");
+  if (refreshBtn) {
+    refreshBtn.addEventListener("click", () => {
+      void refreshSessions();
+    });
+  }
+
+  const chatForm = document.getElementById("chat-form");
+  if (chatForm) {
+    chatForm.addEventListener("submit", (event) => {
+      void handleSendMessage(event);
+    });
+  }
+  const chatInput = document.getElementById("chat-input");
+  if (chatInput) {
+    chatInput.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+        event.preventDefault();
+        void handleSendMessage(event);
+      }
+    });
+  }
+  const stopBtn = document.getElementById("chat-stop-btn");
+  if (stopBtn) {
+    stopBtn.addEventListener("click", () => {
+      void handleCancelTurn();
+    });
+  }
+
   const renderBtn = document.getElementById("md-render-btn");
   if (renderBtn) {
     renderBtn.addEventListener("click", () => {
       void handleRenderMarkdown();
     });
   }
-
   const sampleBtn = document.getElementById("md-sample-btn");
   if (sampleBtn) {
     sampleBtn.addEventListener("click", () => {
       const inputEl = document.getElementById("md-input");
-      if (inputEl) {
-        inputEl.value = SAMPLE_MARKDOWN;
-      }
+      if (inputEl) inputEl.value = SAMPLE_MARKDOWN;
       void handleRenderMarkdown();
     });
   }
-
   const clearBtn = document.getElementById("md-clear-btn");
   if (clearBtn) {
     clearBtn.addEventListener("click", () => {
       const inputEl = document.getElementById("md-input");
-      if (inputEl) {
-        inputEl.value = "";
-      }
+      if (inputEl) inputEl.value = "";
       void handleRenderMarkdown();
     });
   }
@@ -393,13 +982,19 @@ function wireEvents() {
       void handleGatewayValidate(event);
     });
   }
+  const connectBtn = document.getElementById("gateway-connect-btn");
+  if (connectBtn) {
+    connectBtn.addEventListener("click", () => {
+      void handleConnectGateway();
+    });
+  }
 
   const backBtn = document.getElementById("about-back-btn");
   if (backBtn) {
     backBtn.addEventListener("click", () => switchView("workspace"));
   }
 
-  document.addEventListener("keydown", handleAboutKeydown);
+  document.addEventListener("keydown", handleGlobalKeydown);
 }
 
 function signalFirstFrame() {
@@ -420,9 +1015,7 @@ async function bootstrap() {
 
   appState.tauriAvailable = hasTauriIpc();
   if (!appState.tauriAvailable) {
-    if (statusBadge) {
-      statusBadge.textContent = "Preview mode";
-    }
+    if (statusBadge) statusBadge.textContent = "Preview mode";
     if (banner) {
       banner.textContent = "Opened outside Tauri; native Rust IPC commands are inactive.";
       banner.hidden = false;
@@ -431,24 +1024,23 @@ async function bootstrap() {
   }
 
   try {
-    const [info, gwStatus] = await Promise.all([
+    await listenTauriEvent(CHAT_STREAM_EVENT, handleStreamEvent);
+    const [info, gwStatus, obStatus] = await Promise.all([
       invokeCommand("app_info", {}),
       invokeCommand("gateway_status", {}),
+      invokeCommand("onboarding_status", {}),
     ]);
     setTheme(info.theme);
     updateAboutCard(info);
     updateGatewayCard(gwStatus);
-    if (statusBadge) {
-      statusBadge.textContent = `Ready v${info.version}`;
-      statusBadge.classList.remove("badge-neutral");
-      statusBadge.classList.add("badge-ok");
+    renderOnboardingBanner(obStatus);
+    setBadge(statusBadge, `Ready v${info.version}`, "badge-ok");
+
+    if (gwStatus.endpoint) {
+      await handleConnectGateway(gwStatus.endpoint);
     }
   } catch (err) {
-    if (statusBadge) {
-      statusBadge.textContent = "IPC error";
-      statusBadge.classList.remove("badge-neutral");
-      statusBadge.classList.add("badge-error");
-    }
+    setBadge(statusBadge, "IPC error", "badge-error");
     if (banner) {
       banner.textContent = `Failed to load desktop state: ${String(err)}`;
       banner.hidden = false;
