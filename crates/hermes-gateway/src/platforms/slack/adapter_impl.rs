@@ -6,6 +6,8 @@ use super::*;
 
 #[cfg(test)]
 mod edge_tests;
+mod native_stream;
+pub use native_stream::*;
 #[cfg(test)]
 mod title_hooks_tests;
 pub(super) mod views_and_meta;
@@ -21,6 +23,7 @@ pub struct SlackAdapter {
     pub(super) stop_signal: Arc<Notify>,
     pub(super) group_dm_scope_warned: Mutex<BTreeSet<String>>,
     pub(super) user_token_warned: Mutex<BTreeSet<String>>,
+    native_stream_capability: native_stream::NativeStreamCapabilityCache,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -49,6 +52,7 @@ impl SlackAdapter {
             stop_signal: Arc::new(Notify::new()),
             group_dm_scope_warned: Mutex::new(BTreeSet::new()),
             user_token_warned: Mutex::new(BTreeSet::new()),
+            native_stream_capability: native_stream::NativeStreamCapabilityCache::default(),
         })
     }
 
