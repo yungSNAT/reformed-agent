@@ -177,37 +177,96 @@ async fn handle_mcp_add(
     Ok(())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum JsonRemoveStatus {
+    FileMissing,
+    NotFound,
+    Removed,
+}
+
+fn remove_named_server_from_json(servers: &mut serde_json::Value, srv: &str) -> bool {
+    let Some(obj) = servers.as_object_mut() else {
+        return false;
+    };
+    if let Some(array) = obj
+        .get_mut("servers")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        let before = array.len();
+        array.retain(|item| {
+            item.get("name")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                != Some(srv)
+        });
+        return array.len() != before;
+    }
+    let before = obj.len();
+    obj.retain(|key, _| key.trim() != srv);
+    obj.len() != before
+}
+
 async fn remove_mcp_server_json_entry(
     mcp_config_path: &Path,
     srv: &str,
-) -> Result<bool, hermes_core::AgentError> {
-    let content = tokio::fs::read_to_string(mcp_config_path)
-        .await
-        .map_err(|e| hermes_core::AgentError::Io(e.to_string()))?;
+) -> Result<JsonRemoveStatus, hermes_core::AgentError> {
+    let content = match tokio::fs::read_to_string(mcp_config_path).await {
+        Ok(content) => content,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(JsonRemoveStatus::FileMissing);
+        }
+        Err(err) => return Err(hermes_core::AgentError::Io(err.to_string())),
+    };
     let mut servers: serde_json::Value =
         serde_json::from_str(&content).unwrap_or(serde_json::json!({}));
-    let Some(obj) = servers.as_object_mut() else {
-        return Ok(false);
-    };
-    if obj.remove(srv).is_none() {
-        println!(
-            "MCP server '{}' not found.",
-            crate::mcp_config::redact_display(srv)
-        );
-        return Ok(false);
+    if !remove_named_server_from_json(&mut servers, srv) {
+        return Ok(JsonRemoveStatus::NotFound);
     }
     let json = serde_json::to_string_pretty(&servers)
         .map_err(|e| hermes_core::AgentError::Config(e.to_string()))?;
     tokio::fs::write(mcp_config_path, json)
         .await
         .map_err(|e| hermes_core::AgentError::Io(e.to_string()))?;
-    Ok(true)
+    Ok(JsonRemoveStatus::Removed)
 }
 
-async fn handle_mcp_remove(
+async fn remove_yaml_mcp_server_if_present(
+    config_dir: &Path,
+    srv: &str,
+) -> Result<bool, hermes_core::AgentError> {
+    let dir = config_dir.to_path_buf();
+    let name = srv.to_string();
+    tokio::task::spawn_blocking(move || {
+        let yaml_path = dir.join("config.yaml");
+        let cfg = hermes_config::load_user_config_file(&yaml_path)
+            .map_err(|e| hermes_core::AgentError::Config(e.to_string()))?;
+        if !cfg.mcp_servers.iter().any(|entry| entry.name == name) {
+            return Ok(false);
+        }
+        update_yaml_mcp_server(&dir, &name, None, None, false, None, true)?;
+        Ok(true)
+    })
+    .await
+    .expect("YAML MCP removal task did not panic")
+}
+
+fn format_mcp_remove_message(
+    srv: &str,
+    json_status: JsonRemoveStatus,
+    removed_extra: bool,
+) -> String {
+    let shown = crate::mcp_config::redact_display(srv);
+    match (json_status, removed_extra) {
+        (JsonRemoveStatus::Removed, _) | (_, true) => format!("MCP server '{shown}' removed."),
+        (JsonRemoveStatus::FileMissing, false) => "No MCP config to modify.".to_string(),
+        (JsonRemoveStatus::NotFound, false) => format!("MCP server '{shown}' not found."),
+    }
+}
+
+async fn remove_mcp_server(
     config_dir: &Path,
     selected: Option<String>,
-) -> Result<(), hermes_core::AgentError> {
+) -> Result<String, hermes_core::AgentError> {
     let mcp_config_path = config_dir.join("mcp_servers.json");
     let mcp_auth_path = config_dir.join(mcp_auth::MCP_AUTH_FILENAME);
     let srv = selected.ok_or_else(|| {
@@ -215,19 +274,22 @@ async fn handle_mcp_remove(
             "Missing server name. Usage: hermes mcp remove <name>".into(),
         )
     })?;
-    if !mcp_config_path.exists() {
-        println!("No MCP config to modify.");
-        return Ok(());
-    }
-    if !remove_mcp_server_json_entry(&mcp_config_path, &srv).await? {
-        return Ok(());
-    }
-    update_yaml_mcp_server(config_dir, &srv, None, None, false, None, true)?;
-    println!(
-        "MCP server '{}' removed.",
-        crate::mcp_config::redact_display(&srv)
-    );
-    let _ = mcp_auth::remove_mcp_auth_entry_async(mcp_auth_path, srv).await?;
+    let json_status = remove_mcp_server_json_entry(&mcp_config_path, &srv).await?;
+    let removed_yaml = remove_yaml_mcp_server_if_present(config_dir, &srv).await?;
+    let removed_auth = mcp_auth::remove_mcp_auth_entry_async(mcp_auth_path, srv.clone()).await?;
+    Ok(format_mcp_remove_message(
+        &srv,
+        json_status,
+        removed_yaml || removed_auth,
+    ))
+}
+
+async fn handle_mcp_remove(
+    config_dir: &Path,
+    selected: Option<String>,
+) -> Result<(), hermes_core::AgentError> {
+    let msg = remove_mcp_server(config_dir, selected).await?;
+    println!("{msg}");
     Ok(())
 }
 
@@ -278,44 +340,6 @@ fn print_mcp_server_details(srv: &str, entry: &crate::mcp_config::McpServerEntry
     );
 }
 
-async fn probe_mcp_http_server(
-    mcp_auth_path: &Path,
-    srv: &str,
-    url: &str,
-) -> Result<(), hermes_core::AgentError> {
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .expect("HTTP client builds as Client::new() does");
-    let mut req = client.get(url).timeout(std::time::Duration::from_secs(5));
-    match mcp_auth::resolve_bound_mcp_auth_token_async(
-        mcp_auth_path.to_path_buf(),
-        srv.to_string(),
-        url.to_string(),
-    )
-    .await
-    {
-        Ok(mcp_auth::McpAuthLookup::Bound { token, .. }) => {
-            req = req.bearer_auth(token);
-        }
-        Ok(other) => {
-            if let Some(prompt) = other.reauth_prompt(srv) {
-                println!("  Auth: refused ({prompt})");
-            }
-        }
-        Err(hermes_core::AgentError::Config(reason)) => {
-            println!("  Auth: refused ({reason})");
-        }
-        Err(err) => return Err(err),
-    }
-    match req.send().await {
-        Ok(resp) => println!("  Status: {} (reachable)", resp.status()),
-        // The error would otherwise print the unredacted URL.
-        Err(e) => println!("  Status: unreachable ({})", e.without_url()),
-    }
-    Ok(())
-}
-
 async fn handle_mcp_test(
     config_dir: &Path,
     selected: Option<String>,
@@ -323,9 +347,7 @@ async fn handle_mcp_test(
     let mcp_config_path = config_dir.join("mcp_servers.json");
     let mcp_auth_path = config_dir.join(mcp_auth::MCP_AUTH_FILENAME);
     let srv = selected.ok_or_else(|| {
-        hermes_core::AgentError::Config(
-            "Missing server name. Usage: hermes mcp test <name>".into(),
-        )
+        hermes_core::AgentError::Config("Missing server name. Usage: hermes mcp test <name>".into())
     })?;
     println!(
         "Testing MCP server: {}...",
@@ -345,7 +367,7 @@ async fn handle_mcp_test(
     print_mcp_server_details(&srv, entry);
     if entry.transport_kind() == McpTransportKind::Http {
         let url = entry.url.as_deref().unwrap_or_default();
-        probe_mcp_http_server(&mcp_auth_path, &srv, url).await?;
+        mcp_auth::probe_mcp_http_server(&mcp_auth_path, &srv, url).await?;
     } else {
         println!("  Status: stdio transport (not testable via HTTP)");
     }
@@ -407,6 +429,29 @@ fn read_mcp_login_token(srv: &str) -> Result<String, hermes_core::AgentError> {
     Ok(buf.trim().to_string())
 }
 
+fn resolve_login_server_url(
+    mcp_config_path: &Path,
+    srv: &str,
+) -> Result<Option<String>, hermes_core::AgentError> {
+    if !mcp_config_path.exists() {
+        return Err(hermes_core::AgentError::Config(format!(
+            "No MCP config found at {}",
+            mcp_config_path.display()
+        )));
+    }
+    let config = load_mcp_config(mcp_config_path)?;
+    let Some(entry) = config.get(srv) else {
+        return Err(hermes_core::AgentError::Config(format!(
+            "MCP server '{}' is not configured",
+            crate::mcp_config::redact_display(srv)
+        )));
+    };
+    if let Some(ref url) = entry.url {
+        mcp_auth::canonicalize_mcp_server_url(url)?;
+    }
+    Ok(entry.url.clone())
+}
+
 async fn handle_mcp_login(
     config_dir: &Path,
     selected: Option<String>,
@@ -418,27 +463,10 @@ async fn handle_mcp_login(
             "Missing server name. Usage: hermes mcp login <name>".into(),
         )
     })?;
-    if !mcp_config_path.exists() {
-        return Err(hermes_core::AgentError::Config(format!(
-            "No MCP config found at {}",
-            mcp_config_path.display()
-        )));
-    }
-    let config = load_mcp_config(&mcp_config_path)?;
-    let Some(entry) = config.get(&srv) else {
-        return Err(hermes_core::AgentError::Config(format!(
-            "MCP server '{}' is not configured",
-            crate::mcp_config::redact_display(&srv)
-        )));
-    };
+    let server_url = resolve_login_server_url(&mcp_config_path, &srv)?;
     let token = read_mcp_login_token(&srv)?;
-    mcp_auth::store_mcp_auth_token_async(
-        mcp_auth_path.clone(),
-        srv.clone(),
-        token,
-        entry.url.clone(),
-    )
-    .await?;
+    mcp_auth::store_mcp_auth_token_async(mcp_auth_path.clone(), srv.clone(), token, server_url)
+        .await?;
     println!(
         "Stored MCP auth token for '{}' in {}",
         crate::mcp_config::redact_display(&srv),

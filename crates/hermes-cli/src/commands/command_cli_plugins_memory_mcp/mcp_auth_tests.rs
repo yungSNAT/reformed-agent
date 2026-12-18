@@ -15,21 +15,61 @@ fn read_json(path: &Path) -> Value {
 }
 
 #[test]
-fn canonicalize_normalizes_equivalent_urls_and_strips_query_and_fragment() {
-    let a = canonicalize_mcp_server_url("  HTTPS://Example.COM:443/a/../mcp/?token=abc#frag ")
+fn canonicalize_normalizes_equivalent_urls_and_preserves_trailing_slash() {
+    let a = canonicalize_mcp_server_url("  HTTPS://Example.COM:443/a/../mcp?token=abc#frag ")
         .expect("canonical https");
     let b = canonicalize_mcp_server_url("https://example.com/mcp").expect("canonical base");
     assert_eq!(a, b);
     assert_eq!(a.url, "https://example.com/mcp");
     assert_eq!(a.origin, "https://example.com");
 
+    let slash = canonicalize_mcp_server_url("https://example.com/mcp/").expect("trailing slash");
+    assert_eq!(slash.url, "https://example.com/mcp/");
+    assert_ne!(a, slash);
+
     let root = canonicalize_mcp_server_url("http://127.0.0.1:80/").expect("default http port");
-    assert_eq!(root.url, "http://127.0.0.1");
+    let root_bare = canonicalize_mcp_server_url("http://127.0.0.1:80").expect("bare root");
+    assert_eq!(root, root_bare);
+    assert_eq!(root.url, "http://127.0.0.1/");
     assert_eq!(root.origin, "http://127.0.0.1");
 
+    let local = canonicalize_mcp_server_url("http://LOCALHOST:8080/mcp").expect("localhost");
+    assert_eq!(local.url, "http://localhost:8080/mcp");
+    assert_eq!(local.origin, "http://localhost:8080");
+
     let v6 = canonicalize_mcp_server_url("http://[::1]:8080/mcp/").expect("ipv6 url");
-    assert_eq!(v6.url, "http://[::1]:8080/mcp");
+    assert_eq!(v6.url, "http://[::1]:8080/mcp/");
     assert_eq!(v6.origin, "http://[::1]:8080");
+}
+
+#[test]
+fn validate_and_canonicalize_enforce_https_or_loopback_http() {
+    for allowed in [
+        "https://example.com/mcp",
+        "http://localhost/mcp",
+        "http://127.0.0.1:8080/mcp",
+        "http://[::1]:8080/mcp",
+    ] {
+        let probed = validate_mcp_probe_url(allowed).expect(allowed);
+        assert!(probed.allows_bearer_auth, "{allowed}");
+        assert_eq!(
+            canonicalize_mcp_server_url(allowed).expect(allowed),
+            probed.canonical
+        );
+    }
+    for remote_http in [
+        "http://example.com/mcp",
+        "http://127.0.0.2/mcp",
+        "http://0.0.0.0:8080/mcp",
+        "http://[::ffff:127.0.0.1]/mcp",
+        "http://localhost.evil.example/mcp",
+        "http://localhost./mcp",
+    ] {
+        let probed = validate_mcp_probe_url(remote_http).expect(remote_http);
+        assert!(!probed.allows_bearer_auth, "{remote_http}");
+        let err = canonicalize_mcp_server_url(remote_http).expect_err(remote_http);
+        assert!(matches!(err, AgentError::Config(_)), "{remote_http}: {err}");
+    }
 }
 
 #[test]
@@ -94,13 +134,13 @@ fn store_and_resolve_bind_tokens_and_reject_all_url_mismatches() {
     let bound = store_mcp_auth_token(&auth_path, "reports", &token_a, Some(url_a))
         .expect("store bound token")
         .expect("http binding");
-    assert_eq!(bound.url, "https://reports-a.example:8443/tenant-a/mcp");
+    assert_eq!(bound.url, "https://reports-a.example:8443/tenant-a/mcp/");
     assert_eq!(bound.origin, "https://reports-a.example:8443");
 
     let resolved = resolve_bound_mcp_auth_token(
         &auth_path,
         "reports",
-        "HTTPS://REPORTS-A.EXAMPLE:8443/tenant-a/mcp?foo=bar",
+        "HTTPS://REPORTS-A.EXAMPLE:8443/tenant-a/mcp/?foo=bar",
     )
     .expect("resolve matching url");
     assert_eq!(
@@ -116,12 +156,12 @@ fn store_and_resolve_bind_tokens_and_reject_all_url_mismatches() {
     assert!(!dbg.contains(&token_a), "{dbg}");
 
     for wrong_url in [
-        "http://reports-a.example:8443/tenant-a/mcp",
-        "https://reports-b.example:8443/tenant-a/mcp",
-        "https://reports-a.example:9443/tenant-a/mcp",
-        "https://reports-a.example/tenant-a/mcp",
-        "https://reports-a.example:8443/tenant-b/mcp",
-        "https://reports-a.example:8443/TENANT-A/mcp",
+        "https://reports-a.example:8443/tenant-a/mcp",
+        "https://reports-b.example:8443/tenant-a/mcp/",
+        "https://reports-a.example:9443/tenant-a/mcp/",
+        "https://reports-a.example/tenant-a/mcp/",
+        "https://reports-a.example:8443/tenant-b/mcp/",
+        "https://reports-a.example:8443/TENANT-A/mcp/",
     ] {
         let lookup =
             resolve_bound_mcp_auth_token(&auth_path, "reports", wrong_url).expect("mismatch");
@@ -132,6 +172,44 @@ fn store_and_resolve_bind_tokens_and_reject_all_url_mismatches() {
         let prompt = lookup.reauth_prompt("reports").expect("reauth prompt");
         assert!(prompt.contains("hermes mcp login reports"), "{prompt}");
         assert!(prompt.contains("different server URL"), "{prompt}");
+    }
+}
+
+#[test]
+fn remote_http_token_binding_and_loopback_mismatches_fail_closed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let auth_path = dir.path().join(MCP_AUTH_FILENAME);
+    let tok = synthetic_token("remote-http");
+    let remote = "http://remote.example/mcp";
+    let err = store_mcp_auth_token(&auth_path, "r", &tok, Some(remote)).expect_err("reject http");
+    assert!(matches!(err, AgentError::Config(_)), "{err}");
+    assert!(!auth_path.exists());
+
+    fs::write(
+        &auth_path,
+        json!({ "r": { "token": tok, "server_url": remote, "server_origin": "http://remote.example" } })
+            .to_string(),
+    )
+    .expect("write hand-crafted remote http auth");
+    assert!(resolve_bound_mcp_auth_token(&auth_path, "r", remote).is_err());
+    assert!(matches!(
+        resolve_bound_mcp_auth_token(&auth_path, "r", "https://remote.example/mcp")
+            .expect("mismatch"),
+        McpAuthLookup::UrlMismatch { .. }
+    ));
+
+    store_mcp_auth_token(
+        &auth_path,
+        "local",
+        &tok,
+        Some("https://127.0.0.1:8443/mcp"),
+    )
+    .expect("store loopback https");
+    for wrong_local in ["https://127.0.0.1:8443/mcp/", "http://127.0.0.1:8443/mcp"] {
+        assert!(matches!(
+            resolve_bound_mcp_auth_token(&auth_path, "local", wrong_local).expect(wrong_local),
+            McpAuthLookup::UrlMismatch { .. }
+        ));
     }
 }
 
@@ -294,6 +372,24 @@ fn path_validation_size_limit_and_invalid_utf8_fail_closed() {
     let bad_utf8 = dir.path().join("bad_utf8.json");
     fs::write(&bad_utf8, [0xff, 0xfe]).expect("write bad utf8");
     assert!(resolve_bound_mcp_auth_token(&bad_utf8, "s", "https://a.example/mcp").is_err());
+}
+
+#[test]
+fn write_mcp_auth_bytes_enforces_exact_max_byte_boundary() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let auth_path = dir.path().join(MCP_AUTH_FILENAME);
+    let mut exact = b"{}".to_vec();
+    exact.resize(MAX_MCP_AUTH_BYTES as usize, b' ');
+    write_mcp_auth_bytes(&auth_path, &exact).expect("exact limit succeeds");
+    assert_eq!(fs::read(&auth_path).expect("read"), exact);
+
+    for extra in [1usize, 2] {
+        let mut too_big = exact.clone();
+        too_big.resize(MAX_MCP_AUTH_BYTES as usize + extra, b' ');
+        let err = write_mcp_auth_bytes(&auth_path, &too_big).expect_err("over limit rejected");
+        assert!(matches!(err, AgentError::Config(_)), "{err}");
+    }
+    assert_eq!(fs::read(&auth_path).expect("preserved"), exact);
 }
 
 #[tokio::test]

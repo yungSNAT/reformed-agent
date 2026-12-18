@@ -29,10 +29,23 @@ const REDACTED_TOKEN: &str = "[REDACTED]";
 /// Canonicalised HTTP/HTTPS MCP server URL and origin used to bind stored tokens.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CanonicalMcpServerUrl {
-    /// Normalised `scheme://host[:port][path]` without userinfo, query, fragment, or trailing `/`.
+    /// Normalised `scheme://host[:port][path]` without userinfo, query, or fragment,
+    /// preserving case-sensitive paths including trailing slashes.
     pub url: String,
     /// ASCII serialisation of the `(scheme, host, port)` origin tuple.
     pub origin: String,
+}
+
+/// Validated HTTP/HTTPS MCP server URL safe to probe with `reqwest`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidatedMcpProbeUrl {
+    /// Parsed URL guaranteed to use `http://` or `https://` without embedded credentials.
+    pub request_url: Url,
+    /// Canonical URL and origin without query or fragment, preserving exact paths.
+    pub canonical: CanonicalMcpServerUrl,
+    /// True when `request_url` uses `https://` or loopback `http://`
+    /// (`localhost`, `127.0.0.1`, or `::1`).
+    pub allows_bearer_auth: bool,
 }
 
 /// Outcome of resolving a stored MCP auth token for a configured HTTP server URL.
@@ -100,13 +113,18 @@ impl McpAuthLookup {
     }
 }
 
-/// Canonicalises an HTTP/HTTPS MCP server URL for token binding.
+fn allows_bearer_transport(parsed: &Url) -> bool {
+    parsed.scheme() == "https"
+        || matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+}
+
+/// Validates an HTTP/HTTPS MCP server URL before constructing an outbound probe.
 ///
 /// Rejects non-HTTP(S) schemes, non-canonical authority delimiters, control
 /// characters, backslashes, and embedded userinfo credentials. Strips query
-/// parameters, fragments, default ports (`80` / `443`), and trailing slashes
-/// while preserving case-sensitive paths.
-pub fn canonicalize_mcp_server_url(raw: &str) -> Result<CanonicalMcpServerUrl, AgentError> {
+/// parameters, fragments, and default ports (`80` / `443`) in `canonical` while
+/// preserving case-sensitive paths including trailing slashes.
+pub fn validate_mcp_probe_url(raw: &str) -> Result<ValidatedMcpProbeUrl, AgentError> {
     if raw.bytes().any(|b| b.is_ascii_control() || b == b'\\') {
         return Err(AgentError::Config("invalid MCP server URL".into()));
     }
@@ -132,9 +150,29 @@ pub fn canonicalize_mcp_server_url(raw: &str) -> Result<CanonicalMcpServerUrl, A
         ));
     }
     let origin = parsed.origin().ascii_serialization();
-    let path = parsed.path().trim_end_matches('/');
-    let url = format!("{origin}{path}");
-    Ok(CanonicalMcpServerUrl { url, origin })
+    let url = format!("{origin}{}", parsed.path());
+    let allows_bearer_auth = allows_bearer_transport(&parsed);
+    Ok(ValidatedMcpProbeUrl {
+        request_url: parsed,
+        canonical: CanonicalMcpServerUrl { url, origin },
+        allows_bearer_auth,
+    })
+}
+
+/// Canonicalises an MCP server URL for bearer-token binding.
+///
+/// Enforces all checks from [`validate_mcp_probe_url`] and additionally
+/// requires `https://`, permitting cleartext `http://` only for loopback hosts
+/// (`localhost`, `127.0.0.1`, or `::1`).
+pub fn canonicalize_mcp_server_url(raw: &str) -> Result<CanonicalMcpServerUrl, AgentError> {
+    let validated = validate_mcp_probe_url(raw)?;
+    if !validated.allows_bearer_auth {
+        return Err(AgentError::Config(
+            "MCP server auth requires https:// or loopback http:// (localhost, 127.0.0.1, ::1)"
+                .into(),
+        ));
+    }
+    Ok(validated.canonical)
 }
 
 fn has_embedded_authority_credentials(trimmed: &str, parsed: &Url) -> bool {
@@ -220,6 +258,12 @@ fn read_mcp_auth_text(path: &Path) -> Result<Option<String>, AgentError> {
 fn write_mcp_auth_bytes(path: &Path, bytes: &[u8]) -> Result<(), AgentError> {
     verify_parent_dir_no_symlink(path)?;
     verify_target_file_no_symlink(path)?;
+    if bytes.len() as u64 > MAX_MCP_AUTH_BYTES {
+        return Err(AgentError::Config(format!(
+            "MCP auth payload for {} exceeds {MAX_MCP_AUTH_BYTES} bytes",
+            path.display()
+        )));
+    }
     hermes_config::atomic_write_owner_only(path, bytes).map_err(config_err_to_io)
 }
 
@@ -412,6 +456,69 @@ pub async fn resolve_bound_mcp_auth_token_async(
     configured_url: String,
 ) -> Result<McpAuthLookup, AgentError> {
     run_blocking(move || resolve_bound_mcp_auth_token(&path, &server_name, &configured_url)).await
+}
+
+async fn attach_bound_mcp_auth(
+    req: reqwest::RequestBuilder,
+    mcp_auth_path: &Path,
+    srv: &str,
+    url: &str,
+) -> Result<reqwest::RequestBuilder, AgentError> {
+    match resolve_bound_mcp_auth_token_async(
+        mcp_auth_path.to_path_buf(),
+        srv.to_string(),
+        url.to_string(),
+    )
+    .await
+    {
+        Ok(McpAuthLookup::Bound { token, .. }) => Ok(req.bearer_auth(token)),
+        Ok(other) => {
+            if let Some(prompt) = other.reauth_prompt(srv) {
+                println!("  Auth: refused ({prompt})");
+            }
+            Ok(req)
+        }
+        Err(AgentError::Config(reason)) => {
+            println!("  Auth: refused ({reason})");
+            Ok(req)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+pub(crate) async fn probe_mcp_http_server_with_client(
+    client: &reqwest::Client,
+    mcp_auth_path: &Path,
+    srv: &str,
+    url: &str,
+) -> Result<(), AgentError> {
+    let target = validate_mcp_probe_url(url)?;
+    let mut req = client
+        .get(target.request_url)
+        .timeout(std::time::Duration::from_secs(5));
+    if target.allows_bearer_auth {
+        req = attach_bound_mcp_auth(req, mcp_auth_path, srv, url).await?;
+    } else {
+        println!("  Auth: withheld (bearer tokens require https:// or loopback http://)");
+    }
+    match req.send().await {
+        Ok(resp) => println!("  Status: {} (reachable)", resp.status()),
+        // The error would otherwise print the unredacted URL.
+        Err(e) => println!("  Status: unreachable ({})", e.without_url()),
+    }
+    Ok(())
+}
+
+pub(crate) async fn probe_mcp_http_server(
+    mcp_auth_path: &Path,
+    srv: &str,
+    url: &str,
+) -> Result<(), AgentError> {
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("HTTP client builds as Client::new() does");
+    probe_mcp_http_server_with_client(&client, mcp_auth_path, srv, url).await
 }
 
 #[cfg(test)]
