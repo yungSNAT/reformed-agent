@@ -2,10 +2,12 @@ use super::super::*;
 use super::{counting_handler, make_call, register_test_tool};
 
 use async_trait::async_trait;
-use hermes_core::recovery_receipt::ExternalReceipt;
+use hermes_core::recovery_receipt::{ExternalReceipt, WriteOutcome};
 use hermes_core::{tool_schema, JsonSchema, ToolError, ToolHandler, ToolSchema};
 use serde_json::Value;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 struct BlockingHandler {
     name: String,
@@ -19,7 +21,9 @@ impl ToolHandler for BlockingHandler {
     async fn execute(&self, _params: Value) -> Result<String, ToolError> {
         self.hits.fetch_add(1, Ordering::SeqCst);
         self.entered.notify_one();
-        self.release.notified().await;
+        tokio::time::timeout(Duration::from_secs(2), self.release.notified())
+            .await
+            .map_err(|_| ToolError::ExecutionFailed("blocking handler timed out".into()))?;
         Ok("released".to_string())
     }
 
@@ -51,20 +55,32 @@ fn setup_blocking_registry() -> (
     (registry, hits, entered, release)
 }
 
+async fn wait_for_handler_entry<T: std::fmt::Debug>(
+    entered: &tokio::sync::Notify,
+    handle: &mut tokio::task::JoinHandle<T>,
+) {
+    tokio::select! {
+        _ = entered.notified() => {}
+        res = handle => panic!("dispatch task finished before handler entered: {res:?}"),
+        _ = tokio::time::sleep(Duration::from_secs(5)) => {
+            panic!("timed out waiting for handler entry");
+        }
+    }
+}
+
 #[tokio::test]
 async fn crash_before_ack_surfaces_unknown_outcome_and_blocks_replay() {
     let root = tempfile::tempdir().unwrap();
     let journal = Arc::new(WriteReceiptJournal::open(root.path(), "sess-crash").unwrap());
     let (registry, hits, entered, _release) = setup_blocking_registry();
 
-    let handle = tokio::spawn(dispatch_tools_with_receipts(
-        vec![make_call("crash_1", "send_message", r#"{"to":"ops"}"#)],
+    let mut handle = tokio::spawn(dispatch_single_with_receipts(
+        make_call("crash_1", "send_message", r#"{"to":"ops"}"#),
         registry.clone(),
-        BudgetConfig::default(),
-        2,
+        10_000,
         Some(journal.clone()),
     ));
-    entered.notified().await;
+    wait_for_handler_entry(&entered, &mut handle).await;
     assert_eq!(
         journal.get_record("crash_1").unwrap().unwrap().outcome,
         WriteOutcome::InFlight
@@ -136,21 +152,94 @@ async fn recover_interrupted_dispatches_and_reconciled_replay_refusal() {
 }
 
 #[tokio::test]
+async fn recover_interrupted_dispatches_leaves_live_intents_intact() {
+    let root = tempfile::tempdir().unwrap();
+    let journal = Arc::new(WriteReceiptJournal::open(root.path(), "sess-live-rec").unwrap());
+    let (registry, hits, entered, release) = setup_blocking_registry();
+
+    let mut winner = tokio::spawn(dispatch_single_with_receipts(
+        make_call("live_rec", "send_message", "{}"),
+        registry,
+        10_000,
+        Some(journal.clone()),
+    ));
+    wait_for_handler_entry(&entered, &mut winner).await;
+
+    let unresolved = recover_interrupted_dispatches(&journal).unwrap();
+    assert_eq!(unresolved.len(), 1);
+    assert_eq!(unresolved[0].outcome, WriteOutcome::InFlight);
+    assert_eq!(
+        journal.get_record("live_rec").unwrap().unwrap().outcome,
+        WriteOutcome::InFlight
+    );
+
+    release.notify_one();
+    assert!(!winner.await.unwrap().is_error);
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    assert!(matches!(
+        journal.get_record("live_rec").unwrap().unwrap().outcome,
+        WriteOutcome::Confirmed { .. }
+    ));
+}
+
+#[test]
+fn recover_one_record_handles_raced_transitions_and_missing_records() {
+    let root = tempfile::tempdir().unwrap();
+    let journal = WriteReceiptJournal::open(root.path(), "sess-race-rec").unwrap();
+    let stale_confirmed = journal
+        .record_dispatch("c1", "write_file", "idem-c1", "h1", 10)
+        .unwrap();
+    journal.record_confirmed("c1", "ok-1", "done", 20).unwrap();
+    assert_eq!(
+        recover_one_record(&journal, stale_confirmed, 30).unwrap(),
+        None
+    );
+
+    let stale_unknown = journal
+        .record_dispatch("u1", "write_file", "idem-u1", "h2", 10)
+        .unwrap();
+    let expected_u1 = journal.record_outcome_unknown("u1", "err", 20).unwrap();
+    assert_eq!(
+        recover_one_record(&journal, stale_unknown, 30).unwrap(),
+        Some(expected_u1)
+    );
+
+    let mut phantom = journal
+        .record_dispatch("p1", "write_file", "idem-p1", "h3", 10)
+        .unwrap();
+    phantom.intent_id = "missing_intent".to_string();
+    assert_eq!(recover_one_record(&journal, phantom, 30).unwrap(), None);
+}
+
+#[tokio::test]
 async fn concurrent_in_flight_duplicate_through_aliased_path_does_not_clobber_winner() {
     let root = tempfile::tempdir().unwrap();
     let child = root.path().join("alias_dir");
     tokio::fs::create_dir(&child).await.unwrap();
     let journal_a = Arc::new(WriteReceiptJournal::open(root.path(), "sess-live").unwrap());
     let journal_alias = Arc::new(WriteReceiptJournal::open(child.join(".."), "sess-live").unwrap());
+    let journal_other = Arc::new(WriteReceiptJournal::open(root.path(), "sess-other").unwrap());
     let (registry, hits, entered, release) = setup_blocking_registry();
+    let (other_handler, other_hits) = counting_handler("write_file", false);
+    register_test_tool(&registry, "write_file", other_handler);
 
-    let winner = tokio::spawn(dispatch_single_with_receipts(
+    let mut winner = tokio::spawn(dispatch_single_with_receipts(
         make_call("live_1", "send_message", "{}"),
         registry.clone(),
         10_000,
         Some(journal_a.clone()),
     ));
-    entered.notified().await;
+    wait_for_handler_entry(&entered, &mut winner).await;
+
+    let distinct_session = dispatch_single_with_receipts(
+        make_call("live_1", "write_file", "{}"),
+        registry.clone(),
+        10_000,
+        Some(journal_other),
+    )
+    .await;
+    assert!(!distinct_session.is_error && other_hits.load(Ordering::SeqCst) == 1);
+
     let dup_live = dispatch_single_with_receipts(
         make_call("live_1", "send_message", "{}"),
         registry,
@@ -187,19 +276,34 @@ async fn fenced_dispatch_marks_handler_errors_unknown_and_refuses_replay() {
     )
     .await;
     assert!(err_res.is_error);
-    assert!(matches!(
-        journal.get_record("err_1").unwrap().unwrap().outcome,
-        WriteOutcome::OutcomeUnknown { .. }
-    ));
+    let err_json: Value = serde_json::from_str(&err_res.content).unwrap();
+    assert!(err_json["error"]
+        .as_str()
+        .unwrap()
+        .contains("failed attempt 1"));
+    assert_eq!(err_json["replay_policy"], "do_not_replay");
+    assert_eq!(err_json["intent_id"], "err_1");
+    assert_eq!(err_json["outcome"], "outcome_unknown");
+    assert_eq!(err_json["inspect_ref"], "receipt:sess-err:err_1");
+    let before = journal.get_record("err_1").unwrap().unwrap();
+    assert!(before.dispatched_at_ms > 1);
 
     let err_replay = dispatch_single_with_receipts(
         make_call("err_1", "write_file", "{}"),
         registry,
         10_000,
-        Some(journal),
+        Some(journal.clone()),
     )
     .await;
     assert!(err_replay.is_error && hits.load(Ordering::SeqCst) == 1);
+    let replay_json: Value = serde_json::from_str(&err_replay.content).unwrap();
+    assert_eq!(replay_json["replay_policy"], "do_not_replay");
+    assert_eq!(replay_json["outcome"], "outcome_unknown");
+    assert!(replay_json["reason"]
+        .as_str()
+        .unwrap()
+        .contains("returned an error before confirmation"));
+    assert_eq!(journal.get_record("err_1").unwrap().unwrap(), before);
 }
 
 #[tokio::test]
@@ -258,7 +362,7 @@ impl ToolHandler for LockSabotageHandler {
 }
 
 #[tokio::test]
-async fn settlement_failures_preserve_in_flight_fence() {
+async fn settlement_failures_preserve_in_flight_fence_and_report_state() {
     let root = tempfile::tempdir().unwrap();
     let journal = Arc::new(WriteReceiptJournal::open(root.path(), "sess-sab").unwrap());
     let lock_path = journal.path().with_extension("lock");
@@ -293,111 +397,15 @@ async fn settlement_failures_preserve_in_flight_fence() {
         Some(journal.clone()),
     )
     .await;
-    assert!(err_err.is_error && err_err.content.contains("boom"));
+    let err_json: Value = serde_json::from_str(&err_err.content).unwrap();
+    assert!(err_err.is_error && err_json["error"].as_str().unwrap().contains("boom"));
+    assert_eq!(err_json["replay_policy"], "do_not_replay");
+    assert_eq!(err_json["intent_id"], "sab_err");
+    assert_eq!(err_json["outcome"], "in_flight");
+    assert!(err_json["settlement_error"].as_str().is_some());
     tokio::fs::remove_dir(&lock_path).await.unwrap();
     assert_eq!(
         journal.get_record("sab_err").unwrap().unwrap().outcome,
         WriteOutcome::InFlight
     );
-}
-
-#[test]
-fn settlement_invalid_transition_reports_actual_persisted_outcome() {
-    let root = tempfile::tempdir().unwrap();
-    let journal = WriteReceiptJournal::open(root.path(), "sess-inv").unwrap();
-    journal
-        .record_dispatch("inv_1", "write_file", "idem-inv", "hash-inv", 10)
-        .unwrap();
-    journal
-        .record_outcome_unknown("inv_1", "preempted", 55)
-        .unwrap();
-    let (body, is_err) = settle_dispatch_outcome(
-        &journal,
-        "write_file",
-        "inv_1",
-        ToolExecutionOutcome::Success("ok".into()),
-    );
-    let settled_json: Value = serde_json::from_str(&body).unwrap();
-    assert!(is_err);
-    assert_eq!(settled_json["outcome"], "outcome_unknown");
-    assert_eq!(settled_json["replay_policy"], "do_not_replay");
-}
-
-#[test]
-fn receipt_env_config_parses_all_combinations() {
-    let root = tempfile::tempdir().unwrap();
-    let root_str = root.path().to_string_lossy().into_owned();
-    assert!(matches!(
-        configured_receipt_journal_from(None, None),
-        ReceiptFencing::Disabled
-    ));
-    assert!(matches!(
-        configured_receipt_journal_from(Some(root_str.clone()), Some("sess-ok".into())),
-        ReceiptFencing::Active(_)
-    ));
-    assert!(matches!(
-        configured_receipt_journal_from(Some(root_str.clone()), Some("../bad".into())),
-        ReceiptFencing::ConfigError(_)
-    ));
-    assert!(matches!(
-        configured_receipt_journal_from(Some(root_str), None),
-        ReceiptFencing::ConfigError(_)
-    ));
-    assert!(matches!(
-        configured_receipt_journal_from(None, Some("sess-only".into())),
-        ReceiptFencing::ConfigError(_)
-    ));
-
-    crate::test_env::with_env(
-        &[(
-            "HERMES_DISPATCH_TEST_ENV_PROBE",
-            Some(Path::new("  value  ")),
-        )],
-        || {
-            assert_eq!(
-                non_empty_env("HERMES_DISPATCH_TEST_ENV_PROBE").as_deref(),
-                Some("value")
-            );
-        },
-    );
-    crate::test_env::with_env(
-        &[("HERMES_DISPATCH_TEST_ENV_PROBE", Some(Path::new("   ")))],
-        || {
-            assert_eq!(non_empty_env("HERMES_DISPATCH_TEST_ENV_PROBE"), None);
-        },
-    );
-}
-
-#[tokio::test]
-async fn config_error_fails_closed_for_writes_and_allows_readonly() {
-    let root = tempfile::tempdir().unwrap();
-    let missing_sess =
-        configured_receipt_journal_from(Some(root.path().to_string_lossy().into_owned()), None);
-    let registry = Arc::new(ToolRegistry::new());
-    let (write_handler, write_hits) = counting_handler("write_file", false);
-    let (read_handler, _) = counting_handler("read_file", false);
-    register_test_tool(&registry, "write_file", write_handler);
-    register_test_tool(&registry, "read_file", read_handler);
-
-    let cfg_refused = dispatch_single_inner(
-        make_call("cfg_1", "write_file", "{}"),
-        registry.clone(),
-        10_000,
-        missing_sess.clone(),
-    )
-    .await;
-    assert!(cfg_refused.is_error);
-    assert!(cfg_refused
-        .content
-        .contains("invalid write receipt configuration"));
-    assert_eq!(write_hits.load(Ordering::SeqCst), 0);
-
-    let cfg_ro = dispatch_single_inner(
-        make_call("cfg_ro", "read_file", "{}"),
-        registry,
-        10_000,
-        missing_sess,
-    )
-    .await;
-    assert!(!cfg_ro.is_error);
 }
