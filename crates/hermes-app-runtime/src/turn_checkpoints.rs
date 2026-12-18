@@ -15,15 +15,16 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use hermes_tools::git_checkpoint::{
-    capture_checkpoint_preserving, diff_checkpoints, list_session_checkpoints,
-    prune_session_checkpoints, restore_checkpoint, rollback_pending_checkpoint,
-    validate_identifier, CheckpointDiffEntry, CheckpointLimits,
-};
+use hermes_tools::git_checkpoint::{validate_identifier, CheckpointDiffEntry, CheckpointLimits};
 
 #[cfg(test)]
 #[path = "turn_checkpoints_edge_tests.rs"]
 mod edge_tests;
+#[path = "turn_checkpoints_file_backend.rs"]
+mod file_backend;
+#[cfg(test)]
+#[path = "turn_checkpoints_file_backend_tests.rs"]
+mod file_backend_tests;
 #[path = "turn_checkpoints_journal.rs"]
 mod journal;
 #[cfg(test)]
@@ -35,6 +36,7 @@ mod tests;
 #[path = "turn_checkpoints_types.rs"]
 mod types;
 
+pub use file_backend::CheckpointBackendKind;
 pub use journal::TurnCheckpointError;
 use journal::*;
 pub use types::{
@@ -51,6 +53,7 @@ pub struct TurnCheckpointCoordinator {
     limits: CheckpointLimits,
     entries: Vec<TurnCheckpointEntry>,
     revert_seq: u64,
+    force_file_backend: bool,
     #[cfg(test)]
     fail_next_index_persist: std::cell::Cell<bool>,
 }
@@ -73,6 +76,7 @@ impl TurnCheckpointCoordinator {
             limits,
             entries: Vec::new(),
             revert_seq: 0,
+            force_file_backend: false,
             #[cfg(test)]
             fail_next_index_persist: std::cell::Cell::new(false),
         })
@@ -179,14 +183,7 @@ impl TurnCheckpointCoordinator {
             .iter()
             .map(|e| e.record.ref_name.as_str())
             .collect();
-        let record = capture_checkpoint_preserving(
-            &self.worktree_root,
-            &self.session_id,
-            turn_id,
-            explicit_paths,
-            &self.limits,
-            &preserve_refs,
-        )?;
+        let record = self.capture_backend_record(turn_id, explicit_paths, &preserve_refs)?;
         let prev_entries = self.entries.clone();
         self.entries.push(TurnCheckpointEntry {
             turn_id: turn_id.to_owned(),
@@ -208,23 +205,14 @@ impl TurnCheckpointCoordinator {
                 .iter()
                 .map(|e| e.record.ref_name.as_str())
                 .collect();
-            let _ = prune_session_checkpoints(
-                &self.worktree_root,
-                &self.session_id,
-                &retained_refs,
-                &self.limits,
-            );
+            self.prune_backend_records(&retained_refs);
         }
         Ok(self.entries.last().expect("entry was just pushed"))
     }
 
     /// Lists hidden checkpoint refs persisted in the repository for this session.
     pub fn list_persisted_refs(&self) -> Result<Vec<String>, TurnCheckpointError> {
-        Ok(list_session_checkpoints(
-            &self.worktree_root,
-            &self.session_id,
-            &self.limits,
-        )?)
+        self.list_backend_refs()
     }
 
     /// Computes the file-level diff between two recorded turns.
@@ -243,12 +231,7 @@ impl TurnCheckpointCoordinator {
             .iter()
             .find(|e| e.turn_id == to_turn_id)
             .ok_or_else(|| TurnCheckpointError::UnknownTurn(to_turn_id.to_owned()))?;
-        Ok(diff_checkpoints(
-            &self.worktree_root,
-            &from.record.ref_name,
-            &to.record.ref_name,
-            &self.limits,
-        )?)
+        self.diff_backend_records(&from.record, &to.record)
     }
 
     /// Performs a locked, journalled, crash-recoverable revert of workspace files and history.
@@ -266,7 +249,10 @@ impl TurnCheckpointCoordinator {
         self.revert_to_turn_inner(
             target_turn_id,
             active_tool_calls,
-            expected_current_tree_oid,
+            file_backend::RevertGuard {
+                expected_current_tree_oid,
+                confirmation_fingerprint: None,
+            },
             restore_paths,
             truncate_history,
             None,
@@ -290,7 +276,10 @@ impl TurnCheckpointCoordinator {
         self.revert_to_turn_inner(
             target_turn_id,
             active_tool_calls,
-            expected_current_tree_oid,
+            file_backend::RevertGuard {
+                expected_current_tree_oid,
+                confirmation_fingerprint: None,
+            },
             restore_paths,
             truncate_history,
             Some(&mut pre_restore_hook),
@@ -301,7 +290,7 @@ impl TurnCheckpointCoordinator {
         &mut self,
         target_turn_id: &str,
         active_tool_calls: usize,
-        expected_current_tree_oid: Option<&str>,
+        guard: file_backend::RevertGuard<'_>,
         restore_paths: Option<&[PathBuf]>,
         mut truncate_history: F,
         pre_restore_hook: Option<&mut dyn FnMut()>,
@@ -324,6 +313,7 @@ impl TurnCheckpointCoordinator {
             .position(|e| e.turn_id == target_turn_id)
             .ok_or_else(|| TurnCheckpointError::UnknownTurn(target_turn_id.to_owned()))?;
         let target = self.entries[target_idx].clone();
+        self.preflight_revert_guard(&target.record, &guard, restore_paths)?;
 
         self.revert_seq = self.revert_seq.saturating_add(1);
         let millis = SystemTime::now()
@@ -363,23 +353,17 @@ impl TurnCheckpointCoordinator {
             .iter()
             .map(|e| e.record.ref_name.as_str())
             .collect();
-        let backup = capture_checkpoint_preserving(
-            &self.worktree_root,
-            &self.session_id,
+        let backup = self.capture_revert_backup(
+            &target.record,
             &backup_turn_id,
             &backup_explicit,
-            &self.limits,
             &preserve_refs,
         )?;
         let effective_paths = match restore_paths {
             Some(_) => backup_explicit,
-            None => compute_revert_paths(
-                &self.worktree_root,
-                &target.record,
-                &backup,
-                &tracked_captured,
-                &self.limits,
-            )?,
+            None => {
+                self.compute_backend_revert_paths(&target.record, &backup, &tracked_captured)?
+            }
         };
 
         let mut revert_binding = PersistedRevertBinding {
@@ -409,12 +393,12 @@ impl TurnCheckpointCoordinator {
 
         // Distinguish guaranteed pre-mutation rejections (e.g. drift protection) from
         // potential mid-write failures so recovery never overwrites external edits.
-        let restored_paths = match restore_checkpoint(
-            &self.worktree_root,
+        let restored_paths = match self.restore_backend_record(
             &target.record,
-            expected_current_tree_oid,
-            Some(&effective_paths),
-            &self.limits,
+            &backup.turn_id,
+            &guard,
+            restore_paths.is_some(),
+            &effective_paths,
         ) {
             Ok(paths) => paths,
             Err(err) => {
@@ -487,13 +471,8 @@ impl TurnCheckpointCoordinator {
 
         match effective_stage {
             RevertJournalState::Pending => {
-                let restored_paths = rollback_pending_checkpoint(
-                    &self.worktree_root,
-                    &journal.pre_revert_backup,
-                    &journal.target_record,
-                    &journal.effective_paths,
-                    &self.limits,
-                )?;
+                let restored_paths =
+                    self.rollback_pending_backend(&journal, &persisted_index.entries)?;
                 finish_terminal_recovery(
                     &self.manifest_path(),
                     &journal_path,
