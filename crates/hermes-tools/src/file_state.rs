@@ -31,6 +31,10 @@ use hermes_core::file_edit::{CALL_PARAM, SESSION_PARAM};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+mod read_loop;
+
+pub(crate) use read_loop::{check_read_loop, ReadLoopVerdict, ReadRange};
+
 /// Sessions kept, files kept per session, page ranges kept per file and
 /// unsettled reads kept; past these the least recently used session, file or
 /// read is forgotten, or the pages start again.
@@ -87,6 +91,7 @@ struct Pending {
 #[derive(Default)]
 struct Session {
     files: HashMap<PathBuf, Seen>,
+    read_loop: read_loop::ReadLoopTracker,
     used: u64,
 }
 
@@ -104,17 +109,22 @@ impl State {
         self.clock
     }
 
-    fn seen(&mut self, session: &str, file: PathBuf) -> &mut Seen {
+    fn session_mut(&mut self, session: &str) -> (&mut Session, u64) {
         let now = self.tick();
         if !self.sessions.contains_key(session) && self.sessions.len() >= MAX_SESSIONS {
             forget_least_used(&mut self.sessions, |s| s.used);
         }
-        let session = self.sessions.entry(session.to_string()).or_default();
-        session.used = now;
-        if !session.files.contains_key(&file) && session.files.len() >= MAX_FILES {
-            forget_least_used(&mut session.files, |s| s.used);
+        let entry = self.sessions.entry(session.to_string()).or_default();
+        entry.used = now;
+        (entry, now)
+    }
+
+    fn seen(&mut self, session: &str, file: PathBuf) -> &mut Seen {
+        let (entry, now) = self.session_mut(session);
+        if !entry.files.contains_key(&file) && entry.files.len() >= MAX_FILES {
+            forget_least_used(&mut entry.files, |s| s.used);
         }
-        let seen = session.files.entry(file).or_default();
+        let seen = entry.files.entry(file).or_default();
         seen.used = now;
         seen
     }
@@ -386,8 +396,10 @@ fn unseen_reason(path: &str, last_read: Option<Version>, current: Option<Version
 pub async fn note_write(params: &Value, file: &Path, content: &str) {
     let on_disk = current(file).await;
     let written = Version::of(content.as_bytes());
+    let sid = session(params);
     let mut state = state();
-    let seen = state.seen(session(params), file.to_path_buf());
+    read_loop::invalidate_in_state(&mut state, sid, file);
+    let seen = state.seen(sid, file.to_path_buf());
     if on_disk == Some(written) {
         seen.full = Some(written);
         seen.last_read = Some(written);
@@ -414,8 +426,10 @@ pub async fn patch_warning(params: &Value, path: &str, file: &Path) -> Option<St
 /// what it replaced, so a later `write_file` needs a fresh full read.
 pub async fn note_patch(params: &Value, file: &Path) {
     let now = current(file).await;
+    let sid = session(params);
     let mut state = state();
-    let seen = state.seen(session(params), file.to_path_buf());
+    read_loop::invalidate_in_state(&mut state, sid, file);
+    let seen = state.seen(sid, file.to_path_buf());
     seen.full = None;
     seen.last_read = now;
 }
@@ -527,3 +541,6 @@ mod tests {
             .retain(|(s, _), _| s != dummy_prefix && s != "edge-sess");
     }
 }
+
+#[cfg(test)]
+mod read_loop_tests;

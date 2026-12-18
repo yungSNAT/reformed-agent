@@ -13,6 +13,9 @@ use std::sync::Arc;
 use crate::credential_guard::CredentialGuard;
 pub(crate) use hermes_core::file_edit::file_edit_lock;
 
+mod read_budget;
+pub use read_budget::{evaluate_read_window, ReadTruncationKind, ReadWindowOutcome};
+
 const DEFAULT_READ_OFFSET: i64 = 1;
 const DEFAULT_READ_LIMIT: i64 = 500;
 const DEFAULT_SEARCH_OFFSET: i64 = 0;
@@ -608,16 +611,16 @@ fn document_window(
         .join("\n")
 }
 
-/// Credits a read of `content` to the file at `path`, if it is tracked.
-async fn note_read_credit(
+/// Credits a read of `content` to `tracked`, if the file is tracked locally.
+async fn note_tracked_read_credit(
     params: &Value,
-    path: &str,
+    tracked: Option<&Path>,
     offset: Option<u64>,
     limit: Option<u64>,
     content: &str,
 ) {
-    if let Some(file) = crate::file_state::tracked_file(path).await {
-        crate::file_state::note_read(params, &file, offset, limit, content).await;
+    if let Some(file) = tracked {
+        crate::file_state::note_read(params, file, offset, limit, content).await;
     }
 }
 
@@ -673,14 +676,47 @@ impl<F> LocalDirLister for F where
 {
 }
 
+struct ReadPreflight {
+    effective_path: String,
+    listing: Option<String>,
+    max_read_chars: Option<usize>,
+}
+
+struct PreparedRead {
+    served: String,
+    credit_override: Option<(String, Option<u64>, Option<u64>)>,
+    credit_allowed: bool,
+}
+
+struct ReadRequestMeta<'a> {
+    raw_path: &'a str,
+    effective_path: &'a str,
+    is_local: bool,
+    unbounded: bool,
+    offset: Option<u64>,
+    limit: Option<u64>,
+    tail: Option<TailSpec>,
+    max_read_chars: Option<usize>,
+}
+
 /// Tool for reading file contents via the terminal backend.
 pub struct ReadFileHandler {
     backend: Arc<dyn TerminalBackend>,
+    max_read_chars: Option<usize>,
 }
 
 impl ReadFileHandler {
     pub fn new(backend: Arc<dyn TerminalBackend>) -> Self {
-        Self { backend }
+        Self {
+            backend,
+            max_read_chars: None,
+        }
+    }
+
+    /// Override the character budget applied to forward reads by this handler.
+    pub fn with_max_read_chars(mut self, max_chars: usize) -> Self {
+        self.max_read_chars = Some(max_chars.max(1));
+        self
     }
 
     async fn read_tail_content(
@@ -724,8 +760,9 @@ impl ReadFileHandler {
     async fn run_read_preflight(
         path: &str,
         is_local: bool,
+        override_max_chars: Option<usize>,
         lister: impl LocalDirLister,
-    ) -> Result<(String, Option<String>), ToolError> {
+    ) -> Result<ReadPreflight, ToolError> {
         let raw_path = path.to_owned();
         tokio::task::spawn_blocking(move || {
             let guard = CredentialGuard::new();
@@ -737,7 +774,13 @@ impl ReadFileHandler {
             } else {
                 None
             };
-            Ok((effective_path, listing))
+            let max_read_chars =
+                override_max_chars.or_else(|| read_budget::configured_file_read_max_chars(None));
+            Ok(ReadPreflight {
+                effective_path,
+                listing,
+                max_read_chars,
+            })
         })
         .await
         .unwrap_or_else(|e| Err(ToolError::ExecutionFailed(e.to_string())))
@@ -765,21 +808,196 @@ impl ReadFileHandler {
         lister: impl LocalDirLister,
     ) -> Result<String, ToolError> {
         crate::hashline::require_hashline_enabled_and_local(is_hashline_local, enabled)?;
-        let (effective_path, listing) =
-            Self::run_read_preflight(path, is_hashline_local, lister).await?;
-        if listing.is_some() {
+        let preflight = Self::run_read_preflight(path, is_hashline_local, None, lister).await?;
+        if preflight.listing.is_some() {
             return Err(ToolError::InvalidParams(format!(
                 "hashline addressing requires a regular file, not a directory: '{path}'"
             )));
         }
         crate::hashline::execute_hashline_read(
-            &effective_path,
+            &preflight.effective_path,
             path,
             is_hashline_local,
             enabled,
             DEFAULT_MAX_READ_CHARS,
         )
         .await
+    }
+
+    async fn fetch_read_content(
+        &self,
+        meta: &ReadRequestMeta<'_>,
+        document: Option<&str>,
+    ) -> Result<String, ToolError> {
+        match (document, meta.tail) {
+            (Some(text), _) => Ok(document_window(text, meta.tail, meta.offset, meta.limit)),
+            (None, Some(spec)) => {
+                self.read_tail_content(meta.effective_path, meta.raw_path, meta.is_local, spec)
+                    .await
+            }
+            (None, None) => self
+                .backend
+                .read_file(meta.effective_path, meta.offset, meta.limit)
+                .await
+                .map_err(|e| ToolError::ExecutionFailed(e.to_string())),
+        }
+    }
+
+    async fn prepare_budgeted_read(
+        meta: &ReadRequestMeta<'_>,
+        document: Option<&str>,
+        content: String,
+        max_chars: usize,
+    ) -> PreparedRead {
+        let total_lines = match document {
+            Some(text) => Some(text.lines().count() as u64),
+            None if meta.limit.is_some() && meta.is_local => {
+                read_budget::count_local_file_lines(Path::new(meta.effective_path)).await
+            }
+            None => None,
+        };
+        let start_line = meta.offset.unwrap_or(0).saturating_add(1);
+        let outcome = read_budget::evaluate_read_window(
+            &content,
+            start_line,
+            meta.limit,
+            total_lines,
+            Some(max_chars),
+        );
+        if outcome.truncated_by != Some(ReadTruncationKind::Budget) {
+            return PreparedRead {
+                served: content,
+                credit_override: None,
+                credit_allowed: document.is_none(),
+            };
+        }
+        PreparedRead {
+            served: read_budget::format_budget_output(&outcome),
+            credit_override: Some((
+                outcome.content,
+                Some(meta.offset.unwrap_or(0)),
+                Some(outcome.lines_kept as u64),
+            )),
+            credit_allowed: document.is_none() && !outcome.truncated_lines,
+        }
+    }
+
+    async fn prepare_read_output(
+        meta: &ReadRequestMeta<'_>,
+        document: Option<&str>,
+        content: String,
+    ) -> Result<PreparedRead, ToolError> {
+        if let (None, Some(max_chars)) = (meta.tail, meta.max_read_chars) {
+            return Ok(Self::prepare_budgeted_read(meta, document, content, max_chars).await);
+        }
+        if meta.unbounded && content.chars().count() > DEFAULT_MAX_READ_CHARS {
+            return Err(ToolError::ExecutionFailed(format!(
+                "Read safety limit exceeded for '{}'; use offset and limit to read smaller chunks",
+                meta.raw_path
+            )));
+        }
+        Ok(PreparedRead {
+            served: content,
+            credit_override: None,
+            credit_allowed: meta.tail.is_none() && document.is_none(),
+        })
+    }
+
+    async fn credit_prepared_read(
+        params: &Value,
+        tracked: Option<&Path>,
+        meta: &ReadRequestMeta<'_>,
+        prepared: &PreparedRead,
+    ) {
+        if !prepared.credit_allowed {
+            return;
+        }
+        let (offset, limit, text) = match &prepared.credit_override {
+            Some((text, off, lim)) => (*off, *lim, text.as_str()),
+            None => (meta.offset, meta.limit, prepared.served.as_str()),
+        };
+        note_tracked_read_credit(params, tracked, offset, limit, text).await;
+    }
+
+    fn log_read_loop_verdict(verdict: &crate::file_state::ReadLoopVerdict, loop_path: &Path) {
+        match verdict {
+            crate::file_state::ReadLoopVerdict::Block { count, version, .. } => {
+                tracing::warn!(count, version, path = %loop_path.display(), "read_file loop blocked");
+            }
+            crate::file_state::ReadLoopVerdict::Warn { count, version, .. } => {
+                tracing::warn!(count, version, path = %loop_path.display(), "read_file loop warning");
+            }
+            crate::file_state::ReadLoopVerdict::Allow { count, version } => {
+                tracing::debug!(count, version, path = %loop_path.display(), "read_file loop allowed");
+            }
+        }
+    }
+
+    async fn finalize_read_with_guards(
+        params: &Value,
+        meta: &ReadRequestMeta<'_>,
+        prepared: PreparedRead,
+    ) -> String {
+        let tracked = crate::file_state::tracked_file(meta.effective_path).await;
+        let loop_path = tracked
+            .as_deref()
+            .unwrap_or_else(|| Path::new(meta.effective_path));
+        let range = match meta.tail {
+            Some(spec) => crate::file_state::ReadRange::Tail {
+                last_lines: spec.n,
+                limit: meta.limit,
+            },
+            None => crate::file_state::ReadRange::Forward {
+                offset: meta.offset.unwrap_or(0),
+                limit: meta.limit,
+            },
+        };
+        let verdict = crate::file_state::check_read_loop(
+            params,
+            loop_path,
+            tracked.is_some(),
+            range,
+            &prepared.served,
+        )
+        .await;
+        Self::log_read_loop_verdict(&verdict, loop_path);
+        let warning = match verdict {
+            crate::file_state::ReadLoopVerdict::Block { notice, .. } => return notice,
+            crate::file_state::ReadLoopVerdict::Warn { warning, .. } => Some(warning),
+            crate::file_state::ReadLoopVerdict::Allow { .. } => None,
+        };
+        Self::credit_prepared_read(params, tracked.as_deref(), meta, &prepared).await;
+        match warning {
+            Some(note) => format!("{}\n\n{note}", prepared.served),
+            None => prepared.served,
+        }
+    }
+
+    async fn execute_standard_read(
+        &self,
+        params: &Value,
+        path: &str,
+        is_local: bool,
+        preflight: ReadPreflight,
+    ) -> Result<String, ToolError> {
+        let unbounded = params.get("limit").is_none();
+        let (offset, limit) = normalize_read_pagination(params.get("offset"), params.get("limit"));
+        let tail = tail_spec(params, limit, unbounded);
+        let extract = is_local && params.get("raw").and_then(Value::as_bool) != Some(true);
+        let document = read_local_document(extract, &preflight.effective_path, path).await?;
+        let meta = ReadRequestMeta {
+            raw_path: path,
+            effective_path: &preflight.effective_path,
+            is_local,
+            unbounded,
+            offset,
+            limit,
+            tail,
+            max_read_chars: preflight.max_read_chars,
+        };
+        let content = self.fetch_read_content(&meta, document.as_deref()).await?;
+        let prepared = Self::prepare_read_output(&meta, document.as_deref(), content).await?;
+        Ok(Self::finalize_read_with_guards(params, &meta, prepared).await)
     }
 
     async fn execute_with(
@@ -804,40 +1022,13 @@ impl ReadFileHandler {
             )
             .await;
         }
-        let (effective_path, listing) = Self::run_read_preflight(path, is_local, lister).await?;
-        if let Some(listing) = listing {
+        let preflight =
+            Self::run_read_preflight(path, is_local, self.max_read_chars, lister).await?;
+        if let Some(listing) = preflight.listing {
             return Ok(listing);
         }
-        let unbounded = params.get("limit").is_none();
-        let (offset, limit) = normalize_read_pagination(params.get("offset"), params.get("limit"));
-        // A negative offset asks for the last N lines; limit still bounds the page.
-        let tail = tail_spec(&params, limit, unbounded);
-        // `raw` reads a document's file as it is, such as a notebook's JSON.
-        let extract = is_local && params.get("raw").and_then(Value::as_bool) != Some(true);
-        let document = read_local_document(extract, &effective_path, path).await?;
-        let content = match (&document, tail) {
-            (Some(text), _) => document_window(text, tail, offset, limit),
-            (None, Some(spec)) => {
-                self.read_tail_content(&effective_path, path, is_local, spec)
-                    .await?
-            }
-            (None, None) => self
-                .backend
-                .read_file(&effective_path, offset, limit)
-                .await
-                .map_err(|e| ToolError::ExecutionFailed(e.to_string()))?,
-        };
-        if unbounded && content.chars().count() > DEFAULT_MAX_READ_CHARS {
-            return Err(ToolError::ExecutionFailed(format!(
-                "Read safety limit exceeded for '{path}'; use offset and limit to read smaller chunks"
-            )));
-        }
-        // A tail earns no read credit: checking its view would load the whole file.
-        // Nor does extracted text, so write_file cannot replace a document with it.
-        if tail.is_none() && document.is_none() {
-            note_read_credit(&params, &effective_path, offset, limit, &content).await;
-        }
-        Ok(content)
+        self.execute_standard_read(&params, path, is_local, preflight)
+            .await
     }
 }
 
@@ -2465,3 +2656,6 @@ mod tests {
 #[cfg(test)]
 #[path = "file_read_guard_tests.rs"]
 mod read_guard_tests;
+
+#[cfg(test)]
+mod read_budget_tests;
