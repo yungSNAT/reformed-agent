@@ -14,6 +14,55 @@ use crate::worker_git_tests::{case, drift, repository, work, write_script};
 
 static NO_STOP: AtomicBool = AtomicBool::new(false);
 
+#[test]
+fn early_invalid_stdout_does_not_discard_the_exit_code_or_stderr() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = crate::command::run_ended(
+        std::path::Path::new("sh"),
+        &[
+            "-c",
+            r"printf '\377'; exec 1>&-; sleep 0.1; printf detail >&2; exit 7",
+        ],
+        dir.path(),
+        Duration::from_secs(5),
+        &[],
+        &NO_STOP,
+        |bytes| String::from_utf8(bytes).ok(),
+        &|_| {},
+    )
+    .unwrap();
+    assert_eq!(output.code, 7);
+    assert!(matches!(output.stdout, Err(WorkerError::NotUtf8 { .. })));
+    assert_eq!(output.stderr.unwrap(), "detail");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_group_leader_stays_owned_until_output_is_decoded() {
+    let dir = tempfile::tempdir().unwrap();
+    let pid = std::cell::Cell::new(0);
+    let leader = || std::path::PathBuf::from(format!("/proc/{}", pid.get()));
+    let output = crate::command::run_ended(
+        std::path::Path::new("sh"),
+        &["-c", "printf ok"],
+        dir.path(),
+        Duration::from_secs(5),
+        &[],
+        &NO_STOP,
+        |bytes| {
+            assert!(
+                leader().exists(),
+                "reaped whilst group cleanup was still possible"
+            );
+            String::from_utf8(bytes).ok()
+        },
+        &|id| pid.set(id),
+    )
+    .unwrap();
+    assert_eq!(output.stdout.unwrap(), "ok");
+    assert!(!leader().exists(), "child was not reaped");
+}
+
 /// (e) A commit argument that begins with a dash is never read as an option
 /// by `git show`, which would write the file `--output=` names.
 #[test]
@@ -117,6 +166,45 @@ fn a_descendant_holding_a_pipe_cannot_outlast_the_timeout() {
     }
 }
 
+// On targets without waitid, losing ps means try_wait can reap the leader
+// before the worker discovers that a descendant still has a pipe open.
+#[cfg(any(
+    target_os = "openbsd",
+    target_os = "redox",
+    target_os = "horizon",
+    target_os = "cygwin"
+))]
+#[test]
+fn a_missing_observer_cannot_hide_a_live_group() {
+    const INNER: &str = "HERMES_TEST_NO_PS";
+    if std::env::var_os(INNER).is_none() {
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "worker_process_tests::a_missing_observer_cannot_hide_a_live_group",
+            ])
+            .env(INNER, "1")
+            .env("PATH", "")
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && text.contains("1 passed"), "{text}");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let result = crate::command::run_ended(
+        std::path::Path::new("/bin/sh"),
+        &["-c", "sleep 3 & exit 0"],
+        dir.path(),
+        Duration::from_millis(500),
+        &[("PATH", "/bin:/usr/bin")],
+        &NO_STOP,
+        |bytes| String::from_utf8(bytes).ok(),
+        &|_| {},
+    );
+    assert!(matches!(result, Err(WorkerError::Wait { .. })));
+}
+
 /// (h) A wait that fails is an error at once, not a run out to the
 /// timeout. With `SIGCHLD` ignored (the disposition survives `exec`) Linux
 /// reaps each child and `try_wait` fails; macOS keeps the child, so only
@@ -124,6 +212,8 @@ fn a_descendant_holding_a_pipe_cannot_outlast_the_timeout() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_wait_that_fails_is_an_error_at_once() {
+    use crate::queue::Publisher;
+
     const INNER: &str = "HERMES_TEST_SIGCHLD_IGNORED";
     if std::env::var_os(INNER).is_none() {
         let out = Command::new("bash")
@@ -154,6 +244,21 @@ fn a_wait_that_fails_is_an_error_at_once() {
     .unwrap_err();
     assert!(started.elapsed() < Duration::from_secs(10), "{error}");
     assert!(error.to_string().contains("not waited for"), "{error}");
+
+    // With no report yet a child could still write one. A failed wait
+    // must leave the claimed row for recovery instead of retrying it.
+    let queue = crate::queue::SqliteQueue::open(&dir.path().join("queue.db")).unwrap();
+    let spec = case(r#"{"settings":{}}"#);
+    let event = crate::worker_git_tests::event(&spec);
+    assert!(queue.enqueue(&event, &event.delivery_id).unwrap());
+    let mut tools = crate::command::Tools::from_path(None);
+    tools.bash = "true".into();
+    let config = crate::worker_loop_tests::config(dir.path(), &spec);
+    let error = crate::worker::run_worker(&tools, &config, &queue, true).unwrap_err();
+    assert!(error.contains("sync may still be running"), "{error}");
+    let processing = queue.processing().unwrap();
+    assert_eq!(processing.len(), 1);
+    assert_eq!(processing[0].attempts, 1);
 }
 
 /// (i) Output that cannot be used ends the run with the whole group killed:

@@ -100,6 +100,85 @@ fn a_stopped_sync_goes_back_to_pending_uncounted() {
     assert_eq!(runs(&work), (2, 0));
 }
 
+fn ignore_processing_updates(work: &Work) -> Connection {
+    let conn = Connection::open(work.dir.path().join("queue.db")).unwrap();
+    conn.execute_batch(
+        "CREATE TRIGGER ignore_write BEFORE UPDATE ON queue_events
+         WHEN OLD.status='processing' BEGIN SELECT RAISE(IGNORE); END;",
+    )
+    .unwrap();
+    conn
+}
+
+#[test]
+fn ignored_outcomes_stop_the_worker_and_recovery_before_the_hook() {
+    for (id, plan) in [
+        ("state", "{}"),
+        ("finished", r#"{"report":"status: ok\n","named":true}"#),
+        ("failed", r#"{"code":1}"#),
+        ("stopped", r#"{"code":"hang"}"#),
+    ] {
+        let case = case(&format!(
+            r#"{{"events":[{{"delivery_id":"{id}"}}],"settings":{{"max_attempts":1,"assist_cmd":"notify"}},"bash":{{"1":{plan}}}}}"#
+        ));
+        let root = repository();
+        let work = work(root.path(), &case);
+        let queue = prepare(&work, &case);
+        let _conn = ignore_processing_updates(&work);
+        let result = if id == "stopped" {
+            stop_when(&work, config(root.path(), &case), |w| runs(w).0 == 1)
+        } else {
+            run_worker(&work.tools, &config(root.path(), &case), &queue, true)
+        };
+        let row = format!("row 1 (delivery={id})");
+        assert_eq!(
+            result.unwrap_err(),
+            format!("{row}: the queue did not record the outcome")
+        );
+        assert_eq!(queue.processing().unwrap().len(), 1);
+        work.tools.stop.store(false, Ordering::SeqCst);
+        let error =
+            crate::worker::recover(&work.tools, &config(root.path(), &case), &queue).unwrap_err();
+        assert_eq!(error, format!("{row}: could not mark the row dead"));
+        assert_eq!(queue.processing().unwrap().len(), 1);
+        assert_eq!(runs(&work), (usize::from(id != "state"), 0));
+    }
+}
+
+#[test]
+fn recovery_obeys_a_stop_and_never_reports_an_ignored_write_as_released() {
+    use std::os::unix::process::CommandExt;
+    let case = case(r#"{"events":[{"delivery_id":"d-1"}],"settings":{}}"#);
+    let root = repository();
+    let work = work(root.path(), &case);
+    let queue = prepare(&work, &case);
+    let config = config(root.path(), &case);
+    let item = queue.claim_next().unwrap().unwrap();
+    let reports = root.path().join(".sync-reports");
+    fs::create_dir_all(&reports).unwrap();
+    let mut child = std::process::Command::new("sleep")
+        .arg("30")
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let id = child.id();
+    let stamp = crate::command::leader_start(id, &reports);
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(queue.record_sync(item.id, id, &stamp.unwrap()).unwrap());
+    work.tools.stop.store(true, Ordering::SeqCst);
+    crate::worker::recover(&work.tools, &config, &queue).unwrap();
+    assert_eq!(queue.processing().unwrap().len(), 1);
+    work.tools.stop.store(false, Ordering::SeqCst);
+    let conn = ignore_processing_updates(&work);
+    let error = crate::worker::recover(&work.tools, &config, &queue).unwrap_err();
+    assert!(error.contains("could not return"), "{error}");
+    assert_eq!(queue.processing().unwrap().len(), 1);
+    conn.execute_batch("DROP TRIGGER ignore_write").unwrap();
+    crate::worker::recover(&work.tools, &config, &queue).unwrap();
+    assert_eq!(row(&work).0, "pending");
+}
+
 /// (s2) A sync that finished before the stop keeps its own status, and is
 /// never run again, whether the stop comes whilst its output is still held
 /// open, during a check after it, or during the hook.

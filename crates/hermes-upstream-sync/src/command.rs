@@ -14,21 +14,19 @@
 //!   script called `shutil.which` before each call.
 //!
 //! The timeout covers the whole run, output included. On Unix the child
-//! leads its own process group, and at the timeout the group is killed, so
-//! a descendant that stays in the group (`gh` runs `git`, which may fetch)
-//! does not outlive it or keep a pipe open. A descendant that leaves the
-//! group (`setsid`) does both until it ends, though the wait is still
-//! bounded; and because the child is no longer in the worker's group, a
-//! signal that stops the worker does not reach it. Elsewhere only the child
-//! is killed and a descendant holding a pipe can still delay the read until
-//! the timeout.
+//! leads its own process group. A timeout or failed read makes the worker
+//! kill the group if it still owns the leader. Even after reaping the
+//! leader, it checks that the group has gone. If it cannot confirm this,
+//! it returns [`WorkerError::Wait`]. Descendants that leave the group
+//! (`setsid`) can outlive it and hold a pipe open until the timeout.
+//! Elsewhere the worker can only kill the child.
 //!
 //! Once [`Tools::stop`] is set (the `worker` subcommand sets it on SIGTERM
 //! or SIGINT), a running child's group is killed once the flag is next
 //! checked (every 5 ms whilst the runner waits for the child and every 50 ms
-//! whilst it waits for the child's output) and the run ends with
-//! [`WorkerError::Stopped`]; a child that had already exited keeps its exit
-//! status.
+//! whilst it waits for the child's output). Once cleanup is confirmed, the
+//! worker reports [`WorkerError::Stopped`] for a child it killed and keeps
+//! the status of a child that had already exited.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -114,7 +112,7 @@ pub enum WorkerError {
     Read { command: String, error: io::Error },
     /// Killed, with its process group, because the worker was stopped.
     Stopped { command: String },
-    /// The wait for the child failed (for example `SIGCHLD` is ignored).
+    /// The child could not be waited for or its group could not be stopped.
     Wait { command: String, error: io::Error },
     /// A file the worker writes could not be written.
     Write { path: String, error: io::Error },
@@ -198,7 +196,7 @@ pub fn newlines(text: &str) -> String {
 }
 
 /// A run whose exit status is known, with each stream's text or why it
-/// could not be read or decoded (the group is then killed).
+/// could not be read or decoded.
 pub struct Ended {
     pub success: bool,
     /// As in [`Output`].
@@ -208,9 +206,8 @@ pub struct Ended {
 }
 
 /// [`run_with_env`] with each stream decoded by `decode` (`None`: not
-/// UTF-8), and `spawned` given the child's process id once it starts. Once
-/// the exit status is known it is kept: output that cannot be read or
-/// decoded is an error in its stream, not in the result.
+/// UTF-8), and `spawned` given the child's process id once it starts.
+/// Stream errors preserve a known exit status unless group cleanup is uncertain.
 #[allow(clippy::too_many_arguments)] // the sync alone passes `spawned`
 pub fn run_ended(
     program: &Path,
@@ -249,54 +246,71 @@ pub fn run_ended(
     let stdout = drain(child.stdout.take());
     let stderr = drain(child.stderr.take());
     let deadline = Instant::now() + timeout;
-    let timed_out = |child: &mut Child| {
-        kill_tree(child);
-        WorkerError::TimedOut {
-            command: command.clone(),
-            after: timeout,
+    let wait_error = |error| WorkerError::Wait {
+        command: command.clone(),
+        error,
+    };
+    let mut reaped = false;
+    let exited = wait_until(deadline, stop, || {
+        poll_exit(&mut child, deadline, stop, &mut reaped)
+    })
+    .map_err(|error| {
+        // A failed wait can mean the leader has already been reaped.
+        if matches!(child.try_wait(), Ok(None)) && kill_tree(&mut child).is_ok() {
+            let _ = child.wait();
+        }
+        wait_error(error)
+    })?;
+    let interrupted = || {
+        if stop.load(Ordering::SeqCst) {
+            WorkerError::Stopped {
+                command: command.clone(),
+            }
+        } else {
+            WorkerError::TimedOut {
+                command: command.clone(),
+                after: timeout,
+            }
         }
     };
-    let status = match wait_until(deadline, stop, || child.try_wait()) {
-        Ok(Some(status)) => status,
-        // The group is killed before the child is reaped, so its id cannot
-        // have been reused. A child that exited just before the kill keeps
-        // its own status.
-        Ok(None) if stop.load(Ordering::SeqCst) => match kill_tree(&mut child) {
-            Some(status) if !killed(status) => status,
-            _ => return Err(WorkerError::Stopped { command }),
-        },
-        Ok(None) => return Err(timed_out(&mut child)),
-        Err(error) => {
-            kill_tree(&mut child);
-            return Err(WorkerError::Wait { command, error });
-        }
-    };
+    let interruption = (!exited).then(interrupted);
+    if interruption.is_some() {
+        kill_tree(&mut child).map_err(wait_error)?;
+    }
+    let mut needs_cleanup = !exited;
+    let mut cleanup = Ok(());
     let mut text = |stream: Receiver<io::Result<Vec<u8>>>| {
-        let not_utf8 = || WorkerError::NotUtf8 {
-            command: command.clone(),
-        };
-        // Here and at the timeout below the child is already reaped, so the
-        // group id is still taken only whilst a process of the group runs
-        // (as one holding the pipe usually does); one that left the group
-        // could let the id be reused before this kill.
-        match collect(&command, &stream, deadline, stop) {
-            None if stop.load(Ordering::SeqCst) => {
-                kill_tree(&mut child);
-                Err(WorkerError::Stopped {
+        let result = match collect(&command, &stream, deadline, stop) {
+            Some(read) => read.and_then(|bytes| {
+                decode(bytes).ok_or_else(|| WorkerError::NotUtf8 {
                     command: command.clone(),
                 })
+            }),
+            None => Err(interrupted()),
+        };
+        if result.is_err() && !needs_cleanup {
+            // After try_wait reaps the leader we may only probe the group.
+            if !reaped {
+                cleanup = kill_tree(&mut child);
             }
-            Some(read) => {
-                let text = read.and_then(|bytes| decode(bytes).ok_or_else(not_utf8));
-                if text.is_err() {
-                    kill_tree(&mut child);
-                }
-                text
-            }
-            None => Err(timed_out(&mut child)),
+            needs_cleanup = true;
         }
+        result
     };
     let (stdout, stderr) = (text(stdout), text(stderr));
+    cleanup.map_err(wait_error)?;
+    #[cfg(unix)]
+    let group = needs_cleanup.then(|| rustix::process::Pid::from_child(&child));
+    let status = child.wait().map_err(wait_error)?;
+    #[cfg(unix)]
+    if let Some(group) = group {
+        wait_for_group(group, Duration::from_secs(1)).map_err(wait_error)?;
+    }
+    if let Some(error) = interruption {
+        if killed(status) || matches!(error, WorkerError::TimedOut { .. }) {
+            return Err(error);
+        }
+    }
     Ok(Ended {
         success: status.success(),
         code: exit_code(status),
@@ -329,20 +343,99 @@ fn killed(_: ExitStatus) -> bool {
     true
 }
 
-/// Polls until `poll` gives a status, `deadline` passes or `stop` is set
-/// (`None`), or `poll` fails, which ends the wait at once rather than at
-/// the deadline.
+/// Keep the exited leader waitable until both pipes have been handled, so
+/// its process group ID cannot be reused while cleanup is still possible.
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "openbsd",
+        target_os = "redox",
+        target_os = "horizon",
+        target_os = "cygwin"
+    ))
+))]
+fn poll_exit(
+    child: &mut Child,
+    _deadline: Instant,
+    _stop: &AtomicBool,
+    _reaped: &mut bool,
+) -> io::Result<bool> {
+    use rustix::process::{waitid, Pid, WaitId, WaitIdOptions as W};
+    let flags = W::EXITED | W::NOHANG | W::NOWAIT;
+    Ok(rustix::io::retry_on_intr(|| waitid(WaitId::Pid(Pid::from_child(child)), flags))?.is_some())
+}
+
+// Only needed on Unix targets without waitid. A missing observer must not
+// break normal commands, and the observer shares the command's deadline.
+#[cfg(all(
+    unix,
+    any(
+        target_os = "openbsd",
+        target_os = "redox",
+        target_os = "horizon",
+        target_os = "cygwin"
+    )
+))]
+fn probe_exit(child: &Child, deadline: Instant, stop: &AtomicBool) -> io::Result<bool> {
+    let mut probe = Command::new("ps")
+        .args(["-o", "stat=", "-p"])
+        .arg(child.id().to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let output = drain(probe.stdout.take());
+    if !wait_until(deadline, stop, || probe.try_wait().map(|s| s.is_some()))? {
+        if probe.kill().is_ok() {
+            let _ = probe.wait();
+        }
+        return Ok(false);
+    }
+    let Some(state) = collect("ps", &output, deadline, stop) else {
+        return Ok(false);
+    };
+    let state = state.map_err(|error| io::Error::other(error.to_string()))?;
+    if !probe.wait()?.success() || state.trim_ascii().is_empty() {
+        return Err(io::Error::other("could not read child state"));
+    }
+    Ok(state.trim_ascii_start().starts_with(b"Z"))
+}
+
+#[cfg(not(all(
+    unix,
+    not(any(
+        target_os = "openbsd",
+        target_os = "redox",
+        target_os = "horizon",
+        target_os = "cygwin"
+    ))
+)))]
+fn poll_exit(
+    child: &mut Child,
+    _deadline: Instant,
+    _stop: &AtomicBool,
+    reaped: &mut bool,
+) -> io::Result<bool> {
+    #[cfg(unix)]
+    if let Ok(exited) = probe_exit(child, _deadline, _stop) {
+        return Ok(exited);
+    }
+    *reaped = child.try_wait()?.is_some();
+    Ok(*reaped)
+}
+
+/// False when the deadline or stop request wins.
 fn wait_until(
     deadline: Instant,
     stop: &AtomicBool,
-    mut poll: impl FnMut() -> io::Result<Option<ExitStatus>>,
-) -> io::Result<Option<ExitStatus>> {
+    mut poll: impl FnMut() -> io::Result<bool>,
+) -> io::Result<bool> {
     loop {
-        if let Some(status) = poll()? {
-            return Ok(Some(status));
+        if poll()? {
+            return Ok(true);
         }
         if stop.load(Ordering::SeqCst) || Instant::now() >= deadline {
-            return Ok(None);
+            return Ok(false);
         }
         thread::sleep(Duration::from_millis(5));
     }
@@ -375,118 +468,63 @@ fn collect(
     }))
 }
 
-/// Kills `child` and, on Unix, the process group it leads, then reaps it
-/// and gives its status. The group goes by `kill`, which needs no `unsafe`
-/// or new dependency; if that cannot run, only the child is killed.
-fn kill_tree(child: &mut Child) -> Option<ExitStatus> {
-    #[cfg(unix)]
-    let _ = Command::new("kill")
-        .args(["-KILL", "--"])
-        .arg(format!("-{}", child.id()))
-        .status();
-    let _ = child.kill();
-    child.wait().ok()
-}
-
-/// How long recovery waits for a stranded sync's group after SIGTERM, and
-/// again after SIGKILL.
-pub const STOP_GRACE: Duration = Duration::from_secs(5);
-
-/// Each process in group `pgid` (above 1) with its start time, read by
-/// `ps` in UTC and the C locale, so two readings of one process match.
 #[cfg(unix)]
-pub fn group(pgid: u32) -> Result<Vec<(u32, String)>, String> {
-    let out = Command::new("ps")
-        .args(["-A", "-o", "pgid=,pid=,lstart="])
-        .env("LC_ALL", "C")
-        .env("TZ", "UTC")
-        .stdin(Stdio::null())
-        .output()
-        .ok()
-        .filter(|out| out.status.success())
-        .ok_or("the process list could not be read with ps")?;
-    Ok(String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter_map(|line| {
-            let mut words = line.split_whitespace();
-            let group: u32 = words.next()?.parse().ok()?;
-            let pid: u32 = words.next()?.parse().ok()?;
-            (pgid > 1 && group == pgid).then(|| (pid, words.collect::<Vec<_>>().join(" ")))
-        })
-        .collect())
+fn group_gone(group: rustix::process::Pid) -> io::Result<bool> {
+    match rustix::process::test_kill_process_group(group) {
+        Err(rustix::io::Errno::SRCH) => Ok(true),
+        Ok(()) => Ok(false),
+        Err(error) => Err(error.into()),
+    }
 }
 
-/// No process groups elsewhere: a sync's group is never recorded.
+// Success from a group signal only establishes that at least one member
+// received it. After waiting for the leader, only probe. Never signal again.
+#[cfg(unix)]
+fn wait_for_group(group: rustix::process::Pid, grace: Duration) -> io::Result<()> {
+    if wait_until(Instant::now() + grace, &AtomicBool::new(false), || {
+        group_gone(group)
+    })? {
+        Ok(())
+    } else {
+        Err(io::Error::other(
+            "sync process group still present after cleanup",
+        ))
+    }
+}
+
+/// The caller owns the unreaped leader. Stopping the leader alone cannot
+/// establish that a descendant will not write a report after we return.
+fn kill_tree(child: &mut Child) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use rustix::process::{kill_process_group, Pid, Signal};
+        if let Err(error) = kill_process_group(Pid::from_child(child), Signal::KILL) {
+            if child.kill().is_ok() {
+                let _ = child.wait();
+            } else {
+                let _ = child.try_wait();
+            }
+            return Err(error.into());
+        }
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    child.kill()
+}
+
+#[cfg(unix)]
+mod recovery;
+#[cfg(unix)]
+pub(crate) use recovery::{leader_start, stop_group};
+
 #[cfg(not(unix))]
-pub fn group(_: u32) -> Result<Vec<(u32, String)>, String> {
-    Err("process groups are not read on this system".to_string())
+pub fn leader_start(_: u32, _: &Path) -> Result<String, String> {
+    Err("process groups are not read on this system".into())
 }
 
-/// The start time of `pid`, which leads its own group.
-pub fn leader_start(pid: u32) -> Result<String, String> {
-    group(pid)?
-        .into_iter()
-        .find(|(member, _)| *member == pid)
-        .map(|(_, start)| start)
-        .ok_or(format!("process {pid} is not running"))
-}
-
-/// Ends the group that `pgid` led from `started`, if it runs: SIGTERM, then
-/// SIGKILL after [`STOP_GRACE`]. A group is taken as the sync's only when
-/// its leader runs with the start time recorded, to the second, and that is
-/// checked once. Every later read asks only whether a group of that id has
-/// members, so until the SIGKILL (up to about 5 s later) another group is
-/// signalled if the sync's group ends and a new group gets the id between
-/// any 2 of those reads or between a read and a signal (between 2 reads, a
-/// 50 ms wait and one `ps` run; between a read and a signal, a log line and
-/// the launch of `kill`; none has a hard bound under load). A new leader
-/// that took the id within the recorded second also passes the check, as
-/// does one started as long after that second as the clock has since been
-/// stepped back. Each case needs process ids to come round to the same
-/// number in that time.
-/// `Ok(Some(reason))`, with nothing signalled, when the group runs but that
-/// cannot be told: a leader with another start time (a later process that
-/// took the id, or a clock stepped since the record), or members without
-/// their leader (the sync's, or a later group's once the sync's had ended).
-/// `Err` when it still runs after both signals.
-pub fn stop_group(pgid: u32, started: &str) -> Result<Option<String>, String> {
-    let members = group(pgid)?;
-    match members.iter().find(|(pid, _)| *pid == pgid) {
-        Some((_, start)) if start != started => {
-            return Ok(Some(format!(
-                "process {pgid} leads its group but started at {start}, not at {started} as recorded, so whether it is the sync cannot be told; it was left running"
-            )));
-        }
-        None if !members.is_empty() => {
-            return Ok(Some(format!(
-                "process group {pgid} runs without its leader, so whether it is the sync's cannot be told; it was left running"
-            )));
-        }
-        _ => {}
-    }
-    // Here the group was empty or its leader ran with the recorded start
-    // time. Later reads ask only whether the group has members, so they can
-    // see a later group that took the id (see above).
-    let running = || group(pgid).map(|members| !members.is_empty());
-    for signal in ["TERM", "KILL"] {
-        if !running()? {
-            return Ok(None);
-        }
-        log(
-            Level::Warning,
-            &format!("sending SIG{signal} to process group {pgid}, a sync left running"),
-        );
-        let _ = Command::new("kill")
-            .args([format!("-{signal}"), "--".into(), format!("-{pgid}")])
-            .status();
-        let until = Instant::now() + STOP_GRACE;
-        while running()? && Instant::now() < until {
-            thread::sleep(Duration::from_millis(50));
-        }
-    }
-    (!running()?).then_some(None).ok_or(format!(
-        "process group {pgid}, a sync left running, did not end"
-    ))
+#[cfg(not(unix))]
+pub fn stop_group(_: u32, _: &str, _: &Path) -> Result<Option<String>, String> {
+    Err("process groups are not read on this system".into())
 }
 
 /// Reads a pipe to its end on its own thread, so a child that fills one
@@ -508,6 +546,16 @@ mod tests {
     use std::sync::mpsc::channel;
 
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn killing_only_the_child_does_not_count_as_group_cleanup() {
+        // The child inherits our group, so it has no group of its own.
+        let mut child = Command::new("sleep").arg("10").spawn().unwrap();
+        let result = kill_tree(&mut child);
+        assert!(result.is_err());
+        assert!(killed(child.try_wait().unwrap().unwrap()));
+    }
 
     struct Failing;
 
@@ -576,13 +624,9 @@ mod tests {
             error,
         };
         assert_eq!(error.to_string(), "git show: not waited for: no child");
-        assert!(wait_until(Instant::now(), &go, || Ok(None))
-            .unwrap()
-            .is_none());
+        assert!(!wait_until(Instant::now(), &go, || Ok(false)).unwrap());
         let began = Instant::now();
-        assert!(wait_until(far, &AtomicBool::new(true), || Ok(None))
-            .unwrap()
-            .is_none());
+        assert!(!wait_until(far, &AtomicBool::new(true), || Ok(false)).unwrap());
         assert!(began.elapsed() < Duration::from_secs(2));
     }
 
