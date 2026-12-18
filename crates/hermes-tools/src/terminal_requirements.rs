@@ -5,8 +5,9 @@
 //! terminal-backed tools; Rust `execute_code` is local and independently gated.
 
 use std::env;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -18,6 +19,27 @@ use hermes_core::subprocess::CommandNoWindowExt;
 
 const REQUIREMENT_COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
 const REQUIREMENT_CACHE_TTL: Duration = Duration::from_secs(5);
+
+/// Minimal system and container-probe environment allowlist forwarded to
+/// executable availability probes. Parent API keys, tokens, and cloud
+/// credentials are never inherited.
+const SAFE_PROBE_ENV_KEYS: &[&str] = &[
+    "PATH",
+    "HOME",
+    "USERPROFILE",
+    "SYSTEMROOT",
+    "WINDIR",
+    "PATHEXT",
+    "TMP",
+    "TEMP",
+    "TMPDIR",
+    "LANG",
+    "XDG_RUNTIME_DIR",
+    "DOCKER_HOST",
+    "DOCKER_CONTEXT",
+    "CONTAINER_HOST",
+    "SSH_AUTH_SOCK",
+];
 
 #[derive(Debug, Clone)]
 struct CachedReport {
@@ -183,37 +205,47 @@ fn check_modal_requirements() -> TerminalRequirementReport {
     let managed_ready = is_managed_tool_gateway_ready("modal", ResolveOptions::default());
     let state = resolve_modal_backend_state(modal_mode.as_deref(), has_direct, managed_ready);
 
-    match state.selected_backend {
-        Some(SelectedBackend::Managed) => TerminalRequirementReport::ok("modal"),
-        Some(SelectedBackend::Direct) => TerminalRequirementReport::ok("modal"),
-        None if state.managed_mode_blocked => TerminalRequirementReport::unavailable(
-            "modal",
-            "Modal backend selected with TERMINAL_MODAL_MODE=managed, but Nous Tool Gateway access is not currently available and no direct Modal credentials/config were found.",
-        ),
-        None if matches!(state.mode, ModalMode::Managed) => TerminalRequirementReport::unavailable(
-            "modal",
-            "Modal backend selected with TERMINAL_MODAL_MODE=managed, but the managed tool gateway is unavailable.",
-        ),
-        None if matches!(state.mode, ModalMode::Direct) => {
-            let managed_hint = if managed_nous_tools_enabled() {
-                " Configure Modal or choose TERMINAL_MODAL_MODE=managed/auto."
-            } else {
-                " Configure Modal or choose TERMINAL_MODAL_MODE=auto."
-            };
-            TerminalRequirementReport::unavailable(
-                "modal",
-                format!(
-                    "Modal backend selected with TERMINAL_MODAL_MODE=direct, but no direct Modal credentials/config were found.{managed_hint}"
-                ),
+    if matches!(
+        state.selected_backend,
+        Some(SelectedBackend::Managed | SelectedBackend::Direct)
+    ) {
+        return TerminalRequirementReport::ok("modal");
+    }
+    let reason = modal_unavailable_reason(
+        state.mode,
+        state.managed_mode_blocked,
+        managed_nous_tools_enabled(),
+    );
+    TerminalRequirementReport::unavailable("modal", reason)
+}
+
+fn modal_unavailable_reason(
+    mode: ModalMode,
+    managed_mode_blocked: bool,
+    managed_enabled: bool,
+) -> String {
+    match mode {
+        ModalMode::Managed if managed_mode_blocked => {
+            "Modal backend selected with TERMINAL_MODAL_MODE=managed, but Nous Tool Gateway access is not currently available and no direct Modal credentials/config were found."
+                .into()
+        }
+        ModalMode::Managed => {
+            "Modal backend selected with TERMINAL_MODAL_MODE=managed, but the managed tool gateway is unavailable."
+                .into()
+        }
+        ModalMode::Direct => {
+            let hint = if managed_enabled { "managed/auto" } else { "auto" };
+            format!(
+                "Modal backend selected with TERMINAL_MODAL_MODE=direct, but no direct Modal credentials/config were found. Configure Modal or choose TERMINAL_MODAL_MODE={hint}."
             )
         }
-        None => {
-            let reason = if managed_nous_tools_enabled() {
-                "Modal backend selected but no direct Modal credentials/config or managed tool gateway was found. Configure Modal, set up the managed gateway, or choose a different TERMINAL_ENV."
-            } else {
-                "Modal backend selected but no direct Modal credentials/config was found. Configure Modal or choose a different TERMINAL_ENV."
-            };
-            TerminalRequirementReport::unavailable("modal", reason)
+        ModalMode::Auto if managed_enabled => {
+            "Modal backend selected but no direct Modal credentials/config or managed tool gateway was found. Configure Modal, set up the managed gateway, or choose a different TERMINAL_ENV."
+                .into()
+        }
+        ModalMode::Auto => {
+            "Modal backend selected but no direct Modal credentials/config was found. Configure Modal or choose a different TERMINAL_ENV."
+                .into()
         }
     }
 }
@@ -290,19 +322,57 @@ fn is_executable(path: &Path) -> bool {
     path.is_file()
 }
 
+fn env_key_matches(key: &str, allowed: &str, case_insensitive: bool) -> bool {
+    if case_insensitive {
+        key.eq_ignore_ascii_case(allowed)
+    } else {
+        key == allowed
+    }
+}
+
+fn is_lc_env_key(key: &str, case_insensitive: bool) -> bool {
+    key.len() > 3
+        && key
+            .get(..3)
+            .is_some_and(|prefix| env_key_matches(prefix, "LC_", case_insensitive))
+}
+
+fn is_allowed_probe_env_key(key: &str, case_insensitive: bool) -> bool {
+    SAFE_PROBE_ENV_KEYS
+        .iter()
+        .any(|allowed| env_key_matches(key, allowed, case_insensitive))
+        || is_lc_env_key(key, case_insensitive)
+}
+
+fn filter_probe_env<I>(vars: I, case_insensitive: bool) -> Vec<(OsString, OsString)>
+where
+    I: IntoIterator<Item = (OsString, OsString)>,
+{
+    vars.into_iter()
+        .filter(|(key, _)| {
+            key.to_str()
+                .is_some_and(|name| is_allowed_probe_env_key(name, case_insensitive))
+        })
+        .collect()
+}
+
 fn command_success_with_timeout(executable: &Path, args: &[&str], timeout: Duration) -> bool {
-    let mut child = match Command::new(executable)
-        .args(args)
+    let mut cmd = Command::new(executable);
+    cmd.args(args)
+        .env_clear()
+        .envs(filter_probe_env(env::vars_os(), cfg!(windows)))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .suppress_windows_console()
-        .spawn()
-    {
+        .suppress_windows_console();
+    let mut child = match cmd.spawn() {
         Ok(child) => child,
         Err(_) => return false,
     };
+    wait_child_with_timeout(&mut child, timeout)
+}
 
+fn wait_child_with_timeout(child: &mut Child, timeout: Duration) -> bool {
     let started = Instant::now();
     loop {
         match child.try_wait() {
@@ -320,291 +390,19 @@ fn command_success_with_timeout(executable: &Path, args: &[&str], timeout: Durat
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::test_env::lock_env;
+mod tests;
 
-    #[cfg(unix)]
-    #[test]
-    fn command_probe_distinguishes_success_failure_missing_and_timeout() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let root = tempfile::tempdir().unwrap();
-        let runner = root.path().join("fixture-probe");
-        std::fs::write(
-            &runner,
-            r#"#!/bin/sh
-case "$1" in
-  pass) exit 0 ;;
-  fail) exit 4 ;;
-  slow)
-    test -x /bin/sleep || exit 5
-    printf '%s\n' "$$" > "$2" || exit 6
-    exec /bin/sleep 2
-    ;;
-esac
-"#,
-        )
-        .unwrap();
-        std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let runner_name = runner.to_str().unwrap();
-        let available = check_command_backend("fixture", &[runner_name], &["pass"], "missing");
-        assert_eq!(available.backend, "fixture");
-        assert!(available.available);
-        assert!(available.reason.is_none());
-
-        let failed = check_command_backend("fixture", &[runner_name], &["fail"], "missing");
-        assert!(!failed.available);
-        let reason = failed.reason.as_deref().unwrap();
-        assert!(reason.contains("requirement probe failed or timed out"));
-        assert!(reason.ends_with("fixture-probe fail"));
-
-        let missing = root.path().join("missing-probe");
-        let unavailable = check_command_backend(
-            "fixture",
-            &[missing.to_str().unwrap()],
-            &["pass"],
-            "fixture probe unavailable",
-        );
-        assert_eq!(
-            unavailable.reason.as_deref(),
-            Some("fixture probe unavailable")
-        );
-        assert!(!command_success_with_timeout(
-            &missing,
-            &["pass"],
-            Duration::from_millis(50),
-        ));
-        let pid_file = root.path().join("slow-probe.pid");
-        assert!(!command_success_with_timeout(
-            &runner,
-            &["slow", pid_file.to_str().unwrap()],
-            Duration::from_millis(250),
-        ));
-        let pid = std::fs::read_to_string(pid_file)
-            .expect("slow probe started")
-            .trim()
-            .parse::<u32>()
-            .expect("slow probe wrote its process ID");
-        assert!(pid > 0);
-        assert_eq!(
-            std::process::Command::new("/bin/sh")
-                .args([
-                    "-c",
-                    "kill -0 \"$1\" 2>/dev/null",
-                    "probe",
-                    &pid.to_string()
-                ])
-                .status()
-                .unwrap()
-                .code(),
-            Some(1),
-            "timed-out probe should be reaped"
-        );
-    }
-
-    struct EnvGuard {
-        key: &'static str,
-        original: Option<String>,
-    }
-
-    impl EnvGuard {
-        fn set(key: &'static str, value: &str) -> Self {
-            let original = env::var(key).ok();
-            unsafe { env::set_var(key, value) };
-            Self { key, original }
-        }
-
-        fn remove(key: &'static str) -> Self {
-            let original = env::var(key).ok();
-            unsafe { env::remove_var(key) };
-            Self { key, original }
-        }
-    }
-
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            unsafe {
-                if let Some(value) = &self.original {
-                    env::set_var(self.key, value);
-                } else {
-                    env::remove_var(self.key);
-                }
-            }
-        }
-    }
-
-    fn clear_terminal_env() -> Vec<EnvGuard> {
-        [
-            "TERMINAL_ENV",
-            "TERMINAL_MODAL_MODE",
-            "TERMINAL_SSH_HOST",
-            "TERMINAL_SSH_USER",
-            "DAYTONA_API_KEY",
-            "MODAL_TOKEN_ID",
-            "MODAL_TOKEN_SECRET",
-            "HOME",
-            "USERPROFILE",
-            "HERMES_ENABLE_NOUS_MANAGED_TOOLS",
-            "TOOL_GATEWAY_USER_TOKEN",
-            "TOOL_GATEWAY_DOMAIN",
-            "TOOL_GATEWAY_SCHEME",
-            "MODAL_GATEWAY_URL",
-        ]
-        .into_iter()
-        .map(EnvGuard::remove)
-        .collect()
-    }
-
-    #[test]
-    fn local_terminal_requirements_pass_by_default() {
-        let _lock = lock_env();
-        let _guards = clear_terminal_env();
-        assert!(check_terminal_requirements());
-    }
-
-    #[test]
-    fn unknown_terminal_env_is_unavailable() {
-        let _lock = lock_env();
-        let _guards = clear_terminal_env();
-        let _env = EnvGuard::set("TERMINAL_ENV", "unknown-backend");
-        let report = terminal_requirements_report();
-        assert!(!report.available);
-        assert!(report
-            .reason
-            .as_deref()
-            .unwrap_or_default()
-            .contains("Unknown TERMINAL_ENV 'unknown-backend'"));
-    }
+#[cfg(test)]
+mod parity_contract_tests {
+    use super::tests;
 
     #[test]
     fn ssh_requires_host_and_user() {
-        let _lock = lock_env();
-        let _guards = clear_terminal_env();
-        let _env = EnvGuard::set("TERMINAL_ENV", "ssh");
-        let report = terminal_requirements_report();
-        assert!(!report.available);
-        assert!(report
-            .reason
-            .as_deref()
-            .unwrap_or_default()
-            .contains("TERMINAL_SSH_HOST and TERMINAL_SSH_USER"));
-
-        let _host = EnvGuard::set("TERMINAL_SSH_HOST", "example.invalid");
-        let _user = EnvGuard::set("TERMINAL_SSH_USER", "hermes");
-        assert!(terminal_requirements_report().available);
+        tests::verify_ssh_requires_host_and_user();
     }
 
     #[test]
     fn modal_managed_mode_requires_managed_gateway() {
-        let _lock = lock_env();
-        let _guards = clear_terminal_env();
-        let _env = EnvGuard::set("TERMINAL_ENV", "modal");
-        let _mode = EnvGuard::set("TERMINAL_MODAL_MODE", "managed");
-        let unavailable = terminal_requirements_report();
-        assert!(!unavailable.available);
-
-        let _enabled = EnvGuard::set("HERMES_ENABLE_NOUS_MANAGED_TOOLS", "1");
-        let _token = EnvGuard::set("TOOL_GATEWAY_USER_TOKEN", "nous-token");
-        let _domain = EnvGuard::set("TOOL_GATEWAY_DOMAIN", "tools.example.invalid");
-        let available = terminal_requirements_report();
-        assert!(available.available, "{available:?}");
-    }
-
-    #[test]
-    fn modal_direct_mode_requires_direct_credentials() {
-        let _lock = lock_env();
-        let _guards = clear_terminal_env();
-        let _env = EnvGuard::set("TERMINAL_ENV", "modal");
-        let _mode = EnvGuard::set("TERMINAL_MODAL_MODE", "direct");
-        let unavailable = terminal_requirements_report();
-        assert!(!unavailable.available);
-
-        let _id = EnvGuard::set("MODAL_TOKEN_ID", "tok-id");
-        let _secret = EnvGuard::set("MODAL_TOKEN_SECRET", "tok-secret");
-        assert!(terminal_requirements_report().available);
-    }
-
-    #[test]
-    fn vercel_sandbox_is_known_but_not_exposed_without_rust_backend() {
-        let _lock = lock_env();
-        let _guards = clear_terminal_env();
-        let _env = EnvGuard::set("TERMINAL_ENV", "vercel_sandbox");
-        let report = terminal_requirements_report();
-        assert!(!report.available);
-        assert_eq!(report.backend, "vercel_sandbox");
-        assert!(report
-            .reason
-            .as_deref()
-            .unwrap_or_default()
-            .contains("not available in the Rust terminal runtime"));
-    }
-
-    #[test]
-    fn covers_docker_singularity_daytona_modal_auto_and_executable_lookup() {
-        let _lock = lock_env();
-        let _guards = clear_terminal_env();
-        let empty = tempfile::tempdir().unwrap();
-
-        // Docker & Singularity backend dispatch + common_executable_locations.
-        {
-            let _env = EnvGuard::set("TERMINAL_ENV", "docker");
-            let report = terminal_requirements_report();
-            assert_eq!(report.backend, "docker");
-        }
-        {
-            let _env = EnvGuard::set("TERMINAL_ENV", "singularity");
-            let report = terminal_requirements_report();
-            assert_eq!(report.backend, "singularity");
-        }
-
-        // Daytona missing and present API key.
-        {
-            let _env = EnvGuard::set("TERMINAL_ENV", "daytona");
-            assert!(!terminal_requirements_report().available);
-            let _key = EnvGuard::set("DAYTONA_API_KEY", "daytona-test-key");
-            assert!(terminal_requirements_report().available);
-        }
-
-        // Modal direct (managed enabled) + auto (managed disabled & enabled).
-        {
-            let _env = EnvGuard::set("TERMINAL_ENV", "modal");
-            {
-                let _mode = EnvGuard::set("TERMINAL_MODAL_MODE", "direct");
-                let _managed = EnvGuard::set("HERMES_ENABLE_NOUS_MANAGED_TOOLS", "1");
-                let r = terminal_requirements_report();
-                assert!(!r.available);
-                assert!(r.reason.as_deref().unwrap_or("").contains("managed/auto"));
-            }
-            {
-                let r = terminal_requirements_report();
-                assert!(!r.available);
-                let _managed = EnvGuard::set("HERMES_ENABLE_NOUS_MANAGED_TOOLS", "1");
-                let r2 = terminal_requirements_report();
-                assert!(!r2.available);
-                assert!(r2
-                    .reason
-                    .as_deref()
-                    .unwrap_or("")
-                    .contains("managed tool gateway"));
-            }
-        }
-
-        // find_executable via PATH (prepend so system binaries like git stay visible)
-        // and first_executable helper.
-        let dummy = empty.path().join("fake-bin");
-        std::fs::write(&dummy, "x").unwrap();
-        let mut paths = vec![empty.path().to_path_buf()];
-        if let Some(existing) = env::var_os("PATH") {
-            paths.extend(env::split_paths(&existing));
-        }
-        let joined = env::join_paths(paths).unwrap();
-        let _path = EnvGuard::set("PATH", joined.to_str().unwrap());
-        assert_eq!(find_executable(&["fake-bin"]), Some(dummy.clone()));
-        assert_eq!(
-            first_executable([empty.path().join("absent"), dummy.clone()]),
-            Some(dummy)
-        );
-        assert!(!common_executable_locations("docker").is_empty());
+        tests::verify_modal_managed_mode_requires_managed_gateway();
     }
 }
