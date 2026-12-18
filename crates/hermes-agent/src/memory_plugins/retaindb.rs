@@ -11,12 +11,15 @@ use reqwest::blocking::{
     multipart::{Form, Part},
     Client, RequestBuilder,
 };
+use reqwest::Method;
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 
+use super::mem0::http_guard;
 use crate::memory_manager::MemoryProviderPlugin;
 
 const DEFAULT_BASE: &str = "https://api.retaindb.com";
+const RETAINDB_TIMEOUT: Duration = Duration::from_secs(45);
 
 fn profile_schema() -> Value {
     json!({
@@ -193,6 +196,20 @@ impl Default for RetainDbMemoryPlugin {
     }
 }
 
+fn resolve_retaindb_project(hermes_home: &str) -> String {
+    std::env::var("RETAINDB_PROJECT").unwrap_or_else(|_| {
+        let profile = Path::new(hermes_home)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("default");
+        if profile.is_empty() || profile == ".hermes" {
+            "default".into()
+        } else {
+            format!("hermes-{profile}")
+        }
+    })
+}
+
 impl RetainDbMemoryPlugin {
     pub fn new() -> Self {
         Self {
@@ -201,53 +218,58 @@ impl RetainDbMemoryPlugin {
         }
     }
 
-    fn initialize_with_client(
+    fn initialize_with_builder(
         &self,
         session_id: &str,
         hermes_home: &str,
-        build_client: fn() -> Result<Client, String>,
+        build_client: impl FnOnce(bool) -> Result<Client, String>,
     ) {
         *self.state.lock_or_recover() = None;
         let api_key = std::env::var("RETAINDB_API_KEY").unwrap_or_default();
         if api_key.is_empty() {
             return;
         }
-        let base = std::env::var("RETAINDB_BASE_URL")
-            .unwrap_or_else(|_| DEFAULT_BASE.to_string())
-            .trim_end_matches('/')
-            .to_string();
-        let project = std::env::var("RETAINDB_PROJECT").unwrap_or_else(|_| {
-            let profile = std::path::Path::new(hermes_home)
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("default");
-            if profile.is_empty() || profile == ".hermes" {
-                "default".into()
-            } else {
-                format!("hermes-{}", profile)
+        let raw_base =
+            std::env::var("RETAINDB_BASE_URL").unwrap_or_else(|_| DEFAULT_BASE.to_string());
+        let validated = match http_guard::validate_base_url(&raw_base, "RetainDB") {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!("RetainDB base URL rejected: {e}");
+                return;
             }
-        });
-        if let Ok(client) =
-            build_client().inspect_err(|e| tracing::warn!("RetainDB client build failed: {e}"))
-        {
-            let queue_db_path = Path::new(hermes_home).join("retaindb_queue.db");
-            *self.state.lock_or_recover() = Some(RetainState {
-                client,
-                base,
-                token: api_key,
-                project,
-                user_id: "default".into(),
-                agent_id: "hermes".into(),
-                session_id: session_id.to_string(),
-                queue_db_path,
-            });
-            tracing::info!("RetainDB memory plugin initialized");
-            if let Some(st) = self.state.lock_or_recover().clone() {
-                ensure_retaindb_queue(&st.queue_db_path);
-                seed_retaindb_soul(&st, Path::new(hermes_home));
-                drain_retaindb_queue_async(st);
+        };
+        let client = match build_client(validated.is_loopback) {
+            Ok(c) => c,
+            Err(e) => {
+                tracing::warn!("RetainDB client build failed: {e}");
+                return;
             }
-        }
+        };
+        let state = RetainState {
+            client,
+            base: validated.base,
+            token: api_key,
+            project: resolve_retaindb_project(hermes_home),
+            user_id: "default".into(),
+            agent_id: "hermes".into(),
+            session_id: session_id.to_string(),
+            queue_db_path: Path::new(hermes_home).join("retaindb_queue.db"),
+        };
+        *self.state.lock_or_recover() = Some(state.clone());
+        tracing::info!("RetainDB memory plugin initialized");
+        ensure_retaindb_queue(&state.queue_db_path);
+        seed_retaindb_soul(&state, Path::new(hermes_home));
+        drain_retaindb_queue_async(state);
+    }
+
+    #[cfg(test)]
+    pub(super) fn initialize_with_client(
+        &self,
+        session_id: &str,
+        hermes_home: &str,
+        build_client: fn() -> Result<Client, String>,
+    ) {
+        self.initialize_with_builder(session_id, hermes_home, |_| build_client());
     }
 }
 
@@ -263,11 +285,8 @@ impl MemoryProviderPlugin for RetainDbMemoryPlugin {
     }
 
     fn initialize(&self, session_id: &str, hermes_home: &str) {
-        self.initialize_with_client(session_id, hermes_home, || {
-            Client::builder()
-                .timeout(Duration::from_secs(45))
-                .build()
-                .map_err(|e| e.to_string())
+        self.initialize_with_builder(session_id, hermes_home, |is_loopback| {
+            http_guard::pooled_client(is_loopback, RETAINDB_TIMEOUT, "RetainDB")
         });
     }
 
@@ -378,36 +397,105 @@ impl MemoryProviderPlugin for RetainDbMemoryPlugin {
     }
 }
 
-fn retaindb_prefetch_overlay(st: &RetainState, query: &str) -> Result<String, String> {
-    let qbody = json!({
+fn retain_request(
+    st: &RetainState,
+    method: Method,
+    path: &str,
+    json_headers: bool,
+) -> Result<RequestBuilder, String> {
+    let validated = http_guard::validate_base_url(&st.base, "RetainDB")?;
+    let url = http_guard::build_request_url(&validated, path, "RetainDB")?;
+    let req = st.client.request(method, url);
+    Ok(if json_headers {
+        with_retain_headers(req, &st.token)
+    } else {
+        with_retain_auth_headers(req, &st.token)
+    })
+}
+
+fn retain_send_checked(
+    req: RequestBuilder,
+    token: &str,
+    op: &str,
+) -> Result<reqwest::blocking::Response, String> {
+    let resp = req
+        .send()
+        .map_err(|e| http_guard::format_transport_error(op, e, Some(token)))?;
+    let status = resp.status();
+    if status.is_redirection() {
+        return Err(format!("{op} {status} (redirect blocked)"));
+    }
+    if !status.is_success() {
+        return Err(format!("{op} {status}"));
+    }
+    Ok(resp)
+}
+
+fn retain_read_json(
+    resp: reqwest::blocking::Response,
+    token: &str,
+    op: &str,
+) -> Result<Value, String> {
+    http_guard::read_bounded_json(
+        resp,
+        http_guard::MAX_JSON_RESPONSE_BYTES,
+        op,
+        false,
+        Some(token),
+    )
+}
+
+fn retain_json_bytes(
+    st: &RetainState,
+    method: Method,
+    path: &str,
+    body: Option<&Value>,
+    op: &str,
+) -> Result<Vec<u8>, String> {
+    let mut req = retain_request(st, method, path, true)?;
+    if let Some(payload) = body {
+        req = req.json(payload);
+    }
+    let resp = retain_send_checked(req, &st.token, op)?;
+    http_guard::read_bounded_response(resp, http_guard::MAX_JSON_RESPONSE_BYTES, op)
+}
+
+fn retain_get(st: &RetainState, path: &str, op: &str) -> Result<Value, String> {
+    let bytes = retain_json_bytes(st, Method::GET, path, None, op)?;
+    http_guard::parse_json_body(&bytes, op, false, Some(&st.token))
+}
+
+fn retain_post(st: &RetainState, path: &str, body: &Value, op: &str) -> Result<Value, String> {
+    let bytes = retain_json_bytes(st, Method::POST, path, Some(body), op)?;
+    http_guard::parse_json_body(&bytes, op, false, Some(&st.token))
+}
+
+fn retain_ok(
+    st: &RetainState,
+    method: Method,
+    path: &str,
+    body: Option<&Value>,
+    op: &str,
+) -> Result<Value, String> {
+    let bytes = retain_json_bytes(st, method, path, body, op)?;
+    Ok(serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({"ok": true})))
+}
+
+fn context_query_body(st: &RetainState, query: &str) -> Value {
+    json!({
         "project": st.project,
         "query": query,
         "user_id": st.user_id,
         "session_id": st.session_id,
         "include_memories": true,
         "max_tokens": 1200u32,
-    });
-    let url = format!("{}/v1/context/query", st.base);
-    let req = st.client.post(&url).json(&qbody);
-    let req = with_retain_headers(req, &st.token);
-    let resp = req.send().map_err(|e| e.to_string())?;
-    if !resp.status().is_success() {
-        return Err(format!("context query {}", resp.status()));
-    }
-    let query_result: Value = resp.json().map_err(|e| e.to_string())?;
+    })
+}
 
-    let purl = format!(
-        "{}/v1/memory/profile/{}?project={}&include_pending=true",
-        st.base,
-        urlencoding_query(&st.user_id),
-        urlencoding_query(&st.project)
-    );
-    let preq = st.client.get(&purl);
-    let preq = with_retain_headers(preq, &st.token);
-    let profile: Value = match preq.send() {
-        Ok(r) if r.status().is_success() => r.json().unwrap_or(json!({})),
-        _ => json!({}),
-    };
+fn retaindb_prefetch_overlay(st: &RetainState, query: &str) -> Result<String, String> {
+    let qbody = context_query_body(st, query);
+    let query_result = retain_post(st, "/v1/context/query", &qbody, "context query")?;
+    let profile = dispatch_profile(st).unwrap_or_else(|_| json!({}));
 
     let mut parts = Vec::new();
     let overlay = build_overlay(&profile, &query_result);
@@ -478,18 +566,8 @@ fn retaindb_user_synthesis(st: &RetainState, query: &str) -> Result<String, Stri
         "query": query,
         "reasoning_level": reasoning_level_for_query(query),
     });
-    let url = format!(
-        "{}/v1/memory/profile/{}/ask",
-        st.base,
-        urlencoding_query(&st.user_id)
-    );
-    let req = st.client.post(&url).json(&body);
-    let req = with_retain_headers(req, &st.token);
-    let resp = req.send().map_err(|e| e.to_string())?;
-    if !resp.status().is_success() {
-        return Err(format!("user synthesis {}", resp.status()));
-    }
-    let value: Value = resp.json().map_err(|e| e.to_string())?;
+    let path = format!("/v1/memory/profile/{}/ask", urlencoding_query(&st.user_id));
+    let value = retain_post(st, &path, &body, "user synthesis")?;
     Ok(value
         .get("answer")
         .and_then(Value::as_str)
@@ -498,19 +576,12 @@ fn retaindb_user_synthesis(st: &RetainState, query: &str) -> Result<String, Stri
 }
 
 fn retaindb_agent_self_model(st: &RetainState) -> Result<String, String> {
-    let url = format!(
-        "{}/v1/memory/agent/{}/model?project={}",
-        st.base,
+    let path = format!(
+        "/v1/memory/agent/{}/model?project={}",
         urlencoding_query(&st.agent_id),
         urlencoding_query(&st.project)
     );
-    let req = st.client.get(&url);
-    let req = with_retain_headers(req, &st.token);
-    let resp = req.send().map_err(|e| e.to_string())?;
-    if !resp.status().is_success() {
-        return Err(format!("agent self-model {}", resp.status()));
-    }
-    let value: Value = resp.json().map_err(|e| e.to_string())?;
+    let value = retain_get(st, &path, "agent self-model")?;
     Ok(retaindb_agent_self_model_from_value(&value))
 }
 
@@ -623,12 +694,8 @@ fn queued_payload_for_ingest(st: &RetainState, payload: &Value) -> Value {
 
 fn flush_retaindb_queue_row(st: &RetainState, row_id: i64, payload: Value) -> Result<(), String> {
     let body = queued_payload_for_ingest(st, &payload);
-    let url = format!("{}/v1/memory/ingest/session", st.base);
-    let req = st.client.post(&url).json(&body);
-    let req = with_retain_headers(req, &st.token);
-    let resp = req.send().map_err(|e| e.to_string())?;
-    if !resp.status().is_success() {
-        let err = format!("ingest {}", resp.status());
+    let req = retain_request(st, Method::POST, "/v1/memory/ingest/session", true)?.json(&body);
+    if let Err(err) = retain_send_checked(req, &st.token, "ingest") {
         mark_retaindb_queue_error(&st.queue_db_path, row_id, &err);
         return Err(err);
     }
@@ -692,6 +759,12 @@ fn mark_retaindb_queue_error(path: &Path, row_id: i64, error: &str) {
     }
 }
 
+fn build_seed_soul_url(st: &RetainState) -> Result<reqwest::Url, String> {
+    let validated = http_guard::validate_base_url(&st.base, "RetainDB")?;
+    let path = format!("/v1/memory/agent/{}/seed", urlencoding_query(&st.agent_id));
+    http_guard::build_request_url(&validated, &path, "RetainDB")
+}
+
 fn seed_retaindb_soul(st: &RetainState, hermes_home: &Path) {
     let soul_path = hermes_home.join("SOUL.md");
     let Ok(content) = std::fs::read_to_string(soul_path) else {
@@ -701,6 +774,9 @@ fn seed_retaindb_soul(st: &RetainState, hermes_home: &Path) {
     if content.is_empty() {
         return;
     }
+    let Ok(url) = build_seed_soul_url(st) else {
+        return;
+    };
     let st = st.clone();
     std::thread::spawn(move || {
         let body = json!({
@@ -708,14 +784,8 @@ fn seed_retaindb_soul(st: &RetainState, hermes_home: &Path) {
             "content": content,
             "source": "soul_md",
         });
-        let url = format!(
-            "{}/v1/memory/agent/{}/seed",
-            st.base,
-            urlencoding_query(&st.agent_id)
-        );
-        let req = st.client.post(&url).json(&body);
-        let req = with_retain_headers(req, &st.token);
-        let _ = req.send();
+        let req = with_retain_headers(st.client.post(url), &st.token).json(&body);
+        let _ = retain_send_checked(req, &st.token, "seed soul");
     });
 }
 
@@ -785,298 +855,241 @@ fn extract_retaindb_file_id(upload_result: &Value) -> Option<String> {
 }
 
 fn retaindb_ingest_file(st: &RetainState, file_id: &str) -> Result<Value, String> {
-    let body = json!({
-        "user_id": st.user_id,
-        "agent_id": st.agent_id,
-    });
-    let url = format!("{}/v1/files/{}/ingest", st.base, urlencoding_query(file_id));
-    let req = st.client.post(&url).json(&body);
-    let req = with_retain_headers(req, &st.token);
-    let resp = req.send().map_err(|e| e.to_string())?;
-    if !resp.status().is_success() {
-        return Err(format!("ingest file {}", resp.status()));
-    }
-    Ok(resp.json().unwrap_or_else(|_| json!({"ok": true})))
+    let body = json!({"user_id": st.user_id, "agent_id": st.agent_id});
+    let path = format!("/v1/files/{}/ingest", urlencoding_query(file_id));
+    retain_ok(st, Method::POST, &path, Some(&body), "ingest file")
 }
 
-fn tool_dispatch(st: &RetainState, tool_name: &str, args: &Value) -> Result<Value, String> {
-    match tool_name {
-        "retaindb_profile" => {
-            let url = format!(
-                "{}/v1/memory/profile/{}?project={}&include_pending=true",
-                st.base,
-                urlencoding_query(&st.user_id),
-                urlencoding_query(&st.project)
-            );
-            let req = st.client.get(&url);
-            let req = with_retain_headers(req, &st.token);
-            let resp = req.send().map_err(|e| e.to_string())?;
-            if !resp.status().is_success() {
-                return Err(format!("profile {}", resp.status()));
-            }
-            let v: Value = resp.json().map_err(|e| e.to_string())?;
-            Ok(v)
-        }
-        "retaindb_search" => {
-            let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
-            if query.is_empty() {
-                return Err("query is required".into());
-            }
-            let top_k = args
-                .get("top_k")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(8)
-                .min(20) as u32;
-            let body = json!({
-                "project": st.project,
-                "query": query,
-                "user_id": st.user_id,
-                "session_id": st.session_id,
-                "top_k": top_k,
-                "include_pending": true,
-            });
-            let url = format!("{}/v1/memory/search", st.base);
-            let req = st.client.post(&url).json(&body);
-            let req = with_retain_headers(req, &st.token);
-            let resp = req.send().map_err(|e| e.to_string())?;
-            if !resp.status().is_success() {
-                return Err(format!("search {}", resp.status()));
-            }
-            Ok(resp.json().map_err(|e| e.to_string())?)
-        }
-        "retaindb_context" => {
-            let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
-            if query.is_empty() {
-                return Err("query is required".into());
-            }
-            let qbody = json!({
-                "project": st.project,
-                "query": query,
-                "user_id": st.user_id,
-                "session_id": st.session_id,
-                "include_memories": true,
-                "max_tokens": 1200u32,
-            });
-            let url = format!("{}/v1/context/query", st.base);
-            let req = st.client.post(&url).json(&qbody);
-            let req = with_retain_headers(req, &st.token);
-            let resp = req.send().map_err(|e| e.to_string())?;
-            if !resp.status().is_success() {
-                return Err(format!("context {}", resp.status()));
-            }
-            let raw: Value = resp.json().map_err(|e| e.to_string())?;
-            let profile = tool_dispatch(st, "retaindb_profile", &json!({}))?;
-            let overlay = build_overlay(&profile, &raw);
-            Ok(json!({"context": overlay, "raw": raw}))
-        }
-        "retaindb_remember" => {
-            let content = args.get("content").and_then(|v| v.as_str()).unwrap_or("");
-            if content.is_empty() {
-                return Err("content is required".into());
-            }
-            let memory_type = args
-                .get("memory_type")
-                .and_then(|v| v.as_str())
-                .unwrap_or("factual");
-            let importance = args
-                .get("importance")
-                .and_then(|v| v.as_f64())
-                .unwrap_or(0.7);
-            let body = json!({
-                "project": st.project,
-                "content": content,
-                "memory_type": memory_type,
-                "user_id": st.user_id,
-                "session_id": st.session_id,
-                "importance": importance,
-                "write_mode": "sync",
-            });
-            let url = format!("{}/v1/memory", st.base);
-            let req = st.client.post(&url).json(&body);
-            let req = with_retain_headers(req, &st.token);
-            let resp = req.send().map_err(|e| e.to_string())?;
-            if !resp.status().is_success() {
-                return Err(format!("remember {}", resp.status()));
-            }
-            Ok(resp.json().map_err(|e| e.to_string())?)
-        }
-        "retaindb_forget" => {
-            let memory_id = args.get("memory_id").and_then(|v| v.as_str()).unwrap_or("");
-            if memory_id.is_empty() {
-                return Err("memory_id is required".into());
-            }
-            let mid = urlencoding_query(memory_id);
-            let url = format!("{}/v1/memory/{}", st.base, mid);
-            let req = st.client.delete(&url);
-            let req = with_retain_headers(req, &st.token);
-            let resp = req.send().map_err(|e| e.to_string())?;
-            if !resp.status().is_success() {
-                return Err(format!("forget {}", resp.status()));
-            }
-            Ok(resp.json().unwrap_or(json!({"ok": true})))
-        }
-        "retaindb_upload_file" => {
-            let local_path = args
-                .get("local_path")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim();
-            if local_path.is_empty() {
-                return Err("local_path is required".into());
-            }
-            let path = Path::new(local_path);
-            if !path.exists() {
-                return Err(format!("File not found: {local_path}"));
-            }
-            let metadata = std::fs::metadata(path).map_err(|e| e.to_string())?;
-            if !metadata.is_file() {
-                return Err(format!("Not a regular file: {local_path}"));
-            }
-            let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-            let filename = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .filter(|name| !name.trim().is_empty())
-                .unwrap_or("upload")
-                .to_string();
-            let remote_path = args
-                .get("remote_path")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(ToString::to_string)
-                .unwrap_or_else(|| format!("/{filename}"));
-            let scope = args
-                .get("scope")
-                .and_then(Value::as_str)
-                .unwrap_or("PROJECT")
-                .trim()
-                .to_ascii_uppercase();
-            if !valid_retaindb_file_scope(&scope) {
-                return Err("scope must be USER, PROJECT, or ORG".into());
-            }
-            let mime = retain_file_mime_type(path);
-            let part = Part::bytes(bytes)
-                .file_name(filename)
-                .mime_str(mime)
-                .map_err(|e| e.to_string())?;
-            let form = Form::new()
-                .part("file", part)
-                .text("path", remote_path)
-                .text("scope", scope);
-            let url = format!("{}/v1/files", st.base);
-            let req = st.client.post(&url).multipart(form);
-            let req = with_retain_auth_headers(req, &st.token);
-            let resp = req.send().map_err(|e| e.to_string())?;
-            if !resp.status().is_success() {
-                return Err(format!("upload file {}", resp.status()));
-            }
-            let mut result: Value = resp.json().map_err(|e| e.to_string())?;
-            if args.get("ingest").and_then(Value::as_bool).unwrap_or(false) {
-                if let Some(file_id) = extract_retaindb_file_id(&result) {
-                    let ingest = retaindb_ingest_file(st, &file_id)?;
-                    if let Value::Object(ref mut map) = result {
-                        map.insert("ingest".to_string(), ingest);
-                    }
-                }
-            }
-            Ok(result)
-        }
-        "retaindb_list_files" => {
-            let limit = args
-                .get("limit")
-                .and_then(Value::as_u64)
-                .unwrap_or(50)
-                .clamp(1, 200)
-                .to_string();
-            let mut query = vec![("limit", limit.as_str())];
-            if let Some(prefix) = args
-                .get("prefix")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-            {
-                query.push(("prefix", prefix));
-            }
-            let url = format!("{}/v1/files", st.base);
-            let req = st.client.get(&url).query(&query);
-            let req = with_retain_headers(req, &st.token);
-            let resp = req.send().map_err(|e| e.to_string())?;
-            if !resp.status().is_success() {
-                return Err(format!("list files {}", resp.status()));
-            }
-            Ok(resp.json().map_err(|e| e.to_string())?)
-        }
-        "retaindb_read_file" => {
-            let file_id = args.get("file_id").and_then(Value::as_str).unwrap_or("");
-            if file_id.is_empty() {
-                return Err("file_id is required".into());
-            }
-            let fid = urlencoding_query(file_id);
-            let meta_url = format!("{}/v1/files/{}", st.base, fid);
-            let meta_req = with_retain_headers(st.client.get(&meta_url), &st.token);
-            let meta_resp = meta_req.send().map_err(|e| e.to_string())?;
-            if !meta_resp.status().is_success() {
-                return Err(format!("read file metadata {}", meta_resp.status()));
-            }
-            let meta: Value = meta_resp.json().map_err(|e| e.to_string())?;
-            let file_info = meta.get("file").unwrap_or(&meta);
-            let content_url = format!("{}/v1/files/{}/content", st.base, fid);
-            let content_req = with_retain_auth_headers(st.client.get(&content_url), &st.token);
-            let content_resp = content_req.send().map_err(|e| e.to_string())?;
-            if !content_resp.status().is_success() {
-                return Err(format!("read file content {}", content_resp.status()));
-            }
-            let bytes = content_resp.bytes().map_err(|e| e.to_string())?;
-            let name = file_info
-                .get("name")
-                .or_else(|| file_info.get("filename"))
-                .cloned()
-                .unwrap_or(Value::Null);
-            let rdb_uri = file_info.get("rdb_uri").cloned().unwrap_or(Value::Null);
-            if !retain_file_is_text(file_info) {
-                return Ok(json!({
-                    "file_id": file_id,
-                    "rdb_uri": rdb_uri,
-                    "name": name,
-                    "content": Value::Null,
-                    "note": "Binary file - use retaindb_ingest_file to extract text into memory."
-                }));
-            }
-            let text = String::from_utf8_lossy(&bytes);
-            let truncated = text.chars().count() > 32_000;
-            let content = text.chars().take(32_000).collect::<String>();
-            Ok(json!({
-                "file_id": file_id,
-                "rdb_uri": rdb_uri,
-                "name": name,
-                "content": content,
-                "truncated": truncated
-            }))
-        }
-        "retaindb_ingest_file" => {
-            let file_id = args.get("file_id").and_then(Value::as_str).unwrap_or("");
-            if file_id.is_empty() {
-                return Err("file_id is required".into());
-            }
-            retaindb_ingest_file(st, file_id)
-        }
-        "retaindb_delete_file" => {
-            let file_id = args.get("file_id").and_then(Value::as_str).unwrap_or("");
-            if file_id.is_empty() {
-                return Err("file_id is required".into());
-            }
-            let url = format!("{}/v1/files/{}", st.base, urlencoding_query(file_id));
-            let req = st.client.delete(&url);
-            let req = with_retain_headers(req, &st.token);
-            let resp = req.send().map_err(|e| e.to_string())?;
-            if !resp.status().is_success() {
-                return Err(format!("delete file {}", resp.status()));
-            }
-            Ok(resp.json().unwrap_or_else(|_| json!({"ok": true})))
-        }
-        _ => Err(format!("Unknown tool: {}", tool_name)),
+fn require_arg<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
+    let value = args.get(key).and_then(Value::as_str).unwrap_or("");
+    if value.is_empty() {
+        return Err(format!("{key} is required"));
     }
+    Ok(value)
+}
+
+fn dispatch_profile(st: &RetainState) -> Result<Value, String> {
+    let path = format!(
+        "/v1/memory/profile/{}?project={}&include_pending=true",
+        urlencoding_query(&st.user_id),
+        urlencoding_query(&st.project)
+    );
+    retain_get(st, &path, "profile")
+}
+
+fn dispatch_profile_tool(st: &RetainState, _args: &Value) -> Result<Value, String> {
+    dispatch_profile(st)
+}
+
+fn dispatch_search(st: &RetainState, args: &Value) -> Result<Value, String> {
+    let query = require_arg(args, "query")?;
+    let top_k = args
+        .get("top_k")
+        .and_then(Value::as_u64)
+        .unwrap_or(8)
+        .min(20) as u32;
+    let body = json!({
+        "project": st.project, "query": query, "user_id": st.user_id,
+        "session_id": st.session_id, "top_k": top_k, "include_pending": true,
+    });
+    retain_post(st, "/v1/memory/search", &body, "search")
+}
+
+fn dispatch_context(st: &RetainState, args: &Value) -> Result<Value, String> {
+    let qbody = context_query_body(st, require_arg(args, "query")?);
+    let raw = retain_post(st, "/v1/context/query", &qbody, "context")?;
+    let profile = dispatch_profile(st)?;
+    Ok(json!({"context": build_overlay(&profile, &raw), "raw": raw}))
+}
+
+fn dispatch_remember(st: &RetainState, args: &Value) -> Result<Value, String> {
+    let content = require_arg(args, "content")?;
+    let mtype = args
+        .get("memory_type")
+        .and_then(Value::as_str)
+        .unwrap_or("factual");
+    let imp = args
+        .get("importance")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.7);
+    let body = json!({
+        "project": st.project, "content": content, "memory_type": mtype,
+        "user_id": st.user_id, "session_id": st.session_id, "importance": imp, "write_mode": "sync",
+    });
+    retain_post(st, "/v1/memory", &body, "remember")
+}
+
+fn dispatch_forget(st: &RetainState, args: &Value) -> Result<Value, String> {
+    let path = format!(
+        "/v1/memory/{}",
+        urlencoding_query(require_arg(args, "memory_id")?)
+    );
+    retain_ok(st, Method::DELETE, &path, None, "forget")
+}
+
+fn prepare_upload_form(args: &Value) -> Result<Form, String> {
+    let raw = args
+        .get("local_path")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if raw.is_empty() {
+        return Err("local_path is required".into());
+    }
+    let path = Path::new(raw);
+    if !path.exists() {
+        return Err(format!("File not found: {raw}"));
+    }
+    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err(format!("Not a regular file: {raw}"));
+    }
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or("upload")
+        .to_string();
+    let remote = args
+        .get("remote_path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| format!("/{name}"));
+    let scope = args
+        .get("scope")
+        .and_then(Value::as_str)
+        .unwrap_or("PROJECT")
+        .trim()
+        .to_ascii_uppercase();
+    if !valid_retaindb_file_scope(&scope) {
+        return Err("scope must be USER, PROJECT, or ORG".into());
+    }
+    let mime = retain_file_mime_type(path);
+    let part = Part::bytes(bytes).file_name(name);
+    let part = part.mime_str(mime).map_err(|e| e.to_string())?;
+    Ok(Form::new()
+        .part("file", part)
+        .text("path", remote)
+        .text("scope", scope))
+}
+
+fn maybe_ingest_uploaded_file(
+    st: &RetainState,
+    args: &Value,
+    result: &mut Value,
+) -> Result<(), String> {
+    if args.get("ingest").and_then(Value::as_bool).unwrap_or(false) {
+        if let Some(file_id) = extract_retaindb_file_id(result) {
+            result["ingest"] = retaindb_ingest_file(st, &file_id)?;
+        }
+    }
+    Ok(())
+}
+
+fn dispatch_upload_file(st: &RetainState, args: &Value) -> Result<Value, String> {
+    let req =
+        retain_request(st, Method::POST, "/v1/files", false)?.multipart(prepare_upload_form(args)?);
+    let resp = retain_send_checked(req, &st.token, "upload file")?;
+    let mut result = retain_read_json(resp, &st.token, "upload file")?;
+    maybe_ingest_uploaded_file(st, args, &mut result)?;
+    Ok(result)
+}
+
+fn dispatch_list_files(st: &RetainState, args: &Value) -> Result<Value, String> {
+    let limit = args
+        .get("limit")
+        .and_then(Value::as_u64)
+        .unwrap_or(50)
+        .clamp(1, 200)
+        .to_string();
+    let mut query = vec![("limit", limit.as_str())];
+    if let Some(p) = args
+        .get("prefix")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        query.push(("prefix", p));
+    }
+    let req = retain_request(st, Method::GET, "/v1/files", true)?.query(&query);
+    retain_read_json(
+        retain_send_checked(req, &st.token, "list files")?,
+        &st.token,
+        "list files",
+    )
+}
+
+fn format_read_file_result(file_id: &str, file_info: &Value, bytes: &[u8]) -> Value {
+    let name = file_info
+        .get("name")
+        .or_else(|| file_info.get("filename"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let rdb_uri = file_info.get("rdb_uri").cloned().unwrap_or(Value::Null);
+    if !retain_file_is_text(file_info) {
+        return json!({
+            "file_id": file_id, "rdb_uri": rdb_uri, "name": name, "content": Value::Null,
+            "note": "Binary file - use retaindb_ingest_file to extract text into memory."
+        });
+    }
+    let text = String::from_utf8_lossy(bytes);
+    let truncated = text.chars().count() > 32_000;
+    let content = text.chars().take(32_000).collect::<String>();
+    json!({"file_id": file_id, "rdb_uri": rdb_uri, "name": name, "content": content, "truncated": truncated})
+}
+
+fn dispatch_read_file(st: &RetainState, args: &Value) -> Result<Value, String> {
+    let file_id = require_arg(args, "file_id")?;
+    let fid = urlencoding_query(file_id);
+    let meta = retain_get(st, &format!("/v1/files/{fid}"), "read file metadata")?;
+    let content_req = retain_request(st, Method::GET, &format!("/v1/files/{fid}/content"), false)?;
+    let resp = retain_send_checked(content_req, &st.token, "read file content")?;
+    let cap = http_guard::MAX_FILE_CONTENT_BYTES;
+    let bytes = http_guard::read_bounded_response(resp, cap, "read file content")?;
+    Ok(format_read_file_result(
+        file_id,
+        meta.get("file").unwrap_or(&meta),
+        &bytes,
+    ))
+}
+
+fn dispatch_ingest_file(st: &RetainState, args: &Value) -> Result<Value, String> {
+    retaindb_ingest_file(st, require_arg(args, "file_id")?)
+}
+
+fn dispatch_delete_file(st: &RetainState, args: &Value) -> Result<Value, String> {
+    let path = format!(
+        "/v1/files/{}",
+        urlencoding_query(require_arg(args, "file_id")?)
+    );
+    retain_ok(st, Method::DELETE, &path, None, "delete file")
+}
+
+type ToolHandler = fn(&RetainState, &Value) -> Result<Value, String>;
+
+const TOOL_HANDLERS: &[(&str, ToolHandler)] = &[
+    ("retaindb_profile", dispatch_profile_tool),
+    ("retaindb_search", dispatch_search),
+    ("retaindb_context", dispatch_context),
+    ("retaindb_remember", dispatch_remember),
+    ("retaindb_forget", dispatch_forget),
+    ("retaindb_upload_file", dispatch_upload_file),
+    ("retaindb_list_files", dispatch_list_files),
+    ("retaindb_read_file", dispatch_read_file),
+    ("retaindb_ingest_file", dispatch_ingest_file),
+    ("retaindb_delete_file", dispatch_delete_file),
+];
+
+fn tool_dispatch(st: &RetainState, tool_name: &str, args: &Value) -> Result<Value, String> {
+    for &(name, handler) in TOOL_HANDLERS {
+        if name == tool_name {
+            return handler(st, args);
+        }
+    }
+    Err(format!("Unknown tool: {tool_name}"))
 }
 
 #[cfg(test)]
@@ -1140,9 +1153,7 @@ mod tests {
 
     fn state_for(base: String, queue_db_path: PathBuf) -> RetainState {
         RetainState {
-            client: Client::builder()
-                .timeout(Duration::from_secs(2))
-                .build()
+            client: http_guard::pooled_client(true, Duration::from_secs(2), "RetainDB")
                 .expect("client"),
             base,
             token: "test-token".to_string(),
@@ -1158,6 +1169,14 @@ mod tests {
     fn name_is_retaindb() {
         let p = RetainDbMemoryPlugin::new();
         assert_eq!(p.name(), "retaindb");
+    }
+
+    #[test]
+    fn seed_retaindb_soul_skips_invalid_base_url() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        std::fs::write(tmp.path().join("SOUL.md"), "Stay safe.").expect("soul");
+        let st = state_for("http://remote.example".to_string(), tmp.path().join("q.db"));
+        seed_retaindb_soul(&st, tmp.path());
     }
 
     #[test]

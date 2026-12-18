@@ -14,6 +14,7 @@ use std::time::Duration;
 use reqwest::Method;
 use serde_json::{json, Value};
 
+use super::mem0::http_guard;
 use crate::memory_manager::MemoryProviderPlugin;
 use crate::memory_plugins::config_io;
 
@@ -281,19 +282,32 @@ impl SupermemoryMemoryPlugin {
             .ok_or_else(|| "Supermemory is not configured".to_string())
     }
 
-    fn client(config: &SupermemoryConfig) -> Result<reqwest::blocking::Client, String> {
-        reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs_f64(config.api_timeout))
-            .build()
-            .map_err(|e| format!("Supermemory HTTP client build failed: {e}"))
+    #[cfg(test)]
+    fn build_url(config: &SupermemoryConfig, path: &str) -> String {
+        http_guard::join_base_and_path(&config.base_url, path)
     }
 
-    fn build_url(config: &SupermemoryConfig, path: &str) -> String {
-        format!(
-            "{}/{}",
-            config.base_url.trim_end_matches('/'),
-            path.trim_start_matches('/')
-        )
+    fn send_json_with_query(
+        config: &SupermemoryConfig,
+        method: Method,
+        path: &str,
+        payload: Option<&Value>,
+        query: Option<&[(&str, String)]>,
+    ) -> Result<Value, String> {
+        let timeout: Duration = http_guard::sanitize_timeout_secs(config.api_timeout);
+        let api_key = config.api_key.trim();
+        let spec = http_guard::JsonRequestSpec {
+            label: "Supermemory",
+            base_url: &config.base_url,
+            method,
+            path,
+            timeout,
+            api_key: (!api_key.is_empty()).then_some(api_key),
+            extra_headers: &[("x-sm-source", SUPERMEMORY_SOURCE)],
+            query,
+            body: payload,
+        };
+        http_guard::send_json_request(&spec)
     }
 
     fn send_json(
@@ -302,33 +316,7 @@ impl SupermemoryMemoryPlugin {
         path: &str,
         payload: Option<&Value>,
     ) -> Result<Value, String> {
-        let client = Self::client(config)?;
-        let url = Self::build_url(config, path);
-        let mut req = client
-            .request(method.clone(), &url)
-            .header("Authorization", format!("Bearer {}", config.api_key))
-            .header("X-API-Key", &config.api_key)
-            .header("x-sm-source", SUPERMEMORY_SOURCE)
-            .header("Content-Type", "application/json");
-        if let Some(body) = payload {
-            req = req.json(body);
-        }
-        let resp = req
-            .send()
-            .map_err(|e| format!("Supermemory request {} {} failed: {e}", method, url))?;
-        let status = resp.status();
-        let body = resp.text().unwrap_or_default();
-        if !status.is_success() {
-            return Err(format!(
-                "Supermemory request {} {} returned {}: {}",
-                method, url, status, body
-            ));
-        }
-        if body.trim().is_empty() {
-            return Ok(json!({}));
-        }
-        serde_json::from_str(&body)
-            .map_err(|e| format!("Supermemory response parse error: {e}; body={body}"))
+        Self::send_json_with_query(config, method, path, payload, None)
     }
 
     fn add_memory(
@@ -401,13 +389,16 @@ impl SupermemoryMemoryPlugin {
             "container_tag": tag,
             "q": query.unwrap_or("")
         });
+        let query_pairs = [
+            ("container_tag", tag.to_string()),
+            ("q", query.unwrap_or("").to_string()),
+        ];
         let mut last_error = String::new();
         for path in ["/v3/profile", "/v1/profile"] {
             if let Ok(v) = Self::send_json(config, Method::POST, path, Some(&payload)) {
                 return Ok(v);
             }
-            let get_path = format!("{}?container_tag={}&q={}", path, tag, query.unwrap_or(""));
-            match Self::send_json(config, Method::GET, &get_path, None) {
+            match Self::send_json_with_query(config, Method::GET, path, None, Some(&query_pairs)) {
                 Ok(v) => return Ok(v),
                 Err(e) => last_error = e,
             }
@@ -850,6 +841,8 @@ mod tests {
     fn test_supermemory_plugin_name() {
         let plugin = SupermemoryMemoryPlugin::new();
         assert_eq!(plugin.name(), "supermemory");
+        let built = SupermemoryMemoryPlugin::build_url(&SupermemoryConfig::load(""), "/v3/x");
+        assert_eq!(built, "https://api.supermemory.ai/v3/x");
         // Cover blank api_key, invalid JSON config, unconfigured initialize, and EnvGuard restore.
         let empty_dir = tempfile::tempdir().unwrap();
         let _ = SupermemoryConfig::load(empty_dir.path().to_str().unwrap());
