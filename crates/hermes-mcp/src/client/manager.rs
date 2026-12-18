@@ -165,6 +165,13 @@ fn register_mcp_tools_in_registry(
     let mut seen = HashSet::new();
     let mut registered = Vec::new();
     for tool in tools {
+        if !config.allows_tool_on(Some(server_name), &tool.name) {
+            debug!(
+                "Skipping MCP tool '{}' on '{}' (filtered by server tool policy)",
+                tool.name, server_name
+            );
+            continue;
+        }
         let registered_name = mcp_registered_tool_name(server_name, &tool.name);
         if !seen.insert(registered_name.clone()) {
             warn!("Skipping duplicate MCP tool '{registered_name}' on '{server_name}'");
@@ -290,8 +297,9 @@ impl McpManager {
     ///
     /// Creates an `McpClient`, connects it, and registers the discovered
     /// tools in the shared tool registry with names prefixed by the server
-    /// name (e.g. `"server_name__tool_name"`).
+    /// name (e.g. `"mcp_server_name_tool_name"`).
     pub async fn connect(&mut self, name: &str, config: McpServerConfig) -> Result<(), McpError> {
+        let config = config.with_server_name(name);
         info!("Connecting to MCP server: {}", name);
         let issues = validate_mcp_server_config(name, &config);
         if !issues.is_empty() {
@@ -347,6 +355,7 @@ impl McpManager {
         config: McpServerConfig,
         transport: Box<dyn McpTransport>,
     ) -> Result<(), McpError> {
+        let config = config.with_server_name(name);
         self.close_replaced(name).await;
         let mut client = McpClient::new(config);
         client.finish_connect_with_transport(transport).await?;
@@ -385,7 +394,9 @@ impl McpManager {
                 continue;
             }
 
-            let config = config.with_interactive_oauth_suppressed();
+            let config = config
+                .with_server_name(&name)
+                .with_interactive_oauth_suppressed();
             let sampling_config = self.sampling_config.clone();
             let sampling_callback = self.sampling_callback.clone();
             tasks.spawn(async move {
@@ -683,31 +694,10 @@ impl McpManager {
             "Handling tools/list_changed notification from '{}'",
             server_name
         );
-        let managed = self
-            .clients
-            .get_mut(server_name)
-            .ok_or_else(|| McpError::ServerNotFound(server_name.to_string()))?;
-        let (tools, supports_resources, supports_prompts) = {
-            let mut client = managed.client.lock().await;
-            let tools = client.list_tools().await?;
-            (tools, client.supports_resources(), client.supports_prompts())
-        };
-        let tool_count = tools.len();
-        debug!("Re-discovered {tool_count} tools from server '{server_name}'");
-        deregister_mcp_tools(
-            self.tool_registry.as_ref(),
-            std::mem::take(&mut managed.registered_tools),
-        );
-        managed.cached_tools = tools.clone();
-        managed.registered_tools = register_mcp_tools_in_registry(
-            self.tool_registry.as_ref(),
-            server_name,
-            &managed.config,
-            Arc::clone(&managed.client),
-            &tools,
-            Arc::clone(&managed.available),
-            supports_resources,
-            supports_prompts,
+        let tools = self.discover_tools(server_name).await?;
+        debug!(
+            "Re-discovered {} tools from server '{server_name}'",
+            tools.len()
         );
         Ok(tools)
     }
