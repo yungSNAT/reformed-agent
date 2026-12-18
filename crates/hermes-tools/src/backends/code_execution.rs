@@ -32,56 +32,11 @@ impl LocalCodeExecutionBackend {
         temp_dir: &std::path::Path,
         interpreter_override: Option<&str>,
     ) -> Result<String, ToolError> {
-        let Some(lang) = language else {
-            return Err(ToolError::InvalidParams(
-                "Missing language parameter; Reformed Agent does not default to Python in the Rust-only runtime".into(),
-            ));
-        };
+        let spec = resolve_language_spec(language)?;
         let timeout_secs = timeout.unwrap_or(self.default_timeout_secs);
-
-        let (default_interpreter, flag) = match lang {
-            "python" | "python3" => {
-                return Err(ToolError::InvalidParams(
-                    "Python execution is disabled in Reformed Agent's Rust-only runtime".into(),
-                ))
-            }
-            "javascript" | "js" | "node" => ("node", "-e"),
-            "typescript" | "ts" => ("npx", ""),
-            "bash" | "sh" => ("bash", "-c"),
-            other => {
-                return Err(ToolError::InvalidParams(format!(
-                    "Unsupported language: {}",
-                    other
-                )))
-            }
-        };
-        // Model-written code gets the environment without provider keys and
-        // other credentials, except those the user passed through, as the
-        // terminal tool does. On Windows, inherited MSIX Git directories on
-        // PATH are swapped for a verified non-WindowsApps Git copy in place.
-        let passthrough = crate::tools::env_passthrough::get_all_passthrough();
-        let env = prepare_code_subprocess_env(&passthrough);
-        let interpreter =
-            resolve_interpreter(lang, default_interpreter, interpreter_override, &env);
-
-        let mut cmd = TokioCommand::new(&interpreter);
-        if lang == "typescript" {
-            // For TypeScript, write to temp file and run with ts-node
-            let tmp = temp_dir.join(format!("hermes_exec_{}.ts", uuid::Uuid::new_v4()));
-            tokio::fs::write(&tmp, code).await.map_err(|e| {
-                ToolError::ExecutionFailed(format!("Failed to write temp file: {}", e))
-            })?;
-            cmd.arg("ts-node").arg(tmp.to_str().unwrap_or(""));
-        } else {
-            cmd.arg(flag).arg(code);
-        }
-
-        cmd.env_clear().envs(&env);
-        apply_code_subprocess_home(&mut cmd);
-        cmd.stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        cmd.suppress_windows_console();
+        let (interpreter, mut cmd) =
+            prepare_code_command(spec, code, temp_dir, interpreter_override).await?;
+        let lang = spec.0;
 
         let result = tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), async {
             let output = cmd.output().await.map_err(|e| {
@@ -122,15 +77,70 @@ impl Default for LocalCodeExecutionBackend {
     }
 }
 
+fn resolve_language_spec(
+    language: Option<&str>,
+) -> Result<(&str, &'static str, &'static str), ToolError> {
+    let Some(lang) = language else {
+        return Err(ToolError::InvalidParams(
+            "Missing language parameter; Reformed Agent does not default to Python in the Rust-only runtime".into(),
+        ));
+    };
+    let (default_interpreter, flag) = match lang {
+        "python" | "python3" => {
+            return Err(ToolError::InvalidParams(
+                "Python execution is disabled in Reformed Agent's Rust-only runtime".into(),
+            ))
+        }
+        "javascript" | "js" | "node" => ("node", "-e"),
+        "typescript" | "ts" => ("npx", ""),
+        "bash" | "sh" => ("bash", "-c"),
+        other => {
+            return Err(ToolError::InvalidParams(format!(
+                "Unsupported language: {}",
+                other
+            )))
+        }
+    };
+    Ok((lang, default_interpreter, flag))
+}
+
+async fn prepare_code_command(
+    (lang, default_interpreter, flag): (&str, &str, &str),
+    code: &str,
+    temp_dir: &std::path::Path,
+    interpreter_override: Option<&str>,
+) -> Result<(String, TokioCommand), ToolError> {
+    // Model-written code gets the environment without provider keys and
+    // other credentials, except those the user passed through, as the
+    // terminal tool does. On Windows, inherited MSIX Git directories on
+    // PATH are swapped for a verified non-WindowsApps Git copy in place.
+    let passthrough = crate::tools::env_passthrough::get_all_passthrough();
+    let env = prepare_code_subprocess_env(&passthrough);
+    let interpreter = resolve_interpreter(lang, default_interpreter, interpreter_override, &env);
+    let mut cmd = TokioCommand::new(&interpreter);
+    if lang == "typescript" {
+        let tmp = temp_dir.join(format!("hermes_exec_{}.ts", uuid::Uuid::new_v4()));
+        tokio::fs::write(&tmp, code)
+            .await
+            .map_err(|e| ToolError::ExecutionFailed(format!("Failed to write temp file: {}", e)))?;
+        cmd.arg("ts-node").arg(tmp.to_str().unwrap_or(""));
+    } else {
+        cmd.arg(flag).arg(code);
+    }
+    cmd.env_clear().envs(&env);
+    apply_code_subprocess_home(&mut cmd);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    cmd.suppress_windows_console();
+    Ok((interpreter, cmd))
+}
+
 fn prepare_code_subprocess_env(passthrough: &BTreeSet<String>) -> BTreeMap<String, String> {
     let mut env = hermes_core::subprocess_env::hermes_subprocess_env_with_passthrough(passthrough);
-    #[cfg(windows)]
-    let sep = Some(';');
-    #[cfg(not(windows))]
-    let sep = None;
     apply_msix_git_path_in_env(
         &mut env,
-        sep,
+        cfg!(windows).then_some(';'),
         hermes_home_dir().as_deref(),
         std::path::Path::is_file,
         std::path::Path::is_dir,
@@ -148,15 +158,11 @@ fn resolve_interpreter(
         return custom.to_string();
     }
     if matches!(lang, "bash" | "sh") {
-        #[cfg(windows)]
-        let sep = Some(';');
-        #[cfg(not(windows))]
-        let sep = None;
         return resolve_windows_shell_or_default(
             lang,
             default_interpreter,
             env,
-            sep,
+            cfg!(windows).then_some(';'),
             std::path::Path::is_file,
         );
     }
@@ -253,10 +259,7 @@ mod tests {
         let _mode = EnvGuard::set("TERMINAL_HOME_MODE", "profile");
         let backend = LocalCodeExecutionBackend::default();
 
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("test runtime");
+        let runtime = test_runtime();
         // An MSYS bash on Windows prints HOME in its POSIX form, so prove
         // which directory HOME names by writing a file through it.
         let raw = runtime.block_on(async {
@@ -293,10 +296,7 @@ mod tests {
         crate::tools::env_passthrough::clear_env_passthrough();
         let _pass = EnvGuard::remove("HERMES_SUBPROCESS_ENV_PASSTHROUGH");
         setup();
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("test runtime");
+        let runtime = test_runtime();
         let raw = runtime
             .block_on(LocalCodeExecutionBackend::default().execute(
                 "printf '%s' \"${OPENAI_API_KEY:-absent}\"",
@@ -424,8 +424,31 @@ mod tests {
         assert_eq!(pick("bash", &env, Some(';')), "bash");
     }
 
+    fn test_runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime")
+    }
+
     #[test]
-    fn profile_home_fallback_and_spawn_and_temp_write_errors() {
+    fn resolve_language_spec_maps_supported_and_rejects_unsupported() {
+        for (input, expected) in [
+            ("javascript", ("javascript", "node", "-e")),
+            ("js", ("js", "node", "-e")),
+            ("node", ("node", "node", "-e")),
+            ("typescript", ("typescript", "npx", "")),
+            ("ts", ("ts", "npx", "")),
+            ("bash", ("bash", "bash", "-c")),
+            ("sh", ("sh", "bash", "-c")),
+        ] {
+            assert_eq!(resolve_language_spec(Some(input)).unwrap(), expected);
+        }
+        assert!(resolve_language_spec(Some("python3")).is_err());
+    }
+
+    #[test]
+    fn profile_home_fallback_and_temp_write_errors() {
         let _global_env = test_lock::lock();
         let real = tempfile::tempdir().expect("real home");
         let hermes = tempfile::tempdir().expect("hermes home");
@@ -436,12 +459,8 @@ mod tests {
         let _mode = EnvGuard::set("TERMINAL_HOME_MODE", "profile");
         assert_eq!(code_subprocess_home(), Some(real.path().to_path_buf()));
 
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("test runtime");
+        let runtime = test_runtime();
         let backend = LocalCodeExecutionBackend::default();
-
         let bad_tmp = blocking_file.join("nested");
         let err = runtime
             .block_on(backend.execute_in(
@@ -453,6 +472,15 @@ mod tests {
             ))
             .expect_err("unwritable temp dir should fail");
         assert!(err.to_string().contains("Failed to write temp file"));
+    }
+
+    #[test]
+    fn spawn_unsupported_language_and_timeout_errors() {
+        let _global_env = test_lock::lock();
+        let real = tempfile::tempdir().expect("real home");
+        let runtime = test_runtime();
+        let backend = LocalCodeExecutionBackend::default();
+        let missing = Some("/nonexistent/hermes-missing-interpreter");
 
         let err = runtime
             .block_on(backend.execute_in(
@@ -460,19 +488,13 @@ mod tests {
                 Some("typescript"),
                 Some(1),
                 real.path(),
-                Some("/nonexistent/hermes-missing-interpreter"),
+                missing,
             ))
             .expect_err("missing typescript interpreter should fail to spawn");
         assert!(err.to_string().contains("Failed to spawn"));
 
         let err = runtime
-            .block_on(backend.execute_in(
-                "echo hi",
-                Some("bash"),
-                Some(1),
-                real.path(),
-                Some("/nonexistent/hermes-missing-interpreter"),
-            ))
+            .block_on(backend.execute_in("echo hi", Some("bash"), Some(1), real.path(), missing))
             .expect_err("missing interpreter should fail to spawn");
         assert!(err.to_string().contains("Failed to spawn"));
 

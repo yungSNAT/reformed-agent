@@ -89,9 +89,15 @@ fn path_predicates_and_key_lookup_enforce_local_absolute_boundaries() {
     }
     assert!(is_local_absolute_path(r"C:\Program Files\Git"));
     assert!(is_local_absolute_path("\"C:/Program Files/Git\""));
+    assert_eq!(is_local_absolute_path("/usr/bin"), cfg!(not(windows)));
+    assert!(is_local_absolute_path_with("/usr/bin", true));
+    assert!(!is_local_absolute_path_with("/usr/bin", false));
+    assert!(!is_local_absolute_path_with("//s/s/G", true));
+    assert!(!is_local_absolute_path_with(r"/\s\s\G", true));
+    assert!(!is_local_absolute_path_with("1:\\G", true));
     assert!(has_path_segment_ci(r"C:\Windows\SYSTEM32", "System32"));
     assert!(!has_path_segment_ci(r"C:\MyWindowsApps\Git", "WindowsApps"));
-    assert_eq!(last_path_segment(r"C:\Git\cmd\"), "cmd");
+    assert_eq!(last_path_segment("C:\\Git\\cmd\\"), "cmd");
     let mut env = BTreeMap::new();
     assert_eq!(find_path_key(&env, true), None);
     env.insert("Path".into(), "a".into());
@@ -216,4 +222,119 @@ fn msix_git_bin_with_direct_git_prepends_cmd_when_copy_lacks_bin() {
     let mut already = BTreeMap::from([("PATH".into(), path_list(&[&copy_cmd, &pkg_bin]))]);
     rewrite(&mut already, Some(&hermes));
     assert_eq!(already["PATH"], path_list(&[&copy_cmd, &pkg_bin]));
+}
+
+#[test]
+fn find_git_sibling_shell_requires_both_cmd_segment_and_git_exe() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+
+    let fake_cmd = join_segments(root, &["fake", "cmd"]);
+    let fake_bash = join_segments(root, &["fake", "usr", "bin", "bash.exe"]);
+    std::fs::create_dir_all(&fake_cmd).expect("fake cmd");
+    touch(&fake_bash);
+    assert_eq!(
+        find_git_sibling_shell(&fake_cmd, "bash.exe", Path::is_file),
+        None
+    );
+
+    let non_cmd = join_segments(root, &["other", "tools"]);
+    let other_bash = join_segments(root, &["other", "bin", "bash.exe"]);
+    touch(&non_cmd.join("git.exe"));
+    touch(&other_bash);
+    assert_eq!(
+        find_git_sibling_shell(&non_cmd, "bash.exe", Path::is_file),
+        None
+    );
+
+    let real_cmd = join_segments(root, &["real", "cmd"]);
+    let real_bash = join_segments(root, &["real", "bin", "bash.exe"]);
+    touch(&real_cmd.join("git.exe"));
+    touch(&real_bash);
+    assert_eq!(
+        find_git_sibling_shell(&real_cmd, "bash.exe", Path::is_file).as_deref(),
+        Some(real_bash.to_string_lossy().as_ref())
+    );
+}
+
+#[test]
+fn msix_git_entry_enforces_local_windowsapps_and_usr_bin_git_root() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+
+    let non_msix_cmd = join_segments(root, &["PathGit", "cmd"]);
+    touch(&non_msix_cmd.join("git.exe"));
+    assert_eq!(
+        msix_git_entry(&non_msix_cmd.to_string_lossy(), Path::is_file),
+        None
+    );
+
+    assert_eq!(msix_git_entry("WindowsApps/Pkg/git/cmd", |_| true), None);
+    assert_eq!(
+        msix_git_entry(r"\\srv\share\WindowsApps\Pkg\git\cmd", |_| true),
+        None
+    );
+
+    let non_git_usr_bin = join_segments(root, &["WindowsApps", "Pkg", "other", "usr", "bin"]);
+    std::fs::create_dir_all(&non_git_usr_bin).expect("usr bin");
+    assert_eq!(
+        msix_git_entry(&non_git_usr_bin.to_string_lossy(), Path::is_file),
+        None
+    );
+
+    let non_usr_bin = join_segments(root, &["WindowsApps", "Pkg", "git", "extra", "bin"]);
+    touch(&join_segments(
+        root,
+        &["WindowsApps", "Pkg", "git", "cmd", "git.exe"],
+    ));
+    std::fs::create_dir_all(&non_usr_bin).expect("extra bin");
+    assert_eq!(
+        msix_git_entry(&non_usr_bin.to_string_lossy(), Path::is_file),
+        None
+    );
+
+    let empty_cmd = join_segments(root, &["WindowsApps", "Pkg", "empty", "cmd"]);
+    std::fs::create_dir_all(&empty_cmd).expect("empty cmd");
+    assert_eq!(
+        msix_git_entry(&empty_cmd.to_string_lossy(), Path::is_file),
+        None
+    );
+
+    let misc_pkg = join_segments(root, &["WindowsApps", "Pkg", "misc"]);
+    assert_eq!(msix_git_entry(&misc_pkg.to_string_lossy(), |_| true), None);
+}
+
+#[test]
+fn non_msix_git_root_from_entry_accepts_bin_and_rejects_misc_or_windowsapps() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    let git_root = root.join("PathGit");
+    let git_cmd = git_root.join("cmd");
+    let git_bin = git_root.join("bin");
+    let git_misc = git_root.join("misc");
+    touch(&git_cmd.join("git.exe"));
+    std::fs::create_dir_all(&git_bin).expect("bin");
+    std::fs::create_dir_all(&git_misc).expect("misc");
+
+    assert_eq!(
+        non_msix_git_root_from_entry(&git_cmd.to_string_lossy(), Path::is_file),
+        Some(git_root.clone())
+    );
+    assert_eq!(
+        non_msix_git_root_from_entry(&git_bin.to_string_lossy(), Path::is_file),
+        Some(git_root)
+    );
+    assert_eq!(
+        non_msix_git_root_from_entry(&git_misc.to_string_lossy(), Path::is_file),
+        None
+    );
+
+    let msix_cmd = join_segments(root, &["WindowsApps", "Pkg", "git", "cmd"]);
+    touch(&msix_cmd.join("git.exe"));
+    assert_eq!(
+        non_msix_git_root_from_entry(&msix_cmd.to_string_lossy(), Path::is_file),
+        None
+    );
+    assert_eq!(non_msix_git_root_from_entry("rel/cmd", |_| true), None);
+    assert_eq!(non_msix_git_root_from_entry("//cmd", |_| true), None);
 }

@@ -193,6 +193,25 @@ async fn execute_bounded_json<T: DeserializeOwned>(
     serde_json::from_slice::<T>(&body).map_err(|_| format!("OIDC {op} response invalid"))
 }
 
+#[cfg(test)]
+async fn maybe_run_eof_hook<T, E>(result: &Result<Option<T>, E>, policy: &OidcHttpPolicy) {
+    if matches!(result, Ok(None)) {
+        if let Some(eof) = policy.eof_reached.as_ref() {
+            eof.notify_one();
+        }
+        if let Some(pause) = policy.post_eof_pause {
+            tokio::time::sleep(pause).await;
+        }
+    }
+}
+
+#[cfg(test)]
+fn notify_first_chunk(policy: &OidcHttpPolicy) {
+    if let Some(seen) = policy.first_chunk_seen.as_ref() {
+        seen.notify_one();
+    }
+}
+
 async fn read_bounded_body(
     response: &mut reqwest::Response,
     op: &str,
@@ -207,22 +226,13 @@ async fn read_bounded_body(
             .await
             .map_err(|_| format!("OIDC {op} timed out"))?;
         #[cfg(test)]
-        if matches!(&result, Ok(None)) {
-            if let Some(eof) = policy.eof_reached.as_ref() {
-                eof.notify_one();
-            }
-            if let Some(pause) = policy.post_eof_pause {
-                tokio::time::sleep(pause).await;
-            }
-        }
+        maybe_run_eof_hook(&result, policy).await;
         remaining_budget(deadline, op)?;
         let Some(chunk) = result.map_err(|err| classify_transport_error(op, &err))? else {
             return Ok(body);
         };
         #[cfg(test)]
-        if let Some(seen) = policy.first_chunk_seen.as_ref() {
-            seen.notify_one();
-        }
+        notify_first_chunk(policy);
         let next = total
             .checked_add(chunk.len())
             .filter(|&len| len <= max_bytes)

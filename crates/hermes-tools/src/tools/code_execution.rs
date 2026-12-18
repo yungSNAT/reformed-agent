@@ -113,21 +113,18 @@ fn unquote_path_entry(entry: &str) -> &str {
         .unwrap_or(entry)
 }
 
-fn is_local_absolute_path(raw: &str) -> bool {
+fn is_local_absolute_path_with(raw: &str, allow_posix_root: bool) -> bool {
     let raw = unquote_path_entry(raw);
-    let bytes = raw.as_bytes();
-    if bytes.is_empty()
-        || (bytes.len() >= 2
-            && matches!(bytes[0], b'\\' | b'/')
-            && matches!(bytes[1], b'\\' | b'/'))
-    {
-        return false;
+    match raw.as_bytes() {
+        [] | [b'\\' | b'/', b'\\' | b'/', ..] => false,
+        [d, b':', b'\\' | b'/', ..] if d.is_ascii_alphabetic() => true,
+        [b'/', ..] => allow_posix_root,
+        _ => false,
     }
-    let win_drive = bytes.len() >= 3
-        && bytes[0].is_ascii_alphabetic()
-        && bytes[1] == b':'
-        && matches!(bytes[2], b'\\' | b'/');
-    win_drive || Path::new(raw).is_absolute()
+}
+
+fn is_local_absolute_path(raw: &str) -> bool {
+    is_local_absolute_path_with(raw, cfg!(not(windows)))
 }
 
 fn has_path_segment_ci(raw: &str, needle: &str) -> bool {
@@ -226,6 +223,28 @@ pub(crate) fn resolve_windows_shell_or_default(
     default_interpreter.to_string()
 }
 
+fn msix_git_bin_entry(dir: &Path, is_file: fn(&Path) -> bool) -> Option<MsixGitEntry> {
+    let parent = dir.parent()?;
+    if last_path_segment(&parent.to_string_lossy()).eq_ignore_ascii_case("usr")
+        && parent
+            .parent()
+            .is_some_and(|root| is_file(&root.join("cmd").join("git.exe")))
+    {
+        return Some(MsixGitEntry::PackagedSubdir {
+            rel: &["usr", "bin"],
+            has_direct_git: false,
+        });
+    }
+    let has_direct_git = is_file(&dir.join("git.exe"));
+    if has_direct_git || is_file(&parent.join("cmd").join("git.exe")) {
+        return Some(MsixGitEntry::PackagedSubdir {
+            rel: &["bin"],
+            has_direct_git,
+        });
+    }
+    None
+}
+
 fn msix_git_entry(entry: &str, is_file: fn(&Path) -> bool) -> Option<MsixGitEntry> {
     let clean = unquote_path_entry(entry);
     if !is_local_absolute_path(clean) || !has_path_segment_ci(clean, "WindowsApps") {
@@ -233,34 +252,17 @@ fn msix_git_entry(entry: &str, is_file: fn(&Path) -> bool) -> Option<MsixGitEntr
     }
     let dir = Path::new(clean);
     let last = last_path_segment(clean);
-    if last.eq_ignore_ascii_case("cmd") && is_file(&dir.join("git.exe")) {
-        return Some(MsixGitEntry::PackagedSubdir {
+    if last.eq_ignore_ascii_case("cmd") {
+        return is_file(&dir.join("git.exe")).then_some(MsixGitEntry::PackagedSubdir {
             rel: &["cmd"],
             has_direct_git: true,
         });
     }
     if last.eq_ignore_ascii_case("bin") {
-        let parent = dir.parent()?;
-        if last_path_segment(&parent.to_string_lossy()).eq_ignore_ascii_case("usr")
-            && parent
-                .parent()
-                .is_some_and(|root| is_file(&root.join("cmd").join("git.exe")))
-        {
-            return Some(MsixGitEntry::PackagedSubdir {
-                rel: &["usr", "bin"],
-                has_direct_git: false,
-            });
-        }
-        let has_direct_git = is_file(&dir.join("git.exe"));
-        if has_direct_git || is_file(&parent.join("cmd").join("git.exe")) {
-            return Some(MsixGitEntry::PackagedSubdir {
-                rel: &["bin"],
-                has_direct_git,
-            });
-        }
+        return msix_git_bin_entry(dir, is_file);
     }
-    if last.eq_ignore_ascii_case("WindowsApps") && is_file(&dir.join("git.exe")) {
-        return Some(MsixGitEntry::SharedAliasDir);
+    if last.eq_ignore_ascii_case("WindowsApps") {
+        return is_file(&dir.join("git.exe")).then_some(MsixGitEntry::SharedAliasDir);
     }
     None
 }
@@ -274,7 +276,7 @@ fn is_verified_non_msix_git_root(root: &Path, is_file: fn(&Path) -> bool) -> boo
 
 fn non_msix_git_root_from_entry(entry: &str, is_file: fn(&Path) -> bool) -> Option<PathBuf> {
     let clean = unquote_path_entry(entry);
-    if !is_local_absolute_path(clean) || has_path_segment_ci(clean, "WindowsApps") {
+    if !is_local_absolute_path(clean) {
         return None;
     }
     let last = last_path_segment(clean);
