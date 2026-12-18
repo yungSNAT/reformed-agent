@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use url::Url;
 
+pub(crate) mod http_guard;
+
 pub const RELAY_UNAUTHORIZED_CLOSE_CODE: u16 = 4401;
 const RELAY_CLIENT_CREDENTIALS_TIMEOUT_SECS: u64 = 15;
 
@@ -236,13 +238,11 @@ pub async fn relay_fetch_client_credentials_identity_token(
             validated_url.scheme()
         )));
     }
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(
-            RELAY_CLIENT_CREDENTIALS_TIMEOUT_SECS,
-        ))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|err| RelayIdentityTokenError::Request(err.to_string()))?;
+    let client = http_guard::build_relay_http_client(
+        &validated_url,
+        std::time::Duration::from_secs(RELAY_CLIENT_CREDENTIALS_TIMEOUT_SECS),
+    )
+    .map_err(RelayIdentityTokenError::Request)?;
     let response = client
         .post(validated_url)
         .form(&form)
@@ -256,10 +256,10 @@ pub async fn relay_fetch_client_credentials_identity_token(
             response.status()
         )));
     }
-    let payload = response
-        .json::<Value>()
-        .await
-        .map_err(|err| RelayIdentityTokenError::Request(err.to_string()))?;
+    let payload: Value =
+        http_guard::read_bounded_json(response, http_guard::SMALL_HTTP_BODY_MAX_BYTES)
+            .await
+            .map_err(RelayIdentityTokenError::Request)?;
     payload
         .get("access_token")
         .and_then(Value::as_str)
@@ -342,17 +342,16 @@ pub fn is_loopback_relay_host(host: &url::Host<&str>) -> bool {
 /// Gate relay URLs so credentials are only sent over TLS (`https://`/`wss://`) or to loopback
 /// (`http://`/`ws://` on `localhost`, `127.0.0.0/8`, or `::1`).
 pub fn require_tls_or_loopback_relay_url(raw: &str) -> Result<Url, String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err("relay URL must not be empty".to_string());
-    }
+    let trimmed = http_guard::reject_control_chars(raw)?;
     let url = Url::parse(trimmed).map_err(|err| format!("invalid relay URL: {err}"))?;
     let host = url
         .host()
         .ok_or_else(|| "relay URL must include a host".to_string())?;
     match url.scheme() {
-        "https" | "wss" => Ok(url),
-        "http" | "ws" if is_loopback_relay_host(&host) => Ok(url),
+        "https" | "wss" => http_guard::ensure_no_url_userinfo(trimmed, url),
+        "http" | "ws" if is_loopback_relay_host(&host) => {
+            http_guard::ensure_no_url_userinfo(trimmed, url)
+        }
         "http" | "ws" => Err(format!(
             "refusing plaintext {}:// relay URL to non-loopback host '{}'; use TLS (https/wss) or loopback",
             url.scheme(),
@@ -511,3 +510,6 @@ mod tests;
 #[cfg(test)]
 #[path = "relay_security_tests.rs"]
 mod security_tests;
+
+#[cfg(test)]
+pub(crate) mod http_guard_tests;
