@@ -34,6 +34,10 @@ use serde::{Deserialize, Serialize};
 use super::{emit_command_output, AgentError, App, CommandResult};
 use put_back::restore;
 
+mod db_guard;
+#[cfg(test)]
+mod db_guard_tests;
+
 const USAGE: &str = "Usage:\n  /backup snapshot [list|create [label]|restore <id|number>|prune [N]]\n  /backup storage [--json]\n  /backup status [--json]\n  /backup export [profile] [-o <file>]\n  /backup import <file> [--name <profile>]";
 const PRUNE_USAGE: &str =
     "Usage: /backup snapshot prune [N], where N is how many snapshots to keep";
@@ -406,7 +410,10 @@ fn copy_one(src: &Path, dst: &Path, db: bool) -> io::Result<u64> {
 /// Copies the database at `from` over the one at `to`, each opened with its flags.
 fn db_into(from: &Path, from_flags: OpenFlags, to: &Path, to_flags: OpenFlags) -> io::Result<()> {
     Connection::open_with_flags(from, from_flags)
-        .and_then(|source| whole_db(&source, &mut Connection::open_with_flags(to, to_flags)?))
+        .and_then(|source| {
+            source.execute_batch("PRAGMA trusted_schema = OFF;")?;
+            whole_db(&source, &mut Connection::open_with_flags(to, to_flags)?)
+        })
         .map_err(io::Error::other)
 }
 
@@ -524,20 +531,12 @@ fn run_profile(argv: Vec<String>) -> String {
     // nosemgrep: rust.lang.security.current-exe.current-exe
     let exe = std::env::var_os("REFORMED_AGENT_BIN")
         .map_or_else(std::env::current_exe, |bin| Ok(bin.into()));
-    match exe.and_then(|exe| {
-        std::process::Command::new(exe)
-            .args(&argv)
-            .stdin(std::process::Stdio::null())
-            .output()
-    }) {
-        Ok(out) => format!(
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        )
-        .trim()
-        .to_string(),
-        Err(e) => format!("Could not run `profile {}`: {e}", argv[1]),
+    match exe.and_then(|exe| db_guard::run_profile_command(&exe, &argv)) {
+        Ok(out) => db_guard::format_profile_output(&out),
+        Err(e) => format!(
+            "Could not run `profile {}`: {e}",
+            argv.get(1).map_or("", String::as_str)
+        ),
     }
 }
 
