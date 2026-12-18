@@ -6,6 +6,37 @@ use serde::{Deserialize, Serialize};
 
 use hermes_core::AgentError;
 
+mod byte_size;
+mod context_limit;
+mod missing_model;
+
+pub use context_limit::parse_context_limit_from_error;
+pub use missing_model::names_missing_model;
+
+/// SSL/TLS alert substrings treated as transient transport timeouts.
+const SSL_TRANSIENT_PHRASES: &[&str] = &[
+    "bad record mac",
+    "ssl alert",
+    "tls alert",
+    "ssl handshake failure",
+    "tlsv1 alert",
+    "sslv3 alert",
+    "bad_record_mac",
+    "ssl_alert",
+    "tls_alert",
+    "tls_alert_internal_error",
+    "[ssl:",
+];
+
+/// Rate-limit phrases for non-413 API error messages.
+const RATE_LIMIT_PHRASES: &[&str] = &["rate_limit", "rate limit", "too many requests"];
+
+/// Authentication failure phrases for API error messages.
+const AUTH_PHRASES: &[&str] = &["authentication", "invalid api key", "unauthorized"];
+
+/// Model-overload phrases for API error messages.
+const OVERLOADED_PHRASES: &[&str] = &["overloaded", "capacity", "service unavailable"];
+
 // ---------------------------------------------------------------------------
 // ErrorCategory
 // ---------------------------------------------------------------------------
@@ -21,6 +52,18 @@ pub enum ErrorCategory {
 
     /// The request context exceeds the model's context window.
     ContextTooLong,
+
+    /// The serialized request body exceeds a provider byte-size limit.
+    PayloadTooLarge,
+
+    /// An inline image attachment exceeds a per-image byte or dimension limit.
+    ImageTooLarge,
+
+    /// The provider response exceeded a response-size or output-token cap.
+    ResponseTooLarge,
+
+    /// The requested model is missing, invalid, or unsupported on the endpoint.
+    ModelNotFound,
 
     /// Server-side error with an HTTP status code.
     ServerError { status_code: u16 },
@@ -59,6 +102,10 @@ pub enum RetryStrategy {
     NoRetry,
     /// Switch to a fallback model and retry.
     UseFallbackModel,
+    /// Shrink inline images and compact the request payload, then retry.
+    ReducePayloadAndRetry,
+    /// Shrink oversized inline image parts and retry without compressing history.
+    ShrinkImagesAndRetry,
 }
 
 // ---------------------------------------------------------------------------
@@ -70,54 +117,48 @@ pub enum RetryStrategy {
 pub struct ErrorClassifier;
 
 impl ErrorClassifier {
+    #[must_use]
     pub fn new() -> Self {
         Self
     }
 
     /// Classify an `AgentError` into an `ErrorCategory`.
+    #[must_use]
     pub fn classify(&self, error: &AgentError) -> ErrorCategory {
         match error {
             AgentError::LlmApi(msg) => classify_llm_api_message(msg),
+            AgentError::Gateway(msg) => classify_gateway_message(msg),
             AgentError::RateLimited { retry_after_secs } => ErrorCategory::RateLimit {
                 retry_after_secs: *retry_after_secs,
             },
-            AgentError::ContextTooLong => ErrorCategory::ContextTooLong,
-            AgentError::AuthFailed(_) => ErrorCategory::AuthFailed,
-            AgentError::Timeout(_) => ErrorCategory::Timeout,
-            AgentError::Gateway(msg) => classify_gateway_message(msg),
-            AgentError::ToolExecution(_) => ErrorCategory::Unknown,
-            AgentError::Config(_) => ErrorCategory::InvalidRequest,
-            AgentError::MaxTurnsExceeded => ErrorCategory::Unknown,
-            AgentError::Io(_) => ErrorCategory::NetworkError,
-            AgentError::InvalidToolCall(_) => ErrorCategory::Unknown,
-            AgentError::Interrupted { .. } => ErrorCategory::Unknown,
+            other => classify_structured_error(other),
         }
     }
 
     /// Recommend a retry strategy for a given error category.
+    #[must_use]
     pub fn recommend_strategy(&self, category: &ErrorCategory) -> RetryStrategy {
         match category {
             ErrorCategory::RateLimit { retry_after_secs } => RetryStrategy::RetryWithBackoff {
                 max_retries: 3,
                 base_delay_secs: retry_after_secs.unwrap_or(5),
             },
-            ErrorCategory::AuthFailed => RetryStrategy::NoRetry,
-            ErrorCategory::ContextTooLong => RetryStrategy::UseFallbackModel,
-            ErrorCategory::ServerError { status_code } => match status_code {
-                500 | 502 | 503 => RetryStrategy::RetryWithBackoff {
-                    max_retries: 2,
-                    base_delay_secs: 2,
-                },
-                _ => RetryStrategy::NoRetry,
-            },
+            ErrorCategory::AuthFailed
+            | ErrorCategory::InvalidRequest
+            | ErrorCategory::ResponseTooLarge => RetryStrategy::NoRetry,
+            ErrorCategory::ContextTooLong
+            | ErrorCategory::ModelOverloaded
+            | ErrorCategory::ModelNotFound => RetryStrategy::UseFallbackModel,
+            ErrorCategory::PayloadTooLarge => RetryStrategy::ReducePayloadAndRetry,
+            ErrorCategory::ImageTooLarge => RetryStrategy::ShrinkImagesAndRetry,
+            ErrorCategory::ServerError { status_code } => {
+                recommend_server_error_strategy(*status_code)
+            }
             ErrorCategory::NetworkError => RetryStrategy::RetryWithBackoff {
                 max_retries: 3,
                 base_delay_secs: 1,
             },
-            ErrorCategory::InvalidRequest => RetryStrategy::NoRetry,
-            ErrorCategory::ModelOverloaded => RetryStrategy::UseFallbackModel,
-            ErrorCategory::Timeout => RetryStrategy::RetryOnce,
-            ErrorCategory::Unknown => RetryStrategy::RetryOnce,
+            ErrorCategory::Timeout | ErrorCategory::Unknown => RetryStrategy::RetryOnce,
         }
     }
 }
@@ -126,63 +167,114 @@ impl ErrorClassifier {
 // Internal helpers
 // ---------------------------------------------------------------------------
 
+fn classify_structured_error(error: &AgentError) -> ErrorCategory {
+    match error {
+        AgentError::ContextTooLong => ErrorCategory::ContextTooLong,
+        AgentError::AuthFailed(_) => ErrorCategory::AuthFailed,
+        AgentError::Timeout(_) => ErrorCategory::Timeout,
+        AgentError::Config(_) => ErrorCategory::InvalidRequest,
+        AgentError::Io(_) => ErrorCategory::NetworkError,
+        _ => ErrorCategory::Unknown,
+    }
+}
+
+fn recommend_server_error_strategy(status_code: u16) -> RetryStrategy {
+    if matches!(status_code, 500 | 502 | 503) {
+        RetryStrategy::RetryWithBackoff {
+            max_retries: 2,
+            base_delay_secs: 2,
+        }
+    } else {
+        RetryStrategy::NoRetry
+    }
+}
+
 /// Heuristically classify an LLM API error message string.
 fn classify_llm_api_message(msg: &str) -> ErrorCategory {
-    let lower = msg.to_lowercase();
-    let has_ssl_transient = lower.contains("bad record mac")
-        || lower.contains("ssl alert")
-        || lower.contains("tls alert")
-        || lower.contains("ssl handshake failure")
-        || lower.contains("tlsv1 alert")
-        || lower.contains("sslv3 alert")
-        || lower.contains("bad_record_mac")
-        || lower.contains("ssl_alert")
-        || lower.contains("tls_alert")
-        || lower.contains("tls_alert_internal_error")
-        || lower.contains("[ssl:");
-
-    // Common patterns from OpenAI, Anthropic, and Google APIs
-    if lower.contains("rate_limit")
-        || lower.contains("rate limit")
-        || lower.contains("too many requests")
-    {
-        ErrorCategory::RateLimit {
-            retry_after_secs: None,
-        }
-    } else if lower.contains("authentication")
-        || lower.contains("invalid api key")
-        || lower.contains("unauthorized")
-        || lower.contains("401")
-    {
-        ErrorCategory::AuthFailed
-    } else if lower.contains("context_length_exceeded")
-        || lower.contains("context length")
-        || lower.contains("token limit")
-        || lower.contains("maximum context")
-    {
-        ErrorCategory::ContextTooLong
-    } else if lower.contains("overloaded")
-        || lower.contains("capacity")
-        || lower.contains("503")
-        || lower.contains("service unavailable")
-    {
-        ErrorCategory::ModelOverloaded
-    } else if has_ssl_transient || lower.contains("timeout") || lower.contains("timed out") {
-        ErrorCategory::Timeout
-    } else if lower.contains("invalid") || lower.contains("bad request") || lower.contains("400") {
-        ErrorCategory::InvalidRequest
-    } else if lower.contains("500") || lower.contains("internal server") {
-        ErrorCategory::ServerError { status_code: 500 }
-    } else if lower.contains("502") || lower.contains("bad gateway") {
-        ErrorCategory::ServerError { status_code: 502 }
-    } else {
-        ErrorCategory::Unknown
+    let lower = msg.to_ascii_lowercase();
+    if byte_size::has_http_status(&lower, "413") {
+        return byte_size::classify_413(&lower);
     }
+    if is_rate_limit(&lower) {
+        return ErrorCategory::RateLimit {
+            retry_after_secs: None,
+        };
+    }
+    if is_auth_failed(&lower) {
+        return ErrorCategory::AuthFailed;
+    }
+    if missing_model::names_missing_model(msg).is_some() {
+        return ErrorCategory::ModelNotFound;
+    }
+    if let Some(category) = classify_size_or_context(&lower) {
+        return category;
+    }
+    classify_transport_or_status(&lower)
+}
+
+fn classify_size_or_context(lower: &str) -> Option<ErrorCategory> {
+    let (masked, has_response_cap) = byte_size::mask_response_size_complaints(lower);
+    if byte_size::is_image_too_large(&masked) {
+        return Some(ErrorCategory::ImageTooLarge);
+    }
+    if byte_size::is_request_payload_too_large(&masked) {
+        return Some(ErrorCategory::PayloadTooLarge);
+    }
+    if byte_size::is_context_too_long(&masked) {
+        return Some(ErrorCategory::ContextTooLong);
+    }
+    has_response_cap.then_some(ErrorCategory::ResponseTooLarge)
+}
+
+fn classify_transport_or_status(lower: &str) -> ErrorCategory {
+    if is_model_overloaded(lower) {
+        ErrorCategory::ModelOverloaded
+    } else if is_timeout(lower) {
+        ErrorCategory::Timeout
+    } else if is_invalid_request(lower) {
+        ErrorCategory::InvalidRequest
+    } else {
+        classify_server_error(lower).unwrap_or(ErrorCategory::Unknown)
+    }
+}
+
+fn classify_server_error(lower: &str) -> Option<ErrorCategory> {
+    if byte_size::has_http_status(lower, "500") || lower.contains("internal server") {
+        Some(ErrorCategory::ServerError { status_code: 500 })
+    } else if byte_size::has_http_status(lower, "502") || lower.contains("bad gateway") {
+        Some(ErrorCategory::ServerError { status_code: 502 })
+    } else {
+        None
+    }
+}
+
+fn is_rate_limit(lower: &str) -> bool {
+    RATE_LIMIT_PHRASES.iter().any(|p| lower.contains(p)) || byte_size::has_http_status(lower, "429")
+}
+
+fn is_auth_failed(lower: &str) -> bool {
+    AUTH_PHRASES.iter().any(|p| lower.contains(p)) || byte_size::has_http_status(lower, "401")
+}
+
+fn is_model_overloaded(lower: &str) -> bool {
+    OVERLOADED_PHRASES.iter().any(|p| lower.contains(p)) || byte_size::has_http_status(lower, "503")
+}
+
+fn is_timeout(lower: &str) -> bool {
+    SSL_TRANSIENT_PHRASES.iter().any(|p| lower.contains(p))
+        || lower.contains("timeout")
+        || lower.contains("timed out")
+}
+
+fn is_invalid_request(lower: &str) -> bool {
+    lower.contains("invalid")
+        || lower.contains("bad request")
+        || byte_size::has_http_status(lower, "400")
 }
 
 /// Heuristically classify a gateway error message string.
 fn classify_gateway_message(msg: &str) -> ErrorCategory {
-    let lower = msg.to_lowercase();
+    let lower = msg.to_ascii_lowercase();
     if lower.contains("connection") || lower.contains("network") || lower.contains("dns") {
         ErrorCategory::NetworkError
     } else if lower.contains("timeout") || lower.contains("timed out") {
@@ -193,175 +285,6 @@ fn classify_gateway_message(msg: &str) -> ErrorCategory {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn classifies_provider_messages_and_recommends_retries() {
-        use ErrorCategory::*;
-        use RetryStrategy::*;
-
-        let classifier = ErrorClassifier::new();
-        let cases = [
-            ("HTTP 401 Unauthorized", AuthFailed, NoRetry),
-            ("maximum context exceeded", ContextTooLong, UseFallbackModel),
-            ("400 bad request", InvalidRequest, NoRetry),
-            ("model at capacity", ModelOverloaded, UseFallbackModel),
-            (
-                "502 bad gateway",
-                ServerError { status_code: 502 },
-                RetryWithBackoff {
-                    max_retries: 2,
-                    base_delay_secs: 2,
-                },
-            ),
-            ("unexpected provider response", Unknown, RetryOnce),
-        ];
-        for (message, category, strategy) in cases {
-            let classified = classifier.classify(&AgentError::LlmApi(message.into()));
-            assert_eq!(classified, category, "{message}");
-            assert_eq!(
-                classifier.recommend_strategy(&classified),
-                strategy,
-                "{message}"
-            );
-        }
-        assert_eq!(
-            classifier.recommend_strategy(&ServerError { status_code: 504 }),
-            NoRetry
-        );
-    }
-
-    #[test]
-    fn classifies_gateway_diagnostics_and_recommends_retries() {
-        use ErrorCategory::*;
-        use RetryStrategy::*;
-
-        let classifier = ErrorClassifier::new();
-        let cases = [
-            (
-                "DNS lookup failed",
-                NetworkError,
-                RetryWithBackoff {
-                    max_retries: 3,
-                    base_delay_secs: 1,
-                },
-            ),
-            ("request timed out", Timeout, RetryOnce),
-            ("unexpected gateway response", Unknown, RetryOnce),
-        ];
-        for (message, category, strategy) in cases {
-            let classified = classifier.classify(&AgentError::Gateway(message.into()));
-            assert_eq!(classified, category, "{message}");
-            assert_eq!(
-                classifier.recommend_strategy(&classified),
-                strategy,
-                "{message}"
-            );
-        }
-    }
-
-    #[test]
-    fn test_classify_rate_limited() {
-        let classifier = ErrorClassifier::new();
-        let err = AgentError::LlmApi("rate_limit exceeded".into());
-        let cat = classifier.classify(&err);
-        assert_eq!(
-            cat,
-            ErrorCategory::RateLimit {
-                retry_after_secs: None
-            }
-        );
-    }
-
-    #[test]
-    fn test_classify_auth_failed() {
-        let classifier = ErrorClassifier::new();
-        let err = AgentError::AuthFailed("bad key".into());
-        let cat = classifier.classify(&err);
-        assert_eq!(cat, ErrorCategory::AuthFailed);
-    }
-
-    #[test]
-    fn test_classify_context_too_long() {
-        let classifier = ErrorClassifier::new();
-        let err = AgentError::ContextTooLong;
-        let cat = classifier.classify(&err);
-        assert_eq!(cat, ErrorCategory::ContextTooLong);
-    }
-
-    #[test]
-    fn test_classify_timeout() {
-        let classifier = ErrorClassifier::new();
-        let err = AgentError::Timeout("request timed out".into());
-        let cat = classifier.classify(&err);
-        assert_eq!(cat, ErrorCategory::Timeout);
-    }
-
-    #[test]
-    fn test_retry_strategy_rate_limit() {
-        let classifier = ErrorClassifier::new();
-        let cat = ErrorCategory::RateLimit {
-            retry_after_secs: Some(10),
-        };
-        let strat = classifier.recommend_strategy(&cat);
-        assert_eq!(
-            strat,
-            RetryStrategy::RetryWithBackoff {
-                max_retries: 3,
-                base_delay_secs: 10,
-            }
-        );
-    }
-
-    #[test]
-    fn test_retry_strategy_auth() {
-        let classifier = ErrorClassifier::new();
-        let cat = ErrorCategory::AuthFailed;
-        assert_eq!(classifier.recommend_strategy(&cat), RetryStrategy::NoRetry);
-    }
-
-    #[test]
-    fn test_retry_strategy_context_too_long() {
-        let classifier = ErrorClassifier::new();
-        let cat = ErrorCategory::ContextTooLong;
-        assert_eq!(
-            classifier.recommend_strategy(&cat),
-            RetryStrategy::UseFallbackModel
-        );
-    }
-
-    #[test]
-    fn test_classify_llm_api_overloaded() {
-        let classifier = ErrorClassifier::new();
-        let err = AgentError::LlmApi("The model is overloaded".into());
-        let cat = classifier.classify(&err);
-        assert_eq!(cat, ErrorCategory::ModelOverloaded);
-    }
-
-    #[test]
-    fn test_classify_llm_api_500() {
-        let classifier = ErrorClassifier::new();
-        let err = AgentError::LlmApi("500 internal server error".into());
-        let cat = classifier.classify(&err);
-        assert_eq!(cat, ErrorCategory::ServerError { status_code: 500 });
-    }
-
-    #[test]
-    fn test_classify_llm_api_ssl_bad_record_mac_as_timeout() {
-        let classifier = ErrorClassifier::new();
-        let err = AgentError::LlmApi(
-            "[SSL: BAD_RECORD_MAC] sslv3 alert bad record mac (_ssl.c:2580)".into(),
-        );
-        let cat = classifier.classify(&err);
-        assert_eq!(cat, ErrorCategory::Timeout);
-    }
-
-    #[test]
-    fn test_classify_llm_api_ssl_token_form_as_timeout() {
-        let classifier = ErrorClassifier::new();
-        let err = AgentError::LlmApi("ERR_SSL_SSL/TLS_ALERT_BAD_RECORD_MAC during stream".into());
-        let cat = classifier.classify(&err);
-        assert_eq!(cat, ErrorCategory::Timeout);
-    }
-}
+mod parser_tests;
+#[cfg(test)]
+mod tests;
