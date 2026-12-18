@@ -1,10 +1,24 @@
 use std::time::Duration;
 
+use hermes_core::errors::GatewayError;
 use hermes_core::traits::PlatformAdapter;
 
-use super::{IncomingMessage, PollResult, TelegramAdapter, TelegramTextBatcher};
+use super::CallbackQuery;
+use super::IncomingMessage;
+use super::PollResult;
+use super::TelegramAdapter;
+use super::TelegramTextBatcher;
+use super::Update;
 use crate::gateway::IncomingMessage as GatewayIncomingMessage;
 use crate::Gateway;
+
+#[path = "poll_checkpoint.rs"]
+pub(super) mod poll_checkpoint;
+
+#[path = "quote_trust.rs"]
+pub(super) mod quote_trust;
+
+use poll_checkpoint::TelegramPollCheckpointTracker;
 
 fn telegram_should_batch_text(msg: &IncomingMessage) -> bool {
     msg.text
@@ -83,12 +97,90 @@ async fn route_ready_telegram_messages(gateway: &Gateway, batcher: &mut Telegram
     }
 }
 
+fn approval_callback_query(update: &Update) -> Option<&CallbackQuery> {
+    update.callback_query.as_ref().filter(|query| {
+        query
+            .data
+            .as_deref()
+            .is_some_and(|data| data.starts_with("approval:"))
+    })
+}
+
 impl TelegramAdapter {
+    async fn prepare_poll_cycle(
+        &self,
+        webhook_cleared: &mut bool,
+        checkpoint_ready: &mut bool,
+        checkpoint: &mut TelegramPollCheckpointTracker,
+    ) {
+        if !*checkpoint_ready {
+            self.initialize_poll_checkpoint(checkpoint, poll_checkpoint::unix_time_ms())
+                .await;
+            *checkpoint_ready = true;
+        }
+        if !*webhook_cleared {
+            if let Err(err) = self.delete_webhook(false).await {
+                tracing::warn!("Telegram deleteWebhook before polling failed: {}", err);
+            }
+            *webhook_cleared = true;
+        }
+    }
+
+    async fn handle_polled_update(
+        &self,
+        gateway: &Gateway,
+        update: Update,
+        batch_delay: Duration,
+        text_batcher: &mut TelegramTextBatcher,
+    ) {
+        if !self.should_process_update(&update) {
+            return;
+        }
+        if let Some(query) = approval_callback_query(&update) {
+            if let Err(err) = self.handle_approval_callback(query).await {
+                tracing::warn!("Failed to handle telegram approval callback: {}", err);
+            }
+            return;
+        }
+        let Some(msg) = self.parse_update_with_quote_trust(&update) else {
+            return;
+        };
+        if batch_delay.is_zero() || !telegram_should_batch_text(&msg) {
+            route_telegram_message(gateway, msg).await;
+        } else {
+            text_batcher.enqueue(msg);
+        }
+    }
+
+    async fn handle_poll_backoff(&self, error: GatewayError, delay_ms: u64) {
+        let consecutive_errors = self.consecutive_error_count();
+        if telegram_polling_should_pause_for_reconnect(consecutive_errors)
+            && self.polling_reconnect_threshold_reached(TELEGRAM_POLLING_RECONNECT_ERROR_THRESHOLD)
+        {
+            tracing::warn!(
+                consecutive_errors,
+                error = %error,
+                "Telegram polling exceeded reconnect threshold; pausing poll loop until gateway watcher restarts adapter"
+            );
+            self.mark_polling_unhealthy();
+            return;
+        }
+        tracing::warn!(
+            consecutive_errors,
+            delay_ms,
+            error = %error,
+            "Telegram polling error; backing off"
+        );
+        self.sleep_backoff().await;
+    }
+
     /// Routes updates while the Telegram gateway sidecar is running.
     pub async fn poll_gateway(&self, gateway: &Gateway) {
         let batch_delay = Duration::from_millis(self.config().text_batch_delay_ms);
         let mut text_batcher = TelegramTextBatcher::new(batch_delay);
         let mut webhook_cleared = false;
+        let mut checkpoint_ready = false;
+        let mut checkpoint = TelegramPollCheckpointTracker::for_token(&self.config().token);
 
         loop {
             if !self.is_running() {
@@ -97,53 +189,22 @@ impl TelegramAdapter {
                     .await;
                 continue;
             }
-
             if !self.config().polling {
                 tokio::time::sleep(Duration::from_millis(TELEGRAM_POLLING_STOPPED_RECHECK_MS))
                     .await;
                 continue;
             }
-
-            if !webhook_cleared {
-                if let Err(err) = self.delete_webhook(false).await {
-                    tracing::warn!("Telegram deleteWebhook before polling failed: {}", err);
-                }
-                webhook_cleared = true;
-            }
-
+            self.prepare_poll_cycle(&mut webhook_cleared, &mut checkpoint_ready, &mut checkpoint)
+                .await;
             route_ready_telegram_messages(gateway, &mut text_batcher).await;
-
-            match self.poll_with_backoff().await {
+            match self
+                .poll_with_backoff_and_checkpoint(&mut checkpoint, poll_checkpoint::unix_time_ms)
+                .await
+            {
                 PollResult::Updates(updates) => {
                     for update in updates {
-                        if !self.should_process_update(&update) {
-                            continue;
-                        }
-
-                        if let Some(query) = update.callback_query.as_ref().filter(|query| {
-                            query
-                                .data
-                                .as_deref()
-                                .is_some_and(|data| data.starts_with("approval:"))
-                        }) {
-                            if let Err(err) = self.handle_approval_callback(query).await {
-                                tracing::warn!(
-                                    "Failed to handle telegram approval callback: {}",
-                                    err
-                                );
-                            }
-                            continue;
-                        }
-
-                        let Some(msg) = TelegramAdapter::parse_update(&update) else {
-                            continue;
-                        };
-
-                        if batch_delay.is_zero() || !telegram_should_batch_text(&msg) {
-                            route_telegram_message(gateway, msg).await;
-                        } else {
-                            text_batcher.enqueue(msg);
-                        }
+                        self.handle_polled_update(gateway, update, batch_delay, &mut text_batcher)
+                            .await;
                     }
                     if text_batcher.pending_len() > 0 && !batch_delay.is_zero() {
                         tokio::time::sleep(batch_delay).await;
@@ -151,28 +212,7 @@ impl TelegramAdapter {
                     }
                 }
                 PollResult::Backoff { error, delay_ms } => {
-                    let consecutive_errors = self.consecutive_error_count();
-                    if telegram_polling_should_pause_for_reconnect(consecutive_errors)
-                        && self.polling_reconnect_threshold_reached(
-                            TELEGRAM_POLLING_RECONNECT_ERROR_THRESHOLD,
-                        )
-                    {
-                        tracing::warn!(
-                            consecutive_errors,
-                            error = %error,
-                            "Telegram polling exceeded reconnect threshold; pausing poll loop until gateway watcher restarts adapter"
-                        );
-                        self.mark_polling_unhealthy();
-                        continue;
-                    }
-
-                    tracing::warn!(
-                        consecutive_errors,
-                        delay_ms,
-                        error = %error,
-                        "Telegram polling error; backing off"
-                    );
-                    self.sleep_backoff().await;
+                    self.handle_poll_backoff(error, delay_ms).await;
                 }
             }
         }
@@ -186,3 +226,7 @@ mod tests;
 #[cfg(test)]
 #[path = "conformance_tests.rs"]
 mod conformance_tests;
+
+#[cfg(test)]
+#[path = "gateway_polling_trust_tests.rs"]
+mod trust_tests;
