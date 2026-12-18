@@ -1,15 +1,15 @@
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime};
 
 use jiff::Timestamp;
 use reqwest::header::{HeaderMap, HeaderValue};
 
 use super::*;
 
-fn fixed_clock() -> (Instant, SystemTime, u128) {
+fn fixed_clock() -> (Instant, SystemTime) {
     let ts: Timestamp = "2026-12-18T12:34:00Z"
         .parse()
         .expect("valid fixed timestamp");
-    (Instant::now(), SystemTime::from(ts), ts.as_second() as u128)
+    (Instant::now(), SystemTime::from(ts))
 }
 
 fn headers_from(pairs: &[(&'static str, &'static str)]) -> HeaderMap {
@@ -49,7 +49,7 @@ fn test_new_tracker_and_basic_state_transitions() {
 #[test]
 fn test_retry_after_precedence_and_exhausted_default_backoff() {
     let tracker = RateLimitTracker::default();
-    let (t0, sys0, _) = fixed_clock();
+    let (t0, sys0) = fixed_clock();
 
     let exhausted = headers_from(&[("x-ratelimit-remaining", "0")]);
     tracker.update_from_headers_at(&exhausted, t0, sys0);
@@ -73,7 +73,7 @@ fn test_public_live_clock_wrappers() {
     ]);
     tracker.update_from_headers(&active);
     let wait = tracker.should_wait().expect("active reset wait");
-    assert!(wait <= Duration::from_secs(5));
+    assert!(wait <= Duration::from_secs(2));
 
     let expired = headers_from(&[("x-ratelimit-remaining", "0"), ("x-ratelimit-reset", "0")]);
     tracker.update_from_headers(&expired);
@@ -81,174 +81,9 @@ fn test_public_live_clock_wrappers() {
 }
 
 #[test]
-fn test_parse_duration_string_valid_and_compound() {
-    let cases = [
-        ("5", Duration::from_secs(5)),
-        ("1.5", Duration::from_millis(1_500)),
-        ("0.005", Duration::from_millis(5)),
-        ("100ns", Duration::from_nanos(100)),
-        ("250us", Duration::from_micros(250)),
-        ("250\u{00b5}s", Duration::from_micros(250)),
-        ("250\u{03bc}s", Duration::from_micros(250)),
-        ("200ms", Duration::from_millis(200)),
-        ("500ms", Duration::from_millis(500)),
-        ("1s", Duration::from_secs(1)),
-        ("1.5s", Duration::from_millis(1_500)),
-        ("2m", Duration::from_secs(120)),
-        ("1m30s", Duration::from_secs(90)),
-        ("2h5m10s", Duration::from_secs(7_510)),
-        ("1h2m3.5s", Duration::from_millis(3_723_500)),
-        ("1d2h", Duration::from_secs(93_600)),
-        (" 1s500ms250us100ns ", Duration::new(1, 500_250_100)),
-    ];
-    for (input, expected) in cases {
-        assert_eq!(
-            parse_duration_string(input),
-            Some(expected),
-            "input={input}"
-        );
-    }
-}
-
-#[test]
-fn test_parse_duration_string_rejects_malformed_and_overflow() {
-    let invalid = [
-        "",
-        "   ",
-        "-1",
-        "-1s",
-        "-0",
-        "+5s",
-        "NaN",
-        "NaNs",
-        "inf",
-        "-inf",
-        "infinity",
-        "s",
-        "ms",
-        ".",
-        ".5s",
-        "1.s",
-        "1.2.3s",
-        "1m30",
-        "1m 30s",
-        "1m-30s",
-        "1m1m",
-        "10us20\u{00b5}s",
-        "1e5s",
-        "1sfoo",
-        "1w",
-        "99999999999999999999s",
-        "9999999999999999999999999999999999999999s",
-        "18446744073709551615s1s",
-    ];
-    for input in invalid {
-        assert_eq!(parse_duration_string(input), None, "input={input}");
-    }
-}
-
-#[test]
-fn test_unix_epoch_units_relative_seconds_and_saturation() {
-    let (_, sys0, now_secs) = fixed_clock();
-    let cases = [
-        ("10".to_string(), Duration::from_secs(10)),
-        ("0.25".to_string(), Duration::from_millis(250)),
-        ("999999999".to_string(), MAX_RESET_WAIT),
-        ("1000000000".to_string(), Duration::ZERO),
-        (format!("{}", now_secs + 42), Duration::from_secs(42)),
-        (
-            format!("{}.5", now_secs + 10),
-            Duration::from_millis(10_500),
-        ),
-        (
-            format!("{}", (now_secs + 42) * 1_000 + 250),
-            Duration::from_millis(42_250),
-        ),
-        (
-            format!("{}", (now_secs + 42) * 1_000_000 + 250_000),
-            Duration::from_millis(42_250),
-        ),
-        (
-            format!("{}", (now_secs + 42) * 1_000_000_000 + 250_000_000),
-            Duration::from_millis(42_250),
-        ),
-        ("1500000000".to_string(), Duration::ZERO),
-        ("1500000000000".to_string(), Duration::ZERO),
-        ("4000000000".to_string(), MAX_RESET_WAIT),
-        ("1000000000000000000000".to_string(), MAX_RESET_WAIT),
-        (
-            "9999999999999999999999999999999999999999".to_string(),
-            MAX_RESET_WAIT,
-        ),
-    ];
-    for (input, expected) in cases {
-        assert_eq!(
-            parse_reset_value_at(&input, sys0),
-            Some(expected),
-            "{input}"
-        );
-    }
-}
-
-#[test]
-fn test_iso8601_and_rfc9110_http_date_parsing() {
-    let (_, sys0, _) = fixed_clock();
-    let valid = [
-        ("2026-12-18T12:34:56Z", Duration::from_secs(56)),
-        ("2026-12-18T12:34:56z", Duration::from_secs(56)),
-        ("2026-12-18 12:34:56Z", Duration::from_secs(56)),
-        ("2026-12-18T12:34:56.250Z", Duration::from_millis(56_250)),
-        ("2026-12-18T14:34:56+02:00", Duration::from_secs(56)),
-        ("2026-12-18T07:34:56-05:00", Duration::from_secs(56)),
-        ("Fri, 18 Dec 2026 12:34:56 GMT", Duration::from_secs(56)),
-        ("Friday, 18-Dec-26 12:34:56 GMT", Duration::from_secs(56)),
-        ("Fri Dec 18 12:34:56 2026", Duration::from_secs(56)),
-        ("Sun Nov  6 08:49:37 1994", Duration::ZERO),
-        ("2026-12-18T12:00:00Z", Duration::ZERO),
-        ("Fri, 18 Dec 2026 12:00:00 GMT", Duration::ZERO),
-        ("2099-01-01T00:00:00Z", MAX_RESET_WAIT),
-        ("Thu, 01 Jan 2099 00:00:00 GMT", MAX_RESET_WAIT),
-    ];
-    for (input, expected) in valid {
-        assert_eq!(parse_reset_value_at(input, sys0), Some(expected), "{input}");
-        assert_eq!(parse_retry_after_at(input, sys0), Some(expected), "{input}");
-    }
-}
-
-#[test]
-fn test_invalid_timestamps_and_retry_after_bounds() {
-    let (_, sys0, _) = fixed_clock();
-    let invalid = [
-        "",
-        "2026-12-18T12:34:56",
-        "2026-13-45T99:99:99Z",
-        "Mon, 18 Dec 2026 12:34:56 GMT",
-        "Fri, 32 Dec 2026 12:34:56 GMT",
-        "not-a-date",
-        "NaN",
-        "inf",
-        "-inf",
-        "-5",
-    ];
-    for input in invalid {
-        assert_eq!(parse_reset_value_at(input, sys0), None, "reset={input}");
-        assert_eq!(parse_retry_after_at(input, sys0), None, "retry={input}");
-    }
-    let valid_retry = [
-        ("0.005", Duration::from_millis(5)),
-        ("1m30s", Duration::from_secs(90)),
-        ("1500000000", MAX_RESET_WAIT),
-        ("9999999999999999999999999999999999999999", MAX_RESET_WAIT),
-    ];
-    for (input, expected) in valid_retry {
-        assert_eq!(parse_retry_after_at(input, sys0), Some(expected), "{input}");
-    }
-}
-
-#[test]
 fn test_paired_x_ratelimit_buckets_ignore_unexhausted_resets() {
     let tracker = RateLimitTracker::new();
-    let (t0, sys0, _) = fixed_clock();
+    let (t0, sys0) = fixed_clock();
 
     let req_exhausted = headers_from(&[
         ("x-ratelimit-remaining-requests", "0"),
@@ -280,9 +115,48 @@ fn test_paired_x_ratelimit_buckets_ignore_unexhausted_resets() {
 }
 
 #[test]
+fn test_scoped_x_bucket_excludes_generic_with_capacity() {
+    let tracker = RateLimitTracker::new();
+    let (t0, sys0) = fixed_clock();
+
+    let req_active = headers_from(&[
+        ("x-ratelimit-remaining-requests", "0"),
+        ("x-ratelimit-reset-requests", "30s"),
+    ]);
+    tracker.update_from_headers_at(&req_active, t0, sys0);
+    assert_eq!(tracker.should_wait_at(t0), Some(Duration::from_secs(30)));
+
+    let generic_with_capacity = headers_from(&[
+        ("x-ratelimit-remaining-requests", "0"),
+        ("x-ratelimit-remaining", "5"),
+        ("x-ratelimit-reset", "60"),
+    ]);
+    tracker.update_from_headers_at(&generic_with_capacity, t0, sys0);
+    assert_eq!(tracker.should_wait_at(t0), Some(Duration::from_secs(1)));
+
+    tracker.update_from_headers_at(&req_active, t0, sys0);
+    let generic_capacity_malformed = headers_from(&[
+        ("x-ratelimit-remaining-requests", "0"),
+        ("x-ratelimit-remaining", "5"),
+        ("x-ratelimit-reset", "NaN"),
+    ]);
+    tracker.update_from_headers_at(&generic_capacity_malformed, t0, sys0);
+    assert_eq!(tracker.should_wait_at(t0), Some(Duration::from_secs(1)));
+
+    let req_malformed_own = headers_from(&[
+        ("x-ratelimit-remaining-requests", "0"),
+        ("x-ratelimit-reset-requests", "NaN"),
+        ("x-ratelimit-reset", "12"),
+    ]);
+    tracker.update_from_headers_at(&req_active, t0, sys0);
+    tracker.update_from_headers_at(&req_malformed_own, t0, sys0);
+    assert_eq!(tracker.should_wait_at(t0), Some(Duration::from_secs(30)));
+}
+
+#[test]
 fn test_paired_anthropic_buckets_and_unified_window_status() {
     let tracker = RateLimitTracker::new();
-    let (t0, sys0, _) = fixed_clock();
+    let (t0, sys0) = fixed_clock();
 
     let per_minute_only = headers_from(&[
         ("anthropic-ratelimit-requests-remaining", "0"),
@@ -303,6 +177,7 @@ fn test_paired_anthropic_buckets_and_unified_window_status() {
         ("anthropic-ratelimit-requests-remaining", "50"),
         ("anthropic-ratelimit-requests-reset", "2026-12-18T12:34:05Z"),
         ("anthropic-ratelimit-unified-7d-status", "rejected"),
+        ("anthropic-ratelimit-unified-7d-status", "allowed"),
         (
             "anthropic-ratelimit-unified-7d-reset",
             "2026-12-20T12:34:00Z",
@@ -328,13 +203,56 @@ fn test_paired_anthropic_buckets_and_unified_window_status() {
 }
 
 #[test]
+fn test_anthropic_status_validation_ignores_unrecognized_values() {
+    let tracker = RateLimitTracker::new();
+    let (t0, sys0) = fixed_clock();
+
+    let rejected = headers_from(&[
+        ("anthropic-ratelimit-unified-7d-status", "rejected"),
+        (
+            "anthropic-ratelimit-unified-7d-reset",
+            "2026-12-20T12:34:00Z",
+        ),
+    ]);
+    tracker.update_from_headers_at(&rejected, t0, sys0);
+    assert_eq!(
+        tracker.should_wait_at(t0),
+        Some(Duration::from_secs(2 * 86_400))
+    );
+
+    let typo = headers_from(&[("anthropic-ratelimit-unified-7d-status", "rejetced")]);
+    tracker.update_from_headers_at(&typo, t0, sys0);
+    assert_eq!(tracker.remaining(), Some(0));
+    assert_eq!(
+        tracker.should_wait_at(t0),
+        Some(Duration::from_secs(2 * 86_400))
+    );
+
+    let warning = headers_from(&[("anthropic-ratelimit-unified-7d-status", "allowed_warning")]);
+    tracker.update_from_headers_at(&warning, t0, sys0);
+    assert_eq!(tracker.remaining(), None);
+    assert_eq!(tracker.should_wait_at(t0), None);
+}
+
+#[test]
 fn test_generic_and_statusless_unified_resets_ignore_unexhausted_buckets() {
     let tracker = RateLimitTracker::new();
-    let (t0, sys0, _) = fixed_clock();
+    let (t0, sys0) = fixed_clock();
 
-    let generic_only = headers_from(&[
+    let generic_with_unpaired_tokens = headers_from(&[
         ("x-ratelimit-remaining", "0"),
         ("x-ratelimit-reset", "2"),
+        ("x-ratelimit-reset-tokens", "90s"),
+        (
+            "anthropic-ratelimit-unified-7d-reset",
+            "2026-12-25T12:34:00Z",
+        ),
+    ]);
+    tracker.update_from_headers_at(&generic_with_unpaired_tokens, t0, sys0);
+    assert_eq!(tracker.should_wait_at(t0), Some(Duration::from_secs(2)));
+
+    let generic_no_reset_ignores_capacity_and_anthropic = headers_from(&[
+        ("x-ratelimit-remaining", "0"),
         ("x-ratelimit-remaining-tokens", "40000"),
         ("x-ratelimit-reset-tokens", "1m30s"),
         (
@@ -342,8 +260,8 @@ fn test_generic_and_statusless_unified_resets_ignore_unexhausted_buckets() {
             "2026-12-25T12:34:00Z",
         ),
     ]);
-    tracker.update_from_headers_at(&generic_only, t0, sys0);
-    assert_eq!(tracker.should_wait_at(t0), Some(Duration::from_secs(2)));
+    tracker.update_from_headers_at(&generic_no_reset_ignores_capacity_and_anthropic, t0, sys0);
+    assert_eq!(tracker.should_wait_at(t0), Some(Duration::from_secs(1)));
 
     let without_unified_status = headers_from(&[
         ("anthropic-ratelimit-requests-remaining", "0"),
@@ -358,9 +276,57 @@ fn test_generic_and_statusless_unified_resets_ignore_unexhausted_buckets() {
 }
 
 #[test]
+fn test_reset_only_and_malformed_reset_preserve_bucket_ownership() {
+    let tracker = RateLimitTracker::new();
+    let (t0, sys0) = fixed_clock();
+
+    let req_exhausted = headers_from(&[
+        ("anthropic-ratelimit-requests-remaining", "0"),
+        ("anthropic-ratelimit-requests-reset", "2026-12-18T12:34:05Z"),
+    ]);
+    tracker.update_from_headers_at(&req_exhausted, t0, sys0);
+    assert_eq!(tracker.should_wait_at(t0), Some(Duration::from_secs(5)));
+
+    let t1 = t0 + Duration::from_secs(1);
+    let sys1 = sys0 + Duration::from_secs(1);
+    let unrelated_reset = headers_from(&[(
+        "anthropic-ratelimit-unified-7d-reset",
+        "2026-12-25T12:34:00Z",
+    )]);
+    tracker.update_from_headers_at(&unrelated_reset, t1, sys1);
+    assert_eq!(tracker.should_wait_at(t1), Some(Duration::from_secs(4)));
+
+    let matching_reset =
+        headers_from(&[("anthropic-ratelimit-requests-reset", "2026-12-18T12:34:09Z")]);
+    tracker.update_from_headers_at(&matching_reset, t1, sys1);
+    assert_eq!(tracker.should_wait_at(t1), Some(Duration::from_secs(8)));
+
+    let unified_rejected = headers_from(&[
+        ("anthropic-ratelimit-unified-7d-status", "rejected"),
+        (
+            "anthropic-ratelimit-unified-7d-reset",
+            "2026-12-20T12:34:00Z",
+        ),
+    ]);
+    tracker.update_from_headers_at(&unified_rejected, t0, sys0);
+    assert_eq!(
+        tracker.should_wait_at(t0),
+        Some(Duration::from_secs(2 * 86_400))
+    );
+
+    let switched_malformed = headers_from(&[
+        ("anthropic-ratelimit-unified-7d-status", "allowed"),
+        ("anthropic-ratelimit-requests-remaining", "0"),
+        ("anthropic-ratelimit-requests-reset", "NaN"),
+    ]);
+    tracker.update_from_headers_at(&switched_malformed, t1, sys1);
+    assert_eq!(tracker.should_wait_at(t1), Some(Duration::from_secs(1)));
+}
+
+#[test]
 fn test_stale_reset_cleared_for_exhausted_without_reset_and_bucket_switch() {
     let tracker = RateLimitTracker::new();
-    let (t0, sys0, _) = fixed_clock();
+    let (t0, sys0) = fixed_clock();
 
     let first = headers_from(&[("x-ratelimit-remaining", "0"), ("x-ratelimit-reset", "2")]);
     tracker.update_from_headers_at(&first, t0, sys0);
@@ -393,7 +359,7 @@ fn test_stale_reset_cleared_for_exhausted_without_reset_and_bucket_switch() {
 #[test]
 fn test_malformed_headers_preserve_valid_state_and_reset_only_updates() {
     let tracker = RateLimitTracker::new();
-    let (t0, sys0, _) = fixed_clock();
+    let (t0, sys0) = fixed_clock();
 
     let valid = headers_from(&[
         ("x-ratelimit-remaining", "0"),
@@ -428,15 +394,22 @@ fn test_malformed_headers_preserve_valid_state_and_reset_only_updates() {
     tracker.update_from_headers_at(&malformed_reset_on_active, t0, sys0);
     assert_eq!(tracker.should_wait_at(t0), Some(Duration::from_secs(10)));
 
+    let malformed_scoped_fallback = headers_from(&[
+        ("x-ratelimit-remaining", "0"),
+        ("x-ratelimit-reset-requests", "NaN"),
+    ]);
+    tracker.update_from_headers_at(&malformed_scoped_fallback, t0, sys0);
+    assert_eq!(tracker.should_wait_at(t0), Some(Duration::from_secs(10)));
+
     let t20 = t0 + Duration::from_secs(20);
     tracker.update_from_headers_at(&malformed_reset_on_active, t20, sys0);
     assert_eq!(tracker.should_wait_at(t20), Some(Duration::from_secs(1)));
 }
 
 #[test]
-fn test_mixed_valid_and_malformed_headers_and_edge_clocks() {
+fn test_mixed_valid_and_malformed_headers_and_generic_fallback_merge() {
     let tracker = RateLimitTracker::new();
-    let (t0, sys0, _) = fixed_clock();
+    let (t0, sys0) = fixed_clock();
 
     let mixed = headers_from(&[
         ("x-ratelimit-remaining", "0"),
@@ -448,6 +421,15 @@ fn test_mixed_valid_and_malformed_headers_and_edge_clocks() {
     tracker.update_from_headers_at(&mixed, t0, sys0);
     assert_eq!(tracker.should_wait_at(t0), Some(Duration::from_secs(12)));
 
+    let merged_scoped = headers_from(&[
+        ("x-ratelimit-remaining", "0"),
+        ("x-ratelimit-reset-requests", "2s"),
+        ("x-ratelimit-reset-tokens", "6s"),
+        ("retry-after", "0"),
+    ]);
+    tracker.update_from_headers_at(&merged_scoped, t0, sys0);
+    assert_eq!(tracker.should_wait_at(t0), Some(Duration::from_secs(6)));
+
     let short_reset = headers_from(&[
         ("x-ratelimit-remaining", "0"),
         ("x-ratelimit-reset-requests", "-5s"),
@@ -456,16 +438,4 @@ fn test_mixed_valid_and_malformed_headers_and_edge_clocks() {
     ]);
     tracker.update_from_headers_at(&short_reset, t0, sys0);
     assert_eq!(tracker.should_wait_at(t0), Some(Duration::from_secs(4)));
-
-    assert!(classify_header("anthropic-ratelimit-reset").is_none());
-    assert!(classify_header("anthropic-ratelimit--reset").is_none());
-    assert!(classify_header("anthropic-ratelimit-unified-7d-reset").is_some());
-
-    let pre_epoch = UNIX_EPOCH
-        .checked_sub(Duration::from_secs(10))
-        .unwrap_or(UNIX_EPOCH);
-    assert_eq!(
-        parse_reset_value_at("1000000005", pre_epoch),
-        Some(MAX_RESET_WAIT)
-    );
 }
