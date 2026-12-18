@@ -2,9 +2,21 @@
 //!
 //! Requirement 16.1
 
+use std::cmp::Ordering;
 use std::collections::HashMap;
+use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
+
+pub mod circuit_breaker;
+
+#[cfg(test)]
+mod circuit_breaker_tests;
+
+pub use circuit_breaker::{
+    provider_model_key, AdmissionDecision, CircuitBreakerConfig, CircuitState,
+    ProviderCircuitBreaker, StagnationConfig, StagnationKind, StagnationTracker, StagnationVerdict,
+};
 
 // ---------------------------------------------------------------------------
 // ModelCapability
@@ -60,7 +72,7 @@ pub struct ModelRequirements {
 // ---------------------------------------------------------------------------
 
 /// Errors that can occur during model routing.
-#[derive(Debug, Clone, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RouterError {
     #[error("no models registered")]
     NoModelsRegistered,
@@ -70,6 +82,9 @@ pub enum RouterError {
 
     #[error("model not found: {0}")]
     ModelNotFound(String),
+
+    #[error("all {candidates_checked} matching model candidates are unavailable due to open circuit breakers")]
+    AllCandidatesUnavailable { candidates_checked: usize },
 }
 
 // ---------------------------------------------------------------------------
@@ -108,78 +123,60 @@ impl SmartModelRouter {
         prompt: &str,
         requirements: &ModelRequirements,
     ) -> Result<String, RouterError> {
+        let ranked = self.ranked_candidates(prompt, requirements)?;
+        ranked
+            .into_iter()
+            .next()
+            .map(|model| model.name.clone())
+            .ok_or(RouterError::NoModelMatched)
+    }
+
+    /// Select the highest-ranked model matching `requirements` whose circuit
+    /// breaker admits traffic at `now`.
+    ///
+    /// Checks both provider-level keys (`model.provider`) and model-level keys
+    /// (`provider_model_key(&model.provider, &model.name)`) when tracked in
+    /// `breaker`, failing over automatically to the next healthy candidate.
+    pub fn select_healthy_model(
+        &self,
+        prompt: &str,
+        requirements: &ModelRequirements,
+        breaker: &mut ProviderCircuitBreaker,
+        now: Instant,
+    ) -> Result<&ModelInfo, RouterError> {
+        let ranked = self.ranked_candidates(prompt, requirements)?;
+        let candidates_checked = ranked.len();
+        for model in ranked {
+            if breaker.try_admit_model(&model.provider, &model.name, now) {
+                return Ok(model);
+            }
+        }
+        Err(RouterError::AllCandidatesUnavailable { candidates_checked })
+    }
+
+    fn ranked_candidates(
+        &self,
+        prompt: &str,
+        requirements: &ModelRequirements,
+    ) -> Result<Vec<&ModelInfo>, RouterError> {
         if self.models.is_empty() {
             return Err(RouterError::NoModelsRegistered);
         }
 
         let prompt_tokens = estimate_tokens(prompt);
-
-        // 1. Filter by capabilities
-        let candidates: Vec<&ModelInfo> = self
+        let mut candidates: Vec<&ModelInfo> = self
             .models
             .values()
-            .filter(|m| {
-                requirements
-                    .capabilities
-                    .iter()
-                    .all(|cap| m.capabilities.contains(cap))
-            })
+            .filter(|model| model_matches_requirements(model, requirements, prompt_tokens))
             .collect();
 
         if candidates.is_empty() {
             return Err(RouterError::NoModelMatched);
         }
 
-        // 2. Filter by context window
-        let candidates: Vec<&ModelInfo> = candidates
-            .into_iter()
-            .filter(|m| {
-                requirements
-                    .max_context
-                    .is_none_or(|mc| m.context_window >= mc)
-            })
-            .collect();
-
-        if candidates.is_empty() {
-            return Err(RouterError::NoModelMatched);
-        }
-
-        // 3. Filter by max cost
-        let candidates: Vec<&ModelInfo> = candidates
-            .into_iter()
-            .filter(|m| {
-                let estimated = m.cost_per_input_token * prompt_tokens as f64;
-                requirements.max_cost.is_none_or(|mc| estimated <= mc)
-            })
-            .collect();
-
-        if candidates.is_empty() {
-            return Err(RouterError::NoModelMatched);
-        }
-
-        // 4. Rank — lowest cost wins; if prefer_fast, break ties by provider
-        //    heuristics (prefer "gpt" over "claude" as a proxy for speed).
-        let best = if requirements.prefer_fast {
-            candidates.into_iter().min_by(|a, b| {
-                let cost_a = a.cost_per_input_token * prompt_tokens as f64;
-                let cost_b = b.cost_per_input_token * prompt_tokens as f64;
-                cost_a
-                    .partial_cmp(&cost_b)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-                    .then(fastness_score(a).cmp(&fastness_score(b)))
-            })
-        } else {
-            candidates.into_iter().min_by(|a, b| {
-                let cost_a = a.cost_per_input_token * prompt_tokens as f64;
-                let cost_b = b.cost_per_input_token * prompt_tokens as f64;
-                cost_a
-                    .partial_cmp(&cost_b)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            })
-        };
-
-        best.map(|m| m.name.clone())
-            .ok_or(RouterError::NoModelMatched)
+        candidates
+            .sort_by(|a, b| compare_candidates(a, b, prompt_tokens, requirements.prefer_fast));
+        Ok(candidates)
     }
 
     /// Get a model's info by name.
@@ -208,6 +205,42 @@ fn estimate_tokens(text: &str) -> usize {
     (text.len() / 4).max(1)
 }
 
+fn model_matches_requirements(
+    model: &ModelInfo,
+    requirements: &ModelRequirements,
+    prompt_tokens: usize,
+) -> bool {
+    let has_caps = requirements
+        .capabilities
+        .iter()
+        .all(|cap| model.capabilities.contains(cap));
+    let fits_context = requirements
+        .max_context
+        .is_none_or(|min_ctx| model.context_window >= min_ctx);
+    let estimated_cost = model.cost_per_input_token * prompt_tokens as f64;
+    let fits_cost = requirements
+        .max_cost
+        .is_none_or(|max_cost| estimated_cost <= max_cost);
+    has_caps && fits_context && fits_cost
+}
+
+fn compare_candidates(
+    a: &ModelInfo,
+    b: &ModelInfo,
+    prompt_tokens: usize,
+    prefer_fast: bool,
+) -> Ordering {
+    let cost_a = a.cost_per_input_token * prompt_tokens as f64;
+    let cost_b = b.cost_per_input_token * prompt_tokens as f64;
+    let cost_ord = cost_a.total_cmp(&cost_b);
+    let speed_ord = if prefer_fast {
+        fastness_score(a).cmp(&fastness_score(b))
+    } else {
+        Ordering::Equal
+    };
+    cost_ord.then(speed_ord).then(a.name.cmp(&b.name))
+}
+
 /// Fastness heuristic: smaller number = faster.
 /// Models with "mini" or "flash" in their name are considered fast.
 fn fastness_score(model: &ModelInfo) -> u32 {
@@ -227,103 +260,105 @@ fn fastness_score(model: &ModelInfo) -> u32 {
 // Default models
 // ---------------------------------------------------------------------------
 
+struct DefaultModelSpec {
+    name: &'static str,
+    provider: &'static str,
+    context_window: usize,
+    cost_per_input_token: f64,
+    cost_per_output_token: f64,
+    capabilities: &'static [ModelCapability],
+}
+
+const STANDARD_CAPS: &[ModelCapability] = &[
+    ModelCapability::Chat,
+    ModelCapability::Vision,
+    ModelCapability::Code,
+    ModelCapability::FunctionCalling,
+    ModelCapability::Streaming,
+];
+
+const REASONING_VISION_CAPS: &[ModelCapability] = &[
+    ModelCapability::Chat,
+    ModelCapability::Vision,
+    ModelCapability::Code,
+    ModelCapability::FunctionCalling,
+    ModelCapability::Streaming,
+    ModelCapability::Reasoning,
+];
+
+const REASONING_TEXT_CAPS: &[ModelCapability] = &[
+    ModelCapability::Chat,
+    ModelCapability::Code,
+    ModelCapability::FunctionCalling,
+    ModelCapability::Streaming,
+    ModelCapability::Reasoning,
+];
+
+const DEFAULT_MODEL_SPECS: &[DefaultModelSpec] = &[
+    DefaultModelSpec {
+        name: "gpt-4o",
+        provider: "openai",
+        context_window: 128_000,
+        cost_per_input_token: 2.5e-6,
+        cost_per_output_token: 1.0e-5,
+        capabilities: REASONING_VISION_CAPS,
+    },
+    DefaultModelSpec {
+        name: "gpt-4o-mini",
+        provider: "openai",
+        context_window: 128_000,
+        cost_per_input_token: 1.5e-7,
+        cost_per_output_token: 6.0e-7,
+        capabilities: STANDARD_CAPS,
+    },
+    DefaultModelSpec {
+        name: "claude-sonnet-4-20250514",
+        provider: "anthropic",
+        context_window: 200_000,
+        cost_per_input_token: 3.0e-6,
+        cost_per_output_token: 1.5e-5,
+        capabilities: REASONING_VISION_CAPS,
+    },
+    DefaultModelSpec {
+        name: "claude-haiku-3-5-20241022",
+        provider: "anthropic",
+        context_window: 200_000,
+        cost_per_input_token: 8.0e-7,
+        cost_per_output_token: 4.0e-6,
+        capabilities: STANDARD_CAPS,
+    },
+    DefaultModelSpec {
+        name: "gemini-2.0-flash",
+        provider: "google",
+        context_window: 1_048_576,
+        cost_per_input_token: 1.0e-7,
+        cost_per_output_token: 4.0e-7,
+        capabilities: STANDARD_CAPS,
+    },
+    DefaultModelSpec {
+        name: "o3",
+        provider: "openai",
+        context_window: 200_000,
+        cost_per_input_token: 1.0e-5,
+        cost_per_output_token: 4.0e-5,
+        capabilities: REASONING_TEXT_CAPS,
+    },
+];
+
 /// Create a router pre-loaded with common models.
 impl SmartModelRouter {
     pub fn with_default_models() -> Self {
         let mut router = Self::new();
-
-        router.register(ModelInfo {
-            name: "gpt-4o".into(),
-            provider: "openai".into(),
-            context_window: 128_000,
-            cost_per_input_token: 2.5e-6,
-            cost_per_output_token: 1.0e-5,
-            capabilities: vec![
-                ModelCapability::Chat,
-                ModelCapability::Vision,
-                ModelCapability::Code,
-                ModelCapability::FunctionCalling,
-                ModelCapability::Streaming,
-                ModelCapability::Reasoning,
-            ],
-        });
-
-        router.register(ModelInfo {
-            name: "gpt-4o-mini".into(),
-            provider: "openai".into(),
-            context_window: 128_000,
-            cost_per_input_token: 1.5e-7,
-            cost_per_output_token: 6.0e-7,
-            capabilities: vec![
-                ModelCapability::Chat,
-                ModelCapability::Vision,
-                ModelCapability::Code,
-                ModelCapability::FunctionCalling,
-                ModelCapability::Streaming,
-            ],
-        });
-
-        router.register(ModelInfo {
-            name: "claude-sonnet-4-20250514".into(),
-            provider: "anthropic".into(),
-            context_window: 200_000,
-            cost_per_input_token: 3.0e-6,
-            cost_per_output_token: 1.5e-5,
-            capabilities: vec![
-                ModelCapability::Chat,
-                ModelCapability::Vision,
-                ModelCapability::Code,
-                ModelCapability::FunctionCalling,
-                ModelCapability::Streaming,
-                ModelCapability::Reasoning,
-            ],
-        });
-
-        router.register(ModelInfo {
-            name: "claude-haiku-3-5-20241022".into(),
-            provider: "anthropic".into(),
-            context_window: 200_000,
-            cost_per_input_token: 8.0e-7,
-            cost_per_output_token: 4.0e-6,
-            capabilities: vec![
-                ModelCapability::Chat,
-                ModelCapability::Vision,
-                ModelCapability::Code,
-                ModelCapability::FunctionCalling,
-                ModelCapability::Streaming,
-            ],
-        });
-
-        router.register(ModelInfo {
-            name: "gemini-2.0-flash".into(),
-            provider: "google".into(),
-            context_window: 1_048_576,
-            cost_per_input_token: 1.0e-7,
-            cost_per_output_token: 4.0e-7,
-            capabilities: vec![
-                ModelCapability::Chat,
-                ModelCapability::Vision,
-                ModelCapability::Code,
-                ModelCapability::FunctionCalling,
-                ModelCapability::Streaming,
-            ],
-        });
-
-        router.register(ModelInfo {
-            name: "o3".into(),
-            provider: "openai".into(),
-            context_window: 200_000,
-            cost_per_input_token: 1.0e-5,
-            cost_per_output_token: 4.0e-5,
-            capabilities: vec![
-                ModelCapability::Chat,
-                ModelCapability::Code,
-                ModelCapability::FunctionCalling,
-                ModelCapability::Streaming,
-                ModelCapability::Reasoning,
-            ],
-        });
-
+        for spec in DEFAULT_MODEL_SPECS {
+            router.register(ModelInfo {
+                name: spec.name.into(),
+                provider: spec.provider.into(),
+                context_window: spec.context_window,
+                cost_per_input_token: spec.cost_per_input_token,
+                cost_per_output_token: spec.cost_per_output_token,
+                capabilities: spec.capabilities.to_vec(),
+            });
+        }
         router
     }
 }
