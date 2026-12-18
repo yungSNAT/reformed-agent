@@ -88,33 +88,12 @@ fn save_openrouter_compat_data_uri(
 }
 
 async fn save_openrouter_compat_remote_image(
-    client: &Client,
+    _client: &Client,
     image_url: &str,
     output_dir: &Path,
     provider: &str,
 ) -> Result<PathBuf, ToolError> {
-    let resp = client.get(image_url).send().await.map_err(|e| {
-        ToolError::ExecutionFailed(format!(
-            "Could not download generated image {image_url}: {e}"
-        ))
-    })?;
-    let status = resp.status();
-    let content_type = resp
-        .headers()
-        .get("content-type")
-        .and_then(|value| value.to_str().ok())
-        .map(ToOwned::to_owned);
-    if !status.is_success() {
-        return Err(ToolError::ExecutionFailed(format!(
-            "Could not download generated image {image_url}: HTTP {status}"
-        )));
-    }
-    let ext = url_extension(image_url)
-        .unwrap_or_else(|| extension_for_mime(content_type.as_deref()).to_string());
-    let bytes = resp.bytes().await.map_err(|e| {
-        ToolError::ExecutionFailed(format!("Could not read generated image {image_url}: {e}"))
-    })?;
-    write_openrouter_compat_image_bytes(output_dir, provider, ext.as_str(), bytes.as_ref())
+    http_ops::save_remote_image(image_url, output_dir, provider).await
 }
 
 fn write_openrouter_compat_image_bytes(

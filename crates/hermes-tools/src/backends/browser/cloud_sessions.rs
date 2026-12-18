@@ -1,8 +1,12 @@
 impl BrowserbaseBrowserBackend {
     pub fn new(config: BrowserbaseConfig) -> Self {
+        let client = http_guard::build_infallible_api_client(
+            &config.base_url,
+            http_guard::DEFAULT_REQUEST_TIMEOUT,
+        );
         Self {
             config,
-            client: reqwest::Client::new(),
+            client,
             session: Mutex::new(None),
             cdp: CloudCdpConnection::default(),
         }
@@ -27,65 +31,48 @@ impl BrowserbaseBrowserBackend {
     }
 
     async fn create_session(&self) -> Result<BrowserbaseSession, ToolError> {
-        let mut omit_keep_alive = false;
-        let mut omit_proxies = false;
-        let mut keepalive_fallback = false;
-        let mut proxies_fallback = false;
-
-        let mut response = self.post_session(omit_keep_alive, omit_proxies).await?;
-        if response.status() == reqwest::StatusCode::PAYMENT_REQUIRED && self.config.keep_alive {
-            keepalive_fallback = true;
-            omit_keep_alive = true;
-            response = self.post_session(omit_keep_alive, omit_proxies).await?;
-        }
-        if response.status() == reqwest::StatusCode::PAYMENT_REQUIRED && self.config.proxies {
-            proxies_fallback = true;
-            omit_proxies = true;
-            response = self.post_session(omit_keep_alive, omit_proxies).await?;
-        }
-
-        let status = response.status();
-        let text = response.text().await.map_err(|e| {
-            ToolError::ExecutionFailed(format!("Failed to read Browserbase response: {e}"))
-        })?;
-        if !status.is_success() {
-            return Err(ToolError::ExecutionFailed(format!(
-                "Failed to create Browserbase session: {status} {text}"
-            )));
-        }
-        let data: Value = serde_json::from_str(&text).map_err(|e| {
-            ToolError::ExecutionFailed(format!("Failed to parse Browserbase response: {e}"))
-        })?;
-        let bb_session_id = data
-            .get("id")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| {
-                ToolError::ExecutionFailed("Browserbase response missing session id".into())
-            })?
-            .to_string();
-        let cdp_url = data
-            .get("connectUrl")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| {
-                ToolError::ExecutionFailed("Browserbase response missing connectUrl".into())
-            })?
-            .to_string();
-        let suffix = Uuid::new_v4().simple().to_string();
-        let session_name = format!("hermes_{}_{}", self.config.task_id, &suffix[..8]);
+        let (response, keepalive_fallback, proxies_fallback) =
+            self.post_session_with_fallbacks().await?;
+        let data = match http_guard::read_cloud_session_json(response, "Browserbase").await? {
+            Ok(data) => data,
+            Err((status, text)) => {
+                return Err(ToolError::ExecutionFailed(format!(
+                    "Failed to create Browserbase session: {status} {text}"
+                )));
+            }
+        };
+        let (bb_session_id, cdp_url) = http_guard::extract_cloud_session_ids(
+            &data,
+            "Browserbase response missing session id",
+            "Browserbase response missing connectUrl",
+            false,
+        )?;
+        let session_name = http_guard::cloud_session_name(&self.config.task_id);
         let keep_alive = self.config.keep_alive && !keepalive_fallback;
         let proxies = self.config.proxies && !proxies_fallback;
-        tracing::info!(
-            session_id = %bb_session_id,
-            session_name = %session_name,
-            keep_alive,
-            proxies,
-            advanced_stealth = self.config.advanced_stealth,
-            "created Browserbase session"
-        );
+        let stealth = self.config.advanced_stealth;
+        tracing::info!("created Browserbase session {bb_session_id} {session_name} {keep_alive} {proxies} {stealth}");
         Ok(BrowserbaseSession {
             bb_session_id,
             cdp_url,
         })
+    }
+
+    async fn post_session_with_fallbacks(
+        &self,
+    ) -> Result<(reqwest::Response, bool, bool), ToolError> {
+        let mut omit_keep_alive = false;
+        let mut omit_proxies = false;
+        let mut response = self.post_session(omit_keep_alive, omit_proxies).await?;
+        if response.status() == reqwest::StatusCode::PAYMENT_REQUIRED && self.config.keep_alive {
+            omit_keep_alive = true;
+            response = self.post_session(omit_keep_alive, omit_proxies).await?;
+        }
+        if response.status() == reqwest::StatusCode::PAYMENT_REQUIRED && self.config.proxies {
+            omit_proxies = true;
+            response = self.post_session(omit_keep_alive, omit_proxies).await?;
+        }
+        Ok((response, omit_keep_alive, omit_proxies))
     }
 
     async fn post_session(
@@ -93,6 +80,7 @@ impl BrowserbaseBrowserBackend {
         omit_keep_alive: bool,
         omit_proxies: bool,
     ) -> Result<reqwest::Response, ToolError> {
+        http_guard::validated_cloud_base_url("Browserbase", &self.config.base_url)?;
         self.client
             .post(format!("{}/v1/sessions", self.config.base_url))
             .header("Content-Type", "application/json")
@@ -123,7 +111,10 @@ impl BrowserbaseBrowserBackend {
         config: &BrowserbaseConfig,
         session_id: &str,
     ) -> Result<bool, ToolError> {
-        let request = client
+        let validated = http_guard::validated_cloud_base_url("Browserbase", &config.base_url)?;
+        let close_client =
+            http_guard::cloud_close_client(client, &validated, RELEASE_ATTEMPT_TIMEOUT);
+        let request = close_client
             .post(format!(
                 "{}/v1/sessions/{}",
                 config.base_url,
@@ -157,9 +148,13 @@ impl CloudBrowserSession for BrowserbaseBrowserBackend {
 
 impl BrowserUseBrowserBackend {
     pub fn new(config: BrowserUseConfig) -> Self {
+        let client = http_guard::build_infallible_api_client(
+            &config.base_url,
+            http_guard::DEFAULT_REQUEST_TIMEOUT,
+        );
         Self {
             config,
-            client: reqwest::Client::new(),
+            client,
             session: Mutex::new(None),
             pending_create_key: Mutex::new(None),
             cdp: CloudCdpConnection::default(),
@@ -185,79 +180,69 @@ impl BrowserUseBrowserBackend {
     }
 
     async fn create_session(&self) -> Result<BrowserUseSession, ToolError> {
-        let idempotency_key = if self.config.managed_mode {
-            Some(self.get_or_create_pending_create_key().await)
-        } else {
-            None
-        };
-
+        let idempotency_key = self.next_pending_create_key().await;
         let response = self.post_session(idempotency_key.as_deref()).await?;
-        let status = response.status();
-        let external_call_id = if self.config.managed_mode {
-            response
-                .headers()
-                .get("x-external-call-id")
-                .and_then(|value| value.to_str().ok())
-                .map(|value| value.to_string())
-        } else {
-            None
-        };
-        let text = response.text().await.map_err(|e| {
-            ToolError::ExecutionFailed(format!("Failed to read Browser Use response: {e}"))
-        })?;
-
-        if !status.is_success() {
-            if self.config.managed_mode
-                && !browser_use_should_preserve_pending_create_key(status, &text)
-            {
-                self.clear_pending_create_key().await;
+        let external_call_id = self.extract_external_call_id(&response);
+        let data = match http_guard::read_cloud_session_json(response, "Browser Use").await? {
+            Ok(data) => data,
+            Err((status, text)) => {
+                self.maybe_clear_pending_key_after_error(status, &text)
+                    .await;
+                return Err(ToolError::ExecutionFailed(format!(
+                    "Failed to create Browser Use session: {status} {text}"
+                )));
             }
-            return Err(ToolError::ExecutionFailed(format!(
-                "Failed to create Browser Use session: {status} {text}"
-            )));
-        }
-
-        let data: Value = serde_json::from_str(&text).map_err(|e| {
-            ToolError::ExecutionFailed(format!("Failed to parse Browser Use response: {e}"))
-        })?;
+        };
         if self.config.managed_mode {
             self.clear_pending_create_key().await;
         }
-        let bb_session_id = data
-            .get("id")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| {
-                ToolError::ExecutionFailed("Browser Use response missing session id".into())
-            })?
-            .to_string();
-        let cdp_url = data
-            .get("cdpUrl")
-            .or_else(|| data.get("connectUrl"))
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| {
-                ToolError::ExecutionFailed("Browser Use response missing cdpUrl".into())
-            })?
-            .to_string();
-        let suffix = Uuid::new_v4().simple().to_string();
-        let session_name = format!("hermes_{}_{}", self.config.task_id, &suffix[..8]);
-        let external_call_id_ref = external_call_id.as_deref();
-        tracing::info!(
-            session_id = %bb_session_id,
-            session_name = %session_name,
-            managed = self.config.managed_mode,
-            external_call_id = external_call_id_ref,
-            "created Browser Use session"
-        );
+        let (bb_session_id, cdp_url) = http_guard::extract_cloud_session_ids(
+            &data,
+            "Browser Use response missing session id",
+            "Browser Use response missing cdpUrl",
+            true,
+        )?;
+        let session_name = http_guard::cloud_session_name(&self.config.task_id);
+        let managed = self.config.managed_mode;
+        let call_id = external_call_id.as_deref().unwrap_or("none");
+        tracing::info!("Browser Use session {bb_session_id} {session_name} {managed} {call_id}");
         Ok(BrowserUseSession {
             bb_session_id,
             cdp_url,
         })
     }
 
+    async fn next_pending_create_key(&self) -> Option<String> {
+        if self.config.managed_mode {
+            Some(self.get_or_create_pending_create_key().await)
+        } else {
+            None
+        }
+    }
+
+    async fn maybe_clear_pending_key_after_error(&self, status: reqwest::StatusCode, text: &str) {
+        if self.config.managed_mode && !browser_use_should_preserve_pending_create_key(status, text)
+        {
+            self.clear_pending_create_key().await;
+        }
+    }
+
+    fn extract_external_call_id(&self, response: &reqwest::Response) -> Option<String> {
+        if !self.config.managed_mode {
+            return None;
+        }
+        response
+            .headers()
+            .get("x-external-call-id")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string)
+    }
+
     async fn post_session(
         &self,
         idempotency_key: Option<&str>,
     ) -> Result<reqwest::Response, ToolError> {
+        http_guard::validated_cloud_base_url("Browser Use", &self.config.base_url)?;
         let mut request = self
             .client
             .post(format!("{}/browsers", self.config.base_url))
@@ -299,7 +284,10 @@ impl BrowserUseBrowserBackend {
         config: &BrowserUseConfig,
         session_id: &str,
     ) -> Result<bool, ToolError> {
-        let mut request = client
+        let validated = http_guard::validated_cloud_base_url("Browser Use", &config.base_url)?;
+        let close_client =
+            http_guard::cloud_close_client(client, &validated, RELEASE_ATTEMPT_TIMEOUT);
+        let mut request = close_client
             .patch(format!(
                 "{}/browsers/{}",
                 config.base_url,
@@ -331,9 +319,13 @@ impl CloudBrowserSession for BrowserUseBrowserBackend {
 
 impl FirecrawlBrowserBackend {
     pub fn new(config: FirecrawlBrowserConfig) -> Self {
+        let client = http_guard::build_infallible_api_client(
+            &config.base_url,
+            http_guard::DEFAULT_REQUEST_TIMEOUT,
+        );
         Self {
             config,
-            client: reqwest::Client::new(),
+            client,
             session: Mutex::new(None),
             cdp: CloudCdpConnection::default(),
         }
@@ -359,41 +351,23 @@ impl FirecrawlBrowserBackend {
 
     async fn create_session(&self) -> Result<FirecrawlBrowserSession, ToolError> {
         let response = self.post_session().await?;
-        let status = response.status();
-        let text = response.text().await.map_err(|e| {
-            ToolError::ExecutionFailed(format!("Failed to read Firecrawl browser response: {e}"))
-        })?;
-        if !status.is_success() {
-            return Err(ToolError::ExecutionFailed(format!(
-                "Failed to create Firecrawl browser session: {status} {text}"
-            )));
-        }
-        let data: Value = serde_json::from_str(&text).map_err(|e| {
-            ToolError::ExecutionFailed(format!("Failed to parse Firecrawl browser response: {e}"))
-        })?;
-        let bb_session_id = data
-            .get("id")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| {
-                ToolError::ExecutionFailed("Firecrawl browser response missing id".into())
-            })?
-            .to_string();
-        let cdp_url = data
-            .get("cdpUrl")
-            .or_else(|| data.get("connectUrl"))
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| {
-                ToolError::ExecutionFailed("Firecrawl browser response missing cdpUrl".into())
-            })?
-            .to_string();
-        let suffix = Uuid::new_v4().simple().to_string();
-        let session_name = format!("hermes_{}_{}", self.config.task_id, &suffix[..8]);
-        tracing::info!(
-            session_id = %bb_session_id,
-            session_name = %session_name,
-            ttl_secs = self.config.ttl_secs,
-            "created Firecrawl browser session"
-        );
+        let data = match http_guard::read_cloud_session_json(response, "Firecrawl browser").await? {
+            Ok(data) => data,
+            Err((status, text)) => {
+                return Err(ToolError::ExecutionFailed(format!(
+                    "Failed to create Firecrawl browser session: {status} {text}"
+                )));
+            }
+        };
+        let (bb_session_id, cdp_url) = http_guard::extract_cloud_session_ids(
+            &data,
+            "Firecrawl browser response missing id",
+            "Firecrawl browser response missing cdpUrl",
+            true,
+        )?;
+        let session_name = http_guard::cloud_session_name(&self.config.task_id);
+        let ttl_secs = self.config.ttl_secs;
+        tracing::info!("Firecrawl session {bb_session_id} {session_name} ttl={ttl_secs}");
         Ok(FirecrawlBrowserSession {
             bb_session_id,
             cdp_url,
@@ -401,6 +375,7 @@ impl FirecrawlBrowserBackend {
     }
 
     async fn post_session(&self) -> Result<reqwest::Response, ToolError> {
+        http_guard::validated_cloud_base_url("Firecrawl browser", &self.config.base_url)?;
         self.client
             .post(format!("{}/v2/browser", self.config.base_url))
             .header("Content-Type", "application/json")
@@ -427,7 +402,11 @@ impl FirecrawlBrowserBackend {
         config: &FirecrawlBrowserConfig,
         session_id: &str,
     ) -> Result<bool, ToolError> {
-        let request = client
+        let validated =
+            http_guard::validated_cloud_base_url("Firecrawl browser", &config.base_url)?;
+        let close_client =
+            http_guard::cloud_close_client(client, &validated, RELEASE_ATTEMPT_TIMEOUT);
+        let request = close_client
             .delete(format!(
                 "{}/v2/browser/{}",
                 config.base_url,
@@ -588,3 +567,14 @@ fn browserbase_session_payload(
     }
     payload
 }
+
+#[path = "http_guard.rs"]
+pub(crate) mod http_guard;
+
+#[cfg(test)]
+#[path = "http_guard_tests.rs"]
+pub(crate) mod http_guard_tests;
+
+#[cfg(test)]
+#[path = "cloud_sessions_http_tests.rs"]
+mod cloud_sessions_http_tests;

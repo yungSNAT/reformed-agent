@@ -293,11 +293,19 @@ impl CdpConnection {
 /// A cloud session's CDP connection. It opens on first use and stays open
 /// for the session's life: Browserbase ends a session without keepAlive as
 /// soon as its connection closes, so a connection per command would end it.
-#[derive(Default)]
 struct CloudCdpConnection {
     connection: Mutex<Option<CdpConnection>>,
     /// Client for CDP discovery requests.
     client: reqwest::Client,
+}
+
+impl Default for CloudCdpConnection {
+    fn default() -> Self {
+        Self {
+            connection: Mutex::new(None),
+            client: http_guard::default_api_client(),
+        }
+    }
 }
 
 impl CloudCdpConnection {
@@ -344,65 +352,26 @@ impl CloudCdpConnection {
     }
 }
 
+#[path = "cdp_discovery.rs"]
+mod cdp_discovery;
+
+#[cfg(test)]
+#[path = "cdp_discovery_tests.rs"]
+mod cdp_discovery_tests;
+
 /// The browser WebSocket URL for a CDP endpoint, as upstream's
 /// `_resolve_cdp_override` finds it. A `/devtools/browser/` URL, or any other
 /// WebSocket URL with a path, is used as given. An HTTP discovery endpoint, or
 /// a bare `ws(s)://host:port`, is resolved through `/json/version`. Upstream
 /// keeps the raw URL when discovery fails; that URL cannot be opened here, so
 /// the failure is returned instead.
-async fn resolve_cdp_ws_url(client: &reqwest::Client, cdp_url: &str) -> Result<String, CdpFailure> {
-    let raw = cdp_url.trim();
-    // Messages include only the origin: the path, query and user info may
-    // contain credentials, and these messages reach the model and the logs.
-    let mut discovery =
-        Url::parse(raw).map_err(|e| CdpFailure::Lost(format!("Invalid CDP URL: {e}")))?;
-    match discovery.scheme() {
-        "ws" | "wss" => {
-            if discovery.port().is_none() || discovery.path() != "/" || discovery.query().is_some()
-            {
-                return Ok(raw.to_string());
-            }
-            let scheme = if discovery.scheme() == "ws" {
-                "http"
-            } else {
-                "https"
-            };
-            discovery
-                .set_scheme(scheme)
-                .map_err(|()| CdpFailure::Lost("Invalid CDP URL".into()))?;
-        }
-        "http" | "https" => {}
-        _ => return Err(CdpFailure::Lost("Unsupported CDP URL scheme".into())),
-    }
-    if !discovery.path().ends_with("/json/version") {
-        let path = format!("{}/json/version", discovery.path().trim_end_matches('/'));
-        discovery.set_path(&path);
-    }
-    let origin = discovery.origin().ascii_serialization();
-    let failed = |detail: String| {
-        CdpFailure::Lost(format!(
-            "CDP discovery (/json/version) at {origin} failed: {detail}"
-        ))
-    };
-    let response = client
-        .get(discovery)
-        .send()
+async fn resolve_cdp_ws_url(
+    _client: &reqwest::Client,
+    cdp_url: &str,
+) -> Result<String, CdpFailure> {
+    cdp_discovery::resolve_cdp_ws_url(cdp_url)
         .await
-        .map_err(|e| failed(e.without_url().to_string()))?;
-    if !response.status().is_success() {
-        return Err(failed(format!("HTTP {}", response.status())));
-    }
-    let payload: Value = response
-        .json()
-        .await
-        .map_err(|e| failed(e.without_url().to_string()))?;
-    match payload["webSocketDebuggerUrl"].as_str().map(str::trim) {
-        Some(ws_url) if !ws_url.is_empty() => {
-            tracing::info!("resolved CDP endpoint at {origin} to the browser WebSocket");
-            Ok(ws_url.to_string())
-        }
-        _ => Err(failed("no webSocketDebuggerUrl in the response".into())),
-    }
+        .map_err(CdpFailure::Lost)
 }
 
 /// Run `attempt` within `timeout`; running out of time loses the connection.
@@ -499,7 +468,13 @@ fn release_on_drop_with_timeout<F>(
                     .build()
                     .map_err(|e| ToolError::ExecutionFailed(format!("no runtime: {e}")))?;
                 runtime.block_on(async {
-                    tokio::time::timeout(timeout, close(reqwest::Client::new()))
+                    let client = http_guard::finalize_infallible_client(
+                        http_guard::configure_api_client_builder(
+                            http_guard::LoopbackTarget::REMOTE,
+                            timeout,
+                        ),
+                    );
+                    tokio::time::timeout(timeout, close(client))
                         .await
                         .unwrap_or_else(|_| {
                             Err(ToolError::ExecutionFailed(format!(

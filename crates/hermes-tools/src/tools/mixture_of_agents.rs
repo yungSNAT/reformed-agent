@@ -1,13 +1,12 @@
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use futures::future::join_all;
-use indexmap::IndexMap;
 use serde_json::{json, Value};
 
-use hermes_core::{
-    providers::canonical_provider_id, tool_schema, JsonSchema, ToolError, ToolHandler, ToolSchema,
-};
+use crate::backends::browser::http_guard::LoopbackTarget;
+use hermes_core::{providers::canonical_provider_id, ToolError, ToolHandler, ToolSchema};
+
+mod http_ops;
 
 const DEFAULT_MOA_BASE_URL: &str = "https://inference-api.nousresearch.com/v1";
 const DEFAULT_REFERENCE_MODELS: &[&str] = &[
@@ -33,6 +32,7 @@ pub struct MixtureOfAgentsHandler;
 struct MoaRuntimeConfig {
     api_key: Option<String>,
     base_url: String,
+    loopback: LoopbackTarget,
     reference_models: Vec<String>,
     aggregator_model: String,
     reference_temperature: f64,
@@ -96,129 +96,32 @@ impl ToolHandler for MixtureOfAgentsHandler {
             );
         }
 
-        let client = build_http_client(reqwest::Client::builder().timeout(config.request_timeout))?;
+        let client = build_http_client(http_ops::moa_client_builder(
+            config.loopback,
+            config.request_timeout,
+        ))?;
+        let layer = http_ops::run_reference_layer(&client, &config, &prompt).await;
 
-        let reference_futures = config.reference_models.iter().cloned().map(|model| {
-            run_reference_model_safe(client.clone(), config.clone(), model, prompt.clone())
-        });
-        let model_results = join_all(reference_futures).await;
-
-        let successful_references: Vec<Value> = model_results
-            .iter()
-            .filter_map(|outcome| {
-                outcome.content.as_ref().map(|content| {
-                    json!({
-                        "model": outcome.model,
-                        "content": content,
-                    })
-                })
-            })
-            .collect();
-        let successful_responses: Vec<String> = model_results
-            .iter()
-            .filter_map(|outcome| outcome.content.clone())
-            .collect();
-        let failed_models: Vec<Value> = model_results
-            .iter()
-            .filter(|outcome| !outcome.is_success())
-            .map(|outcome| {
-                json!({
-                    "model": outcome.model,
-                    "error": outcome.error.clone().unwrap_or_else(|| "unknown error".to_string()),
-                })
-            })
-            .collect();
-
-        if successful_responses.len() < config.min_successful_references {
+        if layer.successful_responses.len() < config.min_successful_references {
             return moa_failure_json(
                 &config,
                 started,
                 format!(
                     "Insufficient successful reference models ({}/{}). Need at least {} successful responses.",
-                    successful_responses.len(),
+                    layer.successful_responses.len(),
                     config.reference_models.len(),
                     config.min_successful_references
                 ),
-                successful_responses.len(),
-                failed_models,
+                layer.successful_responses.len(),
+                layer.failed_models,
             );
         }
 
-        let aggregator_system_prompt = construct_aggregator_prompt(&successful_responses);
-        match chat_completion(
-            &client,
-            &config,
-            &config.aggregator_model,
-            vec![
-                json!({"role": "system", "content": aggregator_system_prompt}),
-                json!({"role": "user", "content": prompt}),
-            ],
-            config.aggregator_temperature,
-            config.aggregator_max_tokens,
-        )
-        .await
-        {
-            Ok(final_response) => moa_success_json(
-                &config,
-                started,
-                final_response,
-                successful_responses.len(),
-                successful_references,
-                failed_models,
-            ),
-            Err(error) => moa_failure_json(
-                &config,
-                started,
-                format!("Aggregator model failed: {error}"),
-                successful_responses.len(),
-                failed_models,
-            ),
-        }
+        http_ops::aggregate_reference_layer(&client, &config, started, &prompt, layer).await
     }
 
     fn schema(&self) -> ToolSchema {
-        let mut props = IndexMap::new();
-        props.insert(
-            "prompt".into(),
-            json!({"type":"string","description":"Complex query or problem to solve with a two-layer mixture-of-agents workflow."}),
-        );
-        props.insert(
-            "reference_models".into(),
-            json!({"type":"array","items":{"type":"string"},"description":"Optional OpenAI-compatible reference models for the parallel first layer."}),
-        );
-        props.insert(
-            "agents".into(),
-            json!({"type":"array","items":{"type":"string"},"description":"Alias for reference_models, retained for older Hermes tool calls."}),
-        );
-        props.insert(
-            "aggregator_model".into(),
-            json!({"type":"string","description":"Optional OpenAI-compatible model used to synthesize reference responses."}),
-        );
-        props.insert(
-            "base_url".into(),
-            json!({"type":"string","description":"Optional OpenAI-compatible base URL. Defaults to Nous inference API or HERMES_MOA_BASE_URL."}),
-        );
-        props.insert(
-            "min_successful_references".into(),
-            json!({"type":"integer","minimum":1,"description":"Minimum successful reference responses required before aggregation."}),
-        );
-        props.insert(
-            "max_retries".into(),
-            json!({"type":"integer","minimum":1,"description":"Retry attempts per reference model."}),
-        );
-        props.insert(
-            "reference_temperature".into(),
-            json!({"type":"number","description":"Sampling temperature for reference models. Defaults to 0.6."}),
-        );
-        props.insert(
-            "aggregator_temperature".into(),
-            json!({"type":"number","description":"Sampling temperature for the aggregator model. Defaults to 0.4."}),
-        );
-        tool_schema(
-            "mixture_of_agents",
-            "Run a Rust-native mixture-of-agents reasoning workflow through OpenAI-compatible chat completions.",
-            JsonSchema::object(props, vec!["prompt".into()]),
-        )
+        http_ops::build_moa_schema()
     }
 }
 
@@ -230,121 +133,26 @@ fn build_http_client(builder: reqwest::ClientBuilder) -> Result<reqwest::Client,
 
 impl MoaRuntimeConfig {
     fn from_params(params: &Value) -> Result<Self, ToolError> {
-        let reference_models = model_list_from_params(params, "reference_models")
-            .or_else(|| model_list_from_params(params, "agents"))
-            .or_else(|| env_csv(&["HERMES_MOA_REFERENCE_MODELS", "MOA_REFERENCE_MODELS"]))
-            .unwrap_or_else(|| {
-                DEFAULT_REFERENCE_MODELS
-                    .iter()
-                    .map(|s| s.to_string())
-                    .collect()
-            });
-
-        if reference_models.is_empty() {
-            return Err(ToolError::InvalidParams(
-                "reference_models must contain at least one model".into(),
-            ));
-        }
-        if let Some(model) = reference_models
-            .iter()
-            .find(|model| is_moa_virtual_slot(model))
-        {
-            return Err(ToolError::InvalidParams(format!(
-                "reference_models must not include the MoA virtual provider ({})",
-                model.trim()
-            )));
-        }
-
-        let aggregator_model = string_param(params, "aggregator_model")
-            .or_else(|| env_nonempty(&["HERMES_MOA_AGGREGATOR_MODEL", "MOA_AGGREGATOR_MODEL"]))
-            .unwrap_or_else(|| DEFAULT_AGGREGATOR_MODEL.to_string());
-        if is_moa_virtual_slot(&aggregator_model) {
-            return Err(ToolError::InvalidParams(format!(
-                "aggregator_model must not be the MoA virtual provider ({})",
-                aggregator_model.trim()
-            )));
-        }
-
-        let min_successful_references = usize_param(params, "min_successful_references")
-            .or_else(|| {
-                env_usize(&[
-                    "HERMES_MOA_MIN_SUCCESSFUL_REFERENCES",
-                    "MOA_MIN_SUCCESSFUL_REFERENCES",
-                ])
-            })
-            .unwrap_or(DEFAULT_MIN_SUCCESSFUL_REFERENCES);
-        if min_successful_references == 0 {
-            return Err(ToolError::InvalidParams(
-                "min_successful_references must be at least 1".into(),
-            ));
-        }
-        if min_successful_references > reference_models.len() {
-            return Err(ToolError::InvalidParams(format!(
-                "min_successful_references ({min_successful_references}) exceeds reference model count ({})",
-                reference_models.len()
-            )));
-        }
-
-        let max_retries = usize_param(params, "max_retries")
-            .or_else(|| env_usize(&["HERMES_MOA_MAX_RETRIES", "MOA_MAX_RETRIES"]))
-            .unwrap_or(DEFAULT_MAX_RETRIES);
-        if max_retries == 0 {
-            return Err(ToolError::InvalidParams(
-                "max_retries must be at least 1".into(),
-            ));
-        }
+        let reference_models = http_ops::resolve_reference_models(params)?;
+        let aggregator_model = http_ops::resolve_aggregator_model(params)?;
+        let (min_successful_references, max_retries) =
+            http_ops::resolve_retry_and_threshold(params, reference_models.len())?;
+        let (base_url, loopback) = http_ops::resolve_validated_base_url(params)?;
+        let sampling = http_ops::resolve_sampling_settings(params);
 
         Ok(Self {
             api_key: env_nonempty(&["HERMES_MOA_API_KEY", "MOA_TOOLS_API_KEY", "NOUS_API_KEY"]),
-            base_url: string_param(params, "base_url")
-                .or_else(|| {
-                    env_nonempty(&["HERMES_MOA_BASE_URL", "MOA_TOOLS_BASE_URL", "NOUS_BASE_URL"])
-                })
-                .unwrap_or_else(|| DEFAULT_MOA_BASE_URL.to_string())
-                .trim()
-                .trim_end_matches('/')
-                .to_string(),
+            base_url,
+            loopback,
             reference_models,
-            aggregator_model: aggregator_model.trim().to_string(),
-            reference_temperature: f64_param(params, "reference_temperature")
-                .or_else(|| {
-                    env_f64(&[
-                        "HERMES_MOA_REFERENCE_TEMPERATURE",
-                        "MOA_REFERENCE_TEMPERATURE",
-                    ])
-                })
-                .unwrap_or(DEFAULT_REFERENCE_TEMPERATURE),
-            aggregator_temperature: f64_param(params, "aggregator_temperature")
-                .or_else(|| {
-                    env_f64(&[
-                        "HERMES_MOA_AGGREGATOR_TEMPERATURE",
-                        "MOA_AGGREGATOR_TEMPERATURE",
-                    ])
-                })
-                .unwrap_or(DEFAULT_AGGREGATOR_TEMPERATURE),
+            aggregator_model,
+            reference_temperature: sampling.reference_temperature,
+            aggregator_temperature: sampling.aggregator_temperature,
             min_successful_references,
             max_retries,
-            reference_max_tokens: u32_param(params, "reference_max_tokens")
-                .or_else(|| {
-                    env_u32(&[
-                        "HERMES_MOA_REFERENCE_MAX_TOKENS",
-                        "MOA_REFERENCE_MAX_TOKENS",
-                    ])
-                })
-                .unwrap_or(DEFAULT_REFERENCE_MAX_TOKENS),
-            aggregator_max_tokens: u32_param(params, "aggregator_max_tokens")
-                .or_else(|| {
-                    env_u32(&[
-                        "HERMES_MOA_AGGREGATOR_MAX_TOKENS",
-                        "MOA_AGGREGATOR_MAX_TOKENS",
-                    ])
-                })
-                .unwrap_or(DEFAULT_AGGREGATOR_MAX_TOKENS),
-            request_timeout: Duration::from_secs(
-                u64_param(params, "timeout_secs")
-                    .or_else(|| env_u64(&["HERMES_MOA_TIMEOUT_SECS", "MOA_TIMEOUT_SECS"]))
-                    .unwrap_or(DEFAULT_REQUEST_TIMEOUT_SECS),
-            ),
+            reference_max_tokens: sampling.reference_max_tokens,
+            aggregator_max_tokens: sampling.aggregator_max_tokens,
+            request_timeout: sampling.request_timeout,
         })
     }
 }
@@ -388,34 +196,15 @@ async fn chat_completion(
     temperature: f64,
     max_tokens: u32,
 ) -> Result<String, String> {
-    let url = format!("{}/chat/completions", config.base_url);
-    let api_key = config.api_key.as_deref().unwrap_or_default();
-    let body = json!({
-        "model": model,
-        "messages": messages,
-        "temperature": temperature,
-        "max_tokens": max_tokens,
-    });
-
-    let response = client
-        .post(url)
-        .bearer_auth(api_key.trim())
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| format!("request failed: {e}"))?;
-    let status = response.status();
-    let text = response
-        .text()
-        .await
-        .map_err(|e| format!("failed to read response: {e}"))?;
-    if !status.is_success() {
-        return Err(format!("API error ({status}): {text}"));
-    }
-    let payload: Value = serde_json::from_str(&text)
-        .map_err(|e| format!("failed to parse chat completion response: {e}"))?;
-    chat_response_content(&payload)
-        .ok_or_else(|| "chat completion response missing message.content".to_string())
+    let args = http_ops::ChatCompletionArgs {
+        base_url: &config.base_url,
+        api_key: config.api_key.as_deref().unwrap_or_default(),
+        model,
+        messages,
+        temperature,
+        max_tokens,
+    };
+    http_ops::send_chat_completion(client, args).await
 }
 
 fn chat_response_content(payload: &Value) -> Option<String> {
@@ -622,18 +411,21 @@ fn env_u64(keys: &[&str]) -> Option<u64> {
 }
 
 #[cfg(test)]
+mod http_guard_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
-    static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    pub(super) static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-    struct EnvGuard {
+    pub(super) struct EnvGuard {
         key: &'static str,
         old: Option<String>,
     }
 
     impl EnvGuard {
-        fn set(key: &'static str, value: &str) -> Self {
+        pub(super) fn set(key: &'static str, value: &str) -> Self {
             let old = std::env::var(key).ok();
             std::env::set_var(key, value);
             Self { key, old }
