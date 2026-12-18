@@ -13,14 +13,33 @@ use tokio::io::AsyncWriteExt;
 
 static ATOMIC_WRITE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+#[cfg(test)]
+mod optout_tests;
+#[cfg(test)]
+mod watcher_tests;
+
+/// Result of a file synchronization operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SyncOutcome {
+    /// Files were transferred between local and remote environments.
+    Synced {
+        /// Number of files transferred.
+        files: usize,
+    },
+    /// Synchronization was skipped because file sync is disabled.
+    SkippedDisabled,
+}
+
 /// Bidirectional file synchronization between local and remote environments.
 pub struct FileSync {
     local_root: PathBuf,
     remote_backend: Arc<dyn TerminalBackend>,
+    sync_enabled: bool,
 }
 
 impl FileSync {
-    /// Create a new FileSync instance.
+    /// Create a new FileSync instance with synchronization enabled by default.
     ///
     /// - `local_root`: Root directory on the local filesystem.
     /// - `remote_backend`: A `TerminalBackend` used to read/write files remotely.
@@ -28,7 +47,26 @@ impl FileSync {
         Self {
             local_root,
             remote_backend,
+            sync_enabled: true,
         }
+    }
+
+    /// Configure whether file synchronization is enabled.
+    #[must_use]
+    pub fn with_sync_enabled(mut self, enabled: bool) -> Self {
+        self.sync_enabled = enabled;
+        self
+    }
+
+    /// Enable or disable file synchronization in place.
+    pub fn set_sync_enabled(&mut self, enabled: bool) {
+        self.sync_enabled = enabled;
+    }
+
+    /// Whether file synchronization is currently enabled.
+    #[must_use]
+    pub fn sync_enabled(&self) -> bool {
+        self.sync_enabled
     }
 
     /// Get the local root path.
@@ -36,66 +74,80 @@ impl FileSync {
         &self.local_root
     }
 
+    /// Sync local files to the remote environment, reporting whether sync ran
+    /// or was skipped because sync is disabled.
+    pub async fn sync_to_remote_with_outcome(
+        &self,
+        paths: &[PathBuf],
+    ) -> Result<SyncOutcome, AgentError> {
+        if !self.sync_enabled {
+            tracing::debug!("file sync disabled; skipping upload ({})", paths.len());
+            return Ok(SyncOutcome::SkippedDisabled);
+        }
+        let files =
+            transfer_to_remote(&self.local_root, self.remote_backend.as_ref(), paths).await?;
+        Ok(SyncOutcome::Synced { files })
+    }
+
     /// Sync local files to the remote environment.
     ///
     /// For each path (relative to `local_root`), reads the local file and
-    /// writes it to the same relative path on the remote backend.
+    /// writes it to the same relative path on the remote backend. When file
+    /// sync is disabled, returns `Ok(())` without reading local files or
+    /// touching the remote backend.
     pub async fn sync_to_remote(&self, paths: &[PathBuf]) -> Result<(), AgentError> {
-        for path in paths {
-            let local_path = self.local_root.join(path);
-            let content = tokio::fs::read_to_string(&local_path).await.map_err(|e| {
-                AgentError::Io(format!(
-                    "Failed to read local file '{}': {}",
-                    local_path.display(),
-                    e
-                ))
-            })?;
-
-            let remote_path = path.to_string_lossy();
-            self.remote_backend
-                .write_file(&remote_path, &content)
-                .await?;
-
-            tracing::debug!("Synced to remote: {}", remote_path);
-        }
+        let _ = self.sync_to_remote_with_outcome(paths).await?;
         Ok(())
+    }
+
+    /// Sync remote files to the local environment, reporting whether sync ran
+    /// or was skipped because sync is disabled.
+    pub async fn sync_from_remote_with_outcome(
+        &self,
+        paths: &[PathBuf],
+    ) -> Result<SyncOutcome, AgentError> {
+        if !self.sync_enabled {
+            tracing::debug!("file sync disabled; skipping download ({})", paths.len());
+            return Ok(SyncOutcome::SkippedDisabled);
+        }
+        let files =
+            transfer_from_remote(&self.local_root, self.remote_backend.as_ref(), paths).await?;
+        Ok(SyncOutcome::Synced { files })
     }
 
     /// Sync remote files to the local environment.
     ///
     /// For each path (relative to `local_root`), reads from the remote
-    /// backend and writes to the local filesystem.
+    /// backend and writes to the local filesystem. When file sync is disabled,
+    /// returns `Ok(())` without reading from the remote backend or modifying
+    /// local files.
     pub async fn sync_from_remote(&self, paths: &[PathBuf]) -> Result<(), AgentError> {
-        for path in paths {
-            let remote_path = path.to_string_lossy();
-            let content = self
-                .remote_backend
-                .read_file(&remote_path, None, None)
-                .await?;
-
-            let local_path = self.local_root.join(path);
-            if let Some(parent) = local_path.parent() {
-                tokio::fs::create_dir_all(parent).await.map_err(|e| {
-                    AgentError::Io(format!(
-                        "Failed to create directory '{}': {}",
-                        parent.display(),
-                        e
-                    ))
-                })?;
-            }
-
-            atomic_write_text(&local_path, &content).await?;
-
-            tracing::debug!("Synced from remote: {}", remote_path);
-        }
+        let _ = self.sync_from_remote_with_outcome(paths).await?;
         Ok(())
+    }
+
+    /// Watch local files for changes and sync them, or return
+    /// [`SyncOutcome::SkippedDisabled`] immediately when sync is disabled.
+    pub async fn watch_and_sync_with_outcome(&self) -> Result<SyncOutcome, AgentError> {
+        if !self.sync_enabled {
+            tracing::info!("watch_and_sync skipped because file sync is disabled");
+            return Ok(SyncOutcome::SkippedDisabled);
+        }
+        self.watch_and_sync_loop().await
     }
 
     /// Watch local files for changes and sync them to the remote environment.
     ///
-    /// This runs an infinite polling loop that checks for modifications.
-    /// Call from a spawned task; cancel via the returned `JoinHandle`.
+    /// When file sync is disabled, returns `Ok(())` immediately without
+    /// walking `local_root`. Otherwise runs an infinite polling loop that
+    /// checks for modifications. Call from a spawned task; cancel via the
+    /// returned `JoinHandle`.
     pub async fn watch_and_sync(&self) -> Result<(), AgentError> {
+        let _ = self.watch_and_sync_with_outcome().await?;
+        Ok(())
+    }
+
+    async fn watch_and_sync_loop(&self) -> Result<SyncOutcome, AgentError> {
         use std::collections::HashMap;
 
         let mut last_modified: HashMap<PathBuf, std::time::SystemTime> = HashMap::new();
@@ -151,8 +203,7 @@ impl FileSync {
             {
                 let path = entry.path();
                 if path.is_dir() {
-                    let name = path.file_name().unwrap_or_default().to_string_lossy();
-                    if !name.starts_with('.') && name != "target" && name != "node_modules" {
+                    if should_descend_dir(&path) {
                         stack.push(path);
                     }
                 } else {
@@ -163,6 +214,61 @@ impl FileSync {
 
         Ok(result)
     }
+}
+
+fn should_descend_dir(path: &Path) -> bool {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    !name.starts_with('.') && name != "target" && name != "node_modules"
+}
+
+pub(crate) async fn transfer_to_remote<B: TerminalBackend + ?Sized>(
+    local_root: &Path,
+    remote_backend: &B,
+    paths: &[PathBuf],
+) -> Result<usize, AgentError> {
+    for path in paths {
+        let local_path = local_root.join(path);
+        let content = tokio::fs::read_to_string(&local_path).await.map_err(|e| {
+            AgentError::Io(format!(
+                "Failed to read local file '{}': {}",
+                local_path.display(),
+                e
+            ))
+        })?;
+
+        let remote_path = path.to_string_lossy();
+        remote_backend.write_file(&remote_path, &content).await?;
+
+        tracing::debug!("Synced to remote: {}", remote_path);
+    }
+    Ok(paths.len())
+}
+
+pub(crate) async fn transfer_from_remote<B: TerminalBackend + ?Sized>(
+    local_root: &Path,
+    remote_backend: &B,
+    paths: &[PathBuf],
+) -> Result<usize, AgentError> {
+    for path in paths {
+        let remote_path = path.to_string_lossy();
+        let content = remote_backend.read_file(&remote_path, None, None).await?;
+
+        let local_path = local_root.join(path);
+        if let Some(parent) = local_path.parent() {
+            tokio::fs::create_dir_all(parent).await.map_err(|e| {
+                AgentError::Io(format!(
+                    "Failed to create directory '{}': {}",
+                    parent.display(),
+                    e
+                ))
+            })?;
+        }
+
+        atomic_write_text(&local_path, &content).await?;
+
+        tracing::debug!("Synced from remote: {}", remote_path);
+    }
+    Ok(paths.len())
 }
 
 fn atomic_temp_path(path: &Path) -> Result<PathBuf, AgentError> {
@@ -237,9 +343,9 @@ mod tests {
     use hermes_core::CommandOutput;
     use std::collections::HashMap;
 
-    struct MockBackend {
-        files: HashMap<String, String>,
-        writes: Option<tokio::sync::mpsc::UnboundedSender<(String, String)>>,
+    pub(super) struct MockBackend {
+        pub(super) files: HashMap<String, String>,
+        pub(super) writes: Option<tokio::sync::mpsc::UnboundedSender<(String, String)>>,
     }
 
     #[async_trait]
@@ -325,7 +431,13 @@ mod tests {
                 if message.starts_with("Failed to create temporary sync file")
                     && message.contains("summary.txt")
         ));
-        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+        assert!(tokio::fs::read_dir(root.path())
+            .await
+            .expect("read root dir")
+            .next_entry()
+            .await
+            .expect("read root entry")
+            .is_none());
     }
 
     #[tokio::test]
@@ -369,212 +481,5 @@ mod tests {
             }),
         );
         assert!(no_parent.sync_from_remote(&[PathBuf::new()]).await.is_err());
-    }
-
-    #[tokio::test]
-    async fn file_watcher_transfers_new_and_changed_files_and_skips_build_directories() {
-        use std::time::Duration;
-
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().join("watched");
-        let replacement = temp.path().join("replacement");
-        tokio::fs::create_dir(&root).await.unwrap();
-        for name in ["nested", ".cache", "target", "node_modules"] {
-            tokio::fs::create_dir(root.join(name)).await.unwrap();
-        }
-        for name in [".cache", "target", "node_modules"] {
-            tokio::fs::write(root.join(name).join("ignored.txt"), "ignored")
-                .await
-                .unwrap();
-        }
-        let relative = PathBuf::from("nested").join("file.txt");
-        let original = root.join(&relative);
-        tokio::fs::write(&original, "first café").await.unwrap();
-
-        let (sender, mut received) = tokio::sync::mpsc::unbounded_channel();
-        let sync = FileSync::new(
-            root.clone(),
-            Arc::new(MockBackend {
-                files: HashMap::new(),
-                writes: Some(sender),
-            }),
-        );
-        assert_eq!(sync.local_root(), root);
-        let watcher = tokio::spawn(async move { sync.watch_and_sync().await });
-        let (path, text) = tokio::time::timeout(Duration::from_secs(5), received.recv())
-            .await
-            .expect("initial upload")
-            .unwrap();
-        assert_eq!(Path::new(&path), relative);
-        assert_eq!(text, "first café");
-
-        tokio::fs::write(&replacement, "new file").await.unwrap();
-        tokio::fs::rename(&replacement, root.join("new.txt"))
-            .await
-            .unwrap();
-        let (path, text) = tokio::time::timeout(Duration::from_secs(5), received.recv())
-            .await
-            .expect("upload of new file")
-            .unwrap();
-        assert_eq!(Path::new(&path), Path::new("new.txt"));
-        assert_eq!(text, "new file");
-
-        let before = tokio::fs::metadata(&original)
-            .await
-            .unwrap()
-            .modified()
-            .unwrap();
-        tokio::fs::write(&replacement, "updated café")
-            .await
-            .unwrap();
-        std::fs::File::options()
-            .write(true)
-            .open(&replacement)
-            .unwrap()
-            .set_modified(before + Duration::from_secs(30))
-            .unwrap();
-        tokio::fs::rename(&replacement, &original).await.unwrap();
-        let (path, text) = tokio::time::timeout(Duration::from_secs(5), received.recv())
-            .await
-            .expect("upload of edited file")
-            .unwrap();
-        assert_eq!(Path::new(&path), relative);
-        assert_eq!(text, "updated café");
-
-        watcher.abort();
-        assert!(watcher.await.unwrap_err().is_cancelled());
-        assert!(received.try_recv().is_err());
-    }
-
-    #[tokio::test]
-    async fn file_watcher_reports_an_unavailable_local_root() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("missing-workspace");
-        let (writes, mut received) = tokio::sync::mpsc::unbounded_channel();
-        let sync = FileSync::new(
-            root.clone(),
-            Arc::new(MockBackend {
-                files: HashMap::new(),
-                writes: Some(writes),
-            }),
-        );
-        let result = tokio::time::timeout(std::time::Duration::from_secs(5), sync.watch_and_sync())
-            .await
-            .expect("watcher reports the missing directory");
-        assert!(matches!(
-            result,
-            Err(AgentError::Io(message))
-                if message.starts_with("Failed to read directory")
-                    && message.contains("missing-workspace")
-        ));
-        assert_eq!(sync.local_root(), root);
-        assert!(matches!(
-            received.try_recv(),
-            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
-        ));
-    }
-
-    #[tokio::test]
-    async fn failed_download_preserves_destination_and_removes_temporary_file() {
-        let root = tempfile::tempdir().unwrap();
-        let occupied = root.path().join("occupied");
-        tokio::fs::create_dir(&occupied).await.unwrap();
-        tokio::fs::write(occupied.join("keep.txt"), "keep")
-            .await
-            .unwrap();
-        let sync = FileSync::new(
-            root.path().to_path_buf(),
-            Arc::new(MockBackend {
-                files: HashMap::from([("occupied".to_string(), "synthetic download".to_string())]),
-                writes: None,
-            }),
-        );
-        let error = sync
-            .sync_from_remote(&[PathBuf::from("occupied")])
-            .await
-            .expect_err("replace occupied directory fails");
-        assert!(error.to_string().contains("Failed to replace local file"));
-        assert_eq!(
-            tokio::fs::read_to_string(occupied.join("keep.txt"))
-                .await
-                .unwrap(),
-            "keep"
-        );
-        let remaining: Vec<_> = std::fs::read_dir(root.path())
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .collect();
-        assert_eq!(remaining, [occupied]);
-        let error = sync
-            .sync_to_remote(&[PathBuf::from("missing.txt")])
-            .await
-            .expect_err("a missing source cannot upload");
-        assert!(error.to_string().contains("Failed to read local file"));
-    }
-
-    #[tokio::test]
-    async fn download_fails_cleanly_when_a_local_parent_is_a_file() {
-        let root = tempfile::tempdir().unwrap();
-        let blocked = root.path().join("notes");
-        tokio::fs::write(&blocked, "existing notes").await.unwrap();
-        let relative = PathBuf::from("notes").join("summary.txt");
-        let remote_name = relative.to_string_lossy().into_owned();
-        let sync = FileSync::new(
-            root.path().to_path_buf(),
-            Arc::new(MockBackend {
-                files: HashMap::from([(remote_name, "synthetic summary".to_string())]),
-                writes: None,
-            }),
-        );
-
-        let error = sync.sync_from_remote(&[relative]).await.unwrap_err();
-        assert!(matches!(
-            error,
-            AgentError::Io(message)
-                if message.starts_with("Failed to create directory") && message.contains("notes")
-        ));
-        assert_eq!(
-            tokio::fs::read_to_string(&blocked).await.unwrap(),
-            "existing notes"
-        );
-        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
-        for op in ["create", "write", "sync"] {
-            let err = temp_sync_error(op, Path::new("sync.tmp"), std::io::Error::other("io"));
-            assert!(matches!(
-                err,
-                AgentError::Io(msg)
-                    if msg.starts_with(&format!("Failed to {op} temporary sync file 'sync.tmp':"))
-            ));
-        }
-    }
-
-    #[tokio::test]
-    async fn file_watcher_handles_idle_dir_and_stat_error() {
-        let dir = tempfile::tempdir().unwrap();
-        let sync = FileSync::new(
-            dir.path().to_path_buf(),
-            Arc::new(MockBackend {
-                files: HashMap::new(),
-                writes: None,
-            }),
-        );
-        let watcher = tokio::spawn(async move { sync.watch_and_sync().await });
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        watcher.abort();
-        assert!(watcher.await.unwrap_err().is_cancelled());
-
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink("missing-target", dir.path().join("dangling")).unwrap();
-            let sync = FileSync::new(
-                dir.path().to_path_buf(),
-                Arc::new(MockBackend {
-                    files: HashMap::new(),
-                    writes: None,
-                }),
-            );
-            let err = sync.watch_and_sync().await.unwrap_err();
-            assert!(err.to_string().contains("Failed to stat"));
-        }
     }
 }
