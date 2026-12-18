@@ -9,6 +9,7 @@ use crate::tools::file::{file_edit_lock, PatchBackend, SearchBackend};
 use hermes_core::ToolError;
 
 mod nearest;
+mod similarity;
 pub(crate) mod v4a_apply;
 
 // ---------------------------------------------------------------------------
@@ -218,62 +219,21 @@ impl LocalPatchBackend {
         if needle_lines.len() < 2 {
             return None;
         }
-
-        let first_line = needle_lines[0].trim();
-        let last_line = needle_lines[needle_lines.len() - 1].trim();
         let haystack_lines: Vec<&str> = haystack.lines().collect();
-        let n = needle_lines.len();
-
-        let mut candidates = Vec::new();
-        for i in 0..haystack_lines.len().saturating_sub(n - 1) {
-            if haystack_lines[i].trim() == first_line
-                && haystack_lines[i + n - 1].trim() == last_line
-            {
-                candidates.push(i);
-            }
-        }
-
-        // Upstream's safe floor: its earlier 0.10 and 0.30 matched unrelated blocks.
-        let threshold = if candidates.len() == 1 { 0.50 } else { 0.70 };
-
-        for i in candidates {
-            let similarity = if n <= 2 {
-                1.0
-            } else {
-                let content_middle: String = haystack_lines[i + 1..i + n - 1].join("\n");
-                let pattern_middle: String = needle_lines[1..n - 1].join("\n");
-                Self::sequence_similarity(&content_middle, &pattern_middle)
-            };
-
-            if similarity >= threshold {
-                return Some(Self::line_positions(haystack, &haystack_lines, i, i + n));
-            }
-        }
-        None
+        similarity::find_block_anchor_line(&haystack_lines, &needle_lines)
+            .map(|i| Self::line_positions(haystack, &haystack_lines, i, i + needle_lines.len()))
     }
 
     /// Strategy 7 (last resort): the first and last lines, and every other
     /// non-blank line, must each be at least 0.80 similar, as upstream requires.
     fn strategy_context_aware(haystack: &str, needle: &str) -> Option<(usize, usize)> {
         let needle_lines: Vec<&str> = needle.lines().collect();
-        let haystack_lines: Vec<&str> = haystack.lines().collect();
-        let (Some(first), Some(last)) = (needle_lines.first(), needle_lines.last()) else {
+        if needle_lines.is_empty() {
             return None;
-        };
-        let n = needle_lines.len();
-        let similar = |a: &str, b: &str| Self::sequence_similarity(a.trim(), b.trim()) >= 0.80;
-
-        (0..haystack_lines.len().saturating_sub(n - 1))
-            .find(|&i| {
-                let block = &haystack_lines[i..i + n];
-                similar(first, block[0])
-                    && similar(last, block[n - 1])
-                    && needle_lines
-                        .iter()
-                        .zip(block)
-                        .all(|(pl, cl)| pl.trim().is_empty() || similar(pl, cl))
-            })
-            .map(|i| Self::line_positions(haystack, &haystack_lines, i, i + n))
+        }
+        let haystack_lines: Vec<&str> = haystack.lines().collect();
+        similarity::find_context_aware_line(&haystack_lines, &needle_lines)
+            .map(|i| Self::line_positions(haystack, &haystack_lines, i, i + needle_lines.len()))
     }
 
     fn normalize_whitespace(s: &str) -> String {
@@ -321,42 +281,9 @@ impl LocalPatchBackend {
         (start, end.max(start))
     }
 
-    /// Simple sequence similarity ratio (0.0 to 1.0).
+    #[cfg(test)]
     fn sequence_similarity(a: &str, b: &str) -> f64 {
-        if a.is_empty() && b.is_empty() {
-            return 1.0;
-        }
-        if a.is_empty() || b.is_empty() {
-            return 0.0;
-        }
-
-        // Use longest common subsequence ratio
-        let a_chars: Vec<char> = a.chars().collect();
-        let b_chars: Vec<char> = b.chars().collect();
-        let lcs_len = Self::lcs_length(&a_chars, &b_chars);
-        (2.0 * lcs_len as f64) / (a_chars.len() + b_chars.len()) as f64
-    }
-
-    /// Longest common subsequence length.
-    fn lcs_length(a: &[char], b: &[char]) -> usize {
-        let m = a.len();
-        let n = b.len();
-        // Use two rows to save memory
-        let mut prev = vec![0usize; n + 1];
-        let mut curr = vec![0usize; n + 1];
-
-        for i in 1..=m {
-            for j in 1..=n {
-                if a[i - 1] == b[j - 1] {
-                    curr[j] = prev[j - 1] + 1;
-                } else {
-                    curr[j] = prev[j].max(curr[j - 1]);
-                }
-            }
-            std::mem::swap(&mut prev, &mut curr);
-            curr.iter_mut().for_each(|x| *x = 0);
-        }
-        *prev.iter().max().unwrap_or(&0)
+        similarity::sequence_similarity(a, b)
     }
 }
 
