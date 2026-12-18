@@ -257,13 +257,26 @@ fn loopback_and_discovery_path_and_allowed_origin_rules_hold() {
         );
     }
     let ipv4 = validate_issuer_url("http://127.0.0.1").unwrap();
-    assert!(ipv4.is_loopback && !ipv4.is_localhost_domain && ipv4.port == 80);
+    assert_eq!(
+        (ipv4.is_loopback, ipv4.is_localhost_domain, ipv4.port),
+        (true, false, 80)
+    );
     let ipv6 = validate_issuer_url("http://[::1]:8080").unwrap();
-    assert!(ipv6.is_loopback && !ipv6.is_localhost_domain && ipv6.port == 8080);
+    assert_eq!(
+        (ipv6.is_loopback, ipv6.is_localhost_domain, ipv6.port),
+        (true, false, 8080)
+    );
     let ipv6_default = validate_issuer_url("https://[::1]").unwrap();
-    assert!(ipv6_default.is_loopback && ipv6_default.port == 443);
+    assert_eq!((ipv6_default.is_loopback, ipv6_default.port), (true, 443));
     let https_local = validate_issuer_url("https://localhost").unwrap();
-    assert!(https_local.is_loopback && https_local.is_localhost_domain && https_local.port == 443);
+    assert_eq!(
+        (
+            https_local.is_loopback,
+            https_local.is_localhost_domain,
+            https_local.port
+        ),
+        (true, true, 443)
+    );
 
     let disc = discovery_url_for_issuer("https://issuer.example/tenant///").unwrap();
     assert_eq!(
@@ -350,6 +363,7 @@ fn override_triple_enforces_cross_origin_allowlist() {
     .unwrap()
     .unwrap();
     assert_eq!(ok.token.url.as_str(), "https://auth.partner.example/t");
+    assert!(ok.revocation.is_none());
     assert!(format!("{ok:?}").contains("ValidatedMetadata"));
 }
 
@@ -361,6 +375,7 @@ fn metadata_issuer_and_auth_query_validation_fail_closed() {
         authorization_endpoint: "https://issuer.example/a".to_string(),
         token_endpoint: "https://issuer.example/t".to_string(),
         jwks_uri: "https://issuer.example/j".to_string(),
+        revocation_endpoint: None,
     };
     assert_eq!(
         validate_provider_metadata(&meta, "https://issuer.example/", &empty).unwrap_err(),
@@ -402,6 +417,7 @@ fn debug_status_and_sensitive_headers_redact_secrets_queries_and_fragments() {
         authorization_endpoint: "https://issuer.example/a?k=auth-q-canary#auth-frag-canary".into(),
         token_endpoint: "https://issuer.example/t?k=tok-q-canary#tok-frag-canary".into(),
         jwks_uri: "https://issuer.example/j?k=jwks-q-canary#jwks-frag-canary".into(),
+        revocation_endpoint: Some("https://issuer.example/r?k=rev-q-canary#rev-frag-canary".into()),
     };
     let meta_dbg = format!("{meta:?}");
     for needle in [
@@ -412,9 +428,12 @@ fn debug_status_and_sensitive_headers_redact_secrets_queries_and_fragments() {
         "tok-frag-canary",
         "jwks-q-canary",
         "jwks-frag-canary",
+        "rev-q-canary",
+        "rev-frag-canary",
     ] {
         assert!(!meta_dbg.contains(needle));
     }
+    assert!(meta_dbg.contains("https://issuer.example/r"));
 }
 
 #[test]

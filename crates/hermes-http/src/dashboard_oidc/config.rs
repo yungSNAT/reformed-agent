@@ -7,8 +7,10 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use super::http_client::{compute_deadline, revoke_token, revoke_validated_token, OidcHttpPolicy};
 use super::validate::{
     parse_allowed_origin, validate_endpoint_url, validate_issuer_url, validate_override_triple,
+    validate_provider_metadata, RevocationRequest,
 };
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -17,6 +19,37 @@ pub struct OidcProviderMetadata {
     pub authorization_endpoint: String,
     pub token_endpoint: String,
     pub jwks_uri: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revocation_endpoint: Option<String>,
+}
+
+impl OidcProviderMetadata {
+    /// Revokes a refresh token at `revocation_endpoint` per RFC 7009 §2.1.
+    #[tracing::instrument(skip_all)]
+    pub async fn revoke_refresh_token(
+        &self,
+        refresh_token: &str,
+        client_id: &str,
+        client_secret: Option<&str>,
+    ) -> Result<(), String> {
+        let policy = OidcHttpPolicy::default();
+        let deadline = compute_deadline(policy.total_timeout)?;
+        let req = RevocationRequest {
+            token: refresh_token,
+            token_type_hint: Some("refresh_token"),
+            client_id,
+            client_secret,
+        };
+        revoke_token(
+            &self.issuer,
+            &HashSet::new(),
+            self.revocation_endpoint.as_deref(),
+            &req,
+            &policy,
+            deadline,
+        )
+        .await
+    }
 }
 
 fn redact_url_query(raw: &str) -> &str {
@@ -25,6 +58,7 @@ fn redact_url_query(raw: &str) -> &str {
 
 impl fmt::Debug for OidcProviderMetadata {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let redacted_revocation = self.revocation_endpoint.as_deref().map(redact_url_query);
         f.debug_struct("OidcProviderMetadata")
             .field("issuer", &redact_url_query(&self.issuer))
             .field(
@@ -33,6 +67,7 @@ impl fmt::Debug for OidcProviderMetadata {
             )
             .field("token_endpoint", &redact_url_query(&self.token_endpoint))
             .field("jwks_uri", &redact_url_query(&self.jwks_uri))
+            .field("revocation_endpoint", &redacted_revocation)
             .finish()
     }
 }
@@ -295,6 +330,41 @@ impl DashboardOidcConfig {
     pub(crate) fn session_secret(&self) -> &[u8] {
         &self.session_secret
     }
+
+    /// Validates `metadata` against this config and revokes `token` per RFC 7009 §2.1.
+    #[tracing::instrument(skip_all)]
+    pub async fn revoke_token(
+        &self,
+        metadata: &OidcProviderMetadata,
+        token: &str,
+        token_type_hint: Option<&str>,
+    ) -> Result<(), String> {
+        let validated =
+            validate_provider_metadata(metadata, &self.issuer, &self.allowed_endpoint_origins)?;
+        let endpoint = validated
+            .revocation
+            .ok_or_else(|| "OIDC revocation_endpoint is not configured".to_string())?;
+        let policy = OidcHttpPolicy::default();
+        let deadline = compute_deadline(policy.total_timeout)?;
+        let req = RevocationRequest {
+            token,
+            token_type_hint,
+            client_id: &self.client_id,
+            client_secret: self.client_secret.as_deref(),
+        };
+        revoke_validated_token(&endpoint, &req, &policy, deadline).await
+    }
+
+    /// Validates `metadata` against this config and revokes a refresh token per RFC 7009 §2.1.
+    #[tracing::instrument(skip_all)]
+    pub async fn revoke_refresh_token(
+        &self,
+        metadata: &OidcProviderMetadata,
+        refresh_token: &str,
+    ) -> Result<(), String> {
+        self.revoke_token(metadata, refresh_token, Some("refresh_token"))
+            .await
+    }
 }
 
 pub(super) fn oidc_public_status(config: &DashboardOidcConfig) -> Value {
@@ -349,40 +419,43 @@ fn parse_list_env(key: &str) -> Option<Vec<String>> {
     (!values.is_empty()).then_some(values)
 }
 
+fn is_valid_domain_label(label: &str) -> bool {
+    let valid_char = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-';
+    !label.is_empty()
+        && label.len() <= 63
+        && !label.starts_with('-')
+        && !label.ends_with('-')
+        && label.bytes().all(valid_char)
+}
+
 fn is_valid_domain_entry(domain: &str) -> bool {
     !domain.is_empty()
         && domain.len() <= 253
         && domain.is_ascii()
         && !domain.starts_with('.')
         && !domain.ends_with('.')
-        && domain.split('.').all(|label| {
-            !label.is_empty()
-                && label.len() <= 63
-                && !label.starts_with('-')
-                && !label.ends_with('-')
-                && label
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        })
+        && domain.split('.').all(is_valid_domain_label)
 }
 
 fn is_rfc5322_atext(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b"!#$%&'*+-/=?^_`{|}~".contains(&b)
 }
 
-fn is_valid_email_entry(email: &str) -> bool {
-    let Some((local, domain)) = email.split_once('@') else {
-        return false;
-    };
-    email.len() <= 254
-        && !local.is_empty()
+fn is_valid_email_local(local: &str) -> bool {
+    !local.is_empty()
         && local.len() <= 64
         && !local.starts_with('.')
         && !local.ends_with('.')
         && local
             .split('.')
             .all(|part| !part.is_empty() && part.bytes().all(is_rfc5322_atext))
-        && is_valid_domain_entry(domain)
+}
+
+fn is_valid_email_entry(email: &str) -> bool {
+    let Some((local, domain)) = email.split_once('@') else {
+        return false;
+    };
+    email.len() <= 254 && is_valid_email_local(local) && is_valid_domain_entry(domain)
 }
 
 pub(super) fn parse_allowlist_os(

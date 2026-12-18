@@ -1,18 +1,23 @@
 //! Owned hardened async HTTP transport for dashboard OIDC requests.
 
+use std::collections::HashSet;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
 use serde::de::DeserializeOwned;
 use tokio::time::Instant;
 
-use super::validate::ValidatedEndpoint;
+use super::validate::{
+    build_revocation_form, extract_oauth_error_code, resolve_revocation_endpoint,
+    RevocationRequest, ValidatedEndpoint,
+};
 
 pub(super) const DEFAULT_TOTAL_TIMEOUT: Duration = Duration::from_secs(15);
 pub(super) const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 pub(super) const MAX_DISCOVERY_BODY_BYTES: usize = 256 * 1024;
 pub(super) const MAX_TOKEN_BODY_BYTES: usize = 256 * 1024;
 pub(super) const MAX_JWKS_BODY_BYTES: usize = 512 * 1024;
+pub(super) const MAX_REVOCATION_ERROR_BODY_BYTES: usize = 8 * 1024;
 
 #[cfg(test)]
 struct SharedDnsResolver(std::sync::Arc<dyn reqwest::dns::Resolve>);
@@ -30,6 +35,7 @@ pub(super) struct OidcHttpPolicy {
     pub(super) max_discovery_bytes: usize,
     pub(super) max_token_bytes: usize,
     pub(super) max_jwks_bytes: usize,
+    pub(super) max_revocation_error_bytes: usize,
     #[cfg(test)]
     pub(super) dns_resolver: Option<std::sync::Arc<dyn reqwest::dns::Resolve>>,
     #[cfg(test)]
@@ -50,6 +56,7 @@ impl Default for OidcHttpPolicy {
             max_discovery_bytes: MAX_DISCOVERY_BODY_BYTES,
             max_token_bytes: MAX_TOKEN_BODY_BYTES,
             max_jwks_bytes: MAX_JWKS_BODY_BYTES,
+            max_revocation_error_bytes: MAX_REVOCATION_ERROR_BODY_BYTES,
             #[cfg(test)]
             dns_resolver: None,
             #[cfg(test)]
@@ -82,11 +89,20 @@ pub(super) fn client_build_error(_: reqwest::Error) -> String {
     "OIDC HTTP client initialization failed".to_string()
 }
 
-fn classify_transport_error(op: &str, err: &reqwest::Error) -> String {
+fn classify_transport_error(op: &str, err: reqwest::Error) -> String {
     if err.is_timeout() {
         format!("OIDC {op} timed out")
     } else {
         format!("OIDC {op} request failed")
+    }
+}
+
+fn classify_revocation_error(op: &str, err: reqwest::Error) -> String {
+    if err.is_timeout() {
+        format!("OIDC {op} timed out")
+    } else {
+        let sanitized = err.without_url();
+        format!("OIDC {op} request failed: {sanitized}")
     }
 }
 
@@ -142,6 +158,21 @@ pub(super) async fn get_bounded_json<T: DeserializeOwned>(
     execute_bounded_json(request, op, max_bytes, policy, deadline).await
 }
 
+fn build_post_form_request<T: serde::Serialize + ?Sized>(
+    endpoint: &ValidatedEndpoint,
+    form: &T,
+    op: &str,
+    policy: &OidcHttpPolicy,
+    deadline: Instant,
+) -> Result<reqwest::RequestBuilder, String> {
+    let client = build_oidc_client(endpoint, policy, deadline, op)?;
+    Ok(client
+        .post(endpoint.url.clone())
+        .header("Accept", "application/json")
+        .header("User-Agent", "reformed-agent")
+        .form(form))
+}
+
 #[tracing::instrument(skip_all)]
 pub(super) async fn post_form_bounded_json<T: DeserializeOwned>(
     endpoint: &ValidatedEndpoint,
@@ -151,28 +182,21 @@ pub(super) async fn post_form_bounded_json<T: DeserializeOwned>(
     policy: &OidcHttpPolicy,
     deadline: Instant,
 ) -> Result<T, String> {
-    let client = build_oidc_client(endpoint, policy, deadline, op)?;
-    let request = client
-        .post(endpoint.url.clone())
-        .header("Accept", "application/json")
-        .header("User-Agent", "reformed-agent")
-        .form(form);
+    let request = build_post_form_request(endpoint, form, op, policy, deadline)?;
     execute_bounded_json(request, op, max_bytes, policy, deadline).await
 }
 
-#[tracing::instrument(skip_all)]
-async fn execute_bounded_json<T: DeserializeOwned>(
+async fn send_oidc_request(
     request: reqwest::RequestBuilder,
     op: &str,
-    max_bytes: usize,
-    #[allow(unused_variables)] policy: &OidcHttpPolicy,
     deadline: Instant,
-) -> Result<T, String> {
+    classify_err: fn(&str, reqwest::Error) -> String,
+) -> Result<reqwest::Response, String> {
     let result = tokio::time::timeout_at(deadline, request.send())
         .await
         .map_err(|_| format!("OIDC {op} timed out"))?;
     remaining_budget(deadline, op)?;
-    let mut response = result.map_err(|err| classify_transport_error(op, &err))?;
+    let response = result.map_err(|err| classify_err(op, err))?;
     let status = response.status();
     if status.is_redirection() {
         return Err(format!(
@@ -180,17 +204,85 @@ async fn execute_bounded_json<T: DeserializeOwned>(
             status.as_u16()
         ));
     }
+    Ok(response)
+}
+
+#[tracing::instrument(skip_all)]
+async fn execute_bounded_json<T: DeserializeOwned>(
+    request: reqwest::RequestBuilder,
+    op: &str,
+    max_bytes: usize,
+    policy: &OidcHttpPolicy,
+    deadline: Instant,
+) -> Result<T, String> {
+    let mut response = send_oidc_request(request, op, deadline, classify_transport_error).await?;
+    let status = response.status();
     if !status.is_success() {
         return Err(format!("OIDC {op} rejected (HTTP {})", status.as_u16()));
     }
-    if response
-        .content_length()
-        .is_some_and(|len| len > max_bytes as u64)
-    {
-        return Err(format!("OIDC {op} response exceeded size limit"));
-    }
-    let body = read_bounded_body(&mut response, op, max_bytes, policy, deadline).await?;
+    let body = read_bounded_body(
+        &mut response,
+        op,
+        max_bytes,
+        policy,
+        deadline,
+        classify_transport_error,
+    )
+    .await?;
     serde_json::from_slice::<T>(&body).map_err(|_| format!("OIDC {op} response invalid"))
+}
+
+async fn read_revocation_error(
+    response: &mut reqwest::Response,
+    status_code: u16,
+    policy: &OidcHttpPolicy,
+    deadline: Instant,
+) -> Result<(), String> {
+    let body = read_bounded_body(
+        response,
+        "revocation",
+        policy.max_revocation_error_bytes,
+        policy,
+        deadline,
+        classify_revocation_error,
+    )
+    .await?;
+    let detail = extract_oauth_error_code(&body).map_or_else(
+        || format!("HTTP {status_code}"),
+        |c| format!("HTTP {status_code}: {c}"),
+    );
+    Err(format!("OIDC revocation rejected ({detail})"))
+}
+
+#[tracing::instrument(skip_all)]
+pub(super) async fn revoke_validated_token(
+    endpoint: &ValidatedEndpoint,
+    req: &RevocationRequest<'_>,
+    policy: &OidcHttpPolicy,
+    deadline: Instant,
+) -> Result<(), String> {
+    let form = build_revocation_form(req)?;
+    let request = build_post_form_request(endpoint, &form, "revocation", policy, deadline)?;
+    let mut response =
+        send_oidc_request(request, "revocation", deadline, classify_revocation_error).await?;
+    if response.status().is_success() {
+        return Ok(());
+    }
+    let code = response.status().as_u16();
+    read_revocation_error(&mut response, code, policy, deadline).await
+}
+
+#[tracing::instrument(skip_all)]
+pub(super) async fn revoke_token(
+    issuer: &str,
+    allowed_origins: &HashSet<String>,
+    revocation_endpoint: Option<&str>,
+    req: &RevocationRequest<'_>,
+    policy: &OidcHttpPolicy,
+    deadline: Instant,
+) -> Result<(), String> {
+    let endpoint = resolve_revocation_endpoint(issuer, allowed_origins, revocation_endpoint)?;
+    revoke_validated_token(&endpoint, req, policy, deadline).await
 }
 
 #[cfg(test)]
@@ -218,7 +310,14 @@ async fn read_bounded_body(
     max_bytes: usize,
     #[allow(unused_variables)] policy: &OidcHttpPolicy,
     deadline: Instant,
+    classify_err: fn(&str, reqwest::Error) -> String,
 ) -> Result<Vec<u8>, String> {
+    if response
+        .content_length()
+        .is_some_and(|len| len > max_bytes as u64)
+    {
+        return Err(format!("OIDC {op} response exceeded size limit"));
+    }
     let mut body = Vec::new();
     let mut total: usize = 0;
     loop {
@@ -228,7 +327,7 @@ async fn read_bounded_body(
         #[cfg(test)]
         maybe_run_eof_hook(&result, policy).await;
         remaining_budget(deadline, op)?;
-        let Some(chunk) = result.map_err(|err| classify_transport_error(op, &err))? else {
+        let Some(chunk) = result.map_err(|err| classify_err(op, err))? else {
             return Ok(body);
         };
         #[cfg(test)]

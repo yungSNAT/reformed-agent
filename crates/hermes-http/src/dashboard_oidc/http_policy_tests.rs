@@ -67,20 +67,23 @@ async fn spawn_localhost_discovery() -> (String, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let issuer = format!("http://localhost:{}", listener.local_addr().unwrap().port());
     let iss_clone = issuer.clone();
-    let router = axum::Router::new().route(
-        "/.well-known/openid-configuration",
-        axum::routing::get(move || {
-            let iss = iss_clone.clone();
-            async move {
-                axum::Json(json!({
-                    "issuer": iss,
-                    "authorization_endpoint": format!("{iss}/authorize"),
-                    "token_endpoint": format!("{iss}/token"),
-                    "jwks_uri": format!("{iss}/jwks"),
-                }))
-            }
-        }),
-    );
+    let router = axum::Router::new()
+        .route(
+            "/.well-known/openid-configuration",
+            axum::routing::get(move || {
+                let iss = iss_clone.clone();
+                async move {
+                    axum::Json(json!({
+                        "issuer": iss,
+                        "authorization_endpoint": format!("{iss}/authorize"),
+                        "token_endpoint": format!("{iss}/token"),
+                        "jwks_uri": format!("{iss}/jwks"),
+                        "revocation_endpoint": format!("{iss}/revoke"),
+                    }))
+                }
+            }),
+        )
+        .route("/revoke", axum::routing::post(|| async { StatusCode::OK }));
     let srv = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     (issuer, srv)
 }
@@ -136,10 +139,13 @@ async fn spawn_non_tls_listener() -> (String, Arc<AtomicUsize>, tokio::task::Joi
 async fn loopback_http_and_https_and_localhost_bypass_proxy_in_subprocess() {
     const MARKER: &str = "OIDC_PROXY_CHILD_OK";
     if let Ok(issuer) = std::env::var("HERMES_HTTP_OIDC_PROXY_TEST_ISSUER") {
-        assert_eq!(
-            discover_oidc_metadata(&issuer).await.unwrap().issuer,
-            issuer
-        );
+        let meta = discover_oidc_metadata(&issuer)
+            .await
+            .expect("localhost discovery succeeds bypassing proxy");
+        assert_eq!(meta.issuer, issuer);
+        meta.revoke_refresh_token("refresh-token-canary", "dash-client", None)
+            .await
+            .expect("localhost revocation succeeds bypassing proxy");
         let https_local = std::env::var("HERMES_HTTP_OIDC_PROXY_TEST_HTTPS").unwrap();
         assert_eq!(
             discover_oidc_metadata(&https_local).await.unwrap_err(),
@@ -465,3 +471,9 @@ fn allowed_endpoint_origins_env_parses_and_rejects_invalid_entries() {
     let bad_utf8 = invalid_utf8_os();
     assert_origins_env_case("bad_ttl_utf8", ok, Some((ttl, bad_utf8.as_os_str())));
 }
+
+#[path = "revocation_http_tests.rs"]
+mod revocation_http_tests;
+
+#[path = "revocation_validate_tests.rs"]
+mod revocation_validate_tests;

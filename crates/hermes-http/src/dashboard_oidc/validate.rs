@@ -30,6 +30,7 @@ pub(super) struct ValidatedMetadata {
     pub(super) authorization: ValidatedEndpoint,
     pub(super) token: ValidatedEndpoint,
     pub(super) jwks: ValidatedEndpoint,
+    pub(super) revocation: Option<ValidatedEndpoint>,
 }
 
 fn reject_raw_url_chars(raw: &str, label: &str) -> Result<(), String> {
@@ -65,6 +66,40 @@ const RESERVED_AUTH_QUERY_PARAMS: [&str; 8] = [
     "code_challenge_method",
 ];
 
+const RESERVED_REVOCATION_QUERY_PARAMS: [&str; 4] =
+    ["token", "token_type_hint", "client_id", "client_secret"];
+
+fn parse_bracketed_authority<'a>(
+    authority: &'a str,
+    label: &str,
+) -> Result<(&'a str, Option<u16>), String> {
+    let close = authority
+        .find(']')
+        .ok_or_else(|| format!("OIDC {label} URL is invalid"))?;
+    let host = &authority[..=close];
+    let tail = &authority[close + 1..];
+    if tail.is_empty() {
+        return Ok((host, None));
+    }
+    let port_str = tail
+        .strip_prefix(':')
+        .ok_or_else(|| format!("OIDC {label} URL is invalid"))?;
+    Ok((host, Some(validate_raw_port(port_str, label)?)))
+}
+
+fn parse_authority_host_port<'a>(
+    authority: &'a str,
+    label: &str,
+) -> Result<(&'a str, Option<u16>), String> {
+    if authority.starts_with('[') {
+        return parse_bracketed_authority(authority, label);
+    }
+    if let Some((host, port_str)) = authority.split_once(':') {
+        return Ok((host, Some(validate_raw_port(port_str, label)?)));
+    }
+    Ok((authority, None))
+}
+
 fn parse_raw_authority<'a>(
     raw: &'a str,
     label: &str,
@@ -86,24 +121,48 @@ fn parse_raw_authority<'a>(
     if authority.contains('@') {
         return Err(format!("OIDC {label} URL must not contain credentials"));
     }
-    if authority.starts_with('[') {
-        let close = authority
-            .find(']')
-            .ok_or_else(|| format!("OIDC {label} URL is invalid"))?;
-        let host = &authority[..=close];
-        let tail = &authority[close + 1..];
-        if tail.is_empty() {
-            return Ok((scheme, host, None));
+    let (host, port) = parse_authority_host_port(authority, label)?;
+    Ok((scheme, host, port))
+}
+
+fn is_loopback_host(host: Host<&str>) -> bool {
+    match host {
+        Host::Ipv4(ip) => ip.is_loopback(),
+        Host::Ipv6(ip) => {
+            ip.is_loopback() || ip.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
         }
-        let port_str = tail
-            .strip_prefix(':')
-            .ok_or_else(|| format!("OIDC {label} URL is invalid"))?;
-        return Ok((scheme, host, Some(validate_raw_port(port_str, label)?)));
+        Host::Domain(domain) => {
+            domain.eq_ignore_ascii_case("localhost") || domain.eq_ignore_ascii_case("localhost.")
+        }
     }
-    if let Some((host, port_str)) = authority.split_once(':') {
-        return Ok((scheme, host, Some(validate_raw_port(port_str, label)?)));
+}
+
+fn is_canonical_loopback_host(raw_host: &str, is_localhost_domain: bool) -> bool {
+    raw_host == "127.0.0.1" || raw_host == "[::1]" || is_localhost_domain
+}
+
+fn validate_url_components(url: &Url, label: &str, allow_query: bool) -> Result<(), String> {
+    if url.fragment().is_some() || (!allow_query && url.query().is_some()) {
+        return Err(format!("OIDC {label} URL contains a disallowed component"));
     }
-    Ok((scheme, authority, None))
+    Ok(())
+}
+
+fn validate_loopback_and_scheme(
+    scheme: &str,
+    raw_host: &str,
+    url: &Url,
+    label: &str,
+) -> Result<(bool, bool), String> {
+    let is_localhost_domain = raw_host.eq_ignore_ascii_case("localhost");
+    let parsed_is_loopback = url.host().is_some_and(is_loopback_host);
+    if parsed_is_loopback && !is_canonical_loopback_host(raw_host, is_localhost_domain) {
+        return Err(format!("OIDC {label} URL is invalid"));
+    }
+    if scheme == "http" && !parsed_is_loopback {
+        return Err(format!("OIDC {label} URL must use HTTPS outside loopback"));
+    }
+    Ok((parsed_is_loopback, is_localhost_domain))
 }
 
 fn parse_validated_url(
@@ -114,37 +173,96 @@ fn parse_validated_url(
     reject_raw_url_chars(raw, label)?;
     let (scheme, raw_host, raw_port) = parse_raw_authority(raw, label)?;
     let url = Url::parse(raw).map_err(|_| format!("OIDC {label} URL is invalid"))?;
-    if url.fragment().is_some() || (!allow_query && url.query().is_some()) {
-        return Err(format!("OIDC {label} URL contains a disallowed component"));
-    }
-    let is_localhost_domain = raw_host.eq_ignore_ascii_case("localhost");
-    let is_canonical_loopback =
-        raw_host == "127.0.0.1" || raw_host == "[::1]" || is_localhost_domain;
-    let parsed_is_loopback = matches!(url.host(), Some(Host::Ipv4(ip)) if ip.is_loopback())
-        || matches!(
-            url.host(),
-            Some(Host::Ipv6(ip))
-                if ip.is_loopback() || ip.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
-        )
-        || matches!(
-            url.host(),
-            Some(Host::Domain(domain))
-                if domain.eq_ignore_ascii_case("localhost")
-                    || domain.eq_ignore_ascii_case("localhost.")
-        );
-    if parsed_is_loopback && !is_canonical_loopback {
-        return Err(format!("OIDC {label} URL is invalid"));
-    }
-    if scheme == "http" && !parsed_is_loopback {
-        return Err(format!("OIDC {label} URL must use HTTPS outside loopback"));
-    }
+    validate_url_components(&url, label, allow_query)?;
+    let (is_loopback, is_localhost_domain) =
+        validate_loopback_and_scheme(scheme, raw_host, &url, label)?;
     let port = raw_port.unwrap_or(if scheme == "http" { 80 } else { 443 });
     Ok(ValidatedEndpoint {
         url,
-        is_loopback: parsed_is_loopback,
+        is_loopback,
         is_localhost_domain,
         port,
     })
+}
+
+pub(super) struct RevocationRequest<'a> {
+    pub(super) token: &'a str,
+    pub(super) token_type_hint: Option<&'a str>,
+    pub(super) client_id: &'a str,
+    pub(super) client_secret: Option<&'a str>,
+}
+
+pub(super) fn build_revocation_form<'a>(
+    req: &RevocationRequest<'a>,
+) -> Result<Vec<(&'a str, &'a str)>, String> {
+    if req.token.trim().is_empty() {
+        return Err("OIDC revocation token is required".to_string());
+    }
+    if req.client_id.trim().is_empty() {
+        return Err("OIDC revocation client_id is required".to_string());
+    }
+    let mut form = vec![("token", req.token), ("client_id", req.client_id)];
+    if let Some(hint) = req
+        .token_type_hint
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        form.push(("token_type_hint", hint));
+    }
+    if let Some(secret) = req.client_secret {
+        form.push(("client_secret", secret));
+    }
+    Ok(form)
+}
+
+pub(super) fn extract_oauth_error_code(body: &[u8]) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_slice(body).ok()?;
+    let code = value.get("error")?.as_str()?;
+    let valid = !code.is_empty()
+        && code.len() <= 64
+        && code
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    valid.then(|| code.to_string())
+}
+
+pub(super) fn validate_revocation_query(url: &Url) -> Result<(), String> {
+    if url
+        .query_pairs()
+        .any(|(name, _)| RESERVED_REVOCATION_QUERY_PARAMS.contains(&name.as_ref()))
+    {
+        return Err("OIDC revocation_endpoint URL contains a reserved query parameter".to_string());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(super) fn validate_revocation_endpoint_url(raw: &str) -> Result<ValidatedEndpoint, String> {
+    let endpoint = validate_endpoint_url(raw, "revocation_endpoint")?;
+    validate_revocation_query(&endpoint.url)?;
+    Ok(endpoint)
+}
+
+pub(super) fn validate_revocation_endpoint(
+    raw: &str,
+    issuer: &ValidatedEndpoint,
+    allowed_origins: &HashSet<String>,
+) -> Result<ValidatedEndpoint, String> {
+    let endpoint =
+        validate_endpoint_against_issuer(raw, "revocation_endpoint", issuer, allowed_origins)?;
+    validate_revocation_query(&endpoint.url)?;
+    Ok(endpoint)
+}
+
+pub(super) fn resolve_revocation_endpoint(
+    issuer: &str,
+    allowed_origins: &HashSet<String>,
+    revocation_endpoint: Option<&str>,
+) -> Result<ValidatedEndpoint, String> {
+    let validated_issuer = validate_issuer_url(issuer)?;
+    let raw = revocation_endpoint
+        .ok_or_else(|| "OIDC revocation_endpoint is not configured".to_string())?;
+    validate_revocation_endpoint(raw, &validated_issuer, allowed_origins)
 }
 
 pub(super) fn validate_authorization_query(url: &Url) -> Result<(), String> {
@@ -227,10 +345,16 @@ pub(super) fn validate_provider_metadata(
     )?;
     let jwks =
         validate_endpoint_against_issuer(&metadata.jwks_uri, "jwks_uri", &issuer, allowed_origins)?;
+    let revocation = metadata
+        .revocation_endpoint
+        .as_deref()
+        .map(|raw| validate_revocation_endpoint(raw, &issuer, allowed_origins))
+        .transpose()?;
     Ok(ValidatedMetadata {
         authorization,
         token,
         jwks,
+        revocation,
     })
 }
 
@@ -256,6 +380,7 @@ pub(super) fn validate_override_triple(
                 allowed_origins,
             )?,
             jwks: validate_endpoint_against_issuer(jwks, "jwks_uri", issuer, allowed_origins)?,
+            revocation: None,
         })),
         (None, None, None) => Ok(None),
         _ => Err(
