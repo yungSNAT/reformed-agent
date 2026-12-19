@@ -1,3 +1,5 @@
+use super::*;
+
 #[async_trait]
 impl ChannelDirectoryProvider for SlackAdapter {
     fn platform_name(&self) -> &str {
@@ -71,6 +73,18 @@ impl PlatformAdapter for SlackAdapter {
         caption: Option<&str>,
     ) -> Result<(), GatewayError> {
         self.upload_file(chat_id, file_path, caption, None).await
+    }
+
+    async fn rename_thread(&self, thread_id: &str, title: &str) -> Result<bool, GatewayError> {
+        let validated = adapter_impl::views_and_meta::validate_slack_title(title)?;
+        let Some((channel_id, thread_ts)) =
+            adapter_impl::views_and_meta::parse_slack_composite_thread_ref(thread_id)
+        else {
+            return Ok(false);
+        };
+        self.post_assistant_thread_title(channel_id, thread_ts, &validated)
+            .await?;
+        Ok(true)
     }
 
     async fn send_image_url(
