@@ -22,6 +22,8 @@ pub const ENTRY_DELIMITER: &str = "\n§\n";
 pub const MEMORY_CHAR_LIMIT: usize = 2200;
 const USER_CHAR_LIMIT: usize = 1375;
 
+mod io;
+
 /// Real memory backend that stores entries in `memories/MEMORY.md` and
 /// `USER.md` under the home directory.
 pub struct FileMemoryBackend {
@@ -78,33 +80,12 @@ impl FileMemoryBackend {
     }
 
     fn read_file_sync(&self, path: &std::path::Path) -> Result<String, ToolError> {
-        match std::fs::read_to_string(path) {
-            Ok(content) => Ok(content),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
-            Err(e) => Err(ToolError::ExecutionFailed(format!(
-                "Failed to read '{}': {}",
-                path.display(),
-                e
-            ))),
-        }
+        io::read_memory_file_sync(path)
     }
 
     fn write_file_sync(&self, path: &std::path::Path, content: &str) -> Result<(), ToolError> {
         self.ensure_dir_sync()?;
-        // A symlinked memory file keeps its link and the target's mode, but
-        // the entries are text the model chose, so the link may not lead into
-        // a protected path. The memory folder can be relative (a relative
-        // `HERMES_HOME`), so the path is made absolute against the process
-        // folder, where it is written, before its target is judged.
-        let path = &std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
-        let target = hermes_config::resolve_symlink_target(path);
-        if target != *path && crate::credential_guard::is_link_target_write_denied(&target) {
-            return Err(ToolError::ExecutionFailed(format!(
-                "Write denied: memory file '{}' links to the protected path '{}'",
-                path.display(),
-                target.display()
-            )));
-        }
+        let target = io::resolve_checked_memory_target(path)?;
         hermes_config::atomic_write_bytes(&target, content.as_bytes()).map_err(|e| {
             ToolError::ExecutionFailed(format!(
                 "Failed to write memory file '{}': {e}",
@@ -231,14 +212,7 @@ impl FileMemoryBackend {
         }
 
         let bak_path = Self::backup_path_for(path);
-        std::fs::write(&bak_path, raw).map_err(|e| {
-            ToolError::ExecutionFailed(format!(
-                "Refusing to write '{}': external drift detected, but failed to save backup '{}': {}",
-                path.display(),
-                bak_path.display(),
-                e
-            ))
-        })?;
+        io::write_drift_backup_sync(path, &bak_path, raw)?;
         Ok(Some(bak_path))
     }
 
@@ -800,6 +774,12 @@ mod tests {
 
     #[test]
     fn add_works_whilst_a_write_safe_root_is_set() {
+        if crate::test_env::run_isolated_test(
+            module_path!(),
+            "add_works_whilst_a_write_safe_root_is_set",
+        ) {
+            return;
+        }
         let temp = tempfile::tempdir().unwrap();
         let project = temp.path().join("project");
         std::fs::create_dir_all(&project).unwrap();
@@ -915,3 +895,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod security_tests;

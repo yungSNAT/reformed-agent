@@ -19,8 +19,10 @@
 //! *** End Patch
 //! ```
 
-use regex::Regex;
 use std::fmt;
+use std::sync::LazyLock;
+
+use regex::Regex;
 
 // ---------------------------------------------------------------------------
 // Types
@@ -97,6 +99,23 @@ impl PatchResult {
 // Parser
 // ---------------------------------------------------------------------------
 
+fn static_regex(pattern: &str) -> Regex {
+    Regex::new(pattern).unwrap_or_else(|e| panic!("invalid static regex: {e}"))
+}
+
+static BEGIN_PATCH_RE: LazyLock<Regex> =
+    LazyLock::new(|| static_regex(r"^\*\*\*\s*Begin\s+Patch\s*$"));
+static END_PATCH_RE: LazyLock<Regex> = LazyLock::new(|| static_regex(r"^\*\*\*\s*End\s+Patch\s*$"));
+static UPDATE_FILE_RE: LazyLock<Regex> =
+    LazyLock::new(|| static_regex(r"^\*\*\*\s*Update\s+File:\s*(.+)"));
+static ADD_FILE_RE: LazyLock<Regex> =
+    LazyLock::new(|| static_regex(r"^\*\*\*\s*Add\s+File:\s*(.+)"));
+static DELETE_FILE_RE: LazyLock<Regex> =
+    LazyLock::new(|| static_regex(r"^\*\*\*\s*Delete\s+File:\s*(.+)"));
+static MOVE_FILE_RE: LazyLock<Regex> =
+    LazyLock::new(|| static_regex(r"^\*\*\*\s*Move\s+File:\s*(.+?)\s*->\s*(.+)"));
+static HINT_RE: LazyLock<Regex> = LazyLock::new(|| static_regex(r"@@\s*(.+?)\s*@@"));
+
 /// Parse a V4A format patch string into a list of operations.
 ///
 /// Returns `(operations, error)`. On success, error is `None`.
@@ -109,13 +128,11 @@ pub fn parse_v4a_patch(patch_content: &str) -> (Vec<PatchOperation>, Option<Stri
 
     // Markers must fill the whole line, so content that mentions the format
     // ("+*** End Patch") cannot truncate or restart the patch.
-    let begin_re = Regex::new(r"^\*\*\*\s*Begin\s+Patch\s*$").unwrap();
-    let end_re = Regex::new(r"^\*\*\*\s*End\s+Patch\s*$").unwrap();
     let mut start_idx: Option<usize> = None;
     let mut end_idx: Option<usize> = None;
 
     for (i, line) in lines.iter().enumerate() {
-        if begin_re.is_match(line) {
+        if BEGIN_PATCH_RE.is_match(line) {
             if start_idx.is_some() {
                 return (
                     Vec::new(),
@@ -123,7 +140,7 @@ pub fn parse_v4a_patch(patch_content: &str) -> (Vec<PatchOperation>, Option<Stri
                 );
             }
             start_idx = Some(i);
-        } else if end_re.is_match(line) {
+        } else if END_PATCH_RE.is_match(line) {
             end_idx = Some(i);
             break;
         }
@@ -133,12 +150,6 @@ pub fn parse_v4a_patch(patch_content: &str) -> (Vec<PatchOperation>, Option<Stri
     let start = start_idx.map(|i| i + 1).unwrap_or(0);
     let end = end_idx.unwrap_or(lines.len());
 
-    let update_re = Regex::new(r"^\*\*\*\s*Update\s+File:\s*(.+)").unwrap();
-    let add_re = Regex::new(r"^\*\*\*\s*Add\s+File:\s*(.+)").unwrap();
-    let delete_re = Regex::new(r"^\*\*\*\s*Delete\s+File:\s*(.+)").unwrap();
-    let move_re = Regex::new(r"^\*\*\*\s*Move\s+File:\s*(.+?)\s*->\s*(.+)").unwrap();
-    let hint_re = Regex::new(r"@@\s*(.+?)\s*@@").unwrap();
-
     let mut operations: Vec<PatchOperation> = Vec::new();
     let mut current_op: Option<PatchOperation> = None;
     let mut current_hunk: Option<Hunk> = None;
@@ -147,7 +158,7 @@ pub fn parse_v4a_patch(patch_content: &str) -> (Vec<PatchOperation>, Option<Stri
     while i < end {
         let line = lines[i];
 
-        if let Some(caps) = update_re.captures(line) {
+        if let Some(caps) = UPDATE_FILE_RE.captures(line) {
             // Save previous operation
             finalize_op(&mut current_op, &mut current_hunk, &mut operations);
             current_op = Some(PatchOperation {
@@ -157,7 +168,7 @@ pub fn parse_v4a_patch(patch_content: &str) -> (Vec<PatchOperation>, Option<Stri
                 hunks: Vec::new(),
             });
             current_hunk = None;
-        } else if let Some(caps) = add_re.captures(line) {
+        } else if let Some(caps) = ADD_FILE_RE.captures(line) {
             finalize_op(&mut current_op, &mut current_hunk, &mut operations);
             current_op = Some(PatchOperation {
                 operation: OperationType::Add,
@@ -166,7 +177,7 @@ pub fn parse_v4a_patch(patch_content: &str) -> (Vec<PatchOperation>, Option<Stri
                 hunks: Vec::new(),
             });
             current_hunk = Some(Hunk::default());
-        } else if let Some(caps) = delete_re.captures(line) {
+        } else if let Some(caps) = DELETE_FILE_RE.captures(line) {
             finalize_op(&mut current_op, &mut current_hunk, &mut operations);
             operations.push(PatchOperation {
                 operation: OperationType::Delete,
@@ -176,7 +187,7 @@ pub fn parse_v4a_patch(patch_content: &str) -> (Vec<PatchOperation>, Option<Stri
             });
             current_op = None;
             current_hunk = None;
-        } else if let Some(caps) = move_re.captures(line) {
+        } else if let Some(caps) = MOVE_FILE_RE.captures(line) {
             finalize_op(&mut current_op, &mut current_hunk, &mut operations);
             operations.push(PatchOperation {
                 operation: OperationType::Move,
@@ -193,7 +204,7 @@ pub fn parse_v4a_patch(patch_content: &str) -> (Vec<PatchOperation>, Option<Stri
                         op.hunks.push(hunk);
                     }
                 }
-                let hint = hint_re.captures(line).map(|c| c[1].to_string());
+                let hint = HINT_RE.captures(line).map(|c| c[1].to_string());
                 current_hunk = Some(Hunk {
                     context_hint: hint,
                     lines: Vec::new(),

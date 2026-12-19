@@ -2,7 +2,7 @@
 //! keyed HMAC-SHA-256 provenance hashing (zero extra dependencies, MIT-licensed).
 
 use std::fs::{File, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 
 use hermes_core::ToolError;
@@ -10,6 +10,9 @@ use sha2::{Digest, Sha256};
 
 /// Version tag for keyed HMAC-SHA-256 excerpt digests in [`super::memory_store::MemoryProvenance`].
 pub const PROVENANCE_HMAC_VERSION: u8 = 1;
+
+pub(crate) const DEFAULT_REGULAR_FILE_MAX_BYTES: usize = 2 * 1024 * 1024;
+const MAX_PROVENANCE_KEY_BYTES: usize = 64;
 
 const PROJECT_HERMES_DIR: &str = ".hermes";
 const PROJECT_MEMORY_SUBDIR: &str = "project-memory";
@@ -126,7 +129,7 @@ fn validate_opened_regular(file: &File, path: &Path) -> Result<(), ToolError> {
     Ok(())
 }
 
-fn map_open_error(path: &Path, err: std::io::Error) -> Result<Option<String>, ToolError> {
+fn map_open_error(path: &Path, err: std::io::Error) -> Result<Option<File>, ToolError> {
     if err.kind() == std::io::ErrorKind::NotFound {
         Ok(None)
     } else {
@@ -134,24 +137,28 @@ fn map_open_error(path: &Path, err: std::io::Error) -> Result<Option<String>, To
     }
 }
 
-/// Reads `path` as UTF-8 only if it is a regular non-symlink file, refusing symlinks, FIFOs and
-/// device nodes before open (plus `O_NOFOLLOW | O_NONBLOCK` on Unix and post-open `is_file()`
-/// validation to close TOCTOU swaps). Returns `Ok(None)` if absent.
-pub fn read_regular_file_nofollow(path: &Path) -> Result<Option<String>, ToolError> {
+fn check_regular_metadata_nofollow(path: &Path) -> Result<bool, ToolError> {
     match std::fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_symlink() => {
-            return Err(io_err("Refusing symlinked memory file", path, "symlink"));
+            Err(io_err("Refusing symlinked memory file", path, "symlink"))
         }
-        Ok(meta) if !meta.is_file() => {
-            return Err(io_err(
-                "Memory path is not a regular file",
-                path,
-                "invalid type",
-            ));
-        }
-        Ok(_) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(io_err("Failed to inspect memory file", path, e)),
+        Ok(meta) if !meta.is_file() => Err(io_err(
+            "Memory path is not a regular file",
+            path,
+            "invalid type",
+        )),
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(io_err("Failed to inspect memory file", path, e)),
+    }
+}
+
+/// Opens `path` read-only only if it is an existing regular non-symlink file, refusing symlinks,
+/// FIFOs and device nodes before open (plus `O_NOFOLLOW | O_NONBLOCK` on Unix and post-open
+/// `is_file()` validation to close TOCTOU swaps). Returns `Ok(None)` if absent.
+pub(crate) fn open_regular_file_nofollow(path: &Path) -> Result<Option<File>, ToolError> {
+    if !check_regular_metadata_nofollow(path)? {
+        return Ok(None);
     }
     let mut opts = OpenOptions::new();
     opts.read(true);
@@ -160,15 +167,66 @@ pub fn read_regular_file_nofollow(path: &Path) -> Result<Option<String>, ToolErr
         use std::os::unix::fs::OpenOptionsExt;
         opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
-    let mut file = match opts.open(path) {
+    let file = match opts.open(path) {
         Ok(f) => f,
         Err(e) => return map_open_error(path, e),
     };
     validate_opened_regular(&file, path)?;
-    let mut raw = String::new();
-    std::io::Read::read_to_string(&mut file, &mut raw)
-        .map_err(|e| io_err("Failed to read memory file", path, e))?;
-    Ok(Some(raw))
+    Ok(Some(file))
+}
+
+fn read_bounded_bytes(
+    reader: impl Read,
+    path: &Path,
+    max_bytes: usize,
+) -> Result<Vec<u8>, ToolError> {
+    let limit = (max_bytes as u64).saturating_add(1);
+    let mut buf = Vec::new();
+    reader
+        .take(limit)
+        .read_to_end(&mut buf)
+        .map_err(|e| io_err("Failed to read file", path, e))?;
+    if buf.len() > max_bytes {
+        return Err(io_err(
+            "File exceeds maximum allowed size",
+            path,
+            format!("> {max_bytes} bytes"),
+        ));
+    }
+    Ok(buf)
+}
+
+/// Reads up to `max_bytes` from a regular non-symlink file, returning `Ok(None)` if absent.
+pub(crate) fn read_regular_bytes_nofollow_bounded(
+    path: &Path,
+    max_bytes: usize,
+) -> Result<Option<Vec<u8>>, ToolError> {
+    let Some(file) = open_regular_file_nofollow(path)? else {
+        return Ok(None);
+    };
+    read_bounded_bytes(file, path, max_bytes).map(Some)
+}
+
+/// Reads up to `max_bytes` of UTF-8 text from a regular non-symlink file, returning `Ok(None)`
+/// if absent.
+pub(crate) fn read_regular_string_nofollow_bounded(
+    path: &Path,
+    max_bytes: usize,
+) -> Result<Option<String>, ToolError> {
+    let Some(bytes) = read_regular_bytes_nofollow_bounded(path, max_bytes)? else {
+        return Ok(None);
+    };
+    String::from_utf8(bytes)
+        .map(Some)
+        .map_err(|e| io_err("Failed to read memory file", path, e))
+}
+
+/// Reads `path` as UTF-8 only if it is a regular non-symlink file within the default size cap,
+/// refusing symlinks, FIFOs and device nodes before open (plus `O_NOFOLLOW | O_NONBLOCK` on
+/// Unix and post-open `is_file()` validation to close TOCTOU swaps). Returns `Ok(None)` if
+/// absent.
+pub fn read_regular_file_nofollow(path: &Path) -> Result<Option<String>, ToolError> {
+    read_regular_string_nofollow_bounded(path, DEFAULT_REGULAR_FILE_MAX_BYTES)
 }
 
 /// Returns the strict project memory file path `<workspace>/.hermes/project-memory/MEMORY.md`
@@ -304,16 +362,18 @@ impl ProvenanceKey {
     pub fn load_or_create(dir: &Path) -> Result<Self, ToolError> {
         std::fs::create_dir_all(dir).map_err(|e| io_err("Failed to create", dir, e))?;
         let key_path = dir.join(PROVENANCE_KEY_FILE);
-        let bytes = match std::fs::read(&key_path) {
-            Ok(raw) if raw.len() == 32 => {
+        let bytes = match read_regular_bytes_nofollow_bounded(&key_path, MAX_PROVENANCE_KEY_BYTES)?
+        {
+            Some(raw) => raw.try_into().map_err(|raw: Vec<u8>| {
+                ToolError::ExecutionFailed(format!(
+                    "Corrupt provenance key '{}' (expected 32 bytes, found {})",
+                    key_path.display(),
+                    raw.len()
+                ))
+            })?,
+            None => {
                 let mut arr = [0u8; 32];
-                arr.copy_from_slice(&raw);
-                arr
-            }
-            _ => {
-                let mut arr = [0u8; 32];
-                arr[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
-                arr[16..].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+                rand::fill(&mut arr[..]);
                 write_private_atomic(&key_path, &arr)?;
                 arr
             }
@@ -375,14 +435,12 @@ mod unix_error_tests {
         assert!(read_regular_file_nofollow(&target_dir).is_err());
         let dir_handle = File::open(&target_dir).unwrap();
         assert!(validate_opened_regular(&dir_handle, &target_dir).is_err());
-        assert_eq!(
-            map_open_error(
-                &target_dir,
-                std::io::Error::from(std::io::ErrorKind::NotFound)
-            )
-            .unwrap(),
-            None
-        );
+        assert!(map_open_error(
+            &target_dir,
+            std::io::Error::from(std::io::ErrorKind::NotFound),
+        )
+        .expect("not found maps to None")
+        .is_none());
 
         // Non-searchable parent directory triggers symlink_metadata EACCES in both helpers.
         let locked = tmp.path().join("locked");
@@ -400,3 +458,6 @@ mod unix_error_tests {
         std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
 }
+
+#[cfg(test)]
+mod security_tests;

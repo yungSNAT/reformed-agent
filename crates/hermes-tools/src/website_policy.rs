@@ -1,10 +1,12 @@
 //! Website/domain blocklist policy for web-facing tools.
 
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde_json::{json, Value};
 use url::Url;
+
+mod io;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WebsitePolicyError {
@@ -118,18 +120,7 @@ fn load_security_mapping(
     let path = config_path
         .map(Path::to_path_buf)
         .unwrap_or_else(hermes_config::config_path);
-    let user = if path.exists() {
-        let raw = std::fs::read_to_string(&path)
-            .map_err(|e| WebsitePolicyError::new(format!("Failed to read config YAML: {e}")))?;
-        let root: serde_yaml::Value = serde_yaml::from_str(&raw)
-            .map_err(|e| WebsitePolicyError::new(format!("Invalid config YAML: {e}")))?;
-        if !root.is_mapping() {
-            return Err(WebsitePolicyError::new("config root must be a mapping"));
-        }
-        Some((raw, root))
-    } else {
-        None
-    };
+    let user = io::read_user_config_yaml(&path)?;
     // With the managed scope laid over it, as `load_config` reads it, so a
     // policy the administrator pins applies and the profile cannot lift it.
     let root = match hermes_config::managed_scope_dir() {
@@ -228,24 +219,7 @@ fn parse_domain_list_section(
                 "security.{key}.shared_files must be a list"
             )));
         };
-        for shared in shared_files {
-            let Some(path) = shared.as_str().map(PathBuf::from) else {
-                continue;
-            };
-            match std::fs::read_to_string(&path) {
-                Ok(raw) => {
-                    for line in raw.lines() {
-                        let line = line.split('#').next().unwrap_or("").trim();
-                        if let Some(rule) = normalize_domain_rule(line) {
-                            rules.push(WebsiteBlockRule { pattern: rule });
-                        }
-                    }
-                }
-                Err(err) => {
-                    tracing::warn!("Skipping unreadable {key} {}: {err}", path.display());
-                }
-            }
-        }
+        io::load_shared_domain_rules(key, shared_files, &mut rules);
     }
 
     dedupe_rules(&mut rules);
@@ -778,3 +752,6 @@ security:
         assert!(bl.rules.is_empty());
     }
 }
+
+#[cfg(test)]
+mod security_tests;

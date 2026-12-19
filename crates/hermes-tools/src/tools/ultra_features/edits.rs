@@ -1,5 +1,23 @@
 use super::*;
 
+use crate::backends::memory_scope::{
+    read_regular_bytes_nofollow_bounded, read_regular_string_nofollow_bounded,
+};
+
+const MAX_EDIT_FILE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_TRANSACTION_BYTES: usize = 2 * 1024 * 1024;
+
+fn read_edit_text(path: &Path, context: &'static str) -> Result<String, ToolError> {
+    read_regular_string_nofollow_bounded(path, MAX_EDIT_FILE_BYTES)
+        .map_err(|e| ToolError::ExecutionFailed(format!("{context}: {e}")))?
+        .ok_or_else(|| ToolError::ExecutionFailed(format!("{context}: file not found")))
+}
+
+fn write_no_follow(path: &Path, bytes: &[u8], context: &'static str) -> Result<(), ToolError> {
+    hermes_config::atomic_write_bytes_no_follow(path, bytes, None)
+        .map_err(|e| ToolError::ExecutionFailed(format!("{context}: {e}")))
+}
+
 pub(super) async fn hash_edit(params: Value) -> Result<String, ToolError> {
     let path = clean_path(PathBuf::from(required_str(&params, "path")?));
     let new_string = params
@@ -15,9 +33,7 @@ pub(super) async fn hash_edit(params: Value) -> Result<String, ToolError> {
     // writes the whole file, so edits to one file take turns.
     let edit_lock = file_edit_lock(&path).await;
     let _turn = edit_lock.lock().await;
-    let content = tokio::fs::read_to_string(&path)
-        .await
-        .map_err(io_err("read hash_edit file"))?;
+    let content = read_edit_text(&path, "read hash_edit file")?;
     let old_hash = sha256_hex(&content);
     if let Some(expected) = params.get("expected_hash").and_then(Value::as_str) {
         if !expected.trim().is_empty() && !old_hash.starts_with(expected.trim()) {
@@ -38,9 +54,7 @@ pub(super) async fn hash_edit(params: Value) -> Result<String, ToolError> {
     let dry_run = bool_param(&params, "dry_run", false);
     if !dry_run {
         CredentialGuard::new().check_write_access(&path, &edit.content)?;
-        tokio::fs::write(&path, &edit.content)
-            .await
-            .map_err(io_err("write hash_edit file"))?;
+        write_no_follow(&path, edit.content.as_bytes(), "write hash_edit file")?;
     }
     Ok(json!({
         "applied": !dry_run,
@@ -217,7 +231,8 @@ pub(super) fn find_conflicts(path: &Path) -> Result<Vec<ConflictHunk>, ToolError
     };
     let mut out = Vec::new();
     for file in files {
-        let Ok(content) = fs::read_to_string(&file) else {
+        let Ok(Some(content)) = read_regular_string_nofollow_bounded(&file, MAX_EDIT_FILE_BYTES)
+        else {
             continue;
         };
         out.extend(parse_conflicts(&file, &content, out.len()));
@@ -304,7 +319,7 @@ fn resolve_conflict_hunk(path: &Path, params: &Value) -> Result<String, ToolErro
         }
     };
     let dry_run = bool_param(params, "dry_run", false);
-    let content = fs::read_to_string(&conflict.path).map_err(io_err("read conflict file"))?;
+    let content = read_edit_text(&conflict.path, "read conflict file")?;
     let (a, b) = byte_range_for_lines(&content, conflict.start_line, conflict.end_line);
     let mut next = String::new();
     next.push_str(&content[..a]);
@@ -314,10 +329,12 @@ fn resolve_conflict_hunk(path: &Path, params: &Value) -> Result<String, ToolErro
     }
     next.push_str(&content[b..]);
     if !dry_run {
-        CredentialGuard::new().check_write_access(&conflict.path, &next)?;
+        let guard = CredentialGuard::new();
+        guard.check_write_access(&conflict.path, &next)?;
         let backup = conflict.path.with_extension("hermes-conflict-backup");
-        let _ = fs::write(backup, &content);
-        fs::write(&conflict.path, &next).map_err(io_err("write conflict resolution"))?;
+        guard.check_write_access(&backup, &content)?;
+        write_no_follow(&backup, content.as_bytes(), "write conflict backup")?;
+        write_no_follow(&conflict.path, next.as_bytes(), "write conflict resolution")?;
     }
     Ok(json!({"resolved":!dry_run,"dry_run":dry_run,"path":conflict.path,"index":idx,"choice":choice,"old_hash":sha256_hex(&content),"new_hash":sha256_hex(&next)}).to_string())
 }
@@ -376,6 +393,12 @@ pub(super) async fn transaction_preview(
         "read" => Ok(json!(read_transaction(state, required_str(&params, "id")?)?).to_string()),
         "accept" | "reject" => {
             let mut txn = read_transaction(state, required_str(&params, "id")?)?;
+            if txn.status != "pending" {
+                return Err(ToolError::ExecutionFailed(format!(
+                    "cannot {action} transaction {}: status is '{}' (expected 'pending')",
+                    txn.id, txn.status
+                )));
+            }
             if action == "accept" {
                 apply_transaction(&txn)?;
                 txn.status = "accepted".into();
@@ -399,11 +422,18 @@ fn transaction_path(state: &UltraFeatureState, id: &str) -> PathBuf {
 }
 
 fn write_transaction(state: &UltraFeatureState, txn: &PreviewTransaction) -> Result<(), ToolError> {
-    fs::write(
-        transaction_path(state, &txn.id),
-        serde_json::to_vec_pretty(txn).map_err(to_tool_err)?,
-    )
-    .map_err(io_err("write transaction"))
+    let path = transaction_path(state, &txn.id);
+    if fs::symlink_metadata(&path)
+        .is_ok_and(|meta| meta.file_type().is_symlink() || !meta.is_file())
+    {
+        return Err(ToolError::ExecutionFailed(format!(
+            "write transaction: refusing symlink or non-regular file {}",
+            path.display()
+        )));
+    }
+    let bytes = serde_json::to_vec_pretty(txn).map_err(to_tool_err)?;
+    hermes_config::atomic_write_owner_only(&path, &bytes)
+        .map_err(|e| ToolError::ExecutionFailed(format!("write transaction: {e}")))
 }
 
 fn read_transaction(state: &UltraFeatureState, id: &str) -> Result<PreviewTransaction, ToolError> {
@@ -411,8 +441,10 @@ fn read_transaction(state: &UltraFeatureState, id: &str) -> Result<PreviewTransa
 }
 
 fn read_transaction_path(path: &Path) -> Result<PreviewTransaction, ToolError> {
-    serde_json::from_slice(&fs::read(path).map_err(io_err("read transaction"))?)
-        .map_err(to_tool_err)
+    let bytes = read_regular_bytes_nofollow_bounded(path, MAX_TRANSACTION_BYTES)
+        .map_err(|e| ToolError::ExecutionFailed(format!("read transaction: {e}")))?
+        .ok_or_else(|| ToolError::ExecutionFailed("read transaction: file not found".into()))?;
+    serde_json::from_slice(&bytes).map_err(to_tool_err)
 }
 
 fn apply_transaction(txn: &PreviewTransaction) -> Result<(), ToolError> {
@@ -434,7 +466,7 @@ fn apply_transaction(txn: &PreviewTransaction) -> Result<(), ToolError> {
                     ToolError::InvalidParams("file_write requires payload.content".into())
                 })?;
             CredentialGuard::new().check_write_access(&path, content)?;
-            fs::write(path, content).map_err(io_err("transaction file_write"))
+            write_no_follow(&path, content.as_bytes(), "transaction file_write")
         }
         "content_replace" => {
             let path = clean_path(PathBuf::from(
@@ -457,13 +489,20 @@ fn apply_transaction(txn: &PreviewTransaction) -> Result<(), ToolError> {
                 .get("new_string")
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            let content = fs::read_to_string(&path).map_err(io_err("transaction read"))?;
+            let content = read_edit_text(&path, "transaction read")?;
             let edit = replace_anchor(&content, old, new, false)?;
             CredentialGuard::new().check_write_access(&path, &edit.content)?;
-            fs::write(path, edit.content).map_err(io_err("transaction content_replace"))
+            write_no_follow(
+                &path,
+                edit.content.as_bytes(),
+                "transaction content_replace",
+            )
         }
         other => Err(ToolError::ExecutionFailed(format!(
             "transaction kind {other} is preview-only; use the dedicated tool to apply it"
         ))),
     }
 }
+
+#[cfg(test)]
+mod security_tests;
