@@ -202,6 +202,9 @@ async fn oneshot_login_repair_that_fails_asks_for_a_manual_login() {
 
 /// With no saved session, an OpenAI Codex login asks the sign-in service for a device code;
 /// when that service cannot be reached, the command fails and saves no credential.
+// Session discovery reads the account's home folder, which the fixture sets via HOME. Windows
+// takes that folder from the user profile, not HOME or USERPROFILE, so a session there is found.
+#[cfg(unix)]
 #[tokio::test]
 async fn codex_login_fails_without_saving_when_the_sign_in_service_is_unreachable() {
     let sandbox = tempfile::tempdir().expect("temporary CLI home");
