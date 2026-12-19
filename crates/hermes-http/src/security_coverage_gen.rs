@@ -55,7 +55,7 @@ fn policy_guard_and_ip_allowlist_from_env() {
                     "::1".parse::<IpAddr>().unwrap(),
                 ]),
             ),
-            Ok("legacy") => ("legacy-token", false, true, &[][..], None),
+            Ok("legacy") => ("legacy-token", false, true, &[][..], Some(Vec::new())),
             _ => {
                 let test = "policy_guard_and_ip_allowlist_from_env";
                 run_env_case(
@@ -202,7 +202,7 @@ fn ip_allowlist_uses_the_connection_ip_without_the_port() {
     let mut security = oidc_required_security();
     let no_peer = guard_request(Method::GET, "/", None, false);
     security.allowed_ips = Some(Vec::new());
-    assert!(ip_allowed(&security, &no_peer));
+    assert!(!ip_allowed(&security, &no_peer));
 
     let allowed: SocketAddr = "[::1]:12345".parse().unwrap();
     let denied: SocketAddr = "192.0.2.5:12345".parse().unwrap();
