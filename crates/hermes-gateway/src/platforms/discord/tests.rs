@@ -4,6 +4,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 mod policy_and_history;
 use policy_and_history::*;
+mod approval_and_trust;
 mod commands_and_channels;
 mod gateway_protocol;
 mod rest_contract;

@@ -12,7 +12,6 @@ impl DiscordAdapter {
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string();
-
         let author = data.get("author");
         let user_id = author
             .and_then(|a| a.get("id"))
@@ -27,29 +26,8 @@ impl DiscordAdapter {
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
         let message_type = data.get("type").and_then(|v| v.as_u64()).unwrap_or(0) as u8;
-        let mention_user_ids = data
-            .get("mentions")
-            .and_then(|v| v.as_array())
-            .map(|mentions| {
-                mentions
-                    .iter()
-                    .filter_map(|mention| mention.get("id").and_then(|id| id.as_str()))
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_default();
-        let reply_to_message_id = data
-            .get("message_reference")
-            .and_then(|reference| reference.get("message_id"))
-            .and_then(|v| v.as_str())
-            .map(String::from);
-        let reply_to_text = data
-            .get("referenced_message")
-            .and_then(|message| message.get("content"))
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|text| !text.is_empty())
-            .map(String::from);
+        let mention_user_ids = parse_mention_user_ids(data.get("mentions"));
+        let (reply_to_message_id, reply_to_text) = parse_reply_fields(data);
         let mut attachments = parse_discord_incoming_attachments(data.get("attachments"));
         attachments.extend(parse_discord_incoming_attachments(
             data.get("referenced_message")
@@ -130,52 +108,18 @@ impl DiscordAdapter {
 
     /// Parse an INTERACTION_CREATE dispatch event.
     pub fn parse_interaction_create(data: &serde_json::Value) -> Option<InteractionData> {
-        let id = data.get("id")?.as_str()?.to_string();
-        let application_id = data.get("application_id")?.as_str()?.to_string();
-        let interaction_type = data.get("type")?.as_u64()? as u8;
-        let token = data.get("token")?.as_str()?.to_string();
-
-        let channel_id = data
-            .get("channel_id")
-            .and_then(|v| v.as_str())
-            .map(String::from);
-        let guild_id = data
-            .get("guild_id")
-            .and_then(|v| v.as_str())
-            .map(String::from);
-
-        // User ID can be in `member.user.id` (guild) or `user.id` (DM).
-        let user_id = data
-            .get("member")
-            .and_then(|m| m.get("user"))
-            .and_then(|u| u.get("id"))
-            .and_then(|v| v.as_str())
-            .or_else(|| {
-                data.get("user")
-                    .and_then(|u| u.get("id"))
-                    .and_then(|v| v.as_str())
-            })
-            .map(String::from);
-
+        let id = required_json_str(data, "id")?;
+        let application_id = required_json_str(data, "application_id")?;
+        let interaction_type = data.get("type").and_then(serde_json::Value::as_u64)? as u8;
+        let token = required_json_str(data, "token")?;
+        let channel_id = optional_json_str(data, "channel_id");
+        let guild_id = optional_json_str(data, "guild_id");
+        let (user_id, user_is_bot, member_role_ids) = parse_interaction_actor(data);
         let cmd_data = data.get("data");
-        let command_name = cmd_data
-            .and_then(|d| d.get("name"))
-            .and_then(|v| v.as_str())
-            .map(String::from);
-
-        let command_options = cmd_data
-            .and_then(|d| d.get("options"))
-            .and_then(|v| v.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|opt| {
-                        let name = opt.get("name")?.as_str()?.to_string();
-                        let value = opt.get("value").cloned().unwrap_or(serde_json::Value::Null);
-                        Some(InteractionOption { name, value })
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let (command_name, custom_id, component_type) = parse_interaction_command_fields(cmd_data);
+        let command_options = parse_interaction_options(cmd_data);
+        let (message_id, message_channel_id, message_author_id) =
+            parse_interaction_message_binding(data.get("message"));
 
         Some(InteractionData {
             id,
@@ -185,8 +129,15 @@ impl DiscordAdapter {
             channel_id,
             guild_id,
             user_id,
+            user_is_bot,
+            member_role_ids,
             command_name,
             command_options,
+            custom_id,
+            component_type,
+            message_id,
+            message_channel_id,
+            message_author_id,
         })
     }
 
@@ -285,4 +236,125 @@ impl DiscordAdapter {
             _ => None,
         }
     }
+}
+
+fn required_json_str(data: &serde_json::Value, key: &str) -> Option<String> {
+    data.get(key)
+        .and_then(serde_json::Value::as_str)
+        .map(String::from)
+}
+
+fn optional_json_str(data: &serde_json::Value, key: &str) -> Option<String> {
+    required_json_str(data, key)
+}
+
+fn parse_mention_user_ids(mentions: Option<&serde_json::Value>) -> Vec<String> {
+    mentions
+        .and_then(|v| v.as_array())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|mention| mention.get("id").and_then(|id| id.as_str()))
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn parse_reply_fields(data: &serde_json::Value) -> (Option<String>, Option<String>) {
+    let reply_to_message_id = data
+        .get("message_reference")
+        .and_then(|reference| reference.get("message_id"))
+        .and_then(|v| v.as_str())
+        .map(String::from);
+    let reply_to_text = data
+        .get("referenced_message")
+        .and_then(|message| message.get("content"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(String::from);
+    (reply_to_message_id, reply_to_text)
+}
+
+fn parse_interaction_actor(data: &serde_json::Value) -> (Option<String>, bool, Vec<String>) {
+    let member = data.get("member");
+    let user_obj = member
+        .and_then(|m| m.get("user"))
+        .or_else(|| data.get("user"));
+    let user_id = user_obj
+        .and_then(|u| u.get("id"))
+        .and_then(|v| v.as_str())
+        .map(String::from);
+    let user_is_bot = user_obj
+        .and_then(|u| u.get("bot"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let member_role_ids = member
+        .and_then(|m| m.get("roles"))
+        .and_then(|v| v.as_array())
+        .map(|roles| {
+            roles
+                .iter()
+                .filter_map(|role| role.as_str())
+                .map(str::trim)
+                .filter(|role| !role.is_empty())
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default();
+    (user_id, user_is_bot, member_role_ids)
+}
+
+fn parse_interaction_command_fields(
+    cmd_data: Option<&serde_json::Value>,
+) -> (Option<String>, Option<String>, Option<u8>) {
+    let command_name = cmd_data
+        .and_then(|d| d.get("name"))
+        .and_then(|v| v.as_str())
+        .map(String::from);
+    let custom_id = cmd_data
+        .and_then(|d| d.get("custom_id"))
+        .and_then(|v| v.as_str())
+        .map(String::from);
+    let component_type = cmd_data
+        .and_then(|d| d.get("component_type"))
+        .and_then(|v| v.as_u64())
+        .and_then(|value| u8::try_from(value).ok());
+    (command_name, custom_id, component_type)
+}
+
+fn parse_interaction_options(cmd_data: Option<&serde_json::Value>) -> Vec<InteractionOption> {
+    cmd_data
+        .and_then(|d| d.get("options"))
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|opt| {
+                    let name = opt.get("name")?.as_str()?.to_string();
+                    let value = opt.get("value").cloned().unwrap_or(serde_json::Value::Null);
+                    Some(InteractionOption { name, value })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn parse_interaction_message_binding(
+    message: Option<&serde_json::Value>,
+) -> (Option<String>, Option<String>, Option<String>) {
+    let message_id = message
+        .and_then(|m| m.get("id"))
+        .and_then(|v| v.as_str())
+        .map(String::from);
+    let message_channel_id = message
+        .and_then(|m| m.get("channel_id"))
+        .and_then(|v| v.as_str())
+        .map(String::from);
+    let message_author_id = message
+        .and_then(|m| m.get("author"))
+        .and_then(|a| a.get("id"))
+        .and_then(|v| v.as_str())
+        .map(String::from);
+    (message_id, message_channel_id, message_author_id)
 }

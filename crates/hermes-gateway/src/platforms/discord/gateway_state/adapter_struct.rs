@@ -9,4 +9,5 @@ pub struct DiscordAdapter {
     liveness_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     thread_participation: Mutex<DiscordThreadParticipationTracker>,
     non_conversational_messages: Mutex<DiscordNonConversationalMessageTracker>,
+    approval_prompts: Mutex<DiscordApprovalPromptStore>,
 }

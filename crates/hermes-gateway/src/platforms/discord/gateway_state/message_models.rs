@@ -116,8 +116,15 @@ pub struct InteractionData {
     pub channel_id: Option<String>,
     pub guild_id: Option<String>,
     pub user_id: Option<String>,
+    pub user_is_bot: bool,
+    pub member_role_ids: Vec<String>,
     pub command_name: Option<String>,
     pub command_options: Vec<InteractionOption>,
+    pub custom_id: Option<String>,
+    pub component_type: Option<u8>,
+    pub message_id: Option<String>,
+    pub message_channel_id: Option<String>,
+    pub message_author_id: Option<String>,
 }
 
 /// A single option supplied to a slash command invocation.
@@ -377,4 +384,3 @@ pub struct DiscordForumSendOutcome {
 // ---------------------------------------------------------------------------
 // DiscordAdapter
 // ---------------------------------------------------------------------------
-
