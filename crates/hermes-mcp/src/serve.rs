@@ -17,130 +17,17 @@
 use hermes_core::sync::MutexExt;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::{coerce_mcp_tool_arguments_for_schema, McpError};
 
-// ---------------------------------------------------------------------------
-// EventBridge — in-memory event queue with cursor-based polling
-// ---------------------------------------------------------------------------
+mod state;
+pub use state::{ApprovalStore, BridgeEvent, EventBridge, PendingApproval};
 
-const QUEUE_LIMIT: usize = 1000;
-
-/// A single event in the bridge's event queue.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct BridgeEvent {
-    pub cursor: u64,
-    #[serde(rename = "type")]
-    pub event_type: String,
-    pub session_key: String,
-    #[serde(flatten)]
-    pub data: HashMap<String, Value>,
-}
-
-/// In-memory event queue with cursor-based polling and blocking wait support.
-///
-/// The Rust equivalent of Python's `EventBridge`.
-pub struct EventBridge {
-    queue: Mutex<Vec<BridgeEvent>>,
-    notify: tokio::sync::Notify,
-}
-
-impl EventBridge {
-    pub fn new() -> Self {
-        Self {
-            queue: Mutex::new(Vec::new()),
-            notify: tokio::sync::Notify::new(),
-        }
-    }
-
-    /// Push an event into the queue. Sets `cursor` automatically.
-    pub fn push(&self, event_type: &str, session_key: &str, data: HashMap<String, Value>) {
-        let mut q = self.queue.lock_or_recover();
-        let cursor = q.last().map_or(1, |event| event.cursor + 1);
-        let event = BridgeEvent {
-            cursor,
-            event_type: event_type.to_string(),
-            session_key: session_key.to_string(),
-            data,
-        };
-        q.push(event);
-        while q.len() > QUEUE_LIMIT {
-            q.remove(0);
-        }
-        drop(q);
-        self.notify.notify_waiters();
-    }
-
-    /// Poll for events after `after_cursor`, optionally filtered by `session_key`.
-    pub fn poll(
-        &self,
-        after_cursor: u64,
-        session_key: Option<&str>,
-        limit: usize,
-    ) -> (Vec<BridgeEvent>, u64) {
-        let q = self.queue.lock_or_recover();
-        let events: Vec<BridgeEvent> = q
-            .iter()
-            .filter(|e| e.cursor > after_cursor)
-            .filter(|e| session_key.is_none_or(|sk| e.session_key == sk))
-            .take(limit)
-            .cloned()
-            .collect();
-        let next = events.last().map_or(after_cursor, |e| e.cursor);
-        (events, next)
-    }
-
-    /// Wait for an event matching the criteria, with a timeout.
-    pub async fn wait(
-        &self,
-        after_cursor: u64,
-        session_key: Option<&str>,
-        timeout: Duration,
-    ) -> Option<BridgeEvent> {
-        let deadline = Instant::now() + timeout;
-
-        loop {
-            {
-                let q = self.queue.lock_or_recover();
-                for e in q.iter() {
-                    if e.cursor > after_cursor && session_key.is_none_or(|sk| e.session_key == sk) {
-                        return Some(e.clone());
-                    }
-                }
-            }
-
-            let remaining = deadline
-                .checked_duration_since(Instant::now())
-                .filter(|d| !d.is_zero())?;
-
-            tokio::select! {
-                _ = self.notify.notified() => {},
-                _ = tokio::time::sleep(remaining.min(Duration::from_millis(200))) => {},
-            }
-
-            if Instant::now() >= deadline {
-                return None;
-            }
-        }
-    }
-
-    pub fn current_cursor(&self) -> u64 {
-        self.queue
-            .lock_or_recover()
-            .last()
-            .map_or(0, |event| event.cursor)
-    }
-}
-
-impl Default for EventBridge {
-    fn default() -> Self {
-        Self::new()
-    }
-}
+pub(crate) const MAX_SESSION_SEND_BYTES: usize = 256 * 1024;
 
 // ---------------------------------------------------------------------------
 // Session Store — lightweight read-only accessor for persisted sessions
@@ -228,59 +115,10 @@ impl SessionStore for InMemorySessionStore {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Approval Store
-// ---------------------------------------------------------------------------
-
-/// A pending approval request surfaced via MCP.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PendingApproval {
-    pub id: String,
-    pub session_key: String,
-    pub command: String,
-    pub description: String,
-    pub created_at: String,
-}
-
-/// Thread-safe store for pending approvals.
-pub struct ApprovalStore {
-    pending: Mutex<HashMap<String, PendingApproval>>,
-    resolved: Mutex<Vec<(String, String)>>,
-}
-
-impl ApprovalStore {
-    pub fn new() -> Self {
-        Self {
-            pending: Mutex::new(HashMap::new()),
-            resolved: Mutex::new(Vec::new()),
-        }
-    }
-
-    pub fn add_pending(&self, approval: PendingApproval) {
-        self.pending
-            .lock_or_recover()
-            .insert(approval.id.clone(), approval);
-    }
-
-    pub fn list_pending(&self) -> Vec<PendingApproval> {
-        self.pending.lock_or_recover().values().cloned().collect()
-    }
-
-    pub fn resolve(&self, id: &str, decision: &str) -> Option<PendingApproval> {
-        let removed = self.pending.lock_or_recover().remove(id);
-        if let Some(ref approval) = removed {
-            self.resolved
-                .lock_or_recover()
-                .push((approval.id.clone(), decision.to_string()));
-        }
-        removed
-    }
-}
-
-impl Default for ApprovalStore {
-    fn default() -> Self {
-        Self::new()
-    }
+fn require_str_arg<'a>(args: &'a Value, field: &str) -> Result<&'a str, McpError> {
+    args.get(field)
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| McpError::InvalidParams(format!("missing {field}")))
 }
 
 fn coerce_u64(value: Option<&Value>, default: u64, minimum: u64, maximum: u64) -> u64 {
@@ -454,17 +292,19 @@ impl HermesMcpServe {
     fn tool_session_list(&self, args: Value) -> Result<Value, McpError> {
         let platform = args.get("platform").and_then(|v| v.as_str());
         let limit = coerce_u64(args.get("limit"), 50, 1, 200) as usize;
-        let search = args.get("search").and_then(|v| v.as_str());
+        let search = args
+            .get("search")
+            .and_then(|v| v.as_str())
+            .map(str::to_lowercase);
 
         let sessions = self.session_store.list_sessions();
         let filtered: Vec<&SessionEntry> = sessions
             .iter()
             .filter(|s| platform.is_none_or(|p| s.platform.eq_ignore_ascii_case(p)))
             .filter(|s| {
-                search.is_none_or(|q| {
-                    let q = q.to_lowercase();
-                    s.display_name.to_lowercase().contains(&q)
-                        || s.session_key.to_lowercase().contains(&q)
+                search.as_deref().is_none_or(|q| {
+                    s.display_name.to_lowercase().contains(q)
+                        || s.session_key.to_lowercase().contains(q)
                 })
             })
             .take(limit)
@@ -477,10 +317,7 @@ impl HermesMcpServe {
     }
 
     fn tool_session_read(&self, args: Value) -> Result<Value, McpError> {
-        let session_key = args
-            .get("session_key")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| McpError::InvalidParams("missing session_key".into()))?;
+        let session_key = require_str_arg(&args, "session_key")?;
         let limit = coerce_u64(args.get("limit"), 50, 1, 200) as usize;
 
         let sessions = self.session_store.list_sessions();
@@ -499,14 +336,18 @@ impl HermesMcpServe {
     }
 
     fn tool_session_send(&self, args: Value) -> Result<Value, McpError> {
-        let session_key = args
-            .get("session_key")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| McpError::InvalidParams("missing session_key".into()))?;
-        let message = args
-            .get("message")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| McpError::InvalidParams("missing message".into()))?;
+        let session_key = require_str_arg(&args, "session_key")?;
+        if session_key.trim().is_empty() {
+            return Err(McpError::InvalidParams(
+                "session_key must not be empty".into(),
+            ));
+        }
+        let message = require_str_arg(&args, "message")?;
+        if message.len() > MAX_SESSION_SEND_BYTES {
+            return Err(McpError::InvalidParams(format!(
+                "message exceeds maximum size of {MAX_SESSION_SEND_BYTES} bytes"
+            )));
+        }
 
         let mut data = HashMap::new();
         data.insert("role".to_string(), json!("user"));
@@ -546,42 +387,28 @@ impl HermesMcpServe {
         }
     }
 
-    fn tool_approve(&self, args: Value) -> Result<Value, McpError> {
-        let id = args
-            .get("id")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| McpError::InvalidParams("missing id".into()))?;
+    fn resolve_approval(&self, args: Value, decision: &str) -> Result<Value, McpError> {
+        let id = require_str_arg(&args, "id")?;
 
-        match self.approval_store.resolve(id, "allow-once") {
+        match self.approval_store.resolve(id, decision) {
             Some(approval) => {
                 let mut data = HashMap::new();
                 data.insert("approval_id".to_string(), json!(id));
-                data.insert("decision".to_string(), json!("allow-once"));
+                data.insert("decision".to_string(), json!(decision));
                 self.event_bridge
                     .push("approval_resolved", &approval.session_key, data);
-                Ok(json!({"resolved": true, "id": id, "decision": "allow-once"}))
+                Ok(json!({"resolved": true, "id": id, "decision": decision}))
             }
             None => Ok(json!({"error": format!("Approval not found: {}", id)})),
         }
     }
 
-    fn tool_deny(&self, args: Value) -> Result<Value, McpError> {
-        let id = args
-            .get("id")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| McpError::InvalidParams("missing id".into()))?;
+    fn tool_approve(&self, args: Value) -> Result<Value, McpError> {
+        self.resolve_approval(args, "allow-once")
+    }
 
-        match self.approval_store.resolve(id, "deny") {
-            Some(approval) => {
-                let mut data = HashMap::new();
-                data.insert("approval_id".to_string(), json!(id));
-                data.insert("decision".to_string(), json!("deny"));
-                self.event_bridge
-                    .push("approval_resolved", &approval.session_key, data);
-                Ok(json!({"resolved": true, "id": id, "decision": "deny"}))
-            }
-            None => Ok(json!({"error": format!("Approval not found: {}", id)})),
-        }
+    fn tool_deny(&self, args: Value) -> Result<Value, McpError> {
+        self.resolve_approval(args, "deny")
     }
 
     /// Handle a full MCP JSON-RPC request (initialize, tools/list, tools/call).
@@ -636,6 +463,7 @@ impl HermesMcpServe {
 
 #[cfg(test)]
 mod tests {
+    use super::state::QUEUE_LIMIT;
     use super::*;
 
     mod session_event_contract {
@@ -828,31 +656,32 @@ mod tests {
         );
     }
 
+    fn serve_with_one_event() -> HermesMcpServe {
+        let serve = HermesMcpServe::new(Arc::new(InMemorySessionStore::new()));
+        serve.event_bridge.push("message", "s1", HashMap::new());
+        serve
+    }
+
     #[tokio::test]
     async fn test_events_poll() {
-        let store = Arc::new(InMemorySessionStore::new());
-        let serve = HermesMcpServe::new(store);
-
-        serve.event_bridge.push("message", "s1", HashMap::new());
+        let serve = serve_with_one_event();
 
         let result = serve
             .handle_tool_call("events_poll", json!({"after_cursor": 0}))
             .await
-            .unwrap();
-        assert_eq!(result["events"].as_array().unwrap().len(), 1);
+            .expect("events_poll succeeds");
+        assert_eq!(result["events"].as_array().map(Vec::len), Some(1));
     }
 
     #[tokio::test]
     async fn test_numeric_args_coerce_from_strings() {
-        let store = Arc::new(InMemorySessionStore::new());
-        let serve = HermesMcpServe::new(store);
-        serve.event_bridge.push("message", "s1", HashMap::new());
+        let serve = serve_with_one_event();
 
         let result = serve
             .handle_tool_call("events_poll", json!({"after_cursor": "0", "limit": "1"}))
             .await
-            .unwrap();
-        assert_eq!(result["events"].as_array().unwrap().len(), 1);
+            .expect("events_poll coerces string args");
+        assert_eq!(result["events"].as_array().map(Vec::len), Some(1));
     }
 
     #[tokio::test]
@@ -884,9 +713,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_tools_call_coerces_nullable_session_filter() {
-        let store = Arc::new(InMemorySessionStore::new());
-        let serve = HermesMcpServe::new(store);
-        serve.event_bridge.push("message", "s1", HashMap::new());
+        let serve = serve_with_one_event();
 
         let result = serve
             .handle_request(
@@ -906,7 +733,7 @@ mod tests {
         assert!(!result["isError"].as_bool().unwrap_or(true));
         let text = result["content"][0]["text"].as_str().unwrap_or("");
         let payload: Value = serde_json::from_str(text).expect("tool result json");
-        assert_eq!(payload["events"].as_array().unwrap().len(), 1);
+        assert_eq!(payload["events"].as_array().map(Vec::len), Some(1));
     }
 
     #[tokio::test]
