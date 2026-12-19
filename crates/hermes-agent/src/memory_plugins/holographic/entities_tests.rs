@@ -401,6 +401,20 @@ fn feedback_list_and_search_cover_transactional_and_error_paths() {
 }
 
 #[test]
+fn update_missing_fact_with_content_returns_false_and_links_no_entities() {
+    let mut conn = open_schema_conn();
+    let update = FactUpdate {
+        content: Some("\"Alice Smith\" met \"Bob Jones\""),
+        tags: None,
+        category: None,
+        trust_delta: None,
+    };
+    assert!(!update_fact_tx(&mut conn, 9999, &update).expect("update missing fact"));
+    assert_eq!(table_count(&conn, "fact_entities"), 0);
+    assert_eq!(table_count(&conn, "entities"), 0);
+}
+
+#[test]
 fn fact_store_add_search_list_and_tiebreak_paths() {
     let (_tmp, plugin) = init_test_plugin();
     let added = tool_json(
