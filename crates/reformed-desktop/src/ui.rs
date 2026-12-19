@@ -11,6 +11,7 @@ use crate::onboarding::{OnboardingFlow, ProviderVerificationInput};
 use crate::session_controls::SessionDefaultsPatch;
 use crate::{bridge, composer, fonts, palette, session_controls};
 
+mod banner;
 pub(crate) mod chats;
 mod clipboard;
 mod tools;
@@ -213,8 +214,12 @@ fn home(ui: &mut Ui, state: &mut AppState) {
     ui.separator();
     let modal_open = state.onboarding.is_active();
     ui.add_enabled_ui(!modal_open, |ui| {
-        chat_status_banner(ui, state);
-        transcript_pane(ui, state);
+        if let Some(reserved) = ui.data(|d| d.get_temp::<f32>(egui::Id::unique(COMPOSER_HEIGHT))) {
+            let chat = state.chat.as_ref();
+            banner::show_middle_pane(ui, chat, &mut state.actions, reserved, |ui| {
+                show_transcript_messages(ui, chat, &mut state.copied, &mut state.chats);
+            });
+        }
         let composer_top = ui.cursor().top();
         ui.separator();
         composer_pane(ui, state);
@@ -231,107 +236,37 @@ fn home(ui: &mut Ui, state: &mut AppState) {
     }
 }
 
-fn chat_status_banner(ui: &mut Ui, state: &mut AppState) {
-    let Some(chat) = &state.chat else {
-        return;
-    };
-    let lifecycle_note = match &chat.lifecycle {
-        SessionLifecycle::Disconnected => Some("Session disconnected"),
-        SessionLifecycle::CreatingSession { .. } => Some("Creating session..."),
-        SessionLifecycle::Replaying { .. } => Some("Recovering session events..."),
-        SessionLifecycle::Ready { .. } => None,
-    };
-    if let Some(note) = lifecycle_note {
-        ui.label(note);
-    }
-    if chat.history_incomplete {
-        ui.label("Some earlier messages are missing from this view.");
-    }
-    if chat.tool_activity_omitted {
-        ui.label("This view omits earlier tool activity.");
-    }
-    if let Some(id) = &chat.unsaved_reply {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(crate::chat::UNSAVED_REPLY);
-            if button(ui, "Dismiss warning").clicked() {
-                state
-                    .actions
-                    .push(UiAction::DismissUnsavedReply(id.clone()));
-            }
-        });
-    }
-    match &chat.submit {
-        SubmitState::Uncertain { reason, .. } => {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(format!(
-                    "Outcome unknown. {reason} Dismiss only after checking the result."
-                ));
-                if button(ui, "Dismiss").clicked() {
-                    state.actions.push(UiAction::ResolveUncertainty);
-                }
-            });
-        }
-        SubmitState::Failed { reason } => {
-            ui.label(format!("Submission failed: {reason}"));
-        }
-        _ => {
-            if let Some(err) = chat
-                .last_error
-                .as_deref()
-                .filter(|s| *s != crate::chat::UNSAVED_REPLY)
-            {
-                ui.label(format!("Error: {err}"));
-            }
-        }
-    }
-}
-
 /// Temp memory key for the composer's height measured on the last pass, Send row included.
 const COMPOSER_HEIGHT: &str = "composer_height";
 
-fn transcript_pane(ui: &mut Ui, state: &mut AppState) {
-    let row_height = ui.text_style_height(&egui::TextStyle::Body);
-    // Not measured yet (first pass only): this pass is discarded; the next scrolls at real height.
-    let Some(reserved_composer_height) =
-        ui.data(|d| d.get_temp::<f32>(egui::Id::unique(COMPOSER_HEIGHT)))
-    else {
-        return;
-    };
-    let available = (ui.available_height() - reserved_composer_height).max(row_height);
-    egui::ScrollArea::vertical()
-        // A wrapped toolbar and a six-line draft can leave less than the
-        // scroll area's default minimum. Keep Send visible on small windows.
-        .min_scrolled_height(row_height)
-        .max_height(available)
-        .stick_to_bottom(true)
-        .show(ui, |ui| {
-            let messages = state
-                .chat
-                .as_ref()
-                .map(|c| c.transcript.as_slice())
-                .unwrap_or(&[]);
-            if messages.is_empty() {
-                ui.label("No messages yet.");
-            }
-            for msg in messages {
-                let speaker = match msg.role {
-                    Role::User => "You",
-                    Role::Assistant => "Assistant",
-                    Role::System => "System",
-                    Role::Error => "Error",
-                };
-                let suffix = match msg.status {
-                    MessageStatus::Streaming => " ...",
-                    MessageStatus::Complete => "",
-                    MessageStatus::Failed => " (failed)",
-                };
-                clipboard::row(ui, msg, speaker, suffix, &mut state.copied);
-                if !msg.tools.is_empty() {
-                    tools::list(ui, msg);
-                }
-            }
-            state.chats.show_match(ui, state.chat.as_ref());
-        });
+fn show_transcript_messages(
+    ui: &mut Ui,
+    chat: Option<&ChatSnapshot>,
+    copied: &mut Option<clipboard::Copied>,
+    chats: &mut chats::Chats,
+) {
+    let messages = chat.map(|c| c.transcript.as_slice()).unwrap_or(&[]);
+    if messages.is_empty() {
+        ui.label("No messages yet.");
+    }
+    for msg in messages {
+        let speaker = match msg.role {
+            Role::User => "You",
+            Role::Assistant => "Assistant",
+            Role::System => "System",
+            Role::Error => "Error",
+        };
+        let suffix = match msg.status {
+            MessageStatus::Streaming => " ...",
+            MessageStatus::Complete => "",
+            MessageStatus::Failed => " (failed)",
+        };
+        clipboard::row(ui, msg, speaker, suffix, copied);
+        if !msg.tools.is_empty() {
+            tools::list(ui, msg);
+        }
+    }
+    chats.show_match(ui, chat);
 }
 
 fn composer_pane(ui: &mut Ui, state: &mut AppState) {

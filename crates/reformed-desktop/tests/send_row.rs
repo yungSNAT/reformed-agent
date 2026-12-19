@@ -17,6 +17,8 @@ use reformed_desktop::session_controls::{
 };
 use reformed_desktop::ui::{self, AppState, Screen, UiAction};
 
+#[path = "send_row/banners.rs"]
+mod banners;
 #[path = "send_row/lists.rs"]
 mod lists;
 
@@ -189,16 +191,20 @@ fn the_send_row_follows_a_growing_draft_within_one_frame() {
     assert_send_row_inside(&harness, true);
 }
 
+fn composer_top(harness: &Harness<'static, AppState>) -> f32 {
+    let message = By::new()
+        .role(accesskit::Role::Label)
+        .label("Message")
+        .include_labels();
+    harness.get(message).rect().top()
+}
+
 #[test]
 fn the_transcript_keeps_a_line_visible_above_a_six_line_draft_whilst_the_reply_streams() {
     let harness = window(SIX_LINES, true, 1.0, SIZE, false);
     let last = harness.get_by_label("Assistant: Reply 29 ...").rect();
     let toolbar = harness.get_by_label("About").rect().bottom();
-    let message = By::new()
-        .role(accesskit::Role::Label)
-        .label("Message")
-        .include_labels();
-    let composer = harness.get(message).rect().top();
+    let composer = composer_top(&harness);
     assert!(
         last.height() > 0.0 && last.top() >= toolbar && last.bottom() <= composer,
         "last reply {last:?} is not between toolbar {toolbar} and composer {composer}"
@@ -270,11 +276,7 @@ fn at_125_percent_the_smallest_window_fits_the_send_row_the_transcript_and_the_t
         assert_send_row_inside(&harness, true);
         let about = harness.get_by_label("About").rect().bottom();
         let toolbar = about.max(harness.get_by_label_contains("Engine:").rect().bottom());
-        let message = By::new()
-            .role(accesskit::Role::Label)
-            .label("Message")
-            .include_labels();
-        let composer = harness.get(message).rect().top();
+        let composer = composer_top(&harness);
         let last = harness.get_by_label("Assistant: Reply 29 ...").rect();
         assert!(
             composer > toolbar
