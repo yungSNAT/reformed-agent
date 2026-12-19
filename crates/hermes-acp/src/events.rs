@@ -590,6 +590,8 @@ pub fn plan_entries_from_todo_result(result: Option<&str>) -> Option<Vec<PlanEnt
 // ToolCallIdTracker
 // ---------------------------------------------------------------------------
 
+const MAX_TOOL_CALL_IDS_PER_TOOL: usize = 1024;
+
 /// Tracks tool call IDs per tool name using a FIFO queue.
 #[derive(Debug, Default)]
 pub struct ToolCallIdTracker {
@@ -604,12 +606,13 @@ impl ToolCallIdTracker {
 
     /// Generate a new tool call ID and enqueue it for the given tool name.
     pub fn push(&mut self, tool_name: &str) -> String {
-        self.counter += 1;
+        self.counter = self.counter.wrapping_add(1);
         let id = format!("tc_{:08x}", self.counter);
-        self.queues
-            .entry(tool_name.to_string())
-            .or_default()
-            .push_back(id.clone());
+        let queue = self.queues.entry(tool_name.to_string()).or_default();
+        while queue.len() >= MAX_TOOL_CALL_IDS_PER_TOOL {
+            queue.pop_front();
+        }
+        queue.push_back(id.clone());
         id
     }
 
@@ -668,16 +671,9 @@ impl EventSink {
 
     pub fn drain_for_session(&self, session_id: &str) -> Vec<AcpEvent> {
         let mut events = self.events.lock_or_recover();
-        let mut remaining = VecDeque::new();
-        let mut result = Vec::new();
-        for event in events.drain(..) {
-            if event.session_id == session_id {
-                result.push(event);
-            } else {
-                remaining.push_back(event);
-            }
-        }
-        *events = remaining;
+        let (result, remaining): (Vec<_>, Vec<_>) =
+            events.drain(..).partition(|e| e.session_id == session_id);
+        *events = VecDeque::from(remaining);
         result
     }
 
@@ -855,4 +851,6 @@ mod tests {
         assert_eq!(sink.drain_all().len(), 1);
         assert!(sink.is_empty());
     }
+
+    include!("events_tracker_tests.rs");
 }

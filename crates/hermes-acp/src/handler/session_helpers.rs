@@ -10,32 +10,92 @@ fn param_str_any<'a>(p: &'a serde_json::Map<String, Value>, keys: &[&str]) -> Op
     keys.iter().find_map(|key| param_str(p, key))
 }
 
+const MAX_SESSION_PROFILE_LEN: usize = 64;
+const MAX_SESSION_HOME_LEN: usize = 4096;
+const MAX_SESSION_BASE_URL_LEN: usize = 2048;
+const MAX_SESSION_FIELD_LEN: usize = 512;
+
+fn validate_session_field(field: &str, raw: &str) -> Result<String, String> {
+    if raw.len() > MAX_SESSION_FIELD_LEN {
+        return Err(format!("invalid {field}: exceeds maximum length"));
+    }
+    if raw.chars().any(char::is_control) {
+        return Err(format!("invalid {field}: contains control characters"));
+    }
+    Ok(raw.to_string())
+}
+
+fn opt_validated_field(
+    p: &serde_json::Map<String, Value>,
+    field: &str,
+    keys: &[&str],
+) -> Result<Option<String>, String> {
+    param_str_any(p, keys)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| validate_session_field(field, value))
+        .transpose()
+}
+
+fn validate_session_home(raw: &str) -> Result<String, String> {
+    if raw.len() > MAX_SESSION_HOME_LEN {
+        return Err("invalid home: exceeds maximum length".to_string());
+    }
+    if raw.chars().any(char::is_control) {
+        return Err("invalid home: contains control characters".to_string());
+    }
+    if raw.starts_with("//") || raw.starts_with(r"\\") {
+        return Err("invalid home: UNC and device paths are not allowed".to_string());
+    }
+    if Path::new(raw)
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+        || raw.split(['/', '\\']).any(|segment| segment == "..")
+    {
+        return Err("invalid home: parent directory traversal is not allowed".to_string());
+    }
+    Ok(raw.to_string())
+}
+
+fn validate_session_base_url(raw: &str) -> Result<String, String> {
+    if raw.len() > MAX_SESSION_BASE_URL_LEN {
+        return Err("invalid baseUrl: exceeds maximum length".to_string());
+    }
+    if raw.chars().any(|ch| ch.is_control() || ch.is_whitespace()) {
+        return Err("invalid baseUrl: contains control or whitespace characters".to_string());
+    }
+    let parsed = Url::parse(raw).map_err(|_| "invalid baseUrl: malformed URL".to_string())?;
+    let host_ok = parsed.host_str().is_some_and(|host| !host.is_empty());
+    if !matches!(parsed.scheme(), "http" | "https") || !host_ok {
+        return Err("invalid baseUrl: require http or https with non-empty host".to_string());
+    }
+    let authority = raw
+        .split_once("://")
+        .map(|(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or(rest))
+        .unwrap_or_default();
+    if authority.contains('@') {
+        return Err("invalid baseUrl: embedded credentials are not allowed".to_string());
+    }
+    Ok(raw.to_string())
+}
+
 fn session_meta_from_params(
     p: &serde_json::Map<String, Value>,
 ) -> Result<SessionMetaUpdate, String> {
-    let model = param_str_any(p, &["model", "modelId", "model_id"])
-        .map(str::trim)
-        .filter(|model| !model.is_empty())
-        .map(ToOwned::to_owned);
-    let provider = param_str(p, "provider")
-        .map(str::trim)
-        .filter(|provider| !provider.is_empty())
-        .map(ToOwned::to_owned);
-    let api_mode = param_str_any(p, &["apiMode", "api_mode"])
-        .map(str::trim)
-        .filter(|mode| !mode.is_empty())
-        .map(ToOwned::to_owned);
+    let model = opt_validated_field(p, "model", &["model", "modelId", "model_id"])?;
+    let provider = opt_validated_field(p, "provider", &["provider"])?;
+    let api_mode = opt_validated_field(p, "apiMode", &["apiMode", "api_mode"])?;
     let base_url = param_str_any(p, &["baseUrl", "base_url"])
         .map(str::trim)
         .filter(|url| !url.is_empty())
-        .map(ToOwned::to_owned);
+        .map(validate_session_base_url)
+        .transpose()?;
     let profile = match param_str(p, "profile").map(str::trim) {
         Some("") | None => None,
         Some(profile) if valid_session_profile(profile) => Some(profile.to_string()),
         Some(profile) => {
             return Err(format!(
-                "invalid profile '{}': use letters, numbers, '-', '_' or '.'",
-                profile
+                "invalid profile '{profile}': start with ASCII alphanumeric, max {MAX_SESSION_PROFILE_LEN} chars, allow '-', '_', '.' without '..'"
             ))
         }
     };
@@ -45,11 +105,9 @@ fn session_meta_from_params(
     )
     .map(str::trim)
     .filter(|home| !home.is_empty())
-    .map(ToOwned::to_owned);
-    let title = param_str(p, "title")
-        .map(str::trim)
-        .filter(|title| !title.is_empty())
-        .map(ToOwned::to_owned);
+    .map(validate_session_home)
+    .transpose()?;
+    let title = opt_validated_field(p, "title", &["title"])?;
     let mut config_options = HashMap::new();
     for (key, aliases) in [
         (
@@ -58,11 +116,8 @@ fn session_meta_from_params(
         ),
         ("service_tier", &["serviceTier", "service_tier"][..]),
     ] {
-        if let Some(value) = param_str_any(p, aliases)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        {
-            config_options.insert(key.to_string(), value.to_string());
+        if let Some(value) = opt_validated_field(p, key, aliases)? {
+            config_options.insert(key.to_string(), value);
         }
     }
     Ok(SessionMetaUpdate {
@@ -79,12 +134,22 @@ fn session_meta_from_params(
 }
 
 fn valid_session_profile(profile: &str) -> bool {
-    !profile.is_empty()
-        && !profile.contains('/')
-        && !profile.contains('\\')
-        && profile
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
+    let mut chars = profile.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    profile.len() <= MAX_SESSION_PROFILE_LEN
+        && first.is_ascii_alphanumeric()
+        && !profile.contains("..")
+        && chars.all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
+}
+
+fn context_usage_percent(used: u64, size: u64) -> f64 {
+    if size == 0 {
+        0.0
+    } else {
+        (used as f64 / size as f64) * 100.0
+    }
 }
 
 fn param_value_as_string(p: &serde_json::Map<String, Value>, key: &str) -> Option<String> {
@@ -307,4 +372,3 @@ fn session_info_value(session: &SessionState) -> Value {
         "title": session_display_title(session),
     })
 }
-
