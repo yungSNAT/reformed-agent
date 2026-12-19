@@ -312,3 +312,60 @@ async fn delegation_pause_controller_tracks_epoch_reason_and_bounded_wait() {
     assert!(waiter.await.unwrap());
     assert!(!ctrl.is_paused(sid));
 }
+
+#[test]
+fn load_record_rejects_directories_and_non_regular_files() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let meta_dir = tmp.path().join("meta");
+    fs::create_dir_all(&meta_dir).expect("create meta dir");
+
+    // Metadata policy rejects reparse points and non-regular files on all platforms.
+    assert!(matches!(
+        check_record_meta(true, true),
+        Err(WorkspaceMoveError::Io(msg)) if msg.contains("reparse point")
+    ));
+    assert!(matches!(
+        check_record_meta(false, false),
+        Err(WorkspaceMoveError::Io(msg)) if msg.contains("not a regular file")
+    ));
+    assert!(check_record_meta(false, true).is_ok());
+
+    // Directory at record path must be rejected (never treated as missing or read).
+    let dir_record = meta_dir.join("dir_meta.workspace.json");
+    fs::create_dir_all(&dir_record).expect("create dir record");
+    assert!(matches!(
+        SessionWorkspaceMover::load_record(&meta_dir, "dir_meta"),
+        Err(WorkspaceMoveError::Io(_))
+    ));
+
+    #[cfg(unix)]
+    {
+        let valid_target = tmp.path().join("real.workspace.json");
+        let rec = SessionWorkspaceRecord {
+            session_id: "sym_meta".into(),
+            workspace: tmp.path().to_path_buf(),
+            move_epoch: 1,
+            previous_workspace: None,
+        };
+        let payload = serde_json::to_vec(&rec).expect("serialize record");
+        fs::write(&valid_target, payload).expect("write target");
+
+        let link_path = meta_dir.join("sym_meta.workspace.json");
+        std::os::unix::fs::symlink(&valid_target, &link_path).expect("create symlink");
+        assert!(matches!(
+            SessionWorkspaceMover::load_record(&meta_dir, "sym_meta"),
+            Err(WorkspaceMoveError::Io(_))
+        ));
+
+        let fifo_path = meta_dir.join("fifo_meta.workspace.json");
+        let status = std::process::Command::new("mkfifo")
+            .arg(&fifo_path)
+            .status()
+            .expect("spawn mkfifo");
+        assert!(status.success(), "mkfifo failed");
+        assert!(matches!(
+            SessionWorkspaceMover::load_record(&meta_dir, "fifo_meta"),
+            Err(WorkspaceMoveError::Io(_))
+        ));
+    }
+}

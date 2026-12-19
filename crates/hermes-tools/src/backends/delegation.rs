@@ -14,7 +14,7 @@ use reqwest::{Client, ClientBuilder, Response, Url};
 use serde_json::json;
 use url::Host;
 
-use crate::tools::delegation::DelegationBackend;
+use crate::tools::delegation::{ChildRole, DelegateRequest, DelegationBackend};
 use hermes_core::ToolError;
 
 const RPC_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -203,21 +203,69 @@ impl Default for SignalDelegationBackend {
     }
 }
 
-#[async_trait]
-impl DelegationBackend for SignalDelegationBackend {
-    async fn delegate(
-        &self,
-        task: &str,
-        context: Option<&str>,
-        toolset: Option<&str>,
-        model: Option<&str>,
-        child_depth: Option<u32>,
-        max_depth: Option<u32>,
-        parent_budget_remaining_usd: Option<f64>,
-        background: Option<bool>,
-    ) -> Result<String, ToolError> {
-        let effective_child_depth = child_depth.unwrap_or(self.current_depth + 1);
-        let effective_max_depth = max_depth.unwrap_or(self.max_depth);
+fn attach_route_fields(payload: &mut serde_json::Value, call: &DelegateRequest<'_>) {
+    let Some((persona, obj)) = call.route_persona.zip(payload.as_object_mut()) else {
+        return;
+    };
+    if let Some(instructions) = persona.instructions.as_deref() {
+        obj.insert("route_instructions".into(), json!(instructions));
+    }
+    if let Some(toolsets) = persona.toolsets.as_deref() {
+        obj.insert("route_toolsets".into(), json!(toolsets));
+    }
+    obj.insert("child_role".into(), json!(call.child_role.as_str()));
+}
+
+macro_rules! impl_delegation_backend {
+    ($backend:ty, $handler:ident) => {
+        #[async_trait]
+        impl DelegationBackend for $backend {
+            async fn delegate(
+                &self,
+                task: &str,
+                context: Option<&str>,
+                toolset: Option<&str>,
+                model: Option<&str>,
+                child_depth: Option<u32>,
+                max_depth: Option<u32>,
+                parent_budget_remaining_usd: Option<f64>,
+                background: Option<bool>,
+            ) -> Result<String, ToolError> {
+                self.$handler(&DelegateRequest {
+                    task,
+                    context,
+                    toolset,
+                    model,
+                    child_depth,
+                    max_depth,
+                    parent_budget_remaining_usd,
+                    background,
+                    route_persona: None,
+                    child_role: ChildRole::Orchestrator,
+                })
+                .await
+            }
+
+            async fn delegate_with_route(
+                &self,
+                req: &DelegateRequest<'_>,
+            ) -> Result<String, ToolError> {
+                self.$handler(req).await
+            }
+        }
+    };
+}
+
+impl_delegation_backend!(SignalDelegationBackend, build_envelope_async);
+
+impl SignalDelegationBackend {
+    async fn build_envelope_async(&self, call: &DelegateRequest<'_>) -> Result<String, ToolError> {
+        self.build_envelope(call)
+    }
+
+    fn build_envelope(&self, call: &DelegateRequest<'_>) -> Result<String, ToolError> {
+        let effective_child_depth = call.child_depth.unwrap_or(self.current_depth + 1);
+        let effective_max_depth = call.max_depth.unwrap_or(self.max_depth);
         if effective_child_depth > effective_max_depth {
             return Err(ToolError::ExecutionFailed(format!(
                 "Delegation depth limit reached ({}/{}); cannot spawn further sub-agents",
@@ -225,21 +273,22 @@ impl DelegationBackend for SignalDelegationBackend {
             )));
         }
         let sub_agent_id = format!("subagent-{}", uuid::Uuid::new_v4());
-        let background = background.unwrap_or(false);
-        Ok(json!({
+        let background = call.background.unwrap_or(false);
+        let mut payload = json!({
             "type": "delegation_request",
             "sub_agent_id": sub_agent_id,
-            "task": task,
-            "context": context,
-            "toolset": toolset,
-            "model": model,
+            "task": call.task,
+            "context": call.context,
+            "toolset": call.toolset,
+            "model": call.model,
             "child_depth": effective_child_depth,
             "max_depth": effective_max_depth,
-            "parent_budget_remaining_usd": parent_budget_remaining_usd.or(self.parent_budget_remaining_usd),
+            "parent_budget_remaining_usd": call.parent_budget_remaining_usd.or(self.parent_budget_remaining_usd),
             "background": background,
             "status": if background { "background_pending" } else { "pending" },
-        })
-        .to_string())
+        });
+        attach_route_fields(&mut payload, call);
+        Ok(payload.to_string())
     }
 }
 
@@ -314,33 +363,23 @@ impl RpcDelegationBackend {
     }
 }
 
-#[async_trait]
-impl DelegationBackend for RpcDelegationBackend {
-    async fn delegate(
-        &self,
-        task: &str,
-        context: Option<&str>,
-        toolset: Option<&str>,
-        model: Option<&str>,
-        child_depth: Option<u32>,
-        max_depth: Option<u32>,
-        parent_budget_remaining_usd: Option<f64>,
-        background: Option<bool>,
-    ) -> Result<String, ToolError> {
+impl RpcDelegationBackend {
+    async fn send_request(&self, call: &DelegateRequest<'_>) -> Result<String, ToolError> {
         let (client, endpoint) = self
             .transport
             .as_ref()
             .map_err(|e| ToolError::ExecutionFailed(e.clone()))?;
-        let payload = json!({
-            "task": task,
-            "context": context,
-            "toolset": toolset,
-            "model": model,
-            "child_depth": child_depth,
-            "max_depth": max_depth,
-            "parent_budget_remaining_usd": parent_budget_remaining_usd,
-            "background": background.unwrap_or(false),
+        let mut payload = json!({
+            "task": call.task,
+            "context": call.context,
+            "toolset": call.toolset,
+            "model": call.model,
+            "child_depth": call.child_depth,
+            "max_depth": call.max_depth,
+            "parent_budget_remaining_usd": call.parent_budget_remaining_usd,
+            "background": call.background.unwrap_or(false),
         });
+        attach_route_fields(&mut payload, call);
         let resp = client
             .post(endpoint.clone())
             .json(&payload)
@@ -351,6 +390,8 @@ impl DelegationBackend for RpcDelegationBackend {
     }
 }
 
+impl_delegation_backend!(RpcDelegationBackend, send_request);
+
 #[cfg(test)]
 #[path = "delegation_tests.rs"]
 pub(super) mod tests;
@@ -358,3 +399,7 @@ pub(super) mod tests;
 #[cfg(test)]
 #[path = "delegation_mutants_tests.rs"]
 mod mutants_tests;
+
+#[cfg(test)]
+#[path = "delegation_route_tests.rs"]
+mod route_tests;

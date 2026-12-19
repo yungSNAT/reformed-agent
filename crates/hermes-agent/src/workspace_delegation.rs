@@ -136,10 +136,8 @@ impl SessionWorkspaceMover {
     ) -> Result<Option<SessionWorkspaceRecord>, WorkspaceMoveError> {
         validate_session_id(session_id)?;
         let path = record_path(meta_dir, session_id);
-        let file = match OpenOptions::new().read(true).open(&path) {
-            Ok(f) => f,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(WorkspaceMoveError::Io(e.to_string())),
+        let Some(file) = open_record_file_safe(&path)? else {
+            return Ok(None);
         };
         let mut buf = Vec::new();
         file.take(MAX_WORKSPACE_META_READ_BYTES)
@@ -208,6 +206,54 @@ fn validate_session_id(session_id: &str) -> Result<(), WorkspaceMoveError> {
 
 fn record_path(meta_dir: &Path, session_id: &str) -> PathBuf {
     meta_dir.join(format!("{session_id}.workspace.json"))
+}
+
+fn check_record_meta(is_reparse: bool, is_file: bool) -> Result<(), WorkspaceMoveError> {
+    if is_reparse {
+        return Err(WorkspaceMoveError::Io(
+            "metadata path must not be a reparse point".into(),
+        ));
+    }
+    if !is_file {
+        return Err(WorkspaceMoveError::Io(
+            "metadata path is not a regular file".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn open_record_file_safe(path: &Path) -> Result<Option<fs::File>, WorkspaceMoveError> {
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = match opts.open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(WorkspaceMoveError::Io(e.to_string())),
+    };
+    let meta = file
+        .metadata()
+        .map_err(|e| WorkspaceMoveError::Io(e.to_string()))?;
+    #[cfg(windows)]
+    let is_reparse = {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    };
+    #[cfg(not(windows))]
+    let is_reparse = false;
+    check_record_meta(is_reparse, meta.is_file())?;
+    Ok(Some(file))
 }
 
 fn write_record_atomic(
