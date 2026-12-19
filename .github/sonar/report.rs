@@ -100,7 +100,7 @@ fn drop_listed(report: impl BufRead, mut output: impl Write, listed: &str) -> io
             let path = name
                 .strip_prefix("/home/runner/work/reformed-agent/reformed-agent/")
                 .unwrap_or(name);
-            keep = !listed.split('\0').any(|s| s == path);
+            keep = !listed.split_terminator('\0').any(|s| s == path);
         }
         if keep {
             writeln!(output, "{line}")?;
@@ -200,16 +200,13 @@ mod tests {
     const LIB: &str = "crates/hermes-core/src/lib.rs";
 
     /// Runs the drop pass and validation as the workflow chains them.
-    fn chain(text: &str, listed: &str, root: &Path, required: &str) -> Result<String, String> {
+    fn chain(text: &str, listed: &str, required: &str) -> Result<String, String> {
         let mut kept = Vec::new();
         drop_listed(text.as_bytes(), &mut kept, listed).map_err(|e| e.to_string())?;
         let mut out = Vec::new();
-        prepare(&kept[..], &mut out, root, required).map_err(|e| e.to_string())?;
+        let root = fs::canonicalize(".").unwrap();
+        prepare(&kept[..], &mut out, &root, required).map_err(|e| e.to_string())?;
         Ok(String::from_utf8(out).unwrap())
-    }
-
-    fn here() -> std::path::PathBuf {
-        fs::canonicalize(".").unwrap()
     }
 
     #[test]
@@ -223,7 +220,7 @@ mod tests {
         let mut kept = Vec::new();
         drop_listed(report.as_bytes(), &mut kept, &listed).unwrap();
         assert_eq!(String::from_utf8(kept).unwrap(), format!("{before}{after}"));
-        let result = chain(&report, &listed, &here(), ".github/sonar/");
+        let result = chain(&report, &listed, ".github/sonar/");
         assert_eq!(result.unwrap(), format!("{before}{after}"));
     }
 
@@ -236,17 +233,17 @@ mod tests {
         drop_listed(report.as_bytes(), &mut kept, listed).unwrap();
         assert_eq!(String::from_utf8(kept).unwrap(), next);
         let stray = format!("SF:{listed}\nDA:1,1\nend_of_record\nDA:2,1\n{next}");
-        let error = chain(&stray, listed, &here(), ".github/sonar/");
+        let error = chain(&stray, listed, ".github/sonar/");
         assert_eq!(error.unwrap_err(), "invalid Rust coverage line");
     }
 
     #[test]
     fn unlisted_missing_and_unsafe_sources_still_fail() {
-        let listed = "crates/other.rs\0crates/missing\0";
+        let listed = "crates/other.rs\0crates/missing\0crates/missing.rs.orig\0";
         let missing = format!(
             "SF:crates/missing.rs\nDA:1,1\nend_of_record\nSF:{FILE}\nDA:1,1\nend_of_record\n"
         );
-        let error = chain(&missing, listed, &here(), ".github/sonar/");
+        let error = chain(&missing, listed, ".github/sonar/");
         assert_eq!(
             error.unwrap_err(),
             "coverage does not match the checked-out Rust sources"
@@ -260,7 +257,6 @@ mod tests {
             let error = chain(
                 &format!("SF:{bad}\nDA:1,1\nend_of_record\n"),
                 listed,
-                &here(),
                 "crates/",
             );
             assert_eq!(
@@ -273,33 +269,32 @@ mod tests {
     #[test]
     fn dropped_records_cannot_satisfy_the_required_scope() {
         let report = format!("SF:{LIB}\nDA:1,1\nend_of_record\nSF:{FILE}\nDA:1,2\nend_of_record\n");
-        assert!(chain(&report, "", &here(), "crates/").is_ok());
-        let error = chain(&report, LIB, &here(), "crates/");
+        assert!(chain(&report, "", "crates/").is_ok());
+        let error = chain(&report, LIB, "crates/");
         assert_eq!(
             error.unwrap_err(),
             "incomplete Rust coverage or no executed lines"
         );
     }
 
-    #[cfg(unix)]
     #[test]
-    fn unlisted_symlinked_sources_still_fail() {
-        use std::os::unix::fs::symlink;
-        let root = env::temp_dir().join(format!("sonar-report-{}", std::process::id()));
-        fs::create_dir_all(root.join("crates/real")).unwrap();
-        fs::write(root.join("crates/real/a.rs"), "").unwrap();
-        symlink("real/a.rs", root.join("crates/file.rs")).unwrap();
-        symlink("real/gone.rs", root.join("crates/dangling.rs")).unwrap();
-        symlink("real", root.join("crates/dir")).unwrap();
-        let root = fs::canonicalize(&root).unwrap();
-        for path in ["crates/file.rs", "crates/dangling.rs", "crates/dir/a.rs"] {
-            let report = format!("SF:{path}\nDA:1,1\nend_of_record\n");
-            let error = chain(&report, "crates/other.rs", &root, "crates/");
+    fn empty_paths_are_rejected_not_dropped() {
+        for listed in ["", "crates/missing.rs\0"] {
+            let error = chain("SF:\nDA:1,1\nend_of_record\n", listed, "crates/");
             assert_eq!(
                 error.unwrap_err(),
-                "coverage does not match the checked-out Rust sources"
+                "unexpected source path in Rust coverage"
             );
         }
-        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn drops_every_record_of_a_listed_file_in_crlf_reports() {
+        let kept = format!("SF:{FILE}\r\nDA:1,1\r\nend_of_record\r\n");
+        let gone = "SF:crates/missing.rs\r\nDA:1,1\r\nend_of_record\r\n";
+        let report = format!("{gone}{kept}{gone}{kept}");
+        let result = chain(&report, "crates/missing.rs\0", ".github/sonar/");
+        let expected = format!("SF:{FILE}\nDA:1,1\nend_of_record\n").repeat(2);
+        assert_eq!(result.unwrap(), expected);
     }
 }

@@ -56,12 +56,16 @@ jobs:
           set -o pipefail
           rustc --edition 2021 -Dwarnings control/.github/sonar/main.rs -o "$RUNNER_TEMP/reader"
           "$RUNNER_TEMP/reader" target | tee "$RUNNER_TEMP/target" >> "$GITHUB_OUTPUT"
+          producer="$(gh api "repos/yungSNAT/reformed-agent/actions/runs/$RUN_ID" --jq .path)"
+          if [[ "$producer" == .github/workflows/ci-ready.yml ]]; then
+            echo 'merged=true' >> "$GITHUB_OUTPUT"
+          fi
       - name: Export verified sources without running checkout hooks
         if: steps.target.outputs.sha
         env:
           SHA: ${{ steps.target.outputs.sha }}
           BASE: ${{ steps.target.outputs.base }}
-          PRODUCER: ${{ github.event.workflow_run.path }}
+          MERGED: ${{ steps.target.outputs.merged }}
         run: |
           # Prepare static files and SCM history with read-only permissions, without
           # checking out a fork, initialising submodules or running checkout filters.
@@ -86,9 +90,13 @@ jobs:
           [[ $(git -C source rev-parse HEAD) == "$SHA" ]]
           # CI (ready) measures the pull request's merge with the base, so list the
           # files that the base changed after this branch to drop their records.
-          if [[ -n "$BASE" && "$PRODUCER" != .github/workflows/sonar-pr.yml ]]; then
+          if [[ -n "$BASE" && "$MERGED" == true ]]; then
             fork="$(git -C source merge-base HEAD "origin/$BASE")"
-            git -C source diff --name-only -z "$fork" "origin/$BASE" -- crates .github/sonar > "$RUNNER_TEMP/base-changed"
+            git -C source diff --name-only -z "$fork" "origin/$BASE" -- crates > "$RUNNER_TEMP/base-changed"
+            if ! xargs -0r -a "$RUNNER_TEMP/base-changed" git -C source --literal-pathspecs diff --quiet "$fork" HEAD --; then
+              echo "::error::This branch and $BASE changed the same Rust files; update the branch"
+              exit 1
+            fi
           fi
       - name: Require coverage for main and Rust changes
         id: scope
@@ -158,7 +166,7 @@ jobs:
               echo "sonar.pullrequest.base=$BASE"
             fi
             if [[ "$RUST_CHANGED" == true ]]; then
-              if [[ -f "$RUNNER_TEMP/base-changed" ]]; then
+              if [[ -s "$RUNNER_TEMP/base-changed" ]]; then
                 "$RUNNER_TEMP/reader" drop "$RUNNER_TEMP/reports/coverage-rust.lcov" "$RUNNER_TEMP/base-changed" > "$RUNNER_TEMP/head.lcov"
                 "$RUNNER_TEMP/reader" report source "$RUNNER_TEMP/head.lcov" "$SCOPE" > "$RUNNER_TEMP/rust.lcov"
               else
