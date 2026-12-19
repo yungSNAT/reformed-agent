@@ -223,19 +223,77 @@ fn slack_mention_pattern_sources(configured: &[String]) -> Vec<String> {
     patterns
 }
 
-pub(super) fn compile_slack_mention_patterns(configured: &[String]) -> Vec<Regex> {
-    slack_mention_pattern_sources(configured)
-        .into_iter()
-        .filter_map(
-            |pattern| match RegexBuilder::new(&pattern).case_insensitive(true).build() {
-                Ok(regex) => Some(regex),
-                Err(err) => {
-                    warn!(pattern = %pattern, error = %err, "Invalid Slack mention pattern");
-                    None
+const SLACK_MENTION_REGEX_SIZE_LIMIT: usize = 256 * 1024;
+const SLACK_MENTION_CACHE_MAX_ENTRIES: usize = 32;
+
+struct MentionPatternCache {
+    order: std::collections::VecDeque<Vec<String>>,
+    map: std::collections::HashMap<Vec<String>, Arc<Vec<Regex>>>,
+}
+
+impl MentionPatternCache {
+    fn new() -> Self {
+        Self {
+            order: std::collections::VecDeque::new(),
+            map: std::collections::HashMap::new(),
+        }
+    }
+
+    fn get(&self, key: &[String]) -> Option<Arc<Vec<Regex>>> {
+        self.map.get(key).cloned()
+    }
+
+    fn insert(&mut self, key: Vec<String>, compiled: Arc<Vec<Regex>>) {
+        if self.map.contains_key(&key) {
+            return;
+        }
+        if self.map.len() >= SLACK_MENTION_CACHE_MAX_ENTRIES {
+            if let Some(oldest) = self.order.pop_front() {
+                self.map.remove(&oldest);
+            }
+        }
+        self.order.push_back(key.clone());
+        self.map.insert(key, compiled);
+    }
+}
+
+static SLACK_MENTION_PATTERN_CACHE: std::sync::LazyLock<Mutex<MentionPatternCache>> =
+    std::sync::LazyLock::new(|| Mutex::new(MentionPatternCache::new()));
+
+pub(super) fn compile_slack_mention_patterns(configured: &[String]) -> Arc<Vec<Regex>> {
+    let sources = slack_mention_pattern_sources(configured);
+    if let Some(cached) = SLACK_MENTION_PATTERN_CACHE
+        .lock()
+        .ok()
+        .and_then(|cache| cache.get(&sources))
+    {
+        return cached;
+    }
+
+    let compiled: Arc<Vec<Regex>> = Arc::new(
+        sources
+            .iter()
+            .filter_map(|pattern| {
+                match RegexBuilder::new(pattern)
+                    .case_insensitive(true)
+                    .size_limit(SLACK_MENTION_REGEX_SIZE_LIMIT)
+                    .dfa_size_limit(SLACK_MENTION_REGEX_SIZE_LIMIT)
+                    .build()
+                {
+                    Ok(regex) => Some(regex),
+                    Err(err) => {
+                        warn!(pattern = %pattern, error = %err, "Invalid Slack mention pattern");
+                        None
+                    }
                 }
-            },
-        )
-        .collect()
+            })
+            .collect(),
+    );
+
+    if let Ok(mut cache) = SLACK_MENTION_PATTERN_CACHE.lock() {
+        cache.insert(sources, Arc::clone(&compiled));
+    }
+    compiled
 }
 
 pub(super) fn slack_message_matches_mention_patterns(text: &str, configured: &[String]) -> bool {
@@ -316,4 +374,44 @@ pub(super) fn slack_image_url_blocks(
 
     let fallback = caption.unwrap_or(image_url).to_string();
     (serde_json::Value::Array(blocks), fallback)
+}
+
+#[cfg(test)]
+mod mention_cache_tests {
+    use super::*;
+
+    #[test]
+    fn mention_pattern_cache_reuses_and_bounds_entries() {
+        let patterns = vec!["hermes_cache_hit_test".to_string()];
+        let first = compile_slack_mention_patterns(&patterns);
+        let second = compile_slack_mention_patterns(&patterns);
+        assert!(Arc::ptr_eq(&first, &second));
+        assert!(slack_message_matches_mention_patterns(
+            "ping HERMES_CACHE_HIT_TEST",
+            &patterns
+        ));
+
+        for idx in 0..(SLACK_MENTION_CACHE_MAX_ENTRIES + 8) {
+            let unique = vec![format!("hermes_evict_pattern_{idx}")];
+            let _ = compile_slack_mention_patterns(&unique);
+        }
+        let mut cache = SLACK_MENTION_PATTERN_CACHE.lock().expect("cache lock");
+        assert!(cache.map.len() <= SLACK_MENTION_CACHE_MAX_ENTRIES);
+        assert!(cache.order.len() <= SLACK_MENTION_CACHE_MAX_ENTRIES);
+        if let Some((existing_key, existing_val)) = cache
+            .map
+            .iter()
+            .next()
+            .map(|(k, v)| (k.clone(), Arc::clone(v)))
+        {
+            cache.insert(existing_key, existing_val);
+        }
+    }
+
+    #[test]
+    fn mention_pattern_compiler_enforces_regex_size_limit() {
+        let oversized = vec!["a{1000}{1000}".to_string()];
+        let compiled = compile_slack_mention_patterns(&oversized);
+        assert!(compiled.is_empty());
+    }
 }

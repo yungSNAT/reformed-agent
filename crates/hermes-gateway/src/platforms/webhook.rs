@@ -8,11 +8,10 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use tokio::io::AsyncWriteExt;
 use tokio::sync::{Notify, RwLock};
 use tracing::{debug, error, info, warn};
 
@@ -20,13 +19,17 @@ use hermes_core::errors::GatewayError;
 use hermes_core::traits::{ParseMode, PlatformAdapter};
 
 use crate::adapter::BasePlatformAdapter;
-use crate::platforms::webhook_auth::{is_rejected_secret, verify_pinned_auth, ParsedHeaders};
+use crate::platforms::webhook_auth::is_rejected_secret;
 pub use crate::platforms::webhook_auth::{
     system_clock, WebhookClock, WebhookSignatureScheme, REPLAY_WINDOW_SECS,
 };
 pub use crate::platforms::webhook_replay::{
     WebhookReplayStore, MAX_REPLAY_ENTRIES, REPLAY_TTL_SECS,
 };
+
+mod handler;
+mod routing;
+use handler::*;
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -82,11 +85,6 @@ pub struct WebhookRouteConfig {
     #[serde(default)]
     pub rate_limit: Option<u32>,
 }
-
-const DELIVERY_TTL: Duration = Duration::from_secs(60 * 60);
-const RATE_WINDOW: Duration = Duration::from_secs(60);
-const MAX_HEADER_BYTES: usize = 16_384;
-const REQUEST_READ_TIMEOUT: Duration = Duration::from_secs(10);
 
 fn default_webhook_profile() -> String {
     "default".to_string()
@@ -231,14 +229,6 @@ impl WebhookAdapter {
     }
 }
 
-fn lookup_payload_template_value(payload: &serde_json::Value, key: &str) -> Option<String> {
-    if let Some(value) = lookup_string(payload, key) {
-        return Some(value);
-    }
-    key.strip_prefix("payload.")
-        .and_then(|stripped| lookup_string(payload, stripped))
-}
-
 impl WebhookAdapter {
     async fn spawn_listener<BindFuture>(
         &self,
@@ -284,32 +274,30 @@ impl WebhookAdapter {
 
             info!("Webhook server listening on {addr}");
 
+            let conn_semaphore = Arc::new(tokio::sync::Semaphore::new(
+                MAX_CONCURRENT_WEBHOOK_CONNECTIONS,
+            ));
             super::listener::serve_connections(
                 shutdown_rx,
                 || listener.accept(),
                 |stream, peer| {
-                    let config = config.clone();
-                    let outbound_queue = outbound_queue.clone();
-                    let inbound_tx = inbound_tx.clone();
-                    let seen_deliveries = seen_deliveries.clone();
-                    let rate_windows = rate_windows.clone();
-                    let replay_store = replay_store.clone();
-                    let clock = clock.clone();
-                    tokio::spawn(async move {
-                        let res = handle_webhook_request(
-                            stream,
-                            peer,
-                            config,
-                            outbound_queue,
-                            inbound_tx,
-                            seen_deliveries,
-                            rate_windows,
-                            replay_store,
-                            clock,
-                        )
-                        .await;
-                        log_webhook_connection_result(peer, res);
-                    });
+                    let _ =
+                        try_acquire_conn_permit(&conn_semaphore, stream).map(|(stream, permit)| {
+                            let state = WebhookRequestState {
+                                config: config.clone(),
+                                outbound_queue: outbound_queue.clone(),
+                                inbound_tx: inbound_tx.clone(),
+                                seen_deliveries: seen_deliveries.clone(),
+                                rate_windows: rate_windows.clone(),
+                                replay_store: replay_store.clone(),
+                                clock: clock.clone(),
+                            };
+                            tokio::spawn(async move {
+                                let _permit = permit;
+                                let res = handle_webhook_request(stream, peer, state).await;
+                                log_webhook_connection_result(peer, res);
+                            });
+                        });
                 },
                 log_webhook_accept_error,
             )
@@ -345,13 +333,15 @@ impl PlatformAdapter for WebhookAdapter {
         text: &str,
         _parse_mode: Option<ParseMode>,
     ) -> Result<(), GatewayError> {
-        let mut queue = self.outbound_queue.write().await;
-        queue.push_back(OutboundMessage {
-            platform: None,
-            chat_id: chat_id.to_string(),
-            text: text.to_string(),
-        });
-        Ok(())
+        enqueue_outbound(
+            &self.outbound_queue,
+            OutboundMessage {
+                platform: None,
+                chat_id: chat_id.to_string(),
+                text: text.to_string(),
+            },
+        )
+        .await
     }
 
     async fn edit_message(
@@ -404,655 +394,16 @@ fn image_marker_message(image_url: &str, caption: Option<&str>) -> String {
     marker
 }
 
-// ---------------------------------------------------------------------------
-// HTTP request handler
-// ---------------------------------------------------------------------------
-
-#[allow(clippy::too_many_arguments)]
-async fn handle_webhook_request(
-    stream: tokio::net::TcpStream,
-    _peer: SocketAddr,
-    config: WebhookConfig,
-    outbound_queue: Arc<RwLock<VecDeque<OutboundMessage>>>,
-    inbound_tx: Arc<RwLock<Option<tokio::sync::mpsc::Sender<WebhookPayload>>>>,
-    seen_deliveries: Arc<RwLock<HashMap<String, Instant>>>,
-    rate_windows: Arc<RwLock<HashMap<String, RateWindow>>>,
-    replay_store: Result<Arc<WebhookReplayStore>, String>,
-    clock: WebhookClock,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    use tokio::io::AsyncReadExt;
-
-    let mut buf = Vec::with_capacity(4096);
-    let (mut reader, mut writer) = stream.into_split();
-    let deadline = tokio::time::Instant::now() + REQUEST_READ_TIMEOUT;
-    let header_end = loop {
-        if let Some(pos) = find_header_end(&buf) {
-            break pos;
-        }
-        if buf.len() > MAX_HEADER_BYTES {
-            write_json_response(&mut writer, 400, r#"{"error":"request head too large"}"#).await?;
-            return Ok(());
-        }
-        let mut chunk = [0u8; 4096];
-        let read = match tokio::time::timeout_at(deadline, reader.read(&mut chunk)).await {
-            Ok(res) => res?,
-            Err(_) => {
-                write_json_response(&mut writer, 400, r#"{"error":"request head timeout"}"#)
-                    .await?;
-                return Ok(());
-            }
-        };
-        if read == 0 {
-            if buf.is_empty() {
-                return Ok(());
-            }
-            write_json_response(&mut writer, 400, r#"{"error":"malformed request head"}"#).await?;
-            return Ok(());
-        }
-        buf.extend_from_slice(&chunk[..read]);
-    };
-    if header_end > MAX_HEADER_BYTES {
-        write_json_response(&mut writer, 400, r#"{"error":"request head too large"}"#).await?;
-        return Ok(());
-    }
-    let (method, path, headers) = match ParsedHeaders::parse_strict(&buf[..header_end]) {
-        Ok(parsed) => parsed,
-        Err(_) => {
-            write_json_response(&mut writer, 400, r#"{"error":"malformed headers"}"#).await?;
-            return Ok(());
-        }
-    };
-    let declared_len = match headers.strict_content_length() {
-        Ok(len) => len,
-        Err(_) => {
-            write_json_response(&mut writer, 400, r#"{"error":"invalid content-length"}"#).await?;
-            return Ok(());
-        }
-    };
-    let body_start = header_end + 4;
-    let content_len = match declared_len {
-        Some(len) => len,
-        None => {
-            if buf.len() > body_start {
-                write_json_response(&mut writer, 400, r#"{"error":"missing content-length"}"#)
-                    .await?;
-                return Ok(());
-            }
-            0
-        }
-    };
-    if content_len > config.max_body_bytes {
-        write_json_response(&mut writer, 413, r#"{"error":"body too large"}"#).await?;
-        return Ok(());
-    }
-    while buf.len().saturating_sub(body_start) < content_len {
-        let remaining = content_len - buf.len().saturating_sub(body_start);
-        let mut chunk = vec![0u8; remaining.min(8192)];
-        let read = match tokio::time::timeout_at(deadline, reader.read(&mut chunk)).await {
-            Ok(res) => res?,
-            Err(_) => {
-                write_json_response(&mut writer, 400, r#"{"error":"body read timeout"}"#).await?;
-                return Ok(());
-            }
-        };
-        if read == 0 {
-            break;
-        }
-        buf.extend_from_slice(&chunk[..read]);
-    }
-    let received_body_len = buf.len().saturating_sub(body_start);
-    if received_body_len != content_len {
-        write_json_response(&mut writer, 400, r#"{"error":"body length mismatch"}"#).await?;
-        return Ok(());
-    }
-
-    let body_bytes = &buf[body_start..body_start + content_len];
-    let (method, path) = (method.as_str(), path.as_str());
-
-    if method == "POST" && path == config.path {
-        if !admit_authenticated(
-            config.signature_scheme,
-            &headers,
-            body_bytes,
-            &config.secret,
-            &config.profile,
-            "__root__",
-            &replay_store,
-            &clock,
-        )
-        .await
-        {
-            write_empty_response(&mut writer, 404).await?;
-            return Ok(());
-        }
-        handle_simple_payload(&mut writer, body_bytes, inbound_tx).await?;
-    } else if method == "POST" {
-        match route_name_for_path(path, &config.path) {
-            Some(route_name) => {
-                let route_ctx = RoutePayloadContext {
-                    config: &config,
-                    outbound_queue: outbound_queue.clone(),
-                    inbound_tx: inbound_tx.clone(),
-                    seen_deliveries: seen_deliveries.clone(),
-                    rate_windows: rate_windows.clone(),
-                    replay_store: replay_store.clone(),
-                    clock: clock.clone(),
-                };
-                handle_route_payload(&mut writer, route_name, &headers, body_bytes, route_ctx)
-                    .await?;
-            }
-            None => write_empty_response(&mut writer, 404).await?,
-        }
-    } else if method == "GET" && path == format!("{}/outbound", config.path).as_str() {
-        // Outbound polling is a Hermes-owned endpoint and always requires timestamped
-        // Generic V2 HMAC with the global secret so non-timestamped inbound schemes
-        // (GitHub, Linear, GitLab) can poll repeatedly whilst retaining replay protection.
-        if !admit_authenticated(
-            WebhookSignatureScheme::Generic,
-            &headers,
-            body_bytes,
-            &config.secret,
-            &config.profile,
-            "__outbound__",
-            &replay_store,
-            &clock,
-        )
-        .await
-        {
-            write_empty_response(&mut writer, 404).await?;
-            return Ok(());
-        }
-        let messages = outbound_queue.write().await.drain(..).collect::<Vec<_>>();
-        let body = serde_json::to_string(&messages)?;
-        write_json_response(&mut writer, 200, &body).await?;
-    } else {
-        write_empty_response(&mut writer, 404).await?;
-    }
-
-    Ok(())
-}
-
-enum AdmissionOutcome {
-    Admitted,
-    Rejected,
-    DuplicateDeliveryHeader,
-}
-
-struct AdmissionRequest<'a> {
-    scheme: WebhookSignatureScheme,
-    headers: &'a ParsedHeaders,
-    body_bytes: &'a [u8],
-    secret: &'a str,
-    profile: &'a str,
-    route_scope: &'a str,
-    custom_id_header: Option<&'a str>,
-    replay_store: &'a Result<Arc<WebhookReplayStore>, String>,
-    clock: &'a WebhookClock,
-}
-
-async fn admit_authenticated_with_idempotency(req: AdmissionRequest<'_>) -> AdmissionOutcome {
-    let store = match req.replay_store {
-        Ok(store) => Arc::clone(store),
-        Err(err) => {
-            warn!("webhook admission failed closed: replay store unavailable ({err})");
-            return AdmissionOutcome::Rejected;
-        }
-    };
-    let scheme = req.scheme;
-    let headers_owned = req.headers.clone();
-    let body_owned = req.body_bytes.to_vec();
-    let secret_owned = req.secret.to_string();
-    let profile_owned = req.profile.to_string();
-    let route_owned = req.route_scope.to_string();
-    let custom_id_owned = req.custom_id_header.map(|h| h.to_ascii_lowercase());
-    let clock_owned = Arc::clone(req.clock);
-
-    match tokio::task::spawn_blocking(move || {
-        store.admit_with_clock(
-            &profile_owned,
-            &route_owned,
-            || clock_owned(),
-            |now| {
-                let Some(digest) =
-                    verify_pinned_auth(scheme, &headers_owned, &body_owned, &secret_owned, now)
-                else {
-                    return Ok(None);
-                };
-                if let Some(ref id_hdr) = custom_id_owned {
-                    if headers_owned.unique(id_hdr).is_err() {
-                        return Err(());
-                    }
-                }
-                Ok(Some(digest))
-            },
-        )
-    })
-    .await
-    .unwrap_or_else(|err| Err(format!("replay task failed: {err}")))
-    {
-        Ok(Ok(true)) => AdmissionOutcome::Admitted,
-        Ok(Ok(false)) => AdmissionOutcome::Rejected,
-        Ok(Err(())) => AdmissionOutcome::DuplicateDeliveryHeader,
-        Err(err) => {
-            warn!("webhook admission failed closed: {err}");
-            AdmissionOutcome::Rejected
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn admit_authenticated(
-    scheme: WebhookSignatureScheme,
-    headers: &ParsedHeaders,
-    body_bytes: &[u8],
-    secret: &str,
-    profile: &str,
-    route_scope: &str,
-    replay_store: &Result<Arc<WebhookReplayStore>, String>,
-    clock: &WebhookClock,
-) -> bool {
-    matches!(
-        admit_authenticated_with_idempotency(AdmissionRequest {
-            scheme,
-            headers,
-            body_bytes,
-            secret,
-            profile,
-            route_scope,
-            custom_id_header: None,
-            replay_store,
-            clock,
-        })
-        .await,
-        AdmissionOutcome::Admitted
-    )
-}
-
-async fn handle_simple_payload(
-    writer: &mut tokio::net::tcp::OwnedWriteHalf,
-    body_bytes: &[u8],
-    inbound_tx: Arc<RwLock<Option<tokio::sync::mpsc::Sender<WebhookPayload>>>>,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    match serde_json::from_slice::<WebhookPayload>(body_bytes) {
-        Ok(payload) => {
-            if let Some(tx) = inbound_tx.read().await.as_ref() {
-                let _ = tx.send(payload).await;
-            }
-            write_json_response(writer, 200, r#"{"status":"ok"}"#).await?;
-        }
-        Err(e) => {
-            let body = format!("{{\"error\":\"invalid payload: {e}\"}}");
-            write_json_response(writer, 400, &body).await?;
-        }
-    }
-    Ok(())
-}
-
-struct RoutePayloadContext<'a> {
-    config: &'a WebhookConfig,
-    outbound_queue: Arc<RwLock<VecDeque<OutboundMessage>>>,
-    inbound_tx: Arc<RwLock<Option<tokio::sync::mpsc::Sender<WebhookPayload>>>>,
-    seen_deliveries: Arc<RwLock<HashMap<String, Instant>>>,
-    rate_windows: Arc<RwLock<HashMap<String, RateWindow>>>,
-    replay_store: Result<Arc<WebhookReplayStore>, String>,
-    clock: WebhookClock,
-}
-
-async fn handle_route_payload(
-    writer: &mut tokio::net::tcp::OwnedWriteHalf,
-    route_name: &str,
-    headers: &ParsedHeaders,
-    body_bytes: &[u8],
-    ctx: RoutePayloadContext<'_>,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let config = ctx.config;
-    let Some(route) = config.routes.get(route_name) else {
-        write_empty_response(writer, 404).await?;
-        return Ok(());
-    };
-    let secret = route.secret.as_deref().unwrap_or(&config.secret);
-    match admit_authenticated_with_idempotency(AdmissionRequest {
-        scheme: route.signature_scheme,
-        headers,
-        body_bytes,
-        secret,
-        profile: &config.profile,
-        route_scope: route_name,
-        custom_id_header: route.idempotency_header.as_deref(),
-        replay_store: &ctx.replay_store,
-        clock: &ctx.clock,
-    })
-    .await
-    {
-        AdmissionOutcome::Admitted => {}
-        AdmissionOutcome::Rejected => {
-            // The unknown-route reply, so a probe cannot tell which route names exist.
-            write_empty_response(writer, 404).await?;
-            return Ok(());
-        }
-        AdmissionOutcome::DuplicateDeliveryHeader => {
-            write_json_response(writer, 400, r#"{"error":"duplicate delivery header"}"#).await?;
-            return Ok(());
-        }
-    }
-
-    let payload: serde_json::Value = match serde_json::from_slice(body_bytes) {
-        Ok(value) => value,
-        Err(e) => {
-            let body = format!("{{\"error\":\"invalid payload: {e}\"}}");
-            write_json_response(writer, 400, &body).await?;
-            return Ok(());
-        }
-    };
-
-    let event_type = event_type(headers, &payload);
-    if !route.event_types.is_empty()
-        && !route
-            .event_types
-            .iter()
-            .any(|allowed| allowed.eq_ignore_ascii_case(&event_type))
-    {
-        write_json_response(writer, 202, r#"{"status":"ignored"}"#).await?;
-        return Ok(());
-    }
-
-    let delivery_id_opt = delivery_id(headers, route);
-    if let Some(delivery_id) = delivery_id_opt {
-        let key = format!("{route_name}:{delivery_id}");
-        let mut seen = ctx.seen_deliveries.write().await;
-        prune_seen(&mut seen);
-        if seen.contains_key(&key) {
-            write_json_response(writer, 202, r#"{"status":"duplicate"}"#).await?;
-            return Ok(());
-        }
-        seen.insert(key, Instant::now());
-    }
-
-    if !check_rate_limit(
-        route_name,
-        route.rate_limit.unwrap_or(config.rate_limit),
-        ctx.rate_windows.clone(),
-    )
-    .await
-    {
-        write_json_response(writer, 429, r#"{"error":"rate limit"}"#).await?;
-        return Ok(());
-    }
-
-    let rendered = render_prompt(route.prompt.as_deref(), &payload, &event_type, route_name);
-
-    if route.deliver_only {
-        let chat_id = route
-            .deliver_extra
-            .get("chat_id")
-            .and_then(|v| render_value(v, &payload, &event_type, route_name))
-            .or_else(|| {
-                route
-                    .chat_id
-                    .as_deref()
-                    .map(|s| render_template(s, &payload, &event_type, route_name))
-            })
-            .filter(|s| !s.trim().is_empty());
-        let Some(chat_id) = chat_id else {
-            write_json_response(writer, 502, r#"{"error":"missing delivery chat_id"}"#).await?;
-            return Ok(());
-        };
-        ctx.outbound_queue.write().await.push_back(OutboundMessage {
-            platform: route.deliver.clone(),
-            chat_id,
-            text: rendered,
-        });
-        write_json_response(writer, 200, r#"{"status":"delivered"}"#).await?;
-        return Ok(());
-    }
-
-    let chat_id = route
-        .chat_id
-        .as_deref()
-        .map(|s| render_template(s, &payload, &event_type, route_name))
-        .or_else(|| lookup_string(&payload, "chat_id"))
-        .unwrap_or_else(|| route_name.to_string());
-    let user_id = route
-        .user_id
-        .as_deref()
-        .map(|s| render_template(s, &payload, &event_type, route_name))
-        .or_else(|| lookup_string(&payload, "user_id"))
-        .unwrap_or_else(|| "webhook-client".to_string());
-    let payload = WebhookPayload {
-        chat_id,
-        user_id: Some(user_id),
-        text: rendered,
-        metadata: payload,
-    };
-    if let Some(tx) = ctx.inbound_tx.read().await.as_ref() {
-        let _ = tx.send(payload).await;
-    }
-    write_json_response(writer, 202, r#"{"status":"accepted"}"#).await?;
-    Ok(())
-}
-
-fn find_header_end(buf: &[u8]) -> Option<usize> {
-    buf.windows(4).position(|w| w == b"\r\n\r\n")
-}
-
-fn route_name_for_path<'a>(path: &'a str, base_path: &str) -> Option<&'a str> {
-    if let Some(rest) = path.strip_prefix("/webhooks/") {
-        return rest.split('/').next().filter(|s| !s.is_empty());
-    }
-    let prefix = format!("{}/", base_path.trim_end_matches('/'));
-    path.strip_prefix(&prefix)
-        .and_then(|rest| rest.split('/').next())
-        .filter(|s| !s.is_empty())
-}
-
-fn event_type(headers: &ParsedHeaders, payload: &serde_json::Value) -> String {
-    for key in ["x-github-event", "x-gitlab-event", "x-webhook-event"] {
-        if let Some(value) = headers
-            .unique(key)
-            .ok()
-            .flatten()
-            .filter(|v| !v.trim().is_empty())
-        {
-            return value.trim().to_string();
-        }
-    }
-    for key in ["event_type", "event", "action", "type"] {
-        if let Some(value) = lookup_string(payload, key).filter(|v| !v.trim().is_empty()) {
-            return value;
-        }
-    }
-    "webhook".to_string()
-}
-
-fn delivery_id(headers: &ParsedHeaders, route: &WebhookRouteConfig) -> Option<String> {
-    if let Some(header) = route.idempotency_header.as_deref() {
-        if let Some(value) = headers
-            .unique(&header.to_ascii_lowercase())
-            .ok()
-            .flatten()
-            .filter(|v| !v.trim().is_empty())
-        {
-            return Some(value.trim().to_string());
-        }
-    }
-    for key in [
-        "x-github-delivery",
-        "x-gitlab-event-uuid",
-        "x-webhook-delivery",
-        "svix-id",
-        "idempotency-key",
-    ] {
-        if let Some(value) = headers
-            .unique(key)
-            .ok()
-            .flatten()
-            .filter(|v| !v.trim().is_empty())
-        {
-            return Some(value.trim().to_string());
-        }
-    }
-    None
-}
-
-fn prune_seen(seen: &mut HashMap<String, Instant>) {
-    let now = Instant::now();
-    seen.retain(|_, at| now.duration_since(*at) <= DELIVERY_TTL);
-}
-
-async fn check_rate_limit(
-    route_name: &str,
-    limit: u32,
-    rate_windows: Arc<RwLock<HashMap<String, RateWindow>>>,
-) -> bool {
-    if limit == 0 {
-        return true;
-    }
-    let now = Instant::now();
-    let mut windows = rate_windows.write().await;
-    let window = windows.entry(route_name.to_string()).or_insert(RateWindow {
-        started_at: now,
-        count: 0,
-    });
-    if now.duration_since(window.started_at) >= RATE_WINDOW {
-        window.started_at = now;
-        window.count = 0;
-    }
-    if window.count >= limit {
-        return false;
-    }
-    window.count += 1;
-    true
-}
-
-fn render_prompt(
-    template: Option<&str>,
-    payload: &serde_json::Value,
-    event_type: &str,
-    route_name: &str,
-) -> String {
-    match template.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(template) => render_template(template, payload, event_type, route_name),
-        None => format!(
-            "Webhook event {event_type} on {route_name}:\n{}",
-            serde_json::to_string_pretty(payload).unwrap_or_else(|_| payload.to_string())
-        ),
-    }
-}
-
-fn render_template(
-    template: &str,
-    payload: &serde_json::Value,
-    event_type: &str,
-    route_name: &str,
-) -> String {
-    let mut out = String::with_capacity(template.len());
-    let mut rest = template;
-    while let Some(start) = rest.find('{') {
-        let (before, after_start) = rest.split_at(start);
-        out.push_str(before);
-        if let Some(end) = after_start.find('}') {
-            let key = after_start[1..end].trim();
-            if let Some(value) = lookup_template_value(payload, key, event_type, route_name) {
-                out.push_str(&value);
-            } else {
-                out.push_str(&after_start[..=end]);
-            }
-            rest = &after_start[end + 1..];
-        } else {
-            out.push_str(after_start);
-            rest = "";
-        }
-    }
-    out.push_str(rest);
-    out
-}
-
-fn lookup_template_value(
-    payload: &serde_json::Value,
-    key: &str,
-    event_type: &str,
-    route_name: &str,
-) -> Option<String> {
-    match key {
-        "event" | "event_type" => return Some(event_type.to_string()),
-        "route" | "route_name" => return Some(route_name.to_string()),
-        _ => {}
-    }
-    lookup_payload_template_value(payload, key)
-}
-
-fn lookup_string(payload: &serde_json::Value, path: &str) -> Option<String> {
-    let mut current = payload;
-    for part in path.split('.') {
-        current = current.get(part)?;
-    }
-    match current {
-        serde_json::Value::String(s) => Some(s.clone()),
-        serde_json::Value::Number(n) => Some(n.to_string()),
-        serde_json::Value::Bool(b) => Some(b.to_string()),
-        serde_json::Value::Null => None,
-        other => Some(other.to_string()),
-    }
-}
-
-fn render_value(
-    value: &serde_json::Value,
-    payload: &serde_json::Value,
-    event_type: &str,
-    route_name: &str,
-) -> Option<String> {
-    match value {
-        serde_json::Value::String(s) => Some(render_template(s, payload, event_type, route_name)),
-        serde_json::Value::Number(n) => Some(n.to_string()),
-        serde_json::Value::Bool(b) => Some(b.to_string()),
-        _ => None,
-    }
-}
-
-async fn write_empty_response(
-    writer: &mut tokio::net::tcp::OwnedWriteHalf,
-    status: u16,
-) -> Result<(), std::io::Error> {
-    let reason = reason_phrase(status);
-    let resp = format!("HTTP/1.1 {status} {reason}\r\nContent-Length: 0\r\n\r\n");
-    writer.write_all(resp.as_bytes()).await
-}
-
-async fn write_json_response(
-    writer: &mut tokio::net::tcp::OwnedWriteHalf,
-    status: u16,
-    body: &str,
-) -> Result<(), std::io::Error> {
-    let reason = reason_phrase(status);
-    let resp = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
-        body.len(), body
-    );
-    writer.write_all(resp.as_bytes()).await
-}
-
-fn reason_phrase(status: u16) -> &'static str {
-    match status {
-        200 => "OK",
-        202 => "Accepted",
-        400 => "Bad Request",
-        403 => "Forbidden",
-        404 => "Not Found",
-        413 => "Payload Too Large",
-        429 => "Too Many Requests",
-        502 => "Bad Gateway",
-        _ => "OK",
-    }
-}
-
 /// Runs untrusted request bytes through the steps a webhook request takes once read
 /// (header parsing, body bounds, routing, signature checks, payload parsing and prompt
 /// rendering), without a socket. For the fuzz target in `fuzz/`.
 #[cfg(feature = "fuzzing")]
 #[doc(hidden)]
 pub fn fuzz_request(request: &[u8], template: &str) {
+    use crate::platforms::webhook_auth::{verify_pinned_auth, ParsedHeaders};
     use base64::Engine;
     use hmac::{Hmac, Mac};
+    use routing::{delivery_id, event_type, find_header_end, render_prompt, route_name_for_path};
     use sha2::Sha256;
 
     const SECRET: &str = "fuzz-secret";
@@ -1159,8 +510,12 @@ fn log_webhook_accept_error(e: &std::io::Error) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platforms::webhook::routing::*;
+    use crate::platforms::webhook_auth::{verify_pinned_auth, ParsedHeaders};
     use hmac::{Hmac, Mac};
     use sha2::Sha256;
+    use std::time::Duration;
+    use tokio::io::AsyncWriteExt;
 
     const TEST_NOW: i64 = 1_760_000_000;
 
@@ -1627,6 +982,18 @@ mod tests {
         }
     }
 
+    fn request_state(adapter: &WebhookAdapter) -> WebhookRequestState {
+        WebhookRequestState {
+            config: adapter.config.clone(),
+            outbound_queue: adapter.outbound_queue.clone(),
+            inbound_tx: adapter.inbound_tx.clone(),
+            seen_deliveries: adapter.seen_deliveries.clone(),
+            rate_windows: adapter.rate_windows.clone(),
+            replay_store: adapter.replay_store.clone(),
+            clock: adapter.clock.clone(),
+        }
+    }
+
     /// What `handle_webhook_request` replies to a raw `request`.
     async fn request_reply(adapter: &WebhookAdapter, request: &str) -> String {
         use tokio::io::AsyncReadExt;
@@ -1637,19 +1004,9 @@ mod tests {
         let (server, peer) = listener.accept().await.unwrap();
         client.write_all(request.as_bytes()).await.unwrap();
         client.shutdown().await.unwrap();
-        handle_webhook_request(
-            server,
-            peer,
-            adapter.config.clone(),
-            adapter.outbound_queue.clone(),
-            adapter.inbound_tx.clone(),
-            adapter.seen_deliveries.clone(),
-            adapter.rate_windows.clone(),
-            adapter.replay_store.clone(),
-            adapter.clock.clone(),
-        )
-        .await
-        .unwrap();
+        handle_webhook_request(server, peer, request_state(adapter))
+            .await
+            .unwrap();
         let mut reply = String::new();
         client.read_to_string(&mut reply).await.unwrap();
         reply
@@ -1734,7 +1091,13 @@ mod tests {
         .to_string();
         for (idx, (path, request_body, signing_secret, status, expected_body)) in [
             ("/webhook", body, "route-secret", 404, ""),
-            ("/webhook", "{}", "global-secret", 400, "invalid payload"),
+            (
+                "/webhook",
+                "{}",
+                "global-secret",
+                400,
+                "invalid JSON payload",
+            ),
             (
                 "/webhook",
                 oversized_body.as_str(),
@@ -1825,7 +1188,7 @@ mod tests {
         let reply = request_reply(&adapter, &request).await;
         let (status, body) = reply.split_once("\r\n\r\n").expect("HTTP response body");
         assert!(status.starts_with("HTTP/1.1 400 "), "{reply}");
-        assert!(body.contains("invalid payload"), "{reply}");
+        assert!(body.contains("invalid JSON payload"), "{reply}");
         assert!(matches!(
             received.try_recv(),
             Err(tokio::sync::mpsc::error::TryRecvError::Empty)
@@ -2206,13 +1569,7 @@ mod tests {
         let server_task = tokio::spawn(handle_webhook_request(
             server,
             peer,
-            adapter.config.clone(),
-            adapter.outbound_queue.clone(),
-            adapter.inbound_tx.clone(),
-            adapter.seen_deliveries.clone(),
-            adapter.rate_windows.clone(),
-            adapter.replay_store.clone(),
-            adapter.clock.clone(),
+            request_state(&adapter),
         ));
 
         client.write_all(part1.as_bytes()).await.unwrap();
@@ -2270,5 +1627,152 @@ mod tests {
         let peer: SocketAddr = "127.0.0.1:9999".parse().unwrap();
         log_webhook_connection_result(peer, Err(std::io::Error::other("conn boom").into()));
         log_webhook_accept_error(&std::io::Error::other("accept boom"));
+    }
+
+    #[tokio::test]
+    async fn webhook_bounds_seen_deliveries_outbound_queue_and_json_errors() {
+        let mut seen = HashMap::new();
+        for idx in 0..MAX_SEEN_DELIVERIES {
+            assert!(record_delivery_seen(&mut seen, format!("route:d-{idx}")));
+        }
+        assert_eq!(seen.len(), MAX_SEEN_DELIVERIES);
+        assert!(!record_delivery_seen(&mut seen, "route:d-0".to_string()));
+        assert!(record_delivery_seen(&mut seen, "route:new".to_string()));
+        assert_eq!(seen.len(), MAX_SEEN_DELIVERIES);
+
+        let queue = Arc::new(RwLock::new(VecDeque::new()));
+        for idx in 0..MAX_OUTBOUND_QUEUE {
+            enqueue_outbound(
+                &queue,
+                OutboundMessage {
+                    platform: None,
+                    chat_id: "c".to_string(),
+                    text: format!("m-{idx}"),
+                },
+            )
+            .await
+            .expect("enqueue within cap");
+        }
+        let err = enqueue_outbound(
+            &queue,
+            OutboundMessage {
+                platform: None,
+                chat_id: "c".to_string(),
+                text: "overflow".to_string(),
+            },
+        )
+        .await
+        .expect_err("queue overflow");
+        assert!(err.to_string().contains("full"), "{err}");
+
+        let body = invalid_json_error_body();
+        let parsed: serde_json::Value = serde_json::from_str(&body).expect("valid json");
+        assert_eq!(parsed["error"], "invalid JSON payload");
+        assert_eq!(reason_phrase(503), "Service Unavailable");
+    }
+
+    #[tokio::test]
+    async fn webhook_covers_saturation_timeouts_oversized_head_and_errors() {
+        use tokio::io::AsyncReadExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let mut client = tokio::net::TcpStream::connect(addr).await.expect("connect");
+        let (server, _) = listener.accept().await.expect("accept");
+        let empty_sem = Arc::new(tokio::sync::Semaphore::new(0));
+        assert!(try_acquire_conn_permit(&empty_sem, server).is_none());
+        let mut busy = String::new();
+        client.read_to_string(&mut busy).await.expect("read busy");
+        assert!(busy.starts_with("HTTP/1.1 503 "), "{busy}");
+
+        let make_pair = || async {
+            let l = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind");
+            let mut c = tokio::net::TcpStream::connect(l.local_addr().expect("addr"))
+                .await
+                .expect("connect");
+            let (s, _) = l.accept().await.expect("accept");
+            let (r, w) = s.into_split();
+            let _ = &mut c;
+            (c, r, w)
+        };
+
+        let expired = tokio::time::Instant::now() - Duration::from_secs(1);
+        let (mut c, mut r, mut w) = make_pair().await;
+        let mut buf = Vec::new();
+        assert!(!read_head_chunk(&mut r, &mut w, expired, &mut buf)
+            .await
+            .expect("head"));
+        drop(w);
+        let mut reply = String::new();
+        c.read_to_string(&mut reply).await.expect("read");
+        assert!(reply.contains("request head timeout"), "{reply}");
+
+        let (mut c, _r, mut w) = make_pair().await;
+        let big_no_end = vec![b'a'; MAX_HEADER_BYTES + 1];
+        assert!(head_ready(&mut w, &big_no_end)
+            .await
+            .expect("head_ready")
+            .is_some());
+        let mut big_with_end = vec![b'a'; MAX_HEADER_BYTES + 1];
+        big_with_end.extend_from_slice(b"\r\n\r\n");
+        assert!(head_ready(&mut w, &big_with_end)
+            .await
+            .expect("head_ready")
+            .is_some());
+        drop(w);
+        reply.clear();
+        c.read_to_string(&mut reply).await.expect("read");
+        assert!(reply.contains("request head too large"), "{reply}");
+
+        let (mut c, mut r, mut w) = make_pair().await;
+        let mut body_buf = b"POST / HTTP/1.1\r\n\r\n".to_vec();
+        let body_start = body_buf.len();
+        assert!(
+            !read_request_body(&mut r, &mut w, expired, &mut body_buf, body_start, 8)
+                .await
+                .expect("body timeout")
+        );
+        drop(w);
+        reply.clear();
+        c.read_to_string(&mut reply).await.expect("read");
+        assert!(reply.contains("body read timeout"), "{reply}");
+
+        let mut config = config_with_route_secret("127.0.0.1", "route-secret");
+        let route = config.routes.get_mut("open").expect("open route");
+        route.idempotency_header = Some("X-Fixture-Id".into());
+        route.deliver_only = true;
+        route.chat_id = Some("chat-1".into());
+        let (_dir, adapter) = make_adapter(config);
+        let dup_req = signed_post(
+            "/webhook/open",
+            "route-secret",
+            "{}",
+            "X-Fixture-Id: d1\r\nX-Fixture-Id: d2\r\n",
+        );
+        let dup_reply = request_reply(&adapter, &dup_req).await;
+        assert!(
+            dup_reply.contains("duplicate delivery header"),
+            "{dup_reply}"
+        );
+
+        for idx in 0..MAX_OUTBOUND_QUEUE {
+            adapter
+                .send_message("c", &format!("m-{idx}"), None)
+                .await
+                .expect("fill");
+        }
+        let full_req = signed_post_at("/webhook/open", "route-secret", TEST_NOW + 1, "{}", "");
+        let full_reply = request_reply(&adapter, &full_req).await;
+        assert!(full_reply.starts_with("HTTP/1.1 503 "), "{full_reply}");
+
+        let none_clock_adapter =
+            WebhookAdapter::new(adapter.config.clone()).with_clock(Arc::new(|| None));
+        let fail_req = signed_post_at("/webhook/open", "route-secret", TEST_NOW + 2, "{}", "");
+        let fail_reply = request_reply(&none_clock_adapter, &fail_req).await;
+        assert!(fail_reply.starts_with("HTTP/1.1 404 "), "{fail_reply}");
     }
 }

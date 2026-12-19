@@ -12,6 +12,8 @@ use std::sync::Mutex;
 
 use hermes_config::UnauthorizedDmBehavior;
 
+mod lid_loader;
+
 // ---------------------------------------------------------------------------
 // DmDecision
 // ---------------------------------------------------------------------------
@@ -414,28 +416,24 @@ impl DmManager {
             return 0;
         };
         let mut loaded = 0;
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+        for entry in entries.flatten().take(lid_loader::MAX_WHATSAPP_LID_FILES) {
+            if !entry.file_type().map(|ft| ft.is_file()).unwrap_or(false) {
                 continue;
             }
-            let Some(raw_key) = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .and_then(|name| name.strip_prefix("lid-mapping-"))
-                .and_then(|s| s.strip_suffix(".json"))
-            else {
+            let path = entry.path();
+            let Some(key) = lid_loader::lid_mapping_key(&path) else {
                 continue;
             };
-            let key = raw_key.strip_suffix("_reverse").unwrap_or(raw_key);
-            let Ok(raw) = std::fs::read_to_string(&path) else {
+            let Some(raw) = lid_loader::read_lid_mapping_file_bounded(
+                &path,
+                lid_loader::MAX_WHATSAPP_LID_FILE_BYTES,
+            ) else {
                 continue;
             };
-            let Ok(value) = serde_json::from_str::<String>(&raw) else {
-                continue;
-            };
-            self.add_user_alias_for_platform("whatsapp", key, value);
-            loaded += 1;
+            if let Ok(value) = serde_json::from_str::<String>(&raw) {
+                self.add_user_alias_for_platform("whatsapp", &key, value);
+                loaded += 1;
+            }
         }
         loaded
     }

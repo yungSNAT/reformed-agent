@@ -6,7 +6,6 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
-use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -16,13 +15,20 @@ use tokio::sync::RwLock;
 use tracing::{debug, error, info, warn};
 
 use crate::media::validate_media_delivery_path;
-use hermes_core::errors::{GatewayError, SendErrorKind};
+use hermes_core::errors::GatewayError;
 use hermes_core::traits::{PlatformAdapter, SendMessageOptions};
+
+mod dead_targets;
+mod target;
+
+use dead_targets::dead_target_reason_from_error;
+pub use dead_targets::DeadTargetRegistry;
+use target::normalize_platform;
+pub use target::{parse_target, parse_target_with_origin, DeliveryOrigin, DeliveryTarget};
 
 /// Cap before gateway-level truncation for adapters that cannot split long text.
 pub(crate) const MAX_PLATFORM_OUTPUT: usize = 4000;
 static AUDIT_FILE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
-const DEAD_TARGETS_FILE: &str = "dead_targets.json";
 
 pub(crate) fn prepare_platform_message_for_adapter<'a>(
     adapter: &dyn PlatformAdapter,
@@ -113,7 +119,8 @@ fn save_full_platform_output_at(
         std::process::id(),
         sequence
     ));
-    std::fs::write(&path, content)?;
+    hermes_config::atomic_write_owner_only(&path, content.as_bytes())
+        .map_err(|err| std::io::Error::other(err.to_string()))?;
     Ok(path)
 }
 
@@ -136,159 +143,6 @@ fn sanitized_audit_label(label: Option<&str>, fallback: &str) -> String {
     } else {
         trimmed.to_string()
     }
-}
-
-// ---------------------------------------------------------------------------
-// DeadTargetRegistry
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-struct DeadTargetEntry {
-    platform: String,
-    chat_id: String,
-    reason: String,
-    marked_at_unix: u64,
-}
-
-/// Persistent, best-effort registry of delivery targets that a platform has
-/// confirmed unreachable, such as deleted groups or blocked bots.
-#[derive(Clone)]
-pub struct DeadTargetRegistry {
-    path: PathBuf,
-    entries: Arc<std::sync::Mutex<HashMap<String, DeadTargetEntry>>>,
-}
-
-impl DeadTargetRegistry {
-    pub fn new() -> Self {
-        Self::with_path(
-            hermes_config::hermes_home()
-                .join("gateway")
-                .join(DEAD_TARGETS_FILE),
-        )
-    }
-
-    pub fn with_path(path: impl Into<PathBuf>) -> Self {
-        let path = path.into();
-        let entries = load_dead_targets(&path);
-        Self {
-            path,
-            entries: Arc::new(std::sync::Mutex::new(entries)),
-        }
-    }
-
-    pub fn is_dead_error_kind(kind: SendErrorKind) -> bool {
-        matches!(kind, SendErrorKind::Forbidden | SendErrorKind::NotFound)
-    }
-
-    pub fn is_dead(&self, platform: &str, chat_id: &str) -> bool {
-        let key = dead_target_key(platform, chat_id);
-        self.entries
-            .lock()
-            .map(|entries| entries.contains_key(&key))
-            .unwrap_or(false)
-    }
-
-    pub fn mark_dead(&self, platform: &str, chat_id: &str, reason: impl Into<String>) -> bool {
-        let key = dead_target_key(platform, chat_id);
-        let entry = DeadTargetEntry {
-            platform: normalize_platform(platform),
-            chat_id: chat_id.trim().to_string(),
-            reason: reason.into().chars().take(240).collect(),
-            marked_at_unix: SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs(),
-        };
-        let Ok(mut entries) = self.entries.lock() else {
-            return false;
-        };
-        let inserted = entries.insert(key.clone(), entry).is_none();
-        flush_dead_targets(&self.path, &entries);
-        if inserted {
-            warn!(
-                target = %key,
-                "Marked delivery target as confirmed dead; future deliveries will be skipped"
-            );
-        }
-        inserted
-    }
-
-    pub fn clear(&self, platform: &str, chat_id: &str) -> bool {
-        let key = dead_target_key(platform, chat_id);
-        let Ok(mut entries) = self.entries.lock() else {
-            return false;
-        };
-        let removed = entries.remove(&key).is_some();
-        if removed {
-            flush_dead_targets(&self.path, &entries);
-            info!(
-                target = %key,
-                "Cleared confirmed-dead delivery target after successful send"
-            );
-        }
-        removed
-    }
-
-    pub fn len(&self) -> usize {
-        self.entries
-            .lock()
-            .map(|entries| entries.len())
-            .unwrap_or(0)
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-}
-
-impl Default for DeadTargetRegistry {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-fn dead_target_key(platform: &str, chat_id: &str) -> String {
-    format!("{}:{}", normalize_platform(platform), chat_id.trim())
-}
-
-fn load_dead_targets(path: &Path) -> HashMap<String, DeadTargetEntry> {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return HashMap::new();
-    };
-    serde_json::from_str::<HashMap<String, DeadTargetEntry>>(&text).unwrap_or_default()
-}
-
-fn flush_dead_targets(path: &Path, entries: &HashMap<String, DeadTargetEntry>) {
-    let Some(parent) = path.parent() else {
-        return;
-    };
-    if let Err(err) = std::fs::create_dir_all(parent) {
-        debug!(path = %parent.display(), error = %err, "Failed to create dead-target registry directory");
-        return;
-    }
-    let bytes =
-        serde_json::to_vec_pretty(entries).expect("DeadTargetEntry serialization is infallible");
-    if let Err(err) = hermes_config::atomic_write_bytes(path, &bytes) {
-        debug!(path = %path.display(), error = %err, "Failed to write dead-target registry");
-    }
-}
-
-fn is_thread_or_message_not_found(error_text: &str) -> bool {
-    let lower = error_text.to_ascii_lowercase();
-    lower.contains("thread not found")
-        || lower.contains("topic_deleted")
-        || lower.contains("message to reply not found")
-        || lower.contains("message to edit not found")
-        || lower.contains("message_id_invalid")
-}
-
-fn dead_target_reason_from_error(error: &GatewayError) -> Option<String> {
-    let rendered = error.to_string();
-    if is_thread_or_message_not_found(&rendered) {
-        return None;
-    }
-    let kind = error.send_error_kind();
-    DeadTargetRegistry::is_dead_error_kind(kind).then(|| format!("{kind}: {rendered}"))
 }
 
 // ---------------------------------------------------------------------------
@@ -333,233 +187,6 @@ impl DeliveryQueue {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
-}
-
-// ---------------------------------------------------------------------------
-// DeliveryTarget
-// ---------------------------------------------------------------------------
-
-/// Source information used when resolving an `origin` delivery target.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DeliveryOrigin {
-    pub platform: String,
-    pub chat_id: String,
-    pub thread_id: Option<String>,
-}
-
-impl DeliveryOrigin {
-    pub fn new(platform: impl Into<String>, chat_id: impl Into<String>) -> Self {
-        Self {
-            platform: platform.into(),
-            chat_id: chat_id.into(),
-            thread_id: None,
-        }
-    }
-
-    pub fn with_thread(
-        platform: impl Into<String>,
-        chat_id: impl Into<String>,
-        thread_id: impl Into<String>,
-    ) -> Self {
-        Self {
-            platform: platform.into(),
-            chat_id: chat_id.into(),
-            thread_id: Some(thread_id.into()),
-        }
-    }
-}
-
-/// Specifies where a message should be delivered.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DeliveryTarget {
-    /// Normalized platform name (`local`, `telegram`, `discord`, ...).
-    pub platform: String,
-    /// Platform channel/chat identifier. `None` means the platform home target.
-    pub chat_id: Option<String>,
-    /// Optional thread/topic identifier for platforms that support threaded sends.
-    pub thread_id: Option<String>,
-    /// True when this target was parsed from `origin`.
-    pub is_origin: bool,
-    /// True when a chat/channel id was explicitly supplied in the target string.
-    pub is_explicit: bool,
-}
-
-impl DeliveryTarget {
-    pub fn local() -> Self {
-        Self {
-            platform: "local".to_string(),
-            chat_id: None,
-            thread_id: None,
-            is_origin: false,
-            is_explicit: false,
-        }
-    }
-
-    pub fn origin_fallback() -> Self {
-        Self {
-            is_origin: true,
-            ..Self::local()
-        }
-    }
-
-    pub fn platform_home(name: impl AsRef<str>) -> Self {
-        Self {
-            platform: normalize_platform(name.as_ref()),
-            chat_id: None,
-            thread_id: None,
-            is_origin: false,
-            is_explicit: false,
-        }
-    }
-
-    pub fn platform_chat(name: impl AsRef<str>, chat_id: impl Into<String>) -> Self {
-        Self {
-            platform: normalize_platform(name.as_ref()),
-            chat_id: Some(chat_id.into()),
-            thread_id: None,
-            is_origin: false,
-            is_explicit: true,
-        }
-    }
-
-    pub fn platform_thread(
-        name: impl AsRef<str>,
-        chat_id: impl Into<String>,
-        thread_id: impl Into<String>,
-    ) -> Self {
-        Self {
-            platform: normalize_platform(name.as_ref()),
-            chat_id: Some(chat_id.into()),
-            thread_id: Some(thread_id.into()),
-            is_origin: false,
-            is_explicit: true,
-        }
-    }
-
-    pub fn parse(target_str: &str) -> Self {
-        Self::parse_with_origin(target_str, None)
-    }
-
-    pub fn parse_with_origin(target_str: &str, origin: Option<&DeliveryOrigin>) -> Self {
-        let trimmed = target_str.trim();
-        if trimmed.eq_ignore_ascii_case("origin") {
-            return origin.map_or_else(Self::origin_fallback, |origin| Self {
-                platform: normalize_platform(&origin.platform),
-                chat_id: Some(origin.chat_id.clone()),
-                thread_id: origin.thread_id.clone(),
-                is_origin: true,
-                is_explicit: false,
-            });
-        }
-
-        if trimmed.eq_ignore_ascii_case("local") || trimmed.is_empty() {
-            return Self::local();
-        }
-
-        if let Some((platform_raw, rest)) = trimmed.split_once(':') {
-            let platform = normalize_platform(platform_raw);
-            if !is_known_platform(&platform) {
-                return Self::local();
-            }
-
-            let mut parts = rest.splitn(2, ':');
-            let chat_id = parts.next().map(str::trim).filter(|s| !s.is_empty());
-            let thread_id = parts.next().map(str::trim).filter(|s| !s.is_empty());
-
-            return match (chat_id, thread_id) {
-                (Some(chat_id), Some(thread_id)) => {
-                    Self::platform_thread(platform, chat_id.to_string(), thread_id.to_string())
-                }
-                (Some(chat_id), None) => Self::platform_chat(platform, chat_id.to_string()),
-                (None, _) => Self::platform_home(platform),
-            };
-        }
-
-        let platform = normalize_platform(trimmed);
-        if is_known_platform(&platform) {
-            Self::platform_home(platform)
-        } else {
-            Self::local()
-        }
-    }
-
-    pub fn is_local(&self) -> bool {
-        self.platform == "local"
-    }
-
-    pub fn target_label(&self) -> String {
-        if self.is_origin {
-            return "origin".to_string();
-        }
-        if self.is_local() {
-            return "local".to_string();
-        }
-        match (&self.chat_id, &self.thread_id) {
-            (Some(chat_id), Some(thread_id)) => {
-                format!("{}:{}:{}", self.platform, chat_id, thread_id)
-            }
-            (Some(chat_id), None) => format!("{}:{}", self.platform, chat_id),
-            (None, _) => self.platform.clone(),
-        }
-    }
-}
-
-impl fmt::Display for DeliveryTarget {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.target_label())
-    }
-}
-
-fn normalize_platform(name: &str) -> String {
-    name.trim().to_ascii_lowercase().replace('-', "_")
-}
-
-fn is_known_platform(name: &str) -> bool {
-    matches!(
-        name,
-        "local"
-            | "telegram"
-            | "discord"
-            | "slack"
-            | "whatsapp"
-            | "signal"
-            | "matrix"
-            | "mattermost"
-            | "dingtalk"
-            | "feishu"
-            | "wecom"
-            | "wecom_callback"
-            | "weixin"
-            | "qqbot"
-            | "qq"
-            | "bluebubbles"
-            | "email"
-            | "sms"
-            | "homeassistant"
-            | "ntfy"
-            | "api_server"
-            | "webhook"
-    )
-}
-
-/// Parse a target string into a `DeliveryTarget`.
-///
-/// Supported formats:
-/// - `"origin"` -> local fallback unless origin metadata is supplied
-/// - `"local"` -> local queue
-/// - `"telegram:12345"` -> explicit Telegram chat
-/// - `"discord"` -> Discord home target
-/// - `"slack:C123ABC:thread123"` -> explicit Slack channel/thread
-pub fn parse_target(target_str: &str) -> DeliveryTarget {
-    DeliveryTarget::parse(target_str)
-}
-
-/// Parse a target string and resolve `origin` using explicit source metadata.
-pub fn parse_target_with_origin(
-    target_str: &str,
-    origin: Option<&DeliveryOrigin>,
-) -> DeliveryTarget {
-    DeliveryTarget::parse_with_origin(target_str, origin)
 }
 
 // ---------------------------------------------------------------------------
@@ -1129,6 +756,25 @@ mod tests {
     }
 
     #[test]
+    fn dead_target_registry_ignores_oversized_and_symlink_files() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ok = tmp.path().join("ok.json");
+        std::fs::write(&ok, b"{}").expect("write ok");
+        assert!(dead_targets::read_regular_file_bounded(&ok, 16).is_some());
+
+        let big = tmp.path().join("big.json");
+        std::fs::write(&big, vec![b' '; 32]).expect("write big");
+        assert!(dead_targets::read_regular_file_bounded(&big, 16).is_none());
+
+        #[cfg(unix)]
+        {
+            let link = tmp.path().join("link.json");
+            std::os::unix::fs::symlink(&ok, &link).expect("symlink");
+            assert!(dead_targets::read_regular_file_bounded(&link, 16).is_none());
+        }
+    }
+
+    #[test]
     fn dead_target_registry_keeps_in_memory_state_when_a_write_fails() {
         let tmp = tempfile::tempdir().unwrap();
         let blocked_parent = tmp.path().join("file");
@@ -1613,7 +1259,7 @@ mod tests {
         assert_eq!(DeliveryTarget::local().target_label(), "local");
         let _default_registry = DeadTargetRegistry::default();
         let _default_router = DeliveryRouter::default();
-        flush_dead_targets(Path::new(""), &HashMap::new());
+        dead_targets::flush_dead_targets(Path::new(""), &HashMap::new());
 
         let tmp = tempfile::tempdir().unwrap();
         let reg = DeadTargetRegistry::with_path(tmp.path().join("dead.json"));

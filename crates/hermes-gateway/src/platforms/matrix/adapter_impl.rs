@@ -4,6 +4,7 @@ include!("adapter_impl/rooms.rs");
 include!("adapter_impl/media_sync.rs");
 include!("adapter_impl/sync_parsing.rs");
 include!("adapter_impl/event_parsing.rs");
+include!("adapter_impl/upload_bounds.rs");
 
 // ---------------------------------------------------------------------------
 // PlatformAdapter trait implementation
@@ -53,9 +54,7 @@ impl PlatformAdapter for MatrixAdapter {
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
         let mime = mime_from_extension(ext);
         let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
-        let file_bytes = tokio::fs::read(file_path)
-            .await
-            .map_err(|e| GatewayError::SendFailed(format!("Failed to read file: {e}")))?;
+        let file_bytes = read_matrix_upload_bounded(path, MAX_MATRIX_UPLOAD_BYTES).await?;
 
         let size = file_bytes.len();
         let mxc_uri = self.upload_media(file_bytes, file_name, mime).await?;
@@ -493,13 +492,11 @@ mod matrix_plat_b_tests {
 
         // Healthy homeserver: pre-sync outgoing, sync_changes, and post-sync outgoing all return Ok(()).
         let ok_server = MockServer::start().await;
-        wiremock::Mock::given(wiremock::matchers::method("GET"))
-            .and(wiremock::matchers::path(
-                "/_matrix/client/v3/account/whoami",
-            ))
+        let (m, p) = ("GET", "/_matrix/client/v3/account/whoami");
+        wiremock::Mock::given(wiremock::matchers::method(m))
+            .and(wiremock::matchers::path(p))
             .respond_with(
-                wiremock::ResponseTemplate::new(200)
-                    .set_body_json(json!({"device_id": "DEV_OK"})),
+                wiremock::ResponseTemplate::new(200).set_body_json(json!({"device_id": "DEV_OK"})),
             )
             .expect(1)
             .mount(&ok_server)
@@ -516,7 +513,8 @@ mod matrix_plat_b_tests {
                     assert_eq!(device["device_id"], "DEV_OK");
                     *saved = Some(device.clone());
                 }
-                let count = payload["one_time_keys"].as_object().map_or(0, |keys| keys.len());
+                let keys = payload["one_time_keys"].as_object();
+                let count = keys.map_or(0, serde_json::Map::len);
                 wiremock::ResponseTemplate::new(200).set_body_json(json!({
                     "one_time_key_counts": {"signed_curve25519": count},
                 }))
@@ -561,7 +559,8 @@ mod matrix_plat_b_tests {
         assert!(ok_msgs.is_empty());
         assert_eq!(ok_next.as_deref(), Some("b_ok"));
         let runtime = ok_adapter.ensure_native_runtime().await.unwrap().unwrap();
-        assert!(runtime.machine.outgoing_requests().await.unwrap().is_empty());
+        let reqs = runtime.machine.outgoing_requests().await;
+        assert!(reqs.expect("outgoing").is_empty());
         ok_server.verify().await;
 
         // sync_loop: stopped immediately, deliver + stop, and backoff interrupted by stop_signal.
