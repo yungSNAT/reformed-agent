@@ -253,6 +253,14 @@ impl OpenRouterProvider {
         None
     }
 
+    fn response_cache_remove(key: &str) {
+        let cache = OPENROUTER_RESPONSE_CACHE
+            .get_or_init(|| Mutex::new(OpenRouterResponseCache::default()));
+        let mut guard = cache.lock_or_recover();
+        guard.entries.remove(key);
+        guard.order.retain(|k| k != key);
+    }
+
     fn response_cache_insert(key: String, response: &LlmResponse, ttl_secs: u64) {
         let cache = OPENROUTER_RESPONSE_CACHE
             .get_or_init(|| Mutex::new(OpenRouterResponseCache::default()));
@@ -389,13 +397,14 @@ impl LlmProvider for OpenRouterProvider {
             "{}/chat/completions",
             provider.base_url.trim_end_matches('/')
         );
-        let cache_key = if cache_control.enabled && !cache_control.clear {
-            Self::response_cache_key(&url, &api_key, effective_model, &body)
-        } else {
-            None
-        };
+        let cache_key = cache_control
+            .enabled
+            .then(|| Self::response_cache_key(&url, &api_key, effective_model, &body))
+            .flatten();
         if let Some(ref key) = cache_key {
-            if let Some(hit) = Self::response_cache_get(key) {
+            if cache_control.clear {
+                Self::response_cache_remove(key);
+            } else if let Some(hit) = Self::response_cache_get(key) {
                 return Ok(hit);
             }
         }
