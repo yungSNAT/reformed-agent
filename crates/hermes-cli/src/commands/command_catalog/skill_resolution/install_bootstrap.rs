@@ -385,131 +385,20 @@ fn is_allowed_bootstrap_executable(executable: &str) -> bool {
 }
 
 fn parse_bootstrap_command(raw: &str) -> Result<ParsedBootstrapCommand, AgentError> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err(AgentError::Config(
-            "Bootstrap command cannot be empty".to_string(),
-        ));
-    }
-    if trimmed.len() > 2048 {
-        return Err(AgentError::Config(
-            "Bootstrap command is too long (>2048 bytes)".to_string(),
-        ));
-    }
-
-    // Deliberately block shell control operators and substitutions.
-    let forbidden = Regex::new(r"[`\n\r;]|&&|\|\||\||>>?|<<?|\$\(").expect("valid regex");
-    if forbidden.is_match(trimmed) {
-        return Err(AgentError::Config(format!(
-            "Blocked bootstrap command (contains forbidden shell operators): {}",
-            trimmed
-        )));
-    }
-
-    let mut tokens = shlex::split(trimmed).ok_or_else(|| {
-        AgentError::Config(format!(
-            "Unable to parse bootstrap command safely: {}",
-            trimmed
-        ))
-    })?;
-    if tokens.is_empty() {
-        return Err(AgentError::Config(
-            "Bootstrap command parsed to no executable".to_string(),
-        ));
-    }
-
-    let executable = tokens.remove(0);
-    if executable.contains('/') || executable.contains('\\') {
-        let path = Path::new(&executable);
-        if path.is_absolute() {
-            return Err(AgentError::Config(format!(
-                "Bootstrap executable must be relative (got absolute path): {}",
-                executable
-            )));
-        }
-        ensure_safe_relative_path(&executable)?;
-        if executable.ends_with(".sh") {
-            let mut args = vec![executable];
-            args.extend(tokens);
-            return Ok(ParsedBootstrapCommand {
-                display: trimmed.to_string(),
-                executable: "bash".to_string(),
-                args,
-            });
-        }
-        if executable.ends_with(".py") {
-            let mut args = vec![executable];
-            args.extend(tokens);
-            return Ok(ParsedBootstrapCommand {
-                display: trimmed.to_string(),
-                executable: "python3".to_string(),
-                args,
-            });
-        }
-    } else if !is_allowed_bootstrap_executable(&executable) {
-        return Err(AgentError::Config(format!(
-            "Bootstrap executable '{}' is not in the allowlist",
-            executable
-        )));
-    }
-
-    Ok(ParsedBootstrapCommand {
-        display: trimmed.to_string(),
-        executable,
-        args: tokens,
-    })
+    parse_guarded_bootstrap_command(raw)
 }
 
 async fn execute_bootstrap_command(
     skill_dir: &Path,
     command: &ParsedBootstrapCommand,
 ) -> Result<(), AgentError> {
-    let exec_path = if command.executable.contains('/') || command.executable.contains('\\') {
-        skill_dir.join(&command.executable)
-    } else {
-        PathBuf::from(&command.executable)
-    };
-
-    let mut process = tokio::process::Command::new(&exec_path);
-    process
-        .args(&command.args)
-        .current_dir(skill_dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    process.suppress_windows_console();
-    let output = process.output().await.map_err(|e| {
-        AgentError::Io(format!(
-            "Failed to execute bootstrap command '{}': {}",
-            command.display, e
-        ))
-    })?;
-
-    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-    if output.status.success() {
-        if !stdout.is_empty() {
-            println!(
-                "    stdout: {}",
-                stdout.lines().take(3).collect::<Vec<_>>().join(" | ")
-            );
-        }
-        Ok(())
-    } else {
-        Err(AgentError::Config(format!(
-            "Bootstrap command failed (exit={}): {}\n{}\n{}",
-            output.status,
-            command.display,
-            if stdout.is_empty() { "" } else { "stdout:" },
-            if stdout.is_empty() {
-                stderr
-            } else if stderr.is_empty() {
-                stdout
-            } else {
-                format!("{}\nstderr:\n{}", stdout, stderr)
-            }
-        )))
-    }
+    execute_bootstrap_command_with_limits(
+        skill_dir,
+        command,
+        BOOTSTRAP_COMMAND_TIMEOUT,
+        BOOTSTRAP_OUTPUT_MAX_BYTES,
+    )
+    .await
 }
 
 async fn maybe_run_skill_bootstrap(
