@@ -208,8 +208,8 @@ fn find_git_sibling_shell(dir: &Path, shell: &str, is_file: fn(&Path) -> bool) -
 /// before `PATH`, where WSL's launcher answers to bare `bash`, so on Windows
 /// this is the Git or MSYS2 `bash.exe` that `PATH` reaches, else `bash`.
 pub fn host_bash() -> String {
-    let env = std::env::var("PATH")
-        .map(|path| BTreeMap::from([("PATH".to_string(), path)]))
+    let env = std::env::var_os("PATH")
+        .map(|path| BTreeMap::from([("PATH".to_string(), path.to_string_lossy().into_owned())]))
         .unwrap_or_default();
     resolve_windows_shell_or_default(
         "bash",
