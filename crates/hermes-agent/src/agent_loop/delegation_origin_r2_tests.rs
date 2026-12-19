@@ -15,11 +15,11 @@ use crate::agent_loop::{
 use crate::provider::OPENAI_CODEX_BASE_URL;
 use crate::provider_profiles::{KIMI_CODE_BASE_URL, KIMI_LEGACY_BASE_URL};
 
-fn synthetic_val(label: &str) -> String {
+pub(super) fn synthetic_val(label: &str) -> String {
     format!("fixture-{label}-val")
 }
 
-fn synthetic_kimi_code_val() -> String {
+pub(super) fn synthetic_kimi_code_val() -> String {
     format!("{}{}-fixture-val", "sk-", "kimi")
 }
 
@@ -30,7 +30,7 @@ fn synthetic_codex_jwt() -> String {
     format!("{header}.{payload}.sig")
 }
 
-fn make_unit_agent(
+pub(super) fn make_unit_agent(
     providers: impl IntoIterator<Item = (&'static str, RuntimeProviderConfig)>,
 ) -> AgentLoop {
     let runtime_providers: HashMap<String, RuntimeProviderConfig> = providers
@@ -47,16 +47,16 @@ fn make_unit_agent(
     )
 }
 
-struct EnvRestore(&'static str, Option<std::ffi::OsString>);
+pub(super) struct EnvRestore(&'static str, Option<std::ffi::OsString>);
 
 impl EnvRestore {
-    fn clear(name: &'static str) -> Self {
+    pub(super) fn clear(name: &'static str) -> Self {
         let prev = std::env::var_os(name);
         std::env::remove_var(name);
         Self(name, prev)
     }
 
-    fn set(name: &'static str, value: &str) -> Self {
+    pub(super) fn set(name: &'static str, value: &str) -> Self {
         let prev = std::env::var_os(name);
         std::env::set_var(name, value);
         Self(name, prev)

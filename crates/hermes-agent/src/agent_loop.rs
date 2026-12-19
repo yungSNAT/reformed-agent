@@ -128,4 +128,7 @@ mod delegation_origin_tests;
 mod delegation_origin_r2_tests;
 
 #[cfg(test)]
+mod delegation_origin_r3_tests;
+
+#[cfg(test)]
 mod delegation_origin_e2e_tests;

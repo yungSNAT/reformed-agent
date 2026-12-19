@@ -33,6 +33,16 @@ pub(crate) struct HttpOrigin {
     port: u16,
 }
 
+impl HttpOrigin {
+    pub(crate) fn is_local_or_private(&self) -> bool {
+        match &self.host {
+            Host::Domain(domain) => domain == "localhost",
+            Host::Ipv4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+            Host::Ipv6(v6) => v6.is_loopback() || v6.is_unique_local(),
+        }
+    }
+}
+
 /// Controls whether runtime provider construction may fall back to inherited
 /// provider keys, environment variables, or the OAuth token store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,6 +115,13 @@ pub(crate) fn is_bedrock_provider(provider: &str) -> bool {
     )
 }
 
+pub(crate) fn is_kimi_provider(provider: &str) -> bool {
+    matches!(
+        provider.trim().to_ascii_lowercase().as_str(),
+        "kimi" | "moonshot" | "kimi-coding"
+    )
+}
+
 pub(crate) fn is_vertex_provider(provider: &str) -> bool {
     hermes_core::providers::canonical_provider_id(provider) == VERTEX_PROVIDER_ID
 }
@@ -134,8 +151,7 @@ pub(crate) fn provider_effective_default_http_base_url(
     provider: &str,
     active_api_key: Option<&str>,
 ) -> Option<String> {
-    let lower = provider.trim().to_ascii_lowercase();
-    if matches!(lower.as_str(), "kimi" | "moonshot" | "kimi-coding") {
+    if is_kimi_provider(provider) {
         let is_kimi_code = active_api_key.is_some_and(|key| key.trim().starts_with("sk-kimi-"));
         let url = if is_kimi_code {
             KIMI_CODE_BASE_URL

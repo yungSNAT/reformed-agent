@@ -185,7 +185,7 @@ impl AgentLoop {
         ) {
             return Some(bedrock_runtime_base_url(&resolve_bedrock_region()));
         }
-        if matches!(provider, "kimi" | "moonshot" | "kimi-coding") {
+        if delegation_origin::is_kimi_provider(provider) {
             return Some(crate::provider_profiles::KIMI_LEGACY_BASE_URL.to_string());
         }
         // The primary provider builder's lookup: alias, then canonical name.
@@ -250,7 +250,7 @@ impl AgentLoop {
         {
             return true;
         }
-        if matches!(provider, "kimi" | "moonshot" | "kimi-coding") {
+        if delegation_origin::is_kimi_provider(provider) {
             return std::env::var("KIMI_BASE_URL")
                 .ok()
                 .map(|value| value.trim().to_string())
@@ -266,7 +266,7 @@ impl AgentLoop {
         api_key: &str,
         base_url: Option<String>,
     ) -> Option<String> {
-        if !matches!(provider, "kimi" | "moonshot" | "kimi-coding") {
+        if !delegation_origin::is_kimi_provider(provider) {
             return base_url;
         }
         if self.has_explicit_runtime_base_url(provider, route_base_url) {
@@ -312,9 +312,9 @@ impl AgentLoop {
             delegation_origin::RuntimeCredentialPolicy::AllowProviderFallback => {
                 runtime_provider_allows_no_api_key(provider, base_url)
             }
-            delegation_origin::RuntimeCredentialPolicy::ExplicitOnly => {
-                base_url.is_some_and(crate::local_backends::is_local_or_private_base_url)
-            }
+            delegation_origin::RuntimeCredentialPolicy::ExplicitOnly => base_url
+                .and_then(|url| delegation_origin::parse_http_origin(url).ok())
+                .is_some_and(|origin| origin.is_local_or_private()),
         }
     }
 
