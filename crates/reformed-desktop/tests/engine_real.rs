@@ -335,12 +335,20 @@ fn verify_completion(bridge: Bridge, model: &Model, stream_label: Option<&str>, 
                         .is_some_and(|s| s.contains("reply was not saved")),
                     "{chat:?}"
                 );
-                window.get_by_label_contains("Copy it before closing");
+                window
+                    .get_by_label_contains("Copy it before you switch chats or close this window.");
             }
             break;
         }
         assert!(Instant::now() < deadline, "did not settle: {chat:?}");
         std::thread::sleep(Duration::from_millis(10));
+    }
+    if close == Close::UnsavedClosed {
+        window.get_by_label("Dismiss warning").click();
+        window.run();
+        let chat = window.state_mut().state_mut().chat.as_ref().unwrap();
+        assert!(chat.unsaved_reply.is_none() && chat.last_error.is_none());
+        assert_eq!(occurrences(chat, Role::Assistant, ANSWER), 1);
     }
     assert!(!request_close(&mut window));
 }
@@ -508,6 +516,15 @@ fn run_turn(close: Close) {
     assert!(gateway.0.try_wait().unwrap().is_none());
     while_closed(close, &model, &db, &turn, home);
     verify_reopened(open(), close, &model, &db, &turn);
+    if close == Close::UnsavedLive {
+        // Closing without dismissing the warning must keep recovery available.
+        let recorded: Value = serde_json::from_slice(&std::fs::read(&marker).unwrap()).unwrap();
+        assert_eq!(
+            recorded,
+            json!({"session_id":turn.session,"input_id":turn.input,"gateway_epoch":turn.epoch})
+        );
+        verify_reopened(open(), Close::UnsavedClosed, &model, &db, &turn);
+    }
     assert!(!marker.exists());
     assert!(gateway.0.try_wait().unwrap().is_none());
     assert_eq!(model.counts(home), expected);

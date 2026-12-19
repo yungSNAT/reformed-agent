@@ -75,6 +75,9 @@ fn ui_composer_respects_ready_state_ime_and_enter_vs_shift_enter() {
         ],
         last_seq: 2,
         last_error: None,
+        history_incomplete: false,
+        tool_activity_omitted: false,
+        unsaved_reply: None,
         confirmed_seq: 0,
         confirmed_prompt: None,
         defaults: Default::default(),
@@ -225,6 +228,9 @@ fn ui_chat_banners_and_uncertain_dismiss() {
         transcript: Vec::new(),
         last_seq: 0,
         last_error: Some("offline".into()),
+        history_incomplete: false,
+        tool_activity_omitted: false,
+        unsaved_reply: None,
         confirmed_seq: 0,
         confirmed_prompt: None,
         defaults: Default::default(),
@@ -266,7 +272,22 @@ fn ui_chat_banners_and_uncertain_dismiss() {
         chat.lifecycle = lifecycle;
         chat.submit = submit;
         chat.last_error = last_error;
+        chat.history_incomplete = matches!(chat.submit, SubmitState::Failed { .. });
+        let missing = chat.history_incomplete;
+        chat.tool_activity_omitted = !missing;
         harness.run();
+        assert_eq!(
+            harness
+                .query_by_label("This view omits earlier tool activity.")
+                .is_some(),
+            !missing
+        );
+        assert_eq!(
+            harness
+                .query_by_label("Some earlier messages are missing from this view.")
+                .is_some(),
+            missing
+        );
     }
 
     // Uncertain state renders Dismiss button and disables Send.
@@ -278,12 +299,37 @@ fn ui_chat_banners_and_uncertain_dismiss() {
         admission_id: None,
         reason: "timeout".into(),
     };
+    harness
+        .state_mut()
+        .chat
+        .as_mut()
+        .unwrap()
+        .history_incomplete = true;
+    harness
+        .state_mut()
+        .chat
+        .as_mut()
+        .unwrap()
+        .tool_activity_omitted = true;
     harness.run();
+    harness.get_by_label("This view omits earlier tool activity.");
+    harness.get_by_label("Some earlier messages are missing from this view.");
     harness.get_by_label("Dismiss").click();
     harness.run();
     assert_eq!(
         harness.state_mut().take_actions(),
         vec![UiAction::ResolveUncertainty]
+    );
+
+    let chat = harness.state_mut().chat.as_mut().unwrap();
+    chat.submit = SubmitState::Idle;
+    chat.unsaved_reply = Some("reply-2".into());
+    harness.run();
+    harness.get_by_label("Dismiss warning").click();
+    harness.run();
+    assert_eq!(
+        harness.state_mut().take_actions(),
+        vec![UiAction::DismissUnsavedReply("reply-2".into())]
     );
 
     // S5: Connected transport with Disconnected chat still shows Reconnect button.

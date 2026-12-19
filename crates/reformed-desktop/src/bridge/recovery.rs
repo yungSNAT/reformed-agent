@@ -12,6 +12,8 @@ use crate::chat::{ChatState, Role, SubmitState};
 use crate::client::Client;
 
 #[cfg(test)]
+mod open_chat_tests;
+#[cfg(test)]
 mod tests;
 
 #[derive(Debug, Default, Deserialize, Serialize, PartialEq)]
@@ -58,16 +60,23 @@ impl Interrupted {
         let Ok(saved) = serde_json::from_str::<Self>(&file.content) else {
             return Err(Some(file));
         };
-        for id in [&saved.session_id, &saved.input_id]
-            .into_iter()
-            .chain(saved.gateway_epoch.as_ref())
+        // Saved sessions can have timestamp IDs with underscores. Operation
+        // IDs and gateway epochs keep their narrower alphabet.
+        let valid = |id: &str, punctuation: &[u8]| {
+            !id.is_empty()
+                && id.len() <= 128
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || punctuation.contains(&b))
+        };
+        if !valid(&saved.session_id, b"-_")
+            || !valid(&saved.input_id, b"-")
+            || saved
+                .gateway_epoch
+                .as_deref()
+                .is_some_and(|id| !valid(id, b"-"))
         {
-            if id.is_empty()
-                || id.len() > 128
-                || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-            {
-                return Err(Some(file));
-            }
+            return Err(Some(file));
         }
         Ok(Some((saved, file)))
     }
@@ -162,6 +171,10 @@ impl super::BridgeState {
 struct Snapshot {
     session_id: String,
     replay_epoch: String,
+    #[serde(default)]
+    message_count: usize,
+    #[serde(default)]
+    tool_activity_omitted: bool,
     messages: Vec<Message>,
     pending: Vec<Admission>,
     #[serde(default)]
@@ -219,6 +232,12 @@ pub(super) enum Found {
     Resume(Box<Recovery>),
 }
 
+fn cannot_resume(error: &crate::client::Error) -> bool {
+    matches!(error, crate::client::Error::Rpc { code: 4001, message }
+        if matches!(message.as_str(),
+            "session_not_found" | "recovery_reply_too_large" | "recovery_metadata_too_large"))
+}
+
 impl Recovery {
     pub(super) fn fetch(path: PathBuf, client: &Client) -> Result<Found, &'static str> {
         let (saved, file) = match Interrupted::read(&path) {
@@ -241,12 +260,9 @@ impl Recovery {
             )
             .wait();
         let snapshot = match reply {
-            // The gateway holds neither the session nor a saved row of it, so
-            // it can never confirm this turn. Any other failure may pass.
-            Err(crate::client::Error::Rpc {
-                code: 4001,
-                message,
-            }) if message == "session_not_found" => {
+            // A missing session or an oversized snapshot cannot be recovered
+            // by reconnecting. Keep the record until the user acknowledges it.
+            Err(error) if cannot_resume(&error) => {
                 return Ok(Found::New(Some(Record { saved, file })));
             }
             reply => reply.map_err(|_| RESUME_ERROR)?,
@@ -322,6 +338,7 @@ impl Snapshot {
     }
 
     fn restore(self, chat: &mut ChatState, saved: &Interrupted, admission: Option<Admission>) {
+        let message_count = self.message_count.max(self.messages.len());
         for message in self.messages {
             let role = match message.role.as_str() {
                 "user" => Role::User,
@@ -332,7 +349,11 @@ impl Snapshot {
         }
         // Even an uncertain outcome has a cursor. Replaying its history
         // on reconnect would duplicate messages already restored here.
-        chat.restore_sequence(self.last_sequence);
+        chat.finish_history_restore(
+            self.last_sequence,
+            message_count,
+            self.tool_activity_omitted,
+        );
         let same_gateway = saved.gateway_epoch.as_deref() == Some(&self.replay_epoch);
         if same_gateway
             && admission.is_none()

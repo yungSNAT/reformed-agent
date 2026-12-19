@@ -80,6 +80,97 @@ fn open(bridge: &Bridge, client: Client, epoch: &str) {
 }
 
 #[test]
+fn catch_up_keeps_another_windows_question_with_its_answer_without_resubmitting() {
+    use crate::chat::{ChatState, Role};
+    for (legacy, saved_reply) in [(false, true), (true, true), (false, false), (true, false)] {
+        let mut chat = ChatState::new();
+        let Some(ChatEffect::CreateSession { request_id, .. }) = chat.on_connected(1, "e".into())
+        else {
+            panic!("create")
+        };
+        assert!(chat.on_session_created(1, "e", &request_id, Ok("old".into())));
+        let saved = serde_json::from_value(json!({
+            "session_id":"new", "replay_epoch":"e", "last_sequence":2,
+            "message_count":0,"messages":[],"running":false,"pending":[]
+        }))
+        .unwrap();
+        let ChatEffect::ReplayEvents { request_id, .. } = chat
+            .open_chat(&chat.lifecycle().clone(), 0, &saved)
+            .unwrap()
+        else {
+            panic!("catch-up")
+        };
+        let admission = (!legacy).then_some("a");
+        let event = |seq, kind: &str, payload| {
+            let n = serde_json::from_value(json!({
+                "session_id":"new","replay_epoch":"e","seq":seq,
+                "type":kind,"admission_id":admission,"payload":payload
+            }))
+            .unwrap();
+            to_chat_event(1, &n)
+        };
+        let start = if legacy {
+            json!({"turn_id":"t","prompt":"your question"})
+        } else {
+            json!({"turn_id":"t"})
+        };
+        let mut events = vec![event(3, "message.start", start)];
+        let info = json!({"stored_session_id":"new","running":true,"pending":[
+            {"ref":{"session_id":"new"},"admission_id":"b","status":"queued","text":"not this"},
+            {"ref":{"session_id":"new"},"admission_id":"a","status":"started","text":"your question"}
+        ]});
+        if !legacy {
+            events.push(event(4, "session.info", info.clone()));
+            events.push(event(5, "session.info", info));
+        }
+        let mut end = if legacy { 4 } else { 6 };
+        let text = if saved_reply {
+            "answer"
+        } else {
+            events.push(event(
+                end,
+                "message.delta",
+                json!({"turn_id":"t","text":"answer"}),
+            ));
+            end += 1;
+            ""
+        };
+        events.push(event(
+            end,
+            "message.complete",
+            json!({"turn_id":"t","text":text,"status":"complete","reply_saved":saved_reply}),
+        ));
+        // The first event arrives live, then again in the replay.
+        chat.on_event(events[0].clone());
+        assert!(chat
+            .on_replay_result(
+                1,
+                "new",
+                "e",
+                &request_id,
+                Ok(ReplayBatch {
+                    events,
+                    latest_seq: end,
+                    truncated: false,
+                    epoch: Some("e".into())
+                })
+            )
+            .is_none());
+        assert_eq!(chat.last_seq(), end);
+        assert_eq!(chat.snapshot().confirmed_seq, 0);
+        assert!(chat.can_submit());
+        assert_eq!(chat.has_unsaved_reply(), !saved_reply);
+        assert_eq!(
+            chat.transcript()
+                .iter()
+                .map(|m| (m.role, m.content.as_str()))
+                .collect::<Vec<_>>(),
+            [(Role::User, "your question"), (Role::Assistant, "answer")]
+        );
+    }
+}
+
+#[test]
 fn a_session_the_gateway_no_longer_has_waits_for_dismissal_then_opens_anew() {
     let gateway = Gateway::start();
     let path = gateway.home.path().join("desktop-detached.json");

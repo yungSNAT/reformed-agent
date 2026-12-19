@@ -212,6 +212,16 @@ impl ChatState {
 
     fn apply_event_kind(&mut self, kind: GatewayEventKind, seq: Option<u64>) {
         let (admission, turn) = match &kind {
+            GatewayEventKind::ObservedPrompt { reply_id, text } => {
+                if !self.reply_finished(reply_id)
+                    && matches!(self.submit, SubmitState::Idle | SubmitState::Failed { .. })
+                {
+                    self.observe_prompt(reply_id, text);
+                    self.ensure_assistant_message(reply_id);
+                    self.active_assistant_id = Some(reply_id.clone());
+                }
+                return;
+            }
             GatewayEventKind::MessageStart {
                 admission_id,
                 turn_id,
@@ -288,7 +298,7 @@ impl ChatState {
                     self.fail_reply(&msg_id, &text, reason, show_failure);
                 }
             }
-            GatewayEventKind::Other => {}
+            GatewayEventKind::Other | GatewayEventKind::ObservedPrompt { .. } => {}
         }
     }
 
@@ -299,12 +309,14 @@ impl ChatState {
             message.content = bound_text(text, limit);
         }
         message.status = MessageStatus::Complete;
+        let visible = !message.content.is_empty();
         if settles_active {
             self.submit = SubmitState::Idle;
             self.last_error = None;
-            if error == Some("reply_not_saved") {
-                self.warn_unsaved_reply(!text.is_empty());
-            }
+        }
+        // A replayed answer from another window can also be the only visible copy.
+        if error == Some("reply_not_saved") {
+            self.warn_unsaved_reply(visible);
         }
     }
 
@@ -446,11 +458,28 @@ impl ChatState {
     }
 
     pub(crate) fn warn_unsaved_reply(&mut self, visible: bool) {
-        self.last_error = Some(if visible {
-            "The turn finished but the reply was not saved. Copy it before closing this window."
+        let warning = if visible {
+            self.unsaved_reply = Some(self.alloc_id("unsaved"));
+            crate::chat::UNSAVED_REPLY
         } else {
             "The turn finished but its reply could not be recovered. A tool may already have run."
-        }.into());
+        };
+        self.last_error.get_or_insert_with(|| warning.into());
+    }
+
+    pub(crate) fn has_unsaved_reply(&self) -> bool {
+        self.unsaved_reply.is_some()
+    }
+
+    pub(crate) fn dismiss_unsaved_reply(&mut self, id: &str) -> bool {
+        if self.unsaved_reply.as_deref() != Some(id) {
+            return false;
+        }
+        self.unsaved_reply = None;
+        if self.last_error() == Some(crate::chat::UNSAVED_REPLY) {
+            self.last_error = None;
+        }
+        true
     }
 
     pub(crate) fn restore_message(&mut self, role: Role, content: String) {
@@ -533,7 +562,7 @@ fn push_bounded(queue: &mut std::collections::VecDeque<String>, value: String) {
     queue.push_back(value);
 }
 
-fn bound_text(text: &str, max_bytes: usize) -> String {
+pub(super) fn bound_text(text: &str, max_bytes: usize) -> String {
     let end = text.floor_char_boundary(max_bytes.min(text.len()));
     text[..end].to_owned()
 }

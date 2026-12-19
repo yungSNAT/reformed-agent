@@ -396,6 +396,13 @@ impl GenericProvider {
             provider_profiles::echoes_empty_reasoning(profile, effective_model);
         for msg in messages {
             let mut api_msg = serde_json::to_value(msg).unwrap_or_else(|_| serde_json::json!({}));
+            if msg.role == hermes_core::MessageRole::Assistant
+                && msg.name.as_deref() == Some(Message::PARTIAL_REPLY_NAME)
+            {
+                if let Some(obj) = api_msg.as_object_mut() {
+                    obj.remove("name");
+                }
+            }
             if !keep_empty_reasoning && msg.reasoning_content.as_deref() == Some("") {
                 if let Some(obj) = api_msg.as_object_mut() {
                     obj.remove("reasoning_content");

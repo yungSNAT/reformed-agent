@@ -12,7 +12,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::chat::{ChatEffect, ChatSnapshot, ChatState, SessionLifecycle, SubmitRejected};
-use crate::client::{self, Client, Event, Events, Notification, Options, Reply};
+use crate::client::{self, Client, Event, Events, Notification, Reply};
 use crate::engine::{self, AttachLoop, GatewayOwnership, SharedProvider, Supervisor};
 use crate::session_controls::SessionDefaultsPatch;
 
@@ -91,6 +91,20 @@ struct BridgeState {
 }
 
 impl BridgeState {
+    fn check_chat_switch(&self) -> Result<(), &'static str> {
+        if self.chat.has_unsaved_reply() {
+            return Err(
+                "Return to the chat and dismiss the unsaved reply warning before switching.",
+            );
+        }
+        if self.record.is_some() {
+            return Err(
+                "Return to the current chat to review its last turn before opening another.",
+            );
+        }
+        Ok(())
+    }
+
     fn new(status: Status, max_notifications: usize) -> Self {
         Self::new_with_ownership(status, max_notifications, GatewayOwnership::OwnedEphemeral)
     }
@@ -254,7 +268,8 @@ impl Bridge {
     }
 
     fn for_gateway(state: BridgeState, wake: Arc<dyn Fn() + Send + Sync>) -> (Self, Events) {
-        let (client, events) = Client::with_options(Options::default(), || {});
+        let notify = Arc::clone(&wake);
+        let (client, events) = Client::new(move || notify());
         (Self::new(state, Some(client), wake), events)
     }
 
@@ -372,6 +387,40 @@ impl Bridge {
         client.map(|c| c.request(method, params))
     }
 
+    pub(crate) fn is_current_chat(&self, source: &SessionLifecycle) -> bool {
+        self.state.lock_or_recover().chat.lifecycle() == source
+    }
+
+    pub(crate) fn check_chat_switch(&self) -> Result<(), &'static str> {
+        self.state.lock_or_recover().check_chat_switch()
+    }
+
+    /// Commit a user-selected chat only while its originating view is still current.
+    pub(crate) fn open_chat(
+        &self,
+        source: &SessionLifecycle,
+        last_seq: u64,
+        target: &crate::chat::SavedChat,
+    ) -> Result<(), &'static str> {
+        let mut state = self.state.lock_or_recover();
+        state.check_chat_switch()?;
+        let unavailable = "The engine connection changed. Reconnect and try again.";
+        let SessionLifecycle::Ready { run, .. } = source else {
+            return Err(unavailable);
+        };
+        if state.shutting_down
+            || *run != state.active_run
+            || !matches!(state.status, Status::Connected { run: active, .. } if active == *run)
+        {
+            return Err(unavailable);
+        }
+        let client = self.client.lock_or_recover().clone().ok_or(unavailable)?;
+        // Keep the run pinned until the replay request has entered the client's queue.
+        let replay = state.chat.open_chat(source, last_seq, target)?;
+        self.dispatcher.dispatch_admitted(client, replay);
+        Ok(())
+    }
+
     /// Submits `text` on the active chat session off-paint, enforcing all [`ChatState`] invariants.
     pub fn submit_prompt(&self, text: &str) -> Result<(), SubmitRejected> {
         let effect = {
@@ -415,6 +464,15 @@ impl Bridge {
 
     pub(crate) fn close_without_saving(&self) {
         self.state.lock_or_recover().shutting_down = true;
+    }
+
+    pub(crate) fn dismiss_unsaved_reply(&self, id: &str) {
+        let mut guard = self.state.lock_or_recover();
+        if guard.chat.dismiss_unsaved_reply(id) {
+            guard.retire_if_settled();
+        }
+        drop(guard);
+        (self.dispatcher.wake)();
     }
 
     /// Explicitly resolves an uncertain submission outcome back to idle.
@@ -479,7 +537,11 @@ impl Bridge {
     /// A closing frame or another screen cannot acknowledge an unseen answer.
     pub(crate) fn chat_for_frame(&self, showing_chat: bool) -> ChatSnapshot {
         let mut guard = self.state.lock_or_recover();
-        if showing_chat && !guard.shutting_down && guard.chat.can_submit() {
+        if showing_chat
+            && !guard.shutting_down
+            && guard.chat.can_submit()
+            && !guard.chat.has_unsaved_reply()
+        {
             guard.retire_if_settled();
         }
         guard.chat.snapshot()

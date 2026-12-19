@@ -144,6 +144,10 @@ pub struct Message {
 }
 
 impl Message {
+    /// Reserved assistant name for an interrupted reply. Session saves replace
+    /// row IDs but preserve message names. Never send this label to the model.
+    pub const PARTIAL_REPLY_NAME: &'static str = "reformed_partial_reply";
+
     /// Create a system message.
     pub fn system(content: impl Into<String>) -> Self {
         Self {

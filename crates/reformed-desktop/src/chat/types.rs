@@ -163,6 +163,10 @@ pub struct GatewayEvent {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GatewayEventKind {
+    ObservedPrompt {
+        reply_id: String,
+        text: String,
+    },
     MessageStart {
         turn_id: Option<String>,
         admission_id: Option<String>,
@@ -190,6 +194,9 @@ pub struct ReplayBatch {
     pub epoch: Option<String>,
 }
 
+pub(crate) const UNSAVED_REPLY: &str =
+    "The reply was not saved. Copy it before you switch chats or close this window.";
+
 /// Read-only view of the conversation state for the UI thread.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatSnapshot {
@@ -198,6 +205,11 @@ pub struct ChatSnapshot {
     pub transcript: Vec<ChatMessage>,
     pub last_seq: u64,
     pub last_error: Option<String>,
+    pub history_incomplete: bool,
+    /// The saved transcript excluded at least one tool call or result.
+    pub tool_activity_omitted: bool,
+    /// Only a dismissal from a frame showing this reply can acknowledge it.
+    pub unsaved_reply: Option<String>,
     pub confirmed_seq: u64,
     pub confirmed_prompt: Option<String>,
     pub defaults: SessionDefaultsState,

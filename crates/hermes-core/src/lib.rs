@@ -6,6 +6,7 @@
 pub mod audit_ledger;
 pub mod auth_gate;
 pub mod authority;
+pub mod chat_text;
 pub mod credits;
 pub mod errors;
 pub mod file_edit;

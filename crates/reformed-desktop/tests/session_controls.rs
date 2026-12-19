@@ -50,6 +50,9 @@ fn streaming_snapshot() -> ChatSnapshot {
         }],
         last_seq: 1,
         last_error: None,
+        history_incomplete: false,
+        tool_activity_omitted: false,
+        unsaved_reply: None,
         confirmed_seq: 1,
         confirmed_prompt: Some("hello".into()),
         defaults: SessionDefaultsState {

@@ -9,7 +9,9 @@ use crate::session_controls::SessionDefaultsState;
 
 mod defaults;
 mod events;
+mod navigation;
 mod types;
+pub(crate) use navigation::SavedChat;
 use types::can_submit_pair;
 pub use types::*;
 
@@ -35,6 +37,9 @@ pub struct ChatState {
     composer: String,
     submit: SubmitState,
     last_error: Option<String>,
+    history_incomplete: bool,
+    tool_activity_omitted: bool,
+    unsaved_reply: Option<String>,
     id_prefix: String,
     next_id: u64,
     confirmed_seq: u64,
@@ -79,6 +84,9 @@ impl ChatState {
             composer: String::new(),
             submit: SubmitState::Idle,
             last_error: None,
+            history_incomplete: false,
+            tool_activity_omitted: false,
+            unsaved_reply: None,
             id_prefix: "desktop".to_owned(),
             next_id: 0,
             confirmed_seq: 0,
@@ -141,6 +149,9 @@ impl ChatState {
             transcript: self.transcript.iter().cloned().collect(),
             last_seq: self.last_seq,
             last_error: self.last_error.clone(),
+            history_incomplete: self.history_incomplete,
+            tool_activity_omitted: self.tool_activity_omitted,
+            unsaved_reply: self.unsaved_reply.clone(),
             confirmed_seq: self.confirmed_seq,
             confirmed_prompt: self.confirmed_prompt.clone(),
             defaults: self.defaults.clone(),
@@ -152,8 +163,15 @@ impl ChatState {
         format!("{}-{tag}-{:016x}", self.id_prefix, self.next_id)
     }
 
-    pub(crate) fn restore_sequence(&mut self, sequence: u64) {
+    pub(crate) fn finish_history_restore(
+        &mut self,
+        sequence: u64,
+        message_count: usize,
+        tool_activity_omitted: bool,
+    ) {
         self.last_seq = sequence;
+        self.tool_activity_omitted = tool_activity_omitted;
+        self.history_incomplete = self.transcript.len() < message_count;
     }
 
     pub(crate) fn mark_submit_failed(&mut self, reason: &str) {
@@ -266,6 +284,9 @@ impl ChatState {
         self.replay_target_seq = 0;
         self.replay_zero_progress_retried = false;
         self.transcript.clear();
+        self.history_incomplete = false;
+        self.tool_activity_omitted = false;
+        self.unsaved_reply = None;
         self.active_assistant_id = None;
         self.clipped_assistant_id = None;
         self.completed_admissions.clear();

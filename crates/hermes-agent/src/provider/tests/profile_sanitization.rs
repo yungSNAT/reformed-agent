@@ -675,6 +675,24 @@ fn test_opencode_go_model_detection_handles_prefixes_and_variants() {
 }
 
 #[test]
+fn partial_reply_metadata_stays_local_without_renaming_a_tool() {
+    let mut partial = Message::assistant("unfinished");
+    partial.name = Some(Message::PARTIAL_REPLY_NAME.into());
+    let mut tool = Message::tool_result("c1", "done");
+    tool.name = partial.name.clone();
+    let mut named = Message::assistant("complete");
+    named.name = Some("agent1".into());
+    let messages = [partial, tool, named];
+    for enabled in [false, true] {
+        let wire = GenericProvider::sanitize_messages_for_api(&messages, enabled, "gpt-4o", None, None);
+        assert!(wire[0].get("name").is_none());
+        assert_eq!(wire[0]["content"], "unfinished");
+        assert_eq!(wire[1]["name"], Message::PARTIAL_REPLY_NAME);
+        assert_eq!(wire[2]["name"], "agent1");
+    }
+}
+
+#[test]
 fn test_sanitize_messages_for_strict_api_reconstructs_flattened_tool_call_function() {
     let messages = vec![Message::assistant_with_tool_calls(
         None,

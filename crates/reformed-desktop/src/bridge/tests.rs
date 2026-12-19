@@ -2,6 +2,25 @@ use super::dispatch::Waiters;
 use super::*;
 
 #[test]
+fn a_gateway_reply_wakes_the_window_without_an_input_event() {
+    let (send, receive) = std::sync::mpsc::channel();
+    let (bridge, _events) = Bridge::for_gateway(
+        BridgeState::new(Status::Starting, 4),
+        Arc::new(move || {
+            let _ = send.send(());
+        }),
+    );
+    let mut reply = bridge
+        .request::<Value>("session.project.set", Value::Null)
+        .unwrap();
+    // An unconnected client settles the request with an error on its I/O thread.
+    receive
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    assert!(matches!(reply.poll(), Some(Err(_))));
+}
+
+#[test]
 fn trailing_disconnect_does_not_clobber_restarting_or_stopped_and_run_zero_is_ignored() {
     let mut s = BridgeState::new(Status::Starting, 4);
     assert_eq!(

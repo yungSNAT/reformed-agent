@@ -44,7 +44,9 @@ mod admissions_order_tests;
 mod admissions_restart_tests;
 #[cfg(test)]
 mod admissions_tests;
+mod branch;
 mod canonical;
+mod catalogue;
 #[cfg(test)]
 mod code_index_tests;
 mod defaults;
@@ -327,6 +329,8 @@ pub(crate) fn ready(result: Result<Value, RpcError>) -> Reply {
 /// Every area's methods; a new area adds its table here.
 const AREAS: &[&[(&str, Handler)]] = &[
     METHODS,
+    branch::METHODS,
+    catalogue::METHODS,
     defaults::METHODS,
     hello_catalog::METHODS,
     history::METHODS,
@@ -458,6 +462,12 @@ const CREATE_RECORDS: usize = 1024;
 
 /// The owner of a prompt recovered at start-up: no connection sent it to this process.
 const NO_CONNECTION: u64 = u64::MAX;
+
+#[derive(Default)]
+struct SavedHistory {
+    messages: Vec<Value>,
+    tool_activity_omitted: bool,
+}
 
 /// The model, the sessions database and the live sessions.
 pub struct Chat {
@@ -1272,6 +1282,11 @@ impl Chat {
     /// The user and assistant messages saved for `id`, oldest first, each with its position
     /// among the session's active rows as `id`. `None` when `id` is not a session id.
     pub(crate) fn history(&self, id: &str) -> Option<Result<Vec<Value>, String>> {
+        self.saved_history(id)
+            .map(|result| result.map(|history| history.messages))
+    }
+
+    fn saved_history(&self, id: &str) -> Option<Result<SavedHistory, String>> {
         if !valid_session_id(id) {
             return None;
         }
@@ -1279,25 +1294,36 @@ impl Chat {
             Ok(rows) => rows,
             Err(err) => return Some(Err(err.to_string())),
         };
-        let messages = rows
-            .iter()
-            .enumerate()
-            .filter_map(|(index, message)| {
-                let role = match message.role {
-                    MessageRole::User => "user",
-                    MessageRole::Assistant => "assistant",
-                    _ => return None,
-                };
-                Some(json!({
-                    "id": index + 1,
-                    "session_id": id,
-                    "role": role,
-                    "content": message.content.as_deref().unwrap_or_default(),
-                }))
-            })
-            .collect();
-        Some(Ok(messages))
+        let mut history = SavedHistory::default();
+        for (index, message) in rows.iter().enumerate() {
+            let role = match message.role {
+                MessageRole::User => "user",
+                MessageRole::Assistant => {
+                    history.tool_activity_omitted |= message
+                        .tool_calls
+                        .as_ref()
+                        .is_some_and(|calls| !calls.is_empty());
+                    "assistant"
+                }
+                MessageRole::Tool => {
+                    history.tool_activity_omitted = true;
+                    continue;
+                }
+                MessageRole::System => continue,
+            };
+            history.messages.push(history_row(
+                id,
+                index + 1,
+                role,
+                message.content.as_deref().unwrap_or_default(),
+            ));
+        }
+        Some(Ok(history))
     }
+}
+
+fn history_row(id: &str, position: usize, role: &str, content: &str) -> Value {
+    json!({"id": position, "session_id": id, "role": role, "content": content})
 }
 
 /// Drops settled admissions past their keeping; a failure is logged, as the prompts are safe.
@@ -1467,12 +1493,13 @@ impl Turn {
 
     async fn run(self, text: String, images: Vec<StagedImage>, session: Arc<LiveSession>) {
         let session = &session;
-        self.emit(
-            session,
-            "message.start",
-            json!({"turn_id": self.turn_id}),
-            None,
-        );
+        let mut start = json!({"turn_id": self.turn_id});
+        // Canonical clients already receive the question in session.info.
+        // Legacy turns have no admission row. Retain only the desktop's visible prefix.
+        if self.admission.is_none() {
+            start["prompt"] = text[..text.floor_char_boundary(512 * 1024)].into();
+        }
+        self.emit(session, "message.start", start, None);
         if let Some(admission) = &self.admission {
             self.emit(
                 session,
@@ -1563,6 +1590,7 @@ impl Turn {
     ) -> String {
         if !partial.is_empty() {
             transcript.push(Message::assistant(partial));
+            mark_stopped_reply(&mut transcript);
         }
         let id = self.id.clone();
         let saved = self
@@ -1647,7 +1675,7 @@ impl Turn {
         }
         let stopped = result.interrupted;
         if stopped {
-            without_blank_reply(&mut result.messages);
+            mark_stopped_reply(&mut result.messages);
         }
         let reply = hermes_app_runtime::assistant_reply_from_result(&result);
         let id = self.id.clone();
@@ -1794,16 +1822,29 @@ impl Turn {
     }
 }
 
-/// Drops the blank reply a stopped agent can end with (stopped before the model sent anything),
-/// so the session keeps no empty message.
-fn without_blank_reply(messages: &mut Vec<Message>) {
-    let blank = messages.last().is_some_and(|m| {
-        m.role == MessageRole::Assistant
-            && m.content.as_deref().unwrap_or_default().trim().is_empty()
-            && m.tool_calls.as_ref().is_none_or(Vec::is_empty)
-    });
-    if blank {
+/// Retain the visible prefix, without mistaking it for a completed answer.
+fn mark_stopped_reply(messages: &mut Vec<Message>) {
+    let Some(last) = messages.last_mut() else {
+        return;
+    };
+    if last.role != MessageRole::Assistant
+        || last
+            .tool_calls
+            .as_ref()
+            .is_some_and(|calls| !calls.is_empty())
+    {
+        return;
+    }
+    if last
+        .content
+        .as_deref()
+        .unwrap_or_default()
+        .trim()
+        .is_empty()
+    {
         messages.pop();
+    } else {
+        last.name = Some(Message::PARTIAL_REPLY_NAME.into());
     }
 }
 
@@ -2108,7 +2149,7 @@ mod tests {
         assert!(!valid_session_id(&"a".repeat(MAX_SESSION_ID + 1)));
     }
 
-    fn test_turn(chat: &Arc<Chat>, id: &str) -> Turn {
+    pub(super) fn test_turn(chat: &Arc<Chat>, id: &str) -> Turn {
         Turn {
             chat: Arc::clone(chat),
             id: id.to_owned(),
@@ -2139,6 +2180,7 @@ mod tests {
         let before = session.events_since(0);
         assert_eq!(before.events.len(), 1);
         assert_eq!(before.events[0]["type"], "message.start");
+        assert_eq!(before.events[0]["payload"]["prompt"], "hello");
         drop(reading);
         run.await;
         let after = session.events_since(before.latest_seq);

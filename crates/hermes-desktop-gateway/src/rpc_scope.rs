@@ -70,6 +70,8 @@ pub const METHOD_POLICIES: &[MethodPolicy] = &[
     p!("projects.tree", S::HostExec, NO_SID),
     // Session lifecycle & reads
     p!("session.create", S::SessionCreate, NO_SID),
+    p!("session.branch_points", S::SessionRead, REQ_SID),
+    p!("session.branch", S::SessionCreate, REQ_SID),
     p!("session.list", S::SessionRead, NO_SID),
     p!("session.most_recent", S::SessionRead, NO_SID),
     p!("session.resume", S::SessionRead, REQ_SID),
@@ -78,6 +80,8 @@ pub const METHOD_POLICIES: &[MethodPolicy] = &[
     p!("session.events.since", S::SessionRead, REQ_SID),
     p!("session.defaults.get", S::SessionRead, REQ_SID),
     // Session mutations, attachments & interrupts
+    p!("session.project.set", S::SessionWrite, REQ_SID),
+    p!("session.organize", S::SessionWrite, REQ_SID),
     p!("session.defaults.update", S::SessionWrite, REQ_SID),
     p!("prompt.submit", S::SessionWrite, REQ_SID),
     p!("file.attach", S::SessionWrite, REQ_SID),

@@ -85,6 +85,10 @@ impl Dispatcher {
         let Some(client) = self.client.lock_or_recover().clone() else {
             return;
         };
+        self.dispatch_admitted(client, effect);
+    }
+
+    pub(super) fn dispatch_admitted(&self, client: Client, effect: ChatEffect) {
         let handle = match effect {
             ChatEffect::CreateSession {
                 run,
@@ -433,12 +437,39 @@ struct SubmitReply {
     error: Option<String>,
 }
 
+fn observed_prompt(n: &Notification) -> Option<GatewayEventKind> {
+    let (id, text) = match (n.kind.as_str(), n.admission_id.as_deref()) {
+        ("session.info", Some(id)) => {
+            let session = n.session_id.as_deref()?;
+            if n.payload["stored_session_id"] != session || n.payload["running"] != true {
+                return None;
+            }
+            let row = n.payload["pending"].as_array()?.iter().find(|row| {
+                row["status"] == "started"
+                    && row["admission_id"] == id
+                    && row["ref"]["session_id"] == session
+            })?;
+            (id, row["text"].as_str()?)
+        }
+        ("message.start", None) => (
+            n.payload["turn_id"].as_str()?,
+            n.payload["prompt"].as_str()?,
+        ),
+        _ => return None,
+    };
+    (!id.is_empty() && !text.is_empty()).then(|| GatewayEventKind::ObservedPrompt {
+        reply_id: id.to_owned(),
+        text: text.to_owned(),
+    })
+}
+
 pub(super) fn to_chat_event(run: u64, n: &Notification) -> GatewayEvent {
     let kind = match n.kind.as_str() {
-        "message.start" => GatewayEventKind::MessageStart {
+        "session.info" => observed_prompt(n).unwrap_or(GatewayEventKind::Other),
+        "message.start" => observed_prompt(n).unwrap_or_else(|| GatewayEventKind::MessageStart {
             turn_id: n.payload["turn_id"].as_str().map(str::to_owned),
             admission_id: n.admission_id.clone(),
-        },
+        }),
         "message.delta" => GatewayEventKind::MessageDelta {
             turn_id: n.payload["turn_id"].as_str().map(str::to_owned),
             admission_id: n.admission_id.clone(),

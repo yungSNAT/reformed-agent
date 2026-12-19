@@ -742,7 +742,25 @@ impl Forwards {
             drop(held);
             // The grant may have expired or been revoked while waiting for the link.
             conn.authorize(&method, &params)?;
+            let recovery = params.contains_key("submission_id");
             let result = link.call(&method, params).await;
+            // The child used a different numeric ID. An escaped outer ID can be much larger.
+            if conn.canonical
+                && method == "session.resume"
+                && result
+                    .as_ref()
+                    .is_ok_and(|body| crate::json_len(body) > crate::resume_result_limit())
+            {
+                return Err((
+                    4001,
+                    if recovery {
+                        "recovery_reply_too_large"
+                    } else {
+                        "saved_chat_too_large"
+                    }
+                    .into(),
+                ));
+            }
             if matches!(&result, Err((CHILD_FAILED, _))) {
                 // Drop a link that failed; the next request dials again.
                 links.lock().await.remove(&name);

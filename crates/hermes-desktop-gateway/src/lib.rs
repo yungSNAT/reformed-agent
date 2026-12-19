@@ -909,6 +909,23 @@ fn rpc_error(id: Value, code: i64, message: String) -> Value {
 /// Runs one request's method; the error is a JSON-RPC code and message.
 type Call<'a> = dyn Fn(&str, Value) -> Reply + Sync + 'a;
 
+tokio::task_local! {
+    static RESUME_BUDGET: usize;
+}
+
+fn resume_budget(id: &Value) -> usize {
+    // The result and ID are the only variable parts of reply_to_one's success envelope.
+    const ENVELOPE: usize = br#"{"jsonrpc":"2.0","id":,"result":}"#.len();
+    MAX_MESSAGE_BYTES.saturating_sub(ENVELOPE + json_len(id))
+}
+
+fn resume_result_limit() -> usize {
+    // A branch has no open request yet. Reserve the widest desktop request ID.
+    RESUME_BUDGET
+        .try_with(|limit| *limit)
+        .unwrap_or_else(|_| resume_budget(&Value::from(u64::MAX)))
+}
+
 /// The code for a batch member that was not run because the batch's reply had passed
 /// [`MAX_MESSAGE_BYTES`] (JSON-RPC's range for server errors).
 const BATCH_FULL: i64 = -32000;
@@ -1127,7 +1144,16 @@ async fn reply_to_one(frame: Value, call: &Call<'_>) -> Option<Value> {
             if version_2 && !method.is_empty() && id_valid && params_valid =>
         {
             id?;
-            Some(match call(method, params).await {
+            let response = if method == "session.resume" {
+                RESUME_BUDGET
+                    .scope(resume_budget(&reply_id), async {
+                        call(method, params).await
+                    })
+                    .await
+            } else {
+                call(method, params).await
+            };
+            Some(match response {
                 Ok(result) => json!({"jsonrpc": "2.0", "id": reply_id, "result": result}),
                 Err((code, message)) => rpc_error(reply_id, code, message),
             })

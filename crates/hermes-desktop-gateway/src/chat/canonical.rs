@@ -25,8 +25,14 @@ use std::sync::Arc;
 use serde_json::{json, Map, Value};
 
 use super::admissions::{self, Row};
-use super::{ready, Chat, Conn, Handler, LiveSession, RpcError, Taken, CREATE_RECORDS};
+use super::session::ResumeStatus;
+use super::{
+    ready, Chat, Conn, Handler, LiveSession, RpcError, SavedHistory, Taken, CREATE_RECORDS,
+};
 use crate::CANONICAL_PROTOCOL;
+
+#[path = "canonical_recovery.rs"]
+mod canonical_recovery;
 
 /// Upstream's code for every canonical refusal (its `data.reason` names the cause).
 const REFUSED: i64 = 4001;
@@ -234,11 +240,11 @@ impl Chat {
         drop(created);
         session.subscribe(conn.id, &conn.outbox);
         // A repeated create answers with what the session holds by now.
-        let rows = match repeat.then(|| self.history(&id)).flatten() {
-            Some(Ok(rows)) => rows,
-            _ => Vec::new(),
+        let history = match repeat.then(|| self.saved_history(&id)).flatten() {
+            Some(Ok(history)) => history,
+            _ => SavedHistory::default(),
         };
-        Ok(self.snapshot(&id, &session, rows, false, None))
+        Ok(self.snapshot(&id, &session, history, false, None))
     }
 
     /// Attaches `conn` to a live session, or to one saved earlier (a restarted gateway's).
@@ -256,39 +262,170 @@ impl Chat {
         let input = match params.get("submission_id") {
             None => None,
             Some(Value::String(input)) if !input.is_empty() && input.len() <= MAX_CLIENT_ID => {
-                Some(input)
+                Some(input.as_str())
             }
             Some(_) => return Err((REFUSED, "invalid_params: invalid submission_id".into())),
         };
-        let not_found = || (REFUSED, "session_not_found".to_string());
-        let history = || match self.history(id) {
-            None => Err(not_found()),
-            Some(Err(e)) => Err((STORAGE_UNAVAILABLE, format!("storage_unavailable: {e}"))),
-            Some(Ok(rows)) => Ok(rows),
-        };
-        let live = self.lock_sessions().get(id).cloned();
-        let session = match live {
-            Some(session) => session,
-            None if history()?.is_empty() => return Err(not_found()),
-            None => Arc::clone(
-                self.lock_sessions()
-                    .entry(id.clone())
-                    .or_insert_with(|| self.restore_session(id)),
-            ),
-        };
+        let session = self.resolve_resume_session(id)?;
         // A turn publishes its transcript, receipt and final event in that
         // order. Reading between them would replay an already saved answer.
         let _publication = session.publication.lock().await;
-        let rows = history()?;
+        let history = self.resume_history(id)?;
         let omit = params.get("omit_messages") == Some(&Value::Bool(true));
-        let input = input.map(String::as_str);
+        self.verify_saved_instance(id, params, input.is_some(), omit)?;
         let row = self.recorded(id, input)?;
-        session.subscribe(conn.id, &conn.outbox);
-        let mut snapshot = self.snapshot(id, &session, rows, omit, input);
-        if let Some(row) = row {
-            snapshot["submission"] = self.resume_receipt(&session, row, omit);
-        }
+        let count = history.messages.len();
+        let mut visible_rows = if omit { Vec::new() } else { history.messages };
+        let row_lens: Vec<usize> = visible_rows.iter().map(crate::json_len).collect();
+        let receipt = row.map(|row| self.resume_receipt(&session, row, omit));
+        let instance = params.get("session_instance").cloned();
+        let expected = match params.get("expected_seq") {
+            Some(value) => Some(
+                value
+                    .as_u64()
+                    .ok_or_else(|| (REFUSED, "invalid_params: invalid expected_seq".to_owned()))?,
+            ),
+            None => None,
+        };
+        let args = canonical_recovery::ResumeSnapshotArgs {
+            id,
+            count,
+            omit,
+            row_lens: &row_lens,
+            tool_activity_omitted: history.tool_activity_omitted,
+            input,
+            instance: instance.as_ref(),
+            picker: instance.is_some() || expected.is_some(),
+            receipt: receipt.as_ref(),
+        };
+        let (mut snapshot, keep) = session.resume_and_subscribe(
+            conn,
+            id,
+            input.filter(|_| !omit),
+            args.picker,
+            |state| {
+                // Validate the picker cursor under the same lock as the subscription.
+                if expected.is_some_and(|seq| seq != state.last_sequence) {
+                    return Err((REFUSED, "saved_chat_changed".into()));
+                }
+                self.build_resume_snapshot(&args, state)
+            },
+        )?;
+        visible_rows.drain(..visible_rows.len() - keep);
+        snapshot["messages"] = Value::Array(visible_rows);
         Ok(snapshot)
+    }
+
+    fn resume_history(&self, id: &str) -> Result<SavedHistory, RpcError> {
+        match self.saved_history(id) {
+            None => Err((REFUSED, "session_not_found".to_string())),
+            Some(Err(e)) => Err((STORAGE_UNAVAILABLE, format!("storage_unavailable: {e}"))),
+            Some(Ok(rows)) => Ok(rows),
+        }
+    }
+
+    fn resolve_resume_session(&self, id: &str) -> Result<Arc<LiveSession>, RpcError> {
+        if let Some(session) = self.lock_sessions().get(id).cloned() {
+            return Ok(session);
+        }
+        if self.resume_history(id)?.messages.is_empty() {
+            return Err((REFUSED, "session_not_found".to_string()));
+        }
+        Ok(Arc::clone(
+            self.lock_sessions()
+                .entry(id.to_string())
+                .or_insert_with(|| self.restore_session(id)),
+        ))
+    }
+
+    fn verify_saved_instance(
+        &self,
+        id: &str,
+        params: &Map<String, Value>,
+        has_input: bool,
+        omit: bool,
+    ) -> Result<(), RpcError> {
+        let Some(request) = params.get("session_instance") else {
+            return Ok(());
+        };
+        if has_input || omit {
+            return Err((
+                REFUSED,
+                "invalid_params: opening a saved chat requires full history".into(),
+            ));
+        }
+        let key = request
+            .as_str()
+            .ok_or_else(|| (REFUSED, "invalid_params: invalid session_instance".into()))?;
+        let db = super::branch::connection(&super::SessionPersistence::new(&self.home))?;
+        super::branch::verify_instance(&db, id, key)
+    }
+
+    /// A new branch has no events or pending turns. Use the same sizing path
+    /// as the subsequent open, before publishing the child or its receipt.
+    pub(super) fn check_branch_frame(
+        &self,
+        id: &str,
+        instance: &str,
+        row_lens: &[usize],
+        tool_activity_omitted: bool,
+    ) -> Result<(), RpcError> {
+        let instance = Value::from(instance);
+        let args = canonical_recovery::ResumeSnapshotArgs {
+            id,
+            count: row_lens.len(),
+            omit: false,
+            row_lens,
+            tool_activity_omitted,
+            instance: Some(&instance),
+            picker: true,
+            input: None,
+            receipt: None,
+        };
+        let idle = ResumeStatus {
+            running: false,
+            last_sequence: 0,
+            generation: 0,
+            pending: Vec::new(),
+        };
+        self.build_resume_snapshot(&args, idle).map(|_| ())
+    }
+
+    fn build_resume_snapshot(
+        &self,
+        args: &canonical_recovery::ResumeSnapshotArgs<'_>,
+        state: ResumeStatus,
+    ) -> Result<(Value, usize), RpcError> {
+        let mut snapshot = self.snapshot_with_status(
+            args.id,
+            state,
+            Vec::new(),
+            args.count,
+            args.omit,
+            args.tool_activity_omitted,
+        );
+        if let Some(instance) = args.instance {
+            snapshot["session_instance"] = instance.clone();
+        }
+        if let Some(receipt) = args.receipt {
+            snapshot["submission"] = receipt.clone();
+        }
+        let limit = crate::resume_result_limit();
+        let keep = if let Some(input_id) = args.input {
+            canonical_recovery::bound_recovery_history(
+                &mut snapshot,
+                args.row_lens,
+                limit,
+                input_id,
+            )?
+        } else if args.picker
+            && canonical_recovery::total_frame_bytes(&snapshot, args.row_lens) > limit
+        {
+            return Err((REFUSED, "saved_chat_too_large".into()));
+        } else {
+            args.row_lens.len()
+        };
+        Ok((snapshot, keep))
     }
 
     fn resume_receipt(&self, session: &LiveSession, row: Row, omit: bool) -> Value {
@@ -427,34 +564,62 @@ impl Chat {
         &self,
         id: &str,
         session: &LiveSession,
-        rows: Vec<Value>,
+        history: SavedHistory,
         omit: bool,
         input_id: Option<&str>,
     ) -> Value {
         // One look at the session, so `running`, the generation and `pending` agree.
         let ((running, last_sequence, generation), pending) =
             session.resume_status(id, input_id.filter(|_| !omit));
+        let state = ResumeStatus {
+            running,
+            last_sequence,
+            generation,
+            pending,
+        };
+        let count = history.messages.len();
+        let messages = if omit { Vec::new() } else { history.messages };
+        self.snapshot_with_status(
+            id,
+            state,
+            messages,
+            count,
+            omit,
+            history.tool_activity_omitted,
+        )
+    }
+
+    fn snapshot_with_status(
+        &self,
+        id: &str,
+        state: ResumeStatus,
+        messages: Vec<Value>,
+        count: usize,
+        omit: bool,
+        tool_activity_omitted: bool,
+    ) -> Value {
         let mut info = self.session_info();
         info["desktop_protocol"] = CANONICAL_PROTOCOL.into();
         info["profile_name"] = PROFILE.into();
-        let count = rows.len();
         let mut snapshot = json!({
             "session_id": id,
             "stored_session_id": id,
-            "messages": if omit { Vec::new() } else { rows },
+            "messages": messages,
             "message_count": count,
-            "running": running,
+            "running": state.running,
             "authority_epoch": AUTHORITY_EPOCH,
             "replay_epoch": self.replay_epoch(),
-            "last_sequence": last_sequence,
+            "last_sequence": state.last_sequence,
             "revision": 0,
-            "execution_generation": generation,
-            "pending": pending,
+            "execution_generation": state.generation,
+            "pending": state.pending,
             "prompts": [],
             "info": info,
         });
         if omit {
             snapshot["messages_omitted"] = true.into();
+        } else if tool_activity_omitted {
+            snapshot["tool_activity_omitted"] = true.into();
         }
         snapshot
     }

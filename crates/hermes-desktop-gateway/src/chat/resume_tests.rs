@@ -40,6 +40,64 @@ async fn a_cold_resume_checks_the_input_before_restoring_the_session() {
 }
 
 #[tokio::test]
+async fn resume_reports_only_evidenced_tool_activity_without_exposing_it() {
+    let id = "20261127_080000_a1b2c3";
+    let call =
+        serde_json::from_value(json!({"id":"hidden-call","name":"example","arguments":"{}"}))
+            .unwrap();
+    let called = Message::assistant_with_tool_calls(None, vec![call]);
+    for (extra, omitted) in [
+        (Message::assistant(""), false),
+        (Message::assistant_with_tool_calls(None, vec![]), false),
+        (called, true),
+        (Message::tool_result("hidden-call", "hidden output"), true),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let input = [
+            Message::user("Question"),
+            extra,
+            Message::assistant("Answer"),
+        ];
+        let store = SessionPersistence::new(home.path());
+        store
+            .persist_session(id, &input, Some("m"), Some("desktop"), None, None)
+            .unwrap();
+        let saved = serde_json::to_value(store.load_session(id).unwrap()).unwrap();
+        for pass in 1..=2 {
+            let chat = gateway(home.path(), CLOSED);
+            let (conn, _events) = canonical(pass);
+            let resume = |omit| {
+                chat.call(
+                    &conn,
+                    "session.resume",
+                    json!({"session_id": id, "omit_messages": omit}),
+                )
+            };
+            let view = resume(false).await.unwrap();
+            assert_eq!(
+                view.get("tool_activity_omitted"),
+                omitted.then_some(&Value::Bool(true))
+            );
+            assert_eq!(
+                view["message_count"],
+                view["messages"].as_array().unwrap().len()
+            );
+            assert!(!view.to_string().contains("hidden"));
+            assert!(view["pending"].as_array().unwrap().is_empty());
+            let metadata = resume(true).await.unwrap();
+            assert!(metadata.get("tool_activity_omitted").is_none());
+            assert_eq!(metadata["messages"], json!([]));
+            assert_eq!(metadata["message_count"], view["message_count"]);
+            assert_eq!(
+                serde_json::to_value(store.load_session(id).unwrap()).unwrap(),
+                saved
+            );
+            assert!(rows(home.path()).is_empty());
+        }
+    }
+}
+
+#[tokio::test]
 async fn an_unreadable_history_is_not_an_empty_or_unknown_turn() {
     let home = tempfile::tempdir().unwrap();
     let chat = gateway(home.path(), CLOSED);
@@ -59,8 +117,8 @@ async fn an_unreadable_history_is_not_an_empty_or_unknown_turn() {
     assert!(rows(home.path()).is_empty());
 }
 
-fn record_unsaved(chat: &Chat, id: &str) {
-    let prompt = Queued {
+fn queued_prompt(chat: &Chat) -> Queued {
+    Queued {
         owner: 1,
         allow_workspace_instructions: false,
         text: "question".into(),
@@ -73,7 +131,11 @@ fn record_unsaved(chat: &Chat, id: &str) {
             "question".into(),
         ))),
         turn_config: Box::default(),
-    };
+    }
+}
+
+fn record_unsaved(chat: &Chat, id: &str) {
+    let prompt = queued_prompt(chat);
     let store = chat.admissions.get().unwrap();
     store
         .insert(id, &prompt, 1, Some(1), &prompt.turn_config)
@@ -114,4 +176,37 @@ async fn a_retained_reply_obeys_the_snapshot_input_and_omit_flag() {
     assert_eq!(restored["submission"]["unsaved_reply"], "retained");
     assert_eq!(restored["messages"], json!([]));
     assert_eq!(rows(home.path()).len(), 1);
+}
+
+#[tokio::test]
+async fn a_running_resume_includes_streamed_text_only_when_messages_are_not_omitted() {
+    let home = tempfile::tempdir().unwrap();
+    let chat = gateway(home.path(), CLOSED);
+    let (conn, _events) = canonical(1);
+    let id = create(&chat, &conn).await;
+    let session = chat.lock_sessions()[&id].clone();
+    let slots = Arc::new(tokio::sync::Semaphore::new(1));
+    let prompt = queued_prompt(&chat);
+    assert!(session
+        .admit(
+            || slots.clone().try_acquire_owned().ok(),
+            prompt,
+            |_, _, _| Ok(()),
+        )
+        .is_ok());
+    session.publish(
+        json!({"type": "message.delta", "payload": {"text": "partial"}}),
+        None,
+    );
+    let resume = |omit| {
+        chat.call(
+            &conn,
+            "session.resume",
+            json!({"session_id": id, "submission_id": "ours", "omit_messages": omit}),
+        )
+    };
+    let omitted = resume(true).await.unwrap();
+    assert!(omitted["pending"][0].get("streamed_text").is_none());
+    let included = resume(false).await.unwrap();
+    assert_eq!(included["pending"][0]["streamed_text"], "partial");
 }
