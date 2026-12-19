@@ -657,6 +657,8 @@ fn test_repo_review_intent_includes_path_scoped_read_only_research() {
 
 #[test]
 fn test_finalizer_claim_retry_for_research_without_explicit_evidence() {
+    let _lock = env_test_lock();
+    let _verifier = EnvVarGuard::set("HERMES_CLAIM_VERIFIER_ENABLED", "1");
     let msgs = vec![Message::user(
         "Conduct read-only research in /tmp/algotraderV2_rust and report back with evidence-rich recommendations.",
     )];
@@ -683,6 +685,89 @@ fn test_finalizer_claim_retry_for_missing_evidence_path() {
         "confidence=high\nfile=src/missing.rs;cmd=rg -n main src/missing.rs",
         tmp.path()
     ));
+}
+
+#[test]
+fn reporting_a_file_value_does_not_require_a_repo_research_plan() {
+    for prompt in [
+        "Read example.rs and report the return value.",
+        "Patch src/lib.rs, reread it and report the value.",
+        "Read repo/report.rs in this repository.",
+        "Read example.rs in this repository and report the return value.",
+        "Patch example.rs in this repo. Report the new value.",
+        "Report the value in repo/example.rs.",
+        "Read example.rs and report on the individual file.",
+        "Read example.rs and report the value of the constant in this repo.",
+        "Report the value of repo/example.rs.",
+        "In this repo report the value from src/lib.rs.",
+        "From the repository report the version in src/lib.rs.",
+        "In this repo check src/lib.rs and report its value.",
+        "Check repository health, then report the value from src/lib.rs.",
+        "Read the repository settings and report the value from src/lib.rs.",
+        "Read the codebase status. Report the value from src/lib.rs.",
+        "Report the value from src/lib.rs. Start in the root of the repo.",
+    ] {
+        let msgs = [Message::user(prompt)];
+        assert!(detect_repo_review_intent(&msgs), "{prompt}");
+        assert!(!detect_research_evidence_intent(&msgs), "{prompt}");
+        assert!(exploratory_problem_solving_system_hint(&msgs).is_none(), "{prompt}");
+        assert!(!finalizer_repo_research_plan_requires_retry(&msgs, "The value is 42.", 0));
+    }
+}
+
+#[test]
+fn a_repo_report_still_requires_research_evidence() {
+    for scope in ["repo", "repository", "codebase"] {
+        for prompt in [
+            format!("Report on the {scope}, starting at src/lib.rs."),
+            format!("Write a report for the entire {scope}, starting at src/lib.rs."),
+            format!("Report on the health of this {scope}. Start at src/lib.rs."),
+            format!("Report on the overall health of this {scope}, starting at src/lib.rs."),
+            format!("Write a report on the current build quality of our {scope} from src/lib.rs."),
+            format!("Write a {scope}-wide report starting at src/lib.rs."),
+            format!("Write a {scope} health report starting at src/lib.rs."),
+            format!("Prepare the {scope} status report using src/lib.rs."),
+            format!("Write a {scope} quality report starting at src/lib.rs."),
+            format!("Use src/lib.rs to prepare a {scope} report."),
+            format!("Report on the {scope}'s architecture, starting at src/lib.rs."),
+            format!("Report on the {scope}’s architecture, starting at src/lib.rs."),
+        ] {
+            let msgs = [Message::user(prompt)];
+            assert!(exploratory_problem_solving_system_hint(&msgs).is_some(), "{msgs:?}");
+            assert!(detect_research_evidence_intent(&msgs));
+            assert!(finalizer_repo_research_plan_requires_retry(&msgs, "Looks fine.", 0));
+        }
+    }
+    let scoped = |request: &str| {
+        let objective = Message::system(format!("{SESSION_OBJECTIVE_PREFIX}{request}"));
+        let msgs = [objective, Message::user("Start at src/lib.rs.")];
+        (
+            detect_exploratory_repo_research_intent(&msgs),
+            detect_research_evidence_intent(&msgs),
+        )
+    };
+    assert_eq!(scoped("In this repo report the value."), (false, false));
+    assert_eq!(scoped("Write a repository health report."), (true, true));
+    assert_eq!(
+        scoped("Report on the overall health of this repository."),
+        (true, true)
+    );
+    let objective = Message::system(format!("{SESSION_OBJECTIVE_PREFIX}Write a repo report."));
+    let msgs = [objective, Message::user("Start at src/lib.rs.")];
+    assert!(detect_exploratory_repo_research_intent(&msgs));
+    assert!(detect_research_evidence_intent(&msgs));
+}
+
+#[test]
+fn reporting_a_value_keeps_checks_for_completion_claims_and_requested_evidence() {
+    let _lock = env_test_lock();
+    let _verifier = EnvVarGuard::set("HERMES_CLAIM_VERIFIER_ENABLED", "1");
+    let msgs = [Message::user("Patch src/lib.rs and report the value.")];
+    assert!(!finalizer_claim_requires_evidence_retry(&msgs, "The value in src/lib.rs is 42.", 0));
+    assert!(finalizer_claim_requires_evidence_retry(&msgs, "I fixed src/lib.rs.", 0));
+
+    let msgs = [Message::user("Report the value in src/lib.rs with evidence.")];
+    assert!(finalizer_claim_requires_evidence_retry(&msgs, "The value in src/lib.rs is 42.", 0));
 }
 
 #[test]

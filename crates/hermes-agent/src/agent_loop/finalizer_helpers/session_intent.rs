@@ -45,14 +45,25 @@ fn extract_session_objective(messages: &[Message]) -> Option<String> {
 }
 
 fn detect_repo_review_intent(messages: &[Message]) -> bool {
+    repo_review_request(messages).is_some()
+}
+
+const RESEARCH_TERMS: &[&str] = &[
+    "research",
+    "analyze",
+    "analysis",
+    "assess",
+    "read-only",
+    "readonly",
+];
+
+fn repo_review_request(messages: &[Message]) -> Option<(String, String)> {
     let user = latest_user_content(messages)
         .unwrap_or_default()
         .to_ascii_lowercase();
     let objective = extract_session_objective(messages)
         .unwrap_or_default()
         .to_ascii_lowercase();
-
-    let combined = format!("{} {}", user, objective);
     let review_terms = [
         "repo",
         "repository",
@@ -65,18 +76,16 @@ fn detect_repo_review_intent(messages: &[Message]) -> bool {
         "patch",
         "implement",
         "fix",
-        "research",
-        "analyze",
-        "analysis",
-        "assess",
         "report",
-        "read-only",
-        "readonly",
     ];
-    let has_review_signal = review_terms.iter().any(|needle| combined.contains(needle));
-    let has_path_signal =
-        combined.contains('/') || combined.contains(".rs") || combined.contains(".py");
-    has_review_signal && has_path_signal
+    let has_review_signal = review_terms
+        .iter()
+        .chain(RESEARCH_TERMS)
+        .any(|needle| user.contains(needle) || objective.contains(needle));
+    let has_path_signal = [&user, &objective]
+        .iter()
+        .any(|text| text.contains('/') || text.contains(".rs") || text.contains(".py"));
+    (has_review_signal && has_path_signal).then_some((user, objective))
 }
 
 fn detect_communication_intent(messages: &[Message]) -> bool {
@@ -146,36 +155,78 @@ fn repo_review_tool_profile_mode() -> RepoReviewToolProfileMode {
         .unwrap_or(RepoReviewToolProfileMode::Balanced)
 }
 
-fn detect_exploratory_repo_research_intent(messages: &[Message]) -> bool {
-    if !detect_repo_review_intent(messages) {
-        return false;
+// A report about a repository needs a plan. Reporting a value from a file does not.
+fn asks_for_repo_report(text: &str) -> bool {
+    let scope = |word: &str| {
+        matches!(
+            word.strip_suffix("-wide")
+                .or_else(|| word.strip_suffix("'s"))
+                .or_else(|| word.strip_suffix("’s"))
+                .unwrap_or(word),
+            "repo" | "repository" | "codebase"
+        )
+    };
+    let punctuation = ['.', ',', ':', ';', '?', '!'];
+    let determiner = |word: &str| matches!(word, "the" | "this" | "our" | "whole" | "entire");
+    let mut words = text.split_whitespace();
+    let mut location = false;
+    let mut named_report = false;
+    while let Some(word) = words.next() {
+        if named_report && word.trim_end_matches(punctuation) == "report" {
+            return true;
+        }
+        if word == "report" {
+            let mut subject = words.clone().filter(|w| {
+                !determiner(w) && !matches!(*w, "on" | "about" | "across" | "for")
+            });
+            let scoped = |s: &str| scope(s.trim_end_matches(punctuation));
+            if subject.clone().next().is_some_and(scoped) {
+                return true;
+            }
+            // In "report on the overall health of the repo", the subject can
+            // contain several words. Stop at the next report or clause.
+            let link = subject.find(|w| matches!(*w, "of" | "report") || w.ends_with(punctuation));
+            if link == Some("of") && subject.next().is_some_and(scoped) {
+                return true;
+            }
+        }
+        // "In this repo report the value" names a location, not a repo report.
+        named_report = (scope(word) && !location)
+            || (named_report && matches!(word, "health" | "status" | "quality"));
+        if !determiner(word) {
+            location = matches!(word, "in" | "inside" | "within" | "from" | "under");
+        }
     }
-    let user = latest_user_content(messages)
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let objective = extract_session_objective(messages)
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let combined = format!("{} {}", user, objective);
-    [
-        "explore",
-        "investigate",
-        "understand",
-        "diagnose",
-        "audit",
-        "research",
-        "analyze",
-        "analysis",
-        "assess",
-        "report",
-        "read-only",
-        "readonly",
-        "deep",
-        "root cause",
-        "why",
-    ]
-    .iter()
-    .any(|needle| combined.contains(needle))
+    false
+}
+
+fn detect_exploratory_repo_research_intent(messages: &[Message]) -> bool {
+    repo_research_matches(
+        messages,
+        &[
+            "explore",
+            "investigate",
+            "understand",
+            "diagnose",
+            "audit",
+            "deep",
+            "root cause",
+            "why",
+        ],
+    )
+}
+
+fn repo_research_matches(messages: &[Message], extra: &[&str]) -> bool {
+    let Some((user, objective)) = repo_review_request(messages) else {
+        return false;
+    };
+    let combined = format!("{user} {objective}");
+    RESEARCH_TERMS
+        .iter()
+        .chain(extra)
+        .any(|needle| combined.contains(needle))
+        || asks_for_repo_report(&user)
+        || asks_for_repo_report(&objective)
 }
 
 fn exploratory_problem_solving_system_hint(messages: &[Message]) -> Option<String> {
@@ -367,4 +418,3 @@ fn history_includes_gmail_api_probe(messages: &[Message]) -> bool {
                 || content.contains("\"body\""))
     })
 }
-
