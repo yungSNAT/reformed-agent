@@ -56,6 +56,10 @@ jobs:
           set -o pipefail
           rustc --edition 2021 -Dwarnings control/.github/sonar/main.rs -o "$RUNNER_TEMP/reader"
           "$RUNNER_TEMP/reader" target | tee "$RUNNER_TEMP/target" >> "$GITHUB_OUTPUT"
+          producer="$(gh api "repos/yungSNAT/reformed-agent/actions/runs/$RUN_ID" --jq .path)"
+          if [[ "$producer" == .github/workflows/ci-ready.yml ]]; then
+            echo 'merged=true' >> "$GITHUB_OUTPUT"
+          fi
       - name: Export verified sources without running checkout hooks
         if: steps.target.outputs.sha
         env:

@@ -90,10 +90,48 @@ pub(super) fn read() -> Result<(), Box<dyn std::error::Error>> {
     )
 }
 
+/// Returns the path of the listed record that `line` starts, if any.
+fn listed_record(line: &str, listed: &str) -> Option<String> {
+    let name = line.strip_prefix("SF:")?;
+    let path = name.strip_prefix(RUNNER_ROOT).unwrap_or(name);
+    listed
+        .split_terminator('\0')
+        .any(|s| s == path)
+        .then(|| path.to_owned())
+}
+
+fn unterminated(path: &str) -> Box<dyn std::error::Error> {
+    format!("missing end_of_record for {path}").into()
+}
+
+/// Copies `report` without the records that `listed_record` selects. A listed
+/// record without its `end_of_record` fails rather than hiding later lines.
+fn copy_unlisted(
+    report: impl BufRead,
+    output: &mut impl Write,
+    listed: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut dropping: Option<String> = None;
+    for line in report.lines() {
+        let line = line?;
+        if let Some(path) = &dropping {
+            if line.starts_with("SF:") {
+                return Err(unterminated(path));
+            }
+            dropping = dropping.filter(|_| line != "end_of_record");
+            continue;
+        }
+        dropping = listed_record(&line, listed);
+        if dropping.is_none() {
+            writeln!(output, "{line}")?;
+        }
+    }
+    dropping.map_or(Ok(()), |path| Err(unterminated(&path)))
+}
+
 /// Removes each whole record whose path is in `listed`, the NUL-separated
 /// files that the base changed after the head branched. Pull request coverage
 /// measures the merge, so these records do not describe the head's sources.
-/// A listed record without its `end_of_record` fails rather than hiding lines.
 fn drop_listed(
     report: impl BufRead,
     mut output: impl Write,
@@ -102,29 +140,8 @@ fn drop_listed(
     if listed.split_terminator('\0').any(str::is_empty) {
         return Err("empty path in the list of changed files".into());
     }
-    let mut dropping: Option<String> = None;
-    for line in report.lines() {
-        let line = line?;
-        if let Some(name) = line.strip_prefix("SF:") {
-            if let Some(path) = dropping {
-                return Err(format!("missing end_of_record for {path}").into());
-            }
-            let path = name.strip_prefix(RUNNER_ROOT).unwrap_or(name);
-            if listed.split_terminator('\0').any(|s| s == path) {
-                dropping = Some(path.to_owned());
-            }
-        }
-        if dropping.is_none() {
-            writeln!(output, "{line}")?;
-        } else if line == "end_of_record" {
-            dropping = None;
-        }
-    }
-    if let Some(path) = dropping {
-        return Err(format!("missing end_of_record for {path}").into());
-    }
-    output.flush()?;
-    Ok(())
+    copy_unlisted(report, &mut output, listed)?;
+    Ok(output.flush()?)
 }
 
 pub(super) fn drop_changed() -> Result<(), Box<dyn std::error::Error>> {

@@ -55,7 +55,7 @@ fn forks_require_an_exact_unambiguous_head_even_without_run_pr_metadata() {
     let result = select(&run, &pull, "", false).unwrap().unwrap();
     assert_eq!(
         result,
-        format!("number=9\nbranch=topic\nbase=main\ncomparison={BASE}\nsha={SHA}\nmerged=false")
+        format!("number=9\nbranch=topic\nbase=main\ncomparison={BASE}\nsha={SHA}")
     );
     assert!(select(&run, &pull.replace("true", "false"), "", false)
         .unwrap()
