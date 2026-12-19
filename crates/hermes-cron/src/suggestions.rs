@@ -15,6 +15,12 @@ use crate::blueprints::{catalog as blueprint_catalog, fill_blueprint, Automation
 
 pub const MAX_PENDING_SUGGESTIONS: usize = 5;
 
+#[path = "suggestions_io.rs"]
+mod io;
+#[cfg(test)]
+use io::MAX_SUGGESTIONS_FILE_BYTES;
+use io::{create_staged_file, read_suggestions_bounded, secure_dir, secure_file};
+
 const VALID_SOURCES: &[&str] = &["catalog", "blueprint", "usage", "integration"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -227,10 +233,9 @@ impl SuggestionStore {
     }
 
     fn load_suggestions_unlocked(&self) -> Result<Vec<SuggestionRecord>, SuggestionError> {
-        if !self.path.exists() {
+        let Some(raw) = read_suggestions_bounded(&self.path)? else {
             return Ok(Vec::new());
-        }
-        let raw = std::fs::read_to_string(&self.path)?;
+        };
         if raw.trim().is_empty() {
             return Ok(Vec::new());
         }
@@ -382,41 +387,6 @@ fn with_suggestion_lock<T>(
         .lock()
         .map_err(|_| SuggestionError::Corrupted("suggestions lock poisoned".to_string()))?;
     f()
-}
-
-/// Creates a new staging file, owner-only from the start on Unix: it is staged
-/// in a linked target's folder, which others may be able to read.
-fn create_staged_file(path: &std::path::Path) -> Result<std::fs::File, std::io::Error> {
-    let mut options = std::fs::OpenOptions::new();
-    options.create_new(true).write(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    options.open(path)
-}
-
-#[cfg(unix)]
-fn secure_dir(path: &std::path::Path) -> Result<(), std::io::Error> {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
-}
-
-#[cfg(not(unix))]
-fn secure_dir(_path: &std::path::Path) -> Result<(), std::io::Error> {
-    Ok(())
-}
-
-#[cfg(unix)]
-fn secure_file(path: &std::path::Path) -> Result<(), std::io::Error> {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-}
-
-#[cfg(not(unix))]
-fn secure_file(_path: &std::path::Path) -> Result<(), std::io::Error> {
-    Ok(())
 }
 
 #[cfg(test)]
@@ -650,6 +620,11 @@ mod tests {
         assert!(records
             .iter()
             .any(|record| record.status == SuggestionStatus::Dismissed));
+    }
+
+    #[cfg(test)]
+    mod sec_tests {
+        include!("suggestions_sec_tests.rs");
     }
 
     #[test]
