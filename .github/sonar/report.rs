@@ -89,6 +89,45 @@ pub(super) fn read() -> Result<(), Box<dyn std::error::Error>> {
     )
 }
 
+/// Removes each whole record whose path is in `listed`, the NUL-separated
+/// files that the base changed after the head branched. Pull request coverage
+/// measures the merge, so these records do not describe the head's sources.
+fn drop_listed(report: impl BufRead, mut output: impl Write, listed: &str) -> io::Result<()> {
+    let mut keep = true;
+    for line in report.lines() {
+        let line = line?;
+        if let Some(name) = line.strip_prefix("SF:") {
+            let path = name
+                .strip_prefix("/home/runner/work/reformed-agent/reformed-agent/")
+                .unwrap_or(name);
+            keep = !listed.split_terminator('\0').any(|s| s == path);
+        }
+        if keep {
+            writeln!(output, "{line}")?;
+        }
+        keep |= line == "end_of_record";
+    }
+    output.flush()
+}
+
+pub(super) fn drop_changed() -> Result<(), Box<dyn std::error::Error>> {
+    let (Some(report), Some(listed)) = (env::args_os().nth(2), env::args_os().nth(3)) else {
+        return Err("expected an LCOV file and a list of changed files".into());
+    };
+    let report = File::open(report)?;
+    let file = report.metadata()?;
+    if !file.is_file() || file.len() > 128 * 1024 * 1024 {
+        return Err("unexpected coverage file".into());
+    }
+    let listed = fs::read_to_string(listed)?;
+    drop_listed(
+        BufReader::new(report),
+        BufWriter::new(io::stdout().lock()),
+        &listed,
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -156,5 +195,106 @@ mod tests {
         ] {
             assert!(check(&format!("SF:{bad}\nDA:1,1\nend_of_record")).is_err());
         }
+    }
+
+    const LIB: &str = "crates/hermes-core/src/lib.rs";
+
+    /// Runs the drop pass and validation as the workflow chains them.
+    fn chain(text: &str, listed: &str, required: &str) -> Result<String, String> {
+        let mut kept = Vec::new();
+        drop_listed(text.as_bytes(), &mut kept, listed).map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        let root = fs::canonicalize(".").unwrap();
+        prepare(&kept[..], &mut out, &root, required).map_err(|e| e.to_string())?;
+        Ok(String::from_utf8(out).unwrap())
+    }
+
+    #[test]
+    fn drops_whole_listed_records_and_keeps_their_neighbours() {
+        let before = format!("SF:{FILE}\nDA:1,2\nDA:2,0\nend_of_record\n");
+        let after = "SF:.github/sonar/main.rs\nDA:3,1\nend_of_record\n";
+        let added = "SF:/home/runner/work/reformed-agent/reformed-agent/crates/missing.rs\nDA:3,4\nend_of_record\n";
+        let changed = format!("SF:{LIB}\nDA:7,1\nend_of_record\n");
+        let report = format!("{before}{added}{after}{changed}");
+        let listed = format!("crates/missing.rs\0{LIB}\0");
+        let mut kept = Vec::new();
+        drop_listed(report.as_bytes(), &mut kept, &listed).unwrap();
+        assert_eq!(String::from_utf8(kept).unwrap(), format!("{before}{after}"));
+        let result = chain(&report, &listed, ".github/sonar/");
+        assert_eq!(result.unwrap(), format!("{before}{after}"));
+    }
+
+    #[test]
+    fn a_truncated_listed_record_cannot_hide_its_neighbours() {
+        let next = format!("SF:{FILE}\nDA:1,1\nend_of_record\n");
+        let listed = "crates/missing.rs";
+        let report = format!("SF:{listed}\nDA:1,1\n{next}");
+        let mut kept = Vec::new();
+        drop_listed(report.as_bytes(), &mut kept, listed).unwrap();
+        assert_eq!(String::from_utf8(kept).unwrap(), next);
+        let stray = format!("SF:{listed}\nDA:1,1\nend_of_record\nDA:2,1\n{next}");
+        let error = chain(&stray, listed, ".github/sonar/");
+        assert_eq!(error.unwrap_err(), "invalid Rust coverage line");
+    }
+
+    #[test]
+    fn unlisted_missing_and_unsafe_sources_still_fail() {
+        let listed = "crates/other.rs\0crates/missing\0crates/missing.rs.orig\0";
+        let missing = format!(
+            "SF:crates/missing.rs\nDA:1,1\nend_of_record\nSF:{FILE}\nDA:1,1\nend_of_record\n"
+        );
+        let error = chain(&missing, listed, ".github/sonar/");
+        assert_eq!(
+            error.unwrap_err(),
+            "coverage does not match the checked-out Rust sources"
+        );
+        for bad in [
+            "/tmp/unrelated.rs",
+            "crates/../../outside.rs",
+            "crates\\other.rs",
+            "crates/Cargo.toml",
+        ] {
+            let error = chain(
+                &format!("SF:{bad}\nDA:1,1\nend_of_record\n"),
+                listed,
+                "crates/",
+            );
+            assert_eq!(
+                error.unwrap_err(),
+                "unexpected source path in Rust coverage"
+            );
+        }
+    }
+
+    #[test]
+    fn dropped_records_cannot_satisfy_the_required_scope() {
+        let report = format!("SF:{LIB}\nDA:1,1\nend_of_record\nSF:{FILE}\nDA:1,2\nend_of_record\n");
+        assert!(chain(&report, "", "crates/").is_ok());
+        let error = chain(&report, LIB, "crates/");
+        assert_eq!(
+            error.unwrap_err(),
+            "incomplete Rust coverage or no executed lines"
+        );
+    }
+
+    #[test]
+    fn empty_paths_are_rejected_not_dropped() {
+        for listed in ["", "crates/missing.rs\0"] {
+            let error = chain("SF:\nDA:1,1\nend_of_record\n", listed, "crates/");
+            assert_eq!(
+                error.unwrap_err(),
+                "unexpected source path in Rust coverage"
+            );
+        }
+    }
+
+    #[test]
+    fn drops_every_record_of_a_listed_file_in_crlf_reports() {
+        let kept = format!("SF:{FILE}\r\nDA:1,1\r\nend_of_record\r\n");
+        let gone = "SF:crates/missing.rs\r\nDA:1,1\r\nend_of_record\r\n";
+        let report = format!("{gone}{kept}{gone}{kept}");
+        let result = chain(&report, "crates/missing.rs\0", ".github/sonar/");
+        let expected = format!("SF:{FILE}\nDA:1,1\nend_of_record\n").repeat(2);
+        assert_eq!(result.unwrap(), expected);
     }
 }
