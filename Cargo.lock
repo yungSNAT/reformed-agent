@@ -2767,6 +2767,7 @@ name = "hermes-config"
 version = "0.25.2"
 dependencies = [
  "directories",
+ "dirs",
  "hermes-core",
  "indexmap",
  "jiff",
