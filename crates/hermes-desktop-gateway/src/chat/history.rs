@@ -107,6 +107,17 @@ async fn saved_rows(chat: &Arc<Chat>, id: &str) -> Result<Vec<Value>, RpcError> 
     }
 }
 
+async fn has_saved_rows(chat: &Chat, id: &str) -> Result<bool, RpcError> {
+    if !super::valid_session_id(id) {
+        return Err((RESUME_NOT_FOUND, "session not found".into()));
+    }
+    let lookup = id.to_string();
+    chat.with_store(move |store| store.has_chat_messages(&lookup))
+        .await
+        .and_then(|read| read.map_err(|e| e.to_string()))
+        .map_err(|e| (RESUME_STORAGE, e))
+}
+
 /// Attaches the connection to a live session, or to one saved earlier, and answers with its
 /// saved messages (each with `text`, which the terminal UI reads, and `content`).
 fn resume(req: Request) -> Reply {
@@ -119,11 +130,10 @@ fn resume(req: Request) -> Reply {
         let session: Arc<LiveSession> = match live {
             Some(session) => session,
             None => {
-                // Not live: its saved rows decide whether it can be resumed.
-                let rows = saved_rows(&req.chat, &id).await?;
+                let saved = has_saved_rows(&req.chat, &id).await?;
                 // One made live during the read is taken as it is.
                 let mut sessions = req.chat.lock_sessions();
-                if rows.is_empty() && !sessions.contains_key(&id) {
+                if !saved && !sessions.contains_key(&id) {
                     return Err((RESUME_NOT_FOUND, "session not found".into()));
                 }
                 Arc::clone(
@@ -239,6 +249,10 @@ fn clean_title(title: &str) -> Result<String, RpcError> {
     }
     Ok(cleaned)
 }
+
+#[cfg(test)]
+#[path = "cold_resume_tests.rs"]
+mod cold_resume_tests;
 
 #[cfg(test)]
 mod tests {
