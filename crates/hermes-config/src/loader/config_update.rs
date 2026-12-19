@@ -28,6 +28,12 @@ pub(super) struct Update<'a> {
     lock: File,
 }
 
+fn durable_config_error(operation: &str, path: &Path, err: &std::io::Error) -> ConfigError {
+    ConfigError::ParseError(
+        hermes_core::errors::storage_error::format_durable_write_error(operation, path, err),
+    )
+}
+
 fn lock_path(target: &Path) -> PathBuf {
     let mut name = target.as_os_str().to_owned();
     name.push(".lock");
@@ -38,7 +44,7 @@ fn lock_profile(target: &Path, timeout: Duration) -> Result<File, ConfigError> {
     let path = lock_path(target);
     if let Err(err) = create_profile_temp_file(&path, &path) {
         if err.kind() != std::io::ErrorKind::AlreadyExists {
-            return Err(io_to_config_error(err));
+            return Err(durable_config_error("create profile lock", &path, &err));
         }
     }
     // NFS emulates an exclusive `flock` with a lock that needs write access.
@@ -55,19 +61,19 @@ fn lock_profile(target: &Path, timeout: Duration) -> Result<File, ConfigError> {
             Err(TryLockError::WouldBlock) if start.elapsed() < timeout => {
                 std::thread::sleep(Duration::from_millis(10));
             }
-            Err(err) => return Err(lock_failed(err)),
+            Err(err) => return Err(lock_failed(&path, err)),
         }
     }
     check_no_follow_leaf(&path, Some(identity), true)?;
     Ok(file)
 }
 
-fn lock_failed(err: TryLockError) -> ConfigError {
+fn lock_failed(path: &Path, err: TryLockError) -> ConfigError {
     match err {
         TryLockError::WouldBlock => {
             ConfigError::MergeConflict("timed out waiting for profile lock".into())
         }
-        TryLockError::Error(err) => io_to_config_error(err),
+        TryLockError::Error(err) => durable_config_error("lock profile", path, &err),
     }
 }
 
@@ -86,7 +92,9 @@ fn snapshot(target: &Path) -> Result<Option<NoFollowRead>, ConfigError> {
 
 impl<'a> Update<'a> {
     pub(super) fn open(path: &'a Path) -> Result<(Self, Value), ConfigError> {
-        fs::create_dir_all(target_parent(path)).map_err(io_to_config_error)?;
+        let parent = target_parent(path);
+        fs::create_dir_all(parent)
+            .map_err(|err| durable_config_error("create config directory", parent, &err))?;
         let target = resolve_profile(path)?;
         let lock = lock_profile(&target, LOCK_TIMEOUT)?;
         let before = snapshot(&target)?;
@@ -152,29 +160,38 @@ fn replace_profile(path: &Path, bytes: &[u8], read: NoFollowRead) -> Result<(), 
     )
 }
 
+fn stage_profile_temp(
+    path: &Path,
+    parent: &Path,
+    bytes: &[u8],
+) -> std::io::Result<tempfile::NamedTempFile> {
+    use std::io::Write;
+
+    let mut temp = tempfile::Builder::new()
+        .prefix(".profile-")
+        .make_in(parent, |tmp| create_profile_temp_file(tmp, path))?;
+    temp.write_all(bytes)?;
+    temp.as_file().sync_all()?;
+    Ok(temp)
+}
+
 // A non-cooperating writer may create the profile after the last snapshot.
 // Publish only if the name is still free, with private access from creation.
 fn create_profile(path: &Path, bytes: &[u8]) -> Result<(), ConfigError> {
-    use std::io::Write;
-
     let parent = target_parent(path);
-    let mut temp = tempfile::Builder::new()
-        .prefix(".profile-")
-        .make_in(parent, |tmp| create_profile_temp_file(tmp, path))
-        .map_err(io_to_config_error)?;
-    temp.write_all(bytes).map_err(io_to_config_error)?;
-    temp.as_file().sync_all().map_err(io_to_config_error)?;
+    let temp = stage_profile_temp(path, parent, bytes)
+        .map_err(|err| durable_config_error("write profile", path, &err))?;
     super::verify_parent_unchanged(path, parent)?;
     temp.into_temp_path()
         .persist_noclobber(path)
-        .map_err(|err| publish_failed(err.error))
+        .map_err(|err| publish_failed(path, err.error))
 }
 
-fn publish_failed(err: std::io::Error) -> ConfigError {
+fn publish_failed(path: &Path, err: std::io::Error) -> ConfigError {
     if err.kind() == std::io::ErrorKind::AlreadyExists {
         ConfigError::MergeConflict("another writer created the profile".into())
     } else {
-        io_to_config_error(err)
+        durable_config_error("publish profile", path, &err)
     }
 }
 

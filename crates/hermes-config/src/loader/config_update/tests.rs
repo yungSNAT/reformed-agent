@@ -308,14 +308,17 @@ fn a_changed_managed_policy_or_a_failed_lock_stops_the_save() {
 
     let io = || std::io::Error::other("synthetic");
     assert!(matches!(
-        lock_failed(TryLockError::WouldBlock),
+        lock_failed(&path, TryLockError::WouldBlock),
         ConfigError::MergeConflict(_)
     ));
     assert!(matches!(
-        lock_failed(TryLockError::Error(io())),
+        lock_failed(&path, TryLockError::Error(io())),
         ConfigError::ParseError(_)
     ));
-    assert!(matches!(publish_failed(io()), ConfigError::ParseError(_)));
+    assert!(matches!(
+        publish_failed(&path, io()),
+        ConfigError::ParseError(_)
+    ));
 }
 
 #[test]
@@ -335,4 +338,42 @@ fn a_new_provider_does_not_inherit_the_previous_inline_endpoint_on_reload() {
         let routes = serde_yaml::to_string(&config.llm_providers).unwrap();
         assert!(!routes.contains("source"), "{routes}");
     }
+}
+
+#[test]
+fn durable_profile_write_errors_surface_disk_full_and_directory_causes() {
+    let home = tempdir().expect("create tempdir");
+    let path = home.path().join("config.yaml");
+
+    let disk_full = std::io::Error::new(std::io::ErrorKind::StorageFull, "no space");
+    let publish_err = publish_failed(&path, disk_full);
+    assert!(
+        matches!(&publish_err, ConfigError::ParseError(msg) if msg.contains("publish profile") && msg.contains("disk full")),
+        "expected disk full publish diagnostic, got: {publish_err:?}"
+    );
+
+    let lock_disk_full = std::io::Error::new(std::io::ErrorKind::StorageFull, "enospc");
+    let lock_err = lock_failed(&path, TryLockError::Error(lock_disk_full));
+    assert!(
+        matches!(&lock_err, ConfigError::ParseError(msg) if msg.contains("lock profile") && msg.contains("disk full")),
+        "expected disk full lock diagnostic, got: {lock_err:?}"
+    );
+
+    let missing_profile = home.path().join("missing/config.yaml");
+    let write_err = create_profile(&missing_profile, b"model: first\n")
+        .expect_err("creating profile in missing directory must fail");
+    assert!(
+        matches!(&write_err, ConfigError::ParseError(msg) if msg.contains("write profile failed for")),
+        "expected structured write profile error, got: {write_err:?}"
+    );
+
+    let blocker = home.path().join("blocker");
+    fs::write(&blocker, b"file").expect("write blocker file");
+    let dir_err = Update::open(&blocker.join("config.yaml"))
+        .err()
+        .expect("opening profile under regular file must fail");
+    assert!(
+        matches!(&dir_err, ConfigError::ParseError(msg) if msg.contains("create config directory failed for")),
+        "expected structured directory error, got: {dir_err:?}"
+    );
 }
