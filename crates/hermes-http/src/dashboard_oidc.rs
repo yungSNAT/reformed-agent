@@ -19,6 +19,7 @@ use axum::response::Response;
 use jsonwebtoken::jwk::JwkSet;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use subtle::ConstantTimeEq;
 use tokio::time::Instant;
 use uuid::Uuid;
 
@@ -26,7 +27,7 @@ use self::config::oidc_public_status;
 #[cfg(test)]
 use self::config::DEFAULT_SESSION_TTL_SECONDS;
 use self::cookies::{
-    clear_cookie, cookie_value, json_response, redirect_with_cookie, sign_cookie,
+    clear_cookie_with_security, cookie_value, json_response, redirect_with_cookie, sign_cookie,
     verify_signed_json,
 };
 use self::http_client::{
@@ -128,9 +129,12 @@ pub async fn auth_status(headers: HeaderMap) -> Response {
 }
 
 pub async fn auth_logout() -> Response {
+    let secure = DashboardAuthConfig::from_env()
+        .oidc
+        .is_some_and(|oidc| oidc.cookie_secure);
     let mut response = json_response(StatusCode::OK, json!({"status": "ok", "logged_out": true}));
-    clear_cookie(&mut response, SESSION_COOKIE);
-    clear_cookie(&mut response, LOGIN_COOKIE);
+    clear_cookie_with_security(&mut response, SESSION_COOKIE, secure);
+    clear_cookie_with_security(&mut response, LOGIN_COOKIE, secure);
     response
 }
 
@@ -203,7 +207,7 @@ fn validate_callback_login(
     if login.exp <= jiff::Timestamp::now().as_second() {
         return Err("OIDC login cookie expired".to_string());
     }
-    if login.state != state {
+    if !bool::from(login.state.as_bytes().ct_eq(state.as_bytes())) {
         return Err("OIDC state mismatch".to_string());
     }
     Ok(login)
@@ -242,6 +246,12 @@ pub async fn oidc_callback(
     complete_oidc_callback(&oidc, &login, code, &OidcHttpPolicy::default()).await
 }
 
+fn callback_error_response(status: StatusCode, error: &str, cookie_secure: bool) -> Response {
+    let mut response = json_response(status, json!({"error": error}));
+    clear_cookie_with_security(&mut response, LOGIN_COOKIE, cookie_secure);
+    response
+}
+
 fn build_session_redirect(
     oidc: &DashboardOidcConfig,
     claims: DashboardIdTokenClaims,
@@ -255,9 +265,10 @@ fn build_session_redirect(
         })
         .flatten()
     else {
-        return json_response(
+        return callback_error_response(
             StatusCode::SERVICE_UNAVAILABLE,
-            json!({"error": "OIDC session TTL is invalid"}),
+            "OIDC session TTL is invalid",
+            oidc.cookie_secure,
         );
     };
     let session = DashboardSessionClaims {
@@ -276,7 +287,7 @@ fn build_session_redirect(
     );
     let safe_return = sanitize_return_to(Some(return_to));
     let mut response = redirect_with_cookie(&safe_return, &session_cookie);
-    clear_cookie(&mut response, LOGIN_COOKIE);
+    clear_cookie_with_security(&mut response, LOGIN_COOKIE, oidc.cookie_secure);
     response
 }
 
@@ -321,12 +332,13 @@ async fn complete_oidc_callback(
 ) -> Response {
     let claims = match run_callback_exchange(oidc, login, code, policy).await {
         Ok(claims) => claims,
-        Err((status, err)) => return json_response(status, json!({"error": err})),
+        Err((status, err)) => return callback_error_response(status, &err, oidc.cookie_secure),
     };
     if !claim_allowed(&claims, oidc) {
-        return json_response(
+        return callback_error_response(
             StatusCode::FORBIDDEN,
-            json!({"error": "OIDC identity is not allowlisted"}),
+            "OIDC identity is not allowlisted",
+            oidc.cookie_secure,
         );
     }
     build_session_redirect(oidc, claims, &login.return_to)
@@ -478,3 +490,7 @@ mod jwt_tests;
 #[cfg(test)]
 #[path = "dashboard_oidc/validate_tests.rs"]
 mod validate_tests;
+
+#[cfg(test)]
+#[path = "dashboard_oidc/oidc_security_tests.rs"]
+mod oidc_security_tests;
