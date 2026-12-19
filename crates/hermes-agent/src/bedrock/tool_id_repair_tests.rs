@@ -467,3 +467,59 @@ async fn bedrock_stream_reports_truncated_chunked_read_and_frame_decode_errors()
         Some(Err(AgentError::LlmApi(m))) if m.contains("ConverseStream read failed")
     ));
 }
+
+#[test]
+fn sanitize_bedrock_tool_use_id_skips_leading_and_collapses_repeated_separators() {
+    let id = sanitize_bedrock_tool_use_id("::a//b");
+    assert_eq!(id.rsplit_once('_').map(|(prefix, _)| prefix), Some("a_b"));
+}
+
+#[test]
+fn remapper_pairs_repeated_invalid_raw_results_in_fifo_order() {
+    let mut r = ToolUseIdRemapper::new();
+    let w1 = r.register_tool_use("alpha:beta");
+    let w2 = r.register_tool_use("alpha:beta");
+    assert_eq!(r.resolve_tool_result(Some("alpha:beta")), w1);
+    assert_eq!(r.resolve_tool_result(Some("alpha:beta")), w2);
+}
+
+#[test]
+fn remapper_result_by_wire_id_consumes_that_pending_tool_use() {
+    let mut r = ToolUseIdRemapper::new();
+    let w1 = r.register_tool_use("alpha:beta");
+    let w2 = r.register_tool_use("alpha:beta");
+    assert_eq!(r.resolve_tool_result(Some(&w1)), w1);
+    assert_eq!(r.resolve_tool_result(Some("alpha:beta")), w2);
+}
+
+fn finish_reason_after(event_type: &str, payload: &[u8]) -> Option<String> {
+    let mut body = event_frame(event_type, payload);
+    body.extend_from_slice(&event_frame(
+        "messageStop",
+        br#"{"messageStop":{"stopReason":"end_turn"}}"#,
+    ));
+    let mut state = BedrockStreamState::new(ToolUseIdRemapper::new());
+    state
+        .push_bytes(&body)
+        .expect("stream chunks")
+        .pop()
+        .and_then(|chunk| chunk.finish_reason)
+}
+
+#[test]
+fn bedrock_stream_keeps_stop_finish_reason_for_text_only_stream() {
+    let reason = finish_reason_after(
+        "contentBlockDelta",
+        br#"{"contentBlockDelta":{"contentBlockIndex":0,"delta":{"text":"hi"}}}"#,
+    );
+    assert_eq!(reason.as_deref(), Some("stop"));
+}
+
+#[test]
+fn bedrock_stream_maps_stop_to_tool_calls_after_tool_delta() {
+    let reason = finish_reason_after(
+        "contentBlockStart",
+        br#"{"contentBlockStart":{"contentBlockIndex":0,"start":{"toolUse":{"toolUseId":"call_0","name":"read_file"}}}}"#,
+    );
+    assert_eq!(reason.as_deref(), Some("tool_calls"));
+}
