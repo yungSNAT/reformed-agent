@@ -9,6 +9,15 @@ use serde_json::{Map, Value};
 
 use crate::rpc_scope::{policy_for_method, MethodPolicy, RpcScope, SessionBinding};
 
+/// Methods whose handlers enforce `Origin::Local` and must not be advertised to remote clients.
+pub const LOCAL_ORIGIN_ONLY_METHODS: &[&str] = &[
+    "model.options",
+    "model.save_key",
+    "model.disconnect",
+    "provider.verify_key",
+    "reload.env",
+];
+
 /// Live caller authorization envelope evaluated before every RPC handler executes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RpcCallerPolicy {
@@ -47,6 +56,40 @@ impl RpcCallerPolicy {
             revocation_generation,
             expires_at_ms: u64::MAX,
         }
+    }
+
+    fn permitted_method_policy(
+        &self,
+        method: &str,
+        is_local_origin: bool,
+    ) -> Option<&'static MethodPolicy> {
+        let policy = policy_for_method(method)?;
+        let allowed = self.scopes.contains(&policy.scope)
+            && (is_local_origin || !LOCAL_ORIGIN_ONLY_METHODS.contains(&policy.method));
+        allowed.then_some(policy)
+    }
+
+    /// Returns whether `self` may discover `method` on a connection with the given origin.
+    #[must_use]
+    pub fn permits_method_discovery(&self, method: &str, is_local_origin: bool) -> bool {
+        self.permitted_method_policy(method, is_local_origin)
+            .is_some()
+    }
+
+    /// Filters `methods` to those `self` may discover on a connection with the given origin.
+    #[must_use]
+    pub fn filter_advertised_methods<'a>(
+        &self,
+        methods: impl IntoIterator<Item = &'a str>,
+        is_local_origin: bool,
+    ) -> Vec<&'static str> {
+        methods
+            .into_iter()
+            .filter_map(|method| {
+                self.permitted_method_policy(method, is_local_origin)
+                    .map(|policy| policy.method)
+            })
+            .collect()
     }
 }
 
@@ -88,13 +131,44 @@ impl RpcAuthGate {
         Self::new(
             caller,
             active_revocation_gen,
-            Arc::new(move || origin.elapsed().as_millis() as u64),
+            Arc::new(move || u64::try_from(origin.elapsed().as_millis()).unwrap_or(u64::MAX)),
         )
     }
 
     #[must_use]
     pub fn caller(&self) -> &RpcCallerPolicy {
         &self.caller
+    }
+
+    fn is_live(&self) -> bool {
+        let now = (self.now_ms)();
+        let active_gen = self.active_revocation_gen.load(Ordering::Acquire);
+        self.caller.revocation_generation == active_gen && now < self.caller.expires_at_ms
+    }
+
+    /// Returns whether this live gate advertises `method` to the caller (fail-closed when
+    /// revoked, expired, unknown, missing scope, or restricted to local origins).
+    #[must_use]
+    pub fn advertises_method(&self, method: &str, is_local_origin: bool) -> bool {
+        self.is_live()
+            && self
+                .caller
+                .permits_method_discovery(method, is_local_origin)
+    }
+
+    /// Filters `methods` to those advertised by this live gate, returning an empty list
+    /// when the gate is revoked or expired.
+    #[must_use]
+    pub fn filter_advertised_methods<'a>(
+        &self,
+        methods: impl IntoIterator<Item = &'a str>,
+        is_local_origin: bool,
+    ) -> Vec<&'static str> {
+        if !self.is_live() {
+            return Vec::new();
+        }
+        self.caller
+            .filter_advertised_methods(methods, is_local_origin)
     }
 
     /// Evaluates live authorization for one RPC call immediately before handler dispatch.
@@ -259,3 +333,7 @@ pub fn execute_batch_authorized<T>(
 #[cfg(test)]
 #[path = "rpc_authorize_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "rpc_authorize_discovery_tests.rs"]
+mod discovery_tests;

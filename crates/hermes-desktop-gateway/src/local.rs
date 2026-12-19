@@ -19,7 +19,7 @@
 #[cfg(unix)]
 use std::fs::canonicalize as resolve_home;
 #[cfg(unix)]
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 #[cfg(unix)]
 use std::os::fd::AsRawFd;
 #[cfg(unix)]
@@ -35,6 +35,10 @@ use serde_json::{json, Map, Value};
 #[cfg(unix)]
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 
+mod guards;
+use guards::loopback_origin;
+#[cfg(unix)]
+use guards::{log_tail, record_pid, try_acquire_control_permit, MAX_CONTROL_CONNECTIONS};
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
@@ -323,15 +327,6 @@ pub fn lock_holder(home: &Path) -> Result<LockHolder, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(LockHolder::Free),
         Err(e) => Err(format!("cannot use {}: {e}", path.display())),
     }
-}
-
-/// The pid the lock's record names, read from the start of `file`.
-#[cfg(unix)]
-fn record_pid(file: &mut std::fs::File) -> Option<u32> {
-    let mut record = String::new();
-    file.read_to_string(&mut record).ok()?;
-    let pid = serde_json::from_str::<Value>(&record).ok()?["pid"].as_u64()?;
-    u32::try_from(pid).ok()
 }
 
 /// How many times a claim tries a lock held by another descriptor, 20 ms apart: an ensure probing
@@ -631,20 +626,27 @@ struct Control {
 
 #[cfg(unix)]
 async fn serve_control(listener: tokio::net::UnixListener, control: Arc<Control>) {
+    let permits = Arc::new(tokio::sync::Semaphore::new(MAX_CONTROL_CONNECTIONS));
     loop {
-        handle_accepted(listener.accept().await, &control).await;
+        handle_accepted_bounded(listener.accept().await, &control, &permits).await;
     }
 }
 
 #[cfg(unix)]
-async fn handle_accepted(
+async fn handle_accepted_bounded(
     accepted: std::io::Result<(tokio::net::UnixStream, tokio::net::unix::SocketAddr)>,
     control: &Arc<Control>,
+    permits: &Arc<tokio::sync::Semaphore>,
 ) {
     match accepted {
         Ok((stream, _)) => {
+            let Some(permit) = try_acquire_control_permit(permits) else {
+                drop(stream);
+                return;
+            };
             let control = Arc::clone(control);
             tokio::spawn(async move {
+                let _permit = permit;
                 let _ = tokio::time::timeout(CONTROL_TIMEOUT, answer_connection(stream, &control))
                     .await;
             });
@@ -652,6 +654,16 @@ async fn handle_accepted(
         // Out of descriptors, say: try again shortly instead of spinning.
         Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
     }
+}
+
+#[cfg(unix)]
+#[cfg(test)]
+async fn handle_accepted(
+    accepted: std::io::Result<(tokio::net::UnixStream, tokio::net::unix::SocketAddr)>,
+    control: &Arc<Control>,
+) {
+    let permits = Arc::new(tokio::sync::Semaphore::new(MAX_CONTROL_CONNECTIONS));
+    handle_accepted_bounded(accepted, control, &permits).await;
 }
 
 #[cfg(unix)]
@@ -1059,28 +1071,6 @@ fn spawn(home: &Path, command: &mut Command) -> std::io::Result<Started> {
     })
 }
 
-/// The last lines the start wrote, up to [`MAX_DETAIL`] characters.
-#[cfg(unix)]
-fn log_tail(path: &Path, offset: u64) -> String {
-    let mut text = String::new();
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path);
-    if let Ok(mut file) = file {
-        let len = file.metadata().map(|m| m.len()).unwrap_or(0);
-        let from = offset.max(len.saturating_sub(4096));
-        if file.seek(SeekFrom::Start(from)).is_ok() {
-            let mut raw = Vec::new();
-            let _ = file.read_to_end(&mut raw);
-            text = String::from_utf8_lossy(&raw).into_owned();
-        }
-    }
-    let text = text.trim();
-    let skip = text.chars().count().saturating_sub(MAX_DETAIL);
-    text.chars().skip(skip).collect()
-}
-
 /// Why the control socket of a home cannot be used.
 #[cfg(unix)]
 enum Unreachable {
@@ -1362,27 +1352,6 @@ fn endpoint_verdict(line: &[u8], home: &Path) -> Verdict {
             "supervisor": supervisor,
         })),
     }
-}
-
-/// `http(s)://<loopback ip>:<port>` with nothing else, as upstream's `_endpoint` requires.
-fn loopback_origin(origin: &str) -> bool {
-    let Some(rest) = origin
-        .strip_prefix("http://")
-        .or_else(|| origin.strip_prefix("https://"))
-    else {
-        return false;
-    };
-    let Some((host, port)) = rest.rsplit_once(':') else {
-        return false;
-    };
-    let host = host
-        .strip_prefix('[')
-        .and_then(|h| h.strip_suffix(']'))
-        .unwrap_or(host);
-    port.parse::<u16>().is_ok_and(|p| p > 0)
-        && host
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback())
 }
 
 #[cfg(all(test, unix))]
