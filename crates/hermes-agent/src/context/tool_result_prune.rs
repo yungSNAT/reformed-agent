@@ -12,7 +12,7 @@
 //! when `read_file` runs on this machine, and go with their session when it is
 //! deleted.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -429,12 +429,32 @@ impl Drop for CacheUse {
 pub fn cache_ttl_for_model(model: &str, ttl: hermes_config::PromptCacheTtl) -> Duration {
     if model.to_ascii_lowercase().contains("claude") {
         match ttl {
-            hermes_config::PromptCacheTtl::FiveMinutes => ANTHROPIC_CACHE_TTL,
             hermes_config::PromptCacheTtl::OneHour => Duration::from_secs(ttl.seconds()),
+            _ => ANTHROPIC_CACHE_TTL,
         }
     } else {
         AUTOMATIC_CACHE_TTL
     }
+}
+
+/// Sessions whose `cache_ttl: auto` tier moved to `1h`.
+static AUTO_TIER_UPGRADED: LazyLock<Mutex<HashSet<String>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
+/// Keep `session_id` on the `1h` tier for the rest of the process.
+pub fn mark_auto_tier_upgraded(session_id: &str) {
+    AUTO_TIER_UPGRADED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(session_id.to_string());
+}
+
+/// True when `session_id`'s `cache_ttl: auto` tier moved to `1h`.
+pub fn auto_tier_upgraded(session_id: &str) -> bool {
+    AUTO_TIER_UPGRADED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .contains(session_id)
 }
 
 /// True when this process saw `session_id` use its cache more than `ttl` ago.

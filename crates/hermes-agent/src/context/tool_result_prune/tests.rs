@@ -479,3 +479,17 @@ fn archive_edge_cases_cover_shallow_path_and_exhausted_attempts() {
     let dir = tempfile::tempdir().unwrap();
     assert!(write_archive_attempts(dir.path(), "s", "tool", "call", "body", 0).is_none());
 }
+
+#[test]
+fn auto_tier_upgrades_persist_across_many_concurrent_sessions() {
+    mark_auto_tier_upgraded("auto-oldest");
+    for i in 0..CLOCK_SESSIONS_MAX + 5 {
+        mark_auto_tier_upgraded(&format!("auto-fill-{i}"));
+    }
+    assert!(auto_tier_upgraded("auto-oldest"));
+    assert!(auto_tier_upgraded(&format!(
+        "auto-fill-{}",
+        CLOCK_SESSIONS_MAX + 4
+    )));
+    assert!(!auto_tier_upgraded("auto-never-upgraded"));
+}

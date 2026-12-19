@@ -666,7 +666,7 @@ terminal:
     #[test]
     fn prompt_caching_reads_the_documented_keys_and_defaults_to_spending_nothing() {
         let cfg = GatewayConfig::default();
-        assert_eq!(cfg.prompt_caching.cache_ttl, PromptCacheTtl::FiveMinutes);
+        assert_eq!(cfg.prompt_caching.cache_ttl, PromptCacheTtl::Auto);
         assert_eq!(cfg.prompt_caching.keep_alive.pings(), 0);
         assert!(!cfg.prompt_caching.compact_when_cold);
 
@@ -702,6 +702,41 @@ prompt_caching:
             ..Default::default()
         };
         assert!(saved(&hour).contains("prompt_caching:") && saved(&hour).contains("1h"));
+    }
+
+    #[test]
+    fn prompt_caching_accepts_upstream_auto_tier() {
+        let cfg: GatewayConfig =
+            serde_yaml::from_str("prompt_caching:\n  cache_ttl: auto\n").expect("auto");
+        assert_eq!(cfg.prompt_caching.cache_ttl, PromptCacheTtl::Auto);
+        assert_eq!(cfg.prompt_caching.cache_ttl.seconds(), 300);
+        // Auto is the default, so a saved config omits it; an explicit 5m is kept.
+        assert!(!serde_yaml::to_string(&cfg).expect("serialize").contains("prompt_caching"));
+        let five: GatewayConfig =
+            serde_yaml::from_str("prompt_caching:\n  cache_ttl: 5m\n").expect("5m");
+        assert!(serde_yaml::to_string(&five).expect("serialize").contains("cache_ttl: 5m"));
+        assert!(serde_yaml::from_str::<GatewayConfig>("prompt_caching:\n  cache_ttl: Auto\n").is_err());
+    }
+
+    #[test]
+    fn delegation_max_iterations_reads_like_upstream_turn_limit() {
+        let read = |raw: &str| {
+            serde_yaml::from_str::<GatewayConfig>(&format!("delegation:\n  max_iterations: {raw}\n"))
+                .expect("delegation section")
+                .delegation
+                .max_iterations
+        };
+        assert_eq!(GatewayConfig::default().delegation.max_iterations, None);
+        assert_eq!(read("7"), Some(7));
+        assert_eq!(read("7.9"), Some(7));
+        assert_eq!(read("\" 9 \""), Some(9));
+        assert_eq!(read("\"4.5\""), Some(4));
+        assert_eq!(read("99999999999"), Some(u32::MAX));
+        for none in ["null", "0", "-1", "unlimited", "\"\"", "true", "[1]"] {
+            assert_eq!(read(none), None, "{none}");
+        }
+        let cfg: GatewayConfig = serde_yaml::from_str("delegation:\n  max_iterations: 5\n").unwrap();
+        assert!(serde_yaml::to_string(&cfg).unwrap().contains("max_iterations: 5"));
     }
 
     #[test]
