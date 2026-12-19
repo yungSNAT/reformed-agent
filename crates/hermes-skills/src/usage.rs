@@ -11,6 +11,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::skill::SkillError;
+use crate::store::{read_regular_file_bounded_no_follow, MAX_SKILL_META_BYTES};
+
+#[cfg(test)]
+mod security_tests;
 
 pub const STATE_ACTIVE: &str = "active";
 pub const STATE_STALE: &str = "stale";
@@ -133,7 +137,7 @@ fn acquire_usage_lock_with_timeout(
 
 pub fn load_usage(skills_dir: &Path) -> BTreeMap<String, SkillUsageRecord> {
     let path = usage_file(skills_dir);
-    let Ok(raw) = fs::read_to_string(path) else {
+    let Ok(raw) = read_regular_file_bounded_no_follow(&path, MAX_SKILL_META_BYTES) else {
         return BTreeMap::new();
     };
     serde_json::from_str::<BTreeMap<String, SkillUsageRecord>>(&raw).unwrap_or_default()
@@ -231,7 +235,7 @@ pub fn forget(skills_dir: &Path, skill_name: &str) -> Result<(), SkillError> {
 }
 
 pub(crate) fn read_skill_name_from_file(path: &Path, fallback: &str) -> String {
-    let Ok(raw) = fs::read_to_string(path) else {
+    let Ok(raw) = read_regular_file_bounded_no_follow(path, MAX_SKILL_META_BYTES) else {
         return fallback.to_string();
     };
     let trimmed = raw.trim_start();
@@ -264,7 +268,10 @@ pub(crate) fn read_skill_name_from_dir(skill_dir: &Path) -> String {
 
 fn bundled_skill_names(skills_dir: &Path) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
-    let Ok(raw) = fs::read_to_string(skills_dir.join(".bundled_manifest")) else {
+    let Ok(raw) = read_regular_file_bounded_no_follow(
+        &skills_dir.join(".bundled_manifest"),
+        MAX_SKILL_META_BYTES,
+    ) else {
         return names;
     };
     for line in raw.lines().map(str::trim).filter(|line| !line.is_empty()) {
@@ -307,7 +314,10 @@ struct HubInstalledEntry {
 
 fn hub_installed_names(skills_dir: &Path) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
-    let Ok(raw) = fs::read_to_string(skills_dir.join(".hub").join("lock.json")) else {
+    let Ok(raw) = read_regular_file_bounded_no_follow(
+        &skills_dir.join(".hub").join("lock.json"),
+        MAX_SKILL_META_BYTES,
+    ) else {
         return names;
     };
     let Ok(lock) = serde_json::from_str::<HubLock>(&raw) else {
@@ -330,11 +340,13 @@ fn hub_installed_names(skills_dir: &Path) -> BTreeSet<String> {
             names.insert(entry.name.trim().to_string());
         }
         if !entry.install_path.trim().is_empty() {
-            let path = Path::new(entry.install_path.trim());
-            if let Some(base) = path.file_name().and_then(|v| v.to_str()) {
+            let install_path = entry.install_path.trim();
+            let Some(skill_dir) = hermes_config::join_confined(skills_dir, install_path) else {
+                continue;
+            };
+            if let Some(base) = skill_dir.file_name().and_then(|v| v.to_str()) {
                 names.insert(base.to_string());
             }
-            let skill_dir = skills_dir.join(path);
             if skill_dir.join("SKILL.md").exists() {
                 names.insert(read_skill_name_from_dir(&skill_dir));
             }
