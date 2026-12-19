@@ -1,10 +1,10 @@
 use std::collections::{BTreeMap, HashSet};
 use std::io::{Read, Write};
-use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 #[cfg(target_os = "macos")]
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+use std::{fs::TryLockError, net::TcpListener};
 
 use base64::engine::general_purpose::{
     URL_SAFE as BASE64_URL_SAFE, URL_SAFE_NO_PAD as BASE64_URL_SAFE_NO_PAD,
@@ -119,7 +119,7 @@ async fn acquire_nous_refresh_lock_async(path: &Path) -> Result<std::fs::File, A
     let file = run_blocking_io(move || open_auth_store_lock_file(&open_path, ".nous-refresh.lock"))
         .await?;
     while let Err(err) = file.try_lock() {
-        let wait = matches!(err, std::fs::TryLockError::WouldBlock).then_some(());
+        let wait = matches!(err, TryLockError::WouldBlock).then_some(());
         wait.ok_or_else(|| auth_store_lock_err(path, err))?;
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
