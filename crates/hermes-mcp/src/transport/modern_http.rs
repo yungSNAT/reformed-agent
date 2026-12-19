@@ -213,6 +213,12 @@ async fn read_bounded_body(
     response: &mut reqwest::Response,
     limit: usize,
 ) -> Result<Vec<u8>, McpError> {
+    if let Some(len) = response.content_length().filter(|&n| n > limit as u64) {
+        return Err(McpError::Protocol {
+            code: -32600,
+            message: format!("MCP message exceeds limit: {len} bytes > {limit} bytes"),
+        });
+    }
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|_| invalid_result())? {
         enforce_message_size(bytes.len().saturating_add(chunk.len()), limit)?;
@@ -221,40 +227,78 @@ async fn read_bounded_body(
     Ok(bytes)
 }
 
+fn inspect_sse_event(raw: &[u8], id: &Value, limit: usize) -> Result<Option<Value>, McpError> {
+    enforce_message_size(raw.len(), limit)?;
+    let text = std::str::from_utf8(raw).map_err(|_| invalid_result())?;
+    let Some((_, data)) = sse_event_fields(text) else {
+        return Ok(None);
+    };
+    let message: Value = serde_json::from_str(&data).map_err(|_| invalid_result())?;
+    if response_matches(&message, id) {
+        return Ok(Some(message));
+    }
+    if message.get("id").is_some() && message.get("method").is_some() {
+        return Err(invalid_result());
+    }
+    Ok(None)
+}
+
+async fn append_stream_chunk(
+    response: &mut reqwest::Response,
+    deadline: Option<tokio::time::Instant>,
+    bytes: &mut Vec<u8>,
+    total_bytes: &mut usize,
+    stream_limit: usize,
+) -> Result<(), McpError> {
+    let chunk = match deadline {
+        Some(deadline) => {
+            if tokio::time::Instant::now() >= deadline {
+                return Err(invalid_result());
+            }
+            tokio::time::timeout_at(deadline, response.chunk())
+                .await
+                .map_err(|_| invalid_result())?
+        }
+        None => response.chunk().await,
+    };
+    let chunk = chunk
+        .map_err(|_| invalid_result())?
+        .ok_or_else(invalid_result)?;
+    *total_bytes = total_bytes.saturating_add(chunk.len());
+    enforce_message_size(*total_bytes, stream_limit)?;
+    bytes.extend_from_slice(&chunk);
+    Ok(())
+}
+
 async fn read_scoped_stream(
     response: &mut reqwest::Response,
     id: &Value,
     limit: usize,
     timeout: Duration,
 ) -> Result<Value, McpError> {
+    let deadline = tokio::time::Instant::now().checked_add(timeout);
+    let stream_limit = limit.saturating_mul(4);
+    let mut total_bytes: usize = 0;
     let mut bytes = Vec::new();
     let mut events = SseResponseFinder::default();
     loop {
-        let chunk = tokio::time::timeout(timeout, response.chunk())
-            .await
-            .map_err(|_| invalid_result())?
-            .map_err(|_| invalid_result())?
-            .ok_or_else(invalid_result)?;
-        let remaining = limit.saturating_sub(bytes.len());
-        bytes.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+        append_stream_chunk(
+            response,
+            deadline,
+            &mut bytes,
+            &mut total_bytes,
+            stream_limit,
+        )
+        .await?;
         while let Some(event) = events.next_event(&bytes) {
-            let text = std::str::from_utf8(&bytes[event]).map_err(|_| invalid_result())?;
-            if let Some((_, data)) = sse_event_fields(text) {
-                let message: Value = serde_json::from_str(&data).map_err(|_| invalid_result())?;
-                if response_matches(&message, id) {
-                    return Ok(message);
-                }
-                if message.get("id").is_some() && message.get("method").is_some() {
-                    return Err(invalid_result());
-                }
+            let end = event.end;
+            if let Some(reply) = inspect_sse_event(&bytes[event], id, limit)? {
+                return Ok(reply);
             }
+            bytes.drain(..end);
+            events.consume(end);
         }
-        enforce_message_size(
-            bytes
-                .len()
-                .saturating_add(chunk.len().saturating_sub(remaining)),
-            limit,
-        )?;
+        enforce_message_size(bytes.len(), limit)?;
     }
 }
 
@@ -361,3 +405,7 @@ mod tests {
         stub.await.unwrap();
     }
 }
+
+#[cfg(test)]
+#[path = "modern_http_stream_tests.rs"]
+mod stream_tests;
