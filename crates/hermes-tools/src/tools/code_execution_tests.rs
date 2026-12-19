@@ -523,3 +523,14 @@ fn msix_git_rewrite_removes_duplicate_path_spellings() {
     assert!(env.contains_key("ProgramFiles"));
     assert_eq!(env["KEEP_ME"], "1");
 }
+
+#[test]
+fn host_bash_names_a_bash_binary() {
+    let shell = host_bash();
+    assert!(
+        Path::new(&shell)
+            .file_stem()
+            .is_some_and(|stem| stem.eq_ignore_ascii_case("bash")),
+        "{shell}"
+    );
+}
