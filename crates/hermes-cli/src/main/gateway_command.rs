@@ -3,6 +3,7 @@ type ToolCompleteCallback = Box<dyn Fn(&str, &str) + Send + Sync>;
 
 include!("gateway_command/desktop.rs");
 include!("gateway_command/migrate.rs");
+include!("gateway_command/supervise.rs");
 
 /// Ctrl+C, or on Unix the SIGTERM `reformed gateway stop` sends. Listening starts on the call, not
 /// when the future is first polled, so a signal sent as soon as the run reports ready is not met
@@ -77,6 +78,19 @@ async fn run_gateway(
     yes: bool,
     _deep: bool,
 ) -> Result<(), AgentError> {
+    let home = hermes_state_root(&cli);
+    let action_here = action.as_deref();
+    // The per-user launchd service belongs to the default gateway.
+    #[cfg(target_os = "macos")]
+    let default_profile = hermes_cli::profiles::root_of_home(&home) == home;
+    if let Some(done) = supervised_profile_action(
+        &home,
+        action_here,
+        supervisor_is_live,
+        &mut std::io::stdout(),
+    ) {
+        return done.map_err(|err| AgentError::Io(err.to_string()));
+    }
     let config =
         load_config(cli.config_dir.as_deref()).map_err(|e| AgentError::Config(e.to_string()))?;
 
@@ -95,7 +109,7 @@ async fn run_gateway(
         }
         Some("restart") => {
             #[cfg(target_os = "macos")]
-            if try_restart_gateway_service()? {
+            if default_profile && try_restart_gateway_service()? {
                 println!("Gateway service restarted.");
                 return Ok(());
             }
@@ -123,7 +137,7 @@ async fn run_gateway(
         }
         None | Some("run") | Some("start") => {
             #[cfg(target_os = "macos")]
-            if matches!(action.as_deref(), Some("start")) && try_start_gateway_service()? {
+            if default_profile && action_here == Some("start") && try_start_gateway_service()? {
                 println!("Gateway service started.");
                 return Ok(());
             }
@@ -340,7 +354,9 @@ async fn run_gateway(
             // Listen before `gateway stop` can find this process through the pid file or ensure
             // can report it ready through the socket: a SIGTERM sent before the listeners exist
             // takes the default action and leaves the socket and state file behind.
-            let shutdown = gateway_shutdown_signal();
+            let token = SUPERVISOR_LAUNCH_TOKEN.clone();
+            let shutdown = gateway_shutdown_signal()
+                .map(|signal| or_supervisor_gone(signal, token.clone(), std::io::stdin()));
             let own_pid = std::process::id();
             write_gateway_pid(&pid_path, own_pid)?;
             // Ready for the desktop only now, so `gateway stop` can stop what ensure reports.
@@ -364,8 +380,6 @@ async fn run_gateway(
                         .await;
                 }
             });
-            println!("Gateway runtime initialized with context-aware model/provider routing.");
-            println!("Gateway is ready. Press Ctrl+C to stop.");
             #[cfg(windows)]
             let shutdown = shutdown.map(|signal| async {
                 let stop = desktop.as_ref().map(|runtime| runtime.stop_requested());
@@ -374,7 +388,20 @@ async fn run_gateway(
                     Some(()) = futures::future::OptionFuture::from(stop) => {},
                 }
             });
-            let stopping = await_gateway_shutdown(shutdown).await;
+            // Startup can still fail after the PID and services are live. Route
+            // those failures through the same cleanup as a requested shutdown.
+            let mut supervisor = None;
+            let stopping = async {
+                supervisor =
+                    profile_supervisor_for(&home, &config, token.is_some(), std::env::current_exe)
+                        .map_err(|err| AgentError::Io(format!("Multi-profile gateway: {err}")))?;
+                println!("Gateway runtime initialized with context-aware model/provider routing.");
+                println!("Gateway is ready. Press Ctrl+C to stop.");
+                announce_ready_to_supervisor(token.as_deref(), &mut std::io::stdout())
+                    .map_err(|err| AgentError::Io(err.to_string()))?;
+                await_gateway_shutdown(shutdown).await
+            }
+            .await;
             // Withdraw local mode before the slower shutdown below, whilst keeping the home
             // claimed until exit: the pid file goes next, and ensure must not report ready an
             // owner that `gateway stop` can no longer find.
@@ -383,6 +410,9 @@ async fn run_gateway(
                 runtime.stop_serving();
             }
             println!("\nShutting down gateway...");
+            if let Some(supervisor) = supervisor {
+                supervisor.stop().await;
+            }
             cron_scheduler.stop().await;
             let _ = stop_idle_browser_sweep.send(());
             for task in &sidecar_tasks {
@@ -447,7 +477,7 @@ async fn run_gateway(
         #[cfg(not(windows))]
         Some("stop") => {
             #[cfg(target_os = "macos")]
-            if try_stop_gateway_service()? {
+            if default_profile && try_stop_gateway_service()? {
                 println!("Gateway service stopped.");
                 return Ok(());
             }
@@ -482,6 +512,12 @@ async fn run_gateway(
                 other
             );
         }
+    }
+    if action_here == Some("status") {
+        print!(
+            "{}",
+            supervised_children_report(&home, supervisor_is_live).unwrap_or_default()
+        );
     }
     Ok(())
 }

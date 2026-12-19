@@ -132,6 +132,7 @@ fn duplicate_tokens_are_blockers_that_name_profiles_and_keys_but_never_values() 
         )
     };
     assert_eq!(plan.blockers, [blocker("solo"), blocker("work")]);
+    assert_eq!(plan.colliding, ["solo", "work"]);
     assert!(plan.unresolved.is_empty(), "{:?}", plan.unresolved);
     assert_eq!(plan.status(), PlanStatus::Blocked);
     assert_eq!(plan.status().exit_code(), 4);
@@ -484,4 +485,164 @@ fn planning_writes_nothing_under_the_home() {
     assert_eq!(plan.status(), PlanStatus::Blocked);
     let _ = (plan.render(), plan.to_json());
     assert_eq!(snapshot(root), before);
+}
+
+#[test]
+fn a_new_independent_gateway_reserves_its_bot_even_after_supervisor_startup() {
+    use crate::multiplex::admission::{LaunchClaims, CONFLICT, UNREADABLE};
+    use crate::multiplex::LockCheck;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let work = profile(root, "work", "", "");
+    let parked = profile(root, "parked", "", "A=1");
+    fs::write(parked.join(PARKED_MARKER), "").unwrap();
+    let label = "platforms: {telegram: {enabled: true, token: shared}}";
+    fs::write(work.join("cli-config.yaml"), label).unwrap();
+    let mut claims = LaunchClaims::new();
+    claims.configure(&Default::default());
+    let other = profile(root, "other", "gateway: {standalone: true}", "");
+    let locked = other.clone();
+    let lock: LockCheck = std::sync::Arc::new(move |path| (path == locked).then_some(None));
+    let free: LockCheck = std::sync::Arc::new(|_| None);
+    fs::write(other.join("cli-config.yaml"), label).unwrap();
+    assert_eq!(claims.reserve(root, "work", &work, &lock), Err(CONFLICT));
+    fs::write(other.join("cli-config.yaml"), "[").unwrap();
+    assert_eq!(
+        claims.reserve(root, "work", &work, &lock),
+        Err("a running profile's settings could not be read")
+    );
+    assert_eq!(claims.reserve(root, "parked", &parked, &lock), Ok(()));
+    claims.release("parked");
+    fs::write(other.join("cli-config.yaml"), "gateway: {}").unwrap();
+    assert_eq!(claims.reserve(root, "work", &work, &lock), Ok(()));
+    claims.release("work");
+    fs::write(other.join("cli-config.yaml"), label).unwrap();
+    assert_eq!(claims.reserve(root, "work", &work, &free), Ok(()));
+    claims.release("work");
+    let broken = root.join("broken");
+    fs::create_dir(&broken).unwrap();
+    fs::write(broken.join("profiles"), "").unwrap();
+    assert_eq!(
+        claims.reserve(&broken, "work", &work, &free),
+        Err("the profile list could not be read")
+    );
+    fs::write(work.join("cli-config.yaml"), "[").unwrap();
+    assert_eq!(claims.reserve(root, "work", &work, &free), Err(UNREADABLE));
+}
+
+#[test]
+fn child_admission_uses_all_gateway_files_in_startup_order() {
+    use crate::multiplex::{profiles_to_serve, supervisor_holds};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let home = profile(root, "work", "", "");
+    let yaml = "platforms: {telegram: {enabled: true, token: shared}}";
+    let other = "platforms: {telegram: {enabled: true, token: different}}";
+    let base = home.join("config.yaml");
+    let cli = home.join("cli-config.yaml");
+    let json = home.join("gateway.json");
+    fs::write(&cli, yaml).unwrap();
+    let mut config = hermes_config::config::GatewayConfig::default();
+    config.platforms.insert(
+        "telegram".into(),
+        hermes_config::PlatformConfig {
+            enabled: true,
+            token: Some("shared".into()),
+            ..Default::default()
+        },
+    );
+    let set = profiles_to_serve(root).unwrap();
+    let held = || supervisor_holds(&set, &config, |_| false).contains_key("work");
+    assert!(held());
+    fs::remove_file(&cli).unwrap();
+    fs::write(
+        &json,
+        r#"{"platforms":{"telegram":{"enabled":true,"token":"shared"}}}"#,
+    )
+    .unwrap();
+    assert!(held());
+    fs::write(&base, other).unwrap();
+    assert!(!held());
+    fs::write(&cli, yaml).unwrap();
+    assert!(held());
+    fs::write(&base, yaml).unwrap();
+    fs::write(&cli, other).unwrap();
+    assert!(!held());
+    fs::write(&cli, "[").unwrap();
+    assert!(held());
+    fs::remove_file(&cli).unwrap();
+    fs::write(&base, other).unwrap();
+    fs::write(json, "{").unwrap();
+    assert!(held());
+}
+
+#[test]
+fn running_gateways_reserve_credentials_before_new_or_parked_children() {
+    use crate::multiplex::{profiles_to_serve, supervisor_holds};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let shared = "TELEGRAM_BOT_TOKEN=fixture\n";
+    let standalone = profile(root, "absent", "gateway:\n  standalone: true\n", shared);
+    let parked = profile(root, "away", "", shared);
+    fs::write(parked.join(PARKED_MARKER), "").unwrap();
+    profile(root, "busy", "", shared);
+    let copy = profile(root, "copy", "", shared);
+    let set = profiles_to_serve(root).unwrap();
+    let config = hermes_config::config::GatewayConfig::default();
+    let held = |active: Option<&Path>| {
+        supervisor_holds(&set, &config, |home| Some(home) == active)
+            .into_keys()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(held(None), ["away", "copy"]);
+    assert_eq!(held(Some(&standalone)), ["away", "busy", "copy"]);
+    // The later-named gateway is already serving this bot on its own.
+    assert_eq!(held(Some(&copy)), ["away", "busy"]);
+    assert_eq!(held(Some(&parked)), ["busy", "copy"]);
+    // The dry run still reports potential conflicts across the whole migration.
+    assert_eq!(plan(root).colliding, ["away", "busy", "copy"]);
+}
+
+#[test]
+fn live_settings_hold_a_matching_bot_without_reserving_the_blocked_profiles_other_bots() {
+    use crate::multiplex::{profiles_to_serve, supervisor_holds};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let pair = "TELEGRAM_BOT_TOKEN=one\nDISCORD_BOT_TOKEN=two\n";
+    profile(root, "first", "", pair);
+    profile(root, "other", "", "DISCORD_BOT_TOKEN=two\n");
+    profile(root, "third", "", "TELEGRAM_BOT_TOKEN=one\n");
+    let mut config = hermes_config::config::GatewayConfig::default();
+    config.platforms.insert(
+        "telegram".into(),
+        hermes_config::PlatformConfig {
+            enabled: true,
+            token: Some("one".into()),
+            ..Default::default()
+        },
+    );
+    let set = profiles_to_serve(root).unwrap();
+    let held = supervisor_holds(&set, &config, |_| false);
+    assert_eq!(held.into_keys().collect::<Vec<_>>(), ["first", "third"]);
+    let running = profile(root, "running", "gateway:\n  standalone: true\n", pair);
+    let set = profiles_to_serve(root).unwrap();
+    let held = supervisor_holds(&set, &config, |home| home == running);
+    assert_eq!(
+        held.into_keys().collect::<Vec<_>>(),
+        ["first", "other", "running", "third"]
+    );
+}
+
+#[test]
+fn a_profile_sharing_two_credentials_is_listed_as_colliding_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let env = format!("TELEGRAM_BOT_TOKEN={TOKEN}\nDISCORD_BOT_TOKEN=shared-discord\n");
+    fs::write(root.join(".env"), &env).unwrap();
+    profile(root, "work", "", &env);
+    profile(root, "own", "", "TELEGRAM_BOT_TOKEN=another-token\n");
+
+    let plan = plan(root);
+    assert_eq!(plan.blockers.len(), 2, "{:?}", plan.blockers);
+    assert_eq!(plan.colliding, ["work"]);
 }

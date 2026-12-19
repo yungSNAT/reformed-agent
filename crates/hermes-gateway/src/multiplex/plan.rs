@@ -19,6 +19,9 @@ pub struct MigrationPlan {
     pub parked: Vec<String>,
     /// Faults that would break a profile's bots after migrating.
     pub blockers: Vec<String>,
+    /// The profiles holding a credential an earlier profile holds (default first, then by name),
+    /// which the supervising gateway does not start.
+    pub colliding: Vec<String>,
     /// Credentials the plan could not compare.
     pub unresolved: Vec<String>,
     pub notices: Vec<String>,
@@ -65,6 +68,52 @@ pub fn plan_migration(
         ));
     }
     Ok(plan)
+}
+
+/// Reserve the running gateways' credentials before considering new children.
+/// Start served profiles before parked ones and hold any we cannot inspect.
+pub fn supervisor_holds(
+    set: &ServedSet,
+    config: &hermes_config::config::GatewayConfig,
+    running: impl Fn(&Path) -> bool,
+) -> BTreeMap<String, &'static str> {
+    let mut held = BTreeMap::new();
+    let fingerprints = Fingerprints::random();
+    let mut holders = Holders::new();
+    let mut plan = MigrationPlan::default();
+    let default = ProfileFiles {
+        config: config.clone(),
+        env: BTreeMap::new(),
+    };
+    claim_credentials("default", &default, &fingerprints, &mut holders, &mut plan);
+    let (live, waiting): (Vec<_>, Vec<_>) = set
+        .served
+        .iter()
+        .skip(1)
+        .chain(&set.parked)
+        .partition(|(_, home)| running(home));
+    let independent = set
+        .standalone
+        .iter()
+        .filter(|(_, home)| running(home))
+        .chain(live)
+        .map(|profile| (profile, true));
+    let children = waiting.into_iter().map(|profile| (profile, false));
+    for ((name, home), independent) in independent.chain(children) {
+        let Some(files) = super::credentials::launch_profile(name, home) else {
+            held.insert(name.clone(), super::admission::UNREADABLE);
+            continue;
+        };
+        claim_credentials(name, &files, &fingerprints, &mut holders, &mut plan);
+        if plan.colliding.last() == Some(name) {
+            held.insert(name.clone(), super::admission::CONFLICT);
+            // A blocked child never launches its other bots.
+            if !independent {
+                holders.retain(|_, owner| *owner != name);
+            }
+        }
+    }
+    held
 }
 
 /// The plan's profile lists, with a notice for each folder that is not a profile name.
@@ -134,15 +183,20 @@ fn claim_credentials<'a>(
             Entry::Vacant(slot) => {
                 slot.insert(name);
             }
-            Entry::Occupied(owner) => plan.blockers.push(format!(
-                "profiles '{}' and '{name}' hold the same {} credential ({}). One bot \
+            Entry::Occupied(owner) => {
+                if !plan.colliding.iter().any(|held| held == name) {
+                    plan.colliding.push(name.to_string());
+                }
+                plan.blockers.push(format!(
+                    "profiles '{}' and '{name}' hold the same {} credential ({}). One bot \
                  answers one gateway: give '{name}' its own bot, or remove {} from the \
                  profile that should not answer",
-                owner.get(),
-                bot.platform,
-                bot.env_key,
-                bot.env_key,
-            )),
+                    owner.get(),
+                    bot.platform,
+                    bot.env_key,
+                    bot.env_key,
+                ))
+            }
         }
     }
 }

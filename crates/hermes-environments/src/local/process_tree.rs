@@ -17,7 +17,7 @@ use std::io;
 use tokio::process::{Child, Command};
 
 #[cfg(unix)]
-pub(super) struct ProcessTree {
+pub struct ProcessTree {
     pgid: libc::pid_t,
     #[cfg(target_os = "linux")]
     tracked: std::sync::Mutex<Tracked>,
@@ -40,7 +40,7 @@ struct Tracked {
 }
 
 #[cfg(windows)]
-pub(super) struct ProcessTree {
+pub struct ProcessTree {
     job: std::os::windows::io::OwnedHandle,
 }
 
@@ -88,12 +88,25 @@ fn spawn_locked(cmd: &mut Command) -> io::Result<(Child, ProcessTree)> {
 
 /// Spawns `cmd` as the root of a new process tree.
 #[cfg(unix)]
-pub(super) fn spawn(cmd: &mut Command) -> io::Result<(Child, ProcessTree)> {
+pub fn spawn(cmd: &mut Command) -> io::Result<(Child, ProcessTree)> {
     use std::os::unix::process::CommandExt;
 
     cmd.as_std_mut().process_group(0);
     spawn_locked(cmd)
 }
+
+#[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+mod session_jobs;
+#[cfg(target_os = "macos")]
+use session_jobs::list_pgrp_pids;
+#[cfg(unix)]
+mod supervised;
+#[cfg(unix)]
+pub use supervised::spawn_supervised;
+
+/// Windows job objects already own child jobs across process groups.
+#[cfg(windows)]
+pub use spawn as spawn_supervised;
 
 /// Spawns a macOS PTY child whose fork hook establishes its own session and
 /// process group via `setsid()`.
@@ -106,7 +119,7 @@ pub(super) fn spawn_in_own_session(cmd: &mut Command) -> io::Result<(Child, Proc
 /// process id, and the group id it leads, cannot be reused until the caller
 /// reaps it. Returns false, without waiting, when `pid` cannot be waited on.
 #[cfg(unix)]
-pub(super) async fn wait_unreaped(pid: u32) -> bool {
+pub async fn wait_unreaped(pid: u32) -> bool {
     use tokio::signal::unix::{signal, SignalKind};
 
     wait_unreaped_with(pid, signal(SignalKind::child()).ok()).await
@@ -162,7 +175,7 @@ fn kill_child_on_err<T>(child: &mut Child, result: io::Result<T>) -> io::Result<
 /// suspended and runs only once it is in the job, so no descendant can start
 /// outside it.
 #[cfg(windows)]
-pub(super) fn spawn(cmd: &mut Command) -> io::Result<(Child, ProcessTree)> {
+pub fn spawn(cmd: &mut Command) -> io::Result<(Child, ProcessTree)> {
     use windows_sys::Win32::System::Threading::CREATE_SUSPENDED;
 
     cmd.creation_flags(hermes_core::subprocess::windows_no_window_creation_flags(
@@ -203,7 +216,7 @@ impl ProcessTree {
     }
 
     /// Stops every process in the tree (SIGKILL).
-    pub(super) fn kill(&self) -> io::Result<()> {
+    pub fn kill(&self) -> io::Result<()> {
         self.signal(libc::SIGKILL)
     }
 
@@ -239,6 +252,13 @@ impl ProcessTree {
             return Ok(());
         }
         Err(err)
+    }
+
+    /// Remember descendants before a graceful shutdown can orphan them.
+    /// Signal zero probes the groups without stopping any of their processes.
+    #[cfg(target_os = "linux")]
+    pub fn remember_sessions(&self) {
+        self.signal_sessions(0);
     }
 
     /// Signals each process group live in a session a member started, such
@@ -497,29 +517,6 @@ fn parse_proc_stat(pid: libc::pid_t, stat: &[u8]) -> Option<ProcStat> {
 /// cannot be read (another user's process, for one), so a live member that
 /// refused a signal is never taken for one that has ended.
 #[cfg(target_os = "macos")]
-fn list_pgrp_pids(pgid: libc::pid_t, initial_cap: usize) -> Option<Vec<libc::pid_t>> {
-    use std::mem::size_of;
-
-    let mut pids: Vec<libc::pid_t> = vec![0; initial_cap];
-    loop {
-        let bytes = (pids.len() * size_of::<libc::pid_t>()) as libc::c_int;
-        // SAFETY: `pids` holds `bytes` bytes and the call writes at most
-        // that many. It returns the number of pids, zombies included, and 0
-        // on failure.
-        let listed = unsafe { libc::proc_listpgrppids(pgid, pids.as_mut_ptr().cast(), bytes) };
-        if listed <= 0 {
-            return None;
-        }
-        let count = listed as usize;
-        if count < pids.len() {
-            pids.truncate(count);
-            return Some(pids);
-        }
-        pids.resize(pids.len() * 2, 0);
-    }
-}
-
-#[cfg(target_os = "macos")]
 pub(super) fn group_has_exited(pgid: libc::pid_t) -> bool {
     group_has_exited_from(list_pgrp_pids(pgid, 16))
 }
@@ -675,7 +672,7 @@ impl ProcessTree {
     }
 
     /// Stops every process in the job.
-    pub(super) fn kill(&self) -> io::Result<()> {
+    pub fn kill(&self) -> io::Result<()> {
         use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::System::JobObjects::TerminateJobObject;
 
@@ -805,6 +802,10 @@ mod unit_tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn macos_list_pgrp_pids_handles_empty_and_resizes_buffer() {
+        let missing = ProcessTree {
+            pgid: libc::pid_t::MAX,
+        };
+        assert!(missing.kill_session_jobs().is_err());
         assert!(list_pgrp_pids(-1, 16).is_none());
         assert!(!group_has_exited_from(None));
         // SAFETY: `getpgrp` reads no memory.
