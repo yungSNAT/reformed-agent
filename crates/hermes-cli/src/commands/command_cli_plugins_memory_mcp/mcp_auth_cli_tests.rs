@@ -1,8 +1,9 @@
 use std::fs;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use serde_json::json;
+use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -12,7 +13,7 @@ use super::mcp_auth::{
 };
 use super::{
     commit_mcp_login_token, handle_mcp_remove, handle_mcp_test, prepare_mcp_login,
-    reliquary_yaml_status, resolve_login_server_url,
+    reliquary_yaml_status, resolve_login_server_url, McpCoreArgs,
 };
 
 #[path = "mcp_remove_cli_tests.rs"]
@@ -23,6 +24,21 @@ mod r4_tests;
 
 pub(super) fn dynamic_token(label: &str) -> String {
     format!("cli-mcp-{label}-fixture")
+}
+
+pub(super) fn read_json(path: &Path) -> Value {
+    serde_json::from_str(&fs::read_to_string(path).expect("read json")).expect("parse json")
+}
+
+pub(super) fn add_url_args(name: &str, url: &str) -> McpCoreArgs {
+    McpCoreArgs {
+        selected: None,
+        name: Some(name.into()),
+        server: None,
+        url: Some(url.into()),
+        command: None,
+        parallel_tools: false,
+    }
 }
 
 const MAX_CAPTURE_HEAD_BYTES: usize = 16 * 1024;
@@ -70,7 +86,10 @@ async fn spawn_auth_capture_server() -> (String, Arc<Mutex<Vec<String>>>) {
 
 fn captured_lower(reqs: &Arc<Mutex<Vec<String>>>) -> String {
     let guard = reqs.lock().expect("lock");
-    assert!(!guard.is_empty(), "capture server did not receive a complete HTTP head");
+    assert!(
+        !guard.is_empty(),
+        "capture server did not receive a complete HTTP head"
+    );
     guard.join("\n").to_ascii_lowercase()
 }
 
@@ -276,15 +295,24 @@ async fn mcp_test_handles_non_object_and_io_auth_errors_without_sending_token() 
     let auth_path = dir.path().join(MCP_AUTH_FILENAME);
 
     let (url, reqs) = spawn_auth_capture_server().await;
-    fs::write(&servers_path, json!({ "reports": { "url": url } }).to_string()).expect("cfg");
+    fs::write(
+        &servers_path,
+        json!({ "reports": { "url": url } }).to_string(),
+    )
+    .expect("cfg");
     fs::write(&auth_path, "[]").expect("non-object auth");
-    handle_mcp_test(dir.path(), Some("reports".into())).await.expect("non-object");
+    handle_mcp_test(dir.path(), Some("reports".into()))
+        .await
+        .expect("non-object");
     assert!(!captured_lower(&reqs).contains("authorization:"));
 
     for make_broken in [true, false] {
         let (target_url, seen_reqs) = spawn_auth_capture_server().await;
-        fs::write(&servers_path, json!({ "reports": { "url": target_url } }).to_string())
-            .expect("cfg");
+        fs::write(
+            &servers_path,
+            json!({ "reports": { "url": target_url } }).to_string(),
+        )
+        .expect("cfg");
         if make_broken {
             fs::write(&auth_path, vec![b' '; (MAX_MCP_AUTH_BYTES + 1) as usize]).expect("big");
         } else {
@@ -295,9 +323,14 @@ async fn mcp_test_handles_non_object_and_io_auth_errors_without_sending_token() 
             resolve_bound_mcp_auth_token(&auth_path, "reports", &target_url),
             Err(hermes_core::AgentError::Io(_))
         ));
-        handle_mcp_test(dir.path(), Some("reports".into())).await.expect("io probes unauth");
+        handle_mcp_test(dir.path(), Some("reports".into()))
+            .await
+            .expect("io probes unauth");
         let seen = captured_lower(&seen_reqs);
-        assert!(seen.contains("get /mcp ") && !seen.contains("authorization:"), "{seen}");
+        assert!(
+            seen.contains("get /mcp ") && !seen.contains("authorization:"),
+            "{seen}"
+        );
     }
 }
 
@@ -438,6 +471,31 @@ async fn mcp_remove_uses_hardened_auth_cleanup_and_re_enables_original_url_befor
         resolve_bound_mcp_auth_token(&auth_path, "other", url_b).expect("other kept"),
         McpAuthLookup::Bound { .. }
     ));
+}
+
+#[tokio::test]
+async fn mcp_test_withholds_bearer_for_disabled_server() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let servers_path = dir.path().join("mcp_servers.json");
+    let auth_path = dir.path().join(MCP_AUTH_FILENAME);
+    let token = dynamic_token("disabled");
+
+    let (url, reqs) = spawn_auth_capture_server().await;
+    fs::write(
+        &servers_path,
+        json!({ "reports": { "url": url, "enabled": false } }).to_string(),
+    )
+    .expect("cfg disabled");
+    store_mcp_auth_token(&auth_path, "reports", &token, Some(&url)).expect("bind");
+    handle_mcp_test(dir.path(), Some("reports".into()))
+        .await
+        .expect("probe disabled");
+    let seen = captured_lower(&reqs);
+    assert!(seen.contains("get /mcp "), "{seen}");
+    assert!(
+        !seen.contains("authorization:") && !seen.contains(&token),
+        "{seen}"
+    );
 }
 
 #[test]

@@ -8,12 +8,8 @@ use super::super::mcp_auth::{
     with_mcp_auth_remove_lock_in, with_mcp_config_lock_in, McpAuthLookup, MAX_MCP_AUTH_BYTES,
     MCP_AUTH_FILENAME,
 };
-use super::super::{handle_mcp_add, remove_mcp_server, McpCoreArgs};
-use super::dynamic_token;
-
-fn read_json(path: &std::path::Path) -> Value {
-    serde_json::from_str(&fs::read_to_string(path).expect("read")).expect("json")
-}
+use super::super::{handle_mcp_add, remove_mcp_server};
+use super::{add_url_args, dynamic_token, read_json};
 
 #[tokio::test]
 async fn mcp_remove_supports_servers_array_and_cleans_yaml_and_auth() {
@@ -113,28 +109,47 @@ async fn mcp_remove_matches_trimmed_object_keys_and_handles_non_object_and_dir_e
 #[tokio::test]
 async fn mcp_remove_retries_incomplete_auth_cleanup_idempotently() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let (servers_path, yaml_path) = (dir.path().join("mcp_servers.json"), dir.path().join("config.yaml"));
-    let (auth_path, backup_path) = (dir.path().join(MCP_AUTH_FILENAME), dir.path().join("mcp_auth.backup.json"));
-    let (url_a, url_b) = ("https://reports-a.example/mcp", "https://reports-b.example/mcp");
+    let p = dir.path();
+    let (servers_path, yaml_path) = (p.join("mcp_servers.json"), p.join("config.yaml"));
+    let (auth_path, backup_path) = (p.join(MCP_AUTH_FILENAME), p.join("mcp_auth.backup.json"));
+    let (url_a, url_b) = (
+        "https://reports-a.example/mcp",
+        "https://reports-b.example/mcp",
+    );
 
-    fs::write(&servers_path, json!({ "reports": { "url": url_a }, "other": { "url": url_b } }).to_string()).expect("json");
-    fs::write(&yaml_path, format!("mcp_servers:\n  - name: reports\n    url: {url_a}\n  - name: other\n    url: {url_b}\n")).expect("yaml");
+    let servers_json = json!({ "reports": { "url": url_a }, "other": { "url": url_b } });
+    fs::write(&servers_path, servers_json.to_string()).expect("json");
+    let yaml_text = format!(
+        "mcp_servers:\n  - name: reports\n    url: {url_a}\n  - name: other\n    url: {url_b}\n"
+    );
+    fs::write(&yaml_path, yaml_text).expect("yaml");
     store_mcp_auth_token(&auth_path, "reports", &dynamic_token("r"), Some(url_a)).expect("tok r");
     store_mcp_auth_token(&auth_path, "other", &dynamic_token("o"), Some(url_b)).expect("tok o");
 
     fs::rename(&auth_path, &backup_path).expect("backup auth");
     fs::create_dir(&auth_path).expect("break auth path");
-    let err = remove_mcp_server(dir.path(), Some("reports".into())).await.expect_err("auth fails");
+    let err = remove_mcp_server(p, Some("reports".into()))
+        .await
+        .expect_err("auth fails");
     assert!(matches!(err, hermes_core::AgentError::Io(_)), "{err}");
     assert!(read_json(&servers_path).get("reports").is_some());
-    assert!(hermes_config::load_user_config_file(&yaml_path).expect("yaml").mcp_servers.iter().any(|e| e.name == "reports"));
+    let yaml_before = hermes_config::load_user_config_file(&yaml_path).expect("yaml");
+    assert!(yaml_before.mcp_servers.iter().any(|e| e.name == "reports"));
 
     fs::remove_dir(&auth_path).expect("clear dir");
     fs::rename(&backup_path, &auth_path).expect("restore auth");
-    assert_eq!(remove_mcp_server(dir.path(), Some("reports".into())).await.expect("retry"), "MCP server 'reports' removed.");
-    assert_eq!(resolve_bound_mcp_auth_token(&auth_path, "reports", url_a).expect("gone"), McpAuthLookup::Missing);
-    assert!(matches!(resolve_bound_mcp_auth_token(&auth_path, "other", url_b).expect("kept"), McpAuthLookup::Bound { .. }));
-    assert_eq!(remove_mcp_server(dir.path(), Some("reports".into())).await.expect("third"), "MCP server 'reports' not found.");
+    let msg = remove_mcp_server(p, Some("reports".into()))
+        .await
+        .expect("retry");
+    assert_eq!(msg, "MCP server 'reports' removed.");
+    let gone = resolve_bound_mcp_auth_token(&auth_path, "reports", url_a).expect("gone");
+    assert_eq!(gone, McpAuthLookup::Missing);
+    let kept = resolve_bound_mcp_auth_token(&auth_path, "other", url_b).expect("kept");
+    assert!(matches!(kept, McpAuthLookup::Bound { .. }));
+    let third = remove_mcp_server(p, Some("reports".into()))
+        .await
+        .expect("third");
+    assert_eq!(third, "MCP server 'reports' not found.");
 }
 
 #[tokio::test]
@@ -271,17 +286,6 @@ async fn mcp_remove_matches_padded_yaml_and_auth_server_names() {
     assert!(read_json(&auth_path).get("other").is_some());
 }
 
-fn add_url_args(name: &str, url: &str) -> McpCoreArgs {
-    McpCoreArgs {
-        selected: None,
-        name: Some(name.into()),
-        server: None,
-        url: Some(url.into()),
-        command: None,
-        parallel_tools: false,
-    }
-}
-
 #[tokio::test]
 async fn mcp_add_shares_config_lock_and_writes_atomically() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -302,14 +306,21 @@ async fn mcp_add_shares_config_lock_and_writes_atomically() {
 
     let add_dir = dir.path().to_path_buf();
     let add_task = tokio::spawn(async move {
-        handle_mcp_add(&add_dir, add_url_args("reports", "https://reports-b.example/mcp")).await
+        handle_mcp_add(
+            &add_dir,
+            add_url_args("reports", "https://reports-b.example/mcp"),
+        )
+        .await
     });
     tokio::time::sleep(std::time::Duration::from_millis(40)).await;
     assert!(!servers_path.exists(), "add must wait for config lock");
     tx_release.send(()).expect("release lock");
     holder.join().expect("holder join");
     add_task.await.expect("add join").expect("add ok");
-    assert_eq!(read_json(&servers_path)["reports"]["url"], "https://reports-b.example/mcp");
+    assert_eq!(
+        read_json(&servers_path)["reports"]["url"],
+        "https://reports-b.example/mcp"
+    );
     let leftovers = fs::read_dir(dir.path())
         .expect("readdir")
         .filter_map(Result::ok)
@@ -327,22 +338,27 @@ async fn mcp_add_propagates_io_error_when_config_path_is_directory() {
     )
     .await
     .expect_err("dir json must fail");
-    assert!(matches!(dir_err, hermes_core::AgentError::Io(_)), "{dir_err}");
+    assert!(
+        matches!(dir_err, hermes_core::AgentError::Io(_)),
+        "{dir_err}"
+    );
 }
 
 #[test]
 fn remove_lock_wrapper_always_acquires_lock_on_empty_profile() {
     let dir = tempfile::tempdir().expect("tempdir");
     let auth_path = dir.path().join(MCP_AUTH_FILENAME);
-    let (removed, ran) =
-        with_mcp_auth_remove_lock_in(dir.path(), &auth_path, "reports", || {
-            assert!(
-                dir.path().join("mcp-tokens").join(".mcp_auth.lock").is_file(),
-                "callback must run under acquired auth lock"
-            );
-            Ok(true)
-        })
-        .expect("locked remove");
+    let (removed, ran) = with_mcp_auth_remove_lock_in(dir.path(), &auth_path, "reports", || {
+        assert!(
+            dir.path()
+                .join("mcp-tokens")
+                .join(".mcp_auth.lock")
+                .is_file(),
+            "callback must run under acquired auth lock"
+        );
+        Ok(true)
+    })
+    .expect("locked remove");
     assert!(!removed && ran);
 }
 

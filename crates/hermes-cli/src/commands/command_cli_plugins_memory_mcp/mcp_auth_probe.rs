@@ -69,11 +69,14 @@ async fn probe_validated_mcp_http_server(
     srv: &str,
     url: &str,
     target: ValidatedMcpProbeUrl,
+    allow_auth: bool,
 ) -> Result<(), AgentError> {
     let mut req = client
         .get(target.request_url)
         .timeout(std::time::Duration::from_secs(5));
-    if target.allows_bearer_auth {
+    if !allow_auth {
+        println!("  Auth: withheld (server is disabled)");
+    } else if target.allows_bearer_auth {
         req = attach_bound_mcp_auth(req, config_dir, mcp_auth_path, srv, url).await;
     } else {
         println!("  Auth: withheld (bearer tokens require https:// or loopback http://)");
@@ -95,7 +98,7 @@ pub(crate) async fn probe_mcp_http_server_with_client(
 ) -> Result<(), AgentError> {
     let target = validate_mcp_probe_url(url)?;
     let config_dir = mcp_auth_path.parent().unwrap_or(Path::new(""));
-    probe_validated_mcp_http_server(client, config_dir, mcp_auth_path, srv, url, target).await
+    probe_validated_mcp_http_server(client, config_dir, mcp_auth_path, srv, url, target, true).await
 }
 
 pub(crate) async fn probe_mcp_http_server_in(
@@ -103,12 +106,22 @@ pub(crate) async fn probe_mcp_http_server_in(
     mcp_auth_path: &Path,
     srv: &str,
     url: &str,
+    allow_auth: bool,
 ) -> Result<(), AgentError> {
     let target = validate_mcp_probe_url(url)?;
     let client = build_probe_client_builder(&target)
         .build()
         .expect("HTTP client builds as Client::new() does");
-    probe_validated_mcp_http_server(&client, config_dir, mcp_auth_path, srv, url, target).await
+    probe_validated_mcp_http_server(
+        &client,
+        config_dir,
+        mcp_auth_path,
+        srv,
+        url,
+        target,
+        allow_auth,
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -118,5 +131,5 @@ pub(crate) async fn probe_mcp_http_server(
     url: &str,
 ) -> Result<(), AgentError> {
     let config_dir = mcp_auth_path.parent().unwrap_or(Path::new(""));
-    probe_mcp_http_server_in(config_dir, mcp_auth_path, srv, url).await
+    probe_mcp_http_server_in(config_dir, mcp_auth_path, srv, url, true).await
 }

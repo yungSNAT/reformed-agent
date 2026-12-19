@@ -1,6 +1,5 @@
 use std::fs;
 use std::io::ErrorKind;
-use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -20,9 +19,63 @@ use super::*;
 
 const PROXY_CHILD_ENV: &str = "HERMES_CLI_MCP_PROBE_PROXY_CHILD";
 const GUARD_CHILD_ENV: &str = "HERMES_CLI_MCP_STAGE_GUARD_CHILD";
+const MAX_TEST_HTTP_HEAD_BYTES: usize = 16 * 1024;
+const TEST_HTTP_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn r2_token(tag: &str) -> String {
     format!("r2-mcp-{tag}-fixture")
+}
+
+#[cfg(unix)]
+pub(crate) fn create_dir_link(target: &Path, link: &Path) {
+    std::os::unix::fs::symlink(target, link).expect("unix dir symlink");
+}
+
+#[cfg(windows)]
+pub(crate) fn create_dir_link(target: &Path, link: &Path) {
+    let out = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .output()
+        .expect("mklink /J");
+    assert!(out.status.success(), "{out:?}");
+}
+
+async fn read_http_head(listener: &TcpListener) -> (tokio::net::TcpStream, String) {
+    let deadline = tokio::time::Instant::now() + TEST_HTTP_TIMEOUT;
+    let (mut stream, _) = tokio::time::timeout_at(deadline, listener.accept())
+        .await
+        .expect("accept timeout")
+        .expect("accept");
+    let mut data = Vec::new();
+    let mut chunk = [0u8; 1024];
+    loop {
+        if let Some(end) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+            let head = String::from_utf8_lossy(&data[..end + 4]).into_owned();
+            return (stream, head);
+        }
+        assert!(
+            data.len() < MAX_TEST_HTTP_HEAD_BYTES,
+            "HTTP request head exceeded {MAX_TEST_HTTP_HEAD_BYTES} bytes"
+        );
+        let n = tokio::time::timeout_at(deadline, stream.read(&mut chunk))
+            .await
+            .expect("HTTP head read timeout")
+            .expect("HTTP head read");
+        assert!(n > 0, "EOF before complete HTTP request head");
+        data.extend_from_slice(&chunk[..n]);
+    }
+}
+
+fn spawn_ok_head_server(server: TcpListener) -> tokio::task::JoinHandle<String> {
+    tokio::spawn(async move {
+        let (mut s, h) = read_http_head(&server).await;
+        s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+            .await
+            .expect("reply");
+        h
+    })
 }
 
 #[test]
@@ -246,22 +299,6 @@ fn anchored_paths_allow_real_subdirs_and_reject_escape_and_symlink_ancestors() {
     assert!(remove_mcp_auth_entry_in(dir.path(), &aliased_auth, "srv").is_err());
 }
 
-#[cfg(unix)]
-fn create_dir_link(target: &Path, link: &Path) {
-    std::os::unix::fs::symlink(target, link).expect("unix dir symlink");
-}
-
-#[cfg(windows)]
-fn create_dir_link(target: &Path, link: &Path) {
-    let out = std::process::Command::new("cmd")
-        .args(["/C", "mklink", "/J"])
-        .arg(link)
-        .arg(target)
-        .output()
-        .expect("mklink /J");
-    assert!(out.status.success(), "{out:?}");
-}
-
 #[test]
 fn concurrent_store_blocks_on_lock_and_never_resurrects_removed_token() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -302,15 +339,14 @@ fn stage_paths_under_mcp_tokens_are_denied_by_read_and_write_guards() {
         let lock_file = home.join(MCP_AUTH_STAGE_DIR).join(MCP_AUTH_LOCK_FILENAME);
         let guard = hermes_tools::credential_guard::CredentialGuard::path_only();
         for protected in [&stage_tmp, &lock_file] {
+            let shown = protected.display();
             assert!(
                 hermes_config::file_safety::read_block_error(protected).is_some(),
-                "file_safety must deny {}",
-                protected.display()
+                "file_safety must deny {shown}"
             );
             assert!(
                 guard.check_write_access(protected, "{}").is_err(),
-                "credential_guard must deny write to {}",
-                protected.display()
+                "credential_guard must deny write to {shown}"
             );
         }
         return;
@@ -326,71 +362,20 @@ fn stage_paths_under_mcp_tokens_are_denied_by_read_and_write_guards() {
         .env("HERMES_HOME", dir.path())
         .output()
         .expect("run child");
-    assert!(
-        out.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
-
-struct CountingResolver {
-    calls: Arc<AtomicUsize>,
-    fallback: SocketAddr,
-}
-
-impl reqwest::dns::Resolve for CountingResolver {
-    fn resolve(&self, _name: reqwest::dns::Name) -> reqwest::dns::Resolving {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        let addr = self.fallback;
-        Box::pin(async move {
-            let addrs: reqwest::dns::Addrs = Box::new(std::iter::once(addr));
-            Ok(addrs)
-        })
-    }
-}
-
-const MAX_TEST_HTTP_HEAD_BYTES: usize = 16 * 1024;
-const TEST_HTTP_TIMEOUT: Duration = Duration::from_secs(5);
-
-async fn read_http_head(listener: &TcpListener) -> (tokio::net::TcpStream, String) {
-    let deadline = tokio::time::Instant::now() + TEST_HTTP_TIMEOUT;
-    let (mut stream, _) = tokio::time::timeout_at(deadline, listener.accept())
-        .await
-        .expect("accept timeout")
-        .expect("accept");
-    let mut data = Vec::new();
-    let mut chunk = [0u8; 1024];
-    loop {
-        if let Some(end) = data.windows(4).position(|w| w == b"\r\n\r\n") {
-            let head = String::from_utf8_lossy(&data[..end + 4]).into_owned();
-            return (stream, head);
-        }
-        assert!(
-            data.len() < MAX_TEST_HTTP_HEAD_BYTES,
-            "HTTP request head exceeded {MAX_TEST_HTTP_HEAD_BYTES} bytes"
-        );
-        let n = tokio::time::timeout_at(deadline, stream.read(&mut chunk))
-            .await
-            .expect("HTTP head read timeout")
-            .expect("HTTP head read");
-        assert!(n > 0, "EOF before complete HTTP request head");
-        data.extend_from_slice(&chunk[..n]);
-    }
-}
-
-fn spawn_ok_head_server(server: TcpListener) -> tokio::task::JoinHandle<String> {
-    tokio::spawn(async move {
-        let (mut s, h) = read_http_head(&server).await;
-        s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
-            .await
-            .expect("reply");
-        h
-    })
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stdout}{stderr}");
 }
 
 #[tokio::test]
 async fn loopback_probe_client_pins_localhost_without_calling_custom_dns_resolver() {
+    struct RejectDns(Arc<AtomicUsize>);
+    impl reqwest::dns::Resolve for RejectDns {
+        fn resolve(&self, _name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Err(Box::new(std::io::Error::other("unexpected dns")) as _) })
+        }
+    }
     let https_t = validate_mcp_probe_url("https://example.com/mcp").expect("https");
     let remote_t = validate_mcp_probe_url("http://example.com/mcp").expect("remote");
     assert!(
@@ -400,31 +385,23 @@ async fn loopback_probe_client_pins_localhost_without_calling_custom_dns_resolve
     let dir = tempfile::tempdir().expect("tempdir");
     let auth_path = dir.path().join(MCP_AUTH_FILENAME);
     let server = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let url = format!(
-        "http://localhost:{}/mcp",
-        server.local_addr().expect("addr").port()
-    );
+    let port = server.local_addr().expect("addr").port();
+    let url = format!("http://localhost:{port}/mcp");
     let tok = r2_token("pin-localhost");
     store_mcp_auth_token(&auth_path, "local", &tok, Some(&url)).expect("store");
-
     let target = validate_mcp_probe_url(&url).expect("target");
     assert!(is_loopback_http_bearer_target(&target));
     let calls = Arc::new(AtomicUsize::new(0));
     let client = build_probe_client_builder(&target)
-        .dns_resolver(Arc::new(CountingResolver {
-            calls: Arc::clone(&calls),
-            fallback: "127.0.0.1:1".parse().expect("addr"),
-        }))
+        .dns_resolver(Arc::new(RejectDns(Arc::clone(&calls))))
         .build()
         .expect("client");
 
     let server_task = spawn_ok_head_server(server);
-    let res = tokio::time::timeout(
-        TEST_HTTP_TIMEOUT,
-        probe_mcp_http_server_with_client(&client, &auth_path, "local", &url),
-    )
-    .await
-    .expect("probe timeout");
+    let probe = probe_mcp_http_server_with_client(&client, &auth_path, "local", &url);
+    let res = tokio::time::timeout(TEST_HTTP_TIMEOUT, probe)
+        .await
+        .expect("probe timeout");
     if res.is_err() {
         server_task.abort();
     }
@@ -434,10 +411,8 @@ async fn loopback_probe_client_pins_localhost_without_calling_custom_dns_resolve
         .expect("server timeout")
         .expect("server task");
     assert_eq!(calls.load(Ordering::SeqCst), 0);
-    assert!(head.to_ascii_lowercase().contains(&format!(
-        "authorization: bearer {}",
-        tok.to_ascii_lowercase()
-    )));
+    let expected = format!("authorization: bearer {}", tok.to_ascii_lowercase());
+    assert!(head.to_ascii_lowercase().contains(&expected));
 }
 
 async fn run_probe_proxy_bypass_child() {
@@ -519,12 +494,9 @@ async fn loopback_probe_bypasses_inherited_http_proxy_and_proxies_https() {
         }
     );
     let out = out.expect("child timeout").expect("child io");
-    assert!(
-        out.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stdout}{stderr}");
     assert!(
         proxy_head.starts_with("CONNECT mcp.invalid:443"),
         "{proxy_head}"

@@ -165,9 +165,8 @@ async fn handle_mcp_add(
     let entry = spec.entry;
     tokio::task::spawn_blocking(move || {
         mcp_auth::with_mcp_config_lock_in(&dir, |config_lock| {
-            upsert_mcp_server_json_sync(&config_path_clone, &entry_name, entry)?;
             config_lock.bump_generation()?;
-            Ok(())
+            upsert_mcp_server_json_sync(&config_path_clone, &entry_name, entry)
         })
     })
     .await
@@ -268,7 +267,8 @@ async fn handle_mcp_test(
     print_mcp_server_details(&srv, entry);
     if entry.transport_kind() == McpTransportKind::Http {
         let url = entry.url.as_deref().unwrap_or_default();
-        mcp_auth::probe_mcp_http_server_in(config_dir, &mcp_auth_path, &srv, url).await?;
+        mcp_auth::probe_mcp_http_server_in(config_dir, &mcp_auth_path, &srv, url, entry.enabled)
+            .await?;
     } else {
         println!("  Status: stdio transport (not testable via HTTP)");
     }

@@ -35,9 +35,9 @@ fn atomic_write_mcp_servers_json(
     hermes_config::atomic_write_bytes(mcp_config_path, json.as_bytes())
         .map_err(|e| hermes_core::AgentError::Io(e.to_string()))?;
     #[cfg(unix)]
-    if let Some(parent) = hermes_config::resolve_symlink_target(mcp_config_path).parent() {
-        let _ = std::fs::File::open(parent).and_then(|dir| dir.sync_all());
-    }
+    let _ = hermes_config::resolve_symlink_target(mcp_config_path)
+        .parent()
+        .map(|parent| std::fs::File::open(parent).and_then(|dir| dir.sync_all()));
     Ok(())
 }
 

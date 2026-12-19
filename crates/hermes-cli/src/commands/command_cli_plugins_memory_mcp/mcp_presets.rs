@@ -1,4 +1,41 @@
-fn handle_mcp_sentrux_action(action: &str, config_dir: &Path) -> Result<(), hermes_core::AgentError> {
+fn remove_preset_profile_locked(
+    config_dir: &Path,
+    server_name: &str,
+    remove_profile: impl FnOnce(&Path) -> Result<(), hermes_core::AgentError>,
+) -> Result<(), hermes_core::AgentError> {
+    let mcp_auth_path = config_dir.join(mcp_auth::MCP_AUTH_FILENAME);
+    mcp_auth::with_mcp_config_lock_in(config_dir, |config_lock| {
+        if mcp_auth::has_existing_auth_or_stage_in(config_dir, &mcp_auth_path)? {
+            return mcp_auth::with_mcp_auth_remove_lock_in(
+                config_dir,
+                &mcp_auth_path,
+                server_name,
+                || {
+                    config_lock.bump_generation()?;
+                    remove_profile(config_dir)
+                },
+            )
+            .map(|_| ());
+        }
+        config_lock.bump_generation()?;
+        remove_profile(config_dir)
+    })
+}
+
+fn upsert_preset_profile_locked<R>(
+    config_dir: &Path,
+    upsert_profile: impl FnOnce(&Path) -> Result<R, hermes_core::AgentError>,
+) -> Result<R, hermes_core::AgentError> {
+    mcp_auth::with_mcp_config_lock_in(config_dir, |config_lock| {
+        config_lock.bump_generation()?;
+        upsert_profile(config_dir)
+    })
+}
+
+fn handle_mcp_sentrux_action(
+    action: &str,
+    config_dir: &Path,
+) -> Result<(), hermes_core::AgentError> {
     let mcp_config_path = config_dir.join("mcp_servers.json");
     match action {
         "sentrux-status" => {
@@ -11,42 +48,51 @@ fn handle_mcp_sentrux_action(action: &str, config_dir: &Path) -> Result<(), herm
             );
         }
         "sentrux-remove" => {
-            remove_sentrux_mcp_profile(config_dir)?;
+            remove_preset_profile_locked(
+                config_dir,
+                SENTRUX_MCP_SERVER_NAME,
+                remove_sentrux_mcp_profile,
+            )?;
             println!(
                 "Removed '{}' MCP profile from JSON + YAML config surfaces.",
                 SENTRUX_MCP_SERVER_NAME
             );
         }
         _ => {
-            let sentrux_present = upsert_sentrux_mcp_profile(config_dir)?;
-            if sentrux_present {
-                println!(
-                    "Detected '{}' on PATH. Configuring {} MCP profile...",
-                    SENTRUX_MCP_COMMAND, SENTRUX_MCP_SERVER_NAME
-                );
-            } else {
-                println!(
-                    "Warning: '{}' is not currently on PATH. Adding MCP config anyway.",
-                    SENTRUX_MCP_COMMAND
-                );
-                println!(
-                    "Install sentrux, then run `hermes mcp test {}` to verify transport reachability.",
-                    SENTRUX_MCP_SERVER_NAME
-                );
-            }
-            println!(
-                "Configured MCP server '{}' in:\n  - {}\n  - {}",
-                SENTRUX_MCP_SERVER_NAME,
-                mcp_config_path.display(),
-                config_dir.join("config.yaml").display()
-            );
-            println!(
-                "Runtime hint: use `/mcp` in-session to confirm, and `hermes mcp test {}` for transport checks.",
-                SENTRUX_MCP_SERVER_NAME
-            );
+            let sentrux_present =
+                upsert_preset_profile_locked(config_dir, upsert_sentrux_mcp_profile)?;
+            print_sentrux_configured(sentrux_present, &mcp_config_path, config_dir);
         }
     }
     Ok(())
+}
+
+fn print_sentrux_configured(sentrux_present: bool, mcp_config_path: &Path, config_dir: &Path) {
+    if sentrux_present {
+        println!(
+            "Detected '{}' on PATH. Configuring {} MCP profile...",
+            SENTRUX_MCP_COMMAND, SENTRUX_MCP_SERVER_NAME
+        );
+    } else {
+        println!(
+            "Warning: '{}' is not currently on PATH. Adding MCP config anyway.",
+            SENTRUX_MCP_COMMAND
+        );
+        println!(
+            "Install sentrux, then run `hermes mcp test {}` to verify transport reachability.",
+            SENTRUX_MCP_SERVER_NAME
+        );
+    }
+    println!(
+        "Configured MCP server '{}' in:\n  - {}\n  - {}",
+        SENTRUX_MCP_SERVER_NAME,
+        mcp_config_path.display(),
+        config_dir.join("config.yaml").display()
+    );
+    println!(
+        "Runtime hint: use `/mcp` in-session to confirm, and `hermes mcp test {}` for transport checks.",
+        SENTRUX_MCP_SERVER_NAME
+    );
 }
 
 fn handle_mcp_reliquary_action(
@@ -68,14 +114,19 @@ fn handle_mcp_reliquary_action(
             );
         }
         "reliquary-remove" => {
-            remove_reliquary_mcp_profile(config_dir)?;
+            remove_preset_profile_locked(
+                config_dir,
+                RELIQUARY_MCP_SERVER_NAME,
+                remove_reliquary_mcp_profile,
+            )?;
             println!(
                 "Removed '{}' MCP profile from JSON + YAML config surfaces.",
                 RELIQUARY_MCP_SERVER_NAME
             );
         }
         _ => {
-            let reliquary_present = upsert_reliquary_mcp_profile(config_dir)?;
+            let reliquary_present =
+                upsert_preset_profile_locked(config_dir, upsert_reliquary_mcp_profile)?;
             let (rel_path, cfg_path) = reliquary_mcp_paths(config_dir);
             print_reliquary_configured(
                 reliquary_present,
@@ -144,14 +195,18 @@ fn handle_mcp_unreal_action(
             );
         }
         "unreal-engine-remove" => {
-            remove_unreal_mcp_profile(config_dir)?;
+            remove_preset_profile_locked(
+                config_dir,
+                UNREAL_MCP_SERVER_NAME,
+                remove_unreal_mcp_profile,
+            )?;
             println!(
                 "Removed '{}' MCP profile from JSON + YAML config surfaces.",
                 UNREAL_MCP_SERVER_NAME
             );
         }
         _ => {
-            upsert_unreal_mcp_profile(config_dir)?;
+            upsert_preset_profile_locked(config_dir, upsert_unreal_mcp_profile)?;
             println!(
                 "Configured MCP server '{}' in:\n  - {}\n  - {}",
                 UNREAL_MCP_SERVER_NAME,

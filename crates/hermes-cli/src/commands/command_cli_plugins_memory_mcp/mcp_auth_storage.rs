@@ -9,21 +9,29 @@
 
 use std::ffi::OsStr;
 use std::fs::{self, File};
-use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
+use std::io::{self, ErrorKind, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use hermes_config::pinned_dir::{PinnedDir, PinnedDirOpen, PinnedEntryKind};
+use hermes_config::pinned_dir::{PinnedDir, PinnedDirOpen, PinnedEntryKind, PinnedEntryStat};
 use hermes_core::AgentError;
 
 use super::MAX_MCP_AUTH_BYTES;
+
+#[path = "mcp_config_lock.rs"]
+mod config_lock;
+
+#[cfg(test)]
+pub(crate) use config_lock::{
+    next_lock_generation, parse_lock_generation, MAX_LOCK_GEN_BYTES, MCP_CONFIG_GEN_FILENAME,
+    MCP_CONFIG_LOCK_FILENAME,
+};
+pub(crate) use config_lock::{with_mcp_config_lock_in, McpConfigLockGuard};
 
 /// Protected subdirectory under the profile directory used for lock and atomic
 /// staging files. Covered by `file_safety`, `credential_guard`, and image guards.
 pub(crate) const MCP_AUTH_STAGE_DIR: &str = "mcp-tokens";
 pub(crate) const MCP_AUTH_LOCK_FILENAME: &str = ".mcp_auth.lock";
-pub(crate) const MCP_CONFIG_LOCK_FILENAME: &str = ".mcp_servers.lock";
-pub(super) const MAX_LOCK_GEN_BYTES: u64 = 32;
 
 static STAGE_NONCE: AtomicU64 = AtomicU64::new(0);
 
@@ -38,13 +46,6 @@ pub(super) struct McpAuthLockGuard {
     _lock: File,
     pub(super) stage_dir: PinnedDir,
     pub(super) stage_path: PathBuf,
-}
-
-/// Exclusive lock over `<config_dir>/.mcp_servers.lock` carrying a monotonic
-/// configuration generation counter that invalidates in-flight logins on
-/// concurrent server removal or reconfiguration.
-pub(crate) struct McpConfigLockGuard {
-    lock: File,
 }
 
 pub(super) struct StagedTempGuard {
@@ -85,7 +86,7 @@ fn utf8_to_agent_err(err: std::string::FromUtf8Error) -> AgentError {
 }
 
 pub(super) fn stage_temp_prefix(file_name: &str) -> String {
-    format!(".{file_name}.tmp.")
+    format!(".{}.tmp.", file_name.trim_start_matches('.'))
 }
 
 fn split_auth_path(path: &Path) -> Result<(&Path, String), AgentError> {
@@ -198,11 +199,12 @@ pub(super) fn has_existing_auth_or_stage(target: &PinnedAuthTarget) -> bool {
         || pinned_child_exists(&target.dir, MCP_AUTH_STAGE_DIR)
 }
 
-pub(super) fn validate_auth_file_meta(
+fn validate_file_meta_bounded(
     path: &Path,
     is_symlink: bool,
     is_file: bool,
     len: u64,
+    max_bytes: u64,
 ) -> Result<u64, AgentError> {
     if is_symlink || !is_file {
         return Err(AgentError::Io(format!(
@@ -210,53 +212,77 @@ pub(super) fn validate_auth_file_meta(
             path.display()
         )));
     }
-    if len > MAX_MCP_AUTH_BYTES {
+    if len > max_bytes {
         return Err(AgentError::Io(format!(
-            "MCP auth file {} exceeds {MAX_MCP_AUTH_BYTES} bytes",
+            "MCP auth file {} exceeds {max_bytes} bytes",
             path.display()
         )));
     }
     Ok(len)
 }
 
-fn inspect_pinned_target(target: &PinnedAuthTarget) -> Result<Option<u64>, AgentError> {
-    match target
-        .dir
-        .open_child_dir_checked(OsStr::new(&target.file_name))
-    {
+#[cfg(test)]
+pub(super) fn validate_auth_file_meta(
+    path: &Path,
+    is_symlink: bool,
+    is_file: bool,
+    len: u64,
+) -> Result<u64, AgentError> {
+    validate_file_meta_bounded(path, is_symlink, is_file, len, MAX_MCP_AUTH_BYTES)
+}
+
+fn inspect_pinned_file(
+    dir: &PinnedDir,
+    target_path: &Path,
+    file_name: &str,
+    max_bytes: u64,
+) -> Result<Option<u64>, AgentError> {
+    match dir.open_child_dir_checked(OsStr::new(file_name)) {
         PinnedDirOpen::Missing => return Ok(None),
         PinnedDirOpen::Opened(_) | PinnedDirOpen::Link => {
             return Err(AgentError::Io(format!(
                 "refusing symlink or non-regular file at {}",
-                target.target_path.display()
+                target_path.display()
             )));
         }
         PinnedDirOpen::Other(_) => {}
     }
-    let meta = fs::symlink_metadata(&target.target_path).map_err(io_to_agent_err)?;
-    validate_auth_file_meta(
-        &target.target_path,
+    let meta = fs::symlink_metadata(target_path).map_err(io_to_agent_err)?;
+    validate_file_meta_bounded(
+        target_path,
         meta.file_type().is_symlink(),
         meta.is_file(),
         meta.len(),
+        max_bytes,
     )
     .map(Some)
+}
+
+fn read_pinned_text_bounded(
+    dir: &PinnedDir,
+    target_path: &Path,
+    file_name: &str,
+    max_bytes: u64,
+) -> Result<Option<String>, AgentError> {
+    if inspect_pinned_file(dir, target_path, file_name, max_bytes)?.is_none() {
+        return Ok(None);
+    }
+    let bytes = dir.read_regular_file(file_name).map_err(io_to_agent_err)?;
+    validate_file_meta_bounded(target_path, false, true, bytes.len() as u64, max_bytes)?;
+    String::from_utf8(bytes)
+        .map(Some)
+        .map_err(utf8_to_agent_err)
 }
 
 pub(super) fn read_mcp_auth_text_pinned(
     target: &PinnedAuthTarget,
 ) -> Result<Option<String>, AgentError> {
-    if inspect_pinned_target(target)?.is_none() {
-        return Ok(None);
-    }
-    let bytes = target
-        .dir
-        .read_regular_file(&target.file_name)
-        .map_err(io_to_agent_err)?;
-    validate_auth_file_meta(&target.target_path, false, true, bytes.len() as u64)?;
-    String::from_utf8(bytes)
-        .map(Some)
-        .map_err(utf8_to_agent_err)
+    read_pinned_text_bounded(
+        &target.dir,
+        &target.target_path,
+        &target.file_name,
+        MAX_MCP_AUTH_BYTES,
+    )
 }
 
 fn ensure_stage_dir(
@@ -345,71 +371,6 @@ fn lock_regular_file_in_dir(
     }
 }
 
-pub(super) fn parse_lock_generation(raw: &str) -> Result<u64, AgentError> {
-    if raw.len() as u64 > MAX_LOCK_GEN_BYTES {
-        return Err(AgentError::Io(
-            "MCP config lock file contains invalid generation counter".into(),
-        ));
-    }
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Ok(0);
-    }
-    trimmed.parse::<u64>().map_err(|_| {
-        AgentError::Io("MCP config lock file contains invalid generation counter".into())
-    })
-}
-
-pub(super) fn next_lock_generation(current: u64) -> Result<u64, AgentError> {
-    current
-        .checked_add(1)
-        .ok_or_else(|| AgentError::Io("MCP config generation counter overflow".into()))
-}
-
-impl McpConfigLockGuard {
-    pub(crate) fn read_generation(&mut self) -> Result<u64, AgentError> {
-        self.lock
-            .seek(SeekFrom::Start(0))
-            .map_err(io_to_agent_err)?;
-        let mut raw = String::new();
-        Read::take(&mut self.lock, MAX_LOCK_GEN_BYTES + 1)
-            .read_to_string(&mut raw)
-            .map_err(io_to_agent_err)?;
-        parse_lock_generation(&raw)
-    }
-
-    pub(crate) fn bump_generation(&mut self) -> Result<u64, AgentError> {
-        let next = next_lock_generation(self.read_generation()?)?;
-        self.lock
-            .seek(SeekFrom::Start(0))
-            .map_err(io_to_agent_err)?;
-        self.lock.set_len(0).map_err(io_to_agent_err)?;
-        self.lock
-            .write_all(format!("{next}\n").as_bytes())
-            .map_err(io_to_agent_err)?;
-        self.lock.flush().map_err(io_to_agent_err)?;
-        self.lock.sync_all().map_err(io_to_agent_err)?;
-        Ok(next)
-    }
-}
-
-fn acquire_config_lock(config_dir: &Path) -> Result<McpConfigLockGuard, AgentError> {
-    let resolved = fs::canonicalize(config_dir).map_err(io_to_agent_err)?;
-    let dir = open_pinned_anchor(&resolved)?;
-    let lock = lock_regular_file_in_dir(&dir, &resolved, MCP_CONFIG_LOCK_FILENAME)?;
-    Ok(McpConfigLockGuard { lock })
-}
-
-/// Runs `op` while holding the exclusive configuration lock over the resolved
-/// and pinned profile root, without touching the auth staging directory.
-pub(crate) fn with_mcp_config_lock_in<R>(
-    config_dir: &Path,
-    op: impl FnOnce(&mut McpConfigLockGuard) -> Result<R, AgentError>,
-) -> Result<R, AgentError> {
-    let mut lock = acquire_config_lock(config_dir)?;
-    op(&mut lock)
-}
-
 pub(super) fn acquire_auth_lock(target: &PinnedAuthTarget) -> Result<McpAuthLockGuard, AgentError> {
     let (stage_dir, stage_path) = ensure_stage_dir(&target.dir, &target.parent_path)?;
     let lock = lock_regular_file_in_dir(&stage_dir, &stage_path, MCP_AUTH_LOCK_FILENAME)?;
@@ -420,7 +381,71 @@ pub(super) fn acquire_auth_lock(target: &PinnedAuthTarget) -> Result<McpAuthLock
     })
 }
 
-fn sweep_stale_stage_temps(
+fn is_ascii_digits(part: &str) -> bool {
+    !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())
+}
+
+pub(super) fn is_stage_slot_name(name: &str, prefix: &str) -> bool {
+    name.strip_prefix(prefix)
+        .and_then(|rest| rest.split_once('.'))
+        .is_some_and(|(pid, nonce)| is_ascii_digits(pid) && is_ascii_digits(nonce))
+}
+
+pub(super) fn sweep_stale_slot_dir(
+    stage_dir: &PinnedDir,
+    stage_path: &Path,
+    entry_name: &OsStr,
+    file_name: &str,
+) -> Result<(), AgentError> {
+    let PinnedDirOpen::Opened(slot_dir) = stage_dir.open_child_dir_checked(entry_name) else {
+        return Ok(());
+    };
+    let slot_path = stage_path.join(entry_name);
+    for child in slot_dir
+        .list_entries_with_stats()
+        .map_err(io_to_agent_err)?
+    {
+        let is_staged_file = child.kind == PinnedEntryKind::RegularFile
+            && !child.is_link
+            && child.name == OsStr::new(file_name);
+        if is_staged_file {
+            let _ = fs::remove_file(slot_path.join(&child.name));
+        }
+    }
+    let _ = fs::remove_dir(&slot_path);
+    Ok(())
+}
+
+fn is_stale_regular_temp(entry: &PinnedEntryStat, prefix: &str) -> bool {
+    entry.kind == PinnedEntryKind::RegularFile
+        && entry.name.to_str().is_some_and(|n| n.starts_with(prefix))
+}
+
+fn is_stale_slot_dir(entry: &PinnedEntryStat, prefix: &str) -> bool {
+    entry.kind == PinnedEntryKind::Directory
+        && !entry.is_link
+        && entry
+            .name
+            .to_str()
+            .is_some_and(|n| is_stage_slot_name(n, prefix))
+}
+
+fn sweep_stale_stage_entry(
+    stage_dir: &PinnedDir,
+    stage_path: &Path,
+    entry: &PinnedEntryStat,
+    prefix: &str,
+    file_name: &str,
+) -> Result<(), AgentError> {
+    if is_stale_regular_temp(entry, prefix) {
+        let _ = fs::remove_file(stage_path.join(&entry.name));
+    } else if is_stale_slot_dir(entry, prefix) {
+        sweep_stale_slot_dir(stage_dir, stage_path, &entry.name, file_name)?;
+    }
+    Ok(())
+}
+
+pub(super) fn sweep_stale_stage_temps(
     stage_dir: &PinnedDir,
     stage_path: &Path,
     file_name: &str,
@@ -430,14 +455,7 @@ fn sweep_stale_stage_temps(
         .list_entries_with_stats()
         .map_err(io_to_agent_err)?;
     for entry in entries {
-        let is_stale = entry.kind == PinnedEntryKind::RegularFile
-            && entry
-                .name
-                .to_str()
-                .is_some_and(|name| name.starts_with(&prefix));
-        if is_stale {
-            let _ = fs::remove_file(stage_path.join(&entry.name));
-        }
+        sweep_stale_stage_entry(stage_dir, stage_path, &entry, &prefix, file_name)?;
     }
     Ok(())
 }
@@ -487,7 +505,12 @@ pub(super) fn write_mcp_auth_bytes_locked(
             target.target_path.display()
         )));
     }
-    inspect_pinned_target(target)?;
+    inspect_pinned_file(
+        &target.dir,
+        &target.target_path,
+        &target.file_name,
+        MAX_MCP_AUTH_BYTES,
+    )?;
     hermes_config::check_owner_only_hard_links(&target.target_path, &target.target_path)
         .map_err(io_to_agent_err)?;
     sweep_stale_stage_temps(&lock.stage_dir, &lock.stage_path, &target.file_name)?;

@@ -27,9 +27,12 @@ pub(crate) use probe::{
     probe_mcp_http_server_with_client,
 };
 
+#[cfg(test)]
+pub(crate) use storage::MCP_CONFIG_GEN_FILENAME;
 use storage::{
     acquire_auth_lock, has_existing_auth_or_stage, open_anchored_parent, open_unanchored_parent,
-    read_mcp_auth_text_pinned, write_mcp_auth_bytes_locked, McpAuthLockGuard, PinnedAuthTarget,
+    read_mcp_auth_text_pinned, sweep_stale_stage_temps, write_mcp_auth_bytes_locked,
+    McpAuthLockGuard, PinnedAuthTarget,
 };
 pub(crate) use storage::{with_mcp_config_lock_in, McpConfigLockGuard};
 
@@ -368,6 +371,7 @@ fn remove_mcp_auth_entry_locked(
     lock: &McpAuthLockGuard,
     server_name: &str,
 ) -> Result<bool, AgentError> {
+    sweep_stale_stage_temps(&lock.stage_dir, &lock.stage_path, &target.file_name)?;
     let Some(raw) = read_mcp_auth_text_pinned(target)? else {
         return Ok(false);
     };
@@ -597,6 +601,9 @@ mod tests;
 #[cfg(test)]
 #[path = "mcp_auth_r2_tests.rs"]
 mod r2_tests;
+
+#[cfg(test)]
+pub(crate) use r2_tests::create_dir_link;
 
 #[cfg(test)]
 #[path = "mcp_auth_storage_r4_tests.rs"]
