@@ -59,8 +59,17 @@ fn account_home() -> Option<std::path::PathBuf> {
         .map(std::path::PathBuf::from)
 }
 
+// Same rule as `hermes_config::paths::user_home_dir`, so `~/.codex` and `~/.reformed-agent`
+// resolve under one home; the Windows profile folder alone ignores HOME and USERPROFILE.
 #[cfg(not(all(test, windows)))]
-use dirs::home_dir as account_home;
+fn account_home() -> Option<std::path::PathBuf> {
+    ["HOME", "USERPROFILE"]
+        .into_iter()
+        .filter_map(std::env::var_os)
+        .find(|home| !home.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(dirs::home_dir)
+}
 
 #[cfg(test)]
 pub(crate) mod test_env_lock;
@@ -200,5 +209,17 @@ mod browser_guard_tests {
                 assert!(browser_open_disabled());
             });
         }
+    }
+
+    // Windows test builds use the HOME-only `account_home` above.
+    #[cfg(not(windows))]
+    #[test]
+    fn account_home_skips_empty_env_vars() {
+        let _lock = crate::test_env_lock::lock();
+        let _restore = crate::test_env_lock::EnvGuard::capture(&["HOME", "USERPROFILE"]);
+        let fallback = std::path::PathBuf::from("/tmp/hermes-account-home-fallback");
+        std::env::set_var("HOME", "");
+        std::env::set_var("USERPROFILE", &fallback);
+        assert_eq!(super::account_home(), Some(fallback));
     }
 }
