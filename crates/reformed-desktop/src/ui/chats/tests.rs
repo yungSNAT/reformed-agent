@@ -434,6 +434,7 @@ fn in_view_load_guards_and_show_banner_and_clear_button_kill_residual_mutants() 
             session_id: "s".into(),
         },
         submit: crate::chat::SubmitState::Idle,
+        stopping: false,
         transcript: Vec::new(),
         last_seq: 0,
         last_error: None,

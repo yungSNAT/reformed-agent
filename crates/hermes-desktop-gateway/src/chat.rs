@@ -1555,7 +1555,13 @@ impl Turn {
         } else {
             "failed"
         };
-        let reason = (payload["reply_saved"] == false).then_some(admissions::UNSAVED_REPLY);
+        // Keep the terminal outcome for replay protection. Only store a fixed
+        // reason for recovery, never the storage error in the live warning.
+        let reason = if payload["status"] == interrupt::STOPPED {
+            Some(interrupt::receipt_reason(&payload["warning"]))
+        } else {
+            (payload["reply_saved"] == false).then_some(admissions::UNSAVED_REPLY)
+        };
         if let Err(error) = self.chat.record(&self.receipt, outcome, None, reason).await {
             // Left `started`: a gateway that starts again reports it `unknown`.
             tracing::warn!("the outcome of a desktop turn was not recorded: {error}");

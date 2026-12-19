@@ -53,7 +53,7 @@ const MIN_REMEMBERED_REQUEST_ID: usize = 16;
 /// Longest `request_id` and `submission_id` (`input_id`) taken. The desktop sends UUIDs (36
 /// characters); a request id is remembered with its session and a submission id kept with its
 /// queued prompt, so neither may be as long as a frame.
-const MAX_CLIENT_ID: usize = 128;
+pub(super) const MAX_CLIENT_ID: usize = 128;
 
 /// The methods a canonical connection answers its own way; the rest are the legacy wire's.
 pub(super) const METHODS: &[(&str, Handler)] = &[

@@ -398,6 +398,14 @@ impl Receipt {
                     chat.warn_unsaved_reply(recovered);
                 }
             }
+            Some("failed")
+                if matches!(
+                    self.error.as_deref(),
+                    Some("interrupted" | "prompt_not_saved")
+                ) =>
+            {
+                chat.note_stopped(self.error.as_deref());
+            }
             Some("failed") => {
                 chat.mark_submit_failed("The previous turn failed. A tool may already have run.")
             }

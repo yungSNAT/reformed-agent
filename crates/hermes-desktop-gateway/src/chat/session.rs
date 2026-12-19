@@ -709,13 +709,19 @@ impl LiveSession {
         self.hub().stop.clone().unwrap_or_default()
     }
 
-    /// Stops the turn running now, or the one just taken for a runner that has not started
-    /// it, and does nothing when none runs. The stop stays pending until the turn takes it,
-    /// whatever it is doing, so it cannot miss one that is between awaits.
-    pub(super) fn interrupt(&self) {
-        if let Some(stop) = &self.hub().stop {
+    /// Check the target and wake the turn under one lock so a delayed stop cannot cross
+    /// a queue advance. Only an untargeted stop may succeed when idle.
+    pub(super) fn interrupt(&self, submission: Option<&str>) -> bool {
+        let hub = self.hub();
+        if let Some(id) = submission {
+            if hub.current.as_ref().and_then(|a| a.input_id.as_deref()) != Some(id) {
+                return false;
+            }
+        }
+        if let Some(stop) = &hub.stop {
             stop.notify_one();
         }
+        true
     }
 
     /// Leaves the session idle and drops its waiting prompts, for a turn task that ends
@@ -1275,6 +1281,26 @@ mod tests {
             assert!(live.admit(slot, queued, ok).is_ok());
         }
         (live, slots)
+    }
+
+    #[test]
+    fn a_targeted_interrupt_cannot_cross_a_queue_advance() {
+        use futures::FutureExt;
+
+        let (live, slots) = session_with_two_submissions();
+        let notified = || live.stop_signal().notified().now_or_never().is_some();
+        assert!(!live.interrupt(Some("next")));
+        assert!(!notified());
+        assert!(live.interrupt(Some("first")));
+        assert!(notified());
+        live.end_turn();
+        assert!(!live.interrupt(Some("first")));
+        let mut slot = slots.try_acquire_owned().ok();
+        assert!(matches!(live.next(&mut slot), Next::Run(..)));
+        assert!(!live.interrupt(Some("first")));
+        assert!(!notified());
+        assert!(live.interrupt(Some("next")));
+        assert!(notified());
     }
 
     #[test]

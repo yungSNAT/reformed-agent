@@ -504,6 +504,18 @@ impl Bridge {
         }
     }
 
+    /// Sends `session.interrupt` off-paint for this window's streaming turn. Returns false,
+    /// sending nothing, when no such turn runs or a stop for it is already pending.
+    pub fn stop_turn(&self) -> bool {
+        let effect = self.state.lock_or_recover().chat.request_stop();
+        let Some(effect) = effect else {
+            return false;
+        };
+        self.dispatcher.dispatch(effect);
+        (self.dispatcher.wake)();
+        true
+    }
+
     /// Closes the current gateway session without stopping the I/O thread.
     pub fn close(&self) {
         let client = self.client.lock_or_recover().clone();

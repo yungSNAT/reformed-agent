@@ -118,6 +118,12 @@ impl Dispatcher {
                 expected_revision,
                 patch,
             } => self.spawn_update_defaults(client, run, session_id, expected_revision, patch),
+            ChatEffect::StopTurn {
+                run,
+                session_id,
+                op_id,
+                request_id,
+            } => self.spawn_stop(client, run, session_id, op_id, request_id),
         };
 
         let mut waiters = self.waiters.lock_or_recover();
@@ -353,6 +359,34 @@ impl Dispatcher {
             })
             .expect("desktop-defaults-update waiter starts")
     }
+
+    fn spawn_stop(
+        &self,
+        client: Client,
+        run: u64,
+        session_id: String,
+        op_id: String,
+        request_id: String,
+    ) -> JoinHandle<()> {
+        let dispatcher = self.clone();
+        let reply = client.request::<serde_json::Value>(
+            "session.interrupt",
+            json!({"session_id": session_id, "submission_id": op_id}),
+        );
+        std::thread::Builder::new()
+            .name("desktop-stop".into())
+            .spawn(move || {
+                let res = reply.wait().map(|_| ()).map_err(|e| e.to_string());
+                let mut guard = dispatcher.state.lock_or_recover();
+                if guard.shutting_down || guard.active_run != run {
+                    return;
+                }
+                guard.chat.on_stop_result(run, &request_id, res);
+                drop(guard);
+                (dispatcher.wake)();
+            })
+            .expect("desktop-stop waiter starts")
+    }
 }
 
 #[derive(Deserialize)]
@@ -492,6 +526,13 @@ pub(super) fn to_chat_event(run: u64, n: &Notification) -> GatewayEvent {
                 .to_owned(),
             error: n.payload["error"]
                 .as_str()
+                .or_else(|| {
+                    (n.payload["status"] == "interrupted"
+                        && n.payload["warning"]
+                            .as_str()?
+                            .starts_with("the prompt was not saved: "))
+                    .then_some("prompt_not_saved")
+                })
                 .or_else(|| (n.payload["reply_saved"] == false).then_some("reply_not_saved"))
                 .map(str::to_owned),
         },
