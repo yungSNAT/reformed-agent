@@ -89,6 +89,45 @@ pub(super) fn read() -> Result<(), Box<dyn std::error::Error>> {
     )
 }
 
+/// Removes each whole record whose path is in `listed`, the NUL-separated
+/// files that the base changed after the head branched. Pull request coverage
+/// measures the merge, so these records do not describe the head's sources.
+fn drop_listed(report: impl BufRead, mut output: impl Write, listed: &str) -> io::Result<()> {
+    let mut keep = true;
+    for line in report.lines() {
+        let line = line?;
+        if let Some(name) = line.strip_prefix("SF:") {
+            let path = name
+                .strip_prefix("/home/runner/work/reformed-agent/reformed-agent/")
+                .unwrap_or(name);
+            keep = !listed.split('\0').any(|s| s == path);
+        }
+        if keep {
+            writeln!(output, "{line}")?;
+        }
+        keep |= line == "end_of_record";
+    }
+    output.flush()
+}
+
+pub(super) fn drop_changed() -> Result<(), Box<dyn std::error::Error>> {
+    let (Some(report), Some(listed)) = (env::args_os().nth(2), env::args_os().nth(3)) else {
+        return Err("expected an LCOV file and a list of changed files".into());
+    };
+    let report = File::open(report)?;
+    let file = report.metadata()?;
+    if !file.is_file() || file.len() > 128 * 1024 * 1024 {
+        return Err("unexpected coverage file".into());
+    }
+    let listed = fs::read_to_string(listed)?;
+    drop_listed(
+        BufReader::new(report),
+        BufWriter::new(io::stdout().lock()),
+        &listed,
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -156,5 +195,111 @@ mod tests {
         ] {
             assert!(check(&format!("SF:{bad}\nDA:1,1\nend_of_record")).is_err());
         }
+    }
+
+    const LIB: &str = "crates/hermes-core/src/lib.rs";
+
+    /// Runs the drop pass and validation as the workflow chains them.
+    fn chain(text: &str, listed: &str, root: &Path, required: &str) -> Result<String, String> {
+        let mut kept = Vec::new();
+        drop_listed(text.as_bytes(), &mut kept, listed).map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        prepare(&kept[..], &mut out, root, required).map_err(|e| e.to_string())?;
+        Ok(String::from_utf8(out).unwrap())
+    }
+
+    fn here() -> std::path::PathBuf {
+        fs::canonicalize(".").unwrap()
+    }
+
+    #[test]
+    fn drops_whole_listed_records_and_keeps_their_neighbours() {
+        let before = format!("SF:{FILE}\nDA:1,2\nDA:2,0\nend_of_record\n");
+        let after = "SF:.github/sonar/main.rs\nDA:3,1\nend_of_record\n";
+        let added = "SF:/home/runner/work/reformed-agent/reformed-agent/crates/missing.rs\nDA:3,4\nend_of_record\n";
+        let changed = format!("SF:{LIB}\nDA:7,1\nend_of_record\n");
+        let report = format!("{before}{added}{after}{changed}");
+        let listed = format!("crates/missing.rs\0{LIB}\0");
+        let mut kept = Vec::new();
+        drop_listed(report.as_bytes(), &mut kept, &listed).unwrap();
+        assert_eq!(String::from_utf8(kept).unwrap(), format!("{before}{after}"));
+        let result = chain(&report, &listed, &here(), ".github/sonar/");
+        assert_eq!(result.unwrap(), format!("{before}{after}"));
+    }
+
+    #[test]
+    fn a_truncated_listed_record_cannot_hide_its_neighbours() {
+        let next = format!("SF:{FILE}\nDA:1,1\nend_of_record\n");
+        let listed = "crates/missing.rs";
+        let report = format!("SF:{listed}\nDA:1,1\n{next}");
+        let mut kept = Vec::new();
+        drop_listed(report.as_bytes(), &mut kept, listed).unwrap();
+        assert_eq!(String::from_utf8(kept).unwrap(), next);
+        let stray = format!("SF:{listed}\nDA:1,1\nend_of_record\nDA:2,1\n{next}");
+        let error = chain(&stray, listed, &here(), ".github/sonar/");
+        assert_eq!(error.unwrap_err(), "invalid Rust coverage line");
+    }
+
+    #[test]
+    fn unlisted_missing_and_unsafe_sources_still_fail() {
+        let listed = "crates/other.rs\0crates/missing\0";
+        let missing = format!(
+            "SF:crates/missing.rs\nDA:1,1\nend_of_record\nSF:{FILE}\nDA:1,1\nend_of_record\n"
+        );
+        let error = chain(&missing, listed, &here(), ".github/sonar/");
+        assert_eq!(
+            error.unwrap_err(),
+            "coverage does not match the checked-out Rust sources"
+        );
+        for bad in [
+            "/tmp/unrelated.rs",
+            "crates/../../outside.rs",
+            "crates\\other.rs",
+            "crates/Cargo.toml",
+        ] {
+            let error = chain(
+                &format!("SF:{bad}\nDA:1,1\nend_of_record\n"),
+                listed,
+                &here(),
+                "crates/",
+            );
+            assert_eq!(
+                error.unwrap_err(),
+                "unexpected source path in Rust coverage"
+            );
+        }
+    }
+
+    #[test]
+    fn dropped_records_cannot_satisfy_the_required_scope() {
+        let report = format!("SF:{LIB}\nDA:1,1\nend_of_record\nSF:{FILE}\nDA:1,2\nend_of_record\n");
+        assert!(chain(&report, "", &here(), "crates/").is_ok());
+        let error = chain(&report, LIB, &here(), "crates/");
+        assert_eq!(
+            error.unwrap_err(),
+            "incomplete Rust coverage or no executed lines"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unlisted_symlinked_sources_still_fail() {
+        use std::os::unix::fs::symlink;
+        let root = env::temp_dir().join(format!("sonar-report-{}", std::process::id()));
+        fs::create_dir_all(root.join("crates/real")).unwrap();
+        fs::write(root.join("crates/real/a.rs"), "").unwrap();
+        symlink("real/a.rs", root.join("crates/file.rs")).unwrap();
+        symlink("real/gone.rs", root.join("crates/dangling.rs")).unwrap();
+        symlink("real", root.join("crates/dir")).unwrap();
+        let root = fs::canonicalize(&root).unwrap();
+        for path in ["crates/file.rs", "crates/dangling.rs", "crates/dir/a.rs"] {
+            let report = format!("SF:{path}\nDA:1,1\nend_of_record\n");
+            let error = chain(&report, "crates/other.rs", &root, "crates/");
+            assert_eq!(
+                error.unwrap_err(),
+                "coverage does not match the checked-out Rust sources"
+            );
+        }
+        fs::remove_dir_all(&root).unwrap();
     }
 }

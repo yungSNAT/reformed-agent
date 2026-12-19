@@ -61,6 +61,7 @@ jobs:
         env:
           SHA: ${{ steps.target.outputs.sha }}
           BASE: ${{ steps.target.outputs.base }}
+          PRODUCER: ${{ github.event.workflow_run.path }}
         run: |
           # Prepare static files and SCM history with read-only permissions, without
           # checking out a fork, initialising submodules or running checkout filters.
@@ -83,6 +84,12 @@ jobs:
           git -C source diff --no-ext-diff --quiet
           [[ ! -e source/sonar-project.properties && ! -e source/.scannerwork ]]
           [[ $(git -C source rev-parse HEAD) == "$SHA" ]]
+          # CI (ready) measures the pull request's merge with the base, so list the
+          # files that the base changed after this branch to drop their records.
+          if [[ -n "$BASE" && "$PRODUCER" != .github/workflows/sonar-pr.yml ]]; then
+            fork="$(git -C source merge-base HEAD "origin/$BASE")"
+            git -C source diff --name-only -z "$fork" "origin/$BASE" -- crates .github/sonar > "$RUNNER_TEMP/base-changed"
+          fi
       - name: Require coverage for main and Rust changes
         id: scope
         if: steps.target.outputs.sha
@@ -151,7 +158,16 @@ jobs:
               echo "sonar.pullrequest.base=$BASE"
             fi
             if [[ "$RUST_CHANGED" == true ]]; then
-              "$RUNNER_TEMP/reader" report source "$RUNNER_TEMP/reports/coverage-rust.lcov" "$SCOPE" > "$RUNNER_TEMP/rust.lcov"
+              if [[ -f "$RUNNER_TEMP/base-changed" ]]; then
+                "$RUNNER_TEMP/reader" drop "$RUNNER_TEMP/reports/coverage-rust.lcov" "$RUNNER_TEMP/base-changed" > "$RUNNER_TEMP/head.lcov"
+                "$RUNNER_TEMP/reader" report source "$RUNNER_TEMP/head.lcov" "$SCOPE" > "$RUNNER_TEMP/rust.lcov"
+              else
+                "$RUNNER_TEMP/reader" report source "$RUNNER_TEMP/reports/coverage-rust.lcov" "$SCOPE" > "$RUNNER_TEMP/rust.lcov"
+              fi
+              dropped=$(( $(grep -c '^SF:' "$RUNNER_TEMP/reports/coverage-rust.lcov") - $(grep -c '^SF:' "$RUNNER_TEMP/rust.lcov") ))
+              if (( dropped > 0 )); then
+                echo "Dropped coverage for $dropped files changed on $BASE since this branch; update the branch for full coverage" >> "$GITHUB_STEP_SUMMARY"
+              fi
               if [[ -s "$RUNNER_TEMP/reader.lcov" ]]; then
                 "$RUNNER_TEMP/reader" report source "$RUNNER_TEMP/reader.lcov" reader >> "$RUNNER_TEMP/rust.lcov"
               fi
