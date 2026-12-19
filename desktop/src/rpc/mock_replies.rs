@@ -240,6 +240,9 @@ async fn reply_prompt_submit(
     id: u64,
     params: &Value,
 ) {
+    if let Some(record) = state.faults.record_at {
+        assert!(record.exists(), "prompt.submit came before its record");
+    }
     let sid = params["session_id"].as_str().unwrap_or_default().to_owned();
     let text = params["text"].as_str().unwrap_or_default().to_owned();
     if let Some(err) = submit_error_reply(state.behavior, id, params, &text) {

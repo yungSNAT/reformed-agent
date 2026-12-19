@@ -414,7 +414,7 @@ fn real_engine_refuses_corrupt_admissions_db_before_publishing_running() {
             EngineState::Running(_) => {
                 seen_running = true;
             }
-            EngineState::Starting | EngineState::Restarting { .. } => {}
+            EngineState::Starting | EngineState::Restarting { .. } | EngineState::Attached(_) => {}
         }
     };
     assert!(!seen_running);

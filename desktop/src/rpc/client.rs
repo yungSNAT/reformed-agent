@@ -59,6 +59,7 @@ pub struct RpcClient {
     next_id: Arc<AtomicU64>,
     request_timeout: Duration,
     session_authority: bool,
+    replay_epoch: Arc<str>,
 }
 
 impl RpcClient {
@@ -81,6 +82,7 @@ impl RpcClient {
             next_id: Arc::new(AtomicU64::new(1)),
             request_timeout: config.request_timeout,
             session_authority: ready.session_authority,
+            replay_epoch: Arc::from(ready.replay_epoch.as_str()),
         };
         Ok((client, evt_rx, ready.replay_epoch))
     }
@@ -89,6 +91,12 @@ impl RpcClient {
     #[must_use]
     pub fn has_session_authority(&self) -> bool {
         self.session_authority
+    }
+
+    /// Returns the `replay_epoch` the gateway announced for this connection.
+    #[must_use]
+    pub fn replay_epoch(&self) -> &str {
+        &self.replay_epoch
     }
 
     /// Returns the wire protocol label negotiated for this connection.

@@ -356,7 +356,7 @@ impl StreamAccumulator {
     }
 }
 
-fn explicit_message_id(note: &GatewayNotification) -> Option<String> {
+pub(crate) fn explicit_message_id(note: &GatewayNotification) -> Option<String> {
     note.admission_id
         .as_deref()
         .or_else(|| note.payload["admission_id"].as_str())
@@ -377,7 +377,7 @@ fn parse_completion_status(raw: &str) -> MessageStatus {
     }
 }
 
-fn bound_utf8(text: &str, max_bytes: usize) -> &str {
+pub(crate) fn bound_utf8(text: &str, max_bytes: usize) -> &str {
     let end = text.floor_char_boundary(max_bytes.min(text.len()));
     &text[..end]
 }

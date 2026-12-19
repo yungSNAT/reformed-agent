@@ -26,6 +26,10 @@ tokio-tungstenite = { version = "0.30", default-features = false, features = ["h
 url = "2"
 zeroize = "1"
 
+# The legacy desktop's verified Windows control pipe: same user, logon, elevation and integrity.
+[target.'cfg(windows)'.dependencies]
+hermes-config = { path = "../crates/hermes-config" }
+
 [build-dependencies]
 tauri-build = { version = "2.8.1", features = [] }
 

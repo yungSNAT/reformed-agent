@@ -362,6 +362,21 @@ function renderOnboardingBanner(status) {
   banner.hidden = !status.visible;
 }
 
+// Rust builds the notice's lines and says whether Dismiss can clear it; both commands return it.
+async function refreshRecoveryNotice(command = "recovery_notice") {
+  const view = await invokeCommand(command, {}).catch(() => null);
+  const section = document.getElementById("recovery-notice");
+  const dismissBtn = document.getElementById("recovery-dismiss-btn");
+  if (!view || !section || !dismissBtn) return;
+  section.querySelectorAll("p").forEach((line, index) => {
+    const text = view.lines[index] || "";
+    if (line.textContent !== text) line.textContent = text;
+    line.hidden = !text;
+  });
+  section.hidden = view.lines.length === 0;
+  dismissBtn.hidden = !view.dismissible;
+}
+
 async function dismissOnboardingBanner() {
   if (!appState.onboarding.visible) {
     return;
@@ -653,6 +668,7 @@ function applyMessageStreamEvent(event, options = {}) {
       break;
     }
     case "message_complete": {
+      void refreshRecoveryNotice();
       const target = getOrCreateAssistantMessage(
         event.message_id,
         event.status || "complete"
@@ -965,6 +981,7 @@ async function handleSendMessage(event) {
     }
   } finally {
     if (sendBtn) sendBtn.disabled = Boolean(appState.pendingSend);
+    void refreshRecoveryNotice();
   }
 }
 
@@ -1021,6 +1038,7 @@ function applyConnectOutcome(outcome) {
   appState.sessions = Array.isArray(outcome.sessions) ? outcome.sessions : [];
   appState.sessionsNextOffset = normalizeNextOffset(outcome.next_offset);
   applySessionHistory(outcome.active_session || null);
+  void refreshRecoveryNotice();
   const statusBadge = document.getElementById("header-status");
   setBadge(statusBadge, "Connected", "badge-ok");
 }
@@ -1286,6 +1304,9 @@ function wireEvents() {
   if (obAboutBtn) {
     obAboutBtn.addEventListener("click", () => switchView("about"));
   }
+  document.getElementById("recovery-dismiss-btn")?.addEventListener("click", () => {
+    void refreshRecoveryNotice("dismiss_recovery");
+  });
   const obDismissBtn = document.getElementById("onboarding-dismiss-btn");
   if (obDismissBtn) {
     obDismissBtn.addEventListener("click", () => {
@@ -1437,6 +1458,7 @@ async function bootstrap() {
       if (gwStatus.state === "connected") {
         appState.gatewayConnected = true;
         updateStreamingControls(false);
+        void refreshRecoveryNotice();
         await refreshSessions();
         if (
           appState.gatewayConnected &&
