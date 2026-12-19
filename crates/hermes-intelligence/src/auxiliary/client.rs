@@ -404,7 +404,7 @@ impl AuxiliaryClientBuilder {
     pub fn build(self) -> AuxiliaryClient {
         let mut by_label = HashMap::new();
         for c in self.chain.iter() {
-            by_label.insert(c.label(), c.clone());
+            by_label.insert(c.label().to_ascii_lowercase(), c.clone());
         }
         AuxiliaryClient {
             base_chain: self.chain,
@@ -668,34 +668,6 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, AuxiliaryError::AllProvidersFailed { .. }));
-    }
-
-    #[tokio::test]
-    async fn explicit_provider_skips_chain() {
-        let p1 = ScriptedProvider::new("openrouter", vec![Outcome::Ok("never".into())]);
-        let p2 = ScriptedProvider::new("anthropic", vec![Outcome::Ok("explicit-win".into())]);
-
-        let client = AuxiliaryClient::builder()
-            .add_candidate(ProviderCandidate::new(
-                AuxiliarySource::OpenRouter,
-                "or",
-                p1.clone(),
-            ))
-            .add_candidate(ProviderCandidate::new(
-                AuxiliarySource::Anthropic,
-                "claude",
-                p2.clone(),
-            ))
-            .build();
-
-        let req = AuxiliaryRequest::new(AuxiliaryTask::Title, vec![user_msg("h")])
-            .with_provider("anthropic")
-            .with_model("explicit-anthropic-model");
-        let resp = client.call(req).await.unwrap();
-        assert_eq!(resp.provider_label, "anthropic");
-        assert_eq!(resp.model, "explicit-anthropic-model");
-        assert_eq!(p1.call_count(), 0);
-        assert_eq!(p2.call_count(), 1);
     }
 
     #[tokio::test]
@@ -1079,5 +1051,9 @@ mod tests {
         let provider = ScriptedProvider::new("openrouter", vec![]);
         let mut stream = provider.chat_completion_stream(&[], &[], None, None, None, None);
         assert!(stream.next().await.is_none());
+    }
+
+    mod client_tests {
+        include!("client_tests.rs");
     }
 }

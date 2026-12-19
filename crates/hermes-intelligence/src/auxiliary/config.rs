@@ -88,6 +88,35 @@ pub struct ResolvedTaskSettings {
     pub timeout: Duration,
 }
 
+fn non_blank(value: Option<&String>) -> Option<String> {
+    value
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn resolve_setting<F: Fn(&str) -> Option<String>>(
+    explicit: Option<&String>,
+    env_key: &str,
+    configured: Option<&String>,
+    env_lookup: &F,
+) -> Option<String> {
+    non_blank(explicit)
+        .or_else(|| env_lookup(env_key))
+        .or_else(|| non_blank(configured))
+}
+
+fn resolve_env_var(task: &AuxiliaryTask, consult_env: bool, suffix: &str) -> Option<String> {
+    if !consult_env {
+        return None;
+    }
+    let key = format!("AUXILIARY_{}_{}", task.env_suffix(), suffix);
+    std::env::var(&key)
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
 /// Resolve the effective routing settings for a single call.
 ///
 /// `explicit` carries any per-call overrides (from `AuxiliaryRequest`); they
@@ -97,63 +126,53 @@ pub fn resolve_task_settings(
     explicit: &ExplicitOverrides,
     config: &AuxiliaryConfig,
 ) -> ResolvedTaskSettings {
-    let env_lookup = |suffix: &str| -> Option<String> {
-        if !config.consult_env {
-            return None;
-        }
-        let key = format!("AUXILIARY_{}_{}", task.env_suffix(), suffix);
-        std::env::var(&key)
-            .ok()
-            .map(|v| v.trim().to_string())
-            .filter(|s| !s.is_empty())
-    };
-
-    let cfg_override = config.task_override(task);
-
-    // model: explicit > env > config > task default (None)
-    let model = explicit
-        .model
-        .clone()
-        .or_else(|| env_lookup("MODEL"))
-        .or_else(|| cfg_override.and_then(|o| o.model.clone()));
+    let env_lookup = |suffix: &str| resolve_env_var(task, config.consult_env, suffix);
+    let cfg = config.task_override(task);
+    let model = resolve_setting(
+        explicit.model.as_ref(),
+        "MODEL",
+        cfg.and_then(|o| o.model.as_ref()),
+        &env_lookup,
+    );
+    let timeout = resolve_timeout(task, explicit, cfg, &env_lookup);
 
     // base_url forces provider="custom".
-    if let Some(base_url) = explicit
-        .base_url
-        .clone()
-        .or_else(|| env_lookup("BASE_URL"))
-        .or_else(|| cfg_override.and_then(|o| o.base_url.clone()))
-    {
-        let api_key = explicit
-            .api_key
-            .clone()
-            .or_else(|| env_lookup("API_KEY"))
-            .or_else(|| cfg_override.and_then(|o| o.api_key.clone()));
+    if let Some(base_url) = resolve_setting(
+        explicit.base_url.as_ref(),
+        "BASE_URL",
+        cfg.and_then(|o| o.base_url.as_ref()),
+        &env_lookup,
+    ) {
+        let api_key = resolve_setting(
+            explicit.api_key.as_ref(),
+            "API_KEY",
+            cfg.and_then(|o| o.api_key.as_ref()),
+            &env_lookup,
+        );
         return ResolvedTaskSettings {
             provider: "custom".into(),
             model,
             base_url: Some(base_url),
             api_key,
-            timeout: resolve_timeout(task, explicit, cfg_override, &env_lookup),
+            timeout,
         };
     }
 
-    // explicit provider override
-    let provider = explicit
-        .provider
-        .clone()
-        .or_else(|| env_lookup("PROVIDER"))
-        .or_else(|| cfg_override.and_then(|o| o.provider.clone()))
-        .map(|s| s.trim().to_lowercase())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "auto".to_string());
+    let provider = resolve_setting(
+        explicit.provider.as_ref(),
+        "PROVIDER",
+        cfg.and_then(|o| o.provider.as_ref()),
+        &env_lookup,
+    )
+    .map(|s| s.to_lowercase())
+    .unwrap_or_else(|| "auto".to_string());
 
     ResolvedTaskSettings {
         provider,
         model,
         base_url: None,
-        api_key: explicit.api_key.clone(),
-        timeout: resolve_timeout(task, explicit, cfg_override, &env_lookup),
+        api_key: non_blank(explicit.api_key.as_ref()),
+        timeout,
     }
 }
 
@@ -163,13 +182,19 @@ fn resolve_timeout<F: Fn(&str) -> Option<String>>(
     cfg_override: Option<&TaskOverride>,
     env_lookup: &F,
 ) -> Duration {
-    if let Some(d) = explicit.timeout {
+    if let Some(d) = explicit.timeout.filter(|d| !d.is_zero()) {
         return d;
     }
-    if let Some(secs) = env_lookup("TIMEOUT").and_then(|s| s.parse::<u64>().ok()) {
+    if let Some(secs) = env_lookup("TIMEOUT")
+        .and_then(|s| s.parse::<u64>().ok())
+        .filter(|secs| *secs > 0)
+    {
         return Duration::from_secs(secs);
     }
-    if let Some(secs) = cfg_override.and_then(|o| o.timeout_secs) {
+    if let Some(secs) = cfg_override
+        .and_then(|o| o.timeout_secs)
+        .filter(|secs| *secs > 0)
+    {
         return Duration::from_secs(secs);
     }
     task.default_timeout()
@@ -308,5 +333,61 @@ mod tests {
             &|key| (key == "TIMEOUT").then(|| "15".to_string()),
         );
         assert_eq!(timeout, Duration::from_secs(15));
+    }
+
+    #[test]
+    fn blank_explicit_model_and_base_url_fall_back() {
+        let mut cfg = AuxiliaryConfig::new();
+        cfg.set_task(
+            &AuxiliaryTask::Compression,
+            TaskOverride {
+                provider: Some("anthropic".into()),
+                model: Some("configured-model".into()),
+                base_url: Some("  ".into()),
+                ..Default::default()
+            },
+        );
+        let r = isolated_env_resolve(
+            AuxiliaryTask::Compression,
+            ExplicitOverrides {
+                model: Some("   ".into()),
+                base_url: Some(" ".into()),
+                ..Default::default()
+            },
+            cfg,
+        );
+        assert_eq!(r.provider, "anthropic");
+        assert_eq!(r.model.as_deref(), Some("configured-model"));
+        assert_eq!(r.base_url, None);
+    }
+
+    #[test]
+    fn zero_timeout_overrides_fall_through() {
+        let configured_valid = TaskOverride {
+            timeout_secs: Some(45),
+            ..Default::default()
+        };
+        let from_cfg = resolve_timeout(
+            &AuxiliaryTask::Compression,
+            &ExplicitOverrides {
+                timeout: Some(Duration::ZERO),
+                ..Default::default()
+            },
+            Some(&configured_valid),
+            &|key| (key == "TIMEOUT").then(|| "0".to_string()),
+        );
+        assert_eq!(from_cfg, Duration::from_secs(45));
+
+        let configured_zero = TaskOverride {
+            timeout_secs: Some(0),
+            ..Default::default()
+        };
+        let from_default = resolve_timeout(
+            &AuxiliaryTask::Compression,
+            &ExplicitOverrides::default(),
+            Some(&configured_zero),
+            &|_| None,
+        );
+        assert_eq!(from_default, AuxiliaryTask::Compression.default_timeout());
     }
 }

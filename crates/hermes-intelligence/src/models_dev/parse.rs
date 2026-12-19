@@ -53,6 +53,7 @@ fn as_f64(v: &Value, key: &str) -> f64 {
             Value::Number(n) => n.as_f64(),
             _ => None,
         })
+        .filter(|price| price.is_finite() && *price >= 0.0)
         .unwrap_or(0.0)
 }
 
@@ -62,6 +63,7 @@ fn as_optional_f64(v: &Value, key: &str) -> Option<f64> {
         return None;
     }
     raw.as_f64()
+        .filter(|price| price.is_finite() && *price >= 0.0)
 }
 
 const CONTEXT_LENGTH_KEYS: &[&str] =
@@ -283,6 +285,24 @@ mod tests {
         assert_eq!(model.cost_output, 0.0);
         assert_eq!(model.cost_cache_read, None);
         assert_eq!(model.cost_cache_write, Some(0.5));
+    }
+
+    #[test]
+    fn parse_model_info_rejects_negative_catalogue_costs() {
+        let raw = json!({
+            "cost": {
+                "input": -5.0,
+                "output": -1.5,
+                "cache_read": -2.0,
+                "cache_write": -0.25,
+            },
+        });
+        let model = parse_model_info("fixture-model", &raw, "fixture-provider");
+
+        assert_eq!(model.cost_input, 0.0);
+        assert_eq!(model.cost_output, 0.0);
+        assert_eq!(model.cost_cache_read, None);
+        assert_eq!(model.cost_cache_write, None);
     }
 
     #[test]
