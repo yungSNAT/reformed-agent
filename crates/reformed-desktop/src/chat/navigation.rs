@@ -63,6 +63,7 @@ impl ChatState {
                 role: Role::User,
                 content: bound_text(text, self.max_message_bytes),
                 status: MessageStatus::Complete,
+                tools: Vec::new(),
             },
         );
         if self.transcript.len() > self.max_messages {
@@ -129,6 +130,7 @@ impl ChatState {
                 },
                 content: bound_text(&message.content, self.max_message_bytes),
                 status: MessageStatus::Complete,
+                tools: Vec::new(),
             });
         }
         // Catch events between the server's snapshot and our switch, then load defaults.

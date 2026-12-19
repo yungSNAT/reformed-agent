@@ -2,9 +2,12 @@
 
 use super::types::{
     ChatEffect, ChatMessage, GatewayEvent, GatewayEventKind, MessageStatus, Role, SessionLifecycle,
-    SubmitError, SubmitReceipt, SubmitRejected, SubmitState, MAX_COMPLETED_ADMISSIONS,
+    SubmitError, SubmitReceipt, SubmitRejected, SubmitState, ToolOutcome, MAX_COMPLETED_ADMISSIONS,
 };
 use super::ChatState;
+
+mod restore;
+mod tools;
 
 impl ChatState {
     /// Initiates a prompt submission, enforcing Invariant D independently of UI state.
@@ -237,6 +240,10 @@ impl ChatState {
                 turn_id,
                 ..
             } => (admission_id.as_deref(), turn_id.as_deref()),
+            GatewayEventKind::ToolStart { admission_id, .. }
+            | GatewayEventKind::ToolComplete { admission_id, .. } => {
+                (admission_id.as_deref(), None)
+            }
             GatewayEventKind::Other => return,
         };
         // Replay can give a late frame a new sequence number. Still advance
@@ -304,6 +311,18 @@ impl ChatState {
                     self.fail_reply(&msg_id, &text, reason, show_failure);
                 }
             }
+            GatewayEventKind::ToolStart {
+                admission_id,
+                tool_id,
+                name,
+                context,
+            } => self.record_tool(admission_id, tool_id, &name, &context, ToolOutcome::Running),
+            GatewayEventKind::ToolComplete {
+                admission_id,
+                tool_id,
+                name,
+                result,
+            } => self.record_tool(admission_id, tool_id, &name, "", tools::outcome(result)),
             GatewayEventKind::Other | GatewayEventKind::ObservedPrompt { .. } => {}
         }
     }
@@ -346,6 +365,7 @@ impl ChatState {
             role: Role::Error,
             content: reason.clone(),
             status: MessageStatus::Failed,
+            tools: Vec::new(),
         });
         if show_failure {
             self.last_error = Some(reason.clone());
@@ -466,6 +486,7 @@ impl ChatState {
                 role: Role::User,
                 content: prompt.to_owned(),
                 status: MessageStatus::Complete,
+                tools: Vec::new(),
             });
         }
         if self.composer == prompt {
@@ -488,55 +509,9 @@ impl ChatState {
             role: Role::Assistant,
             content: String::new(),
             status: MessageStatus::Streaming,
+            tools: Vec::new(),
         });
         self.transcript.back_mut().expect("message was just pushed")
-    }
-
-    pub(crate) fn warn_unsaved_reply(&mut self, visible: bool) {
-        let warning = if visible {
-            self.unsaved_reply = Some(self.alloc_id("unsaved"));
-            crate::chat::UNSAVED_REPLY
-        } else {
-            "The turn finished but its reply could not be recovered. A tool may already have run."
-        };
-        self.last_error.get_or_insert_with(|| warning.into());
-    }
-
-    pub(crate) fn has_unsaved_reply(&self) -> bool {
-        self.unsaved_reply.is_some()
-    }
-
-    pub(crate) fn dismiss_unsaved_reply(&mut self, id: &str) -> bool {
-        if self.unsaved_reply.as_deref() != Some(id) {
-            return false;
-        }
-        self.unsaved_reply = None;
-        if self.last_error() == Some(crate::chat::UNSAVED_REPLY) {
-            self.last_error = None;
-        }
-        true
-    }
-
-    pub(crate) fn restore_message(&mut self, role: Role, content: String) {
-        let id = self.alloc_id("saved");
-        self.push_message(ChatMessage {
-            id,
-            role,
-            content: bound_text(&content, self.max_message_bytes),
-            status: MessageStatus::Complete,
-        });
-    }
-
-    pub(crate) fn resume_running_turn(
-        &mut self,
-        admission: &str,
-        prefix: Option<&str>,
-        clipped: bool,
-    ) {
-        self.promote_pending_submission(Some(admission));
-        if let Some(text) = prefix.filter(|text| !text.is_empty()) {
-            self.append_assistant(admission.to_owned(), text, clipped);
-        }
     }
 
     fn append_assistant(&mut self, id: String, text: &str, clipped: bool) {
@@ -552,31 +527,6 @@ impl ChatState {
             }
         }
         self.active_assistant_id = Some(id);
-    }
-
-    pub(crate) fn restore_interruption(
-        &mut self,
-        op_id: String,
-        admission_id: Option<String>,
-        prompt: String,
-        reason: &str,
-    ) {
-        let Some((session_id, epoch)) = self.known_session.clone() else {
-            return;
-        };
-        if !prompt.is_empty() {
-            // Do not treat a restored prompt as a new composer confirmation.
-            push_bounded(&mut self.confirmed_ops, op_id.clone());
-            self.restore_message(Role::User, prompt.clone());
-        }
-        self.submit = SubmitState::Uncertain {
-            op_id,
-            session_id,
-            epoch,
-            prompt,
-            admission_id,
-            reason: reason.to_owned(),
-        };
     }
 
     pub(super) fn push_message(&mut self, message: ChatMessage) {
