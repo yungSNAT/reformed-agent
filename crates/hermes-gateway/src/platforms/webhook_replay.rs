@@ -8,8 +8,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::Duration;
 
-use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, Connection, ErrorCode, OpenFlags, OptionalExtension, TransactionBehavior};
 
 /// Minimum retention window for admitted authenticated request digests (seconds).
 pub const REPLAY_TTL_SECS: i64 = 600;
@@ -173,54 +174,219 @@ impl WebhookReplayStore {
     }
 }
 
-fn open_configured(path: &Path) -> Result<Connection, String> {
-    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
+fn replay_open_flags() -> OpenFlags {
+    OpenFlags::SQLITE_OPEN_READ_WRITE
         | OpenFlags::SQLITE_OPEN_CREATE
-        | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let conn = Connection::open_with_flags(path, flags)
-        .map_err(|e| format!("failed to open replay store database: {e}"))?;
-    conn.execute_batch(
-        "PRAGMA busy_timeout = 5000;
-         PRAGMA journal_mode = WAL;
-         PRAGMA synchronous = FULL;
-         CREATE TABLE IF NOT EXISTS webhook_replays (
-             profile TEXT NOT NULL,
-             route TEXT NOT NULL,
-             digest TEXT NOT NULL,
-             seen_at INTEGER NOT NULL,
-             PRIMARY KEY (profile, route, digest)
-         ) WITHOUT ROWID;
-         CREATE INDEX IF NOT EXISTS idx_webhook_replays_seen_at
-             ON webhook_replays (seen_at);
-         CREATE TABLE IF NOT EXISTS webhook_replay_meta (
-             id INTEGER PRIMARY KEY CHECK (id = 1),
-             max_seen_at INTEGER NOT NULL
-         ) WITHOUT ROWID;",
-    )
-    .map_err(|e| format!("failed to initialise replay store schema: {e}"))?;
+        | OpenFlags::SQLITE_OPEN_NO_MUTEX
+        | OpenFlags::SQLITE_OPEN_NOFOLLOW
+}
 
-    let journal_mode: String = conn
-        .query_row("PRAGMA journal_mode;", [], |row| row.get(0))
-        .map_err(|e| format!("failed to verify replay store journal_mode: {e}"))?;
-    let sync_mode: i64 = conn
-        .query_row("PRAGMA synchronous;", [], |row| row.get(0))
-        .map_err(|e| format!("failed to verify replay store synchronous mode: {e}"))?;
-    let db_file: String = conn
-        .query_row(
-            "SELECT file FROM pragma_database_list WHERE name = 'main';",
-            [],
-            |row| row.get(0),
+fn replay_sidecar_path(path: &Path, suffix: &str) -> PathBuf {
+    let mut raw = path.as_os_str().to_os_string();
+    raw.push(suffix);
+    PathBuf::from(raw)
+}
+
+fn ensure_not_symlink(is_symlink: bool, path: &Path) -> Result<(), String> {
+    if is_symlink {
+        return Err(format!(
+            "replay store refuses symlink path '{}'",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+fn reject_replay_symlinks(path: &Path) -> Result<(), String> {
+    for candidate in [
+        path.to_path_buf(),
+        replay_sidecar_path(path, "-wal"),
+        replay_sidecar_path(path, "-shm"),
+    ] {
+        let is_symlink =
+            fs::symlink_metadata(&candidate).is_ok_and(|meta| meta.file_type().is_symlink());
+        ensure_not_symlink(is_symlink, &candidate)?;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn precreate_owner_only(path: &Path) -> Result<(), String> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+    {
+        Ok(_) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => reject_replay_symlinks(path),
+        Err(err) => Err(format!("failed to create replay store file: {err}")),
+    }
+}
+
+#[cfg(unix)]
+fn restrict_regular_file_0600(path: &Path) -> Result<(), String> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let lstat =
+        fs::symlink_metadata(path).map_err(|e| format!("failed to stat replay store file: {e}"))?;
+    if !lstat.file_type().is_file() {
+        return Err(format!(
+            "replay store refuses non-regular file '{}'",
+            path.display()
+        ));
+    }
+    let file = fs::File::open(path)
+        .map_err(|e| format!("failed to open replay store file for chmod: {e}"))?;
+    let fstat = file
+        .metadata()
+        .map_err(|e| format!("failed to fstat replay store file: {e}"))?;
+    if (lstat.dev(), lstat.ino()) != (fstat.dev(), fstat.ino()) {
+        return Err(format!(
+            "replay store file '{}' changed during permission hardening",
+            path.display()
+        ));
+    }
+    file.set_permissions(fs::Permissions::from_mode(0o600))
+        .map_err(|e| format!("failed to set replay store permissions: {e}"))
+}
+
+#[cfg(unix)]
+fn restrict_replay_permissions(path: &Path) -> Result<(), String> {
+    restrict_regular_file_0600(path)?;
+    for suffix in ["-wal", "-shm"] {
+        let sidecar = replay_sidecar_path(path, suffix);
+        match fs::symlink_metadata(&sidecar) {
+            Ok(_) => restrict_regular_file_0600(&sidecar)?,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                return Err(format!(
+                    "failed to inspect replay sidecar '{}': {err}",
+                    sidecar.display()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+const SCHEMA_INIT_MAX_ATTEMPTS: u32 = 20;
+const SCHEMA_INIT_RETRY_DELAY: Duration = Duration::from_millis(10);
+
+fn is_sqlite_busy_or_locked(err: &rusqlite::Error) -> bool {
+    matches!(
+        err.sqlite_error_code(),
+        Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
+    )
+}
+
+fn retry_sqlite_busy<T, F>(
+    max_attempts: u32,
+    base_delay: Duration,
+    mut op: F,
+) -> Result<T, rusqlite::Error>
+where
+    F: FnMut() -> Result<T, rusqlite::Error>,
+{
+    let attempts = max_attempts.max(1);
+    let mut attempt = 1;
+    loop {
+        match op() {
+            Ok(value) => return Ok(value),
+            Err(err) if attempt < attempts && is_sqlite_busy_or_locked(&err) => {
+                std::thread::sleep(base_delay.saturating_mul(attempt));
+                attempt += 1;
+            }
+            Err(err) => return Err(err),
+        }
+    }
+}
+
+fn initialise_replay_schema(conn: &Connection) -> Result<(), String> {
+    retry_sqlite_busy(SCHEMA_INIT_MAX_ATTEMPTS, SCHEMA_INIT_RETRY_DELAY, || {
+        conn.execute_batch(
+            "PRAGMA trusted_schema = OFF;
+             PRAGMA secure_delete = ON;
+             PRAGMA busy_timeout = 5000;
+             PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = FULL;
+             CREATE TABLE IF NOT EXISTS webhook_replays (
+                 profile TEXT NOT NULL,
+                 route TEXT NOT NULL,
+                 digest TEXT NOT NULL,
+                 seen_at INTEGER NOT NULL,
+                 PRIMARY KEY (profile, route, digest)
+             ) WITHOUT ROWID;
+             CREATE INDEX IF NOT EXISTS idx_webhook_replays_seen_at
+                 ON webhook_replays (seen_at);
+             CREATE TABLE IF NOT EXISTS webhook_replay_meta (
+                 id INTEGER PRIMARY KEY CHECK (id = 1),
+                 max_seen_at INTEGER NOT NULL
+             ) WITHOUT ROWID;",
         )
-        .map_err(|e| format!("failed to verify replay store backing file: {e}"))?;
+    })
+    .map_err(|e| format!("failed to initialise replay store schema: {e}"))
+}
+
+fn query_pragma_i64(conn: &Connection, sql: &str, label: &str) -> Result<i64, String> {
+    conn.query_row(sql, [], |row| row.get(0))
+        .map_err(|e| format!("failed to verify replay store {label}: {e}"))
+}
+
+fn query_pragma_string(conn: &Connection, sql: &str, label: &str) -> Result<String, String> {
+    conn.query_row(sql, [], |row| row.get(0))
+        .map_err(|e| format!("failed to verify replay store {label}: {e}"))
+}
+
+fn verify_connection_hardening(trusted_schema: i64, secure_delete: i64) -> Result<(), String> {
+    if trusted_schema != 0 {
+        return Err(format!(
+            "replay store requires trusted_schema=OFF (0), got {trusted_schema}"
+        ));
+    }
+    if secure_delete != 1 {
+        return Err(format!(
+            "replay store requires secure_delete=ON (1), got {secure_delete}"
+        ));
+    }
+    Ok(())
+}
+
+fn verify_replay_pragmas(conn: &Connection) -> Result<(), String> {
+    let journal_mode = query_pragma_string(conn, "PRAGMA journal_mode;", "journal_mode")?;
+    let sync_mode = query_pragma_i64(conn, "PRAGMA synchronous;", "synchronous mode")?;
+    let trusted_schema = query_pragma_i64(conn, "PRAGMA trusted_schema;", "trusted_schema")?;
+    let secure_delete = query_pragma_i64(conn, "PRAGMA secure_delete;", "secure_delete")?;
+    let db_file = query_pragma_string(
+        conn,
+        "SELECT file FROM pragma_database_list WHERE name = 'main';",
+        "backing file",
+    )?;
     verify_connection_durability(&journal_mode, sync_mode, &db_file)?;
-    let is_readonly = conn
-        .is_readonly(rusqlite::MAIN_DB)
-        .map_err(|e| format!("failed to verify replay store writability: {e}"))?;
-    if is_readonly {
+    verify_connection_hardening(trusted_schema, secure_delete)
+}
+
+fn verify_replay_connection(conn: &Connection) -> Result<(), String> {
+    verify_replay_pragmas(conn)?;
+    if conn.is_readonly(rusqlite::MAIN_DB).unwrap_or(true) {
         return Err("replay store database opened read-only".to_string());
     }
     conn.execute_batch("BEGIN IMMEDIATE; ROLLBACK;")
-        .map_err(|e| format!("replay store database is not writable: {e}"))?;
+        .map_err(|e| format!("replay store database is not writable: {e}"))
+}
+
+fn open_configured(path: &Path) -> Result<Connection, String> {
+    reject_replay_symlinks(path)?;
+    #[cfg(unix)]
+    precreate_owner_only(path)?;
+    let conn = Connection::open_with_flags(path, replay_open_flags())
+        .map_err(|e| format!("failed to open replay store database: {e}"))?;
+    initialise_replay_schema(&conn)?;
+    #[cfg(unix)]
+    restrict_replay_permissions(path)?;
+    verify_replay_connection(&conn)?;
     Ok(conn)
 }
 
@@ -326,3 +492,7 @@ mod durability_tests {
         assert!(err.contains("failed to create replay dir"));
     }
 }
+
+#[cfg(test)]
+#[path = "webhook_replay_tests.rs"]
+mod hardening_tests;
