@@ -126,8 +126,6 @@ fn the_compatibility_executable_finds_its_installed_sibling_without_path() {
     assert!(stdout(&version).contains(env!("CARGO_PKG_VERSION")));
 }
 
-// Windows status and stop ask the profile's local runtime and never read the PID file.
-#[cfg(not(windows))]
 #[test]
 fn gateway_status_and_stop_remove_stale_metadata_but_keep_the_lock_file() {
     let dir = tempfile::tempdir().unwrap();
