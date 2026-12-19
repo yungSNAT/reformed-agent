@@ -93,6 +93,70 @@ fn parse_skills_slash_invocation(args: &[&str]) -> Result<SkillsSlashInvocation,
     Ok(parsed)
 }
 
+const MAX_SKILLS_CLI_OUTPUT_BYTES: usize = 512 * 1024;
+const SKILLS_CLI_TIMEOUT: Duration = Duration::from_secs(60);
+
+async fn read_capped_stream<R: tokio::io::AsyncRead + Unpin>(
+    stream: Option<R>,
+    max_bytes: usize,
+) -> std::io::Result<Vec<u8>> {
+    use tokio::io::AsyncReadExt;
+    let Some(mut reader) = stream else {
+        return Ok(Vec::new());
+    };
+    let limit = (max_bytes as u64).saturating_add(1);
+    let mut buf = Vec::new();
+    (&mut reader).take(limit).read_to_end(&mut buf).await?;
+    if buf.len() > max_bytes {
+        buf.truncate(max_bytes);
+        let _ = tokio::io::copy(&mut reader, &mut tokio::io::sink()).await;
+        buf.extend_from_slice(b"\n...[output truncated]");
+    }
+    Ok(buf)
+}
+
+async fn run_bounded_skills_command(
+    mut cmd: tokio::process::Command,
+    timeout: Duration,
+    max_bytes: usize,
+) -> Result<String, AgentError> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    cmd.suppress_windows_console();
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| AgentError::Io(format!("Failed to execute skills command: {}", e)))?;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let (status, out_bytes, err_bytes) = match tokio::time::timeout(timeout, async {
+        tokio::try_join!(
+            child.wait(),
+            read_capped_stream(stdout, max_bytes),
+            read_capped_stream(stderr, max_bytes),
+        )
+    })
+    .await
+    {
+        Ok(result) => result?,
+        Err(_) => {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            return Err(AgentError::Io(format!(
+                "Skills command timed out after {}ms",
+                timeout.as_millis()
+            )));
+        }
+    };
+    Ok(format_skills_cli_output(
+        status.success(),
+        &status.to_string(),
+        &out_bytes,
+        &err_bytes,
+    ))
+}
+
 async fn run_skills_subcommand_via_cli(
     invocation: &SkillsSlashInvocation,
 ) -> Result<String, AgentError> {
@@ -115,20 +179,7 @@ async fn run_skills_subcommand_via_cli(
             cmd.arg("--extra").arg(extra);
         }
     }
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    cmd.suppress_windows_console();
-    let output = cmd
-        .output()
-        .await
-        .map_err(|e| AgentError::Io(format!("Failed to execute skills command: {}", e)))?;
-    Ok(format_skills_cli_output(
-        output.status.success(),
-        &output.status.to_string(),
-        &output.stdout,
-        &output.stderr,
-    ))
+    run_bounded_skills_command(cmd, SKILLS_CLI_TIMEOUT, MAX_SKILLS_CLI_OUTPUT_BYTES).await
 }
 
 fn format_skills_cli_output(success: bool, status: &str, stdout: &[u8], stderr: &[u8]) -> String {
@@ -466,47 +517,5 @@ fn set_config_value(app: &mut App, key: &str, value: &str) -> bool {
 mod coverage_gen_commands_command_dispatch_model_skills_config_compress_skills_tools_config;
 
 #[cfg(test)]
-mod skills_tools_config_unit_tests {
-    use super::*;
-    use clap::Parser;
-
-    #[test]
-    fn format_skills_cli_output_covers_failure_without_output() {
-        let out = format_skills_cli_output(false, "exit status: 1", b"", b"");
-        assert_eq!(
-            out,
-            "(exit: exit status: 1)\nCommand failed with status exit status: 1."
-        );
-    }
-
-    #[tokio::test]
-    async fn handle_skills_command_dispatches_invalid_and_cli_subcommands() {
-        let dir = tempfile::tempdir().unwrap();
-        let cfg = dir.path().join("config");
-        std::fs::create_dir_all(&cfg).unwrap();
-        let cli = crate::cli::Cli::try_parse_from([
-            "hermes",
-            "-C",
-            &cfg.display().to_string(),
-            "--ignore-user-config",
-            "--ignore-rules",
-        ])
-        .unwrap();
-        let mut app = App::new(cli).await.unwrap();
-        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-        app.set_stream_handle(Some(tx.into()));
-
-        assert!(matches!(
-            handle_skills_command(&mut app, &["bogus"]).await,
-            Ok(CommandResult::Handled)
-        ));
-        assert!(matches!(
-            handle_skills_command(
-                &mut app,
-                &["opt-out", "--exact", "nonexistent_zzz_skill_test"]
-            )
-            .await,
-            Ok(CommandResult::Handled)
-        ));
-    }
-}
+#[path = "skills_tools_config_unit_tests.rs"]
+mod skills_tools_config_unit_tests;

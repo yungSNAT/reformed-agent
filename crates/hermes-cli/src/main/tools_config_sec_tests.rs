@@ -1,0 +1,182 @@
+use super::{
+    resolve_editor_command, run_config, run_config_edit, run_config_migrate, write_owner_only_io,
+    Cli, MAX_LEGACY_CONFIG_BYTES,
+};
+use std::path::{Path, PathBuf};
+
+#[cfg(unix)]
+fn create_dangling_link(link: &Path, missing_target: &Path) {
+    std::os::unix::fs::symlink(missing_target, link).expect("create dangling unix symlink");
+}
+
+#[cfg(windows)]
+fn create_dangling_link(link: &Path, target_dir: &Path) {
+    std::fs::create_dir_all(target_dir).expect("create temporary target dir");
+    let comspec = std::env::var_os("COMSPEC").unwrap_or_else(|| "cmd.exe".into());
+    let output = std::process::Command::new(comspec)
+        .args(["/C", "mklink", "/J"])
+        .arg(link)
+        .arg(target_dir)
+        .output()
+        .expect("create junction");
+    assert!(output.status.success(), "mklink /J failed: {output:?}");
+    std::fs::remove_dir(target_dir).expect("remove target to make junction dangling");
+}
+
+#[cfg(unix)]
+fn write_editor_script(dir: &Path, name: &str, exit_code: i32) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let script = dir.join(name);
+    std::fs::write(&script, format!("#!/bin/sh\nexit {exit_code}\n"))
+        .expect("write shell editor script");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700))
+        .expect("chmod editor script 0o700");
+    script
+}
+
+#[cfg(windows)]
+fn write_editor_script(dir: &Path, name: &str, exit_code: i32) -> PathBuf {
+    let script = dir.join(format!("{name}.cmd"));
+    std::fs::write(&script, format!("@exit /b {exit_code}\r\n"))
+        .expect("write batch editor script");
+    script
+}
+
+fn parse_cli_with_dir(dir: &Path) -> Cli {
+    <Cli as clap::Parser>::try_parse_from(["reformed", "-C", &dir.display().to_string()])
+        .expect("parse cli with config dir")
+}
+
+#[test]
+fn resolve_editor_command_trims_and_falls_back_to_vi() {
+    const TEST: &str = "tools_config_sec_tests::resolve_editor_command_trims_and_falls_back_to_vi";
+    if !crate::isolated_test_profile::enter(TEST) {
+        return;
+    }
+
+    std::env::remove_var("EDITOR");
+    assert_eq!(resolve_editor_command(), "vi");
+
+    std::env::set_var("EDITOR", "");
+    assert_eq!(resolve_editor_command(), "vi");
+
+    std::env::set_var("EDITOR", "   \t  ");
+    assert_eq!(resolve_editor_command(), "vi");
+
+    std::env::set_var("EDITOR", "  nano  ");
+    assert_eq!(resolve_editor_command(), "nano");
+}
+
+#[test]
+fn config_edit_rejects_symlink_and_handles_editor_exit_paths() {
+    const TEST: &str =
+        "tools_config_sec_tests::config_edit_rejects_symlink_and_handles_editor_exit_paths";
+    if !crate::isolated_test_profile::enter(TEST) {
+        return;
+    }
+
+    let dir = tempfile::tempdir().expect("create tempdir");
+    let ok_editor = write_editor_script(dir.path(), "ok-editor", 0);
+    std::env::set_var("EDITOR", &ok_editor);
+    run_config(
+        parse_cli_with_dir(dir.path()),
+        Some("edit".into()),
+        None,
+        None,
+    )
+    .expect("ok editor should succeed");
+
+    let fail_editor = write_editor_script(dir.path(), "fail-editor", 1);
+    std::env::set_var("EDITOR", &fail_editor);
+    run_config_edit(dir.path()).expect("failing editor reports status cleanly");
+
+    std::env::set_var("EDITOR", dir.path().join("missing-editor-bin"));
+    run_config_edit(dir.path()).expect("missing editor reports launch error cleanly");
+
+    let link_dir = tempfile::tempdir().expect("create link tempdir");
+    let dangling_target = link_dir.path().join("never-create");
+    create_dangling_link(&link_dir.path().join("config.yaml"), &dangling_target);
+    let err = run_config_edit(link_dir.path()).expect_err("symlinked config.yaml must be refused");
+    assert!(
+        err.to_string()
+            .contains("Refusing to edit symlinked config path"),
+        "{err}"
+    );
+}
+
+#[test]
+fn config_migrate_refuses_dangling_symlink_and_bounds_legacy_json() {
+    let dir = tempfile::tempdir().expect("create tempdir");
+    let root = dir.path();
+    let victim = root.join("victim-target");
+    std::fs::write(root.join("config.json"), r#"{"model":"openai:gpt-4o"}"#)
+        .expect("write legacy config.json");
+    create_dangling_link(&root.join("config.yaml"), &victim);
+
+    let symlink_err =
+        run_config_migrate(root).expect_err("dangling symlink config.yaml must be refused");
+    assert!(
+        symlink_err
+            .to_string()
+            .contains("Refusing to migrate into symlinked path"),
+        "{symlink_err}"
+    );
+    assert!(
+        !victim.exists(),
+        "dangling symlink target must not be created"
+    );
+
+    let oversized_dir = tempfile::tempdir().expect("create oversized tempdir");
+    std::fs::write(
+        oversized_dir.path().join("config.json"),
+        vec![b' '; MAX_LEGACY_CONFIG_BYTES + 1],
+    )
+    .expect("write oversized config.json");
+    run_config_migrate(oversized_dir.path()).expect("oversized config.json reports error cleanly");
+    assert!(!oversized_dir.path().join("config.yaml").exists());
+
+    let inspect_err =
+        run_config_migrate(Path::new("bad\0dir")).expect_err("nul path must fail inspect");
+    assert!(
+        inspect_err.to_string().contains("Could not inspect"),
+        "{inspect_err}"
+    );
+
+    let write_err =
+        write_owner_only_io(Path::new("/"), b"x").expect_err("parentless root write must fail");
+    assert!(!write_err.to_string().is_empty());
+}
+
+#[test]
+fn config_migrate_round_trips_regular_json_and_handles_missing_and_invalid() {
+    let dir = tempfile::tempdir().expect("create tempdir");
+    let root = dir.path();
+
+    run_config(parse_cli_with_dir(root), Some("migrate".into()), None, None)
+        .expect("missing legacy config succeeds cleanly");
+    assert!(!root.join("config.yaml").exists());
+
+    std::fs::write(root.join("config.json"), "{ invalid").expect("write bad json");
+    run_config_migrate(root).expect("invalid json prints message and returns ok");
+    assert!(!root.join("config.yaml").exists());
+
+    std::fs::write(root.join("config.json"), r#"{"model":"openai:gpt-4o"}"#)
+        .expect("write valid legacy json");
+    run_config_migrate(root).expect("valid migration succeeds");
+    let yaml_path = root.join("config.yaml");
+    let yaml = std::fs::read_to_string(&yaml_path).expect("read migrated config.yaml");
+    assert!(yaml.contains("openai:gpt-4o"), "{yaml}");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&yaml_path)
+            .expect("stat config.yaml")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o177, 0, "group/other/exec bits must be 0: {mode:o}");
+        assert_eq!(mode & 0o600, 0o600, "owner rw bits must be set: {mode:o}");
+    }
+
+    run_config_migrate(root).expect("second migration preserves existing config.yaml");
+}
