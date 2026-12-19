@@ -31,6 +31,7 @@ use hermes_core::{AgentError, LlmProvider, Message, ToolSchema};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use tokio::task::AbortHandle;
 use tokio::time::timeout;
 
 use crate::agent_loop::{AgentConfig, AgentLoop, ToolRegistry};
@@ -39,6 +40,7 @@ use crate::credential_pool::CredentialPool;
 use crate::interrupt::InterruptController;
 
 pub mod continuation;
+pub(crate) mod live_control;
 mod recovery;
 pub(crate) mod summary_budget;
 
@@ -115,6 +117,8 @@ pub enum SubAgentStatus {
     Failed,
     Cancelled,
     Timeout,
+    /// Ended early by its parent's `delegate_task` stop.
+    Stopped,
 }
 
 /// Parameters forwarded by the `delegate_task` tool invocation.
@@ -164,6 +168,12 @@ pub struct SubAgentOrchestrator {
     /// Parent runs that carried recovered results and failed, since one
     /// that carried them last finished.
     failed_recoveries: AtomicU32,
+    /// Whose children this orchestrator controls: the parent session id or,
+    /// without one, this orchestrator alone. See [`live_control`].
+    owner: String,
+    /// Weak handle to the parent `AgentLoop`; when all parent clones drop,
+    /// active background children observe it and terminate.
+    parent_liveness: Option<std::sync::Weak<()>>,
 }
 
 /// Failed parent runs carrying recovered results after which this process
@@ -173,10 +183,12 @@ const MAX_FAILED_RECOVERIES: u32 = 2;
 impl SubAgentOrchestrator {
     pub fn new(cfg: SubAgentOrchestratorConfig) -> Self {
         Self {
+            owner: live_control::owner_for(cfg.parent_session_id.as_deref()),
             cfg,
             handed: Mutex::default(),
             recovering: AtomicBool::new(false),
             failed_recoveries: AtomicU32::new(0),
+            parent_liveness: None,
         }
     }
 
@@ -206,6 +218,8 @@ impl SubAgentOrchestrator {
             handed: Mutex::default(),
             recovering: AtomicBool::new(false),
             failed_recoveries: AtomicU32::new(0),
+            owner: live_control::owner_for(parent.config.session_id.as_deref()),
+            parent_liveness: Some(Arc::downgrade(&parent.liveness)),
         }
     }
 
@@ -225,19 +239,38 @@ impl SubAgentOrchestrator {
     pub fn execute(self: &Arc<Self>, req: SubAgentRequest) -> BoxSendFuture<String> {
         let this = self.clone();
         Box::pin(async move {
-            if req.background {
-                this.dispatch_background(req)
-            } else {
-                let sub_agent_id = format!("subagent-{}", uuid::Uuid::new_v4());
-                let out = this.clone().execute_inner(req, sub_agent_id.clone()).await;
-                this.note_handed([sub_agent_id]);
-                out
-            }
+            let sub_agent_id = format!("subagent-{}", uuid::Uuid::new_v4());
+            let live = live_control::LiveRun::spawn(&this, &req, &sub_agent_id);
+            this.run_request(req, sub_agent_id, live).await
         })
     }
 
-    fn dispatch_background(self: Arc<Self>, req: SubAgentRequest) -> String {
-        let sub_agent_id = format!("subagent-{}", uuid::Uuid::new_v4());
+    /// Run one registered child, a spawn or a `continue`: detached when
+    /// `req.background` is set, otherwise to its end.
+    async fn run_request(
+        self: Arc<Self>,
+        req: SubAgentRequest,
+        sub_agent_id: String,
+        live: live_control::LiveRun,
+    ) -> String {
+        if req.background {
+            self.dispatch_background(req, sub_agent_id, live)
+        } else {
+            let out = self
+                .clone()
+                .execute_inner(req, sub_agent_id.clone(), live)
+                .await;
+            self.note_handed([sub_agent_id]);
+            out
+        }
+    }
+
+    fn dispatch_background(
+        self: Arc<Self>,
+        req: SubAgentRequest,
+        sub_agent_id: String,
+        live: live_control::LiveRun,
+    ) -> String {
         let task = req.task.clone();
         let context = req.context.clone();
         let toolset = req.toolset.clone();
@@ -250,7 +283,7 @@ impl SubAgentOrchestrator {
         tokio::spawn(async move {
             let output = worker
                 .clone()
-                .execute_inner(req, worker_sub_agent_id.clone())
+                .execute_inner(req, worker_sub_agent_id.clone(), live)
                 .await;
             if let Some(callback) = callback {
                 let summary = format_background_delegation_notification(&output);
@@ -273,11 +306,34 @@ impl SubAgentOrchestrator {
         .to_string()
     }
 
-    async fn execute_inner(self: Arc<Self>, req: SubAgentRequest, sub_agent_id: String) -> String {
-        let started_at = Timestamp::now();
+    async fn execute_inner(
+        self: Arc<Self>,
+        req: SubAgentRequest,
+        sub_agent_id: String,
+        mut live: live_control::LiveRun,
+    ) -> String {
+        let mut lineage = self.started_lineage(&req, &sub_agent_id);
+        // Best-effort lineage persistence — failures must never break delegation.
+        self.persist_lineage(&lineage).await;
 
-        let mut lineage = SubAgentLineage {
-            sub_agent_id: sub_agent_id.clone(),
+        // Build and run the child.
+        let outcome = self.run_child(&req, &live).await;
+        let missed_steer = live.finish(&outcome);
+        let mut output = match outcome {
+            Ok(result) => record_result(&mut lineage, &req, &sub_agent_id, &result),
+            Err(e) => record_error(&mut lineage, &req, &sub_agent_id, &e),
+        };
+        self.persist_lineage(&lineage).await;
+        if let Some(text) = missed_steer {
+            output["missed_steer"] = json!(text);
+        }
+        output.to_string()
+    }
+
+    /// The lineage record of a run that starts now.
+    fn started_lineage(&self, req: &SubAgentRequest, sub_agent_id: &str) -> SubAgentLineage {
+        SubAgentLineage {
+            sub_agent_id: sub_agent_id.to_string(),
             parent_session_id: self.cfg.parent_session_id.clone(),
             task: req.task.clone(),
             context: req.context.clone(),
@@ -290,7 +346,7 @@ impl SubAgentOrchestrator {
             max_depth: req.max_depth,
             parent_budget_remaining_usd: req.parent_budget_remaining_usd,
             status: SubAgentStatus::Started,
-            started_at,
+            started_at: Timestamp::now(),
             ended_at: None,
             total_turns: 0,
             prompt_tokens: None,
@@ -299,109 +355,45 @@ impl SubAgentOrchestrator {
             error: None,
             result: None,
             delivered: Some(false),
-        };
-
-        // Best-effort lineage persistence — failures must never break delegation.
-        self.persist_lineage(&lineage).await;
-
-        // Build and run the child.
-        let outcome = self.run_child(&req, &sub_agent_id).await;
-
-        match outcome {
-            Ok(result) => {
-                lineage.status = SubAgentStatus::Completed;
-                lineage.total_turns = result.total_turns;
-                if let Some(usage) = result.usage.as_ref() {
-                    lineage.prompt_tokens = Some(usage.prompt_tokens);
-                    lineage.completion_tokens = Some(usage.completion_tokens);
-                    lineage.estimated_cost_usd = usage.estimated_cost;
-                }
-                lineage.ended_at = Some(Timestamp::now());
-                let final_text = extract_final_assistant_text(&result.messages);
-                lineage.result = Some(final_text.clone());
-                self.persist_lineage(&lineage).await;
-
-                json!({
-                    "sub_agent_id": sub_agent_id,
-                    "status": "completed",
-                    "background": req.background,
-                    "task": req.task,
-                    "total_turns": result.total_turns,
-                    "finished_naturally": result.finished_naturally,
-                    "result": final_text,
-                    "usage": result.usage.as_ref().map(|u| json!({
-                        "prompt_tokens": u.prompt_tokens,
-                        "completion_tokens": u.completion_tokens,
-                        "total_tokens": u.total_tokens,
-                        "estimated_cost": u.estimated_cost,
-                    })),
-                    "depth": req.child_depth,
-                    "max_depth": req.max_depth,
-                })
-                .to_string()
-            }
-            Err(e) => {
-                let status = match &e {
-                    SubAgentError::Timeout => SubAgentStatus::Timeout,
-                    SubAgentError::Cancelled => SubAgentStatus::Cancelled,
-                    SubAgentError::Agent(_) => SubAgentStatus::Failed,
-                };
-                lineage.status = status;
-                lineage.error = Some(e.to_string());
-                lineage.ended_at = Some(Timestamp::now());
-                self.persist_lineage(&lineage).await;
-
-                json!({
-                    "sub_agent_id": sub_agent_id,
-                    "background": req.background,
-                    "status": match status {
-                        SubAgentStatus::Timeout => "timeout",
-                        SubAgentStatus::Cancelled => "cancelled",
-                        _ => "failed",
-                    },
-                    "task": req.task,
-                    "error": e.to_string(),
-                    "depth": req.child_depth,
-                    "max_depth": req.max_depth,
-                })
-                .to_string()
-            }
         }
+    }
+
+    fn spawn_parent_watcher(&self, child_ctrl: InterruptController) -> tokio::task::JoinHandle<()> {
+        let parent_ctrl = self.cfg.parent_interrupt.clone();
+        let parent_liveness = self.parent_liveness.clone();
+        tokio::spawn(async move {
+            loop {
+                if parent_ctrl.is_interrupted() {
+                    child_ctrl.interrupt(Some("parent cancelled".to_string()));
+                    return;
+                }
+                if parent_liveness
+                    .as_ref()
+                    .is_some_and(|weak| weak.upgrade().is_none())
+                {
+                    child_ctrl.interrupt(Some("parent dropped".to_string()));
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
     }
 
     async fn run_child(
         &self,
         req: &SubAgentRequest,
-        sub_agent_id: &str,
+        live: &live_control::LiveRun,
     ) -> Result<hermes_core::AgentResult, SubAgentError> {
-        let child_interrupt = InterruptController::new();
-
-        // Forward parent cancellation to child via a light watcher task.
-        let parent_ctrl = self.cfg.parent_interrupt.clone();
-        let child_ctrl = child_interrupt.clone();
-        let watcher_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let watcher_stop_clone = watcher_stop.clone();
-        let watcher = tokio::spawn(async move {
-            while !watcher_stop_clone.load(std::sync::atomic::Ordering::Acquire) {
-                if parent_ctrl.is_interrupted() {
-                    child_ctrl.interrupt(Some("parent cancelled".to_string()));
-                    return;
-                }
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-        });
-
-        let child_config = self.build_child_config(req, sub_agent_id);
+        let child_interrupt = live.interrupt.clone();
+        let child_config = live.retained.config.clone();
         let child_provider = self.child_llm_provider(&child_config)?;
+        let watcher = self.spawn_parent_watcher(child_interrupt.clone());
         let child_interrupt_for_spawn = child_interrupt.clone();
         let tool_registry = self.cfg.tool_registry.clone();
         let child_depth = req.child_depth;
-        let inherited_tools = if req.toolset.is_none() && !req.inherited_tool_schemas.is_empty() {
-            Some(req.inherited_tool_schemas.clone())
-        } else {
-            None
-        };
-        let initial = initial_messages(&req.task, req.context.as_deref());
+        let inherited_tools = live.retained.inherited_tools.clone();
+        let initial = live.retained.messages.clone();
+        let spent_usd = live.retained.usage.spend_usd;
         let code_index = self.cfg.code_index.clone();
 
         // Run the child on its own tokio task so that its `impl Future` type is
@@ -410,7 +402,7 @@ impl SubAgentOrchestrator {
         // call). `tokio::spawn` requires `Send + 'static`, which forces child
         // `AgentLoop::run` to already be Send — this is also what the existing
         // `spawn_background_review` relies on.
-        let join = tokio::spawn(async move {
+        let mut join = tokio::spawn(async move {
             let mut child_agent = AgentLoop::with_interrupt(
                 child_config,
                 tool_registry,
@@ -419,13 +411,24 @@ impl SubAgentOrchestrator {
             )
             .with_delegate_depth(child_depth);
             child_agent.code_index = code_index;
+            // A continued child's earlier runs count against its spend cap.
+            child_agent.set_session_spent_usd(spent_usd);
             child_agent.run(initial, inherited_tools).await
         });
+        let _cancel_tasks = AbortChildTasks([watcher.abort_handle(), join.abort_handle()]);
 
-        let result =
-            classify_child_run_outcome(timeout(self.cfg.timeout, join).await, &child_interrupt);
+        let result = match timeout(self.cfg.timeout, &mut join).await {
+            // Stopped by its parent: its partial answer is its result.
+            Ok(Ok(Ok(result))) if live.stop_requested() => Ok(result),
+            Ok(joined) => classify_child_run_outcome(Ok(joined), &child_interrupt),
+            Err(elapsed) => {
+                join.abort();
+                let _ = join.await;
+                classify_child_run_outcome(Err(elapsed), &child_interrupt)
+            }
+        };
 
-        watcher_stop.store(true, std::sync::atomic::Ordering::Release);
+        watcher.abort();
         let _ = watcher.await;
         result
     }
@@ -629,6 +632,17 @@ impl std::fmt::Display for SubAgentError {
     }
 }
 
+/// Dropping a foreground tool future must cancel its detached tasks too.
+struct AbortChildTasks([AbortHandle; 2]);
+
+impl Drop for AbortChildTasks {
+    fn drop(&mut self) {
+        for task in &self.0 {
+            task.abort();
+        }
+    }
+}
+
 fn classify_child_run_outcome(
     outcome: Result<
         Result<Result<hermes_core::AgentResult, AgentError>, tokio::task::JoinError>,
@@ -680,6 +694,80 @@ fn initial_messages(task: &str, context: Option<&str>) -> Vec<Message> {
     vec![Message::user(&content)]
 }
 
+/// Record a run that returned in `lineage`, and its tool result.
+fn record_result(
+    lineage: &mut SubAgentLineage,
+    req: &SubAgentRequest,
+    sub_agent_id: &str,
+    result: &hermes_core::AgentResult,
+) -> serde_json::Value {
+    // Interrupted here only when its parent stopped it.
+    let (status, status_name) = if result.interrupted {
+        (SubAgentStatus::Stopped, "stopped")
+    } else {
+        (SubAgentStatus::Completed, "completed")
+    };
+    lineage.status = status;
+    lineage.total_turns = result.total_turns;
+    if let Some(usage) = result.usage.as_ref() {
+        lineage.prompt_tokens = Some(usage.prompt_tokens);
+        lineage.completion_tokens = Some(usage.completion_tokens);
+        lineage.estimated_cost_usd = usage.estimated_cost;
+    }
+    lineage.ended_at = Some(Timestamp::now());
+    let final_text = extract_final_assistant_text(&result.messages);
+    lineage.result = Some(final_text.clone());
+
+    json!({
+        "sub_agent_id": sub_agent_id,
+        "status": status_name,
+        "background": req.background,
+        "task": req.task,
+        "total_turns": result.total_turns,
+        "finished_naturally": result.finished_naturally,
+        "result": final_text,
+        "usage": result.usage.as_ref().map(|u| json!({
+            "prompt_tokens": u.prompt_tokens,
+            "completion_tokens": u.completion_tokens,
+            "total_tokens": u.total_tokens,
+            "estimated_cost": u.estimated_cost,
+        })),
+        "depth": req.child_depth,
+        "max_depth": req.max_depth,
+    })
+}
+
+/// Record a run that failed in `lineage`, and its tool result.
+fn record_error(
+    lineage: &mut SubAgentLineage,
+    req: &SubAgentRequest,
+    sub_agent_id: &str,
+    e: &SubAgentError,
+) -> serde_json::Value {
+    let status = match e {
+        SubAgentError::Timeout => SubAgentStatus::Timeout,
+        SubAgentError::Cancelled => SubAgentStatus::Cancelled,
+        SubAgentError::Agent(_) => SubAgentStatus::Failed,
+    };
+    lineage.status = status;
+    lineage.error = Some(e.to_string());
+    lineage.ended_at = Some(Timestamp::now());
+
+    json!({
+        "sub_agent_id": sub_agent_id,
+        "background": req.background,
+        "status": match status {
+            SubAgentStatus::Timeout => "timeout",
+            SubAgentStatus::Cancelled => "cancelled",
+            _ => "failed",
+        },
+        "task": req.task,
+        "error": e.to_string(),
+        "depth": req.child_depth,
+        "max_depth": req.max_depth,
+    })
+}
+
 fn extract_final_assistant_text(messages: &[Message]) -> String {
     messages
         .iter()
@@ -727,6 +815,10 @@ fn format_background_delegation_notification(output: &str) -> String {
     {
         out.push_str("\n\nError:\n");
         out.push_str(error);
+    }
+    if let Some(steer) = value.get("missed_steer").and_then(|v| v.as_str()) {
+        out.push_str("\n\nSteer it never received:\n");
+        out.push_str(steer);
     }
     out
 }
