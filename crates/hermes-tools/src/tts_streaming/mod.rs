@@ -20,6 +20,7 @@
 //!   can be done separately if the Telegram gateway demands it.
 
 pub mod elevenlabs_stream;
+pub(crate) mod http_guard;
 pub mod minimax;
 pub mod pipeline;
 pub mod sanitizer;

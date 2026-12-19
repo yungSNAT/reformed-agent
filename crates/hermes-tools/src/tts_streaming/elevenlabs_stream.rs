@@ -12,6 +12,7 @@
 //! can re-encode them to Opus for Telegram; tests can count them.
 
 use std::pin::Pin;
+use std::sync::OnceLock;
 
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -20,6 +21,11 @@ use reqwest::Client;
 use serde_json::json;
 
 use hermes_core::ToolError;
+
+use super::http_guard::{
+    build_endpoint_client, read_bounded_error_text, validate_endpoint_url, ValidatedEndpoint,
+    DEFAULT_CONNECT_TIMEOUT, DEFAULT_REQUEST_TIMEOUT, MAX_ERROR_BODY_BYTES,
+};
 
 /// ElevenLabs defaults.
 pub const DEFAULT_ELEVENLABS_VOICE_ID: &str = "pNInz6obpgDQGcFmaJgB"; // Adam
@@ -97,24 +103,81 @@ pub trait StreamingTtsBackend: Send + Sync {
 // ---------------------------------------------------------------------------
 
 pub struct ElevenLabsStreamingClient {
-    client: Client,
+    custom_client: Option<Client>,
+    https_client: OnceLock<Client>,
+    loopback_client: OnceLock<Client>,
     api_key: Option<String>,
 }
 
 impl ElevenLabsStreamingClient {
     pub fn from_env() -> Self {
         Self {
-            client: Client::new(),
+            custom_client: None,
+            https_client: OnceLock::new(),
+            loopback_client: OnceLock::new(),
             api_key: std::env::var("ELEVENLABS_API_KEY").ok(),
         }
     }
 
     pub fn with_client(client: Client, api_key: impl Into<String>) -> Self {
         Self {
-            client,
+            custom_client: Some(client),
+            https_client: OnceLock::new(),
+            loopback_client: OnceLock::new(),
             api_key: Some(api_key.into()),
         }
     }
+
+    #[cfg(test)]
+    pub(crate) fn with_api_key(api_key: Option<String>) -> Self {
+        Self {
+            custom_client: None,
+            https_client: OnceLock::new(),
+            loopback_client: OnceLock::new(),
+            api_key,
+        }
+    }
+
+    pub(crate) fn resolve_http_client(
+        &self,
+        endpoint: &ValidatedEndpoint,
+    ) -> Result<&Client, ToolError> {
+        if let Some(custom) = &self.custom_client {
+            return Ok(custom);
+        }
+        let slot = if endpoint.is_loopback_http {
+            &self.loopback_client
+        } else {
+            &self.https_client
+        };
+        if let Some(existing) = slot.get() {
+            return Ok(existing);
+        }
+        let built =
+            build_endpoint_client(endpoint, DEFAULT_CONNECT_TIMEOUT, DEFAULT_REQUEST_TIMEOUT)?;
+        Ok(slot.get_or_init(|| built))
+    }
+}
+
+fn validate_voice_id(voice_id: &str) -> Result<&str, ToolError> {
+    let valid = !voice_id.is_empty()
+        && voice_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'));
+    if !valid {
+        return Err(ToolError::ExecutionFailed(
+            "Invalid ElevenLabs voice_id".into(),
+        ));
+    }
+    Ok(voice_id)
+}
+
+fn build_stream_url(endpoint: &ValidatedEndpoint, voice_id: &str) -> Result<String, ToolError> {
+    let safe_voice = validate_voice_id(voice_id)?;
+    Ok(format!(
+        "{}/text-to-speech/{safe_voice}/stream",
+        endpoint.url.as_str().trim_end_matches('/')
+    ))
 }
 
 impl Default for ElevenLabsStreamingClient {
@@ -132,17 +195,16 @@ impl StreamingTtsBackend for ElevenLabsStreamingClient {
     ) -> Result<PcmChunkStream, ToolError> {
         let api_key = self
             .api_key
-            .as_ref()
+            .as_deref()
+            .map(str::trim)
+            .filter(|key| !key.is_empty())
             .ok_or_else(|| ToolError::ExecutionFailed("ELEVENLABS_API_KEY not set".into()))?;
 
-        let url = format!(
-            "{}/text-to-speech/{}/stream",
-            config.base_url.trim_end_matches('/'),
-            config.voice_id
-        );
+        let endpoint = validate_endpoint_url(&config.base_url, "ElevenLabs base")?;
+        let url = build_stream_url(&endpoint, &config.voice_id)?;
+        let client = self.resolve_http_client(&endpoint)?;
 
-        let mut req = self
-            .client
+        let mut req = client
             .post(url)
             .header("xi-api-key", api_key)
             .header("accept", "audio/pcm")
@@ -151,29 +213,22 @@ impl StreamingTtsBackend for ElevenLabsStreamingClient {
             req = req.query(&[("optimize_streaming_latency", latency.to_string())]);
         }
 
-        let body = json!({
-            "text": text,
-            "model_id": config.model_id,
-        });
-
-        let resp = req
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| ToolError::ExecutionFailed(format!("ElevenLabs request: {e}")))?;
+        let body = json!({ "text": text, "model_id": config.model_id });
+        let resp = req.json(&body).send().await.map_err(|err| {
+            ToolError::ExecutionFailed(format!("ElevenLabs request: {}", err.without_url()))
+        })?;
 
         let status = resp.status();
         if !status.is_success() {
-            let body = resp.text().await.unwrap_or_default();
+            let detail = read_bounded_error_text(resp, MAX_ERROR_BODY_BYTES, Some(api_key)).await;
             return Err(ToolError::ExecutionFailed(format!(
-                "ElevenLabs stream HTTP {status}: {body}"
+                "ElevenLabs stream HTTP {status}: {detail}"
             )));
         }
 
-        let stream = resp
-            .bytes_stream()
-            .map(|item| item.map_err(|e| ToolError::ExecutionFailed(format!("stream: {e}"))));
-
+        let stream = resp.bytes_stream().map(|item| {
+            item.map_err(|err| ToolError::ExecutionFailed(format!("stream: {}", err.without_url())))
+        });
         Ok(Box::pin(stream))
     }
 }
@@ -276,10 +331,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn streaming_client_without_api_key_errors() {
-        let client = ElevenLabsStreamingClient {
-            client: Client::new(),
-            api_key: None,
-        };
+        let client = ElevenLabsStreamingClient::with_api_key(None);
         let res = client
             .stream_sentence("hi", &ElevenLabsStreamConfig::default())
             .await;
