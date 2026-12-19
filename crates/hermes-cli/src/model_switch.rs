@@ -38,7 +38,11 @@ include!("model_switch/curated_models.rs");
 
 include!("model_switch/catalog_cache.rs");
 
-pub fn normalize_provider_model(input: &str) -> Result<String, AgentError> {
+pub fn normalize_provider_model_for_providers<S: AsRef<str>>(
+    input: &str,
+    configured_providers: &[S],
+    explicit_provider: Option<&str>,
+) -> Result<String, AgentError> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
         return Err(AgentError::Config("Model cannot be empty".to_string()));
@@ -49,8 +53,14 @@ pub fn normalize_provider_model(input: &str) -> Result<String, AgentError> {
                 .to_string(),
         ));
     }
+    let has_provider_prefix = hermes_core::providers::split_qualified_provider_model(
+        trimmed,
+        configured_providers,
+        explicit_provider,
+    )
+    .is_some();
     let canonical_provider = canonical_provider_id(trimmed);
-    if !trimmed.contains(':')
+    if !has_provider_prefix
         && curated_provider_slugs().iter().any(|provider| {
             provider.eq_ignore_ascii_case(trimmed)
                 || provider.eq_ignore_ascii_case(canonical_provider.as_str())
@@ -60,11 +70,15 @@ pub fn normalize_provider_model(input: &str) -> Result<String, AgentError> {
             "`{trimmed}` is a provider, not a model. Use `{canonical_provider}:<model-id>`."
         )));
     }
-    if trimmed.contains(':') {
+    if has_provider_prefix {
         Ok(trimmed.to_string())
     } else {
         Ok(format!("openai:{trimmed}"))
     }
+}
+
+pub fn normalize_provider_model(input: &str) -> Result<String, AgentError> {
+    normalize_provider_model_for_providers(input, &[] as &[&str], None)
 }
 
 pub fn provider_slug_from_provider_model(provider_model: &str) -> &str {
@@ -180,6 +194,7 @@ pub fn provider_picker_description(provider: &str) -> &'static str {
             "coreweave" => "CoreWeave Inference (OpenAI-compatible serverless inference)",
             "together" => "Together AI (Chat models on Together AI)",
             "reka" => "Reka (OpenAI-compatible API for open-weight models)",
+            "bf16" => "bf16.ai (Uncensored open-weight models, 1M context)",
             "gmi" => "GMI Cloud (Multi-model direct API)",
             "kilocode" => "Kilo Code (Kilo Gateway API)",
             "opencode-zen" => "OpenCode Zen (Curated models, pay-as-you-go)",
@@ -355,8 +370,24 @@ pub fn provider_slugs_for_config(config: &GatewayConfig) -> Vec<String> {
     providers
 }
 
-pub async fn provider_model_ids_for_config(provider: &str, config: &GatewayConfig) -> Vec<String> {
-    let configured = configured_llm_provider(config, provider).map(|(_, cfg)| cfg);
+async fn provider_model_ids_for_config_with_probe<F, Fut>(
+    provider: &str,
+    config: &GatewayConfig,
+    probe: F,
+) -> Vec<String>
+where
+    F: FnOnce(String, String, Option<String>) -> Fut,
+    Fut: std::future::Future<Output = Vec<String>>,
+{
+    let canonical = canonical_provider_id(provider);
+    let catalog_provider = if canonical == "nous-api" {
+        "nous"
+    } else {
+        canonical.as_str()
+    };
+    let configured = configured_llm_provider(config, provider)
+        .or_else(|| configured_llm_provider(config, catalog_provider))
+        .map(|(_, cfg)| cfg);
     if let Some(provider_cfg) = configured {
         let configured_models = dedup_model_ids(provider_cfg.models.clone());
         if !provider_cfg.discover_models && !configured_models.is_empty() {
@@ -370,13 +401,17 @@ pub async fn provider_model_ids_for_config(provider: &str, config: &GatewayConfi
             .filter(|value| !value.is_empty())
         {
             let api_key = resolve_configured_api_key(provider_cfg);
-            let should_probe =
-                provider_cfg.discover_models && (api_key.is_some() || configured_models.is_empty());
+            let should_probe = provider_cfg.discover_models
+                && (api_key.is_some() || configured_models.is_empty())
+                && is_safe_configured_catalog_base_url(catalog_provider, base_url);
             if should_probe {
-                let live =
-                    fetch_openai_compatible_live_models("", base_url, api_key.as_deref()).await;
+                let live = probe(catalog_provider.to_string(), base_url.to_string(), api_key).await;
                 if !live.is_empty() {
-                    return live;
+                    let curated = provider_curated_models(catalog_provider);
+                    if curated.is_empty() {
+                        return live;
+                    }
+                    return merge_provider_live_models(catalog_provider, live, curated);
                 }
             }
         }
@@ -387,6 +422,18 @@ pub async fn provider_model_ids_for_config(provider: &str, config: &GatewayConfi
     }
 
     provider_model_ids(provider).await
+}
+
+pub async fn provider_model_ids_for_config(provider: &str, config: &GatewayConfig) -> Vec<String> {
+    provider_model_ids_for_config_with_probe(
+        provider,
+        config,
+        |catalog_provider, base_url, api_key| async move {
+            fetch_openai_compatible_live_models(&catalog_provider, &base_url, api_key.as_deref())
+                .await
+        },
+    )
+    .await
 }
 
 pub async fn provider_catalog_entries_for_config(
@@ -763,6 +810,28 @@ mod tests {
         assert_eq!(
             normalize_provider_model("gpt-4o").expect("bare OpenAI model"),
             "openai:gpt-4o"
+        );
+        assert_eq!(
+            normalize_provider_model("bf16/auto:fast").expect("unqualified colon-bearing model"),
+            "openai:bf16/auto:fast"
+        );
+        assert_eq!(
+            normalize_provider_model("bf16:bf16/auto:fast").expect("qualified bf16 router"),
+            "bf16:bf16/auto:fast"
+        );
+        assert_eq!(
+            normalize_provider_model("bf16.ai:bf16/auto:coding")
+                .expect("alias-qualified bf16 router"),
+            "bf16.ai:bf16/auto:coding"
+        );
+        assert_eq!(
+            super::normalize_provider_model_for_providers(
+                "custom-gw:bf16/auto:fast",
+                &["custom-gw"],
+                None,
+            )
+            .expect("configured custom provider"),
+            "custom-gw:bf16/auto:fast"
         );
     }
 
@@ -1681,8 +1750,14 @@ mod tests {
             "COREWEAVE_API_KEY",
             "TOGETHER_API_KEY",
             "REKA_API_KEY",
+            "BF16_API_KEY",
         ]);
-        for key in ["COREWEAVE_API_KEY", "TOGETHER_API_KEY", "REKA_API_KEY"] {
+        for key in [
+            "COREWEAVE_API_KEY",
+            "TOGETHER_API_KEY",
+            "REKA_API_KEY",
+            "BF16_API_KEY",
+        ] {
             std::env::remove_var(key);
         }
 
@@ -1703,6 +1778,21 @@ mod tests {
                 "glm5.3-flash",
                 "deepseek41-flash",
                 "qwen3.6-27b"
+            ]
+        );
+        assert_eq!(
+            provider_model_ids("bf16.ai").await,
+            [
+                "deepseek/deepseek-v4.1-flash-uncensored",
+                "deepseek/deepseek-v4.1-flash-uncensored-fast",
+                "qwen/qwen4-35b-a3b-uncensored",
+                "zai-org/glm-5.3-flash-uncensored",
+                "zai-org/glm-5.3-uncensored",
+                "moonshotai/kimi-k3.1-pro-uncensored",
+                "bf16/auto",
+                "bf16/auto:fast",
+                "bf16/auto:coding",
+                "bf16/auto:reasoning",
             ]
         );
         // CoreWeave bundles no models: nothing to offer until a listing succeeds.
@@ -1730,6 +1820,10 @@ mod tests {
             crate::model_switch::merge_provider_live_models("together", live(), &["bundled"]),
             ["listed", "bundled"]
         );
+        assert_eq!(
+            crate::model_switch::merge_provider_live_models("bf16", live(), &["bundled"]),
+            ["listed", "bundled"]
+        );
 
         for (provider, description) in [
             (
@@ -1740,6 +1834,10 @@ mod tests {
             (
                 "reka",
                 "Reka (OpenAI-compatible API for open-weight models)",
+            ),
+            (
+                "bf16",
+                "bf16.ai (Uncensored open-weight models, 1M context)",
             ),
         ] {
             assert_eq!(provider_picker_description(provider), description);

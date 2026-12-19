@@ -59,6 +59,7 @@ mod default_base_urls {
     pub const COREWEAVE: &str = crate::provider_profiles::COREWEAVE_BASE_URL;
     pub const TOGETHER: &str = crate::provider_profiles::TOGETHER_BASE_URL;
     pub const REKA: &str = crate::provider_profiles::REKA_BASE_URL;
+    pub const BF16: &str = crate::provider_profiles::BF16_BASE_URL;
     pub const TENCENT_TOKENHUB: &str = "https://tokenhub.tencentmaas.com/v1";
 }
 
@@ -429,7 +430,7 @@ fn build_main_runtime_candidate(
             })
         }
         _ => {
-            let url = base_url.or_else(|| default_base_url(label).map(str::to_string))?;
+            let url = resolve_direct_main_base_url(label, base_url)?;
             Arc::new(direct_key_provider(label, url, api_key, model))
         }
     };
@@ -438,6 +439,12 @@ fn build_main_runtime_candidate(
         ProviderCandidate::new(source_for_label(label), model, provider)
             .with_supports_vision(main.supports_vision),
     )
+}
+
+fn resolve_direct_main_base_url(label: &str, base_url: Option<String>) -> Option<String> {
+    base_url
+        .or_else(|| provider_profiles::provider_base_url_from_env(label))
+        .or_else(|| default_base_url(label).map(str::to_string))
 }
 
 fn canonical_provider_label(provider: &str) -> String {
@@ -536,6 +543,7 @@ fn provider_api_key_from_env(label: &str) -> Option<String> {
         "coreweave" => &["COREWEAVE_API_KEY"],
         "together" => &["TOGETHER_API_KEY"],
         "reka" => &["REKA_API_KEY"],
+        "bf16" => &["BF16_API_KEY"],
         "arcee" => &["ARCEEAI_API_KEY", "ARCEE_API_KEY"],
         "ollama-cloud" => &["OLLAMA_API_KEY"],
         _ => &[],
@@ -574,6 +582,7 @@ fn default_base_url(label: &str) -> Option<&'static str> {
         "coreweave" => Some(default_base_urls::COREWEAVE),
         "together" => Some(default_base_urls::TOGETHER),
         "reka" => Some(default_base_urls::REKA),
+        "bf16" => Some(default_base_urls::BF16),
         _ => None,
     }
 }
@@ -751,6 +760,9 @@ mod tests {
             ("togetherai", "together", "https://api.together.ai/v1"),
             ("reka", "reka", "https://api.reka.ai/v1"),
             ("reka-ai", "reka", "https://api.reka.ai/v1"),
+            ("bf16", "bf16", "https://api.bf16.ai/v1"),
+            ("bf16.ai", "bf16", "https://api.bf16.ai/v1"),
+            ("bf16-ai", "bf16", "https://api.bf16.ai/v1"),
         ] {
             assert_eq!(canonical_provider_label(provider), label, "{provider}");
             assert_eq!(default_base_url(label), Some(base_url), "{label}");
@@ -766,6 +778,7 @@ mod tests {
             ("coreweave", "COREWEAVE_API_KEY"),
             ("together", "TOGETHER_API_KEY"),
             ("reka", "REKA_API_KEY"),
+            ("bf16", "BF16_API_KEY"),
         ];
         let read = {
             let _lock = crate::agent_loop::tests::env_test_lock();
@@ -830,6 +843,8 @@ mod tests {
         "COREWEAVE_API_KEY",
         "TOGETHER_API_KEY",
         "REKA_API_KEY",
+        "BF16_API_KEY",
+        "BF16_BASE_URL",
         "DEEPSEEK_API_KEY",
         "DASHSCOPE_API_KEY",
         "GITHUB_COPILOT_TOKEN",
@@ -1174,5 +1189,34 @@ mod tests {
             Some("sk-restore-me")
         );
         std::env::remove_var("DEEPSEEK_API_KEY");
+    }
+
+    #[test]
+    fn direct_main_runtime_respects_bf16_base_url_env_override() {
+        let _lock = crate::agent_loop::tests::env_test_lock();
+        let _guard = EnvGuard::clear();
+
+        assert_eq!(
+            resolve_direct_main_base_url("bf16", None).as_deref(),
+            Some("https://api.bf16.ai/v1")
+        );
+
+        std::env::set_var("BF16_BASE_URL", "  https://proxy.bf16.example/v1  ");
+        assert_eq!(
+            resolve_direct_main_base_url("bf16", None).as_deref(),
+            Some("https://proxy.bf16.example/v1")
+        );
+        assert_eq!(
+            resolve_direct_main_base_url("bf16", Some("https://explicit.example/v1".into()))
+                .as_deref(),
+            Some("https://explicit.example/v1")
+        );
+
+        std::env::set_var("BF16_API_KEY", "bf16-test-key");
+        let main = AuxiliaryMainRuntime::new("bf16", "bf16/auto:fast");
+        let candidate = build_main_runtime_candidate("bf16", "bf16/auto:fast", &main)
+            .expect("bf16 main candidate");
+        assert_eq!(candidate.source, AuxiliarySource::DirectKey("bf16".into()));
+        assert_eq!(candidate.default_model, "bf16/auto:fast");
     }
 }
