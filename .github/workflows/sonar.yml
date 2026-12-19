@@ -56,10 +56,6 @@ jobs:
           set -o pipefail
           rustc --edition 2021 -Dwarnings control/.github/sonar/main.rs -o "$RUNNER_TEMP/reader"
           "$RUNNER_TEMP/reader" target | tee "$RUNNER_TEMP/target" >> "$GITHUB_OUTPUT"
-          producer="$(gh api "repos/yungSNAT/reformed-agent/actions/runs/$RUN_ID" --jq .path)"
-          if [[ "$producer" == .github/workflows/ci-ready.yml ]]; then
-            echo 'merged=true' >> "$GITHUB_OUTPUT"
-          fi
       - name: Export verified sources without running checkout hooks
         if: steps.target.outputs.sha
         env:
@@ -89,12 +85,19 @@ jobs:
           [[ ! -e source/sonar-project.properties && ! -e source/.scannerwork ]]
           [[ $(git -C source rev-parse HEAD) == "$SHA" ]]
           # CI (ready) measures the pull request's merge with the base, so list the
-          # files that the base changed after this branch to drop their records.
+          # Rust files that the base changed after this branch to drop their records.
+          # Without rename detection, a rename lists both the old and new names.
           if [[ -n "$BASE" && "$MERGED" == true ]]; then
             fork="$(git -C source merge-base HEAD "origin/$BASE")"
-            git -C source diff --name-only -z "$fork" "origin/$BASE" -- crates > "$RUNNER_TEMP/base-changed"
-            if ! xargs -0r -a "$RUNNER_TEMP/base-changed" git -C source --literal-pathspecs diff --quiet "$fork" HEAD --; then
-              echo "::error::This branch and $BASE changed the same Rust files; update the branch"
+            git -C source diff --no-renames --name-only -z "$fork" "origin/$BASE" -- 'crates/*.rs' > "$RUNNER_TEMP/base-changed"
+            if ! xargs -0r -a "$RUNNER_TEMP/base-changed" git -C source --literal-pathspecs \
+              diff --no-renames --name-only -z "$fork" HEAD -- > "$RUNNER_TEMP/shared"; then
+              echo "::error::Could not compare the Rust files that $BASE changed with this branch"
+              exit 1
+            fi
+            if [[ -s "$RUNNER_TEMP/shared" ]]; then
+              shared="$(tr '\0\r\n' '   ' < "$RUNNER_TEMP/shared")"
+              echo "::error::This branch and $BASE changed the same Rust files (${shared% }); update the branch"
               exit 1
             fi
           fi
@@ -174,7 +177,7 @@ jobs:
               fi
               dropped=$(( $(grep -c '^SF:' "$RUNNER_TEMP/reports/coverage-rust.lcov") - $(grep -c '^SF:' "$RUNNER_TEMP/rust.lcov") ))
               if (( dropped > 0 )); then
-                echo "Dropped coverage for $dropped files changed on $BASE since this branch; update the branch for full coverage" >> "$GITHUB_STEP_SUMMARY"
+                echo "Dropped $dropped coverage records for Rust files that $BASE changed since this branch was last updated; update the branch for full coverage" >> "$GITHUB_STEP_SUMMARY"
               fi
               if [[ -s "$RUNNER_TEMP/reader.lcov" ]]; then
                 "$RUNNER_TEMP/reader" report source "$RUNNER_TEMP/reader.lcov" reader >> "$RUNNER_TEMP/rust.lcov"

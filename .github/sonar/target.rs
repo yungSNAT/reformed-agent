@@ -150,8 +150,10 @@ impl Run<'_> {
         };
         Ok((producer == self.path).then(|| {
             format!(
-                "number={id}\nbranch={}\nbase={base}\ncomparison={comparison}\nsha={}",
-                self.branch, self.head
+                "number={id}\nbranch={}\nbase={base}\ncomparison={comparison}\nsha={}\nmerged={}",
+                self.branch,
+                self.head,
+                self.path == READY
             )
         }))
     }

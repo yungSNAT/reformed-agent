@@ -4,10 +4,11 @@ use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
 use std::path::{Component, Path};
 
+/// The checkout root that Linux runners record in coverage paths.
+const RUNNER_ROOT: &str = "/home/runner/work/reformed-agent/reformed-agent/";
+
 fn source<'a>(name: &'a str, root: &Path) -> Result<&'a str, &'static str> {
-    let path = name
-        .strip_prefix("/home/runner/work/reformed-agent/reformed-agent/")
-        .unwrap_or(name);
+    let path = name.strip_prefix(RUNNER_ROOT).unwrap_or(name);
     let file = Path::new(path);
     if !(path.starts_with("crates/") || path.starts_with(".github/sonar/"))
         || !path.ends_with(".rs")
@@ -92,22 +93,38 @@ pub(super) fn read() -> Result<(), Box<dyn std::error::Error>> {
 /// Removes each whole record whose path is in `listed`, the NUL-separated
 /// files that the base changed after the head branched. Pull request coverage
 /// measures the merge, so these records do not describe the head's sources.
-fn drop_listed(report: impl BufRead, mut output: impl Write, listed: &str) -> io::Result<()> {
-    let mut keep = true;
+/// A listed record without its `end_of_record` fails rather than hiding lines.
+fn drop_listed(
+    report: impl BufRead,
+    mut output: impl Write,
+    listed: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if listed.split_terminator('\0').any(str::is_empty) {
+        return Err("empty path in the list of changed files".into());
+    }
+    let mut dropping: Option<String> = None;
     for line in report.lines() {
         let line = line?;
         if let Some(name) = line.strip_prefix("SF:") {
-            let path = name
-                .strip_prefix("/home/runner/work/reformed-agent/reformed-agent/")
-                .unwrap_or(name);
-            keep = !listed.split_terminator('\0').any(|s| s == path);
+            if let Some(path) = dropping {
+                return Err(format!("missing end_of_record for {path}").into());
+            }
+            let path = name.strip_prefix(RUNNER_ROOT).unwrap_or(name);
+            if listed.split_terminator('\0').any(|s| s == path) {
+                dropping = Some(path.to_owned());
+            }
         }
-        if keep {
+        if dropping.is_none() {
             writeln!(output, "{line}")?;
+        } else if line == "end_of_record" {
+            dropping = None;
         }
-        keep |= line == "end_of_record";
     }
-    output.flush()
+    if let Some(path) = dropping {
+        return Err(format!("missing end_of_record for {path}").into());
+    }
+    output.flush()?;
+    Ok(())
 }
 
 pub(super) fn drop_changed() -> Result<(), Box<dyn std::error::Error>> {
@@ -225,13 +242,19 @@ mod tests {
     }
 
     #[test]
-    fn a_truncated_listed_record_cannot_hide_its_neighbours() {
+    fn a_truncated_listed_record_fails_closed() {
         let next = format!("SF:{FILE}\nDA:1,1\nend_of_record\n");
         let listed = "crates/missing.rs";
-        let report = format!("SF:{listed}\nDA:1,1\n{next}");
-        let mut kept = Vec::new();
-        drop_listed(report.as_bytes(), &mut kept, listed).unwrap();
-        assert_eq!(String::from_utf8(kept).unwrap(), next);
+        for report in [
+            format!("SF:{listed}\nDA:1,1\n{next}"),
+            format!("{next}SF:{listed}\nDA:1,1\n"),
+        ] {
+            let error = drop_listed(report.as_bytes(), io::sink(), listed);
+            assert_eq!(
+                error.unwrap_err().to_string(),
+                "missing end_of_record for crates/missing.rs"
+            );
+        }
         let stray = format!("SF:{listed}\nDA:1,1\nend_of_record\nDA:2,1\n{next}");
         let error = chain(&stray, listed, ".github/sonar/");
         assert_eq!(error.unwrap_err(), "invalid Rust coverage line");
@@ -279,13 +302,51 @@ mod tests {
 
     #[test]
     fn empty_paths_are_rejected_not_dropped() {
+        let report = "SF:\nDA:1,1\nend_of_record\n";
         for listed in ["", "crates/missing.rs\0"] {
-            let error = chain("SF:\nDA:1,1\nend_of_record\n", listed, "crates/");
+            let error = chain(report, listed, "crates/");
             assert_eq!(
                 error.unwrap_err(),
                 "unexpected source path in Rust coverage"
             );
         }
+        for listed in ["\0", "crates/a.rs\0\0crates/b.rs\0"] {
+            let error = chain(report, listed, "crates/");
+            assert_eq!(
+                error.unwrap_err(),
+                "empty path in the list of changed files"
+            );
+        }
+    }
+
+    fn dropped(report: &str, listed: &str) -> String {
+        let mut kept = Vec::new();
+        drop_listed(report.as_bytes(), &mut kept, listed).unwrap();
+        String::from_utf8(kept).unwrap()
+    }
+
+    #[test]
+    fn list_entries_match_whole_paths_only() {
+        let report = "SF:crates/x/a.rs\nDA:1,1\nend_of_record\n\
+                      SF:crates/a.rs.orig\nDA:1,1\nend_of_record\n\
+                      SF:./crates/a.rs\nDA:1,1\nend_of_record\n";
+        assert_eq!(dropped(report, "a.rs\0crates/a.rs\0x/a.rs\0"), report);
+    }
+
+    #[test]
+    fn copies_unlisted_reports_byte_for_byte() {
+        let report =
+            format!("TN:\nSF:{LIB}\nFN:3,f\nDA:3,1\nBRDA:3,0,0,-\nLF:1\nLH:1\nend_of_record\n");
+        assert_eq!(dropped(&report, "crates/a.rs\0"), report);
+        assert_eq!(dropped(&report, ""), report);
+        assert_eq!(dropped("", "crates/a.rs\0"), "");
+    }
+
+    #[test]
+    fn ends_the_last_line_of_a_report_without_a_trailing_newline() {
+        let report = format!("SF:{LIB}\nDA:1,1\nend_of_record");
+        assert_eq!(dropped(&report, "crates/a.rs\0"), format!("{report}\n"));
+        assert_eq!(dropped(&report, LIB), "");
     }
 
     #[test]
