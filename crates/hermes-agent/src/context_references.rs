@@ -24,7 +24,19 @@ mod url_policy;
 const TRAILING_PUNCTUATION: &str = ",.;!?";
 const SENSITIVE_HOME_DIRS: &[&str] = &[".ssh", ".aws", ".gnupg", ".kube"];
 const HIDDEN_SKIP_DIRS: &[&str] = &[".git", "node_modules", "target", "__pycache__"];
-const SENSITIVE_HERMES_SUBDIR: &str = "skills/.hub";
+/// Under the Hermes home, each blocked with everything below it: the
+/// credential stores hermes-tools' write guard denies
+/// (`WRITE_DENY_HERMES_HOME_PREFIX`, less the plugin provenance record, which
+/// is not secret) and the skills hub's internal folder.
+const SENSITIVE_HERMES_PATHS: &[&str] = &[
+    ".env",
+    "auth.json",
+    "auth",
+    "mcp_auth.json",
+    "mcp-tokens",
+    "hub_token",
+    "skills/.hub",
+];
 const SENSITIVE_HOME_FILES: &[&str] = &[
     ".ssh/authorized_keys",
     ".ssh/id_rsa",
@@ -775,31 +787,53 @@ fn lookup_home_for_username(username: &str) -> Option<PathBuf> {
 }
 
 fn ensure_reference_path_allowed(path: &Path) -> Result<(), String> {
-    let home = canonicalize_or_normalize(
-        &hermes_config::paths::account_home_dir()
-            .ok_or_else(|| "home directory is unavailable".to_string())?,
-    );
-    let hermes_home = canonicalize_or_normalize(
-        &std::env::var("HERMES_HOME")
-            .ok()
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join(".hermes")),
-    );
-
-    let mut blocked_exact: Vec<PathBuf> = SENSITIVE_HOME_FILES
-        .iter()
-        .map(|rel| home.join(rel))
+    // The profile folder and the home `HOME`, else `USERPROFILE`, selects: on
+    // Windows the profile folder ignores both, so the two can differ.
+    let mut homes: Vec<PathBuf> = [dirs::home_dir(), hermes_config::paths::account_home_dir()]
+        .into_iter()
+        .flatten()
+        .map(|home| canonicalize_or_normalize(&home))
         .collect();
-    blocked_exact.push(hermes_home.join(".env"));
+    homes.dedup();
+    check_reference_homes(path, &homes)
+}
+
+fn check_reference_homes(path: &Path, homes: &[PathBuf]) -> Result<(), String> {
+    if homes.is_empty() {
+        return Err("home directory is unavailable".to_string());
+    }
+    let hermes_home = canonicalize_or_normalize(&hermes_config::hermes_home());
+    // Canonical, as `path` is, so an entry that links elsewhere is blocked where it points.
+    let under = |root: &Path, names: &[&str]| -> Vec<PathBuf> {
+        names
+            .iter()
+            .map(|name| canonicalize_or_normalize(&root.join(name)))
+            .collect()
+    };
+
+    let mut blocked_exact: Vec<PathBuf> = homes
+        .iter()
+        .flat_map(|home| under(home, SENSITIVE_HOME_FILES))
+        .collect();
+    blocked_exact.extend(
+        hermes_config::paths::auth_json_override().map(|file| canonicalize_or_normalize(&file)),
+    );
     if blocked_exact.iter().any(|blocked| path == blocked) {
         return Err("path is a sensitive credential file and cannot be attached".to_string());
     }
 
-    let mut blocked_dirs: Vec<PathBuf> = SENSITIVE_HOME_DIRS
+    let mut blocked_dirs: Vec<PathBuf> = homes
         .iter()
-        .map(|rel| home.join(rel))
+        .flat_map(|home| under(home, SENSITIVE_HOME_DIRS))
         .collect();
-    blocked_dirs.push(hermes_home.join(SENSITIVE_HERMES_SUBDIR));
+    blocked_dirs.extend(under(&hermes_home, SENSITIVE_HERMES_PATHS));
+    for home in homes {
+        for root in hermes_config::paths::standard_agent_homes(home) {
+            if root != hermes_home {
+                blocked_dirs.extend(under(&root, SENSITIVE_HERMES_PATHS));
+            }
+        }
+    }
     if blocked_dirs.iter().any(|dir| path.starts_with(dir)) {
         return Err(
             "path is a sensitive credential or internal Hermes path and cannot be attached"
@@ -1075,6 +1109,115 @@ mod tests {
                     .warnings
                     .iter()
                     .any(|w| w.contains("sensitive credential")));
+            },
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn blocks_the_default_home_credential_stores_when_the_workspace_is_home() {
+        in_isolated_env(
+            module_path!(),
+            "blocks_the_default_home_credential_stores_when_the_workspace_is_home",
+            |home| async move {
+                // The child runs only this test, so it can select the default home.
+                for name in [
+                    "HERMES_HOME",
+                    "REFORMED_AGENT_HOME",
+                    "HERMES_AGENT_ULTRA_HOME",
+                ] {
+                    std::env::remove_var(name);
+                }
+                let stores = [
+                    ".env",
+                    "auth.json",
+                    "auth/tokens.json",
+                    "mcp_auth.json",
+                    "mcp-tokens/server.json",
+                    "hub_token",
+                ];
+                let mut references: Vec<String> = Vec::new();
+                for store in stores {
+                    let path = home.join(".reformed-agent").join(store);
+                    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                    std::fs::write(&path, format!("SECRET-{store}\n")).unwrap();
+                    references.push(format!(".reformed-agent/{store}"));
+                }
+                std::fs::write(home.join("oauth.json"), "SECRET-override\n").unwrap();
+                std::env::set_var("HERMES_AUTH_FILE", home.join("oauth.json"));
+                references.push("oauth.json".to_string());
+                if cfg!(windows) {
+                    // Other spellings of the same files.
+                    references.push(".REFORMED-AGENT/AUTH.JSON".to_string());
+                    references.push(".reformed-agent/.env::$DATA".to_string());
+                }
+                let message: String = references
+                    .iter()
+                    .map(|reference| format!(" @file:{reference}"))
+                    .collect();
+
+                let result =
+                    preprocess_context_references_async(&message, &home, 100_000, Some(&home))
+                        .await;
+
+                assert!(!result.message.contains("SECRET-"), "{}", result.message);
+                let blocked = result
+                    .warnings
+                    .iter()
+                    .filter(|w| w.contains("sensitive credential"))
+                    .count();
+                assert_eq!(blocked, references.len(), "{:?}", result.warnings);
+            },
+        )
+        .await;
+    }
+
+    #[test]
+    fn reference_checks_fail_closed_without_an_account_home() {
+        assert_eq!(
+            check_reference_homes(Path::new("notes.txt"), &[]).unwrap_err(),
+            "home directory is unavailable"
+        );
+    }
+
+    #[tokio::test]
+    async fn inactive_home_stores_stay_blocked_when_another_profile_is_active() {
+        in_isolated_env(
+            module_path!(),
+            "inactive_home_stores_stay_blocked_when_another_profile_is_active",
+            |home| async move {
+                std::env::set_var("HERMES_HOME", home.join("active"));
+                for dir in [".reformed-agent", ".hermes", ".hermes-agent-ultra"] {
+                    let root = home.join(dir);
+                    std::fs::create_dir_all(root.join("mcp-tokens")).unwrap();
+                    for file in [".env", "auth.json", "mcp-tokens/server.json"] {
+                        let path = root.join(file);
+                        std::fs::write(&path, "fixture").unwrap();
+                        assert!(
+                            ensure_reference_path_allowed(&path.canonicalize().unwrap()).is_err()
+                        );
+                    }
+                    let notes = root.join("notes.txt");
+                    std::fs::write(&notes, "ordinary").unwrap();
+                    assert!(ensure_reference_path_allowed(&notes.canonicalize().unwrap()).is_ok());
+                }
+            },
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn blocks_sensitive_paths_in_the_profile_folder_and_the_selected_home() {
+        in_isolated_env(
+            module_path!(),
+            "blocks_sensitive_paths_in_the_profile_folder_and_the_selected_home",
+            |home| async move {
+                // On Windows the profile folder ignores HOME and USERPROFILE,
+                // so it differs from the sandbox the child selects.
+                for root in [dirs::home_dir().unwrap(), home] {
+                    let key = canonicalize_or_normalize(&root).join(".ssh/id_rsa");
+                    assert!(ensure_reference_path_allowed(&key).is_err(), "{key:?}");
+                }
             },
         )
         .await;
