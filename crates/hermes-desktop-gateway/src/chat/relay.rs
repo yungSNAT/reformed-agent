@@ -9,7 +9,7 @@
 //! shape for that reader.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::{json, Map, Value};
 
@@ -18,6 +18,9 @@ use super::{Chat, Handler, RpcError};
 
 /// Upstream's code for a roster that could not be written.
 const ROSTER_WRITE_FAILED: i64 = 5090;
+
+/// Maximum deduplicated agent rows kept in `bot_relay/roster.json`.
+const MAX_ROSTER_AGENTS: usize = 1_000;
 
 /// This area's methods.
 pub(super) const METHODS: &[(&str, Handler)] = &[("bot_relay.roster.sync", |r| {
@@ -108,8 +111,7 @@ fn normalize(row: &Value) -> Option<Map<String, Value>> {
     Some(out)
 }
 
-/// Writes `agents` as the roster under `root` and returns how many rows were kept.
-fn write_roster(root: &Path, agents: Option<&Value>) -> Result<usize, String> {
+fn collect_roster_rows(agents: Option<&Value>) -> Vec<Map<String, Value>> {
     let mut by_key: BTreeMap<(String, String), Map<String, Value>> = BTreeMap::new();
     for row in agents
         .and_then(Value::as_array)
@@ -117,6 +119,9 @@ fn write_roster(root: &Path, agents: Option<&Value>) -> Result<usize, String> {
         .flatten()
         .filter_map(normalize)
     {
+        if by_key.len() >= MAX_ROSTER_AGENTS {
+            break;
+        }
         let key = (
             row["connection_id"]
                 .as_str()
@@ -126,14 +131,47 @@ fn write_roster(root: &Path, agents: Option<&Value>) -> Result<usize, String> {
         );
         by_key.entry(key).or_insert(row);
     }
-    let count = by_key.len();
+    by_key.into_values().collect()
+}
+
+#[cfg(windows)]
+fn is_windows_reparse_point(meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+#[cfg(not(windows))]
+fn is_windows_reparse_point(_meta: &std::fs::Metadata) -> bool {
+    false
+}
+
+fn ensure_roster_dir(root: &Path) -> Result<PathBuf, String> {
+    let dir = root.join("bot_relay");
+    match std::fs::symlink_metadata(&dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_dir() || is_windows_reparse_point(&meta) {
+                return Err("bot_relay must be a real directory, not a symlink".into());
+            }
+            Ok(dir)
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            Ok(dir)
+        }
+        Err(err) => Err(err.to_string()),
+    }
+}
+
+/// Writes `agents` as the roster under `root` and returns how many rows were kept.
+fn write_roster(root: &Path, agents: Option<&Value>) -> Result<usize, String> {
+    let rows = collect_roster_rows(agents);
+    let count = rows.len();
     let updated_at = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    let roster =
-        json!({"agents": by_key.into_values().collect::<Vec<_>>(), "updated_at": updated_at});
-    let dir = root.join("bot_relay");
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let roster = json!({"agents": rows, "updated_at": updated_at});
+    let dir = ensure_roster_dir(root)?;
     let path = dir.join("roster.json");
     // A link, pipe or other non-file in the roster's place is replaced, never followed or
     // opened.
@@ -164,7 +202,7 @@ fn create_private(path: &Path) -> std::io::Result<()> {
                 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
                 std::fs::OpenOptions::new()
                     .read(true)
-                    .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                    .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
                     .open(path)?
                     .set_permissions(std::fs::Permissions::from_mode(0o600))?;
             }
@@ -180,5 +218,72 @@ impl Chat {
         write_roster(&self.home, agents)
             .map(|count| json!({ "count": count }))
             .map_err(|err| (ROSTER_WRITE_FAILED, err))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_roster_caps_agent_count_at_max() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let many: Vec<Value> = (0..MAX_ROSTER_AGENTS + 50)
+            .map(|i| json!({"profile": format!("p{i}"), "connection_id": "conn1"}))
+            .collect();
+        let count = write_roster(dir.path(), Some(&Value::Array(many))).expect("write roster");
+        assert_eq!(count, MAX_ROSTER_AGENTS);
+        // Second write exercises the existing real bot_relay directory branch.
+        let count_empty = write_roster(dir.path(), None).expect("overwrite roster");
+        assert_eq!(count_empty, 0);
+        let stored: Value = serde_json::from_str(
+            &std::fs::read_to_string(dir.path().join("bot_relay").join("roster.json"))
+                .expect("read roster"),
+        )
+        .expect("parse roster");
+        assert_eq!(stored["agents"].as_array().map(Vec::len), Some(0));
+    }
+
+    #[test]
+    fn write_roster_rejects_non_dir_and_symlinked_bot_relay_dir() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("bot_relay"), "not-a-dir").expect("write file");
+        assert!(write_roster(dir.path(), None).is_err());
+
+        let file_root = dir.path().join("file_root");
+        std::fs::write(&file_root, "x").expect("write file_root");
+        assert!(write_roster(&file_root, None).is_err());
+
+        let bad_root = Path::new("invalid\0root");
+        assert!(ensure_roster_dir(bad_root).is_err());
+
+        #[cfg(windows)]
+        {
+            let link_root = tempfile::tempdir().expect("tempdir");
+            let target = tempfile::tempdir().expect("target dir");
+            let status = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(link_root.path().join("bot_relay"))
+                .arg(target.path())
+                .status()
+                .expect("spawn mklink /J");
+            assert!(status.success(), "mklink /J failed");
+            let err =
+                write_roster(link_root.path(), None).expect_err("junction bot_relay must fail");
+            assert!(err.contains("symlink"), "{err}");
+            assert!(!target.path().join("roster.json").exists());
+        }
+
+        #[cfg(unix)]
+        {
+            let link_root = tempfile::tempdir().expect("tempdir");
+            let target = tempfile::tempdir().expect("target dir");
+            std::os::unix::fs::symlink(target.path(), link_root.path().join("bot_relay"))
+                .expect("symlink bot_relay");
+            let err =
+                write_roster(link_root.path(), None).expect_err("symlinked bot_relay must fail");
+            assert!(err.contains("symlink"), "{err}");
+            assert!(!target.path().join("roster.json").exists());
+        }
     }
 }

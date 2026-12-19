@@ -29,9 +29,11 @@
 //! Unix only, as the Webapp's local mode is: the store's owner-only guard is Unix's.
 
 use std::collections::HashSet;
-use std::net::{IpAddr, Ipv6Addr, SocketAddr};
+use std::net::SocketAddr;
+#[cfg(test)]
+use std::net::{IpAddr, Ipv6Addr};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use axum::body::Body;
 use axum::extract::rejection::JsonRejection;
@@ -43,8 +45,15 @@ use axum::{Json, Router};
 use futures::StreamExt;
 use serde_json::{json, Map, Value};
 
+mod ssrf;
+mod store_guard;
+
 use super::store::{blocking, webapp_only, Served, StoreLock};
 use crate::webapp::api::{ApiError, ApiResult, Ctx};
+use ssrf::{checked_addresses, normalize_url, own_address, stored_url};
+#[cfg(test)]
+use ssrf::{judge_address, judged};
+use store_guard::{read_doc, unreadable, write_doc};
 
 /// Each handler gets `served` from the route, not from the request; no request value builds a
 /// path.
@@ -180,44 +189,6 @@ impl From<StoreError> for ApiError {
 
 fn refused(message: impl Into<String>) -> StoreError {
     StoreError::Refused(message.into())
-}
-
-/// The document as stored (`None` for no file) and whether an existing file failed to parse.
-/// Any read failure other than a missing file refuses, as upstream: it says nothing about the
-/// content. A file owned by another user is refused; one others may read is closed to 0600
-/// before its secrets are used.
-pub(crate) fn read_doc(path: &Path) -> Result<(Option<Map<String, Value>>, bool), StoreError> {
-    let raw = match std::fs::read(path) {
-        Ok(raw) => raw,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok((None, false)),
-        Err(err) => return Err(unreadable(err)),
-    };
-    guard_permissions(path)?;
-    let text = raw.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&raw);
-    match serde_json::from_slice::<Value>(text) {
-        Ok(Value::Object(doc)) => Ok((Some(doc), false)),
-        _ => Ok((None, true)),
-    }
-}
-
-fn unreadable(_: std::io::Error) -> StoreError {
-    StoreError::Busy("gateway connections store is unreadable".into())
-}
-
-fn guard_permissions(path: &Path) -> Result<(), StoreError> {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    let meta = std::fs::symlink_metadata(path).map_err(unreadable)?;
-    // SAFETY: getuid has no preconditions and cannot fail.
-    if !meta.file_type().is_file() || meta.uid() != unsafe { libc::getuid() } {
-        return Err(StoreError::Busy(
-            "gateway connections store is not a file this user owns".into(),
-        ));
-    }
-    if meta.mode() & 0o077 != 0 {
-        let owner_only = std::fs::Permissions::from_mode(0o600);
-        std::fs::set_permissions(path, owner_only).map_err(unreadable)?;
-    }
-    Ok(())
 }
 
 fn revision(doc: Option<&Map<String, Value>>) -> u64 {
@@ -357,37 +328,6 @@ pub(crate) fn public_registry(doc: Option<&Map<String, Value>>) -> Value {
     })
 }
 
-/// Replaces the store whole: a temporary file of mode 0600 in the same folder, then a rename.
-fn write_doc(path: &Path, doc: &Map<String, Value>, corrupt: bool) -> Result<(), StoreError> {
-    let busy = |_| StoreError::Busy("gateway connections store could not be written".into());
-    if corrupt {
-        let millis = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis());
-        let mut aside = path.as_os_str().to_owned();
-        aside.push(format!(".corrupt-{millis}"));
-        std::fs::copy(path, PathBuf::from(aside)).map_err(busy)?;
-    }
-    let bytes = serde_json::to_vec_pretty(doc).map_err(|_| refused("unserialisable store"))?;
-    let mut temp = path.as_os_str().to_owned();
-    temp.push(format!(".tmp-{}", uuid::Uuid::new_v4().simple()));
-    let temp = PathBuf::from(temp);
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let written = options.open(&temp).and_then(|mut file| {
-        use std::io::Write;
-        file.write_all(&bytes)?;
-        file.sync_all()
-    });
-    let renamed = written.and_then(|()| std::fs::rename(&temp, path));
-    if renamed.is_err() {
-        let _ = std::fs::remove_file(&temp);
-    }
-    renamed.map_err(busy)
-}
-
 /// Applies `change` to the fresh document under the store lock and lands it. `change` sees the
 /// document's entries (with the `local` entry) and returns what the route answers with. Keys the
 /// change does not touch, unknown keys included, are written back as they were.
@@ -440,123 +380,6 @@ fn missing(id: &str) -> StoreError {
 /// Whether this gateway saves and relays `entry`: a `remote` gateway with a session token.
 fn relayable(entry: &Map<String, Value>) -> bool {
     str_field(entry, "kind") == Some("remote") && str_field(entry, "authMode") != Some("oauth")
-}
-
-/// Upstream's `normalizeRemoteBaseUrl`, refusing a user name or password in the URL.
-pub(crate) fn normalize_url(raw: &str) -> Result<url::Url, StoreError> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err(refused("Remote gateway URL is required."));
-    }
-    let has_scheme = trimmed.split_once("://").is_some_and(|(s, _)| {
-        !s.is_empty()
-            && s.chars()
-                .all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c))
-    });
-    let with_scheme = if has_scheme {
-        trimmed.to_owned()
-    } else {
-        format!("http://{trimmed}")
-    };
-    let mut url = url::Url::parse(&with_scheme)
-        .map_err(|_| refused("Remote gateway URL is not valid: Invalid URL"))?;
-    if !matches!(url.scheme(), "http" | "https") {
-        return Err(refused(format!(
-            "Remote gateway URL must be http:// or https://, got {}:",
-            url.scheme()
-        )));
-    }
-    // An `http` or `https` URL always has a host: the parser refuses one without.
-    if !url.username().is_empty() || url.password().is_some() {
-        return Err(refused(
-            "Remote gateway URL must not hold a user name or password; save the session token instead.",
-        ));
-    }
-    if let Some(ip) = literal_ip(&url) {
-        if let Err(reason) = judge_address(ip, true) {
-            return Err(refused(format!("Remote gateway URL is refused: {reason}.")));
-        }
-    }
-    url.set_query(None);
-    url.set_fragment(None);
-    let path = url.path().trim_end_matches('/').to_owned();
-    url.set_path(&path);
-    Ok(url)
-}
-
-fn literal_ip(url: &url::Url) -> Option<IpAddr> {
-    match url.host()? {
-        url::Host::Ipv4(ip) => Some(IpAddr::V4(ip)),
-        url::Host::Ipv6(ip) => Some(IpAddr::V6(ip)),
-        url::Host::Domain(_) => None,
-    }
-}
-
-/// The base URL as stored: no trailing slash, as upstream writes it.
-fn stored_url(url: &url::Url) -> String {
-    url.as_str().trim_end_matches('/').to_owned()
-}
-
-/// Whether a relay may dial `ip`. Loopback is allowed (another gateway on this machine); private
-/// and unique-local addresses only with the entry's consent.
-pub(crate) fn judge_address(ip: IpAddr, allow_private: bool) -> Result<(), &'static str> {
-    const METADATA_V6: Ipv6Addr = Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254);
-    match ip {
-        IpAddr::V4(v4) => {
-            if v4.is_unspecified() || v4.is_broadcast() || v4.is_multicast() {
-                return Err("not a gateway address");
-            }
-            if v4.is_link_local() {
-                return Err("a link-local address (cloud metadata lives there)");
-            }
-            if v4 == std::net::Ipv4Addr::new(168, 63, 129, 16) {
-                return Err("a cloud platform address");
-            }
-            if v4.is_private() || (v4.octets()[0] == 100 && v4.octets()[1] & 0xc0 == 64) {
-                return if allow_private {
-                    Ok(())
-                } else {
-                    Err("a private network address; allow private networks for this gateway first")
-                };
-            }
-            Ok(())
-        }
-        IpAddr::V6(v6) => {
-            if v6.to_ipv4_mapped().is_some() {
-                return Err("an IPv4-mapped address; use the IPv4 address");
-            }
-            let s = v6.segments();
-            // NAT64 (64:ff9b::/96) reaches the IPv4 address it wraps: judge that one.
-            if s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
-                let [a, b] = s[6].to_be_bytes();
-                let [c, d] = s[7].to_be_bytes();
-                return judge_address(IpAddr::V4([a, b, c, d].into()), allow_private);
-            }
-            // IPv4-compatible (::a.b.c.d) and site-local (fec0::/10): both deprecated.
-            if (s[..6] == [0; 6] && !v6.is_loopback() && !v6.is_unspecified())
-                || s[0] & 0xffc0 == 0xfec0
-            {
-                return Err("a deprecated address form");
-            }
-            if v6.is_unspecified() || v6.is_multicast() {
-                return Err("not a gateway address");
-            }
-            if v6 == METADATA_V6 {
-                return Err("a cloud metadata address");
-            }
-            if v6.segments()[0] & 0xffc0 == 0xfe80 {
-                return Err("a link-local address");
-            }
-            if v6.segments()[0] & 0xfe00 == 0xfc00 {
-                return if allow_private {
-                    Ok(())
-                } else {
-                    Err("a private network address; allow private networks for this gateway first")
-                };
-            }
-            Ok(())
-        }
-    }
 }
 
 fn label_key(label: &str) -> String {
@@ -652,6 +475,32 @@ fn incoming_headers(
 /// The stored document and one entry of it.
 type DocAndEntry = (Map<String, Value>, Map<String, Value>);
 
+fn resolve_saved_token(
+    payload: &Map<String, Value>,
+    kept: Option<&Map<String, Value>>,
+    is_edit: bool,
+) -> Result<Value, StoreError> {
+    let token = match payload.get("token").and_then(Value::as_str).map(str::trim) {
+        Some(t) if !t.is_empty() => Some(envelope(t)),
+        _ => kept.and_then(|e| e.get("token")).cloned(),
+    };
+    let Some((token, token_plain)) =
+        token.and_then(|t| plain(Some(&t)).map(str::to_owned).map(|p| (t, p)))
+    else {
+        return Err(refused(if is_edit && kept.is_none() {
+            "A gateway moved to another address needs its session token again."
+        } else {
+            "Remote gateway session token is required."
+        }));
+    };
+    if parse_token_header(&token_plain).is_none() {
+        return Err(refused(
+            "Remote gateway session token holds characters a header cannot carry.",
+        ));
+    }
+    Ok(token)
+}
+
 /// Creates or edits one remote gateway. Returns the document and the saved entry.
 pub(crate) fn save(path: &Path, payload: &Map<String, Value>) -> Result<DocAndEntry, StoreError> {
     let (doc, entry) = mutate(path, |_doc, list| {
@@ -730,17 +579,7 @@ pub(crate) fn save(path: &Path, payload: &Map<String, Value>) -> Result<DocAndEn
                 return Err(refused("A gateway with this address is already saved."));
             }
         }
-        let token = match payload.get("token").and_then(Value::as_str).map(str::trim) {
-            Some(t) if !t.is_empty() => Some(envelope(t)),
-            _ => kept.and_then(|e| e.get("token")).cloned(),
-        };
-        if plain(token.as_ref()).is_none() {
-            return Err(refused(if existing.is_some() && kept.is_none() {
-                "A gateway moved to another address needs its session token again."
-            } else {
-                "Remote gateway session token is required."
-            }));
-        }
+        let token = resolve_saved_token(payload, kept, existing.is_some())?;
         let headers = match payload.get("headers") {
             Some(Value::Object(raw)) => incoming_headers(
                 raw,
@@ -770,7 +609,7 @@ pub(crate) fn save(path: &Path, payload: &Map<String, Value>) -> Result<DocAndEn
         entry.insert("label".into(), json!(label));
         entry.insert("url".into(), json!(stored));
         entry.insert("authMode".into(), json!("token"));
-        entry.insert("token".into(), token.expect("checked above"));
+        entry.insert("token".into(), token);
         if headers.is_empty() {
             entry.remove("headers");
         } else {
@@ -1098,60 +937,11 @@ pub(crate) fn relayed_location(value: &str, gateway_url: &str, base: &str) -> Op
     ))
 }
 
-/// Every address `host` names, each judged; refused when any one is refused (no mixed answers),
-/// when it names this listener, or when nothing resolves.
-pub(crate) async fn checked_addresses(
-    url: &url::Url,
-    allow_private: bool,
-    own: Option<SocketAddr>,
-) -> Result<Vec<SocketAddr>, &'static str> {
-    let port = url.port_or_known_default().ok_or("no port")?;
-    let addrs: Vec<SocketAddr> = match literal_ip(url) {
-        Some(ip) => vec![SocketAddr::new(ip, port)],
-        None => {
-            let name = url.host_str().ok_or("no host")?;
-            let lookup = tokio::net::lookup_host((name, port));
-            // A name that fails to resolve, or not in time, is refused alike.
-            tokio::time::timeout(CONNECT_TIMEOUT, lookup)
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .ok_or("the name does not resolve")?
-                .collect()
-        }
-    };
-    judged(addrs, allow_private, own)
-}
-
-/// `addrs` when every one may be dialled: refused when the list is empty, or any address is zoned,
-/// refused by [`judge_address`] or this listener itself.
-pub(crate) fn judged(
-    addrs: Vec<SocketAddr>,
-    allow_private: bool,
-    own: Option<SocketAddr>,
-) -> Result<Vec<SocketAddr>, &'static str> {
-    if addrs.is_empty() {
-        return Err("the name does not resolve");
-    }
-    for addr in &addrs {
-        if let SocketAddr::V6(v6) = addr {
-            if v6.scope_id() != 0 {
-                return Err("a zoned IPv6 address");
-            }
-        }
-        judge_address(addr.ip(), allow_private)?;
-        if own.is_some_and(|own| addr.port() == own.port() && addr.ip().is_loopback()) {
-            return Err("this gateway itself");
-        }
-    }
-    Ok(addrs)
-}
-
 /// What one relayed call needs from the store, read once.
 pub(crate) struct Dial {
     pub label: String,
     pub base: url::Url,
-    pub token: String,
+    pub token: HeaderValue,
     pub headers: Vec<(HeaderName, HeaderValue)>,
     pub allow_private: bool,
 }
@@ -1162,31 +952,30 @@ pub(crate) enum DialError {
     Store(StoreError),
 }
 
-/// The saved entry `id` as a dial, its headers revalidated (native Desktop may have written any).
-pub(crate) fn dial_of(path: &Path, id: &str) -> Result<Dial, DialError> {
-    let (doc, _) = read_doc(path).map_err(DialError::Store)?;
-    let list = connections(doc.as_ref());
-    let entry = find(&list, id).ok_or(DialError::Missing)?;
-    let label = str_field(entry, "label").unwrap_or(id).to_owned();
-    if !relayable(entry) {
-        return Err(DialError::NotRelayable(format!(
-            "{label} is not a remote gateway with a session token, which is all this gateway relays."
-        )));
+fn parse_token_header(raw: &str) -> Option<HeaderValue> {
+    if !raw.is_ascii() || raw.bytes().any(|b| b.is_ascii_control()) {
+        return None;
     }
-    let base = str_field(entry, "url")
-        .and_then(|u| normalize_url(u).ok())
-        .ok_or_else(|| {
-            DialError::NotRelayable(format!(
-                "{label} has no valid address. Edit it in Settings → Gateways."
-            ))
-        })?;
-    let token = plain(entry.get("token"))
-        .ok_or_else(|| {
-            DialError::NotRelayable(format!(
-                "{label} has no saved credential. Edit it in Settings → Gateways."
-            ))
-        })?
-        .to_owned();
+    HeaderValue::from_str(raw).ok()
+}
+
+fn parse_saved_token(entry: &Map<String, Value>, label: &str) -> Result<HeaderValue, DialError> {
+    let raw = plain(entry.get("token")).ok_or_else(|| {
+        DialError::NotRelayable(format!(
+            "{label} has no saved credential. Edit it in Settings → Gateways."
+        ))
+    })?;
+    parse_token_header(raw).ok_or_else(|| {
+        DialError::NotRelayable(format!(
+            "{label} has a saved credential this gateway cannot send. Edit it in Settings → Gateways."
+        ))
+    })
+}
+
+fn parse_saved_headers(
+    entry: &Map<String, Value>,
+    label: &str,
+) -> Result<Vec<(HeaderName, HeaderValue)>, DialError> {
     let mut headers = Vec::new();
     for (name, secret) in entry
         .get("headers")
@@ -1213,6 +1002,29 @@ pub(crate) fn dial_of(path: &Path, id: &str) -> Result<Dial, DialError> {
             }
         }
     }
+    Ok(headers)
+}
+
+/// The saved entry `id` as a dial, its headers revalidated (native Desktop may have written any).
+pub(crate) fn dial_of(path: &Path, id: &str) -> Result<Dial, DialError> {
+    let (doc, _) = read_doc(path).map_err(DialError::Store)?;
+    let list = connections(doc.as_ref());
+    let entry = find(&list, id).ok_or(DialError::Missing)?;
+    let label = str_field(entry, "label").unwrap_or(id).to_owned();
+    if !relayable(entry) {
+        return Err(DialError::NotRelayable(format!(
+            "{label} is not a remote gateway with a session token, which is all this gateway relays."
+        )));
+    }
+    let base = str_field(entry, "url")
+        .and_then(|u| normalize_url(u).ok())
+        .ok_or_else(|| {
+            DialError::NotRelayable(format!(
+                "{label} has no valid address. Edit it in Settings → Gateways."
+            ))
+        })?;
+    let token = parse_saved_token(entry, &label)?;
+    let headers = parse_saved_headers(entry, &label)?;
     let allow_private = entry
         .get("allowPrivateNetwork")
         .and_then(Value::as_bool)
@@ -1250,9 +1062,10 @@ fn forwarded_headers(incoming: &HeaderMap, dial: &Dial) -> HeaderMap {
     for (name, value) in &dial.headers {
         out.insert(name.clone(), value.clone());
     }
-    if let Ok(token) = HeaderValue::from_str(&dial.token) {
-        out.insert(HeaderName::from_static(SESSION_TOKEN_HEADER), token);
-    }
+    out.insert(
+        HeaderName::from_static(SESSION_TOKEN_HEADER),
+        dial.token.clone(),
+    );
     out
 }
 
@@ -1480,13 +1293,6 @@ pub(crate) async fn probe(
         .await?
     };
     let label = &dial.label;
-    // `forwarded_headers` drops a token no header can carry; a probe without it proves nothing.
-    if HeaderValue::from_str(&dial.token).is_err() {
-        return Err(refused(format!(
-            "{label} has a saved credential this gateway cannot send. Edit it in Settings → Gateways."
-        ))
-        .into());
-    }
     let builder = pinned_client(&dial, own)
         .await
         .map_err(|why| refused(format!("{label} is refused: {why}.")))?;
@@ -1550,14 +1356,6 @@ async fn test_connection(
     probe(&store_path(&served), &id, spelled, own_address(&headers)).await
 }
 
-/// This listener's own address as the browser named it (the guard already checked it is
-/// loopback): the relay never dials it.
-fn own_address(headers: &HeaderMap) -> Option<SocketAddr> {
-    let host = headers.get(header::HOST)?.to_str().ok()?;
-    let port = host.rsplit_once(':')?.1.parse().ok()?;
-    Some(SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), port))
-}
-
 async fn relay_http(
     served: Served,
     ctx: Ctx,
@@ -1571,6 +1369,8 @@ async fn relay_http(
     relay(&store_path(&served), &id, own, request).await
 }
 
+#[cfg(test)]
+mod sec_tests;
 #[cfg(test)]
 #[path = "connections_tests.rs"]
 mod tests;
