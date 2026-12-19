@@ -57,19 +57,21 @@ impl OwnedGateway {
 
     /// Stops and joins any active child supervisor so no orphan engine process remains.
     pub fn shutdown_supervisor(&self) {
-        let supervisor = {
-            let mut slot = self
-                .inner
-                .lock()
-                .expect("owned gateway lock should not be poisoned");
-            slot.stopped = true;
-            slot.active_run = 0;
-            slot.connected_gen = 0;
-            slot.supervisor.take()
-        };
-        if let Some(mut sup) = supervisor {
+        if let Some(mut sup) = self.retire_supervisor_slot() {
             sup.stop();
         }
+    }
+
+    /// Marks owned recovery retired under lock and returns any supervisor to stop outside locks.
+    pub(crate) fn retire_supervisor_slot(&self) -> Option<Supervisor> {
+        let mut slot = self
+            .inner
+            .lock()
+            .expect("owned gateway lock should not be poisoned");
+        slot.stopped = true;
+        slot.active_run = 0;
+        slot.connected_gen = 0;
+        slot.supervisor.take()
     }
 
     /// Installs a newly started supervisor unless shutdown has already been requested.
@@ -204,6 +206,31 @@ fn handle_engine_state<R: Runtime>(app: &AppHandle<R>, engine_state: &EngineStat
     }
 }
 
+/// Atomically verifies `run` is still active and records `generation` while the caller holds
+/// `AppState`'s connection lock so obsolete runs can never replace a newer live client.
+pub(crate) fn try_claim_run_generation<R: Runtime>(
+    app: &AppHandle<R>,
+    run: u64,
+    generation: u64,
+) -> bool {
+    let owned = app.state::<OwnedGateway>();
+    let mut slot = owned
+        .inner
+        .lock()
+        .expect("owned gateway lock should not be poisoned");
+    if slot.stopped || slot.active_run != run {
+        return false;
+    }
+    slot.connected_gen = generation;
+    true
+}
+
+/// Retires owned automatic recovery when the user commits an explicit gateway connection,
+/// returning any active supervisor to stop outside the connection lock.
+pub(crate) fn retire_for_explicit_connect<R: Runtime>(app: &AppHandle<R>) -> Option<Supervisor> {
+    app.state::<OwnedGateway>().retire_supervisor_slot()
+}
+
 pub(crate) async fn connect_owned_run<R: Runtime>(
     app: AppHandle<R>,
     url: String,
@@ -213,10 +240,11 @@ pub(crate) async fn connect_owned_run<R: Runtime>(
     if !is_active_run(&app, run) {
         return;
     }
-    match ipc::connect_gateway_with_credential(app.clone(), Some(url), Some(token)).await {
-        Ok((generation, outcome)) => {
+    match ipc::connect_owned_gateway(app.clone(), url, token, run).await {
+        Ok(Some((generation, outcome))) => {
             finalize_owned_connect(&app, run, generation, outcome).await;
         }
+        Ok(None) => {}
         Err(err) => {
             handle_connect_failure(&app, run, err);
         }
@@ -229,15 +257,23 @@ async fn finalize_owned_connect<R: Runtime>(
     generation: u64,
     outcome: ConnectOutcome,
 ) {
-    if !record_connected_gen(app, run, generation) {
+    let mut published = false;
+    let _ = app
+        .state::<AppState>()
+        .with_current_connection(generation, || {
+            if is_active_connected_run(app, run, generation) {
+                let _ = app.emit(GATEWAY_STATUS_EVENT, &outcome.status);
+                let _ = app.emit(GATEWAY_CONNECTED_EVENT, &outcome);
+                published = true;
+            }
+        })
+        .await;
+    if !published {
         let _ = app
             .state::<AppState>()
             .close_client_for_generation(generation)
             .await;
-        return;
     }
-    let _ = app.emit(GATEWAY_STATUS_EVENT, &outcome.status);
-    let _ = app.emit(GATEWAY_CONNECTED_EVENT, &outcome);
 }
 
 fn handle_connect_failure<R: Runtime>(app: &AppHandle<R>, run: u64, err: String) {
@@ -303,17 +339,13 @@ fn is_active_run<R: Runtime>(app: &AppHandle<R>, run: u64) -> bool {
     !slot.stopped && slot.active_run == run
 }
 
-fn record_connected_gen<R: Runtime>(app: &AppHandle<R>, run: u64, generation: u64) -> bool {
+fn is_active_connected_run<R: Runtime>(app: &AppHandle<R>, run: u64, generation: u64) -> bool {
     let owned = app.state::<OwnedGateway>();
-    let mut slot = owned
+    let slot = owned
         .inner
         .lock()
         .expect("owned gateway lock should not be poisoned");
-    if slot.stopped || slot.active_run != run {
-        return false;
-    }
-    slot.connected_gen = generation;
-    true
+    !slot.stopped && slot.active_run == run && slot.connected_gen == generation
 }
 
 #[cfg(test)]

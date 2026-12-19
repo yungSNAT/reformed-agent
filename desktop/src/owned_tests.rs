@@ -49,12 +49,12 @@ use super::connect_owned_run;
 use super::handle_engine_state;
 use super::notify_connection_lost;
 use super::record_active_run;
-use super::record_connected_gen;
 use super::shutdown;
 use super::start_owned_for_app;
 use super::start_owned_with_clock;
 use super::start_owned_with_config;
 use super::start_owned_with_discovery;
+use super::try_claim_run_generation;
 
 type StatusLog = Arc<Mutex<Vec<GatewayStatus>>>;
 type OutcomeLog = Arc<Mutex<Vec<ConnectOutcome>>>;
@@ -433,11 +433,11 @@ fn connect_owned_run_ignores_stale_runs_and_closes_client_when_shutdown_races_ha
             s.stopped = true;
             s.active_run = 3;
         });
-        assert!(!record_connected_gen(app.handle(), 3, 10));
+        assert!(!try_claim_run_generation(app.handle(), 3, 10));
         with_owned_slot(&app, |s| {
             s.stopped = false;
             s.active_run = 4;
         });
-        assert!(!record_connected_gen(app.handle(), 3, 10));
+        assert!(!try_claim_run_generation(app.handle(), 3, 10));
     });
 }

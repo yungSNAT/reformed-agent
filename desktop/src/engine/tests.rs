@@ -394,15 +394,15 @@ fn lines_pump_and_exit_code_descriptions_cap_and_clean_output() {
     );
 }
 
-struct FakeChild {
+pub(super) struct FakeChild {
     ended_checks: usize,
     end_after: usize,
-    stopped: bool,
+    pub(super) stopped: bool,
     reaped: bool,
 }
 
 impl FakeChild {
-    fn new(end_after: usize) -> Self {
+    pub(super) fn new(end_after: usize) -> Self {
         Self {
             ended_checks: 0,
             end_after,

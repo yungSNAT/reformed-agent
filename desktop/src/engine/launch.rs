@@ -2,12 +2,16 @@
 //! stdin token handoff, bounded redacted output pumping, and graceful stop/reap.
 
 use std::env;
+use std::ffi::OsString;
+use std::fs::OpenOptions;
 use std::io;
 use std::io::BufRead;
 use std::io::BufReader;
 use std::io::Read;
 use std::io::Write;
 use std::mem;
+use std::path::Path;
+use std::path::PathBuf;
 use std::process::Child;
 use std::process::ChildStdin;
 use std::process::Command;
@@ -22,8 +26,10 @@ use std::time::Instant;
 use super::Config;
 use super::Log;
 use super::env::child_env;
+use super::platform::new_child_command;
 use super::supervisor::Event;
 use super::token::Token;
+use super::words::is_volatile_admissions_warning;
 use super::words::judge_version;
 use super::words::parse_ready;
 use super::words::redact;
@@ -33,10 +39,9 @@ use super::words::span;
 const MAX_LINE: u64 = 2048;
 /// Maximum bytes logged per output stream before silencing further output (64 KiB).
 const LOG_BYTES: usize = 65_536;
-
-/// Prevents flashing a console window when starting the child engine on Windows.
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+/// Lock filename held exclusively by the gateway owning `<home>/desktop_admissions.db`.
+pub(super) const ADMISSIONS_LOCK_FILE: &str = "desktop_admissions.lock";
+const MANAGED_DIR_ENV: &str = "HERMES_MANAGED_DIR";
 
 /// Process handle interface used by the supervisor so lifecycle transitions stay unit-testable.
 pub(super) trait ManagedChild {
@@ -45,18 +50,82 @@ pub(super) trait ManagedChild {
     fn reap(&mut self) -> String;
 }
 
-/// Builds a scrubbed `Command` running inside `config.home` with `HERMES_HOME` pinned last.
-fn command(config: &Config, tail: &[&str]) -> Command {
-    let mut cmd = Command::new(&config.engine);
-    cmd.current_dir(&config.home)
+/// Resolves `path` against `base` when relative, preserving existing absolute paths.
+pub(super) fn resolve_path_against(path: &Path, base: Option<&Path>) -> PathBuf {
+    if path.is_absolute() {
+        return path.to_path_buf();
+    }
+    match base {
+        Some(dir) => dir.join(path),
+        None => path.to_path_buf(),
+    }
+}
+
+/// Resolves `home` against the parent working directory when relative.
+pub(super) fn resolve_config_home(home: &Path) -> PathBuf {
+    let cwd = env::current_dir().ok();
+    resolve_path_against(home, cwd.as_deref())
+}
+
+/// Resolves any non-blank relative value for `target_name` against `base` before changing CWD.
+pub(super) fn resolve_relative_env_path(
+    vars: &mut [(OsString, OsString)],
+    target_name: &str,
+    base: Option<&Path>,
+) {
+    for (name, val) in vars {
+        if name.eq_ignore_ascii_case(target_name) && !val.to_string_lossy().trim().is_empty() {
+            let resolved = resolve_path_against(Path::new(val.as_os_str()), base);
+            *val = resolved.into_os_string();
+        }
+    }
+}
+
+/// Formats an admissions-lock probe failure into a clear refusal message.
+pub(super) fn describe_admissions_lock_error(path: &Path, err: &io::Error) -> String {
+    if err.kind() == io::ErrorKind::WouldBlock {
+        format!(
+            "Another gateway already owns this profile's prompt store (lock {}). Close that gateway or connect to it directly in Gateway settings.",
+            path.display()
+        )
+    } else {
+        format!(
+            "Cannot verify prompt-store ownership ({}): {err}. Close any other gateway or connect to it directly in Gateway settings.",
+            path.display()
+        )
+    }
+}
+
+/// Refuses auto-spawning a private child when another gateway already holds the home's
+/// `desktop_admissions.lock` (which would force a volatile in-memory prompt queue).
+pub(super) fn check_admissions_lock(home: &Path) -> Result<(), String> {
+    let path = home.join(ADMISSIONS_LOCK_FILE);
+    let file = match OpenOptions::new().write(true).open(&path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(describe_admissions_lock_error(&path, &err)),
+    };
+    if let Err(err) = file.try_lock().map_err(io::Error::from) {
+        return Err(describe_admissions_lock_error(&path, &err));
+    }
+    let _ = file.unlock();
+    Ok(())
+}
+
+/// Builds a scrubbed `Command` running inside resolved `config.home` with `HERMES_HOME` pinned.
+pub(super) fn command(config: &Config, tail: &[&str]) -> Command {
+    let cwd = env::current_dir().ok();
+    let home = resolve_path_against(&config.home, cwd.as_deref());
+    let mut env_vars = child_env(env::vars_os(), &home);
+    resolve_relative_env_path(&mut env_vars, MANAGED_DIR_ENV, cwd.as_deref());
+    let mut cmd = new_child_command(&config.engine);
+    cmd.current_dir(&home)
         .args(&config.prefix_args)
         .args(tail)
         .env_clear()
-        .envs(child_env(env::vars_os(), &config.home))
+        .envs(env_vars)
         .envs(config.extra_env.iter().cloned())
-        .env("HERMES_HOME", &config.home);
-    #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(&mut cmd, CREATE_NO_WINDOW);
+        .env("HERMES_HOME", &home);
     cmd
 }
 
@@ -180,20 +249,32 @@ fn spawn_output_pumps(
     events: Sender<Event>,
 ) {
     let mut stdout_lines = Lines::new(log, token);
+    let stdout_events = events.clone();
     thread::spawn(move || {
         let mut ready = false;
         pump(out, |line| match (ready, parse_ready(line)) {
             (false, Some(port)) => {
                 ready = true;
-                let _ = events.send(Event::Ready(run, port));
+                let _ = stdout_events.send(Event::Ready(run, port));
             }
-            _ => stdout_lines.add(line),
+            _ => pump_log_line(&mut stdout_lines, line, run, &stdout_events),
         });
-        let _ = events.send(Event::Closed(run));
+        let _ = stdout_events.send(Event::Closed(run));
     });
 
     let mut stderr_lines = Lines::new(log, token);
-    thread::spawn(move || pump(err, |line| stderr_lines.add(line)));
+    thread::spawn(move || {
+        pump(err, |line| {
+            pump_log_line(&mut stderr_lines, line, run, &events);
+        });
+    });
+}
+
+fn pump_log_line(lines: &mut Lines, line: &str, run: u64, events: &Sender<Event>) {
+    if is_volatile_admissions_warning(line) {
+        let _ = events.send(Event::Volatile(run));
+    }
+    lines.add(line);
 }
 
 /// Reads lines bounded to `MAX_LINE` bytes until EOF so child pipes never stall.

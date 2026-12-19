@@ -46,8 +46,8 @@ pub(crate) fn fake_engine_config(
     for (k, v) in extra {
         cfg.extra_env.push((OsString::from(k), OsString::from(v)));
     }
-    cfg.ready_deadline = Duration::from_secs(10);
-    cfg.probe_deadline = Duration::from_secs(10);
+    cfg.ready_deadline = Duration::from_secs(3);
+    cfg.probe_deadline = Duration::from_secs(3);
     cfg.grace = Duration::from_secs(2);
     cfg.log = Arc::new(move |line: &str| {
         log.lock().expect("log lock").push(line.to_owned());
@@ -63,6 +63,7 @@ fn write_fake_engine_script(dir: &Path) -> (PathBuf, Vec<OsString>) {
 setlocal enabledelayedexpansion\r\n\
 if \"%~1\"==\"--version\" (\r\n\
   if \"!FAKE_VERSION!\"==\"hang\" goto hang\r\n\
+  if defined FAKE_PROBE_MARKER echo done > \"!FAKE_PROBE_MARKER!\"\r\n\
   echo Reformed Agent !FAKE_VERSION!\r\n\
   exit /b 0\r\n\
 )\r\n\
@@ -81,6 +82,7 @@ if defined FAKE_REPORT (\r\n\
   ) > \"!FAKE_REPORT!\"\r\n\
 )\r\n\
 if \"!FAKE_ECHO_TOKEN!\"==\"1\" echo leaked !TOK! secret 1>&2\r\n\
+if \"!FAKE_MODE!\"==\"volatile\" echo desktop prompts are kept in memory only: lock busy 1>&2\r\n\
 echo HERMES_BACKEND_READY port=!FAKE_PORT!\r\n\
 echo extra stdout line after ready\r\n\
 if \"!FAKE_MODE!\"==\"exit-after-ready\" exit /b 1\r\n\
@@ -107,6 +109,7 @@ fn write_fake_engine_script(dir: &Path) -> (PathBuf, Vec<OsString>) {
 #!/bin/sh
 if [ \"$1\" = \"--version\" ]; then
   if [ \"$FAKE_VERSION\" = \"hang\" ]; then exec sleep 30; fi
+  if [ -n \"$FAKE_PROBE_MARKER\" ]; then printf 'done\\n' > \"$FAKE_PROBE_MARKER\"; fi
   printf 'Reformed Agent %s\\n' \"$FAKE_VERSION\"
   exit 0
 fi
@@ -126,6 +129,9 @@ if [ -n \"$FAKE_REPORT\" ]; then
 fi
 if [ \"$FAKE_ECHO_TOKEN\" = \"1\" ]; then
   printf 'leaked %s secret\\n' \"$TOK\" >&2
+fi
+if [ \"$FAKE_MODE\" = \"volatile\" ]; then
+  printf 'desktop prompts are kept in memory only: lock busy\\n' >&2
 fi
 printf 'HERMES_BACKEND_READY port=%s\\n' \"$FAKE_PORT\"
 printf 'extra stdout line after ready\\n'
@@ -160,7 +166,7 @@ impl Clock for FastClock {
 }
 
 fn wait_state(rx: &Receiver<EngineState>, want: impl Fn(&EngineState) -> bool) -> EngineState {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(3);
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         let state = rx
@@ -173,7 +179,7 @@ fn wait_state(rx: &Receiver<EngineState>, want: impl Fn(&EngineState) -> bool) -
 }
 
 fn wait_running(rx: &Receiver<EngineState>) -> Endpoint {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(3);
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         if let EngineState::Running(ep) = rx.recv_timeout(left).expect("expected Running state") {

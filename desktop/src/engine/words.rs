@@ -8,6 +8,12 @@ const REMOVED: &str = "[removed]";
 /// A contiguous run of this many word characters looks like a secret or session token.
 const KEY_SHAPED: usize = 32;
 
+/// Returns whether a child gateway log line reports falling back to a non-durable memory queue.
+#[must_use]
+pub fn is_volatile_admissions_warning(line: &str) -> bool {
+    line.contains("prompts are kept in memory only")
+}
+
 /// Parses the port from `HERMES_BACKEND_READY port=<n>`, rejecting port 0 and non-digit tokens.
 #[must_use]
 pub fn parse_ready(line: &str) -> Option<u16> {

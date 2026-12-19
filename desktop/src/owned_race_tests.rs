@@ -2,16 +2,31 @@
 
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::channel;
 use std::time::Duration;
+use std::time::Instant;
 
+use futures_util::SinkExt;
+use futures_util::StreamExt;
+use serde_json::json;
+use tauri::Listener;
 use tauri::Manager;
 use tempfile::TempDir;
+use tokio::net::TcpListener;
 use tokio::sync::Notify;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::handshake::server::ErrorResponse;
+use tokio_tungstenite::tungstenite::handshake::server::Request;
+use tokio_tungstenite::tungstenite::handshake::server::Response;
+use tokio_tungstenite::tungstenite::http::HeaderValue;
 
 use crate::engine::EngineState;
 use crate::engine::Supervisor;
+use crate::engine::launch_tests::FastClock;
 use crate::engine::launch_tests::fake_engine_config;
+use crate::gateway::GATEWAY_PROTOCOL;
 use crate::ipc;
 use crate::rpc::GatewayToken;
 use crate::rpc::mock_server::BlockingMockGateway;
@@ -19,15 +34,20 @@ use crate::rpc::mock_server::MockFaults;
 use crate::rpc::mock_server::SetupMode;
 use crate::state::AppState;
 
+use super::GATEWAY_CONNECTED_EVENT;
+use super::GATEWAY_STATUS_EVENT;
 use super::OwnedGateway;
 use super::connect_owned_run;
 use super::finalize_owned_connect;
 use super::handle_connect_failure;
+use super::is_active_connected_run;
 use super::is_active_run;
 use super::record_active_run;
+use super::start_owned_with_clock;
 use super::tests::build_app;
 use super::tests::start_paused_owned_gateway;
 use super::tests::with_owned_slot;
+use super::try_claim_run_generation;
 
 fn test_token() -> GatewayToken {
     GatewayToken::bearer("0123456789abcdef0123456789abcdef".to_owned()).expect("valid token")
@@ -174,4 +194,224 @@ fn install_supervisor_stops_newly_started_supervisor_when_already_stopped() {
     assert!(active_slot.install_supervisor(sup2));
     assert!(active_slot.inner.lock().expect("lock").supervisor.is_some());
     active_slot.shutdown_supervisor();
+}
+
+async fn start_handshake_paused_gateway(
+    accepted: Arc<Notify>,
+    release: Arc<Notify>,
+    closed: Arc<AtomicBool>,
+) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind handshake paused listener");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.expect("accept");
+        let cb = |_req: &Request, mut resp: Response| -> Result<Response, ErrorResponse> {
+            resp.headers_mut().insert(
+                "Sec-WebSocket-Protocol",
+                HeaderValue::from_static(GATEWAY_PROTOCOL),
+            );
+            Ok(resp)
+        };
+        let mut ws = tokio_tungstenite::accept_hdr_async(stream, cb)
+            .await
+            .expect("ws accept");
+        accepted.notify_one();
+        release.notified().await;
+        let ready = json!({
+            "jsonrpc": "2.0", "method": "event",
+            "params": {
+                "type": "gateway.ready",
+                "payload": { "session_authority": true, "replay_epoch": "stale-run-1" }
+            }
+        });
+        let _ = ws.send(Message::text(ready.to_string())).await;
+        while let Some(Ok(frame)) = ws.next().await {
+            match frame {
+                Message::Close(_) => break,
+                Message::Text(_) => {
+                    let _ = ws.close(None).await;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        closed.store(true, Ordering::Release);
+    });
+    format!("ws://{addr}/api/ws")
+}
+
+#[test]
+fn stale_run_resuming_after_handshake_never_replaces_or_closes_newer_run() {
+    let app = build_app(AppState::new(false, false, None));
+    let live2 = BlockingMockGateway::start(None, SetupMode::Ready, MockFaults::default(), true);
+    let live2_url = live2.url.clone();
+    let tok = test_token();
+    let connected_events = Arc::new(Mutex::new(Vec::<String>::new()));
+    let sink = Arc::clone(&connected_events);
+    app.handle().listen(GATEWAY_CONNECTED_EVENT, move |evt| {
+        sink.lock().expect("lock").push(evt.payload().to_owned());
+    });
+
+    tauri::async_runtime::block_on(async {
+        let accepted = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let stale_closed = Arc::new(AtomicBool::new(false));
+        let stale_url = start_handshake_paused_gateway(
+            Arc::clone(&accepted),
+            Arc::clone(&release),
+            Arc::clone(&stale_closed),
+        )
+        .await;
+
+        record_active_run(app.handle(), 1);
+        let run1 = connect_owned_run(app.handle().clone(), stale_url, tok.clone(), 1);
+        let run2 = async {
+            tokio::time::timeout(Duration::from_secs(3), accepted.notified())
+                .await
+                .expect("run 1 should reach handshake pause");
+            record_active_run(app.handle(), 2);
+            connect_owned_run(app.handle().clone(), live2_url.clone(), tok.clone(), 2).await;
+            release.notify_one();
+        };
+        tokio::join!(run1, run2);
+
+        let st = app.state::<AppState>().gateway_status();
+        assert_eq!(st.state, "connected");
+        assert_eq!(st.endpoint.as_deref(), Some(live2_url.as_str()));
+        assert!(
+            ipc::list_sessions(app.handle().clone(), None, None)
+                .await
+                .is_ok()
+        );
+        assert_eq!(connected_events.lock().expect("lock").len(), 1);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !stale_closed.load(Ordering::Acquire) && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(stale_closed.load(Ordering::Acquire));
+    });
+}
+
+#[test]
+fn finalize_owned_connect_suppresses_events_when_generation_no_longer_installed() {
+    let app = build_app(AppState::new(false, false, None));
+    let live = BlockingMockGateway::start(None, SetupMode::Ready, MockFaults::default(), true);
+    let tok = test_token();
+    let emitted = Arc::new(Mutex::new(0_usize));
+    let sink_s = Arc::clone(&emitted);
+    app.handle().listen(GATEWAY_STATUS_EVENT, move |_| {
+        *sink_s.lock().expect("lock") += 1;
+    });
+    let sink_c = Arc::clone(&emitted);
+    app.handle().listen(GATEWAY_CONNECTED_EVENT, move |_| {
+        *sink_c.lock().expect("lock") += 1;
+    });
+
+    tauri::async_runtime::block_on(async {
+        let (gen1, outcome1) = ipc::connect_gateway_with_credential(
+            app.handle().clone(),
+            Some(live.url.clone()),
+            Some(tok),
+        )
+        .await
+        .expect("connect");
+        with_owned_slot(&app, |s| {
+            s.stopped = false;
+            s.active_run = 1;
+            s.connected_gen = gen1;
+        });
+        assert!(is_active_connected_run(app.handle(), 1, gen1));
+        assert!(!is_active_connected_run(app.handle(), 2, gen1));
+        assert!(!is_active_connected_run(app.handle(), 1, gen1 + 1));
+        with_owned_slot(&app, |s| s.stopped = true);
+        assert!(!is_active_connected_run(app.handle(), 1, gen1));
+        with_owned_slot(&app, |s| s.stopped = false);
+        assert!(
+            app.state::<AppState>()
+                .close_client_for_generation(gen1)
+                .await
+        );
+        finalize_owned_connect(app.handle(), 1, gen1, outcome1).await;
+        assert_eq!(*emitted.lock().expect("lock"), 0);
+        assert!(try_claim_run_generation(app.handle(), 1, gen1 + 1));
+    });
+}
+
+fn start_connected_owned_app(
+    home: &std::path::Path,
+    owned_url: &str,
+) -> (tauri::App<tauri::test::MockRuntime>, Arc<Mutex<usize>>) {
+    let owned_port = url::Url::parse(owned_url)
+        .expect("owned url")
+        .port()
+        .expect("port");
+    let app = build_app(AppState::with_home(
+        false,
+        false,
+        None,
+        Some(home.to_path_buf()),
+    ));
+    let connected = Arc::new(Mutex::new(0_usize));
+    let sink = Arc::clone(&connected);
+    app.handle().listen(GATEWAY_CONNECTED_EVENT, move |_| {
+        *sink.lock().expect("lock") += 1;
+    });
+    let cfg = fake_engine_config(
+        home,
+        "ready",
+        owned_port,
+        env!("CARGO_PKG_VERSION"),
+        &[],
+        Arc::new(Mutex::new(Vec::new())),
+    );
+    start_owned_with_clock(app.handle(), cfg, Some(Arc::new(FastClock::default())));
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while *connected.lock().expect("lock") < 1 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    assert_eq!(*connected.lock().expect("lock"), 1);
+    (app, connected)
+}
+
+#[test]
+fn explicit_connect_retires_owned_recovery_while_failed_explicit_keeps_owned_alive() {
+    let temp = TempDir::new().expect("tempdir");
+    let owned_srv = BlockingMockGateway::start(None, SetupMode::Ready, MockFaults::default(), true);
+    let explicit_srv =
+        BlockingMockGateway::start(None, SetupMode::Ready, MockFaults::default(), false);
+    let (app, connected) = start_connected_owned_app(temp.path(), &owned_srv.url);
+
+    tauri::async_runtime::block_on(async {
+        assert!(
+            ipc::connect_gateway(
+                app.handle().clone(),
+                Some("ws://127.0.0.1:1/api/ws".to_owned()),
+            )
+            .await
+            .is_err()
+        );
+        assert!(with_owned_slot(&app, |s| !s.stopped && s.supervisor.is_some()));
+
+        let switched = ipc::connect_gateway(app.handle().clone(), Some(explicit_srv.url.clone()))
+            .await
+            .expect("explicit connect should succeed");
+        assert_eq!(
+            switched.status.endpoint.as_deref(),
+            Some(explicit_srv.url.as_str())
+        );
+        assert!(with_owned_slot(&app, |s| s.stopped && s.supervisor.is_none()));
+
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let current = app.state::<AppState>().gateway_status();
+        assert_eq!(current.state, "connected");
+        assert_eq!(current.endpoint.as_deref(), Some(explicit_srv.url.as_str()));
+        assert_eq!(*connected.lock().expect("lock"), 1);
+        assert!(
+            ipc::list_sessions(app.handle().clone(), None, None)
+                .await
+                .is_ok()
+        );
+    });
 }

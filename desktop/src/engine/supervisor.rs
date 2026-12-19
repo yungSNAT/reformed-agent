@@ -20,7 +20,9 @@ use super::Endpoint;
 use super::EngineState;
 use super::launch::ManagedChild;
 use super::launch::Probe;
+use super::launch::check_admissions_lock;
 use super::launch::probe_version;
+use super::launch::resolve_config_home;
 use super::launch::start;
 use super::token::Token;
 use super::words::span;
@@ -36,6 +38,7 @@ const MAX_QUICK: u32 = 7;
 const POLL: Duration = Duration::from_millis(250);
 
 const STOPPED_CLOSING: &str = "The engine was stopped because the app is closing.";
+const STOPPED_VOLATILE: &str = "The private engine could not claim durable prompt storage and was stopped to avoid dropping queued prompts. Close any other gateway or connect to it directly in Gateway settings.";
 
 /// Signals delivered to the supervisor thread by the app and output pumps.
 #[derive(Debug)]
@@ -44,6 +47,7 @@ pub enum Event {
     Lost(u64),
     Ready(u64, u16),
     Closed(u64),
+    Volatile(u64),
 }
 
 /// Clock seam allowing deterministic backoff tests without real sleeps.
@@ -221,9 +225,10 @@ fn supervise(
     let mut policy = Policy::default();
     for run in 1_u64.. {
         shared.set(EngineState::Starting);
-        let began = clock.now();
-        let outcome = attempt(config, inbox, events, shared, run).unwrap_or_else(|o| o);
-        let ran_for = clock.now().saturating_sub(began);
+        let (outcome, ran_for) = match attempt(config, clock, inbox, events, shared, run) {
+            Ok(result) => result,
+            Err(fatal) => (fatal, Duration::ZERO),
+        };
         match handle_outcome(outcome, &mut policy, ran_for, clock, inbox, shared) {
             NextStep::Continue => {}
             NextStep::Stop => return,
@@ -281,34 +286,43 @@ fn stopped(reason: &str) -> EngineState {
 
 fn attempt(
     config: &Config,
+    clock: &dyn Clock,
     inbox: &Receiver<Event>,
     events: &Sender<Event>,
     shared: &Shared,
     run: u64,
-) -> Result<Outcome, Outcome> {
+) -> Result<(Outcome, Duration), Outcome> {
     match probe_version(config).map_err(fatal_start)? {
         Probe::Match => {}
         Probe::Refused(reason) => return Err(Outcome::Fatal(reason)),
-        Probe::NoAnswer(reason) => return Ok(Outcome::Exited(reason)),
+        Probe::NoAnswer(reason) => return Ok((Outcome::Exited(reason), Duration::ZERO)),
     }
+    check_admissions_lock(&resolve_config_home(&config.home)).map_err(Outcome::Fatal)?;
     let token = Token::generate().map_err(fatal_start)?;
     let mut running = start(config, &token, run, events).map_err(fatal_start)?;
-    let port = match await_ready(
-        &mut running,
-        config.ready_deadline,
-        config.grace,
-        inbox,
-        run,
-    ) {
+    let began = clock.now();
+    let outcome = run_started_child(&mut running, config, token, inbox, shared, run);
+    Ok((outcome, clock.now().saturating_sub(began)))
+}
+
+fn run_started_child(
+    running: &mut impl ManagedChild,
+    config: &Config,
+    token: Token,
+    inbox: &Receiver<Event>,
+    shared: &Shared,
+    run: u64,
+) -> Outcome {
+    let port = match await_ready(running, config.ready_deadline, config.grace, inbox, run) {
         Ok(port) => port,
-        Err(outcome) => return Ok(outcome),
+        Err(outcome) => return outcome,
     };
     shared.set(EngineState::Running(Endpoint {
         addr: SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
         token,
         run,
     }));
-    Ok(watch_running(&mut running, config.grace, POLL, inbox, run))
+    watch_running(running, config.grace, POLL, inbox, run)
 }
 
 pub(super) fn await_ready(
@@ -321,18 +335,15 @@ pub(super) fn await_ready(
     let deadline = Instant::now() + ready_deadline;
     loop {
         match inbox.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-            Ok(Event::Ready(from, port)) if from == run => return Ok(port),
-            Ok(Event::Closed(from)) if from == run => {
-                let how = running.reap();
-                return Err(Outcome::Exited(format!(
-                    "The engine stopped before it was ready ({how})"
-                )));
-            }
             Ok(Event::Stop) => {
                 running.stop(grace);
                 return Err(Outcome::Stop);
             }
-            Ok(_) => {}
+            Ok(event) => {
+                if let Some(done) = match_ready_event(running, grace, event, run) {
+                    return done;
+                }
+            }
             Err(_) => {
                 let _ = running.reap();
                 return Err(Outcome::Exited(format!(
@@ -341,6 +352,32 @@ pub(super) fn await_ready(
                 )));
             }
         }
+    }
+}
+
+fn match_ready_event(
+    running: &mut impl ManagedChild,
+    grace: Duration,
+    event: Event,
+    run: u64,
+) -> Option<Result<u16, Outcome>> {
+    match event {
+        Event::Ready(from, port) if from == run => Some(Ok(port)),
+        Event::Volatile(from) if from == run => {
+            running.stop(grace);
+            Some(Err(Outcome::Fatal(STOPPED_VOLATILE.to_owned())))
+        }
+        Event::Closed(from) if from == run => {
+            let how = running.reap();
+            Some(Err(Outcome::Exited(format!(
+                "The engine stopped before it was ready ({how})"
+            ))))
+        }
+        Event::Ready(_, _)
+        | Event::Volatile(_)
+        | Event::Closed(_)
+        | Event::Lost(_)
+        | Event::Stop => None,
     }
 }
 
@@ -385,6 +422,10 @@ fn step_running_event(
 ) -> WatchStep {
     match event {
         Event::Closed(from) if from == run => WatchStep::Done(unexpected(running)),
+        Event::Volatile(from) if from == run => {
+            running.stop(grace);
+            WatchStep::Done(Outcome::Fatal(STOPPED_VOLATILE.to_owned()))
+        }
         Event::Lost(from) if from == run => {
             running.stop(grace);
             WatchStep::Done(Outcome::Exited(
@@ -395,7 +436,9 @@ fn step_running_event(
             running.stop(grace);
             WatchStep::Done(Outcome::Stop)
         }
-        Event::Ready(_, _) | Event::Closed(_) | Event::Lost(_) => WatchStep::KeepWaiting,
+        Event::Ready(_, _) | Event::Closed(_) | Event::Lost(_) | Event::Volatile(_) => {
+            WatchStep::KeepWaiting
+        }
     }
 }
 

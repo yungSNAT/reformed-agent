@@ -8,11 +8,18 @@ use reformed_desktop_tauri::LaunchPlan;
 use reformed_desktop_tauri::ipc;
 use reformed_desktop_tauri::owned;
 use reformed_desktop_tauri::prepare_launch;
+use reformed_desktop_tauri::state::select_home_override;
 
 fn main() -> ExitCode {
-    let env_home = env::var_os("HERMES_HOME");
-    let fallback_home = env::var_os("HOME")
-        .or_else(|| env::var_os("USERPROFILE"))
+    let env_home = select_home_override(
+        env::var_os("HERMES_HOME"),
+        env::var_os("REFORMED_AGENT_HOME"),
+        env::var_os("HERMES_AGENT_ULTRA_HOME"),
+    );
+    let fallback_home = ["HOME", "USERPROFILE"]
+        .into_iter()
+        .filter_map(env::var_os)
+        .find(|home| !home.is_empty())
         .map(PathBuf::from);
 
     let args: Vec<_> = env::args_os().collect();

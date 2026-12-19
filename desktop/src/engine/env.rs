@@ -7,8 +7,9 @@ use std::path::Path;
 /// Exact variable names forwarded to the child process, matched ASCII case-insensitively.
 ///
 /// Provider keys, `REFORMED_AGENT_BIN`, `REFORMED_AGENT_HOME`, `HERMES_AGENT_ULTRA_HOME`, and
-/// `HERMES_DASHBOARD_SESSION_TOKEN` are intentionally excluded. `HERMES_DATA_DIR_SUFFIX` is
-/// explicitly allow-listed as a non-secret path suffix without adding any `HERMES_` prefix rule.
+/// `HERMES_DASHBOARD_SESSION_TOKEN` are intentionally excluded. `HERMES_DATA_DIR_SUFFIX`,
+/// `HERMES_MANAGED_DIR`, and `HERMES_IGNORE_USER_CONFIG` are explicitly allow-listed as
+/// non-secret profile/policy selectors without adding any `HERMES_` prefix rule.
 const PASSED: &[&str] = &[
     "PATH",
     "PATHEXT",
@@ -34,6 +35,8 @@ const PASSED: &[&str] = &[
     "APPDATA",
     "LOCALAPPDATA",
     "HERMES_DATA_DIR_SUFFIX",
+    "HERMES_MANAGED_DIR",
+    "HERMES_IGNORE_USER_CONFIG",
     "PROGRAMDATA",
     "PROGRAMFILES",
     "PROGRAMFILES(X86)",

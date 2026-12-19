@@ -1036,6 +1036,7 @@ function handleGatewayStatusEvent(status) {
   const badge = gatewayBadgeForState(status.state, null);
   setBadge(statusBadge, badge.text, badge.variant);
   if (!isConnected) {
+    appState.selectionGen += 1;
     invalidateSessionRequests();
     updateStreamingControls(false);
     renderSessionSidebar();
@@ -1058,6 +1059,7 @@ async function reconcileGatewayStatus() {
   const statusBadge = document.getElementById("header-status");
   if (!appState.tauriAvailable) {
     appState.gatewayConnected = false;
+    appState.selectionGen += 1;
     invalidateSessionRequests();
     updateStreamingControls(false);
     renderSessionSidebar();
@@ -1072,6 +1074,7 @@ async function reconcileGatewayStatus() {
       setBadge(statusBadge, "Connected", "badge-ok");
       updateStreamingControls(appState.streaming);
     } else {
+      appState.selectionGen += 1;
       invalidateSessionRequests();
       updateStreamingControls(false);
       const badge = gatewayBadgeForState(liveStatus.state, null);
@@ -1080,6 +1083,7 @@ async function reconcileGatewayStatus() {
     renderSessionSidebar();
   } catch {
     appState.gatewayConnected = false;
+    appState.selectionGen += 1;
     invalidateSessionRequests();
     updateStreamingControls(false);
     setBadge(statusBadge, "Disconnected", "badge-error");

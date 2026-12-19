@@ -7,12 +7,15 @@
 pub mod env;
 pub mod find;
 mod launch;
+mod platform;
 mod supervisor;
 mod token;
 pub mod words;
 
 #[cfg(test)]
 pub(crate) mod launch_tests;
+#[cfg(test)]
+mod policy_tests;
 #[cfg(test)]
 mod tests;
 

@@ -282,6 +282,41 @@ fn crash_owner_helper() {
     }
 }
 
+struct ChildGuard(std::process::Child);
+
+impl ChildGuard {
+    fn kill_and_reap(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        self.kill_and_reap();
+    }
+}
+
+fn wait_for_published_addr(parent: &mut ChildGuard, addr_file: &Path) -> SocketAddr {
+    let deadline = Instant::now() + Duration::from_secs(120);
+    loop {
+        assert!(
+            parent.0.try_wait().expect("try_wait").is_none(),
+            "crash owner helper exited before writing engine addr"
+        );
+        if let Ok(raw) = fs::read_to_string(addr_file)
+            && let Ok(addr) = raw.trim().parse()
+        {
+            return addr;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "engine addr was not published in time"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
 #[test]
 fn hard_killed_parent_stops_real_engine_via_stdin_pipe_eof() {
     if require_or_skip_engine().is_none() {
@@ -290,30 +325,64 @@ fn hard_killed_parent_stops_real_engine_via_stdin_pipe_eof() {
     let home = TempDir::new().expect("tempdir");
     let addr_file = home.path().join("owner-addr.txt");
     let exe = std::env::current_exe().expect("test exe path");
-    let mut parent = Command::new(exe)
-        .args(["--exact", "crash_owner_helper", "--nocapture"])
-        .env(CRASH_OUT_ENV, &addr_file)
-        .env(CRASH_HOME_ENV, home.path())
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("spawn crash owner helper");
+    let mut parent = ChildGuard(
+        Command::new(exe)
+            .args(["--exact", "crash_owner_helper", "--nocapture"])
+            .env(CRASH_OUT_ENV, &addr_file)
+            .env(CRASH_HOME_ENV, home.path())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn crash owner helper"),
+    );
 
-    let deadline = Instant::now() + Duration::from_secs(120);
-    while !addr_file.is_file() && Instant::now() < deadline {
-        assert!(
-            parent.try_wait().expect("try_wait").is_none(),
-            "crash owner helper exited before writing engine addr"
-        );
-        std::thread::sleep(Duration::from_millis(25));
-    }
-    let raw_addr = fs::read_to_string(&addr_file).expect("read engine addr");
-    let addr: SocketAddr = raw_addr.trim().parse().expect("valid socket addr");
+    let addr = wait_for_published_addr(&mut parent, &addr_file);
     TcpStream::connect_timeout(&addr, Duration::from_secs(5))
         .expect("real engine must listen while parent is alive");
 
-    let _ = parent.kill();
-    let _ = parent.wait();
+    parent.kill_and_reap();
     assert_port_closes_within_10s(addr);
+}
+
+#[test]
+fn real_engine_refuses_auto_spawn_when_admissions_lock_is_already_held() {
+    let Some(engine) = require_or_skip_engine() else {
+        return;
+    };
+    let home = TempDir::new().expect("tempdir");
+    let lock_path = home.path().join("desktop_admissions.lock");
+    let lock_file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock_path)
+        .expect("open admissions lock");
+    lock_file
+        .try_lock()
+        .expect("simulate existing gateway holding admissions lock");
+
+    let cfg = isolated_config(&engine, home.path(), Arc::new(Mutex::new(Vec::new())));
+    let (tx, states) = channel();
+    let _supervisor = Supervisor::start(
+        cfg,
+        Arc::new(move |state: &EngineState| {
+            let _ = tx.send(state.clone());
+        }),
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let stopped_reason = loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match states.recv_timeout(left).expect("expected Stopped state") {
+            EngineState::Stopped { reason } => break reason,
+            EngineState::Starting => {}
+            other => panic!(
+                "must not start volatile second gateway: {}",
+                other.message()
+            ),
+        }
+    };
+    assert!(stopped_reason.contains("prompt store"));
+    drop(lock_file);
 }
