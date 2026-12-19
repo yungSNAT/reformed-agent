@@ -217,15 +217,23 @@ impl OpenRouterProvider {
         Some(Value::Object(cleaned))
     }
 
-    fn response_cache_key(endpoint_url: &str, model: &str, body: &Value) -> Option<String> {
+    /// Cache key scoped to the endpoint, the credential and the request. The
+    /// credential enters only as its SHA-256 digest, so a reply fetched with one key
+    /// is never served to another and the raw key never reaches the cache.
+    fn response_cache_key(
+        endpoint_url: &str,
+        api_key: &str,
+        model: &str,
+        body: &Value,
+    ) -> Option<String> {
         let encoded = serde_json::to_vec(body).ok()?;
+        let credential = Sha256::digest(api_key.as_bytes());
         let mut hasher = Sha256::new();
-        hasher.update((endpoint_url.len() as u64).to_be_bytes());
-        hasher.update(endpoint_url.as_bytes());
-        hasher.update(b"\n");
-        hasher.update((model.len() as u64).to_be_bytes());
-        hasher.update(model.as_bytes());
-        hasher.update(b"\n");
+        for part in [endpoint_url.as_bytes(), credential.as_slice(), model.as_bytes()] {
+            hasher.update((part.len() as u64).to_be_bytes());
+            hasher.update(part);
+            hasher.update(b"\n");
+        }
         hasher.update(encoded);
         Some(format!("{:x}", hasher.finalize()))
     }
@@ -382,7 +390,7 @@ impl LlmProvider for OpenRouterProvider {
             provider.base_url.trim_end_matches('/')
         );
         let cache_key = if cache_control.enabled && !cache_control.clear {
-            Self::response_cache_key(&url, effective_model, &body)
+            Self::response_cache_key(&url, &api_key, effective_model, &body)
         } else {
             None
         };
