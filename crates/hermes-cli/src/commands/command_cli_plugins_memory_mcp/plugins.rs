@@ -472,58 +472,8 @@ pub async fn handle_cli_external_plugin_subcommand(raw: Vec<String>) -> Result<(
 // Plugin security (remote Git installs)
 // ---------------------------------------------------------------------------
 
-fn default_git_host_allowlist() -> Vec<&'static str> {
-    vec![
-        "github.com",
-        "www.github.com",
-        "raw.githubusercontent.com",
-        "gitlab.com",
-        "www.gitlab.com",
-        "codeberg.org",
-        "www.codeberg.org",
-        "gitea.com",
-        "bitbucket.org",
-    ]
-}
-
 fn plugin_git_host_allowed(url: &str, allow_untrusted: bool) -> bool {
-    if allow_untrusted {
-        return true;
-    }
-    let extra = std::env::var("HERMES_PLUGIN_GIT_EXTRA_HOSTS").unwrap_or_default();
-    let mut hosts: Vec<String> = default_git_host_allowlist()
-        .into_iter()
-        .map(|s| s.to_string())
-        .collect();
-    for part in extra.split(',') {
-        let p = part.trim();
-        if !p.is_empty() {
-            hosts.push(p.to_lowercase());
-        }
-    }
-    let lower = url.to_lowercase();
-    let host_part = if lower.contains("://") {
-        lower.split("://").nth(1).unwrap_or("")
-    } else if lower.starts_with("git@") {
-        lower
-            .trim_start_matches("git@")
-            .split(':')
-            .next()
-            .unwrap_or("")
-    } else {
-        return false;
-    };
-    let host = host_part
-        .split('/')
-        .next()
-        .unwrap_or(host_part)
-        .split('@')
-        .next_back()
-        .unwrap_or(host_part);
-    let host = host.split(':').next().unwrap_or(host).to_lowercase();
-    hosts
-        .iter()
-        .any(|h| host == *h || host.ends_with(&format!(".{}", h)))
+    allow_untrusted || hermes_agent::plugin_catalogue::git_host_allowed(url)
 }
 
 fn short_sha(sha: &str) -> String {
@@ -597,7 +547,7 @@ impl StagedPlugin {
 /// refusal, to print.
 ///
 /// [`canonical_source`]: hermes_agent::plugin_provenance::canonical_source
-async fn stage_plugin(
+async fn clone_plugin(
     plugins_dir: &Path,
     source: &str,
     git_ref: Option<&str>,
@@ -636,11 +586,23 @@ async fn stage_plugin(
             return Ok(Err(e));
         }
     }
-    // A tree with a link anywhere cannot be verified, so it is never placed.
-    if let Err(error) = hermes_agent::plugin_provenance::fingerprint(&dir) {
-        return Ok(Err(format!("the fetched tree cannot be verified: {error}")));
-    }
     Ok(Ok(StagedPlugin { folder, dir }))
+}
+
+fn verify_staged_plugin(staged: StagedPlugin) -> Result<StagedPlugin, String> {
+    hermes_agent::plugin_provenance::fingerprint(&staged.dir)
+        .map_err(|error| format!("the fetched tree cannot be verified: {error}"))?;
+    Ok(staged)
+}
+
+async fn stage_plugin(
+    plugins_dir: &Path,
+    source: &str,
+    git_ref: Option<&str>,
+) -> Result<Result<StagedPlugin, String>, AgentError> {
+    Ok(clone_plugin(plugins_dir, source, git_ref)
+        .await?
+        .and_then(verify_staged_plugin))
 }
 
 /// The commit a staged clone has checked out.
@@ -658,9 +620,92 @@ async fn staged_commit(dir: &Path) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
-/// Move a staged plugin to `target`, which must not exist.
+/// Atomically rename `src` to `dst` without replacing an existing destination.
+#[cfg(target_os = "linux")]
+fn rename_no_replace(src: &Path, dst: &Path) -> std::io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let c_src = CString::new(src.as_os_str().as_bytes())
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+    let c_dst = CString::new(dst.as_os_str().as_bytes())
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+    // SAFETY: c_src and c_dst are valid NUL-terminated paths; RENAME_NOREPLACE fails atomically with EEXIST.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            c_src.as_ptr(),
+            libc::AT_FDCWD,
+            c_dst.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn rename_no_replace(src: &Path, dst: &Path) -> std::io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let c_src = CString::new(src.as_os_str().as_bytes())
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+    let c_dst = CString::new(dst.as_os_str().as_bytes())
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+    // SAFETY: c_src and c_dst are valid NUL-terminated paths; RENAME_EXCL fails atomically with EEXIST.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    if unsafe { libc::renamex_np(c_src.as_ptr(), c_dst.as_ptr(), libc::RENAME_EXCL) } == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(windows)]
+fn rename_no_replace(src: &Path, dst: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn MoveFileExW(
+            lp_existing_file_name: *const u16,
+            lp_new_file_name: *const u16,
+            dw_flags: u32,
+        ) -> i32;
+    }
+
+    let to_wide = |path: &Path| -> Vec<u16> {
+        path.as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    };
+    let src_wide = to_wide(src);
+    let dst_wide = to_wide(dst);
+    // SAFETY: src_wide and dst_wide are NUL-terminated UTF-16 strings; flags=0 omits MOVEFILE_REPLACE_EXISTING.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    if unsafe { MoveFileExW(src_wide.as_ptr(), dst_wide.as_ptr(), 0) } != 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+fn rename_no_replace(_src: &Path, _dst: &Path) -> std::io::Result<()> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "atomic no-replace rename is not supported on this platform",
+    ))
+}
+
+/// Move a staged plugin to `target`, atomically refusing if `target` already exists.
 fn place_plugin(staged: &StagedPlugin, target: &Path) -> Result<(), AgentError> {
-    std::fs::rename(&staged.dir, target).map_err(|e| {
+    rename_no_replace(&staged.dir, target).map_err(|e| {
         AgentError::Io(format!(
             "Failed to move the plugin into {}: {e}",
             target.display()
