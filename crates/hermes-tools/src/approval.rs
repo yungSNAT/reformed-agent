@@ -914,9 +914,10 @@ fn delete_without_where(command: &str) -> bool {
     DELETE_FROM.is_match(command) && !command.to_ascii_lowercase().contains(" where ")
 }
 
-fn is_fork_bomb(command: &str) -> bool {
-    let compact: String = command.chars().filter(|ch| !ch.is_whitespace()).collect();
-    compact.contains(":(){:|:&};:")
+fn is_volume_name(arg: &str) -> bool {
+    const PREFIX: &str = r"\\?\Volume{";
+    arg.get(..PREFIX.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(PREFIX))
 }
 
 /// Checks the raw command, then each simple command it runs: behind wrappers,
@@ -950,9 +951,6 @@ fn hardline_text_reason(
     }
     if HARDLINE_REDIRECT_BLOCK_DEVICE.is_match(&normalized) {
         return Some("shell redirection to a block device");
-    }
-    if is_fork_bomb(&normalized) {
-        return Some("fork bomb");
     }
     if HARDLINE_KILL_ALL.is_match(&normalized) {
         return Some("system-wide kill");

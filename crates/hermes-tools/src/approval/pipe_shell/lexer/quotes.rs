@@ -6,7 +6,7 @@ use super::{Builder, End, Frame, HereDoc, Lexer, Token, MAX_DEPTH};
 impl Lexer<'_> {
     /// `\` outside quotes (or, with `in_double`, inside double quotes).
     pub(super) fn escape(&mut self, word: &mut Builder, in_double: bool) {
-        if self.peek_at(1) == Some(b'\n') {
+        if self.starts_with("\\\n") {
             self.pos += 2;
             return;
         }
@@ -104,6 +104,10 @@ impl Lexer<'_> {
     /// `$` and what follows it.
     pub(super) fn dollar(&mut self, word: &mut Builder, in_double: bool) {
         let at = self.pos;
+        // A continued line can split the opening of a command substitution.
+        while self.bytes[self.pos + 1..self.end].starts_with(b"\\\n") {
+            self.pos += 2;
+        }
         match self.peek_at(1) {
             Some(b'(') => {
                 word.computed = true;

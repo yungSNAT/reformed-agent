@@ -250,6 +250,20 @@ fn test_hardline_disk_and_fork_bomb_variants() {
         "echo bad > /dev/sda",
         "cat /dev/urandom > /dev/sdb",
         ":(){ :|:& };:",
+        ": () { :|:& };:",
+        ": ( ) { : | : & }; :",
+        "  : () { :|:& };:",
+        ":\\\n() { :|:& };:",
+        ":\\\r\n() { :|:& };:",
+        ":(){ :|:>/dev/null & };:",
+        ":(){ :|:</dev/null & };:",
+        "echo \"$\\\n(:(){ :|:& };:)\"",
+        "# comment \\\n:(){ :|:& };:",
+        "echo \"it's\"; :\\\n(){ :|:& };:",
+        "echo \\'; :\\\n(){ :|:& };:",
+        ":(){ :\"\"|:'' & };:",
+        "echo ` # c` ; :(){ :|:& };:",
+        "cat >(:(){ :|:& };:)",
     ];
     for command in blocked {
         assert_eq!(
@@ -325,6 +339,17 @@ fn test_yolo_only_bypasses_recoverable_confirmations() {
     }
 
     for command in [
+        r"format \\?\Volume{fixture}\",
+        "pwsh -Command 'Format-Volume'",
+    ] {
+        assert_eq!(
+            yolo_manager.check_approval_with_context(command, "local", true, false),
+            ApprovalDecision::RequiresConfirmation,
+            "the Windows approval floor must hold for {command:?}"
+        );
+    }
+
+    for command in [
         "rm -rf /",
         "shutdown -h now",
         "mkfs.ext4 /dev/sda",
@@ -336,4 +361,130 @@ fn test_yolo_only_bypasses_recoverable_confirmations() {
             "yolo must not bypass hardline for {command:?}"
         );
     }
+}
+
+#[test]
+fn colon_redirect_and_benign_format_flags_are_allowed_while_fork_bombs_and_disk_format_trip() {
+    for allowed in [
+        ": > /dev/null",
+        "echo done: > /dev/null",
+        "echo warning: >/dev/stderr",
+        "git log --format=%H",
+        "git log --pretty=format:%h",
+        "docker ps --format '{{.Names}}'",
+        "clang-format -i main.c",
+        "clang-format d:",
+        "x.format d:",
+        "reformat d:",
+        "ruff format .",
+        "ruff format . > /dev/null",
+        "ruff format . 2>/dev/null",
+        "ruff format . && cat /dev/null",
+        "ruff format .; ls /dev/",
+        r"dotnet format C:\repo\app.sln",
+        "echo format D:",
+        "printf 'format D:'",
+        "ruff format D:",
+        "format ééé",
+        r"echo '(C:\Windows\System32\format.com D:)'",
+        "echo format the notes",
+        "printf 'format: %s' ok",
+        "echo 'not a fork bomb'",
+        "echo ':(){ :|:& };:'",
+        "echo 'note; :(){ :|:& };:'",
+        r#"echo "note; :(){ :|:& };:""#,
+        "# ; :(){ :|:& };:",
+        "echo \"$( # ; :(){ :|:& };:\n  printf safe\n)\"",
+        "echo \"` # ; :(){ :|:& };:\n  printf safe\n`\"",
+        r#"echo "` # ; :(){ :|:& };: `""#,
+    ] {
+        assert_eq!(
+            check_approval(allowed),
+            ApprovalDecision::Approved,
+            "expected {allowed:?} to be approved"
+        );
+    }
+    assert!(!is_fork_bomb(r#"echo "note; \" :(){ :|:& };:""#));
+    for denied in [
+        ":(){ :|:& };:",
+        ":() { : | : & }; :",
+        ":(){\n  :|:\n};:",
+        "echo ok; :(){ :|:& };:",
+        "echo 'a'; :(){ :|:& };:",
+        r"echo \'; :(){ :|:& };:",
+        "echo foo#bar; :(){ :|:& };:",
+        "# harmless comment\n:(){ :|:& };:",
+        r#"echo "$( :(){ :|:& };: )""#,
+        r#"echo "` :(){ :|:& };: `""#,
+        ": > /dev/sda",
+        "echo x: > /dev/nvme0n1",
+        "mkfs.ext4 /dev/sda1",
+    ] {
+        assert_eq!(
+            check_approval(denied),
+            ApprovalDecision::Denied,
+            "expected {denied:?} to be denied"
+        );
+    }
+
+    for confirm in [
+        "format C:",
+        "format D:",
+        "format D:;",
+        "format D:|",
+        "format D:&",
+        "'format' D:",
+        r"f\ormat D:",
+        "(format D:)",
+        "format d: /fs:ntfs /q",
+        "format /Q C:",
+        "format /FS:NTFS D:",
+        r#"format "C:""#,
+        "format.com D: /q",
+        "FORMAT.COM D:",
+        "format.exe e:",
+        "cmd /c format d:",
+        r"C:\Windows\System32\format.com D:",
+        r#""C:\Windows\System32\format.com" D:"#,
+        r"'C:\Windows\System32\format.com' D:",
+        r#""C:\Program Files\Tools\format.com" D:"#,
+        r"'C:\Program Files\Tools\format.com' D:",
+        "format /dev/sdb",
+        "sudo format /dev/sdb",
+        "env format C:",
+        "/usr/bin/format /dev/sdb",
+        "nvme format /dev/nvme0n1",
+        "nvme format -s1 /dev/nvme0n1",
+        "Format-Volume -DriveLetter D",
+        "echo ok; format d:",
+        "echo ok\nformat C:",
+        "format \\\nD:",
+        "format \\\r\nD:",
+        "diskpart",
+        "echo ok && format C:",
+        "mkfs.ext4 /tmp/disk.img",
+    ] {
+        assert_eq!(
+            check_approval(confirm),
+            ApprovalDecision::RequiresConfirmation,
+            "expected {confirm:?} to require confirmation"
+        );
+    }
+    assert_eq!(
+        check_approval(": ( ) { echo : | :helper; }; echo ok"),
+        ApprovalDecision::Approved
+    );
+    assert_eq!(
+        check_approval(r#": ( ) { :"helper" | :"helper"; }; echo ok"#),
+        ApprovalDecision::Approved
+    );
+    assert!(!is_fork_bomb(": ( ) { :>(cat) | :<(cat); }; echo ok"));
+    assert_ne!(
+        check_approval(": ( ) { :>(cat) | :<(cat); }; echo ok"),
+        ApprovalDecision::Denied
+    );
+    assert_eq!(check_approval(": ()\n{ :|:& };:"), ApprovalDecision::Denied);
+    assert!(!is_fork_bomb(
+        "echo \"a\\\nb\" \"\\x\" \"`echo ok`\" \"$(echo (ok))\" a\\\rb"
+    ));
 }

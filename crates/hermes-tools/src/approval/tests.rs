@@ -192,6 +192,8 @@ fn covers_empty_keys_yolo_toggle_tirith_persist_cron_and_authority_branches() {
     reset_approval_state_unlocked();
 }
 
+include!("tests/scanner_mutants.rs");
+
 #[test]
 fn lock_query_fail_closed_returns_false_on_poisoned_mutex() {
     let set = Arc::new(Mutex::new(HashSet::from(["allow_key".to_string()])));

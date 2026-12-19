@@ -235,8 +235,14 @@ impl Lexer<'_> {
     }
 
     fn skip_spaces(&mut self) {
-        while matches!(self.peek(), Some(b' ' | b'\t')) || self.starts_with("\\\n") {
-            self.pos += if self.peek() == Some(b'\\') { 2 } else { 1 };
+        loop {
+            if matches!(self.peek(), Some(b' ' | b'\t')) {
+                self.pos += 1;
+            } else if self.starts_with("\\\n") {
+                self.pos += 2;
+            } else {
+                return;
+            }
         }
     }
 
@@ -244,7 +250,10 @@ impl Lexer<'_> {
         match b {
             b'\n' => self.list_newline(at),
             b'#' if !arith => {
-                while self.peek().is_some_and(|b| b != b'\n') {
+                while self
+                    .peek()
+                    .is_some_and(|b| b != b'\n' && !(end == End::Backtick && b == b'`'))
+                {
                     self.pos += 1;
                 }
             }
