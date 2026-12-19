@@ -105,6 +105,70 @@ fn make_agent(config: AgentConfig, pool_key: Option<String>) -> AgentLoop {
     }
 }
 
+fn make_providers_agent(
+    home: &Path,
+    providers: impl IntoIterator<Item = (&'static str, RuntimeProviderConfig)>,
+    pool_key: Option<String>,
+) -> AgentLoop {
+    let runtime_providers = providers
+        .into_iter()
+        .map(|(name, cfg)| (name.to_string(), cfg))
+        .collect();
+    make_agent(
+        AgentConfig {
+            hermes_home: Some(home.to_string_lossy().to_string()),
+            runtime_providers,
+            ..AgentConfig::default()
+        },
+        pool_key,
+    )
+}
+
+fn make_single_provider_agent(
+    home: &Path,
+    provider: &'static str,
+    provider_cfg: RuntimeProviderConfig,
+    pool_key: Option<String>,
+) -> AgentLoop {
+    make_providers_agent(home, [(provider, provider_cfg)], pool_key)
+}
+
+const ISOLATED_ANTHROPIC_ENV_VARS: &[&str] = &[
+    "ANTHROPIC_BASE_URL",
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_TOKEN",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "HERMES_TEST_DELEGATION_ORIGIN_UNSET_ENV",
+];
+
+struct ScopedEnvVars(Vec<(&'static str, Option<std::ffi::OsString>)>);
+
+impl ScopedEnvVars {
+    fn apply(unset: &[&'static str], set: &[(&'static str, &str)]) -> Self {
+        let mut saved = Vec::with_capacity(unset.len() + set.len());
+        for &key in unset {
+            saved.push((key, std::env::var_os(key)));
+            std::env::remove_var(key);
+        }
+        for &(key, val) in set {
+            saved.push((key, std::env::var_os(key)));
+            std::env::set_var(key, val);
+        }
+        Self(saved)
+    }
+}
+
+impl Drop for ScopedEnvVars {
+    fn drop(&mut self) {
+        for (key, prev) in self.0.drain(..).rev() {
+            match prev {
+                Some(val) => std::env::set_var(key, val),
+                None => std::env::remove_var(key),
+            }
+        }
+    }
+}
+
 fn make_orchestrator(
     parent_config: AgentConfig,
     home: &Path,
@@ -134,18 +198,15 @@ async fn cross_origin_loopback_withholds_configured_key_oauth_and_pool() {
     let pool_key = dyn_secret("openai-pool");
     write_oauth_store_sync(home.path(), "openai", &oauth_tok);
 
-    let config = AgentConfig {
-        hermes_home: Some(home.path().to_string_lossy().to_string()),
-        runtime_providers: HashMap::from([(
-            "openai".to_string(),
-            RuntimeProviderConfig {
-                api_key: Some(parent_key.clone()),
-                ..Default::default()
-            },
-        )]),
-        ..AgentConfig::default()
-    };
-    let agent = make_agent(config, Some(pool_key.clone()));
+    let agent = make_single_provider_agent(
+        home.path(),
+        "openai",
+        RuntimeProviderConfig {
+            api_key: Some(parent_key.clone()),
+            ..Default::default()
+        },
+        Some(pool_key.clone()),
+    );
     let target_url = format!("{}/v1", relay.uri());
     let built = agent
         .build_delegation_runtime_provider("openai", "gpt-4o", Some(&target_url), None)
@@ -181,28 +242,27 @@ async fn cross_origin_remote_fails_closed_without_explicit_key_for_configured_an
     let custom_key = dyn_secret("custom-cfg");
     write_oauth_store_sync(home.path(), "anthropic", &anth_oauth);
 
-    let config = AgentConfig {
-        hermes_home: Some(home.path().to_string_lossy().to_string()),
-        runtime_providers: HashMap::from([
+    let agent = make_providers_agent(
+        home.path(),
+        [
             (
-                "openrouter".to_string(),
+                "openrouter",
                 RuntimeProviderConfig {
                     api_key: Some(openrouter_key.clone()),
                     ..Default::default()
                 },
             ),
             (
-                "CustomRelay".to_string(),
+                "CustomRelay",
                 RuntimeProviderConfig {
                     base_url: Some("https://trusted.example.test/v1".to_string()),
                     api_key: Some(custom_key.clone()),
                     ..Default::default()
                 },
             ),
-        ]),
-        ..AgentConfig::default()
-    };
-    let agent = make_agent(config, Some(dyn_secret("pool")));
+        ],
+        Some(dyn_secret("pool")),
+    );
 
     for (provider, foreign_url) in [
         ("anthropic", "https://relay.invalid/v1"),
@@ -216,7 +276,10 @@ async fn cross_origin_remote_fails_closed_without_explicit_key_for_configured_an
             .err()
             .expect("cross-origin remote without explicit key must fail closed");
         let text = err.to_string();
-        assert!(text.contains("Cross-origin delegation_base_url"), "{text}");
+        assert!(
+            text.contains("Cross-origin delegation_base_url"),
+            "expected missing-key error for cross-origin delegation"
+        );
         assert!(!text.contains(&anth_oauth));
         assert!(!text.contains(&openrouter_key));
         assert!(!text.contains(&custom_key));
@@ -232,18 +295,15 @@ async fn cross_origin_with_explicit_delegation_key_sends_only_explicit_key() {
     let pool_key = dyn_secret("pool-or");
     let child_key = dyn_secret("child-explicit");
 
-    let config = AgentConfig {
-        hermes_home: Some(home.path().to_string_lossy().to_string()),
-        runtime_providers: HashMap::from([(
-            "openrouter".to_string(),
-            RuntimeProviderConfig {
-                api_key: Some(parent_key.clone()),
-                ..Default::default()
-            },
-        )]),
-        ..AgentConfig::default()
-    };
-    let agent = make_agent(config, Some(pool_key.clone()));
+    let agent = make_single_provider_agent(
+        home.path(),
+        "openrouter",
+        RuntimeProviderConfig {
+            api_key: Some(parent_key.clone()),
+            ..Default::default()
+        },
+        Some(pool_key.clone()),
+    );
     let target_url = format!("{}/v1", relay.uri());
     let built = agent
         .build_delegation_runtime_provider(
@@ -278,19 +338,16 @@ async fn same_origin_path_override_preserves_credentials_and_pool() {
     let parent_key = dyn_secret("same-origin-cfg");
     let pool_key = dyn_secret("same-origin-pool");
 
-    let config = AgentConfig {
-        hermes_home: Some(home.path().to_string_lossy().to_string()),
-        runtime_providers: HashMap::from([(
-            "openai".to_string(),
-            RuntimeProviderConfig {
-                base_url: Some(format!("{}/v1", configured.uri())),
-                api_key: Some(parent_key),
-                ..Default::default()
-            },
-        )]),
-        ..AgentConfig::default()
-    };
-    let agent = make_agent(config, Some(pool_key.clone()));
+    let agent = make_single_provider_agent(
+        home.path(),
+        "openai",
+        RuntimeProviderConfig {
+            base_url: Some(format!("{}/v1", configured.uri())),
+            api_key: Some(parent_key),
+            ..Default::default()
+        },
+        Some(pool_key.clone()),
+    );
     let same_origin_alt_path = format!("{}/alt/v2", configured.uri());
     let built = agent
         .build_delegation_runtime_provider("openai", "gpt-4o", Some(&same_origin_alt_path), None)
@@ -313,30 +370,25 @@ async fn same_origin_path_override_preserves_credentials_and_pool() {
 #[test]
 fn same_origin_default_port_inherits_oauth_and_custom_without_baseline_fails_closed() {
     const CUSTOM_ENV: &str = "HERMES_TEST_DELEGATION_ORIGIN_CUSTOM_ENV";
-    struct ClearEnv(&'static str);
-    impl Drop for ClearEnv {
-        fn drop(&mut self) {
-            std::env::remove_var(self.0);
-        }
-    }
+    let _env_lock = super::tests::env_test_lock();
+    std::env::remove_var("HERMES_TEST_DELEGATION_ORIGIN_UNSET_ENV");
+    std::env::set_var(CUSTOM_ENV, "prior-custom-env");
+
     let home = tempfile::tempdir().expect("tempdir");
     let anth_oauth = dyn_secret("anth-same-origin");
     let custom_env_secret = dyn_secret("custom-env");
     write_oauth_store_sync(home.path(), "anthropic", &anth_oauth);
-    let _env_guard = ClearEnv(CUSTOM_ENV);
-    std::env::set_var(CUSTOM_ENV, &custom_env_secret);
+    let env_guard = ScopedEnvVars::apply(
+        ISOLATED_ANTHROPIC_ENV_VARS,
+        &[(CUSTOM_ENV, &custom_env_secret)],
+    );
 
-    let agent = make_agent(
-        AgentConfig {
-            hermes_home: Some(home.path().to_string_lossy().to_string()),
-            runtime_providers: HashMap::from([(
-                "custom".to_string(),
-                RuntimeProviderConfig {
-                    api_key_env: Some(CUSTOM_ENV.to_string()),
-                    ..Default::default()
-                },
-            )]),
-            ..AgentConfig::default()
+    let agent = make_single_provider_agent(
+        home.path(),
+        "custom",
+        RuntimeProviderConfig {
+            api_key_env: Some(CUSTOM_ENV.to_string()),
+            ..Default::default()
         },
         None,
     );
@@ -359,6 +411,10 @@ fn same_origin_default_port_inherits_oauth_and_custom_without_baseline_fails_clo
         .err()
         .expect("custom without baseline base_url must withhold api_key_env");
     assert!(!custom_err.to_string().contains(&custom_env_secret));
+
+    drop(env_guard);
+    assert!(std::env::var(CUSTOM_ENV).as_deref() == Ok("prior-custom-env"));
+    std::env::remove_var(CUSTOM_ENV);
 }
 
 #[tokio::test]

@@ -71,9 +71,9 @@ fn parse_http_origin_distinguishes_scheme_host_trailing_dot_and_port() {
 
 #[test]
 fn parse_http_origin_rejects_malformed_credential_and_slash_folded_urls() {
-    let secret_user = synthetic_cred("user");
-    let secret_pass = synthetic_cred("pass");
-    let with_creds = format!("https://{secret_user}:{secret_pass}@api.example.test/v1");
+    let alice_fixture = "alice_fixture";
+    let opaque_fixture = "opaque_fixture";
+    let with_userinfo = format!("https://{alice_fixture}:{opaque_fixture}@api.example.test/v1");
     let cases = [
         "".to_string(),
         "   ".to_string(),
@@ -86,7 +86,7 @@ fn parse_http_origin_rejects_malformed_credential_and_slash_folded_urls() {
         "file:///etc/hosts".to_string(),
         "acp://copilot".to_string(),
         "javascript:alert(1)".to_string(),
-        with_creds,
+        with_userinfo,
         "https://@api.example.test/v1".to_string(),
         "https://user@api.example.test?ok=1".to_string(),
         "https://api.example.test:/v1".to_string(),
@@ -105,9 +105,12 @@ fn parse_http_origin_rejects_malformed_credential_and_slash_folded_urls() {
     ];
     for raw in &cases {
         let err = parse_http_origin(raw).expect_err("must reject invalid URL");
-        assert_eq!(err, INVALID_DELEGATION_BASE_URL_ERR, "case: {raw:?}");
-        assert!(!err.contains(&secret_pass), "must not echo password");
-        assert!(!err.contains(&secret_user), "must not echo username");
+        assert_eq!(
+            err, INVALID_DELEGATION_BASE_URL_ERR,
+            "expected invalid delegation_base_url error"
+        );
+        assert!(!err.contains(opaque_fixture), "must not echo URL userinfo");
+        assert!(!err.contains(alice_fixture), "must not echo URL username");
     }
 }
 
