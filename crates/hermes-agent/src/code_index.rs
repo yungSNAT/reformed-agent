@@ -9,7 +9,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
-use regex::Regex;
+mod symbols;
+
+#[cfg(test)]
+use symbols::MAX_IDENTIFIER_LEN;
+use symbols::{
+    contains_identifier, extract_symbols, is_indexable_source_path, language_for_ext,
+    looks_like_identifier, symbol_emoji,
+};
 
 const DEFAULT_MAX_INDEXED_FILES: usize = 4_000;
 const DEFAULT_MAX_FILE_BYTES: usize = 512 * 1024;
@@ -203,6 +210,12 @@ impl CodeIndex {
             return IndexStats::default();
         }
         let mut stats = IndexStats::default();
+        let Ok(canonical_root) = fs::canonicalize(&self.workspace_root) else {
+            self.files.clear();
+            self.last_refresh = Some(Instant::now());
+            self.last_stats = stats.clone();
+            return stats;
+        };
         let candidates = collect_source_files(&self.workspace_root, self.config.max_indexed_files);
         stats.files_scanned = candidates.len();
 
@@ -217,7 +230,8 @@ impl CodeIndex {
                 Some(file) => file,
                 None => {
                     stats.files_read += 1;
-                    let Some(file) = index_file(&abs, self.config.max_file_bytes) else {
+                    let Some(file) = index_file(&abs, &canonical_root, self.config.max_file_bytes)
+                    else {
                         continue;
                     };
                     // The listing's stamp, taken before the read: a change after it shows as
@@ -243,12 +257,15 @@ impl CodeIndex {
         if !self.config.enabled {
             return;
         }
+        let Ok(canonical_root) = fs::canonicalize(&self.workspace_root) else {
+            return;
+        };
         for path in paths {
             let abs = absolutize(&self.workspace_root, &path);
             if !is_indexable_source_path(&abs) {
                 continue;
             }
-            if let Some(indexed) = index_file(&abs, self.config.max_file_bytes) {
+            if let Some(indexed) = index_file(&abs, &canonical_root, self.config.max_file_bytes) {
                 self.files.insert(abs, indexed);
             } else {
                 self.files.remove(&abs);
@@ -267,19 +284,16 @@ impl CodeIndex {
 
     pub fn find_references(&self, symbol: &str, limit: usize) -> Vec<ReferenceHit> {
         let sym = symbol.trim();
-        let Some(re) = looks_like_identifier(sym)
-            .then(|| format!(r"\b{}\b", regex::escape(sym)))
-            .and_then(|pat| Regex::new(&pat).ok())
-        else {
+        if !looks_like_identifier(sym) {
             return Vec::new();
-        };
+        }
         let mut out = Vec::new();
         let mut paths: Vec<&PathBuf> = self.files.keys().collect();
         paths.sort();
         for path in paths {
             let file = &self.files[path];
             for (idx, line) in file.lines.iter().enumerate() {
-                if re.is_match(line) {
+                if contains_identifier(line, sym) {
                     out.push(ReferenceHit {
                         path: path.clone(),
                         line: idx + 1,
@@ -352,21 +366,6 @@ impl CodeIndex {
     }
 }
 
-fn symbol_emoji(kind: &str) -> &'static str {
-    match kind {
-        "function" => "fn",
-        "class" => "class",
-        "struct" => "struct",
-        "enum" => "enum",
-        "trait" => "trait",
-        "interface" => "iface",
-        "method" => "method",
-        "const" => "const",
-        "type" => "type",
-        _ => "sym",
-    }
-}
-
 /// Up to `max_files` source files under `root`, each with its stamp from the directory listing
 /// (on Windows, without a further system call).
 fn collect_source_files(root: &Path, max_files: usize) -> Vec<(PathBuf, Option<Stamp>)> {
@@ -416,134 +415,62 @@ fn should_skip_dir(path: &Path) -> bool {
     )
 }
 
-fn is_indexable_source_path(path: &Path) -> bool {
-    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
-        return false;
-    };
-    matches!(
-        ext.to_ascii_lowercase().as_str(),
-        "rs" | "py" | "js" | "jsx" | "ts" | "tsx" | "go" | "java" | "kt" | "swift"
-    )
-}
-
-fn language_for_ext(path: &Path) -> &'static str {
-    match path
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase()
-        .as_str()
-    {
-        "rs" => "rust",
-        "py" => "python",
-        "js" | "jsx" => "javascript",
-        "ts" | "tsx" => "typescript",
-        "go" => "go",
-        "java" => "java",
-        "kt" => "kotlin",
-        "swift" => "swift",
-        _ => "text",
-    }
-}
-
 fn with_listing_stamp(mut file: IndexedFile, stamp: Option<Stamp>) -> IndexedFile {
     file.stamp = stamp;
     file
 }
 
-fn index_file(path: &Path, max_file_bytes: usize) -> Option<IndexedFile> {
-    let meta = fs::metadata(path).ok()?;
-    if meta.len() as usize > max_file_bytes {
+fn open_regular_file_no_follow(path: &Path) -> Option<fs::File> {
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    opts.open(path).ok()
+}
+
+fn read_bounded_utf8<R: std::io::Read>(reader: R, max_file_bytes: usize) -> Option<String> {
+    use std::io::Read as _;
+
+    let limit = (max_file_bytes as u64).saturating_add(1);
+    let mut buf = Vec::new();
+    reader.take(limit).read_to_end(&mut buf).ok()?;
+    if buf.len() > max_file_bytes {
         return None;
     }
-    let content = fs::read_to_string(path).ok()?;
+    String::from_utf8(buf).ok()
+}
+
+fn resolve_confined_regular_path(path: &Path, canonical_root: &Path) -> Option<PathBuf> {
+    let link_meta = fs::symlink_metadata(path).ok()?;
+    if !link_meta.file_type().is_file() {
+        return None;
+    }
+    let canonical_path = fs::canonicalize(path).ok()?;
+    canonical_path
+        .starts_with(canonical_root)
+        .then_some(canonical_path)
+}
+
+fn index_file(path: &Path, canonical_root: &Path, max_file_bytes: usize) -> Option<IndexedFile> {
+    let canonical_path = resolve_confined_regular_path(path, canonical_root)?;
+    let file = open_regular_file_no_follow(&canonical_path)?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > max_file_bytes as u64 {
+        return None;
+    }
+    let content = read_bounded_utf8(file, max_file_bytes)?;
     let language = language_for_ext(path).to_string();
     let symbols = extract_symbols(path, &content);
-    let lines = content.lines().map(|l| l.to_string()).collect::<Vec<_>>();
+    let lines = content.lines().map(str::to_string).collect::<Vec<_>>();
     Some(IndexedFile {
         language,
         symbols,
         lines,
         stamp: Stamp::of(&meta),
     })
-}
-
-fn extract_symbols(path: &Path, content: &str) -> Vec<SymbolInfo> {
-    let lang = language_for_ext(path);
-    let mut out = Vec::new();
-    for (idx, line) in content.lines().enumerate() {
-        let line_no = idx + 1;
-        match lang {
-            "rust" => extract_rust_symbols(line, line_no, &mut out),
-            "python" => extract_python_symbols(line, line_no, &mut out),
-            "javascript" | "typescript" => extract_js_ts_symbols(line, line_no, &mut out),
-            "go" => extract_go_symbols(line, line_no, &mut out),
-            _ => {}
-        }
-    }
-    out
-}
-
-fn extract_rust_symbols(line: &str, line_no: usize, out: &mut Vec<SymbolInfo>) {
-    lazy_static::lazy_static! {
-        static ref FN_RE: Regex = Regex::new(r"^\s*(?:pub\s+)?(?:async\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)").unwrap();
-        static ref STRUCT_RE: Regex = Regex::new(r"^\s*(?:pub\s+)?struct\s+([A-Za-z_][A-Za-z0-9_]*)").unwrap();
-        static ref ENUM_RE: Regex = Regex::new(r"^\s*(?:pub\s+)?enum\s+([A-Za-z_][A-Za-z0-9_]*)").unwrap();
-        static ref TRAIT_RE: Regex = Regex::new(r"^\s*(?:pub\s+)?trait\s+([A-Za-z_][A-Za-z0-9_]*)").unwrap();
-        static ref CONST_RE: Regex = Regex::new(r"^\s*(?:pub\s+)?const\s+([A-Za-z_][A-Za-z0-9_]*)").unwrap();
-    }
-    capture_symbol(line, line_no, "function", &FN_RE, out);
-    capture_symbol(line, line_no, "struct", &STRUCT_RE, out);
-    capture_symbol(line, line_no, "enum", &ENUM_RE, out);
-    capture_symbol(line, line_no, "trait", &TRAIT_RE, out);
-    capture_symbol(line, line_no, "const", &CONST_RE, out);
-}
-
-fn extract_python_symbols(line: &str, line_no: usize, out: &mut Vec<SymbolInfo>) {
-    lazy_static::lazy_static! {
-        static ref DEF_RE: Regex = Regex::new(r"^\s*def\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(").unwrap();
-        static ref CLASS_RE: Regex = Regex::new(r"^\s*class\s+([A-Za-z_][A-Za-z0-9_]*)").unwrap();
-    }
-    capture_symbol(line, line_no, "function", &DEF_RE, out);
-    capture_symbol(line, line_no, "class", &CLASS_RE, out);
-}
-
-fn extract_js_ts_symbols(line: &str, line_no: usize, out: &mut Vec<SymbolInfo>) {
-    lazy_static::lazy_static! {
-        static ref FN_RE: Regex = Regex::new(r"^\s*(?:export\s+)?function\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(").unwrap();
-        static ref CLASS_RE: Regex = Regex::new(r"^\s*(?:export\s+)?class\s+([A-Za-z_][A-Za-z0-9_]*)").unwrap();
-        static ref CONST_RE: Regex = Regex::new(r"^\s*(?:export\s+)?const\s+([A-Za-z_][A-Za-z0-9_]*)\s*=").unwrap();
-        static ref INTERFACE_RE: Regex = Regex::new(r"^\s*(?:export\s+)?interface\s+([A-Za-z_][A-Za-z0-9_]*)").unwrap();
-        static ref TYPE_RE: Regex = Regex::new(r"^\s*(?:export\s+)?type\s+([A-Za-z_][A-Za-z0-9_]*)\s*=").unwrap();
-    }
-    capture_symbol(line, line_no, "function", &FN_RE, out);
-    capture_symbol(line, line_no, "class", &CLASS_RE, out);
-    capture_symbol(line, line_no, "const", &CONST_RE, out);
-    capture_symbol(line, line_no, "interface", &INTERFACE_RE, out);
-    capture_symbol(line, line_no, "type", &TYPE_RE, out);
-}
-
-fn extract_go_symbols(line: &str, line_no: usize, out: &mut Vec<SymbolInfo>) {
-    lazy_static::lazy_static! {
-        static ref FUNC_RE: Regex = Regex::new(r"^\s*func\s+(?:\([^)]+\)\s*)?([A-Za-z_][A-Za-z0-9_]*)\s*\(").unwrap();
-        static ref TYPE_RE: Regex = Regex::new(r"^\s*type\s+([A-Za-z_][A-Za-z0-9_]*)\s+").unwrap();
-        static ref CONST_RE: Regex = Regex::new(r"^\s*const\s+([A-Za-z_][A-Za-z0-9_]*)").unwrap();
-    }
-    capture_symbol(line, line_no, "function", &FUNC_RE, out);
-    capture_symbol(line, line_no, "type", &TYPE_RE, out);
-    capture_symbol(line, line_no, "const", &CONST_RE, out);
-}
-
-fn capture_symbol(line: &str, line_no: usize, kind: &str, re: &Regex, out: &mut Vec<SymbolInfo>) {
-    if let Some(caps) = re.captures(line) {
-        if let Some(name) = caps.get(1).map(|m| m.as_str()) {
-            out.push(SymbolInfo {
-                name: name.to_string(),
-                kind: kind.to_string(),
-                line: line_no,
-            });
-        }
-    }
 }
 
 fn truncate(input: &str, max_chars: usize) -> String {
@@ -553,22 +480,6 @@ fn truncate(input: &str, max_chars: usize) -> String {
     let mut out = input.chars().take(max_chars).collect::<String>();
     out.push_str("...");
     out
-}
-
-const MAX_IDENTIFIER_LEN: usize = 256;
-
-fn looks_like_identifier(name: &str) -> bool {
-    if name.len() > MAX_IDENTIFIER_LEN {
-        return false;
-    }
-    let mut chars = name.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    if !(first.is_ascii_alphabetic() || first == '_') {
-        return false;
-    }
-    chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 fn absolutize(root: &Path, path: &Path) -> PathBuf {
@@ -877,10 +788,11 @@ const VERSION: &str = "1";
 
     #[test]
     fn with_listing_stamp_replaces_read_stamp_with_listing_stamp() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = tempfile::tempdir().expect("tempdir");
         let file_path = temp.path().join("a.rs");
-        fs::write(&file_path, "fn a() {}\n").unwrap();
-        let indexed = index_file(&file_path, 4096).unwrap();
+        fs::write(&file_path, "fn a() {}\n").expect("write a.rs");
+        let canonical_root = fs::canonicalize(temp.path()).expect("canonical root");
+        let indexed = index_file(&file_path, &canonical_root, 4096).expect("index file");
         let older = Stamp {
             len: 1,
             modified: SystemTime::UNIX_EPOCH,
@@ -893,3 +805,6 @@ const VERSION: &str = "1";
         assert_eq!(with_listing_stamp(indexed, None).stamp, None);
     }
 }
+
+#[cfg(test)]
+mod security_tests;

@@ -1,0 +1,275 @@
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use serde_json::json;
+
+use super::fusion::{
+    append_memory_fusion_trace_to, extract_graph_entities, fuse_memory_candidates,
+    graph_enrich_candidates, memory_fusion_trace_path, score_memory_candidate,
+    FusedMemoryCandidate,
+};
+use super::{
+    build_memory_context_block, MemoryManager, MemoryProviderPlugin, StreamingContextScrubber,
+};
+
+struct DelegationRecorder {
+    tasks: Arc<Mutex<Vec<(String, String)>>>,
+}
+
+impl MemoryProviderPlugin for DelegationRecorder {
+    fn name(&self) -> &str {
+        "delegation-recorder"
+    }
+
+    fn on_delegation(&self, task: &str, sub_agent_id: &str) {
+        self.tasks
+            .lock()
+            .expect("delegation recorder lock")
+            .push((task.to_string(), sub_agent_id.to_string()));
+    }
+}
+
+fn synthetic_token() -> String {
+    ["sk-test", "delegation", "token-987654"].join("-")
+}
+
+#[test]
+fn on_delegation_redacts_sensitive_task_text() {
+    let tasks = Arc::new(Mutex::new(Vec::new()));
+    let mut manager = MemoryManager::new();
+    manager.add_provider(Arc::new(DelegationRecorder {
+        tasks: Arc::clone(&tasks),
+    }));
+
+    let token = synthetic_token();
+    manager.on_delegation(&format!("deploy with api_key={token}"), "sub-agent-1");
+
+    let recorded = tasks.lock().expect("delegation recorder lock");
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].1, "sub-agent-1");
+    assert!(!recorded[0].0.contains(&token));
+    assert!(!recorded[0].0.contains("987654"));
+}
+
+#[test]
+fn fusion_trace_redacts_query_and_enforces_size_cap() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let trace_path = tmp.path().join("logs").join("memory-fusion-trace.jsonl");
+    let token = synthetic_token();
+    let selected = [json!({"provider": "builtin", "score": 1.2, "confidence": 0.8})];
+
+    append_memory_fusion_trace_to(
+        &trace_path,
+        4_096,
+        &format!("recall token={token}"),
+        2,
+        &selected,
+    );
+
+    let first_raw = std::fs::read_to_string(&trace_path).expect("read trace file");
+    assert!(!first_raw.contains(&token));
+    let row: serde_json::Value = serde_json::from_str(first_raw.trim()).expect("parse trace json");
+    assert_eq!(row["considered"], 2);
+    assert!(!row["query"]
+        .as_str()
+        .expect("query string")
+        .contains(&token));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(&trace_path)
+            .expect("trace metadata")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o177, 0);
+        assert_eq!(mode & 0o600, 0o600);
+    }
+
+    let first_len = std::fs::metadata(&trace_path).expect("first meta").len();
+    append_memory_fusion_trace_to(&trace_path, first_len, "capped query", 1, &selected);
+    let second_len = std::fs::metadata(&trace_path).expect("second meta").len();
+    assert_eq!(second_len, first_len);
+}
+
+#[test]
+fn fusion_trace_refuses_non_regular_target_and_non_dir_parent() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let dir_target = tmp.path().join("logs").join("memory-fusion-trace.jsonl");
+    std::fs::create_dir_all(&dir_target).expect("create dir at trace path");
+    append_memory_fusion_trace_to(&dir_target, 4_096, "ignored", 1, &[]);
+    assert!(dir_target.is_dir());
+
+    let file_parent = tmp.path().join("not_a_dir");
+    std::fs::write(&file_parent, "file").expect("write file parent");
+    let nested = file_parent.join("memory-fusion-trace.jsonl");
+    append_memory_fusion_trace_to(&nested, 4_096, "ignored", 1, &[]);
+    assert!(file_parent.is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn fusion_trace_refuses_symlink_target_and_symlink_parent() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let outside = tmp.path().join("outside");
+    let logs = tmp.path().join("logs");
+    std::fs::create_dir_all(&outside).expect("create outside");
+    std::fs::create_dir_all(&logs).expect("create logs");
+
+    let real_target = outside.join("protected.txt");
+    std::fs::write(&real_target, "keep").expect("write target");
+    let live_link = logs.join("live-trace.jsonl");
+    std::os::unix::fs::symlink(&real_target, &live_link).expect("symlink live");
+    append_memory_fusion_trace_to(&live_link, 4_096, "attempt", 1, &[]);
+    assert_eq!(
+        std::fs::read_to_string(&real_target).expect("read target"),
+        "keep"
+    );
+
+    let dangling_target = outside.join("must-not-create.txt");
+    let dangling_link = logs.join("dangling-trace.jsonl");
+    std::os::unix::fs::symlink(&dangling_target, &dangling_link).expect("symlink dangling");
+    append_memory_fusion_trace_to(&dangling_link, 4_096, "attempt", 1, &[]);
+    assert!(!dangling_target.exists());
+
+    let linked_logs = tmp.path().join("linked_logs");
+    std::os::unix::fs::symlink(&outside, &linked_logs).expect("symlink parent");
+    let via_linked_parent = linked_logs.join("memory-fusion-trace.jsonl");
+    append_memory_fusion_trace_to(&via_linked_parent, 4_096, "attempt", 1, &[]);
+    assert!(!outside.join("memory-fusion-trace.jsonl").exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn fusion_trace_refuses_junction_parent_on_windows() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let outside = tmp.path().join("outside");
+    std::fs::create_dir_all(&outside).expect("create outside");
+
+    let linked_logs = tmp.path().join("linked_logs");
+    let status = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&linked_logs)
+        .arg(&outside)
+        .status()
+        .expect("run mklink /J");
+    assert!(status.success(), "mklink /J failed");
+
+    let via_junction = linked_logs.join("memory-fusion-trace.jsonl");
+    append_memory_fusion_trace_to(&via_junction, 4_096, "attempt", 1, &[]);
+    assert!(!outside.join("memory-fusion-trace.jsonl").exists());
+}
+
+#[test]
+fn streaming_scrubber_zero_alloc_scans_preserve_edge_cases() {
+    let mut scrubber = StreamingContextScrubber::new();
+    assert_eq!(scrubber.feed(""), "");
+
+    let chunks = [
+        "庭\n<MeMoRy-CoNtExT>\n",
+        "hidden </memory-fake",
+        " more </MeM",
+        "oRy-CoNtExT>visible",
+    ];
+    let rendered = chunks
+        .iter()
+        .map(|chunk| scrubber.feed(chunk))
+        .collect::<String>()
+        + &scrubber.flush();
+    assert_eq!(rendered, "庭\nvisible");
+
+    let mut pending = StreamingContextScrubber::new();
+    assert_eq!(pending.feed("hi <memory-context>"), "hi ");
+    assert_eq!(pending.flush(), "<memory-context>");
+
+    let mut inline = StreamingContextScrubber::new();
+    assert_eq!(
+        inline.feed("prefix<memory-context>\nbody"),
+        "prefix<memory-context>\nbody"
+    );
+    assert_eq!(inline.flush(), "");
+
+    let prewrapped = build_memory_context_block("<memory-context>fact</memory-context>");
+    assert!(prewrapped.contains("fact"));
+    assert_eq!(prewrapped.matches("<memory-context>").count(), 1);
+}
+
+fn make_candidate(provider: &str, content: &str) -> FusedMemoryCandidate {
+    FusedMemoryCandidate {
+        provider: provider.to_string(),
+        content: content.to_string(),
+    }
+}
+
+#[test]
+fn fusion_graph_enrichment_early_returns() {
+    assert!(
+        memory_fusion_trace_path().ends_with(Path::new("logs").join("memory-fusion-trace.jsonl"))
+    );
+
+    assert!(graph_enrich_candidates(&[make_candidate("a", "alpha beta")], "alpha", 2).is_empty());
+    let pair = [
+        make_candidate("a", "alpha beta"),
+        make_candidate("b", "beta gamma"),
+    ];
+    assert!(graph_enrich_candidates(&pair, "alpha", 1).is_empty());
+    assert!(graph_enrich_candidates(&pair, "omega", 2).is_empty());
+    let singletons = [make_candidate("a", "alpha"), make_candidate("b", "beta")];
+    assert!(graph_enrich_candidates(&singletons, "alpha", 2).is_empty());
+}
+
+#[test]
+fn fusion_graph_enrichment_links_and_caps() {
+    let enriched = graph_enrich_candidates(
+        &[
+            make_candidate("a", "alpha beta gamma"),
+            make_candidate("b", "gamma delta"),
+        ],
+        "alpha",
+        2,
+    );
+    assert_eq!(enriched.len(), 1);
+    assert!(enriched[0].content.contains("- gamma -> delta\n"));
+
+    let many = (0..31)
+        .map(|i| format!("w{i:03}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let capped = graph_enrich_candidates(
+        &[make_candidate("a", &many), make_candidate("b", "zzz yyy")],
+        "w000",
+        3,
+    );
+    assert_eq!(
+        capped[0]
+            .content
+            .lines()
+            .filter(|line| line.starts_with("- "))
+            .count(),
+        12
+    );
+}
+
+#[test]
+fn fusion_entity_scoring_and_tie_breaking_cover_paths() {
+    assert_eq!(
+        extract_graph_entities("The alpha and alpha Beta xy"),
+        vec!["alpha".to_string(), "beta".to_string()]
+    );
+    let weights: HashMap<String, f64> = HashMap::new();
+    let (score, confidence) = score_memory_candidate(&make_candidate("x", "abc"), &[], &weights);
+    assert!(score > 1.0);
+    assert!((confidence - 0.65).abs() < 1e-9);
+
+    let ties = fuse_memory_candidates(
+        vec![
+            make_candidate("contextlattice", "alpha bbb"),
+            make_candidate("contextlattice", "alpha aaa"),
+        ],
+        "alpha",
+    );
+    assert_eq!(ties.len(), 2);
+    assert!(ties[0].ends_with("] alpha aaa"));
+    assert!(ties[1].ends_with("] alpha bbb"));
+}

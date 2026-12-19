@@ -29,6 +29,9 @@ const HINT_FILENAMES: &[&str] = &[
 /// Maximum chars per hint file to prevent context bloat.
 const MAX_HINT_CHARS: usize = 8_000;
 
+/// Maximum raw bytes read from a single hint file.
+const MAX_HINT_FILE_BYTES: usize = 64 * 1024;
+
 /// Tool argument keys that typically contain file paths.
 const PATH_ARG_KEYS: &[&str] = &["path", "file_path", "workdir"];
 
@@ -167,55 +170,94 @@ impl SubdirectoryHintTracker {
     /// Load hint files from a directory. Returns formatted text or None.
     fn load_hints_for_directory(&mut self, directory: &Path) -> Option<String> {
         self.loaded_dirs.insert(directory.to_path_buf());
+        let canonical_root = std::fs::canonicalize(&self.working_dir).ok()?;
 
         for &filename in HINT_FILENAMES {
             let hint_path = directory.join(filename);
-            if !hint_path.is_file() {
+            let Some(content) = read_confined_hint_file(&hint_path, &canonical_root) else {
+                continue;
+            };
+            let trimmed = content.trim();
+            if trimmed.is_empty() {
                 continue;
             }
-
-            match std::fs::read_to_string(&hint_path) {
-                Ok(content) => {
-                    let trimmed = content.trim();
-                    if trimmed.is_empty() {
-                        continue;
-                    }
-
-                    // Security scan
-                    let scanned = scan_context_content(trimmed, filename);
-
-                    // Truncate if too long
-                    let final_content = if scanned.len() > MAX_HINT_CHARS {
-                        format!(
-                            "{}\n\n[...truncated {}: {} chars total]",
-                            &scanned[..scanned.floor_char_boundary(MAX_HINT_CHARS)],
-                            filename,
-                            scanned.len()
-                        )
-                    } else {
-                        scanned
-                    };
-
-                    // Best-effort relative path
-                    let rel_path = hint_path
-                        .strip_prefix(&self.working_dir)
-                        .map(|p| p.display().to_string())
-                        .unwrap_or_else(|_| hint_path.display().to_string());
-
-                    debug!("Loaded subdirectory hints from {}", rel_path);
-
-                    return Some(format!(
-                        "[Subdirectory context discovered: {}]\n{}",
-                        rel_path, final_content
-                    ));
-                }
-                Err(e) => {
-                    debug!("Could not read {}: {}", hint_path.display(), e);
-                }
-            }
+            return Some(self.format_hint(&hint_path, filename, trimmed));
         }
 
         None
+    }
+
+    fn format_hint(&self, hint_path: &Path, filename: &str, trimmed: &str) -> String {
+        let scanned = scan_context_content(trimmed, filename);
+        let final_content = if scanned.len() > MAX_HINT_CHARS {
+            format!(
+                "{}\n\n[...truncated {}: {} chars total]",
+                &scanned[..scanned.floor_char_boundary(MAX_HINT_CHARS)],
+                filename,
+                scanned.len()
+            )
+        } else {
+            scanned
+        };
+
+        let rel_path = hint_path
+            .strip_prefix(&self.working_dir)
+            .unwrap_or(hint_path);
+        debug!("Loaded subdirectory hints from {}", rel_path.display());
+
+        format!(
+            "[Subdirectory context discovered: {}]\n{}",
+            rel_path.display(),
+            final_content
+        )
+    }
+}
+
+fn read_confined_hint_file(hint_path: &Path, canonical_root: &Path) -> Option<String> {
+    use std::io::Read as _;
+
+    let meta = std::fs::symlink_metadata(hint_path).ok()?;
+    if !meta.file_type().is_file() {
+        return None;
+    }
+    let canonical_hint = std::fs::canonicalize(hint_path).ok()?;
+    if !canonical_hint.starts_with(canonical_root) {
+        debug!("Skipping hint outside working_dir: {}", hint_path.display());
+        return None;
+    }
+
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = opts.open(&canonical_hint).ok()?;
+    file.metadata().ok().filter(std::fs::Metadata::is_file)?;
+
+    let mut buf = Vec::new();
+    file.take(MAX_HINT_FILE_BYTES as u64)
+        .read_to_end(&mut buf)
+        .ok()?;
+    decode_bounded_utf8(buf, MAX_HINT_FILE_BYTES)
+}
+
+fn decode_bounded_utf8(buf: Vec<u8>, max_bytes: usize) -> Option<String> {
+    match String::from_utf8(buf) {
+        Ok(text) => Some(text),
+        Err(err) => {
+            let valid = err.utf8_error().valid_up_to();
+            let capped_mid_char =
+                err.utf8_error().error_len().is_none() && err.as_bytes().len() == max_bytes;
+            if capped_mid_char {
+                std::str::from_utf8(&err.as_bytes()[..valid])
+                    .ok()
+                    .map(str::to_owned)
+            } else {
+                None
+            }
+        }
     }
 }
 
@@ -480,3 +522,7 @@ mod tests {
         assert!(generate_project_hints(&missing).contains("Working directory:"));
     }
 }
+
+#[cfg(test)]
+#[path = "subdirectory_hints_tests.rs"]
+mod security_tests;
