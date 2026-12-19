@@ -386,3 +386,37 @@ fn real_engine_refuses_auto_spawn_when_admissions_lock_is_already_held() {
     assert!(stopped_reason.contains("prompt store"));
     drop(lock_file);
 }
+
+#[test]
+fn real_engine_refuses_corrupt_admissions_db_before_publishing_running() {
+    let Some(engine) = require_or_skip_engine() else {
+        return;
+    };
+    let home = TempDir::new().expect("tempdir");
+    fs::write(home.path().join("desktop_admissions.db"), [7_u8; 200])
+        .expect("write corrupt admissions db");
+
+    let cfg = isolated_config(&engine, home.path(), Arc::new(Mutex::new(Vec::new())));
+    let (tx, states) = channel();
+    let _supervisor = Supervisor::start(
+        cfg,
+        Arc::new(move |state: &EngineState| {
+            let _ = tx.send(state.clone());
+        }),
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut seen_running = false;
+    let stopped_reason = loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match states.recv_timeout(left).expect("expected Stopped state") {
+            EngineState::Stopped { reason } => break reason,
+            EngineState::Running(_) => {
+                seen_running = true;
+            }
+            EngineState::Starting | EngineState::Restarting { .. } => {}
+        }
+    };
+    assert!(!seen_running);
+    assert!(stopped_reason.contains("durable prompt storage"));
+}

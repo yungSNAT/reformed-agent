@@ -4,14 +4,18 @@
 //! line 1 of the child's stdin pipe, keeping the pipe open so EOF stops the gateway cleanly on
 //! both Unix and Windows without requiring `unsafe` code.
 
+pub mod durable;
 pub mod env;
 pub mod find;
 mod launch;
 mod platform;
+mod policy;
 mod supervisor;
 mod token;
 pub mod words;
 
+#[cfg(test)]
+mod durable_tests;
 #[cfg(test)]
 pub(crate) mod launch_tests;
 #[cfg(test)]
@@ -27,16 +31,18 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+pub use durable::DurableStatus;
+pub use durable::probe_durable_store;
 pub use env::child_env;
 pub use env::is_allowed_env_name;
 pub use find::locate;
 pub use find::resolve;
-pub use supervisor::Clock;
-pub use supervisor::Decision;
+pub use policy::Clock;
+pub use policy::Decision;
+pub use policy::Policy;
+pub use policy::SystemClock;
 pub use supervisor::Event;
-pub use supervisor::Policy;
 pub use supervisor::Supervisor;
-pub use supervisor::SystemClock;
 pub use token::Token;
 pub use words::judge_version;
 pub use words::parse_ready;
@@ -45,6 +51,9 @@ pub use words::span;
 
 /// Callback receiving one redacted child output line at a time.
 pub type Log = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// Probe checking that a ready child finished initializing its durable prompt store.
+pub(crate) type DurableProbe = Arc<dyn Fn(&Path, u16, Duration) -> DurableStatus + Send + Sync>;
 
 /// Parameters governing child engine launch, version probe, and graceful shutdown.
 pub struct Config {
@@ -66,6 +75,8 @@ pub struct Config {
     pub grace: Duration,
     /// Redacted log sink for child stdout/stderr lines.
     pub log: Log,
+    /// Durable prompt-store readiness probe invoked after stdout announces the bound port.
+    pub(crate) durable_probe: DurableProbe,
 }
 
 impl Config {
@@ -82,6 +93,7 @@ impl Config {
             probe_deadline: Duration::from_secs(10),
             grace: Duration::from_secs(2),
             log: Arc::new(|line| eprintln!("{line}")),
+            durable_probe: Arc::new(probe_durable_store),
         }
     }
 

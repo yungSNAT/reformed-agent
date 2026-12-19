@@ -52,6 +52,7 @@ pub(crate) fn fake_engine_config(
     cfg.log = Arc::new(move |line: &str| {
         log.lock().expect("log lock").push(line.to_owned());
     });
+    cfg.durable_probe = Arc::new(|_, _, _| super::DurableStatus::Ready);
     cfg
 }
 

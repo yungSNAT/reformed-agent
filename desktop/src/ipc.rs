@@ -47,9 +47,6 @@ use crate::state::ThemePreference;
 #[path = "ipc_connect.rs"]
 mod connect;
 
-#[cfg(test)]
-use connect::finish_connect_init;
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ConnectGatewayArgs {

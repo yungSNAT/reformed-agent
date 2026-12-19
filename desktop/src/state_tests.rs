@@ -18,8 +18,14 @@ use super::AppState;
 use super::MOTTO;
 use super::TITLE;
 use super::ThemePreference;
+use super::profile::detect_fallback_home_with;
+use super::profile::expand_home_spelling_with;
+use super::profile::select_default_profile_dir_with;
+use super::profile::select_home_override_with;
+use super::profile::user_home_dir_with;
 use super::resolve_home_dir;
 use super::select_home_override;
+use super::user_home_dir;
 
 #[test]
 fn theme_round_trips_across_all_variants() {
@@ -143,7 +149,15 @@ fn resolve_home_dir_matches_engine_profile_selection_and_overrides() {
 }
 
 #[test]
-fn select_home_override_respects_engine_env_precedence() {
+fn select_home_override_respects_engine_env_precedence_and_tilde_override() {
+    let temp = TempDir::new().expect("tempdir");
+    let tilde_explicit = resolve_home_dir(
+        Some(OsString::from(" ~/work ")),
+        Some(temp.path().to_path_buf()),
+    )
+    .expect("tilde override should expand against home");
+    assert_eq!(tilde_explicit, temp.path().join("work"));
+
     assert_eq!(
         select_home_override(
             Some(OsString::from("a")),
@@ -164,7 +178,125 @@ fn select_home_override_respects_engine_env_precedence() {
         select_home_override(None, Some(OsString::from("")), Some(OsString::from("c"))),
         Some(OsString::from("c"))
     );
+    assert_eq!(
+        select_home_override(Some(OsString::from("$CARGO_PKG_NAME/p")), None, None),
+        Some(OsString::from("reformed-desktop-tauri/p"))
+    );
     assert_eq!(select_home_override(None, None, None), None);
+}
+
+#[test]
+fn expand_home_spelling_and_fallback_home_match_hermes_config() {
+    let user_home = PathBuf::from("/users/demo");
+    let root = PathBuf::from("/opt/profiles");
+    let lookup = |name: &str| match name {
+        "RA_ROOT" => Some("/opt/profiles".to_owned()),
+        "RA_EMPTY" => Some(String::new()),
+        _ => None,
+    };
+    for (raw, expected) in [
+        ("~", user_home.clone()),
+        ("~/profiles/work", user_home.join("profiles/work")),
+        ("$RA_ROOT/home", root.join("home")),
+        ("${RA_ROOT}/home", root.join("home")),
+        ("$UNSET/home", PathBuf::from("$UNSET/home")),
+        ("${UNSET}/home", PathBuf::from("${UNSET}/home")),
+        ("~other/home", PathBuf::from("~other/home")),
+        ("/tmp/cost$/${open", PathBuf::from("/tmp/cost$/${open")),
+        ("/abs/profile", PathBuf::from("/abs/profile")),
+        ("relative/home", PathBuf::from("relative/home")),
+    ] {
+        assert_eq!(
+            expand_home_spelling_with(raw, &lookup, &user_home),
+            expected
+        );
+    }
+
+    let fallthrough = select_home_override_with(
+        [
+            Some(OsString::from("$RA_EMPTY")),
+            Some(OsString::from("~/selected")),
+            Some(OsString::from("/ignored")),
+        ],
+        &lookup,
+        &user_home,
+    );
+    assert_eq!(
+        fallthrough,
+        Some(user_home.join("selected").into_os_string())
+    );
+}
+
+#[test]
+fn fallback_and_user_home_dir_resolve_in_order() {
+    assert_eq!(
+        user_home_dir_with(&|k| (k == "HOME").then(|| OsString::from("/h"))),
+        PathBuf::from("/h")
+    );
+    assert_eq!(
+        detect_fallback_home_with(&|k| match k {
+            "HOME" => Some(OsString::new()),
+            "USERPROFILE" => Some(OsString::from("/u")),
+            _ => None,
+        }),
+        Some(PathBuf::from("/u"))
+    );
+    assert_eq!(user_home_dir_with(&|_| None), PathBuf::from("."));
+    let actual_home = user_home_dir();
+    assert!(!actual_home.as_os_str().is_empty());
+    assert_eq!(
+        actual_home,
+        user_home_dir_with(&|key| std::env::var_os(key))
+    );
+}
+
+#[test]
+fn implicit_profile_selection_refuses_own_and_adopted_links_into_upstream_hermes() {
+    let dir = TempDir::new().expect("tempdir");
+    let home = dir.path();
+    let upstream = home.join(".hermes");
+    let own = home.join(".reformed-agent");
+    let earlier = home.join(".hermes-agent-ultra");
+    fs::create_dir_all(upstream.join("profiles")).expect("upstream dir");
+    fs::write(upstream.join("config.yaml"), "model: upstream\n").expect("upstream data");
+
+    let own_link = |p: &std::path::Path| {
+        if p == own {
+            upstream.join("profiles")
+        } else {
+            p.to_path_buf()
+        }
+    };
+    let err_no_hint = select_default_profile_dir_with(home, &own_link)
+        .expect_err("own linked into upstream must be refused");
+    assert!(err_no_hint.contains(&own.display().to_string()));
+    assert!(err_no_hint.contains(&format!("HERMES_HOME={}", upstream.display())));
+    assert!(!err_no_hint.contains(".hermes-agent-ultra"));
+
+    fs::create_dir_all(&earlier).expect("earlier dir");
+    let err_with_hint = select_default_profile_dir_with(home, &own_link)
+        .expect_err("own linked beside earlier dir must include earlier hint");
+    assert!(err_with_hint.contains(&format!("HERMES_HOME={}", earlier.display())));
+
+    fs::write(earlier.join("config.yaml"), "model: earlier\n").expect("earlier data");
+    let earlier_link = |p: &std::path::Path| {
+        if p == earlier {
+            upstream.clone()
+        } else {
+            p.to_path_buf()
+        }
+    };
+    let err_adopted = select_default_profile_dir_with(home, &earlier_link)
+        .expect_err("adopted earlier linked into upstream must be refused");
+    assert!(err_adopted.contains(&earlier.display().to_string()));
+    assert!(err_adopted.contains(&format!("HERMES_HOME={}", upstream.display())));
+
+    let explicit_upstream = resolve_home_dir(
+        Some(upstream.clone().into_os_string()),
+        Some(home.to_path_buf()),
+    )
+    .expect("explicit override to upstream home remains allowed");
+    assert_eq!(explicit_upstream, upstream);
 }
 
 #[test]
@@ -190,6 +322,7 @@ fn install_client_if_rejects_without_disturbing_live_client() {
             .install_client_if(stale, "ws://127.0.0.1:10002/api/ws".to_owned(), |_| false)
             .await;
         assert!(rejected.is_none());
+        assert!(state.is_current_connection(gen1));
         assert!(state.live_status_for(gen1).await.is_some());
         assert_eq!(
             state.gateway_status().endpoint.as_deref(),

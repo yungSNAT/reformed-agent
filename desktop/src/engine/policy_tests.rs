@@ -20,6 +20,7 @@ use tempfile::TempDir;
 
 use super::Clock;
 use super::Config;
+use super::DurableStatus;
 use super::EngineState;
 use super::Event;
 use super::Supervisor;
@@ -38,6 +39,7 @@ use super::supervisor::WatchStep;
 use super::supervisor::await_ready;
 use super::supervisor::step_running;
 use super::tests::FakeChild;
+use super::tests::await_ready_noop;
 use super::words::is_volatile_admissions_warning;
 
 struct ProbeAfterClock {
@@ -104,12 +106,14 @@ fn relative_home_and_managed_dir_paths_resolve_against_cwd_while_absolute_stays_
             OsString::from("managed"),
         ),
         (OsString::from("hermes_managed_dir"), OsString::from("   ")),
+        (OsString::from("HERMES_MANAGED_DIR"), OsString::from("")),
         (OsString::from("PATH"), OsString::from("rel/bin")),
     ];
     resolve_relative_env_path(&mut env_vars, "HERMES_MANAGED_DIR", Some(base));
     assert_eq!(env_vars[0].1, base.join("managed").into_os_string());
-    assert_eq!(env_vars[1].1, OsString::from("   "));
-    assert_eq!(env_vars[2].1, OsString::from("rel/bin"));
+    assert_eq!(env_vars[1].1, base.join("   ").into_os_string());
+    assert_eq!(env_vars[2].1, OsString::from(""));
+    assert_eq!(env_vars[3].1, OsString::from("rel/bin"));
 
     let rel_cfg = Config::new(PathBuf::from("reformed"), PathBuf::from("rel-profile"));
     let cmd = command(&rel_cfg, &["--version"]);
@@ -203,13 +207,26 @@ fn volatile_warning_stops_supervisor_during_ready_and_running_and_ignores_stale_
     let grace = Duration::from_millis(20);
     tx.send(Event::Volatile(1)).expect("stale volatile");
     tx.send(Event::Ready(2, 5556)).expect("current ready");
+    let tx_probe = tx.clone();
+    let mut send_ready = move |_: u16, _: Duration| {
+        tx_probe
+            .send(Event::Durable(2, DurableStatus::Ready))
+            .expect("durable ready");
+    };
     assert_eq!(
-        await_ready(&mut child, Duration::from_secs(1), grace, &rx, 2),
+        await_ready(
+            &mut child,
+            Duration::from_secs(1),
+            grace,
+            &rx,
+            2,
+            &mut send_ready,
+        ),
         Ok(5556)
     );
     assert!(!child.stopped);
     tx.send(Event::Volatile(2)).expect("current volatile");
-    let res = await_ready(&mut child, Duration::from_secs(1), grace, &rx, 2);
+    let res = await_ready_noop(&mut child, Duration::from_secs(1), grace, &rx, 2);
     assert!(matches!(res, Err(Outcome::Fatal(ref m)) if m.contains("durable prompt storage")));
     assert!(child.stopped);
 

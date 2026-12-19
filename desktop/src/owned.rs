@@ -110,7 +110,7 @@ pub(crate) fn start_owned_with_discovery<R: Runtime>(
     };
     match discover(&home) {
         Ok(config) => start_owned_with_config(app, config),
-        Err(reason) => publish_status(app, "stopped", None, Some(reason)),
+        Err(reason) => publish_if_active(app, "stopped", None, Some(reason)),
     }
 }
 
@@ -133,6 +133,7 @@ pub(crate) fn start_owned_with_clock<R: Runtime>(
         slot.stopped = false;
         slot.active_run = 0;
         slot.connected_gen = 0;
+        publish_locked_status(app, "starting", None, Some(EngineState::Starting.message()));
         slot.supervisor.take()
     };
     if let Some(mut old) = previous {
@@ -174,35 +175,47 @@ pub(crate) fn notify_connection_lost<R: Runtime>(app: &AppHandle<R>, generation:
 }
 
 fn handle_engine_state<R: Runtime>(app: &AppHandle<R>, engine_state: &EngineState) {
-    if is_stopped(app) {
-        return;
-    }
-    match engine_state {
-        EngineState::Starting => {
-            publish_status(app, "starting", None, Some(engine_state.message()));
+    let pending_connect = {
+        let owned = app.state::<OwnedGateway>();
+        let mut slot = owned
+            .inner
+            .lock()
+            .expect("owned gateway lock should not be poisoned");
+        if slot.stopped {
+            return;
         }
-        EngineState::Running(endpoint) => {
-            record_active_run(app, endpoint.run);
-            let url = format!("ws://{}/api/ws", endpoint.addr);
-            publish_status(
-                app,
-                "connecting",
-                Some(url.clone()),
-                Some(engine_state.message()),
-            );
-            let token = endpoint.token.to_gateway_token();
-            let handle = app.clone();
-            let run = endpoint.run;
-            tauri::async_runtime::spawn(async move {
-                connect_owned_run(handle, url, token, run).await;
-            });
+        match engine_state {
+            EngineState::Starting => {
+                publish_locked_status(app, "starting", None, Some(engine_state.message()));
+                None
+            }
+            EngineState::Running(endpoint) => {
+                slot.active_run = endpoint.run;
+                slot.connected_gen = 0;
+                let url = format!("ws://{}/api/ws", endpoint.addr);
+                publish_locked_status(
+                    app,
+                    "connecting",
+                    Some(url.clone()),
+                    Some(engine_state.message()),
+                );
+                Some((url, endpoint.token.to_gateway_token(), endpoint.run))
+            }
+            EngineState::Restarting { .. } => {
+                publish_locked_status(app, "restarting", None, Some(engine_state.message()));
+                None
+            }
+            EngineState::Stopped { .. } => {
+                publish_locked_status(app, "stopped", None, Some(engine_state.message()));
+                None
+            }
         }
-        EngineState::Restarting { .. } => {
-            publish_status(app, "restarting", None, Some(engine_state.message()));
-        }
-        EngineState::Stopped { .. } => {
-            publish_status(app, "stopped", None, Some(engine_state.message()));
-        }
+    };
+    if let Some((url, token, run)) = pending_connect {
+        let handle = app.clone();
+        tauri::async_runtime::spawn(async move {
+            connect_owned_run(handle, url, token, run).await;
+        });
     }
 }
 
@@ -277,7 +290,7 @@ async fn finalize_owned_connect<R: Runtime>(
 }
 
 fn handle_connect_failure<R: Runtime>(app: &AppHandle<R>, run: u64, err: String) {
-    let (status, notify) = {
+    let notify = {
         let owned = app.state::<OwnedGateway>();
         let slot = owned
             .inner
@@ -286,21 +299,32 @@ fn handle_connect_failure<R: Runtime>(app: &AppHandle<R>, run: u64, err: String)
         if slot.stopped || slot.active_run != run {
             return;
         }
-        let status = app
-            .state::<AppState>()
-            .update_owned_status("disconnected", None, Some(err));
-        (
-            status,
-            slot.supervisor.as_ref().map(Supervisor::lost_notifier),
-        )
+        publish_locked_status(app, "disconnected", None, Some(err));
+        slot.supervisor.as_ref().map(Supervisor::lost_notifier)
     };
-    let _ = app.emit(GATEWAY_STATUS_EVENT, &status);
     if let Some(lost) = notify {
         lost(run);
     }
 }
 
-fn publish_status<R: Runtime>(
+fn publish_if_active<R: Runtime>(
+    app: &AppHandle<R>,
+    state_label: &str,
+    endpoint: Option<String>,
+    detail: Option<String>,
+) {
+    let owned = app.state::<OwnedGateway>();
+    let slot = owned
+        .inner
+        .lock()
+        .expect("owned gateway lock should not be poisoned");
+    if slot.stopped {
+        return;
+    }
+    publish_locked_status(app, state_label, endpoint, detail);
+}
+
+fn publish_locked_status<R: Runtime>(
     app: &AppHandle<R>,
     state_label: &str,
     endpoint: Option<String>,
@@ -312,14 +336,7 @@ fn publish_status<R: Runtime>(
     let _ = app.emit(GATEWAY_STATUS_EVENT, &status);
 }
 
-fn is_stopped<R: Runtime>(app: &AppHandle<R>) -> bool {
-    app.state::<OwnedGateway>()
-        .inner
-        .lock()
-        .expect("owned gateway lock should not be poisoned")
-        .stopped
-}
-
+#[cfg(test)]
 fn record_active_run<R: Runtime>(app: &AppHandle<R>, run: u64) {
     let owned = app.state::<OwnedGateway>();
     let mut slot = owned

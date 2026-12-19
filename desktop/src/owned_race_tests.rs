@@ -22,8 +22,10 @@ use tokio_tungstenite::tungstenite::handshake::server::Request;
 use tokio_tungstenite::tungstenite::handshake::server::Response;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 
+use crate::engine::Endpoint;
 use crate::engine::EngineState;
 use crate::engine::Supervisor;
+use crate::engine::Token;
 use crate::engine::launch_tests::FastClock;
 use crate::engine::launch_tests::fake_engine_config;
 use crate::gateway::GATEWAY_PROTOCOL;
@@ -40,8 +42,10 @@ use super::OwnedGateway;
 use super::connect_owned_run;
 use super::finalize_owned_connect;
 use super::handle_connect_failure;
+use super::handle_engine_state;
 use super::is_active_connected_run;
 use super::is_active_run;
+use super::publish_if_active;
 use super::record_active_run;
 use super::start_owned_with_clock;
 use super::tests::build_app;
@@ -376,23 +380,40 @@ fn start_connected_owned_app(
 }
 
 #[test]
-fn explicit_connect_retires_owned_recovery_while_failed_explicit_keeps_owned_alive() {
+fn explicit_connect_preserves_owned_on_dial_or_hydration_failure_and_retires_on_commit() {
     let temp = TempDir::new().expect("tempdir");
     let owned_srv = BlockingMockGateway::start(None, SetupMode::Ready, MockFaults::default(), true);
+    let broken_srv = BlockingMockGateway::start(
+        None,
+        SetupMode::Unconfigured,
+        MockFaults {
+            drop_on_resume: true,
+            ..MockFaults::default()
+        },
+        true,
+    );
     let explicit_srv =
         BlockingMockGateway::start(None, SetupMode::Ready, MockFaults::default(), false);
     let (app, connected) = start_connected_owned_app(temp.path(), &owned_srv.url);
 
     tauri::async_runtime::block_on(async {
+        for bad_url in ["ws://127.0.0.1:1/api/ws", broken_srv.url.as_str()] {
+            assert!(
+                ipc::connect_gateway(app.handle().clone(), Some(bad_url.to_owned()))
+                    .await
+                    .is_err()
+            );
+            assert!(with_owned_slot(&app, |s| !s.stopped && s.supervisor.is_some()));
+            let kept = app.state::<AppState>().gateway_status();
+            assert_eq!(kept.state, "connected");
+            assert_eq!(kept.endpoint.as_deref(), Some(owned_srv.url.as_str()));
+            assert!(!app.state::<AppState>().onboarding_status().needs_setup);
+        }
         assert!(
-            ipc::connect_gateway(
-                app.handle().clone(),
-                Some("ws://127.0.0.1:1/api/ws".to_owned()),
-            )
-            .await
-            .is_err()
+            ipc::list_sessions(app.handle().clone(), None, None)
+                .await
+                .is_ok()
         );
-        assert!(with_owned_slot(&app, |s| !s.stopped && s.supervisor.is_some()));
 
         let switched = ipc::connect_gateway(app.handle().clone(), Some(explicit_srv.url.clone()))
             .await
@@ -402,12 +423,53 @@ fn explicit_connect_retires_owned_recovery_while_failed_explicit_keeps_owned_ali
             Some(explicit_srv.url.as_str())
         );
         assert!(with_owned_slot(&app, |s| s.stopped && s.supervisor.is_none()));
+        assert_eq!(*connected.lock().expect("lock"), 1);
+    });
+}
 
-        tokio::time::sleep(Duration::from_millis(150)).await;
+#[test]
+fn retired_owned_callbacks_never_overwrite_explicit_gateway_status_or_endpoint() {
+    let temp = TempDir::new().expect("tempdir");
+    let owned_srv = BlockingMockGateway::start(None, SetupMode::Ready, MockFaults::default(), true);
+    let explicit_srv =
+        BlockingMockGateway::start(None, SetupMode::Ready, MockFaults::default(), false);
+    let (app, _) = start_connected_owned_app(temp.path(), &owned_srv.url);
+
+    tauri::async_runtime::block_on(async {
+        ipc::connect_gateway(app.handle().clone(), Some(explicit_srv.url.clone()))
+            .await
+            .expect("explicit connect should succeed");
+
+        let status_events = Arc::new(Mutex::new(0_usize));
+        let status_sink = Arc::clone(&status_events);
+        app.handle().listen(GATEWAY_STATUS_EVENT, move |_| {
+            *status_sink.lock().expect("lock") += 1;
+        });
+        for retired_state in [
+            EngineState::Starting,
+            EngineState::Running(Endpoint {
+                addr: "127.0.0.1:45123".parse().expect("loopback"),
+                token: Token::from_bytes(&[0x33_u8; 32]),
+                run: 9,
+            }),
+            EngineState::Restarting {
+                retry_in: Duration::from_secs(2),
+                reason: "late".to_owned(),
+            },
+            EngineState::Stopped {
+                reason: "retired".to_owned(),
+            },
+        ] {
+            handle_engine_state(app.handle(), &retired_state);
+        }
+        publish_if_active(app.handle(), "stopped", None, Some("late".to_owned()));
+        handle_connect_failure(app.handle(), 1, "late failure".to_owned());
+
+        assert_eq!(*status_events.lock().expect("lock"), 0);
+        assert!(with_owned_slot(&app, |s| s.active_run == 0));
         let current = app.state::<AppState>().gateway_status();
         assert_eq!(current.state, "connected");
         assert_eq!(current.endpoint.as_deref(), Some(explicit_srv.url.as_str()));
-        assert_eq!(*connected.lock().expect("lock"), 1);
         assert!(
             ipc::list_sessions(app.handle().clone(), None, None)
                 .await

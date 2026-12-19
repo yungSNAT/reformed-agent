@@ -1,4 +1,4 @@
-//! Loopback gateway connection, atomic client installation, and post-handshake hydration.
+//! Loopback gateway connection, pre-commit hydration, and atomic client installation.
 
 use std::env;
 use std::path::PathBuf;
@@ -9,18 +9,27 @@ use tauri::AppHandle;
 use tauri::Manager;
 use tauri::Runtime;
 
+use crate::gateway::GatewayStatus;
+use crate::onboarding::OnboardingStatus;
 use crate::rpc;
 use crate::rpc::RpcClient;
 use crate::rpc::RpcConfig;
+use crate::rpc::RpcEvent;
 use crate::rpc::TOKEN_ENV_VAR;
 use crate::sessions;
 use crate::sessions::ConnectOutcome;
 use crate::sessions::SessionHistory;
 use crate::sessions::SessionListPage;
 use crate::state::AppState;
+use tokio::sync::mpsc;
 
-use super::disconnect_generation;
 use super::spawn_stream_forwarder;
+
+struct HydratedGateway {
+    setup: Option<(bool, String, bool)>,
+    page: SessionListPage,
+    active_session: Option<SessionHistory>,
+}
 
 pub(super) async fn connect_gateway_core<R: Runtime>(
     app: AppHandle<R>,
@@ -29,50 +38,81 @@ pub(super) async fn connect_gateway_core<R: Runtime>(
     owned_run: Option<u64>,
 ) -> Result<Option<(u64, ConnectOutcome)>, String> {
     let state = app.state::<AppState>();
-    let candidate = resolve_connect_url(url, state.gateway_status().endpoint)?;
-    let target = rpc::resolve_loopback_target(&candidate).map_err(|err| err.to_string())?;
-    let token = match credential {
-        Some(tok) => Some(tok),
-        None => resolve_gateway_credential(&state).await?,
+    let (normalized_url, client, events, replay_epoch) =
+        dial_candidate(&state, url, credential).await?;
+    let hydrated = match hydrate_candidate(&client).await {
+        Ok(data) => data,
+        Err(err) => {
+            client.close();
+            return Err(err);
+        }
     };
-    let (client, events, replay_epoch) =
-        RpcClient::connect(&target, token.as_ref(), RpcConfig::default())
-            .await
-            .map_err(|err| err.to_string())?;
-
-    let Some(generation) = install_connected_client(
+    let Some((generation, status, onboarding)) = commit_connected_client(
         &app,
         &state,
-        client.clone(),
-        target.normalized_url,
+        client,
+        normalized_url,
         owned_run,
+        hydrated.setup.as_ref(),
     )
     .await
     else {
         return Ok(None);
     };
-    spawn_stream_forwarder(app.clone(), generation, events);
-
-    match finish_connect_init(&app, &state, &client, generation, replay_epoch).await {
-        Ok(outcome) => Ok(Some((generation, outcome))),
-        Err(err) => {
-            client.close();
-            disconnect_generation(&app, &state, generation, err.clone()).await;
-            Err(err)
-        }
-    }
+    spawn_stream_forwarder(app, generation, events);
+    Ok(Some((
+        generation,
+        ConnectOutcome {
+            status,
+            replay_epoch,
+            sessions: hydrated.page.sessions,
+            next_offset: hydrated.page.next_offset,
+            active_session: hydrated.active_session,
+            onboarding,
+        },
+    )))
 }
 
-async fn install_connected_client<R: Runtime>(
+async fn dial_candidate(
+    state: &AppState,
+    url: Option<String>,
+    credential: Option<rpc::GatewayToken>,
+) -> Result<(String, RpcClient, mpsc::Receiver<RpcEvent>, String), String> {
+    let candidate = resolve_connect_url(url, state.gateway_status().endpoint)?;
+    let target = rpc::resolve_loopback_target(&candidate).map_err(|err| err.to_string())?;
+    let token = match credential {
+        Some(tok) => Some(tok),
+        None => resolve_gateway_credential(state).await?,
+    };
+    let (client, events, replay_epoch) =
+        RpcClient::connect(&target, token.as_ref(), RpcConfig::default())
+            .await
+            .map_err(|err| err.to_string())?;
+    Ok((target.normalized_url, client, events, replay_epoch))
+}
+
+async fn hydrate_candidate(client: &RpcClient) -> Result<HydratedGateway, String> {
+    let setup = query_setup_status(client).await;
+    let page = fetch_sessions_page(client, None, None).await?;
+    let active_session = load_latest_session(client, &page.sessions).await?;
+    Ok(HydratedGateway {
+        setup,
+        page,
+        active_session,
+    })
+}
+
+async fn commit_connected_client<R: Runtime>(
     app: &AppHandle<R>,
     state: &AppState,
     client: RpcClient,
     endpoint: String,
     owned_run: Option<u64>,
-) -> Option<u64> {
+    setup: Option<&(bool, String, bool)>,
+) -> Option<(u64, GatewayStatus, OnboardingStatus)> {
     let mut retired_supervisor = None;
-    let installed = state
-        .install_client_if(client, endpoint, |generation| match owned_run {
+    let committed = state
+        .install_client_with_setup(client, endpoint, setup, |generation| match owned_run {
             Some(run) => crate::owned::try_claim_run_generation(app, run, generation),
             None => {
                 retired_supervisor = crate::owned::retire_for_explicit_connect(app);
@@ -83,33 +123,7 @@ async fn install_connected_client<R: Runtime>(
     if let Some(mut sup) = retired_supervisor {
         let _ = tokio::task::spawn_blocking(move || sup.stop()).await;
     }
-    installed.map(|(generation, _)| generation)
-}
-
-pub(super) async fn finish_connect_init<R: Runtime>(
-    _app: &AppHandle<R>,
-    state: &AppState,
-    client: &RpcClient,
-    generation: u64,
-    replay_epoch: String,
-) -> Result<ConnectOutcome, String> {
-    refresh_setup_status(client, state, generation).await;
-    let page = fetch_sessions_page(client, None, None).await?;
-    let active_session = load_latest_session(client, &page.sessions).await?;
-    let status = state
-        .live_status_for(generation)
-        .await
-        .ok_or_else(|| "Gateway connection closed during initialization".to_owned())?;
-    let onboarding = state.onboarding_status();
-
-    Ok(ConnectOutcome {
-        status,
-        replay_epoch,
-        sessions: page.sessions,
-        next_offset: page.next_offset,
-        active_session,
-        onboarding,
-    })
+    committed
 }
 
 fn resolve_connect_url(
@@ -139,14 +153,12 @@ async fn load_gateway_token_async(
         .map_err(|err| err.to_string())
 }
 
-async fn refresh_setup_status(client: &RpcClient, state: &AppState, generation: u64) {
-    if let Ok(reply) = client.request::<Value>("setup.status", json!({})).await
-        && let Some((ready, reason, configured)) = sessions::parse_setup_status(&reply)
-    {
-        let _ = state
-            .apply_gateway_setup_for(generation, ready, &reason, configured)
-            .await;
-    }
+async fn query_setup_status(client: &RpcClient) -> Option<(bool, String, bool)> {
+    let reply = client
+        .request::<Value>("setup.status", json!({}))
+        .await
+        .ok()?;
+    sessions::parse_setup_status(&reply)
 }
 
 pub(super) async fn fetch_sessions_page(

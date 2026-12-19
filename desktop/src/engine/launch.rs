@@ -67,14 +67,14 @@ pub(super) fn resolve_config_home(home: &Path) -> PathBuf {
     resolve_path_against(home, cwd.as_deref())
 }
 
-/// Resolves any non-blank relative value for `target_name` against `base` before changing CWD.
+/// Resolves any non-empty relative value for `target_name` against `base` before changing CWD.
 pub(super) fn resolve_relative_env_path(
     vars: &mut [(OsString, OsString)],
     target_name: &str,
     base: Option<&Path>,
 ) {
     for (name, val) in vars {
-        if name.eq_ignore_ascii_case(target_name) && !val.to_string_lossy().trim().is_empty() {
+        if name.eq_ignore_ascii_case(target_name) && !val.is_empty() {
             let resolved = resolve_path_against(Path::new(val.as_os_str()), base);
             *val = resolved.into_os_string();
         }

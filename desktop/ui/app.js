@@ -1008,6 +1008,7 @@ function applyConnectOutcome(outcome) {
   if (!outcome || typeof outcome !== "object") {
     return;
   }
+  appState.gatewayEventEpoch += 1;
   appState.gatewayConnected = true;
   appState.selectionGen += 1;
   invalidateSessionRequests();
@@ -1050,7 +1051,6 @@ function handleGatewayConnectedEvent(outcome) {
   if (!outcome || typeof outcome !== "object") {
     return;
   }
-  appState.gatewayEventEpoch += 1;
   applyConnectOutcome(outcome);
   announce("Connected to managed local gateway.");
 }
@@ -1065,8 +1065,12 @@ async function reconcileGatewayStatus() {
     renderSessionSidebar();
     return;
   }
+  const epochBeforeStatus = appState.gatewayEventEpoch;
   try {
     const liveStatus = await invokeCommand("gateway_status", {});
+    if (appState.gatewayEventEpoch !== epochBeforeStatus) {
+      return;
+    }
     const isConnected = liveStatus.state === "connected";
     appState.gatewayConnected = isConnected;
     updateGatewayCard(liveStatus);
@@ -1082,6 +1086,9 @@ async function reconcileGatewayStatus() {
     }
     renderSessionSidebar();
   } catch {
+    if (appState.gatewayEventEpoch !== epochBeforeStatus) {
+      return;
+    }
     appState.gatewayConnected = false;
     appState.selectionGen += 1;
     invalidateSessionRequests();

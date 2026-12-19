@@ -9,6 +9,7 @@ use std::io;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::mpsc::Receiver;
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::mpsc::channel;
 use std::time::Duration;
@@ -19,6 +20,7 @@ use tempfile::TempDir;
 use super::Clock;
 use super::Config;
 use super::Decision;
+use super::DurableStatus;
 use super::Endpoint;
 use super::EngineState;
 use super::Event;
@@ -428,6 +430,18 @@ impl ManagedChild for FakeChild {
     }
 }
 
+pub(super) fn ignore_ready_port(_port: u16, _remaining: Duration) {}
+
+pub(super) fn await_ready_noop(
+    child: &mut dyn ManagedChild,
+    deadline: Duration,
+    grace: Duration,
+    rx: &Receiver<Event>,
+    run: u64,
+) -> Result<u16, Outcome> {
+    await_ready(child, deadline, grace, rx, run, &mut ignore_ready_port)
+}
+
 #[test]
 fn await_ready_handles_stale_events_ready_stop_early_close_and_timeout() {
     let (tx, rx) = channel();
@@ -436,25 +450,36 @@ fn await_ready_handles_stale_events_ready_stop_early_close_and_timeout() {
     tx.send(Event::Ready(2, 5555)).expect("current ready");
     let mut child = FakeChild::new(10);
     let grace = Duration::from_millis(50);
-    assert_eq!(
-        await_ready(&mut child, Duration::from_secs(1), grace, &rx, 2),
-        Ok(5555)
+    let tx_probe = tx.clone();
+    let mut send_ready = |_: u16, _: Duration| {
+        tx_probe
+            .send(Event::Durable(2, DurableStatus::Ready))
+            .expect("durable ready");
+    };
+    let ok = await_ready(
+        &mut child,
+        Duration::from_secs(1),
+        grace,
+        &rx,
+        2,
+        &mut send_ready,
     );
+    assert_eq!(ok, Ok(5555));
 
     tx.send(Event::Stop).expect("stop during ready");
     assert_eq!(
-        await_ready(&mut child, Duration::from_secs(1), grace, &rx, 3),
+        await_ready_noop(&mut child, Duration::from_secs(1), grace, &rx, 3),
         Err(Outcome::Stop)
     );
     assert!(child.stopped);
 
     tx.send(Event::Closed(4)).expect("closed before ready");
-    let closed_early = await_ready(&mut child, Duration::from_secs(1), grace, &rx, 4);
+    let closed_early = await_ready_noop(&mut child, Duration::from_secs(1), grace, &rx, 4);
     assert!(matches!(closed_early, Err(Outcome::Exited(msg)) if msg.contains("exit code 9")));
     assert!(child.reaped);
 
-    let timed_out = await_ready(&mut child, Duration::from_millis(10), grace, &rx, 5);
-    assert!(matches!(timed_out, Err(Outcome::Exited(msg)) if msg.contains("did not report")));
+    let timed_out = await_ready_noop(&mut child, Duration::from_millis(10), grace, &rx, 5);
+    assert!(matches!(timed_out, Err(Outcome::Exited(msg)) if msg.contains("report its address")));
 }
 
 #[test]
@@ -466,6 +491,7 @@ fn step_running_handles_stale_events_poll_exit_close_lost_and_stop() {
     ));
     for ignored in [
         Ok(Event::Ready(7, 1)),
+        Ok(Event::Durable(7, DurableStatus::Ready)),
         Ok(Event::Closed(99)),
         Ok(Event::Lost(99)),
         Err(RecvTimeoutError::Timeout),

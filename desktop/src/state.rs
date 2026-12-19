@@ -1,10 +1,8 @@
 //! Application state shared across Tauri IPC commands without poisoning mutexes.
 
 use std::collections::hash_map::RandomState;
-use std::ffi::OsString;
 use std::hash::BuildHasher;
 use std::hash::Hasher;
-use std::path::Path;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU8;
@@ -275,21 +273,36 @@ impl AppState {
     }
 
     /// Atomically checks `accept(next_generation)` under the connection lock before installing
-    /// `client`. When `accept` returns `false`, closes only `client` and leaves any currently
-    /// installed connection untouched.
+    /// `client`. When `accept` returns `false`, closes only `client`, leaves `connection_gen`
+    /// unchanged, and preserves any currently installed connection.
     pub async fn install_client_if(
         &self,
         client: RpcClient,
         endpoint: String,
         accept: impl FnOnce(u64) -> bool,
     ) -> Option<(u64, GatewayStatus)> {
+        self.install_client_with_setup(client, endpoint, None, accept)
+            .await
+            .map(|(generation, status, _)| (generation, status))
+    }
+
+    /// Atomically installs `client` and applies an optional `setup.status` tuple under the
+    /// connection lock only when `accept(next_generation)` returns `true`.
+    pub(crate) async fn install_client_with_setup(
+        &self,
+        client: RpcClient,
+        endpoint: String,
+        setup: Option<&(bool, String, bool)>,
+        accept: impl FnOnce(u64) -> bool,
+    ) -> Option<(u64, GatewayStatus, OnboardingStatus)> {
         let protocol = client.protocol_name().to_owned();
         let installed = {
             let mut guard = self.live_client.lock().await;
-            let generation = self.connection_gen.fetch_add(1, Ordering::AcqRel) + 1;
+            let generation = self.connection_gen.load(Ordering::Acquire) + 1;
             if !accept(generation) {
                 None
             } else {
+                self.connection_gen.store(generation, Ordering::Release);
                 self.active_handle.send_replace(Some(client.clone()));
                 let previous = guard.replace((generation, client.clone()));
                 self.gateway_status.send_modify(|st| {
@@ -298,15 +311,25 @@ impl AppState {
                     st.endpoint = Some(endpoint);
                     st.detail = None;
                 });
-                Some((generation, previous, self.gateway_status()))
+                if let Some((ready, reason, configured)) = setup {
+                    self.onboarding.send_modify(|st| {
+                        *st = st.with_gateway_setup(*ready, reason, *configured);
+                    });
+                }
+                Some((
+                    generation,
+                    previous,
+                    self.gateway_status(),
+                    self.onboarding_status(),
+                ))
             }
         };
         match installed {
-            Some((generation, previous, status)) => {
+            Some((generation, previous, status, onboarding)) => {
                 if let Some((_, old)) = previous {
                     old.close();
                 }
-                Some((generation, status))
+                Some((generation, status, onboarding))
             }
             None => {
                 client.close();
@@ -456,66 +479,12 @@ fn generate_launch_id() -> String {
     format!("{:016x}{:016x}", parts[0], parts[1])
 }
 
-const DEFAULT_HOME_DIR: &str = ".reformed-agent";
-const EARLIER_HOME_DIR: &str = ".hermes-agent-ultra";
-const HOME_DATA_MARKERS: [&str; 7] = [
-    "config.yaml",
-    "cli-config.yaml",
-    "gateway.json",
-    "state.db",
-    "auth.json",
-    ".env",
-    "profiles",
-];
+#[path = "profile.rs"]
+pub(crate) mod profile;
 
-fn holds_profile_data(dir: &Path) -> bool {
-    HOME_DATA_MARKERS
-        .iter()
-        .any(|marker| dir.join(marker).exists())
-}
-
-fn select_default_profile_dir(user_home: &Path) -> PathBuf {
-    let own = user_home.join(DEFAULT_HOME_DIR);
-    let earlier = user_home.join(EARLIER_HOME_DIR);
-    if holds_profile_data(&own) || !holds_profile_data(&earlier) {
-        own
-    } else {
-        earlier
-    }
-}
-
-/// Returns the first non-blank profile override in engine precedence order:
-/// `HERMES_HOME`, `REFORMED_AGENT_HOME`, `HERMES_AGENT_ULTRA_HOME`.
-#[must_use]
-pub fn select_home_override(
-    hermes_home: Option<OsString>,
-    reformed_home: Option<OsString>,
-    ultra_home: Option<OsString>,
-) -> Option<OsString> {
-    [hermes_home, reformed_home, ultra_home]
-        .into_iter()
-        .flatten()
-        .find(|raw| !raw.to_string_lossy().trim().is_empty())
-}
-
-/// Resolves the active Reformed Agent profile directory from an explicit override or user home
-/// fallback matching `hermes-config` (defaulting to `~/.reformed-agent`, adopting an existing
-/// populated `~/.hermes-agent-ultra` only when `~/.reformed-agent` holds no profile data, and
-/// never implicitly selecting upstream `~/.hermes`).
-pub fn resolve_home_dir(
-    env_override: Option<OsString>,
-    fallback_home: Option<PathBuf>,
-) -> Result<PathBuf, String> {
-    if let Some(raw) = env_override {
-        let trimmed = raw.to_string_lossy().trim().to_owned();
-        if !trimmed.is_empty() {
-            return Ok(PathBuf::from(trimmed));
-        }
-    }
-    fallback_home
-        .map(|home| select_default_profile_dir(&home))
-        .ok_or_else(|| "could not determine home directory; set HERMES_HOME".to_owned())
-}
+pub use profile::resolve_home_dir;
+pub use profile::select_home_override;
+pub use profile::user_home_dir;
 
 #[cfg(test)]
 #[path = "state_tests.rs"]
