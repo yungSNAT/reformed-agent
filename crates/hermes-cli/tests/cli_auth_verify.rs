@@ -47,7 +47,7 @@ async fn write_status_fixtures(files: &StatusFiles) {
 }
 
 /// Runs `auth status <provider>` offline and returns its stdout, which must hide the token.
-async fn oauth_status(sandbox: &Path, files: &StatusFiles, provider: &str) -> String {
+async fn auth_status_stdout(sandbox: &Path, files: &StatusFiles, provider: &str) -> String {
     let output = output_within(
         isolated_hermes(sandbox)
             .env("HERMES_AUTH_FILE", &files.state)
@@ -117,7 +117,7 @@ async fn oauth_status_reports_offline_provider_metadata_and_masks_fixture_tokens
             ("google-gemini-cli", "Google Gemini OAuth", "google-oauth"),
             ("qwen-oauth", "Qwen OAuth", "qwen-cli"),
         ] {
-            let stdout = oauth_status(sandbox.path(), &files, provider).await;
+            let stdout = auth_status_stdout(sandbox.path(), &files, provider).await;
             let oauth_source = if present { fixture_source } else { "none" };
             assert_status_summary(&stdout, provider, label, oauth_source);
             assert_status_detail(&stdout, provider, present);
