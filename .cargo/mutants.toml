@@ -13,3 +13,12 @@ exclude_globs = [
     # Keep the sysfs and Win32 decoding, caching and status text in the mutation gate.
     "crates/hermes-cli/src/battery/hardware.rs",
 ]
+# Equivalent mutants: no input can tell them apart from the original.
+# - parse_scientific_by_kind: the value starts with a digit, so it parses to zero,
+#   +inf or a positive number; zero and +inf are rejected later on every path.
+# - positive_duration_until: at target == now the duration is zero, which
+#   clamp_positive rejects.
+exclude_re = [
+    "error_body_reset\\.rs:.*replace && with \\|\\| in parse_scientific_by_kind",
+    "error_body_reset\\.rs:.*replace > with >= in (parse_scientific_by_kind|positive_duration_until)",
+]
