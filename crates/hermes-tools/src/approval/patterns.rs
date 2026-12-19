@@ -6,7 +6,6 @@ static DENIED_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         )
         .unwrap(),
         Regex::new(r"(?i)\b(shred|wipefs)\b").unwrap(),
-        Regex::new(r"(?i):()\s*>\s*/dev/").unwrap(),
         Regex::new(r"(?i)>\s*/dev/sd[a-z]").unwrap(),
     ]
 });
@@ -29,8 +28,12 @@ static CONFIRM_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         // Process killing
         Regex::new(r"(?i)\bkill\s+-9\b").unwrap(),
         Regex::new(r"(?i)\bkillall\s+(?:-[A-Za-z]*9|-[A-Za-z]*KILL|-[A-Za-z]*SIGKILL|-s\s+(?:9|KILL)|-r\b)").unwrap(),
-        // Disk operations
-        Regex::new(r"(?i)\bformat\b").unwrap(),
+        // Disk operations. `format` counts only as its own word aimed at a
+        // drive letter or a device (`format D:`, `nvme format /dev/nvme0n1`):
+        // the bare word also sits in `git log --format=%H`, `clang-format`
+        // and `ruff format .`, which are not disk operations.
+        Regex::new(FORMAT_DISK).unwrap(),
+        Regex::new(r"(?i)\bformat-volume\b").unwrap(),
         Regex::new(r"(?is)\bdd\s+.*(?:if=/dev/|of=)").unwrap(),
         Regex::new(r"(?i)\bchmod\s+(?:-[A-Za-z]*R[A-Za-z]*\s+|--recursive\s+)?777\s").unwrap(),
         // Cron modifications
@@ -70,6 +73,13 @@ static CONFIRM_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         Regex::new(r"(?i)\bfind\b.*\s-delete\b").unwrap(),
     ]
 });
+
+/// `format` as a command word, then arguments of the same simple command up
+/// to a bare drive letter (`D:`) or a `/dev/` path. The arguments stop at a
+/// redirection or the next command, so `ruff format . > /dev/null` and
+/// `dotnet format C:\repo\app.sln` do not match.
+const FORMAT_DISK: &str =
+    r"(?i)(?:^|[^\w.-])format(?:\.com|\.exe)?\s+(?:[^\s;&|<>]+\s+)*?(?:[a-z]:(?:\s|$)|/dev/)";
 
 static HARDLINE_RM_PROTECTED_PATH: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
