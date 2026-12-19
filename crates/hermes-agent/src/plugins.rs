@@ -176,6 +176,14 @@ impl PluginDiscoverySource {
     }
 }
 
+/// Whether a plugin inventory can report an exact total.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PluginScan {
+    Complete,
+    EntryLimit,
+    ReadError,
+}
+
 /// A discovered plugin bundle with source metadata.
 #[derive(Debug, Clone)]
 pub struct DiscoveredPlugin {
@@ -569,7 +577,9 @@ impl PluginManager {
             cwd,
             enable_project_plugins,
             plugin_provenance::strict(),
+            usize::MAX,
         )
+        .0
     }
 
     /// Discover plugins using runtime defaults.
@@ -577,6 +587,15 @@ impl PluginManager {
     /// Project-local plugins are included when
     /// `HERMES_ENABLE_PROJECT_PLUGINS` is enabled.
     pub fn discover_plugins_runtime_default(hermes_dir: &Path) -> Vec<DiscoveredPlugin> {
+        Self::discover_plugins_bounded(hermes_dir, usize::MAX).0
+    }
+
+    /// Runtime discovery with a shared directory entry limit across roots.
+    /// Only a complete scan gives a reliable total. Partial results are unordered.
+    pub fn discover_plugins_bounded(
+        hermes_dir: &Path,
+        limit: usize,
+    ) -> (Vec<DiscoveredPlugin>, PluginScan) {
         let enable_project_plugins = std::env::var("HERMES_ENABLE_PROJECT_PLUGINS")
             .ok()
             .is_some_and(|v| {
@@ -586,7 +605,13 @@ impl PluginManager {
                 )
             });
         let cwd = std::env::current_dir().ok();
-        Self::discover_plugins_with_options(hermes_dir, cwd.as_deref(), enable_project_plugins)
+        discover_with_policy(
+            hermes_dir,
+            cwd.as_deref(),
+            enable_project_plugins,
+            plugin_provenance::strict(),
+            limit,
+        )
     }
 }
 
@@ -596,7 +621,8 @@ fn discover_with_policy(
     cwd: Option<&Path>,
     enable_project_plugins: bool,
     strict: bool,
-) -> Vec<DiscoveredPlugin> {
+    mut remaining: usize,
+) -> (Vec<DiscoveredPlugin>, PluginScan) {
     let mut discovered = Vec::new();
     let record = plugin_provenance::load(hermes_dir);
     let mut roots = vec![(hermes_dir.join("plugins"), PluginDiscoverySource::User)];
@@ -611,10 +637,22 @@ fn discover_with_policy(
             tracing::warn!("{warning}");
         }
     }
+    let mut status = PluginScan::Complete;
     for (root, source) in roots {
-        scan_plugin_root(&root, source, &record, strict, &mut discovered);
+        match scan_plugin_root(
+            std::fs::read_dir(root),
+            source,
+            &record,
+            strict,
+            &mut discovered,
+            &mut remaining,
+        ) {
+            PluginScan::Complete => {}
+            PluginScan::ReadError => status = PluginScan::ReadError,
+            PluginScan::EntryLimit => return (discovered, PluginScan::EntryLimit),
+        }
     }
-    discovered
+    (discovered, status)
 }
 
 /// The warning for a plugin about to load or be refused, if one is due: every
@@ -664,21 +702,30 @@ pub(crate) fn missing_warnings(record: &LoadedRecord) -> Vec<(std::path::PathBuf
 }
 
 fn scan_plugin_root(
-    plugins_dir: &Path,
+    entries: std::io::Result<impl Iterator<Item = std::io::Result<std::fs::DirEntry>>>,
     source: PluginDiscoverySource,
     record: &LoadedRecord,
     strict: bool,
     discovered: &mut Vec<DiscoveredPlugin>,
-) {
-    if !plugins_dir.exists() {
-        return;
-    }
-
-    let Ok(entries) = std::fs::read_dir(plugins_dir) else {
-        return;
+    remaining: &mut usize,
+) -> PluginScan {
+    let mut entries = match entries {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return PluginScan::Complete,
+        Err(_) => return PluginScan::ReadError,
     };
 
-    for entry in entries.filter_map(|e| e.ok()) {
+    // Count unreadable entries too. Probe one more entry only to detect overflow.
+    let mut status = PluginScan::Complete;
+    for entry in entries
+        .by_ref()
+        .take(*remaining)
+        .inspect(|_| *remaining -= 1)
+    {
+        let Ok(entry) = entry else {
+            status = PluginScan::ReadError;
+            continue;
+        };
         let path = entry.path();
         if !plugin_provenance::plain_dir(&path) {
             continue;
@@ -762,6 +809,11 @@ fn scan_plugin_root(
                 tracing::warn!("Failed to read plugin.yaml at {at}: {e}");
             }
         }
+    }
+    if entries.next().is_some() {
+        PluginScan::EntryLimit
+    } else {
+        status
     }
 }
 
@@ -967,6 +1019,79 @@ mod tests {
     }
 
     #[test]
+    fn plugin_metadata_must_be_a_regular_file() {
+        let root = tempfile::tempdir().unwrap();
+        for name in ["plugin.yaml", "__init__.py"] {
+            let at = root.path().join(name);
+            std::fs::create_dir(&at).unwrap();
+            let err = plugin_provenance::read_text(&at).unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+            assert!(err.to_string().contains("not a regular file"));
+        }
+        #[cfg(unix)]
+        assert!(plugin_provenance::read_text(Path::new("/dev/null")).is_err());
+    }
+
+    #[test]
+    fn only_a_missing_plugin_root_counts_as_an_empty_scan() {
+        use std::io::ErrorKind;
+
+        let home = tempfile::tempdir().unwrap();
+        let record = plugin_provenance::load(home.path());
+        for (kind, expected) in [
+            (ErrorKind::NotFound, PluginScan::Complete),
+            (ErrorKind::PermissionDenied, PluginScan::ReadError),
+        ] {
+            let mut remaining = 1;
+            let mut found = Vec::new();
+            let status = scan_plugin_root(
+                Err::<std::fs::ReadDir, _>(kind.into()),
+                PluginDiscoverySource::User,
+                &record,
+                false,
+                &mut found,
+                &mut remaining,
+            );
+            assert_eq!(status, expected);
+            assert_eq!(remaining, 1);
+            assert!(found.is_empty());
+        }
+    }
+
+    #[test]
+    fn unreadable_entries_count_towards_the_budget_and_keep_valid_neighbours() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("plugins");
+        let valid = root.join("valid");
+        std::fs::create_dir_all(&valid).unwrap();
+        std::fs::write(
+            valid.join("plugin.yaml"),
+            "name: valid\nversion: '1'\ndescription: fixture\n",
+        )
+        .unwrap();
+        let record = plugin_provenance::load(home.path());
+        for (mut remaining, expected, count) in [
+            (1, PluginScan::EntryLimit, 0),
+            (2, PluginScan::ReadError, 1),
+        ] {
+            let failed = Err(std::io::ErrorKind::PermissionDenied.into());
+            let entries = std::iter::once(failed).chain(std::fs::read_dir(&root).unwrap());
+            let mut found = Vec::new();
+            let status = scan_plugin_root(
+                Ok(entries),
+                PluginDiscoverySource::User,
+                &record,
+                false,
+                &mut found,
+                &mut remaining,
+            );
+            assert_eq!(status, expected);
+            assert_eq!(remaining, 0);
+            assert_eq!(found.len(), count);
+        }
+    }
+
+    #[test]
     fn plugin_discovery_ignores_disabled_and_invalid_manifests() {
         let home = tempfile::tempdir().unwrap();
         let path = home.path().join("plugins");
@@ -1102,7 +1227,7 @@ description: Fixture plugin
             assert_eq!(states(found), expected);
         }
         // With the strict setting only recorded, unchanged plugins load.
-        let found = discover_with_policy(home.path(), None, false, true);
+        let (found, _) = discover_with_policy(home.path(), None, false, true, usize::MAX);
         assert_eq!(
             states(found),
             vec![("pinned".to_string(), PluginState::Verified)]
@@ -1144,7 +1269,11 @@ description: Fixture plugin
         assert!(found
             .iter()
             .all(|plugin| matches!(plugin.provenance.state, PluginState::RecordUnreadable(_))));
-        assert!(discover_with_policy(home.path(), None, false, true).is_empty());
+        assert!(
+            discover_with_policy(home.path(), None, false, true, usize::MAX)
+                .0
+                .is_empty()
+        );
     }
 
     #[test]
@@ -1457,8 +1586,20 @@ dependencies:
         if let Ok(enabled) = std::env::var(CHILD) {
             let project = std::env::current_dir().unwrap();
             let root = project.parent().expect("isolated fixture root");
-            let discovered = PluginManager::discover_plugins_runtime_default(&root.join("home"));
-            assert_scope(root, &discovered, enabled.parse::<bool>().unwrap());
+            let home = root.join("home");
+            let enabled = enabled.parse::<bool>().unwrap();
+            let discovered = PluginManager::discover_plugins_runtime_default(&home);
+            assert_scope(root, &discovered, enabled);
+
+            // The user entry consumes the shared budget before the project scan.
+            let (limited, status) = PluginManager::discover_plugins_bounded(&home, 1);
+            assert_scope(root, &limited, false);
+            let expected = if enabled {
+                PluginScan::EntryLimit
+            } else {
+                PluginScan::Complete
+            };
+            assert_eq!(status, expected);
             return;
         }
 

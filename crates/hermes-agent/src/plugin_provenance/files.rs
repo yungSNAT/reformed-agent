@@ -211,18 +211,55 @@ pub fn disable(plugin_dir: &Path) -> io::Result<()> {
         .map(drop)
 }
 
-/// The text of a file in a plugin folder, such as its manifest; a link is
-/// refused, not followed.
+/// Read regular plugin metadata without waiting for a pipe writer.
 pub fn read_text(path: &Path) -> io::Result<String> {
-    if is_link(&std::fs::symlink_metadata(path)?) {
+    let meta = std::fs::symlink_metadata(path)?;
+    if is_link(&meta) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!("{} is a link and is not read", path.display()),
         ));
     }
-    std::fs::read_to_string(path)
+    if !meta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{} is not a regular file", path.display()),
+        ));
+    }
+    io::read_to_string(open_metadata(path)?)
+}
+
+fn open_metadata(path: &Path) -> io::Result<std::fs::File> {
+    let mut options = std::fs::File::options();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // A link or pipe can replace the file after the metadata check.
+        let mut flags = libc::O_NONBLOCK;
+        flags |= libc::O_NOFOLLOW;
+        options.custom_flags(flags);
+    }
+    options.read(true).open(path)
 }
 
 fn not_utf8(what: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, format!("{what} is not UTF-8"))
+}
+
+#[cfg(unix)]
+#[test]
+fn metadata_open_rejects_a_link_even_after_the_initial_file_check() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("plugin.yaml");
+    let original = home.path().join("original.yaml");
+    std::fs::write(&path, "name: sample").unwrap();
+    assert!(plain_file(&path));
+    std::fs::rename(&path, &original).unwrap();
+    std::os::unix::fs::symlink(original, &path).unwrap();
+
+    let err = open_metadata(&path).unwrap_err();
+    assert!(matches!(
+        err.raw_os_error(),
+        Some(libc::ELOOP | libc::EMLINK)
+    ));
 }
