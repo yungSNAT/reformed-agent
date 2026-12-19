@@ -237,6 +237,8 @@ fn test_prose_instants_kv_fields_and_json_message_fallback() {
             ),
             ("Error: {'resets_in_seconds': 35}", secs(35)),
             ("Error: retry_after_ms=2500, status=429", ms(2_500)),
+            ("Error: {'retry_after_ms': '2500'}", ms(2_500)),
+            (r#"Error: retry_after_ms="1500""#, ms(1_500)),
             (
                 r#"{"error":{"reset_at":"NaN","retry_after":-5,"message":"Retry after 45 seconds"}}"#,
                 secs(45),
@@ -308,6 +310,7 @@ fn test_rejects_malformed_durations_prose_and_kv_edge_cases() {
             r#"{"retry_after_ms":"NaN"}"#,
             r#"{"retry_after_ms":"12s"}"#,
             r#"{"retry_after_ms":"1e309"}"#,
+            r#"{"retry_after_ms":"1."}"#,
             "try again in -12s",
             "try again in 0s",
             "try again in NaN seconds",
@@ -334,6 +337,15 @@ fn test_rejects_malformed_durations_prose_and_kv_edge_cases() {
     assert_eq!(
         parse_reset_delay_from_error_body(r#"{"reset_at":1000000005}"#, pre_epoch),
         Some(MAX_RESET_WAIT)
+    );
+}
+
+#[test]
+fn test_scientific_epoch_at_millis_tier_boundary() {
+    let sys = UNIX_EPOCH + secs(999_999_970);
+    assert_eq!(
+        parse_reset_delay_from_error_body(r#"{"reset_at":"1e12"}"#, sys),
+        Some(secs(30))
     );
 }
 
@@ -479,6 +491,18 @@ fn test_tracker_retry_after_fallback_mixed_buckets_and_live_wrapper() {
     tracker.update_from_headers_and_body(&HeaderMap::new(), Some(r#"{"retry_after":5}"#));
     let wait = tracker.should_wait().expect("body wait active");
     assert!(wait <= secs(5));
+}
+
+#[test]
+fn test_tracker_body_wait_applies_after_stale_exhausted_reset() {
+    let tracker = RateLimitTracker::new();
+    let (t0, sys0, _) = fixed_clock();
+    let exhausted = headers_from(&[("x-ratelimit-remaining", "0"), ("x-ratelimit-reset", "5")]);
+    tracker.update_from_response_at(&exhausted, None, t0, sys0);
+
+    let (t1, sys1) = (t0 + secs(10), sys0 + secs(10));
+    tracker.update_from_response_at(&HeaderMap::new(), Some(r#"{"retry_after":45}"#), t1, sys1);
+    assert_eq!(tracker.should_wait_at(t1), Some(secs(45)));
 }
 
 #[test]

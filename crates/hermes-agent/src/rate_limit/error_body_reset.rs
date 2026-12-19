@@ -294,9 +294,8 @@ where
 
 fn extract_embedded_json_delay(text: &str, now: SystemTime, depth: u8) -> Option<Duration> {
     let (start, end) = (text.find('{')?, text.rfind('}')?);
-    (end > start)
-        .then(|| serde_json::from_str::<Map<String, Value>>(&text[start..=end]).ok())
-        .flatten()
+    serde_json::from_str::<Map<String, Value>>(text.get(start..=end)?)
+        .ok()
         .and_then(|root| extract_from_json_object(&root, now, depth))
 }
 
@@ -413,14 +412,11 @@ where
     F: Fn(&str, &str) -> Option<Duration>,
 {
     for needle in needles {
-        let mut cursor = 0usize;
-        while let Some(rel) = lower[cursor..].find(needle) {
-            let start = cursor + rel;
-            cursor = start + needle.len();
+        for (start, _) in lower.match_indices(needle) {
             if has_preceding_word_byte(lower, start) {
                 continue;
             }
-            if let Some(wait) = on_match(needle, &text[cursor..]) {
+            if let Some(wait) = on_match(needle, &text[start + needle.len()..]) {
                 return Some(wait);
             }
         }
@@ -477,7 +473,7 @@ fn take_value_token(rest: &str) -> &str {
 
 fn parse_prose_duration(input: &str) -> Option<Duration> {
     let (mut rest, mut total, mut seen) = (input, Duration::ZERO, 0u8);
-    for seg_idx in 0..4 {
+    for _ in 0..4 {
         let Some((part, bit, next)) = parse_prose_segment(rest) else {
             break;
         };
@@ -488,7 +484,7 @@ fn parse_prose_duration(input: &str) -> Option<Duration> {
         total = total.checked_add(part)?;
         rest = next;
         let Some(after_sep) = advance_prose_separator(rest) else {
-            if seg_idx < 3 && rest.as_bytes().first().is_some_and(u8::is_ascii_digit) {
+            if rest.as_bytes().first().is_some_and(u8::is_ascii_digit) {
                 continue;
             }
             break;
