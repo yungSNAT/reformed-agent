@@ -67,7 +67,7 @@ impl ToolHandler for FailOnceHandler {
     }
 }
 
-fn register_text(
+pub(super) fn register_text(
     registry: &ToolRegistry,
     name: &'static str,
     toolset: &str,
@@ -120,7 +120,7 @@ fn extract_result_str(payload: &str) -> String {
         .to_string()
 }
 
-async fn dispatch_result(registry: &ToolRegistry, name: &str) -> String {
+pub(super) async fn dispatch_result(registry: &ToolRegistry, name: &str) -> String {
     dispatch_result_with_params(registry, name, json!({})).await
 }
 

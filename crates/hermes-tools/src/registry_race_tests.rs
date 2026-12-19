@@ -5,7 +5,7 @@ use hermes_core::sync::RwLockExt;
 use hermes_core::{tool_schema, JsonSchema, ToolError, ToolHandler, ToolSchema};
 use serde_json::{json, Value};
 
-use super::rwlock_tests::FailOnceHandler;
+use super::rwlock_tests::{dispatch_result, register_text, FailOnceHandler};
 use super::{ToolRegistry, WeakToolRegistry};
 use crate::circuit_breaker::{BreakerState, CircuitBreaker, CircuitBreakerConfig};
 use crate::tool_policy::{ToolPolicyEngine, ToolPolicyMode};
@@ -145,4 +145,24 @@ fn policy_counter_snapshots_stay_consistent_during_concurrent_simulated_calls() 
     let total = registry.policy_counters();
     assert_eq!(total.allow, THREADS * CALLS);
     assert_eq!(total.simulate, THREADS * CALLS);
+}
+
+#[tokio::test]
+async fn unregistered_dispatch_consumes_single_shot_raw_mode() {
+    let registry = ToolRegistry::new();
+    register_text(
+        &registry,
+        "ansi",
+        "core",
+        "\u{1b}[31mred\u{1b}[0m",
+        true,
+        None,
+    );
+    registry.set_raw_mode_once();
+
+    let missing = registry.dispatch_async_outcome("missing", json!({})).await;
+    assert!(missing.is_error());
+    assert!(!registry.raw_mode_state().once_pending);
+    // The next registered dispatch is filtered, not raw.
+    assert_eq!(dispatch_result(&registry, "ansi").await, "red");
 }

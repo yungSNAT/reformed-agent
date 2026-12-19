@@ -491,6 +491,9 @@ impl ToolRegistry {
         overrides: Option<&ToolOverrides>,
     ) -> Result<PreparedDispatch, ToolExecutionOutcome> {
         let inner = self.inner.read_or_recover();
+        // Consume the one-shot raw flag before the lookup, so a miss uses it up too.
+        let passthrough = passes_through(&inner, name);
+        let raw_once = take_raw_once(&inner.rtk_raw_once, passthrough);
         let Some(entry) = inner.tools.get(name) else {
             return Err(ToolExecutionOutcome::Error(Self::tool_error(&format!(
                 "Tool not found: {}",
@@ -498,8 +501,6 @@ impl ToolRegistry {
             ))));
         };
         let policy_decision = evaluate_dispatch_policy(&inner.policy, name, params);
-        let passthrough = passes_through(&inner, name);
-        let raw_once = take_raw_once(&inner.rtk_raw_once, passthrough);
         let raw_bypassed = passthrough || inner.rtk_raw_mode || raw_once;
         let handler = Arc::clone(
             overrides
