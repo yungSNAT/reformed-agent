@@ -1,6 +1,7 @@
-//! Backward cursor-based transcript paging and direct SQL message counting.
+//! Backward cursor-based transcript paging, direct SQL message counting and active
+//! message row visits.
 
-use hermes_core::AgentError;
+use hermes_core::{AgentError, MessageRole};
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 
@@ -104,6 +105,62 @@ impl SessionPersistence {
             next_cursor,
         })
     }
+
+    /// Whether active history contains a user or assistant message. Check even the rows
+    /// after a match so a failed load still prevents a cold resume from subscribing.
+    pub fn has_chat_messages(&self, session_id: &str) -> Result<bool, AgentError> {
+        let mut found = false;
+        self.visit_session_rows(session_id, |role, row| {
+            found |= matches!(role, MessageRole::User | MessageRole::Assistant);
+            // Validate nullable text in place. On failure use the loader's conversion
+            // for the same column name, index and SQLite error.
+            for column in 1..6 {
+                if row.get_ref(column)?.as_str_or_null().is_err() {
+                    row.get::<_, Option<String>>(column)?;
+                }
+            }
+            Ok(())
+        })?;
+        Ok(found)
+    }
+
+    pub(super) fn visit_session_rows(
+        &self,
+        session_id: &str,
+        mut visit: impl FnMut(MessageRole, &rusqlite::Row<'_>) -> rusqlite::Result<()>,
+    ) -> Result<(), AgentError> {
+        self.ensure_db()?;
+        let conn = Self::connect(&self.db_path)
+            .map_err(|e| AgentError::Io(format!("Failed to open sessions db: {e}")))?;
+
+        let mut stmt = conn
+            .prepare(
+                "SELECT role, content, tool_call_id, name, tool_calls, reasoning_content
+                 FROM messages
+                 WHERE session_id = ?1 AND active = 1
+                 ORDER BY id ASC",
+            )
+            .map_err(|e| AgentError::Io(format!("Failed to prepare query: {e}")))?;
+
+        let mut rows = stmt
+            .query_map(rusqlite::params![session_id], |row| {
+                visit(row_role(row)?, row)
+            })
+            .map_err(|e| AgentError::Io(format!("Failed to query messages: {e}")))?;
+        rows.try_for_each(|row| row)
+            .map_err(|e| AgentError::Io(format!("Failed to read messages: {e}")))
+    }
+}
+
+/// Role stored in a message row's first column; unknown roles load as user messages.
+fn row_role(row: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRole> {
+    let role_str: String = row.get(0)?;
+    Ok(match role_str.as_str() {
+        "system" => MessageRole::System,
+        "assistant" => MessageRole::Assistant,
+        "tool" => MessageRole::Tool,
+        _ => MessageRole::User,
+    })
 }
 
 #[cfg(test)]
