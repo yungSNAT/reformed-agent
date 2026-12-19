@@ -125,4 +125,7 @@ mod unified_run_parity_tests;
 mod delegation_origin_tests;
 
 #[cfg(test)]
+mod delegation_origin_r2_tests;
+
+#[cfg(test)]
 mod delegation_origin_e2e_tests;

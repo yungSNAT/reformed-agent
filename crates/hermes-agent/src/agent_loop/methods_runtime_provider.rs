@@ -212,13 +212,27 @@ impl AgentLoop {
     }
 
     fn resolve_provider_baseline_url(&self, provider: &str) -> Option<String> {
-        self.runtime_provider_config(provider)
+        if Self::runtime_provider_dispatch_target(provider) == "openrouter" {
+            return Some(delegation_origin::OPENROUTER_DEFAULT_BASE_URL.to_string());
+        }
+        if let Some(configured) = self
+            .runtime_provider_config(provider)
             .and_then(|cfg| cfg.base_url.as_deref())
             .map(str::trim)
             .filter(|url| !url.is_empty())
-            .map(str::to_string)
-            .or_else(|| crate::provider_profiles::provider_base_url_from_env(provider))
-            .or_else(|| delegation_origin::provider_default_http_base_url(provider))
+        {
+            return Some(configured.to_string());
+        }
+        if let Some(env_url) = crate::provider_profiles::provider_base_url_from_env(provider) {
+            return Some(env_url);
+        }
+        let inherited_key = self
+            .resolve_runtime_api_key_with_source(provider, None, None)
+            .map(|(key, _)| key);
+        delegation_origin::provider_effective_default_http_base_url(
+            provider,
+            inherited_key.as_deref(),
+        )
     }
 
     fn has_explicit_runtime_base_url(&self, provider: &str, route_base_url: Option<&str>) -> bool {
@@ -289,6 +303,21 @@ impl AgentLoop {
         crate::provider_profiles::canonical_store_provider_id(provider).unwrap_or(provider)
     }
 
+    fn runtime_provider_allows_no_api_key_for_policy(
+        provider: &str,
+        base_url: Option<&str>,
+        credential_policy: delegation_origin::RuntimeCredentialPolicy,
+    ) -> bool {
+        match credential_policy {
+            delegation_origin::RuntimeCredentialPolicy::AllowProviderFallback => {
+                runtime_provider_allows_no_api_key(provider, base_url)
+            }
+            delegation_origin::RuntimeCredentialPolicy::ExplicitOnly => {
+                base_url.is_some_and(crate::local_backends::is_local_or_private_base_url)
+            }
+        }
+    }
+
     fn resolve_runtime_provider_key_pair(
         &self,
         provider: &str,
@@ -304,7 +333,12 @@ impl AgentLoop {
             credential_policy,
         ) {
             Some(pair) => Ok(pair),
-            None if runtime_provider_allows_no_api_key(provider, base_url) => {
+            None if Self::runtime_provider_allows_no_api_key_for_policy(
+                provider,
+                base_url,
+                credential_policy,
+            ) =>
+            {
                 Ok(("local-no-key".to_string(), false))
             }
             None => Err(delegation_origin::missing_runtime_api_key_error(
@@ -391,6 +425,7 @@ impl AgentLoop {
             mode,
             use_openai_pro_backend,
             credential_pool: req.credential_pool,
+            credential_policy: req.credential_policy,
         }))
     }
 

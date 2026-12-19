@@ -20,6 +20,7 @@ struct RuntimeProviderDispatchInput<'a> {
     mode: &'a ApiMode,
     use_openai_pro_backend: bool,
     credential_pool: Option<&'a Arc<CredentialPool>>,
+    credential_policy: delegation_origin::RuntimeCredentialPolicy,
 }
 
 fn build_openai_runtime_provider(input: RuntimeProviderDispatchInput<'_>) -> Arc<dyn LlmProvider> {
@@ -67,19 +68,32 @@ fn build_anthropic_runtime_provider(
     Arc::new(p)
 }
 
-fn build_openrouter_runtime_provider(
-    input: RuntimeProviderDispatchInput<'_>,
-) -> Arc<dyn LlmProvider> {
+fn openrouter_dispatch_base_url(
+    base_url: Option<String>,
+    credential_policy: delegation_origin::RuntimeCredentialPolicy,
+) -> Option<String> {
+    base_url.filter(|url| {
+        delegation_origin::allow_openrouter_base_url_override(url, credential_policy)
+    })
+}
+
+fn build_openrouter_provider(input: RuntimeProviderDispatchInput<'_>) -> OpenRouterProvider {
     let mut p = OpenRouterProvider::new(input.api_key)
         .with_model(input.model_name)
         .with_optional_request_timeout_seconds(input.request_timeout_seconds);
-    if let Some(url) = input.base_url {
+    if let Some(url) = openrouter_dispatch_base_url(input.base_url, input.credential_policy) {
         p = p.with_base_url(url);
     }
     if let Some(pool) = input.credential_pool {
         p = p.with_credential_pool(pool.clone());
     }
-    Arc::new(p)
+    p
+}
+
+fn build_openrouter_runtime_provider(
+    input: RuntimeProviderDispatchInput<'_>,
+) -> Arc<dyn LlmProvider> {
+    Arc::new(build_openrouter_provider(input))
 }
 
 fn build_regional_compat_runtime_provider(
