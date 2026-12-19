@@ -8,10 +8,10 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, RwLock, Weak};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, RwLock, Weak};
 
-use hermes_core::sync::RwLockExt;
+use hermes_core::sync::{MutexExt, RwLockExt};
 use hermes_core::{ToolError, ToolHandler, ToolSchema};
 use serde_json::Value;
 use tracing::warn;
@@ -104,42 +104,33 @@ fn is_operational_tool_error(err: &ToolError) -> bool {
     matches!(err, ToolError::ExecutionFailed(_) | ToolError::Timeout(_))
 }
 
+/// Policy outcome counters behind their own small lock, so one decision's
+/// increments and every snapshot are consistent without the registry write lock.
 #[derive(Default)]
-struct AtomicPolicyCounters {
-    allow: AtomicU64,
-    deny: AtomicU64,
-    audit_only: AtomicU64,
-    simulate: AtomicU64,
-    would_block: AtomicU64,
-}
+struct PolicyCounters(Mutex<ToolPolicyCounters>);
 
-impl AtomicPolicyCounters {
+impl PolicyCounters {
     fn record(&self, decision: &ToolPolicyDecision) -> ToolPolicyCounters {
+        let mut counters = self.0.lock_or_recover();
         if decision.allow {
-            self.allow.fetch_add(1, Ordering::Relaxed);
+            counters.allow += 1;
         } else {
-            self.deny.fetch_add(1, Ordering::Relaxed);
+            counters.deny += 1;
         }
         if decision.audited_only {
-            self.audit_only.fetch_add(1, Ordering::Relaxed);
+            counters.audit_only += 1;
         }
         if decision.simulated {
-            self.simulate.fetch_add(1, Ordering::Relaxed);
+            counters.simulate += 1;
         }
         if decision.would_block {
-            self.would_block.fetch_add(1, Ordering::Relaxed);
+            counters.would_block += 1;
         }
-        self.snapshot()
+        counters.clone()
     }
 
     fn snapshot(&self) -> ToolPolicyCounters {
-        ToolPolicyCounters {
-            allow: self.allow.load(Ordering::Relaxed),
-            deny: self.deny.load(Ordering::Relaxed),
-            audit_only: self.audit_only.load(Ordering::Relaxed),
-            simulate: self.simulate.load(Ordering::Relaxed),
-            would_block: self.would_block.load(Ordering::Relaxed),
-        }
+        self.0.lock_or_recover().clone()
     }
 }
 
@@ -175,8 +166,8 @@ pub struct ToolRegistryInner {
     pub policy: ToolPolicyEngine,
     /// BeforeToolCall operational circuit breaker.
     pub circuit_breaker: CircuitBreaker,
-    /// Lock-free runtime counters for policy outcomes (allow/deny/audit/simulate).
-    policy_counters: AtomicPolicyCounters,
+    /// Runtime counters for policy outcomes (allow/deny/audit/simulate).
+    policy_counters: PolicyCounters,
     /// RTK-style filter engine for rewrite/filter/log handling.
     pub rtk_filter: RtkFilterEngine,
     /// Session-wide raw pass-through mode for tool output.
@@ -251,7 +242,7 @@ impl ToolRegistry {
                 global_max_result_size_chars: max,
                 policy: ToolPolicyEngine::from_env(),
                 circuit_breaker: CircuitBreaker::from_env(),
-                policy_counters: AtomicPolicyCounters::default(),
+                policy_counters: PolicyCounters::default(),
                 rtk_filter: RtkFilterEngine::from_env(),
                 rtk_raw_mode: false,
                 rtk_raw_once: AtomicBool::new(false),
@@ -386,7 +377,7 @@ impl ToolRegistry {
     ///
     /// Returns `true` if the tool was present and removed.
     pub fn deregister(&self, name: &str) -> bool {
-        let (removed, circuit_breaker) = {
+        let removed = {
             let mut inner = self.inner.write_or_recover();
             let Some(removed) = inner.tools.remove(name) else {
                 return false;
@@ -401,11 +392,13 @@ impl ToolRegistry {
                     .toolset_aliases
                     .retain(|_, target| target != target_toolset);
             }
-            let circuit_breaker = inner.circuit_breaker.clone();
-            (removed, circuit_breaker)
+            // Reset while the write guard still excludes re-registration, so a
+            // replacement tool's fresh breaker state cannot be cleared.
+            inner.circuit_breaker.reset_tool(name);
+            removed
         };
+        // Drop the entry (and possibly its handler) outside the registry lock.
         drop(removed);
-        circuit_breaker.reset_tool(name);
         true
     }
 
@@ -1973,3 +1966,7 @@ mod tests {
 #[cfg(test)]
 #[path = "registry_tests.rs"]
 mod rwlock_tests;
+
+#[cfg(test)]
+#[path = "registry_race_tests.rs"]
+mod race_tests;

@@ -54,7 +54,7 @@ impl ToolHandler for ReadFileStub {
     }
 }
 
-struct FailOnceHandler;
+pub(super) struct FailOnceHandler;
 
 #[async_trait]
 impl ToolHandler for FailOnceHandler {
@@ -126,12 +126,9 @@ async fn dispatch_result(registry: &ToolRegistry, name: &str) -> String {
 
 async fn dispatch_result_with_params(registry: &ToolRegistry, name: &str, params: Value) -> String {
     let out = registry.dispatch_async_outcome(name, params).await;
-    assert!(
-        !out.is_error(),
-        "expected ok outcome for {name}: {}",
-        out.content()
-    );
-    extract_result_str(out.content())
+    let content = out.content();
+    assert!(!out.is_error(), "expected ok outcome for {name}: {content}");
+    extract_result_str(content)
 }
 
 fn assert_send_sync<T: Send + Sync>() {}
