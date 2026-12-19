@@ -20,6 +20,7 @@ on:
       - scripts/smoke-linux-package.sh
       - scripts/generate-homebrew-formula.sh
       - scripts/mcpb-launcher.sh
+      - desktop/icons/**
       - packaging/desktop/**
       - packaging/mcpb/**
       - server.json
@@ -493,6 +494,10 @@ jobs:
             Copy-Item -LiteralPath $exe -Destination stage-win
           }
           Copy-Item LICENSE, NOTICE, UPSTREAM_ATTRIBUTION.md stage-win\
+          if (-not (Test-Path -LiteralPath 'desktop\icons\icon.ico') -or (Get-Item -LiteralPath 'desktop\icons\icon.ico').Length -le 0) {
+            throw "Missing or empty Windows icon: desktop\icons\icon.ico"
+          }
+          Copy-Item -LiteralPath 'desktop\icons\icon.ico' -Destination 'stage-win\icon.ico'
           & $wixExe build packaging\desktop\windows\reformed-desktop.wxs `
             -arch x64 `
             -d "Version=$ver" `
@@ -507,6 +512,19 @@ jobs:
           foreach ($f in @('reformed-desktop.exe', 'reformed.exe', 'LICENSE', 'NOTICE', 'UPSTREAM_ATTRIBUTION.md')) {
             if (-not (Test-Path (Join-Path $installDir $f))) { throw "Missing installed file: $f" }
           }
+          $startMenuDir = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'Reformed Agent Desktop'
+          $startMenuLnk = Join-Path $startMenuDir 'Reformed Agent Desktop.lnk'
+          $desktopLnk = Join-Path ([Environment]::GetFolderPath('CommonDesktopDirectory')) 'Reformed Agent Desktop.lnk'
+          $wsh = New-Object -ComObject WScript.Shell
+          $expectedExe = Join-Path $installDir 'reformed-desktop.exe'
+          foreach ($lnk in @($startMenuLnk, $desktopLnk)) {
+            if (-not (Test-Path -LiteralPath $lnk)) { throw "Missing installed shortcut: $lnk" }
+            $sc = $wsh.CreateShortcut($lnk)
+            if ($sc.TargetPath -ne $expectedExe) { throw "Unexpected shortcut target for ${lnk}: $($sc.TargetPath)" }
+            if ("$($sc.WorkingDirectory)".TrimEnd('\') -ne $installDir.TrimEnd('\')) {
+              throw "Unexpected shortcut working directory for ${lnk}: $($sc.WorkingDirectory)"
+            }
+          }
           $env:HERMES_HOME = Join-Path $env:RUNNER_TEMP 'desktop-smoke-home'
           $deskVer = & (Join-Path $installDir 'reformed-desktop.exe') --version
           if ($LASTEXITCODE -ne 0 -or $deskVer -notmatch [regex]::Escape($ver)) { throw "Unexpected desktop version: $deskVer" }
@@ -516,6 +534,9 @@ jobs:
           if ($u.ExitCode -ne 0) { throw "msiexec uninstall failed ($($u.ExitCode))" }
           foreach ($f in @('reformed-desktop.exe', 'reformed.exe', 'LICENSE', 'NOTICE', 'UPSTREAM_ATTRIBUTION.md')) {
             if (Test-Path (Join-Path $installDir $f)) { throw "Uninstall left $f behind" }
+          }
+          foreach ($leftover in @($startMenuLnk, $desktopLnk, $startMenuDir)) {
+            if (Test-Path -LiteralPath $leftover) { throw "Uninstall left shortcut artifact behind: $leftover" }
           }
       - name: Package and smoke macOS DMG (hdiutil)
         if: matrix.platform == 'macos'
@@ -533,6 +554,8 @@ jobs:
           cp target/release/reformed-desktop "${app}/Contents/MacOS/reformed-desktop"
           cp target/release/reformed "${app}/Contents/MacOS/reformed"
           cp LICENSE NOTICE UPSTREAM_ATTRIBUTION.md "${app}/Contents/Resources/"
+          test -s desktop/icons/icon.icns
+          cp desktop/icons/icon.icns "${app}/Contents/Resources/icon.icns"
           chmod 0755 "${app}/Contents/MacOS/reformed-desktop" "${app}/Contents/MacOS/reformed"
           sed "s/@VERSION@/${ver}/g" packaging/desktop/macos/Info.plist.in > "${app}/Contents/Info.plist"
           plutil -lint "${app}/Contents/Info.plist"
@@ -548,8 +571,8 @@ jobs:
           for bin in reformed-desktop reformed; do
             lipo -archs "${mounted_app}/Contents/MacOS/${bin}" | grep -Fw arm64
           done
-          for doc in LICENSE NOTICE UPSTREAM_ATTRIBUTION.md; do
-            test -s "${mounted_app}/Contents/Resources/${doc}"
+          for res in LICENSE NOTICE UPSTREAM_ATTRIBUTION.md icon.icns; do
+            test -s "${mounted_app}/Contents/Resources/${res}"
           done
           HERMES_HOME="${RUNNER_TEMP}/desktop-smoke-home" "${mounted_app}/Contents/MacOS/reformed-desktop" --version | grep -F "${ver}"
           HERMES_HOME="${RUNNER_TEMP}/desktop-smoke-home" "${mounted_app}/Contents/MacOS/reformed" --version | grep -F "${ver}"
