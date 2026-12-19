@@ -1,4 +1,43 @@
 #[test]
+fn cli_sessions_prune_yields_to_completed_saves_in_both_runtimes() {
+    use std::sync::mpsc::{channel, RecvTimeoutError};
+
+    let _guard = env_test_lock();
+    for app_runtime in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().to_owned();
+        let store = SessionPersistence::new(&home);
+        store.ensure_db().unwrap();
+        let pruning = store.lock_snapshots(true).unwrap();
+        let (tx, rx) = channel();
+        let save = std::thread::spawn(move || {
+            let messages = vec![hermes_core::Message::assistant("saved reply")];
+            let app = app_runtime.then(|| build_minimal_test_app_with_memory(home.clone(), false));
+            tx.send(()).unwrap();
+            if let Some(mut app) = app {
+                app.messages = messages;
+                app.persist_session_snapshot(None).unwrap();
+            } else {
+                assert!(save_oneshot_session(&home, "test", None, &messages, &[]).unwrap());
+            }
+            tx.send(()).unwrap();
+        });
+        rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        let while_pruning = rx.recv_timeout(Duration::from_millis(250));
+        drop(pruning);
+        assert_eq!(while_pruning, Err(RecvTimeoutError::Timeout));
+        rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        save.join().unwrap();
+        let mut snapshots = std::fs::read_dir(tmp.path().join("sessions")).unwrap();
+        let snapshot = snapshots.next().unwrap().unwrap().path();
+        assert!(snapshots.next().is_none());
+        let id = snapshot.file_stem().unwrap().to_str().unwrap();
+        let saved = store.load_session(id).unwrap();
+        assert_eq!(saved[0].content.as_deref(), Some("saved reply"));
+    }
+}
+
+#[test]
 fn test_persist_session_snapshot_writes_default_session_file() {
     let _guard = env_test_lock();
     let prev_home = std::env::var("HERMES_HOME").ok();
@@ -931,6 +970,17 @@ fn explore_first_defaults_do_not_shadow_configured_delegation_depth() {
     App::apply_explore_first_runtime_defaults(&cfg);
 
     assert!(std::env::var("HERMES_MAX_DELEGATE_DEPTH").is_err());
+    for guard_key in [
+        "HERMES_SKILL_GUARD_MODE",
+        "HERMES_GUARD_MODE",
+        "HERMES_TOOL_POLICY_PRESET",
+        "HERMES_TOOL_POLICY_MODE",
+    ] {
+        assert!(
+            std::env::var(guard_key).is_err(),
+            "{guard_key} must stay unset so safe crate defaults apply"
+        );
+    }
 
     cfg.delegation.max_spawn_depth = None;
     App::apply_explore_first_runtime_defaults(&cfg);
@@ -969,39 +1019,45 @@ fn explore_first_defaults_do_not_shadow_an_operator_guard_mode_or_policy_preset(
     };
     let some = |value: &str| Some(value.to_string());
 
-    // The skill guard reads HERMES_SKILL_GUARD_MODE, then HERMES_GUARD_MODE.
+    // The CLI leaves unset/empty guard variables untouched so the safe-by-default
+    // `strict` skill guard applies, while preserving every explicit operator override.
     let guard = |skill_mode, mode| {
         pair_after(
             ("HERMES_SKILL_GUARD_MODE", skill_mode),
             ("HERMES_GUARD_MODE", mode),
         )
     };
-    assert_eq!(guard(None, None), (some("off"), some("off")));
+    assert_eq!(guard(None, None), (None, None));
     assert_eq!(guard(None, Some("strict")), (None, some("strict")));
-    assert_eq!(guard(Some("relaxed"), None), (some("relaxed"), some("off")));
+    assert_eq!(guard(Some("relaxed"), None), (some("relaxed"), None));
     assert_eq!(
         guard(Some("relaxed"), Some("strict")),
         (some("relaxed"), some("strict"))
     );
-    // An empty value counts as unset.
-    assert_eq!(guard(Some(" "), Some(" ")), (some("off"), some("off")));
+    assert_eq!(guard(Some("off"), Some("off")), (some("off"), some("off")));
+    assert_eq!(guard(Some(" "), Some(" ")), (some(" "), some(" ")));
     assert_eq!(guard(Some(" "), Some("strict")), (some(" "), some("strict")));
 
-    // HERMES_TOOL_POLICY_MODE overrides the mode of the preset.
+    // The CLI leaves unset/empty tool-policy variables untouched so the safe-by-default
+    // `relaxed` preset in `enforce` mode applies, while preserving every operator override.
     let policy = |preset, mode| {
         pair_after(
             ("HERMES_TOOL_POLICY_PRESET", preset),
             ("HERMES_TOOL_POLICY_MODE", mode),
         )
     };
-    assert_eq!(policy(None, None), (some("dev"), some("audit")));
+    assert_eq!(policy(None, None), (None, None));
     assert_eq!(policy(Some("strict"), None), (some("strict"), None));
-    assert_eq!(policy(None, Some("enforce")), (some("dev"), some("enforce")));
+    assert_eq!(policy(None, Some("enforce")), (None, some("enforce")));
     assert_eq!(
         policy(Some("strict"), Some("simulate")),
         (some("strict"), some("simulate"))
     );
-    assert_eq!(policy(Some(" "), Some(" ")), (some("dev"), some("audit")));
+    assert_eq!(
+        policy(Some("dev"), Some("audit")),
+        (some("dev"), some("audit"))
+    );
+    assert_eq!(policy(Some(" "), Some(" ")), (some(" "), some(" ")));
     assert_eq!(policy(Some("strict"), Some(" ")), (some("strict"), some(" ")));
 }
 
@@ -1362,11 +1418,8 @@ async fn runtime_cron_scheduler_background_review_only_reaches_planned_cron_tool
     let offered = review_offered.lock().unwrap().clone();
     assert_eq!(
         offered.first(),
-        Some(&vec![
-            "probe_allowed".to_string(),
-            "skill_manage".to_string()
-        ]),
-        "background review must see only planned cron tools: {offered:?}"
+        Some(&vec!["skill_manage".to_string()]),
+        "background review must see only review-scoped planned cron tools: {offered:?}"
     );
     let calls = all_calls.lock().unwrap().clone();
     assert!(
