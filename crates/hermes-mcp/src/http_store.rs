@@ -1,21 +1,46 @@
-//! Sealed, atomic persistence for named HTTP MCP server configurations.
+//! Sealed, atomic, lock-coordinated CAS persistence for named HTTP MCP server configurations.
 //!
-//! Stores server definitions in `mcp-servers.json` with owner-only file
-//! permissions (`0o600` on Unix, owner-only DACL on Windows), symlink refusal,
-//! bounded reads, strict server-name and HTTPS/loopback URL validation, and
-//! secret redaction on display/debug/summary surfaces.
+//! Stores server definitions and origin-bound OAuth grants in `mcp-servers.json`
+//! with exclusive advisory locking (`mcp-servers.lock`), optimistic CAS revision
+//! checks, owner-only file permissions (`0o600` on Unix, owner-only DACL on
+//! Windows), symlink refusal, bounded reads, strict server-name and
+//! HTTPS/loopback URL validation, and secret redaction on display/debug/summary
+//! surfaces.
+
+mod cas_ops;
+mod lock;
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::path::PathBuf;
+use std::time::Duration;
 
-use hermes_config::{atomic_write_owner_only, read_regular_file_no_follow, ConfigError};
-use reqwest::header::{HeaderName, HeaderValue};
-use serde::{Deserialize, Serialize};
+use hermes_config::atomic_write_owner_only;
+use hermes_config::read_regular_file_no_follow;
+use hermes_config::ConfigError;
+use reqwest::header::HeaderName;
+use reqwest::header::HeaderValue;
+use serde::Deserialize;
+use serde::Serialize;
 
+use crate::auth::origin::OriginBoundOAuthGrant;
 use crate::http_security::validate_configured_http_url;
+use crate::http_store::cas_ops::apply_remove;
+use crate::http_store::cas_ops::apply_upsert;
+use crate::http_store::cas_ops::check_expected_revision;
+use crate::http_store::cas_ops::validate_stored_oauth_grants;
+use crate::http_store::cas_ops::StoreState;
+use crate::http_store::lock::acquire_store_lock;
+use crate::http_store::lock::lock_path_for;
 use crate::McpError;
+
+pub use cas_ops::CasWriteResult;
+pub use cas_ops::StoreSnapshot;
+pub use cas_ops::UrlUpdateResult;
+pub use lock::DEFAULT_LOCK_FILENAME;
+pub use lock::DEFAULT_LOCK_TIMEOUT;
 
 /// Default filename used by [`HttpMcpServerStore::in_dir`].
 pub const DEFAULT_STORE_FILENAME: &str = "mcp-servers.json";
@@ -55,6 +80,7 @@ pub struct NamedHttpMcpServer {
 
 impl NamedHttpMcpServer {
     /// Returns a secret-free summary suitable for listings and logs.
+    #[must_use]
     pub fn summary(&self) -> NamedHttpMcpServerSummary {
         NamedHttpMcpServerSummary {
             name: self.name.clone(),
@@ -119,43 +145,80 @@ impl fmt::Display for NamedHttpMcpServerSummary {
     }
 }
 
+#[cfg(test)]
 #[derive(Serialize, Deserialize)]
 struct StoredServersFile {
     version: u32,
     servers: BTreeMap<String, NamedHttpMcpServer>,
 }
 
-/// File-backed CRUD store for named HTTP MCP servers.
+#[derive(Serialize, Deserialize)]
+struct StoreFilePayload {
+    version: u32,
+    #[serde(default)]
+    revision: u64,
+    servers: BTreeMap<String, NamedHttpMcpServer>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    oauth_grants: BTreeMap<String, OriginBoundOAuthGrant>,
+}
+
+/// File-backed CRUD store for named HTTP MCP servers with exclusive advisory locking and CAS.
 #[derive(Debug, Clone)]
 pub struct HttpMcpServerStore {
     path: PathBuf,
+    lock_timeout: Duration,
 }
 
 impl HttpMcpServerStore {
     /// Opens a store backed by an explicit file path.
+    #[must_use]
     pub fn new(path: impl Into<PathBuf>) -> Self {
-        Self { path: path.into() }
+        Self {
+            path: path.into(),
+            lock_timeout: DEFAULT_LOCK_TIMEOUT,
+        }
     }
 
     /// Opens a store backed by `dir/mcp-servers.json`.
+    #[must_use]
     pub fn in_dir(dir: impl AsRef<Path>) -> Self {
         Self::new(dir.as_ref().join(DEFAULT_STORE_FILENAME))
     }
 
+    /// Overrides the maximum duration spent waiting for the exclusive advisory lock.
+    #[must_use]
+    pub fn with_lock_timeout(mut self, timeout: Duration) -> Self {
+        self.lock_timeout = timeout;
+        self
+    }
+
     /// Returns the backing file path.
+    #[must_use]
     pub fn path(&self) -> &Path {
         &self.path
     }
 
+    /// Returns the sibling advisory lockfile path (`mcp-servers.lock`).
+    #[must_use]
+    pub fn lock_path(&self) -> PathBuf {
+        lock_path_for(&self.path)
+    }
+
+    /// Returns a point-in-time snapshot including the current monotonic CAS revision.
+    pub fn snapshot(&self) -> Result<StoreSnapshot, McpError> {
+        Ok(self.load_state()?.into_snapshot())
+    }
+
     /// Lists all configured servers in deterministic sorted name order.
     pub fn list(&self) -> Result<Vec<NamedHttpMcpServer>, McpError> {
-        Ok(self.load_map()?.into_values().collect())
+        Ok(self.load_state()?.servers.into_values().collect())
     }
 
     /// Lists secret-free summaries in deterministic sorted name order.
     pub fn list_summaries(&self) -> Result<Vec<NamedHttpMcpServerSummary>, McpError> {
         Ok(self
-            .load_map()?
+            .load_state()?
+            .servers
             .into_values()
             .map(|entry| entry.summary())
             .collect())
@@ -164,87 +227,137 @@ impl HttpMcpServerStore {
     /// Returns the server with the given validated name, if present.
     pub fn get(&self, name: &str) -> Result<Option<NamedHttpMcpServer>, McpError> {
         validate_server_name(name)?;
-        Ok(self.load_map()?.remove(name))
+        Ok(self.load_state()?.servers.remove(name))
     }
 
-    /// Validates and atomically inserts or replaces a named server entry.
+    /// Validates and atomically inserts or replaces a named server entry under the store lock.
+    ///
+    /// Automatically clears any stored OAuth grant for this server if its normalized origin changed.
     pub fn upsert(
         &self,
         server: NamedHttpMcpServer,
     ) -> Result<NamedHttpMcpServerSummary, McpError> {
         validate_server_entry(&server)?;
-        let mut servers = self.load_map()?;
-        if !servers.contains_key(&server.name) && servers.len() >= MAX_SERVERS {
-            return Err(McpError::Config(format!(
-                "MCP HTTP server store limit ({MAX_SERVERS}) reached"
-            )));
-        }
-        let summary = server.summary();
-        servers.insert(server.name.clone(), server);
-        self.save_map(&servers)?;
-        Ok(summary)
+        let written = self.mutate_locked(None, |state| {
+            let summary = apply_upsert(state, server)?;
+            Ok((true, summary))
+        })?;
+        Ok(written.value)
     }
 
-    /// Validates `name` and atomically removes it if present, returning whether
-    /// an entry was deleted.
+    /// Validates `name` and atomically removes it (and any stored OAuth grant) under the store lock.
     pub fn remove(&self, name: &str) -> Result<bool, McpError> {
         validate_server_name(name)?;
-        let mut servers = self.load_map()?;
-        if servers.remove(name).is_none() {
-            return Ok(false);
-        }
-        self.save_map(&servers)?;
-        Ok(true)
+        let written = self.mutate_locked(None, |state| {
+            let removed = apply_remove(state, name)?;
+            Ok((removed, removed))
+        })?;
+        Ok(written.value)
     }
 
-    fn load_map(&self) -> Result<BTreeMap<String, NamedHttpMcpServer>, McpError> {
-        let meta = match std::fs::symlink_metadata(&self.path) {
-            Ok(meta) => meta,
-            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(BTreeMap::new()),
-            Err(err) => return Err(McpError::Io(err.to_string())),
+    pub(crate) fn mutate_locked<T, F>(
+        &self,
+        expected_revision: Option<u64>,
+        change: F,
+    ) -> Result<CasWriteResult<T>, McpError>
+    where
+        F: FnOnce(&mut StoreState) -> Result<(bool, T), McpError>,
+    {
+        let _guard = acquire_store_lock(&self.path, self.lock_timeout)?;
+        let mut state = self.load_state()?;
+        check_expected_revision(state.revision, expected_revision)?;
+        let (should_persist, value) = change(&mut state)?;
+        if should_persist {
+            self.save_state(&state)?;
+        }
+        Ok(CasWriteResult {
+            revision: state.revision,
+            value,
+        })
+    }
+
+    pub(crate) fn load_state(&self) -> Result<StoreState, McpError> {
+        let Some(content) = read_store_file_content(&self.path)? else {
+            return Ok(StoreState::default());
         };
-        if !meta.is_file() {
-            return Err(McpError::Config(
-                "MCP HTTP server store path must be a regular file".into(),
-            ));
-        }
-        if meta.len() > MAX_STORE_BYTES {
-            return Err(McpError::Config(format!(
-                "MCP HTTP server store exceeds {MAX_STORE_BYTES} bytes"
-            )));
-        }
-        let read = read_regular_file_no_follow(&self.path).map_err(map_config_err)?;
-        let parsed: StoredServersFile = serde_json::from_str(&read.content)?;
-        if parsed.version != STORE_SCHEMA_VERSION {
-            return Err(McpError::Config(format!(
-                "Unsupported MCP HTTP server store version: {}",
-                parsed.version
-            )));
-        }
-        if parsed.servers.len() > MAX_SERVERS {
-            return Err(McpError::Config(format!(
-                "MCP HTTP server store exceeds {MAX_SERVERS} entries"
-            )));
-        }
-        for (key, entry) in &parsed.servers {
-            if key != &entry.name {
-                return Err(McpError::Config(
-                    "MCP HTTP server store key does not match entry name".into(),
-                ));
-            }
-            validate_server_entry(entry)?;
-        }
-        Ok(parsed.servers)
+        parse_and_validate_store_payload(&content)
     }
 
+    #[cfg(test)]
     fn save_map(&self, servers: &BTreeMap<String, NamedHttpMcpServer>) -> Result<(), McpError> {
-        let payload = StoredServersFile {
-            version: STORE_SCHEMA_VERSION,
+        self.save_state(&StoreState {
+            revision: 0,
             servers: servers.clone(),
+            oauth_grants: BTreeMap::new(),
+        })
+    }
+
+    fn save_state(&self, state: &StoreState) -> Result<(), McpError> {
+        let payload = StoreFilePayload {
+            version: STORE_SCHEMA_VERSION,
+            revision: state.revision,
+            servers: state.servers.clone(),
+            oauth_grants: state.oauth_grants.clone(),
         };
         let bytes = serde_json::to_vec_pretty(&payload)?;
         atomic_write_owner_only(&self.path, &bytes).map_err(map_config_err)
     }
+}
+
+fn read_store_file_content(path: &Path) -> Result<Option<String>, McpError> {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(McpError::Io(err.to_string())),
+    };
+    if !meta.is_file() {
+        return Err(McpError::Config(
+            "MCP HTTP server store path must be a regular file".into(),
+        ));
+    }
+    if meta.len() > MAX_STORE_BYTES {
+        return Err(McpError::Config(format!(
+            "MCP HTTP server store exceeds {MAX_STORE_BYTES} bytes"
+        )));
+    }
+    let read = read_regular_file_no_follow(path).map_err(map_config_err)?;
+    Ok(Some(read.content))
+}
+
+fn parse_and_validate_store_payload(content: &str) -> Result<StoreState, McpError> {
+    let parsed: StoreFilePayload = serde_json::from_str(content)?;
+    if parsed.version != STORE_SCHEMA_VERSION {
+        return Err(McpError::Config(format!(
+            "Unsupported MCP HTTP server store version: {}",
+            parsed.version
+        )));
+    }
+    if parsed.servers.len() > MAX_SERVERS {
+        return Err(McpError::Config(format!(
+            "MCP HTTP server store exceeds {MAX_SERVERS} entries"
+        )));
+    }
+    validate_store_server_entries(&parsed.servers)?;
+    validate_stored_oauth_grants(&parsed.servers, &parsed.oauth_grants)?;
+    Ok(StoreState {
+        revision: parsed.revision,
+        servers: parsed.servers,
+        oauth_grants: parsed.oauth_grants,
+    })
+}
+
+fn validate_store_server_entries(
+    servers: &BTreeMap<String, NamedHttpMcpServer>,
+) -> Result<(), McpError> {
+    for (key, entry) in servers {
+        if key != &entry.name {
+            return Err(McpError::Config(
+                "MCP HTTP server store key does not match entry name".into(),
+            ));
+        }
+        validate_server_entry(entry)?;
+    }
+    Ok(())
 }
 
 fn map_config_err(err: ConfigError) -> McpError {
@@ -318,3 +431,6 @@ fn validate_bearer_token(token: &str) -> Result<(), McpError> {
 #[cfg(test)]
 #[path = "http_store_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod cas_tests;

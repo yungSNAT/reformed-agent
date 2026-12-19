@@ -2,24 +2,86 @@
 //!
 //! Provides authentication for remote MCP servers:
 //! - **McpAuthProvider**: Trait for authentication providers
-//! - **OAuthConfig**: OAuth2 client credentials flow implementation
+//! - **OAuthConfig**: OAuth 2.1 client credentials flow with single-flight token caching
 //! - **BearerTokenAuth**: Simple bearer token authentication
+//! - **OAuth 2.1 primitives**: PKCE `S256`, RFC 9728 / RFC 8414 discovery, RFC 7591 dynamic
+//!   client registration, and origin-bound OAuth grants
 
+pub mod discovery;
+pub mod origin;
+pub mod pkce;
+pub mod registration;
+mod token_cache;
+
+use std::fmt;
 use std::future::Future;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::IpAddr;
+use std::net::Ipv4Addr;
+use std::net::Ipv6Addr;
+use std::net::SocketAddr;
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
+use serde::Serialize;
 use tokio::time::Instant;
-use tracing::{debug, info};
+use tracing::debug;
+use tracing::info;
 
-use crate::http_security::{
-    build_pinned_resource_client_builder, is_loopback_host, prepare_public_resource_client,
-    read_bounded_body, remaining_timeout, system_lookup_host, validate_configured_http_url,
-    BodyReadError, ResourceFetchConfig, OAUTH_CONNECT_TIMEOUT, OAUTH_TOKEN_MAX_BYTES,
-    OAUTH_TOTAL_TIMEOUT,
-};
+use crate::http_security::build_pinned_resource_client_builder;
+use crate::http_security::is_loopback_host;
+use crate::http_security::prepare_public_resource_client;
+use crate::http_security::system_lookup_host;
+use crate::http_security::validate_configured_http_url;
+use crate::http_security::ResourceFetchConfig;
+use crate::http_security::OAUTH_CONNECT_TIMEOUT;
+use crate::http_security::OAUTH_TOKEN_MAX_BYTES;
+use crate::http_security::OAUTH_TOTAL_TIMEOUT;
 use crate::McpError;
+
+use token_cache::default_token_cache;
+use token_cache::get_or_refresh_token;
+pub(crate) use token_cache::map_token_body_err;
+use token_cache::parse_token_response;
+use token_cache::read_token_response_body;
+use token_cache::send_token_request;
+use token_cache::OAuthTokenResponse;
+use token_cache::SharedTokenCache;
+use token_cache::TokenCacheKey;
+
+pub use discovery::authorization_server_metadata_urls;
+pub use discovery::build_authorization_url;
+pub use discovery::discover_authorization_server_metadata;
+pub use discovery::discover_protected_resource_metadata;
+pub use discovery::protected_resource_metadata_urls;
+pub use discovery::AuthorizationServerMetadata;
+pub use discovery::AuthorizationUrlParams;
+pub use discovery::ProtectedResourceMetadata;
+pub use discovery::ValidatedAuthorizationServer;
+pub use discovery::OAUTH_METADATA_MAX_BYTES;
+pub use origin::OriginBoundOAuthGrant;
+pub use origin::ServerOrigin;
+pub use origin::MAX_OAUTH_TOKEN_LEN;
+pub use pkce::compute_s256_challenge;
+pub use pkce::generate_oauth_state;
+pub use pkce::validate_pkce_verifier;
+pub use pkce::PkcePair;
+pub use pkce::PKCE_CHALLENGE_METHOD;
+pub use pkce::PKCE_VERIFIER_MAX_LEN;
+pub use pkce::PKCE_VERIFIER_MIN_LEN;
+pub use registration::register_dynamic_client;
+pub use registration::validate_oauth_redirect_uri;
+pub use registration::DynamicClientRegistrationRequest;
+pub use registration::DynamicClientRegistrationResponse;
+pub use registration::MAX_CLIENT_ID_LEN;
+pub use registration::MAX_CLIENT_NAME_LEN;
+pub use registration::MAX_CLIENT_SECRET_LEN;
+pub use registration::MAX_REDIRECT_URIS;
+pub use registration::MAX_SCOPE_LEN;
+pub use token_cache::DEFAULT_OAUTH_TOKEN_TTL_SECS;
+pub use token_cache::DEFAULT_TOKEN_EXPIRY_SKEW;
+pub use token_cache::MAX_OAUTH_TOKEN_TTL_SECS;
+
+const REDACTED_SECRET: &str = "[REDACTED]";
 
 const OAUTH_FETCH_CONFIG: ResourceFetchConfig = ResourceFetchConfig {
     connect_timeout: OAUTH_CONNECT_TIMEOUT,
@@ -32,17 +94,9 @@ const OAUTH_FETCH_CONFIG: ResourceFetchConfig = ResourceFetchConfig {
 // ---------------------------------------------------------------------------
 
 /// Trait for providing authentication tokens for MCP server connections.
-///
-/// Implementations can provide different authentication mechanisms:
-/// - Bearer token (simple static token)
-/// - OAuth2 (client credentials flow with token refresh)
-/// - Custom (any mechanism that produces a token string)
 #[async_trait::async_trait]
 pub trait McpAuthProvider: Send + Sync {
-    /// Get an authentication token.
-    ///
-    /// Returns a token string suitable for use in an Authorization header.
-    /// For OAuth, this will automatically refresh expired tokens.
+    /// Get an authentication token suitable for an Authorization header.
     async fn get_token(&self) -> Result<String, McpError>;
 
     /// Get the type name of this auth provider (for logging/debugging).
@@ -54,8 +108,6 @@ pub trait McpAuthProvider: Send + Sync {
 // ---------------------------------------------------------------------------
 
 /// Simple bearer token authentication provider.
-///
-/// Use this when you have a static API key or token that doesn't expire.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct BearerTokenAuth {
     /// The bearer token to use for authentication.
@@ -89,18 +141,8 @@ impl McpAuthProvider for BearerTokenAuth {
 // OAuthConfig
 // ---------------------------------------------------------------------------
 
-/// OAuth2 client credentials flow configuration.
-///
-/// This auth provider implements the OAuth2 client credentials grant
-/// (RFC 6749 Section 4.4) which is suitable for server-to-server
-/// authentication where no user interaction is needed.
-///
-/// Token lifecycle:
-/// 1. On first `get_token()` call, requests an access token from the token endpoint
-/// 2. Caches the token and its expiration time
-/// 3. On subsequent calls, returns the cached token if it hasn't expired
-/// 4. If the token has expired (with a 30-second buffer), automatically refreshes it
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+/// OAuth2 client credentials flow configuration with single-flight token caching.
+#[derive(Clone, Serialize, Deserialize)]
 pub struct OAuthConfig {
     /// OAuth2 client ID.
     pub client_id: String,
@@ -116,6 +158,32 @@ pub struct OAuthConfig {
     /// Optional audience parameter for the token request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audience: Option<String>,
+    #[serde(skip, default = "default_token_cache")]
+    token_cache: SharedTokenCache,
+}
+
+impl PartialEq for OAuthConfig {
+    fn eq(&self, other: &Self) -> bool {
+        self.client_id == other.client_id
+            && self.client_secret == other.client_secret
+            && self.auth_url == other.auth_url
+            && self.token_url == other.token_url
+            && self.scopes == other.scopes
+            && self.audience == other.audience
+    }
+}
+
+impl fmt::Debug for OAuthConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OAuthConfig")
+            .field("client_id", &self.client_id)
+            .field("client_secret", &REDACTED_SECRET)
+            .field("auth_url", &self.auth_url)
+            .field("token_url", &self.token_url)
+            .field("scopes", &self.scopes)
+            .field("audience", &self.audience)
+            .finish()
+    }
 }
 
 impl OAuthConfig {
@@ -133,6 +201,7 @@ impl OAuthConfig {
             token_url: token_url.into(),
             scopes: Vec::new(),
             audience: None,
+            token_cache: default_token_cache(),
         }
     }
 
@@ -148,19 +217,22 @@ impl OAuthConfig {
         self
     }
 
-    /// Exchange client credentials for an access token against a trusted
-    /// administrator-configured `token_url` (not untrusted remote input).
-    ///
-    /// Performs the OAuth2 client credentials grant:
-    /// ```text
-    /// POST /token
-    /// Content-Type: application/x-www-form-urlencoded
-    ///
-    /// grant_type=client_credentials
-    /// &client_id=...
-    /// &client_secret=...
-    /// &scope=...
-    /// ```
+    /// Clears any cached access token so the next [`McpAuthProvider::get_token`] call refreshes.
+    pub async fn invalidate_cached_token(&self) {
+        let mut cache = self.token_cache.lock().await;
+        *cache = None;
+    }
+
+    fn cache_key(&self) -> TokenCacheKey {
+        TokenCacheKey {
+            client_id: self.client_id.clone(),
+            client_secret: self.client_secret.clone(),
+            token_url: self.token_url.clone(),
+            scopes: self.scopes.clone(),
+            audience: self.audience.clone(),
+        }
+    }
+
     #[cfg(test)]
     async fn fetch_token(&self, client: &reqwest::Client) -> Result<String, McpError> {
         self.fetch_token_with_limits(client, OAUTH_TOTAL_TIMEOUT, OAUTH_TOKEN_MAX_BYTES)
@@ -182,49 +254,46 @@ impl OAuthConfig {
         params
     }
 
+    #[cfg(test)]
     pub(crate) async fn fetch_token_with_limits(
         &self,
         client: &reqwest::Client,
         total_timeout: Duration,
         max_bytes: usize,
     ) -> Result<String, McpError> {
+        let response = self
+            .fetch_token_response_with_limits(client, total_timeout, max_bytes)
+            .await?;
+        Ok(response.access_token)
+    }
+
+    pub(crate) async fn fetch_token_response_with_limits(
+        &self,
+        client: &reqwest::Client,
+        total_timeout: Duration,
+        max_bytes: usize,
+    ) -> Result<OAuthTokenResponse, McpError> {
         let url = validate_configured_http_url(&self.token_url, "OAuth token endpoint")?;
         info!("Fetching OAuth2 access token from {}", url);
         let params = self.build_token_form_params();
         let deadline = Instant::now() + total_timeout;
-        ensure_auth_deadline(deadline)?;
-        let mut response = tokio::time::timeout_at(deadline, client.post(url).form(&params).send())
-            .await
-            .map_err(|_| McpError::Auth("Token request timed out".to_string()))?
-            .map_err(|e| McpError::Auth(format!("Token request failed: {}", e)))?;
-        ensure_auth_deadline(deadline)?;
+        let mut response = send_token_request(client, url, &params, deadline).await?;
+        let body = read_token_response_body(&mut response, max_bytes, deadline).await?;
+        parse_token_response(&body)
+    }
 
-        let status = response.status();
-        if status.is_redirection() {
-            return Err(McpError::Auth(format!(
-                "OAuth token endpoint redirect rejected ({status})"
-            )));
-        }
-        if !status.is_success() {
-            return Err(McpError::Auth(format!(
-                "Token endpoint returned {}",
-                status
-            )));
-        }
-
-        let body = read_bounded_body(&mut response, max_bytes, deadline)
-            .await
-            .map_err(map_token_body_err)?;
-
-        let token_response: OAuthTokenResponse = serde_json::from_slice(&body)
-            .map_err(|_| McpError::Auth("Failed to parse token response".to_string()))?;
-        if token_response.access_token.trim().is_empty() {
-            return Err(McpError::Auth(
-                "Token response contained empty access_token".to_string(),
-            ));
-        }
-
-        Ok(token_response.access_token)
+    pub(crate) async fn get_token_with<C, F, Fut>(
+        &self,
+        now: C,
+        skew: Duration,
+        fetcher: F,
+    ) -> Result<String, McpError>
+    where
+        C: Fn() -> Instant,
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<OAuthTokenResponse, McpError>>,
+    {
+        get_or_refresh_token(&self.token_cache, self.cache_key(), now, skew, fetcher).await
     }
 }
 
@@ -254,55 +323,20 @@ where
     prepare_public_resource_client(raw_token_url, OAUTH_FETCH_CONFIG, deadline, resolver).await
 }
 
-fn ensure_auth_deadline(deadline: Instant) -> Result<(), McpError> {
-    remaining_timeout(deadline)
-        .map(|_| ())
-        .map_err(|_| McpError::Auth("Token request timed out".to_string()))
-}
-
-fn map_token_body_err(err: BodyReadError) -> McpError {
-    match err {
-        BodyReadError::TooLarge { limit, .. } => {
-            McpError::Auth(format!("Token response exceeded {limit} byte limit"))
-        }
-        BodyReadError::Timeout => McpError::Auth("Token response timed out".to_string()),
-        BodyReadError::Transport(_) => McpError::Auth("Failed to read token response".to_string()),
-    }
-}
-
-/// Response from an OAuth2 token endpoint.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct OAuthTokenResponse {
-    access_token: String,
-    #[serde(default = "default_token_type")]
-    token_type: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    expires_in: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    refresh_token: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    scope: Option<String>,
-}
-
-fn default_token_type() -> String {
-    "Bearer".to_string()
-}
-
-// Note: We use a simpler approach for OAuth since async_trait + interior mutability
-// with cached tokens requires more complex synchronization. For now, each get_token
-// call fetches a fresh token. A production implementation would use Arc<Mutex<>>
-// to cache the token.
-
 #[async_trait::async_trait]
 impl McpAuthProvider for OAuthConfig {
     async fn get_token(&self) -> Result<String, McpError> {
         debug!("Getting OAuth token via client credentials flow");
-        let deadline = Instant::now() + OAUTH_TOTAL_TIMEOUT;
-        let (_url, client) =
-            prepare_oauth_token_client_with(&self.token_url, deadline, system_lookup_host).await?;
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        self.fetch_token_with_limits(&client, remaining, OAUTH_TOKEN_MAX_BYTES)
-            .await
+        self.get_token_with(Instant::now, DEFAULT_TOKEN_EXPIRY_SKEW, || async {
+            let deadline = Instant::now() + OAUTH_TOTAL_TIMEOUT;
+            let (_url, client) =
+                prepare_oauth_token_client_with(&self.token_url, deadline, system_lookup_host)
+                    .await?;
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            self.fetch_token_response_with_limits(&client, remaining, OAUTH_TOKEN_MAX_BYTES)
+                .await
+        })
+        .await
     }
 
     fn provider_type(&self) -> &str {
@@ -314,9 +348,17 @@ impl McpAuthProvider for OAuthConfig {
 #[path = "auth_security_tests.rs"]
 mod security_tests;
 
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
+#[cfg(test)]
+mod cache_tests;
+
+#[cfg(test)]
+mod oauth21_tests;
+
+#[cfg(test)]
+mod discovery_tests;
+
+#[cfg(test)]
+mod registration_tests;
 
 #[cfg(test)]
 mod tests {
@@ -402,7 +444,7 @@ mod tests {
     ) -> (Result<String, McpError>, String) {
         use crate::transport::tests::answer_once_with_body;
         use tokio::net::TcpListener;
-        use tokio::time::{timeout, Duration};
+        use tokio::time::timeout;
 
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
