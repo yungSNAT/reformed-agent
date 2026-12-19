@@ -610,13 +610,15 @@ async fn run_main_with_cli(mut cli: Cli) -> ExitCode {
         CliCommand::Plugins(PluginsArgs {
             action,
             name,
+            server,
             git_ref,
             allow_untrusted_git_host,
             local,
         }) => {
-            hermes_cli::commands::handle_cli_plugins(
+            hermes_cli::commands::handle_cli_plugins_command(
                 action,
                 name,
+                server,
                 git_ref,
                 allow_untrusted_git_host,
                 local,
