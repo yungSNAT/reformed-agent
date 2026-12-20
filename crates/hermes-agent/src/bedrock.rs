@@ -192,7 +192,10 @@ impl BedrockProvider {
         })?;
         let status = response.status();
         if !status.is_success() {
-            let payload = response.text().await.unwrap_or_default();
+            let payload = response
+                .text()
+                .await
+                .unwrap_or_else(|err| format!("<body read failed: {err}>"));
             return Err(map_bedrock_error(status.as_u16(), &payload));
         }
         Ok(response)
@@ -209,10 +212,11 @@ fn effective_bedrock_model<'a>(model: Option<&'a str>, fallback: &'a str) -> &'a
 fn process_bedrock_stream_chunk<B: AsRef<[u8]>>(
     chunk_result: Result<B, reqwest::Error>,
     state: &mut BedrockStreamState,
-) -> Result<Vec<StreamChunk>, AgentError> {
+    emitted: &mut Vec<StreamChunk>,
+) -> Result<(), AgentError> {
     let bytes = chunk_result
         .map_err(|err| AgentError::LlmApi(format!("Bedrock ConverseStream read failed: {err}")))?;
-    state.push_bytes(bytes.as_ref())
+    state.push_bytes(bytes.as_ref(), emitted)
 }
 
 #[async_trait]
@@ -301,16 +305,14 @@ fn bedrock_converse_event_stream(
         let mut byte_stream = response.bytes_stream();
         let mut state = BedrockStreamState::new(remapper);
         while let Some(chunk_result) = byte_stream.next().await {
-            match process_bedrock_stream_chunk(chunk_result, &mut state) {
-                Ok(chunks) => {
-                    for chunk in chunks {
-                        yield Ok(chunk);
-                    }
-                }
-                Err(err) => {
-                    yield Err(err);
-                    return;
-                }
+            let mut chunks = Vec::new();
+            let result = process_bedrock_stream_chunk(chunk_result, &mut state, &mut chunks);
+            for chunk in chunks {
+                yield Ok(chunk);
+            }
+            if let Err(err) = result {
+                yield Err(err);
+                return;
             }
         }
         if let Err(err) = state.finish() {

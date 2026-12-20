@@ -430,41 +430,65 @@ async fn bedrock_stream_normalizes_reused_ids_skips_empty_frames_and_reports_tra
     assert!(matches!(items.last(), Some(Err(AgentError::LlmApi(m))) if m.contains("trailing")));
 }
 
-#[tokio::test]
-async fn bedrock_stream_reports_truncated_chunked_read_and_frame_decode_errors() {
-    let mut state = BedrockStreamState::new(ToolUseIdRemapper::new());
-    let mut bad_crc = event_frame("metadata", b"{}");
-    let last = bad_crc.len() - 1;
-    bad_crc[last] ^= 0xff;
-    assert!(state
-        .push_bytes(&bad_crc)
-        .expect_err("crc")
-        .to_string()
-        .contains("checksum"));
-    let exc = event_frame("validationException", br#"{"message":"bad"}"#);
-    assert!(state
-        .push_bytes(&exc)
-        .expect_err("exc")
-        .to_string()
-        .contains("400"));
+const TEXT_HI_DELTA: &[u8] =
+    br#"{"contentBlockDelta":{"contentBlockIndex":0,"delta":{"text":"hi"}}}"#;
+const BODY_READ_503: &str = "LLM API error: Bedrock API error 503: <body read failed: \
+    error decoding response body for url (BASE/model/anthropic.claude/converse)>";
 
-    let _lock = super::tests::bedrock_env_lock().lock().await;
-    let _env = EnvGuard::set(&[("AWS_BEARER_TOKEN_BEDROCK", Some("bearer-fixture"))]);
+async fn raw_http_provider(response: &'static [u8]) -> BedrockProvider {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
     tokio::spawn(async move {
         let (mut socket, _) = listener.accept().await.expect("accept");
-        let mut buf = [0u8; 4096];
-        let _ = socket.read(&mut buf).await;
-        let _ = socket
-            .write_all(b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n20\r\ntrunc")
-            .await;
+        let _ = socket.read(&mut [0u8; 4096]).await;
+        let _ = socket.write_all(response).await;
         let _ = socket.shutdown().await;
     });
-    let trunc = stream_hi(&claude_provider(format!("http://{addr}")), None).await;
+    claude_provider(format!("http://{addr}"))
+}
+
+#[tokio::test]
+async fn bedrock_reports_truncated_reads_and_frame_decode_errors() {
+    let mut state = BedrockStreamState::new(ToolUseIdRemapper::new());
+    let mut chunks = Vec::new();
+    let mut bad_crc = event_frame("metadata", b"{}");
+    *bad_crc.last_mut().expect("crc byte") ^= 0xff;
+    let crc_err = state.push_bytes(&bad_crc, &mut chunks).expect_err("crc");
+    assert!(crc_err.to_string().contains("checksum"));
+    let exc = event_frame("validationException", br#"{"message":"bad"}"#);
+    let exc_err = state.push_bytes(&exc, &mut chunks).expect_err("exc");
+    assert!(exc_err.to_string().contains("400"));
+
+    let _lock = super::tests::bedrock_env_lock().lock().await;
+    let _env = EnvGuard::set(&[("AWS_BEARER_TOKEN_BEDROCK", Some("bearer-fixture"))]);
+    let raw = b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n20\r\ntrunc";
+    let trunc = stream_hi(&raw_http_provider(raw).await, None).await;
     assert!(matches!(
         trunc.first(),
         Some(Err(AgentError::LlmApi(m))) if m.contains("ConverseStream read failed")
+    ));
+    let raw = b"HTTP/1.1 503 Service Unavailable\r\ncontent-length: 10\r\n\r\nbad";
+    let p503 = raw_http_provider(raw).await;
+    let e503 = send_hi(&p503, None).await.expect_err("503").to_string();
+    let base = p503.effective_base_url();
+    assert_eq!(e503, BODY_READ_503.replace("BASE", &base));
+}
+
+#[tokio::test]
+async fn bedrock_stream_yields_text_decoded_before_an_exception_in_the_same_read() {
+    let _lock = super::tests::bedrock_env_lock().lock().await;
+    let _env = EnvGuard::set(&[("AWS_BEARER_TOKEN_BEDROCK", Some("bearer-fixture"))]);
+    let mut body = event_frame("contentBlockDelta", TEXT_HI_DELTA);
+    body.extend_from_slice(&event_frame("validationException", br#"{"message":"bad"}"#));
+    let server = MockServer::start().await;
+    let tpl = ResponseTemplate::new(200).set_body_raw(body, "application/vnd.amazon.eventstream");
+    mount_post(&server, "/model/anthropic.claude/converse-stream", tpl).await;
+    let items = stream_hi(&claude_provider(server.uri()), None).await;
+    let text = items[0].as_ref().expect("text chunk").delta.as_ref();
+    assert_eq!(text.and_then(|d| d.content.as_deref()), Some("hi"));
+    assert!(matches!(
+        &items[1..],
+        [Err(AgentError::LlmApi(m))] if m == r#"Bedrock API error 400: {"message":"bad"}"#
     ));
 }
 
@@ -499,19 +523,14 @@ fn finish_reason_after(event_type: &str, payload: &[u8]) -> Option<String> {
         br#"{"messageStop":{"stopReason":"end_turn"}}"#,
     ));
     let mut state = BedrockStreamState::new(ToolUseIdRemapper::new());
-    state
-        .push_bytes(&body)
-        .expect("stream chunks")
-        .pop()
-        .and_then(|chunk| chunk.finish_reason)
+    let mut chunks = Vec::new();
+    state.push_bytes(&body, &mut chunks).expect("stream chunks");
+    chunks.pop().and_then(|chunk| chunk.finish_reason)
 }
 
 #[test]
 fn bedrock_stream_keeps_stop_finish_reason_for_text_only_stream() {
-    let reason = finish_reason_after(
-        "contentBlockDelta",
-        br#"{"contentBlockDelta":{"contentBlockIndex":0,"delta":{"text":"hi"}}}"#,
-    );
+    let reason = finish_reason_after("contentBlockDelta", TEXT_HI_DELTA);
     assert_eq!(reason.as_deref(), Some("stop"));
 }
 

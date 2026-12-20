@@ -307,9 +307,14 @@ impl BedrockStreamState {
         }
     }
 
-    pub(super) fn push_bytes(&mut self, bytes: &[u8]) -> Result<Vec<StreamChunk>, AgentError> {
+    /// Pushes each chunk to `emitted` as its frame decodes, so an error in a later
+    /// frame of the same read does not drop chunks already decoded.
+    pub(super) fn push_bytes(
+        &mut self,
+        bytes: &[u8],
+        emitted: &mut Vec<StreamChunk>,
+    ) -> Result<(), AgentError> {
         self.buffer.extend_from_slice(bytes);
-        let mut emitted = Vec::new();
         while let Some(message) = super::take_aws_event_stream_message(&mut self.buffer)? {
             let Some(event) = super::decode_bedrock_event_stream_message(&message)? else {
                 continue;
@@ -318,7 +323,7 @@ impl BedrockStreamState {
                 emitted.push(self.normalize_chunk(chunk));
             }
         }
-        Ok(emitted)
+        Ok(())
     }
 
     fn normalize_chunk(&mut self, mut chunk: StreamChunk) -> StreamChunk {
