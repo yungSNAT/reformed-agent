@@ -431,6 +431,8 @@ fn sweep_staging(home: &Path) {
 
 #[cfg(unix)]
 fn sweep_staging_dir(home: &Path) {
+    use rustix::fs::{statat, unlinkat, AtFlags, FileType};
+
     let Ok(entries) = std::fs::read_dir(home) else {
         return;
     };
@@ -454,11 +456,14 @@ fn sweep_staging_dir(home: &Path) {
             continue;
         };
         if folder.metadata().is_ok_and(|m| m.uid() == own_uid()) {
-            // Older builds staged the socket as `gateway.sock`.
-            for name in [c"s", c"gateway.sock"] {
-                // SAFETY: unlinkat on a descriptor `folder` keeps open, with a NUL-terminated name.
-                // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-                unsafe { libc::unlinkat(folder.as_raw_fd(), name.as_ptr(), 0) };
+            // Older builds staged as `gateway.sock`. Either name may also be unrelated user data.
+            for name in ["s", SOCKET] {
+                if statat(&folder, name, AtFlags::SYMLINK_NOFOLLOW).is_ok_and(|st| {
+                    st.st_uid == own_uid()
+                        && FileType::from_raw_mode(st.st_mode) == FileType::Socket
+                }) {
+                    let _ = unlinkat(&folder, name, AtFlags::empty());
+                }
             }
             let _ = std::fs::remove_dir(&dir);
         }

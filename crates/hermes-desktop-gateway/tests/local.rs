@@ -728,7 +728,9 @@ async fn staging_folders_a_killed_bind_left_are_removed_at_start() {
     let (_dir, home) = private_home();
     let stale = home.join(".g0a1b2c");
     std::fs::create_dir(&stale).unwrap();
-    std::fs::write(stale.join("gateway.sock"), "").unwrap();
+    for name in ["s", "gateway.sock"] {
+        drop(std::os::unix::net::UnixListener::bind(stale.join(name)).unwrap());
+    }
     let unrelated = home.join(".gnupg1");
     std::fs::create_dir(&unrelated).unwrap();
     let _runtime = start(&home);
@@ -737,6 +739,28 @@ async fn staging_folders_a_killed_bind_left_are_removed_at_start() {
         unrelated.exists(),
         "a folder outside the staging pattern went"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn staging_sweep_preserves_files_and_links_even_to_sockets() {
+    let (_dir, home) = private_home();
+    let files = home.join(".gabcdef");
+    let links = home.join(".g123456");
+    let target = home.join("other.sock");
+    let _listener = std::os::unix::net::UnixListener::bind(&target).unwrap();
+    std::fs::create_dir(&files).unwrap();
+    std::fs::create_dir(&links).unwrap();
+    for name in ["s", "gateway.sock"] {
+        std::fs::write(files.join(name), name).unwrap();
+        std::os::unix::fs::symlink(&target, links.join(name)).unwrap();
+    }
+
+    let _runtime = start(&home);
+    for name in ["s", "gateway.sock"] {
+        assert_eq!(std::fs::read_to_string(files.join(name)).unwrap(), name);
+        assert_eq!(std::fs::read_link(links.join(name)).unwrap(), target);
+    }
+    assert!(target.exists());
 }
 
 /// A FIFO in the log's place is refused, not opened for the runtime's output.
