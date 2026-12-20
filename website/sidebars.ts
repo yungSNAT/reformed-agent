@@ -194,6 +194,7 @@ const sidebars: SidebarsConfig = {
         'guides/azure-foundry',
         'guides/microsoft-graph-app-registration',
         'guides/operate-teams-meeting-pipeline',
+        'guides/local-first-accounting-workflows',
       ],
     },
     {

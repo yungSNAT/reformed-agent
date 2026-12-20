@@ -1,8 +1,8 @@
 # Reformed Agent
 
-> Reformed Agent is a single-binary, local-first autonomous agent runtime written in Rust that runs on Linux, macOS and Windows without Python or Node.js. It provides a terminal UI, a local-first messaging gateway, bidirectional Model Context Protocol (MCP) and Agent Communication Protocol (ACP) support, in-process document extraction (PDF, XLSX, DOCX and OpenDocument), dangerous command approval gates, automatic credential redaction, encrypted local token storage, offline audit ledger verification and scheduled automation suited to Australian accounting, tax and advisory practices.
+> Reformed Agent is a local-first autonomous agent runtime written in Rust that runs on Linux, macOS and Windows without Python or Node.js. It provides a terminal UI, a local-first messaging gateway, bidirectional Model Context Protocol (MCP) and Agent Client Protocol (ACP) support, in-process document extraction (PDF, XLSX, DOCX and OpenDocument), dangerous command approval gates, automatic credential redaction, encrypted local token storage, offline audit ledger verification and scheduled automation suited to Australian accounting, tax and advisory practices.
 
-Reformed Agent compiles to one native `reformed` executable under the MIT licence (workspace version `0.25.2`, Rust edition 2021). Prebuilt releases cover Linux, macOS and Windows with SHA-256 checksums, cosign signatures and build provenance attestations.
+Reformed Agent is released under the MIT licence, and its `reformed` CLI is a single native executable. Prebuilt releases cover Linux, macOS and Windows with SHA-256 checksums, cosign signatures and build provenance attestations.
 
 Key verified capabilities:
 

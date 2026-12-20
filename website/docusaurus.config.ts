@@ -31,19 +31,19 @@ const softwareApplicationJsonLd = {
   programmingLanguage: 'Rust',
   url: 'https://yungsnat.github.io/reformed-agent/',
   description:
-    'Local-first autonomous agent runtime compiled to a native Rust binary for Linux, macOS and Windows without Python or Node.js. Supports local OpenAI-compatible inference, Model Context Protocol (MCP), Agent Communication Protocol (ACP), in-process PDF, XLSX and DOCX extraction, approval gates, credential redaction and offline audit ledger verification for privacy-sensitive workflows including Australian accounting practices.',
+    'Local-first autonomous agent runtime written in Rust for Linux, macOS and Windows without Python or Node.js. Supports local OpenAI-compatible inference, Model Context Protocol (MCP), Agent Client Protocol (ACP), in-process PDF, XLSX and DOCX extraction, approval gates, credential redaction and offline audit ledger verification for privacy-sensitive workflows including Australian accounting practices.',
   offers: {
     '@type': 'Offer',
     price: '0',
     priceCurrency: 'AUD',
   },
   featureList: [
-    'Single native Rust binary for Linux, macOS and Windows with no Python or Node.js runtime',
+    'Single native CLI executable for Linux, macOS and Windows with no Python or Node.js runtime',
     'Local loopback inference across 13 built-in OpenAI-compatible self-hosted provider presets including Ollama and llama.cpp',
     'In-process document extraction for PDF, DOCX, XLSX, PPTX, OpenDocument, EPUB and Jupyter notebooks',
     'Dangerous command approval gates, fail-closed external tool guard and runtime tool policy engine',
     'Automatic credential redaction, AES-256-GCM sealed local token storage and offline SHA-256 decision ledger verification',
-    'Bidirectional Model Context Protocol (MCP), Agent Communication Protocol (ACP), 17 built-in chat platforms, scheduled cron jobs and verified state snapshots',
+    'Bidirectional Model Context Protocol (MCP), Agent Client Protocol (ACP), 17 built-in chat platforms, scheduled cron jobs and verified state snapshots',
   ],
 };
 
