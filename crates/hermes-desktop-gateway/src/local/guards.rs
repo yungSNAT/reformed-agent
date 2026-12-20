@@ -82,10 +82,7 @@ pub(super) fn loopback_origin(origin: &str) -> bool {
     let Some((host, port)) = rest.rsplit_once(':') else {
         return false;
     };
-    if port.is_empty()
-        || !port.bytes().all(|b| b.is_ascii_digit())
-        || !port.parse::<u16>().is_ok_and(|p| p > 0)
-    {
+    if !port.bytes().all(|b| b.is_ascii_digit()) || !port.parse::<u16>().is_ok_and(|p| p > 0) {
         return false;
     }
     if let Some(inner) = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
