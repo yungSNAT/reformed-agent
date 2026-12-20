@@ -181,14 +181,9 @@ async fn contextlattice_status_blocks_redirects_without_following() {
 
 #[tokio::test]
 async fn contextlattice_status_localhost_bypasses_proxy_and_reports_healthy() {
-    let _lock = crate::test_env_lock::lock_async().await;
-    let _env = crate::test_env_lock::EnvGuard::capture(&[
-        "CONTEXTLATTICE_ORCHESTRATOR_URL",
-        "MEMMCP_ORCHESTRATOR_URL",
-        "HTTP_PROXY",
-        "ALL_PROXY",
-        "NO_PROXY",
-    ]);
+    if !crate::test_env_lock::proxy_test_in_child("alpha_runtime::runtime_status_sec_tests::contextlattice_status_localhost_bypasses_proxy_and_reports_healthy").await {
+        return;
+    }
     let (proxy_url, proxy_hits) = spawn_one_shot_http(
         b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n".to_vec(),
     )
@@ -280,14 +275,9 @@ async fn contextlattice_status_rejects_userinfo_without_leaking() {
 
 #[tokio::test]
 async fn contextlattice_status_probes_plain_http_on_a_non_loopback_host() {
-    let _lock = crate::test_env_lock::lock_async().await;
-    let _env = crate::test_env_lock::EnvGuard::capture(&[
-        "CONTEXTLATTICE_ORCHESTRATOR_URL",
-        "MEMMCP_ORCHESTRATOR_URL",
-        "HTTP_PROXY",
-        "ALL_PROXY",
-        "NO_PROXY",
-    ]);
+    if !crate::test_env_lock::proxy_test_in_child("alpha_runtime::runtime_status_sec_tests::contextlattice_status_probes_plain_http_on_a_non_loopback_host").await {
+        return;
+    }
     // A non-loopback client honours HTTP_PROXY, so the stand-in proxy receives
     // the probe without any name lookup for the self-hosted host.
     let (proxy_url, proxy_hits) =
@@ -308,17 +298,9 @@ async fn contextlattice_status_probes_plain_http_on_a_non_loopback_host() {
 
 #[tokio::test]
 async fn contextlattice_probe_reports_unreachable_for_closed_port_and_limited_client_caps_hops() {
-    let _lock = crate::test_env_lock::lock_async().await;
-    let _env = crate::test_env_lock::EnvGuard::capture(&[
-        "CONTEXTLATTICE_ORCHESTRATOR_URL",
-        "MEMMCP_ORCHESTRATOR_URL",
-        "HTTP_PROXY",
-        "HTTPS_PROXY",
-        "ALL_PROXY",
-    ]);
-    std::env::remove_var("HTTP_PROXY");
-    std::env::remove_var("HTTPS_PROXY");
-    std::env::remove_var("ALL_PROXY");
+    if !crate::test_env_lock::proxy_test_in_child("alpha_runtime::runtime_status_sec_tests::contextlattice_probe_reports_unreachable_for_closed_port_and_limited_client_caps_hops").await {
+        return;
+    }
 
     let closed = TcpListener::bind(("127.0.0.1", 0))
         .await

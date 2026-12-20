@@ -113,8 +113,13 @@ async fn publish_refuses_redirects_and_never_forwards_bearer_token() {
 
 #[tokio::test]
 async fn publish_omits_error_body_and_bypasses_proxy_on_localhost() {
-    let _lock = crate::test_env_lock::lock_async().await;
-    let _env = crate::test_env_lock::EnvGuard::capture(&["HTTP_PROXY", "ALL_PROXY", "NO_PROXY"]);
+    if !crate::test_env_lock::proxy_test_in_child(
+        "commands::skills_publish::tests::publish_omits_error_body_and_bypasses_proxy_on_localhost",
+    )
+    .await
+    {
+        return;
+    }
     let dir = create_fixture(VALID_SKILL_MD, Some(SYNTHETIC_TOKEN)).await;
 
     let proxy = MockServer::start().await;

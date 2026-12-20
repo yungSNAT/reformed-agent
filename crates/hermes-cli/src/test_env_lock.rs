@@ -3,6 +3,34 @@ use tokio::sync::{Mutex, MutexGuard};
 // A Tokio mutex so async tests can hold the guard across `.await`.
 static LOCK: Mutex<()> = Mutex::const_new(());
 
+/// Proxy settings affect every HTTP client, including callers outside this lock.
+pub(crate) async fn proxy_test_in_child(name: &str) -> bool {
+    const CHILD: &str = "HERMES_CLI_PROXY_TEST";
+    if std::env::var(CHILD).as_deref() == Ok(name) {
+        return true;
+    }
+    let mut command = tokio::process::Command::new(std::env::current_exe().unwrap());
+    command
+        .arg("--exact")
+        .arg(name)
+        .env(CHILD, name)
+        .kill_on_drop(true);
+    for key in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"] {
+        command.env_remove(key).env_remove(key.to_ascii_lowercase());
+    }
+    let output = tokio::time::timeout(std::time::Duration::from_secs(30), command.output())
+        .await
+        .expect("proxy test timed out")
+        .expect("run proxy test");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("test result: ok. 1 passed;"),
+        "{name}: {stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    false
+}
+
 /// For plain `#[test]` functions. Panics if called inside a Tokio runtime.
 pub(crate) fn lock() -> MutexGuard<'static, ()> {
     LOCK.blocking_lock()
