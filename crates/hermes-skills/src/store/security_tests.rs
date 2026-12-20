@@ -18,14 +18,12 @@ fn skill(name: &str, content: &str) -> hermes_core::types::Skill {
 async fn oversized_skill_write_preserves_readable_file() {
     let root = tempdir().unwrap();
     let path = root.path().join("SKILL.md");
-    let mut bytes = vec![b'x'; super::MAX_SKILL_META_BYTES];
+    const ONE_MIB: usize = 1_048_576;
+    let mut bytes = vec![b'x'; ONE_MIB];
     super::write_skill_file_no_follow(&path, &bytes).unwrap();
     bytes.push(b'y');
     assert!(super::write_skill_file_no_follow(&path, &bytes).is_err());
-    assert_eq!(
-        fs::read(&path).await.unwrap(),
-        &bytes[..super::MAX_SKILL_META_BYTES]
-    );
+    assert_eq!(fs::read(&path).await.unwrap(), &bytes[..ONE_MIB]);
 }
 
 #[tokio::test]
