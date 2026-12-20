@@ -26,10 +26,10 @@ const SECRET_KEYS: [&str; 4] = [
 ];
 
 const MIXED_ENV_FIXTURE: [(&str, &str); 28] = [
-    ("Path", "/usr/bin"),
+    ("PATH", "/usr/bin"),
     ("HOME", "/tmp/home"),
     ("USERPROFILE", "C:\\Profiles\\demo"),
-    ("SystemRoot", "C:\\Windows"),
+    ("SYSTEMROOT", "C:\\Windows"),
     ("windir", "C:\\Windows"),
     ("PATHEXT", ".COM;.EXE"),
     ("ComSpec", "C:\\Windows\\System32\\cmd.exe"),
@@ -151,13 +151,6 @@ fn assert_git_child_env_scrubbed(repo_path: &Path) {
         out.status.success(),
         "git env probe must exit zero: {stderr}"
     );
-    let stdout_text = String::from_utf8_lossy(&out.stdout);
-    for marker in ["poison", "canary-"] {
-        assert!(
-            !stdout_text.contains(marker),
-            "parent value reached git child"
-        );
-    }
     let child = parse_env_output_lines(&out.stdout);
     let parent: Vec<(String, String)> = std::env::vars_os()
         .map(|(k, v)| {
@@ -173,7 +166,12 @@ fn assert_git_child_env_scrubbed(repo_path: &Path) {
         let allowed = set_here || is_allowed_subprocess_env_key(key);
         assert!(!inherited || allowed, "git child inherited {key}");
     }
-    for key in POISONED_GIT_ENV.map(|(k, _)| k).iter().chain(&["GIT_DIR"]) {
+    for key in POISONED_GIT_ENV
+        .map(|(k, _)| k)
+        .iter()
+        .chain(&SECRET_KEYS)
+        .chain(&["GIT_DIR"])
+    {
         assert!(
             !env_contains_key_ci(&child, key),
             "git child inherited {key}"
@@ -242,7 +240,13 @@ fn scrubbed_env_keeps_allowlist_and_strips_parent_secrets() {
         })
         .collect();
 
-    assert_eq!(kept.len(), 14, "only allowlisted keys remain");
+    assert_eq!(
+        kept.len(),
+        if cfg!(windows) { 14 } else { 11 },
+        "only allowlisted keys remain"
+    );
+    assert!(is_allowed_subprocess_env_key("HOME"));
+    assert_eq!(is_allowed_subprocess_env_key("home"), cfg!(windows));
     assert!(is_allowed_subprocess_env_key("LC_ALL"));
     assert!(!is_allowed_subprocess_env_key("LC_"), "bare LC_ rejected");
     for secret in SECRET_KEYS {
@@ -276,9 +280,15 @@ fn isolated_hardened_git_cmd_and_checkpoint_workflow_scrub_env() {
     }
     let repo = init_repo();
     let poison_git_dir = repo.path().join("missing-poison-git-dir");
+    let path = std::env::var_os("PATH").expect("PATH");
+    let allowed = std::env::join_paths(
+        std::env::split_paths(&path).chain([repo.path().join("canary-poison-bin")]),
+    )
+    .expect("test path");
     let bad_cfg = Path::new("'core.hooksPath=/tmp/poison-hooks'");
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut extra = vec![
+        ("PATH", Some(Path::new(&allowed))),
         ("GIT_DIR", Some(poison_git_dir.as_path())),
         ("GIT_CONFIG_PARAMETERS", Some(bad_cfg)),
         ("GIT_EXEC_PATH", Some(Path::new("/tmp/poison-exec-path"))),

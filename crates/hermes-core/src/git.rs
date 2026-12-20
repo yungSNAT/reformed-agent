@@ -2,12 +2,64 @@
 //! hostile: nothing in it can make git run a program or fetch.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::subprocess::CommandNoWindowExt;
+
+/// Minimal parent environment allowlist forwarded to checkpoint subprocesses.
+const ALLOWED_SUBPROCESS_ENV_KEYS: &[&str] = &[
+    "PATH",
+    "HOME",
+    "USERPROFILE",
+    "SYSTEMROOT",
+    "WINDIR",
+    "PATHEXT",
+    "COMSPEC",
+    "TEMP",
+    "TMP",
+    "TMPDIR",
+    "LANG",
+    "LC_ALL",
+    "LC_COLLATE",
+    "LC_CTYPE",
+    "LC_MESSAGES",
+    "LC_MONETARY",
+    "LC_NUMERIC",
+    "LC_TIME",
+];
+
+/// Returns whether `key` is part of the minimal subprocess environment allowlist.
+pub fn is_allowed_subprocess_env_key(key: &str) -> bool {
+    ALLOWED_SUBPROCESS_ENV_KEYS
+        .iter()
+        .any(|allowed| key == *allowed || (cfg!(windows) && key.eq_ignore_ascii_case(allowed)))
+}
+
+/// Filters `vars` down to the minimal non-secret subprocess environment allowlist.
+pub fn filter_scrubbed_env<I>(vars: I) -> Vec<(OsString, OsString)>
+where
+    I: IntoIterator<Item = (OsString, OsString)>,
+{
+    vars.into_iter()
+        .filter(|(k, _)| k.to_str().is_some_and(is_allowed_subprocess_env_key))
+        .collect()
+}
+
+/// Clears inherited parent environment variables and forwards only the allowlist.
+pub fn apply_scrubbed_subprocess_env(cmd: &mut Command) {
+    cmd.env_clear();
+    cmd.envs(filter_scrubbed_env(std::env::vars_os()));
+}
+
+fn probe_command(git: &std::ffi::OsStr) -> Command {
+    let mut command = Command::new(git);
+    apply_scrubbed_subprocess_env(&mut command);
+    command
+}
 
 /// How `workspace_git` keeps git from fetching an object the repository lacks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,7 +88,7 @@ fn probe_lazy_fetch_guard(git: &std::ffi::OsStr) -> Option<LazyFetchGuard> {
     // `git version` reads no repository.
     let version = |option: Option<&str>| {
         output_within_timeout(
-            Command::new(git)
+            probe_command(git)
                 .args(option)
                 .arg("version")
                 .stdin(std::process::Stdio::null())
@@ -81,7 +133,7 @@ fn honours_no_lazy_fetch_env(git: &std::ffi::OsStr, tmp: &Path) -> bool {
     };
     let run = |repo: &str, args: &[&str]| {
         output_within_timeout(
-            Command::new(git)
+            probe_command(git)
                 .arg("-C")
                 .arg(dir.path().join(repo))
                 .args(args)

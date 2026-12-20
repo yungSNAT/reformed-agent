@@ -1,12 +1,14 @@
 //! Budgets, path/identifier validation and hardened internal Git runner (`T3C-1`).
 
-use std::ffi::OsString;
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+pub(crate) use hermes_core::git::apply_scrubbed_subprocess_env;
+#[cfg(test)]
+pub(crate) use hermes_core::git::{filter_scrubbed_env, is_allowed_subprocess_env_key};
 use hermes_core::git::{lazy_fetch_guard, LazyFetchGuard};
 use hermes_core::subprocess::CommandNoWindowExt;
 use tempfile::TempDir;
@@ -20,28 +22,6 @@ pub const CHECKPOINT_REF_PREFIX: &str = "refs/reformed-checkpoints";
 const MAX_STDERR_BYTES: u64 = 64 * 1024;
 /// Default maximum stdout bytes for metadata Git commands (4 MiB).
 pub(crate) const MAX_META_STDOUT_BYTES: u64 = 4 * 1024 * 1024;
-
-/// Minimal parent environment allowlist forwarded to checkpoint subprocesses.
-const ALLOWED_SUBPROCESS_ENV_KEYS: &[&str] = &[
-    "PATH",
-    "HOME",
-    "USERPROFILE",
-    "SYSTEMROOT",
-    "WINDIR",
-    "PATHEXT",
-    "COMSPEC",
-    "TEMP",
-    "TMP",
-    "TMPDIR",
-    "LANG",
-    "LC_ALL",
-    "LC_COLLATE",
-    "LC_CTYPE",
-    "LC_MESSAGES",
-    "LC_MONETARY",
-    "LC_NUMERIC",
-    "LC_TIME",
-];
 
 /// Static Git hardening flags passed on every internal checkpoint invocation.
 const HARDENED_GIT_FLAGS: [&str; 18] = [
@@ -294,29 +274,6 @@ pub fn validate_rel_path(worktree_root: &Path, rel: &Path) -> Result<String, Che
 /// Creates a guaranteed-empty temporary directory used for `core.hooksPath`.
 pub(crate) fn empty_hooks_dir() -> Result<TempDir, CheckpointError> {
     Ok(TempDir::new()?)
-}
-
-/// Returns whether `key` is part of the minimal subprocess environment allowlist.
-pub(crate) fn is_allowed_subprocess_env_key(key: &str) -> bool {
-    ALLOWED_SUBPROCESS_ENV_KEYS
-        .iter()
-        .any(|allowed| key.eq_ignore_ascii_case(allowed))
-}
-
-/// Filters `vars` down to the minimal non-secret subprocess environment allowlist.
-pub(crate) fn filter_scrubbed_env<I>(vars: I) -> Vec<(OsString, OsString)>
-where
-    I: IntoIterator<Item = (OsString, OsString)>,
-{
-    vars.into_iter()
-        .filter(|(k, _)| k.to_str().is_some_and(is_allowed_subprocess_env_key))
-        .collect()
-}
-
-/// Clears inherited parent environment variables and forwards only the allowlist.
-pub(crate) fn apply_scrubbed_subprocess_env(cmd: &mut Command) {
-    cmd.env_clear();
-    cmd.envs(filter_scrubbed_env(std::env::vars_os()));
 }
 
 /// Builds a hardened internal Git command with a scrubbed minimal environment,
