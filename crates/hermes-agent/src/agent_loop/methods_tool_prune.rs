@@ -1,72 +1,30 @@
-/// Platforms a program paces, which `cache_ttl: auto` keeps on `5m`: upstream's
-/// machine-paced session sources plus `http`, this port's API server.
-const MACHINE_PACED_PLATFORMS: &[&str] = &[
-    "subagent",
-    "cron",
-    "oneshot",
-    "webhook",
-    "kanban",
-    "api",
-    "api_server",
-    "tool",
-    "batch",
-    "curator",
-    "a2a",
-    "msgraph_webhook",
-    "gateway_hygiene",
-    "http",
-];
-
 impl AgentLoop {
-    /// The cache tier in force: `1h` only on the Anthropic provider, the one
-    /// that writes the `ttl` on its markers. `auto` is `1h` once the session
-    /// upgraded (see [`Self::upgrade_auto_cache_tier`]), else `5m`.
+    /// The cache tier in force (see [`crate::context::cache_tier::effective`]).
     fn prompt_cache_ttl(&self) -> hermes_config::PromptCacheTtl {
-        use hermes_config::PromptCacheTtl;
         let (provider, _) = self.extract_provider_and_model(&self.config.model);
-        if provider != "anthropic" {
-            return PromptCacheTtl::FiveMinutes;
-        }
-        match self.config.prompt_caching.cache_ttl {
-            PromptCacheTtl::Auto
-                if self.human_paced()
-                    && self
-                        .config
-                        .session_id
-                        .as_deref()
-                        .is_some_and(tool_result_prune::auto_tier_upgraded) =>
-            {
-                PromptCacheTtl::OneHour
-            }
-            PromptCacheTtl::Auto => PromptCacheTtl::FiveMinutes,
-            ttl => ttl,
-        }
+        crate::context::cache_tier::effective(
+            self.config.prompt_caching.cache_ttl,
+            provider == "anthropic",
+            self.human_paced(),
+            self.config.session_id.as_deref(),
+        )
     }
 
-    /// A chat a person types into: not a sub-agent, not a machine-paced platform.
     fn human_paced(&self) -> bool {
-        let platform = self.config.platform.as_deref().unwrap_or("cli");
-        self.delegate_depth == 0
-            && !MACHINE_PACED_PLATFORMS.contains(&platform.trim().to_ascii_lowercase().as_str())
+        crate::context::cache_tier::human_paced(
+            self.config.platform.as_deref(),
+            self.delegate_depth,
+        )
     }
 
-    /// Run start under `cache_ttl: auto`: a human-paced chat whose 5-minute
-    /// entry expired (the person paused) asks for `1h` from now on, as
-    /// upstream does. A 1h write costs 2x input against 1.25x for 5m and pays
-    /// only across such pauses.
+    /// Run start under `cache_ttl: auto`: a paused human-paced chat moves to
+    /// `1h` (see [`crate::context::cache_tier::upgrade_after_pause`]).
     fn upgrade_auto_cache_tier(&self) {
-        if self.config.prompt_caching.cache_ttl != hermes_config::PromptCacheTtl::Auto
-            || !self.human_paced()
-        {
-            return;
-        }
-        let five_minutes =
-            Duration::from_secs(hermes_config::PromptCacheTtl::FiveMinutes.seconds());
-        if let Some(session_id) = self.config.session_id.as_deref() {
-            if tool_result_prune::cache_expired(session_id, five_minutes) {
-                tool_result_prune::mark_auto_tier_upgraded(session_id);
-            }
-        }
+        crate::context::cache_tier::upgrade_after_pause(
+            self.config.prompt_caching.cache_ttl,
+            self.human_paced(),
+            self.config.session_id.as_deref(),
+        );
     }
 
     /// A manual compaction hint only. Never rewrite a warm prefix on a timer.

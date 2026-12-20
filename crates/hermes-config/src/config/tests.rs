@@ -666,7 +666,7 @@ terminal:
     #[test]
     fn prompt_caching_reads_the_documented_keys_and_defaults_to_spending_nothing() {
         let cfg = GatewayConfig::default();
-        assert_eq!(cfg.prompt_caching.cache_ttl, PromptCacheTtl::Auto);
+        assert_eq!(cfg.prompt_caching.cache_ttl, PromptCacheTtl::FiveMinutes);
         assert_eq!(cfg.prompt_caching.keep_alive.pings(), 0);
         assert!(!cfg.prompt_caching.compact_when_cold);
 
@@ -705,16 +705,13 @@ prompt_caching:
     }
 
     #[test]
-    fn prompt_caching_accepts_upstream_auto_tier() {
+    fn prompt_caching_offers_the_auto_tier_as_an_opt_in() {
         let cfg: GatewayConfig =
             serde_yaml::from_str("prompt_caching:\n  cache_ttl: auto\n").expect("auto");
         assert_eq!(cfg.prompt_caching.cache_ttl, PromptCacheTtl::Auto);
         assert_eq!(cfg.prompt_caching.cache_ttl.seconds(), 300);
-        // Auto is the default, so a saved config omits it; an explicit 5m is kept.
-        assert!(!serde_yaml::to_string(&cfg).expect("serialize").contains("prompt_caching"));
-        let five: GatewayConfig =
-            serde_yaml::from_str("prompt_caching:\n  cache_ttl: 5m\n").expect("5m");
-        assert!(serde_yaml::to_string(&five).expect("serialize").contains("cache_ttl: 5m"));
+        // 5m stays the default, so a saved config keeps an explicit auto.
+        assert!(serde_yaml::to_string(&cfg).expect("serialize").contains("cache_ttl: auto"));
         assert!(serde_yaml::from_str::<GatewayConfig>("prompt_caching:\n  cache_ttl: Auto\n").is_err());
     }
 
@@ -732,8 +729,13 @@ prompt_caching:
         assert_eq!(read("\" 9 \""), Some(9));
         assert_eq!(read("\"4.5\""), Some(4));
         assert_eq!(read("99999999999"), Some(u32::MAX));
-        for none in ["null", "0", "-1", "unlimited", "\"\"", "true", "[1]"] {
-            assert_eq!(read(none), None, "{none}");
+        // An explicit opt-out is `Some(0)`: no turn cap.
+        for unlimited in ["null", "0", "-1", "-1.5", "-.inf", "unlimited", "\" Unlimited \""] {
+            assert_eq!(read(unlimited), Some(0), "{unlimited}");
+        }
+        // A typo is unset, so the default cap still holds.
+        for unreadable in ["30x", "\"\"", "true", "[1]", ".nan", "\"NaN\""] {
+            assert_eq!(read(unreadable), None, "{unreadable}");
         }
         let cfg: GatewayConfig = serde_yaml::from_str("delegation:\n  max_iterations: 5\n").unwrap();
         assert!(serde_yaml::to_string(&cfg).unwrap().contains("max_iterations: 5"));

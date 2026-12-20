@@ -12,7 +12,7 @@
 //! when `read_file` runs on this machine, and go with their session when it is
 //! deleted.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -40,7 +40,7 @@ pub const ARCHIVE_LIST_HEADING: &str =
 const STUB_ARGS_MAX: usize = 120;
 /// Past this size a stub says to read the archive in parts.
 const PAGED_RESULT_CHARS: usize = 100_000;
-const CLOCK_SESSIONS_MAX: usize = 1_000;
+pub(crate) const CLOCK_SESSIONS_MAX: usize = 1_000;
 /// Claude's cache markers ask for the default 5-minute entry.
 const ANTHROPIC_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
 /// Other providers' automatic prefix caches, as the upstream clock declares them.
@@ -393,7 +393,7 @@ pub(crate) fn record_cache_touch_at(session_id: &str, at: Instant) {
     touch_clock(&mut clock, session_id, at);
 }
 
-fn touch_clock(clock: &mut HashMap<String, Instant>, session_id: &str, at: Instant) {
+pub(crate) fn touch_clock(clock: &mut HashMap<String, Instant>, session_id: &str, at: Instant) {
     clock.insert(session_id.to_string(), at);
     if clock.len() > CLOCK_SESSIONS_MAX {
         if let Some(oldest) = clock
@@ -435,26 +435,6 @@ pub fn cache_ttl_for_model(model: &str, ttl: hermes_config::PromptCacheTtl) -> D
     } else {
         AUTOMATIC_CACHE_TTL
     }
-}
-
-/// Sessions whose `cache_ttl: auto` tier moved to `1h`.
-static AUTO_TIER_UPGRADED: LazyLock<Mutex<HashSet<String>>> =
-    LazyLock::new(|| Mutex::new(HashSet::new()));
-
-/// Keep `session_id` on the `1h` tier for the rest of the process.
-pub fn mark_auto_tier_upgraded(session_id: &str) {
-    AUTO_TIER_UPGRADED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .insert(session_id.to_string());
-}
-
-/// True when `session_id`'s `cache_ttl: auto` tier moved to `1h`.
-pub fn auto_tier_upgraded(session_id: &str) -> bool {
-    AUTO_TIER_UPGRADED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .contains(session_id)
 }
 
 /// True when this process saw `session_id` use its cache more than `ttl` ago.

@@ -7,6 +7,7 @@
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PromptCacheTtl {
     /// The provider's default lifetime; requests carry no `ttl`.
+    #[default]
     #[serde(rename = "5m")]
     FiveMinutes,
     /// The 1-hour tier: cache writes cost 2x base input instead of 1.25x.
@@ -14,8 +15,7 @@ pub enum PromptCacheTtl {
     OneHour,
     /// `1h` for a chat a person types into, from its first request after its
     /// 5-minute entry expired; `5m` before that and for sub-agents and
-    /// machine-paced platforms. The default, as upstream.
-    #[default]
+    /// machine-paced platforms. Opt-in: it can cost more than `5m`.
     #[serde(rename = "auto")]
     Auto,
 }

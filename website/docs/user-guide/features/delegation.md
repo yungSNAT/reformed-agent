@@ -163,25 +163,18 @@ Certain toolsets are blocked for subagents regardless of what you specify:
 
 ## Max Iterations
 
-Subagents have no turn cap by default, as in upstream Hermes Agent v1.0. Earlier releases of this port capped each child at 12 turns (fewer when the parent's `max_turns` was low); that cap is gone, and the parent's `max_turns` no longer limits its children. **A long delegated task can therefore make more model calls and cost more than before.** A child still stops after 600 seconds of wall-clock time, at `agent.max_session_cost_usd` or the parent's remaining budget, or when the parent is interrupted. To cap each child's turns, set `delegation.max_iterations`:
+Each subagent stops after **50** turns unless `delegation.max_iterations` sets another cap. Earlier releases of this port capped each child at 12 turns (fewer when the parent's `max_turns` was low); the default is now 50, and the parent's `max_turns` no longer limits its children. **A long delegated task can therefore make more model calls and cost more than before.** A child also stops at the child timeout below, at `agent.max_session_cost_usd` or the parent's remaining budget, or when the parent is interrupted.
 
 ```yaml
 delegation:
-  max_iterations: 30   # unset, null, 0, -1 or "unlimited" = no cap
+  max_iterations: 30   # default 50; null, 0, -1 or "unlimited" = no turn cap
 ```
 
-The setting applies to every child; a `max_iterations` value passed to `delegate_task` is not used.
+Without a turn cap a child still stops at the child timeout, the cost cap or a parent interrupt. `HERMES_MAX_TURNS_UNLIMITED=1` lifts this cap as it lifts `agent.max_turns`. A value the setting cannot read is logged and the default of 50 applies. The setting applies to every child; a `max_iterations` value passed to `delegate_task` is not used.
 
 ## Child Timeout
 
-Subagents are killed as stuck if they go quiet for more than `delegation.child_timeout_seconds` wall-clock seconds. The default is **600** (10 minutes) — bumped up from 300s in earlier releases because high-reasoning models on non-trivial research tasks were getting killed mid-think. Tune it per-install:
-
-```yaml
-delegation:
-  child_timeout_seconds: 600   # default
-```
-
-Lower it for fast local models; raise it for slow reasoning models on hard problems. The timer resets every time the child makes an API call or tool call — only genuinely idle workers trigger the kill.
+Each subagent has **600** seconds (10 minutes) of wall-clock time from its start. This port does not read `delegation.child_timeout_seconds`, and the timer does not reset on activity. When the time is up the parent gets a `timeout` result and the child is told to stop; it stops at its next interrupt check, which can come only after a model or tool call in progress returns.
 
 :::tip Diagnostic dump on zero-call timeout
 If a subagent times out having made **zero** API calls (usually: provider unreachable, auth failure, or tool-schema rejection), `delegate_task` writes a structured diagnostic to `~/.hermes/logs/subagent-timeout-<session>-<timestamp>.log` containing the subagent's config snapshot, credential-resolution trace, and any early error messages. Much easier to root-cause than the previous silent-timeout behavior.
@@ -261,7 +254,7 @@ For **durable long-running work** that must survive interrupts or outlive the cu
 ```yaml
 # In ~/.hermes/config.yaml
 delegation:
-  # max_iterations: 50                      # Turn cap per child (default: unset = no cap)
+  max_iterations: 50                        # Max turns per child (default: 50)
   # max_concurrent_children: 3              # Parallel children per batch (default: 3)
   # max_spawn_depth: 1                      # Tree depth (1-3, default 1 = flat). Raise to 2 to allow orchestrator children to spawn leaves; 3 for three levels.
   # orchestrator_enabled: true              # Disable to force all children to leaf role.

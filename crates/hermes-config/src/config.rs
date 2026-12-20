@@ -294,7 +294,8 @@ pub struct DelegationConfig {
     /// Optional direct API key override for delegated child agents.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_key: Option<String>,
-    /// Turn cap for each child agent; `None` sets none of its own.
+    /// Turn cap for each child agent. `None` (unset) keeps the runtime's
+    /// default cap; `Some(0)` is an explicit opt-out of any turn cap.
     #[serde(
         default,
         deserialize_with = "deserialize_turn_limit",
@@ -304,23 +305,29 @@ pub struct DelegationConfig {
 }
 
 /// A turn limit read as upstream reads `agent.max_turns`: a positive number
-/// (or numeric string) is the limit; null, 0, a negative number,
-/// `"unlimited"` or anything unreadable sets none.
+/// (or numeric string) is the limit; null, 0, a negative number or
+/// `"unlimited"` is `Some(0)`, no turn cap. Anything else is logged and read
+/// as unset, so a typo keeps the default cap instead of removing it.
 fn deserialize_turn_limit<'de, D>(deserializer: D) -> Result<Option<u32>, D::Error>
 where
     D: Deserializer<'de>,
 {
-    let float = |f: f64| f as i64;
-    let n = match serde_yaml::Value::deserialize(deserializer)? {
-        serde_yaml::Value::Number(n) => n.as_i64().or_else(|| n.as_f64().map(float)),
+    let float = |f: f64| (!f.is_nan()).then_some(f as i64);
+    let raw = serde_yaml::Value::deserialize(deserializer)?;
+    let n = match &raw {
+        serde_yaml::Value::Null => Some(0),
+        serde_yaml::Value::Number(n) => n.as_i64().or_else(|| n.as_f64().and_then(float)),
+        serde_yaml::Value::String(s) if s.trim().eq_ignore_ascii_case("unlimited") => Some(0),
         serde_yaml::Value::String(s) => {
             let s = s.trim();
-            s.parse().ok().or_else(|| s.parse().ok().map(float))
+            s.parse().ok().or_else(|| s.parse().ok().and_then(float))
         }
         _ => None,
     };
-    Ok(n.filter(|n| *n > 0)
-        .map(|n| u32::try_from(n).unwrap_or(u32::MAX)))
+    if n.is_none() {
+        tracing::warn!("delegation.max_iterations {raw:?} is not a number or 'unlimited'; using the default cap");
+    }
+    Ok(n.map(|n| u32::try_from(n.max(0)).unwrap_or(u32::MAX)))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

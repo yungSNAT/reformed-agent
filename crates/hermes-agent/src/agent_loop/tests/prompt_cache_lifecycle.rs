@@ -177,8 +177,12 @@ fn the_one_hour_tier_applies_only_on_the_anthropic_provider() {
 #[tokio::test]
 async fn auto_tier_moves_a_paused_chat_to_one_hour_as_upstream_does() {
     use hermes_config::PromptCacheTtl::{Auto, FiveMinutes, OneHour};
-    let auto = hermes_config::PromptCachingConfig::default();
-    assert_eq!(auto.cache_ttl, Auto, "upstream's default");
+    let auto = hermes_config::PromptCachingConfig {
+        cache_ttl: Auto,
+        ..Default::default()
+    };
+    let default_ttl = hermes_config::PromptCachingConfig::default().cache_ttl;
+    assert_eq!(default_ttl, FiveMinutes, "auto is opt-in");
     let paused = Instant::now()
         .checked_sub(Duration::from_secs(301))
         .expect("five minutes ago");
@@ -218,7 +222,7 @@ async fn auto_tier_moves_a_paused_chat_to_one_hour_as_upstream_does() {
         crate::context::tool_result_prune::record_cache_touch_at("auto-machine", paused);
         machine.config.session_id = Some("auto-machine".into());
         machine.upgrade_auto_cache_tier();
-        assert!(!crate::context::tool_result_prune::auto_tier_upgraded("auto-machine"));
+        assert!(!crate::context::cache_tier::is_upgraded("auto-machine"));
     }
 
     // A messaging platform is human-paced; a session without an id never upgrades.
@@ -243,7 +247,7 @@ async fn auto_tier_moves_a_paused_chat_to_one_hour_as_upstream_does() {
         agent.upgrade_auto_cache_tier();
         assert_eq!(agent.prompt_cache_ttl(), pin);
     }
-    assert!(!crate::context::tool_result_prune::auto_tier_upgraded("auto-pinned"));
+    assert!(!crate::context::cache_tier::is_upgraded("auto-pinned"));
 }
 
 #[tokio::test]

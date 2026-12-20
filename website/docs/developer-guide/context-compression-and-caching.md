@@ -322,9 +322,10 @@ The marker is applied differently based on content type:
    for the compressed region but the system prompt cache survives. The rolling
    3-message window re-establishes caching within 1-2 turns.
 
-4. **TTL selection**: Default is `auto`: `5m` until a human-paced session's
-   5-minute entry expires, then `1h` for the rest of the session. Sub-agents
-   and machine-paced platforms stay on `5m`. Pin `5m` or `1h` to choose a tier.
+4. **TTL selection**: Default is `5m` (5 minutes). Use `1h` for long-running
+   sessions where the user takes breaks between turns. `auto` starts on `5m`
+   and moves a human-paced session to `1h` once its 5-minute entry expires;
+   sub-agents and machine-paced platforms stay on `5m`.
 
 ### Enabling Prompt Caching
 
@@ -333,9 +334,9 @@ Prompt caching is automatically enabled when:
 - The provider supports `cache_control` (native Anthropic API or OpenRouter)
 
 ```yaml
-# config.yaml — TTL is configurable ("auto", "5m" or "1h")
+# config.yaml — TTL is configurable ("5m", "1h" or "auto")
 prompt_caching:
-  cache_ttl: "auto"
+  cache_ttl: "5m"
   keep_alive:
     max_pings: 0          # billed keep-alive requests per idle stretch; 0 = off
     max_idle_minutes: 60
