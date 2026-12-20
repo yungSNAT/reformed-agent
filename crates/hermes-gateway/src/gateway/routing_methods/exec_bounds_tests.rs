@@ -82,6 +82,34 @@ fn map_quick_exec_result_handles_errors_and_output_precedence() {
         stderr_truncated: false,
     };
     assert_eq!(format_quick_exec_output(&stdout_wins), "out-val");
+
+    let stdout_cut = BoundedCommandOutput {
+        stdout: b"out-val\n".to_vec(),
+        stdout_truncated: true,
+        stderr_truncated: false,
+        ..stdout_wins
+    };
+    assert_eq!(
+        format_quick_exec_output(&stdout_cut),
+        "out-val\n[output truncated]"
+    );
+
+    let stderr_cut = BoundedCommandOutput {
+        status: zero_exit_status(),
+        stdout: b"  \n".to_vec(),
+        stderr: b"err-val\n".to_vec(),
+        stdout_truncated: true,
+        stderr_truncated: false,
+    };
+    assert_eq!(format_quick_exec_output(&stderr_cut), "err-val");
+    let stderr_cut = BoundedCommandOutput {
+        stderr_truncated: true,
+        ..stderr_cut
+    };
+    assert_eq!(
+        format_quick_exec_output(&stderr_cut),
+        "err-val\n[output truncated]"
+    );
 }
 
 #[tokio::test]
@@ -114,8 +142,11 @@ async fn run_quick_exec_with_shell_caps_oversize_output_and_times_out() {
     let capped = Gateway::run_quick_exec_with_shell(cases.shell, "big", cases.big_cmd, 15)
         .await
         .expect("oversize command should succeed with bounded output");
-    assert_eq!(capped.len(), MAX_CAPTURED_STREAM_BYTES);
-    assert!(capped.bytes().all(|b| b == b'a'));
+    let body = capped
+        .strip_suffix("\n[output truncated]")
+        .expect("oversize output carries the truncation notice");
+    assert_eq!(body.len(), MAX_CAPTURED_STREAM_BYTES);
+    assert!(body.bytes().all(|b| b == b'a'));
 
     let timed_out = Gateway::run_quick_exec_with_shell(cases.shell, "slow", cases.sleep_cmd, 1)
         .await

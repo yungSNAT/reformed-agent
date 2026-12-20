@@ -46,9 +46,7 @@ where
         }
         let remaining = max_bytes.saturating_sub(captured.len());
         let keep = read.min(remaining);
-        if keep > 0 {
-            captured.extend_from_slice(&chunk[..keep]);
-        }
+        captured.extend_from_slice(&chunk[..keep]);
         if keep < read {
             truncated = true;
         }

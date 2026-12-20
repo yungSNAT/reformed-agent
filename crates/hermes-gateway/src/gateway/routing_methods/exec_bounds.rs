@@ -7,6 +7,8 @@ use tokio::process::Command;
 
 use crate::hooks::exec_guard::{run_bounded_command, BoundedCommandError, BoundedCommandOutput};
 
+const TRUNCATION_NOTICE: &str = "\n[output truncated]";
+
 pub(super) async fn execute_quick_command(
     command: &mut Command,
     name: &str,
@@ -21,15 +23,22 @@ pub(super) fn format_quick_exec_output(output: &BoundedCommandOutput) -> String 
         .trim_end()
         .to_string();
     if !stdout.trim().is_empty() {
-        return stdout;
+        return with_truncation_notice(stdout, output.stdout_truncated);
     }
     let stderr = String::from_utf8_lossy(&output.stderr)
         .trim_end()
         .to_string();
     if !stderr.trim().is_empty() {
-        return stderr;
+        return with_truncation_notice(stderr, output.stderr_truncated);
     }
     "Quick command completed with no output.".to_string()
+}
+
+fn with_truncation_notice(mut text: String, truncated: bool) -> String {
+    if truncated {
+        text.push_str(TRUNCATION_NOTICE);
+    }
+    text
 }
 
 pub(super) fn map_quick_exec_result(

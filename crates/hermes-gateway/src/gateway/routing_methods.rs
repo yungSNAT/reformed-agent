@@ -438,10 +438,6 @@ impl Gateway {
         cmd.env_clear()
             .envs(hermes_core::subprocess_env::hermes_subprocess_env(false))
             .args(["-c", command])
-            .kill_on_drop(true)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
             .suppress_windows_console();
         exec_bounds::execute_quick_command(&mut cmd, name, Duration::from_secs(timeout_secs)).await
     }
