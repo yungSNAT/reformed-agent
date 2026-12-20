@@ -185,7 +185,7 @@ Measured on 15 December 2026 on 1 x86_64 Linux machine (CachyOS, Linux 7.3.8-1-c
 
 | Row | Reformed Agent (`musl`, `#1217`) | mercury-hermes-rust-rewrite v0.3.1 | Ratio (other / Reformed) | Ahead |
 | --- | ---: | ---: | ---: | --- |
-| Download, `.tar.gz` bytes | 16,113,142 | 114,441,654 | 7.1 | Reformed Agent |
+| `.tar.gz` bytes (Reformed Agent: the built binary compressed locally; other tool: its release download) | 16,113,142 | 114,441,654 | 7.1 | Reformed Agent |
 | Extracted binary bytes | 34,935,984 | 177,400,624 | 5.1 | Reformed Agent |
 | Extracted archive bytes | 34,935,984 | 277,989,360 | 8.0 | Reformed Agent |
 | `--version`, warm median (min / p90), ms | 2.37 (1.31 / 2.91) | 23.43 (22.20 / 30.66) | 9.9 | Reformed Agent |
