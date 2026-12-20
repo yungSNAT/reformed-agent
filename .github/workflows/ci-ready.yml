@@ -80,10 +80,11 @@ jobs:
             # on any unrecognised path (scripts, tests, config, etc.) so windows-test
             # and coverage are never bypassed for test-affecting changes.
             case "$f" in
+              # Rust tests read these files or embed them at compile time.
+              README.md|crates/*.md|docs/parity/*.json|docs/parity/upstream-reference.txt|docs/architecture/rust-module-size-allowlist.txt)
+                rust_changed=true
+                ;;
               *.md|docs/*|website/*|.github/mutation-score/*|.github/dependabot.yml|.github/ISSUE_TEMPLATE/*|.github/assets/*|LICENSE|NOTICE|CHANGELOG*)
-                if [ "$f" = "docs/parity/upstream-reference.txt" ]; then
-                  rust_changed=true
-                fi
                 ;;
               ui-tui/*)
                 ;;
@@ -141,7 +142,8 @@ jobs:
             echo "macos_desktop=$macos_desktop"
           } >> "$GITHUB_OUTPUT"
 
-  # The workspace tests once more under instrumentation, for Codecov.
+  # The workspace tests once more under instrumentation, for Codecov, unless
+  # Sonar PR coverage has already measured this exact tree (see the reuse step).
   # On docs/metadata-only ready PRs (rust_changed == 'false'), this job is
   # skipped while macos-test -> codecov-macos still uploads flags: macos so
   # Codecov receives a commit upload, carries forward flags: core (per
@@ -151,10 +153,11 @@ jobs:
     if: >-
       !cancelled() &&
       (github.event_name != 'pull_request' ||
-        (!github.event.pull_request.draft && (needs.changes.result != 'success' || needs.changes.outputs.rust_changed == 'true')))
+        (!github.event.pull_request.draft && (needs.changes.result != 'success' || needs.changes.outputs.rust_changed != 'false')))
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
+      actions: read
       contents: read
     env:
       CARGO_INCREMENTAL: 0
@@ -166,25 +169,66 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # A draft is marked ready once Sonar PR coverage has passed, and its measure
+      # job runs the same instrumented suite as below on the head. When this merge
+      # has the head's own tree, take that report rather than run it again. Reader records
+      # (.github/sonar) are not Codecov's, so such a report is measured afresh, as
+      # is any failure to find, fetch or check one.
+      - name: Reuse Sonar PR coverage of this exact tree
+        id: reuse
+        # Only a run of this same pull request counts: a head SHA alone can also
+        # belong to another pull request against another base, or to a fork.
+        if: >-
+          github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          [[ $HEAD_SHA =~ ^[0-9a-f]{40}$ && $PR_NUMBER =~ ^[0-9]+$ ]] || exit 0
+          tree=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$HEAD_SHA" --jq .tree.sha) || exit 0
+          if [[ $tree != "$(git rev-parse 'HEAD^{tree}')" ]]; then
+            echo "The base has moved on from this head, so the suite runs here." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          for run in $(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/sonar-pr.yml/runs?head_sha=$HEAD_SHA&event=pull_request&status=success&per_page=100" --jq ".workflow_runs[] | select(any(.pull_requests[]; .number == $PR_NUMBER)) | .id"); do
+            dir="$RUNNER_TEMP/sonar-pr-$run"
+            gh run download "$run" --repo "$GITHUB_REPOSITORY" --name coverage-rust --dir "$dir" || continue
+            report="$dir/coverage-rust.lcov"
+            # A whole report ends with end_of_record; a cut-off one is measured afresh.
+            if grep -q '^SF:' "$report" && ! grep -q '^SF:\.github/sonar/' "$report" &&
+              [[ $(tail -n 1 "$report") == end_of_record ]]; then
+              mv "$report" coverage-rust.lcov
+              echo 'reused=true' >> "$GITHUB_OUTPUT"
+              echo "Reused the report of Sonar PR coverage run $run for $HEAD_SHA." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          done
       - name: Fetch upstream parity reference
+        if: steps.reuse.outputs.reused != 'true'
         run: |
           git remote add upstream https://github.com/NousResearch/hermes-agent.git || true
           git fetch --no-tags --depth=1 upstream \
             "+$(tr -d '[:space:]' < docs/parity/upstream-reference.txt):refs/remotes/upstream/parity-reference"
       - name: Install the pinned Rust toolchain
+        if: steps.reuse.outputs.reused != 'true'
         run: |
           rustup toolchain install
           rustup component add llvm-tools
       - name: Install cargo-llvm-cov and cargo-nextest
+        if: steps.reuse.outputs.reused != 'true'
         uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: cargo-llvm-cov@0.9.1,cargo-nextest@0.9.150
           fallback: none
       - name: Cache cargo
+        if: steps.reuse.outputs.reused != 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install a virtual display and mold linker
+        if: steps.reuse.outputs.reused != 'true'
         run: &install_xvfb |
           retry_apt() {
             local attempt
@@ -203,6 +247,7 @@ jobs:
           echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
       - name: Run the tests with line coverage
         id: measure_coverage
+        if: steps.reuse.outputs.reused != 'true'
         shell: bash
         env:
           REFORMED_TEST_REQUIRE_DISPLAY: '1'
@@ -260,7 +305,7 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "0"
       HERMES_NO_BROWSER: "1"
       LLVM_PROFILE_FILE_NAME: reformed-agent-%p-%m.profraw
-      RUN_RUST: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.rust_changed == 'true' }}
+      RUN_RUST: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.rust_changed != 'false' }}
     steps:
       - name: Docs/metadata fast-pass
         if: env.RUN_RUST != 'true'
@@ -286,6 +331,19 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Configure rust-lld linker
+        if: env.RUN_RUST == 'true'
+        shell: pwsh
+        run: |
+          $lldDir = Join-Path (rustc --print sysroot).Trim() 'lib\rustlib\x86_64-pc-windows-msvc\bin'
+          $lld = Join-Path $lldDir 'rust-lld.exe'
+          if (Test-Path $lld) {
+            $lldDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            'CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=rust-lld' | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            Write-Output "Using fast linker: $lld"
+          } else {
+            Write-Output 'rust-lld not found; falling back to default MSVC linker.'
+          }
       - name: Native tests with line coverage
         id: windows_coverage
         if: env.RUN_RUST == 'true'
@@ -293,10 +351,9 @@ jobs:
         run: |
           cargo llvm-cov clean --workspace
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # gateway_windows builds the matching CLI for the real desktop close and reopen tests.
           $env:REFORMED_TEST_REQUIRE_ENSURE_PROFILE = '1'
-          cargo llvm-cov nextest --locked --no-report -p hermes-cli --test gateway_windows
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo llvm-cov nextest --locked --no-report -p hermes-cli --test cli_offline_dispatch
+          cargo llvm-cov nextest --locked --no-fail-fast --no-report -p hermes-cli --test '*'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:REFORMED_TEST_REQUIRE_ENGINE = '1'
           cargo llvm-cov nextest --locked --no-fail-fast --no-report --features hermes-environments/docker `
@@ -379,7 +436,9 @@ jobs:
                 'gateway_service_cov_tests',
                 'gateway_supervise_tests',
                 'absent_streams_are_skipped_and_an_unusable_one_is_reported',
-                'windows_local_mode_off_'
+                'windows_local_mode_off_',
+                'isolated_test_profile',
+                'debug_redaction'
               )
             },
             @{
@@ -515,10 +574,6 @@ jobs:
         run: >-
           cargo test --locked --no-fail-fast --doc
           -p hermes-config -p hermes-core -p hermes-environments -p hermes-mcp -p hermes-parity-tools -p hermes-py
-      - name: Token store key in Credential Manager
-        if: ${{ !cancelled() && env.RUN_RUST == 'true' }}
-        timeout-minutes: 10
-        run: cargo test --locked -p hermes-auth --test real_credential_store -- --ignored
       - name: Token store key in Credential Manager by default
         if: ${{ !cancelled() && env.RUN_RUST == 'true' }}
         timeout-minutes: 10
@@ -536,20 +591,6 @@ jobs:
       - name: Plugin provenance tests
         if: ${{ !cancelled() && env.RUN_RUST == 'true' && steps.windows_coverage.outcome != 'success' }}
         run: cargo test --locked -p hermes-agent --lib plugin_provenance
-      - name: Windows CLI binary unit tests
-        if: ${{ !cancelled() && env.RUN_RUST == 'true' }}
-        run: |
-          cargo test --locked -p hermes-cli --bin reformed --no-run
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          foreach ($filter in @('isolated_test_profile', 'debug_redaction')) {
-            $out = cargo test --locked -p hermes-cli --bin reformed $filter
-            $rc = $LASTEXITCODE
-            $out | Write-Host
-            if ($rc -ne 0) { exit $rc }
-            if (-not (($out -join "`n") -match 'test result: ok\. [1-9]\d* passed;')) {
-              throw "Filter '$filter' matched 0 tests"
-            }
-          }
 
   # Uploads core Linux + Windows coverage to Codecov, keeping the OIDC token
   # isolated from test execution. Same-repo PRs and pushes authenticate via
@@ -693,6 +734,7 @@ jobs:
     env:
       CARGO_INCREMENTAL: 0
     strategy:
+      fail-fast: false
       matrix:
         target:
           - x86_64-unknown-linux-gnu
@@ -715,6 +757,33 @@ jobs:
           if ! command -v cross >/dev/null 2>&1; then
             cargo install cross --locked --git https://github.com/cross-rs/cross --rev a9301e91f72bba3850460512685f6b16062015ff
           fi
+      - name: Pull pinned cross container image with retry
+        run: |
+          image=$(awk -v section="[target.${{ matrix.target }}]" '
+            $0 == section { in_target = 1; next }
+            /^\[/ { in_target = 0 }
+            in_target && $1 == "image" {
+              gsub(/^[^"]*"|"[^"]*$/, "")
+              print
+              exit
+            }
+          ' Cross.toml)
+          if [ -z "$image" ]; then
+            echo "Missing image pin for ${{ matrix.target }} in Cross.toml" >&2
+            exit 1
+          fi
+          for attempt in 1 2 3; do
+            if docker pull "$image"; then
+              exit 0
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "Failed to pull $image after 3 attempts" >&2
+              exit 1
+            fi
+            delay=$((attempt * 10))
+            echo "Transient pull failure on attempt $attempt; retrying in ${delay}s..." >&2
+            sleep "$delay"
+          done
       - name: Cross build hermes
         env:
           FULL_LTO: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.release_sensitive == 'true' }}
@@ -793,10 +862,10 @@ jobs:
           persist-credentials: false
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install --component llvm-tools
-      - name: Install cargo-llvm-cov
+      - name: Install cargo-llvm-cov and cargo-nextest
         uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
-          tool: cargo-llvm-cov@0.9.1
+          tool: cargo-llvm-cov@0.9.1,cargo-nextest@0.9.150
           fallback: none
       - name: Cache cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -834,7 +903,7 @@ jobs:
         env:
           REFORMED_TEST_REQUIRE_LIVE_REFUSING_MEMBER: '1'
         run: >-
-          cargo llvm-cov --locked --no-fail-fast --remap-path-prefix --lcov --output-path coverage-rust-macos.lcov
+          cargo llvm-cov nextest --locked --no-fail-fast --remap-path-prefix --lcov --output-path coverage-rust-macos.lcov
           -p hermes-config -p hermes-environments -p hermes-mcp -p reformed-desktop -p hermes-upstream-sync
       - name: Native documentation tests
         if: ${{ !cancelled() && (steps.macos_coverage.outcome == 'success' || steps.macos_coverage.outcome == 'failure') }}

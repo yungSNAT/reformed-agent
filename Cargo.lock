@@ -2584,7 +2584,7 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "hermes-acp"
-version = "0.25.0"
+version = "0.25.2"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2603,7 +2603,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-agent"
-version = "0.25.0"
+version = "0.25.2"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -2645,7 +2645,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-app-runtime"
-version = "0.25.0"
+version = "0.25.2"
 dependencies = [
  "async-trait",
  "futures",
@@ -2663,7 +2663,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-auth"
-version = "0.25.0"
+version = "0.25.2"
 dependencies = [
  "aes-gcm",
  "apple-native-keyring-store",
@@ -2690,7 +2690,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-cli"
-version = "0.25.0"
+version = "0.25.2"
 dependencies = [
  "aes-gcm",
  "arboard",
@@ -2757,14 +2757,14 @@ dependencies = [
 
 [[package]]
 name = "hermes-cli-ui"
-version = "0.25.0"
+version = "0.25.2"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "hermes-config"
-version = "0.25.0"
+version = "0.25.2"
 dependencies = [
  "directories",
  "hermes-core",
@@ -2784,7 +2784,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-core"
-version = "0.25.0"
+version = "0.25.2"
 dependencies = [
  "async-trait",
  "bytes",
@@ -2806,7 +2806,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-cron"
-version = "0.25.0"
+version = "0.25.2"
 dependencies = [
  "async-trait",
  "aws-lc-rs",
@@ -2837,7 +2837,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-desktop-gateway"
-version = "0.25.0"
+version = "0.25.2"
 dependencies = [
  "async-trait",
  "axum",
@@ -2876,11 +2876,11 @@ dependencies = [
 
 [[package]]
 name = "hermes-entrypoint"
-version = "0.25.0"
+version = "0.25.2"
 
 [[package]]
 name = "hermes-environments"
-version = "0.25.0"
+version = "0.25.2"
 dependencies = [
  "async-trait",
  "hermes-config",
@@ -2898,7 +2898,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-eval"
-version = "0.25.0"
+version = "0.25.2"
 dependencies = [
  "async-trait",
  "clap",
@@ -2926,13 +2926,14 @@ dependencies = [
 
 [[package]]
 name = "hermes-gateway"
-version = "0.25.0"
+version = "0.25.2"
 dependencies = [
  "aes 0.8.4",
  "async-trait",
  "aws-lc-rs",
  "base64 0.22.1",
  "futures",
+ "hermes-agent",
  "hermes-config",
  "hermes-core",
  "hermes-cron",
@@ -2968,7 +2969,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-http"
-version = "0.25.0"
+version = "0.25.2"
 dependencies = [
  "async-trait",
  "aws-lc-rs",
@@ -3005,7 +3006,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-intelligence"
-version = "0.25.0"
+version = "0.25.2"
 dependencies = [
  "async-trait",
  "futures",
@@ -3027,7 +3028,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-mcp"
-version = "0.25.0"
+version = "0.25.2"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3046,7 +3047,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-parity-tests"
-version = "0.25.0"
+version = "0.25.2"
 dependencies = [
  "hermes-core",
  "hermes-intelligence",
@@ -3058,7 +3059,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-parity-tools"
-version = "0.25.0"
+version = "0.25.2"
 dependencies = [
  "clap",
  "fancy-regex",
@@ -3076,7 +3077,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-protocol-parity-tests"
-version = "0.25.0"
+version = "0.25.2"
 dependencies = [
  "async-trait",
  "hermes-acp",
@@ -3091,7 +3092,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-provider-runtime"
-version = "0.25.0"
+version = "0.25.2"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3109,7 +3110,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-py"
-version = "0.25.0"
+version = "0.25.2"
 dependencies = [
  "finl_unicode",
  "jiff",
@@ -3118,7 +3119,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-skills"
-version = "0.25.0"
+version = "0.25.2"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3148,7 +3149,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-source-parity-tests"
-version = "0.25.0"
+version = "0.25.2"
 dependencies = [
  "regex",
  "serde",
@@ -3157,7 +3158,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-telemetry"
-version = "0.25.0"
+version = "0.25.2"
 dependencies = [
  "base64 0.22.1",
  "once_cell",
@@ -3173,7 +3174,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-tool-planning"
-version = "0.25.0"
+version = "0.25.2"
 dependencies = [
  "async-trait",
  "hermes-agent",
@@ -3188,7 +3189,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-tools"
-version = "0.25.0"
+version = "0.25.2"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3233,7 +3234,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-upstream-sync"
-version = "0.25.0"
+version = "0.25.2"
 dependencies = [
  "clap",
  "hermes-py",
@@ -5892,7 +5893,7 @@ dependencies = [
 
 [[package]]
 name = "reformed-desktop"
-version = "0.25.0"
+version = "0.25.2"
 dependencies = [
  "axum",
  "clap",

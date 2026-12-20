@@ -92,7 +92,7 @@ The descriptions are the binary's own `--help` text.
 | `reformed whatsapp` | WhatsApp-specific configuration |
 | `reformed pairing` | Device pairing management |
 | `reformed claw` | OpenClaw migration utilities |
-| `reformed acp` | ACP (Agent Communication Protocol) server |
+| `reformed acp` | ACP (Agent Client Protocol) server |
 | `reformed backup` | Backup configuration and sessions |
 | `reformed import` | Import configuration from backup |
 | `reformed import-hermes-sessions` | Convert a Hermes JSONL session export into resumable snapshots in a new profile |
