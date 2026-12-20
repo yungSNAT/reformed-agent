@@ -83,7 +83,9 @@ fn openat_file(parent: RawFd, name: &str, flags: libc::c_int) -> io::Result<Opti
 }
 
 fn unix_mtime(st: &libc::stat) -> Option<SystemTime> {
-    let secs = Duration::from_secs(st.st_mtime.unsigned_abs());
+    // `time_t` is 32 bits wide on armv7 and i686 musl.
+    #[allow(clippy::useless_conversion)]
+    let secs = Duration::from_secs(u64::from(st.st_mtime.unsigned_abs()));
     let whole = if st.st_mtime.is_negative() {
         UNIX_EPOCH.checked_sub(secs)?
     } else {
