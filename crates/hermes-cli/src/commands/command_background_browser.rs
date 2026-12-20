@@ -752,22 +752,25 @@ fn load_session_from_path(
         return Ok(CommandResult::Handled);
     };
 
-    app.messages.clear();
     app.ui_messages.clear();
-    for msg in messages {
-        app.messages.push(message_from_snapshot_entry(msg));
-    }
+    app.messages = if resume_mode {
+        crate::app::resume_snapshot_messages(messages)
+    } else {
+        messages.iter().map(message_from_snapshot_entry).collect()
+    };
 
     let session_info = data.get("session_info");
     if resume_mode {
-        if let Some(restored_id) = session_info
+        let restored_id = session_info
             .and_then(|s| s.get("session_id"))
             .and_then(|v| v.as_str())
             .map(str::trim)
             .filter(|s| !s.is_empty())
-        {
-            app.resume_session_id(crate::app::resumed_session_id(restored_id));
-        }
+            .unwrap_or(session_name);
+        app.resume_session_in(
+            crate::app::resumed_session_id(restored_id),
+            crate::app::snapshot_cwd(&data).map(str::to_owned),
+        );
     }
 
     let mut model_note = String::new();
@@ -859,6 +862,14 @@ fn handle_load_command(app: &mut App, args: &[&str]) -> Result<CommandResult, Ag
     load_session_from_path(app, name, &path, false)
 }
 
+fn pick_workspace_resume_entry<'a>(
+    entries: &'a [(String, PathBuf, SystemTime)],
+    workspace: Option<&Path>,
+) -> Option<&'a (String, PathBuf, SystemTime)> {
+    let paths = entries.iter().map(|(_, path, _)| path.as_path());
+    crate::app::latest_interactive_snapshot(paths, workspace, false).map(|index| &entries[index])
+}
+
 fn handle_resume_command(app: &mut App, args: &[&str]) -> Result<CommandResult, AgentError> {
     let sessions_dir = hermes_config::hermes_home().join("sessions");
     if !sessions_dir.exists() {
@@ -872,36 +883,15 @@ fn handle_resume_command(app: &mut App, args: &[&str]) -> Result<CommandResult, 
     }
 
     if args.is_empty() {
-        // Like `hermes resume`, a bare resume skips one-shot runs.
-        let candidates: Vec<_> = entries
-            .iter()
-            .filter(|(_, path, _)| !crate::app::is_oneshot_snapshot_path(path))
-            .collect();
-        let pick = candidates
-            .iter()
-            .find(|(name, path, _)| {
-                let integrity = inspect_snapshot_integrity(path);
-                integrity.valid
-                    && integrity.message_count > 0
-                    && is_canonical_snapshot_name(name, &integrity)
-            })
-            .or_else(|| {
-                candidates.iter().find(|(name, path, _)| {
-                    let integrity = inspect_snapshot_integrity(path);
-                    integrity.valid && is_canonical_snapshot_name(name, &integrity)
-                })
-            })
-            .or_else(|| {
-                candidates
-                    .iter()
-                    .find(|(_, path, _)| inspect_snapshot_integrity(path).valid)
-            });
-        if let Some((name, path, _)) = pick {
+        // Like `hermes resume`, a bare resume skips one-shot, cron, delegated,
+        // and kanban sessions and prefers snapshots recorded in this workspace.
+        let workspace = crate::commands::snapshot_workspace();
+        if let Some((name, path, _)) = pick_workspace_resume_entry(&entries, workspace.as_deref()) {
             return load_session_from_path(app, name, path, true);
         }
         emit_command_output(
             app,
-            "No valid saved sessions found (all snapshots are malformed). Use `/sessions` to inspect and `/save` to create a fresh checkpoint.",
+            "No valid saved sessions found for this workspace. Use `/sessions` to inspect and `/save` to create a fresh checkpoint.",
         );
         return Ok(CommandResult::Handled);
     }

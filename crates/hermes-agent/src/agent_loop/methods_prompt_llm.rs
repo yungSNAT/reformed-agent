@@ -666,15 +666,16 @@ impl AgentLoop {
             let sent_at = tokio::time::Instant::now();
             let result = loop {
                 let sent = target.provider.active_credential();
+                let request = target.provider.chat_completion(
+                    &api_messages,
+                    tool_schemas,
+                    effective_max_tokens,
+                    self.config.temperature,
+                    Some(&target.wire_model),
+                    target.extra_body.as_ref(),
+                );
                 let result = self
-                    .metered_completion(target.provider.chat_completion(
-                        &api_messages,
-                        tool_schemas,
-                        effective_max_tokens,
-                        self.config.temperature,
-                        Some(&target.wire_model),
-                        target.extra_body.as_ref(),
-                    ))
+                    .metered_completion(&target.provider_name, &target.wire_model, request)
                     .await;
                 if let Err(ref e) = result {
                     if unauthorized_retry.can_attempt() && is_unauthorized_error(&e.to_string()) {
@@ -780,14 +781,15 @@ impl AgentLoop {
                                         };
                                         let fallback_with_tools = match built {
                                             Ok((provider, extra_body_for_call)) => {
-                                                self.metered_completion(provider.chat_completion(
+                                                let request = provider.chat_completion(
                                                     &api_messages,
                                                     tool_schemas,
                                                     effective_max_tokens,
                                                     self.config.temperature,
                                                     Some(&fallback_model_name),
                                                     extra_body_for_call.as_ref(),
-                                                ))
+                                                );
+                                                self.metered_completion(&active_provider, &fallback_model_name, request)
                                                 .await
                                             }
                                             Err(build_err) => Err(build_err),
@@ -816,15 +818,16 @@ impl AgentLoop {
                                 tracing::warn!(
                                     "LLM rejected tool payload; retrying once without tools"
                                 );
+                                let request = target.provider.chat_completion(
+                                    &api_messages,
+                                    &[],
+                                    effective_max_tokens,
+                                    self.config.temperature,
+                                    Some(&target.wire_model),
+                                    target.extra_body.as_ref(),
+                                );
                                 let no_tools_result = self
-                                    .metered_completion(target.provider.chat_completion(
-                                        &api_messages,
-                                        &[],
-                                        effective_max_tokens,
-                                        self.config.temperature,
-                                        Some(&target.wire_model),
-                                        target.extra_body.as_ref(),
-                                    ))
+                                    .metered_completion(&target.provider_name, &target.wire_model, request)
                                     .await;
                                 match no_tools_result {
                                     Ok(resp) => {
@@ -898,15 +901,16 @@ impl AgentLoop {
                                                 fallback_provider_name.as_str(),
                                                 fallback_model_name,
                                             );
+                                        let request = self.llm_provider.chat_completion(
+                                            &api_messages,
+                                            tool_schemas,
+                                            effective_max_tokens,
+                                            self.config.temperature,
+                                            Some(&fallback_wire_model_name),
+                                            default_extra_body.as_ref(),
+                                        );
                                         let fallback_result = self
-                                            .metered_completion(self.llm_provider.chat_completion(
-                                                &api_messages,
-                                                tool_schemas,
-                                                effective_max_tokens,
-                                                self.config.temperature,
-                                                Some(&fallback_wire_model_name),
-                                                default_extra_body.as_ref(),
-                                            ))
+                                            .metered_completion(&primary_provider, &fallback_wire_model_name, request)
                                             .await;
                                         match fallback_result {
                                             Ok(resp) => {
@@ -1032,11 +1036,12 @@ impl AgentLoop {
                 .take()
                 .unwrap_or_else(|| self.attempt_runtime(route, active_model));
             // The reply is labelled, and so priced, as the model actually streamed.
-            let streamed_model = if target.primary_fallback {
+            let mut streamed_model = if target.primary_fallback {
                 self.config.model.as_str()
             } else {
                 active_model
-            };
+            }
+            .to_owned();
             let sent_at = tokio::time::Instant::now();
             let sent = target.provider.active_credential();
             self.begin_budget_request()?;
@@ -1088,10 +1093,17 @@ impl AgentLoop {
                         &reasoning_content,
                         &tool_calls,
                     );
+                    price_attempt(
+                        &mut last_usage,
+                        &streamed_model,
+                        &self.config,
+                        &target.provider_name,
+                        &target.wire_model,
+                    );
                     return Ok(StreamCollectOutcome::Interrupted(LlmResponse {
                         message,
-                        usage: last_usage.clone(),
-                        model: streamed_model.to_string(),
+                        usage: last_usage,
+                        model: streamed_model,
                         finish_reason: Some("interrupted".to_string()),
                     }));
                 }
@@ -1244,7 +1256,20 @@ impl AgentLoop {
                     last_usage = Some(usage.clone());
                 }
                 if let Some(ref fr) = chunk.finish_reason {
-                    finish_reason = Some(fr.clone());
+                    let extra = chunk.delta.as_ref().and_then(|delta| delta.extra.as_ref());
+                    finish_reason = Some(if fr == "length"
+                        && extra.is_some_and(|value| value["truncated_tool_call"] == true)
+                    {
+                        "truncated_tool_call".to_string()
+                    } else {
+                        fr.clone()
+                    });
+                    if let Some(model) = extra
+                        .and_then(|extra| extra.get("response_model"))
+                        .and_then(serde_json::Value::as_str)
+                    {
+                        model.clone_into(&mut streamed_model);
+                    }
                 }
 
                 if chunk.finish_reason.is_some() {
@@ -1297,14 +1322,6 @@ impl AgentLoop {
                 tc.function.arguments = normalized;
             }
 
-            let has_truncated_tool_args = tool_calls.iter().any(|tc| {
-                let trimmed = tc.function.arguments.trim();
-                !trimmed.is_empty() && serde_json::from_str::<Value>(trimmed).is_err()
-            });
-            if has_truncated_tool_args {
-                finish_reason = Some("length".to_string());
-            }
-
             let message =
                 Self::assemble_stream_assistant_message(&content, &reasoning_content, &tool_calls);
 
@@ -1315,15 +1332,19 @@ impl AgentLoop {
                 last_usage.as_ref(),
                 sent_at,
             );
-            let cost = last_usage
-                .as_ref()
-                .and_then(|usage| estimate_usage_cost_usd(usage, streamed_model, &self.config))
-                .unwrap_or(0.0);
+            let cost = price_attempt(
+                &mut last_usage,
+                &streamed_model,
+                &self.config,
+                &target.provider_name,
+                &target.wire_model,
+            )
+            .unwrap_or_default();
             self.charge_session_budget(cost)?;
             return Ok(StreamCollectOutcome::Complete(LlmResponse {
                 message,
                 usage: last_usage,
-                model: streamed_model.to_string(),
+                model: streamed_model,
                 finish_reason,
             }));
         }

@@ -85,7 +85,7 @@ fn snapshot_write_reports_a_directory_at_the_destination_path() {
     fs::write(path.join("keep"), b"untouched").unwrap();
 
     let message = io_message(
-        write_session_snapshot(dir.path(), "blocked", &snapshot_info("blocked"), None, &[])
+        write_session_snapshot(dir.path(), "blocked", &snapshot_info("blocked"), None, None, &[])
             .unwrap_err(),
     );
 
