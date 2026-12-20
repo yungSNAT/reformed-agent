@@ -16,8 +16,6 @@ pub(crate) const SMALL_HTTP_BODY_MAX_BYTES: usize = 64 * 1024;
 #[cfg(any(feature = "telegram", feature = "slack", test))]
 pub(crate) const PLATFORM_JSON_MAX_BYTES: usize = 4 * 1024 * 1024;
 
-const PREALLOC_CAP_BYTES: usize = 64 * 1024;
-
 const LOOPBACK_ADDRS: [SocketAddr; 2] = [
     SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
     SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 0),
@@ -58,17 +56,13 @@ pub(crate) fn ensure_no_url_userinfo(trimmed: &str, url: Url) -> Result<Url, Str
 /// Always disables redirects and applies `timeout`. When `url` targets loopback,
 /// bypasses ambient HTTP proxies and pins `localhost` directly to loopback addresses.
 pub(crate) fn relay_http_client_builder(url: &Url, timeout: Duration) -> ClientBuilder {
-    let mut builder = Client::builder().timeout(timeout).redirect(Policy::none());
+    let builder = Client::builder().timeout(timeout).redirect(Policy::none());
     let Some(host) = url.host().filter(super::is_loopback_relay_host) else {
         return builder;
     };
-    builder = builder
-        .no_proxy()
-        .resolve_to_addrs("localhost", &LOOPBACK_ADDRS);
+    let builder = builder.no_proxy();
     match host {
-        url::Host::Domain(domain) if domain != "localhost" => {
-            builder.resolve_to_addrs(domain, &LOOPBACK_ADDRS)
-        }
+        url::Host::Domain(domain) => builder.resolve_to_addrs(domain, &LOOPBACK_ADDRS),
         _ => builder,
     }
 }
@@ -102,9 +96,10 @@ pub(crate) async fn read_bounded_bytes(
     {
         return Err(oversize_body_error(max_bytes));
     }
-    let cap = response.content_length().map_or(0, |len| {
-        len.min(max_bytes as u64).min(PREALLOC_CAP_BYTES as u64) as usize
-    });
+    // Even a larger platform response starts with at most one small body.
+    let cap = response
+        .content_length()
+        .map_or(0, |len| len.min(SMALL_HTTP_BODY_MAX_BYTES as u64) as usize);
     let mut body = Vec::with_capacity(cap);
     while let Some(chunk) = response
         .chunk()

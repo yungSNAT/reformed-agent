@@ -174,6 +174,18 @@ fn relay_urls_reject_control_characters_and_embedded_userinfo() {
 }
 
 #[test]
+fn parsed_userinfo_is_rejected_even_if_the_raw_authority_has_none() {
+    let raw = "https://idp.example.test/token";
+    let mut user = Url::parse(raw).unwrap();
+    user.set_username("demo").unwrap();
+    let mut password = Url::parse(raw).unwrap();
+    password.set_password(Some("fixture")).unwrap();
+    for url in [user, password] {
+        assert!(http_guard::ensure_no_url_userinfo(raw, url).is_err());
+    }
+}
+
+#[test]
 fn relay_http_client_builder_covers_remote_loopback_and_builder_failure() {
     let timeout = Duration::from_secs(5);
     for raw in [
@@ -190,6 +202,7 @@ fn relay_http_client_builder_covers_remote_loopback_and_builder_failure() {
     let err = build_relay_http_client_from_builder(Client::builder().user_agent("\n"))
         .expect_err("invalid user agent must fail client build");
     assert!(!err.is_empty(), "builder error must be descriptive");
+    assert_eq!(SMALL_HTTP_BODY_MAX_BYTES, 64 * 1024);
     assert_eq!(PLATFORM_JSON_MAX_BYTES, 4 * 1024 * 1024);
 }
 
