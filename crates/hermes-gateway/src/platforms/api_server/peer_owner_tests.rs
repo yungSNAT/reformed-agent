@@ -177,16 +177,18 @@ fn lookup_filters_non_established_states_and_keeps_active_established() {
             "state {state} must not match established-only peer lookup"
         );
     }
-    for state in ["04", "05"] {
-        let half_closed = single_row_table("0100007F:9C40", "0100007F:1F9A", state, 1007);
+    for state in ["01", "04", "05"] {
+        let active = single_row_table("0100007F:9C40", "0100007F:1F9A", state, 1007);
         assert_eq!(
-            lookup_peer_uid_in_proc_table(&half_closed, server, client),
+            lookup_peer_uid_in_proc_table(&active, server, client),
             Some(1007),
-            "half-closed client socket in state {state} keeps its owner UID"
+            "client socket in state {state} keeps its owner UID"
         );
         // Time-wait and orphaned rows have no socket inode and report UID 0, not the owner.
-        let orphan = half_closed.replace(" 1007 0 12345", " 0 0 0");
-        assert_eq!(lookup_peer_uid_in_proc_table(&orphan, server, client), None);
+        for inode in ["0", "00", "invalid"] {
+            let orphan = active.replace(" 1007 0 12345", &format!(" 0 0 {inode}"));
+            assert_eq!(lookup_peer_uid_in_proc_table(&orphan, server, client), None);
+        }
     }
     let mixed = [
         PROC_TCP_HEADER.to_string(),
@@ -410,8 +412,12 @@ async fn read_server_uid_fails_closed_and_refuses_the_overflow_uid() {
     assert_eq!(read_server_uid(&status, &overflow).await, Ok(65534));
     assert_eq!(
         read_server_uid(&status, &missing).await,
-        Err(PeerOwnerError::OverflowServerUid),
-        "an unreadable overflowuid falls back to the kernel default"
+        Err(PeerOwnerError::ProcessUidUnavailable)
+    );
+    write_fixture(&overflow, "invalid\n").await;
+    assert_eq!(
+        read_server_uid(&status, &overflow).await,
+        Err(PeerOwnerError::ProcessUidUnavailable)
     );
     assert!(PeerOwnerError::OverflowServerUid
         .to_string()

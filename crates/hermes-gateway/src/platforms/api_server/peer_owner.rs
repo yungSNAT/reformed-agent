@@ -62,7 +62,10 @@ impl fmt::Display for PeerOwnerError {
                 write!(f, "non-loopback address {addr} requires an auth token")
             }
             Self::ProcessUidUnavailable => {
-                write!(f, "failed to read current process effective UID")
+                write!(
+                    f,
+                    "failed to verify effective UID against kernel overflow UID"
+                )
             }
             Self::PeerUidUnavailable => {
                 write!(f, "failed to resolve loopback peer UID from /proc/net/tcp*")
@@ -262,16 +265,12 @@ mod proc_table {
     const TCP_ESTABLISHED_STATE: u8 = 0x01;
     const TCP_FIN_WAIT1_STATE: u8 = 0x04;
     const TCP_FIN_WAIT2_STATE: u8 = 0x05;
-    /// Kernel default for `/proc/sys/kernel/overflowuid`, used when that file is unreadable.
-    const DEFAULT_OVERFLOW_UID: u32 = 65534;
 
     struct ProcSocketRow {
         local: (IpAddr, u16),
         remote: (IpAddr, u16),
         state: u8,
         uid: u32,
-        /// `false` for time-wait and orphaned rows (inode 0), whose UID is not the owner's.
-        has_socket: bool,
     }
 
     /// Reads the server's effective UID, refusing the kernel overflow UID that unmapped
@@ -287,7 +286,7 @@ mod proc_table {
             .await
             .ok()
             .and_then(|text| text.trim().parse::<u32>().ok())
-            .unwrap_or(DEFAULT_OVERFLOW_UID);
+            .ok_or(PeerOwnerError::ProcessUidUnavailable)?;
         if uid == overflow_uid {
             return Err(PeerOwnerError::OverflowServerUid);
         }
@@ -369,9 +368,10 @@ mod proc_table {
         table.lines().find_map(|line| {
             let row = parse_proc_socket_row(line)?;
             let matches_endpoints = row.local == expected_client && row.remote == expected_server;
-            let half_closed =
-                row.has_socket && matches!(row.state, TCP_FIN_WAIT1_STATE | TCP_FIN_WAIT2_STATE);
-            let owned_state = row.state == TCP_ESTABLISHED_STATE || half_closed;
+            let owned_state = matches!(
+                row.state,
+                TCP_ESTABLISHED_STATE | TCP_FIN_WAIT1_STATE | TCP_FIN_WAIT2_STATE
+            );
             (matches_endpoints && owned_state).then_some(row.uid)
         })
     }
@@ -402,12 +402,13 @@ mod proc_table {
         uid_raw: &str,
         inode_raw: &str,
     ) -> Option<ProcSocketRow> {
+        // Orphaned rows have inode zero and no verifiable socket owner.
+        inode_raw.parse::<std::num::NonZeroU64>().ok()?;
         Some(ProcSocketRow {
             local: parse_proc_socket_addr(local_raw)?,
             remote: parse_proc_socket_addr(remote_raw)?,
             state: parse_hex_u8(state_raw)?,
             uid: uid_raw.parse::<u32>().ok()?,
-            has_socket: inode_raw != "0",
         })
     }
 
