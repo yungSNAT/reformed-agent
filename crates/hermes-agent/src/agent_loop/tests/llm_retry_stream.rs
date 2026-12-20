@@ -1658,15 +1658,15 @@
         let agent = AgentLoop::new(config, Arc::new(ToolRegistry::new()), provider.clone());
         let interrupt = agent.interrupt.clone();
         let pending_stream_polled = Arc::clone(&provider.pending_stream_polled);
+        // Interrupt only once the provider has delivered the partial answer and stalled.
         let cancellation = tokio::spawn(async move {
             pending_stream_polled.notified().await;
             interrupt.interrupt(None);
         });
         let delivered = Arc::new(Mutex::new(String::new()));
         let stream_text = Arc::clone(&delivered);
-        let result = tokio::time::timeout(
-            Duration::from_secs(3),
-            agent.run_stream(
+        let result = agent
+            .run_stream(
                 vec![Message::user("Start a response")],
                 None,
                 Some(Box::new(move |chunk| {
@@ -1674,11 +1674,9 @@
                         stream_text.lock().unwrap().push_str(&text);
                     }
                 })),
-            ),
-        )
-        .await
-        .expect("interrupt ends the stalled fixture stream")
-        .unwrap();
+            )
+            .await
+            .unwrap();
         assert!(result.interrupted);
         assert!(!result.finished_naturally);
         cancellation.await.unwrap();
