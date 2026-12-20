@@ -2593,6 +2593,7 @@ dependencies = [
  "hermes-intelligence",
  "hermes-mcp",
  "hermes-tools",
+ "libc",
  "serde",
  "serde_json",
  "tokio",

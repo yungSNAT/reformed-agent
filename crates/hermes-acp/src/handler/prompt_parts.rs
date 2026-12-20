@@ -32,15 +32,6 @@ fn guess_image_mime_from_path(path: &Path) -> Option<&'static str> {
         .find_map(|(ext, mime)| lower.ends_with(ext).then_some(*mime))
 }
 
-fn read_resource_prefix(path: &Path, max_bytes: usize) -> Result<(Vec<u8>, usize), std::io::Error> {
-    let mut file = File::open(path)?;
-    let mut buf = Vec::new();
-    let mut take = (&mut file).take(max_bytes as u64);
-    take.read_to_end(&mut buf)?;
-    let size = file.metadata()?.len() as usize;
-    Ok((buf, size))
-}
-
 fn decode_text_bytes(data: &[u8], mime: Option<&str>) -> Option<String> {
     if data.contains(&0) && !is_text_resource_mime(mime) {
         return None;
@@ -218,82 +209,9 @@ fn resource_link_to_parts(block: &serde_json::Map<String, Value>) -> Vec<Value> 
         guess_image_mime_from_path(&path).map(ToString::to_string)
     };
     if let Some(image_mime) = guessed_image_mime {
-        match std::fs::read(&path) {
-            Ok(bytes) => {
-                if bytes.len() > MAX_ACP_RESOURCE_BYTES {
-                    return vec![json_text_part(format_resource_text(
-                        &uri,
-                        &format!(
-                            "[Image too large to inline: {} bytes, cap={}]",
-                            bytes.len(),
-                            MAX_ACP_RESOURCE_BYTES
-                        ),
-                        name,
-                        title,
-                        None,
-                    ))];
-                }
-                return vec![
-                    json_text_part(format!(
-                        "[Attached image: {}]\nURI: {}",
-                        resource_display_name(&uri, name, title),
-                        uri
-                    )),
-                    json_image_part(build_image_data_url(&image_mime, &bytes)),
-                ];
-            }
-            Err(err) => {
-                return vec![json_text_part(format_resource_text(
-                    &uri,
-                    &format!("[Could not read attached image: {err}]"),
-                    name,
-                    title,
-                    None,
-                ))];
-            }
-        }
+        return resource_io::resource_link_image_parts(&path, &uri, name, title, &image_mime);
     }
-
-    match read_resource_prefix(&path, MAX_ACP_RESOURCE_BYTES) {
-        Ok((bytes, size)) => {
-            if let Some(text) = decode_text_bytes(&bytes, mime) {
-                let note = if size > MAX_ACP_RESOURCE_BYTES {
-                    Some(format!(
-                        "truncated to {} of {} bytes",
-                        MAX_ACP_RESOURCE_BYTES, size
-                    ))
-                } else {
-                    None
-                };
-                vec![json_text_part(format_resource_text(
-                    &uri,
-                    &text,
-                    name,
-                    title,
-                    note.as_deref(),
-                ))]
-            } else {
-                vec![json_text_part(format_resource_text(
-                    &uri,
-                    &format!(
-                        "[Binary file omitted: {} bytes, mime={}]",
-                        size,
-                        canonical_mime(mime).unwrap_or_else(|| "unknown".to_string())
-                    ),
-                    name,
-                    title,
-                    None,
-                ))]
-            }
-        }
-        Err(err) => vec![json_text_part(format_resource_text(
-            &uri,
-            &format!("[Could not read attached file: {err}]"),
-            name,
-            title,
-            None,
-        ))],
-    }
+    resource_io::resource_link_file_parts(&path, &uri, name, title, mime)
 }
 
 fn embedded_resource_to_parts(block: &serde_json::Map<String, Value>) -> Vec<Value> {
@@ -322,68 +240,8 @@ fn embedded_resource_to_parts(block: &serde_json::Map<String, Value>) -> Vec<Val
             &uri, text, None, None, None,
         ))];
     }
-
     if let Some(blob) = resource.get("blob").and_then(|v| v.as_str()) {
-        let bytes = BASE64_STANDARD
-            .decode(blob)
-            .unwrap_or_else(|_| blob.as_bytes().to_vec());
-        if is_image_resource_mime(mime) {
-            if bytes.len() > MAX_ACP_RESOURCE_BYTES {
-                return vec![json_text_part(format_resource_text(
-                    &uri,
-                    &format!(
-                        "[Embedded image too large to inline: {} bytes, cap={}]",
-                        bytes.len(),
-                        MAX_ACP_RESOURCE_BYTES
-                    ),
-                    None,
-                    None,
-                    None,
-                ))];
-            }
-            let image_mime = canonical_mime(mime).unwrap_or_else(|| "image/png".to_string());
-            return vec![
-                json_text_part(if uri.is_empty() {
-                    format!(
-                        "[Attached image: {}]",
-                        resource_display_name("", None, None)
-                    )
-                } else {
-                    format!(
-                        "[Attached image: {}]\nURI: {}",
-                        resource_display_name(&uri, None, None),
-                        uri
-                    )
-                }),
-                json_image_part(build_image_data_url(&image_mime, &bytes)),
-            ];
-        }
-
-        if let Some(mut text) =
-            decode_text_bytes(&bytes[..bytes.len().min(MAX_ACP_RESOURCE_BYTES)], mime)
-        {
-            if bytes.len() > MAX_ACP_RESOURCE_BYTES {
-                text.push_str(&format!(
-                    "\n\n[Truncated to {} of {} bytes]",
-                    MAX_ACP_RESOURCE_BYTES,
-                    bytes.len()
-                ));
-            }
-            return vec![json_text_part(format_resource_text(
-                &uri, &text, None, None, None,
-            ))];
-        }
-        return vec![json_text_part(format_resource_text(
-            &uri,
-            &format!(
-                "[Binary embedded file omitted: {} bytes, mime={}]",
-                bytes.len(),
-                canonical_mime(mime).unwrap_or_else(|| "unknown".to_string())
-            ),
-            None,
-            None,
-            None,
-        ))];
+        return resource_io::embedded_blob_to_parts(&uri, mime, blob);
     }
 
     Vec::new()
