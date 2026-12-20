@@ -34,6 +34,7 @@ impl Gateway {
             .reply_begin(incoming, session_key, fence.clone())
             .await?;
         let reply_thread_id = Self::reply_thread_id(incoming);
+        let mut notes = Vec::new();
         let response_result = if streaming {
             // The anchor and stream updates preview the reply. Only the final send commits it.
             if let Err(e) = self
@@ -49,32 +50,25 @@ impl Gateway {
                 self.reply_finish(pending_reply, fence).await;
                 return Err(e);
             }
-            self.stream_agent_reply(incoming, messages, runtime_context)
+            self.stream_agent_reply(incoming, messages, runtime_context, &mut notes)
                 .await
         } else {
-            let contextual = self.message_handler_with_context.read().await.clone();
-            if let Some(handler) = contextual {
-                let input = self
-                    .handler_messages(messages, &runtime_context, false)
-                    .await;
-                handler(input, runtime_context).await
-            } else {
-                let Some(handler) = self.message_handler.read().await.clone() else {
-                    self.reply_finish(pending_reply, fence).await;
-                    return Err(GatewayError::Platform(
-                        "No message handler configured".into(),
-                    ));
-                };
-                handler(
-                    self.handler_messages(messages, &runtime_context, true)
-                        .await,
-                )
+            let Some(result) = self
+                .run_message_handler(messages, runtime_context, &mut notes)
                 .await
-            }
+            else {
+                self.reply_finish(pending_reply, fence).await;
+                return Err(GatewayError::Platform(
+                    "No message handler configured".into(),
+                ));
+            };
+            result
         };
         let response = match response_result {
             Ok(text) => text,
             Err(e) => {
+                // The agent never ran with these notes, so the next turn gets them.
+                self.restore_system_notes(session_key, notes).await;
                 self.reply_finish(pending_reply, fence).await;
                 self.emit_hook_event(
                     "agent:end",
@@ -148,6 +142,7 @@ impl Gateway {
         incoming: &IncomingMessage,
         messages: Vec<Message>,
         context: GatewayRuntimeContext,
+        notes: &mut Vec<String>,
     ) -> Result<String, GatewayError> {
         let stream_handle = self
             .stream_manager
@@ -185,14 +180,16 @@ impl Gateway {
 
         let contextual = self.streaming_handler_with_context.read().await.clone();
         let result = if let Some(handler) = contextual {
-            let input = self.handler_messages(messages, &context, false).await;
+            let input = self
+                .handler_messages(messages, &context, false, notes)
+                .await;
             handler(input, context, on_chunk).await
         } else {
             let handler = self.streaming_handler.read().await.clone();
             match handler {
                 Some(handler) => {
                     handler(
-                        self.handler_messages(messages, &context, true).await,
+                        self.handler_messages(messages, &context, true, notes).await,
                         on_chunk,
                     )
                     .await
@@ -211,8 +208,8 @@ impl Gateway {
         mut messages: Vec<Message>,
         context: &GatewayRuntimeContext,
         legacy: bool,
+        notes: &mut Vec<String>,
     ) -> Vec<Message> {
-        let mut prefix = Vec::new();
         if legacy {
             let hints: Vec<_> = [
                 ("model", &context.model),
@@ -225,28 +222,14 @@ impl Gateway {
             .filter_map(|(key, value)| value.as_ref().map(|v| format!("{key}={v}")))
             .collect();
             if !hints.is_empty() {
-                prefix.push(format!("[gateway_runtime]\n{}", hints.join("\n")));
+                let hints = format!("[gateway_runtime]\n{}", hints.join("\n"));
+                messages.insert(0, Message::system(hints));
             }
         }
-        // A late turn must not take a replacement session's queued notes.
-        if let Some(state) = self
-            .runtime_state
-            .write()
-            .await
-            .get_mut(&context.session_key)
-            .filter(|state| !state.pending_system_notes.is_empty())
-        {
-            self.session_manager
-                .with_current_generation(
-                    &context.session_key,
-                    context.session_generation.clone(),
-                    || prefix.append(&mut state.pending_system_notes),
-                )
-                .await;
-        }
-        if !prefix.is_empty() {
-            messages.splice(..0, prefix.into_iter().map(Message::system));
-        }
+        *notes = self.take_system_notes(context).await;
+        // After the turn's messages: the agent saves its leading system messages as
+        // the session's prompt, and a note is for one turn only.
+        messages.extend(notes.iter().map(Message::system));
         messages
     }
 
