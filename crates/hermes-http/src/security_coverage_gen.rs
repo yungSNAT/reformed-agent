@@ -152,6 +152,7 @@ async fn rate_limiter_expires_old_entries_without_discarding_recent_ones() {
         .inner
         .lock()
         .await
+        .buckets
         .insert(key.clone(), vec![expired, recent])
         .is_none());
 
@@ -159,7 +160,8 @@ async fn rate_limiter_expires_old_entries_without_discarding_recent_ones() {
     assert!(!limiter.allow(key.clone()).await);
     assert!(limiter.allow("second-client".to_owned()).await);
 
-    let counts = limiter.inner.lock().await;
+    let state = limiter.inner.lock().await;
+    let counts = &state.buckets;
     let first = &counts[&key];
     assert_eq!(first.len(), 2);
     assert_eq!(first[0], recent);

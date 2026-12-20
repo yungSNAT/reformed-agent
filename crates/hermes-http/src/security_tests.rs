@@ -53,83 +53,244 @@ fn guarded_router(security: HttpSecurity, rate: RateLimiter) -> Router {
         ))
 }
 
-#[test]
-fn client_key_uses_ip_without_ephemeral_port_and_falls_back_to_unknown() {
-    let peer_a: SocketAddr = "203.0.113.5:50001".parse().expect("parse ipv4 socket a");
-    let peer_b: SocketAddr = "203.0.113.5:50002".parse().expect("parse ipv4 socket b");
-    let peer_v6: SocketAddr = "[2001:db8::1]:44321".parse().expect("parse ipv6 socket");
+#[derive(Clone, Default)]
+struct LogBuf(Arc<std::sync::Mutex<Vec<u8>>>);
 
+impl std::io::Write for LogBuf {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().expect("log buffer").extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl LogBuf {
+    fn lines(&self) -> Vec<String> {
+        let bytes = self.0.lock().expect("log buffer").clone();
+        let text = String::from_utf8(bytes).expect("utf-8 logs");
+        text.lines().map(str::to_string).collect()
+    }
+}
+
+fn capture_logs() -> (LogBuf, tracing::subscriber::DefaultGuard) {
+    let logs = LogBuf::default();
+    let writer = logs.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_ansi(false)
+        .without_time()
+        .finish();
+    (logs, tracing::subscriber::set_default(subscriber))
+}
+
+fn peer_key(peer: &str) -> String {
+    let addr: SocketAddr = peer.parse().expect("parse peer socket");
+    client_key(&request_with_peer("/v1/rpc", Some(addr)))
+}
+
+#[test]
+fn client_key_uses_ipv4_or_ipv6_slash_64_without_the_port() {
+    assert_eq!(peer_key("203.0.113.5:50001"), "203.0.113.5");
+    assert_eq!(peer_key("203.0.113.5:50002"), "203.0.113.5");
+    assert_eq!(peer_key("[::ffff:203.0.113.5]:50003"), "203.0.113.5");
+    assert_eq!(peer_key("[2001:db8::1]:44321"), "2001:db8::/64");
     assert_eq!(
-        client_key(&request_with_peer("/v1/rpc", Some(peer_a))),
-        "203.0.113.5"
+        peer_key("[2001:db8::ffff:ffff:ffff:ffff]:1"),
+        "2001:db8::/64"
     );
-    assert_eq!(
-        client_key(&request_with_peer("/v1/rpc", Some(peer_b))),
-        "203.0.113.5"
-    );
-    assert_eq!(
-        client_key(&request_with_peer("/v1/rpc", Some(peer_v6))),
-        "2001:db8::1"
-    );
+    assert_eq!(peer_key("[2001:db8:0:1::1]:1"), "2001:db8:0:1::/64");
     assert_eq!(client_key(&request_with_peer("/v1/rpc", None)), "unknown");
 }
 
-#[tokio::test]
-async fn same_ip_across_different_ephemeral_ports_hits_rate_limit() {
-    let security = security_with_allowlist(None, 1);
-    let app = guarded_router(security, RateLimiter::new(1));
-
-    let port_one: SocketAddr = "203.0.113.5:51001".parse().expect("parse port one");
-    let port_two: SocketAddr = "203.0.113.5:51002".parse().expect("parse port two");
-
-    let first = app
-        .clone()
-        .oneshot(request_with_peer("/v1/rpc", Some(port_one)))
+async fn status_from(app: &Router, peer: &str) -> StatusCode {
+    let addr: SocketAddr = peer.parse().expect("parse peer socket");
+    app.clone()
+        .oneshot(request_with_peer("/v1/rpc", Some(addr)))
         .await
-        .expect("first request succeeds");
-    assert_eq!(first.status(), StatusCode::OK);
-
-    let second = app
-        .oneshot(request_with_peer("/v1/rpc", Some(port_two)))
-        .await
-        .expect("second request returns response");
-    assert_eq!(second.status(), StatusCode::TOO_MANY_REQUESTS);
+        .expect("guarded response")
+        .status()
 }
 
 #[tokio::test]
-async fn rate_limiter_evicts_expired_buckets_and_fails_closed_when_saturated() {
+async fn one_budget_per_ipv4_address_and_per_ipv6_slash_64() {
+    let app = guarded_router(security_with_allowlist(None, 1), RateLimiter::new(1));
+
+    assert_eq!(status_from(&app, "203.0.113.5:51001").await, StatusCode::OK);
+    assert_eq!(
+        status_from(&app, "203.0.113.5:51002").await,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(
+        status_from(&app, "[::ffff:203.0.113.5]:51003").await,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+
+    assert_eq!(status_from(&app, "[2001:db8::1]:1").await, StatusCode::OK);
+    assert_eq!(
+        status_from(&app, "[2001:db8::2]:1").await,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(
+        status_from(&app, "[2001:db8:0:1::1]:1").await,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn limiter_window_ends_exactly_sixty_seconds_after_a_request() {
+    let limiter = RateLimiter::with_max_keys(1, 4);
+    let base = Instant::now();
+    assert!(limiter.allow_at("ip-a".to_string(), base).await);
+    assert!(
+        !limiter
+            .allow_at("ip-a".to_string(), base + Duration::from_secs(59))
+            .await
+    );
+    assert!(
+        limiter
+            .allow_at("ip-a".to_string(), base + Duration::from_secs(60))
+            .await
+    );
+}
+
+#[tokio::test]
+async fn full_limiter_admits_unseen_clients_untracked_and_keeps_tracked_limits() {
     let disabled = RateLimiter::with_max_keys(0, 1);
     assert!(disabled.allow("any-client".to_string()).await);
 
     let limiter = RateLimiter::with_max_keys(2, 2);
     let base = Instant::now();
     let active = base + Duration::from_secs(30);
-    let after_first_expiry = base + Duration::from_secs(61);
+    let window_end = base + Duration::from_secs(60);
 
     assert!(limiter.allow_at("ip-a".to_string(), base).await);
     assert!(limiter.allow_at("ip-a".to_string(), base).await);
     assert!(!limiter.allow_at("ip-a".to_string(), base).await);
-
     assert!(limiter.allow_at("ip-b".to_string(), active).await);
-    assert!(!limiter.allow_at("ip-c".to_string(), active).await);
 
-    assert!(
-        limiter
-            .allow_at("ip-c".to_string(), after_first_expiry)
-            .await
-    );
+    for i in 0..1_000 {
+        assert!(limiter.allow_at(format!("new-{i}"), active).await);
+    }
+    assert!(!limiter.allow_at("ip-a".to_string(), active).await);
+    assert!(limiter.allow_at("ip-b".to_string(), active).await);
+    assert!(!limiter.allow_at("ip-b".to_string(), active).await);
+    {
+        let state = limiter.inner.lock().await;
+        assert_eq!(state.buckets.len(), 2);
+        assert!(state.buckets.contains_key("ip-a"));
+        assert!(state.buckets.contains_key("ip-b"));
+    }
 
-    let buckets = limiter.inner.lock().await;
-    assert_eq!(buckets.len(), 2);
-    assert!(!buckets.contains_key("ip-a"));
-    assert!(buckets.contains_key("ip-b"));
-    assert!(buckets.contains_key("ip-c"));
+    assert!(limiter.allow_at("ip-c".to_string(), window_end).await);
+    let state = limiter.inner.lock().await;
+    assert_eq!(state.buckets.len(), 2);
+    assert!(!state.buckets.contains_key("ip-a"));
+    assert!(state.buckets.contains_key("ip-b"));
+    assert!(state.buckets.contains_key("ip-c"));
 }
 
 #[tokio::test]
-async fn rate_limiter_zero_capacity_fails_closed_for_unseen_keys() {
-    let limiter = RateLimiter::with_max_keys(5, 0);
-    assert!(!limiter.allow("203.0.113.9".to_string()).await);
+async fn limiter_table_never_exceeds_its_cap() {
+    let limiter = RateLimiter::with_max_keys(3, 8);
+    let now = Instant::now();
+    for i in 0..1_000u32 {
+        assert!(limiter.allow_at(format!("2001:db8:{i:x}::/64"), now).await);
+        assert!(limiter.inner.lock().await.buckets.len() <= 8);
+    }
+    assert_eq!(limiter.inner.lock().await.buckets.len(), 8);
+
+    let zero = RateLimiter::with_max_keys(5, 0);
+    assert!(zero.allow("203.0.113.9".to_string()).await);
+    assert!(zero.inner.lock().await.buckets.is_empty());
+}
+
+#[tokio::test]
+async fn full_limiter_warns_once_per_window_with_counts_only() {
+    let (logs, _guard) = capture_logs();
+    let limiter = RateLimiter::with_max_keys(5, 1);
+    let base = Instant::now();
+    let at = |secs| base + Duration::from_secs(secs);
+
+    assert!(limiter.allow_at("198.51.100.7".to_string(), at(0)).await);
+    assert!(limiter.allow_at("203.0.113.50".to_string(), at(0)).await);
+    assert!(limiter.allow_at("203.0.113.51".to_string(), at(1)).await);
+    assert!(limiter.allow_at("198.51.100.7".to_string(), at(59)).await);
+    assert!(
+        limiter
+            .allow_at("2001:db8:77::/64".to_string(), at(59))
+            .await
+    );
+    assert!(limiter.allow_at("203.0.113.52".to_string(), at(60)).await);
+
+    let warnings: Vec<String> = logs
+        .lines()
+        .into_iter()
+        .filter(|l| l.contains("rate limiter full"))
+        .collect();
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert!(warnings.iter().all(|l| l.contains("WARN")));
+    assert!(warnings[0].contains("tracked=1 cap=1 untracked=1"));
+    assert!(warnings[1].contains("tracked=1 cap=1 untracked=3"));
+    for line in logs.lines() {
+        assert!(
+            !line.contains("198.51") && !line.contains("203.0") && !line.contains("2001:db8"),
+            "log line leaks a client address: {line}"
+        );
+    }
+}
+
+#[test]
+fn allowlist_matches_ipv4_mapped_and_plain_spellings_of_one_address() {
+    let check = |entries: &str, peer: &str| {
+        let security = security_with_allowlist(Some(parse_allowed_ips(entries)), 0);
+        let addr: SocketAddr = peer.parse().expect("parse peer socket");
+        ip_allowed(&security, &request_with_peer("/v1/rpc", Some(addr)))
+    };
+    assert!(check("127.0.0.1", "[::ffff:127.0.0.1]:1"));
+    assert!(check("::ffff:127.0.0.1", "127.0.0.1:1"));
+    assert!(check("::ffff:127.0.0.1", "[::ffff:127.0.0.1]:1"));
+    assert!(check("10.0.0.9, ::1", "[::1]:1"));
+
+    assert!(!check("127.0.0.1", "[::ffff:127.0.0.2]:1"));
+    assert!(!check("::ffff:127.0.0.1", "127.0.0.2:1"));
+    assert!(!check("::127.0.0.1", "127.0.0.1:1"));
+    assert!(!check("127.0.0.1", "[::127.0.0.1]:1"));
+    assert!(!check("2001:db8::1", "[2001:db8::2]:1"));
+}
+
+#[test]
+fn invalid_allowlist_entries_are_warned_by_position_without_their_text() {
+    let (logs, _guard) = capture_logs();
+    let loopback: IpAddr = "127.0.0.1".parse().expect("parse loopback");
+    assert_eq!(
+        parse_allowed_ips_env_value(Some("127.0.0.1, 10.0.0.0/8,, fe80::1%eth0 ,")),
+        Some(vec![loopback])
+    );
+    let entry_warnings: Vec<String> = logs
+        .lines()
+        .into_iter()
+        .filter(|l| l.contains("not a single IP"))
+        .collect();
+    assert_eq!(entry_warnings.len(), 2, "{entry_warnings:?}");
+    assert!(entry_warnings[0].contains("position=2"));
+    assert!(entry_warnings[1].contains("position=4"));
+    assert!(entry_warnings.iter().all(|l| l.contains("WARN")));
+    assert!(!logs.lines().iter().any(|l| l.contains("failing closed")));
+
+    assert_eq!(
+        parse_allowed_ips_env_value(Some("10.0.0.0/8")),
+        Some(Vec::new())
+    );
+    assert!(logs.lines().iter().any(|l| l.contains("failing closed")));
+    for line in logs.lines() {
+        assert!(
+            !line.contains("10.0") && !line.contains("127.0") && !line.contains("fe80"),
+            "log line leaks an allowlist entry: {line}"
+        );
+    }
 }
 
 #[test]
