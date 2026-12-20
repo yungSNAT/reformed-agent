@@ -50,6 +50,11 @@ pub(super) async fn read_skill_file_bounded(path: &Path) -> Result<String, Skill
 }
 
 pub(super) fn write_skill_file_no_follow(path: &Path, bytes: &[u8]) -> Result<(), SkillError> {
+    if bytes.len() > MAX_SKILL_META_BYTES {
+        return Err(SkillError::GuardViolation(
+            "SKILL.md exceeds the 1 MiB read limit".into(),
+        ));
+    }
     if let Ok(meta) = fs::symlink_metadata(path) {
         if meta.file_type().is_symlink() {
             return Err(SkillError::GuardViolation(format!(

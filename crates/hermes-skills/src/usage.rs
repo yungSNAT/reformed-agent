@@ -179,6 +179,11 @@ pub fn save_usage(
     fs::create_dir_all(skills_dir)?;
     let body = serde_json::to_string_pretty(usage)
         .map_err(|e| SkillError::Parse(format!("Failed to encode usage sidecar: {e}")))?;
+    if body.len() > MAX_SKILL_META_BYTES {
+        return Err(SkillError::GuardViolation(
+            "Usage sidecar exceeds the 1 MiB read limit".into(),
+        ));
+    }
     let path = usage_target(skills_dir)?.unwrap_or_else(|| usage_file(skills_dir));
     hermes_config::atomic_write_bytes_no_follow(&path, body.as_bytes(), None)
         .map_err(|e| SkillError::Io(e.to_string()))

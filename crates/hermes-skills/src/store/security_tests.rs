@@ -15,6 +15,20 @@ fn skill(name: &str, content: &str) -> hermes_core::types::Skill {
 }
 
 #[tokio::test]
+async fn oversized_skill_write_preserves_readable_file() {
+    let root = tempdir().unwrap();
+    let path = root.path().join("SKILL.md");
+    let mut bytes = vec![b'x'; super::MAX_SKILL_META_BYTES];
+    super::write_skill_file_no_follow(&path, &bytes).unwrap();
+    bytes.push(b'y');
+    assert!(super::write_skill_file_no_follow(&path, &bytes).is_err());
+    assert_eq!(
+        fs::read(&path).await.unwrap(),
+        &bytes[..super::MAX_SKILL_META_BYTES]
+    );
+}
+
+#[tokio::test]
 async fn oversized_skill_file_fails_load_and_is_skipped_by_list() {
     let root = tempdir().expect("tempdir");
     let store = FileSkillStore::new(root.path().to_path_buf());

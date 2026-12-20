@@ -29,6 +29,24 @@ fn two_records() -> String {
 }
 
 #[test]
+fn usage_write_limit_includes_json_formatting_and_preserves_previous_records() {
+    let dir = tempdir().unwrap();
+    let usage = |len| BTreeMap::from([("a".repeat(len), SkillUsageRecord::default())]);
+    let overhead = serde_json::to_vec_pretty(&usage(0)).unwrap().len();
+    let name_len = MAX_SKILL_META_BYTES - overhead;
+    let records = usage(name_len);
+    save_usage(dir.path(), &records).unwrap();
+    assert_eq!(load_usage(dir.path()), records);
+    let before = fs::read(usage_file(dir.path())).unwrap();
+    assert_eq!(before.len(), MAX_SKILL_META_BYTES);
+
+    let records = usage(name_len + 1);
+    assert!(serde_json::to_vec(&records).unwrap().len() < MAX_SKILL_META_BYTES);
+    assert!(save_usage(dir.path(), &records).is_err());
+    assert_eq!(fs::read(usage_file(dir.path())).unwrap(), before);
+}
+
+#[test]
 fn skill_name_uses_the_directory_when_frontmatter_cannot_name_it() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("SKILL.md");
