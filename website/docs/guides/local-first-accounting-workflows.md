@@ -56,7 +56,7 @@ reformed --profile fy2026-27 setup
 reformed --profile fy2026-27 model ollama-local:<model-name>
 ```
 
-3. Disable outbound web and browser tools when a profile handles confidential client files offline:
+3. Before using confidential files, block outbound traffic from the workstation, gateway, model server and each terminal environment except for required internal connections. Test those controls with synthetic data. Disable unused tools in the profile as an extra precaution. These commands cover only 4 tools.
 
 ```bash
 reformed --profile fy2026-27 tools disable web_search
@@ -108,7 +108,7 @@ Common local review tasks suited to this flow:
 
 - **Quarterly BAS pre-review:** read exported GST detail spreadsheets (`.xlsx`) alongside supplier tax invoice PDFs (`.pdf`) to build a Markdown exception table listing missing ABN fields, GST-free coding mismatches and period cut-off items.
 - **Financial year `2026-27` workpaper assembly:** read engagement letters and prior-year notes (`.docx`), fixed-asset registers (`.xlsx`) and text-layer statements (`.pdf`) to generate a standardised workpaper index and client query schedule.
-- **Scheduled local housekeeping:** configure recurring local checks with `reformed cron create --schedule "0 22 * * 5" --prompt "<prompt>" --name "weekly-workpaper-check"` (cron schedules run in UTC; inspect runs with `reformed cron list` and `reformed cron history <job-id>`).
+- **Scheduled local housekeeping:** configure recurring local checks with `reformed --profile fy2026-27 cron create --schedule "0 22 * * 5" --prompt "<prompt>" --name "weekly-workpaper-check"` (cron schedules run in UTC; inspect runs with `reformed --profile fy2026-27 cron list` and `reformed --profile fy2026-27 cron history <job-id>`).
 
 Reformed Agent drafts schedules and highlights discrepancies from files on disk. A registered tax agent or qualified accountant remains responsible for verifying all figures, applying current tax law and Australian Taxation Office (ATO) rulings, and lodging returns.
 
@@ -119,7 +119,7 @@ Layer command approval, policy enforcement and offline ledger verification so fi
 1. **Keep dangerous command approval active.** In `<home>/config.yaml`, `approvals.mode` defaults to `manual` (in this build, `smart` is also enforced as `manual`), prompting before dangerous shell commands. An approval request sent through the messaging gateway that gets no answer within 300 seconds blocks the command. An always-on hardline blocklist stops catastrophic commands such as filesystem root wipes and fork bombs even if approval prompts are turned off.
 2. **Add a fail-closed external tool guard (`security.tool_guard`) when required.** Point `security.tool_guard.command` in the profile's `config.yaml` at an internal policy hook binary speaking the `PreToolUse` event format. Each local `terminal` command, `write_file`, `patch` and cron script must receive a clean allow (exit `0` with no output) before running; timeouts, crashes or unreadable output deny the call. Once loaded on the first guarded call, the guard stays active until the process exits. Because `tool_guard` covers only local `terminal` commands, `write_file`, `patch` and cron scripts (not `execute_code` or remote backends), disable unused tools and protect `config.yaml` in the guard's own policy.
 3. **Select a strict runtime tool policy.** Set `HERMES_TOOL_POLICY_PRESET=strict` and `HERMES_TOOL_POLICY_MODE=enforce` (default mode is `enforce` with the `relaxed` preset; the skill guard defaults to `strict`). Inspect machine-level managed policy with `reformed policy status` and `reformed policy effective`, or preview a command outcome inside interactive chat with `/simulate`.
-4. **Isolate unattended terminal work in containers.** Set `terminal.backend: docker` (one of 4 compiled terminal backends: `local`, `docker`, `ssh` and `singularity`) and attach the gateway to an internal-only Docker bridge network so shell commands have no default outbound route.
+4. **Isolate unattended terminal work in containers.** Set `terminal.backend: docker` (one of 4 compiled terminal backends: `local`, `docker`, `ssh` and `singularity`) and restrict network access for each terminal container. Attaching the gateway to an internal Docker network leaves other routes and separate containers unchanged. Check the routes and outbound access from inside each container.
 5. **Preserve durable local traces and verify decision ledgers offline.** Session transcripts persist in `<home>/state.db`. Replay trace logs are off by default: turn them on in an interactive session with `/raw trace on`, after which each session writes a hash-chained log to `<home>/logs/replay/<session-id>.jsonl`. `/raw trace verify` checks that hash chain and `/raw trace export` writes recent events to JSON. Where your deployment writes canonical RFC 8785 NDJSON decision ledgers (allowlisted typed records with SHA-256 hash chains and no raw commands or secrets), verify tamper evidence completely offline:
 
 ```bash
@@ -143,22 +143,22 @@ Exact secret redaction does not match values shorter than 8 characters, values m
 Provider tokens and saved keys live in `<home>/auth/tokens.json`, sealed with AES-256-GCM, and are managed with `reformed secrets`:
 
 ```bash
-reformed secrets list
-reformed secrets set <provider>
+reformed --profile fy2026-27 secrets list
+reformed --profile fy2026-27 secrets set <provider>
 ```
 
-`reformed secrets get <provider>` masks values by default; `--show` prints a value in full only when `HERMES_ALLOW_SECRET_STDOUT=1` is set. On Windows release builds, the sealing key lives in Windows Credential Manager tied to the store's exact local path so it does not roam with a domain profile. On Linux and macOS, the default is an owner-only `tokens.key` file (`0600`) beside the store. Restrict `<home>/.env` to the owner (`chmod 600` on POSIX) and exclude it from version control.
+`reformed --profile fy2026-27 secrets get <provider>` masks values by default; `--show` prints a value in full only when `HERMES_ALLOW_SECRET_STDOUT=1` is set. On Windows release builds, the sealing key lives in Windows Credential Manager tied to the store's exact local path so it does not roam with a domain profile. On Linux and macOS, the default is an owner-only `tokens.key` file (`0600`) beside the store. Restrict `<home>/.env` to the owner (`chmod 600` on POSIX) and exclude it from version control.
 
-### Verified state snapshots and archive backups
+### State snapshots and archive backups
 
-Before upgrading binaries or changing profile configuration, capture a verified local snapshot inside an interactive session:
+Before upgrading binaries or changing profile configuration, start an interactive session with the selected profile and take a local snapshot. Keep a separate backup and test recovery on an isolated copy before relying on it.
 
 ```text
 /backup snapshot create pre-bas-2026-27
 /backup snapshot list
 ```
 
-State snapshots copy `config.yaml`, `.env`, `auth.json`, `auth/tokens.json`, `state.db`, `cron/` and related stores into `<home>/state-snapshots/<id>/`, copying databases through SQLite's backup API, with owner-only permissions on Unix (`0700` folders, `0600` files) and symlink refusal. Restoring with `/backup snapshot restore <id>` refuses whilst a gateway owns the home, verifies path confinement and runs SQLite's quick check on every database, then stages every file and moves them in only once all are staged, so a failed restore changes nothing. `/backup snapshot prune 20` keeps 20 snapshots and removes older ones, and `create` prunes to 20 automatically unless a file failed to copy.
+State snapshots copy `config.yaml`, `.env`, `auth.json`, `auth/tokens.json`, `state.db`, `cron/` and related stores into `<home>/state-snapshots/<id>/`, copying databases through SQLite's backup API, with owner-only permissions on Unix (`0700` folders, `0600` files) and symlink refusal. Restoring with `/backup snapshot restore <id>` refuses whilst a gateway owns the home, verifies path confinement and runs SQLite's quick check on every database, then stages every file and moves them in only once all are staged, attempting to roll back earlier moves if a later move fails. The SQLite check cannot confirm that a database contains the expected records. Compare restored records with the original before resuming work. `/backup snapshot prune 20` keeps 20 snapshots and removes older ones, and `create` prunes to 20 automatically unless a file failed to copy.
 
 For off-host encrypted archival managed by your practice backup system, create a compressed archive and check disk footprint from the command line:
 
