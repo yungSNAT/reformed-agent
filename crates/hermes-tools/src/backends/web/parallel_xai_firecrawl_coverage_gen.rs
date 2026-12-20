@@ -800,3 +800,44 @@ fn ddgs_tavily_crawl_and_firecrawl_managed_constructors() {
     let fc_search = FirecrawlSearchBackend::from_managed(&managed);
     assert_eq!(fc_search.transport.label(), "managed");
 }
+
+#[tokio::test]
+async fn xai_search_rejects_any_non_null_error_and_accepts_absent_or_null_ones() {
+    let server = MockServer::start().await;
+    for (route, body) in [
+        (
+            "/string/responses",
+            json!({"error": "secret-upstream-token", "output": []}),
+        ),
+        ("/number/responses", json!({"error": 429, "output": []})),
+        ("/false/responses", json!({"error": false, "output": []})),
+        ("/null/responses", json!({"error": null, "output": []})),
+        ("/absent/responses", json!({"output": []})),
+    ] {
+        Mock::given(method("POST"))
+            .and(path(route))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+
+    let root = server.uri();
+    for prefix in ["string", "number", "false"] {
+        let error = execution_error(
+            xai_at(&format!("{root}/{prefix}"))
+                .search("weather", 1, None)
+                .await,
+        );
+        assert_eq!(error, "xAI web search returned an error", "{prefix}");
+    }
+    for prefix in ["null", "absent"] {
+        let out = xai_at(&format!("{root}/{prefix}"))
+            .search("weather", 1, None)
+            .await
+            .unwrap_or_else(|error| panic!("{prefix}: {error:?}"));
+        let out: Value = serde_json::from_str(&out).expect("parse xAI result");
+        assert_eq!(out["provider"], "xai", "{prefix}");
+        assert_eq!(out["results"], json!([]), "{prefix}");
+    }
+}

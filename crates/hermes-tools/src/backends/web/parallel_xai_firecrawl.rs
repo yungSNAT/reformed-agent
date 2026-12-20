@@ -672,8 +672,10 @@ impl WebSearchBackend for XaiWebSearchBackend {
         let data: Value = serde_json::from_str(&text).map_err(|e| {
             ToolError::ExecutionFailed(format!("Failed to parse xAI web search response: {e}"))
         })?;
-        if data.get("error").is_some_and(Value::is_object) {
-            return Err(ToolError::ExecutionFailed("xAI web search returned an error".into()));
+        if data.get("error").is_some_and(|error| !error.is_null()) {
+            return Err(ToolError::ExecutionFailed(
+                "xAI web search returned an error".into(),
+            ));
         }
 
         let formatted = Self::parse_results(&data, limit);
