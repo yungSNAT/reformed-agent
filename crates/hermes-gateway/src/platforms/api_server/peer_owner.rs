@@ -236,7 +236,11 @@ pub(super) async fn verify_loopback_peer_owner(
 }
 
 #[cfg(not(target_os = "linux"))]
-pub(super) async fn verify_loopback_peer_owner(
+pub(super) use allow_without_procfs as verify_loopback_peer_owner;
+
+/// Other platforms retain address checks but do not have Linux peer UID lookup.
+#[cfg(any(test, not(target_os = "linux")))]
+pub(super) async fn allow_without_procfs(
     _local_addr: SocketAddr,
     _peer_addr: SocketAddr,
 ) -> Result<(), PeerOwnerError> {

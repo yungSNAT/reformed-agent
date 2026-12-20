@@ -63,6 +63,18 @@ async fn refusal_is_sent_before_any_request_byte_arrives() {
 }
 
 #[tokio::test]
+async fn non_linux_loopback_does_not_require_a_procfs_socket_row() {
+    let local = addr("127.0.0.1:9");
+    let peer = addr("127.0.0.1:1");
+    let result = super::peer_owner::allow_without_procfs(local, peer).await;
+    let dir = tempfile::tempdir().expect("create tempdir");
+    let runtime = peer_test_runtime(dir.path(), None);
+    let (response, called) = roundtrip_with_verifier(runtime, HEALTH_REQUEST, None, result).await;
+    assert!(called);
+    assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
+}
+
+#[tokio::test]
 async fn live_lookup_refuses_peer_without_a_socket_row() {
     let result = verify_loopback_peer_owner(addr("127.0.0.1:9"), addr("127.0.0.1:1")).await;
     if cfg!(target_os = "linux") {
