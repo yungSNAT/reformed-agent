@@ -34,8 +34,19 @@ const SAFE_PROBE_ENV_KEYS: &[&str] = &[
     "TEMP",
     "TMPDIR",
     "LANG",
+    "LC_ALL",
+    "LC_COLLATE",
+    "LC_CTYPE",
+    "LC_MESSAGES",
+    "LC_MONETARY",
+    "LC_NUMERIC",
+    "LC_TIME",
     "XDG_RUNTIME_DIR",
     "DOCKER_HOST",
+    "DOCKER_TLS",
+    "DOCKER_TLS_VERIFY",
+    "DOCKER_CERT_PATH",
+    "DOCKER_CONFIG",
     "DOCKER_CONTEXT",
     "CONTAINER_HOST",
     "SSH_AUTH_SOCK",
@@ -156,6 +167,10 @@ fn requirement_fingerprint() -> String {
         "PATH",
         "DOCKER_CONTEXT",
         "DOCKER_HOST",
+        "DOCKER_TLS",
+        "DOCKER_TLS_VERIFY",
+        "DOCKER_CERT_PATH",
+        "DOCKER_CONFIG",
     ]
     .into_iter()
     .map(|key| format!("{key}={}", env::var(key).unwrap_or_default()))
@@ -330,18 +345,10 @@ fn env_key_matches(key: &str, allowed: &str, case_insensitive: bool) -> bool {
     }
 }
 
-fn is_lc_env_key(key: &str, case_insensitive: bool) -> bool {
-    key.len() > 3
-        && key
-            .get(..3)
-            .is_some_and(|prefix| env_key_matches(prefix, "LC_", case_insensitive))
-}
-
 fn is_allowed_probe_env_key(key: &str, case_insensitive: bool) -> bool {
     SAFE_PROBE_ENV_KEYS
         .iter()
         .any(|allowed| env_key_matches(key, allowed, case_insensitive))
-        || is_lc_env_key(key, case_insensitive)
 }
 
 fn filter_probe_env<I>(vars: I, case_insensitive: bool) -> Vec<(OsString, OsString)>

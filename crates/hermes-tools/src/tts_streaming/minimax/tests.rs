@@ -23,7 +23,7 @@ async fn async_tempdir() -> tempfile::TempDir {
 }
 
 fn backend_with_key(api_key: &str, url: &str) -> MiniMaxTtsBackend {
-    let client = build_minimax_client(true).expect("build client");
+    let client = Client::builder();
     let settings = MiniMaxVoiceSettings::default();
     MiniMaxTtsBackend::with_config(client, api_key, url, DEFAULT_MINIMAX_MODEL, settings)
 }
@@ -205,7 +205,7 @@ fn client_builder_and_secret_redaction_cover_edge_cases() {
     let err = finalize_minimax_client(Client::builder().user_agent("\r\n"))
         .expect_err("invalid user agent fails build");
     assert!(err.contains("MiniMax HTTP client build failed"), "{err}");
-    assert!(build_minimax_client(false).is_ok());
+    assert!(build_minimax_client(Client::builder(), false).is_ok());
 
     for (raw, key, expected) in [
         ("Auth: Bearer tok-1, ok", "", "Auth: Bearer [REDACTED], ok"),
@@ -220,13 +220,18 @@ fn client_builder_and_secret_redaction_cover_edge_cases() {
 
 #[tokio::test]
 async fn minimax_rejects_3xx_redirect_without_forwarding_bearer_auth() {
+    assert_redirect_blocked(backend_with_key).await;
+    assert_redirect_blocked(|key, url| backend_from_env(key, url, None)).await;
+}
+
+async fn assert_redirect_blocked(make_backend: fn(&str, &str) -> MiniMaxTtsBackend) {
     let (trap_addr, trap_hits, trap_task) = spawn_zero_hit_trap().await;
     let secret = "synthetic-redirect-bearer";
     let reply = format!(
         "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{trap_addr}/steal\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
     );
     let (addr, server_task) = spawn_raw_http_reply(reply.into_bytes(), true).await;
-    let backend = backend_from_env(secret, &format!("http://{addr}/v1/t2a_v2"), None);
+    let backend = make_backend(secret, &format!("http://{addr}/v1/t2a_v2"));
 
     let msg = synth_err(&backend, "hello", None).await;
     assert!(msg.contains("MiniMax HTTP redirect blocked (307"), "{msg}");

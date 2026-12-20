@@ -17,10 +17,20 @@ const SAMPLE_PROBE_ENV: &[(&str, &str)] = &[
     ("TMPDIR", "/tmp"),
     ("LANG", "C.UTF-8"),
     ("LC_ALL", "C.UTF-8"),
+    ("LC_COLLATE", "C"),
+    ("LC_MESSAGES", "C"),
+    ("LC_MONETARY", "C"),
+    ("LC_NUMERIC", "C"),
+    ("LC_TIME", "C"),
+    ("LC_PRIVATE_TOKEN", "synthetic"),
     ("LC_CTYPE", "C.UTF-8"),
     ("LC_", "empty-suffix-rejected"),
     ("XDG_RUNTIME_DIR", "/run/user/1000"),
     ("DOCKER_HOST", "unix:///var/run/docker.sock"),
+    ("DOCKER_TLS", "1"),
+    ("DOCKER_TLS_VERIFY", "1"),
+    ("DOCKER_CERT_PATH", "/probe/certs"),
+    ("DOCKER_CONFIG", "/probe/config"),
     ("DOCKER_CONTEXT", "default"),
     ("CONTAINER_HOST", "unix:///run/podman.sock"),
     ("SSH_AUTH_SOCK", "/tmp/ssh-agent.sock"),
@@ -194,6 +204,7 @@ fn filter_probe_env_keeps_only_minimal_allowlist_and_strips_secrets() {
     assert!(unix_env.contains_key("LC_ALL"));
     assert!(unix_env.contains_key("LC_CTYPE"));
     assert!(!unix_env.contains_key("LC_"));
+    assert!(!unix_env.contains_key("LC_PRIVATE_TOKEN"));
     assert!(!unix_env.contains_key("SystemRoot"));
     for blocked in [
         "OPENAI_API_KEY",
@@ -213,6 +224,7 @@ fn filter_probe_env_keeps_only_minimal_allowlist_and_strips_secrets() {
     assert!(win_env.contains_key("Path"));
     assert!(win_env.contains_key("lc_messages"));
     assert!(!win_env.contains_key("LC_"));
+    assert!(!win_env.contains_key("LC_PRIVATE_TOKEN"));
     assert!(!win_env.contains_key("OPENAI_API_KEY"));
     assert!(!win_env.contains_key("GH_TOKEN"));
 }

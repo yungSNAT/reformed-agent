@@ -84,7 +84,7 @@ impl MiniMaxTtsBackend {
             std::env::var("MINIMAX_MODEL").unwrap_or_else(|_| DEFAULT_MINIMAX_MODEL.to_string());
         let api_key = std::env::var("MINIMAX_API_KEY").ok();
         let transport = http_guard::validate_minimax_base_url(&base_url).and_then(|endpoint| {
-            http_guard::build_minimax_client(endpoint.is_loopback)
+            http_guard::build_minimax_client(Client::builder(), endpoint.is_loopback)
                 .map(|client| (client, endpoint.url))
         });
         Self {
@@ -97,17 +97,19 @@ impl MiniMaxTtsBackend {
         }
     }
 
-    /// Construct with explicit config (useful for tests).
+    /// Apply the same redirect, timeout and loopback rules to a custom client builder.
     pub fn with_config(
-        client: Client,
+        builder: reqwest::ClientBuilder,
         api_key: impl Into<String>,
         base_url: impl Into<String>,
         model: impl Into<String>,
         settings: MiniMaxVoiceSettings,
     ) -> Self {
         let raw_url = base_url.into();
-        let transport =
-            http_guard::validate_minimax_base_url(&raw_url).map(|endpoint| (client, endpoint.url));
+        let transport = http_guard::validate_minimax_base_url(&raw_url).and_then(|endpoint| {
+            http_guard::build_minimax_client(builder, endpoint.is_loopback)
+                .map(|client| (client, endpoint.url))
+        });
         Self {
             transport,
             api_key: Some(api_key.into()),

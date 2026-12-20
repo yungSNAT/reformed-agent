@@ -107,8 +107,11 @@ pub(super) fn finalize_minimax_client(builder: ClientBuilder) -> Result<Client, 
         .map_err(|err| format!("MiniMax HTTP client build failed: {err}"))
 }
 
-pub(super) fn build_minimax_client(is_loopback: bool) -> Result<Client, String> {
-    let mut builder = Client::builder()
+pub(super) fn build_minimax_client(
+    builder: ClientBuilder,
+    is_loopback: bool,
+) -> Result<Client, String> {
+    let mut builder = builder
         .redirect(Policy::none())
         .connect_timeout(MINIMAX_CONNECT_TIMEOUT)
         .timeout(MINIMAX_REQUEST_TIMEOUT)
