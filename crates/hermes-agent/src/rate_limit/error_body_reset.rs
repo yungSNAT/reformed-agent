@@ -402,7 +402,11 @@ where
                 continue;
             }
             let tail = &text[start + needle.len()..];
-            if let Some(wait) = on_match(needle, &tail[..tail.floor_char_boundary(MAX_HINT_TAIL)]) {
+            let cut = tail.floor_char_boundary(MAX_HINT_TAIL);
+            // Drop a token that crosses the bound rather than read its truncated prefix.
+            let split = tail[cut..].starts_with(char::is_alphanumeric);
+            let bounded = tail[..cut].trim_end_matches(|c: char| split && c.is_alphanumeric());
+            if let Some(wait) = on_match(needle, bounded) {
                 return Some(wait);
             }
         }

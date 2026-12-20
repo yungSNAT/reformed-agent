@@ -483,6 +483,8 @@ fn test_prose_scan_bounds_each_match_tail() {
         Some(secs(60))
     );
     assert_body_none(sys0, &[&far, &split_char, &repeated_trigger, &repeated_key]);
+    let token_at = |pad: usize| format!("try again in{}1ms; wait 2s", " ".repeat(pad));
+    assert_owned_waits(sys0, &[(token_at(253), ms(1)), (token_at(254), secs(2))]);
 }
 
 #[path = "error_body_reset_tracker_tests.rs"]
