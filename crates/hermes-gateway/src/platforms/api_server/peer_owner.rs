@@ -3,7 +3,8 @@
 //! When the API server binds to loopback without an `auth_token`, Linux
 //! deployments verify via `/proc/self/status` and `/proc/net/tcp*` that the
 //! connecting loopback TCP socket belongs to the same effective UID as the
-//! server process, failing closed if the UID differs or cannot be resolved.
+//! server process, failing closed if the UID differs or cannot be resolved, or if the
+//! server runs as the kernel overflow UID.
 
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
@@ -44,6 +45,14 @@ pub(super) enum PeerOwnerError {
         expected: u32,
         observed: u32,
     },
+    #[cfg_attr(
+        not(any(target_os = "linux", test)),
+        expect(
+            dead_code,
+            reason = "Constructed by Linux /proc verification and cross-platform unit tests"
+        )
+    )]
+    OverflowServerUid,
 }
 
 impl fmt::Display for PeerOwnerError {
@@ -61,6 +70,10 @@ impl fmt::Display for PeerOwnerError {
             Self::UidMismatch { expected, observed } => write!(
                 f,
                 "loopback peer UID {observed} does not match server UID {expected}"
+            ),
+            Self::OverflowServerUid => write!(
+                f,
+                "server runs as the kernel overflow UID, which unmapped peers share"
             ),
         }
     }
@@ -178,13 +191,40 @@ pub(super) fn check_loopback_addresses(
     Ok(())
 }
 
+const HTTP_FORBIDDEN: super::HttpStatus = super::HttpStatus {
+    code: 403,
+    reason: "Forbidden",
+};
+
+pub(super) const PEER_FORBIDDEN_BODY: &str = r#"{"error":{"code":"403","message":"Without API_SERVER_KEY this server accepts only connections it can verify come from the user it runs as; set API_SERVER_KEY and send it as a Bearer token to connect as another user.","type":"auth_error"}}"#;
+
+pub(super) async fn write_peer_forbidden(stream: &mut tokio::net::TcpStream) {
+    use tokio::io::AsyncWriteExt;
+
+    let resp = super::http_response(HTTP_FORBIDDEN, "application/json", PEER_FORBIDDEN_BODY);
+    let _ = stream.write_all(resp.as_bytes()).await;
+    let _ = stream.shutdown().await;
+}
+
 #[cfg(target_os = "linux")]
 pub(super) async fn verify_loopback_peer_owner(
     local_addr: SocketAddr,
     peer_addr: SocketAddr,
 ) -> Result<(), PeerOwnerError> {
+    static SERVER_UID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    let expected_uid = match SERVER_UID.get() {
+        Some(uid) => *uid,
+        None => {
+            let uid = proc_table::read_server_uid(
+                Path::new("/proc/self/status"),
+                Path::new("/proc/sys/kernel/overflowuid"),
+            )
+            .await?;
+            *SERVER_UID.get_or_init(|| uid)
+        }
+    };
     proc_table::verify_loopback_peer_owner_from_paths(
-        Path::new("/proc/self/status"),
+        expected_uid,
         &[Path::new("/proc/net/tcp"), Path::new("/proc/net/tcp6")],
         local_addr,
         peer_addr,
@@ -203,7 +243,7 @@ pub(super) async fn verify_loopback_peer_owner(
 #[cfg(test)]
 pub(super) use proc_table::{
     check_peer_uid_policy, lookup_peer_uid_in_proc_table, parse_effective_uid_from_proc_status,
-    verify_loopback_peer_owner_from_paths,
+    read_server_uid, verify_loopback_peer_owner_from_paths,
 };
 
 #[cfg_attr(
@@ -220,24 +260,47 @@ mod proc_table {
     use super::PeerOwnerError;
 
     const TCP_ESTABLISHED_STATE: u8 = 0x01;
+    const TCP_FIN_WAIT1_STATE: u8 = 0x04;
+    const TCP_FIN_WAIT2_STATE: u8 = 0x05;
+    /// Kernel default for `/proc/sys/kernel/overflowuid`, used when that file is unreadable.
+    const DEFAULT_OVERFLOW_UID: u32 = 65534;
 
     struct ProcSocketRow {
         local: (IpAddr, u16),
         remote: (IpAddr, u16),
         state: u8,
         uid: u32,
+        /// `false` for time-wait and orphaned rows (inode 0), whose UID is not the owner's.
+        has_socket: bool,
     }
 
-    /// Reads the process effective UID and checks the connecting loopback socket owner.
-    pub(in super::super) async fn verify_loopback_peer_owner_from_paths(
+    /// Reads the server's effective UID, refusing the kernel overflow UID that unmapped
+    /// peers are reported as.
+    pub(in super::super) async fn read_server_uid(
         status_path: &Path,
+        overflow_path: &Path,
+    ) -> Result<u32, PeerOwnerError> {
+        let uid = read_effective_uid_from_path(status_path)
+            .await
+            .ok_or(PeerOwnerError::ProcessUidUnavailable)?;
+        let overflow_uid = tokio::fs::read_to_string(overflow_path)
+            .await
+            .ok()
+            .and_then(|text| text.trim().parse::<u32>().ok())
+            .unwrap_or(DEFAULT_OVERFLOW_UID);
+        if uid == overflow_uid {
+            return Err(PeerOwnerError::OverflowServerUid);
+        }
+        Ok(uid)
+    }
+
+    /// Checks that the connecting loopback socket is owned by `expected_uid`.
+    pub(in super::super) async fn verify_loopback_peer_owner_from_paths(
+        expected_uid: u32,
         table_paths: &[&Path],
         local_addr: SocketAddr,
         peer_addr: SocketAddr,
     ) -> Result<(), PeerOwnerError> {
-        let expected_uid = read_effective_uid_from_path(status_path)
-            .await
-            .ok_or(PeerOwnerError::ProcessUidUnavailable)?;
         let observed_uid = lookup_peer_uid_in_proc_paths(table_paths, local_addr, peer_addr).await;
         check_peer_uid_policy(expected_uid, observed_uid)
     }
@@ -293,7 +356,8 @@ mod proc_table {
     ///
     /// `local_addr` is the server's accepted socket endpoint and `peer_addr` is the client's
     /// endpoint. The client's socket row lists `peer_addr` as `local_address` and `local_addr`
-    /// as `rem_address` in `TCP_ESTABLISHED` (`0x01`) state.
+    /// as `rem_address` in `TCP_ESTABLISHED` (`0x01`) state, or in `FIN_WAIT1`/`FIN_WAIT2`
+    /// (`0x04`/`0x05`) while a half-closed client still holds its socket.
     #[must_use]
     pub(in super::super) fn lookup_peer_uid_in_proc_table(
         table: &str,
@@ -305,7 +369,10 @@ mod proc_table {
         table.lines().find_map(|line| {
             let row = parse_proc_socket_row(line)?;
             let matches_endpoints = row.local == expected_client && row.remote == expected_server;
-            (matches_endpoints && row.state == TCP_ESTABLISHED_STATE).then_some(row.uid)
+            let half_closed =
+                row.has_socket && matches!(row.state, TCP_FIN_WAIT1_STATE | TCP_FIN_WAIT2_STATE);
+            let owned_state = row.state == TCP_ESTABLISHED_STATE || half_closed;
+            (matches_endpoints && owned_state).then_some(row.uid)
         })
     }
 
@@ -324,7 +391,8 @@ mod proc_table {
         let remote_raw = fields.next()?;
         let state_raw = fields.next()?;
         let uid_raw = fields.nth(3)?;
-        build_proc_socket_row(local_raw, remote_raw, state_raw, uid_raw)
+        let inode_raw = fields.nth(1)?;
+        build_proc_socket_row(local_raw, remote_raw, state_raw, uid_raw, inode_raw)
     }
 
     fn build_proc_socket_row(
@@ -332,12 +400,14 @@ mod proc_table {
         remote_raw: &str,
         state_raw: &str,
         uid_raw: &str,
+        inode_raw: &str,
     ) -> Option<ProcSocketRow> {
         Some(ProcSocketRow {
             local: parse_proc_socket_addr(local_raw)?,
             remote: parse_proc_socket_addr(remote_raw)?,
             state: parse_hex_u8(state_raw)?,
             uid: uid_raw.parse::<u32>().ok()?,
+            has_socket: inode_raw != "0",
         })
     }
 

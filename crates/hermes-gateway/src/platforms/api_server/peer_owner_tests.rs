@@ -8,21 +8,21 @@ use tokio::net::{TcpListener, TcpStream};
 
 use super::peer_owner::{
     check_loopback_addresses, check_peer_uid_policy, lookup_peer_uid_in_proc_table,
-    parse_effective_uid_from_proc_status, requires_loopback_peer_check,
-    verify_loopback_peer_owner_from_paths, PeerOwnerError,
+    parse_effective_uid_from_proc_status, read_server_uid, requires_loopback_peer_check,
+    verify_loopback_peer_owner_from_paths, PeerOwnerError, PEER_FORBIDDEN_BODY,
 };
 use super::{
     api_error, handle_api_accept_result, is_network_accessible, serve_accepted_connection_with,
-    ApiServerRuntime, PEER_FORBIDDEN_BODY,
+    ApiServerRuntime,
 };
 
 const PROC_TCP_HEADER: &str =
     "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode";
 const V6_LO: &str = "00000000000000000000000001000000";
 const V4_MAPPED_LO: &str = "0000000000000000FFFF00000100007F";
-const HEALTH_REQUEST: &[u8] = b"GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n";
+pub(super) const HEALTH_REQUEST: &[u8] = b"GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n";
 
-fn peer_test_runtime(dir: &Path, auth_token: Option<&str>) -> ApiServerRuntime {
+pub(super) fn peer_test_runtime(dir: &Path, auth_token: Option<&str>) -> ApiServerRuntime {
     let scheduler = hermes_cron::cron_scheduler_for_data_dir(dir.to_path_buf());
     ApiServerRuntime {
         auth_token: auth_token.map(str::to_string),
@@ -35,7 +35,7 @@ fn peer_test_runtime(dir: &Path, auth_token: Option<&str>) -> ApiServerRuntime {
     }
 }
 
-fn addr(raw: &str) -> SocketAddr {
+pub(super) fn addr(raw: &str) -> SocketAddr {
     raw.parse().expect("parse test socket address")
 }
 
@@ -76,7 +76,7 @@ async fn send_http_and_read(target: SocketAddr, request: &[u8]) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-async fn roundtrip_with_verifier(
+pub(super) async fn roundtrip_with_verifier(
     runtime: ApiServerRuntime,
     request: &[u8],
     override_peer: Option<SocketAddr>,
@@ -169,13 +169,24 @@ fn lookup_ipv6_loopback_and_ipv4_mapped_rows() {
 fn lookup_filters_non_established_states_and_keeps_active_established() {
     let server = addr("127.0.0.1:8090");
     let client = addr("127.0.0.1:40000");
-    for state in ["02", "03", "04", "05", "06", "07", "08", "09", "0A", "0B"] {
+    for state in ["02", "03", "06", "07", "08", "09", "0A", "0B"] {
         let table = single_row_table("0100007F:9C40", "0100007F:1F9A", state, 0);
         assert_eq!(
             lookup_peer_uid_in_proc_table(&table, server, client),
             None,
             "state {state} must not match established-only peer lookup"
         );
+    }
+    for state in ["04", "05"] {
+        let half_closed = single_row_table("0100007F:9C40", "0100007F:1F9A", state, 1007);
+        assert_eq!(
+            lookup_peer_uid_in_proc_table(&half_closed, server, client),
+            Some(1007),
+            "half-closed client socket in state {state} keeps its owner UID"
+        );
+        // Time-wait and orphaned rows have no socket inode and report UID 0, not the owner.
+        let orphan = half_closed.replace(" 1007 0 12345", " 0 0 0");
+        assert_eq!(lookup_peer_uid_in_proc_table(&orphan, server, client), None);
     }
     let mixed = [
         PROC_TCP_HEADER.to_string(),
@@ -312,12 +323,10 @@ fn requires_loopback_peer_check_matches_tokenless_config_rules() {
 #[tokio::test]
 async fn verify_from_paths_resolves_ipv4_and_ipv6_tables_with_fallback() {
     let dir = tempfile::tempdir().expect("create tempdir");
-    let status = dir.path().join("status");
     let tcp4 = dir.path().join("tcp");
     let tcp6 = dir.path().join("tcp6");
     let missing = dir.path().join("missing");
 
-    write_fixture(&status, "Uid:\t1000\t1000\t1000\t1000\n").await;
     write_fixture(
         &tcp4,
         &single_row_table("0100007F:9C40", "0100007F:1F9A", "01", 1000),
@@ -334,15 +343,15 @@ async fn verify_from_paths_resolves_ipv4_and_ipv6_tables_with_fallback() {
     let v4 = (addr("127.0.0.1:8090"), addr("127.0.0.1:40000"));
     let v6 = (addr("[::1]:8090"), addr("[::1]:40000"));
     assert_eq!(
-        verify_loopback_peer_owner_from_paths(&status, &[&tcp4, &tcp6], v4.0, v4.1).await,
+        verify_loopback_peer_owner_from_paths(1000, &[&tcp4, &tcp6], v4.0, v4.1).await,
         Ok(())
     );
     assert_eq!(
-        verify_loopback_peer_owner_from_paths(&status, &[&missing, &tcp6], v6.0, v6.1).await,
+        verify_loopback_peer_owner_from_paths(1000, &[&missing, &tcp6], v6.0, v6.1).await,
         Ok(())
     );
     assert_eq!(
-        verify_loopback_peer_owner_from_paths(&status, &[&tcp4, &tcp6], v6.0, v6.1).await,
+        verify_loopback_peer_owner_from_paths(1000, &[&tcp4, &tcp6], v6.0, v6.1).await,
         Ok(())
     );
 }
@@ -350,24 +359,13 @@ async fn verify_from_paths_resolves_ipv4_and_ipv6_tables_with_fallback() {
 #[tokio::test]
 async fn verify_from_paths_fails_closed_on_missing_files_or_uid_mismatch() {
     let dir = tempfile::tempdir().expect("create tempdir");
-    let status = dir.path().join("status");
     let tcp4 = dir.path().join("tcp");
     let missing = dir.path().join("missing");
     let server = addr("127.0.0.1:8090");
     let client = addr("127.0.0.1:40000");
 
     assert_eq!(
-        verify_loopback_peer_owner_from_paths(&missing, &[&tcp4], server, client).await,
-        Err(PeerOwnerError::ProcessUidUnavailable)
-    );
-    write_fixture(&status, "Name:\thermes\n").await;
-    assert_eq!(
-        verify_loopback_peer_owner_from_paths(&status, &[&tcp4], server, client).await,
-        Err(PeerOwnerError::ProcessUidUnavailable)
-    );
-    write_fixture(&status, "Uid:\t1000\t2000\t2000\t2000\n").await;
-    assert_eq!(
-        verify_loopback_peer_owner_from_paths(&status, &[&missing], server, client).await,
+        verify_loopback_peer_owner_from_paths(2000, &[&missing], server, client).await,
         Err(PeerOwnerError::PeerUidUnavailable)
     );
     write_fixture(
@@ -376,7 +374,7 @@ async fn verify_from_paths_fails_closed_on_missing_files_or_uid_mismatch() {
     )
     .await;
     assert_eq!(
-        verify_loopback_peer_owner_from_paths(&status, &[&tcp4], server, client).await,
+        verify_loopback_peer_owner_from_paths(2000, &[&tcp4], server, client).await,
         Err(PeerOwnerError::UidMismatch {
             expected: 2000,
             observed: 1000
@@ -385,12 +383,51 @@ async fn verify_from_paths_fails_closed_on_missing_files_or_uid_mismatch() {
 }
 
 #[tokio::test]
+async fn read_server_uid_fails_closed_and_refuses_the_overflow_uid() {
+    let dir = tempfile::tempdir().expect("create tempdir");
+    let status = dir.path().join("status");
+    let overflow = dir.path().join("overflowuid");
+    let missing = dir.path().join("missing");
+
+    assert_eq!(
+        read_server_uid(&missing, &overflow).await,
+        Err(PeerOwnerError::ProcessUidUnavailable)
+    );
+    write_fixture(&status, "Name:\thermes\n").await;
+    assert_eq!(
+        read_server_uid(&status, &overflow).await,
+        Err(PeerOwnerError::ProcessUidUnavailable)
+    );
+    write_fixture(&status, "Uid:\t1000\t2000\t2000\t2000\n").await;
+    write_fixture(&overflow, "70000\n").await;
+    assert_eq!(read_server_uid(&status, &overflow).await, Ok(2000));
+    write_fixture(&status, "Uid:\t0\t70000\t70000\t70000\n").await;
+    assert_eq!(
+        read_server_uid(&status, &overflow).await,
+        Err(PeerOwnerError::OverflowServerUid)
+    );
+    write_fixture(&status, "Uid:\t0\t65534\t65534\t65534\n").await;
+    assert_eq!(read_server_uid(&status, &overflow).await, Ok(65534));
+    assert_eq!(
+        read_server_uid(&status, &missing).await,
+        Err(PeerOwnerError::OverflowServerUid),
+        "an unreadable overflowuid falls back to the kernel default"
+    );
+    assert!(PeerOwnerError::OverflowServerUid
+        .to_string()
+        .contains("overflow UID"));
+}
+
+#[tokio::test]
 async fn serve_accepted_connection_refuses_mismatched_uid_and_non_loopback_peer() {
     let dir = tempfile::tempdir().expect("create tempdir");
     let runtime = peer_test_runtime(dir.path(), None);
     let expected_json: serde_json::Value =
         serde_json::from_str(PEER_FORBIDDEN_BODY).expect("parse forbidden body");
-    assert_eq!(expected_json, api_error("Forbidden", "auth_error", 403));
+    let message = expected_json["error"]["message"]
+        .as_str()
+        .unwrap_or_default();
+    assert_eq!(expected_json, api_error(message, "auth_error", 403));
 
     let mismatch = Err(PeerOwnerError::UidMismatch {
         expected: 1000,

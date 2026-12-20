@@ -718,22 +718,6 @@ fn log_connection_result(
     }
 }
 
-const HTTP_FORBIDDEN: HttpStatus = HttpStatus {
-    code: 403,
-    reason: "Forbidden",
-};
-
-const PEER_FORBIDDEN_BODY: &str =
-    r#"{"error":{"code":"403","message":"Forbidden","type":"auth_error"}}"#;
-
-async fn write_peer_forbidden(stream: &mut tokio::net::TcpStream) {
-    use tokio::io::AsyncWriteExt;
-
-    let resp = http_response(HTTP_FORBIDDEN, "application/json", PEER_FORBIDDEN_BODY);
-    let _ = stream.write_all(resp.as_bytes()).await;
-    let _ = stream.shutdown().await;
-}
-
 async fn serve_accepted_connection_with<F, Fut>(
     mut stream: tokio::net::TcpStream,
     peer: SocketAddr,
@@ -752,7 +736,7 @@ where
         };
         if let Err(err) = peer_check {
             warn!(peer = %peer, error = %err, "Refusing unauthenticated API peer");
-            write_peer_forbidden(&mut stream).await;
+            peer_owner::write_peer_forbidden(&mut stream).await;
             return Ok(());
         }
     }
@@ -1309,6 +1293,8 @@ fn map_cron_fire_result(
 include!("api_server/http_runtime.rs");
 include!("api_server/http_runtime_handlers.rs");
 
+#[cfg(test)]
+mod peer_owner_refusal_tests;
 #[cfg(test)]
 mod peer_owner_tests;
 #[cfg(test)]
