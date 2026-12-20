@@ -490,14 +490,10 @@ impl SessionManager {
     /// session in `phase`. Returns whether a cancel covers it, read under
     /// the same lock, so a cancel cannot fall between the two.
     pub fn finish_turn(&self, session_id: &str, seq: u64, phase: SessionPhase) -> bool {
-        let cancelled = self
-            .sessions
-            .lock_or_recover()
-            .get_mut(session_id)
-            .map_or_else(
-                || self.closed_turns.take(session_id, seq),
-                |state| state.finish_turn(seq, phase),
-            );
+        let cancelled = match self.sessions.lock_or_recover().get_mut(session_id) {
+            Some(state) => state.finish_turn(seq, phase),
+            None => self.closed_turns.take(session_id, seq),
+        };
         self.turn_ended.notify_waiters();
         cancelled
     }
@@ -557,14 +553,12 @@ impl SessionManager {
     /// Whether a cancel, or a close, covers the running turn.
     pub fn cancel_pending(&self, session_id: &str) -> bool {
         let sessions = self.sessions.lock_or_recover();
-        sessions.get(session_id).map_or_else(
-            || self.closed_turns.contains(session_id),
-            |state| {
-                state
-                    .turn_seq
-                    .is_some_and(|seq| seq <= state.cancel_through)
-            },
-        )
+        match sessions.get(session_id) {
+            Some(state) => state
+                .turn_seq
+                .is_some_and(|seq| seq <= state.cancel_through),
+            None => self.closed_turns.contains(session_id),
+        }
     }
 
     /// Update session history.
