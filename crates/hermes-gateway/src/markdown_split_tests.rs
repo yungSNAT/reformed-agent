@@ -500,3 +500,19 @@ fn split_gfm_table_cells_with_unpaired_stars_preserve_header_carry() {
         assert!(!chunk.contains("\n*|"), "spurious star reopen in {chunk:?}");
     }
 }
+
+#[test]
+fn link_scan_fast_path_skips_plain_paragraphs_and_preserves_link_matches() {
+    for (text, pos, expected) in [
+        ("plain text without brackets", 10, None),
+        (
+            "prev [link](https://a.test)\n\nplain second paragraph",
+            36,
+            None,
+        ),
+        ("plain first paragraph\n\n[link](https://a.test)", 10, None),
+        ("see [guide](https://a.test) ok", 8, Some(4)),
+    ] {
+        assert_eq!(find_crossing_link_start(text, pos), expected, "{text:?}");
+    }
+}
