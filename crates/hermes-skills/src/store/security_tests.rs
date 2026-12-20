@@ -92,6 +92,13 @@ async fn run_blocking_io_reports_worker_panic_as_io_error() {
     assert!(matches!(err, SkillError::Io(msg) if msg.contains("worker failed")));
 }
 
+#[test]
+fn skill_names_of_the_maximum_length_are_accepted() {
+    let max = super::MAX_SKILL_NAME_LENGTH;
+    assert!(super::validate_segment(&"a".repeat(max), "name", false).is_ok());
+    assert!(super::validate_segment(&"a".repeat(max + 1), "name", false).is_err());
+}
+
 #[cfg(windows)]
 #[tokio::test]
 async fn save_and_contained_check_refuse_windows_junction_skill_file() {
