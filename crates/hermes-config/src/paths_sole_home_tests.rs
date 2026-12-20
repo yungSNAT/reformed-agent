@@ -90,23 +90,19 @@ fn a_server_starts_on_the_default_home_only_when_it_is_the_sole_home() {
     )];
     #[cfg(not(unix))]
     let linked: [Row; 0] = [];
-    let mut wrong = Vec::new();
+    let (mut got, mut wanted) = (Vec::new(), Vec::new());
     for (state, setup, want) in rows.into_iter().chain(linked) {
         with_clean_home(|h| {
             setup(h);
             let before = tree(h);
-            let got = select_sole_default_home();
+            let sole = select_sole_default_home();
             let named = std::env::var_os("HERMES_HOME").map(PathBuf::from);
-            let want_named = want.then(|| h.join(DEFAULT_HOME_DIR));
-            if got != want || named != want_named {
-                wrong.push(format!("{state}: got {got} naming {named:?}"));
-            }
-            if tree(h) != before {
-                wrong.push(format!("{state}: the user's home changed"));
-            }
+            let kept = tree(h) == before;
+            got.push((state, sole, named, kept));
+            wanted.push((state, want, want.then(|| h.join(DEFAULT_HOME_DIR)), true));
         });
     }
-    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    assert_eq!(got, wanted);
 }
 
 #[test]
@@ -123,15 +119,15 @@ fn a_profile_choice_names_the_homes_beside_the_default() {
             fs::create_dir(h.join(name)).unwrap();
         }
         let message = profile_choice_message();
-        assert!(message.starts_with(&plain), "{message}");
-        assert!(
-            message.ends_with(&format!(
-                " Other homes in {}: .hermes, .reformed-agent-work.",
+        let earlier = h.join(EARLIER_HOME_DIR).display().to_string();
+        // The earlier home keeps its own hint; the list does not repeat it.
+        assert_eq!(
+            message,
+            format!(
+                "{plain} Your earlier home {earlier} is still there; set HERMES_HOME={earlier} \
+                 to keep using it. Other homes in {}: .hermes, .reformed-agent-work.",
                 h.display()
-            )),
-            "{message}"
+            )
         );
-        // The earlier home's own hint names it twice; the list does not repeat it.
-        assert_eq!(message.matches(EARLIER_HOME_DIR).count(), 2, "{message}");
     });
 }
