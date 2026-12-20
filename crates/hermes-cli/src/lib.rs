@@ -68,15 +68,20 @@ use dirs::home_dir as account_home;
 
 // The home `hermes_config::paths::env_home_dir` names, which the file-write guard also protects, so
 // sign-in files such as `~/.codex` resolve under the `~/.reformed-agent` home; the Windows profile
-// folder alone ignores HOME and USERPROFILE.
-#[cfg(all(windows, not(test)))]
+// folder alone ignores HOME and USERPROFILE. Unix keeps the `dirs::home_dir` rule: HOME, then the
+// account's passwd home.
+#[cfg(not(all(test, windows)))]
 fn login_home() -> Option<std::path::PathBuf> {
-    hermes_config::paths::env_home_dir().or_else(dirs::home_dir)
+    login_home_for(cfg!(windows))
 }
 
-// Unix keeps the `dirs::home_dir` rule: HOME, then the account's passwd home.
-#[cfg(not(windows))]
-use dirs::home_dir as login_home;
+#[cfg(not(all(test, windows)))]
+fn login_home_for(windows: bool) -> Option<std::path::PathBuf> {
+    windows
+        .then(hermes_config::paths::env_home_dir)
+        .flatten()
+        .or_else(dirs::home_dir)
+}
 
 #[cfg(test)]
 pub(crate) mod test_env_lock;
@@ -232,5 +237,18 @@ mod browser_guard_tests {
         std::env::set_var("USERPROFILE", "/tmp/hermes-account-home-fallback");
         assert_eq!(super::account_home(), dirs::home_dir());
         assert_eq!(super::login_home(), dirs::home_dir());
+    }
+
+    // Runs the Windows rule on Unix: Windows test builds swap `login_home` for `account_home`.
+    #[cfg(not(windows))]
+    #[test]
+    fn login_home_for_windows_falls_back_to_userprofile() {
+        let _lock = crate::test_env_lock::lock();
+        let _restore = crate::test_env_lock::EnvGuard::capture(&["HOME", "USERPROFILE"]);
+        let userprofile = std::path::PathBuf::from("/tmp/hermes-login-home-userprofile");
+        std::env::set_var("HOME", "");
+        std::env::set_var("USERPROFILE", &userprofile);
+        assert_eq!(super::login_home_for(true), Some(userprofile));
+        assert_eq!(super::login_home_for(false), dirs::home_dir());
     }
 }
