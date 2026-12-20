@@ -84,6 +84,7 @@ fn acp_method_label(method: &str) -> String {
         AcpMethod::ForkSession => "ForkSession",
         AcpMethod::ListSessions => "ListSessions",
         AcpMethod::Cancel => "Cancel",
+        AcpMethod::CloseSession => "CloseSession",
         AcpMethod::Prompt => "Prompt",
         AcpMethod::SetSessionModel => "SetSessionModel",
         AcpMethod::SetSessionMode => "SetSessionMode",
