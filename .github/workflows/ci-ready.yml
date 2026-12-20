@@ -482,6 +482,7 @@ jobs:
                 'apply_moves_every_item_privately',
                 'state_db_sessions_match_the_jsonl_import',
                 'test_generate_shared_secret_length',
+                'fs_bounded::tests::bounded_reader_checks_exact_limit_utf8_and_links',
                 'handle_cli_policy_dispatches_validate_end_to_end',
                 'status_reports_absent_active_and_fails_closed_on_error',
                 'validate_accepts_valid_file_and_rejects_unsafe_or_invalid_inputs',
