@@ -1751,21 +1751,44 @@ mod tests {
     }
 
     #[test]
-    fn test_render_assistant_markdown_lines_enforces_default_language_gate() {
+    fn assistant_markdown_preserves_unicode_unless_ascii_is_requested() {
+        if !crate::isolated_test_profile::enter(
+            "tui::tests::assistant_markdown_preserves_unicode_unless_ascii_is_requested",
+        ) {
+            return;
+        }
         let theme = Theme::default_theme();
         let colors = theme.colors.to_ratatui_colors();
         let styles = theme.resolved_styles();
-        let content = "to=functions.memory 天安中彩樣\nregular line 大家好";
-        let lines = render_assistant_markdown_lines(content, &styles, &colors);
-        let joined = lines
-            .iter()
-            .map(Line::to_string)
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(joined.contains("internal orchestration scaffold hidden"));
-        assert!(!joined.contains('天'));
-        assert!(!joined.contains('大'));
-        assert!(joined.contains("regular line"));
+        let reply =
+            "Chào bạn! Mình biết tiếng Việt và có thể trả lời bạn bằng tiếng Việt bình thường.";
+        let content = format!(
+            "to=functions.memory 天安中彩樣\n{reply}\nregular line 大家好\ntie\u{302}\u{301}ng\nA\u{1b}B\u{9b}C"
+        );
+        let render = || {
+            render_assistant_markdown_lines(&content, &styles, &colors)
+                .iter()
+                .map(|line| line.to_string().trim().to_owned())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let unicode = render();
+        assert!(unicode.contains(reply), "{unicode}");
+        assert!(unicode.contains("regular line 大家好"));
+        assert!(unicode.contains("tie\u{302}\u{301}ng"));
+        assert!(unicode.contains("A B C"));
+
+        std::env::set_var("HERMES_TUI_STRICT_DEFAULT_LANGUAGE", "true");
+        let strict = render();
+        assert!(strict.contains("regular line"));
+        assert!(!strict.contains('大'));
+        assert!(!strict.contains('ệ'));
+        for text in [unicode, strict] {
+            assert!(text.contains("internal orchestration scaffold hidden"));
+            assert!(!text.contains("to=functions.memory"));
+            assert!(!text.contains('天'));
+            assert!(!text.contains(['\u{1b}', '\u{9b}']));
+        }
     }
 
     #[test]
