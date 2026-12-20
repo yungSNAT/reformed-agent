@@ -507,3 +507,7 @@ mod tests;
 #[cfg(test)]
 #[path = "markdown_split_mutants_tests.rs"]
 mod mutants_tests;
+
+#[cfg(test)]
+#[path = "markdown_split_table_tests.rs"]
+mod table_tests;

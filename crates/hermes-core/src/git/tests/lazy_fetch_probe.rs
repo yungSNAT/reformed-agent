@@ -60,7 +60,11 @@ fn a_git_before_2_39_1_gets_no_guard_without_a_probe() {
 fn an_unusable_temp_dir_reads_as_not_honoured() {
     let dir = tempfile::tempdir().unwrap();
     let missing = dir.path().join("missing");
-    assert!(!honours_no_lazy_fetch_env(std::ffi::OsStr::new("git"), &missing));
+    assert!(!honours_no_lazy_fetch_env(
+        std::ffi::OsStr::new("git"),
+        &missing,
+        GIT_SNAPSHOT_TIMEOUT
+    ));
 }
 
 /// A git that cannot run reads as not honoured.
@@ -68,15 +72,25 @@ fn an_unusable_temp_dir_reads_as_not_honoured() {
 fn a_git_that_cannot_run_reads_as_not_honoured() {
     let dir = tempfile::tempdir().unwrap();
     let git = dir.path().join("no-such-git");
-    assert!(!honours_no_lazy_fetch_env(git.as_os_str(), dir.path()));
+    assert!(!honours_no_lazy_fetch_env(
+        git.as_os_str(),
+        dir.path(),
+        GIT_SNAPSHOT_TIMEOUT
+    ));
 }
 
 /// The real git, which honours the variable from 2.45.1 on or through a
-/// backport, measures as honouring it.
+/// backport, measures as honouring it. Each git command gets a minute: on a
+/// loaded machine one can run past the snapshot's limit, which would read as
+/// not honoured.
 #[test]
 fn the_installed_git_is_measured_from_a_partial_clone() {
     let dir = tempfile::tempdir().unwrap();
-    let honoured = honours_no_lazy_fetch_env(std::ffi::OsStr::new("git"), dir.path());
+    let honoured = honours_no_lazy_fetch_env(
+        std::ffi::OsStr::new("git"),
+        dir.path(),
+        Duration::from_secs(60),
+    );
     if lazy_fetch_guard() == Some(LazyFetchGuard::Flag) {
         assert!(honoured);
     }
