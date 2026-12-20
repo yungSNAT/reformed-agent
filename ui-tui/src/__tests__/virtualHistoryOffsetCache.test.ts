@@ -98,7 +98,7 @@ function Harness({
 }
 
 describe('useVirtualHistory offset cache reuse', () => {
-  it('mounts the taller viewport without another scroll', async () => {
+  it.each(['resize', 'composer'])('mounts the taller viewport after a %s change without another scroll', async cause => {
     const items = Array.from({ length: 100 }, (_, i) => ({ height: 1, key: String(i) }))
     const expose = { current: null as Exposed | null }
     const streams = makeStreams()
@@ -118,8 +118,12 @@ describe('useVirtualHistory offset cache reuse', () => {
       await vi.waitFor(() => expect(viewportIsMounted(items, expose.current!.virtualHistory, scroll)).toBe(true))
       instance.rerender(view(12))
       await vi.waitFor(() => expect(scroll.getViewportHeight()).toBe(12))
-      // Ink's useStdout listens to the process stream, including in a custom renderer.
-      process.stdout.emit('resize')
+
+      // Shrinking the composer can change the viewport without a terminal resize.
+      if (cause === 'resize') {
+        process.stdout.emit('resize')
+      }
+
       await vi.waitFor(() => expect(viewportIsMounted(items, expose.current!.virtualHistory, scroll)).toBe(true))
       expect(scroll.getScrollTop()).toBe(35)
     } finally {
