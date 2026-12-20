@@ -16,6 +16,10 @@ exclude_globs = [
 # Equivalent mutant: no input can tell it apart from the original.
 # - positive_duration_until: at target == now the duration is zero, which
 #   clamp_positive rejects.
+# Hanging mutants: the test never finishes, so no assertion can catch them.
+# - retry_sqlite_busy: with its retry guard always true the loop retries every
+#   error forever.
 exclude_re = [
     "error_body_reset\\.rs:.*replace > with >= in positive_duration_until",
+    "webhook_replay\\.rs:.*replace match guard .* with true in retry_sqlite_busy",
 ]
