@@ -78,6 +78,8 @@ fn parse_endpoint_url_accepts_plain_http_to_any_host_and_flags_loopback() {
         ("https://127.0.0.1:8443/health", true),
         ("http://127.4.5.6:8075/base", true),
         ("http://LOCALHOST:8075", true),
+        ("http://localhost.:8075", true),
+        ("http://[::ffff:127.0.0.1]:8075", true),
         ("http://[::1]:8075", true),
     ];
     for (raw, expected_loopback) in cases {
@@ -264,6 +266,16 @@ async fn contextlattice_status_rejects_userinfo_without_leaking() {
     assert!(cred_status
         .preflight_line
         .contains("<invalid-url>/memory/write"));
+    for suffix in ["?token=synthetic", "#synthetic"] {
+        std::env::set_var(
+            "CONTEXTLATTICE_ORCHESTRATOR_URL",
+            format!("http://127.0.0.1/{suffix}"),
+        );
+        let status = contextlattice_status().await;
+        assert!(status.preflight_line.contains("<invalid-url>"));
+        assert!(!status.health_line.contains("synthetic"));
+        assert!(!status.preflight_line.contains("synthetic"));
+    }
 }
 
 #[tokio::test]

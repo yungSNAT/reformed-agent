@@ -13,16 +13,20 @@ pub(crate) fn parse_endpoint_url(raw: &str) -> Result<(reqwest::Url, bool), &'st
     if raw.chars().any(bad) {
         return Err("invalid endpoint URL");
     }
-    let url = reqwest::Url::parse(raw).map_err(|_| "invalid endpoint URL")?;
+    let mut url = reqwest::Url::parse(raw).map_err(|_| "invalid endpoint URL")?;
     if !matches!(url.scheme(), "http" | "https") {
         return Err("endpoint URL must use http or https");
     }
     if !url.username().is_empty() || url.password().is_some() {
         return Err("endpoint URL must not contain credentials");
     }
+    if url.host_str() == Some("localhost.") {
+        url.set_host(Some("localhost"))
+            .map_err(|_| "invalid endpoint URL")?;
+    }
     let host = url.host_str().unwrap_or_default();
     let ip = host.trim_matches(['[', ']']).parse::<std::net::IpAddr>();
-    let loopback = host == "localhost" || ip.is_ok_and(|ip| ip.is_loopback());
+    let loopback = host == "localhost" || ip.is_ok_and(|ip| ip.to_canonical().is_loopback());
     Ok((url, loopback))
 }
 

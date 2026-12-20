@@ -112,7 +112,7 @@ async fn publish_refuses_redirects_and_never_forwards_bearer_token() {
 }
 
 #[tokio::test]
-async fn publish_caps_error_body_redacts_token_and_bypasses_proxy_on_localhost() {
+async fn publish_omits_error_body_and_bypasses_proxy_on_localhost() {
     let _lock = crate::test_env_lock::lock_async().await;
     let _env = crate::test_env_lock::EnvGuard::capture(&["HTTP_PROXY", "ALL_PROXY", "NO_PROXY"]);
     let dir = create_fixture(VALID_SKILL_MD, Some(SYNTHETIC_TOKEN)).await;
@@ -128,8 +128,7 @@ async fn publish_caps_error_body_redacts_token_and_bypasses_proxy_on_localhost()
     std::env::remove_var("NO_PROXY");
 
     let srv = MockServer::start().await;
-    let mut huge_body = format!("echoed={SYNTHETIC_TOKEN}:");
-    huge_body.push_str(&"z".repeat(48 * 1024));
+    let huge_body = format!("\x1b[31m{}{SYNTHETIC_TOKEN}", "z".repeat(32 * 1024 - 17));
     Mock::given(method("POST"))
         .and(path("/api/v1/skills"))
         .respond_with(ResponseTemplate::new(500).set_body_string(huge_body))
@@ -138,7 +137,7 @@ async fn publish_caps_error_body_redacts_token_and_bypasses_proxy_on_localhost()
         .await;
     let ep = format!(
         "{}/api/v1/skills",
-        srv.uri().replace("127.0.0.1", "localhost")
+        srv.uri().replace("127.0.0.1", "localhost.")
     );
     let (res, out) = run_publish_fixture(&dir, "demo-skill", &ep).await;
     assert!(
@@ -146,7 +145,7 @@ async fn publish_caps_error_body_redacts_token_and_bypasses_proxy_on_localhost()
         "{res:?} {out}"
     );
     assert!(
-        out.contains("[REDACTED]") && out.contains("...[truncated]"),
+        !out.contains(&SYNTHETIC_TOKEN[..12]) && !out.contains('\x1b'),
         "{out}"
     );
     assert!(

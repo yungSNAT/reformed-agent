@@ -1,7 +1,6 @@
 use std::path::Path;
 
 const SKILLS_HUB_PUBLISH_URL: &str = "https://agentskills.io/api/v1/skills";
-const SKILLS_HUB_ERROR_BODY_MAX_BYTES: usize = 32 * 1024;
 const SKILLS_HUB_TIMEOUTS_SECS: (u64, u64) = (15, 60);
 
 struct PublishMeta {
@@ -62,18 +61,9 @@ fn build_publish_multipart(
         .part("metadata", metadata_part))
 }
 
-fn sanitize_publish_error(bytes: &[u8], truncated: bool, hub_token: &str) -> String {
-    let mut text = String::from_utf8_lossy(bytes).replace(hub_token, "[REDACTED]");
-    if truncated {
-        text.push_str("...[truncated]");
-    }
-    text
-}
-
-async fn write_publish_response(
+fn write_publish_response(
     resp: reqwest::Response,
     meta: &PublishMeta,
-    hub_token: &str,
     out: &mut dyn std::fmt::Write,
 ) {
     let status = resp.status();
@@ -99,12 +89,8 @@ async fn write_publish_response(
             "  ✗ Upload rejected: unexpected redirect (HTTP {status})."
         );
     } else {
-        let (bytes, truncated) =
-            crate::http_client::read_bounded_body(resp, SKILLS_HUB_ERROR_BODY_MAX_BYTES)
-                .await
-                .unwrap_or_default();
-        let body = sanitize_publish_error(&bytes, truncated, hub_token);
-        let _ = writeln!(out, "  ✗ Upload failed (HTTP {status}): {body}");
+        // A server can reflect partial credentials or terminal control sequences.
+        let _ = writeln!(out, "  ✗ Upload failed (HTTP {status}).");
     }
 }
 
@@ -147,10 +133,14 @@ async fn upload_skill_to_endpoint(
         .send()
         .await
     {
-        Ok(resp) => write_publish_response(resp, meta, hub_token, out).await,
+        Ok(resp) => write_publish_response(resp, meta, out),
         Err(err) => {
             let msg = err.without_url().to_string();
-            let safe = sanitize_publish_error(msg.as_bytes(), false, hub_token);
+            let safe = if hub_token.is_empty() {
+                msg
+            } else {
+                msg.replace(hub_token, "[REDACTED]")
+            };
             let _ = writeln!(out, "  ✗ Could not reach Skills Hub: {safe}");
         }
     }

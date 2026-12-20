@@ -274,15 +274,21 @@ fn resolve_contextlattice_base_url() -> String {
 
 pub async fn contextlattice_status() -> ContextLatticeStatus {
     let u = resolve_contextlattice_base_url();
-    let health_line = match crate::http_client::parse_endpoint_url(&u) {
-        Ok((url, lo)) => {
+    let (health_line, s) = match crate::http_client::parse_endpoint_url(&u) {
+        Ok((url, lo)) if url.query().is_none() && url.fragment().is_none() && !u.contains('@') => {
             let none = reqwest::redirect::Policy::none();
             let c = crate::http_client::build_http_client(none, lo, (2, 2));
-            probe_contextlattice_health(&u, url, c).await
+            (probe_contextlattice_health(&u, url, c).await, u.as_str())
         }
-        Err(reason) => format!("contextlattice: unreachable ({reason})"),
+        Ok(_) => (
+            "contextlattice: unreachable (invalid endpoint URL)".to_owned(),
+            "<invalid-url>",
+        ),
+        Err(reason) => (
+            format!("contextlattice: unreachable ({reason})"),
+            "<invalid-url>",
+        ),
     };
-    let s = u.split_once('@').map_or(u.as_str(), |_| "<invalid-url>");
     let preflight_line =
         format!("contextlattice preflight: Rust-native memory write endpoint {s}/memory/write");
     ContextLatticeStatus {
