@@ -62,17 +62,28 @@ impl SlackAdapter {
                 )
             })?
             .clone();
-        let next_cursor = page
-            .pointer("/response_metadata/next_cursor")
-            .and_then(serde_json::Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_owned);
+        let next_cursor = match page.pointer("/response_metadata/next_cursor") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(serde_json::Value::String(value)) => Some(value.trim())
+                .filter(|cursor| !cursor.is_empty())
+                .map(str::to_owned),
+            _ => {
+                return Err(GatewayError::SendFailed(
+                    "Slack conversations.replies returned an invalid cursor".into(),
+                ))
+            }
+        };
+        if next_cursor.is_none() && page["has_more"] == true {
+            return Err(GatewayError::SendFailed(
+                "Slack conversations.replies returned more replies without a cursor".into(),
+            ));
+        }
         Ok((messages, next_cursor))
     }
 
     /// Fetches bounded Slack thread history via `conversations.replies` and
-    /// classifies every message against `allowlist`.
+    /// classifies every message against `allowlist`. An unfinished lookup
+    /// cannot identify the latest replies and returns an error.
     pub async fn fetch_thread_context(
         &self,
         channel: &str,
@@ -107,6 +118,11 @@ impl SlackAdapter {
             }
         }
 
+        if cursor.is_some() {
+            return Err(GatewayError::SendFailed(
+                "Slack conversations.replies exceeded the page limit".into(),
+            ));
+        }
         build_slack_thread_context(&raw_messages, thread_ts, before_ts, allowlist, options)
     }
 }

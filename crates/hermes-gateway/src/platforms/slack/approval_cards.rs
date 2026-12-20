@@ -428,7 +428,9 @@ pub fn render_slack_approval_card(
     request: &GatewayApprovalRequest,
     options: &SlackApprovalCardOptions,
 ) -> SlackApprovalCard {
-    let budget = options.max_section_units.min(SLACK_APPROVAL_SECTION_BUDGET);
+    let budget = options
+        .max_section_units
+        .clamp(1, SLACK_APPROVAL_SECTION_BUDGET);
     let render_mode = determine_render_mode(&request.command, budget);
     let (header, command_section, fallback_text) =
         render_card_copy(&request.command, render_mode, budget);

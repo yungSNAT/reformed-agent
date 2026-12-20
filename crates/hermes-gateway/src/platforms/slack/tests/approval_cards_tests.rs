@@ -179,6 +179,20 @@ fn verbatim_card_respects_session_permanent_and_blank_description_flags() {
 }
 
 #[test]
+fn zero_section_budget_still_renders_nonempty_deny_only_text() {
+    let options = SlackApprovalCardOptions {
+        max_section_units: 0,
+        ..SlackApprovalCardOptions::default()
+    };
+    for command in ["echo ok", "a\u{00ad}b"] {
+        let card = render_slack_approval_card(&sample_request(command, "Review", true), &options);
+        assert_eq!(action_ids_from_card(&card), vec!["hermes_approval:deny"]);
+        let (section, _) = section_text_from_card(&card);
+        assert_eq!(section.chars().count(), 1);
+    }
+}
+
+#[test]
 fn exact_budget_boundary_switches_from_verbatim_to_deny_only() {
     let budget = 240;
     let opts = SlackApprovalCardOptions {
@@ -283,6 +297,8 @@ fn invisible_command_characters_allow_only_deny() {
         ..SlackApprovalCardOptions::default()
     };
     for ch in [
+        '\u{00ad}',
+        '\u{180e}',
         '\u{200b}',
         '\u{200d}',
         '\u{2060}',

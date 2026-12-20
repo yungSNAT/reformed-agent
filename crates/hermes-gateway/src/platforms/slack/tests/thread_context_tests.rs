@@ -306,6 +306,47 @@ fn thread_context_enforces_checkpoints_message_caps_and_utf8_byte_budgets() {
 }
 
 #[tokio::test]
+async fn capped_thread_history_never_presents_old_replies_as_recent() {
+    let allowlist = SlackSenderAllowlist::from_user_ids(["U_OWNER"]);
+    let opts = SlackThreadContextOptions {
+        max_pages: 1,
+        ..SlackThreadContextOptions::default()
+    };
+    for (cursor, has_more, expected) in [
+        (serde_json::json!("next"), true, "page limit"),
+        (serde_json::json!(null), true, "without a cursor"),
+        (serde_json::json!(42), false, "invalid cursor"),
+        (serde_json::json!(" "), false, ""),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/conversations.replies"))
+            .and(query_param_is_missing("cursor"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "ok": true,
+                "messages": [
+                    {"ts": "10.000", "user": "U_OWNER", "text": "Start"},
+                    {"ts": "10.001", "thread_ts": "10.000", "user": "U_OWNER", "text": "Reply"}
+                ],
+                "response_metadata": { "next_cursor": cursor },
+                "has_more": has_more
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let result = test_adapter(server.uri())
+            .fetch_thread_context("C1", "10.000", "10.003", &allowlist, &opts)
+            .await;
+        if expected.is_empty() {
+            assert_eq!(result.unwrap().messages.len(), 2);
+        } else {
+            assert!(result.unwrap_err().to_string().contains(expected));
+        }
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    }
+}
+
+#[tokio::test]
 async fn fetch_thread_context_paginates_and_classifies_senders() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))

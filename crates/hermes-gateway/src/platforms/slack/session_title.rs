@@ -1,8 +1,10 @@
 //! Validated single-line Slack agent session and assistant thread titles.
 
 use std::fmt;
+use std::sync::LazyLock;
 
 use hermes_core::errors::GatewayError;
+use regex::Regex;
 use serde::de;
 use serde::Deserialize;
 use serde::Deserializer;
@@ -145,7 +147,11 @@ pub(super) fn is_bidi_control(ch: char) -> bool {
 }
 
 pub(super) fn is_invisible_format(ch: char) -> bool {
-    matches!(ch, '\u{200b}'..='\u{200d}' | '\u{2060}'..='\u{2065}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}')
+    // Include the reserved invisible operator and tag code points beyond Unicode Cf.
+    static FORMAT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"[\p{Cf}\u{2065}\u{e0000}-\u{e007f}]").expect("valid format character regex")
+    });
+    FORMAT.is_match(ch.encode_utf8(&mut [0; 4]))
 }
 
 fn check_title_character(ch: char) -> Result<(), SlackSessionTitleError> {

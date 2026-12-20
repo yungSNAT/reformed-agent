@@ -77,6 +77,10 @@ fn rejects_empty_and_ascii_or_c1_control_characters() {
         "esc\x1b[31m",
         "del\x7fchar",
         "nel\u{0085}break",
+        "\u{00ad}",
+        "\u{180e}",
+        "a\u{206a}b",
+        "a\u{1d173}b",
         "\u{200b}hidden",
         "a\u{200c}b",
         "a\u{200d}b",
@@ -127,6 +131,12 @@ fn rejects_unicode_line_separators_and_bidi_controls() {
 
 #[test]
 fn fallback_and_serde_validation_never_emit_unsafe_titles() {
+    for candidate in ["\u{00ad}", "\u{180e}", "hidden\u{fff9}text"] {
+        assert_eq!(
+            resolve_agent_session_title(Some(candidate), Some("Safe")),
+            "Safe"
+        );
+    }
     assert_eq!(
         resolve_agent_session_title(Some("  Incident triage  "), Some("Fallback")),
         "Incident triage"
