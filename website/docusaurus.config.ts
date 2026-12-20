@@ -43,7 +43,7 @@ const softwareApplicationJsonLd = {
     'In-process document extraction for PDF, DOCX, XLSX, PPTX, OpenDocument, EPUB and Jupyter notebooks',
     'Dangerous command approval gates, fail-closed external tool guard and runtime tool policy engine',
     'Automatic credential redaction, AES-256-GCM sealed local token storage and offline SHA-256 decision ledger verification',
-    'Bidirectional Model Context Protocol (MCP), Agent Client Protocol (ACP), 17 built-in chat platforms, scheduled cron jobs and verified state snapshots',
+    'Bidirectional Model Context Protocol (MCP), Agent Client Protocol (ACP), 17 built-in chat platforms, scheduled cron jobs and state snapshots',
   ],
 };
 

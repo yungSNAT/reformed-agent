@@ -1,6 +1,6 @@
 ---
 title: 'Local-First Workflows for Australian Accounting Practices'
-description: 'Deploy Reformed Agent locally on practice hardware with loopback inference, in-process PDF, XLSX and DOCX extraction, approval gates, credential redaction and verified backup snapshots.'
+description: 'Deploy Reformed Agent locally on practice hardware with loopback inference, in-process PDF, XLSX and DOCX extraction, approval gates, credential redaction and state snapshots.'
 displayed_sidebar: docs
 keywords:
   - Australian accounting automation
@@ -88,7 +88,7 @@ Built-in safety and resource bounds protect workstations against oversized or ma
 - Maximum file size: 50 MiB per document
 - Spreadsheet limits: up to 5,000 rows per sheet and 256 columns
 - Extracted text budget: up to 64 MiB per document (`read_file` returns up to 200,000 characters per unpaged read and caches the most recent extraction whilst paging)
-- PDF bounds: 30-second parse time limit on a bounded thread and a 32 MiB per-stream decompression cap
+- PDF extraction limits each decompressed stream to 32 MiB. The caller waits up to 30 seconds. A worker still loading a PDF can hold the parser lock after the caller times out.
 
 :::note Scanned PDFs
 `read_file` reports that a PDF has no extractable text layer only when every page is blank. A page with fewer than 20 characters of text counts as empty, but `read_file` warns about empty pages only when there are at least 2 of them and they are at least a fifth of the document's pages or number 10 or more. A single scanned receipt in a 10-page PDF is dropped without a warning. Run a local OCR tool on every scanned page before including the document in a review pass.
@@ -158,7 +158,7 @@ Before upgrading binaries or changing profile configuration, start an interactiv
 /backup snapshot list
 ```
 
-State snapshots copy `config.yaml`, `.env`, `auth.json`, `auth/tokens.json`, `state.db`, `cron/` and related stores into `<home>/state-snapshots/<id>/`, copying databases through SQLite's backup API, with owner-only permissions on Unix (`0700` folders, `0600` files) and symlink refusal. Restoring with `/backup snapshot restore <id>` refuses whilst a gateway owns the home, verifies path confinement and runs SQLite's quick check on every database, then stages every file and moves them in only once all are staged, attempting to roll back earlier moves if a later move fails. The SQLite check cannot confirm that a database contains the expected records. Compare restored records with the original before resuming work. `/backup snapshot prune 20` keeps 20 snapshots and removes older ones, and `create` prunes to 20 automatically unless a file failed to copy.
+State snapshots copy `config.yaml`, `.env`, `auth.json`, `auth/tokens.json`, `state.db`, `cron/` and related stores into `<home>/state-snapshots/<id>/`, copying databases through SQLite's backup API, with owner-only permissions on Unix (`0700` folders, `0600` files) and symlink refusal. Restoring with `/backup snapshot restore <id>` refuses whilst a gateway owns the home, verifies path confinement and runs SQLite's quick check on every database, then stages every file and moves them in only once all are staged, attempting to roll back earlier moves if a later move fails. If rollback fails, use the retained copies at the path reported by the command to recover the affected files. The SQLite check cannot confirm that a database contains the expected records. Compare restored records with the original before resuming work. `/backup snapshot prune 20` keeps 20 snapshots and removes older ones, and `create` prunes to 20 automatically unless a file failed to copy.
 
 For off-host encrypted archival managed by your practice backup system, create a compressed archive and check disk footprint from the command line:
 

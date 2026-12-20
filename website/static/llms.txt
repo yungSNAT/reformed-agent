@@ -8,7 +8,7 @@ Key verified capabilities:
 
 - Local inference: 13 built-in local and self-hosted OpenAI-compatible provider presets (`ollama-local`, `llama-cpp`, `vllm`, `mlx`, `apple-ane`, `sglang`, `tgi`, `lmstudio`, `lmdeploy`, `localai`, `koboldcpp`, `text-generation-webui` and `tabbyapi`) that run over loopback without a cloud API key.
 - Gateway and protocols: foreground or service gateway supporting 17 built-in chat platforms, webhooks, an OpenAI-compatible local API server and local desktop loopback IPC; bidirectional MCP (`reformed mcp`, `reformed mcp serve`, `mcp_tool_mode: gateway`) and ACP (`reformed acp`).
-- In-process document extraction: `read_file` parses PDF, DOCX, DOCM, XLSX, XLSM, PPTX, ODT, ODS, ODP, EPUB and Jupyter notebooks directly from bytes with bounded limits (50 MiB file cap, 5,000 rows and 256 columns per spreadsheet sheet, 64 MiB text budget and a 30-second PDF parse cap).
+- In-process document extraction: `read_file` parses PDF, DOCX, DOCM, XLSX, XLSM, PPTX, ODT, ODS, ODP, EPUB and Jupyter notebooks directly from bytes with bounded limits (50 MiB file cap, 5,000 rows and 256 columns per spreadsheet sheet, 64 MiB text budget and a 30-second wait for PDF parsing). A PDF worker may continue after the caller times out.
 - Security and governance: always-on hardline command blocklist, manual dangerous command approval gates, optional fail-closed external tool guard (`security.tool_guard`), runtime tool policy engine (`enforce`, `audit`, `simulate`, `off`), automatic secret-value redaction and tool-call refusal, AES-256-GCM sealed token storage (`auth/tokens.json` with Windows Credential Manager or owner-only `tokens.key`), offline SHA-256 decision ledger verification (`reformed audit verify-ledger`), scheduled automation (`reformed cron`) and verified SQLite-backed state snapshots (`/backup snapshot`) plus archive backups (`reformed backup`).
 - Terminal backends: 4 compiled backends (`local`, `docker`, `ssh` and `singularity`).
 
@@ -23,7 +23,7 @@ Key verified capabilities:
 
 ## Local-First Practice Guides
 
-- [Local-First Workflows for Australian Accounting Practices](https://yungsnat.github.io/reformed-agent/guides/local-first-accounting-workflows): Deploying Reformed Agent on practice hardware with loopback inference, in-process PDF, XLSX and DOCX workpaper extraction for BAS and `2026-27` tax preparation, approval gates, credential redaction, offline audit verification and verified backup snapshots.
+- [Local-First Workflows for Australian Accounting Practices](https://yungsnat.github.io/reformed-agent/guides/local-first-accounting-workflows): Deploying Reformed Agent on practice hardware with loopback inference, in-process PDF, XLSX and DOCX workpaper extraction for BAS and `2026-27` tax preparation, approval gates, credential redaction, offline audit verification and state snapshots.
 
 ## Reference
 
