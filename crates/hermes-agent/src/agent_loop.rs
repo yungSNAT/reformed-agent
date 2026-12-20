@@ -41,8 +41,8 @@ use crate::budget;
 use crate::code_index::CodeIndex;
 use crate::coding_context::resolve_runtime_mode;
 use crate::context::{
-    load_builtin_memory_snapshot, load_soul_md_from_home, resolve_personality, tool_result_prune,
-    ContextManager, SystemPromptBuilder,
+    load_builtin_memory_snapshot, load_soul_md_from_home, refill_watch::RefillWatch,
+    resolve_personality, tool_result_prune, ContextManager, SystemPromptBuilder,
 };
 use crate::context_files::{load_hermes_context_files, load_workspace_context};
 use crate::context_references::preprocess_context_references_async;
@@ -72,6 +72,8 @@ pub use crate::smart_model_routing::{ApiMode, CheapModelRouteConfig, SmartModelR
 use crate::steer::{format_steer_marker, TurnSteers, STEER_CHANNEL_NOTE};
 use crate::tool_call_args::{repair_tool_call_arguments, ToolArgumentRepair};
 
+mod compaction_gate;
+mod delegation_origin;
 mod otel_genai;
 
 // Keep these includes in original item order. This split preserves the public
@@ -83,6 +85,10 @@ include!("agent_loop/runtime_state.rs");
 include!("agent_loop/agent_struct.rs");
 include!("agent_loop/methods_session.rs");
 include!("agent_loop/methods_hooks_memory_context.rs");
+include!("agent_loop/methods_oauth_store.rs");
+include!("agent_loop/methods_oauth_refresh.rs");
+include!("agent_loop/methods_objective_ledger.rs");
+include!("agent_loop/methods_runtime_provider_dispatch.rs");
 include!("agent_loop/methods_runtime_provider.rs");
 include!("agent_loop/methods_prompt_llm.rs");
 include!("agent_loop/methods_run_helpers.rs");
@@ -105,6 +111,8 @@ pub(crate) mod tests {
     include!("agent_loop/tests_core.rs");
     include!("agent_loop/tests_runtime.rs");
     include!("agent_loop/tests/tool_result_prune.rs");
+    include!("agent_loop/tests/skill_view_budget.rs");
+    include!("agent_loop/tests/compaction_refill.rs");
     include!("agent_loop/tests/refine_review.rs");
 }
 
@@ -113,5 +121,21 @@ pub(crate) mod tests {
 mod guard_contract_tests;
 
 #[cfg(test)]
+#[path = "agent_loop/tests/read_file_focus.rs"]
+mod read_file_focus;
+
+#[cfg(test)]
 #[path = "agent_loop/tests/unified_run_parity.rs"]
 mod unified_run_parity_tests;
+
+#[cfg(test)]
+mod delegation_origin_tests;
+
+#[cfg(test)]
+mod delegation_origin_r2_tests;
+
+#[cfg(test)]
+mod delegation_origin_r3_tests;
+
+#[cfg(test)]
+mod delegation_origin_e2e_tests;
