@@ -15,6 +15,9 @@ const SQLITE_BUSY_TIMEOUT_MS: i64 = 5_000;
 const SQLITE_INIT_MAX_RETRIES: u32 = 15;
 const SQLITE_INIT_BACKOFF_STEP_MS: u64 = 5;
 const SIDECAR_SUFFIXES: [&str; 3] = ["-wal", "-shm", "-journal"];
+const DB_FLAGS: OpenFlags = OpenFlags::SQLITE_OPEN_READ_WRITE
+    .union(OpenFlags::SQLITE_OPEN_NO_MUTEX)
+    .union(OpenFlags::SQLITE_OPEN_NOFOLLOW);
 
 const CRON_JOBS_SCHEMA_SQL: &str = "CREATE TABLE IF NOT EXISTS cron_jobs (
     id TEXT PRIMARY KEY,
@@ -24,10 +27,7 @@ const CRON_JOBS_SCHEMA_SQL: &str = "CREATE TABLE IF NOT EXISTS cron_jobs (
 /// Open a hardened SQLite connection at `db_path` in WAL mode with schema ready.
 pub(super) fn open_hardened_connection(db_path: &Path) -> Result<Connection, CronPersistenceError> {
     prepare_sqlite_path(db_path).map_err(CronPersistenceError::Io)?;
-    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
-        | OpenFlags::SQLITE_OPEN_NO_MUTEX
-        | OpenFlags::SQLITE_OPEN_NOFOLLOW;
-    let mut conn = Connection::open_with_flags(db_path, flags)?;
+    let mut conn = Connection::open_with_flags(db_path, DB_FLAGS)?;
     configure_connection(&mut conn)?;
     Ok(conn)
 }
@@ -53,9 +53,9 @@ fn perm_denied(message: String) -> io::Error {
 }
 
 #[cfg(any(windows, test))]
-pub(super) fn is_windows_reparse_point(attributes: u32) -> bool {
+fn is_windows_link(symlink: bool, attributes: u32) -> bool {
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-    attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    symlink || attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
 }
 
 #[cfg(any(unix, test))]
@@ -89,7 +89,7 @@ fn reject_symlink_or_reparse(path: &Path, meta: &fs::Metadata) -> io::Result<()>
     #[cfg(windows)]
     let blocked = {
         use std::os::windows::fs::MetadataExt;
-        meta.file_type().is_symlink() || is_windows_reparse_point(meta.file_attributes())
+        is_windows_link(meta.file_type().is_symlink(), meta.file_attributes())
     };
     #[cfg(not(windows))]
     let blocked = meta.file_type().is_symlink();
@@ -193,14 +193,14 @@ pub(super) fn precreate_db_file(db_path: &Path) -> io::Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    match options.open(db_path) {
-        Ok(_file) => Ok(()),
-        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
-            let meta = fs::symlink_metadata(db_path)?;
-            verify_existing_regular_file(db_path, &meta)
+    if let Err(err) = options.open(db_path) {
+        if err.kind() != io::ErrorKind::AlreadyExists {
+            return Err(err);
         }
-        Err(err) => Err(err),
+        let meta = fs::symlink_metadata(db_path)?;
+        return verify_existing_regular_file(db_path, &meta);
     }
+    Ok(())
 }
 
 fn verify_or_create_db_file(db_path: &Path) -> io::Result<()> {
@@ -288,8 +288,11 @@ mod tests {
         assert!(validate_unix_owner_uid(path, 1001, 1001).is_ok());
         let uid_err = validate_unix_owner_uid(path, 0, 1001).expect_err("reject foreign uid");
         assert_eq!(uid_err.kind(), io::ErrorKind::PermissionDenied);
-        assert!(!is_windows_reparse_point(0x0080));
-        assert!(is_windows_reparse_point(0x0400) && is_windows_reparse_point(0x0410));
+        assert!(!is_windows_link(false, 0x0080));
+        assert!(is_windows_link(true, 0x0080));
+        assert!(is_windows_link(false, 0x0400) && is_windows_link(false, 0x0410));
+        let mode = validate_unix_file_mode(path, 0o100_644).unwrap_err();
+        assert!(mode.to_string().contains("(mode 0644)"));
         let expected = [
             "cron_jobs.db-wal",
             "cron_jobs.db-shm",
@@ -317,6 +320,7 @@ mod tests {
         let mut locked = 0u32;
         let out = retry_sqlite_busy_with_step::<(), _>(3, 0, || {
             locked += 1;
+            assert!(locked <= 4, "retry budget exceeded");
             Err(mk(rusqlite::ffi::SQLITE_LOCKED))
         })
         .expect_err("exhausted retries fail");
@@ -325,10 +329,32 @@ mod tests {
         let mut fatal_runs = 0u32;
         let fatal = retry_sqlite_busy_with_step::<(), _>(3, 0, || {
             fatal_runs += 1;
+            assert_eq!(fatal_runs, 1, "corrupt databases must not be retried");
             Err(mk(rusqlite::ffi::SQLITE_CORRUPT))
         })
         .expect_err("non-retryable fails immediately");
         assert!(matches!(fatal, CronPersistenceError::Sqlite(_)) && fatal_runs == 1);
+    }
+
+    #[test]
+    fn opens_only_precreated_files_without_following_links() {
+        assert!(DB_FLAGS.contains(OpenFlags::SQLITE_OPEN_READ_WRITE));
+        assert!(DB_FLAGS.contains(OpenFlags::SQLITE_OPEN_NO_MUTEX));
+        assert!(DB_FLAGS.contains(OpenFlags::SQLITE_OPEN_NOFOLLOW));
+        assert!(!DB_FLAGS.contains(OpenFlags::SQLITE_OPEN_CREATE));
+        let invalid = probe_symlink_metadata(Path::new("bad\0name")).unwrap_err();
+        assert_eq!(invalid.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_a_dangling_link_before_regular_file_checks() {
+        let dir = tempdir().unwrap();
+        let link = dir.path().join("link.db");
+        std::os::unix::fs::symlink("missing", &link).unwrap();
+        let meta = fs::symlink_metadata(&link).unwrap();
+        let err = reject_symlink_or_reparse(&link, &meta).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
     }
 
     #[test]
