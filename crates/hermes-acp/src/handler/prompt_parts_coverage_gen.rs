@@ -72,7 +72,7 @@ mod handler {
 
             #[test]
             fn attachment_labels_prefer_metadata_then_a_basename_then_the_uri() {
-                let file_uri = "file:///tmp/report.txt";
+                let file_uri = "file:///C:/tmp/report.txt";
                 let remote_uri = "https://example.invalid/report.txt";
                 assert_eq!(
                     resource_display_name(
