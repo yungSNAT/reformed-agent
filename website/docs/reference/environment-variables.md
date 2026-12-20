@@ -74,6 +74,8 @@ All variables go in `~/.hermes/.env`. You can also set them with `hermes config 
 | `TOGETHER_BASE_URL` | Override Together AI base URL (default: `https://api.together.ai/v1`) |
 | `REKA_API_KEY` | Reka API key for the `reka` provider (not live-tested) |
 | `REKA_BASE_URL` | Override Reka base URL (default: `https://api.reka.ai/v1`) |
+| `BF16_API_KEY` | bf16.ai API key for the `bf16` provider ([bf16.ai/docs](https://bf16.ai/docs)) |
+| `BF16_BASE_URL` | Override bf16.ai base URL (default: `https://api.bf16.ai/v1`) |
 | `STEPFUN_API_KEY` | StepFun API key — Step-series models ([platform.stepfun.com](https://platform.stepfun.com)) |
 | `STEPFUN_BASE_URL` | Override StepFun base URL (default: `https://api.stepfun.com/v1`) |
 | `OLLAMA_API_KEY` | Ollama Cloud API key — managed Ollama catalog without local GPU ([ollama.com/settings/keys](https://ollama.com/settings/keys)) |
@@ -402,7 +404,7 @@ For cloud sandbox backends, persistence is filesystem-oriented. `TERMINAL_LIFETI
 | `WEBHOOK_PORT` | HTTP server port for receiving webhooks (default: `8644`) |
 | `WEBHOOK_SECRET` | Global HMAC secret for webhook signature validation (used as fallback when routes don't specify their own) |
 | `API_SERVER_ENABLED` | Enable the OpenAI-compatible API server (`true`/`false`). Runs alongside other platforms. |
-| `API_SERVER_KEY` | Bearer token for API server authentication. Enforced for non-loopback binding. |
+| `API_SERVER_KEY` | Bearer token for API server authentication. Enforced for non-loopback binding. Without it, Linux serves loopback clients only when they run as the gateway's user; others get `403 Forbidden`. |
 | `API_SERVER_CORS_ORIGINS` | Comma-separated browser origins allowed to call the API server directly (for example `http://localhost:3000,http://127.0.0.1:3000`). Default: disabled. |
 | `API_SERVER_PORT` | Port for the API server (default: `8642`) |
 | `API_SERVER_HOST` | Host/bind address for the API server (default: `127.0.0.1`). Use `0.0.0.0` for network access — requires `API_SERVER_KEY` and a narrow `API_SERVER_CORS_ORIGINS` allowlist. |

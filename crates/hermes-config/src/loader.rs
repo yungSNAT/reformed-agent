@@ -682,7 +682,10 @@ pub fn read_regular_file_no_follow(path: &Path) -> Result<NoFollowRead, ConfigEr
     })
 }
 
-fn open_regular_file_no_follow(
+/// Open a regular file for reading without following a leaf symlink or, on
+/// Windows, a link or junction reparse point; the opened handle is checked,
+/// not just the path. `display_path` names the file in errors.
+pub fn open_regular_file_no_follow(
     open_path: &Path,
     display_path: &Path,
 ) -> Result<(std::fs::File, crate::FileIdentity), ConfigError> {
@@ -2439,7 +2442,7 @@ include!("loader/user_config_patch.rs");
 
 mod config_path;
 mod config_update;
-pub use config_update::{persist_model_selection, UserConfigEdit};
+pub use config_update::{lock_for_update, persist_model_selection, UserConfigEdit};
 mod record;
 pub use record::create_new_owner_only_text;
 

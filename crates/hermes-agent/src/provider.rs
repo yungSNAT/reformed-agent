@@ -37,6 +37,7 @@ use crate::rate_limit::RateLimitTracker;
 use crate::tool_call_args::arguments_value_to_string;
 
 mod redirect_guard;
+mod strict_tool_call;
 pub(crate) use redirect_guard::{format_reqwest_error, CROSS_ORIGIN_REDIRECT_ERR_LOWER};
 
 struct ChatRequestParams<'a> {
@@ -403,6 +404,9 @@ mod generic_redirect_tests;
 
 #[cfg(test)]
 mod codex_redirect_tests;
+
+#[cfg(test)]
+mod forwarding_tests;
 
 #[cfg(test)]
 mod coverage_extra {
