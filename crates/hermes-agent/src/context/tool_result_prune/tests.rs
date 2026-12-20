@@ -481,12 +481,27 @@ fn archive_edge_cases_cover_shallow_path_and_exhausted_attempts() {
 }
 
 #[test]
-fn skill_view_results_are_exempt_from_pruning() {
+fn only_a_known_whole_skill_view_within_the_ceiling_escapes_pruning() {
     let home = tempfile::tempdir().unwrap();
     let archive_dir = home.path().join(PRUNED_SUBDIR);
     let big_skill = "s".repeat(MIN_RESULT_CHARS + 500);
     let mut messages = vec![
+        call("c_skill", "skill_view", r#"{"name":"big"}"#),
         Message::tool_result_with_name("c_skill", "skill_view", big_skill.clone()),
+        call(
+            "c_file",
+            "skill_view",
+            r#"{"name":"big","file_path":"ref.md"}"#,
+        ),
+        Message::tool_result_with_name("c_file", "skill_view", big_skill.clone()),
+        call("c_over", "skill_view", r#"{"name":"huge"}"#),
+        Message::tool_result_with_name(
+            "c_over",
+            "skill_view",
+            "o".repeat(hermes_skills::MAX_SKILL_CONTENT_CHARS + 1),
+        ),
+        // No call in history, so nothing shows it is not a `file_path` read.
+        Message::tool_result_with_name("c_lost", "skill_view", big_skill.clone()),
         Message::tool_result_with_name("c_term", "terminal", "x".repeat(MIN_RESULT_CHARS + 500)),
     ];
     for i in 0..PROTECT_LAST_N {
@@ -494,9 +509,12 @@ fn skill_view_results_are_exempt_from_pruning() {
     }
     let turn_start = messages.len();
     let outcome = prune_tool_results(&mut messages, turn_start, &archive_dir, "s-skill", 1);
-    assert_eq!(outcome.pruned, 1);
-    assert_eq!(messages[0].content.as_deref(), Some(big_skill.as_str()));
-    assert!(has_archive_pointer(
-        messages[1].content.as_deref().unwrap_or("")
-    ));
+    assert_eq!(outcome.pruned, 4);
+    assert_eq!(messages[1].content.as_deref(), Some(big_skill.as_str()));
+    for i in [3, 5, 6, 7] {
+        assert!(
+            has_archive_pointer(messages[i].content.as_deref().unwrap_or("")),
+            "message {i} was not pruned"
+        );
+    }
 }

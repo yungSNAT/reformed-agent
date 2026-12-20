@@ -3,9 +3,10 @@
 //! Ensures that tool output doesn't overwhelm the context window by
 //! truncating individual results and enforcing aggregate size limits.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use hermes_core::{BudgetConfig, ToolCall, ToolResult};
+use hermes_skills::MAX_SKILL_CONTENT_CHARS;
 
 /// Truncate a single result string to a UTF-8 boundary within `max_chars` bytes.
 ///
@@ -36,19 +37,50 @@ pub fn enforce_budget(results: &mut [ToolResult], budget: &BudgetConfig, session
     enforce_budget_for_calls(results, &[], budget, session_id);
 }
 
-/// Enforce budget on a batch of tool results while keeping `skill_view`
-/// results whole, matching `hermes -s` preloads, so a large skill neither
-/// truncates itself nor crowds out small sibling results.
+/// Whether a tool result is a skill's own instructions small enough to keep
+/// whole: a `skill_view` call without a non-empty `file_path` (read as the
+/// tool reads it) whose result is at most [`MAX_SKILL_CONTENT_CHARS`] bytes.
+/// A `file_path` read, unreadable arguments or a larger result get the
+/// normal cuts and pruning. The budget cuts and pruning both apply this rule.
+pub(crate) fn keeps_skill_view_whole(name: &str, arguments: &str, content: &str) -> bool {
+    name == "skill_view"
+        && content.len() <= MAX_SKILL_CONTENT_CHARS
+        && serde_json::from_str::<serde_json::Value>(arguments).is_ok_and(|args| {
+            args.get("file_path")
+                .and_then(serde_json::Value::as_str)
+                .is_none_or(|path| path.trim().is_empty())
+        })
+}
+
+/// Enforce budget on a batch of tool results while keeping a skill's own
+/// instructions whole (see [`keeps_skill_view_whole`]), matching `hermes -s`
+/// preloads, so a skill neither truncates itself nor crowds out small sibling
+/// results.
 pub fn enforce_budget_for_calls(
     results: &mut [ToolResult],
     tool_calls: &[ToolCall],
     budget: &BudgetConfig,
     session_id: Option<&str>,
 ) {
-    let exempt: HashSet<&str> = tool_calls
+    let calls: HashMap<&str, &ToolCall> = tool_calls
         .iter()
-        .filter(|call| call.function.name == "skill_view" && !call.id.is_empty())
-        .map(|call| call.id.as_str())
+        .filter(|call| !call.id.is_empty())
+        .map(|call| (call.id.as_str(), call))
+        .collect();
+    // Decided once before any cut, so a result cut in step 1 cannot become
+    // exempt in step 2.
+    let exempt: Vec<bool> = results
+        .iter()
+        .map(|result| {
+            !result.is_error
+                && calls.get(result.tool_call_id.as_str()).is_some_and(|call| {
+                    keeps_skill_view_whole(
+                        &call.function.name,
+                        &call.function.arguments,
+                        &result.content,
+                    )
+                })
+        })
         .collect();
     cut_to_budget(results, budget, &exempt);
     for result in results.iter() {
@@ -56,28 +88,18 @@ pub fn enforce_budget_for_calls(
     }
 }
 
-fn is_exempt_result(result: &ToolResult, exempt_call_ids: &HashSet<&str>) -> bool {
-    !result.is_error && exempt_call_ids.contains(result.tool_call_id.as_str())
-}
-
-fn cut_to_budget(
-    results: &mut [ToolResult],
-    budget: &BudgetConfig,
-    exempt_call_ids: &HashSet<&str>,
-) {
-    // Step 1: Per-result truncation (non-error exempt tools load whole)
-    for result in results.iter_mut() {
-        if is_exempt_result(result, exempt_call_ids) {
-            continue;
-        }
+fn cut_to_budget(results: &mut [ToolResult], budget: &BudgetConfig, exempt: &[bool]) {
+    // Step 1: Per-result truncation (exempt results load whole)
+    for (result, _) in results.iter_mut().zip(exempt).filter(|(_, e)| !**e) {
         result.content = truncate_result(&result.content, budget.max_result_size_chars);
     }
 
     // Step 2: Aggregate truncation across non-exempt results only
     let total_chars: usize = results
         .iter()
-        .filter(|r| !is_exempt_result(r, exempt_call_ids))
-        .map(|r| r.content.len())
+        .zip(exempt)
+        .filter(|(_, e)| !**e)
+        .map(|(r, _)| r.content.len())
         .sum();
     if total_chars <= budget.max_aggregate_chars {
         return;
@@ -85,10 +107,7 @@ fn cut_to_budget(
 
     let ratio = budget.max_aggregate_chars as f64 / total_chars as f64;
 
-    for result in results.iter_mut() {
-        if is_exempt_result(result, exempt_call_ids) {
-            continue;
-        }
+    for (result, _) in results.iter_mut().zip(exempt).filter(|(_, e)| !**e) {
         let target_len = ((result.content.len() as f64) * ratio) as usize;
         result.content = truncate_result(&result.content, target_len.max(200));
     }
@@ -288,5 +307,61 @@ mod tests {
         enforce_budget_for_calls(&mut results, &calls, &budget, None);
         assert!(results[0].content.contains("truncated"));
         assert!(results[1].content.contains("truncated"));
+    }
+
+    #[test]
+    fn skill_view_file_reads_and_unreadable_arguments_get_the_normal_cuts() {
+        let calls = vec![
+            make_call("file", "skill_view", r#"{"name":"s","file_path":"ref.md"}"#),
+            make_call("bad", "skill_view", "not json"),
+            make_call("blank", "skill_view", r#"{"name":"s","file_path":"  "}"#),
+            make_call("num", "skill_view", r#"{"name":"s","file_path":5}"#),
+        ];
+        let mut results: Vec<ToolResult> = ["file", "bad", "blank", "num"]
+            .iter()
+            .map(|id| ToolResult::ok(*id, "r".repeat(2_000)))
+            .collect();
+        let budget = BudgetConfig {
+            max_result_size_chars: 1_000,
+            max_aggregate_chars: 1_500,
+        };
+        enforce_budget_for_calls(&mut results, &calls, &budget, None);
+        // The tool reads a blank or non-string `file_path` as absent.
+        assert_eq!(results[2].content, "r".repeat(2_000));
+        assert_eq!(results[3].content, "r".repeat(2_000));
+        // The other 2 take the per-result cut, then share the aggregate.
+        for cut in &results[..2] {
+            assert!(cut.content.contains("truncated"), "{}", cut.content);
+            assert!(cut.content.len() < 1_000, "{}", cut.content.len());
+        }
+    }
+
+    #[test]
+    fn skill_view_is_kept_whole_only_up_to_the_ceiling() {
+        let calls = vec![
+            make_call("at", "skill_view", r#"{"name":"at"}"#),
+            make_call("over", "skill_view", r#"{"name":"over"}"#),
+        ];
+        let at = "a".repeat(MAX_SKILL_CONTENT_CHARS);
+        let mut results = vec![
+            ToolResult::ok("at", at.clone()),
+            ToolResult::ok("over", "o".repeat(MAX_SKILL_CONTENT_CHARS + 1)),
+        ];
+        let budget = BudgetConfig {
+            max_result_size_chars: 1_000,
+            max_aggregate_chars: 10_000,
+        };
+        enforce_budget_for_calls(&mut results, &calls, &budget, None);
+        assert_eq!(results[0].content, at);
+        assert_eq!(
+            results[1].content,
+            truncate_result(&"o".repeat(MAX_SKILL_CONTENT_CHARS + 1), 1_000)
+        );
+    }
+
+    #[test]
+    fn keeps_skill_view_whole_needs_the_tool_name() {
+        assert!(keeps_skill_view_whole("skill_view", r#"{"name":"s"}"#, "x"));
+        assert!(!keeps_skill_view_whole("read_file", r#"{"name":"s"}"#, "x"));
     }
 }
