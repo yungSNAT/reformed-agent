@@ -1,9 +1,13 @@
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use reqwest::header::HeaderMap;
 
-use super::super::super::RateLimitTracker;
-use super::super::{resolve_exhausted_deadline, resolve_retry_delay_from_sources, ResetCandidate};
+use super::super::super::{BucketInfo, BucketKey, RateLimitTracker};
+use super::super::{
+    exhausted_fallback_wait, resolve_exhausted_deadline, resolve_retry_delay_from_sources,
+    ResetCandidate,
+};
 use super::{fixed_clock, headers_from, secs};
 
 #[test]
@@ -140,4 +144,30 @@ fn test_resolve_exhausted_deadline_direct_edge_cases() {
         resolve_exhausted_deadline(absent, expired_sibling, Some(secs(9)), None, t0),
         t0.checked_add(secs(9))
     );
+}
+
+#[test]
+fn test_exhausted_fallback_wait_direct() {
+    let bucket = |remaining, reset| BucketInfo {
+        remaining,
+        reset,
+        ..BucketInfo::default()
+    };
+    let mut buckets = BTreeMap::from([(BucketKey::Generic, bucket(Some(0), None))]);
+    assert_eq!(
+        exhausted_fallback_wait(&buckets, Some(secs(45))),
+        Some(secs(45))
+    );
+
+    buckets.insert(
+        BucketKey::Anthropic("tokens".into()),
+        bucket(None, Some(secs(12))),
+    );
+    assert_eq!(
+        exhausted_fallback_wait(&buckets, Some(secs(45))),
+        Some(secs(12))
+    );
+
+    buckets.insert(BucketKey::Generic, bucket(Some(0), Some(secs(5))));
+    assert_eq!(exhausted_fallback_wait(&buckets, Some(secs(45))), None);
 }
