@@ -2,8 +2,6 @@
 
 use thiserror::Error;
 
-pub type EvalResult<T> = std::result::Result<T, EvalError>;
-
 #[derive(Debug, Error)]
 pub enum EvalError {
     #[error("dataset load failed: {0}")]

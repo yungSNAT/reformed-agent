@@ -62,7 +62,7 @@ pub use adapter::{BenchmarkAdapter, BenchmarkMetadata, TaskSpec};
 #[cfg(feature = "agent-loop")]
 pub use agent_rollout::AgentLoopRollout;
 pub use configured::{ConfiguredBenchmarkAdapter, ConfiguredTask, ConfiguredVerifier};
-pub use error::{EvalError, EvalResult};
+pub use error::EvalError;
 pub use reporter::{JsonReporter, Reporter};
 pub use result::{AggregateMetrics, RunRecord, TaskResult, TaskStatus};
 pub use runner::{Runner, RunnerConfig, TaskRollout};

@@ -53,5 +53,5 @@ pub use client::{AuxiliaryClient, AuxiliaryClientBuilder, AuxiliaryRequest, Auxi
 pub use config::{
     resolve_task_settings, AuxiliaryConfig, ExplicitOverrides, ResolvedTaskSettings, TaskOverride,
 };
-pub use error::{is_connection_error, is_payment_error, AuxiliaryError, AuxiliaryResult};
+pub use error::{is_connection_error, is_payment_error, AuxiliaryError};
 pub use task::AuxiliaryTask;
