@@ -21,48 +21,12 @@ const CRON_JOBS_SCHEMA_SQL: &str = "CREATE TABLE IF NOT EXISTS cron_jobs (
     data TEXT NOT NULL
 );";
 
-#[cfg(target_vendor = "apple")]
-const UNIX_O_NOFOLLOW: i32 = 0x0100;
-
-#[cfg(any(target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
-const UNIX_O_NOFOLLOW: i32 = 0x0100;
-
-#[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
-const UNIX_O_NOFOLLOW: i32 = 0x8000;
-
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "powerpc", target_arch = "powerpc64")
-))]
-const UNIX_O_NOFOLLOW: i32 = 0x8000;
-
-#[cfg(all(
-    target_os = "linux",
-    not(any(
-        target_arch = "aarch64",
-        target_arch = "arm",
-        target_arch = "powerpc",
-        target_arch = "powerpc64",
-    ))
-))]
-const UNIX_O_NOFOLLOW: i32 = 0x0002_0000;
-
-#[cfg(all(
-    unix,
-    not(any(
-        target_vendor = "apple",
-        target_os = "linux",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-    ))
-))]
-const UNIX_O_NOFOLLOW: i32 = 0;
-
 /// Open a hardened SQLite connection at `db_path` in WAL mode with schema ready.
 pub(super) fn open_hardened_connection(db_path: &Path) -> Result<Connection, CronPersistenceError> {
     prepare_sqlite_path(db_path).map_err(CronPersistenceError::Io)?;
-    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
+        | OpenFlags::SQLITE_OPEN_NO_MUTEX
+        | OpenFlags::SQLITE_OPEN_NOFOLLOW;
     let mut conn = Connection::open_with_flags(db_path, flags)?;
     configure_connection(&mut conn)?;
     Ok(conn)
@@ -99,21 +63,11 @@ pub(super) fn validate_unix_file_mode(path: &Path, mode: u32) -> io::Result<()> 
     if mode & 0o077 != 0 {
         let perms = mode & 0o777;
         return Err(perm_denied(format!(
-            "refusing overly permissive SQLite file {} (mode {perms:04o})",
+            "refusing overly permissive SQLite file {} (mode {perms:04o}). Stop all writers, verify ownership and restrict this file to mode 0600 before retrying",
             path.display()
         )));
     }
     Ok(())
-}
-
-#[cfg(any(unix, test))]
-pub(super) fn parse_proc_effective_uid(status: &str) -> Option<u32> {
-    for line in status.lines() {
-        if let Some(rest) = line.strip_prefix("Uid:") {
-            return rest.split_whitespace().nth(1)?.parse::<u32>().ok();
-        }
-    }
-    None
 }
 
 #[cfg(any(unix, test))]
@@ -129,12 +83,6 @@ pub(super) fn validate_unix_owner_uid(
         )));
     }
     Ok(())
-}
-
-#[cfg(unix)]
-fn current_effective_uid() -> Option<u32> {
-    let status = fs::read_to_string("/proc/self/status").ok()?;
-    parse_proc_effective_uid(&status)
 }
 
 fn reject_symlink_or_reparse(path: &Path, meta: &fs::Metadata) -> io::Result<()> {
@@ -171,7 +119,7 @@ fn verify_existing_dir(path: &Path, meta: &fs::Metadata) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn check_nearest_existing_ancestor(parent: &Path) -> io::Result<()> {
+fn check_ancestors(parent: &Path) -> io::Result<()> {
     for ancestor in parent.ancestors().skip(1) {
         if ancestor.as_os_str().is_empty() {
             break;
@@ -179,7 +127,7 @@ pub(super) fn check_nearest_existing_ancestor(parent: &Path) -> io::Result<()> {
         let Some(meta) = probe_symlink_metadata(ancestor)? else {
             continue;
         };
-        return verify_existing_dir(ancestor, &meta);
+        verify_existing_dir(ancestor, &meta)?;
     }
     Ok(())
 }
@@ -196,16 +144,28 @@ fn create_owner_only_dir(path: &Path) -> io::Result<()> {
 }
 
 fn ensure_owner_only_parent(db_path: &Path) -> io::Result<()> {
-    let Some(parent) = db_path.parent().filter(|p| !p.as_os_str().is_empty()) else {
-        return Ok(());
-    };
-    if let Some(meta) = probe_symlink_metadata(parent)? {
-        return verify_existing_dir(parent, &meta);
+    let parent = db_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    check_ancestors(parent)?;
+    if probe_symlink_metadata(parent)?.is_none() {
+        create_owner_only_dir(parent)?;
     }
-    check_nearest_existing_ancestor(parent)?;
-    create_owner_only_dir(parent)?;
     let meta = fs::symlink_metadata(parent)?;
-    verify_existing_dir(parent, &meta)
+    verify_existing_dir(parent, &meta)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        validate_unix_owner_uid(parent, meta.uid(), rustix::process::geteuid().as_raw())?;
+        if meta.mode() & 0o022 != 0 {
+            return Err(perm_denied(format!(
+                "refusing group or world writable SQLite directory {}",
+                parent.display()
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn verify_existing_regular_file(path: &Path, meta: &fs::Metadata) -> io::Result<()> {
@@ -220,9 +180,7 @@ fn verify_existing_regular_file(path: &Path, meta: &fs::Metadata) -> io::Result<
     {
         use std::os::unix::fs::MetadataExt;
         validate_unix_file_mode(path, meta.mode())?;
-        if let Some(expected_uid) = current_effective_uid() {
-            validate_unix_owner_uid(path, meta.uid(), expected_uid)?;
-        }
+        validate_unix_owner_uid(path, meta.uid(), rustix::process::geteuid().as_raw())?;
     }
     Ok(())
 }
@@ -233,7 +191,7 @@ pub(super) fn precreate_db_file(db_path: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600).custom_flags(UNIX_O_NOFOLLOW);
+        options.mode(0o600);
     }
     match options.open(db_path) {
         Ok(_file) => Ok(()),
@@ -327,11 +285,6 @@ mod tests {
             let err = validate_unix_file_mode(path, permissive).expect_err("reject permissive");
             assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
         }
-        let ok_status = "Uid:\t1000\t1001\t1000\n";
-        assert_eq!(parse_proc_effective_uid(ok_status), Some(1001));
-        assert_eq!(parse_proc_effective_uid("Name:\thermes\n"), None);
-        assert_eq!(parse_proc_effective_uid("Uid:\t1000\n"), None);
-        assert_eq!(parse_proc_effective_uid("Uid:\t1000\tbad\n"), None);
         assert!(validate_unix_owner_uid(path, 1001, 1001).is_ok());
         let uid_err = validate_unix_owner_uid(path, 0, 1001).expect_err("reject foreign uid");
         assert_eq!(uid_err.kind(), io::ErrorKind::PermissionDenied);
@@ -389,6 +342,6 @@ mod tests {
         let probe_err = prepare_sqlite_path(Path::new("bad\0dir/cron.db")).expect_err("nul parent");
         assert_eq!(probe_err.kind(), io::ErrorKind::InvalidInput);
         let rel = Path::new("missing_relative_parent_w8/nested");
-        check_nearest_existing_ancestor(rel).expect("relative missing parent");
+        check_ancestors(rel).expect("relative missing parent");
     }
 }

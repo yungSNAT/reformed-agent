@@ -2,7 +2,9 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Barrier};
 
-use tempfile::tempdir;
+fn tempdir() -> std::io::Result<tempfile::TempDir> {
+    tempfile::tempdir_in(std::env::temp_dir().canonicalize()?)
+}
 
 use super::*;
 
@@ -458,6 +460,9 @@ fn sqlite_refuses_symlink_parent_db_and_sidecars() {
     std::os::unix::fs::symlink(&real_dir, &link_parent).expect("symlink parent");
     assert_open_io_err(link_parent.join("cron.db"));
     assert_open_io_err(link_parent.join("nested").join("cron.db"));
+    std::fs::create_dir(real_dir.join("nested")).expect("create nested directory");
+    assert_open_io_err(link_parent.join("nested").join("cron.db"));
+    assert!(!real_dir.join("nested/cron.db").exists());
 
     let link_db = real_dir.join("linked.db");
     std::os::unix::fs::symlink(real_dir.join("target.db"), &link_db).expect("symlink db");
@@ -469,6 +474,28 @@ fn sqlite_refuses_symlink_parent_db_and_sidecars() {
         std::os::unix::fs::symlink(real_dir.join("escaped"), &sidecar).expect("symlink sidecar");
         assert_open_io_err(db);
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn sqlite_refuses_shared_writes_and_preserves_legacy_data() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempdir().expect("create tempdir");
+    let db = dir.path().join("legacy.db");
+    let chmod = |path: &Path, mode| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("chmod");
+    };
+    chmod(dir.path(), 0o770);
+    assert_open_io_err(db.clone());
+    assert!(!db.exists());
+    chmod(dir.path(), 0o700);
+    std::fs::write(&db, b"legacy").expect("fixture");
+    chmod(&db, 0o644);
+    let err = SqliteJobPersistence::with_path(db.clone())
+        .open_connection()
+        .unwrap_err();
+    assert!(err.to_string().contains("0600"));
+    assert_eq!(std::fs::read(db).unwrap(), b"legacy");
 }
 
 #[cfg(windows)]
