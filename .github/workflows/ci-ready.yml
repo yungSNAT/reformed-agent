@@ -142,7 +142,8 @@ jobs:
             echo "macos_desktop=$macos_desktop"
           } >> "$GITHUB_OUTPUT"
 
-  # The workspace tests once more under instrumentation, for Codecov.
+  # The workspace tests once more under instrumentation, for Codecov, unless
+  # Sonar PR coverage has already measured this exact tree (see the reuse step).
   # On docs/metadata-only ready PRs (rust_changed == 'false'), this job is
   # skipped while macos-test -> codecov-macos still uploads flags: macos so
   # Codecov receives a commit upload, carries forward flags: core (per
@@ -156,6 +157,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
+      actions: read
       contents: read
     env:
       CARGO_INCREMENTAL: 0
@@ -167,25 +169,58 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # A draft is marked ready once Sonar PR coverage has passed, and its measure
+      # job runs the same instrumented suite as below on the head. When this merge
+      # has the head's own tree, take that report rather than run it again. Reader records
+      # (.github/sonar) are not Codecov's, so such a report is measured afresh, as
+      # is any failure to find, fetch or check one.
+      - name: Reuse Sonar PR coverage of this exact tree
+        id: reuse
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          [[ $HEAD_SHA =~ ^[0-9a-f]{40}$ ]] || exit 0
+          tree=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$HEAD_SHA" --jq .tree.sha) || exit 0
+          if [[ $tree != "$(git rev-parse 'HEAD^{tree}')" ]]; then
+            echo "The base has moved on from this head, so the suite runs here." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          for run in $(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/sonar-pr.yml/runs?head_sha=$HEAD_SHA&event=pull_request&status=success&per_page=100" --jq '.workflow_runs[].id'); do
+            dir="$RUNNER_TEMP/sonar-pr-$run"
+            gh run download "$run" --repo "$GITHUB_REPOSITORY" --name coverage-rust --dir "$dir" || continue
+            if grep -q '^SF:' "$dir/coverage-rust.lcov" && ! grep -q '^SF:\.github/sonar/' "$dir/coverage-rust.lcov"; then
+              mv "$dir/coverage-rust.lcov" coverage-rust.lcov
+              echo 'reused=true' >> "$GITHUB_OUTPUT"
+              echo "Reused the report of Sonar PR coverage run $run for $HEAD_SHA." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          done
       - name: Fetch upstream parity reference
+        if: steps.reuse.outputs.reused != 'true'
         run: |
           git remote add upstream https://github.com/NousResearch/hermes-agent.git || true
           git fetch --no-tags --depth=1 upstream \
             "+$(tr -d '[:space:]' < docs/parity/upstream-reference.txt):refs/remotes/upstream/parity-reference"
       - name: Install the pinned Rust toolchain
+        if: steps.reuse.outputs.reused != 'true'
         run: |
           rustup toolchain install
           rustup component add llvm-tools
       - name: Install cargo-llvm-cov and cargo-nextest
+        if: steps.reuse.outputs.reused != 'true'
         uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: cargo-llvm-cov@0.9.1,cargo-nextest@0.9.150
           fallback: none
       - name: Cache cargo
+        if: steps.reuse.outputs.reused != 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install a virtual display and mold linker
+        if: steps.reuse.outputs.reused != 'true'
         run: &install_xvfb |
           retry_apt() {
             local attempt
@@ -204,6 +239,7 @@ jobs:
           echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
       - name: Run the tests with line coverage
         id: measure_coverage
+        if: steps.reuse.outputs.reused != 'true'
         shell: bash
         env:
           REFORMED_TEST_REQUIRE_DISPLAY: '1'
