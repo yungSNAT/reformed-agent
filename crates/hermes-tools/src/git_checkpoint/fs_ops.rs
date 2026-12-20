@@ -3,86 +3,15 @@
 use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::Instant;
 
-use hermes_core::subprocess::CommandNoWindowExt;
 use sha2::{Digest, Sha256};
 
 use super::limits::{
-    apply_scrubbed_subprocess_env, hardened_git_cmd, is_unsafe_segment, run_git_bounded,
-    run_git_checked, validate_hex_oid, validate_rel_path_excluding, CheckpointError,
-    MAX_META_STDOUT_BYTES,
+    hardened_git_cmd, run_git_bounded, run_git_checked, validate_hex_oid,
+    validate_rel_path_excluding, CheckpointError, MAX_META_STDOUT_BYTES,
 };
-
-/// Fallback absolute Windows `cmd.exe` path when `SystemRoot` is absent or invalid.
-const DEFAULT_WINDOWS_CMD_PATH: &str = "C:\\Windows\\System32\\cmd.exe";
-
-fn has_windows_drive_root(raw: &str) -> bool {
-    let bytes = raw.as_bytes();
-    let drive_root = bytes.len() >= 3
-        && bytes[0].is_ascii_alphabetic()
-        && bytes[1] == b':'
-        && matches!(bytes[2], b'\\' | b'/');
-    #[cfg(windows)]
-    {
-        Path::new(raw).is_absolute() && drive_root
-    }
-    #[cfg(not(windows))]
-    {
-        drive_root
-    }
-}
-
-fn is_valid_root_segment(seg: &str) -> bool {
-    !seg.is_empty()
-        && seg != "."
-        && seg != ".."
-        && !seg.contains(['"', '<', '>', '|', '?', '*'])
-        && !is_unsafe_segment(seg)
-}
-
-fn validated_windows_system_root(raw: &str) -> Option<String> {
-    let valid_prefix = raw.trim() == raw
-        && !raw.bytes().any(|b| b.is_ascii_control())
-        && has_windows_drive_root(raw);
-    let rest = valid_prefix
-        .then_some(raw)?
-        .trim_end_matches(['\\', '/'])
-        .get(3..)?;
-    let segments: Vec<&str> = rest.split(['\\', '/']).collect();
-    segments
-        .iter()
-        .copied()
-        .all(is_valid_root_segment)
-        .then(|| format!("{}:\\{}", &raw[..1], segments.join("\\")))
-}
-
-/// Resolves an absolute Windows `cmd.exe` path from `system_root`.
-///
-/// Validates that `system_root` is an absolute local drive path without `..`
-/// traversal, UNC/device prefixes, NUL bytes, reserved device names or
-/// bare-drive roots, falling back to `C:\Windows\System32\cmd.exe`.
-#[must_use]
-pub fn resolve_windows_cmd_path(system_root: Option<&str>) -> PathBuf {
-    match system_root.and_then(validated_windows_system_root) {
-        Some(root) => PathBuf::from(format!("{root}\\System32\\cmd.exe")),
-        None => PathBuf::from(DEFAULT_WINDOWS_CMD_PATH),
-    }
-}
-
-/// Builds a hardened Windows `cmd.exe` command with a validated `SystemRoot`
-/// executable path, scrubbed minimal environment and suppressed console window.
-#[must_use]
-pub fn hardened_windows_cmd(system_root: Option<&str>) -> Command {
-    let mut cmd = Command::new(resolve_windows_cmd_path(system_root));
-    apply_scrubbed_subprocess_env(&mut cmd);
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .suppress_windows_console();
-    cmd
-}
 
 /// Computes the exact Git blob OID for an already-opened no-follow `file` handle
 /// via `git hash-object --no-filters --stdin`, streaming directly from the OS
@@ -423,8 +352,8 @@ where
 #[cfg(all(test, windows))]
 mod win_tests {
     use std::os::windows::fs::OpenOptionsExt;
-    use std::time::Duration;
 
+    use super::super::limits::apply_scrubbed_subprocess_env;
     use super::*;
 
     #[test]
@@ -436,13 +365,15 @@ mod win_tests {
         let target = tmp.path().join("target");
         std::fs::create_dir_all(&target).expect("create junction target dir");
         let link = tmp.path().join("junc");
-        let system_root = std::env::var("SystemRoot").ok();
-        let mut cmd = hardened_windows_cmd(system_root.as_deref());
-        cmd.args(["/C", "mklink", "/J"]).arg(&link).arg(&target);
-        let deadline = Instant::now() + Duration::from_secs(15);
-        let out = run_git_bounded(cmd, None, deadline, MAX_META_STDOUT_BYTES)
+        let mut cmd = std::process::Command::new("cmd");
+        apply_scrubbed_subprocess_env(&mut cmd);
+        let status = cmd
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&target)
+            .status()
             .expect("run mklink junction command");
-        assert!(out.status.success(), "mklink /J must create junction");
+        assert!(status.success(), "mklink /J must create junction");
 
         let file = OpenOptions::new()
             .read(true)

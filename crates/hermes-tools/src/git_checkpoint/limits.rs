@@ -12,8 +12,6 @@ use hermes_core::subprocess::CommandNoWindowExt;
 use tempfile::TempDir;
 use thiserror::Error;
 
-pub use super::fs_ops::{hardened_windows_cmd, resolve_windows_cmd_path};
-
 /// Hidden ref namespace for internal turn checkpoints.
 /// Note: hidden refs live in the Git object database and are not private storage.
 pub const CHECKPOINT_REF_PREFIX: &str = "refs/reformed-checkpoints";
@@ -179,7 +177,7 @@ pub(crate) fn validate_checkpoint_ref_or_oid(raw: &str) -> Result<&str, Checkpoi
     )))
 }
 
-pub(super) fn is_unsafe_segment(s: &str) -> bool {
+fn is_unsafe_segment(s: &str) -> bool {
     if s.eq_ignore_ascii_case(".git")
         || s.to_ascii_lowercase().starts_with(".hermes-cp-restore-")
         || s.contains(':')
@@ -316,8 +314,8 @@ pub(crate) fn apply_scrubbed_subprocess_env(cmd: &mut Command) {
 }
 
 /// Builds a hardened internal Git command with a scrubbed minimal environment,
-/// empty hooks dir, disabled fsmonitor/filters/external diff/network protocols
-/// and `--no-lazy-fetch`.
+/// empty hooks dir, disabled fsmonitor/filters/external diff/network protocols,
+/// `GIT_NO_LAZY_FETCH=1` and `--no-lazy-fetch` where supported.
 pub(crate) fn hardened_git_cmd(
     worktree_root: &Path,
     hooks_dir: &Path,
@@ -334,6 +332,7 @@ pub(crate) fn hardened_git_cmd(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        .env("GIT_NO_LAZY_FETCH", "1")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_ASKPASS", "true")
         .env("GIT_CONFIG_NOSYSTEM", "1")

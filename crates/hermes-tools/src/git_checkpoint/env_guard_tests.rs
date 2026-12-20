@@ -1,61 +1,24 @@
-//! Cross-platform environment scrubbing and Windows `cmd.exe` path tests.
+//! Cross-platform environment scrubbing tests for checkpoint subprocesses.
 
 use std::ffi::{OsStr, OsString};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use hermes_core::subprocess::CommandNoWindowExt;
+
 use super::super::limits::{
-    empty_hooks_dir, filter_scrubbed_env, hardened_git_cmd, is_allowed_subprocess_env_key,
-    run_git_bounded, MAX_META_STDOUT_BYTES,
+    apply_scrubbed_subprocess_env, empty_hooks_dir, filter_scrubbed_env, hardened_git_cmd,
+    is_allowed_subprocess_env_key, run_git_bounded, MAX_META_STDOUT_BYTES,
 };
 use super::super::tests::init_repo;
 use super::super::{
     capture_checkpoint, diff_checkpoints, restore_checkpoint, CheckpointDiffEntry,
     CheckpointLimits, DiffStatus,
 };
-use super::{hardened_windows_cmd, resolve_windows_cmd_path};
 use crate::test_env::{run_isolated_test, with_env};
 
-const DEFAULT_CMD_PATH: &str = "C:\\Windows\\System32\\cmd.exe";
-
 const SECRET_KEYS: [&str; 3] = ["OPENAI_API_KEY", "GH_TOKEN", "AWS_SECRET_ACCESS_KEY"];
-
-const REJECTED_SYSTEM_ROOTS: [&str; 34] = [
-    "",
-    "   ",
-    " C:\\Windows",
-    "C:\\Windows ",
-    "Windows",
-    ".\\Windows",
-    "..\\Windows",
-    "relative\\dir",
-    "C:Windows",
-    "\\Windows",
-    "/Windows",
-    "C:",
-    "C:\\",
-    "C:/",
-    "D:\\\\",
-    "C:\\Windows\\..\\Evil",
-    "C:\\..\\Windows",
-    "C:\\Windows\\.",
-    "C:\\Windows\\\\Sub",
-    "\\\\evil\\share\\Windows",
-    "//evil/share/Windows",
-    "\\\\?\\C:\\Windows",
-    "\\\\.\\C:\\Windows",
-    "C:\\Win\0dows",
-    "C:\\Win\ndows",
-    "NUL",
-    "C:\\NUL",
-    "C:\\Windows\\NUL",
-    "C:\\CON",
-    "C:\\Windows:stream",
-    "C:\\Windows.",
-    "C:\\Windows \\Sub",
-    "C:\\Win?dows",
-    "1:\\Windows",
-];
 
 const MIXED_ENV_FIXTURE: [(&str, &str); 27] = [
     ("Path", "/usr/bin"),
@@ -64,7 +27,7 @@ const MIXED_ENV_FIXTURE: [(&str, &str); 27] = [
     ("SystemRoot", "C:\\Windows"),
     ("windir", "C:\\Windows"),
     ("PATHEXT", ".COM;.EXE"),
-    ("ComSpec", DEFAULT_CMD_PATH),
+    ("ComSpec", "C:\\Windows\\System32\\cmd.exe"),
     ("TEMP", "/tmp"),
     ("TMP", "/tmp"),
     ("TMPDIR", "/tmp"),
@@ -102,26 +65,6 @@ fn env_contains_key_ci(pairs: &[(String, String)], needle: &str) -> bool {
     pairs.iter().any(|(k, _)| k.eq_ignore_ascii_case(needle))
 }
 
-fn collect_cmd_env_keys(cmd: &std::process::Command) -> Vec<(String, Option<String>)> {
-    cmd.get_envs()
-        .map(|(k, v)| {
-            (
-                k.to_string_lossy().into_owned(),
-                v.map(|val| val.to_string_lossy().into_owned()),
-            )
-        })
-        .collect()
-}
-
-fn cmd_has_key_ci(envs: &[(String, Option<String>)], needle: &str) -> bool {
-    envs.iter().any(|(k, _)| k.eq_ignore_ascii_case(needle))
-}
-
-fn cmd_has_pair_ci(envs: &[(String, Option<String>)], key: &str, val: &str) -> bool {
-    envs.iter()
-        .any(|(k, v)| k.eq_ignore_ascii_case(key) && v.as_deref() == Some(val))
-}
-
 fn parse_env_output_lines(stdout: &[u8]) -> Vec<(String, String)> {
     String::from_utf8_lossy(stdout)
         .lines()
@@ -133,41 +76,21 @@ fn parse_env_output_lines(stdout: &[u8]) -> Vec<(String, String)> {
         .collect()
 }
 
-fn build_env_probe_cmd() -> std::process::Command {
+fn build_env_probe_cmd() -> Command {
     #[cfg(windows)]
-    {
-        let root = std::env::var("SystemRoot").ok();
-        let mut cmd = hardened_windows_cmd(root.as_deref());
+    let mut cmd = {
+        let mut cmd = Command::new("cmd");
         cmd.args(["/C", "set"]);
         cmd
-    }
+    };
     #[cfg(unix)]
-    {
-        use super::super::limits::apply_scrubbed_subprocess_env;
-        use hermes_core::subprocess::CommandNoWindowExt;
-        let mut cmd = std::process::Command::new("env");
-        apply_scrubbed_subprocess_env(&mut cmd);
-        cmd.stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .suppress_windows_console();
-        cmd
-    }
-}
-
-fn assert_hardened_windows_cmd_env() {
-    let fallback_cmd = hardened_windows_cmd(Some("..\\poisoned"));
-    let fallback_prog = fallback_cmd.get_program();
-    assert_eq!(fallback_prog, OsStr::new(DEFAULT_CMD_PATH), "fallback");
-    let custom_cmd = hardened_windows_cmd(Some("D:\\WinHost"));
-    let custom_prog = custom_cmd.get_program();
-    let expected_prog = OsStr::new("D:\\WinHost\\System32\\cmd.exe");
-    assert_eq!(custom_prog, expected_prog, "custom root resolves");
-    let envs = collect_cmd_env_keys(&custom_cmd);
-    assert!(cmd_has_pair_ci(&envs, "LC_ALL", "C"), "LC_ALL forwarded");
-    for secret in SECRET_KEYS {
-        assert!(!cmd_has_key_ci(&envs, secret), "secret not forwarded");
-    }
+    let mut cmd = Command::new("env");
+    apply_scrubbed_subprocess_env(&mut cmd);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .suppress_windows_console();
+    cmd
 }
 
 fn assert_spawned_subprocess_strips_secrets() {
@@ -188,25 +111,82 @@ fn assert_spawned_subprocess_strips_secrets() {
     assert!(env_contains_key_ci(&pairs, "PATH"), "PATH preserved");
 }
 
-fn assert_hardened_git_cmd_env(repo_path: &Path) {
+/// Git, pager, editor, preload and proxy variables set in the parent before a
+/// hardened Git call; each value carries the `poison` marker. Git exports its
+/// own `GIT_EXEC_PATH` and `GIT_CONFIG_PARAMETERS`, so those are poisoned
+/// separately and checked by value only.
+#[cfg(unix)]
+const POISONED_GIT_ENV: [(&str, &str); 8] = [
+    ("GIT_PAGER", "poison-git-pager"),
+    ("PAGER", "poison-pager"),
+    ("GIT_EDITOR", "poison-git-editor"),
+    ("EDITOR", "poison-editor"),
+    ("LD_PRELOAD", "poison-preload.so"),
+    ("HTTPS_PROXY", "http://poison-proxy.invalid:9"),
+    ("http_proxy", "http://poison-proxy.invalid:9"),
+    ("ALL_PROXY", "http://poison-proxy.invalid:9"),
+];
+
+/// Spawns a hardened Git command whose alias runs `env`, then checks the
+/// environment Git's child actually received.
+#[cfg(unix)]
+fn assert_git_child_env_scrubbed(repo_path: &Path) {
     let hooks = empty_hooks_dir().expect("create hooks dir");
     let fake_idx = repo_path.join("tmp.index");
-    let cmd = hardened_git_cmd(repo_path, hooks.path(), Some(&fake_idx))
+    let mut cmd = hardened_git_cmd(repo_path, hooks.path(), Some(&fake_idx))
         .expect("build hardened git command");
-    let envs = collect_cmd_env_keys(&cmd);
-    let blocked = [
-        "OPENAI_API_KEY",
-        "GH_TOKEN",
-        "AWS_SECRET_ACCESS_KEY",
-        "GIT_DIR",
-        "GIT_CONFIG_PARAMETERS",
-    ];
-    for key in blocked {
-        assert!(!cmd_has_key_ci(&envs, key), "blocked env leaked to git");
+    let set_by_cmd: Vec<OsString> = cmd.get_envs().map(|(k, _)| k.to_owned()).collect();
+    cmd.args(["-c", "alias.envdump=!env", "envdump"]);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let out = run_git_bounded(cmd, None, deadline, MAX_META_STDOUT_BYTES)
+        .expect("git env probe must run");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "git env probe must exit zero: {stderr}"
+    );
+    let stdout_text = String::from_utf8_lossy(&out.stdout);
+    for marker in ["poison", "canary-"] {
+        assert!(
+            !stdout_text.contains(marker),
+            "parent value reached git child"
+        );
     }
-    assert!(cmd_has_pair_ci(&envs, "GIT_CONFIG_NOSYSTEM", "1"), "nosys");
-    assert!(cmd_has_pair_ci(&envs, "GIT_TERMINAL_PROMPT", "0"), "noprm");
-    assert!(cmd_has_key_ci(&envs, "GIT_INDEX_FILE"), "index env set");
+    let child = parse_env_output_lines(&out.stdout);
+    let parent: Vec<(String, String)> = std::env::vars_os()
+        .map(|(k, v)| {
+            (
+                k.to_string_lossy().into_owned(),
+                v.to_string_lossy().into_owned(),
+            )
+        })
+        .collect();
+    for (key, value) in &child {
+        let inherited = parent.iter().any(|(k, v)| k == key && v == value);
+        let set_here = set_by_cmd.iter().any(|k| k.as_os_str() == key.as_str());
+        let allowed = set_here || is_allowed_subprocess_env_key(key);
+        assert!(!inherited || allowed, "git child inherited {key}");
+    }
+    for key in POISONED_GIT_ENV.map(|(k, _)| k).iter().chain(&["GIT_DIR"]) {
+        assert!(
+            !env_contains_key_ci(&child, key),
+            "git child inherited {key}"
+        );
+    }
+}
+
+/// Git's `--no-lazy-fetch` flag exports the variable itself, so the child's
+/// environment cannot show whether the command set it; check the command.
+#[test]
+fn hardened_git_cmd_sets_no_lazy_fetch_env() {
+    let repo = init_repo();
+    let hooks = empty_hooks_dir().expect("create hooks dir");
+    let cmd =
+        hardened_git_cmd(repo.path(), hooks.path(), None).expect("build hardened git command");
+    let set = cmd
+        .get_envs()
+        .any(|(k, v)| k == "GIT_NO_LAZY_FETCH" && v == Some(OsStr::new("1")));
+    assert!(set, "every hardened git call sets GIT_NO_LAZY_FETCH=1");
 }
 
 fn assert_checkpoint_workflow_succeeds(repo_path: &Path) {
@@ -228,35 +208,6 @@ fn assert_checkpoint_workflow_succeeds(repo_path: &Path) {
         .expect("restore cp1 under poisoned env");
     let restored = std::fs::read_to_string(repo_path.join("a.txt")).expect("read a.txt");
     assert_eq!(restored, "before-env-scrub\n", "restored matches cp1");
-}
-
-#[test]
-fn resolve_windows_cmd_path_accepts_valid_absolute_system_roots() {
-    let cases = [
-        ("C:\\Windows", "C:\\Windows\\System32\\cmd.exe"),
-        ("D:\\WinNT", "D:\\WinNT\\System32\\cmd.exe"),
-        ("D:/Windows/", "D:\\Windows\\System32\\cmd.exe"),
-        (
-            "E:\\Custom\\WinDir\\",
-            "E:\\Custom\\WinDir\\System32\\cmd.exe",
-        ),
-        ("c:\\windows", "c:\\windows\\System32\\cmd.exe"),
-    ];
-    for (input, expected) in cases {
-        let resolved = resolve_windows_cmd_path(Some(input));
-        assert_eq!(resolved, PathBuf::from(expected), "valid root resolves");
-    }
-}
-
-#[test]
-fn resolve_windows_cmd_path_falls_back_on_poisoned_or_relative_values() {
-    let fallback = PathBuf::from(DEFAULT_CMD_PATH);
-    let absent = resolve_windows_cmd_path(None);
-    assert_eq!(absent, fallback, "missing root falls back");
-    for bad in REJECTED_SYSTEM_ROOTS {
-        let resolved = resolve_windows_cmd_path(Some(bad));
-        assert_eq!(resolved, fallback, "unsafe root falls back");
-    }
 }
 
 #[test]
@@ -299,17 +250,14 @@ fn scrubbed_env_keeps_allowlist_and_strips_parent_secrets() {
 }
 
 #[test]
-fn isolated_windows_cmd_and_subprocess_strip_parent_secrets() {
+fn isolated_spawned_subprocess_strips_parent_secrets() {
     if run_isolated_test(
         module_path!(),
-        "isolated_windows_cmd_and_subprocess_strip_parent_secrets",
+        "isolated_spawned_subprocess_strips_parent_secrets",
     ) {
         return;
     }
-    with_poisoned_env(&[], || {
-        assert_hardened_windows_cmd_env();
-        assert_spawned_subprocess_strips_secrets();
-    });
+    with_poisoned_env(&[], assert_spawned_subprocess_strips_secrets);
 }
 
 #[test]
@@ -322,13 +270,18 @@ fn isolated_hardened_git_cmd_and_checkpoint_workflow_scrub_env() {
     }
     let repo = init_repo();
     let poison_git_dir = repo.path().join("missing-poison-git-dir");
-    let bad_cfg = Path::new("'core.hooksPath=/tmp/bad'");
-    let extra = [
+    let bad_cfg = Path::new("'core.hooksPath=/tmp/poison-hooks'");
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut extra = vec![
         ("GIT_DIR", Some(poison_git_dir.as_path())),
         ("GIT_CONFIG_PARAMETERS", Some(bad_cfg)),
+        ("GIT_EXEC_PATH", Some(Path::new("/tmp/poison-exec-path"))),
     ];
+    #[cfg(unix)]
+    extra.extend(POISONED_GIT_ENV.map(|(k, v)| (k, Some(Path::new(v)))));
     with_poisoned_env(&extra, || {
-        assert_hardened_git_cmd_env(repo.path());
+        #[cfg(unix)]
+        assert_git_child_env_scrubbed(repo.path());
         assert_checkpoint_workflow_succeeds(repo.path());
     });
 }
