@@ -188,9 +188,33 @@ pub(super) fn parse_openai_sse_chunk(data: &str) -> Result<Option<StreamChunk>, 
         Ok(parsed) => Ok(convert_typed_sse_chunk(parsed)),
         Err(_) => {
             let value: Value = serde_json::from_str(data)?;
-            Ok(super::parse_sse_chunk(&value))
+            Ok(parse_untyped_sse_chunk(&value))
         }
     }
+}
+
+/// The first non-empty string reasoning field of the first choice's delta,
+/// in the same field order as the typed path.
+fn untyped_thinking(value: &Value) -> Option<&str> {
+    let delta = value.get("choices")?.as_array()?.first()?.get("delta")?;
+    ["reasoning_content", "reasoning", "thinking"]
+        .into_iter()
+        .find_map(|key| delta.get(key)?.as_str().filter(|text| !text.is_empty()))
+}
+
+/// Untyped fallback that keeps reasoning text when another field has an
+/// unexpected type.
+fn parse_untyped_sse_chunk(value: &Value) -> Option<StreamChunk> {
+    let mut chunk = super::parse_sse_chunk(value)?;
+    if let Some(text) = untyped_thinking(value) {
+        let delta = chunk.delta.get_or_insert(StreamDelta {
+            content: None,
+            tool_calls: None,
+            extra: None,
+        });
+        delta.extra = Some(serde_json::json!({ "thinking": text }));
+    }
+    Some(chunk)
 }
 
 enum SseLineAction {

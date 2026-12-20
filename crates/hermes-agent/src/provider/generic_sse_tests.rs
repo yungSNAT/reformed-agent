@@ -262,6 +262,39 @@ fn typed_sse_chunk_handles_finish_only_empty_shapes_and_malformed_json() {
 }
 
 #[test]
+fn untyped_fallback_keeps_reasoning_when_another_field_is_mistyped() {
+    let thinking_of = |raw: &str| {
+        parse_openai_sse_chunk(raw)
+            .expect("valid json")
+            .expect("chunk")
+            .delta
+            .expect("delta")
+            .extra
+            .expect("extra")["thinking"]
+            .clone()
+    };
+    assert_eq!(
+        thinking_of(
+            r#"{"choices":[{"delta":{"content":[],"reasoning_content":"plan","reasoning":"x"}}]}"#
+        ),
+        "plan"
+    );
+    let mistyped_usage = r#"{"choices":[{"delta":{"content":"hi","reasoning_content":"","reasoning":"why"}}],"usage":{"total_tokens":"7"}}"#;
+    assert_eq!(thinking_of(mistyped_usage), "why");
+    let chunk = parse_openai_sse_chunk(mistyped_usage)
+        .expect("valid json")
+        .expect("chunk");
+    assert_eq!(
+        chunk.delta.and_then(|delta| delta.content).as_deref(),
+        Some("hi")
+    );
+    assert_eq!(
+        thinking_of(r#"{"choices":[{"delta":{"tool_calls":{},"thinking":"t"}}]}"#),
+        "t"
+    );
+}
+
+#[test]
 fn sse_block_parser_handles_no_space_data_comments_malformed_and_done() {
     let block = concat!(
         ": keep-alive\n",
