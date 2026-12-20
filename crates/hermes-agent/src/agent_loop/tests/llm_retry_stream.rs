@@ -1651,6 +1651,7 @@
             model: "openai:fixture-model".into(),
             skip_memory: true,
             skip_context_files: true,
+            code_index_enabled: false,
             ..AgentConfig::default()
         };
         let _home = isolate_route_learning_home(&mut config);
