@@ -10,6 +10,9 @@ use serde::Serialize;
 
 use super::SlackAdapter;
 
+/// Maximum decoded HTTP body for one Slack API response, including a replies page.
+pub(super) const MAX_SLACK_API_RESPONSE_BYTES: usize = 1024 * 1024;
+
 /// Maximum Unicode scalar value length accepted for a Slack session title.
 pub const MAX_AGENT_SESSION_TITLE_CHARS: usize = 200;
 
@@ -27,7 +30,7 @@ pub enum SlackSessionTitleError {
         max_chars: usize,
         actual_chars: usize,
     },
-    /// Title contains an ASCII C0, DEL, or Unicode C1 control character.
+    /// Title contains a control character or an invisible formatting character.
     ControlCharacter,
     /// Title contains a Unicode line or paragraph separator (`U+2028` / `U+2029`).
     LineSeparator,
@@ -141,6 +144,10 @@ pub(super) fn is_bidi_control(ch: char) -> bool {
     )
 }
 
+pub(super) fn is_invisible_format(ch: char) -> bool {
+    matches!(ch, '\u{200b}'..='\u{200d}' | '\u{2060}'..='\u{2065}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}')
+}
+
 fn check_title_character(ch: char) -> Result<(), SlackSessionTitleError> {
     if is_unicode_line_separator(ch) {
         return Err(SlackSessionTitleError::LineSeparator);
@@ -148,7 +155,7 @@ fn check_title_character(ch: char) -> Result<(), SlackSessionTitleError> {
     if is_bidi_control(ch) {
         return Err(SlackSessionTitleError::BidiControl);
     }
-    if ch.is_control() {
+    if ch.is_control() || is_invisible_format(ch) {
         return Err(SlackSessionTitleError::ControlCharacter);
     }
     Ok(())
@@ -199,9 +206,29 @@ pub(super) fn require_non_empty_field<'a>(
 
 pub(super) async fn parse_slack_api_json(
     method: &str,
-    resp: reqwest::Response,
+    mut resp: reqwest::Response,
 ) -> Result<serde_json::Value, GatewayError> {
-    let value: serde_json::Value = resp.json().await.map_err(|err| {
+    if !resp.status().is_success() {
+        return Err(GatewayError::SendFailed(format!(
+            "Slack {method} returned HTTP {}",
+            resp.status()
+        )));
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|err| {
+        GatewayError::SendFailed(format!(
+            "Slack {method} response read failed: {}",
+            err.without_url()
+        ))
+    })? {
+        if body.len().saturating_add(chunk.len()) > MAX_SLACK_API_RESPONSE_BYTES {
+            return Err(GatewayError::SendFailed(format!(
+                "Slack {method} response exceeds {MAX_SLACK_API_RESPONSE_BYTES} bytes"
+            )));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    let value: serde_json::Value = serde_json::from_slice(&body).map_err(|err| {
         GatewayError::SendFailed(format!("Failed to parse Slack {method} response: {err}"))
     })?;
     if value.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {

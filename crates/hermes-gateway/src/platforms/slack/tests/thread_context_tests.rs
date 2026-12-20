@@ -53,6 +53,7 @@ fn allowlist_classifies_allowlisted_self_outsider_and_bot_senders() {
     assert!(!allowlist.is_verified_sender(Some("*"), None));
     assert!(!allowlist.is_verified_sender(Some("   "), None));
     assert!(!allowlist.is_verified_sender(Some("U_OWNER"), Some("B_FOREIGN")));
+    assert!(!allowlist.is_verified_sender(Some("U_OWNER"), Some("  ")));
 }
 
 #[test]
@@ -67,6 +68,49 @@ fn slack_timestamp_validation_and_chronological_comparison() {
     assert_eq!(compare_slack_ts("10.01", "10.02"), Ordering::Less);
     assert_eq!(compare_slack_ts("10.02", "10.02"), Ordering::Equal);
     assert_eq!(compare_slack_ts("10.03", "10.02"), Ordering::Greater);
+    assert_eq!(compare_slack_ts("10.1", "10.100000"), Ordering::Equal);
+    assert_eq!(compare_slack_ts("10.100001", "10.1"), Ordering::Greater);
+}
+
+#[test]
+fn malformed_bot_metadata_never_inherits_human_trust() {
+    let allowlist = SlackSenderAllowlist::from_user_ids(["U_OWNER"]).with_self_bot_id("B_SELF");
+    for bot in [
+        serde_json::json!(null),
+        serde_json::json!({}),
+        serde_json::json!(" "),
+    ] {
+        let raw =
+            serde_json::json!({"ts": "10.0", "user": "U_OWNER", "bot_id": bot, "text": "request"});
+        let quote = build_slack_quoted_message(&raw, &allowlist, 100).unwrap();
+        assert!(!quote.verified);
+        assert_eq!(quote.author_id, None);
+        let ctx = build_slack_thread_context(
+            &[raw],
+            "10.000",
+            "10.1",
+            &allowlist,
+            &SlackThreadContextOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(ctx.messages.len(), 1);
+        assert!(!ctx.messages[0].verified);
+        assert_eq!(ctx.messages[0].author_id, None);
+    }
+}
+
+#[test]
+fn equivalent_timestamps_obey_both_exclusive_boundaries_and_deduplicate() {
+    let allowlist = SlackSenderAllowlist::new();
+    let raw = ["10.1000", "10.2", "10.200", "10.3"]
+        .map(|ts| serde_json::json!({"ts": ts, "thread_ts": "10.0", "text": "reply"}));
+    let opts = SlackThreadContextOptions {
+        after_ts: Some("10.1".into()),
+        ..SlackThreadContextOptions::default()
+    };
+    let ctx = build_slack_thread_context(&raw, "10.000", "10.300000", &allowlist, &opts).unwrap();
+    assert_eq!(ctx.messages.len(), 1);
+    assert_eq!(ctx.messages[0].message_id, "10.2");
 }
 
 #[test]

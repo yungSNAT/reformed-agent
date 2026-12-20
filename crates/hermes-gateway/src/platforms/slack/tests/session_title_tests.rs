@@ -77,6 +77,14 @@ fn rejects_empty_and_ascii_or_c1_control_characters() {
         "esc\x1b[31m",
         "del\x7fchar",
         "nel\u{0085}break",
+        "\u{200b}hidden",
+        "a\u{200c}b",
+        "a\u{200d}b",
+        "a\u{2060}b",
+        "a\u{2065}b",
+        "a\u{feff}b",
+        "a\u{e0000}b",
+        "a\u{e007f}b",
     ] {
         let err = validate_agent_session_title(ctrl).expect_err("control char must fail");
         assert_eq!(err, SlackSessionTitleError::ControlCharacter);
@@ -247,6 +255,61 @@ async fn set_assistant_thread_title_validates_before_posting() {
         .set_assistant_thread_title("C1", "  ", "Good title")
         .await
         .is_err());
+}
+
+#[tokio::test]
+async fn slack_responses_require_http_success_and_a_bounded_body() {
+    let server = MockServer::start().await;
+    let adapter = test_adapter(server.uri());
+    let ok = r#"{"ok":true}"#;
+    let limit = MAX_SLACK_API_RESPONSE_BYTES;
+    for (code, size, error) in [
+        (503, ok.len(), Some("HTTP 503")),
+        (200, limit, None),
+        (200, limit + 1, Some("response exceeds")),
+    ] {
+        let mut body = ok.as_bytes().to_vec();
+        body.resize(size, b' ');
+        Mock::given(method("POST"))
+            .and(path("/assistant.threads.setTitle"))
+            .respond_with(ResponseTemplate::new(code).set_body_bytes(body))
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&server)
+            .await;
+        let result = adapter
+            .set_assistant_thread_title("C1", "1.1", "Title")
+            .await;
+        if let Some(reason) = error {
+            assert!(result.unwrap_err().to_string().contains(reason));
+        } else {
+            result.unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn truncated_slack_response_fails_even_after_valid_json() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut request = [0; 1024];
+        let _ = stream.read(&mut request).await.unwrap();
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{\"ok\":true}")
+            .await
+            .unwrap();
+        stream.shutdown().await.unwrap();
+    });
+    let adapter = test_adapter(format!("http://{addr}"));
+    let response = adapter.client.get(&adapter.api_base).send().await.unwrap();
+    let error = parse_slack_api_json("test", response).await.unwrap_err();
+    assert!(error.to_string().contains("response read failed"));
+    assert!(!error.to_string().contains(&addr.to_string()));
+    server.await.unwrap();
 }
 
 #[tokio::test]

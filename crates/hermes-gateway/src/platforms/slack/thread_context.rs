@@ -104,9 +104,8 @@ impl SlackSenderAllowlist {
     /// allowlisted human user (never a third-party bot or unknown sender).
     #[must_use]
     pub fn is_verified_sender(&self, user_id: Option<&str>, bot_id: Option<&str>) -> bool {
-        let bot_id = bot_id.map(str::trim).filter(|id| !id.is_empty());
         if let Some(bot) = bot_id {
-            return self.self_bot_id.as_deref() == Some(bot);
+            return self.self_bot_id.as_deref() == Some(bot.trim());
         }
         let Some(user) = user_id.map(str::trim).filter(|id| !id.is_empty()) else {
             return false;
@@ -294,7 +293,11 @@ pub fn compare_slack_ts(left: &str, right: &str) -> Ordering {
         .len()
         .cmp(&r_secs.len())
         .then_with(|| l_secs.cmp(r_secs))
-        .then_with(|| l_micros.cmp(r_micros))
+        .then_with(|| {
+            l_micros
+                .trim_end_matches('0')
+                .cmp(r_micros.trim_end_matches('0'))
+        })
 }
 
 fn json_non_empty_str<'a>(obj: &'a serde_json::Value, key: &str) -> Option<&'a str> {
@@ -307,6 +310,22 @@ fn json_non_empty_str<'a>(obj: &'a serde_json::Value, key: &str) -> Option<&'a s
 fn truncate_utf8_bytes(text: &str, limit: usize) -> &str {
     let bounded = limit.min(text.len());
     &text[..text.floor_char_boundary(bounded)]
+}
+
+fn message_sender(
+    raw: &serde_json::Value,
+    allowlist: &SlackSenderAllowlist,
+) -> (Option<String>, bool) {
+    // Even malformed bot metadata rules out verification as a human.
+    let (user, bot) = if raw.get("bot_id").is_some() {
+        (None, json_non_empty_str(raw, "bot_id"))
+    } else {
+        (json_non_empty_str(raw, "user"), None)
+    };
+    (
+        user.or(bot).map(str::to_owned),
+        allowlist.is_verified_sender(user, bot),
+    )
 }
 
 fn parse_context_message(
@@ -322,10 +341,7 @@ fn parse_context_message(
     if truncated.is_empty() || truncated.contains('\0') {
         return None;
     }
-    let user_id = json_non_empty_str(raw, "user");
-    let bot_id = json_non_empty_str(raw, "bot_id");
-    let verified = allowlist.is_verified_sender(user_id, bot_id);
-    let author_id = user_id.or(bot_id).map(str::to_owned);
+    let (author_id, verified) = message_sender(raw, allowlist);
     *remaining_bytes -= truncated.len();
     Some(SlackContextMessage {
         message_id: ts.to_owned(),
@@ -344,10 +360,7 @@ pub fn build_slack_quoted_message(
     max_bytes: usize,
 ) -> Option<SlackQuotedMessage> {
     let ts = json_non_empty_str(raw, "ts").filter(|value| is_valid_slack_ts(value))?;
-    let user_id = json_non_empty_str(raw, "user");
-    let bot_id = json_non_empty_str(raw, "bot_id");
-    let verified = allowlist.is_verified_sender(user_id, bot_id);
-    let author_id = user_id.or(bot_id).map(str::to_owned);
+    let (author_id, verified) = message_sender(raw, allowlist);
     let text = raw
         .get("text")
         .and_then(serde_json::Value::as_str)
@@ -384,12 +397,17 @@ fn filter_thread_messages<'a>(
         if !is_in_time_window(ts, before_ts, after_ts) {
             continue;
         }
-        if ts != thread_ts && json_non_empty_str(message, "thread_ts") != Some(thread_ts) {
+        let is_root = compare_slack_ts(ts, thread_ts) == Ordering::Equal;
+        if !is_root
+            && !json_non_empty_str(message, "thread_ts").is_some_and(|parent| {
+                is_valid_slack_ts(parent) && compare_slack_ts(parent, thread_ts) == Ordering::Equal
+            })
+        {
             return Err(GatewayError::Platform(format!(
                 "Slack thread context contained foreign message {ts} outside thread {thread_ts}"
             )));
         }
-        if ts == thread_ts {
+        if is_root {
             opener = Some((ts, message));
         } else {
             replies.push((ts, message));

@@ -10,6 +10,7 @@ use hermes_tools::approval::GatewayApprovalRequest;
 use uuid::Uuid;
 
 use super::session_title::is_bidi_control;
+use super::session_title::is_invisible_format;
 use super::session_title::is_unicode_line_separator;
 use super::Block;
 use super::BlockElement;
@@ -254,7 +255,7 @@ fn detect_char_hazard(ch: char) -> Option<SlackVerbatimHazard> {
     if is_bidi_control(ch) {
         return Some(SlackVerbatimHazard::BidiControl);
     }
-    if ch.is_control() && !matches!(ch, '\n' | '\t') {
+    if is_invisible_format(ch) || (ch.is_control() && !matches!(ch, '\n' | '\t')) {
         return Some(SlackVerbatimHazard::ControlCharacter);
     }
     None

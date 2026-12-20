@@ -277,6 +277,30 @@ fn code_fence_breakout_and_empty_commands_force_deny_only_without_reintroducing_
 }
 
 #[test]
+fn invisible_command_characters_allow_only_deny() {
+    let options = SlackApprovalCardOptions {
+        allow_permanent: true,
+        ..SlackApprovalCardOptions::default()
+    };
+    for ch in [
+        '\u{200b}',
+        '\u{200d}',
+        '\u{2060}',
+        '\u{2065}',
+        '\u{feff}',
+        '\u{e007f}',
+    ] {
+        let command = format!("cat safe{ch}.txt");
+        let request = sample_request(&command, "Review", true);
+        let card = render_slack_approval_card(&request, &options);
+        assert_eq!(action_ids_from_card(&card), vec!["hermes_approval:deny"]);
+        let (section, _) = section_text_from_card(&card);
+        assert!(!section.contains(ch));
+        assert!(section.contains("Only Deny is offered"));
+    }
+}
+
+#[test]
 fn control_line_separator_and_bidi_hazards_force_deny_only_and_escape_preview() {
     let opts = SlackApprovalCardOptions {
         allow_session: true,
