@@ -218,7 +218,7 @@ async fn contextlattice_reports_invalid_fallback_url_without_connecting() {
         .starts_with("contextlattice: unreachable ("));
     assert_eq!(
         status.preflight_line,
-        "contextlattice preflight: Rust-native memory write endpoint not-an-absolute-url/memory/write"
+        "contextlattice preflight: Rust-native memory write endpoint <invalid-url>/memory/write"
     );
 }
 
