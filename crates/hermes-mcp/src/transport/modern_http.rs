@@ -91,7 +91,7 @@ impl ModernHttp {
         let limit = self.max_message_bytes;
 
         let mut reply = if status == StatusCode::OK && is_sse {
-            read_scoped_stream(&mut response, id, limit, self.timeout).await?
+            read_scoped_stream(&mut response, id, limit).await?
         } else if status == StatusCode::OK && is_json {
             let bytes = read_bounded_body(&mut response, limit).await?;
             serde_json::from_slice(&bytes).map_err(|_| invalid_result())?
@@ -243,61 +243,36 @@ fn inspect_sse_event(raw: &[u8], id: &Value, limit: usize) -> Result<Option<Valu
     Ok(None)
 }
 
-async fn append_stream_chunk(
-    response: &mut reqwest::Response,
-    deadline: Option<tokio::time::Instant>,
-    bytes: &mut Vec<u8>,
-    total_bytes: &mut usize,
-    stream_limit: usize,
-) -> Result<(), McpError> {
-    let chunk = match deadline {
-        Some(deadline) => {
-            if tokio::time::Instant::now() >= deadline {
-                return Err(invalid_result());
-            }
-            tokio::time::timeout_at(deadline, response.chunk())
-                .await
-                .map_err(|_| invalid_result())?
-        }
-        None => response.chunk().await,
-    };
-    let chunk = chunk
-        .map_err(|_| invalid_result())?
-        .ok_or_else(invalid_result)?;
-    *total_bytes = total_bytes.saturating_add(chunk.len());
-    enforce_message_size(*total_bytes, stream_limit)?;
-    bytes.extend_from_slice(&chunk);
-    Ok(())
-}
-
+/// Reads SSE events until the reply to `id`. The request's own timeout
+/// bounds the whole stream, so this bounds only bytes: each event to
+/// `limit` and the stream to 4 times `limit`.
 async fn read_scoped_stream(
     response: &mut reqwest::Response,
     id: &Value,
     limit: usize,
-    timeout: Duration,
 ) -> Result<Value, McpError> {
-    let deadline = tokio::time::Instant::now().checked_add(timeout);
     let stream_limit = limit.saturating_mul(4);
     let mut total_bytes: usize = 0;
     let mut bytes = Vec::new();
     let mut events = SseResponseFinder::default();
     loop {
-        append_stream_chunk(
-            response,
-            deadline,
-            &mut bytes,
-            &mut total_bytes,
-            stream_limit,
-        )
-        .await?;
+        let chunk = response
+            .chunk()
+            .await
+            .map_err(|_| invalid_result())?
+            .ok_or_else(invalid_result)?;
+        total_bytes = total_bytes.saturating_add(chunk.len());
+        enforce_message_size(total_bytes, stream_limit)?;
+        bytes.extend_from_slice(&chunk);
+        let mut consumed = 0;
         while let Some(event) = events.next_event(&bytes) {
-            let end = event.end;
+            consumed = event.end;
             if let Some(reply) = inspect_sse_event(&bytes[event], id, limit)? {
                 return Ok(reply);
             }
-            bytes.drain(..end);
-            events.consume(end);
         }
+        bytes.drain(..consumed);
+        events.consume(consumed);
         enforce_message_size(bytes.len(), limit)?;
     }
 }

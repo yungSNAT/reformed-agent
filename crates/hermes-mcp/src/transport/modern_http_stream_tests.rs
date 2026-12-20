@@ -4,7 +4,8 @@ use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-use super::{read_bounded_body, read_scoped_stream};
+use super::{read_bounded_body, read_scoped_stream, ModernHttp};
+use crate::transport::HttpSseTransport;
 use crate::McpError;
 
 const SSE_OK_CLOSE: &[u8] =
@@ -60,9 +61,11 @@ async fn read_bounded_body_rejects_oversized_content_length_upfront() {
 async fn read_bounded_body_reads_valid_body_and_rejects_oversized_stream() {
     let (server, url, client) = bind_loopback_fixture().await;
     let big = "x".repeat(250);
+    let exact = "y".repeat(200);
     let replies = [
         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 10\r\nConnection: close\r\n\r\n{\"ok\":123}".to_string(),
         format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{big}"),
+        format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 200\r\nConnection: close\r\n\r\n{exact}"),
     ];
 
     let stub = tokio::spawn(async move {
@@ -86,6 +89,12 @@ async fn read_bounded_body_reads_valid_body_and_rejects_oversized_stream() {
         .await
         .expect_err("streamed body exceeding limit must fail");
     assert!(matches!(over, McpError::Protocol { code: -32600, .. }));
+
+    let mut resp_exact = client.get(&url).send().await.expect("send exact request");
+    let exact_body = read_bounded_body(&mut resp_exact, 200)
+        .await
+        .expect("Content-Length equal to the limit is accepted");
+    assert_eq!(exact_body.len(), 200);
     stub.await.expect("stub task");
 }
 
@@ -103,39 +112,50 @@ async fn read_scoped_stream_drains_non_matching_events_and_enforces_cumulative_c
     assert!(ok_stream.len() > limit && ok_stream.len() <= limit * 4);
     let too_many_notes = note.repeat(9);
     assert!(too_many_notes.len() > limit * 4);
+    // A padding comment sizes the whole stream to exactly the cap, then one byte over.
+    let events = format!("{}{reply}", note.repeat(6));
+    let stream_of = |total: usize| format!(":{}\n\n{events}", "k".repeat(total - events.len() - 3));
+    let (at_cap, over_cap) = (stream_of(limit * 4), stream_of(limit * 4 + 1));
+    assert_eq!((at_cap.len(), over_cap.len()), (limit * 4, limit * 4 + 1));
+    assert!(over_cap.len() - events.len() <= limit);
 
     let stub = tokio::spawn(async move {
-        for body in [ok_stream, too_many_notes] {
+        for body in [ok_stream, too_many_notes, at_cap, over_cap] {
             let mut stream = accept_and_discard_request(&server).await;
             stream.write_all(SSE_OK_CLOSE).await.expect("write headers");
             stream.write_all(body.as_bytes()).await.expect("write body");
         }
     });
 
-    let mut resp_ok = client.get(&url).send().await.expect("send ok request");
-    let parsed = read_scoped_stream(&mut resp_ok, &json!(7), limit, Duration::from_secs(5))
-        .await
-        .expect("drained non-matching events must not exhaust per-event limit");
-    assert_eq!(parsed["id"], json!(7));
+    for expected in [
+        "drained non-matching events",
+        "a stream of exactly 4x limit",
+    ] {
+        let mut resp = client.get(&url).send().await.expect("send ok request");
+        let parsed = read_scoped_stream(&mut resp, &json!(7), limit)
+            .await
+            .expect(expected);
+        assert_eq!(parsed["id"], json!(7));
 
-    let mut resp_over = client.get(&url).send().await.expect("send over request");
-    let over_err = read_scoped_stream(&mut resp_over, &json!(7), limit, Duration::from_secs(5))
-        .await
-        .expect_err("cumulative stream bytes exceeding 4x limit must fail");
-    assert!(matches!(over_err, McpError::Protocol { code: -32600, .. }));
+        let mut resp_over = client.get(&url).send().await.expect("send over request");
+        let over_err = read_scoped_stream(&mut resp_over, &json!(7), limit)
+            .await
+            .expect_err("cumulative stream bytes exceeding 4x limit must fail");
+        assert!(matches!(over_err, McpError::Protocol { code: -32600, .. }));
+    }
     stub.await.expect("stub task");
 }
 
 #[tokio::test]
-async fn read_scoped_stream_enforces_single_deadline_on_slow_drip() {
-    let (server, url, client) = bind_loopback_fixture().await;
+async fn exchange_request_timeout_stops_a_slow_drip_stream() {
+    let (server, url, _) = bind_loopback_fixture().await;
     let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel::<()>();
 
     let stub = tokio::spawn(async move {
         let mut s1 = accept_and_discard_request(&server).await;
         s1.write_all(SSE_OK_OPEN).await.expect("write headers");
         let drip = b"data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\n\n";
-        for _ in 0..8 {
+        for _ in 0..100 {
             if s1.write_all(drip).await.is_err() {
                 break;
             }
@@ -146,42 +166,26 @@ async fn read_scoped_stream_enforces_single_deadline_on_slow_drip() {
         }
     });
 
-    let mut resp = client.get(&url).send().await.expect("send slow drip");
-    let err = tokio::time::timeout(
-        Duration::from_secs(2),
-        read_scoped_stream(&mut resp, &json!(1), 512, Duration::from_millis(120)),
-    )
-    .await
-    .expect("overall deadline must stop slow-drip stream")
-    .expect_err("slow-drip must time out");
+    let mut transport = HttpSseTransport::new(&url, None);
+    transport.sse_read_timeout = Duration::from_millis(150);
+    let mut modern = ModernHttp::new(&transport).expect("modern transport");
+    let req = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "ping",
+        "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-01-01"}}
+    });
+    let err = tokio::time::timeout(Duration::from_secs(2), modern.exchange(&req, false))
+        .await
+        .expect("the request timeout must stop a slow-drip stream")
+        .expect_err("slow drip must time out");
     assert!(matches!(err, McpError::Protocol { code: -32700, .. }));
-    drop(resp);
     let _ = stop_tx.send(());
     stub.await.expect("stub task");
 }
 
 #[tokio::test]
-async fn read_scoped_stream_rejects_zero_timeout_immediately() {
-    let (server, url, client) = bind_loopback_fixture().await;
-    let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
-
-    let stub = tokio::spawn(async move {
-        let mut stream = accept_and_discard_request(&server).await;
-        stream.write_all(SSE_OK_OPEN).await.expect("write headers");
-        let _ = done_rx.await;
-    });
-
-    let mut resp = client.get(&url).send().await.expect("send zero timeout");
-    let err = read_scoped_stream(&mut resp, &json!(1), 512, Duration::ZERO)
-        .await
-        .expect_err("zero timeout must fail immediately");
-    assert!(matches!(err, McpError::Protocol { code: -32700, .. }));
-    drop(done_tx);
-    stub.await.expect("stub task");
-}
-
-#[tokio::test]
-async fn read_scoped_stream_handles_edge_errors_and_huge_timeout() {
+async fn read_scoped_stream_handles_edge_errors() {
     let (server, url, client) = bind_loopback_fixture().await;
     let with_head = |body: &[u8]| [SSE_OK_CLOSE, body].concat();
     let replies = [
@@ -202,15 +206,15 @@ async fn read_scoped_stream_handles_edge_errors_and_huge_timeout() {
         }
     });
 
-    let mut resp_max = client.get(&url).send().await.expect("send max timeout");
-    let ok = read_scoped_stream(&mut resp_max, &json!(5), 200, Duration::MAX)
+    let mut resp_ok = client.get(&url).send().await.expect("send reply case");
+    let ok = read_scoped_stream(&mut resp_ok, &json!(5), 200)
         .await
-        .expect("Duration::MAX must not panic");
+        .expect("a matching reply is returned");
     assert_eq!(ok["id"], json!(5));
 
     for expected_code in [-32600_i64, -32700, -32700, -32700, -32700] {
         let mut resp = client.get(&url).send().await.expect("send error case");
-        let err = read_scoped_stream(&mut resp, &json!(5), 200, Duration::from_secs(5))
+        let err = read_scoped_stream(&mut resp, &json!(5), 200)
             .await
             .expect_err("malformed stream must fail");
         assert!(
