@@ -3692,7 +3692,6 @@ tips:
   t094: "اضبط file_read_max_chars: 200000 لزيادة الحد الأقصى للمحتوى في كل استدعاء لـ read_file."
   t095: "اضبط approvals.mode: smart ليقوم نموذج لغوي بالموافقة تلقائيًا على الأوامر الآمنة ورفض الخطيرة منها."
   t096: "اضبط fallback_model في config.yaml للتحويل تلقائيًا إلى مزوّد احتياطي عند الفشل."
-  t097: "اضبط privacy.redact_pii: true لتجزئة معرّفات المستخدمين وأرقام الهواتف قبل إرسالها إلى النموذج اللغوي."
   t098: "اضبط browser.headed: true لرؤية نافذة Chromium المحلية أثناء تصفح الوكيل."
   t099: "اضبط worktree: true في config.yaml لإنشاء git worktree دائمًا (مثل hermes -w)."
   t100: "اضبط security.website_blocklist.enabled: true لحظر نطاقات محددة من أدوات الويب."
