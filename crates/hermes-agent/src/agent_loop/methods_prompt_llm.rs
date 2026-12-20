@@ -325,6 +325,15 @@ impl AgentLoop {
         let max_c = ctx.max_context_chars().max(1);
         let threshold = (max_c as f64 * 0.8) as usize;
         if total_chars <= threshold || self.prune_before_compression(ctx) {
+            self.refill_watch().note_reading(ctx.total_chars(), threshold);
+            return;
+        }
+        let gate = self.refill_watch().gate(total_chars, threshold, max_c);
+        if let RefillGate::Paused(warning) = gate {
+            if let Some(warning) = warning {
+                tracing::warn!("{warning}");
+                self.emit_status("lifecycle", &warning);
+            }
             return;
         }
         let message = format!(
@@ -332,6 +341,13 @@ impl AgentLoop {
             (total_chars * 100) / max_c
         );
         self.compress_with_status(ctx, &message, false, total_chars);
+        self.refill_watch().note_compacted();
+    }
+
+    fn refill_watch(&self) -> std::sync::MutexGuard<'_, RefillWatch> {
+        self.compaction_refill_watch
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Compress `ctx`, reporting `message`: past the 80% threshold only, or

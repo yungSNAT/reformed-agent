@@ -183,7 +183,7 @@ fn apply(results: &mut [ToolResult], parent: ParentWindow, dir: &Path, session: 
 }
 
 /// `n` with a comma between each group of 3 digits.
-fn thousands(n: usize) -> String {
+pub(crate) fn thousands(n: usize) -> String {
     let digits = n.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
     for (i, digit) in digits.chars().enumerate() {
