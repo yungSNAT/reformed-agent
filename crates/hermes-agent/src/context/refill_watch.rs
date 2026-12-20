@@ -1,36 +1,41 @@
-//! Rapid-refill guard: stop electing summaries that buy only a few calls of headroom.
+//! Rapid-refill guard: stop electing compactions that buy only a few tool turns of headroom.
 //!
 //! A compaction that lands barely under the threshold passes as effective,
-//! yet ordinary tool output pushes the context back over within a call or
-//! two, and the session pays for a fresh compaction every few calls. This
-//! watch scores each completed automatic compaction by the context size seen
-//! on the first check after it and by how many provider calls it lasted. 3
-//! consecutive marginal, rapid refills trip it; automatic (elective)
-//! compaction then pauses with a one-time warning. A context over the hard
-//! limit still compacts, manual compaction is not gated, and a refill driven
-//! by one large new input (an attachment) is neutral: it neither strikes nor
-//! resets the streak.
+//! yet ordinary tool output pushes the context back over within a turn or
+//! two, and the session compacts again every few turns. This watch scores
+//! each completed automatic compaction by the context size seen on the first
+//! check after it and by how many checks it lasted. 3 consecutive marginal,
+//! rapid refills trip it; automatic (elective) compaction then pauses with a
+//! one-time warning. Whilst paused, a context past the midpoint between the
+//! threshold and the hard limit still compacts, so a pause gives up at most
+//! half the room between them. Manual compaction is not gated, and a refill
+//! driven by one large new input (an attachment) is neutral: it neither
+//! strikes nor resets the streak.
 //!
-//! The state is in memory on the agent, so a rebuilt agent (the CLI rebuilds
-//! it on a model switch) starts unarmed.
+//! The pause lifts when a compaction leaves real headroom, when a marginal
+//! one lasts more than a few tool turns, and on [`RefillWatch::reset`] (the
+//! CLI's `/reset` and `/compress`). The state is in memory on the agent, so
+//! a rebuilt agent (the CLI rebuilds it on a model switch and on `/new`)
+//! starts unarmed. The watch counts checks; it reads no clock.
 
 use crate::sub_agent_orchestrator::summary_budget::thousands;
 
 /// Post-compaction headroom under this share of the threshold is marginal.
-pub const MARGINAL_HEADROOM_FRACTION: f64 = 0.10;
-/// Crossing the threshold again within this many provider calls is an immediate refill.
-pub const RAPID_REFILL_CALLS: u32 = 3;
+const MARGINAL_HEADROOM_FRACTION: f64 = 0.10;
+/// Crossing the threshold again within this many tool turns, counting the
+/// first check after the compaction, is a rapid refill.
+const RAPID_REFILL_TURNS: u32 = 4;
 /// Consecutive marginal rapid refills that pause elective compaction.
-pub const RAPID_REFILL_STRIKES: u32 = 3;
+const RAPID_REFILL_STRIKES: u32 = 3;
 /// One step this large (share of the threshold) is new input, not refill pressure.
-pub const LARGE_INPUT_FRACTION: f64 = 0.25;
+const LARGE_INPUT_FRACTION: f64 = 0.25;
 
 /// What the caller should do with a context that is over the threshold.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RefillGate {
     /// Compact now.
     Compact,
-    /// Skip this elective compaction; carries the warning the first time per trip.
+    /// Skip this elective compaction; carries the warning the first time per pause.
     Paused(Option<String>),
 }
 
@@ -57,29 +62,27 @@ impl RefillWatch {
     }
 
     /// Whether elective compaction is paused.
-    pub fn tripped(&self) -> bool {
+    #[cfg(test)]
+    pub(crate) fn tripped(&self) -> bool {
         self.tripped
     }
 
     /// Consecutive marginal rapid refills counted so far.
-    pub fn strikes(&self) -> u32 {
+    #[cfg(test)]
+    pub(crate) fn strikes(&self) -> u32 {
         self.strikes
     }
 
-    /// An automatic compaction completed; the next reading is its verdict.
+    /// An automatic compaction completed; the next check is its verdict.
     pub fn note_compacted(&mut self) {
         self.verify = true;
     }
 
-    /// A provider call left `chars` in use, at or under the threshold.
+    /// A check found `chars` in use, at or under the threshold.
     pub fn note_reading(&mut self, chars: usize, threshold: usize) {
         if self.verify {
             self.verify = false;
-            if chars <= threshold {
-                self.note_cleared(chars, threshold);
-            } else {
-                self.note_not_cleared();
-            }
+            self.note_cleared(chars, threshold);
         } else if self.armed {
             if is_large_step(self.last_reading, chars, threshold) {
                 self.large_step = true;
@@ -89,10 +92,10 @@ impl RefillWatch {
         }
     }
 
-    /// First reading after a completed compaction, at or under the threshold.
-    pub fn note_cleared(&mut self, chars: usize, threshold: usize) {
+    /// First check after a completed compaction, at or under the threshold.
+    fn note_cleared(&mut self, chars: usize, threshold: usize) {
         self.armed = true;
-        self.calls = 0;
+        self.calls = 1;
         self.last_reading = chars;
         self.large_step = false;
         // A zero threshold is never marginal: 0 headroom is not under 0.
@@ -102,14 +105,12 @@ impl RefillWatch {
             self.floor = chars;
         } else {
             // A compaction with real headroom proves summaries help again.
-            self.strikes = 0;
-            self.tripped = false;
-            self.warned = false;
+            self.lift();
         }
     }
 
     /// A compaction that failed to clear the threshold ends the streak (unless already tripped).
-    pub fn note_not_cleared(&mut self) {
+    fn note_not_cleared(&mut self) {
         self.armed = false;
         if !self.tripped {
             self.strikes = 0;
@@ -117,7 +118,7 @@ impl RefillWatch {
     }
 
     /// A threshold crossing at `chars`; scores the compaction it would replace (once).
-    pub fn note_over_threshold(&mut self, chars: usize, threshold: usize) {
+    fn note_over_threshold(&mut self, chars: usize, threshold: usize) {
         if !self.armed {
             return;
         }
@@ -125,8 +126,9 @@ impl RefillWatch {
         if self.large_step || is_large_step(self.last_reading, chars, threshold) {
             return;
         }
-        if !(self.marginal && self.calls <= RAPID_REFILL_CALLS) {
-            self.strikes = 0;
+        if !(self.marginal && self.calls <= RAPID_REFILL_TURNS) {
+            // A roomy or slow refill: that compaction was worth it.
+            self.lift();
             return;
         }
         self.strikes += 1;
@@ -136,22 +138,30 @@ impl RefillWatch {
         }
     }
 
-    /// Decide a context of `chars` over `threshold`. A context over `limit`
-    /// must shrink to be sent at all, so the pause never blocks it.
+    /// End the streak and any pause; the next pause warns again.
+    fn lift(&mut self) {
+        self.strikes = 0;
+        self.tripped = false;
+        self.warned = false;
+    }
+
+    /// Decide a context of `chars` over `threshold`. Whilst paused, a
+    /// context past the midpoint between `threshold` and the hard `limit`
+    /// still compacts, so one over `limit` always does.
     pub fn gate(&mut self, chars: usize, threshold: usize, limit: usize) -> RefillGate {
         if self.verify {
             self.verify = false;
             self.note_not_cleared();
         }
         self.note_over_threshold(chars, threshold);
-        if !self.tripped || chars > limit {
+        if !self.tripped || chars > threshold + limit.saturating_sub(threshold) / 2 {
             return RefillGate::Compact;
         }
         RefillGate::Paused(self.take_warning(threshold))
     }
 
-    /// The warning, once per trip.
-    pub fn take_warning(&mut self, threshold: usize) -> Option<String> {
+    /// The warning, once per pause.
+    fn take_warning(&mut self, threshold: usize) -> Option<String> {
         if self.warned {
             return None;
         }
@@ -159,14 +169,12 @@ impl RefillWatch {
         Some(self.warning(threshold))
     }
 
-    /// The warning text. It carries only counts, never conversation content.
-    pub fn warning(&self, threshold: usize) -> String {
+    /// The warning: the action first, under the 200 characters a status line
+    /// shows, with counts only, never conversation content.
+    fn warning(&self, threshold: usize) -> String {
         format!(
-            "⚠ Automatic summaries keep refilling: the last {} each left ~{} of {} characters \
-             in use (system prompt, tools and recent turns kept verbatim), and context crossed \
-             the threshold again within {} call(s). Pausing automatic summaries; overflow \
-             recovery still runs. Run /compress <topic> for a narrower summary, or /new for a \
-             fresh handoff.",
+            "Pausing automatic summaries: the last {} each left ~{} of {} chars in use and \
+             refilled within {} tool turn(s). Run /compress <topic> or /new.",
             RAPID_REFILL_STRIKES,
             thousands(self.floor),
             thousands(threshold),

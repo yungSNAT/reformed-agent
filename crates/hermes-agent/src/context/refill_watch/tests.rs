@@ -37,7 +37,7 @@ fn repeated_marginal_refills_pause_elective_compaction_and_warn_once() {
     assert!(warning.contains("/compress <topic>"), "{warning}");
     assert!(warning.contains("9,600"), "{warning}");
     assert!(warning.contains("10,000"), "{warning}");
-    assert!(warning.contains("within 1 call(s)"), "{warning}");
+    assert!(warning.contains("within 2 tool turn(s)"), "{warning}");
     // Every later blocked check re-reports the pause; the user hears it once.
     for _ in 0..3 {
         assert_eq!(
@@ -87,15 +87,32 @@ fn a_step_of_exactly_a_quarter_of_the_threshold_is_large() {
 }
 
 #[test]
-fn a_context_over_the_hard_limit_still_compacts_while_paused() {
+fn a_paused_context_past_the_midpoint_or_the_hard_limit_still_compacts() {
     let mut watch = tripped_watch();
+    // 11,250 is the midpoint between the 10,000 threshold and the 12,500 limit.
     assert!(matches!(
-        watch.gate(LIMIT, THRESHOLD, LIMIT),
+        watch.gate(11_250, THRESHOLD, LIMIT),
         RefillGate::Paused(_)
     ));
+    assert_eq!(watch.gate(11_251, THRESHOLD, LIMIT), RefillGate::Compact);
     assert_eq!(watch.gate(LIMIT + 1, THRESHOLD, LIMIT), RefillGate::Compact);
-    // Overflow recovery does not lift the pause; only real headroom does.
+    // Neither lifts the pause; only a compaction that pays off does.
     assert!(watch.tripped());
+}
+
+#[test]
+fn a_slow_refill_lifts_the_pause_and_a_later_pause_warns_again() {
+    let mut watch = tripped_watch();
+    // Marginal, but it lasted 5 tool turns.
+    assert_eq!(cycle(&mut watch, 9_600, 4, 10_050), RefillGate::Compact);
+    assert!(!watch.tripped());
+    assert_eq!(watch.strikes(), 0);
+    cycle(&mut watch, 9_600, 1, 10_050);
+    cycle(&mut watch, 9_600, 1, 10_050);
+    assert!(matches!(
+        cycle(&mut watch, 9_600, 1, 10_050),
+        RefillGate::Paused(Some(_))
+    ));
 }
 
 #[test]
@@ -110,7 +127,7 @@ fn one_large_new_attachment_does_not_trip_the_guard() {
 }
 
 #[test]
-fn reset_on_model_switch_lifts_the_pause() {
+fn reset_lifts_the_pause() {
     let mut watch = tripped_watch();
     assert!(matches!(
         watch.gate(10_200, THRESHOLD, LIMIT),
@@ -161,25 +178,24 @@ fn a_compaction_that_never_clears_is_not_a_refill_strike() {
     watch.note_compacted();
     assert_eq!(watch.gate(10_300, THRESHOLD, LIMIT), RefillGate::Compact);
     assert_eq!(watch.strikes(), 0);
-    // The same verdict through a reading (after a prune) behaves alike.
+    // A pause survives an ineffective pass.
     let mut tripped = tripped_watch();
     tripped.note_compacted();
-    tripped.note_reading(10_300, THRESHOLD);
-    assert!(
-        tripped.tripped(),
-        "a tripped pause survives an ineffective pass"
-    );
+    assert!(matches!(
+        tripped.gate(10_300, THRESHOLD, LIMIT),
+        RefillGate::Paused(_)
+    ));
 }
 
 #[test]
 fn slow_or_roomy_refills_reset_the_streak() {
     let mut watch = RefillWatch::default();
     cycle(&mut watch, 9_600, 1, 10_050);
-    // Marginal, but it lasted more than 3 calls.
+    // Marginal, but it lasted 5 tool turns.
     assert_eq!(cycle(&mut watch, 9_600, 4, 10_050), RefillGate::Compact);
     assert_eq!(watch.strikes(), 0);
     cycle(&mut watch, 9_600, 3, 10_050);
-    assert_eq!(watch.strikes(), 1, "3 calls is still rapid");
+    assert_eq!(watch.strikes(), 1, "4 tool turns is still rapid");
     // Rapid, but the compaction left real headroom.
     assert_eq!(cycle(&mut watch, 8_000, 1, 10_050), RefillGate::Compact);
     assert_eq!(watch.strikes(), 0);
@@ -210,10 +226,34 @@ fn checks_without_a_compaction_score_nothing() {
 #[test]
 fn the_warning_carries_counts_only() {
     let watch = tripped_watch();
-    let text = watch.warning(THRESHOLD);
-    assert!(text.starts_with(
-        "⚠ Automatic summaries keep refilling: the last 3 each left ~9,600 of 10,000 characters"
-    ));
-    assert!(text.contains("Pausing automatic summaries; overflow recovery still runs."));
-    assert!(text.contains("/new for a fresh handoff."));
+    assert_eq!(
+        watch.warning(THRESHOLD),
+        "Pausing automatic summaries: the last 3 each left ~9,600 of 10,000 chars in use and \
+         refilled within 2 tool turn(s). Run /compress <topic> or /new."
+    );
+}
+
+#[test]
+fn a_pause_straight_after_the_verdict_counts_one_tool_turn() {
+    let mut watch = RefillWatch::default();
+    cycle(&mut watch, 9_600, 0, 10_050);
+    cycle(&mut watch, 9_600, 0, 10_050);
+    let RefillGate::Paused(Some(warning)) = cycle(&mut watch, 9_600, 0, 10_050) else {
+        panic!("third marginal refill must pause with a warning");
+    };
+    assert!(warning.contains("within 1 tool turn(s)"), "{warning}");
+}
+
+#[test]
+fn the_warning_fits_a_status_line_at_any_size() {
+    // The CLI shows 199 characters of a status line; a trip needs at most 4 turns.
+    let watch = RefillWatch {
+        floor: usize::MAX,
+        calls_at_trip: RAPID_REFILL_TURNS,
+        ..RefillWatch::default()
+    };
+    let text = watch.warning(usize::MAX);
+    assert!(text.starts_with("Pausing automatic summaries:"), "{text}");
+    let chars = text.chars().count();
+    assert!(chars <= 199, "{chars} chars: {text}");
 }

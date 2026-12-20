@@ -319,37 +319,6 @@ impl AgentLoop {
         )
     }
 
-    /// Compress when total chars exceed 80% of the context budget (Python auto-compaction).
-    fn auto_compress_if_over_threshold(&self, ctx: &mut ContextManager) {
-        let total_chars = ctx.total_chars();
-        let max_c = ctx.max_context_chars().max(1);
-        let threshold = (max_c as f64 * 0.8) as usize;
-        if total_chars <= threshold || self.prune_before_compression(ctx) {
-            self.refill_watch().note_reading(ctx.total_chars(), threshold);
-            return;
-        }
-        let gate = self.refill_watch().gate(total_chars, threshold, max_c);
-        if let RefillGate::Paused(warning) = gate {
-            if let Some(warning) = warning {
-                tracing::warn!("{warning}");
-                self.emit_status("lifecycle", &warning);
-            }
-            return;
-        }
-        let message = format!(
-            "Context pressure at {}%, triggering compression",
-            (total_chars * 100) / max_c
-        );
-        self.compress_with_status(ctx, &message, false, total_chars);
-        self.refill_watch().note_compacted();
-    }
-
-    fn refill_watch(&self) -> std::sync::MutexGuard<'_, RefillWatch> {
-        self.compaction_refill_watch
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
     /// Compress `ctx`, reporting `message`: past the 80% threshold only, or
     /// whatever its size when `force`. `before_chars` is the size before
     /// any tool-result prune, for the compaction checkpoint.
@@ -376,6 +345,7 @@ impl AgentLoop {
             self.emit_status("lifecycle", "Compaction saved no space. Recent messages, instructions and paired tool results must stay together. Start a new session to reduce context.");
         }
         self.emit_compaction_contextlattice_checkpoint(before_chars, after_chars, max_c);
+        self.refill_watch().note_compacted();
     }
 
     fn emit_compaction_contextlattice_checkpoint(
@@ -463,6 +433,9 @@ impl AgentLoop {
             );
             return;
         }
+        if !self.compaction_due(ctx) {
+            return;
+        }
         self.emit_status(
             "lifecycle",
             &format!(
@@ -470,7 +443,7 @@ impl AgentLoop {
                 before_pct
             ),
         );
-        self.auto_compress_if_over_threshold(ctx);
+        self.compact_over_threshold(ctx, before);
         let after = ctx.total_chars();
         let after_pct = (after * 100) / max_c;
         self.emit_status(
