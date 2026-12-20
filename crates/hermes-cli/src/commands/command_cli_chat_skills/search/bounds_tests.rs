@@ -179,6 +179,39 @@ async fn legacy_hub_accepts_chunked_json_within_limit() {
 }
 
 #[tokio::test]
+async fn legacy_hub_accepts_a_body_of_exactly_the_limit() {
+    let prefix = r#"{"results":[{"name":"edge-skill","version":"1.0","description":""#;
+    let suffix = r#""}]}"#;
+    let padding = "a".repeat(MAX_LEGACY_HUB_JSON_BYTES - prefix.len() - suffix.len());
+    let body = format!("{prefix}{padding}{suffix}");
+    for chunked in [false, true] {
+        let framing = if chunked {
+            format!("Transfer-Encoding: chunked\r\n\r\n{:x}\r\n", body.len())
+        } else {
+            format!("Content-Length: {}\r\n\r\n", body.len())
+        };
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n{framing}{body}{}",
+            if chunked { "\r\n0\r\n\r\n" } else { "" }
+        );
+        let (hub_url, server) = spawn_raw_http_once(move |mut stream| {
+            Box::pin(async move {
+                let _ = stream.write_all(resp.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            })
+        })
+        .await;
+
+        let output = run_search_with_hub("report", &hub_url, no_proxy_client).await;
+        server.await.expect("exact-limit server task");
+        assert!(
+            output.contains("edge-skill (v1.0)"),
+            "chunked={chunked}: body at the limit was not shown"
+        );
+    }
+}
+
+#[tokio::test]
 async fn legacy_hub_reports_truncated_body_error_without_url() {
     let (base_url, server) = spawn_raw_http_once(|mut stream| {
         Box::pin(async move {
