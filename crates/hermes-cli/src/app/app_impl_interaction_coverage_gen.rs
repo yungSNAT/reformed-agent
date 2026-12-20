@@ -636,8 +636,7 @@ async fn rebuild_panic_recovery_and_autosave_skip_paths() {
     // Also block sessions.db with a directory so run_agent skips DB autosave and continues.
     // A live SQLite connection keeps the existing file open on Windows.
     app.state_root = tmp.path().join("blocked-autosave");
-    let db_dir = app.state_root.join("sessions.db");
-    tokio::fs::create_dir_all(db_dir).await.unwrap();
+    tokio::fs::create_dir_all(app.state_root.join("sessions.db")).await.unwrap();
 
     let server = MockServer::start().await;
     Mock::given(method("POST"))

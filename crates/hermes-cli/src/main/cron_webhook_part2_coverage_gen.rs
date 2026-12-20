@@ -32,7 +32,11 @@
             let replacement_script = replacement_script.to_str().unwrap();
             let workdir = state.to_str().unwrap();
             // The job stores the canonical path (`\\?\C:\...` on Windows).
-            let stored_workdir = fs::canonicalize(&state).unwrap().to_string_lossy().into_owned();
+            let stored_workdir = tokio::fs::canonicalize(&state)
+                .await
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
 
             CronArgs {
                 action: Some("add"),
