@@ -177,6 +177,11 @@ pub fn save_usage(
     usage: &BTreeMap<String, SkillUsageRecord>,
 ) -> Result<(), SkillError> {
     fs::create_dir_all(skills_dir)?;
+    let body = encode_usage(usage)?;
+    write_usage(skills_dir, &body)
+}
+
+fn encode_usage(usage: &BTreeMap<String, SkillUsageRecord>) -> Result<String, SkillError> {
     let body = serde_json::to_string_pretty(usage)
         .map_err(|e| SkillError::Parse(format!("Failed to encode usage sidecar: {e}")))?;
     if body.len() > MAX_SKILL_META_BYTES {
@@ -184,6 +189,10 @@ pub fn save_usage(
             "Usage sidecar exceeds the 1 MiB read limit".into(),
         ));
     }
+    Ok(body)
+}
+
+fn write_usage(skills_dir: &Path, body: &str) -> Result<(), SkillError> {
     let path = usage_target(skills_dir)?.unwrap_or_else(|| usage_file(skills_dir));
     hermes_config::atomic_write_bytes_no_follow(&path, body.as_bytes(), None)
         .map_err(|e| SkillError::Io(e.to_string()))
@@ -242,14 +251,31 @@ pub fn set_state(skills_dir: &Path, skill_name: &str, state: &str) -> Result<(),
     if !matches!(state, STATE_ACTIVE | STATE_STALE | STATE_ARCHIVED) {
         return Ok(());
     }
-    mutate_usage(skills_dir, skill_name, |rec| {
-        rec.state = state.to_string();
-        rec.archived_at = if state == STATE_ARCHIVED {
-            Some(now_iso())
-        } else {
-            None
-        };
-    })
+    mutate_usage(skills_dir, skill_name, |rec| update_state(rec, state))
+}
+
+fn update_state(rec: &mut SkillUsageRecord, state: &str) {
+    rec.state = state.to_string();
+    rec.archived_at = (state == STATE_ARCHIVED).then(now_iso);
+}
+
+fn move_skill(
+    skills_dir: &Path,
+    name: &str,
+    src: &Path,
+    dest: &Path,
+    state: &str,
+) -> Result<(), SkillError> {
+    let _lock = acquire_usage_lock(skills_dir)?;
+    let mut usage = read_usage(skills_dir)?;
+    update_state(usage.entry(name.to_string()).or_default(), state);
+    let body = encode_usage(&usage)?;
+    fs::rename(src, dest)?;
+    if let Err(err) = write_usage(skills_dir, &body) {
+        fs::rename(dest, src)?;
+        return Err(err);
+    }
+    Ok(())
 }
 
 pub fn set_pinned(skills_dir: &Path, skill_name: &str, pinned: bool) -> Result<(), SkillError> {
@@ -353,7 +379,10 @@ struct HubInstalledEntry {
 
 fn hub_installed_names(skills_dir: &Path) -> Option<BTreeSet<String>> {
     let mut names = BTreeSet::new();
-    let raw = read_manifest(&skills_dir.join(".hub").join("lock.json"))?;
+    if missing(skills_dir) {
+        return Some(names);
+    }
+    let raw = read_manifest(&hermes_config::join_confined(skills_dir, ".hub/lock.json")?)?;
     let Ok(lock) = serde_json::from_str::<HubLock>(&raw) else {
         return Some(names);
     };
@@ -375,9 +404,12 @@ fn hub_installed_names(skills_dir: &Path) -> Option<BTreeSet<String>> {
         }
         if !entry.install_path.trim().is_empty() {
             let install_path = entry.install_path.trim();
-            let Some(skill_dir) = hermes_config::join_confined(skills_dir, install_path) else {
+            let Some(skill_dir) = hub_skill_dir(skills_dir, install_path) else {
                 continue;
             };
+            if let Some(alias) = Path::new(install_path).file_name().and_then(|v| v.to_str()) {
+                names.insert(alias.to_string());
+            }
             if let Some(base) = skill_dir.file_name().and_then(|v| v.to_str()) {
                 names.insert(base.to_string());
             }
@@ -387,6 +419,24 @@ fn hub_installed_names(skills_dir: &Path) -> Option<BTreeSet<String>> {
         }
     }
     Some(names)
+}
+
+fn hub_skill_dir(skills_dir: &Path, install_path: &str) -> Option<PathBuf> {
+    if let Some(path) = hermes_config::join_confined(skills_dir, install_path) {
+        return Some(path);
+    }
+    // A linked install is supported only when its resolved directory stays under the root.
+    let relative = Path::new(install_path);
+    if !relative
+        .components()
+        .all(|part| matches!(part, std::path::Component::Normal(_)))
+    {
+        return None;
+    }
+    let root = fs::canonicalize(skills_dir).ok()?;
+    let real = fs::canonicalize(root.join(relative)).ok()?;
+    let target = real.strip_prefix(&root).ok()?.to_str()?;
+    hermes_config::join_confined(&root, target)
 }
 
 pub fn is_protected_skill(skills_dir: &Path, skill_name: &str) -> bool {
@@ -501,8 +551,7 @@ pub fn archive_skill(skills_dir: &Path, skill_name: &str) -> Result<(bool, Strin
             jiff::Timestamp::now().strftime("%Y%m%d%H%M%S")
         ));
     }
-    fs::rename(&src, &dest)?;
-    set_state(skills_dir, name, STATE_ARCHIVED)?;
+    move_skill(skills_dir, name, &src, &dest, STATE_ARCHIVED)?;
     Ok((true, format!("Skill '{name}' archived.")))
 }
 
@@ -550,8 +599,7 @@ pub fn restore_skill(skills_dir: &Path, skill_name: &str) -> Result<(bool, Strin
         return Ok((false, format!("Archived skill '{name}' not found.")));
     };
     let dest = skills_dir.join(name);
-    fs::rename(&src, &dest)?;
-    set_state(skills_dir, name, STATE_ACTIVE)?;
+    move_skill(skills_dir, name, &src, &dest, STATE_ACTIVE)?;
     Ok((true, format!("Skill '{name}' restored.")))
 }
 

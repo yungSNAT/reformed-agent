@@ -68,6 +68,88 @@ fn skill_name_uses_the_directory_when_frontmatter_cannot_name_it() {
 }
 
 #[test]
+fn invalid_usage_never_moves_a_skill() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let active = root.join("notes");
+    let archived = root.join(".archive/notes");
+    fs::create_dir(&active).unwrap();
+    fs::write(active.join("SKILL.md"), "# notes").unwrap();
+    let sidecar = usage_file(root);
+    let oversized = format!("{}{}", two_records(), " ".repeat(MAX_SKILL_META_BYTES));
+    fs::write(&sidecar, &oversized).unwrap();
+    assert!(archive_skill(root, "notes").is_err());
+    assert!(active.is_dir());
+    assert!(!archived.exists());
+    fs::write(&sidecar, "{}").unwrap();
+    assert!(archive_skill(root, "notes").unwrap().0);
+    fs::write(&sidecar, &oversized).unwrap();
+    assert!(super::restore_skill(root, "notes").is_err());
+    assert!(archived.is_dir());
+    assert!(!active.exists());
+    assert_eq!(fs::read_to_string(sidecar).unwrap(), oversized);
+}
+
+#[test]
+fn archive_rolls_back_if_moving_the_skill_breaks_the_usage_link() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let active = root.join("notes");
+    fs::create_dir(&active).unwrap();
+    fs::write(active.join("SKILL.md"), "# notes").unwrap();
+    let data = active.join("usage.json");
+    fs::write(&data, two_records()).unwrap();
+    link_file(&data, &usage_file(root));
+    assert!(archive_skill(root, "notes").is_err());
+    assert_eq!(fs::read_to_string(data).unwrap(), two_records());
+    assert!(!root.join(".archive/notes").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn external_hub_directory_cannot_supply_a_lock() {
+    let dir = tempdir().unwrap();
+    let root = dir.path().join("skills");
+    assert_eq!(hub_installed_names(&root), Some(Default::default()));
+    fs::create_dir(&root).unwrap();
+    let outside = dir.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("lock.json"), "{}").unwrap();
+    std::os::unix::fs::symlink(outside, root.join(".hub")).unwrap();
+    assert_eq!(hub_installed_names(&root), None);
+    assert_notes_cannot_be_archived(&root);
+}
+
+#[cfg(unix)]
+#[test]
+fn linked_hub_install_protects_alias_target_and_declared_name_only_inside_root() {
+    let dir = tempdir().unwrap();
+    let root = dir.path().join("skills");
+    fs::create_dir_all(root.join(".hub")).unwrap();
+    let lock = root.join(".hub/lock.json");
+    fs::write(
+        lock,
+        r#"{"installed":[{"install_path":"garden"},{"install_path":"escape"}]}"#,
+    )
+    .unwrap();
+    for (alias, target, name) in [
+        ("garden", root.join("local"), "garden-display"),
+        ("escape", dir.path().join("outside"), "outside-display"),
+    ] {
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join("SKILL.md"), format!("---\nname: {name}\n---\n")).unwrap();
+        std::os::unix::fs::symlink(target, root.join(alias)).unwrap();
+    }
+    let names = hub_installed_names(&root).unwrap();
+    assert_eq!(
+        names,
+        ["garden", "local", "garden-display"]
+            .map(String::from)
+            .into()
+    );
+}
+
+#[test]
 fn hub_installed_names_ignores_traversal_and_absolute_install_paths() {
     let root = tempdir().expect("tempdir");
     let skills = root.path().join("skills");
