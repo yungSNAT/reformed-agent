@@ -9,7 +9,7 @@ use crate::events::EventSink;
 use crate::handler::{AcpHandler, AcpPromptExecutor, HermesAcpHandler, PromptExecutionOutput};
 use crate::permissions::PermissionStore;
 use crate::protocol::{AcpRequest, AcpResponse};
-use crate::session::{SessionManager, SessionState};
+use crate::session::{SessionManager, SessionPhase, SessionState, TurnStart};
 
 const LONG: Duration = Duration::from_secs(5);
 
@@ -128,6 +128,14 @@ fn spawn_prompt(
 ) -> tokio::task::JoinHandle<AcpResponse> {
     let (handler, session_id) = (handler.clone(), session_id.to_string());
     tokio::spawn(async move { handler.handle_request(prompt(&session_id)).await })
+}
+
+fn spawn_close(
+    handler: &Arc<HermesAcpHandler>,
+    session_id: &str,
+) -> tokio::task::JoinHandle<AcpResponse> {
+    let (handler, session_id) = (handler.clone(), session_id.to_string());
+    tokio::spawn(async move { handler.handle_request(close(&session_id)).await })
 }
 
 #[tokio::test]
@@ -259,6 +267,24 @@ async fn close_answers_after_its_limit_when_the_turn_ignores_the_cancel() {
     assert!(manager.get_session(&id).is_none());
 }
 
+#[tokio::test]
+async fn close_without_an_executor_waits_for_the_running_turn() {
+    let manager = Arc::new(SessionManager::new());
+    let handler = handler_with(manager.clone(), None);
+    let id = new_session(&handler).await;
+    let TurnStart::Started(seq) = manager.begin_turn(&id, None) else {
+        panic!("turn did not start");
+    };
+
+    let closing = spawn_close(&handler, &id);
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(!closing.is_finished(), "the close waits for the turn");
+    assert!(manager.finish_turn(&id, seq, SessionPhase::Idle));
+    let closed = tokio::time::timeout(LONG, closing).await.unwrap().unwrap();
+    assert_eq!(closed.result, Some(json!({})));
+    assert!(!manager.cancel_pending(&id));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_closes_of_a_running_session_both_succeed() {
     let manager = Arc::new(SessionManager::new());
@@ -271,10 +297,7 @@ async fn concurrent_closes_of_a_running_session_both_succeed() {
     let running = spawn_prompt(&handler, &id);
     executor.started.notified().await;
 
-    let closes = [0, 1].map(|_| {
-        let (handler, id) = (handler.clone(), id.clone());
-        tokio::spawn(async move { handler.handle_request(close(&id)).await })
-    });
+    let closes = [0, 1].map(|_| spawn_close(&handler, &id));
     for task in closes {
         let resp = tokio::time::timeout(LONG, task).await.unwrap().unwrap();
         assert_eq!(resp.result, Some(json!({})));
@@ -291,10 +314,7 @@ async fn close_racing_a_new_prompt_never_panics_hangs_or_leaves_a_turn() {
     for _ in 0..200 {
         let id = new_session(&handler).await;
         let running = spawn_prompt(&handler, &id);
-        let closing = {
-            let (handler, id) = (handler.clone(), id.clone());
-            tokio::spawn(async move { handler.handle_request(close(&id)).await })
-        };
+        let closing = spawn_close(&handler, &id);
         let closed = tokio::time::timeout(LONG, closing).await.unwrap().unwrap();
         assert_eq!(closed.result, Some(json!({})));
         let reply = tokio::time::timeout(LONG, running).await.unwrap().unwrap();
