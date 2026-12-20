@@ -428,8 +428,7 @@ async fn cli_acp_prompt_executor_handles_steer_cancel_and_local_sse_execution() 
     let addr = listener.local_addr().unwrap();
     let server = std::thread::spawn(move || {
         if let Ok((mut stream, _)) = listener.accept() {
-            let mut buf = [0u8; 4096];
-            let _ = stream.read(&mut buf);
+            let _ = stream.read(&mut [0u8; 4096]);
             let sse = "data: {\"id\":\"1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"hello from mock\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
             let resp = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -437,6 +436,11 @@ async fn cli_acp_prompt_executor_handles_steer_cancel_and_local_sse_execution() 
                 sse
             );
             let _ = stream.write_all(resp.as_bytes());
+            // Closing with request bytes unread resets the connection on Windows,
+            // discarding the reply; drain until the client hangs up.
+            let _ = stream.shutdown(std::net::Shutdown::Write);
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+            let _ = std::io::copy(&mut stream, &mut std::io::sink());
         }
     });
 
