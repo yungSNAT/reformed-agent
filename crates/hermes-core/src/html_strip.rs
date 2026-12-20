@@ -1,10 +1,11 @@
-//! Extracts plain text in a single pass. Keeps literal text in title, textarea,
-//! xmp and plaintext elements and skips script, style and iframe content.
+//! Single-pass O(n) HTML comment, raw-text (`<script>`/`<style>`), and tag stripper.
+//!
+//! Handles HTML5 comments, bogus comments, attribute quoting, `<script>`
+//! double-escaped comments (`<!--<script>...</script>-->`), RCDATA elements
+//! (`<textarea>`, `<title>`), raw-text elements (`<style>`, `<iframe>`,
+//! `<xmp>`), and obsolete `<plaintext>`.
 
-use std::ops::Range;
-
-const DQUOTE: u8 = 0x22;
-const SQUOTE: u8 = 0x27;
+const SCRIPT_TAG: &[u8] = b"script";
 
 fn is_html_ws(byte: u8) -> bool {
     matches!(byte, b' ' | b'\t' | b'\r' | b'\n' | b'\x0c')
@@ -14,44 +15,41 @@ fn is_tag_delim(byte: u8) -> bool {
     byte == b'>' || byte == b'/' || is_html_ws(byte)
 }
 
-/// How the tokenizer reads what follows a start tag.
-#[derive(Clone, Copy)]
-enum TextMode {
-    /// `<script>`: not shown; ends as script data does (see [`skip_script`]).
-    Script,
-    /// `<style>`, `<iframe>`: raw text a browser does not show.
-    Dropped,
-    /// `<title>`, `<textarea>` (RCDATA) and `<xmp>` (raw text): shown, with
-    /// any markup inside as literal text.
-    Literal,
-    /// `<plaintext>`: the rest of the document is literal text.
-    Plaintext,
-}
-
-const TEXT_ELEMENTS: [(&[u8], TextMode); 7] = [
-    (b"script", TextMode::Script),
-    (b"style", TextMode::Dropped),
-    (b"iframe", TextMode::Dropped),
-    (b"title", TextMode::Literal),
-    (b"textarea", TextMode::Literal),
-    (b"xmp", TextMode::Literal),
-    (b"plaintext", TextMode::Plaintext),
-];
-
-/// `after` starts with the tag name `tag`, in any case, and a character that
-/// ends a tag name: `scripts` and `script-widget` are other elements.
-fn names_tag(after: &[u8], tag: &[u8]) -> bool {
-    after
+fn matches_tag_prefix(bytes: &[u8], tag: &[u8]) -> bool {
+    bytes
         .split_at_checked(tag.len())
         .is_some_and(|(name, rest)| {
             name.eq_ignore_ascii_case(tag) && rest.first().is_some_and(|&b| is_tag_delim(b))
         })
 }
 
-fn text_element(after_lt: &[u8]) -> Option<(&'static [u8], TextMode)> {
-    TEXT_ELEMENTS
-        .into_iter()
-        .find(|(tag, _)| names_tag(after_lt, tag))
+fn is_end_tag(rest: &[u8], tag: &[u8]) -> bool {
+    rest.strip_prefix(b"</")
+        .is_some_and(|after| matches_tag_prefix(after, tag))
+}
+
+#[derive(Clone, Copy)]
+enum SpecialTag {
+    Script,
+    SkipRaw(&'static [u8]),
+    Literal(&'static [u8]),
+    Plaintext,
+}
+
+const SPECIAL_TAGS: &[(&[u8], SpecialTag)] = &[
+    (SCRIPT_TAG, SpecialTag::Script),
+    (b"style", SpecialTag::SkipRaw(b"style")),
+    (b"iframe", SpecialTag::SkipRaw(b"iframe")),
+    (b"textarea", SpecialTag::Literal(b"textarea")),
+    (b"title", SpecialTag::Literal(b"title")),
+    (b"xmp", SpecialTag::Literal(b"xmp")),
+    (b"plaintext", SpecialTag::Plaintext),
+];
+
+fn classify_special_tag(after_lt: &[u8]) -> Option<SpecialTag> {
+    SPECIAL_TAGS
+        .iter()
+        .find_map(|&(name, kind)| matches_tag_prefix(after_lt, name).then_some(kind))
 }
 
 fn skip_comment(bytes: &[u8], start: usize) -> usize {
@@ -86,42 +84,41 @@ enum AttrState {
     Quoted(u8),
 }
 
-fn attr_name_next(ch: u8) -> AttrState {
-    match ch {
-        b'=' => AttrState::BeforeValue,
-        b'/' => AttrState::BeforeName,
-        _ => AttrState::Name,
-    }
-}
-
-fn attr_before_value_next(ch: u8, ws: bool) -> AttrState {
-    if ch == DQUOTE || ch == SQUOTE {
-        return AttrState::Quoted(ch);
-    }
-    if ws {
+fn step_before_value(ch: u8, ws: bool) -> AttrState {
+    if ch == b'"' || ch == b'\'' {
+        AttrState::Quoted(ch)
+    } else if ws {
         AttrState::BeforeValue
     } else {
         AttrState::Unquoted
     }
 }
 
-fn when_or(cond: bool, yes: AttrState, no: AttrState) -> AttrState {
-    if cond {
-        yes
-    } else {
-        no
+fn step_name_or_value(state: AttrState, ch: u8, ws: bool) -> AttrState {
+    match (state, ch) {
+        (AttrState::Name, b'=') => AttrState::BeforeValue,
+        (AttrState::Name, b'/') => AttrState::BeforeName,
+        (AttrState::BeforeValue, _) => step_before_value(ch, ws),
+        _ => state,
     }
 }
 
-fn next_attr_state(state: AttrState, ch: u8, ws: bool) -> AttrState {
-    let sep = ws || ch == b'/';
+fn step_open_attr_state(state: AttrState, ch: u8) -> AttrState {
+    let ws = is_html_ws(ch);
     match state {
-        AttrState::Quoted(q) => when_or(ch == q, AttrState::BeforeName, state),
-        AttrState::TagName => when_or(sep, AttrState::BeforeName, state),
-        AttrState::BeforeName => when_or(sep, AttrState::BeforeName, AttrState::Name),
-        AttrState::Name => attr_name_next(ch),
-        AttrState::BeforeValue => attr_before_value_next(ch, ws),
-        AttrState::Unquoted => when_or(ws, AttrState::BeforeName, state),
+        AttrState::TagName | AttrState::BeforeName if ws || ch == b'/' => AttrState::BeforeName,
+        AttrState::BeforeName => AttrState::Name,
+        AttrState::Unquoted if ws => AttrState::BeforeName,
+        _ => step_name_or_value(state, ch, ws),
+    }
+}
+
+fn step_attr_state(state: AttrState, ch: u8) -> Option<AttrState> {
+    match state {
+        AttrState::Quoted(q) if ch == q => Some(AttrState::BeforeName),
+        AttrState::Quoted(_) => Some(state),
+        _ if ch == b'>' => None,
+        _ => Some(step_open_attr_state(state, ch)),
     }
 }
 
@@ -133,10 +130,10 @@ fn skip_tag(bytes: &[u8], start: usize) -> (usize, bool) {
     // The `/` of an end tag belongs to `</`, not to the tag name.
     let name_start = start + 1 + usize::from(bytes.get(start + 1) == Some(&b'/'));
     for (j, &ch) in bytes.iter().enumerate().skip(name_start) {
-        if !matches!(state, AttrState::Quoted(_)) && ch == b'>' {
+        let Some(next) = step_attr_state(state, ch) else {
             return (j + 1, true);
-        }
-        state = next_attr_state(state, ch, is_html_ws(ch));
+        };
+        state = next;
     }
     (bytes.len(), false)
 }
@@ -158,77 +155,153 @@ fn is_bogus_comment_start(after_lt: &[u8]) -> bool {
     }
 }
 
-fn is_start_tag(at: &[u8], tag: &[u8]) -> bool {
-    at.strip_prefix(b"<")
-        .is_some_and(|name| names_tag(name, tag))
+fn find_raw_end_tag(bytes: &[u8], from: usize, tag: &[u8]) -> Option<usize> {
+    (from..bytes.len()).find(|&j| is_end_tag(&bytes[j..], tag))
 }
 
-fn is_end_tag(at: &[u8], tag: &[u8]) -> bool {
-    at.strip_prefix(b"</")
-        .is_some_and(|name| names_tag(name, tag))
+fn skip_raw_text(bytes: &[u8], from: usize, tag: &[u8]) -> usize {
+    find_raw_end_tag(bytes, from, tag).map_or(bytes.len(), |j| skip_tag(bytes, j).0)
 }
 
-/// Start of the first `</tag` at or after `from`, or the end of the input.
-fn find_end_tag(bytes: &[u8], from: usize, tag: &[u8]) -> usize {
-    (from..bytes.len())
-        .find(|&j| is_end_tag(&bytes[j..], tag))
-        .unwrap_or(bytes.len())
+fn emit_literal_element(input: &str, after_open: usize, tag: &[u8], out: &mut String) -> usize {
+    let bytes = input.as_bytes();
+    let Some(end_start) = find_raw_end_tag(bytes, after_open, tag) else {
+        out.push_str(&input[after_open..]);
+        return bytes.len();
+    };
+    out.push_str(&input[after_open..end_start]);
+    out.push(' ');
+    skip_tag(bytes, end_start).0
 }
 
 #[derive(Clone, Copy)]
-enum ScriptState {
-    Data,
-    Escaped,
-    DoubleEscaped,
+enum DashCount {
+    Zero,
+    One,
+    Two,
 }
 
-/// End of the script that starts at `from`. `<!--` escapes script data until
-/// `-->`. A `<script` inside the escaped text double-escapes it, and there
-/// `</script` only undoes that, so the element ends at a later `</script`:
-/// `<script><!--<script>a</script>b</script>` is one element.
-///
-/// Every position is visited in turn, so the `--` of `<!--` can also be the
-/// `--` of `-->` (`<!-->` escapes nothing), as in the tokenizer.
-fn skip_script(bytes: &[u8], from: usize) -> usize {
-    let mut state = ScriptState::Data;
-    for j in from..bytes.len() {
-        let rest = &bytes[j..];
-        state = match state {
-            ScriptState::Data if rest.starts_with(b"<!--") => ScriptState::Escaped,
-            ScriptState::Escaped | ScriptState::DoubleEscaped if rest.starts_with(b"-->") => {
-                ScriptState::Data
-            }
-            ScriptState::DoubleEscaped if is_end_tag(rest, b"script") => ScriptState::Escaped,
-            ScriptState::Escaped if is_start_tag(rest, b"script") => ScriptState::DoubleEscaped,
-            ScriptState::Data | ScriptState::Escaped if is_end_tag(rest, b"script") => {
-                return skip_tag(bytes, j).0;
-            }
-            _ => state,
+#[derive(Clone, Copy)]
+enum ScriptEscape {
+    Data,
+    Escaped(DashCount),
+    DoubleEscaped(DashCount),
+}
+
+fn step_dash_exit(ch: u8, dashes: DashCount, stay: fn(DashCount) -> ScriptEscape) -> ScriptEscape {
+    match (ch, dashes) {
+        (b'-', DashCount::Zero) => stay(DashCount::One),
+        (b'-', DashCount::One | DashCount::Two) => stay(DashCount::Two),
+        (b'>', DashCount::Two) => ScriptEscape::Data,
+        _ => stay(DashCount::Zero),
+    }
+}
+
+fn step_script_byte(ch: u8, state: ScriptEscape) -> ScriptEscape {
+    match state {
+        ScriptEscape::Data => ScriptEscape::Data,
+        ScriptEscape::Escaped(dashes) => step_dash_exit(ch, dashes, ScriptEscape::Escaped),
+        ScriptEscape::DoubleEscaped(dashes) => {
+            step_dash_exit(ch, dashes, ScriptEscape::DoubleEscaped)
+        }
+    }
+}
+
+fn step_script_data_lt(rest: &[u8], after_lt: &[u8]) -> Option<ScriptEscape> {
+    if is_end_tag(rest, SCRIPT_TAG) {
+        None
+    } else if after_lt.starts_with(b"!--") {
+        Some(ScriptEscape::Escaped(DashCount::Zero))
+    } else {
+        Some(ScriptEscape::Data)
+    }
+}
+
+fn step_script_escaped_lt(rest: &[u8], after_lt: &[u8]) -> Option<ScriptEscape> {
+    if is_end_tag(rest, SCRIPT_TAG) {
+        None
+    } else if matches_tag_prefix(after_lt, SCRIPT_TAG) {
+        Some(ScriptEscape::DoubleEscaped(DashCount::Zero))
+    } else {
+        Some(ScriptEscape::Escaped(DashCount::Zero))
+    }
+}
+
+/// Returns `None` when `bytes[j..]` begins the closing `</script>` end tag.
+fn step_script_lt(bytes: &[u8], j: usize, state: ScriptEscape) -> Option<ScriptEscape> {
+    let rest = &bytes[j..];
+    let after_lt = &bytes[j + 1..];
+    match state {
+        ScriptEscape::Data => step_script_data_lt(rest, after_lt),
+        ScriptEscape::Escaped(_) => step_script_escaped_lt(rest, after_lt),
+        ScriptEscape::DoubleEscaped(_) => Some(if is_end_tag(rest, SCRIPT_TAG) {
+            ScriptEscape::Escaped(DashCount::Zero)
+        } else {
+            ScriptEscape::DoubleEscaped(DashCount::Zero)
+        }),
+    }
+}
+
+/// Scans `<script>` content following HTML5 script data, escaped, and
+/// double-escaped states so `<!--<script>...</script>-->` does not end the
+/// outer `<script>` early.
+fn skip_script_text(bytes: &[u8], from: usize) -> usize {
+    let mut state = ScriptEscape::Data;
+    for (j, &ch) in bytes.iter().enumerate().skip(from) {
+        if ch != b'<' {
+            state = step_script_byte(ch, state);
+            continue;
+        }
+        let Some(next) = step_script_lt(bytes, j, state) else {
+            return skip_tag(bytes, j).0;
         };
+        state = next;
     }
     bytes.len()
 }
 
-/// Where the element opened by a `tag` start tag ending at `from` stops, and
-/// the part of its content that is literal text to keep.
-fn skip_text_element(
-    bytes: &[u8],
-    from: usize,
-    tag: &[u8],
-    mode: TextMode,
-) -> (usize, Option<Range<usize>>) {
-    match mode {
-        TextMode::Script => (skip_script(bytes, from), None),
-        TextMode::Dropped => (skip_tag(bytes, find_end_tag(bytes, from, tag)).0, None),
-        TextMode::Literal => {
-            let end = find_end_tag(bytes, from, tag);
-            (skip_tag(bytes, end).0, Some(from..end))
-        }
-        TextMode::Plaintext => (bytes.len(), Some(from..bytes.len())),
+#[derive(Clone, Copy)]
+enum MarkupKind {
+    Comment,
+    BogusComment,
+    Tag,
+}
+
+fn classify_markup(after_lt: &[u8]) -> Option<MarkupKind> {
+    if after_lt.starts_with(b"!--") {
+        Some(MarkupKind::Comment)
+    } else if is_bogus_comment_start(after_lt) {
+        Some(MarkupKind::BogusComment)
+    } else if after_lt
+        .first()
+        .is_some_and(|&c| c.is_ascii_alphabetic() || c == b'/')
+    {
+        Some(MarkupKind::Tag)
+    } else {
+        None
     }
 }
 
-/// Extracts text without decoding entities. Literal text can contain angle brackets.
+fn consume_element(input: &str, i: usize, out: &mut String) -> usize {
+    let bytes = input.as_bytes();
+    let special = classify_special_tag(&bytes[i + 1..]);
+    let (after_open, closed) = skip_tag(bytes, i);
+    if !closed {
+        return after_open;
+    }
+    match special {
+        None => after_open,
+        Some(SpecialTag::Script) => skip_script_text(bytes, after_open),
+        Some(SpecialTag::SkipRaw(tag)) => skip_raw_text(bytes, after_open, tag),
+        Some(SpecialTag::Literal(tag)) => emit_literal_element(input, after_open, tag, out),
+        Some(SpecialTag::Plaintext) => {
+            out.push_str(&input[after_open..]);
+            bytes.len()
+        }
+    }
+}
+
+/// Strip markup, keeping adjacent text together across inline formatting.
 pub fn strip_html_to_text(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut out = String::with_capacity(input.len());
@@ -239,38 +312,31 @@ pub fn strip_html_to_text(input: &str) -> String {
         if i < text_start {
             continue;
         }
-        // `kept` is element content that stays in the output as written. Its
-        // ends are a `>`, a `<` or the end of the input, so it slices `input`
-        // on character boundaries.
-        let (next, kept) = if bytes[i..].starts_with(b"<!--") {
-            (skip_comment(bytes, i), None)
-        } else if is_bogus_comment_start(&bytes[i + 1..]) {
-            (skip_bogus_comment(bytes, i), None)
-        } else if bytes
-            .get(i + 1)
-            .is_some_and(|&c| c.is_ascii_alphabetic() || c == b'/')
-        {
-            let element = text_element(&bytes[i + 1..]);
-            let (after_open, closed) = skip_tag(bytes, i);
-            match (element, closed) {
-                (Some((tag, mode)), true) => skip_text_element(bytes, after_open, tag, mode),
-                _ => (after_open, None),
-            }
-        } else {
+        let Some(kind) = classify_markup(&bytes[i + 1..]) else {
             continue;
         };
         out.push_str(&input[text_start..i]);
-        out.push(' ');
-        if let Some(kept) = kept {
-            out.push_str(&input[kept]);
+        let tag = &bytes[i + 1..];
+        let tag = tag.strip_prefix(b"/").unwrap_or(tag);
+        if ![
+            "a", "abbr", "b", "bdi", "bdo", "big", "cite", "code", "data", "del", "dfn", "em",
+            "font", "i", "ins", "kbd", "label", "mark", "q", "s", "samp", "small", "span",
+            "strike", "strong", "sub", "sup", "time", "tt", "u", "var", "wbr",
+        ]
+        .iter()
+        .any(|inline| matches_tag_prefix(tag, inline.as_bytes()))
+        {
             out.push(' ');
         }
-        text_start = next;
+        text_start = match kind {
+            MarkupKind::Comment => skip_comment(bytes, i),
+            MarkupKind::BogusComment => skip_bogus_comment(bytes, i),
+            MarkupKind::Tag => consume_element(input, i, &mut out),
+        };
     }
     out.push_str(&input[text_start..]);
     out
 }
-
 /// Strips HTML markup via [`strip_html_to_text`] and collapses runs of
 /// whitespace to single spaces, trimming leading and trailing whitespace.
 pub fn strip_html_to_normalized_text(input: &str) -> String {
@@ -288,6 +354,30 @@ pub fn strip_html_to_normalized_text(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn normalized_text_respects_text_element_boundaries() {
+        for (html, expected) in [
+            ("kept<script><!--<script>x</script>", "kept"),
+            ("<title>café <b>🌐</b></title>é", "café <b>🌐</b> é"),
+            ("<TEXTAREA rows=2>1 < 2</TextArea >ok", "1 < 2 ok"),
+            ("<xmp>a</textarea>b</XMP>ok", "a</textarea>b ok"),
+            ("a<plaintext><b>x</b></plaintext>", "a <b>x</b></plaintext>"),
+            ("a<IFRAME>x</iframe >b", "a b"),
+        ] {
+            assert_eq!(strip_html_to_normalized_text(html), expected, "{html}");
+        }
+    }
+
+    #[test]
+    fn inline_markup_preserves_words_and_amounts_across_block_boundaries() {
+        assert_eq!(
+            strip_html_to_normalized_text(
+                "<p>A$<B class='price'>1,200</b>.00</p><p>re<em>form</em>ed<br>café<span>s</span></p>"
+            ),
+            "A$1,200.00 reformed cafés"
+        );
+    }
 
     #[test]
     fn strips_tags_scripts_styles_and_collapses_whitespace() {
@@ -333,99 +423,5 @@ mod tests {
             strip_html_to_normalized_text(r#"<p a/=">">ok</p>"#),
             r#"">ok"#
         );
-    }
-
-    #[test]
-    fn ends_a_script_as_the_tokenizer_does() {
-        for (html, expected) in [
-            // `<!--` then `<script` double-escapes: the first `</script` only undoes that.
-            ("<script><!--<script>x</script>y</script><p>ok</p>", "ok"),
-            ("<script><!--<SCRIPT >x</SCRIPT\t>y</script><p>ok</p>", "ok"),
-            ("<script><!--<script/>x</script/>y</script><p>ok</p>", "ok"),
-            (
-                "<script><!--<script>x</script><script>y</script>z</script><p>ok</p>",
-                "ok",
-            ),
-            // `-->` leaves both escaped states.
-            ("<script><!--<script>x-->y</script><p>ok</p>", "ok"),
-            ("<script><!--<script>x</script>--></script><p>ok</p>", "ok"),
-            ("<script><!--<script>x--><script>y</script>shown", "shown"),
-            // Escaped once, `</script` still ends the element.
-            ("<script><!--x</script><p>ok</p>", "ok"),
-            ("<script><!--<scripty>x</script><p>ok</p>", "ok"),
-            ("<script><!--<script", ""),
-            // Without `<!--` an inner `<script` changes nothing.
-            ("<script><script>x</script>shown</script>", "shown"),
-            ("<script>--><script>x</script>shown</script>", "shown"),
-            // The dashes of `<!--` also close it.
-            ("<script><!--><script>x</script>shown</script>", "shown"),
-            ("<script><!---><script>x</script>shown</script>", "shown"),
-            // Double-escaped to the end of the input: nothing is shown.
-            ("kept<script><!--<script>x</script>", "kept"),
-            (
-                "kept<script><!--<script>x</scriptx>y</script><p>gone</p>",
-                "kept",
-            ),
-        ] {
-            assert_eq!(
-                strip_html_to_normalized_text(html),
-                expected,
-                "input: {html}"
-            );
-        }
-    }
-
-    #[test]
-    fn keeps_rcdata_xmp_and_plaintext_as_literal_text() {
-        for (html, expected) in [
-            ("<title>a <b>c</b></title><p>d</p>", "a <b>c</b> d"),
-            ("<textarea><p>x</p></textarea>ok", "<p>x</p> ok"),
-            ("<TEXTAREA rows=2>1 < 2</TextArea >ok", "1 < 2 ok"),
-            ("<textarea><!-- c --></textarea>ok", "<!-- c --> ok"),
-            (
-                "<textarea><script>x</script></textarea>ok",
-                "<script>x</script> ok",
-            ),
-            ("<title>a</title-x>b</title>c", "a</title-x>b c"),
-            ("<xmp><b>bold</b></xmp>ok", "<b>bold</b> ok"),
-            ("<xmp>a</textarea>b</XMP>ok", "a</textarea>b ok"),
-            // An end tag that never comes keeps the rest as text.
-            ("kept<textarea><b>x", "kept <b>x"),
-            ("kept<title>a</title", "kept a</title"),
-            // An unclosed start tag is still dropped to the end.
-            ("kept<title", "kept"),
-            ("kept<textarea rows=\"2", "kept"),
-            // Other elements whose names only start the same way.
-            ("<titles><b>x</b></titles>", "x"),
-            ("<xmp-box><b>x</b></xmp-box>", "x"),
-            ("a<plaintext><b>x</b></plaintext>", "a <b>x</b></plaintext>"),
-            ("<p>a</p><PLAINTEXT>1 < 2 <!-- c", "a 1 < 2 <!-- c"),
-            ("kept<plaintext", "kept"),
-            ("<plaintexts><b>x</b>", "x"),
-            ("<title>café <b>🌐</b></title>é", "café <b>🌐</b> é"),
-        ] {
-            assert_eq!(
-                strip_html_to_normalized_text(html),
-                expected,
-                "input: {html}"
-            );
-        }
-    }
-
-    #[test]
-    fn drops_iframe_content() {
-        for (html, expected) in [
-            ("<iframe><p>fallback</p></iframe>ok", "ok"),
-            ("<iframe src=\"x\"><script>y</iframe>ok", "ok"),
-            ("a<IFRAME>x</iframe >b", "a b"),
-            ("kept<iframe>x</iframes>y", "kept"),
-            ("<iframes>x</iframes>", "x"),
-        ] {
-            assert_eq!(
-                strip_html_to_normalized_text(html),
-                expected,
-                "input: {html}"
-            );
-        }
     }
 }

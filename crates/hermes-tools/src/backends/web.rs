@@ -1889,6 +1889,6 @@ mod redirect_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "web_coverage_gen.rs"]
 mod coverage_gen;

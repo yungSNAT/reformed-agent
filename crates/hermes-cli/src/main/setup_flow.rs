@@ -137,6 +137,81 @@ struct SetupModelOption {
     label: &'static str,
 }
 
+/// Setup for a provider ported from an upstream catalogue plugin: its option
+/// (the label doubles as its display name), key variables and base URL. An
+/// empty `model` means upstream names no default, so setup asks for one.
+#[derive(Clone, Copy)]
+struct CataloguePluginSetup {
+    option: SetupModelOption,
+    env_keys: &'static [&'static str],
+    base_url: &'static str,
+}
+
+const CATALOGUE_PLUGIN_SETUP: [CataloguePluginSetup; 4] = [
+    CataloguePluginSetup {
+        option: SetupModelOption {
+            provider: "coreweave",
+            model: "",
+            label: "CoreWeave Inference",
+        },
+        env_keys: &["COREWEAVE_API_KEY"],
+        base_url: provider_profiles::COREWEAVE_BASE_URL,
+    },
+    CataloguePluginSetup {
+        option: SetupModelOption {
+            provider: "together",
+            model: "together:deepseek-ai/DeepSeek-V4.1-Flash",
+            label: "Together AI",
+        },
+        env_keys: &["TOGETHER_API_KEY"],
+        base_url: provider_profiles::TOGETHER_BASE_URL,
+    },
+    CataloguePluginSetup {
+        option: SetupModelOption {
+            provider: "reka",
+            model: "reka:qwen3.8-27b",
+            label: "Reka",
+        },
+        env_keys: &["REKA_API_KEY"],
+        base_url: provider_profiles::REKA_BASE_URL,
+    },
+    CataloguePluginSetup {
+        option: SetupModelOption {
+            provider: "bf16",
+            model: "bf16:deepseek/deepseek-v4.1-flash-uncensored",
+            label: "bf16.ai",
+        },
+        env_keys: &["BF16_API_KEY"],
+        base_url: provider_profiles::BF16_BASE_URL,
+    },
+];
+
+fn catalogue_plugin_setup(provider: &str) -> Option<CataloguePluginSetup> {
+    CATALOGUE_PLUGIN_SETUP
+        .into_iter()
+        .find(|setup| setup.option.provider == provider)
+}
+
+/// Reads model IDs until one is not blank, for a provider with no default
+/// model; the end of input is an error rather than an empty model.
+fn require_model_id(input: &mut impl std::io::BufRead, label: &str) -> Result<String, AgentError> {
+    loop {
+        print!("Model ID for {label} (required): ");
+        std::io::stdout().flush().ok();
+        let mut line = String::new();
+        let read = input
+            .read_line(&mut line)
+            .map_err(|err| AgentError::Config(format!("Could not read a model ID: {err}")))?;
+        if read == 0 {
+            return Err(AgentError::Config(format!("{label} needs a model ID.")));
+        }
+        let id = line.trim();
+        if !id.is_empty() {
+            return Ok(id.to_string());
+        }
+    }
+}
+
 enum SetupOAuth {
     Nous,
     OpenAiCodex,
@@ -361,6 +436,10 @@ const SETUP_MODEL_OPTIONS: &[SetupModelOption] = &[
         model: "upstage:solar-pro3",
         label: "Upstage Solar",
     },
+    CATALOGUE_PLUGIN_SETUP[0].option,
+    CATALOGUE_PLUGIN_SETUP[1].option,
+    CATALOGUE_PLUGIN_SETUP[2].option,
+    CATALOGUE_PLUGIN_SETUP[3].option,
     SetupModelOption {
         provider: "xiaomi",
         model: "xiaomi:mimo-v2.5-pro",
@@ -492,6 +571,37 @@ fn setup_provider_defaults() -> Vec<SetupModelOption> {
     providers
 }
 
+fn qualify_setup_catalog_model(selected_provider: &str, candidate: &str) -> String {
+    let trimmed = candidate.trim();
+    if let Some((left, _)) = trimmed.split_once(':') {
+        let left = left.trim();
+        if !left.is_empty()
+            && (left.eq_ignore_ascii_case(selected_provider)
+                || hermes_core::providers::canonical_provider_id(left).eq_ignore_ascii_case(
+                    &hermes_core::providers::canonical_provider_id(selected_provider),
+                ))
+        {
+            return trimmed.to_string();
+        }
+    }
+    format!("{selected_provider}:{trimmed}")
+}
+
+fn qualify_setup_custom_model(selected_provider: &str, candidate: &str) -> String {
+    let trimmed = candidate.trim();
+    if hermes_core::providers::split_qualified_provider_model(
+        trimmed,
+        &[] as &[&str],
+        Some(selected_provider),
+    )
+    .is_some()
+    {
+        trimmed.to_string()
+    } else {
+        format!("{selected_provider}:{trimmed}")
+    }
+}
+
 fn setup_default_model_pick_index(
     selected_provider: &str,
     current_provider_model: &str,
@@ -501,10 +611,13 @@ fn setup_default_model_pick_index(
         return 0;
     }
     let normalized_target = current_provider_model.trim().to_ascii_lowercase();
-    let target_model_id = current_provider_model
-        .split_once(':')
-        .map(|(_, model)| model.trim().to_ascii_lowercase())
-        .unwrap_or_else(|| current_provider_model.trim().to_ascii_lowercase());
+    let target_model_id = hermes_core::providers::split_qualified_provider_model(
+        current_provider_model,
+        &[] as &[&str],
+        Some(selected_provider),
+    )
+    .map(|(_, model)| model.to_ascii_lowercase())
+    .unwrap_or_else(|| normalized_target.clone());
 
     if let Some(idx) = displayed_suggested_models.iter().position(|candidate| {
         let candidate_norm = candidate.trim().to_ascii_lowercase();
@@ -587,7 +700,7 @@ fn setup_provider_display(provider: &str) -> &'static str {
         "xiaomi" => "Xiaomi MiMo",
         "tencent-tokenhub" => "Tencent TokenHub",
         "zai" => "Z.AI / GLM",
-        _ => "Provider",
+        _ => catalogue_plugin_setup(provider).map_or("Provider", |setup| setup.option.label),
     }
 }
 
@@ -642,7 +755,7 @@ fn setup_provider_env_keys(provider: &str) -> &'static [&'static str] {
         "xiaomi" => SETUP_XIAOMI_ENV_KEYS,
         "tencent-tokenhub" => SETUP_TENCENT_TOKENHUB_ENV_KEYS,
         "zai" => SETUP_ZAI_ENV_KEYS,
-        _ => &[],
+        _ => catalogue_plugin_setup(provider).map_or(&[][..], |setup| setup.env_keys),
     }
 }
 
@@ -690,7 +803,7 @@ fn setup_provider_default_base_url(provider: &str) -> Option<&'static str> {
         "xiaomi" => Some("https://api.xiaomimimo.com/v1"),
         "tencent-tokenhub" => Some("https://tokenhub.tencentmaas.com/v1"),
         "zai" => Some("https://api.z.ai/api/paas/v4"),
-        _ => None,
+        _ => catalogue_plugin_setup(provider).map(|setup| setup.base_url),
     }
 }
 
@@ -1275,13 +1388,6 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
         .into_iter()
         .take(suggested_limit)
         .collect();
-    let qualify_model = |candidate: &str| {
-        if candidate.contains(':') {
-            candidate.to_string()
-        } else {
-            format!("{selected_provider}:{candidate}")
-        }
-    };
     if displayed_suggested_models.is_empty() {
         print!("Model ID for {} [{}]: ", selected_provider_label, model);
         io::stdout().flush().ok();
@@ -1289,12 +1395,15 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
         stdin.read_line(&mut model_override).ok();
         let model_override = model_override.trim();
         if !model_override.is_empty() {
-            model = normalize_provider_model(&qualify_model(model_override))?;
+            model = normalize_provider_model(&qualify_setup_custom_model(
+                &selected_provider,
+                model_override,
+            ))?;
         }
     } else {
         let mut suggested_labels: Vec<String> = displayed_suggested_models
             .iter()
-            .map(|candidate| qualify_model(candidate))
+            .map(|candidate| qualify_setup_catalog_model(&selected_provider, candidate))
             .collect();
         suggested_labels.push("Custom model ID…".to_string());
         let model_title = if matches!(selected_provider.as_str(), "nous" | "nous-api") {
@@ -1311,7 +1420,10 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
         let suggested_pick =
             hermes_cli::curses_select(&model_title, &suggested_labels, default_model_index);
         if suggested_pick.confirmed && suggested_pick.index < displayed_suggested_models.len() {
-            model = qualify_model(&displayed_suggested_models[suggested_pick.index]);
+            model = qualify_setup_catalog_model(
+                &selected_provider,
+                &displayed_suggested_models[suggested_pick.index],
+            );
         } else if suggested_pick.confirmed {
             print!(
                 "Custom model ID for {} (provider prefix optional) [{}]: ",
@@ -1322,9 +1434,16 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
             stdin.read_line(&mut model_override).ok();
             let model_override = model_override.trim();
             if !model_override.is_empty() {
-                model = normalize_provider_model(&qualify_model(model_override))?;
+                model = normalize_provider_model(&qualify_setup_custom_model(
+                    &selected_provider,
+                    model_override,
+                ))?;
             }
         }
+    }
+    if model.is_empty() {
+        let id = require_model_id(&mut stdin.lock(), selected_provider_label)?;
+        model = normalize_provider_model(&qualify_setup_custom_model(&selected_provider, &id))?;
     }
 
     // 7. Prompt for personality (full setup only).
@@ -1478,7 +1597,7 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "setup_flow_coverage_gen.rs"]
 mod coverage_gen_main_setup_flow;
 
@@ -1644,6 +1763,13 @@ mod setup_flow_cov_tests {
             let input = format!("1\n{}\ny\n", provider_idx(provider));
             run_child("run-err", &input, &[]);
         }
+
+        let coreweave_input = format!("1\n{}\n\n\ncw-required-model\n", provider_idx("coreweave"));
+        run_child(
+            "run-ok",
+            &coreweave_input,
+            &[("COREWEAVE_API_KEY", "cw-test-env")],
+        );
 
         let openrouter_idx = provider_idx("openrouter");
         let default_model = setup_provider_defaults()[openrouter_idx - 1].model;

@@ -49,7 +49,6 @@ const MAX_TOTAL_URL_TIMEOUT: Duration = Duration::from_secs(30);
 
 static CONTEXT_REF_RE: OnceLock<Regex> = OnceLock::new();
 static FILE_LINE_RE: OnceLock<Regex> = OnceLock::new();
-static WHITESPACE_RE: OnceLock<Regex> = OnceLock::new();
 static COLLAPSE_WS_RE: OnceLock<Regex> = OnceLock::new();
 static PUNCT_WS_RE: OnceLock<Regex> = OnceLock::new();
 
@@ -632,14 +631,19 @@ async fn expand_url_reference(reference: &ContextReference) -> (Option<String>, 
 }
 
 #[cfg(test)]
+#[path = "context_references/html_strip_tests.rs"]
+mod html_strip_tests;
+
+#[cfg(test)]
 fn sanitize_html_to_text(body: &str) -> String {
     sanitize_html_to_text_limited(body, MAX_URL_CHARS)
 }
 
 fn sanitize_html_to_text_limited(body: &str, max_chars: usize) -> String {
-    let stripped = hermes_core::html_strip::strip_html_to_text(body);
-    let normalized = cached_regex(&WHITESPACE_RE, r"\s+").replace_all(stripped.trim(), " ");
-    normalized.chars().take(max_chars).collect::<String>()
+    hermes_core::html_strip::strip_html_to_normalized_text(body)
+        .chars()
+        .take(max_chars)
+        .collect()
 }
 
 fn remove_reference_tokens(message: &str, refs: &[ContextReference]) -> String {
@@ -983,9 +987,52 @@ mod tests {
             .any(|w| w.contains("outside the allowed workspace")));
     }
 
+    pub(super) async fn in_isolated_env<F, Fut>(module_path: &str, test_name: &str, exercise: F)
+    where
+        F: FnOnce(PathBuf) -> Fut,
+        Fut: std::future::Future<Output = ()>,
+    {
+        const CHILD_HOME: &str = "HERMES_CONTEXT_REFS_COVERAGE_CHILD_HOME";
+        const COMPLETED: &str = "context_references coverage child completed";
+
+        if let Some(home) = std::env::var_os(CHILD_HOME) {
+            exercise(PathBuf::from(home)).await;
+            println!("{COMPLETED}");
+            return;
+        }
+
+        let home = tempdir().unwrap();
+        let (_, module) = module_path.split_once("::").unwrap();
+        let exe = std::env::current_exe().unwrap(); // nosemgrep: rust.lang.security.current-exe.current-exe
+        let mut cmd = tokio::process::Command::new(exe);
+        cmd.arg(format!("{module}::{test_name}"))
+            .args(["--exact", "--nocapture"])
+            .kill_on_drop(true)
+            .env(CHILD_HOME, home.path())
+            .env("HOME", home.path())
+            .env("USERPROFILE", home.path())
+            .env("HERMES_HOME", home.path().join(".hermes"))
+            .env("USER", "cov_test_user")
+            .env_remove("LOGNAME")
+            .env_remove("USERNAME");
+
+        let output = tokio::time::timeout(Duration::from_secs(30), cmd.output())
+            .await
+            .expect("isolated child timed out")
+            .expect("run isolated child");
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success() && stdout.contains(COMPLETED),
+            "child status: {}\nstdout:\n{stdout}\nstderr:\n{stderr}",
+            output.status
+        );
+    }
+
     #[tokio::test]
     async fn blocks_sensitive_home_and_hermes_paths() {
-        super::coverage_gen::in_isolated_env(
+        in_isolated_env(
             module_path!(),
             "blocks_sensitive_home_and_hermes_paths",
             |home| async move {
@@ -1214,6 +1261,6 @@ mod tests {
     mod url_policy_tests;
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "context_references_coverage_gen.rs"]
 mod coverage_gen;

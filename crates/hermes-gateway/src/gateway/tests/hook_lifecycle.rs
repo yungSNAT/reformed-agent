@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "system_notes.rs"]
+mod system_notes;
+
 #[derive(Default)]
 struct PauseHook {
     entered: tokio::sync::Notify,

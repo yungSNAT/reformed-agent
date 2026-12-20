@@ -16,6 +16,11 @@ use std::{
 use hermes_core::{AgentError, AgentResult, Message, MessageRole};
 use jiff::{SignedDuration, Timestamp};
 
+mod request_usage;
+pub use request_usage::{RequestUsageRecord, SessionUsageSummary};
+mod transcript_paging;
+pub use transcript_paging::{BackwardTranscriptPage, TranscriptMessageRow};
+
 // ---------------------------------------------------------------------------
 // SessionPersistence
 // ---------------------------------------------------------------------------
@@ -253,11 +258,15 @@ impl SessionPersistence {
         let sql = format!("SELECT 1 FROM {table} LIMIT 0");
         match conn.prepare(&sql) {
             Ok(_) => Ok(true),
-            Err(rusqlite::Error::SqliteFailure(_, Some(message)))
-                if message.contains("no such table")
-                    || Self::is_fts5_unavailable_message(&message) =>
-            {
-                Ok(false)
+            Err(rusqlite::Error::SqliteFailure(code, Some(message))) => {
+                if message.contains("no such table") || Self::is_fts5_unavailable_message(&message)
+                {
+                    return Ok(false);
+                }
+                Err(AgentError::Io(format!(
+                    "Failed to inspect {table} availability: {message} (SQLite extended code {})",
+                    code.extended_code
+                )))
             }
             Err(err) if Self::is_fts5_unavailable_error(&err) => Ok(false),
             Err(err) => Err(AgentError::Io(format!(
@@ -408,19 +417,19 @@ impl SessionPersistence {
     }
 
     fn ensure_fts_schema(conn: &rusqlite::Connection, db_path: &Path) -> Result<bool, AgentError> {
-        // Rows saved whilst the insert trigger was missing are not in the index: once it is
-        // back, rebuild the index from `messages`.
-        let insert_trigger_missing = Self::fts_table_exists(conn)?
-            && conn
-                .query_row(
-                    "SELECT COUNT(*) = 0 FROM sqlite_master WHERE type = 'trigger' AND name = 'messages_ai'",
-                    [],
-                    |row| row.get::<_, bool>(0),
-                )
-                .map_err(|e| {
-                    AgentError::Io(format!("Failed to inspect the sessions FTS triggers: {e}"))
-                })?;
-        if insert_trigger_missing {
+        // Preparing a query on messages_fts opens its virtual table. Avoid that read
+        // during a concurrent save unless the insert trigger needs repair.
+        let insert_trigger_missing = conn
+            .query_row(
+                "SELECT COUNT(*) = 0 FROM sqlite_master WHERE type = 'trigger' AND name = 'messages_ai'",
+                [],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(|e| {
+                AgentError::Io(format!("Failed to inspect the sessions FTS triggers: {e}"))
+            })?;
+        if insert_trigger_missing && Self::fts_table_exists(conn)? {
+            // Rebuild from messages to include rows saved whilst the trigger was missing.
             // A rebuild that failed for a reason other than another connection's lock is not
             // retried in this process, so it does not fail every open; until a later process
             // repairs it, the store runs without indexing.
@@ -570,6 +579,38 @@ impl SessionPersistence {
     /// Path to the SQLite session database.
     pub fn db_path(&self) -> &Path {
         &self.db_path
+    }
+
+    fn open_snapshot_lock(&self) -> std::io::Result<std::fs::File> {
+        let path = self.db_path.with_file_name(".session-snapshots.lock");
+        std::fs::File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)
+    }
+
+    /// A completed reply must wait for the current removal before opening SQLite.
+    /// Keep this guard through both the database and snapshot writes.
+    pub fn lock_for_snapshot_save(&self) -> Result<std::fs::File, AgentError> {
+        std::fs::create_dir_all(self.db_path.parent().expect("sessions db path has parent"))?;
+        let file = self.open_snapshot_lock()?;
+        file.lock_shared()?;
+        Ok(file)
+    }
+
+    /// Interactive sessions and initial database creation can run together.
+    /// Pruning needs the snapshots to itself, even before sessions.db exists.
+    pub fn lock_snapshots(&self, pruning: bool) -> Result<std::fs::File, AgentError> {
+        let file = self.open_snapshot_lock()?;
+        let held = if pruning {
+            file.try_lock()
+        } else {
+            file.try_lock_shared()
+        };
+        held.map_err(|e| AgentError::Io(format!("Session snapshots are in use: {e}")))?;
+        Ok(file)
     }
 
     fn snapshot_file_is_empty_session(path: &Path, session_id: &str) -> bool {
@@ -875,6 +916,9 @@ impl SessionPersistence {
         std::fs::create_dir_all(parent)
             .map_err(|e| AgentError::Io(format!("Failed to create db directory: {e}")))?;
 
+        let _creating = (!self.db_path.try_exists()?)
+            .then(|| self.lock_snapshots(false))
+            .transpose()?;
         let conn = Self::connect(&self.db_path)
             .map_err(|e| AgentError::Io(format!("Failed to open sessions db: {e}")))?;
 
@@ -923,7 +967,22 @@ impl SessionPersistence {
             CREATE TABLE IF NOT EXISTS state_meta (
                 key TEXT PRIMARY KEY,
                 value TEXT
-            );",
+            );
+
+            CREATE TABLE IF NOT EXISTS request_usage (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL,
+                provider TEXT NOT NULL DEFAULT '',
+                model TEXT NOT NULL DEFAULT '',
+                prompt_tokens INTEGER NOT NULL DEFAULT 0,
+                completion_tokens INTEGER NOT NULL DEFAULT 0,
+                cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+                cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_request_usage_session
+                ON request_usage(session_id, id);",
         )
         .map_err(|e| AgentError::Io(format!("Failed to create tables: {e}")))?;
 

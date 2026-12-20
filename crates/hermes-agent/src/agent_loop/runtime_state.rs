@@ -2,6 +2,8 @@
 // TurnMetrics
 // ---------------------------------------------------------------------------
 
+use hermes_core::sync::MutexExt;
+
 /// Timing and usage metrics for a single agent turn.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct TurnMetrics {
@@ -501,7 +503,7 @@ impl ReplayRecorder {
         let canonical_payload =
             serde_json::to_string(&redacted).unwrap_or_else(|_| "{}".to_string());
         let (seq, prev_hash, event_hash, trace_id) = {
-            let mut guard = state.lock().unwrap();
+            let mut guard = state.lock_or_recover();
             guard.seq = guard.seq.saturating_add(1);
             let seq = guard.seq;
             let prev_hash = guard.prev_hash.clone();
@@ -736,6 +738,14 @@ fn should_trip_tool_loop_guard_with_config(
         return false;
     }
     consecutive_error_turns >= max_consecutive_error_turns
+}
+
+/// A shortened skill may fit under the ceiling only because a prior turn cut it.
+pub(crate) fn is_complete_skill_view(id: &str, name: &str, args: &str, body: &str) -> bool {
+    !id.is_empty()
+        && budget::keeps_skill_view_whole(name, args, body)
+        && !body.contains(budget::TRUNCATION_MARKER)
+        && !looks_like_tool_error_output(body)
 }
 
 fn looks_like_tool_error_output(output: &str) -> bool {
