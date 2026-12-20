@@ -288,7 +288,11 @@ async fn close_answers_after_its_limit_when_the_turn_ignores_the_cancel() {
         .close_session_within(close(&id), Duration::from_millis(20))
         .await;
     assert_eq!(closed.result, Some(json!({})));
-    assert_eq!(warnings.load(Ordering::SeqCst), 1, "the busy turn is logged");
+    assert_eq!(
+        warnings.load(Ordering::SeqCst),
+        1,
+        "the busy turn is logged"
+    );
     assert!(!executor.exited.load(Ordering::SeqCst));
     assert!(
         manager.cancel_pending(&id),
