@@ -2343,7 +2343,7 @@
         },
         {
           "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_render_assistant_markdown_lines_enforces_default_language_gate"
+          "name": "assistant_markdown_preserves_unicode_unless_ascii_is_requested"
         },
         {
           "file": "crates/hermes-cli/src/tui.rs",
@@ -4910,7 +4910,7 @@
         },
         {
           "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_render_assistant_markdown_lines_enforces_default_language_gate"
+          "name": "assistant_markdown_preserves_unicode_unless_ascii_is_requested"
         },
         {
           "file": "crates/hermes-cli/src/tui.rs",
@@ -4982,7 +4982,7 @@
         },
         {
           "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_render_assistant_markdown_lines_enforces_default_language_gate"
+          "name": "assistant_markdown_preserves_unicode_unless_ascii_is_requested"
         },
         {
           "file": "crates/hermes-cli/src/tui.rs",
@@ -5221,7 +5221,7 @@
         },
         {
           "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_render_assistant_markdown_lines_enforces_default_language_gate"
+          "name": "assistant_markdown_preserves_unicode_unless_ascii_is_requested"
         },
         {
           "file": "crates/hermes-cli/src/tui.rs",
@@ -6812,7 +6812,7 @@
         },
         {
           "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_render_assistant_markdown_lines_enforces_default_language_gate"
+          "name": "assistant_markdown_preserves_unicode_unless_ascii_is_requested"
         },
         {
           "file": "crates/hermes-cli/src/tui.rs",
