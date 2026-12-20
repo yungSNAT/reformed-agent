@@ -149,6 +149,9 @@ jobs:
       SHARD: ${{ matrix.shard }}/${{ needs.diff.outputs.shard_count }}
       # Below the job limit, leaving time for setup, the summary and the upload.
       SOFT_LIMIT_MINUTES: 340
+      # As in the other Rust jobs. Mutants are built to fail tests, so debug
+      # info for the workspace crates is not worth building for each one.
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       # The head commit, so the tree matches the new side of the diff.
       - name: Checkout
@@ -217,6 +220,10 @@ jobs:
           else
             export RUSTFLAGS="--cfg coverage"
           fi
+          # rust-cache turns incremental builds off for the cache it saves, and
+          # this job saves none. Every mutant rebuilds one package in the same
+          # target directory, which is the case incremental builds are for.
+          export CARGO_INCREMENTAL=1
           timeout --signal=INT --kill-after=2m "${SOFT_LIMIT_MINUTES}m" \
             cargo mutants --in-place --in-diff "${RUNNER_TEMP}/pr.diff" --test-tool=nextest --cargo-arg=--locked --no-times \
               --shard "${SHARD}" --sharding round-robin --timeout-multiplier 2 \

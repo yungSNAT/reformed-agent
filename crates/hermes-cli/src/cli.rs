@@ -207,7 +207,7 @@ pub enum CliCommand {
     /// OpenClaw migration utilities.
     Claw(ClawArgs),
 
-    /// ACP (Agent Communication Protocol) server.
+    /// ACP (Agent Client Protocol) server.
     Acp(AcpArgs),
 
     /// Backup configuration and sessions.
