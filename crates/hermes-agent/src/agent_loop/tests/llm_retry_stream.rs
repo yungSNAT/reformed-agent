@@ -1657,30 +1657,31 @@
         let _home = isolate_route_learning_home(&mut config);
         let provider = Arc::new(StreamRetryProvider::new(StreamRetryScenario::PartialInterrupt));
         let agent = AgentLoop::new(config, Arc::new(ToolRegistry::new()), provider.clone());
-        let interrupt = agent.interrupt.clone();
-        let pending_stream_polled = Arc::clone(&provider.pending_stream_polled);
-        // Interrupt only once the provider has delivered the partial answer and stalled.
-        let cancellation = tokio::spawn(async move {
-            pending_stream_polled.notified().await;
-            interrupt.interrupt(None);
-        });
         let delivered = Arc::new(Mutex::new(String::new()));
         let stream_text = Arc::clone(&delivered);
-        let result = agent
-            .run_stream(
-                vec![Message::user("Start a response")],
-                None,
-                Some(Box::new(move |chunk| {
-                    if let Some(text) = chunk.delta.and_then(|delta| delta.content) {
-                        stream_text.lock().unwrap().push_str(&text);
-                    }
-                })),
-            )
-            .await
-            .unwrap();
+        let response = agent.run_stream(
+            vec![Message::user("Start a response")],
+            None,
+            Some(Box::new(move |chunk| {
+                if let Some(text) = chunk.delta.and_then(|delta| delta.content) {
+                    stream_text.lock().unwrap().push_str(&text);
+                }
+            })),
+        );
+        // Give slow startup its own deadline, separate from interrupt delivery.
+        let deadline = async {
+            tokio::time::timeout(Duration::from_secs(60), provider.pending_stream_polled.notified())
+                .await
+                .expect("fixture did not reach the stalled stream");
+            agent.interrupt.interrupt(None);
+            tokio::time::sleep(Duration::from_secs(3)).await;
+        };
+        let result = tokio::select! {
+            result = response => result.unwrap(),
+            () = deadline => panic!("interrupt did not wake the stalled stream"),
+        };
         assert!(result.interrupted);
         assert!(!result.finished_naturally);
-        cancellation.await.unwrap();
         assert_eq!(*delivered.lock().unwrap(), "Partial answer");
         assert_eq!(*provider.calls.lock().unwrap(), 1);
         assert_eq!(result.usage.unwrap().total_tokens, 3);
