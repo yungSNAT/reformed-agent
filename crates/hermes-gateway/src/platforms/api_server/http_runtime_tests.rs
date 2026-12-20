@@ -256,15 +256,15 @@ async fn strict_header_parsing_rejects_smuggling_and_duplicate_auth() {
         ),
         (
             "body-without-content-length",
-            b"POST /v1/runs HTTP/1.1\r\nHost: localhost\r\n\r\n{\"input\":\"smuggled\"}",
+            b"POST /v1/runs HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer fixture-api-bearer-value\r\n\r\n{\"input\":\"smuggled\"}",
         ),
         (
             "truncated-body",
             b"POST /v1/runs HTTP/1.1\r\nHost: localhost\r\nContent-Length: 10\r\n\r\nshort",
         ),
         (
-            "extra-trailing-body",
-            b"POST /v1/runs HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\n{}EXTRA",
+            "trailing-bytes-cannot-complete-a-json-body",
+            b"POST /v1/runs HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer fixture-api-bearer-value\r\nContent-Length: 1\r\n\r\n{\"input\":\"smuggled\"}",
         ),
     ];
 
@@ -279,6 +279,55 @@ async fn strict_header_parsing_rejects_smuggling_and_duplicate_auth() {
     let valid_auth = b"GET /health HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer fixture-api-bearer-value\r\n\r\n";
     let ok = send_raw_to_handle_connection(runtime, valid_auth).await;
     assert!(ok.starts_with("HTTP/1.1 200 OK\r\n"), "{ok}");
+}
+
+#[tokio::test]
+async fn request_framing_is_independent_of_the_tcp_read_boundary() {
+    // Force each possible split between the bytes already read with the head
+    // and the remaining body. TCP is free to combine successive writes.
+    let bytes = b"{}EXTRA";
+    for buffered in 0..=bytes.len() {
+        let (listener, addr) = bind_loopback().await;
+        let mut client = tokio::net::TcpStream::connect(addr).await.expect("connect");
+        let (socket, _) = listener.accept().await.expect("accept");
+        let (mut reader, _writer) = socket.into_split();
+        client
+            .write_all(&bytes[buffered..])
+            .await
+            .expect("write tail");
+        client.shutdown().await.expect("finish request");
+        let mut buf = b"head".to_vec();
+        buf.extend_from_slice(&bytes[..buffered]);
+        let rejected = read_http_body(&mut reader, &mut buf, 4, 2, Duration::from_secs(2))
+            .await
+            .expect("read body");
+        assert!(
+            rejected.is_none(),
+            "rejected with {buffered} buffered bytes"
+        );
+        assert_eq!(
+            buf, b"head{}",
+            "read past the declared length at {buffered}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn request_framing_never_treats_unframed_bytes_as_a_body() {
+    let request = b"GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    for cap in [request.len() - 4, API_MAX_HEADER_BYTES] {
+        let limits = HttpReadLimits {
+            max_header_bytes: cap,
+            ..DEFAULT_HTTP_READ_LIMITS
+        };
+        let (addr, server) = spawn_read_or_reject_server(limits).await;
+        let mut client = tokio::net::TcpStream::connect(addr).await.expect("connect");
+        let data = [request.as_slice(), b"GET /other HTTP/1.1\r\n\r\n"].concat();
+        client.write_all(&data).await.expect("write requests");
+        let first = server.await.expect("join").expect("read the first request");
+        assert_eq!(first.raw_path, "/health");
+        assert!(first.body.is_empty(), "another request entered the body");
+    }
 }
 
 #[tokio::test]

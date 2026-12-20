@@ -238,8 +238,32 @@ fn ensure_same_file(linked: (u64, u64), opened: (u64, u64), path: &Path) -> Resu
 }
 
 #[cfg(unix)]
+fn set_owner_only(path: &Path) -> std::io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    // Closing another descriptor for a live database or its shared memory
+    // releases this process's POSIX locks, even those held by SQLite.
+    let name = CString::new(path.as_os_str().as_bytes())?;
+    // SAFETY: name is NUL-terminated, lives across the call and is read only.
+    let result = unsafe {
+        libc::fchmodat(
+            libc::AT_FDCWD,
+            name.as_ptr(),
+            0o600,
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(unix)]
 fn restrict_regular_file_0600(path: &Path) -> Result<(), String> {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::os::unix::fs::MetadataExt;
 
     let lstat =
         fs::symlink_metadata(path).map_err(|e| format!("failed to stat replay store file: {e}"))?;
@@ -249,14 +273,10 @@ fn restrict_regular_file_0600(path: &Path) -> Result<(), String> {
             path.display()
         ));
     }
-    let file = fs::File::open(path)
-        .map_err(|e| format!("failed to open replay store file for chmod: {e}"))?;
-    let fstat = file
-        .metadata()
-        .map_err(|e| format!("failed to fstat replay store file: {e}"))?;
-    ensure_same_file((lstat.dev(), lstat.ino()), (fstat.dev(), fstat.ino()), path)?;
-    file.set_permissions(fs::Permissions::from_mode(0o600))
-        .map_err(|e| format!("failed to set replay store permissions: {e}"))
+    set_owner_only(path).map_err(|e| format!("failed to set replay store permissions: {e}"))?;
+    let after = fs::symlink_metadata(path)
+        .map_err(|e| format!("failed to recheck replay store file: {e}"))?;
+    ensure_same_file((lstat.dev(), lstat.ino()), (after.dev(), after.ino()), path)
 }
 
 #[cfg(unix)]

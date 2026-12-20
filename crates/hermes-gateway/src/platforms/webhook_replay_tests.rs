@@ -256,6 +256,53 @@ fn concurrent_first_open_and_record_tolerates_wal_init_contention() {
 
 #[cfg(unix)]
 #[test]
+fn unix_permission_changes_preserve_the_sqlite_writer_lock() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+
+    const CHILD_DB: &str = "HERMES_TEST_WEBHOOK_LOCK_DATABASE";
+    if let Some(path) = std::env::var_os(CHILD_DB) {
+        let second = Connection::open(path).expect("open second connection");
+        second.busy_timeout(Duration::ZERO).expect("no busy wait");
+        let err = second
+            .execute_batch("BEGIN IMMEDIATE; ROLLBACK;")
+            .expect_err("another process must not acquire the active writer lock");
+        assert_eq!(
+            err.sqlite_error_code(),
+            Some(ErrorCode::DatabaseBusy),
+            "{err}"
+        );
+        return;
+    }
+
+    let (_dir, db, store) = temp_replay_store("writer.db");
+    let conn = store.conn.lock().expect("store connection");
+    conn.execute_batch("BEGIN IMMEDIATE;")
+        .expect("hold writer lock");
+    for path in [db.clone(), replay_sidecar_path(&db, "-shm")] {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o644)).expect("loosen mode");
+    }
+    restrict_replay_permissions(&db).expect("restore owner-only access");
+    let name = concat!(
+        module_path!(),
+        "::unix_permission_changes_preserve_the_sqlite_writer_lock"
+    );
+    let (_, test) = name.split_once("::").expect("crate-qualified test name");
+    let mut child = Command::new(std::env::current_exe().expect("test binary"));
+    child
+        .args(["--exact", test, "--nocapture"])
+        .env(CHILD_DB, &db);
+    let output = crate::test_child::run_command_bounded(&mut child, test);
+    conn.execute_batch("ROLLBACK;")
+        .expect("release writer lock");
+    assert!(
+        output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+        "writer lock probe failed: {output:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn unix_open_enforces_0600_mode_and_refuses_symlinks() {
     use std::os::unix::fs::PermissionsExt;
 
@@ -292,6 +339,11 @@ fn unix_open_enforces_0600_mode_and_refuses_symlinks() {
     let missing = dir.path().join("no-such-dir").join("replay.db");
     assert!(precreate_owner_only(&missing).is_err());
     assert!(restrict_replay_permissions(&missing).is_err());
+    assert_eq!(
+        set_owner_only(&missing).expect_err("missing file").kind(),
+        std::io::ErrorKind::NotFound
+    );
+    assert!(set_owner_only(Path::new("bad\0path")).is_err());
 }
 
 #[cfg(unix)]

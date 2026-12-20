@@ -143,7 +143,6 @@ async fn read_http_head(
 
 fn resolve_content_length(
     headers: &crate::platforms::webhook_auth::ParsedHeaders,
-    initial_body_len: usize,
     max_body_bytes: usize,
 ) -> Result<usize, HttpRejection> {
     let declared = headers.strict_content_length().map_err(|_| {
@@ -153,16 +152,9 @@ fn resolve_content_length(
             "invalid_request_error",
         )
     })?;
-    let Some(len) = declared else {
-        if initial_body_len > 0 {
-            return Err(http_rejection(
-                HTTP_BAD_REQUEST,
-                "Missing Content-Length header",
-                "invalid_request_error",
-            ));
-        }
-        return Ok(0);
-    };
+    // Transfer-Encoding was rejected by parse_strict. Without a length the
+    // request has no body, regardless of which bytes arrived with its headers.
+    let len = declared.unwrap_or(0);
     if len > max_body_bytes {
         return Err(http_rejection(
             HTTP_PAYLOAD_TOO_LARGE,
@@ -184,6 +176,9 @@ async fn read_http_body(
 
     let deadline = tokio::time::Instant::now() + body_timeout;
     let mut chunk = [0_u8; 8192];
+    // This server handles one request per connection. Never dispatch bytes
+    // beyond its declared frame, even when the header read included them.
+    buf.truncate(body_start + content_len);
     while buf.len().saturating_sub(body_start) < content_len {
         let remaining = content_len - buf.len().saturating_sub(body_start);
         let cap = remaining.min(chunk.len());
@@ -229,11 +224,7 @@ async fn read_http_request_with_limits(
         )));
     };
     let body_start = header_end + 4;
-    let content_len = match resolve_content_length(
-        &headers,
-        buf.len().saturating_sub(body_start),
-        limits.max_body_bytes,
-    ) {
+    let content_len = match resolve_content_length(&headers, limits.max_body_bytes) {
         Ok(len) => len,
         Err(rej) => return Ok(ReadHttpOutcome::Rejected(rej)),
     };
