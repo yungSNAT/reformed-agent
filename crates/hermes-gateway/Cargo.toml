@@ -28,7 +28,7 @@ sms = []
 homeassistant = []
 ntfy = []
 api-server = []
-webhook = ["dep:rusqlite"]
+webhook = ["dep:rusqlite", "dep:nix"]
 # Exposes `platforms::webhook::fuzz_request` to the fuzz target in `fuzz/`.
 fuzzing = ["webhook"]
 
@@ -70,6 +70,7 @@ process-wrap = { version = "10.0.2", default-features = false, features = ["toki
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["process"] }
+nix = { version = "0.31", features = ["fs"], optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
