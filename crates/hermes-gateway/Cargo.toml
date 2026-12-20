@@ -69,6 +69,7 @@ libc = "0.2"
 
 [dev-dependencies]
 aws-lc-rs = "1"
+hermes-agent = { workspace = true }
 jsonwebtoken = { workspace = true }
 tempfile = "3"
 tokio = { workspace = true, features = ["test-util"] }

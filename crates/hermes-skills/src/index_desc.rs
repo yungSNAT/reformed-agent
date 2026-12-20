@@ -28,20 +28,38 @@ pub const fn effective_index_desc_limit(configured: Option<usize>) -> usize {
     }
 }
 
-/// Normalizes whitespace and truncates `description` to at most `clamp_index_desc_limit(limit)`
-/// Unicode scalar values, appending `"..."` when truncated.
+/// Normalizes whitespace and clips `description` to at most `clamp_index_desc_limit(limit)`
+/// Unicode scalar values, retaining the last complete word before a line break or budget limit
+/// and appending `"..."` when truncated. Falls back to safe scalar-boundary slicing only when
+/// no complete word fits within the budget.
 #[must_use]
 pub fn truncate_skill_description(description: &str, limit: usize) -> String {
     let max_chars = clamp_index_desc_limit(limit);
     let normalized: String = description.split_whitespace().collect::<Vec<_>>().join(" ");
-    let count = normalized.chars().count();
-    if count <= max_chars {
+    let mut indices = normalized.char_indices();
+    let keep = max_chars - 3;
+    let Some((keep_end, _)) = indices.nth(keep) else {
+        return normalized;
+    };
+    let Some((head_end, _)) = indices.next() else {
+        return normalized;
+    };
+    if indices.nth(1).is_none() {
         return normalized;
     }
-    let keep = max_chars.saturating_sub(3);
-    let mut out: String = normalized.chars().take(keep).collect();
-    out.push_str("...");
-    out
+    let head = &normalized[..head_end];
+    let clipped = head
+        .rfind(' ')
+        .map(|idx| trim_clipped_tail(&head[..idx]))
+        .filter(|prefix| !prefix.is_empty())
+        .unwrap_or(&normalized[..keep_end]);
+    format!("{clipped}...")
+}
+
+fn trim_clipped_tail(prefix: &str) -> &str {
+    prefix.trim_end_matches([
+        ' ', '.', ',', ';', ':', '-', '\u{2013}', '\u{2014}', '(', '/',
+    ])
 }
 
 /// Cache key binding a rendered skills index to both its source fingerprint and `desc_limit`.
@@ -145,5 +163,66 @@ mod tests {
         // Changing source fingerprint invalidates cached entry immediately.
         let _ = cache.get_or_build("fp-2", 80, &src);
         assert_eq!(cache.build_count(), 3);
+    }
+
+    #[test]
+    fn keeps_last_complete_word_before_line_break_or_whitespace_boundary() {
+        let prefix = "Use when reviewing deployment records for staging release";
+        assert_eq!(prefix.chars().count(), 57);
+        for sep in [" ", "\n", "\r\n", "\t", "\u{00a0}"] {
+            let desc = format!("{prefix}{sep}notes");
+            let clipped = truncate_skill_description(&desc, 60);
+            assert_eq!(clipped, format!("{prefix}..."), "sep={sep:?}");
+            assert_eq!(clipped.chars().count(), 60);
+        }
+
+        // Exact lengths 57, 58, 59, and 60 fit within the 60-char budget without truncation.
+        for len in 57..=60 {
+            let exact = "a".repeat(len);
+            assert_eq!(truncate_skill_description(&exact, 60), exact, "len={len}");
+        }
+
+        // Mid-word cut falls back to the preceding complete word.
+        let mid_word = format!("{prefix}s notes");
+        assert_eq!(
+            truncate_skill_description(&mid_word, 60),
+            "Use when reviewing deployment records for staging..."
+        );
+    }
+
+    #[test]
+    fn trims_trailing_delimiters_and_falls_back_on_oversized_tokens() {
+        let tail = "x".repeat(60);
+        for delim in [
+            ".", ",", ";", ":", "-", "\u{2013}", "\u{2014}", "(", "/", " ,",
+        ] {
+            let desc = format!("alpha bravo{delim} {tail}");
+            assert_eq!(
+                truncate_skill_description(&desc, 60),
+                "alpha bravo...",
+                "delim={delim:?}"
+            );
+        }
+
+        // Single contiguous word of 57 chars followed by another word stays intact.
+        let exact_word = format!("{} tail", "é".repeat(57));
+        assert_eq!(
+            truncate_skill_description(&exact_word, 60),
+            format!("{}...", "é".repeat(57))
+        );
+
+        // Single contiguous token of 58+ chars falls back to char-boundary slicing.
+        let oversized = format!("{} tail", "é".repeat(58));
+        assert_eq!(
+            truncate_skill_description(&oversized, 60),
+            format!("{}...", "é".repeat(57))
+        );
+
+        // Punctuation-only prefix before first space falls back instead of emitting bare "...".
+        let punct_only = format!("((( {tail}");
+        let fallback = truncate_skill_description(&punct_only, 60);
+        assert_eq!(fallback.chars().count(), 60);
+        assert!(fallback.starts_with("((( xxx"));
+        assert!(fallback.ends_with("..."));
     }
 }
