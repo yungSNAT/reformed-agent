@@ -1,5 +1,5 @@
 use super::*;
-use wiremock::matchers::{header, method, path};
+use wiremock::matchers::{body_string_contains, header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const VALID_SKILL_MD: &str = "---\nname: demo-skill\nversion: 1.2.0\ndescription: sample skill\ncategory: tools\n---\n# Demo\n";
@@ -70,7 +70,14 @@ async fn publish_succeeds_and_reports_conflict_and_unauthorized() {
         let srv = MockServer::start().await;
         let mut mock = Mock::given(method("POST")).and(path("/api/v1/skills"));
         if require_auth {
-            mock = mock.and(header("authorization", auth.as_str()));
+            mock = mock
+                .and(header("authorization", auth.as_str()))
+                .and(body_string_contains(
+                    r#"name="tarball"; filename="demo-skill-1.2.0.tar.gz""#,
+                ))
+                .and(body_string_contains("synthetic-tar-gz"))
+                .and(body_string_contains(r#"name="metadata""#))
+                .and(body_string_contains(r#""description":"sample skill""#));
         }
         mock.respond_with(ResponseTemplate::new(code))
             .expect(1)
