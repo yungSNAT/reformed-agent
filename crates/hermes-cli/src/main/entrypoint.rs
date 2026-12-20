@@ -139,7 +139,7 @@ async fn run_main_with_cli(mut cli: Cli) -> ExitCode {
             || matches!(&effective_command, CliCommand::Acp(args) if matches!(
                 acp_action_from_flags(args.action.clone(), args.check, args.setup, args.setup_browser, args.version).as_deref(), Some("start" | "restart")))
             || matches!(&effective_command, CliCommand::Gateway(args) if matches!(args.action.as_deref(), None | Some("run" | "start" | "restart" | "ensure" | "install")));
-        if starts_session && hermes_config::paths::needs_profile_choice() {
+        if starts_session && hermes_cli::profiles::needs_profile_choice(&effective_command) {
             eprintln!("{}", hermes_config::paths::profile_choice_message());
             std::process::exit(2);
         }

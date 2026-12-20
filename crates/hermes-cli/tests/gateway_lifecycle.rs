@@ -62,7 +62,8 @@ fn an_upgraded_install_keeps_its_earlier_home_and_is_told_how_to_move_it() {
 fn an_empty_default_requires_a_profile_before_starting_but_help_is_available() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();
-    for args in [["gateway", "run"], ["mcp", "serve"]] {
+    // `serve` and `gateway run` start on the sole default home: see first_run_server.rs.
+    for args in [["acp", "start"], ["mcp", "serve"]] {
         let refused = hermes(home)
             .env_remove("HERMES_HOME")
             .args(args)

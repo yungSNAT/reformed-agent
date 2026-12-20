@@ -1,5 +1,20 @@
 use std::path::{Path, PathBuf};
 
+use crate::cli::CliCommand;
+
+/// Whether `command`, which starts a session or a service, must stop for a profile
+/// choice. `serve` and `gateway run` start on the default home when it is the only
+/// one there ([`hermes_config::paths::select_sole_default_home`]).
+pub fn needs_profile_choice(command: &CliCommand) -> bool {
+    let serves = match command {
+        CliCommand::Serve(_) => true,
+        CliCommand::Gateway(args) => matches!(args.action.as_deref(), None | Some("run")),
+        _ => false,
+    };
+    hermes_config::paths::needs_profile_choice()
+        && !(serves && hermes_config::paths::select_sole_default_home())
+}
+
 /// The default profile's home: the current home, or its grandparent when the current home is
 /// itself a profile's folder `<root>/profiles/<name>`.
 pub fn profiles_root() -> PathBuf {
