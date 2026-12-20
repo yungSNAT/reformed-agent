@@ -98,36 +98,53 @@ pub fn needs_profile_choice() -> bool {
 }
 
 /// Lets a server start without a profile choice when the default home is the
-/// only one the user could mean: no home variable names one, the default holds
-/// no profile data, and [`other_homes`] finds none. The default is then put in
-/// `HERMES_HOME` for this process and its children, as [`select_home_at_start`]
-/// does for an adopted home. Lists the user's home folder; opens no other
-/// home and creates nothing.
-pub fn select_sole_default_home() -> bool {
+/// only one the user could mean. Each condition fails closed:
+/// - `HOME` or `USERPROFILE` names the user's home, which [`other_homes`]
+///   lists and finds no other home in;
+/// - no home variable names a home;
+/// - nothing, not even a dangling link, is at `upstream_home`: upstream's own
+///   home where its platform keeps it;
+/// - the default home is absent, or a folder (not a link) in which no data
+///   marker exists, a dangling link counting as one.
+///
+/// The default is then put in `HERMES_HOME` for this process and its children,
+/// as [`select_home_at_start`] does for an adopted home. Opens no other home
+/// and creates nothing.
+pub fn select_sole_default_home(upstream_home: &Path) -> bool {
     let own = user_home_dir().join(DEFAULT_HOME_DIR);
-    let sole = explicit_home().is_none()
-        && !holds_data(&own)
-        && other_homes().is_some_and(|others| others.is_empty());
+    let sole = other_homes().is_some_and(|others| others.is_empty())
+        && explicit_home().is_none()
+        && absent(upstream_home)
+        && (absent(&own)
+            || (own.symlink_metadata().is_ok_and(|meta| meta.is_dir())
+                && HOME_DATA_MARKERS
+                    .iter()
+                    .all(|marker| absent(&own.join(marker)))));
     if sole {
         std::env::set_var("HERMES_HOME", own);
     }
     sole
 }
 
+/// Nothing is at `path`, not even a dangling link; any other error is doubt.
+fn absent(path: &Path) -> bool {
+    matches!(path.symlink_metadata(), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+}
+
 /// Folders and links in the user's home that may hold another profile:
 /// upstream's `.hermes`, the earlier home and any `.hermes*` or
-/// `.reformed-agent*` sibling of the default home, sorted. `None` when the
-/// folder cannot be listed.
+/// `.reformed-agent*` entry but the default home itself, sorted. `None` when no
+/// home variable names the folder or it cannot be listed.
 fn other_homes() -> Option<Vec<String>> {
     let mut found = Vec::new();
-    for entry in std::fs::read_dir(user_home_dir()).ok()? {
+    for entry in std::fs::read_dir(env_home_dir()?).ok()? {
         let entry = entry.ok()?;
         let kind = entry.file_type().ok()?;
         let name = entry.file_name().to_string_lossy().into_owned();
         let lower = name.to_ascii_lowercase();
         if (kind.is_dir() || kind.is_symlink())
             && (lower.starts_with(UPSTREAM_HOME_DIR)
-                || (lower.starts_with(DEFAULT_HOME_DIR) && lower != DEFAULT_HOME_DIR))
+                || (lower.starts_with(DEFAULT_HOME_DIR) && name != DEFAULT_HOME_DIR))
         {
             found.push(name);
         }
@@ -136,8 +153,8 @@ fn other_homes() -> Option<Vec<String>> {
     Some(found)
 }
 
-/// ` Other homes in <home>: ...` naming [`other_homes`] but the earlier home,
-/// which [`earlier_home_hint`] names; empty when there are none.
+/// ` Folders that may hold a profile in <home>: ...` naming [`other_homes`] but
+/// the earlier home, which [`earlier_home_hint`] names; empty when there are none.
 fn other_homes_hint() -> String {
     let others: Vec<String> = other_homes()
         .unwrap_or_default()
@@ -148,7 +165,7 @@ fn other_homes_hint() -> String {
         return String::new();
     }
     format!(
-        " Other homes in {}: {}.",
+        " Folders that may hold a profile in {}: {}.",
         user_home_dir().display(),
         others.join(", ")
     )

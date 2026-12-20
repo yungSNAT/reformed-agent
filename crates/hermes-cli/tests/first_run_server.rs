@@ -1,15 +1,17 @@
-#![cfg(feature = "gateway-api-server")]
+// Linux only: `/proc` shows which port and address the server listens on.
+#![cfg(all(target_os = "linux", feature = "gateway-api-server"))]
 //! `serve` and `gateway run` in a home where no variable selects a profile.
 
 #[path = "support/isolated_hermes.rs"]
 mod support;
 
 use std::fs;
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::process::{Child, Command};
-use tokio::time::{sleep, Instant};
+use tokio::time::{sleep, timeout, Instant};
 
 /// The CLI with `HOME` and `USERPROFILE` on `sandbox` and no home variable set.
 fn unselected(sandbox: &Path, args: &[&str]) -> Command {
@@ -20,11 +22,6 @@ fn unselected(sandbox: &Path, args: &[&str]) -> Command {
         .args(args)
         .stdin(Stdio::null());
     command
-}
-
-fn free_port() -> String {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.local_addr().unwrap().port().to_string()
 }
 
 /// Every path under `root`, sorted, without following links.
@@ -63,19 +60,7 @@ async fn start(mut command: Command, log: &Path) -> Child {
     }
 }
 
-async fn health(port: &str) -> u16 {
-    let url = format!("http://127.0.0.1:{port}/health");
-    for _ in 0..100 {
-        if let Ok(response) = reqwest::get(&url).await {
-            return response.status().as_u16();
-        }
-        sleep(Duration::from_millis(100)).await;
-    }
-    panic!("nothing answered {url}");
-}
-
 /// The local addresses `pid` listens on over TCP, read from `/proc`.
-#[cfg(target_os = "linux")]
 fn listening(pid: u32) -> Vec<String> {
     let sockets: Vec<String> = fs::read_dir(format!("/proc/{pid}/fd"))
         .unwrap()
@@ -103,33 +88,44 @@ fn listening(pid: u32) -> Vec<String> {
         .collect()
 }
 
-/// Every listening address of `child` is on loopback (Linux, where `/proc` shows them).
-fn assert_loopback_only(child: &Child, must_listen: bool) {
-    #[cfg(target_os = "linux")]
-    {
-        let addresses = listening(child.id().unwrap());
-        assert!(!must_listen || !addresses.is_empty(), "no listener found");
-        for address in addresses {
-            let host = address.split(':').next().unwrap();
-            assert!(
-                host == "0100007F" || host == "00000000000000000000000001000000",
-                "listens beyond loopback: {address}"
-            );
+/// Whether a port `child` listens on answers `/health` with 200 within 10 s. Started with
+/// `--port 0`, the server chooses its port, so no other process can hold it first.
+async fn answers_health(child: &Child) -> bool {
+    for _ in 0..100 {
+        for address in listening(child.id().unwrap()) {
+            let port = u16::from_str_radix(address.rsplit(':').next().unwrap(), 16).unwrap();
+            let url = format!("http://127.0.0.1:{port}/health");
+            if reqwest::get(&url)
+                .await
+                .is_ok_and(|answer| answer.status() == 200)
+            {
+                return true;
+            }
         }
+        sleep(Duration::from_millis(100)).await;
     }
-    #[cfg(not(target_os = "linux"))]
-    let _ = (child, must_listen);
+    false
+}
+
+/// Every listening address of `child` is on loopback.
+fn assert_loopback_only(child: &Child) {
+    for address in listening(child.id().unwrap()) {
+        let host = address.split(':').next().unwrap();
+        assert!(
+            host == "0100007F" || host == "00000000000000000000000001000000",
+            "listens beyond loopback: {address}"
+        );
+    }
 }
 
 #[tokio::test]
 async fn a_fresh_home_serves_on_the_default_home_over_loopback_only() {
     let dir = tempfile::tempdir().unwrap();
     let sandbox = dir.path();
-    let port = free_port();
-    let serve = unselected(sandbox, &["serve", "--no-open", "--port", &port]);
+    let serve = unselected(sandbox, &["serve", "--no-open", "--port", "0"]);
     let mut child = start(serve, &sandbox.join("serve.log")).await;
-    assert_eq!(health(&port).await, 200);
-    assert_loopback_only(&child, true);
+    assert!(answers_health(&child).await);
+    assert_loopback_only(&child);
     child.kill().await.unwrap();
     let config: serde_yaml::Value = serde_yaml::from_str(
         &fs::read_to_string(sandbox.join(".reformed-agent/config.yaml")).unwrap(),
@@ -143,12 +139,11 @@ async fn a_fresh_home_serves_on_the_default_home_over_loopback_only() {
 
     let dir = tempfile::tempdir().unwrap();
     let sandbox = dir.path();
-    let mut child = start(
-        unselected(sandbox, &["gateway", "run"]),
-        &sandbox.join("run.log"),
-    )
-    .await;
-    assert_loopback_only(&child, false);
+    let mut run = unselected(sandbox, &["gateway", "run"]);
+    // What launchd gives a process that a terminal, not the gateway service, started.
+    run.env("XPC_SERVICE_NAME", "application.com.apple.Terminal");
+    let mut child = start(run, &sandbox.join("run.log")).await;
+    assert_loopback_only(&child);
     child.kill().await.unwrap();
     assert!(sandbox.join(".reformed-agent/cron").is_dir());
     assert!(!sandbox.join(".hermes").exists());
@@ -156,26 +151,32 @@ async fn a_fresh_home_serves_on_the_default_home_over_loopback_only() {
 
 #[tokio::test]
 async fn a_home_beside_the_default_still_needs_a_profile_choice() {
-    type Setup = fn(&Path);
-    let states: [(&str, Setup, &str); 4] = [
+    type Setup = fn(&Path, &mut Command);
+    let states: [(&str, Setup, &str); 12] = [
         (
             "upstream's home",
-            |h| {
+            |h, _| {
                 fs::create_dir(h.join(".hermes")).unwrap();
                 fs::write(h.join(".hermes/config.yaml"), "model: kept\n").unwrap();
             },
-            "Other homes in",
+            "Folders that may hold a profile in",
+        ),
+        (
+            "upstream's home as HERMES_DATA_DIR_SUFFIX names it, a file",
+            |h, command| {
+                command.env("HERMES_DATA_DIR_SUFFIX", "-work");
+                fs::write(h.join(".hermes-work"), "").unwrap();
+            },
+            "Choose a profile",
         ),
         (
             "an empty earlier home",
-            |h| {
-                fs::create_dir(h.join(".hermes-agent-ultra")).unwrap();
-            },
+            |h, _| fs::create_dir(h.join(".hermes-agent-ultra")).unwrap(),
             "Your earlier home",
         ),
         (
             "2 named profiles in the default",
-            |h| {
+            |h, _| {
                 fs::create_dir_all(h.join(".reformed-agent/profiles/work")).unwrap();
                 fs::create_dir_all(h.join(".reformed-agent/profiles/home")).unwrap();
             },
@@ -183,26 +184,74 @@ async fn a_home_beside_the_default_still_needs_a_profile_choice() {
         ),
         (
             "another installation beside an empty default",
-            |h| {
+            |h, _| {
                 fs::create_dir(h.join(".reformed-agent")).unwrap();
                 fs::create_dir(h.join(".reformed-agent-work")).unwrap();
             },
             ".reformed-agent-work.",
         ),
+        (
+            "the default spelt in other letter cases",
+            |h, _| fs::create_dir(h.join(".Reformed-Agent")).unwrap(),
+            ".Reformed-Agent.",
+        ),
+        (
+            "a dangling link in the default's place",
+            |h, _| symlink(h.join("gone"), h.join(".reformed-agent")).unwrap(),
+            "Choose a profile",
+        ),
+        (
+            "a dangling configuration link in the default",
+            |h, _| {
+                fs::create_dir(h.join(".reformed-agent")).unwrap();
+                symlink(h.join("gone"), h.join(".reformed-agent/config.yaml")).unwrap();
+            },
+            "Choose a profile",
+        ),
+        (
+            "a systemd unit",
+            |_, command| {
+                command.env("INVOCATION_ID", "1");
+            },
+            "Choose a profile",
+        ),
+        (
+            "the gateway's launchd service",
+            |_, command| {
+                command.env("XPC_SERVICE_NAME", "com.reformed_agent.gateway");
+            },
+            "Choose a profile",
+        ),
+        (
+            "the earlier release's launchd service",
+            |_, command| {
+                command.env("XPC_SERVICE_NAME", "com.hermes_agent_ultra.gateway");
+            },
+            "Choose a profile",
+        ),
+        (
+            "no user home variable, from the home folder",
+            |_, command| {
+                command.env_remove("HOME").env_remove("USERPROFILE");
+            },
+            "Choose a profile",
+        ),
     ];
-    let port = free_port();
     for (state, setup, names) in states {
         for args in [
-            &["serve", "--no-open", "--port", &port][..],
+            &["serve", "--no-open", "--port", "0"][..],
             &["gateway", "run"],
         ] {
             let dir = tempfile::tempdir().unwrap();
             let sandbox = dir.path();
-            setup(sandbox);
             // After the harness has made its empty policy folder.
             let mut command = unselected(sandbox, args);
+            setup(sandbox, &mut command);
             let before = tree(sandbox);
-            let output = command.output().await.unwrap();
+            let output = timeout(Duration::from_secs(15), command.output())
+                .await
+                .unwrap_or_else(|_| panic!("{state}, {args:?} started"))
+                .unwrap();
             let stderr = String::from_utf8_lossy(&output.stderr);
             assert_eq!(output.status.code(), Some(2), "{state}, {args:?}: {stderr}");
             assert!(
@@ -227,11 +276,10 @@ async fn an_explicit_home_serves_as_before_beside_upstreams() {
     fs::write(upstream.join("config.yaml"), "model: kept\n").unwrap();
     let selected = sandbox.join("selected");
     fs::create_dir(&selected).unwrap();
-    let port = free_port();
-    let mut serve = unselected(sandbox, &["serve", "--no-open", "--port", &port]);
+    let mut serve = unselected(sandbox, &["serve", "--no-open", "--port", "0"]);
     serve.env("HERMES_HOME", &selected);
     let mut child = start(serve, &sandbox.join("serve.log")).await;
-    assert_eq!(health(&port).await, 200);
+    assert!(answers_health(&child).await);
     child.kill().await.unwrap();
     assert!(selected.join("config.yaml").is_file());
     assert!(!sandbox.join(".reformed-agent").exists());

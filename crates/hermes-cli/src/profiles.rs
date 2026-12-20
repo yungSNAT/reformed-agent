@@ -1,18 +1,33 @@
 use std::path::{Path, PathBuf};
 
-use crate::cli::CliCommand;
+use crate::cli::{Cli, CliCommand};
+use crate::commands::default_hermes_home;
+use crate::gateway_launchd::GATEWAY_LAUNCHD_LABELS;
 
-/// Whether `command`, which starts a session or a service, must stop for a profile
-/// choice. `serve` and `gateway run` start on the default home when it is the only
-/// one there ([`hermes_config::paths::select_sole_default_home`]).
-pub fn needs_profile_choice(command: &CliCommand) -> bool {
-    let serves = match command {
+/// Whether `cli`, which starts a session or a service, must stop for a profile
+/// choice. Where [`hermes_config::paths::needs_profile_choice`] asks for one, `serve`
+/// and `gateway run` (or bare `gateway`) start on the default home instead only when
+/// all of these hold:
+/// - no `-z` one-shot rides on the command;
+/// - no service manager started the process: systemd sets `INVOCATION_ID` for every
+///   unit, and launchd sets `XPC_SERVICE_NAME` to the gateway service's label;
+/// - [`hermes_config::paths::select_sole_default_home`] finds the default the only
+///   home the user could mean, upstream's ([`default_hermes_home`]) included, and
+///   selects it.
+pub fn needs_profile_choice(cli: &Cli) -> bool {
+    let serves = match cli.effective_command() {
         CliCommand::Serve(_) => true,
         CliCommand::Gateway(args) => matches!(args.action.as_deref(), None | Some("run")),
         _ => false,
     };
+    let by_service = std::env::var_os("INVOCATION_ID").is_some()
+        || std::env::var("XPC_SERVICE_NAME")
+            .is_ok_and(|label| GATEWAY_LAUNCHD_LABELS.contains(&label.as_str()));
     hermes_config::paths::needs_profile_choice()
-        && !(serves && hermes_config::paths::select_sole_default_home())
+        && !(serves
+            && cli.oneshot.is_none()
+            && !by_service
+            && hermes_config::paths::select_sole_default_home(&default_hermes_home()))
 }
 
 /// The default profile's home: the current home, or its grandparent when the current home is
