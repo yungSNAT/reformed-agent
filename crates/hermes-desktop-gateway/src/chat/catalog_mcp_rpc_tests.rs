@@ -1,5 +1,5 @@
 //! Unit tests for `plugins.catalog.lookup`, `connectors.catalog`,
-//! `connectors.list`, `mcp.servers.status`, and `reply_save_failed_event`.
+//! `connectors.list` and `mcp.servers.status`.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -8,7 +8,7 @@ use hermes_config::{GatewayConfig, McpServerEntry, PlatformConfig};
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
 
-use super::catalog_mcp_rpc::{redact_endpoint_url, reply_save_failed_event, sanitize_reason};
+use super::catalog_mcp_rpc::redact_endpoint_url;
 use super::{Chat, Conn, INVALID_PARAMS};
 
 fn test_chat(cfg: GatewayConfig) -> Arc<Chat> {
@@ -487,23 +487,4 @@ async fn cancelled_discovery_has_a_stable_rpc_error() {
     task.abort();
     let error = super::catalog_mcp_rpc::discovery_failure(task.await.unwrap_err());
     assert_eq!(error, (-32603, "Plugin discovery failed".into()));
-}
-
-#[test]
-fn reply_save_failed_event_sanitizes_and_bounds_reason() {
-    let ev = reply_save_failed_event("sess-1", "epoch-9", "disk\nfull\x1berror", true);
-    assert_eq!(ev["jsonrpc"], "2.0");
-    assert_eq!(ev["method"], "event");
-    assert_eq!(ev["params"]["type"], "reply.save_failed");
-    assert_eq!(ev["params"]["session_id"], "sess-1");
-    assert_eq!(ev["params"]["replay_epoch"], "epoch-9");
-    assert_eq!(ev["params"]["reason"], "disk full error");
-    assert_eq!(ev["params"]["recoverable"], true);
-
-    assert_eq!(sanitize_reason("   \t\n "), "reply persistence failed");
-    let exact = "r".repeat(256);
-    assert_eq!(sanitize_reason(&exact).len(), 256);
-    let over = format!("{}é", "r".repeat(255));
-    let bounded = sanitize_reason(&over);
-    assert_eq!(bounded.len(), 255);
 }

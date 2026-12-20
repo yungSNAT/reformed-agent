@@ -1,6 +1,6 @@
 //! Bounded read-only RPCs for plugin catalog lookup (`plugins.catalog.lookup`),
 //! connector inventory (`connectors.catalog`, `connectors.list`), MCP server
-//! status (`mcp.servers.status`), and a draft `reply.save_failed` frame builder.
+//! status (`mcp.servers.status`).
 
 use std::collections::BTreeMap;
 
@@ -13,7 +13,6 @@ use super::{ready, Handler, Request, RpcError, INVALID_PARAMS};
 const MAX_QUERY_LEN: usize = 128;
 const DEFAULT_LIMIT: usize = 50;
 const MAX_LIMIT: usize = 100;
-const MAX_REASON_LEN: usize = 256;
 
 /// Methods served by this area.
 pub(super) const METHODS: &[(&str, Handler)] = &[
@@ -393,42 +392,4 @@ fn mcp_servers_status(req: &Request) -> Result<Value, RpcError> {
         "server_count": servers.len(),
         "servers": servers,
     }))
-}
-
-pub(super) fn sanitize_reason(reason: &str) -> String {
-    let cleaned: String = reason
-        .chars()
-        .map(|c| if c.is_ascii_control() { ' ' } else { c })
-        .collect();
-    let trimmed = cleaned.trim();
-    if trimmed.is_empty() {
-        return "reply persistence failed".to_string();
-    }
-    let end = trimmed.floor_char_boundary(MAX_REASON_LEN);
-    trimmed[..end].trim_end().to_string()
-}
-
-/// Builds a proposed `reply.save_failed` frame. The gateway currently reports
-/// unsaved replies through `message.complete` and the admission receipt.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "No production caller emits this frame yet")
-)]
-pub(crate) fn reply_save_failed_event(
-    session_id: &str,
-    replay_epoch: &str,
-    reason: &str,
-    recoverable: bool,
-) -> Value {
-    json!({
-        "jsonrpc": "2.0",
-        "method": "event",
-        "params": {
-            "type": "reply.save_failed",
-            "session_id": session_id,
-            "replay_epoch": replay_epoch,
-            "reason": sanitize_reason(reason),
-            "recoverable": recoverable,
-        }
-    })
 }
