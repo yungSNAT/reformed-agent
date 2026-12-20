@@ -453,6 +453,38 @@ fn captionless_reply_update(extra: Value) -> Update {
 }
 
 #[test]
+fn an_own_video_does_not_borrow_the_replied_voice() {
+    let adapter = adapter_with(&["42"], &[], None);
+    let mut update = captionless_reply_update(json!({
+        "video": {"file_id": "own", "file_size": 1},
+        "reply_to_message": {
+            "message_id": 35,
+            "chat": {"id": -1001, "type": "supergroup"},
+            "from": {"id": 99, "is_bot": false},
+            "voice": {"file_id": "reply", "file_unique_id": "vu", "duration": 1},
+            "caption": "untrusted"
+        }
+    }));
+    let parsed = adapter.parse_update_with_quote_trust(&update).unwrap();
+    assert_eq!(parsed.video_file_id.as_deref(), Some("own"));
+    assert!(!parsed.is_voice);
+    assert!(parsed.voice_file_id.is_none());
+    assert!(parsed.text.unwrap().starts_with("[video message]"));
+
+    update
+        .message
+        .as_mut()
+        .unwrap()
+        .video
+        .as_mut()
+        .unwrap()
+        .file_size = None;
+    let parsed = adapter.parse_update_with_quote_trust(&update).unwrap();
+    assert!(!parsed.is_video);
+    assert_eq!(parsed.voice_file_id.as_deref(), Some("reply"));
+}
+
+#[test]
 fn parse_update_with_quote_trust_preserves_captionless_media_placeholders() {
     let adapter = adapter_with(&["42"], &[], None);
     let cases = [

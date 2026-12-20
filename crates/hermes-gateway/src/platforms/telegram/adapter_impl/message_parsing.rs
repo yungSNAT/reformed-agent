@@ -53,7 +53,11 @@ impl TelegramAdapter {
         let own_media = msg.voice.is_some()
             || msg.photo.is_some()
             || msg.sticker.is_some()
-            || msg.document.is_some();
+            || msg.document.is_some()
+            || msg
+                .video
+                .as_ref()
+                .is_some_and(|video| !Self::video_exceeds_size_limit(video));
         if own_media {
             None
         } else {

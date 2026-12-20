@@ -257,8 +257,8 @@ async fn tracker_throttles_empty_polls_and_persists_cursor_advances() {
     assert!(cursor_advance.persisted);
     assert_eq!(tracker.persisted_checkpoint().last_update_id, Some(42));
 
-    let stale = tracker.record_successful_poll_at(Some(10), 1_070_000).await;
-    assert!(!stale.persisted);
+    let duplicate = tracker.record_successful_poll_at(Some(42), 1_070_000).await;
+    assert!(!duplicate.persisted);
     assert_eq!(tracker.checkpoint().last_update_id, Some(42));
 
     let invalid = tracker.record_successful_poll_at(Some(-5), 1_075_000).await;

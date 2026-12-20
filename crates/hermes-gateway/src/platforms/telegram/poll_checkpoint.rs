@@ -3,7 +3,7 @@
 //! Persists the timestamp of the last successful `getUpdates` poll separately
 //! from `last_update_id`, throttled during steady-state empty polls so idle
 //! long-polling avoids unnecessary disk writes while still detecting >24h
-//! outages without ever resetting `last_update_id`.
+//! outages without resetting the cursor on an empty poll.
 
 use std::fmt::Display;
 use std::io;
@@ -175,7 +175,7 @@ fn token_fingerprint(token: &str) -> String {
 
 /// Returns whether the tracker should write the checkpoint to disk now.
 ///
-/// Advances in `last_update_id` always persist immediately. Steady-state empty
+/// Changes to `last_update_id` always persist immediately. Steady-state empty
 /// polls persist at most once per `POLL_CHECKPOINT_THROTTLE_MS` (60 seconds),
 /// or immediately if no poll timestamp has been persisted yet or if the wall
 /// clock moved backwards.
@@ -193,17 +193,6 @@ pub(in crate::platforms::telegram) fn should_persist_checkpoint(
     };
     let elapsed_ms = now_ms.saturating_sub(saved_ms);
     !(0..POLL_CHECKPOINT_THROTTLE_MS).contains(&elapsed_ms)
-}
-
-#[must_use]
-fn merge_last_update_id(existing: Option<i64>, observed: Option<i64>) -> Option<i64> {
-    let observed = observed.filter(|id| is_valid_update_id(*id));
-    match (existing, observed) {
-        (Some(prev), Some(next)) => Some(prev.max(next)),
-        (Some(prev), None) => Some(prev),
-        (None, Some(next)) => Some(next),
-        (None, None) => None,
-    }
 }
 
 #[must_use]
@@ -362,7 +351,7 @@ impl TelegramPollCheckpointTracker {
 
     /// Records a successful `getUpdates` poll at `now_ms`, checking for an
     /// unreported >24h gap and persisting atomically when the update cursor
-    /// advanced or the 60-second steady-state throttle window elapsed.
+    /// changed or the 60-second steady-state throttle window elapsed.
     pub async fn record_successful_poll_at(
         &mut self,
         observed_last_update_id: Option<i64>,
@@ -373,8 +362,9 @@ impl TelegramPollCheckpointTracker {
             .current
             .detect_gap(now_ms)
             .filter(|entry| self.reported_gap_from_ms != Some(entry.last_successful_poll_ms));
-        let next_update_id =
-            merge_last_update_id(self.current.last_update_id, observed_last_update_id);
+        let next_update_id = observed_last_update_id
+            .filter(|id| is_valid_update_id(*id))
+            .or(self.current.last_update_id);
 
         self.current.last_update_id = next_update_id;
         self.current.last_successful_poll_ms = Some(now_ms);

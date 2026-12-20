@@ -1,6 +1,105 @@
 use super::*;
 
 #[tokio::test]
+async fn live_poll_can_start_a_lower_sequence_and_resume_it_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut tracker = seeded_tracker(&dir, 900_000_000, 1_000).await;
+    let server = MockServer::start().await;
+    let adapter = fixture_adapter(&server.uri());
+    adapter
+        .initialize_poll_checkpoint(&mut tracker, 2_000)
+        .await
+        .unwrap();
+    let batch = ResponseTemplate::new(200).set_body_json(json!({
+        "ok": true, "result": [{"update_id": 100_000_000}, {"update_id": 100_000_001}]
+    }));
+    mount_get_updates(&server, 900_000_001, batch).await;
+    adapter
+        .poll_and_dispatch(
+            &mut tracker,
+            || 3_000,
+            async |updates| {
+                assert_eq!(updates.len(), 2);
+                assert_eq!(adapter.poll_offset(), 900_000_001);
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(adapter.poll_offset(), 100_000_002);
+    assert_eq!(
+        tracker.persisted_checkpoint().last_update_id,
+        Some(100_000_001)
+    );
+
+    let restarted = fixture_adapter(&server.uri());
+    let mut loaded = TelegramPollCheckpointTracker::at_path(tracker.path().to_owned());
+    restarted
+        .initialize_poll_checkpoint(&mut loaded, 4_000)
+        .await
+        .unwrap();
+    assert_eq!(restarted.poll_offset(), 100_000_002);
+    let next = ResponseTemplate::new(200).set_body_json(json!({
+        "ok": true, "result": [{"update_id": 7}]
+    }));
+    mount_get_updates(&server, 100_000_002, next).await;
+    restarted.get_updates().await.unwrap();
+    assert_eq!(restarted.poll_offset(), 8);
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn stale_response_cannot_rewind_a_cursor_changed_during_dispatch() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut tracker = seeded_tracker(&dir, 42, 1_000).await;
+    let server = MockServer::start().await;
+    let adapter = fixture_adapter(&server.uri());
+    adapter
+        .initialize_poll_checkpoint(&mut tracker, 2_000)
+        .await
+        .unwrap();
+    let batch = ResponseTemplate::new(200).set_body_json(json!({
+        "ok": true, "result": [{"update_id": 10}]
+    }));
+    mount_get_updates(&server, 43, batch).await;
+    adapter
+        .poll_and_dispatch(
+            &mut tracker,
+            || 90_000,
+            async |_| {
+                let mut newer = seeded_tracker(&dir, 60, 91_000).await;
+                adapter
+                    .initialize_poll_checkpoint(&mut newer, 92_000)
+                    .await
+                    .unwrap();
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(adapter.poll_offset(), 61);
+    assert_eq!(tracker.checkpoint().last_update_id, Some(42));
+    assert_eq!(tracker.persisted_checkpoint().last_update_id, Some(42));
+    let mut reader = TelegramPollCheckpointTracker::at_path(tracker.path().to_owned());
+    let disk = reader.load_at(93_000).await.unwrap().checkpoint;
+    assert_eq!(disk.last_update_id, Some(60));
+    assert_eq!(disk.last_successful_poll_ms, Some(91_000));
+    let empty = ResponseTemplate::new(200).set_body_json(json!({"ok": true, "result": []}));
+    mount_get_updates(&server, 61, empty).await;
+    adapter
+        .poll_and_dispatch(
+            &mut tracker,
+            || 160_000,
+            async |updates| assert!(updates.is_empty()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(tracker.checkpoint().last_update_id, Some(60));
+    let disk = reader.load_at(161_000).await.unwrap().checkpoint;
+    assert_eq!(disk.last_update_id, Some(60));
+    assert_eq!(disk.last_successful_poll_ms, Some(160_000));
+    server.verify().await;
+}
+
+#[tokio::test]
 async fn interrupted_dispatch_leaves_the_batch_available_after_restart() {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut tracker = seeded_tracker(&dir, 7, 1_000).await;

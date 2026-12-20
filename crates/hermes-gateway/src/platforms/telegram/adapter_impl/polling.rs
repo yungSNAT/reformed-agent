@@ -14,15 +14,22 @@ fn last_update_id(updates: &[Update]) -> Option<i64> {
 impl TelegramAdapter {
     /// Fetch updates from Telegram using long polling.
     pub async fn get_updates(&self) -> Result<Vec<Update>, GatewayError> {
-        let updates = self.fetch_updates().await?;
-        if let Some(id) = last_update_id(&updates) {
-            self.restore_poll_offset_from_last_update_id(id);
-        }
+        let offset = self.poll_offset();
+        let updates = self.fetch_updates(offset).await?;
+        self.acknowledge_poll(offset, last_update_id(&updates));
         Ok(updates)
     }
 
-    async fn fetch_updates(&self) -> Result<Vec<Update>, GatewayError> {
-        let offset = self.poll_offset.load(Ordering::SeqCst);
+    // After a week without updates Telegram can start a lower ID sequence.
+    // Only the response for the current request offset can replace it.
+    fn acknowledge_poll(&self, offset: i64, observed: Option<i64>) -> bool {
+        let next = observed.map_or(offset, |id| id + 1);
+        self.poll_offset
+            .compare_exchange(offset, next, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+    }
+
+    async fn fetch_updates(&self, offset: i64) -> Result<Vec<Update>, GatewayError> {
         let url = format!("{}/getUpdates", self.api_base);
 
         let body = serde_json::json!({
@@ -83,18 +90,23 @@ impl TelegramAdapter {
         now_ms: impl FnOnce() -> i64,
         dispatch: impl AsyncFnOnce(Vec<Update>),
     ) -> Result<(), (GatewayError, u64)> {
-        let updates = match self.poll_result(self.fetch_updates().await) {
+        let offset = self.poll_offset();
+        let updates = match self.poll_result(self.fetch_updates(offset).await) {
             PollResult::Updates(updates) => updates,
             PollResult::Backoff { error, delay_ms } => return Err((error, delay_ms)),
         };
         let received_at = now_ms();
         let last_id = last_update_id(&updates);
         dispatch(updates).await;
-        if let Some(id) = last_id {
-            self.restore_poll_offset_from_last_update_id(id);
+        if !self.acknowledge_poll(offset, last_id) {
+            // A newer poll owns the checkpoint, including its timestamp.
+            return Ok(());
         }
+        // An empty response confirms the requested cursor, even if a different
+        // tracker advanced it during an earlier dispatch.
+        let checkpoint_id = last_id.or_else(|| (offset > 0).then_some(offset - 1));
         let record = tracker
-            .record_successful_poll_at(last_id, received_at)
+            .record_successful_poll_at(checkpoint_id, received_at)
             .await;
         if let Some(ref gap) = record.gap {
             poll_checkpoint::log_poll_gap(gap);
