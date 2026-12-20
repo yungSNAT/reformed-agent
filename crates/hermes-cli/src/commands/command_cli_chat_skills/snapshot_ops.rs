@@ -25,7 +25,7 @@ const MAX_SNAPSHOT_ENTRIES: usize = 2_000;
 const MAX_ENTRY_BYTES: u64 = 10 * 1024 * 1024;
 const MAX_TOTAL_EXTRACTED_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_DECOMPRESSED_STREAM_BYTES: u64 = MAX_TOTAL_EXTRACTED_BYTES + 8 * 1024 * 1024;
-const MAX_EXPORT_DEPTH: usize = 32;
+const MAX_SNAPSHOT_DEPTH: usize = 32;
 
 #[derive(Default)]
 struct StagedSnapshot {
@@ -60,6 +60,30 @@ impl<R: Read> Read for BoundedReader<R> {
             ));
         }
         Ok(read)
+    }
+}
+
+// Limit the tar stream before compression, including long names, headers and padding.
+struct BoundedWriter<W> {
+    inner: W,
+    remaining: u64,
+}
+
+impl<W: io::Write> io::Write for BoundedWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if buf.len() as u64 > self.remaining {
+            return Err(io::Error::new(
+                ErrorKind::InvalidData,
+                "snapshot exceeds the import stream limit",
+            ));
+        }
+        let written = self.inner.write(buf)?;
+        self.remaining -= written as u64;
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
     }
 }
 
@@ -165,8 +189,15 @@ fn validate_snapshot_entry_path(
             Err(extract_err("archive entry 'skills' must be a directory"))
         };
     }
+    // The skills root counts as level 1. A file adds no directory level.
+    let max_segments = MAX_SNAPSHOT_DEPTH - usize::from(is_dir);
     let mut rel = PathBuf::new();
-    for seg in rest.split('/') {
+    for (index, seg) in rest.split('/').enumerate() {
+        if index >= max_segments {
+            return Err(extract_err(format!(
+                "skills directory nesting exceeds maximum depth ({MAX_SNAPSHOT_DEPTH} levels)"
+            )));
+        }
         if !is_safe_segment(seg) {
             return Err(extract_err(format!("unsafe archive path '{raw}'")));
         }
@@ -175,7 +206,11 @@ fn validate_snapshot_entry_path(
     Ok(Some(rel))
 }
 
-fn ensure_real_dir_chain(root: &Path, rel: &Path) -> io::Result<()> {
+fn ensure_real_dir_chain(
+    root: &Path,
+    rel: &Path,
+    mut created: impl FnMut(&Path),
+) -> io::Result<()> {
     let mut current = root.to_path_buf();
     for comp in rel.components() {
         current.push(comp);
@@ -187,7 +222,11 @@ fn ensure_real_dir_chain(root: &Path, rel: &Path) -> io::Result<()> {
                     format!("refusing non-directory or symlink at {}", current.display()),
                 ));
             }
-            Err(_) => create_private_dir(&current, false)?,
+            Err(err) if err.kind() == ErrorKind::NotFound => {
+                create_private_dir(&current, false)?;
+                created(&current);
+            }
+            Err(err) => return Err(err),
         }
     }
     Ok(())
@@ -202,8 +241,10 @@ fn check_no_symlink_components(
     let components: Vec<_> = rel.components().collect();
     for (idx, comp) in components.iter().enumerate() {
         current.push(comp);
-        let Ok(meta) = fs::symlink_metadata(&current) else {
-            break;
+        let meta = match fs::symlink_metadata(&current) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == ErrorKind::NotFound => break,
+            Err(err) => return Err(extract_err(err)),
         };
         let wrong_type = if idx + 1 == components.len() && !expect_dir {
             !meta.is_file()
@@ -291,11 +332,11 @@ fn append_skills_tree<W: io::Write>(
     depth: usize,
     budget: &mut ExportBudget,
 ) -> io::Result<()> {
-    if depth >= MAX_EXPORT_DEPTH {
+    if depth >= MAX_SNAPSHOT_DEPTH {
         return Err(io::Error::new(
             ErrorKind::InvalidData,
             format!(
-                "skills directory nesting exceeds maximum depth ({MAX_EXPORT_DEPTH} levels) at {}",
+                "skills directory nesting exceeds maximum depth ({MAX_SNAPSHOT_DEPTH} levels) at {}",
                 src_dir.display()
             ),
         ));
@@ -312,7 +353,10 @@ fn append_skills_tree<W: io::Write>(
 }
 
 fn write_skills_archive(skills_dir: &Path, tar_gz: &mut File) -> io::Result<usize> {
-    let mut tar = tar::Builder::new(GzEncoder::new(tar_gz, Compression::default()));
+    let mut tar = tar::Builder::new(BoundedWriter {
+        inner: GzEncoder::new(tar_gz, Compression::default()),
+        remaining: MAX_DECOMPRESSED_STREAM_BYTES,
+    });
     tar.follow_symlinks(false);
     // Import accepts regular files only; tar would otherwise write files with holes as GNU sparse.
     tar.sparse(false);
@@ -323,7 +367,7 @@ fn write_skills_archive(skills_dir: &Path, tar_gz: &mut File) -> io::Result<usiz
         skipped: 0,
     };
     append_skills_tree(&mut tar, skills_dir, Path::new("skills"), 0, &mut budget)?;
-    tar.into_inner()?.finish()?;
+    tar.into_inner()?.inner.finish()?;
     Ok(budget.skipped)
 }
 
@@ -400,11 +444,14 @@ fn stage_regular_file<R: Read>(
             ))
         })?;
     if let Some(parent) = rel_path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        ensure_real_dir_chain(stage_root, parent).map_err(extract_err)?;
+        ensure_real_dir_chain(stage_root, parent, |_| {}).map_err(extract_err)?;
     }
     let copy_cap = MAX_ENTRY_BYTES.min(remaining_total);
     let mut out = create_private_file(&stage_root.join(&rel_path)).map_err(extract_err)?;
     let copied = io::copy(&mut entry.take(copy_cap), &mut out).map_err(extract_err)?;
+    if copied != declared_size {
+        return Err(extract_err("incomplete snapshot file"));
+    }
     #[cfg(unix)]
     if entry.header().mode().map_err(extract_err)? & 0o100 != 0 {
         out.set_permissions(fs::Permissions::from_mode(0o700))
@@ -438,7 +485,7 @@ fn stage_one_entry<R: Read>(
         return Ok(());
     };
     if is_dir {
-        ensure_real_dir_chain(stage_root, &rel_path).map_err(extract_err)?;
+        ensure_real_dir_chain(stage_root, &rel_path, |_| {}).map_err(extract_err)?;
         state.staged.dirs.insert(rel_path);
         return Ok(());
     }
@@ -457,6 +504,8 @@ fn extract_into_stage(tar_gz: File, stage_root: &Path) -> Result<StagedSnapshot,
         let mut entry = entry.map_err(extract_err)?;
         stage_one_entry(&mut entry, stage_root, &mut state)?;
     }
+    // Tar ends at a zero block. Read the gzip trailer too before accepting any files.
+    io::copy(&mut archive.into_inner(), &mut io::sink()).map_err(extract_err)?;
     Ok(state.staged)
 }
 
@@ -473,35 +522,93 @@ fn verify_staged_destinations(
     Ok(())
 }
 
+fn snapshot_tempdir(root: &Path, prefix: &str) -> io::Result<tempfile::TempDir> {
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    builder.permissions(fs::Permissions::from_mode(0o700));
+    builder.prefix(prefix).tempdir_in(root)
+}
+
+fn rollback_snapshot(
+    error: io::Error,
+    backups: tempfile::TempDir,
+    published: Vec<(PathBuf, Option<PathBuf>)>,
+    created: Vec<PathBuf>,
+) -> AgentError {
+    let mut rollback_error = None;
+    for (destination, backup) in published.into_iter().rev() {
+        let restored = match backup {
+            Some(path) => fs::rename(path, destination),
+            None => fs::remove_file(destination),
+        };
+        if let Err(err) = restored {
+            rollback_error.get_or_insert(err);
+        }
+    }
+    for dir in created.into_iter().rev() {
+        if let Err(err) = fs::remove_dir(dir) {
+            rollback_error.get_or_insert(err);
+        }
+    }
+    if let Some(err) = rollback_error {
+        return extract_err(format!(
+            "{error}. Rollback failed ({err}). Remaining originals kept at {}",
+            backups.keep().display()
+        ));
+    }
+    extract_err(error)
+}
+
 fn commit_staged_snapshot(
     stage_root: &Path,
     skills_dir: &Path,
     staged: &StagedSnapshot,
 ) -> Result<(), AgentError> {
     verify_staged_destinations(skills_dir, staged)?;
-    for rel_dir in &staged.dirs {
-        ensure_real_dir_chain(skills_dir, rel_dir).map_err(extract_err)?;
-    }
-    for rel_file in &staged.files {
-        if let Some(parent) = rel_file.parent().filter(|p| !p.as_os_str().is_empty()) {
-            ensure_real_dir_chain(skills_dir, parent).map_err(extract_err)?;
+    let backups =
+        snapshot_tempdir(skills_dir, ".skills-snapshot-rollback-").map_err(extract_err)?;
+    let mut created = Vec::new();
+    let mut published = Vec::new();
+    let publish = (|| -> io::Result<()> {
+        let mut record_dir = |path: &Path| created.push(path.to_owned());
+        for rel_dir in &staged.dirs {
+            ensure_real_dir_chain(skills_dir, rel_dir, &mut record_dir)?;
         }
-        fs::rename(stage_root.join(rel_file), skills_dir.join(rel_file)).map_err(extract_err)?;
-    }
-    Ok(())
+        for rel_file in &staged.files {
+            let parent = rel_file.parent().filter(|p| !p.as_os_str().is_empty());
+            if let Some(parent) = parent {
+                ensure_real_dir_chain(skills_dir, parent, &mut record_dir)?;
+            }
+            let destination = skills_dir.join(rel_file);
+            // Preserve the relative name so a failed rollback leaves usable backups.
+            let backup = if destination.try_exists()? {
+                if let Some(parent) = parent {
+                    ensure_real_dir_chain(backups.path(), parent, |_| {})?;
+                }
+                let path = backups.path().join(rel_file);
+                fs::hard_link(&destination, &path)?;
+                Some(path)
+            } else {
+                None
+            };
+            fs::rename(stage_root.join(rel_file), &destination)?;
+            published.push((destination, backup));
+        }
+        Ok(())
+    })();
+    publish.map_err(|error| rollback_snapshot(error, backups, published, created))
 }
 
 pub(super) fn import_snapshot(skills_dir: &Path, input: &Path) -> Result<(), AgentError> {
     let tar_gz =
         File::open(input).map_err(|e| AgentError::Io(format!("Failed to open archive: {e}")))?;
     let created_root = prepare_skills_dir(skills_dir)?;
-    let stage_dir = tempfile::Builder::new()
-        .prefix(".skills-snapshot-stage-")
-        .tempdir_in(skills_dir)
-        .map_err(extract_err)?;
-    let result = extract_into_stage(tar_gz, stage_dir.path())
-        .and_then(|staged| commit_staged_snapshot(stage_dir.path(), skills_dir, &staged));
-    drop(stage_dir);
+    let result = snapshot_tempdir(skills_dir, ".skills-snapshot-stage-")
+        .map_err(extract_err)
+        .and_then(|stage| {
+            let staged = extract_into_stage(tar_gz, stage.path())?;
+            commit_staged_snapshot(stage.path(), skills_dir, &staged)
+        });
     if result.is_err() && created_root {
         let _ = fs::remove_dir(skills_dir);
     }
