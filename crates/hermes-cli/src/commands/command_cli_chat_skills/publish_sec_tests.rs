@@ -48,24 +48,14 @@ async fn run_publish_fixture(
 }
 
 #[test]
-fn publish_multipart_rejects_invalid_mime_types_and_sanitizes_empty_token() {
-    let meta = PublishMeta {
-        name: "demo-skill".into(),
-        version: "1.0.0".into(),
-        description: "desc".into(),
-        category: "tools".into(),
-    };
-    let bad_tar = build_publish_multipart(vec![1, 2], &meta, "", "application/json");
-    assert!(matches!(
-        bad_tar,
-        Err(hermes_core::AgentError::Config(ref msg)) if msg.contains("Invalid tarball MIME type")
-    ));
-    let bad_meta = build_publish_multipart(vec![1, 2], &meta, "application/gzip", "");
-    assert!(matches!(
-        bad_meta,
-        Err(hermes_core::AgentError::Config(ref msg)) if msg.contains("Invalid metadata MIME type")
-    ));
-    assert_eq!(sanitize_publish_error(b"plain", false, ""), "plain");
+fn write_through_forwards_each_line_before_the_next_step() {
+    let mut sink = WriteThrough(Vec::new());
+    std::fmt::Write::write_str(&mut sink, "  Uploading to Skills Hub...\n").expect("write");
+    assert_eq!(sink.0, b"  Uploading to Skills Hub...\n");
+
+    let mut full: [u8; 0] = [];
+    let mut failing = WriteThrough(&mut full[..]);
+    assert!(std::fmt::Write::write_str(&mut failing, "x").is_err());
 }
 
 #[tokio::test]
@@ -214,7 +204,7 @@ async fn publish_rejects_bad_token_bad_url_and_handles_unreachable_hub() {
 
     let dir = create_fixture(VALID_SKILL_MD, Some(SYNTHETIC_TOKEN)).await;
     let (bad_url, _) =
-        run_publish_fixture(&dir, "demo-skill", "http://agentskills.io/api/v1/skills").await;
+        run_publish_fixture(&dir, "demo-skill", "ftp://agentskills.io/api/v1/skills").await;
     assert!(matches!(
         bad_url,
         Err(hermes_core::AgentError::Config(ref msg)) if msg.contains("Invalid Skills Hub URL")

@@ -1,5 +1,5 @@
 {
-            crate::alpha_runtime::command_cli_chat_skills_publish::run(
+            skills_publish::run(
                 name,
                 &skills_dir,
                 |skill_name, skill_path| {

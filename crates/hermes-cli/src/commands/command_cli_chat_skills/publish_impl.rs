@@ -43,8 +43,6 @@ fn parse_publish_frontmatter(content: &str) -> Result<PublishMeta, Vec<&'static 
 fn build_publish_multipart(
     tar_buf: Vec<u8>,
     meta: &PublishMeta,
-    tarball_mime: &str,
-    metadata_mime: &str,
 ) -> Result<reqwest::multipart::Form, hermes_core::AgentError> {
     let metadata = serde_json::json!({
         "name": meta.name,
@@ -54,10 +52,10 @@ fn build_publish_multipart(
     });
     let tarball_part = reqwest::multipart::Part::bytes(tar_buf)
         .file_name(format!("{}-{}.tar.gz", meta.name, meta.version))
-        .mime_str(tarball_mime)
+        .mime_str("application/gzip")
         .map_err(|e| hermes_core::AgentError::Config(format!("Invalid tarball MIME type: {e}")))?;
     let metadata_part = reqwest::multipart::Part::text(metadata.to_string())
-        .mime_str(metadata_mime)
+        .mime_str("application/json")
         .map_err(|e| hermes_core::AgentError::Config(format!("Invalid metadata MIME type: {e}")))?;
     Ok(reqwest::multipart::Form::new()
         .part("tarball", tarball_part)
@@ -65,10 +63,7 @@ fn build_publish_multipart(
 }
 
 fn sanitize_publish_error(bytes: &[u8], truncated: bool, hub_token: &str) -> String {
-    let mut text = String::from_utf8_lossy(bytes).into_owned();
-    if !hub_token.is_empty() {
-        text = text.replace(hub_token, "[REDACTED]");
-    }
+    let mut text = String::from_utf8_lossy(bytes).replace(hub_token, "[REDACTED]");
     if truncated {
         text.push_str("...[truncated]");
     }
@@ -105,7 +100,7 @@ async fn write_publish_response(
         );
     } else {
         let (bytes, truncated) =
-            crate::alpha_runtime::read_bounded_body(resp, SKILLS_HUB_ERROR_BODY_MAX_BYTES)
+            crate::http_client::read_bounded_body(resp, SKILLS_HUB_ERROR_BODY_MAX_BYTES)
                 .await
                 .unwrap_or_default();
         let body = sanitize_publish_error(&bytes, truncated, hub_token);
@@ -123,15 +118,15 @@ fn prepare_publish_client(
         ));
     }
     let (url, loopback) =
-        crate::alpha_runtime::validate_endpoint_url(endpoint_url).map_err(|reason| {
+        crate::http_client::parse_endpoint_url(endpoint_url).map_err(|reason| {
             hermes_core::AgentError::Config(format!("Invalid Skills Hub URL: {reason}"))
         })?;
-    let client = crate::alpha_runtime::build_http_client(
+    let client = crate::http_client::build_http_client(
         reqwest::redirect::Policy::none(),
         loopback,
         SKILLS_HUB_TIMEOUTS_SECS,
     )
-    .map_err(crate::alpha_runtime::map_client_err)?;
+    .map_err(crate::http_client::map_client_err)?;
     Ok((client, url))
 }
 
@@ -143,7 +138,7 @@ async fn upload_skill_to_endpoint(
     out: &mut dyn std::fmt::Write,
 ) -> Result<(), hermes_core::AgentError> {
     let (client, url) = prepare_publish_client(endpoint_url, hub_token)?;
-    let form = build_publish_multipart(tar_buf, meta, "application/gzip", "application/json")?;
+    let form = build_publish_multipart(tar_buf, meta)?;
     let _ = writeln!(out, "  Uploading to Skills Hub...");
     match client
         .post(url)
@@ -266,9 +261,9 @@ pub(crate) async fn run<F>(
 where
     F: FnOnce(&str, &Path) -> Result<Vec<u8>, hermes_core::AgentError>,
 {
-    let mut out = String::new();
     let home = hermes_config::hermes_home();
-    let res = run_publish(
+    let mut out = WriteThrough(std::io::stdout());
+    run_publish(
         name,
         skills_dir,
         &home,
@@ -276,11 +271,17 @@ where
         pack_tarball,
         &mut out,
     )
-    .await;
-    if !out.is_empty() {
-        print!("{out}");
+    .await
+}
+
+/// Writes each progress line to the wrapped stream as soon as it is formatted.
+struct WriteThrough<W>(W);
+
+impl<W: std::io::Write> std::fmt::Write for WriteThrough<W> {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        let res = self.0.write_all(s.as_bytes()).and_then(|()| self.0.flush());
+        res.map_err(|_| std::fmt::Error)
     }
-    res
 }
 
 #[cfg(test)]

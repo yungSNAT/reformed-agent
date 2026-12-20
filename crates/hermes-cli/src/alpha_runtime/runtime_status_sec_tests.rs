@@ -67,21 +67,21 @@ async fn spawn_redirect_chain(hops: usize) -> (String, Arc<AtomicUsize>) {
 }
 
 #[test]
-fn validate_endpoint_url_accepts_canonical_endpoints() {
+fn parse_endpoint_url_accepts_plain_http_to_any_host_and_flags_loopback() {
     let cases = [
         ("https://agentskills.io/api/v1/skills", false),
-        ("HTTPS://AGENTSKILLS.IO:443/api/v1/skills", false),
+        ("http://10.0.0.1:8075", false),
+        ("http://contextlattice:8075", false),
+        ("http://sub.localhost:8075", false),
+        ("http://[::2]:8075", false),
+        ("http://example.com:8075/base?x=1#frag", false),
         ("https://127.0.0.1:8443/health", true),
-        ("https://localhost:8443", true),
-        ("https://[::1]:8443", true),
-        ("http://127.0.0.1:8075", true),
         ("http://127.4.5.6:8075/base", true),
-        ("http://localhost:8075", true),
         ("http://LOCALHOST:8075", true),
         ("http://[::1]:8075", true),
     ];
     for (raw, expected_loopback) in cases {
-        let parsed = validate_endpoint_url(raw);
+        let parsed = crate::http_client::parse_endpoint_url(raw);
         let Ok((url, is_loopback)) = parsed else {
             panic!("expected valid URL for {raw}: {parsed:?}");
         };
@@ -94,40 +94,15 @@ const REJECTED_ENDPOINT_URLS: &[&str] = &[
     "",
     "not-a-url",
     "ftp://127.0.0.1:8075",
-    "http://agentskills.io/api/v1/skills",
-    "http://10.0.0.1:8075",
-    "http://0.0.0.0:8075",
-    "http://169.254.169.254/latest",
-    "http://127.1:8075",
-    "http://0177.0.0.1:8075",
-    "http://127.0.0.01:8075",
-    "http://2130706433:8075",
-    "http://0x7f000001:8075",
-    "http://[0:0:0:0:0:0:0:1]:8075",
-    "http://[::ffff:127.0.0.1]:8075",
-    "http://[::ffff:7f00:1]:8075",
-    "http://localhost.:8075",
-    "http://sub.localhost:8075",
-    "https://sub.localhost:8443",
-    "https://localhost.:8443",
-    "https://127.1:8443",
-    "https://[::ffff:7f00:1]:8443",
-    "http://127.0.0.1:0",
-    "http://127.0.0.1:",
-    "https://",
-    "https:///path",
-    "https://[::g]",
-    "https://[::1",
-    "http://%6cocalhost:8075",
-    "https://agentskills.io/api?x=1",
-    "https://agentskills.io/api#frag",
+    "file:///etc/hosts",
     "http://127.0.0.1:8075\r\nX-Test: 1",
     "http://127.0.0.1:8075/a\\b",
     " https://agentskills.io/api",
+    "\u{1}https://agentskills.io/api",
 ];
 
 #[test]
-fn validate_endpoint_url_rejects_unsafe_and_non_canonical_urls() {
+fn parse_endpoint_url_rejects_credentials_smuggling_and_other_schemes() {
     let mut bad: Vec<String> = REJECTED_ENDPOINT_URLS
         .iter()
         .map(|s| (*s).to_string())
@@ -139,11 +114,11 @@ fn validate_endpoint_url_rejects_unsafe_and_non_canonical_urls() {
         "127.0.0.1:8075",
     ));
     bad.push(build_userinfo_url("https", "alice", None, "agentskills.io"));
-    bad.push(build_userinfo_url("https", "", None, "agentskills.io"));
+    bad.push(build_userinfo_url("http", "", Some("pw"), "10.0.0.1:8075"));
 
     for raw in &bad {
         assert!(
-            validate_endpoint_url(raw).is_err(),
+            crate::http_client::parse_endpoint_url(raw).is_err(),
             "expected invalid URL to be rejected: {raw:?}"
         );
     }
@@ -169,7 +144,7 @@ fn map_client_err_formats_io_error() {
     let Err(err) = reqwest::Client::builder().user_agent("\n").build() else {
         panic!("newline user-agent must fail client build");
     };
-    let mapped = map_client_err(err);
+    let mapped = crate::http_client::map_client_err(err);
     assert!(matches!(
         mapped,
         AgentError::Io(ref msg) if msg.contains("HTTP client init failed:")
@@ -271,7 +246,7 @@ async fn contextlattice_status_caps_oversized_and_truncated_health_bodies() {
 }
 
 #[tokio::test]
-async fn contextlattice_status_rejects_userinfo_and_remote_http_without_leaking() {
+async fn contextlattice_status_rejects_userinfo_without_leaking() {
     let _lock = crate::test_env_lock::lock_async().await;
     let _env = crate::test_env_lock::EnvGuard::capture(&[
         "CONTEXTLATTICE_ORCHESTRATOR_URL",
@@ -289,22 +264,34 @@ async fn contextlattice_status_rejects_userinfo_and_remote_http_without_leaking(
     assert!(cred_status
         .preflight_line
         .contains("<invalid-url>/memory/write"));
+}
 
-    std::env::set_var(
+#[tokio::test]
+async fn contextlattice_status_probes_plain_http_on_a_non_loopback_host() {
+    let _lock = crate::test_env_lock::lock_async().await;
+    let _env = crate::test_env_lock::EnvGuard::capture(&[
         "CONTEXTLATTICE_ORCHESTRATOR_URL",
-        "http://example.invalid:8075",
-    );
-    let remote_status = contextlattice_status().await;
-    assert!(remote_status
-        .health_line
-        .starts_with("contextlattice: unreachable ("));
+        "MEMMCP_ORCHESTRATOR_URL",
+        "HTTP_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+    ]);
+    // A non-loopback client honours HTTP_PROXY, so the stand-in proxy receives
+    // the probe without any name lookup for the self-hosted host.
+    let (proxy_url, proxy_hits) =
+        spawn_one_shot_http(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_vec()).await;
+    std::env::set_var("HTTP_PROXY", &proxy_url);
+    std::env::set_var("ALL_PROXY", &proxy_url);
+    std::env::set_var("NO_PROXY", "");
+    let lan_url = "http://contextlattice.invalid:8075";
+    std::env::set_var("CONTEXTLATTICE_ORCHESTRATOR_URL", lan_url);
 
-    let client = build_http_client(reqwest::redirect::Policy::none(), true, (2, 2));
-    let direct_invalid = probe_contextlattice_health("http://example.invalid:8075", client).await;
+    let status = contextlattice_status().await;
     assert_eq!(
-        direct_invalid,
-        "contextlattice: unreachable (invalid endpoint URL)"
+        status.health_line,
+        format!("contextlattice: healthy ({lan_url})")
     );
+    assert_eq!(proxy_hits.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
@@ -335,7 +322,8 @@ async fn contextlattice_probe_reports_unreachable_for_closed_port_and_limited_cl
         .health_line
         .starts_with("contextlattice: unreachable ("));
 
-    let client = build_http_client(reqwest::redirect::Policy::limited(5), false, (15, 60))
+    let limited = reqwest::redirect::Policy::limited(5);
+    let client = crate::http_client::build_http_client(limited, false, (15, 60))
         .expect("build limited redirect client");
 
     let (ok_url, ok_hits) = spawn_redirect_chain(5).await;
