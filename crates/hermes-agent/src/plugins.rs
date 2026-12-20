@@ -1043,15 +1043,21 @@ mod tests {
         use std::io::ErrorKind;
 
         let home = tempfile::tempdir().unwrap();
+        let root = plugin_root_with_valid_entry(home.path());
         let record = plugin_provenance::load(home.path());
-        for (kind, expected) in [
-            (ErrorKind::NotFound, PluginScan::Complete),
-            (ErrorKind::PermissionDenied, PluginScan::ReadError),
+        for (entries, expected, count) in [
+            (Err(ErrorKind::NotFound.into()), PluginScan::Complete, 0),
+            (
+                Err(ErrorKind::PermissionDenied.into()),
+                PluginScan::ReadError,
+                0,
+            ),
+            (std::fs::read_dir(root), PluginScan::Complete, 1),
         ] {
             let mut remaining = 1;
             let mut found = Vec::new();
             let status = scan_plugin_root(
-                Err::<std::fs::ReadDir, _>(kind.into()),
+                entries,
                 PluginDiscoverySource::User,
                 &record,
                 false,
@@ -1059,15 +1065,13 @@ mod tests {
                 &mut remaining,
             );
             assert_eq!(status, expected);
-            assert_eq!(remaining, 1);
-            assert!(found.is_empty());
+            assert_eq!(remaining, 1 - count);
+            assert_eq!(found.len(), count);
         }
     }
 
-    #[test]
-    fn unreadable_entries_count_towards_the_budget_and_keep_valid_neighbours() {
-        let home = tempfile::tempdir().unwrap();
-        let root = home.path().join("plugins");
+    fn plugin_root_with_valid_entry(home: &Path) -> std::path::PathBuf {
+        let root = home.join("plugins");
         let valid = root.join("valid");
         std::fs::create_dir_all(&valid).unwrap();
         std::fs::write(
@@ -1075,6 +1079,13 @@ mod tests {
             "name: valid\nversion: '1'\ndescription: fixture\n",
         )
         .unwrap();
+        root
+    }
+
+    #[test]
+    fn unreadable_entries_count_towards_the_budget_and_keep_valid_neighbours() {
+        let home = tempfile::tempdir().unwrap();
+        let root = plugin_root_with_valid_entry(home.path());
         let record = plugin_provenance::load(home.path());
         for (mut remaining, expected, count) in [
             (1, PluginScan::EntryLimit, 0),
