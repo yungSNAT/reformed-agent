@@ -114,4 +114,8 @@ fn a_rebuilt_agent_starts_with_an_unarmed_refill_watch() {
     trip_refill_watch(&agent, 800);
     let (rebuilt, _rows) = refill_agent();
     assert_eq!(*rebuilt.refill_watch(), RefillWatch::default());
+    // A delegated copy bound to another tool registry starts unarmed too.
+    let delegated = agent.clone_with_tool_registry(Arc::new(ToolRegistry::new()));
+    assert_eq!(*delegated.refill_watch(), RefillWatch::default());
+    assert!(agent.refill_watch().tripped());
 }

@@ -49,6 +49,41 @@ fn repeated_marginal_refills_pause_elective_compaction_and_warn_once() {
     assert_eq!(cycle(&mut watch, 5_000, 1, 10_050), RefillGate::Compact);
     assert!(!watch.tripped());
     assert_eq!(watch.strikes(), 0);
+    // A new pause warns once more.
+    cycle(&mut watch, 9_600, 1, 10_050);
+    cycle(&mut watch, 9_600, 1, 10_050);
+    assert!(matches!(
+        cycle(&mut watch, 9_600, 1, 10_050),
+        RefillGate::Paused(Some(_))
+    ));
+    assert_eq!(
+        watch.gate(10_200, THRESHOLD, LIMIT),
+        RefillGate::Paused(None)
+    );
+}
+
+#[test]
+fn a_reading_exactly_at_the_threshold_clears_the_compaction() {
+    let mut watch = RefillWatch::default();
+    watch.note_compacted();
+    watch.note_reading(THRESHOLD, THRESHOLD);
+    // Cleared with no headroom left: the next crossing is a strike.
+    watch.note_over_threshold(THRESHOLD + 1, THRESHOLD);
+    assert_eq!(watch.strikes(), 1);
+}
+
+#[test]
+fn a_step_of_exactly_a_quarter_of_the_threshold_is_large() {
+    assert!(is_large_step(7_500, 10_000, THRESHOLD));
+    assert!(!is_large_step(7_501, 10_000, THRESHOLD));
+    assert!(
+        !is_large_step(10_000, 9_000, THRESHOLD),
+        "a shrinking context"
+    );
+    assert!(
+        !is_large_step(0, 5, 0),
+        "a zero threshold makes no step large"
+    );
 }
 
 #[test]
