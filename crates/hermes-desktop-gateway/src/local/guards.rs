@@ -51,7 +51,8 @@ pub(super) fn log_tail(path: &Path, offset: u64) -> String {
     let mut text = String::new();
     let file = std::fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        // Disjoint bits, so `+` is `|`; `|` would leave an equivalent `^` mutant.
+        .custom_flags(libc::O_NOFOLLOW + libc::O_NONBLOCK)
         .open(path);
     if let Ok(mut file) = file {
         if let Ok(meta) = file.metadata() {

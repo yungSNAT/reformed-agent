@@ -84,6 +84,16 @@ mod unix_bounds {
     }
 
     #[test]
+    fn log_tail_does_not_follow_a_symlink() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target = dir.path().join("elsewhere");
+        std::fs::write(&target, "NOT_THE_LOG").expect("write target");
+        let link = dir.path().join("gateway.log");
+        std::os::unix::fs::symlink(&target, &link).expect("symlink");
+        assert_eq!(log_tail(&link, 0), "");
+    }
+
+    #[test]
     fn log_tail_refuses_an_endless_device() {
         // Seekable and readable without end, unlike a FIFO, which fails the seek anyway.
         assert_eq!(log_tail(std::path::Path::new("/dev/zero"), 0), "");
