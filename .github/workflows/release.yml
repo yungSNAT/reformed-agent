@@ -516,11 +516,16 @@ jobs:
           $startMenuLnk = Join-Path $startMenuDir 'Reformed Agent Desktop.lnk'
           $desktopLnk = Join-Path ([Environment]::GetFolderPath('CommonDesktopDirectory')) 'Reformed Agent Desktop.lnk'
           $wsh = New-Object -ComObject WScript.Shell
+          $installer = New-Object -ComObject WindowsInstaller.Installer
           $expectedExe = Join-Path $installDir 'reformed-desktop.exe'
           foreach ($lnk in @($startMenuLnk, $desktopLnk)) {
             if (-not (Test-Path -LiteralPath $lnk)) { throw "Missing installed shortcut: $lnk" }
             $sc = $wsh.CreateShortcut($lnk)
-            if ($sc.TargetPath -ne $expectedExe) { throw "Unexpected shortcut target for ${lnk}: $($sc.TargetPath)" }
+            # Advertised shortcuts identify an MSI component rather than a literal executable path.
+            $target = $installer.ShortcutTarget($lnk)
+            if (!$target -or $target.StringData(2) -ne 'MainFeature') { throw "Unexpected shortcut feature: $lnk" }
+            $exe = $installer.ComponentPath($target.StringData(1), $target.StringData(3))
+            if ($exe -ne $expectedExe) { throw "Unexpected shortcut target for ${lnk}: $exe" }
             if ("$($sc.WorkingDirectory)".TrimEnd('\') -ne $installDir.TrimEnd('\')) {
               throw "Unexpected shortcut working directory for ${lnk}: $($sc.WorkingDirectory)"
             }
