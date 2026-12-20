@@ -59,7 +59,9 @@ fn probe_lazy_fetch_guard(git: &std::ffi::OsStr) -> Option<LazyFetchGuard> {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .entry((git.to_owned(), printed))
-        .or_insert_with(|| honours_no_lazy_fetch_env(git, &std::env::temp_dir()));
+        .or_insert_with(|| {
+            honours_no_lazy_fetch_env(git, &std::env::temp_dir(), GIT_SNAPSHOT_TIMEOUT)
+        });
     Some(if honoured {
         LazyFetchGuard::NoLazyFetchEnv
     } else {
@@ -71,8 +73,9 @@ fn probe_lazy_fetch_guard(git: &std::ffi::OsStr) -> Option<LazyFetchGuard> {
 /// under `tmp`: a one-file repository is cloned with `--filter=blob:none` and
 /// its missing blob read with the variable set. A git that honours it fails
 /// the read and the blob stays missing. Any other outcome, including a
-/// directory that cannot be made, reads as not honoured.
-fn honours_no_lazy_fetch_env(git: &std::ffi::OsStr, tmp: &Path) -> bool {
+/// directory that cannot be made or a git command that runs past `timeout`,
+/// reads as not honoured.
+fn honours_no_lazy_fetch_env(git: &std::ffi::OsStr, tmp: &Path, timeout: Duration) -> bool {
     let Ok(dir) = tempfile::Builder::new()
         .prefix("hermes-lazy-fetch-")
         .tempdir_in(tmp)
@@ -91,7 +94,7 @@ fn honours_no_lazy_fetch_env(git: &std::ffi::OsStr, tmp: &Path) -> bool {
                 .env("GIT_TERMINAL_PROMPT", "0")
                 .stdin(Stdio::null())
                 .suppress_windows_console(),
-            GIT_SNAPSHOT_TIMEOUT,
+            timeout,
         )
     };
     let ok = |repo: &str, args: &[&str]| run(repo, args).filter(|output| output.status.success());
