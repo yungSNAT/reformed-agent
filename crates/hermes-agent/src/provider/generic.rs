@@ -388,10 +388,16 @@ impl GenericProvider {
         effective_model: &str,
         profile: Option<&str>,
         extra_body: Option<&Value>,
+        request_extra_body: Option<&Value>,
     ) -> Value {
         let model_supports_vision =
             Self::supports_multimodal_tool_results(profile, effective_model, extra_body);
-        let keep_signature = strict_tool_call::consumes_thought_signature(effective_model);
+        // The model on the wire once `chat_request_body` merges `request_extra_body`.
+        let mut wire = serde_json::json!({ "model": effective_model });
+        Self::merge_extra_body_fields(&mut wire, request_extra_body);
+        Self::restore_model_over_dynamic_alias(&mut wire, effective_model);
+        let wire_model = wire["model"].as_str().unwrap_or(effective_model);
+        let keep_signature = strict_tool_call::consumes_thought_signature(wire_model);
         let mut out = Vec::with_capacity(messages.len());
         let keep_empty_reasoning =
             provider_profiles::echoes_empty_reasoning(profile, effective_model);
@@ -470,6 +476,18 @@ impl GenericProvider {
         hermes_core::sanitize_tool_schemas(Some(&formatted)).unwrap_or(formatted)
     }
 
+    fn request_extra_body(
+        native_gemini: bool,
+        profile: Option<&str>,
+        extra_body: Option<&Value>,
+    ) -> Option<Value> {
+        if native_gemini {
+            provider_profiles::clean_extra_body_for_native_gemini(extra_body)
+        } else {
+            provider_profiles::clean_extra_body_for_profile(profile, extra_body)
+        }
+    }
+
     fn chat_request_body(&self, request: ChatRequestParams<'_>) -> Value {
         let ChatRequestParams {
             messages,
@@ -483,20 +501,16 @@ impl GenericProvider {
         let profile = self.profile_for_extra_body(extra_body);
         let native_gemini = provider_profiles::is_native_gemini_base_url(&self.base_url);
         let strict_tool_sanitize = Self::should_sanitize_tool_calls(extra_body);
-        let request_extra_body = if native_gemini {
-            provider_profiles::clean_extra_body_for_native_gemini(extra_body)
-        } else {
-            provider_profiles::clean_extra_body_for_profile(profile, extra_body)
-        };
+        let request_extra_body = Self::request_extra_body(native_gemini, profile, extra_body);
         let mut api_messages = Self::sanitize_messages_for_api(
             messages,
             strict_tool_sanitize,
             effective_model,
             profile,
             extra_body,
+            request_extra_body.as_ref(),
         );
         provider_profiles::normalize_messages_for_profile(profile, &mut api_messages);
-
         let mut body = serde_json::json!({
             "model": effective_model,
             "messages": api_messages,
@@ -504,17 +518,7 @@ impl GenericProvider {
         if stream {
             body["stream"] = Value::Bool(true);
         }
-
-        if let Some(mt) =
-            max_tokens.or_else(|| profile.and_then(provider_profiles::default_max_tokens))
-        {
-            body["max_tokens"] = serde_json::json!(mt);
-        }
-        if !profile.is_some_and(provider_profiles::omit_temperature) {
-            if let Some(temp) = temperature {
-                body["temperature"] = serde_json::json!(temp);
-            }
-        }
+        Self::apply_sampling_fields(&mut body, profile, max_tokens, temperature);
         if !tools.is_empty() {
             body["tools"] =
                 format_tools_for_openai_api_with_model(tools, effective_model, &self.base_url);
@@ -531,6 +535,29 @@ impl GenericProvider {
             );
         }
         self.apply_opencode_go_reasoning_controls(&mut body, effective_model);
+        Self::restore_model_over_dynamic_alias(&mut body, effective_model);
+        body
+    }
+
+    fn apply_sampling_fields(
+        body: &mut Value,
+        profile: Option<&str>,
+        max_tokens: Option<u32>,
+        temperature: Option<f64>,
+    ) {
+        if let Some(mt) =
+            max_tokens.or_else(|| profile.and_then(provider_profiles::default_max_tokens))
+        {
+            body["max_tokens"] = serde_json::json!(mt);
+        }
+        if !profile.is_some_and(provider_profiles::omit_temperature) {
+            if let Some(temp) = temperature {
+                body["temperature"] = serde_json::json!(temp);
+            }
+        }
+    }
+
+    fn restore_model_over_dynamic_alias(body: &mut Value, effective_model: &str) {
         if body
             .get("model")
             .and_then(Value::as_str)
@@ -539,7 +566,6 @@ impl GenericProvider {
         {
             body["model"] = serde_json::json!(effective_model);
         }
-        body
     }
 
     fn build_request(

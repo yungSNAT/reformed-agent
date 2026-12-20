@@ -69,6 +69,11 @@ mod tests {
     use super::{consumes_thought_signature, sanitize};
 
     fn replayed_tool_calls(model: &str, extra_content: Vec<Option<Value>>) -> Value {
+        let extra_body = json!({"strict_api": true});
+        request_body(model, &extra_body, extra_content)["messages"][0]["tool_calls"].clone()
+    }
+
+    fn request_body(model: &str, extra_body: &Value, extra_content: Vec<Option<Value>>) -> Value {
         let calls = extra_content
             .into_iter()
             .map(|extra_content| ToolCall {
@@ -82,16 +87,22 @@ mod tests {
             .collect();
         let messages = [Message::assistant_with_tool_calls(None, calls)];
         let provider = GenericProvider::new("https://openrouter.ai/api/v1", "key", model);
-        let body = provider.chat_request_body(ChatRequestParams {
+        provider.chat_request_body(ChatRequestParams {
             messages: &messages,
             tools: &[],
             max_tokens: None,
             temperature: None,
             effective_model: model,
-            extra_body: Some(&json!({"strict_api": true})),
+            extra_body: Some(extra_body),
             stream: false,
-        });
-        body["messages"][0]["tool_calls"].clone()
+        })
+    }
+
+    fn wire_body(model: &str, tool_call: Value) -> Value {
+        json!({
+            "model": model,
+            "messages": [{"role": "assistant", "tool_calls": [tool_call]}],
+        })
     }
 
     fn stripped_call() -> Value {
@@ -129,6 +140,39 @@ mod tests {
     fn strict_non_gemini_route_drops_extra_content() {
         let calls = replayed_tool_calls("openai/gpt-4o", vec![Some(signature())]);
         assert_eq!(calls, json!([stripped_call()]));
+    }
+
+    #[test]
+    fn extra_body_model_other_than_gemini_drops_extra_content() {
+        let to_gpt = json!({"strict_api": true, "model": "openai/gpt-4o"});
+        let body = request_body(
+            "google/gemini-3-pro-preview",
+            &to_gpt,
+            vec![Some(signature())],
+        );
+        assert_eq!(body, wire_body("openai/gpt-4o", stripped_call()));
+    }
+
+    #[test]
+    fn extra_body_gemini_model_keeps_extra_content() {
+        let to_gemini = json!({"strict_api": true, "model": "google/gemini-3-pro-preview"});
+        let body = request_body("openai/gpt-4o", &to_gemini, vec![Some(signature())]);
+        let mut kept = stripped_call();
+        kept["extra_content"] = signature();
+        assert_eq!(body, wire_body("google/gemini-3-pro-preview", kept));
+    }
+
+    #[test]
+    fn extra_body_dynamic_alias_keeps_the_effective_gemini_model() {
+        let to_alias = json!({"strict_api": true, "model": "openai:dynamic"});
+        let body = request_body(
+            "google/gemini-3-pro-preview",
+            &to_alias,
+            vec![Some(signature())],
+        );
+        let mut kept = stripped_call();
+        kept["extra_content"] = signature();
+        assert_eq!(body, wire_body("google/gemini-3-pro-preview", kept));
     }
 
     #[test]
