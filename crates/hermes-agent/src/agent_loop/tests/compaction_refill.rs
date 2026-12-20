@@ -86,7 +86,8 @@ fn refill_pause_never_blocks_a_context_over_the_limit() {
     agent.auto_compress_if_over_threshold(&mut ctx);
 
     assert!(compaction_started(&rows));
-    assert!(ctx.total_chars() < 1_120);
+    // The older turns were folded into a summary.
+    assert!(ctx.get_messages().len() < 8);
     // The next check is the verdict on this compaction.
     assert!(agent.refill_watch().tripped());
 }
@@ -99,7 +100,7 @@ fn refill_watch_scores_automatic_compactions_on_the_next_check() {
     agent.auto_compress_if_over_threshold(&mut ctx);
     assert!(compaction_started(&rows));
     assert_eq!(agent.refill_watch().strikes(), 0);
-    // The next check, under the threshold, clears it with real headroom.
+    // The next check is the verdict on that compaction.
     agent.auto_compress_if_over_threshold(&mut ctx);
     let watch = agent.refill_watch();
     assert!(!watch.tripped());
