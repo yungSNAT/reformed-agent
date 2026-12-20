@@ -8,6 +8,8 @@ use std::collections::HashMap;
 use hermes_core::{BudgetConfig, ToolCall, ToolResult};
 use hermes_skills::MAX_SKILL_CONTENT_CHARS;
 
+pub(crate) const TRUNCATION_MARKER: &str = "\n\n[... truncated ";
+
 /// Truncate a single result string to a UTF-8 boundary within `max_chars` bytes.
 ///
 /// If the content exceeds `max_chars`, it is truncated and a sentinel
@@ -21,7 +23,7 @@ pub fn truncate_result(content: &str, max_chars: usize) -> String {
     let cut = content.floor_char_boundary(max_chars);
     let truncated = &content[..cut];
     let removed = content[cut..].chars().count();
-    format!("{truncated}\n\n[... truncated {removed} characters ...]")
+    format!("{truncated}{TRUNCATION_MARKER}{removed} characters ...]")
 }
 
 /// Enforce budget on a batch of tool results.
@@ -38,7 +40,7 @@ pub fn enforce_budget(results: &mut [ToolResult], budget: &BudgetConfig, session
 }
 
 /// Whether a tool result is a skill's own instructions small enough to keep
-/// whole: a `skill_view` call without a non-empty `file_path` (read as the
+/// whole: a named `skill_view` call without a non-empty `file_path` (read as the
 /// tool reads it) whose result is at most [`MAX_SKILL_CONTENT_CHARS`] bytes.
 /// A `file_path` read, unreadable arguments or a larger result get the
 /// normal cuts and pruning. The budget cuts and pruning both apply this rule.
@@ -46,9 +48,13 @@ pub(crate) fn keeps_skill_view_whole(name: &str, arguments: &str, content: &str)
     name == "skill_view"
         && content.len() <= MAX_SKILL_CONTENT_CHARS
         && serde_json::from_str::<serde_json::Value>(arguments).is_ok_and(|args| {
-            args.get("file_path")
+            args.get("name")
                 .and_then(serde_json::Value::as_str)
-                .is_none_or(|path| path.trim().is_empty())
+                .is_some_and(|name| !name.trim().is_empty())
+                && args
+                    .get("file_path")
+                    .and_then(serde_json::Value::as_str)
+                    .is_none_or(|path| path.trim().is_empty())
         })
 }
 
@@ -363,5 +369,15 @@ mod tests {
     fn keeps_skill_view_whole_needs_the_tool_name() {
         assert!(keeps_skill_view_whole("skill_view", r#"{"name":"s"}"#, "x"));
         assert!(!keeps_skill_view_whole("read_file", r#"{"name":"s"}"#, "x"));
+    }
+
+    #[test]
+    fn skill_view_requires_a_nonblank_skill_name() {
+        for args in ["null", "[]", "{}", r#"{"name":2}"#, r#"{"name":"  "}"#] {
+            assert!(
+                !keeps_skill_view_whole("skill_view", args, "text"),
+                "{args}"
+            );
+        }
     }
 }
