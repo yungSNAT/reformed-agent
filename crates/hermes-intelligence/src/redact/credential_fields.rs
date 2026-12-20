@@ -140,8 +140,15 @@ fn classify_terminal(last: &str, prev: Option<&str>) -> bool {
 }
 
 pub(super) fn is_credential_key(key: &str) -> bool {
+    key != "PWD"
+        && (matches_credential_words(key)
+            || (key.bytes().any(|b| b.is_ascii_uppercase())
+                && matches_credential_words(&key.to_ascii_lowercase())))
+}
+
+fn matches_credential_words(key: &str) -> bool {
     let words = split_key_words(key);
-    let Some((last, init)) = (key != "PWD").then(|| words.split_last()).flatten() else {
+    let Some((last, init)) = words.split_last() else {
         return false;
     };
     if has_word("value|input", last) {
@@ -235,11 +242,11 @@ fn parse_json_key_header(
     {
         return None;
     }
-    let sep_pos = take_while_end(bytes, close_q + 1, is_hspace);
+    let sep_pos = take_while_end(bytes, close_q + 1, u8::is_ascii_whitespace);
     (bytes.get(sep_pos) == Some(&b':')).then(|| JsonKeyHeader {
         key_quote,
         close_slashes,
-        val_start: take_while_end(bytes, sep_pos + 1, is_hspace),
+        val_start: take_while_end(bytes, sep_pos + 1, u8::is_ascii_whitespace),
     })
 }
 
@@ -335,13 +342,6 @@ fn scan_env_value(bytes: &[u8], val_start: usize) -> Option<(usize, usize, usize
     (end > start).then_some((start, end, end))
 }
 
-fn scan_assign_value(text: &str, key_end: usize, eq_only: bool) -> Option<(usize, usize, usize)> {
-    let (sep, val_start) = parse_assign_sep(text, key_end)?;
-    (!eq_only || sep == b'=')
-        .then(|| scan_env_value(text.as_bytes(), val_start))
-        .flatten()
-}
-
 type SpanReplacement = (usize, usize, String);
 type WordMatcher = fn(&str, usize) -> Option<SpanReplacement>;
 
@@ -371,7 +371,10 @@ fn match_env_assign(text: &str, start: usize) -> Option<(usize, usize, String)> 
     {
         return None;
     }
-    let (inner_s, inner_e, total_e) = scan_assign_value(text, key_end, true)?;
+    let (b'=', val_start) = parse_assign_sep(text, key_end)? else {
+        return None;
+    };
+    let (inner_s, inner_e, total_e) = scan_env_value(bytes, val_start)?;
     let inner = &text[inner_s..inner_e];
     let quoted = b"\"'".contains(&bytes[inner_s - 1]);
     if is_skip_value(inner, quoted) {
@@ -400,9 +403,27 @@ fn match_password_assign(text: &str, start: usize) -> Option<(usize, usize, Stri
     if !has_word("password|passwd|pwd", &lower) || bytes.get(key_end).is_some_and(is_word_byte) {
         return None;
     }
-    let (inner_s, inner_e, total_e) = scan_assign_value(text, key_end, false)?;
+    let (sep, val_start) = parse_assign_sep(text, key_end)?;
+    let prefix = text[..start].trim_end_matches([' ', '\t']);
+    let prefix = prefix
+        .strip_suffix('-')
+        .unwrap_or(prefix)
+        .trim_end_matches([' ', '\t']);
+    let (inner_s, inner_e, total_e) = if sep == b':'
+        && !b"\"'#".contains(bytes.get(val_start)?)
+        && (prefix.is_empty() || prefix.ends_with(['\n', '\r']))
+    {
+        let line = text[val_start..].split(['\n', '\r']).next()?;
+        let end = val_start + plain_scalar(line).len();
+        (val_start, end, end)
+    } else {
+        scan_env_value(bytes, val_start)?
+    };
     let inner = &text[inner_s..inner_e];
-    if inner.chars().count() < 4 || is_non_secret_value(inner) {
+    if (sep == b'=' && inner_s == val_start && inner.contains('&'))
+        || inner.chars().count() < 4
+        || is_non_secret_value(inner)
+    {
         return None;
     }
     let extra =
@@ -412,10 +433,7 @@ fn match_password_assign(text: &str, start: usize) -> Option<(usize, usize, Stri
 
 /// Masks `password`/`passwd`/`pwd` assignments with `[REDACTED_PASSWORD]`.
 pub(super) fn redact_password_assignments(text: &str) -> String {
-    if text.contains('&')
-        || (!text.contains('=') && !text.contains(':'))
-        || !may_have_password_key(text)
-    {
+    if (!text.contains('=') && !text.contains(':')) || !may_have_password_key(text) {
         return text.to_string();
     }
     scan_word_replacements(text, match_password_assign)
@@ -461,13 +479,16 @@ fn config_quoted_span(body: &str, val_start: usize, quote: u8) -> Option<(usize,
     ok.then_some((val_start + 1, close - 1))
 }
 
-fn config_unquoted_span(body: &str, val_start: usize, sep: u8) -> Option<(usize, usize)> {
-    let rest = &body[val_start..];
+fn plain_scalar(rest: &str) -> &str {
     let bytes = rest.as_bytes();
     let cut = bytes
         .windows(2)
         .position(|w| is_hspace(&w[0]) && w[1] == b'#');
-    let val = rest[..cut.map_or(rest.len(), |i| i + 1)].trim_end_matches([' ', '\t']);
+    rest[..cut.map_or(rest.len(), |i| i + 1)].trim_end_matches([' ', '\t'])
+}
+
+fn config_unquoted_span(body: &str, val_start: usize, sep: u8) -> Option<(usize, usize)> {
+    let val = plain_scalar(&body[val_start..]);
     let ok = !val.is_empty() && !val.as_bytes().iter().any(u8::is_ascii_whitespace);
     (ok && !is_code_expression(val, sep)).then_some((val_start, val_start + val.len()))
 }

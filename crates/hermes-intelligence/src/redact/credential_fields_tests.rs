@@ -34,6 +34,17 @@ fn test_env_assignments_preserve_non_secrets_and_code() {
 }
 
 #[test]
+fn multiline_json_and_yaml_passwords_mask_the_whole_value() {
+    let json = "{\"ToKeN\"\r\n:\n \"demo_value\"}";
+    assert_eq!(redact_sensitive_text(json), "{\"ToKeN\"\r\n:\n \"***\"}");
+    let yaml = "password: demo remaining words # note\n  - passwd: a b c\r\nurl: /?a=1&b=2";
+    assert_eq!(
+        redact_sensitive_text(yaml),
+        "[REDACTED_PASSWORD] # note\n  - [REDACTED_PASSWORD]\r\nurl: /?a=1&b=2"
+    );
+}
+
+#[test]
 fn test_redact_json_value_with_escaped_quote() {
     let out = redact_sensitive_text(r#"{"api_key": "abc\"canaryEscQzx"}"#);
     assert_eq!(out, r#"{"api_key": "***"}"#);
@@ -83,7 +94,7 @@ fn credential_key_classifier_covers_new_names_and_rejects_non_secrets() {
         id_token|idToken|session_token|sessionToken|auth_token|authToken|signing_key|signingKey|\
         webhook_secret|webhookSecret|bot_token|botToken|encryption_key|encryptionKey|master_key|\
         masterKey|oauth2Token|pin|pin_code|pwd|db_pwd|bearer|secret_value|raw_secret|\
-        secret_input|api_key_value|key_material";
+        secret_input|api_key_value|key_material|access_ToKeN|ApI_KeY";
     for key in secret_keys.split('|') {
         assert!(is_credential_key(key), "expected credential key: {key}");
     }
