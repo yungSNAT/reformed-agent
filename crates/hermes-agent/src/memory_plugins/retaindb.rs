@@ -91,7 +91,7 @@ fn upload_file_schema() -> Value {
         "parameters": {
             "type": "object",
             "properties": {
-                "local_path": {"type": "string", "description": "Local file path to upload."},
+                "local_path": {"type": "string", "description": "Local file to upload (up to 4 MiB)."},
                 "remote_path": {"type": "string", "description": "Destination path, e.g. /reports/q1.pdf"},
                 "scope": {"type": "string", "enum": ["USER", "PROJECT", "ORG"], "description": "Access scope (default: PROJECT)."},
                 "ingest": {"type": "boolean", "description": "Also extract memories from file after upload (default: false)."}
@@ -765,9 +765,34 @@ fn build_seed_soul_url(st: &RetainState) -> Result<reqwest::Url, String> {
     http_guard::build_request_url(&validated, &path, "RetainDB")
 }
 
+fn read_retaindb_file(path: &Path) -> Result<Vec<u8>, String> {
+    if let Some(error) = crate::file_safety::read_block_error(path) {
+        return Err(error);
+    }
+    if !path.exists() {
+        return Err(format!("File not found: {}", path.display()));
+    }
+    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err(format!("Not a regular file: {}", path.display()));
+    }
+    let file = hermes_core::audit_ledger::open_regular_file_nonblocking(path)?;
+    http_guard::read_bounded_reader(
+        file,
+        Some(meta.len()),
+        http_guard::MAX_FILE_CONTENT_BYTES,
+        "RetainDB upload",
+        "file",
+    )
+}
+
+fn read_seed_soul(hermes_home: &Path) -> Option<String> {
+    let bytes = read_retaindb_file(&hermes_home.join("SOUL.md")).ok()?;
+    String::from_utf8(bytes).ok()
+}
+
 fn seed_retaindb_soul(st: &RetainState, hermes_home: &Path) {
-    let soul_path = hermes_home.join("SOUL.md");
-    let Ok(content) = std::fs::read_to_string(soul_path) else {
+    let Some(content) = read_seed_soul(hermes_home) else {
         return;
     };
     let content = content.trim().to_string();
@@ -937,14 +962,6 @@ fn prepare_upload_form(args: &Value) -> Result<Form, String> {
         return Err("local_path is required".into());
     }
     let path = Path::new(raw);
-    if !path.exists() {
-        return Err(format!("File not found: {raw}"));
-    }
-    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
-    if !meta.is_file() {
-        return Err(format!("Not a regular file: {raw}"));
-    }
-    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     let name = path
         .file_name()
         .and_then(|n| n.to_str())
@@ -967,6 +984,7 @@ fn prepare_upload_form(args: &Value) -> Result<Form, String> {
     if !valid_retaindb_file_scope(&scope) {
         return Err("scope must be USER, PROJECT, or ORG".into());
     }
+    let bytes = read_retaindb_file(path)?;
     let mime = retain_file_mime_type(path);
     let part = Part::bytes(bytes).file_name(name);
     let part = part.mime_str(mime).map_err(|e| e.to_string())?;
@@ -1172,6 +1190,24 @@ mod tests {
     }
 
     #[test]
+    fn seed_soul_skips_oversized_and_non_utf8_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("SOUL.md");
+        std::fs::write(&path, "Keep it simple.").unwrap();
+        assert_eq!(
+            read_seed_soul(tmp.path()).as_deref(),
+            Some("Keep it simple.")
+        );
+        std::fs::write(&path, [0xff]).unwrap();
+        assert!(read_seed_soul(tmp.path()).is_none());
+        std::fs::File::create(path)
+            .unwrap()
+            .set_len(http_guard::MAX_FILE_CONTENT_BYTES as u64 + 1)
+            .unwrap();
+        assert!(read_seed_soul(tmp.path()).is_none());
+    }
+
+    #[test]
     fn seed_retaindb_soul_skips_invalid_base_url() {
         let tmp = tempfile::tempdir().expect("tempdir");
         std::fs::write(tmp.path().join("SOUL.md"), "Stay safe.").expect("soul");
@@ -1202,6 +1238,30 @@ mod tests {
                 "retaindb_delete_file",
             ]
         );
+    }
+
+    #[test]
+    fn retaindb_upload_checks_protected_paths_before_file_access() {
+        let tmp = tempfile::tempdir().unwrap();
+        let protected = tmp.path().join(".env.test");
+        let err = prepare_upload_form(&json!({"local_path": protected})).unwrap_err();
+        assert!(err.contains("secret-bearing environment file"), "{err}");
+    }
+
+    #[test]
+    fn retaindb_upload_accepts_the_limit_and_rejects_one_byte_more() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("sample.txt");
+        let args = json!({"local_path": path});
+        let file = std::fs::File::create(&path).unwrap();
+        let limit = http_guard::MAX_FILE_CONTENT_BYTES as u64;
+        file.set_len(limit).unwrap();
+        prepare_upload_form(&args).unwrap();
+        file.set_len(limit + 1).unwrap();
+        let Err(err) = prepare_upload_form(&args) else {
+            panic!("accepted an oversized upload");
+        };
+        assert!(err.contains("exceeded maximum size"), "{err}");
     }
 
     #[test]

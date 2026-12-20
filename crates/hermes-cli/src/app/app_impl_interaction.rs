@@ -140,6 +140,8 @@ impl App {
         self.invoke_session_lifecycle_hook(HookType::OnSessionFinalize, &session_id);
         self.notify_memory_session_switch(&session_id, "", true);
         self.messages.clear();
+        // An empty conversation lifts any automatic-compaction pause.
+        self.agent.refill_watch().reset();
         self.ui_messages.clear();
         self.last_usage = None;
         self.session_usage = None;
@@ -898,8 +900,7 @@ impl App {
                             Self::emit_lifecycle_event(
                                 &self.stream_handle_shared,
                                 format!(
-                                    "auth refresh retries exhausted ({})",
-                                    auth_refresh_retry_limit
+                                    "auth refresh retries exhausted ({auth_refresh_retry_limit})"
                                 ),
                             );
                         }

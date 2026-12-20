@@ -85,11 +85,12 @@ fn mem0_and_supermemory_oversized_and_redacted_errors_are_bounded() {
     let err_500 = Mem0MemoryPlugin::send_json(
         &mem0_cfg(base.clone(), secret),
         Method::GET,
-        "/fail",
+        "/fail/private-request-segment",
         None,
         None,
     )
     .expect_err("500 must fail");
+    assert!(!err_500.contains("private-request-segment"));
     assert!(err_500.contains("...[truncated]"), "{err_500}");
     assert!(!err_500.contains(secret), "secret leaked: {err_500}");
 
@@ -131,12 +132,13 @@ fn retaindb_oversized_and_transport_errors_fail_boundedly() {
     let mem0_dead = Mem0MemoryPlugin::send_json(
         &mem0_cfg("http://127.0.0.1:0".to_string(), secret),
         Method::GET,
-        "/x",
+        "/private-transport-path",
         None,
         None,
     )
     .expect_err("dead loopback port must fail");
     assert!(mem0_dead.contains("Mem0 request GET"), "{mem0_dead}");
+    assert!(!mem0_dead.contains("private-transport-path"));
     assert!(!mem0_dead.contains(secret), "secret leaked: {mem0_dead}");
 }
 

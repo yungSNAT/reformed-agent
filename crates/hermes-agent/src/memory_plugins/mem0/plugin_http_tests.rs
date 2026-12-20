@@ -236,13 +236,14 @@ fn mem0_and_supermemory_redirects_fail_closed_with_zero_followups() {
     let secret = "cred-redirect-guard-99";
     let (redirect_url, trap_hits, seen) = start_redirect_fixture();
     let mem0_err = Mem0MemoryPlugin::send_json(
-        &mem0_cfg(redirect_url.clone(), secret),
+        &mem0_cfg(format!("{redirect_url}/private-base-segment"), secret),
         Method::GET,
         "/memories",
         None,
         None,
     )
     .expect_err("mem0 must reject 302 redirect");
+    assert!(!mem0_err.contains("private-base-segment"));
     assert_redirect_error_and_headers(&mem0_err, secret, &seen, &trap_hits);
 
     let (redirect_url2, trap_hits2, seen2) = start_redirect_fixture();

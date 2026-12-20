@@ -229,27 +229,56 @@ impl io::Read for FailingReader {
 
 #[test]
 fn bounded_reader_enforces_declared_and_streamed_limits() {
-    let ok = http_guard::read_bounded_reader(&b"1234"[..], Some(4), 4, "Mem0")
+    let ok = http_guard::read_bounded_reader(&b"1234"[..], Some(4), 4, "Mem0", "response")
         .expect("exact boundary should succeed");
     assert_eq!(ok, b"1234");
 
-    let declared_err = http_guard::read_bounded_reader(&b"x"[..], Some(5), 4, "Mem0")
+    let declared_err = http_guard::read_bounded_reader(&b"x"[..], Some(5), 4, "Mem0", "response")
         .expect_err("oversized Content-Length must fail closed");
     assert!(
         declared_err.contains("exceeded maximum size of 4 bytes"),
         "{declared_err}"
     );
 
-    let streamed_err = http_guard::read_bounded_reader(&b"12345"[..], None, 4, "Mem0")
+    let streamed_err = http_guard::read_bounded_reader(&b"12345"[..], None, 4, "Mem0", "response")
         .expect_err("oversized streamed body must fail closed");
     assert!(
         streamed_err.contains("exceeded maximum size of 4 bytes"),
         "{streamed_err}"
     );
 
-    let io_err = http_guard::read_bounded_reader(FailingReader, None, 16, "Mem0")
+    let io_err = http_guard::read_bounded_reader(FailingReader, None, 16, "Mem0", "response")
         .expect_err("reader error must propagate");
     assert!(io_err.contains("failed to read response body"), "{io_err}");
+}
+
+#[test]
+fn error_body_limit_never_exposes_a_partial_key() {
+    let key = "synthetic-boundary-key";
+    let padding = "x".repeat(http_guard::MAX_ERROR_BODY_BYTES - key.len() + 1);
+    let body = format!("{padding}{key}");
+    let error = http_guard::read_bounded_error_reader(
+        body.as_bytes(),
+        http_guard::MAX_ERROR_BODY_BYTES,
+        Some(key),
+    );
+    assert!(!error.contains("synthetic-boundary"));
+    assert!(error.contains("...[truncated]"));
+    let interrupted = std::io::Read::chain(&b"synthetic-boundary"[..], FailingReader);
+    assert_eq!(
+        http_guard::read_bounded_error_reader(interrupted, 256, Some(key)),
+        "[incomplete response]"
+    );
+}
+
+#[test]
+fn parse_preview_never_exposes_a_partial_key() {
+    let key = "synthetic-boundary-key";
+    let body = format!("{}{key}", "x".repeat(512 - key.len() + 1));
+    let error = http_guard::parse_json_body(body.as_bytes(), "Mem0", false, Some(key))
+        .expect_err("invalid JSON");
+    assert!(!error.contains("synthetic-boundary"));
+    assert!(error.contains("response parse error"));
 }
 
 #[test]

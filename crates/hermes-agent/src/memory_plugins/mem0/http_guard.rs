@@ -318,10 +318,11 @@ pub(in crate::memory_plugins) fn read_bounded_reader<R: Read>(
     declared_len: Option<u64>,
     max_bytes: usize,
     context: &str,
+    source: &str,
 ) -> Result<Vec<u8>, String> {
     if declared_len.is_some_and(|len| len > max_bytes as u64) {
         return Err(format!(
-            "{context}: response exceeded maximum size of {max_bytes} bytes"
+            "{context}: {source} exceeded maximum size of {max_bytes} bytes"
         ));
     }
     let limit = (max_bytes as u64).saturating_add(1);
@@ -329,10 +330,10 @@ pub(in crate::memory_plugins) fn read_bounded_reader<R: Read>(
     reader
         .take(limit)
         .read_to_end(&mut body)
-        .map_err(|e| format!("{context}: failed to read response body: {e}"))?;
+        .map_err(|e| format!("{context}: failed to read {source} body: {e}"))?;
     if body.len() > max_bytes {
         return Err(format!(
-            "{context}: response exceeded maximum size of {max_bytes} bytes"
+            "{context}: {source} exceeded maximum size of {max_bytes} bytes"
         ));
     }
     Ok(body)
@@ -344,7 +345,7 @@ pub(in crate::memory_plugins) fn read_bounded_response(
     context: &str,
 ) -> Result<Vec<u8>, String> {
     let declared = resp.content_length();
-    read_bounded_reader(resp, declared, max_bytes, context)
+    read_bounded_reader(resp, declared, max_bytes, context, "response")
 }
 
 pub(in crate::memory_plugins) fn read_bounded_error_reader<R: Read>(
@@ -354,9 +355,15 @@ pub(in crate::memory_plugins) fn read_bounded_error_reader<R: Read>(
 ) -> String {
     let limit = (max_bytes as u64).saturating_add(1);
     let mut buf = Vec::new();
-    let _ = reader.take(limit).read_to_end(&mut buf);
+    if reader.take(limit).read_to_end(&mut buf).is_err() {
+        return "[incomplete response]".to_string();
+    }
     let truncated = buf.len() > max_bytes;
     if truncated {
+        // The limit can split a raw key, so exact replacements cannot protect a partial body.
+        if secret.is_some() {
+            return "[REDACTED]...[truncated]".to_string();
+        }
         buf.truncate(max_bytes);
     }
     let mut text = String::from_utf8_lossy(&buf).into_owned();
@@ -377,10 +384,8 @@ pub(in crate::memory_plugins) fn parse_json_body(
         return Ok(json!({}));
     }
     serde_json::from_str::<Value>(&body_text).map_err(|e| {
-        let preview = redact_credentials(
-            &truncate_utf8_preview(&body_text, MAX_PARSE_ERROR_PREVIEW_BYTES),
-            secret,
-        );
+        let redacted = redact_credentials(&body_text, secret);
+        let preview = truncate_utf8_preview(&redacted, MAX_PARSE_ERROR_PREVIEW_BYTES);
         format!("{label} response parse error: {e}; body={preview}")
     })
 }
@@ -396,23 +401,19 @@ pub(in crate::memory_plugins) fn read_bounded_json(
     parse_json_body(&bytes, label, empty_as_object, secret)
 }
 
-fn handle_json_response(
-    resp: Response,
-    spec: &JsonRequestSpec<'_>,
-    url: &Url,
-) -> Result<Value, String> {
+fn handle_json_response(resp: Response, spec: &JsonRequestSpec<'_>) -> Result<Value, String> {
     let status = resp.status();
     if status.is_redirection() {
         return Err(format!(
-            "{} request {} {} rejected redirect {}",
-            spec.label, spec.method, url, status
+            "{} request {} rejected redirect {}",
+            spec.label, spec.method, status
         ));
     }
     if !status.is_success() {
         let body_text = read_bounded_error_reader(resp, MAX_ERROR_BODY_BYTES, spec.api_key);
         return Err(format!(
-            "{} request {} {} returned {}: {}",
-            spec.label, spec.method, url, status, body_text
+            "{} request {} returned {}: {}",
+            spec.label, spec.method, status, body_text
         ));
     }
     read_bounded_json(
@@ -455,13 +456,13 @@ pub(in crate::memory_plugins) fn send_json_request(
     let validated = validate_base_url(spec.base_url, spec.label)?;
     let url = build_request_url(&validated, spec.path, spec.label)?;
     let client = pooled_client(validated.is_loopback, spec.timeout, spec.label)?;
-    let req = build_json_request(&client, url.clone(), spec);
+    let req = build_json_request(&client, url, spec);
     let resp = req.send().map_err(|e| {
         format_transport_error(
-            &format!("{} request {} {} failed", spec.label, spec.method, url),
+            &format!("{} request {} failed", spec.label, spec.method),
             e,
             spec.api_key,
         )
     })?;
-    handle_json_response(resp, spec, &url)
+    handle_json_response(resp, spec)
 }
