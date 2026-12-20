@@ -40,10 +40,7 @@ mod unix_bounds {
 
     use tokio::sync::Semaphore;
 
-    use super::super::{
-        log_tail, record_pid, try_acquire_control_permit, MAX_CONTROL_CONNECTIONS,
-        MAX_LOCK_RECORD_BYTES, MAX_LOG_TAIL_BYTES,
-    };
+    use super::super::{log_tail, record_pid, MAX_LOCK_RECORD_BYTES, MAX_LOG_TAIL_BYTES};
 
     #[test]
     fn record_pid_parses_valid_record_and_caps_oversized_input() {
@@ -53,6 +50,19 @@ mod unix_bounds {
         std::fs::write(&path, r#"{"pid":4242,"kind":"hermes-gateway"}"#).expect("write valid lock");
         let mut valid_file = std::fs::File::open(&path).expect("open valid lock");
         assert_eq!(record_pid(&mut valid_file), Some(4242));
+
+        let mut exact = format!("{:>4096}", r#"{"pid":4242}"#);
+        std::fs::write(&path, &exact).unwrap();
+        assert_eq!(
+            record_pid(&mut std::fs::File::open(&path).unwrap()),
+            Some(4242)
+        );
+        for suffix in [' ', 'x'] {
+            exact.push(suffix);
+            std::fs::write(&path, &exact).unwrap();
+            assert_eq!(record_pid(&mut std::fs::File::open(&path).unwrap()), None);
+            exact.pop();
+        }
 
         let mut huge = String::from(r#"{"pid":4242,"pad":""#);
         huge.extend(std::iter::repeat_n(
@@ -81,6 +91,16 @@ mod unix_bounds {
         let tail = log_tail(&log_path, 0);
         assert!(tail.ends_with("TAIL_MARKER"), "tail was: {tail}");
         assert!(tail.chars().count() <= crate::local::MAX_DETAIL);
+    }
+
+    #[test]
+    fn log_tail_caps_reads_even_when_the_log_grows_after_stat() {
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(&[b'a'; 16_384]).unwrap();
+        let observed_len = file.metadata().unwrap().len();
+        file.write_all(b"appended").unwrap();
+        let tail = super::super::read_log_tail(file, 0, observed_len);
+        assert_eq!(tail, "a".repeat(crate::local::MAX_DETAIL));
     }
 
     #[test]
@@ -151,17 +171,44 @@ mod unix_bounds {
         }
     }
 
-    #[test]
-    fn control_permit_enforces_upper_bound_and_releases_on_drop() {
-        let permits = Arc::new(Semaphore::new(MAX_CONTROL_CONNECTIONS));
-        let mut held = Vec::with_capacity(MAX_CONTROL_CONNECTIONS);
-        for _ in 0..MAX_CONTROL_CONNECTIONS {
-            let permit = try_acquire_control_permit(&permits).expect("permit within limit");
-            held.push(permit);
+    #[tokio::test]
+    async fn control_listener_enforces_the_64_connection_limit() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::{UnixListener, UnixStream};
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let (_web, webapp) = crate::webapp::bind_with(
+            dir.path(),
+            crate::webapp::settings::Settings::default(),
+            None,
+        )
+        .unwrap();
+        let socket = dir.path().join("c");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let control = Arc::new(crate::local::Control {
+            home: dir.path().to_path_buf(),
+            instance_id: "i".into(),
+            api_origin: "http://127.0.0.1:1".into(),
+            tickets: Arc::default(),
+            webapp,
+        });
+        let server = tokio::spawn(crate::local::serve_control(listener, control));
+        let mut held = Vec::new();
+        for _ in 0..64 {
+            held.push(UnixStream::connect(&socket).await.unwrap());
         }
-        assert!(try_acquire_control_permit(&permits).is_none());
-
-        drop(held.pop());
-        assert!(try_acquire_control_permit(&permits).is_some());
+        let mut extra = UnixStream::connect(&socket).await.unwrap();
+        let read = tokio::time::timeout(std::time::Duration::from_secs(1), extra.read_u8())
+            .await
+            .unwrap();
+        assert!(matches!(
+            read.unwrap_err().kind(),
+            std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::ConnectionReset
+        ));
+        let mut last = held.pop().unwrap();
+        last.write_all(b"{\"verb\":\"identify\"}\n").await.unwrap();
+        let mut reply = String::new();
+        last.read_to_string(&mut reply).await.unwrap();
+        assert!(reply.contains("\"instance_id\":\"i\""));
+        server.abort();
     }
 }

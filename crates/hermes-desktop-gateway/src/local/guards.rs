@@ -37,9 +37,12 @@ pub(super) fn try_acquire_control_permit(permits: &Arc<Semaphore>) -> Option<Own
 pub(super) fn record_pid(file: &mut std::fs::File) -> Option<u32> {
     let mut record = String::new();
     file.by_ref()
-        .take(MAX_LOCK_RECORD_BYTES)
+        .take(MAX_LOCK_RECORD_BYTES + 1)
         .read_to_string(&mut record)
         .ok()?;
+    if record.len() as u64 > MAX_LOCK_RECORD_BYTES {
+        return None;
+    }
     let pid = serde_json::from_str::<Value>(&record).ok()?["pid"].as_u64()?;
     u32::try_from(pid).ok()
 }
@@ -48,22 +51,28 @@ pub(super) fn record_pid(file: &mut std::fs::File) -> Option<u32> {
 /// and trimmed to at most [`super::MAX_DETAIL`] characters.
 #[cfg(unix)]
 pub(super) fn log_tail(path: &Path, offset: u64) -> String {
-    let mut text = String::new();
     let file = std::fs::OpenOptions::new()
         .read(true)
         // Disjoint bits, so `+` is `|`; `|` would leave an equivalent `^` mutant.
         .custom_flags(libc::O_NOFOLLOW + libc::O_NONBLOCK)
         .open(path);
-    if let Ok(mut file) = file {
+    if let Ok(file) = file {
         if let Some(meta) = file.metadata().ok().filter(std::fs::Metadata::is_file) {
-            let from = offset.max(meta.len().saturating_sub(MAX_LOG_TAIL_BYTES));
-            if file.seek(SeekFrom::Start(from)).is_ok() {
-                let mut raw = Vec::new();
-                let _ = file.take(MAX_LOG_TAIL_BYTES).read_to_end(&mut raw);
-                text = String::from_utf8_lossy(&raw).into_owned();
-            }
+            return read_log_tail(file, offset, meta.len());
         }
     }
+    String::new()
+}
+
+#[cfg(unix)]
+pub(super) fn read_log_tail(mut file: std::fs::File, offset: u64, observed_len: u64) -> String {
+    let from = offset.max(observed_len.saturating_sub(MAX_LOG_TAIL_BYTES));
+    if file.seek(SeekFrom::Start(from)).is_err() {
+        return String::new();
+    }
+    let mut raw = Vec::new();
+    let _ = file.take(MAX_LOG_TAIL_BYTES).read_to_end(&mut raw);
+    let text = String::from_utf8_lossy(&raw);
     let text = text.trim();
     let skip = text.chars().count().saturating_sub(super::MAX_DETAIL);
     text.chars().skip(skip).collect()
