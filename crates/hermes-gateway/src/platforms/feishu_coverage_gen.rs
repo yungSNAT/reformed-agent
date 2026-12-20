@@ -13,6 +13,18 @@ fn test_config() -> FeishuConfig {
     }
 }
 
+#[test]
+fn closed_local_url_uses_its_reserved_loopback_port() {
+    let (url, reserved) = closed_local_url();
+    let addr: std::net::SocketAddr = url.strip_prefix("http://").unwrap().parse().unwrap();
+    assert_eq!(addr.ip(), std::net::Ipv4Addr::LOCALHOST);
+    assert_ne!(addr.port(), 0);
+    assert_eq!(
+        reserved.map(|socket| socket.local_addr().unwrap()),
+        cfg!(not(target_os = "macos")).then_some(addr)
+    );
+}
+
 fn closed_local_url() -> (String, Option<tokio::net::TcpSocket>) {
     let reserved = tokio::net::TcpSocket::new_v4().expect("socket");
     reserved
