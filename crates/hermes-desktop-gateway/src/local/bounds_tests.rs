@@ -119,6 +119,27 @@ mod unix_bounds {
         assert_eq!(log_tail(std::path::Path::new("/dev/zero"), 0), "");
     }
 
+    #[test]
+    fn discovery_retries_temporary_rejections_but_rejects_bad_data() {
+        use crate::local::{discovery_from_reply, Discovery};
+        use std::io::ErrorKind;
+        let home = std::path::Path::new("/tmp");
+        for reply in [
+            Ok(Vec::new()),
+            Err(ErrorKind::ConnectionReset.into()),
+            Err(ErrorKind::BrokenPipe.into()),
+        ] {
+            assert!(matches!(
+                discovery_from_reply(reply, home),
+                Discovery::Starting
+            ));
+        }
+        assert!(matches!(
+            discovery_from_reply(Ok(b"bad".to_vec()), home),
+            Discovery::Found(verdict) if verdict.reason_code == Some("invalid_control_peer")
+        ));
+    }
+
     #[tokio::test]
     async fn control_connection_without_a_permit_is_dropped_unanswered() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};

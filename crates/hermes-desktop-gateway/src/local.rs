@@ -1240,6 +1240,19 @@ fn ensure_own_target(target: &Path, uid: u32) -> Result<(), String> {
 
 fn discovery_from_reply(reply: std::io::Result<Vec<u8>>, home: &Path) -> Discovery {
     match reply {
+        // A full Unix listener drops a new connection without answering. Retry
+        // within the existing deadline, but still reject malformed replies.
+        #[cfg(unix)]
+        Ok(line) if line.is_empty() => Discovery::Starting,
+        #[cfg(unix)]
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::BrokenPipe
+            ) =>
+        {
+            Discovery::Starting
+        }
         Ok(line) => Discovery::Found(endpoint_verdict(&line, home)),
         // A starved owner: keep waiting until the deadline.
         Err(e)
