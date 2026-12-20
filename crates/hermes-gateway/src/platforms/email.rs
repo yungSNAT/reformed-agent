@@ -947,8 +947,6 @@ fn read_unseen_imap_messages(
 
 fn append_base64_lines(body: &mut String, data: &[u8]) {
     // Each 57-byte chunk encodes to one 76-column MIME line, including padding.
-    let encoded_len = data.len().div_ceil(3) * 4;
-    body.reserve(encoded_len + encoded_len / 76 * 2);
     for chunk in data.chunks(57) {
         let start = body.len();
         STANDARD.encode_string(chunk, body);
