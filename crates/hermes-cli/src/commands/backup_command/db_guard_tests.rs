@@ -11,8 +11,8 @@ use rusqlite::{Connection, OpenFlags};
 use tempfile::tempdir;
 
 use super::db_guard::{
-    format_profile_output, has_reparse_point_attr, open_hardened_sqlite, read_capped_stream,
-    run_bounded_command, run_profile_command, scrubbed_profile_env_from, sqlite_sidecar_path,
+    format_profile_output, open_hardened_sqlite, read_capped_stream, run_bounded_command,
+    run_profile_command, scrubbed_profile_env_from, sqlite_sidecar_path,
     untrusted_sqlite_open_flags, validate_sqlite_file_and_sidecars, verify_untrusted_sqlite_db,
     BoundedCommandOutput, CapturedStream, PROFILE_OUTPUT_CAP_BYTES, TRUNCATED_OUTPUT_NOTICE,
 };
@@ -111,17 +111,13 @@ fn write_snapshot_with_db(home: &Path, id: &str) -> PathBuf {
 }
 
 #[test]
-fn open_flags_and_reparse_bit_enforce_readonly_non_uri_contract() {
+fn open_flags_enforce_readonly_non_uri_contract() {
     let flags = untrusted_sqlite_open_flags();
     assert!(flags.contains(OpenFlags::SQLITE_OPEN_READ_ONLY));
     assert!(flags.contains(OpenFlags::SQLITE_OPEN_NO_MUTEX));
     assert!(!flags.contains(OpenFlags::SQLITE_OPEN_URI));
     assert!(!flags.contains(OpenFlags::SQLITE_OPEN_CREATE));
     assert!(!flags.contains(OpenFlags::SQLITE_OPEN_READ_WRITE));
-    assert!(has_reparse_point_attr(0x0400));
-    assert!(has_reparse_point_attr(0x0420));
-    assert!(!has_reparse_point_attr(0x0020));
-    assert!(!has_reparse_point_attr(0));
     assert_eq!(
         sqlite_sidecar_path(Path::new("snap/sessions.db"), "-wal"),
         PathBuf::from("snap/sessions.db-wal")
@@ -148,6 +144,23 @@ fn verify_untrusted_sqlite_accepts_valid_db_and_regular_sidecars() {
     .expect("populate wal fixture");
     drop(conn);
     verify_untrusted_sqlite_db(&wal_db).expect("clean WAL db should pass quick_check");
+}
+
+#[test]
+fn verify_untrusted_sqlite_accepts_read_only_regular_files() {
+    let tmp = tempdir().expect("create tempdir");
+    let db_path = tmp.path().join("readonly.db");
+    create_valid_db(&db_path);
+    let sidecar = sqlite_sidecar_path(&db_path, "-journal");
+    write_private_file(&sidecar, b"");
+    for path in [&db_path, &sidecar] {
+        let mut perms = fs::metadata(path)
+            .expect("read fixture metadata")
+            .permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(path, perms).expect("mark fixture read-only");
+    }
+    validate_sqlite_file_and_sidecars(&db_path).expect("read-only regular files should pass");
 }
 
 #[test]
@@ -208,7 +221,7 @@ fn verify_untrusted_sqlite_rejects_missing_corrupt_and_directory_targets() {
     let dir_target = tmp.path().join("dir.db");
     fs::create_dir(&dir_target).expect("create directory fixture");
     let dir_err = verify_untrusted_sqlite_db(&dir_target).expect_err("directory db must fail");
-    assert!(dir_err.contains("refused non-regular file for database file"));
+    assert!(dir_err.contains("refused link or non-regular file for database file"));
 
     let corrupt_page = tmp.path().join("corrupt_page.db");
     let conn = Connection::open(&corrupt_page).expect("open corrupt page db");
@@ -235,8 +248,22 @@ fn verify_untrusted_sqlite_rejects_linked_reparse_and_dir_sidecars() {
     let linked_db = tmp.path().join("linked.db");
     create_link_or_reparse(&outside, &linked_db);
     let linked_err = verify_untrusted_sqlite_db(&linked_db).expect_err("linked DB must fail");
-    assert!(linked_err.contains("refused symlink or reparse point for database file"));
+    assert!(linked_err.contains("refused link or non-regular file for database file"));
     remove_link_or_reparse(&linked_db);
+
+    #[cfg(unix)]
+    {
+        let target = tmp.path().join("target.db");
+        create_valid_db(&target);
+        std::os::unix::fs::symlink(&target, &linked_db).expect("link to a valid database");
+        let file_link_err =
+            verify_untrusted_sqlite_db(&linked_db).expect_err("link to a valid DB must fail");
+        assert!(
+            file_link_err.contains("refused link or non-regular file for database file"),
+            "{file_link_err}"
+        );
+        remove_link_or_reparse(&linked_db);
+    }
 
     let db_path = tmp.path().join("real.db");
     create_valid_db(&db_path);
@@ -244,36 +271,49 @@ fn verify_untrusted_sqlite_rejects_linked_reparse_and_dir_sidecars() {
         let sidecar = sqlite_sidecar_path(&db_path, suffix);
         fs::create_dir(&sidecar).expect("create dir sidecar");
         let dir_err = verify_untrusted_sqlite_db(&db_path).expect_err("dir sidecar must fail");
-        assert!(dir_err.contains("refused non-regular file for database sidecar"));
+        assert!(dir_err.contains("refused link or non-regular file for database sidecar"));
         fs::remove_dir(&sidecar).expect("remove dir sidecar");
 
         create_link_or_reparse(&outside, &sidecar);
         let link_err = verify_untrusted_sqlite_db(&db_path).expect_err("link sidecar must fail");
-        assert!(link_err.contains("refused symlink or reparse point for database sidecar"));
+        assert!(link_err.contains("refused link or non-regular file for database sidecar"));
         remove_link_or_reparse(&sidecar);
     }
 }
 
 #[test]
-fn restore_refuses_linked_wal_sidecar_without_modifying_home() {
+fn restore_refuses_linked_wal_sidecar_without_modifying_home_or_snapshot() {
     let tmp = tempdir().expect("create tempdir");
     let outside = tmp.path().join("outside");
     let home = tmp.path().join("home");
     fs::create_dir(&outside).expect("create outside dir");
     fs::create_dir(&home).expect("create home dir");
     write_private_file(&home.join("config.yaml"), b"live");
+    let live_db = home.join("sessions.db");
+    Connection::open(&live_db)
+        .and_then(|db| db.execute_batch("CREATE TABLE live(v TEXT);"))
+        .expect("seed live database");
     let snap = write_snapshot_with_db(&home, "s1");
+    let snap_db = snap.join("sessions.db");
+    let read = |path: &Path| fs::read(path).expect("read database bytes");
+    let (live_before, snap_before) = (read(&live_db), read(&snap_db));
 
-    let wal_link = sqlite_sidecar_path(&snap.join("sessions.db"), "-wal");
+    let wal_link = sqlite_sidecar_path(&snap_db, "-wal");
     create_link_or_reparse(&outside, &wal_link);
     let restore_err = restore(&home, "s1").expect_err("restore must refuse linked wal sidecar");
     assert!(
-        restore_err.contains("refused symlink or reparse point for database sidecar"),
+        restore_err.contains("refused link or non-regular file for database sidecar"),
         "{restore_err}"
     );
     assert_eq!(
         fs::read_to_string(home.join("config.yaml")).expect("read live config"),
         "live"
+    );
+    assert_eq!(read(&live_db), live_before, "live database unchanged");
+    assert_eq!(read(&snap_db), snap_before, "snapshot database unchanged");
+    assert!(
+        fs::symlink_metadata(&wal_link).is_ok(),
+        "linked sidecar left in place"
     );
     remove_link_or_reparse(&wal_link);
 }
@@ -288,6 +328,7 @@ fn scrubbed_profile_env_drops_secrets_and_keeps_profile_and_system_vars() {
         ("HOME", "/tmp/user"),
         ("TEMP", "/tmp"),
         ("LC_ALL", "C.UTF-8"),
+        ("SystemRoot", "C:\\Windows"),
         ("OPENAI_API_KEY", "scrub-openai-dummy"),
         ("ANTHROPIC_API_KEY", "scrub-anthropic-dummy"),
         ("GITHUB_TOKEN", "scrub-github-dummy"),
@@ -307,6 +348,7 @@ fn scrubbed_profile_env_drops_secrets_and_keeps_profile_and_system_vars() {
         "HOME",
         "TEMP",
         "LC_ALL",
+        "SystemRoot",
     ] {
         assert!(kept.contains_key(key), "must retain {key}");
     }
@@ -412,6 +454,20 @@ fn read_capped_stream_and_formatter_enforce_exact_cap_and_notice() {
         stderr: CapturedStream::default(),
     });
     assert_eq!(plain, "ok");
+
+    for (stdout_truncated, stderr_truncated) in [(true, false), (false, true)] {
+        let one_truncated = format_profile_output(&BoundedCommandOutput {
+            stdout: CapturedStream {
+                bytes: b"out".to_vec(),
+                truncated: stdout_truncated,
+            },
+            stderr: CapturedStream {
+                bytes: b"err".to_vec(),
+                truncated: stderr_truncated,
+            },
+        });
+        assert_eq!(one_truncated, format!("outerr{TRUNCATED_OUTPUT_NOTICE}"));
+    }
 }
 
 #[test]
@@ -451,18 +507,22 @@ fn bounded_command_caps_stdout_and_stderr_at_256_kib_per_stream() {
 
 #[test]
 fn bounded_command_kills_subprocess_on_timeout() {
+    let tmp = tempdir().expect("create tempdir");
+    let marker = tmp.path().join("survived");
+    // The child writes `marker` two seconds in, unless it is killed at the timeout.
     #[cfg(unix)]
     let cmd = {
-        let mut c = Command::new("sleep");
-        c.arg("30");
+        let mut c = Command::new("/bin/sh");
+        c.args(["-c", "sleep 2; echo alive > \"$1\"", "sh"])
+            .arg(&marker);
         c
     };
     #[cfg(windows)]
-    let cmd = {
-        let mut c = Command::new("ping");
-        c.args(["-n", "30", "127.0.0.1"]);
-        c
-    };
+    let cmd = Command::new(write_windows_cmd_script(
+        tmp.path(),
+        "late_write.cmd",
+        "@echo off\r\nping -n 3 127.0.0.1 >nul\r\necho alive>\"%~dp0survived\"\r\n",
+    ));
 
     let started = Instant::now();
     let err = run_bounded_command(cmd, Duration::from_millis(200), PROFILE_OUTPUT_CAP_BYTES)
@@ -474,4 +534,6 @@ fn bounded_command_kills_subprocess_on_timeout() {
         elapsed < Duration::from_secs(10),
         "child should be killed promptly, took {elapsed:?}"
     );
+    std::thread::sleep(Duration::from_secs(4));
+    assert!(!marker.exists(), "the child outlived its timeout");
 }

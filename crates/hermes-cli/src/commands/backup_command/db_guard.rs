@@ -5,16 +5,12 @@ use std::fs;
 use std::io;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use hermes_core::subprocess::CommandNoWindowExt;
 use rusqlite::{Connection, OpenFlags};
-
-/// Windows `FILE_ATTRIBUTE_REPARSE_POINT` bit (`0x0400`).
-#[cfg(any(windows, test))]
-pub(super) const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
 
 /// SQLite sibling sidecars inspected before opening an untrusted snapshot database.
 const SQLITE_SIDECAR_SUFFIXES: [&str; 3] = ["-wal", "-shm", "-journal"];
@@ -104,24 +100,6 @@ pub(super) fn untrusted_sqlite_open_flags() -> OpenFlags {
     OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX
 }
 
-/// Returns whether Windows file attributes mark a reparse point (`0x0400`).
-#[cfg(any(windows, test))]
-pub(super) fn has_reparse_point_attr(attributes: u32) -> bool {
-    (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0
-}
-
-fn is_symlink_or_reparse(meta: &fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        has_reparse_point_attr(meta.file_attributes()) || meta.file_type().is_symlink()
-    }
-    #[cfg(not(windows))]
-    {
-        meta.file_type().is_symlink()
-    }
-}
-
 /// Builds the sibling SQLite sidecar path (`-wal`, `-shm`, or `-journal`) for `db_path`.
 pub(super) fn sqlite_sidecar_path(db_path: &Path, suffix: &str) -> PathBuf {
     let mut raw = db_path.as_os_str().to_os_string();
@@ -129,16 +107,13 @@ pub(super) fn sqlite_sidecar_path(db_path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(raw)
 }
 
+/// Refuses anything but a regular file. `meta` comes from `symlink_metadata`, so a symbolic link
+/// (or, on Windows, a junction) is not a file; other Windows reparse points, such as cloud-sync
+/// placeholders, deduplicated or compressed files, are files and pass.
 fn validate_sqlite_metadata(path: &Path, meta: &fs::Metadata, label: &str) -> Result<(), String> {
-    if is_symlink_or_reparse(meta) {
-        return Err(format!(
-            "refused symlink or reparse point for {label}: {}",
-            path.display()
-        ));
-    }
     if !meta.file_type().is_file() {
         return Err(format!(
-            "refused non-regular file for {label}: {}",
+            "refused link or non-regular file for {label}: {}",
             path.display()
         ));
     }
@@ -157,7 +132,7 @@ fn inspect_sqlite_entry(path: &Path, presence: EntryPresence, label: &str) -> Re
     }
 }
 
-/// Refuses symlinks, Windows reparse points, and non-regular files on `path` and its sibling
+/// Refuses links and non-regular files on `path` and its sibling
 /// `-wal`, `-shm`, and `-journal` sidecars before SQLite opens the database.
 pub(super) fn validate_sqlite_file_and_sidecars(path: &Path) -> Result<(), String> {
     inspect_sqlite_entry(path, EntryPresence::Required, "database file")?;
@@ -216,39 +191,13 @@ fn scrubbed_profile_env() -> BTreeMap<String, String> {
     filter_profile_env(hermes_core::subprocess_env::hermes_subprocess_env(false))
 }
 
-struct ChildKillGuard {
-    child: Child,
-    exited: bool,
-}
-
-impl ChildKillGuard {
-    fn new(child: Child) -> Self {
-        Self {
-            child,
-            exited: false,
-        }
-    }
-
-    fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
-        let status = self.child.try_wait()?;
-        if status.is_some() {
-            self.exited = true;
-        }
-        Ok(status)
-    }
-
-    fn kill_and_reap(&mut self) {
-        if !self.exited {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
-            self.exited = true;
-        }
-    }
-}
+/// Kills and reaps the child when dropped; once the child has been reaped, `kill` sends nothing.
+struct ChildKillGuard(Child);
 
 impl Drop for ChildKillGuard {
     fn drop(&mut self) {
-        self.kill_and_reap();
+        let _ = self.0.kill();
+        let _ = self.0.wait();
     }
 }
 
@@ -291,23 +240,21 @@ fn collect_stream(
         .unwrap_or_default()
 }
 
-fn wait_until_deadline(guard: &mut ChildKillGuard, timeout: Duration) -> io::Result<()> {
+/// Waits for the child until `timeout`; on expiry returns `TimedOut` and the caller's guard
+/// kills the child.
+fn wait_until_deadline(child: &mut Child, timeout: Duration) -> io::Result<()> {
     let deadline = Instant::now() + timeout;
-    loop {
-        if guard.try_wait()?.is_some() {
-            return Ok(());
-        }
-        let now = Instant::now();
-        if now >= deadline {
-            guard.kill_and_reap();
+    while child.try_wait()?.is_none() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
                 format!("command timed out after {timeout:?}"),
             ));
         }
-        let step = WAIT_POLL_STEP.min(deadline.saturating_duration_since(now));
-        std::thread::sleep(step);
+        std::thread::sleep(WAIT_POLL_STEP.min(left));
     }
+    Ok(())
 }
 
 /// Builds a hardened subprocess command with Windows console suppression, null stdin, piped
@@ -324,7 +271,7 @@ pub(super) fn build_profile_command(exe: &Path, argv: &[String]) -> Command {
     cmd
 }
 
-/// Runs `cmd` with a wall-clock timeout (`kill_on_drop` plus explicit kill on expiry) and caps
+/// Runs `cmd` with a wall-clock timeout (the child is killed on expiry or any early return) and caps
 /// stdout and stderr independently at `max_stream_bytes` each.
 pub(super) fn run_bounded_command(
     mut cmd: Command,
@@ -344,8 +291,8 @@ pub(super) fn run_bounded_command(
         .stderr
         .take()
         .map(|pipe| spawn_stream_reader(pipe, max_stream_bytes));
-    let mut guard = ChildKillGuard::new(child);
-    wait_until_deadline(&mut guard, timeout)?;
+    let mut guard = ChildKillGuard(child);
+    wait_until_deadline(&mut guard.0, timeout)?;
     let stdout = collect_stream(stdout_rx, STREAM_COLLECT_GRACE);
     let stderr = collect_stream(stderr_rx, STREAM_COLLECT_GRACE);
     Ok(BoundedCommandOutput { stdout, stderr })

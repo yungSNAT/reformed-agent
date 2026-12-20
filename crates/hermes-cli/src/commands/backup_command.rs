@@ -410,10 +410,7 @@ fn copy_one(src: &Path, dst: &Path, db: bool) -> io::Result<u64> {
 /// Copies the database at `from` over the one at `to`, each opened with its flags.
 fn db_into(from: &Path, from_flags: OpenFlags, to: &Path, to_flags: OpenFlags) -> io::Result<()> {
     Connection::open_with_flags(from, from_flags)
-        .and_then(|source| {
-            source.execute_batch("PRAGMA trusted_schema = OFF;")?;
-            whole_db(&source, &mut Connection::open_with_flags(to, to_flags)?)
-        })
+        .and_then(|source| whole_db(&source, &mut Connection::open_with_flags(to, to_flags)?))
         .map_err(io::Error::other)
 }
 
