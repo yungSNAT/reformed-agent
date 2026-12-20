@@ -25,6 +25,7 @@ pub mod commands;
 pub mod config_env;
 pub mod copilot_auth;
 pub mod fs_bounded;
+pub mod gateway_launchd;
 pub mod kanban;
 pub mod lumio;
 pub mod mcp_config;
