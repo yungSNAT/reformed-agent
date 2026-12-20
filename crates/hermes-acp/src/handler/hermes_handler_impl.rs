@@ -46,47 +46,26 @@ impl HermesAcpHandler {
     }
 
     fn available_tools(&self) -> Vec<(String, String)> {
-        let mut tools = vec![
-            (
-                "bash".to_string(),
-                "Execute shell commands with approval controls".to_string(),
-            ),
-            (
-                "read".to_string(),
-                "Read files from the local workspace".to_string(),
-            ),
-            (
-                "write".to_string(),
-                "Write or create files in the local workspace".to_string(),
-            ),
-            ("edit".to_string(), "Patch files in-place".to_string()),
-            ("grep".to_string(), "Search file contents".to_string()),
-            ("glob".to_string(), "Find files by pattern".to_string()),
-            ("web_search".to_string(), "Search the web".to_string()),
-            ("web_fetch".to_string(), "Fetch and parse URLs".to_string()),
-            (
-                "memory".to_string(),
-                "Read/write persistent memory notes".to_string(),
-            ),
-            (
-                "session_search".to_string(),
-                "Search prior session content".to_string(),
-            ),
-            (
-                "skills_list".to_string(),
-                "List installed skills".to_string(),
-            ),
-            (
-                "skill_view".to_string(),
-                "Inspect a specific skill".to_string(),
-            ),
-            (
-                "skill_manage".to_string(),
-                "Install/update/remove skills".to_string(),
-            ),
-            ("todo".to_string(), "Track task progress".to_string()),
-            ("cronjob".to_string(), "Schedule recurring jobs".to_string()),
-        ];
+        let mut tools: Vec<(String, String)> = [
+            ("bash", "Execute shell commands with approval controls"),
+            ("read", "Read files from the local workspace"),
+            ("write", "Write or create files in the local workspace"),
+            ("edit", "Patch files in-place"),
+            ("grep", "Search file contents"),
+            ("glob", "Find files by pattern"),
+            ("web_search", "Search the web"),
+            ("web_fetch", "Fetch and parse URLs"),
+            ("memory", "Read/write persistent memory notes"),
+            ("session_search", "Search prior session content"),
+            ("skills_list", "List installed skills"),
+            ("skill_view", "Inspect a specific skill"),
+            ("skill_manage", "Install/update/remove skills"),
+            ("todo", "Track task progress"),
+            ("cronjob", "Schedule recurring jobs"),
+        ]
+        .into_iter()
+        .map(|(name, desc)| (name.to_string(), desc.to_string()))
+        .collect();
         for entry in self
             .tool_registry
             .list_tools()
@@ -309,19 +288,17 @@ impl HermesAcpHandler {
         let mut preserved_system = Vec::new();
         let mut summary_lines = Vec::new();
         for msg in older {
-            let role = msg
-                .get("role")
-                .and_then(|v| v.as_str())
-                .unwrap_or("unknown")
-                .to_string();
+            let role = msg.get("role").and_then(Value::as_str).unwrap_or("unknown");
             if role == "system" {
                 preserved_system.push(msg.clone());
             }
-
+            if summary_lines.len() >= 10 {
+                continue;
+            }
             let content = msg
                 .get("content")
                 .or_else(|| msg.get("text"))
-                .and_then(|v| v.as_str())
+                .and_then(Value::as_str)
                 .unwrap_or("")
                 .trim()
                 .replace('\n', " ");
@@ -329,15 +306,11 @@ impl HermesAcpHandler {
                 continue;
             }
             let preview = if content.chars().count() > 140 {
-                let head: String = content.chars().take(140).collect();
-                format!("{head}...")
+                format!("{}...", content.chars().take(140).collect::<String>())
             } else {
                 content
             };
-            summary_lines.push(format!("- {}: {}", role, preview));
-            if summary_lines.len() >= 10 {
-                break;
-            }
+            summary_lines.push(format!("- {role}: {preview}"));
         }
 
         if summary_lines.is_empty() {
@@ -520,7 +493,7 @@ impl HermesAcpHandler {
                     )]
                 };
                 let (size, used) = Self::context_usage_for_state(&state);
-                let percent = (used as f64 / size as f64) * 100.0;
+                let percent = context_usage_percent(used, size);
                 let threshold = ((size as f64) * 0.80).round() as u64;
                 lines.push(format!(
                     "Context usage: ~{} / {} tokens ({percent:.1}%)",

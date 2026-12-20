@@ -10,6 +10,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+mod close;
+
 // ---------------------------------------------------------------------------
 // SessionPhase
 // ---------------------------------------------------------------------------
@@ -235,20 +237,18 @@ impl From<&SessionState> for SessionInfo {
 /// provided to sync state to a database or disk.
 type PersistCallback = dyn Fn(&SessionState) + Send + Sync;
 
+#[derive(Default)]
 pub struct SessionManager {
     sessions: Mutex<HashMap<String, SessionState>>,
     on_persist: Option<Box<PersistCallback>>,
     /// Woken whenever a turn ends, for prompts waiting out a cancelled one.
     turn_ended: tokio::sync::Notify,
+    closed_turns: close::ClosedTurns,
 }
 
 impl SessionManager {
     pub fn new() -> Self {
-        Self {
-            sessions: Mutex::new(HashMap::new()),
-            on_persist: None,
-            turn_ended: tokio::sync::Notify::new(),
-        }
+        Self::default()
     }
 
     /// Set a callback invoked whenever a session is persisted.
@@ -486,11 +486,10 @@ impl SessionManager {
     /// session in `phase`. Returns whether a cancel covers it, read under
     /// the same lock, so a cancel cannot fall between the two.
     pub fn finish_turn(&self, session_id: &str, seq: u64, phase: SessionPhase) -> bool {
-        let cancelled = self
-            .sessions
-            .lock_or_recover()
-            .get_mut(session_id)
-            .is_some_and(|state| state.finish_turn(seq, phase));
+        let cancelled = match self.sessions.lock_or_recover().get_mut(session_id) {
+            Some(state) => state.finish_turn(seq, phase),
+            None => self.closed_turns.take(session_id, seq),
+        };
         self.turn_ended.notify_waiters();
         cancelled
     }
@@ -518,7 +517,8 @@ impl SessionManager {
     ) -> QueuedOrFinished {
         let mut sessions = self.sessions.lock_or_recover();
         let Some(state) = sessions.get_mut(session_id) else {
-            return QueuedOrFinished::Finished { cancelled: false };
+            let cancelled = self.closed_turns.take(session_id, seq);
+            return QueuedOrFinished::Finished { cancelled };
         };
         // A cancelled turn leaves the prompts sent after the cancel for the
         // turn that starts after it.
@@ -546,14 +546,15 @@ impl SessionManager {
         Some(before)
     }
 
-    /// Whether a cancel covers the running turn.
+    /// Whether a cancel, or a close, covers the running turn.
     pub fn cancel_pending(&self, session_id: &str) -> bool {
         let sessions = self.sessions.lock_or_recover();
-        sessions.get(session_id).is_some_and(|state| {
-            state
+        match sessions.get(session_id) {
+            Some(state) => state
                 .turn_seq
-                .is_some_and(|seq| seq <= state.cancel_through)
-        })
+                .is_some_and(|seq| seq <= state.cancel_through),
+            None => self.closed_turns.contains(session_id),
+        }
     }
 
     /// Update session history.
@@ -738,12 +739,6 @@ fn apply_session_meta(state: &mut SessionState, update: SessionMetaUpdate) {
         if !key.is_empty() {
             state.config_options.insert(key.to_string(), value);
         }
-    }
-}
-
-impl Default for SessionManager {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
