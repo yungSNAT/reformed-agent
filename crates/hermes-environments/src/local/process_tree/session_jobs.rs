@@ -84,3 +84,13 @@ fn list_pids(group: Option<libc::pid_t>, initial_cap: usize) -> Option<Vec<libc:
         pids.resize(pids.len() * 2, 0);
     }
 }
+
+#[cfg(all(test, target_os = "macos"))]
+mod macos_tests {
+    #[test]
+    fn listing_every_pid_from_a_tiny_buffer_includes_this_process() {
+        let me = libc::pid_t::try_from(std::process::id()).expect("pid fits pid_t");
+        let pids = super::list_pids(None, 1).expect("list every pid");
+        assert!(pids.contains(&me));
+    }
+}
