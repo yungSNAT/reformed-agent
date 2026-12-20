@@ -176,22 +176,30 @@ jobs:
       # is any failure to find, fetch or check one.
       - name: Reuse Sonar PR coverage of this exact tree
         id: reuse
-        if: github.event_name == 'pull_request'
+        # Only a run of this same pull request counts: a head SHA alone can also
+        # belong to another pull request against another base, or to a fork.
+        if: >-
+          github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository
         env:
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          [[ $HEAD_SHA =~ ^[0-9a-f]{40}$ ]] || exit 0
+          [[ $HEAD_SHA =~ ^[0-9a-f]{40}$ && $PR_NUMBER =~ ^[0-9]+$ ]] || exit 0
           tree=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$HEAD_SHA" --jq .tree.sha) || exit 0
           if [[ $tree != "$(git rev-parse 'HEAD^{tree}')" ]]; then
             echo "The base has moved on from this head, so the suite runs here." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          for run in $(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/sonar-pr.yml/runs?head_sha=$HEAD_SHA&event=pull_request&status=success&per_page=100" --jq '.workflow_runs[].id'); do
+          for run in $(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/sonar-pr.yml/runs?head_sha=$HEAD_SHA&event=pull_request&status=success&per_page=100" --jq ".workflow_runs[] | select(any(.pull_requests[]; .number == $PR_NUMBER)) | .id"); do
             dir="$RUNNER_TEMP/sonar-pr-$run"
             gh run download "$run" --repo "$GITHUB_REPOSITORY" --name coverage-rust --dir "$dir" || continue
-            if grep -q '^SF:' "$dir/coverage-rust.lcov" && ! grep -q '^SF:\.github/sonar/' "$dir/coverage-rust.lcov"; then
-              mv "$dir/coverage-rust.lcov" coverage-rust.lcov
+            report="$dir/coverage-rust.lcov"
+            # A whole report ends with end_of_record; a cut-off one is measured afresh.
+            if grep -q '^SF:' "$report" && ! grep -q '^SF:\.github/sonar/' "$report" &&
+              [[ $(tail -n 1 "$report") == end_of_record ]]; then
+              mv "$report" coverage-rust.lcov
               echo 'reused=true' >> "$GITHUB_OUTPUT"
               echo "Reused the report of Sonar PR coverage run $run for $HEAD_SHA." >> "$GITHUB_STEP_SUMMARY"
               exit 0
