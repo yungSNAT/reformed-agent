@@ -160,9 +160,7 @@ struct PluginRow {
     builtin: bool,
 }
 
-fn plugin_rows(
-    plugins: Vec<hermes_agent::plugins::DiscoveredPlugin>,
-) -> BTreeMap<String, PluginRow> {
+fn plugin_rows(names: Vec<String>) -> BTreeMap<String, PluginRow> {
     let mut rows: BTreeMap<String, PluginRow> = BTreeMap::new();
     for &(id, title, category, description) in PLUGIN_CATALOG {
         rows.insert(
@@ -177,11 +175,7 @@ fn plugin_rows(
             },
         );
     }
-    for plugin in plugins {
-        let name = plugin.manifest.name;
-        if name.is_empty() || name.len() > MAX_QUERY_LEN || name.chars().any(char::is_control) {
-            continue;
-        }
+    for name in names {
         rows.entry(name.clone())
             .and_modify(|row| row.installed = true)
             .or_insert(PluginRow {
@@ -211,7 +205,11 @@ pub(super) async fn plugins_catalog_lookup(
 
     let home = req.chat.home.clone();
     let (plugins, status) = tokio::task::spawn_blocking(move || {
-        hermes_agent::PluginManager::discover_plugins_bounded(&home, scan_limit)
+        hermes_agent::PluginManager::discover_plugins_bounded(&home, scan_limit, |plugin| {
+            let name = plugin.manifest.name;
+            (!name.is_empty() && name.len() <= MAX_QUERY_LEN && !name.chars().any(char::is_control))
+                .then_some(name)
+        })
     })
     .await
     .map_err(discovery_failure)?;

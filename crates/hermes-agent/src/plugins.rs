@@ -578,6 +578,7 @@ impl PluginManager {
             enable_project_plugins,
             plugin_provenance::strict(),
             usize::MAX,
+            Some,
         )
         .0
     }
@@ -587,15 +588,18 @@ impl PluginManager {
     /// Project-local plugins are included when
     /// `HERMES_ENABLE_PROJECT_PLUGINS` is enabled.
     pub fn discover_plugins_runtime_default(hermes_dir: &Path) -> Vec<DiscoveredPlugin> {
-        Self::discover_plugins_bounded(hermes_dir, usize::MAX).0
+        Self::discover_plugins_bounded(hermes_dir, usize::MAX, Some).0
     }
 
     /// Runtime discovery with a shared directory entry limit across roots.
+    /// Select what to keep as each plugin is found so callers that need only
+    /// names can discard each manifest before reading the next one.
     /// Only a complete scan gives a reliable total. Partial results are unordered.
-    pub fn discover_plugins_bounded(
+    pub fn discover_plugins_bounded<T>(
         hermes_dir: &Path,
         limit: usize,
-    ) -> (Vec<DiscoveredPlugin>, PluginScan) {
+        select: impl Fn(DiscoveredPlugin) -> Option<T>,
+    ) -> (Vec<T>, PluginScan) {
         let enable_project_plugins = std::env::var("HERMES_ENABLE_PROJECT_PLUGINS")
             .ok()
             .is_some_and(|v| {
@@ -611,18 +615,20 @@ impl PluginManager {
             enable_project_plugins,
             plugin_provenance::strict(),
             limit,
+            select,
         )
     }
 }
 
 /// Discovery with the strict setting given rather than read.
-fn discover_with_policy(
+fn discover_with_policy<T>(
     hermes_dir: &Path,
     cwd: Option<&Path>,
     enable_project_plugins: bool,
     strict: bool,
     mut remaining: usize,
-) -> (Vec<DiscoveredPlugin>, PluginScan) {
+    select: impl Fn(DiscoveredPlugin) -> Option<T>,
+) -> (Vec<T>, PluginScan) {
     let mut discovered = Vec::new();
     let record = plugin_provenance::load(hermes_dir);
     let mut roots = vec![(hermes_dir.join("plugins"), PluginDiscoverySource::User)];
@@ -644,7 +650,7 @@ fn discover_with_policy(
             source,
             &record,
             strict,
-            &mut discovered,
+            |plugin| discovered.extend(select(plugin)),
             &mut remaining,
         ) {
             PluginScan::Complete => {}
@@ -706,7 +712,7 @@ fn scan_plugin_root(
     source: PluginDiscoverySource,
     record: &LoadedRecord,
     strict: bool,
-    discovered: &mut Vec<DiscoveredPlugin>,
+    mut visit: impl FnMut(DiscoveredPlugin),
     remaining: &mut usize,
 ) -> PluginScan {
     let mut entries = match entries {
@@ -790,7 +796,7 @@ fn scan_plugin_root(
                         manifest.name,
                         manifest.version,
                     );
-                    discovered.push(DiscoveredPlugin {
+                    visit(DiscoveredPlugin {
                         manifest,
                         path,
                         source,
@@ -1049,7 +1055,7 @@ mod tests {
                 PluginDiscoverySource::User,
                 &record,
                 false,
-                &mut found,
+                |plugin| found.push(plugin),
                 &mut remaining,
             );
             assert_eq!(status, expected);
@@ -1082,7 +1088,7 @@ mod tests {
                 PluginDiscoverySource::User,
                 &record,
                 false,
-                &mut found,
+                |plugin| found.push(plugin),
                 &mut remaining,
             );
             assert_eq!(status, expected);
@@ -1112,6 +1118,13 @@ mod tests {
         std::fs::write(path.join("disabled/.disabled"), "").unwrap();
         std::fs::write(path.join("bad-yaml/plugin.yaml"), "[").unwrap();
         std::fs::create_dir(path.join("unreadable/plugin.yaml")).unwrap();
+        std::fs::create_dir(path.join("oversized")).unwrap();
+        let padding = "x".repeat(1024 * 1024);
+        std::fs::write(
+            path.join("oversized/plugin.yaml"),
+            format!("name: oversized\nversion: '1'\ndescription: fixture\n#{padding}"),
+        )
+        .unwrap();
 
         let entries = PluginManager::discover_plugins(home.path());
         assert_eq!(entries.len(), 1);
@@ -1227,7 +1240,7 @@ description: Fixture plugin
             assert_eq!(states(found), expected);
         }
         // With the strict setting only recorded, unchanged plugins load.
-        let (found, _) = discover_with_policy(home.path(), None, false, true, usize::MAX);
+        let (found, _) = discover_with_policy(home.path(), None, false, true, usize::MAX, Some);
         assert_eq!(
             states(found),
             vec![("pinned".to_string(), PluginState::Verified)]
@@ -1270,7 +1283,7 @@ description: Fixture plugin
             .iter()
             .all(|plugin| matches!(plugin.provenance.state, PluginState::RecordUnreadable(_))));
         assert!(
-            discover_with_policy(home.path(), None, false, true, usize::MAX)
+            discover_with_policy(home.path(), None, false, true, usize::MAX, Some)
                 .0
                 .is_empty()
         );
@@ -1592,7 +1605,7 @@ dependencies:
             assert_scope(root, &discovered, enabled);
 
             // The user entry consumes the shared budget before the project scan.
-            let (limited, status) = PluginManager::discover_plugins_bounded(&home, 1);
+            let (limited, status) = PluginManager::discover_plugins_bounded(&home, 1, Some);
             assert_scope(root, &limited, false);
             let expected = if enabled {
                 PluginScan::EntryLimit
