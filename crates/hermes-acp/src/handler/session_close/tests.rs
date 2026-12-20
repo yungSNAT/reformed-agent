@@ -3,21 +3,24 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{json, Value};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::Notify;
 
-use crate::events::EventSink;
+use crate::events::{AcpEvent, AcpEventKind, EventSink};
 use crate::handler::{AcpHandler, AcpPromptExecutor, HermesAcpHandler, PromptExecutionOutput};
 use crate::permissions::PermissionStore;
 use crate::protocol::{AcpRequest, AcpResponse};
+use crate::server::AcpServer;
 use crate::session::{SessionManager, SessionPhase, SessionState, TurnStart};
 
 const LONG: Duration = Duration::from_secs(5);
 
 /// Runs a prompt until the test releases it or, when `honours_cancel`, until
-/// `cancel_prompt` interrupts it.
+/// `cancel_prompt` interrupts it; then fails it when `fails`.
 #[derive(Default)]
 struct GatedExecutor {
     honours_cancel: bool,
+    fails: bool,
     started: Notify,
     cancel: Notify,
     release: Notify,
@@ -40,6 +43,9 @@ impl AcpPromptExecutor for GatedExecutor {
             self.release.notified().await;
         }
         self.exited.store(true, Ordering::SeqCst);
+        if self.fails {
+            return Err("interrupted".into());
+        }
         Ok(PromptExecutionOutput {
             response_text: "partial".to_string(),
             ..PromptExecutionOutput::default()
@@ -71,10 +77,11 @@ impl AcpPromptExecutor for YieldingExecutor {
     }
 }
 
-/// Counts the warnings the close handler logs on this thread.
-struct CloseWarnings(Arc<AtomicUsize>);
+/// Counts what the close handler logs on this thread at one level, or at
+/// any level for `None`.
+struct CloseLogs(Option<tracing::Level>, Arc<AtomicUsize>);
 
-impl tracing::Subscriber for CloseWarnings {
+impl tracing::Subscriber for CloseLogs {
     fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
         true
     }
@@ -85,21 +92,30 @@ impl tracing::Subscriber for CloseWarnings {
     fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
     fn event(&self, event: &tracing::Event<'_>) {
         let meta = event.metadata();
-        if *meta.level() == tracing::Level::WARN
+        if self.0.is_none_or(|level| *meta.level() == level)
             && meta.module_path() == Some("hermes_acp::handler::session_close")
         {
-            self.0.fetch_add(1, Ordering::SeqCst);
+            self.1.fetch_add(1, Ordering::SeqCst);
         }
     }
     fn enter(&self, _: &tracing::span::Id) {}
     fn exit(&self, _: &tracing::span::Id) {}
 }
 
-/// Records the close handler's warnings until the guard drops.
-fn count_close_warnings() -> (Arc<AtomicUsize>, tracing::subscriber::DefaultGuard) {
-    let warnings = Arc::new(AtomicUsize::new(0));
-    let guard = tracing::subscriber::set_default(CloseWarnings(warnings.clone()));
-    (warnings, guard)
+/// Counts the close handler's logs at `level` until the guard drops.
+fn count_close_logs(
+    level: Option<tracing::Level>,
+) -> (Arc<AtomicUsize>, tracing::subscriber::DefaultGuard) {
+    let logs = Arc::new(AtomicUsize::new(0));
+    let guard = tracing::subscriber::set_default(CloseLogs(level, logs.clone()));
+    (logs, guard)
+}
+
+/// Waits, within [`LONG`], for the executor to start a prompt.
+async fn started(executor: &GatedExecutor) {
+    tokio::time::timeout(LONG, executor.started.notified())
+        .await
+        .expect("the prompt started");
 }
 
 fn handler_with(
@@ -195,6 +211,28 @@ async fn close_of_an_idle_session_answers_empty_and_later_prompts_are_refused() 
         stop_reason(&handler.handle_request(prompt(&id)).await),
         "refusal"
     );
+    let listed = handler.handle_request(request("session/list", None)).await;
+    assert_eq!(listed.result.unwrap()["sessions"], json!([]));
+    let params = Some(json!({"sessionId": id, "cwd": "/tmp"}));
+    let loaded = handler
+        .handle_request(request("session/load", params.clone()))
+        .await;
+    assert_eq!(loaded.error.unwrap().code, -32602);
+    let resumed = handler
+        .handle_request(request("session/resume", params))
+        .await;
+    let new_id = &resumed.result.unwrap()["sessionId"];
+    assert!(new_id.is_string() && *new_id != json!(id), "{new_id}");
+}
+
+#[tokio::test]
+async fn close_of_an_idle_session_interrupts_nothing() {
+    let executor = Arc::new(GatedExecutor::default());
+    let handler = handler_with(Arc::new(SessionManager::new()), Some(executor.clone()));
+    let id = new_session(&handler).await;
+    let closed = tokio::time::timeout(LONG, handler.handle_request(close(&id))).await;
+    assert_eq!(closed.expect("close answered").result, Some(json!({})));
+    assert_eq!(executor.cancels.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
@@ -234,10 +272,13 @@ async fn close_of_a_path_like_session_id_touches_no_session_or_storage() {
     let id = new_session(&handler).await;
     let before = persisted.load(Ordering::SeqCst);
 
+    let (logs, guard) = count_close_logs(None);
     for session_id in ["../../etc/passwd", "..\\..\\x", "/etc/passwd", "", "a/../b"] {
         let resp = handler.handle_request(close(session_id)).await;
         assert_eq!(resp.result, Some(json!({})), "{session_id:?}");
     }
+    drop(guard);
+    assert_eq!(logs.load(Ordering::SeqCst), 0, "unknown ids are not logged");
     assert!(
         manager.get_session(&id).is_some(),
         "other sessions stay open"
@@ -260,9 +301,9 @@ async fn close_during_a_running_prompt_cancels_it_and_waits_for_it() {
     let handler = handler_with(manager.clone(), Some(executor.clone()));
     let id = new_session(&handler).await;
     let running = spawn_prompt(&handler, &id);
-    executor.started.notified().await;
+    started(&executor).await;
 
-    let (warnings, _guard) = count_close_warnings();
+    let (warnings, _guard) = count_close_logs(Some(tracing::Level::WARN));
     let closed = tokio::time::timeout(LONG, handler.handle_request(close(&id))).await;
     assert_eq!(closed.expect("close answered").result, Some(json!({})));
     assert_eq!(warnings.load(Ordering::SeqCst), 0, "the turn ended in time");
@@ -281,9 +322,9 @@ async fn close_answers_after_its_limit_when_the_turn_ignores_the_cancel() {
     let handler = handler_with(manager.clone(), Some(executor.clone()));
     let id = new_session(&handler).await;
     let running = spawn_prompt(&handler, &id);
-    executor.started.notified().await;
+    started(&executor).await;
 
-    let (warnings, _guard) = count_close_warnings();
+    let (warnings, _guard) = count_close_logs(Some(tracing::Level::WARN));
     let closed = handler
         .close_session_within(close(&id), Duration::from_millis(20))
         .await;
@@ -325,21 +366,25 @@ async fn close_without_an_executor_waits_for_the_running_turn() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn concurrent_closes_of_a_running_session_both_succeed() {
+async fn concurrent_closes_of_a_running_session_both_wait_for_its_turn() {
     let manager = Arc::new(SessionManager::new());
-    let executor = Arc::new(GatedExecutor {
-        honours_cancel: true,
-        ..GatedExecutor::default()
-    });
+    // Ends only when released, so a close that does not wait answers first.
+    let executor = Arc::new(GatedExecutor::default());
     let handler = handler_with(manager.clone(), Some(executor.clone()));
     let id = new_session(&handler).await;
     let running = spawn_prompt(&handler, &id);
-    executor.started.notified().await;
+    started(&executor).await;
 
     let closes = [0, 1].map(|_| spawn_close(&handler, &id));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    for task in &closes {
+        assert!(!task.is_finished(), "a close answered whilst the turn ran");
+    }
+    executor.release.notify_one();
     for task in closes {
         let resp = tokio::time::timeout(LONG, task).await.unwrap().unwrap();
         assert_eq!(resp.result, Some(json!({})));
+        assert!(executor.exited.load(Ordering::SeqCst), "the turn had ended");
     }
     assert_eq!(executor.cancels.load(Ordering::SeqCst), 1);
     let reply = tokio::time::timeout(LONG, running).await.unwrap().unwrap();
@@ -356,16 +401,107 @@ async fn close_racing_a_new_prompt_never_panics_hangs_or_leaves_a_turn() {
         let closing = spawn_close(&handler, &id);
         let closed = tokio::time::timeout(LONG, closing).await.unwrap().unwrap();
         assert_eq!(closed.result, Some(json!({})));
+        assert!(!manager.cancel_pending(&id), "the close outlived the turn");
         let reply = tokio::time::timeout(LONG, running).await.unwrap().unwrap();
-        match (&reply.result, &reply.error) {
-            (Some(_), None) => assert!(
-                ["end_turn", "cancelled", "refusal"].contains(&stop_reason(&reply)),
-                "{reply:?}"
-            ),
-            (None, Some(error)) => assert!(error.message.contains("Session not found")),
-            _ => panic!("malformed reply {reply:?}"),
-        }
+        assert!(reply.error.is_none(), "{reply:?}");
+        assert!(
+            ["end_turn", "cancelled", "refusal"].contains(&stop_reason(&reply)),
+            "{reply:?}"
+        );
+        assert!(!handler
+            .event_sink
+            .drain_for_session(&id)
+            .iter()
+            .any(|event| event.kind == AcpEventKind::Error));
         assert!(manager.get_session(&id).is_none());
         assert!(!manager.cancel_pending(&id), "no turn outlives the race");
     }
+}
+
+#[tokio::test]
+async fn a_failed_turn_that_was_closed_or_cancelled_answers_cancelled_without_an_error() {
+    for method in ["session/close", "session/cancel"] {
+        let manager = Arc::new(SessionManager::new());
+        let executor = Arc::new(GatedExecutor {
+            honours_cancel: true,
+            fails: true,
+            ..GatedExecutor::default()
+        });
+        let handler = handler_with(manager.clone(), Some(executor.clone()));
+        let id = new_session(&handler).await;
+        let running = spawn_prompt(&handler, &id);
+        started(&executor).await;
+
+        let params = Some(json!({"sessionId": id}));
+        tokio::time::timeout(LONG, handler.handle_request(request(method, params)))
+            .await
+            .expect("answered");
+        let reply = tokio::time::timeout(LONG, running).await.unwrap().unwrap();
+        assert_eq!(stop_reason(&reply), "cancelled", "{method}");
+        let events = handler.event_sink.drain_for_session(&id);
+        assert!(
+            !events.iter().any(|event| event.kind == AcpEventKind::Error),
+            "{method}"
+        );
+    }
+}
+
+/// Served over a transport, the updates a session's turn pushed before it
+/// ended are written before the close's answer, and none after it.
+#[tokio::test]
+async fn served_close_writes_the_turns_updates_before_its_answer() {
+    let manager = Arc::new(SessionManager::new());
+    let handler = handler_with(manager.clone(), None);
+    let id = new_session(&handler).await;
+    let TurnStart::Started(seq) = manager.begin_turn(&id, None) else {
+        panic!("turn did not start");
+    };
+    let server = AcpServer::with_components(
+        handler.clone(),
+        manager.clone(),
+        handler.event_sink.clone(),
+        Arc::new(PermissionStore::new()),
+    );
+    let (client_io, server_io) = tokio::io::duplex(1 << 16);
+    let (server_read, server_write) = tokio::io::split(server_io);
+    let serving =
+        tokio::spawn(async move { server.run_on(server_read, server_write).await.is_ok() });
+    let (client_read, mut client_write) = tokio::io::split(client_io);
+    let line =
+        json!({"jsonrpc": "2.0", "id": 7, "method": "session/close", "params": {"sessionId": id}});
+    client_write
+        .write_all(format!("{line}\n").as_bytes())
+        .await
+        .unwrap();
+    tokio::time::timeout(LONG, async {
+        while manager.get_session(&id).is_some() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the close removed the session");
+
+    handler
+        .event_sink
+        .push(AcpEvent::message_complete(&id, "last words"));
+    assert!(manager.finish_turn(&id, seq, SessionPhase::Idle));
+    client_write.shutdown().await.unwrap();
+    let mut lines = BufReader::new(client_read).lines();
+    let mut written = Vec::new();
+    while let Some(line) = tokio::time::timeout(LONG, lines.next_line())
+        .await
+        .expect("the server wrote or ended")
+        .unwrap()
+    {
+        written.push(line);
+    }
+    assert!(tokio::time::timeout(LONG, serving).await.unwrap().unwrap());
+    let answer = written
+        .iter()
+        .position(|line| line.contains("\"id\":7"))
+        .expect("the close was answered");
+    assert!(written[..answer]
+        .iter()
+        .any(|line| line.contains("last words")));
+    assert_eq!(answer + 1, written.len(), "{written:?}");
 }

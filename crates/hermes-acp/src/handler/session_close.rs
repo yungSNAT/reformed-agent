@@ -2,15 +2,18 @@
 //!
 //! The session leaves the manager, so later prompts for it are refused, its
 //! running turn is interrupted as by `session/cancel`, and the close answers
-//! once that turn has ended (or after [`TURN_WAIT`]). Closing a session that
-//! does not exist, or is already closed, succeeds.
+//! once that turn has ended (or after [`TURN_WAIT`]); a second close of the
+//! session waits for the same turn. Closing a session that does not exist,
+//! or is already closed, succeeds.
 
 use std::time::Duration;
 
-use serde_json::json;
+use serde_json::{json, Value};
 
-use super::{param_str_any, params_obj, HermesAcpHandler};
-use crate::protocol::{AcpRequest, AcpResponse, SessionCapabilities};
+use super::{param_str_any, params_obj, prompt_response_value, HermesAcpHandler};
+use crate::events::AcpEvent;
+use crate::protocol::{AcpRequest, AcpResponse, SessionCapabilities, StopReason};
+use crate::session::SessionPhase;
 
 /// The session capabilities `initialize` advertises, `close` among them.
 pub(super) const SESSION_CAPABILITIES: SessionCapabilities = SessionCapabilities {
@@ -38,23 +41,46 @@ impl HermesAcpHandler {
                 "Missing session_id/sessionId for session/close",
             );
         };
-        let Some(state) = self.session_manager.close_session(session_id) else {
-            return AcpResponse::success(request.id, json!({}));
-        };
-        if state.turn_seq.is_some() {
-            if let Some(executor) = &self.prompt_executor {
-                executor.cancel_prompt(&state);
-            }
-            if !self
-                .session_manager
-                .wait_closed_turn(session_id, limit)
-                .await
-            {
-                tracing::warn!("ACP session {} still busy on close", session_id);
+        let closed = self.session_manager.close_session(session_id);
+        if let (Some(state), Some(executor)) = (&closed, &self.prompt_executor) {
+            if state.turn_seq.is_some() {
+                executor.cancel_prompt(state);
             }
         }
-        tracing::info!("Closed ACP session {}", session_id);
+        // Also when another close removed the session: its turn may still run.
+        if !self
+            .session_manager
+            .wait_closed_turn(session_id, limit)
+            .await
+        {
+            tracing::warn!("ACP session {} still busy on close", session_id);
+        }
+        if closed.is_some() {
+            tracing::info!("Closed ACP session {}", session_id);
+        }
         AcpResponse::success(request.id, json!({}))
+    }
+
+    /// Answer a prompt whose turn `seq` failed with `err`. A turn that a
+    /// cancel or a close covers is cancelled, not failed: it reports no error.
+    pub(super) fn turn_failed(
+        &self,
+        id: Option<Value>,
+        session_id: &str,
+        seq: u64,
+        err: String,
+    ) -> AcpResponse {
+        // Pushed before the turn ends, so never after a close's answer.
+        if !self.session_manager.cancel_pending(session_id) {
+            self.event_sink.push(AcpEvent::error(session_id, &err));
+        }
+        if self
+            .session_manager
+            .finish_turn(session_id, seq, SessionPhase::Failed)
+        {
+            return AcpResponse::success(id, prompt_response_value(StopReason::Cancelled, None));
+        }
+        AcpResponse::error(id, -32000, err)
     }
 }
 

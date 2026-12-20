@@ -375,12 +375,7 @@ impl AcpHandler for HermesAcpHandler {
                     .await
                 {
                     Ok(usage) => usage,
-                    Err(err) => {
-                        self.event_sink.push(AcpEvent::error(session_id, &err));
-                        self.session_manager
-                            .finish_turn(session_id, seq, SessionPhase::Failed);
-                        return AcpResponse::error(request.id, -32000, err);
-                    }
+                    Err(err) => return self.turn_failed(request.id, session_id, seq, err),
                 };
 
                 // Queued prompts run in this turn until none is left; a cancel
@@ -403,12 +398,7 @@ impl AcpHandler for HermesAcpHandler {
                         .await
                     {
                         Ok(usage) => usage,
-                        Err(err) => {
-                            self.event_sink.push(AcpEvent::error(session_id, &err));
-                            self.session_manager
-                                .finish_turn(session_id, seq, SessionPhase::Failed);
-                            return AcpResponse::error(request.id, -32000, err);
-                        }
+                        Err(err) => return self.turn_failed(request.id, session_id, seq, err),
                     };
                     usage = merge_usage(usage, queued_usage);
                 };
