@@ -746,9 +746,11 @@ async fn weixin_persisted_token_invalid_files_poll_exit_and_cdn_put_error() {
     exp_adapter.stop().await.expect("stop exp");
 
     // send_ilink_file CDN PUT upload_full_url transport error (1186-1187)
-    let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let closed = tokio::net::TcpSocket::new_v4().expect("socket");
+    closed
+        .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .expect("bind");
     let closed_addr = closed.local_addr().unwrap();
-    drop(closed);
     Mock::given(method("POST"))
         .and(path("/ilink/bot/getuploadurl"))
         .respond_with(

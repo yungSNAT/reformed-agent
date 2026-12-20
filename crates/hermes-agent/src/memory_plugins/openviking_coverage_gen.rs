@@ -101,9 +101,14 @@ fn start_server(status: u16, body: &str) -> MockServer {
 }
 
 fn unreachable_endpoint() -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
-    let addr = listener.local_addr().expect("addr");
-    drop(listener);
+    let reserved = tokio::net::TcpSocket::new_v4().expect("socket");
+    reserved
+        .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .expect("bind");
+    let addr = reserved.local_addr().expect("addr");
+    // Bound but never listening, the socket refuses connections; leaked, it
+    // keeps the port from any other test for the rest of the run.
+    std::mem::forget(reserved);
     format!("http://{addr}")
 }
 

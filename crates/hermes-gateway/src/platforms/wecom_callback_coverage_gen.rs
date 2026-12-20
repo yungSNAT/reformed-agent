@@ -333,9 +333,11 @@ async fn wecom_callback_token_bind_transport_and_no_sender_branches() {
     task.await.expect("bind fail task exits");
 
     // transport errors for send_message (473-475) and send_file upload (536-541)
-    let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let closed = tokio::net::TcpSocket::new_v4().expect("socket");
+    closed
+        .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .expect("bind");
     let closed_addr = closed.local_addr().unwrap();
-    drop(closed);
     adapter.api_base = format!("http://{closed_addr}");
     assert!(adapter
         .send_message("ww_test:u1", "hi", None)

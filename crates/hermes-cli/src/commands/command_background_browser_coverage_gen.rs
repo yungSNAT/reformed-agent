@@ -340,9 +340,11 @@ async fn browser_probe_success_and_failures() {
     let err = browser_probe(&bad_json.uri()).await.unwrap_err();
     assert!(matches!(err, AgentError::Config(ref m) if m.contains("Browser probe parse failed")));
 
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-    let port = listener.local_addr().expect("addr").port();
-    drop(listener);
+    let reserved = tokio::net::TcpSocket::new_v4().expect("socket");
+    reserved
+        .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .expect("bind");
+    let port = reserved.local_addr().expect("addr").port();
     let err = browser_probe(&format!("http://127.0.0.1:{port}"))
         .await
         .unwrap_err();

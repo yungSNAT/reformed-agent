@@ -522,10 +522,11 @@ fn honcho_covers_overrides_host_flock_oauth_cache_and_background_errors() {
     HonchoMemoryPlugin::new().sync_turn("hello user message", "assistant reply", "s1");
 
     // Dead server background failures (lines 1166, 1199, 1202, 1434) and empty prefetch / ok session end (1164, 1383).
-    let dead_addr = {
-        let l = TcpListener::bind("127.0.0.1:0").unwrap();
-        l.local_addr().unwrap()
-    };
+    let reserved = tokio::net::TcpSocket::new_v4().expect("socket");
+    reserved
+        .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .expect("bind");
+    let dead_addr = reserved.local_addr().unwrap();
     let dead_plugin = HonchoMemoryPlugin::new();
     *dead_plugin.config.lock().unwrap() = Some(test_config(&format!("http://{dead_addr}")));
     dead_plugin.queue_prefetch("hi", "s1");

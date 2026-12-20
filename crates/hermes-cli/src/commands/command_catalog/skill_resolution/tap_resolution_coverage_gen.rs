@@ -743,9 +743,11 @@ async fn tap_resolution_covers_branch_tree_zip_names_and_clawhub_retries() {
         .respond_with(ResponseTemplate::new(404))
         .mount(&raw_server)
         .await;
-    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let closed = tokio::net::TcpSocket::new_v4().expect("socket");
+    closed
+        .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .expect("bind");
     let closed_base = format!("http://{}", closed.local_addr().unwrap());
-    drop(closed);
     let source = ResolvedSkillSource {
         repo: "org/ok".into(),
         branch: "main".into(),

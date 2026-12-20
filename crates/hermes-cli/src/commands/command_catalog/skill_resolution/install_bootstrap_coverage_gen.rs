@@ -856,9 +856,11 @@ fn install_bootstrap_remaining_branches_and_prompt_io_error() {
     let _ = block_on(maybe_run_skill_bootstrap("demo", tmp.path(), &forced_files));
 
     // fetch_registry_install_source and github 2-segment fallback against closed local proxy
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let proxy_url = format!("http://{}", listener.local_addr().unwrap());
-    drop(listener);
+    let reserved = tokio::net::TcpSocket::new_v4().expect("socket");
+    reserved
+        .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .expect("bind");
+    let proxy_url = format!("http://{}", reserved.local_addr().unwrap());
     let client = reqwest::Client::builder()
         .proxy(reqwest::Proxy::all(&proxy_url).unwrap())
         .build()

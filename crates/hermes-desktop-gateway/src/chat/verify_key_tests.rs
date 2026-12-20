@@ -220,9 +220,11 @@ async fn unauthenticated_ollama_rejects_non_loopback_and_checks_local_server() {
     server.abort();
 
     // Closed port -> TRANSPORT_ERROR
-    let closed_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let closed_port = closed_listener.local_addr().unwrap().port();
-    drop(closed_listener);
+    let reserved = tokio::net::TcpSocket::new_v4().expect("socket");
+    reserved
+        .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .expect("bind");
+    let closed_port = reserved.local_addr().unwrap().port();
     std::fs::write(
         dir.path().join("config.yaml"),
         format!("llm_providers:\n  ollama:\n    base_url: 'http://127.0.0.1:{closed_port}/v1'\n"),

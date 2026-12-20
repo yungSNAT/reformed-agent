@@ -307,9 +307,10 @@ pub(crate) mod tests {
         let _ = ElevenLabsStreamingClient::default();
 
         // Connection refused -> request error (line 163).
-        let dead = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dead = tokio::net::TcpSocket::new_v4().expect("socket");
+        dead.bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+            .expect("bind");
         let dead_addr = dead.local_addr().unwrap();
-        drop(dead);
         let http = Client::builder().timeout(TEST_TIMEOUT).build().unwrap();
         let client = ElevenLabsStreamingClient::with_client(http, "test-key");
         let cfg = ElevenLabsStreamConfig {

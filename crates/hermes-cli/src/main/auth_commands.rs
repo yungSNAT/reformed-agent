@@ -895,9 +895,11 @@ mod coverage_close_auth_commands {
             .unwrap_err()
             .contains("missing inference base URL"));
 
-        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed = tokio::net::TcpSocket::new_v4().expect("socket");
+        closed
+            .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+            .expect("bind");
         let port = closed.local_addr().unwrap().port();
-        drop(closed);
         creds.base_url = format!("http://127.0.0.1:{port}");
         assert!(verify_nous_runtime_credentials_live(&creds)
             .await

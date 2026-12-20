@@ -872,9 +872,11 @@ mod tests {
 
     #[tokio::test]
     async fn signal_receive_edit_send_file_and_scheduler_error_paths() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
+        let reserved = tokio::net::TcpSocket::new_v4().expect("socket");
+        reserved
+            .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+            .expect("bind");
+        let port = reserved.local_addr().unwrap().port();
         let closed = SignalAdapter::new(SignalConfig {
             phone_number: "+15551234567".into(),
             api_url: format!("http://127.0.0.1:{port}"),
@@ -999,9 +1001,11 @@ mod tests {
         span.follows_from(tracing::span::Id::from_u64(1));
         let _enter = span.enter();
 
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
+        let reserved = tokio::net::TcpSocket::new_v4().expect("socket");
+        reserved
+            .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+            .expect("bind");
+        let port = reserved.local_addr().unwrap().port();
         let closed = SignalAdapter::new(SignalConfig {
             phone_number: "+15551234567".into(),
             api_url: format!("http://127.0.0.1:{port}"),

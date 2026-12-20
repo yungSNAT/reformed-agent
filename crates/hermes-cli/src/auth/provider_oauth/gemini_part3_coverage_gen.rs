@@ -367,9 +367,11 @@ async fn browserless_login_rejects_bad_token_responses_without_saving_credential
     }
 
     // Closed local port triggers token exchange send failure (gemini.rs:704-705).
-    let closed = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let closed = tokio::net::TcpSocket::new_v4().expect("socket");
+    closed
+        .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .expect("bind");
     let closed_port = closed.local_addr().unwrap().port();
-    drop(closed);
     let home = tempfile::tempdir().expect("temporary home");
     let env = vec![
         (

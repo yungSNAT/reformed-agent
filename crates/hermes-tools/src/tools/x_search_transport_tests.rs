@@ -98,11 +98,11 @@ async fn x_search_retries_server_errors_and_timeouts_within_the_bound() {
     assert_eq!(capped.settings.retries, MAX_X_SEARCH_RETRIES);
 
     // A port nothing listens on (dropped wiremock servers stay pooled and open).
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let reserved = tokio::net::TcpSocket::new_v4().expect("socket");
+    reserved
+        .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .expect("bind");
+    let port = reserved.local_addr().unwrap().port();
     // A refused loopback connection can take more than 2 seconds on Windows.
     let mut refused = settings("x_search: {retries: 1}");
     refused.timeout = Duration::from_secs(5);

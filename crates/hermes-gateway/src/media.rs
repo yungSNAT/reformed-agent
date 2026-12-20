@@ -1286,9 +1286,11 @@ mod tests {
         drop(f);
 
         // Expired cached file falls through the TTL check and attempts the request (which fails on closed port).
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        drop(listener);
+        let reserved = tokio::net::TcpSocket::new_v4().expect("socket");
+        reserved
+            .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+            .expect("bind");
+        let addr = reserved.local_addr().unwrap();
         let url = format!("http://{addr}/old.bin");
         let req = cache.client.get(&url);
         let err = cache

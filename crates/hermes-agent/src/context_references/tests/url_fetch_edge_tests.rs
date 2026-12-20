@@ -42,9 +42,11 @@ async fn drain_http_headers(sock: &mut tokio::net::TcpStream) {
 
 #[tokio::test]
 async fn timeout_bounds_and_connect_error_are_secret_free() {
-    let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let closed = tokio::net::TcpSocket::new_v4().expect("socket");
+    closed
+        .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .expect("bind");
     let closed_port = closed.local_addr().unwrap().port();
-    drop(closed);
     let closed_client = client_for(SocketAddr::from(([127, 0, 0, 1], closed_port)));
     let url =
         format!("http://fetch.example.test:{closed_port}/blocked-dns-resolution?tok=CANARY_CONN");
@@ -294,9 +296,11 @@ async fn run_proxy_trap_child() {
     assert_eq!(body, b"direct");
     ok_srv.await.unwrap();
 
-    let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let closed = tokio::net::TcpSocket::new_v4().expect("socket");
+    closed
+        .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .expect("bind");
     let closed_addr = closed.local_addr().unwrap();
-    drop(closed);
     let err = fetch_url_bytes(
         &client_for(closed_addr),
         &format!("https://fetch.example.test:{}/tls", closed_addr.port()),

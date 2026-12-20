@@ -849,11 +849,11 @@ async fn browser_cdp_timeout_path_surfaces_endpoint_and_hints() {
 
 #[tokio::test]
 async fn browser_navigate_failure_is_labeled_failed_to_open() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
+    let reserved = tokio::net::TcpSocket::new_v4().expect("socket");
+    reserved
+        .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
         .expect("bind");
-    let addr = listener.local_addr().expect("addr");
-    drop(listener);
+    let addr = reserved.local_addr().expect("addr");
 
     let backend = CdpBrowserBackend::new(format!("http://{addr}"));
     let err = backend
@@ -1107,12 +1107,16 @@ async fn cdp_command_without_page_target_fails() {
     assert!(err.to_string().contains("has no page target"), "{err}");
 }
 
-/// A loopback address with nothing listening on it.
+/// A loopback address with nothing listening on it. The socket bound to it never listens and
+/// is leaked, so no other test can take the port for the rest of the run.
 async fn closed_addr() -> std::net::SocketAddr {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
+    let reserved = tokio::net::TcpSocket::new_v4().expect("socket");
+    reserved
+        .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
         .expect("bind");
-    listener.local_addr().expect("addr")
+    let addr = reserved.local_addr().expect("addr");
+    std::mem::forget(reserved);
+    addr
 }
 
 /// Fail when `rendered` quotes the user info, path or query of a CDP endpoint.
@@ -2143,11 +2147,11 @@ async fn browserbase_lost_connection_releases_the_session() {
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, ResponseTemplate};
 
-    let closed = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
+    let closed = tokio::net::TcpSocket::new_v4().expect("socket");
+    closed
+        .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
         .expect("bind");
     let closed_addr = closed.local_addr().expect("addr");
-    drop(closed);
     let api = vendor_api(
         "/v1/sessions",
         format!("ws://{closed_addr}/devtools/browser/B"),
@@ -2415,11 +2419,11 @@ async fn cloud_fallback_returns_cloud_page_error_without_touching_local() {
 
 #[tokio::test]
 async fn cloud_fallback_uses_local_when_cloud_connection_fails() {
-    let closed = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
+    let closed = tokio::net::TcpSocket::new_v4().expect("socket");
+    closed
+        .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
         .expect("bind");
     let closed_addr = closed.local_addr().expect("addr");
-    drop(closed);
     let api = vendor_api(
         "/v2/browser",
         format!("ws://{closed_addr}/devtools/browser/B"),

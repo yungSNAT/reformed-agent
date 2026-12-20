@@ -362,12 +362,11 @@ async fn dns_stall_and_zero_budget_fail_closed() {
 
 #[tokio::test]
 async fn token_closed_port_and_body_cap_fail_closed() {
-    let closed_port = TcpListener::bind("127.0.0.1:0")
-        .await
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let reserved = tokio::net::TcpSocket::new_v4().expect("socket");
+    reserved
+        .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .expect("bind");
+    let closed_port = reserved.local_addr().unwrap().port();
     let closed_ep =
         validate_oauth_endpoint_url(&format!("http://127.0.0.1:{closed_port}/token")).unwrap();
     assert_eq!(

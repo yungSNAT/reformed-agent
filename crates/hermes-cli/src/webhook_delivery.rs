@@ -146,11 +146,11 @@ mod tests {
             .expect(1)
             .mount(&server)
             .await;
-        let unused_port = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        let reserved = tokio::net::TcpSocket::new_v4().expect("socket");
+        reserved
+            .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+            .expect("bind");
+        let unused_port = reserved.local_addr().unwrap().port();
         let store = WebhookStore {
             webhooks: vec![
                 WebhookRecord {

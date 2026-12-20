@@ -144,9 +144,11 @@ fn checked_fetch_error_display_and_debug_redact_secret_canaries() {
 
 #[tokio::test]
 async fn timeout_overflow_refused_and_blocked_dns_classify_secret_free() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
+    let reserved = tokio::net::TcpSocket::new_v4().expect("socket");
+    reserved
+        .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .expect("bind");
+    let port = reserved.local_addr().unwrap().port();
     let client = client_for(SocketAddr::from(([127, 0, 0, 1], port)));
     let url = format!("http://fetch.example.test:{port}/secret?tok=1");
 

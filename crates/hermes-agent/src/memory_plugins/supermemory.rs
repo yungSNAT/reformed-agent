@@ -865,10 +865,11 @@ mod tests {
             let _g2 = EnvGuard::set("HERMES_SM_UNIT_PREV", "b");
         }
         // Cover background thread failure logs (sync_turn, ingest, memory write).
-        let dead_addr = {
-            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            l.local_addr().unwrap()
-        };
+        let reserved = tokio::net::TcpSocket::new_v4().expect("socket");
+        reserved
+            .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+            .expect("bind");
+        let dead_addr = reserved.local_addr().unwrap();
         let p = SupermemoryMemoryPlugin::new();
         *p.active.lock().unwrap() = true;
         *p.config.lock().unwrap() = Some(SupermemoryConfig {

@@ -751,9 +751,11 @@ mod tests {
             .expect("fallback text");
 
         // transport error on send_text and send_file upload (closed port)
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let closed_addr = listener.local_addr().unwrap();
-        drop(listener);
+        let reserved = tokio::net::TcpSocket::new_v4().expect("socket");
+        reserved
+            .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+            .expect("bind");
+        let closed_addr = reserved.local_addr().unwrap();
         adapter.api_base = format!("http://{closed_addr}");
         assert!(adapter.send_text("u1", "hi").await.is_err());
         assert!(

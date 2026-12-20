@@ -1152,9 +1152,11 @@ mod tests {
 
     #[tokio::test]
     async fn hub_client_reports_transport_and_parse_errors() {
-        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed = tokio::net::TcpSocket::new_v4().expect("socket");
+        closed
+            .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+            .expect("bind");
         let dead_addr = closed.local_addr().unwrap();
-        drop(closed);
         let dead_client = SkillsHubClient::with_base_url(
             format!("http://{dead_addr}"),
             std::process::id().to_string(),

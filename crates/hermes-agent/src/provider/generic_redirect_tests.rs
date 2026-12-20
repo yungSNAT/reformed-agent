@@ -73,11 +73,11 @@ async fn generic_default_opt_out_wrappers_and_reconnect_retry_error() {
     let ok = send_completion(&opt_out, "hi").await.unwrap();
     assert_eq!(ok.message.content.as_deref(), Some("ok"));
 
-    let closed_port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let reserved = tokio::net::TcpSocket::new_v4().expect("socket");
+    reserved
+        .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .expect("bind");
+    let closed_port = reserved.local_addr().unwrap().port();
     let dead = GenericProvider::new(format!("http://127.0.0.1:{closed_port}"), KEY, "gpt-4o");
     let retry_err = send_completion(&dead, "hi").await.unwrap_err().to_string();
     assert!(

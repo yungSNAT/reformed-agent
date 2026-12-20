@@ -1244,9 +1244,11 @@ async fn the_relay_dials_a_saved_name_and_answers_an_unreachable_gateway_or_stor
     let path = store(&dir);
     let named = format!("http://localhost:{}", addr.port());
     save_remote(&path, "Named", &named);
-    let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let closed = tokio::net::TcpSocket::new_v4().expect("socket");
+    closed
+        .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .expect("bind");
     let gone = closed.local_addr().unwrap();
-    drop(closed);
     save_remote(&path, "Gone", &format!("http://{gone}"));
     let get = |uri: &str| Request::builder().uri(uri).body(Body::empty()).unwrap();
     let response = relay(&path, "named", None, get("/api/relay/named/x")).await;

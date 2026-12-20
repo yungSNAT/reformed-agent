@@ -460,11 +460,11 @@ async fn integrations_probe_and_update_command_cover_remaining_branches() {
     );
     handled(handle_update_command_with(&mut app, &[], async { Ok("v1.0.0".to_string()) }).await);
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind local reject listener");
-    let proxy = format!("http://{}", listener.local_addr().expect("listener addr"));
-    drop(listener);
+    let reserved = tokio::net::TcpSocket::new_v4().expect("socket");
+    reserved
+        .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .expect("bind");
+    let proxy = format!("http://{}", reserved.local_addr().expect("reserved addr"));
     std::env::set_var("HTTPS_PROXY", &proxy);
     std::env::remove_var("NO_PROXY");
     assert!(handle_update_command(&mut app, &[]).await.is_err());

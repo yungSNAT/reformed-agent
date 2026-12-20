@@ -145,9 +145,11 @@ fn probe_durable_store_distinguishes_ready_volatile_and_unready() {
         probe_durable_store(dir.path(), 9, Duration::ZERO),
         DurableStatus::Unready
     );
-    let closed_listener = TcpListener::bind("127.0.0.1:0").expect("ephemeral");
-    let closed_port = closed_listener.local_addr().expect("addr").port();
-    drop(closed_listener);
+    let reserved = tokio::net::TcpSocket::new_v4().expect("socket");
+    reserved
+        .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .expect("bind");
+    let closed_port = reserved.local_addr().expect("addr").port();
     assert_eq!(
         probe_durable_store(dir.path(), closed_port, Duration::from_millis(150)),
         DurableStatus::Unready

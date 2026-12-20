@@ -16,9 +16,14 @@ fn test_config() -> FeishuConfig {
 /// A client whose every request is routed through a proxy on a closed local
 /// port, so all requests fail fast without touching the real network.
 fn failing_client() -> Client {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-    let port = listener.local_addr().expect("addr").port();
-    drop(listener);
+    let reserved = tokio::net::TcpSocket::new_v4().expect("socket");
+    reserved
+        .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .expect("bind");
+    let port = reserved.local_addr().expect("addr").port();
+    // Bound but never listening, the socket refuses connections; leaked, it
+    // keeps the port from any other test for the rest of the run.
+    std::mem::forget(reserved);
     Client::builder()
         .proxy(reqwest::Proxy::all(format!("http://127.0.0.1:{port}")).expect("proxy"))
         .timeout(Duration::from_secs(5))
@@ -27,9 +32,14 @@ fn failing_client() -> Client {
 }
 
 fn closed_local_url() -> String {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-    let port = listener.local_addr().expect("addr").port();
-    drop(listener);
+    let reserved = tokio::net::TcpSocket::new_v4().expect("socket");
+    reserved
+        .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .expect("bind");
+    let port = reserved.local_addr().expect("addr").port();
+    // Bound but never listening, the socket refuses connections; leaked, it
+    // keeps the port from any other test for the rest of the run.
+    std::mem::forget(reserved);
     format!("http://127.0.0.1:{port}/pic.png")
 }
 
