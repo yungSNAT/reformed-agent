@@ -88,6 +88,7 @@ use hermes_config::{find_node_executable, set_user_config_value, GatewayConfig};
 mod audit;
 pub use audit::run_verify_ledger;
 mod backup_command;
+pub use backup_command::handle_cli_storage;
 mod bench_command;
 pub use bench_command::{
     format_bench_report, format_governance_diagnostics, format_governance_doctor_line,
@@ -111,6 +112,8 @@ async fn read_dir_entries(dir: &Path) -> std::io::Result<Vec<std::fs::DirEntry>>
     .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()))
 }
 
+#[path = "command_cli_plugins_memory_mcp/mcp_auth.rs"]
+pub mod mcp_auth;
 mod review_command;
 mod settings_commands;
 
