@@ -347,7 +347,7 @@ fn openai_oauth_discovery_paths(extra_env_vars: &[&str]) -> Vec<PathBuf> {
             }
         }
     }
-    if let Some(home) = crate::account_home() {
+    if let Some(home) = crate::login_home() {
         candidates.push(home.join(".codex").join("auth.json"));
         candidates.push(home.join(".pi").join("agent").join("auth.json"));
     }
@@ -356,7 +356,7 @@ fn openai_oauth_discovery_paths(extra_env_vars: &[&str]) -> Vec<PathBuf> {
 
 fn hermes_auth_store_discovery_paths() -> Vec<PathBuf> {
     let mut candidates = vec![auth_json_path()];
-    if let Some(home) = crate::account_home() {
+    if let Some(home) = crate::login_home() {
         candidates.push(home.join(".hermes").join("auth.json"));
         candidates.push(home.join(".reformed-agent").join("auth.json"));
     }
@@ -502,7 +502,7 @@ fn anthropic_oauth_discovery_paths() -> Vec<PathBuf> {
             candidates.push(PathBuf::from(trimmed).join(".credentials.json"));
         }
     }
-    if let Some(home) = crate::account_home() {
+    if let Some(home) = crate::login_home() {
         candidates.push(home.join(".claude").join(".credentials.json"));
         candidates.push(home.join(".hermes").join(".anthropic_oauth.json"));
     }
@@ -733,7 +733,7 @@ fn nous_oauth_discovery_paths() -> Vec<PathBuf> {
             candidates.push(PathBuf::from(trimmed));
         }
     }
-    if let Some(home) = crate::account_home() {
+    if let Some(home) = crate::login_home() {
         candidates.push(home.join(".hermes").join(".nous_oauth.json"));
     }
     existing_unique_paths(candidates)

@@ -59,11 +59,24 @@ fn account_home() -> Option<std::path::PathBuf> {
         .map(std::path::PathBuf::from)
 }
 
-// Same rule as `hermes_config::paths::user_home_dir`, so `~/.codex` and `~/.reformed-agent`
-// resolve under one home; the Windows profile folder alone ignores HOME and USERPROFILE.
+#[cfg(all(test, windows))]
+use account_home as login_home;
+
+// Memory providers declare their backup paths with `dirs::home_dir`; backup and import match them.
 #[cfg(not(all(test, windows)))]
-fn account_home() -> Option<std::path::PathBuf> {
-    ["HOME", "USERPROFILE"]
+use dirs::home_dir as account_home;
+
+// Same rule as `hermes_config::paths::user_home_dir`, so sign-in files such as `~/.codex` resolve
+// under the `~/.reformed-agent` home; the Windows profile folder alone ignores HOME and USERPROFILE.
+#[cfg(all(windows, not(test)))]
+const LOGIN_HOME_VARS: [&str; 2] = ["HOME", "USERPROFILE"];
+// Unix keeps the `dirs::home_dir` rule: HOME, then the account's passwd home.
+#[cfg(not(windows))]
+const LOGIN_HOME_VARS: [&str; 1] = ["HOME"];
+
+#[cfg(not(all(test, windows)))]
+fn login_home() -> Option<std::path::PathBuf> {
+    LOGIN_HOME_VARS
         .into_iter()
         .filter_map(std::env::var_os)
         .find(|home| !home.is_empty())
@@ -211,15 +224,19 @@ mod browser_guard_tests {
         }
     }
 
+    // Unix keeps `dirs::home_dir`, whose fallback is the account's passwd home, not USERPROFILE.
     // Windows test builds use the HOME-only `account_home` above.
     #[cfg(not(windows))]
     #[test]
-    fn account_home_skips_empty_env_vars() {
+    fn unix_homes_ignore_userprofile_when_home_is_empty() {
         let _lock = crate::test_env_lock::lock();
         let _restore = crate::test_env_lock::EnvGuard::capture(&["HOME", "USERPROFILE"]);
-        let fallback = std::path::PathBuf::from("/tmp/hermes-account-home-fallback");
+        let home = std::path::PathBuf::from("/tmp/hermes-login-home");
+        std::env::set_var("HOME", &home);
+        assert_eq!(super::login_home(), Some(home));
         std::env::set_var("HOME", "");
-        std::env::set_var("USERPROFILE", &fallback);
-        assert_eq!(super::account_home(), Some(fallback));
+        std::env::set_var("USERPROFILE", "/tmp/hermes-account-home-fallback");
+        assert_eq!(super::account_home(), dirs::home_dir());
+        assert_eq!(super::login_home(), dirs::home_dir());
     }
 }
