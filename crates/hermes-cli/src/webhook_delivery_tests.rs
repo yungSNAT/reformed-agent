@@ -142,7 +142,7 @@ async fn signed_webhook_test_enforces_timeout_on_stalled_server() {
     let addr = listener.local_addr().expect("addr");
     let _hold = tokio::spawn(async move {
         let (_stream, _) = listener.accept().await.expect("accept");
-        tokio::time::sleep(Duration::from_secs(5)).await;
+        std::future::pending::<()>().await;
     });
 
     let client = build_no_redirect_client_from_builder(
@@ -152,13 +152,17 @@ async fn signed_webhook_test_enforces_timeout_on_stalled_server() {
         true,
     )
     .expect("short-timeout client");
-    let err = send_signed_webhook_test_with_client(
-        &client,
-        &format!("http://{addr}/webhooks/slow?token=fixture-query-param"),
-        "sha256=deadbeef",
-        r#"{"test":true}"#.to_string(),
+    let err = tokio::time::timeout(
+        Duration::from_secs(3),
+        send_signed_webhook_test_with_client(
+            &client,
+            &format!("http://{addr}/webhooks/slow?token=fixture-query-param"),
+            "sha256=deadbeef",
+            r#"{"test":true}"#.to_string(),
+        ),
     )
     .await
+    .expect("send must end through its own request timeout")
     .expect_err("stalled webhook test must time out");
     let msg = err.to_string();
     assert!(msg.contains("webhook test send:"), "{msg}");
@@ -227,6 +231,31 @@ async fn signed_webhook_test_caps_oversized_and_truncated_responses() {
         "{tr_err}"
     );
     tr_task.await.expect("tr task");
+}
+
+#[tokio::test]
+async fn signed_webhook_test_accepts_response_of_exactly_the_limit() {
+    // 64 KiB written out, so a changed limit cannot pass by matching itself.
+    let body = "x".repeat(64 * 1024);
+    let replies = [
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        ),
+        format!(
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{body}\r\n0\r\n\r\n",
+            body.len()
+        ),
+    ];
+    for reply in replies {
+        let (url, task) = spawn_raw_http_reply(reply.into_bytes()).await;
+        let (status, text) = send_signed_webhook_test(&url, "sha256=0123", "{}".to_string())
+            .await
+            .expect("response of exactly the limit must be accepted");
+        assert_eq!(status, reqwest::StatusCode::OK);
+        assert_eq!(text.len(), 64 * 1024);
+        task.await.expect("server task");
+    }
 }
 
 async fn run_webhook_proxy_child_post() {
