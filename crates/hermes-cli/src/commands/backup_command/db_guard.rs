@@ -97,7 +97,7 @@ pub(super) struct BoundedCommandOutput {
 
 /// Returns explicit read-only SQLite open flags (never URI, never create).
 pub(super) fn untrusted_sqlite_open_flags() -> OpenFlags {
-    OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX
+    OpenFlags::SQLITE_OPEN_READ_ONLY.union(OpenFlags::SQLITE_OPEN_NO_MUTEX)
 }
 
 /// Builds the sibling SQLite sidecar path (`-wal`, `-shm`, or `-journal`) for `db_path`.
