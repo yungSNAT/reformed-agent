@@ -1,7 +1,7 @@
 use super::*;
 
 fn temp_replay_store(name: &str) -> (tempfile::TempDir, PathBuf, WebhookReplayStore) {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = replay_tempdir();
     let db = dir.path().join(name);
     let store = WebhookReplayStore::open(db.clone()).expect("open replay store");
     (dir, db, store)
@@ -227,7 +227,7 @@ fn retry_sqlite_busy_stops_when_exhausted_or_non_busy() {
 fn concurrent_first_open_and_record_tolerates_wal_init_contention() {
     use std::sync::{Arc, Barrier};
 
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = replay_tempdir();
     let db = Arc::new(dir.path().join("wal-contention.db"));
     let start = Arc::new(Barrier::new(8));
     let workers: Vec<_> = (0usize..8)
@@ -360,7 +360,7 @@ fn unix_permission_hardening_fails_closed_on_identity_and_sidecar_errors() {
         assert!(err.contains("changed during permission hardening"), "{err}");
     }
 
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = replay_tempdir();
     let bare = dir.path().join("no-sidecars.db");
     fs::write(&bare, b"").expect("create store");
     restrict_replay_permissions(&bare).expect("missing sidecars are tolerated");
@@ -392,7 +392,7 @@ fn unix_permission_hardening_fails_closed_on_identity_and_sidecar_errors() {
 fn unix_concurrent_first_open_tolerates_already_exists_race() {
     use std::sync::{Arc, Barrier};
 
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = replay_tempdir();
     let db = Arc::new(dir.path().join("concurrent-first-open.db"));
     let barrier = Arc::new(Barrier::new(8));
     let handles: Vec<_> = (0..8)

@@ -438,6 +438,15 @@ fn verify_connection_durability(
 }
 
 #[cfg(test)]
+pub(super) fn replay_tempdir() -> tempfile::TempDir {
+    let root = std::env::temp_dir();
+    // SQLite's NOFOLLOW also rejects symlinks in the test directory's ancestors.
+    #[cfg(unix)]
+    let root = root.canonicalize().expect("resolve temporary directory");
+    tempfile::tempdir_in(root).expect("create replay test directory")
+}
+
+#[cfg(test)]
 mod durability_tests {
     use super::*;
 
@@ -458,7 +467,7 @@ mod durability_tests {
 
     #[test]
     fn clock_regression_fails_closed_across_pruning_and_reopen() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = replay_tempdir();
         let db = dir.path().join("replay-hwm.db");
         let store = WebhookReplayStore::open(db.clone()).unwrap();
         assert!(store.check_and_record("p", "r", "d1", 1000).unwrap());
@@ -478,7 +487,7 @@ mod durability_tests {
         use std::sync::atomic::{AtomicI64, Ordering};
         use std::sync::{Arc, Barrier};
 
-        let dir = tempfile::tempdir().unwrap();
+        let dir = replay_tempdir();
         let store = Arc::new(WebhookReplayStore::open(dir.path().join("conc.db")).unwrap());
         let tick = Arc::new(AtomicI64::new(2000));
         let barrier = Arc::new(Barrier::new(8));
@@ -509,7 +518,7 @@ mod durability_tests {
 
     #[test]
     fn open_fails_closed_when_parent_path_is_a_regular_file() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = replay_tempdir();
         let file = dir.path().join("not_a_dir");
         std::fs::write(&file, b"x").unwrap();
         let err = WebhookReplayStore::open(file.join("replay.db"))
