@@ -439,7 +439,7 @@ impl Gateway {
             .envs(hermes_core::subprocess_env::hermes_subprocess_env(false))
             .args(["-c", command])
             .suppress_windows_console();
-        exec_bounds::execute_quick_command(&mut cmd, name, Duration::from_secs(timeout_secs)).await
+        exec_bounds::execute_quick_command(cmd, name, Duration::from_secs(timeout_secs)).await
     }
 
     pub(super) async fn resolve_quick_command(

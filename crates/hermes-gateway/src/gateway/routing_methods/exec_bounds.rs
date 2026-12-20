@@ -10,7 +10,7 @@ use crate::hooks::exec_guard::{run_bounded_command, BoundedCommandError, Bounded
 const TRUNCATION_NOTICE: &str = "\n[output truncated]";
 
 pub(super) async fn execute_quick_command(
-    command: &mut Command,
+    command: Command,
     name: &str,
     timeout: Duration,
 ) -> Result<String, GatewayError> {
@@ -30,6 +30,9 @@ pub(super) fn format_quick_exec_output(output: &BoundedCommandOutput) -> String 
         .to_string();
     if !stderr.trim().is_empty() {
         return with_truncation_notice(stderr, output.stderr_truncated);
+    }
+    if output.stdout_truncated || output.stderr_truncated {
+        return TRUNCATION_NOTICE.trim_start().to_string();
     }
     "Quick command completed with no output.".to_string()
 }

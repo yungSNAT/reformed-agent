@@ -110,6 +110,16 @@ fn map_quick_exec_result_handles_errors_and_output_precedence() {
         format_quick_exec_output(&stderr_cut),
         "err-val\n[output truncated]"
     );
+    for stdout_truncated in [true, false] {
+        let blank = BoundedCommandOutput {
+            status: zero_exit_status(),
+            stdout: b"  ".to_vec(),
+            stderr: b"\n".to_vec(),
+            stdout_truncated,
+            stderr_truncated: !stdout_truncated,
+        };
+        assert_eq!(format_quick_exec_output(&blank), "[output truncated]");
+    }
 }
 
 #[tokio::test]

@@ -64,6 +64,13 @@ aes = { version = "0.8", optional = true }
 rand = { version = "0.10.1", optional = true }
 rusqlite = { workspace = true, optional = true }
 
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = ["Win32_System_Threading"] }
+process-wrap = { version = "10.0.2", default-features = false, features = ["tokio1", "job-object", "kill-on-drop", "creation-flags"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
 

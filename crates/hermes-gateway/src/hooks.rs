@@ -500,7 +500,7 @@ impl HookHandler for CommandHookHandler {
         cmd.suppress_windows_console();
 
         let output = exec_guard::run_bounded_command(
-            &mut cmd,
+            cmd,
             Some(payload.as_bytes()),
             std::time::Duration::from_secs(self.timeout_secs),
         )

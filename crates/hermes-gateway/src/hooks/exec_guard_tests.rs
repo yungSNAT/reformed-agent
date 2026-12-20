@@ -99,6 +99,9 @@ fn exec_guard_child() {
         }
         "oversize_both" => emit_interleaved_oversize(),
         "sleep" => std::thread::sleep(Duration::from_secs(10)),
+        "probe_parent" => {
+            child_command("drop_probe").into_std().status().unwrap();
+        }
         "drop_probe" => {
             let ready = std::env::var(READY_ENV).expect("ready path env");
             let path = std::env::var_os(LOCK_ENV).expect("lock path env");
@@ -196,8 +199,8 @@ async fn collect_and_timeout_resolution_cover_wait_and_timeout_cleanup() {
 
 #[tokio::test]
 async fn run_bounded_command_captures_stdin_stdout_and_stderr() {
-    let mut cmd = child_command("echo_stdin");
-    let output = run_bounded_command(&mut cmd, Some(b"ping-payload"), Duration::from_secs(10))
+    let cmd = child_command("echo_stdin");
+    let output = run_bounded_command(cmd, Some(b"ping-payload"), Duration::from_secs(10))
         .await
         .expect("echo_stdin child should succeed");
     assert!(output.status.success());
@@ -209,8 +212,8 @@ async fn run_bounded_command_captures_stdin_stdout_and_stderr() {
 
 #[tokio::test]
 async fn run_bounded_command_caps_concurrent_oversize_stdout_and_stderr() {
-    let mut cmd = child_command("oversize_both");
-    let output = run_bounded_command(&mut cmd, None, Duration::from_secs(15))
+    let cmd = child_command("oversize_both");
+    let output = run_bounded_command(cmd, None, Duration::from_secs(15))
         .await
         .expect("oversize child should complete without deadlock");
     assert!(output.status.success());
@@ -219,9 +222,9 @@ async fn run_bounded_command_caps_concurrent_oversize_stdout_and_stderr() {
     assert!(output.stdout_truncated);
     assert!(output.stderr_truncated);
 
-    let mut small_cap = child_command("echo_stdin");
+    let small_cap = child_command("echo_stdin");
     let capped =
-        run_bounded_command_with_limit(&mut small_cap, Some(b"abcdef"), Duration::from_secs(10), 4)
+        run_bounded_command_with_limit(small_cap, Some(b"abcdef"), Duration::from_secs(10), 4)
             .await
             .expect("small cap child should succeed");
     assert_eq!(capped.stdout.len(), 4);
@@ -232,14 +235,14 @@ async fn run_bounded_command_caps_concurrent_oversize_stdout_and_stderr() {
 async fn run_bounded_command_kills_child_on_timeout_and_on_spawn_error() {
     let mut missing = Command::new("/definitely/missing/exec-guard-binary");
     missing.suppress_windows_console();
-    let spawn_err = run_bounded_command(&mut missing, None, Duration::from_secs(2))
+    let spawn_err = run_bounded_command(missing, None, Duration::from_secs(2))
         .await
         .expect_err("missing binary should fail to spawn");
     assert!(matches!(spawn_err, BoundedCommandError::Spawn(_)));
 
     let started = Instant::now();
-    let mut sleeper = child_command("sleep");
-    let err = run_bounded_command(&mut sleeper, None, Duration::from_millis(200))
+    let sleeper = child_command("sleep");
+    let err = run_bounded_command(sleeper, None, Duration::from_millis(200))
         .await
         .expect_err("sleeping child should time out");
     assert!(matches!(err, BoundedCommandError::TimedOut));
@@ -251,13 +254,24 @@ async fn run_bounded_command_kills_child_on_timeout_and_on_spawn_error() {
 
 #[tokio::test]
 async fn run_bounded_command_kills_child_when_future_is_dropped() {
+    assert_probe_released("drop_probe", false).await;
+}
+
+#[tokio::test]
+async fn hook_cancellation_and_timeout_terminate_descendants() {
+    assert_probe_released("probe_parent", false).await;
+    assert_probe_released("probe_parent", true).await;
+}
+
+async fn assert_probe_released(mode: &str, timeout: bool) {
     let tmp = TempDir::new().expect("temp dir");
     let ready_path = tmp.path().join("ready.txt");
     let lock_path = tmp.path().join("child.lock");
-    let mut cmd = child_command("drop_probe");
+    let mut cmd = child_command(mode);
     cmd.env(READY_ENV, &ready_path).env(LOCK_ENV, &lock_path);
 
-    let mut fut = Box::pin(run_bounded_command(&mut cmd, None, Duration::from_secs(30)));
+    let limit = Duration::from_secs(if timeout { 3 } else { 30 });
+    let mut fut = Box::pin(run_bounded_command(cmd, None, limit));
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         if tokio::fs::try_exists(&ready_path)
@@ -281,7 +295,11 @@ async fn run_bounded_command_kills_child_when_future_is_dropped() {
         probe.try_lock(),
         Err(std::fs::TryLockError::WouldBlock)
     ));
-    drop(fut);
+    if timeout {
+        assert!(matches!(fut.await, Err(BoundedCommandError::TimedOut)));
+    } else {
+        drop(fut);
+    }
     // The child holds this lock for 10 seconds unless dropping the future kills it.
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {

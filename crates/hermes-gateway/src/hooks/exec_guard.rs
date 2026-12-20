@@ -98,12 +98,14 @@ where
         write_optional_stdin(stdin, stdin_payload).await;
         Ok::<(), io::Error>(())
     };
-    let ((), (stdout, stdout_truncated), (stderr, stderr_truncated), status) = tokio::try_join!(
+    let ((), (stdout, stdout_truncated), (stderr, stderr_truncated)) = tokio::try_join!(
         stdin_fut,
         read_optional_stream(stdout, max_bytes),
         read_optional_stream(stderr, max_bytes),
-        wait_fut,
     )?;
+    // Keep the leader unreaped until inherited pipes close, so its group ID
+    // cannot be reused during cleanup if a descendant holds a pipe open.
+    let status = wait_fut.await?;
     Ok(BoundedCommandOutput {
         status,
         stdout,
@@ -137,15 +139,27 @@ where
 /// concurrently up to `MAX_CAPTURED_STREAM_BYTES` each, and explicitly kill
 /// the child process if `timeout` elapses.
 pub(crate) async fn run_bounded_command(
-    command: &mut Command,
+    command: Command,
     stdin_payload: Option<&[u8]>,
     timeout: Duration,
 ) -> Result<BoundedCommandOutput, BoundedCommandError> {
     run_bounded_command_with_limit(command, stdin_payload, timeout, MAX_CAPTURED_STREAM_BYTES).await
 }
 
+#[cfg(unix)]
+struct CommandGroup(Option<rustix::process::Pid>);
+
+#[cfg(unix)]
+impl Drop for CommandGroup {
+    fn drop(&mut self) {
+        if let Some(pid) = self.0 {
+            let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+        }
+    }
+}
+
 pub(crate) async fn run_bounded_command_with_limit(
-    command: &mut Command,
+    mut command: Command,
     stdin_payload: Option<&[u8]>,
     timeout: Duration,
     max_bytes: usize,
@@ -159,10 +173,34 @@ pub(crate) async fn run_bounded_command_with_limit(
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    #[cfg(unix)]
+    command.process_group(0);
+    #[cfg(windows)]
+    let mut command = {
+        use process_wrap::tokio::{CommandWrap, CreationFlags, JobObject, KillOnDrop};
+        let mut wrapped = CommandWrap::from(command);
+        wrapped.wrap(CreationFlags(
+            windows::Win32::System::Threading::CREATE_NO_WINDOW,
+        ));
+        wrapped.wrap(JobObject);
+        wrapped.wrap(KillOnDrop);
+        wrapped
+    };
     let mut child = command.spawn().map_err(BoundedCommandError::Spawn)?;
-    let stdin = child.stdin.take();
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
+    #[cfg(unix)]
+    let mut group = CommandGroup(
+        child
+            .id()
+            .and_then(|id| rustix::process::Pid::from_raw(id as i32)),
+    );
+    #[cfg(not(windows))]
+    let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
+    #[cfg(windows)]
+    let (stdin, stdout, stderr) = (
+        child.stdin().take(),
+        child.stdout().take(),
+        child.stderr().take(),
+    );
     let timed = tokio::time::timeout(
         timeout,
         collect_streams_and_status(
@@ -175,8 +213,15 @@ pub(crate) async fn run_bounded_command_with_limit(
         ),
     )
     .await;
+    #[cfg(unix)]
+    if matches!(timed, Ok(Ok(_))) {
+        group.0 = None;
+    }
     resolve_timeout_result(timed, async {
-        let _ = child.kill().await;
+        #[cfg(unix)]
+        drop(group);
+        let _ = child.start_kill();
+        let _ = child.wait().await;
     })
     .await
 }
