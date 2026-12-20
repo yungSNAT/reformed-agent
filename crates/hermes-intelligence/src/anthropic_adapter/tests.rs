@@ -282,7 +282,8 @@ fn test_third_party_endpoint_rejects_anthropic_spoofs() {
         "ftp://api.anthropic.com/v1",
         "https://api.anthropic.com\\@evil.example",
         "https://api.anthro\tpic.com/v1",
-        "https://api.anthropic.com/v1\r\n",
+        "https://api.anthro\r\npic.com/v1",
+        "https://api.anthropic.com/v1\0",
         "api.anthropic.com/v1",
         "https:///v1",
         "https://api.anthropic.com:999999/v1",
@@ -296,6 +297,19 @@ fn test_third_party_endpoint_rejects_anthropic_spoofs() {
         assert!(
             fast_mode_request_beta_list(Some(third_party), false).is_none(),
             "fast mode must fail closed for: {third_party:?}"
+        );
+    }
+}
+
+#[test]
+fn test_third_party_endpoint_trims_surrounding_whitespace_like_request_url() {
+    for native in [
+        "https://api.anthropic.com/v1\r\n",
+        "  https://api.anthropic.com/v1\n",
+    ] {
+        assert!(
+            !is_third_party_endpoint(Some(native)),
+            "trailing whitespace must not demote the official endpoint: {native:?}"
         );
     }
 }

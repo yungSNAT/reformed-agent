@@ -4,7 +4,6 @@
 
 use serde::{Deserialize, Serialize};
 
-pub mod budget_ceiling;
 mod catalog;
 pub use catalog::{anthropic_pricing_for_prompt, ANTHROPIC_STANDARD_CACHE_RATIOS};
 
@@ -473,7 +472,5 @@ pub fn normalize_usage(
 // Tests
 // ---------------------------------------------------------------------------
 
-#[cfg(test)]
-mod budget_ceiling_tests;
 #[cfg(test)]
 mod tests;

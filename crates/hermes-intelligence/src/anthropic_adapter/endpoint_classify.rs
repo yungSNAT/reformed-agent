@@ -20,9 +20,6 @@ struct ParsedEndpoint {
 }
 
 fn sanitize_raw_url(raw: &str) -> Option<&str> {
-    if raw.bytes().any(|b| matches!(b, b'\r' | b'\n' | b'\0')) {
-        return None;
-    }
     let trimmed = raw.trim();
     let has_forbidden = trimmed
         .bytes()
@@ -71,8 +68,7 @@ fn host_matches_domain(host: &str, domain: &str) -> bool {
 }
 
 fn host_is_strict_subdomain(host: &str, domain: &str) -> bool {
-    host.strip_suffix(domain)
-        .is_some_and(|prefix| prefix.len() > 1 && prefix.ends_with('.'))
+    host != domain && host_matches_domain(host, domain)
 }
 
 fn path_has_segment(path: &str, segment: &str) -> bool {
