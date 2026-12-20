@@ -65,10 +65,11 @@ pub(super) fn may_have_assignment_key(text: &str) -> bool {
 
 /// Cheap ASCII keyword gate for `password`/`passwd`/`pwd` assignments.
 pub(super) fn may_have_password_key(text: &str) -> bool {
-    !text.is_ascii() || {
-        let lower = text.to_ascii_lowercase();
-        lower.contains("pass") || lower.contains("pwd")
-    }
+    text.contains(['=', ':'])
+        && (!text.is_ascii() || {
+            let lower = text.to_ascii_lowercase();
+            lower.contains("pass") || lower.contains("pwd")
+        })
 }
 
 fn is_numeric_literal(raw: &str) -> bool {
@@ -89,8 +90,7 @@ fn is_template_placeholder(v: &str) -> bool {
 
 fn is_non_secret_value(raw: &str) -> bool {
     let v = raw.trim();
-    v.is_empty()
-        || v.bytes().all(|b| b == b'*')
+    v.bytes().all(|b| b == b'*')
         || (v.starts_with("[REDACTED") && v.ends_with(']'))
         || is_template_placeholder(v)
         || NON_SECRET_LITERALS
@@ -295,33 +295,35 @@ fn finish_scan(text: &str, mut out: String, copied: usize) -> String {
     out
 }
 
+fn may_have_json_field(text: &str) -> bool {
+    text.contains(':') && text.contains(['"', '\''])
+}
+
 /// Masks quoted and bare numeric/scalar credential fields in JSON, escaped
 /// JSON, and single-quoted object representations.
 pub(super) fn redact_json_fields(text: &str) -> String {
-    if !text.contains(':') || (!text.contains('"') && !text.contains('\'')) {
+    if !may_have_json_field(text) {
         return text.to_string();
     }
-    let bytes = text.as_bytes();
-    let (mut out, mut copied, mut i, mut slashes) = (String::with_capacity(text.len()), 0, 0, 0);
-    while i < bytes.len() {
-        if bytes[i] == b'\\' {
+    let (mut out, mut copied, mut slashes) = (String::with_capacity(text.len()), 0, 0);
+    for (i, byte) in text.bytes().enumerate() {
+        if i < copied {
+            continue;
+        }
+        if byte == b'\\' {
             slashes += 1;
-            i += 1;
             continue;
         }
         let open = std::mem::take(&mut slashes);
         let hit = b"\"'"
-            .contains(&bytes[i])
+            .contains(&byte)
             .then(|| match_json_field(text, i, open))
             .flatten();
         if let Some((start, end, masked)) = hit {
             out.push_str(&text[copied..start]);
             out.push_str(&masked);
             copied = end;
-            i = end;
-            continue;
         }
-        i += 1;
     }
     finish_scan(text, out, copied)
 }
@@ -347,17 +349,17 @@ type WordMatcher = fn(&str, usize) -> Option<SpanReplacement>;
 
 fn scan_word_replacements(text: &str, matcher: WordMatcher) -> String {
     let bytes = text.as_bytes();
-    let (mut out, mut copied, mut i) = (String::with_capacity(text.len()), 0usize, 0usize);
-    while i < bytes.len() {
+    let (mut out, mut copied) = (String::with_capacity(text.len()), 0usize);
+    for i in 0..bytes.len() {
+        if i < copied {
+            continue;
+        }
         let at_start = is_word_byte(&bytes[i]) && (i == 0 || !is_word_byte(&bytes[i - 1]));
         if let Some((start, end, repl)) = at_start.then(|| matcher(text, i)).flatten() {
             out.push_str(&text[copied..start]);
             out.push_str(&repl);
             copied = end;
-            i = end;
-            continue;
         }
-        i += 1;
     }
     finish_scan(text, out, copied)
 }
@@ -433,7 +435,7 @@ fn match_password_assign(text: &str, start: usize) -> Option<(usize, usize, Stri
 
 /// Masks `password`/`passwd`/`pwd` assignments with `[REDACTED_PASSWORD]`.
 pub(super) fn redact_password_assignments(text: &str) -> String {
-    if (!text.contains('=') && !text.contains(':')) || !may_have_password_key(text) {
+    if !may_have_password_key(text) {
         return text.to_string();
     }
     scan_word_replacements(text, match_password_assign)
@@ -484,7 +486,7 @@ fn plain_scalar(rest: &str) -> &str {
     let cut = bytes
         .windows(2)
         .position(|w| is_hspace(&w[0]) && w[1] == b'#');
-    rest[..cut.map_or(rest.len(), |i| i + 1)].trim_end_matches([' ', '\t'])
+    rest[..cut.unwrap_or(rest.len())].trim_end_matches([' ', '\t'])
 }
 
 fn config_unquoted_span(body: &str, val_start: usize, sep: u8) -> Option<(usize, usize)> {
@@ -515,10 +517,14 @@ fn redact_config_line(line: &str) -> Option<String> {
 /// Masks lowercase and mixed-case YAML, TOML, and INI credential assignments
 /// (`api_key: ...`, `client_secret: ...`, `private_key: ...`, etc.).
 pub(super) fn redact_config_assignments(text: &str) -> String {
-    if !text.contains(':') && !text.contains('=') {
+    if !text.contains([':', '=']) {
         return text.to_string();
     }
     text.split_inclusive('\n')
         .map(|line| redact_config_line(line).unwrap_or_else(|| line.to_string()))
         .collect()
 }
+
+#[cfg(test)]
+#[path = "credential_field_boundaries.rs"]
+mod boundaries;
