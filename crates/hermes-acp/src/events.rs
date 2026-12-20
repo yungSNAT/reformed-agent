@@ -609,7 +609,7 @@ impl ToolCallIdTracker {
         self.counter = self.counter.wrapping_add(1);
         let id = format!("tc_{:08x}", self.counter);
         let queue = self.queues.entry(tool_name.to_string()).or_default();
-        while queue.len() >= MAX_TOOL_CALL_IDS_PER_TOOL {
+        if queue.len() >= MAX_TOOL_CALL_IDS_PER_TOOL {
             queue.pop_front();
         }
         queue.push_back(id.clone());
