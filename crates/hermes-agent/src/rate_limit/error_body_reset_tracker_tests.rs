@@ -129,6 +129,29 @@ fn test_tracker_body_wait_applies_after_stale_exhausted_reset() {
 }
 
 #[test]
+fn test_tracker_unknown_exhausted_bucket_outlives_known_reset() {
+    let tracker = RateLimitTracker::new();
+    let (t0, sys0, _) = fixed_clock();
+    let known_and_unknown = headers_from(&[
+        ("x-ratelimit-remaining-requests", "0"),
+        ("x-ratelimit-reset-requests", "10"),
+        ("x-ratelimit-remaining-tokens", "0"),
+    ]);
+    tracker.update_from_response_at(&known_and_unknown, None, t0, sys0);
+    assert_eq!(tracker.should_wait_at(t0), Some(secs(10)));
+    assert_eq!(tracker.should_wait_at(t0 + secs(11)), Some(secs(1)));
+
+    let both_known = headers_from(&[
+        ("x-ratelimit-remaining-requests", "0"),
+        ("x-ratelimit-reset-requests", "10"),
+        ("x-ratelimit-remaining-tokens", "0"),
+        ("x-ratelimit-reset-tokens", "5"),
+    ]);
+    tracker.update_from_response_at(&both_known, None, t0, sys0);
+    assert_eq!(tracker.should_wait_at(t0 + secs(11)), None);
+}
+
+#[test]
 fn test_resolve_exhausted_deadline_direct_edge_cases() {
     let t0 = Instant::now();
     let expired_sibling = ResetCandidate {

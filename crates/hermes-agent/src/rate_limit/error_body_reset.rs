@@ -152,24 +152,6 @@ pub(super) fn apply_retry_after_fallback(
     state.retry_after = fb.and_then(|w| now.checked_add(w)).or(state.retry_after);
 }
 
-/// Aggregate exhausted bucket deadlines without letting an expired bucket mask an unknown one.
-pub(super) fn aggregate_exhausted_reset_at(
-    exhausted: &BTreeMap<BucketKey, Option<Instant>>,
-    now: Instant,
-) -> Option<Instant> {
-    let active = exhausted
-        .values()
-        .copied()
-        .flatten()
-        .filter(|&d| remaining_wait(Some(d), now).is_some())
-        .max();
-    active.or_else(|| {
-        (!exhausted.values().any(Option::is_none))
-            .then(|| exhausted.values().copied().flatten().max())
-            .flatten()
-    })
-}
-
 fn positive_wait(wait: Option<Duration>) -> Option<Duration> {
     wait.filter(|d| !d.is_zero())
 }

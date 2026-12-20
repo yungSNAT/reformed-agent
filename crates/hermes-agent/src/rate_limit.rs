@@ -16,8 +16,7 @@ pub mod error_body_reset;
 pub use error_body_reset::{parse_reset_delay_from_error_body, resolve_retry_delay_from_sources};
 
 use error_body_reset::{
-    aggregate_exhausted_reset_at, apply_retry_after_fallback, exhausted_fallback_wait,
-    resolve_exhausted_deadline, ResetCandidate,
+    apply_retry_after_fallback, exhausted_fallback_wait, resolve_exhausted_deadline, ResetCandidate,
 };
 
 /// Default wait when remaining requests reach zero without a reset header.
@@ -133,10 +132,10 @@ impl RateLimitTracker {
             return Some(wait);
         }
         if state.remaining == Some(0) {
-            return match state.reset_at {
-                Some(reset_at) => remaining_wait(Some(reset_at), now),
-                None => Some(DEFAULT_EXHAUSTED_BACKOFF),
-            };
+            // A bucket with no known reset keeps the default backoff once known resets pass.
+            let unknown = state.reset_at.is_none() || state.exhausted.values().any(Option::is_none);
+            return remaining_wait(state.reset_at, now)
+                .or(unknown.then_some(DEFAULT_EXHAUSTED_BACKOFF));
         }
         None
     }
@@ -332,7 +331,7 @@ fn apply_exhausted_buckets(
         next_exhausted.insert(key.clone(), deadline);
     }
     state.remaining = Some(0);
-    state.reset_at = aggregate_exhausted_reset_at(&next_exhausted, now);
+    state.reset_at = next_exhausted.values().copied().flatten().max();
     state.exhausted = next_exhausted;
 }
 
@@ -346,7 +345,7 @@ fn apply_reset_only_updates(
             *deadline = now.checked_add(wait).or(*deadline);
         }
     }
-    state.reset_at = aggregate_exhausted_reset_at(&state.exhausted, now);
+    state.reset_at = state.exhausted.values().copied().flatten().max();
 }
 
 fn sibling_bucket_reset(
