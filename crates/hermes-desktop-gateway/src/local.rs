@@ -457,6 +457,7 @@ fn sweep_staging_dir(home: &Path) {
             // Older builds staged the socket as `gateway.sock`.
             for name in [c"s", c"gateway.sock"] {
                 // SAFETY: unlinkat on a descriptor `folder` keeps open, with a NUL-terminated name.
+                // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
                 unsafe { libc::unlinkat(folder.as_raw_fd(), name.as_ptr(), 0) };
             }
             let _ = std::fs::remove_dir(&dir);
