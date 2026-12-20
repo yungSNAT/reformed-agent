@@ -324,18 +324,26 @@ pub(super) fn record_feedback_tx(
         .ok_or_else(|| format!("fact_id {fact_id} not found"))
 }
 
+fn increment_retrieval_counts_inner(
+    conn: &mut Connection,
+    fact_ids: &[i64],
+) -> rusqlite::Result<()> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    for id in fact_ids {
+        tx.execute(
+            "UPDATE facts SET retrieval_count = retrieval_count + 1 WHERE fact_id = ?1",
+            params![id],
+        )?;
+    }
+    tx.commit()
+}
+
 pub(super) fn increment_retrieval_counts(conn: &mut Connection, fact_ids: &[i64]) {
     if fact_ids.is_empty() {
         return;
     }
-    if let Ok(tx) = conn.transaction_with_behavior(TransactionBehavior::Immediate) {
-        for id in fact_ids {
-            let _ = tx.execute(
-                "UPDATE facts SET retrieval_count = retrieval_count + 1 WHERE fact_id = ?1",
-                params![id],
-            );
-        }
-        let _ = tx.commit();
+    if let Err(e) = increment_retrieval_counts_inner(conn, fact_ids) {
+        tracing::warn!("Holographic memory retrieval count update skipped: {}", e);
     }
 }
 

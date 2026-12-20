@@ -481,6 +481,37 @@ fn fact_store_uninitialized_and_missing_arg_errors() {
     }
 }
 
+fn retrieval_counts(conn: &Connection) -> Vec<i64> {
+    let mut stmt = conn
+        .prepare("SELECT retrieval_count FROM facts ORDER BY fact_id")
+        .expect("prepare counts");
+    let rows = stmt.query_map([], |row| row.get::<_, i64>(0));
+    rows.expect("query counts")
+        .map(|r| r.expect("count"))
+        .collect()
+}
+
+#[test]
+fn retrieval_count_batch_is_all_or_nothing() {
+    let mut conn = open_schema_conn();
+    let ids: Vec<i64> = ["Fact one", "Fact two", "Fact three"]
+        .iter()
+        .map(|c| add_fact_tx(&mut conn, c, "general", "", 0.5).expect("add fact"))
+        .collect();
+    increment_retrieval_counts(&mut conn, &ids);
+    assert_eq!(retrieval_counts(&conn), vec![1, 1, 1]);
+
+    conn.execute_batch(&format!(
+        "CREATE TRIGGER block_count BEFORE UPDATE OF retrieval_count ON facts \
+         WHEN NEW.fact_id = {} BEGIN SELECT RAISE(ABORT, 'count blocked'); END;",
+        ids[1]
+    ))
+    .expect("create count blocker");
+    increment_retrieval_counts(&mut conn, &ids);
+    assert_eq!(retrieval_counts(&conn), vec![1, 1, 1]);
+    assert!(conn.is_autocommit());
+}
+
 #[test]
 fn sql_error_branches_propagate_and_nested_retrieval_noop() {
     let mut conn = open_schema_conn();
