@@ -237,4 +237,38 @@ mod tests {
         assert!(!exact.has_more);
         assert_eq!(exact.next_cursor, None);
     }
+
+    #[test]
+    fn has_chat_messages_reports_user_or_assistant_rows_only() {
+        let tmp = TempDir::new().unwrap();
+        let store = SessionPersistence::new(tmp.path());
+        let persist = |id: &str, msgs: Vec<Message>| {
+            store
+                .persist_session(id, &msgs, Some("gpt-5"), Some("cli"), None, None)
+                .unwrap();
+        };
+
+        // No rows, and rows that are neither user nor assistant: false.
+        assert!(!store.has_chat_messages("missing").unwrap());
+        persist(
+            "no-chat",
+            vec![
+                Message::system("sys"),
+                Message::tool_result("call-1", "out"),
+            ],
+        );
+        assert!(!store.has_chat_messages("no-chat").unwrap());
+
+        // Each source alone is enough, and a later non-chat row must not clear it.
+        persist(
+            "user-only",
+            vec![Message::user("hi"), Message::system("sys")],
+        );
+        assert!(store.has_chat_messages("user-only").unwrap());
+        persist(
+            "assistant-only",
+            vec![Message::system("sys"), Message::assistant("yo")],
+        );
+        assert!(store.has_chat_messages("assistant-only").unwrap());
+    }
 }
