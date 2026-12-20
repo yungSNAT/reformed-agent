@@ -218,30 +218,32 @@ pub async fn oidc_callback(
     Query(params): Query<OidcCallbackParams>,
     headers: HeaderMap,
 ) -> Response {
+    let auth = DashboardAuthConfig::from_env();
+    let secure = auth.oidc.as_ref().is_some_and(|oidc| oidc.cookie_secure);
+    let fail = |status, err: &str| callback_error_response(status, err, secure);
     if params.error.is_some() {
-        return json_response(
+        return fail(
             StatusCode::UNAUTHORIZED,
-            json!({"error": "OIDC provider rejected authorization"}),
+            "OIDC provider rejected authorization",
         );
     }
     let code = match validate_callback_param(params.code.as_deref(), "code") {
         Ok(code) => code,
-        Err(err) => return json_response(StatusCode::BAD_REQUEST, json!({"error": err})),
+        Err(err) => return fail(StatusCode::BAD_REQUEST, &err),
     };
     let state = match validate_callback_param(params.state.as_deref(), "state") {
         Ok(state) => state,
-        Err(err) => return json_response(StatusCode::BAD_REQUEST, json!({"error": err})),
+        Err(err) => return fail(StatusCode::BAD_REQUEST, &err),
     };
-    let auth = DashboardAuthConfig::from_env();
     let Some(oidc) = auth.oidc else {
-        return json_response(
-            StatusCode::SERVICE_UNAVAILABLE,
-            json!({"error": auth.config_error.unwrap_or_else(|| "dashboard OIDC is not configured".to_string())}),
-        );
+        let err = auth
+            .config_error
+            .unwrap_or_else(|| "dashboard OIDC is not configured".to_string());
+        return fail(StatusCode::SERVICE_UNAVAILABLE, &err);
     };
     let login = match validate_callback_login(&headers, &oidc, state) {
         Ok(login) => login,
-        Err(err) => return json_response(StatusCode::UNAUTHORIZED, json!({"error": err})),
+        Err(err) => return fail(StatusCode::UNAUTHORIZED, &err),
     };
     complete_oidc_callback(&oidc, &login, code, &OidcHttpPolicy::default()).await
 }

@@ -21,6 +21,8 @@ const LOGOUT_ENV_CASE: &str = "HERMES_HTTP_OIDC_LOGOUT_SECURE_CASE";
 const LOGOUT_MARKER: &str = "oidc_logout_secure_ok";
 const CLEAR_LOGIN_SECURE: &str =
     "hermes_dashboard_oidc_login=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure";
+const CLEAR_LOGIN_PLAIN: &str =
+    "hermes_dashboard_oidc_login=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax";
 const CLEAR_SESSION_SECURE: &str =
     "hermes_dashboard_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure";
 
@@ -378,6 +380,20 @@ async fn assert_secure_oidc_endpoints_child() {
     .await;
     assert_eq!(cb_resp.status(), StatusCode::UNAUTHORIZED);
     assert_no_store(&cb_resp);
+    assert_eq!(set_cookie_strings(&cb_resp), vec![CLEAR_LOGIN_SECURE]);
+
+    let no_cookie = oidc_callback(
+        Query(OidcCallbackParams {
+            code: Some("code-1".to_string()),
+            state: Some("state-1".to_string()),
+            error: None,
+            error_description: None,
+        }),
+        HeaderMap::new(),
+    )
+    .await;
+    assert_eq!(no_cookie.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(set_cookie_strings(&no_cookie), vec![CLEAR_LOGIN_SECURE]);
 
     let logout_resp = auth_logout().await;
     assert_eq!(logout_resp.status(), StatusCode::OK);
@@ -397,7 +413,37 @@ async fn oidc_endpoints_set_no_store_and_logout_honors_cookie_secure_env() {
         return;
     }
 
-    assert_no_store(&auth_logout().await);
+    let logout = auth_logout().await;
+    assert_no_store(&logout);
+    assert_eq!(
+        set_cookie_strings(&logout),
+        vec![
+            "hermes_dashboard_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax",
+            CLEAR_LOGIN_PLAIN,
+        ]
+    );
+    for (code, state, status) in [
+        (None, Some("state-1"), StatusCode::BAD_REQUEST),
+        (Some("code-1"), None, StatusCode::BAD_REQUEST),
+        (
+            Some("code-1"),
+            Some("state-1"),
+            StatusCode::SERVICE_UNAVAILABLE,
+        ),
+    ] {
+        let early = oidc_callback(
+            Query(OidcCallbackParams {
+                code: code.map(str::to_string),
+                state: state.map(str::to_string),
+                error: None,
+                error_description: None,
+            }),
+            HeaderMap::new(),
+        )
+        .await;
+        assert_eq!(early.status(), status);
+        assert_eq!(set_cookie_strings(&early), vec![CLEAR_LOGIN_PLAIN]);
+    }
 
     let exe = std::env::current_exe().expect("resolve test executable");
     let (_, module) = module_path!().split_once("::").expect("split module path");
