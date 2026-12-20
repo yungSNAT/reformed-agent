@@ -239,26 +239,18 @@ fn ensure_same_file(linked: (u64, u64), opened: (u64, u64), path: &Path) -> Resu
 
 #[cfg(unix)]
 fn set_owner_only(path: &Path) -> std::io::Result<()> {
-    use std::ffi::CString;
-    use std::os::unix::ffi::OsStrExt;
+    use nix::fcntl::AT_FDCWD;
+    use nix::sys::stat::{fchmodat, FchmodatFlags, Mode};
 
     // Closing another descriptor for a live database or its shared memory
     // releases this process's POSIX locks, even those held by SQLite.
-    let name = CString::new(path.as_os_str().as_bytes())?;
-    // SAFETY: name is NUL-terminated, lives across the call and is read only.
-    let result = unsafe {
-        libc::fchmodat(
-            libc::AT_FDCWD,
-            name.as_ptr(),
-            0o600,
-            libc::AT_SYMLINK_NOFOLLOW,
-        )
-    };
-    if result == 0 {
-        Ok(())
-    } else {
-        Err(std::io::Error::last_os_error())
-    }
+    fchmodat(
+        AT_FDCWD,
+        path,
+        Mode::S_IRUSR.union(Mode::S_IWUSR),
+        FchmodatFlags::NoFollowSymlink,
+    )
+    .map_err(Into::into)
 }
 
 #[cfg(unix)]

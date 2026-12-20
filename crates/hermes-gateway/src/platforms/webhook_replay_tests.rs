@@ -328,13 +328,15 @@ fn unix_open_enforces_0600_mode_and_refuses_symlinks() {
     );
     assert!(restrict_regular_file_0600(&link).is_err());
 
-    let wal_host = dir.path().join("wal-symlink.db");
-    let wal_link = replay_sidecar_path(&wal_host, "-wal");
-    std::os::unix::fs::symlink(&db, &wal_link).expect("create wal symlink");
-    let Err(wal_err) = WebhookReplayStore::open(wal_host) else {
-        panic!("pre-planted -wal symlink must fail closed");
-    };
-    assert!(wal_err.contains("refuses symlink path"), "{wal_err}");
+    for suffix in ["-wal", "-shm"] {
+        let host = dir.path().join(format!("symlink{suffix}.db"));
+        let link = replay_sidecar_path(&host, suffix);
+        std::os::unix::fs::symlink(&db, &link).expect("create sidecar symlink");
+        let Err(err) = WebhookReplayStore::open(host) else {
+            panic!("pre-planted {suffix} symlink must fail closed");
+        };
+        assert!(err.contains("refuses symlink path"), "{err}");
+    }
 
     let missing = dir.path().join("no-such-dir").join("replay.db");
     assert!(precreate_owner_only(&missing).is_err());
@@ -344,6 +346,26 @@ fn unix_open_enforces_0600_mode_and_refuses_symlinks() {
         std::io::ErrorKind::NotFound
     );
     assert!(set_owner_only(Path::new("bad\0path")).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_permission_change_never_follows_a_swapped_symlink() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = replay_tempdir();
+    let target = dir.path().join("unrelated.db");
+    fs::write(&target, b"unrelated").expect("create unrelated file");
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o400)).expect("mark read only");
+    let link = dir.path().join("swapped.db");
+    std::os::unix::fs::symlink(&target, &link).expect("create symlink");
+    // Some systems can change the link itself. None may change its target.
+    let _ = set_owner_only(&link);
+    let mode = fs::metadata(target)
+        .expect("target metadata")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o400);
 }
 
 #[cfg(unix)]
