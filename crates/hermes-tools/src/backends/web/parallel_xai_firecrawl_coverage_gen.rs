@@ -327,7 +327,9 @@ async fn provider_errors_identify_http_status_invalid_json_and_embedded_error_co
         ),
         (
             "/code/responses",
-            ResponseTemplate::new(200).set_body_json(json!({"error": {"code": "model_inactive"}})),
+            ResponseTemplate::new(200).set_body_json(json!({
+                "error": {"code": "model_inactive", "message": "secret-upstream-token"}
+            })),
         ),
         (
             "/v1/search",
@@ -352,7 +354,10 @@ async fn provider_errors_identify_http_status_invalid_json_and_embedded_error_co
             .extract(ARTICLE_URL, false)
             .await,
     );
-    assert_eq!(parallel_status_err, "Parallel API error (HTTP 429)");
+    assert_eq!(
+        parallel_status_err,
+        "Parallel API error (HTTP 429): rate limit or quota reached, retry later"
+    );
     assert!(!parallel_status_err.contains("quota exhausted"));
     assert!(
         execution_error(parallel_at(&root).extract(ARTICLE_URL, false).await)
@@ -368,7 +373,7 @@ async fn provider_errors_identify_http_status_invalid_json_and_embedded_error_co
                 .search("weather", 1, None)
                 .await
         ),
-        "xAI returned an error: model_inactive"
+        "xAI web search returned an error"
     );
 
     let search = FirecrawlSearchBackend {
@@ -398,7 +403,10 @@ async fn provider_errors_identify_http_status_invalid_json_and_embedded_error_co
     }
     let err_root = format!("{root}/err");
     let xai_err = execution_error(xai_at(&err_root).search("weather", 1, None).await);
-    assert_eq!(xai_err, "xAI web search API error (HTTP 502)");
+    assert_eq!(
+        xai_err,
+        "xAI web search API error (HTTP 502): provider fault, retry later"
+    );
     assert!(!xai_err.contains("secret-upstream-token"));
 
     let fc_search_err = execution_error(
@@ -409,7 +417,10 @@ async fn provider_errors_identify_http_status_invalid_json_and_embedded_error_co
         .search("weather", 1, None)
         .await,
     );
-    assert_eq!(fc_search_err, "Firecrawl search API error (HTTP 503)");
+    assert_eq!(
+        fc_search_err,
+        "Firecrawl search API error (HTTP 503): provider fault, retry later"
+    );
     assert!(!fc_search_err.contains("secret-upstream-token"));
 
     let fc_extract_err = execution_error(
@@ -420,7 +431,10 @@ async fn provider_errors_identify_http_status_invalid_json_and_embedded_error_co
         .extract(ARTICLE_URL, false)
         .await,
     );
-    assert_eq!(fc_extract_err, "Firecrawl API error (HTTP 500)");
+    assert_eq!(
+        fc_extract_err,
+        "Firecrawl API error (HTTP 500): provider fault, retry later"
+    );
     assert!(!fc_extract_err.contains("secret-upstream-token"));
 }
 

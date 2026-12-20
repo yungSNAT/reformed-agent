@@ -493,7 +493,16 @@ mod web_search_env_tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["title"], "Rust");
         assert_eq!(rows[0]["text"], "lang");
-        assert!(normalize_firecrawl_search_results(&json!({"data": "bad"})).is_err());
+        assert!(normalize_firecrawl_search_results(&json!({"data": "bad"}))
+            .unwrap()
+            .is_empty());
+        assert!(normalize_firecrawl_search_results(&json!([])).is_err());
+        let rows = normalize_firecrawl_search_results(&json!({
+            "data": ["stray", {"title": "Kept", "url": "https://kept.example"}]
+        }))
+        .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["title"], "Kept");
     }
 
     #[test]
@@ -558,7 +567,17 @@ mod web_search_env_tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["description"], "one two");
         assert_eq!(rows[0]["position"], 1);
-        assert!(normalize_parallel_search_results(&json!({"results": "bad"}), 1).is_err());
+        assert!(normalize_parallel_search_results(&json!({"results": "bad"}), 1)
+            .unwrap()
+            .is_empty());
+        assert!(normalize_parallel_search_results(&json!("bad"), 1).is_err());
+        let rows = normalize_parallel_search_results(
+            &json!({"results": [7, {"url": "https://kept.example", "title": "Kept"}]}),
+            5,
+        )
+        .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["title"], "Kept");
 
         let docs = normalize_parallel_extract_documents(
             &json!({
