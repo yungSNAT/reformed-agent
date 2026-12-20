@@ -190,7 +190,11 @@ async fn initialize_advertises_session_close() {
     let handler = handler_with(Arc::new(SessionManager::new()), None);
     let resp = handler.handle_request(request("initialize", None)).await;
     let caps = &resp.result.unwrap()["agentCapabilities"]["sessionCapabilities"];
-    assert_eq!(caps["close"], true);
+    // The protocol's schema types each as an object: `{}` when supported.
+    assert_eq!(
+        *caps,
+        json!({"close": {}, "fork": {}, "list": {}, "resume": {}})
+    );
 }
 
 #[tokio::test]

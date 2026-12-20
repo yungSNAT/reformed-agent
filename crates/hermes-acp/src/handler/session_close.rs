@@ -12,15 +12,17 @@ use serde_json::{json, Value};
 
 use super::{param_str_any, params_obj, prompt_response_value, HermesAcpHandler};
 use crate::events::AcpEvent;
-use crate::protocol::{AcpRequest, AcpResponse, SessionCapabilities, StopReason};
+use crate::protocol::{
+    AcpRequest, AcpResponse, SessionCapabilities, SessionCapability, StopReason,
+};
 use crate::session::SessionPhase;
 
 /// The session capabilities `initialize` advertises, `close` among them.
 pub(super) const SESSION_CAPABILITIES: SessionCapabilities = SessionCapabilities {
-    close: true,
-    fork: true,
-    list: true,
-    resume: true,
+    close: Some(SessionCapability {}),
+    fork: Some(SessionCapability {}),
+    list: Some(SessionCapability {}),
+    resume: Some(SessionCapability {}),
 };
 
 /// How long a close waits for the session's interrupted turn to end.

@@ -178,18 +178,24 @@ pub struct PromptCapabilities {
     pub image: bool,
 }
 
-/// Session-level capabilities.
+/// Session-level capabilities: each is `{}` when supported and left out
+/// otherwise, as the protocol's schema has it.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct SessionCapabilities {
-    #[serde(default)]
-    pub close: bool,
-    #[serde(default)]
-    pub fork: bool,
-    #[serde(default)]
-    pub list: bool,
-    #[serde(default)]
-    pub resume: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub close: Option<SessionCapability>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork: Option<SessionCapability>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list: Option<SessionCapability>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume: Option<SessionCapability>,
 }
+
+/// A supported session capability; the protocol keeps the object for
+/// options it may add.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct SessionCapability {}
 
 /// Client capabilities received during `initialize`.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -550,10 +556,8 @@ mod tests {
             load_session: true,
             prompt_capabilities: Some(PromptCapabilities { image: true }),
             session_capabilities: Some(SessionCapabilities {
-                close: true,
-                fork: true,
-                list: true,
-                resume: true,
+                close: Some(SessionCapability {}),
+                ..Default::default()
             }),
             streaming: true,
             ..Default::default()
@@ -561,8 +565,10 @@ mod tests {
         let json = serde_json::to_value(&caps).unwrap();
         assert_eq!(json["loadSession"], true);
         assert_eq!(json["promptCapabilities"]["image"], true);
-        assert_eq!(json["sessionCapabilities"]["fork"], true);
-        assert_eq!(json["sessionCapabilities"]["close"], true);
+        assert_eq!(
+            json["sessionCapabilities"],
+            serde_json::json!({"close": {}})
+        );
         assert_eq!(json["streaming"], true);
     }
 }
