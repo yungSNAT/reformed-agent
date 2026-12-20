@@ -56,8 +56,10 @@ async fn isolated_ssh_fixture(test: &str, ssh_script: &str) -> Option<std::path:
     let root = tempfile::tempdir().unwrap();
     let fixture = root.path().canonicalize().unwrap();
     let ssh = fixture.join("ssh");
-    std::fs::write(&ssh, ssh_script).unwrap();
-    std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o700)).unwrap();
+    tokio::fs::write(&ssh, ssh_script).await.unwrap();
+    tokio::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o700))
+        .await
+        .unwrap();
     let mut child = TokioCommand::new(std::env::current_exe().unwrap()); // nosemgrep: rust.lang.security.current-exe.current-exe
     child
         .env_clear()
@@ -111,7 +113,7 @@ async fn remote_shell_backend(test: &str) -> Option<(SshBackend, std::path::Path
     let remote = isolated_ssh_fixture(test, REMOTE_SHELL_SSH)
         .await?
         .join("remote");
-    std::fs::create_dir(&remote).unwrap();
+    tokio::fs::create_dir(&remote).await.unwrap();
     let backend = SshBackend::new("fixture.invalid".to_owned(), 22, None, None, 5, 1 << 20);
     Some((backend, remote))
 }
