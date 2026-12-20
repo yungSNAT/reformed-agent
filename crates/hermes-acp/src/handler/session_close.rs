@@ -10,7 +10,15 @@ use std::time::Duration;
 use serde_json::json;
 
 use super::{param_str_any, params_obj, HermesAcpHandler};
-use crate::protocol::{AcpRequest, AcpResponse};
+use crate::protocol::{AcpRequest, AcpResponse, SessionCapabilities};
+
+/// The session capabilities `initialize` advertises, `close` among them.
+pub(super) const SESSION_CAPABILITIES: SessionCapabilities = SessionCapabilities {
+    close: true,
+    fork: true,
+    list: true,
+    resume: true,
+};
 
 /// How long a close waits for the session's interrupted turn to end.
 const TURN_WAIT: Duration = Duration::from_secs(10);

@@ -15,12 +15,7 @@ impl AcpHandler for HermesAcpHandler {
                     agent_capabilities: AgentCapabilities {
                         load_session: true,
                         prompt_capabilities: Some(PromptCapabilities { image: true }),
-                        session_capabilities: Some(SessionCapabilities {
-                            close: true,
-                            fork: true,
-                            list: true,
-                            resume: true,
-                        }),
+                        session_capabilities: Some(session_close::SESSION_CAPABILITIES),
                         tools: Some(
                             self.available_tools()
                                 .into_iter()

@@ -237,6 +237,7 @@ impl From<&SessionState> for SessionInfo {
 /// provided to sync state to a database or disk.
 type PersistCallback = dyn Fn(&SessionState) + Send + Sync;
 
+#[derive(Default)]
 pub struct SessionManager {
     sessions: Mutex<HashMap<String, SessionState>>,
     on_persist: Option<Box<PersistCallback>>,
@@ -247,12 +248,7 @@ pub struct SessionManager {
 
 impl SessionManager {
     pub fn new() -> Self {
-        Self {
-            sessions: Mutex::new(HashMap::new()),
-            on_persist: None,
-            turn_ended: tokio::sync::Notify::new(),
-            closed_turns: close::ClosedTurns::default(),
-        }
+        Self::default()
     }
 
     /// Set a callback invoked whenever a session is persisted.
@@ -743,12 +739,6 @@ fn apply_session_meta(state: &mut SessionState, update: SessionMetaUpdate) {
         if !key.is_empty() {
             state.config_options.insert(key.to_string(), value);
         }
-    }
-}
-
-impl Default for SessionManager {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
