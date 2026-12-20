@@ -1,4 +1,8 @@
 name: Mutants
+# A manual run is named after its inputs, so a pull request run can find a
+# passing pre-check of its own diff (see the reuse step). Other runs keep the
+# default name.
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('Mutants {0}...{1}', inputs.base, inputs.head) || '' }}
 
 # Mutation testing of changed Rust lines, as a merge gate. A missed mutant means
 # no test failed when the code was altered there, and it fails the run, as does a
@@ -40,11 +44,16 @@ jobs:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # actions: read to look up dispatched runs of this workflow.
+    permissions:
+      actions: read
+      contents: read
     outputs:
       base_sha: ${{ steps.diff.outputs.base_sha }}
       head_sha: ${{ steps.diff.outputs.head_sha }}
       shards: ${{ steps.plan.outputs.shards || '[]' }}
       shard_count: ${{ steps.plan.outputs.shard_count }}
+      reused_run: ${{ steps.reuse.outputs.url }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -89,11 +98,45 @@ jobs:
           else
             echo "empty=false" >> "$GITHUB_OUTPUT"
           fi
+      # A draft is often marked ready once a manual run of this workflow has passed
+      # on it, and the pull request run would then repeat hours of shards. A manual
+      # run counts only if it passed for the same head, from the same merge base
+      # (where a three-dot diff starts) and with the same workflow file, so it
+      # tested the same mutants in the same way. It succeeds only when every shard
+      # exited 0, so none stopped at the soft limit. Any doubt, or a failure to
+      # look, runs the shards as before.
+      - name: Reuse a passing manual run of this diff
+        id: reuse
+        if: github.event_name == 'pull_request' && steps.diff.outputs.empty == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ steps.diff.outputs.base_sha }}
+          HEAD_SHA: ${{ steps.diff.outputs.head_sha }}
+        run: |
+          # Several merge bases would leave the diff's start in doubt.
+          merge_base=$(git merge-base --all "$BASE_SHA" "$HEAD_SHA") || exit 0
+          [[ $merge_base =~ ^[0-9a-f]{40}$ ]] || exit 0
+          workflow="repos/$GITHUB_REPOSITORY/contents/.github/workflows/mutants.yml"
+          blob=$(gh api "$workflow?ref=$GITHUB_WORKFLOW_SHA" --jq .sha) || exit 0
+          [[ $blob =~ ^[0-9a-f]{40}$ ]] || exit 0
+          runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/mutants.yml/runs?event=workflow_dispatch&status=success&per_page=100") || exit 0
+          while read -r base run_sha url; do
+            [[ $(git merge-base --all "$base" "$HEAD_SHA" 2>/dev/null) == "$merge_base" ]] || continue
+            # A manual run uses the workflow file at the commit it was started on.
+            [[ $(gh api "$workflow?ref=$run_sha" --jq .sha) == "$blob" ]] || continue
+            echo "url=$url" >> "$GITHUB_OUTPUT"
+            echo "Reused $url, which passed for head $HEAD_SHA from merge base $merge_base with this workflow file, so no shards run here." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          done < <(jq -r --arg head "$HEAD_SHA" '.workflow_runs[]
+            | select(.status == "completed" and .conclusion == "success")
+            | (.display_title | capture("^Mutants (?<base>[0-9a-f]{40})\\.\\.\\.(?<head>[0-9a-f]{40})$")) as $in
+            | select($in.head == $head)
+            | "\($in.base) \(.head_sha) \(.html_url)"' <<< "$runs")
       - name: Install the pinned Rust toolchain
-        if: steps.diff.outputs.empty == 'false'
+        if: steps.diff.outputs.empty == 'false' && !steps.reuse.outputs.url
         run: rustup toolchain install
       - name: Install cargo-mutants
-        if: steps.diff.outputs.empty == 'false'
+        if: steps.diff.outputs.empty == 'false' && !steps.reuse.outputs.url
         uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: cargo-mutants@27.1.0
@@ -102,7 +145,7 @@ jobs:
       # add only the shards needed to keep every job within its budget of 64.
       - name: Count the mutants and plan the shards
         id: plan
-        if: steps.diff.outputs.empty == 'false'
+        if: steps.diff.outputs.empty == 'false' && !steps.reuse.outputs.url
         env:
           BASE_SHA: ${{ steps.diff.outputs.base_sha }}
           HEAD_SHA: ${{ steps.diff.outputs.head_sha }}
@@ -287,8 +330,12 @@ jobs:
       - name: Check the shards
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
+          REUSED_RUN: ${{ needs.diff.outputs.reused_run }}
         run: |
           echo "Job results: ${RESULTS}"
+          if [ -n "$REUSED_RUN" ]; then
+            echo "No shards ran: this diff already passed in ${REUSED_RUN}." >> "$GITHUB_STEP_SUMMARY"
+          fi
           case " ${RESULTS} " in
             *" failure "*|*" cancelled "*) exit 1 ;;
           esac
