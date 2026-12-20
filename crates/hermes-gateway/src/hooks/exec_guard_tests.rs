@@ -18,7 +18,7 @@ use super::exec_guard::{
 
 const FIXTURE_ENV: &str = "HERMES_EXEC_GUARD_FIXTURE";
 const READY_ENV: &str = "HERMES_EXEC_GUARD_READY";
-const AFTER_ENV: &str = "HERMES_EXEC_GUARD_AFTER";
+const LOCK_ENV: &str = "HERMES_EXEC_GUARD_LOCK";
 
 struct FailingStream;
 
@@ -101,10 +101,11 @@ fn exec_guard_child() {
         "sleep" => std::thread::sleep(Duration::from_secs(10)),
         "drop_probe" => {
             let ready = std::env::var(READY_ENV).expect("ready path env");
-            let after = std::env::var(AFTER_ENV).expect("after path env");
+            let path = std::env::var_os(LOCK_ENV).expect("lock path env");
+            let lock = std::fs::File::create(path).expect("create child lock");
+            lock.try_lock().expect("lock child file");
             std::fs::write(ready, "ready").expect("write ready marker");
             std::thread::sleep(Duration::from_secs(10));
-            let _ = std::fs::write(after, "survived");
         }
         other => panic!("unknown exec_guard fixture {other}"),
     }
@@ -252,9 +253,9 @@ async fn run_bounded_command_kills_child_on_timeout_and_on_spawn_error() {
 async fn run_bounded_command_kills_child_when_future_is_dropped() {
     let tmp = TempDir::new().expect("temp dir");
     let ready_path = tmp.path().join("ready.txt");
-    let after_path = tmp.path().join("after.txt");
+    let lock_path = tmp.path().join("child.lock");
     let mut cmd = child_command("drop_probe");
-    cmd.env(READY_ENV, &ready_path).env(AFTER_ENV, &after_path);
+    cmd.env(READY_ENV, &ready_path).env(LOCK_ENV, &lock_path);
 
     let mut fut = Box::pin(run_bounded_command(&mut cmd, None, Duration::from_secs(30)));
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -271,12 +272,25 @@ async fn run_bounded_command_kills_child_when_future_is_dropped() {
             _ = tokio::time::sleep(Duration::from_millis(25)) => {}
         }
     }
+    let probe = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open(lock_path)
+        .unwrap();
+    assert!(matches!(
+        probe.try_lock(),
+        Err(std::fs::TryLockError::WouldBlock)
+    ));
     drop(fut);
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert!(
-        !tokio::fs::try_exists(&after_path)
-            .await
-            .expect("check after marker"),
-        "child should be killed on drop before writing after marker"
-    );
+    // The child holds this lock for 10 seconds unless dropping the future kills it.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match probe.try_lock() {
+            Ok(()) => break,
+            Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            Err(error) => panic!("child lock was not released on drop: {error}"),
+        }
+    }
 }
