@@ -59,7 +59,17 @@ fn account_home() -> Option<std::path::PathBuf> {
         .map(std::path::PathBuf::from)
 }
 
-#[cfg(not(all(test, windows)))]
+// The profile known folder ignores USERPROFILE; honour it first so a caller that
+// sets it, such as an isolated test run, keeps discovery out of the real account.
+#[cfg(all(not(test), windows))]
+fn account_home() -> Option<std::path::PathBuf> {
+    std::env::var_os("USERPROFILE")
+        .filter(|home| !home.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(dirs::home_dir)
+}
+
+#[cfg(not(windows))]
 use dirs::home_dir as account_home;
 
 #[cfg(test)]
