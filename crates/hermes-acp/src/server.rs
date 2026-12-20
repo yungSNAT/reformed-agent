@@ -24,9 +24,8 @@ use crate::session::{SessionManager, SessionPhase};
 /// or resume replays the history first, and no update for a closed session
 /// follows the close's answer (unless the close gave up waiting for its turn).
 fn flush_events_before_response(method: &str) -> bool {
-    use AcpMethod::{CloseSession, LoadSession, ResumeSession};
-    let method = AcpMethod::from(method);
-    matches!(method, LoadSession | ResumeSession | CloseSession)
+    use AcpMethod::{CloseSession as Close, LoadSession as Load, ResumeSession as Resume};
+    matches!(AcpMethod::from(method), Load | Resume | Close)
 }
 
 /// ACP JSON-RPC server with full protocol support.
