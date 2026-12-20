@@ -106,7 +106,7 @@ impl<'a> TelegramDraftStreamSession<'a> {
         }
         self.accumulated.push_str(delta);
         self.pending_chars = self.pending_chars.saturating_add(delta.chars().count());
-        if !self.should_flush_at(now) {
+        if !self.pacing_allows_flush_at(now) {
             return Ok(false);
         }
         self.flush_at(now).await
@@ -215,11 +215,7 @@ impl<'a> TelegramDraftStreamSession<'a> {
     }
 
     #[must_use]
-    fn should_flush_at(&self, now: Instant) -> bool {
-        let preview = self.current_preview();
-        if preview.trim().is_empty() || preview == self.last_flushed_preview {
-            return false;
-        }
+    fn pacing_allows_flush_at(&self, now: Instant) -> bool {
         if self.config.update_interval.is_zero() {
             return true;
         }
@@ -305,10 +301,8 @@ impl<'a> TelegramDraftStreamSession<'a> {
                 self.committed_ids.push(message_id);
                 continue;
             }
-            let chunk_reply_to = reply_to.filter(|_| {
-                self.fallback_message_id.is_none()
-                    && self.adapter.should_thread_reply(reply_to, idx)
-            });
+            let chunk_reply_to =
+                reply_to.filter(|_| self.adapter.should_thread_reply(reply_to, idx));
             let ids = self
                 .send_chunk_with_parse_fallback(chunk, parse_mode, chunk_reply_to)
                 .await?;
@@ -326,6 +320,12 @@ impl<'a> TelegramDraftStreamSession<'a> {
         let parse_mode = self.effective_chunk_parse_mode(chunk, parse_mode);
         let (base_chat_id, thread_id) =
             normalize_thread_id(&self.chat_id, self.config.message_thread_id);
+        if matches!(self.config.parse_mode, Some(ParseMode::Plain)) {
+            return self
+                .adapter
+                .send_text_chunks(base_chat_id, chunk, None, reply_to, None, thread_id)
+                .await;
+        }
         match self
             .adapter
             .send_text_inner(base_chat_id, chunk, parse_mode, reply_to, None, thread_id)
@@ -340,7 +340,7 @@ impl<'a> TelegramDraftStreamSession<'a> {
                     "Telegram sendMessage parse error during draft stream; retrying as plain text"
                 );
                 self.adapter
-                    .send_text_inner(base_chat_id, chunk, None, reply_to, None, thread_id)
+                    .send_text_chunks(base_chat_id, chunk, None, reply_to, None, thread_id)
                     .await
             }
             Err(err) => Err(err),
@@ -354,11 +354,18 @@ impl<'a> TelegramDraftStreamSession<'a> {
         text: &str,
         parse_mode: Option<&str>,
     ) -> Result<(), GatewayError> {
-        match self
-            .adapter
-            .edit_text(target_chat, msg_id, text, parse_mode)
-            .await
-        {
+        let result = if matches!(self.config.parse_mode, Some(ParseMode::Plain)) {
+            let (chat_id, thread_id) =
+                normalize_thread_id(target_chat, self.config.message_thread_id);
+            self.adapter
+                .edit_text_message(chat_id, msg_id, text, None, thread_id)
+                .await
+        } else {
+            self.adapter
+                .edit_text(target_chat, msg_id, text, parse_mode)
+                .await
+        };
+        match result {
             Ok(()) => Ok(()),
             Err(err) if TelegramAdapter::rich_not_modified_error(&err) => Ok(()),
             Err(err) => Err(err),

@@ -334,6 +334,27 @@ async fn send_message_draft_requires_an_explicit_acknowledgement() {
 }
 
 #[tokio::test]
+async fn formatted_draft_at_the_character_limit_keeps_its_parse_mode() {
+    let server = MockServer::start().await;
+    mount_json_once(
+        &server,
+        "/sendMessageDraft",
+        200,
+        serde_json::json!({"ok": true, "result": true}),
+    )
+    .await;
+    let adapter = draft_adapter(server.uri(), false);
+    let text = "é".repeat(MAX_MESSAGE_LENGTH);
+    adapter
+        .send_message_draft("123", 7, &text, Some("HTML"), None)
+        .await
+        .unwrap();
+    let drafts = requests_for(&server, "/sendMessageDraft").await;
+    assert_eq!(drafts[0]["parse_mode"], "HTML");
+    assert_eq!(drafts[0]["text"], text);
+}
+
+#[tokio::test]
 async fn send_message_draft_falls_back_to_plain_on_parse_or_expansion() {
     with_warn_subscriber(async {
         let server = MockServer::start().await;

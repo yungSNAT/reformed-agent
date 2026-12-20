@@ -158,6 +158,8 @@ async fn empty_session_and_transient_finish_failure_behave_cleanly() {
     let adapter = draft_adapter(server.uri(), false);
 
     let mut empty = adapter.start_draft_stream("123", immediate_config());
+    assert!(!empty.update("  ").await.unwrap());
+    assert!(requests_for(&server, "/sendMessageDraft").await.is_empty());
     let outcome = empty.finish().await.expect("empty finish");
     assert!(outcome.message_ids.is_empty());
     assert!(empty.is_finished());
@@ -165,9 +167,16 @@ async fn empty_session_and_transient_finish_failure_behave_cleanly() {
 
     mount_status_once(&server, "/sendMessage", 500, "temporary outage").await;
     mount_sent_ids(&server, &[88]).await;
-    let mut retry = adapter.start_draft_stream("123", TelegramDraftStreamConfig::default());
+    let mut retry = adapter.start_draft_stream(
+        "123",
+        TelegramDraftStreamConfig {
+            parse_mode: Some(ParseMode::Html),
+            ..TelegramDraftStreamConfig::default()
+        },
+    );
     assert!(!retry.update("ok").await.expect("coalesced"));
     assert!(retry.finish().await.is_err());
+    assert_eq!(requests_for(&server, "/sendMessage").await.len(), 1);
     assert!(!retry.is_finished());
     let retry_outcome = retry.finish().await.expect("retry finish succeeds");
     assert_eq!(retry_outcome.message_ids, vec![88]);
@@ -329,6 +338,46 @@ async fn edit_fallback_retries_parse_errors_and_allows_not_modified() {
 }
 
 #[tokio::test]
+async fn explicit_plain_keeps_pipe_tables_literal_on_send_and_edit() {
+    let server = MockServer::start().await;
+    mount_ok_true(&server, "/sendMessageDraft").await;
+    mount_ok_true(&server, "/editMessageText").await;
+    mount_sent_ids(&server, &[101, 102]).await;
+    let adapter = draft_adapter(server.uri(), true);
+    let table = "| A | B |\n|---|---|\n| 1 | 2 |";
+    for fallback in [false, true] {
+        if fallback {
+            adapter.remember_draft_fallback("300", Some(12));
+        }
+        let mut session = adapter.start_draft_stream(
+            "300:12",
+            TelegramDraftStreamConfig {
+                parse_mode: Some(ParseMode::Plain),
+                ..immediate_config()
+            },
+        );
+        assert!(session.update(table).await.unwrap());
+        if fallback {
+            assert!(session.update("\n| 3 | 4 |").await.unwrap());
+        }
+        session.finish().await.unwrap();
+    }
+    assert!(requests_for(&server, "/sendRichMessage").await.is_empty());
+    let sends = requests_for(&server, "/sendMessage").await;
+    assert_eq!(sends.len(), 2);
+    for body in sends {
+        assert_eq!(body["text"], table);
+        assert_eq!(body["message_thread_id"], 12);
+        assert!(body.get("parse_mode").is_none());
+    }
+    let edits = requests_for(&server, "/editMessageText").await;
+    assert_eq!(edits.len(), 1);
+    assert_eq!(edits[0]["text"], format!("{table}\n| 3 | 4 |"));
+    assert_eq!(edits[0]["message_thread_id"], 12);
+    assert!(edits[0].get("parse_mode").is_none());
+}
+
+#[tokio::test]
 async fn edit_fallback_splits_long_final_and_propagates_real_edit_errors() {
     let server = MockServer::start().await;
     mount_sent_ids(&server, &[401, 402, 501]).await;
@@ -341,9 +390,16 @@ async fn edit_fallback_splits_long_final_and_propagates_real_edit_errors() {
     .await;
     mount_status_once(&server, "/editMessageText", 500, "edit failed").await;
 
-    let adapter = draft_adapter(server.uri(), false);
+    let mut adapter = draft_adapter(server.uri(), false);
+    adapter.config.reply_to_mode = "all".into();
     adapter.remember_draft_fallback("300", None);
-    let mut long_session = adapter.start_draft_stream("300", immediate_config());
+    let mut long_session = adapter.start_draft_stream(
+        "300",
+        TelegramDraftStreamConfig {
+            reply_to_message_id: Some(55),
+            ..immediate_config()
+        },
+    );
     let full = format!("{}\n{}", "x".repeat(3000), "y".repeat(2000));
     assert!(long_session.update(&full).await.expect("long preview"));
     let long_outcome = long_session
@@ -351,10 +407,21 @@ async fn edit_fallback_splits_long_final_and_propagates_real_edit_errors() {
         .await
         .expect("long edit + continuation");
     assert_eq!(long_outcome.message_ids, vec![401, 402]);
+    let sends = requests_for(&server, "/sendMessage").await;
+    assert_eq!(sends.len(), 2);
+    assert!(sends.iter().all(|body| body["reply_to_message_id"] == 55));
 
-    let mut err_session = adapter.start_draft_stream("300", immediate_config());
+    let mut err_session = adapter.start_draft_stream(
+        "300",
+        TelegramDraftStreamConfig {
+            parse_mode: Some(ParseMode::Html),
+            ..immediate_config()
+        },
+    );
+    assert_ne!(long_session.draft_id(), err_session.draft_id());
     assert!(err_session.update("first").await.expect("preview"));
     assert!(err_session.update(" second").await.is_err());
+    assert_eq!(requests_for(&server, "/editMessageText").await.len(), 2);
 }
 
 #[tokio::test]

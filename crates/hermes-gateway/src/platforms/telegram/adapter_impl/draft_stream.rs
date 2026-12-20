@@ -158,8 +158,9 @@ fn is_draft_unsupported_error(err: &GatewayError) -> bool {
 fn normalize_thread_id(chat_id: &str, message_thread_id: Option<i64>) -> (&str, Option<i64>) {
     let (base, inferred) = TelegramAdapter::split_gateway_chat_thread(chat_id);
     let thread_id = message_thread_id
-        .filter(|&id| id > 0)
-        .or_else(|| inferred.filter(|&id| id > 0));
+        .into_iter()
+        .chain(inferred)
+        .find(|&id| id > 0);
     (base.trim(), thread_id)
 }
 
