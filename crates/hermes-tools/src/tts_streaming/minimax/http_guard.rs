@@ -2,8 +2,10 @@
 //! and credential redaction for the MiniMax TTS backend.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::LazyLock;
 use std::time::Duration;
 
+use regex::Regex;
 use reqwest::redirect::Policy;
 use reqwest::{Client, ClientBuilder, Response, Url};
 use url::Host;
@@ -124,44 +126,12 @@ pub(super) fn build_minimax_client(
     finalize_minimax_client(builder)
 }
 
-fn is_bearer_boundary(bytes: &[u8], idx: usize) -> bool {
-    idx == 0 || !bytes[idx - 1].is_ascii_alphanumeric()
-}
-
-fn is_token_terminator(byte: u8) -> bool {
-    byte.is_ascii_whitespace() || matches!(byte, b'"' | b'\'' | b',' | b';' | b'}' | b')')
-}
-
 fn redact_bearer_tokens(input: &str) -> String {
-    let lower = input.to_ascii_lowercase();
-    let bytes = input.as_bytes();
-    let mut out = String::with_capacity(input.len());
-    let mut cursor = 0;
-    while let Some(rel) = lower[cursor..].find("bearer") {
-        let start = cursor + rel;
-        let after_kw = start + 6;
-        let ws_len = bytes[after_kw..]
-            .iter()
-            .take_while(|byte| matches!(byte, b' ' | b'\t'))
-            .count();
-        if ws_len == 0 || !is_bearer_boundary(bytes, start) {
-            out.push_str(&input[cursor..after_kw]);
-            cursor = after_kw;
-            continue;
-        }
-        let tok_start = after_kw + ws_len;
-        let tok_len = bytes[tok_start..]
-            .iter()
-            .take_while(|byte| !is_token_terminator(**byte))
-            .count();
-        out.push_str(&input[cursor..tok_start]);
-        if tok_len > 0 {
-            out.push_str(REDACTED_MARKER);
-        }
-        cursor = tok_start + tok_len;
-    }
-    out.push_str(&input[cursor..]);
-    out
+    static BEARER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"((?:^|[^a-zA-Z0-9])(?i:bearer)[ \t]+)[^ \t\r\n\x0c"',;})]+"#)
+            .expect("valid Bearer token pattern")
+    });
+    BEARER.replace_all(input, "$1[REDACTED]").into_owned()
 }
 
 pub(super) fn redact_secret(text: &str, api_key: &str) -> String {
@@ -212,16 +182,23 @@ pub(super) async fn read_bounded_error_detail(
     {
         return format!("error body exceeded {max_bytes} byte limit");
     }
-    let char_budget = (ERROR_DETAIL_CHARS * 4)
-        .saturating_add((ERROR_DETAIL_CHARS / 10).saturating_mul(api_key.len()))
-        .min(max_bytes);
+    // A key can straddle chunks. Leave room for its entire prefix outside the preview.
+    let safe_chars = ERROR_DETAIL_CHARS.saturating_add(api_key.len());
     let mut raw = Vec::new();
-    while raw.len() < char_budget {
-        let Ok(Some(chunk)) = resp.chunk().await else {
-            break;
+    loop {
+        let chunk = match resp.chunk().await {
+            Ok(Some(chunk)) => chunk,
+            Ok(None) => break,
+            Err(_) => return "error body read failed".into(),
         };
-        let remaining = char_budget - raw.len();
-        raw.extend_from_slice(&chunk[..remaining.min(chunk.len())]);
+        if chunk.len() > max_bytes.saturating_sub(raw.len()) {
+            return format!("error body exceeded {max_bytes} byte limit");
+        }
+        raw.extend_from_slice(&chunk);
+        let masked = redact_secret(&String::from_utf8_lossy(&raw), api_key);
+        if masked.chars().count() >= safe_chars {
+            return masked.chars().take(ERROR_DETAIL_CHARS).collect();
+        }
     }
     let text = String::from_utf8_lossy(&raw);
     redact_secret(&text, api_key)

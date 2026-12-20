@@ -181,7 +181,10 @@ pub(super) fn verify_modal_managed_mode_requires_managed_gateway() {
     let _env = CleanTerminalEnv::acquire();
     let _term = EnvGuard::set("TERMINAL_ENV", "modal");
     let _mode = EnvGuard::set("TERMINAL_MODAL_MODE", "managed");
-    assert!(!terminal_requirements_report().available);
+    assert_reason_contains(
+        &terminal_requirements_report(),
+        "access is not currently available",
+    );
 
     let _enabled = EnvGuard::set("HERMES_ENABLE_NOUS_MANAGED_TOOLS", "1");
     assert_reason_contains(
@@ -448,7 +451,10 @@ fn modal_direct_and_auto_modes_cover_all_reasons() {
         assert!(terminal_requirements_report().available);
     }
     {
-        assert!(!terminal_requirements_report().available);
+        assert_reason_contains(
+            &terminal_requirements_report(),
+            "no direct Modal credentials/config was found",
+        );
         let _managed = EnvGuard::set("HERMES_ENABLE_NOUS_MANAGED_TOOLS", "1");
         assert_reason_contains(&terminal_requirements_report(), "managed tool gateway");
     }
