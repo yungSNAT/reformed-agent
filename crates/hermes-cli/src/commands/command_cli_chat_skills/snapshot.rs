@@ -5,7 +5,7 @@
         use std::fs::{self, DirBuilder, File, Metadata, OpenOptions};
         use std::io::{self, ErrorKind, Read};
         #[cfg(unix)]
-        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
         #[cfg(windows)]
         use std::os::windows::fs::MetadataExt;
         use std::path::{Component, Path, PathBuf};
@@ -86,7 +86,7 @@
 
         fn create_private_file(path: &Path) -> io::Result<File> {
             let mut opts = OpenOptions::new();
-            opts.write(true).create(true).truncate(true);
+            opts.write(true).create_new(true);
             #[cfg(unix)]
             opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
             opts.open(path)
@@ -217,8 +217,17 @@
             tar: &mut tar::Builder<W>,
             child_src: &Path,
             child_arc: &Path,
+            remaining: &mut u64,
         ) -> io::Result<()> {
             let mut file = open_no_follow_read(child_src)?;
+            let size = file.metadata()?.len();
+            if size > MAX_ENTRY_BYTES || size > *remaining {
+                return Err(io::Error::new(
+                    ErrorKind::InvalidData,
+                    "snapshot exceeds import size limits",
+                ));
+            }
+            *remaining -= size;
             tar.append_file(child_arc, &mut file)
         }
 
@@ -227,16 +236,39 @@
             child_src: &Path,
             child_arc: &Path,
             depth: usize,
+            budget: &mut ExportBudget,
         ) -> io::Result<()> {
             let meta = fs::symlink_metadata(child_src)?;
             if is_symlink_or_reparse(&meta) || (!meta.is_dir() && !meta.is_file()) {
                 return Ok(());
             }
+            if budget.entries == 0 {
+                return Err(io::Error::new(
+                    ErrorKind::InvalidData,
+                    "snapshot exceeds import entry limit",
+                ));
+            }
+            budget.entries -= 1;
+            if !child_src
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(is_safe_segment)
+            {
+                return Err(io::Error::new(
+                    ErrorKind::InvalidData,
+                    "unsupported snapshot path",
+                ));
+            }
             if meta.is_dir() {
                 tar.append_dir(child_arc, child_src)?;
-                return append_skills_tree(tar, child_src, child_arc, depth + 1);
+                return append_skills_tree(tar, child_src, child_arc, depth + 1, budget);
             }
-            append_regular_file(tar, child_src, child_arc)
+            append_regular_file(tar, child_src, child_arc, &mut budget.bytes)
+        }
+
+        struct ExportBudget {
+            entries: usize,
+            bytes: u64,
         }
 
         fn append_skills_tree<W: io::Write>(
@@ -244,6 +276,7 @@
             src_dir: &Path,
             archive_prefix: &Path,
             depth: usize,
+            budget: &mut ExportBudget,
         ) -> io::Result<()> {
             if depth >= MAX_EXPORT_DEPTH {
                 return Err(io::Error::new(
@@ -252,27 +285,36 @@
                 ));
             }
             let mut names: Vec<OsString> = fs::read_dir(src_dir)?
-                .filter_map(|entry| entry.ok().map(|e| e.file_name()))
-                .collect();
+                .map(|entry| entry.map(|e| e.file_name()))
+                .collect::<io::Result<_>>()?;
             names.sort();
             for name in names {
                 let (src, arc) = (src_dir.join(&name), archive_prefix.join(&name));
-                append_tree_entry(tar, &src, &arc, depth)?;
+                append_tree_entry(tar, &src, &arc, depth, budget)?;
             }
             Ok(())
         }
 
-        fn write_skills_archive(skills_dir: &Path, tar_gz: File) -> io::Result<()> {
+        fn write_skills_archive(skills_dir: &Path, tar_gz: &mut File) -> io::Result<()> {
             let mut tar = tar::Builder::new(GzEncoder::new(tar_gz, Compression::default()));
             tar.follow_symlinks(false);
             tar.append_dir("skills", skills_dir)?;
-            append_skills_tree(&mut tar, skills_dir, Path::new("skills"), 0)?;
+            let mut budget = ExportBudget {
+                entries: MAX_SNAPSHOT_ENTRIES - 1,
+                bytes: MAX_TOTAL_EXTRACTED_BYTES,
+            };
+            append_skills_tree(&mut tar, skills_dir, Path::new("skills"), 0, &mut budget)?;
             tar.into_inner()?.finish().map(|_| ())
         }
 
-        pub(super) fn export_snapshot(skills_dir: &Path, output: &Path) -> Result<bool, AgentError> {
-            let Ok(meta) = fs::symlink_metadata(skills_dir) else {
-                return Ok(false);
+        pub(super) fn export_snapshot(
+            skills_dir: &Path,
+            output: &Path,
+        ) -> Result<bool, AgentError> {
+            let meta = match fs::symlink_metadata(skills_dir) {
+                Ok(meta) => meta,
+                Err(err) if err.kind() == ErrorKind::NotFound => return Ok(false),
+                Err(err) => return Err(skills_dir_err(err)),
             };
             if is_symlink_or_reparse(&meta) || !meta.is_dir() {
                 return Err(AgentError::Io(format!(
@@ -280,12 +322,24 @@
                     skills_dir.display()
                 )));
             }
-            let tar_gz = create_private_file(output)
+            let parent = output
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(Path::new("."));
+            let mut tmp = tempfile::NamedTempFile::new_in(parent)
                 .map_err(|e| AgentError::Io(format!("Failed to create archive: {e}")))?;
-            if let Err(err) = write_skills_archive(skills_dir, tar_gz) {
-                let _ = fs::remove_file(output);
-                return Err(AgentError::Io(format!("Failed to archive: {err}")));
+            if parent
+                .canonicalize()?
+                .starts_with(skills_dir.canonicalize()?)
+            {
+                return Err(AgentError::Io(
+                    "Failed to archive: output inside skills directory".into(),
+                ));
             }
+            write_skills_archive(skills_dir, tmp.as_file_mut())
+                .map_err(|err| AgentError::Io(format!("Failed to archive: {err}")))?;
+            tmp.persist(output)
+                .map_err(|err| AgentError::Io(format!("Failed to publish archive: {err}")))?;
             Ok(true)
         }
 
@@ -329,6 +383,11 @@
             let copy_cap = MAX_ENTRY_BYTES.min(remaining_total);
             let mut out = create_private_file(&stage_root.join(&rel_path)).map_err(extract_err)?;
             let copied = io::copy(&mut entry.take(copy_cap), &mut out).map_err(extract_err)?;
+            #[cfg(unix)]
+            if entry.header().mode().map_err(extract_err)? & 0o100 != 0 {
+                out.set_permissions(fs::Permissions::from_mode(0o700))
+                    .map_err(extract_err)?;
+            }
             state.total_bytes += copied;
             state.staged.files.insert(rel_path);
             Ok(())
@@ -365,7 +424,10 @@
             stage_regular_file(entry, stage_root, rel_path, state)
         }
 
-        fn extract_into_stage(tar_gz: File, stage_root: &Path) -> Result<StagedSnapshot, AgentError> {
+        fn extract_into_stage(
+            tar_gz: File,
+            stage_root: &Path,
+        ) -> Result<StagedSnapshot, AgentError> {
             let bounded = BoundedReader {
                 inner: GzDecoder::new(tar_gz),
                 read_bytes: 0,
@@ -439,7 +501,8 @@
                 )
             });
             println!("Exporting skills snapshot to: {output}");
-            let (skills_root, output_path) = (skills_dir.clone(), std::path::PathBuf::from(&output));
+            let (skills_root, output_path) =
+                (skills_dir.clone(), std::path::PathBuf::from(&output));
             let exported = tokio::task::spawn_blocking(move || {
                 snapshot_ops::export_snapshot(&skills_root, &output_path)
             })

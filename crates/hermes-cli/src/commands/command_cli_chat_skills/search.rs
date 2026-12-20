@@ -38,7 +38,7 @@ fn is_loopback_url(url: &str) -> bool {
         .is_some_and(|host| matches!(host.as_str(), "127.0.0.1" | "[::1]" | "::1" | "localhost"))
 }
 
-fn build_legacy_hub_client(hub_url: &str, fallback: reqwest::Client) -> reqwest::Client {
+fn build_legacy_hub_client(hub_url: &str) -> Result<reqwest::Client, reqwest::Error> {
     let mut builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .referer(false)
@@ -46,7 +46,7 @@ fn build_legacy_hub_client(hub_url: &str, fallback: reqwest::Client) -> reqwest:
     if is_loopback_url(hub_url) {
         builder = builder.no_proxy();
     }
-    builder.build().unwrap_or(fallback)
+    builder.build()
 }
 
 async fn read_bounded_json(
@@ -246,9 +246,10 @@ pub(super) async fn search<T: SkillTapSource>(
     }
     state.show(format_args!("Searching registries for: \"{query}\"..."));
     let client = create_client();
-    let hub_client = build_legacy_hub_client(hub_url, client.clone());
     search_index_stage(&client, index_url, query, &mut state).await;
-    search_legacy_hub_stage(&hub_client, hub_url, query, &mut state).await;
+    if let Ok(hub_client) = build_legacy_hub_client(hub_url) {
+        search_legacy_hub_stage(&hub_client, hub_url, query, &mut state).await;
+    }
     if !state.displayed {
         search_skills_sh_stage(&client, skills_sh_url, query, &mut state).await;
     }
