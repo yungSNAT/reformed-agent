@@ -140,6 +140,7 @@ prompt(..., session_id)
 - removes the session, so a later prompt for it is refused
 - interrupts its running turn as `session/cancel` does; that prompt returns `stop_reason="cancelled"`
 - answers `{}` once the turn has ended, or after 10 seconds if it has not
+- runs off the request reader, as session starts do, so a turn that ignores its interrupt delays only the close's own answer, by at most those 10 seconds
 - answers `{}` for a session that does not exist or is already closed
 
 ### Forking

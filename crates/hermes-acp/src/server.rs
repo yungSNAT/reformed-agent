@@ -201,9 +201,10 @@ impl AcpServer {
             return;
         }
 
-        if starts_mcp_servers(&request.method) {
+        if answers_in_background(&request.method) {
             // Starting a client's MCP servers can take up to their connect
-            // timeout, so it must not hold off a cancel or other requests.
+            // timeout, and a close waits up to 10 s for the session's turn to
+            // end, so neither may hold off a cancel or other requests.
             let request_id = request.id.clone();
             let task = prompts.tasks.spawn(answer(
                 self.handler.clone(),
@@ -227,14 +228,13 @@ impl AcpServer {
     }
 }
 
-/// The requests that start the MCP servers a client names.
-fn starts_mcp_servers(method: &str) -> bool {
+/// The requests that start the MCP servers a client names, and
+/// `session/close`.
+fn answers_in_background(method: &str) -> bool {
+    use AcpMethod::{CloseSession, ForkSession, LoadSession, NewSession, ResumeSession};
     matches!(
         AcpMethod::from(method),
-        AcpMethod::NewSession
-            | AcpMethod::LoadSession
-            | AcpMethod::ResumeSession
-            | AcpMethod::ForkSession
+        NewSession | LoadSession | ResumeSession | ForkSession | CloseSession
     )
 }
 
@@ -815,7 +815,7 @@ mod tests {
     #[async_trait::async_trait]
     impl AcpHandler for GatedStartHandler {
         async fn handle_request(&self, request: AcpRequest) -> AcpResponse {
-            if starts_mcp_servers(&request.method) {
+            if answers_in_background(&request.method) {
                 self.release.notified().await;
             }
             AcpResponse::success(request.id, serde_json::json!({}))
