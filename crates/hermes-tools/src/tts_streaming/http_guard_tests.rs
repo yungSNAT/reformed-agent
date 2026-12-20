@@ -275,22 +275,32 @@ async fn read_bounded_error_text_caps_endless_stream_and_redacts_secrets() {
 }
 
 #[tokio::test]
-async fn read_bounded_error_text_preserves_small_body_and_redacts_secret() {
-    let (small_port, small_srv) = spawn_raw_http_once(
-        b"HTTP/1.1 400 Bad Request\r\nContent-Length: 14\r\n\r\nbad key el-key".to_vec(),
-    )
-    .await;
-    let endpoint =
-        validate_endpoint_url(&format!("http://127.0.0.1:{small_port}"), "err").expect("ep");
-    let client = build_endpoint_client(&endpoint, TEST_TIMEOUT, TEST_TIMEOUT).expect("client");
-    let small_resp = client
-        .get(endpoint.url.as_str())
-        .send()
-        .await
-        .expect("send small err");
-    let small_text = read_bounded_error_text(small_resp, 64, Some("el-key")).await;
-    assert_eq!(small_text, "bad key [REDACTED]");
-    let _ = small_srv.await;
+async fn read_bounded_error_text_preserves_small_and_exact_fit_bodies() {
+    let exact = "e".repeat(32);
+    for (body, max_bytes, secret, expected) in [
+        ("bad key el-key", 64, Some("el-key"), "bad key [REDACTED]"),
+        (exact.as_str(), 32, None, exact.as_str()),
+    ] {
+        let (port, srv) = spawn_raw_http_once(
+            format!(
+                "HTTP/1.1 400 Bad Request\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .into_bytes(),
+        )
+        .await;
+        let endpoint =
+            validate_endpoint_url(&format!("http://127.0.0.1:{port}"), "err").expect("ep");
+        let client = build_endpoint_client(&endpoint, TEST_TIMEOUT, TEST_TIMEOUT).expect("client");
+        let resp = client
+            .get(endpoint.url.as_str())
+            .send()
+            .await
+            .expect("send err");
+        let text = read_bounded_error_text(resp, max_bytes, secret).await;
+        assert_eq!(text, expected);
+        let _ = srv.await;
+    }
 }
 
 #[tokio::test]

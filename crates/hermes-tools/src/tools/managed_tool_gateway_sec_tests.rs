@@ -184,51 +184,59 @@ async fn blocks_redirects_without_forwarding_bearer_token() {
     );
 }
 
-#[tokio::test]
-async fn caps_oversized_success_and_error_responses() {
-    let _guard = SecEnvGuard::clear_gateway_env();
-    let too_big_ok = format!(
-        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
-        MAX_GATEWAY_RESPONSE_BYTES + 1
-    );
-    let (ok_port, ok_server) = spawn_raw_responder(too_big_ok.into_bytes()).await;
-    std::env::set_var(GATEWAY_URL_ENV, format!("http://127.0.0.1:{ok_port}"));
-
-    let ok_err = timeout(
+async fn execute_against_raw_response(response: String) -> Result<String, ToolError> {
+    let (port, server) = spawn_raw_responder(response.into_bytes()).await;
+    std::env::set_var(GATEWAY_URL_ENV, format!("http://127.0.0.1:{port}"));
+    let result = timeout(
         TEST_TIMEOUT,
         ManagedToolGatewayHandler.execute(json!({"tool": "ping"})),
     )
     .await
-    .expect("oversized 200 timed out")
-    .expect_err("oversized 200 must fail");
+    .expect("gateway request timed out");
+    let _ = server.await;
+    result
+}
+
+#[tokio::test]
+async fn caps_oversized_success_and_error_responses() {
+    let _guard = SecEnvGuard::clear_gateway_env();
+    let two_mib = "x".repeat(2 * 1024 * 1024);
+    let under_cap_ok = format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{two_mib}",
+        two_mib.len()
+    );
+    let ok = execute_against_raw_response(under_cap_ok)
+        .await
+        .expect("2 MiB is under the 4 MiB cap");
+    let parsed: Value = serde_json::from_str(&ok).expect("valid delegated JSON");
+    assert_eq!(parsed["status"], "delegated");
+
+    let too_big_ok = format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+        MAX_GATEWAY_RESPONSE_BYTES + 1
+    );
+    let ok_err = execute_against_raw_response(too_big_ok)
+        .await
+        .expect_err("oversized 200 must fail");
     assert!(
         ok_err.to_string().contains("exceeded limit"),
         "expected size limit error, got {ok_err}"
     );
-    let _ = ok_server.await;
 
     let too_big_err = format!(
         "HTTP/1.1 502 Bad Gateway\r\nContent-Length: {}\r\n\r\n{}",
         MAX_ERROR_BODY_BYTES + 6000,
         "e".repeat(MAX_ERROR_BODY_BYTES + 6000)
     );
-    let (err_port, err_server) = spawn_raw_responder(too_big_err.into_bytes()).await;
-    std::env::set_var(GATEWAY_URL_ENV, format!("http://127.0.0.1:{err_port}"));
-
-    let err_cap = timeout(
-        TEST_TIMEOUT,
-        ManagedToolGatewayHandler.execute(json!({"tool": "ping"})),
-    )
-    .await
-    .expect("oversized 502 timed out")
-    .expect("oversized error body is truncated, not a tool error");
+    let err_cap = execute_against_raw_response(too_big_err)
+        .await
+        .expect("oversized error body is truncated, not a tool error");
     let parsed: Value = serde_json::from_str(&err_cap).expect("valid error JSON");
     assert_eq!(parsed["status"], "upstream_error");
     assert_eq!(parsed["http_status"], 502);
     let body = parsed["body"].as_str().expect("error body string");
-    assert_eq!(body.len(), MAX_ERROR_BODY_BYTES + "...[truncated]".len());
+    assert_eq!(body.len(), 65_536 + "...[truncated]".len());
     assert!(body.ends_with("...[truncated]"));
-    let _ = err_server.await;
 }
 
 #[tokio::test]

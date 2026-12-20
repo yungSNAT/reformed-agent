@@ -324,6 +324,12 @@ mod tests {
         );
     }
 
+    #[test]
+    fn finalize_mcp_response_accepts_missing_result_without_failed_exit() {
+        let value = finalize_mcp_response("click", json!({"id": 2}), None, "").unwrap();
+        assert_eq!(value, Value::Null);
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn mcp_response_reports_malformed_output_and_missing_ids() {
@@ -447,10 +453,13 @@ exit 64
         let mut slow_backend = CuaDriverBackend::new(slow.to_string_lossy().into_owned(), vec![]);
         slow_backend.timeout = Duration::from_millis(50);
         let started = std::time::Instant::now();
-        let err = slow_backend
-            .call_tool("click", json!({}))
-            .await
-            .unwrap_err();
+        let err = tokio::time::timeout(
+            Duration::from_secs(2),
+            slow_backend.call_tool("click", json!({})),
+        )
+        .await
+        .expect("call_tool must honour its own timeout")
+        .unwrap_err();
         assert!(matches!(err, ToolError::Timeout(_)));
         assert!(
             started.elapsed() < Duration::from_secs(2),

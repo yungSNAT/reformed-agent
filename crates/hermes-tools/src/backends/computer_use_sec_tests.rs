@@ -11,7 +11,7 @@ use super::env_guard::{
 };
 use super::{
     resolve_mcp_invocation, resolve_mcp_invocation_with_timeout, spawn_stderr_reader,
-    CuaDriverBackend, MAX_STDERR_BYTES,
+    CuaDriverBackend,
 };
 use crate::tools::computer_use::ComputerUseBackend;
 use hermes_core::subprocess::CommandNoWindowExt;
@@ -290,6 +290,33 @@ async fn manifest_probe_falls_back_on_malformed_or_missing_invocation() {
     assert_eq!(no_inv_args, vec!["mcp"]);
 }
 
+/// A manifest of exactly 64 KiB is used; one byte more, or a failed exit,
+/// falls back to the default `mcp` argument.
+#[cfg(unix)]
+#[tokio::test]
+async fn manifest_probe_accepts_exactly_64_kib_from_a_successful_exit() {
+    let dir = make_tempdir().await;
+    let head = r#"{"mcp_invocation":{"command":"","args":["probe-ok"]},"pad":""#;
+    let manifest = dir.path().join("manifest.json");
+    let body = format!("{head}{}\"}}", "a".repeat(65_536 - head.len() - 2));
+    tokio::fs::write(&manifest, body)
+        .await
+        .expect("write manifest");
+    for (name, tail, code, expected) in [
+        ("exact", "", 0, "probe-ok"),
+        ("over", r"\n", 0, "mcp"),
+        ("failed", "", 1, "mcp"),
+    ] {
+        let unix_body = format!(
+            "#!/bin/sh\ntrap '' PIPE\ncat '{}'\nprintf '{tail}'\nexit {code}\n",
+            manifest.display()
+        );
+        let script = write_cross_platform_script(dir.path(), name, &unix_body, "").await;
+        let (_, args) = resolve_mcp_invocation(&script.to_string_lossy()).await;
+        assert_eq!(args, vec![expected], "{name} manifest");
+    }
+}
+
 #[tokio::test]
 async fn stderr_reader_caps_at_64kib_and_call_tool_handles_missing_and_timeout() {
     let dir = make_tempdir().await;
@@ -311,7 +338,7 @@ async fn stderr_reader_caps_at_64kib_and_call_tool_handles_missing_and_timeout()
     let stderr_pipe = child.stderr.take().expect("noisy stderr pipe");
     let stderr = spawn_stderr_reader(stderr_pipe).await.expect("stderr task");
     let _ = child.wait().await;
-    assert_eq!(stderr.len(), MAX_STDERR_BYTES as usize);
+    assert_eq!(stderr.len(), 65_536);
 
     let missing = CuaDriverBackend::new("nonexistent-cua-driver-xyz-999", vec![]);
     let err = missing
@@ -329,10 +356,13 @@ async fn stderr_reader_caps_at_64kib_and_call_tool_handles_missing_and_timeout()
     .await;
     let mut slow_backend = CuaDriverBackend::new(slow.to_string_lossy().into_owned(), vec![]);
     slow_backend.timeout = Duration::from_millis(120);
-    let err = slow_backend
-        .call_tool("click", json!({}))
-        .await
-        .expect_err("slow call times out");
+    let err = tokio::time::timeout(
+        Duration::from_secs(2),
+        slow_backend.call_tool("click", json!({})),
+    )
+    .await
+    .expect("call_tool must honour its own timeout")
+    .expect_err("slow call times out");
     assert!(matches!(err, ToolError::Timeout(_)));
 }
 
