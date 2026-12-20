@@ -20,11 +20,12 @@ use crate::permissions::PermissionStore;
 use crate::protocol::{AcpMethod, AcpRequest, AcpResponse};
 use crate::session::{SessionManager, SessionPhase};
 
+/// Requests whose session updates are written before their response: a load
+/// or resume replays the history first, and no update for a closed session
+/// follows the close's answer (unless the close gave up waiting for its turn).
 fn flush_events_before_response(method: &str) -> bool {
-    matches!(
-        method,
-        "session/load" | "load_session" | "session/resume" | "resume_session"
-    )
+    use AcpMethod::{CloseSession as Close, LoadSession as Load, ResumeSession as Resume};
+    matches!(AcpMethod::from(method), Load | Resume | Close)
 }
 
 /// ACP JSON-RPC server with full protocol support.
@@ -90,7 +91,8 @@ impl AcpServer {
     /// `session/cancel`, `/steer` and other requests are handled whilst it
     /// runs. A request that starts a session (new, load, resume or fork)
     /// also runs in the background, as starting the MCP servers it names
-    /// can be slow. Other requests are handled one at a time in arrival
+    /// can be slow, and so does `session/close`, as it waits up to 10 s for
+    /// the session's turn to end. Other requests are handled one at a time in arrival
     /// order. A notification (a request without an `id`) gets no response.
     /// Returns once the reader ends and every background request has
     /// answered.
@@ -142,7 +144,7 @@ impl AcpServer {
         }
     }
 
-    /// A background request (a prompt or a session start) whose task
+    /// A background request (a prompt, a session start or a close) whose task
     /// panicked: answer it with an error, mark a prompt's session failed,
     /// and keep serving the others.
     fn request_failed(
@@ -201,9 +203,10 @@ impl AcpServer {
             return;
         }
 
-        if starts_mcp_servers(&request.method) {
+        if answers_in_background(&request.method) {
             // Starting a client's MCP servers can take up to their connect
-            // timeout, so it must not hold off a cancel or other requests.
+            // timeout, and a close waits up to 10 s for the session's turn to
+            // end, so neither may hold off a cancel or other requests.
             let request_id = request.id.clone();
             let task = prompts.tasks.spawn(answer(
                 self.handler.clone(),
@@ -227,14 +230,13 @@ impl AcpServer {
     }
 }
 
-/// The requests that start the MCP servers a client names.
-fn starts_mcp_servers(method: &str) -> bool {
+/// The requests that start the MCP servers a client names, and
+/// `session/close`.
+fn answers_in_background(method: &str) -> bool {
+    use AcpMethod::{CloseSession, ForkSession, LoadSession, NewSession, ResumeSession};
     matches!(
         AcpMethod::from(method),
-        AcpMethod::NewSession
-            | AcpMethod::LoadSession
-            | AcpMethod::ResumeSession
-            | AcpMethod::ForkSession
+        NewSession | LoadSession | ResumeSession | ForkSession | CloseSession
     )
 }
 
@@ -263,7 +265,7 @@ async fn answer(
     }
 }
 
-/// Requests running in the background (prompts and session starts), with
+/// Requests running in the background (prompts, session starts and closes), with
 /// the request and session of each, so one that panics can still be
 /// answered.
 #[derive(Default)]
@@ -806,8 +808,8 @@ mod tests {
         client.server.abort();
     }
 
-    /// Answers each request at once, except that a session start waits for
-    /// `release`.
+    /// Answers `session/list` at once and every other request once
+    /// `release` is notified.
     struct GatedStartHandler {
         release: Arc<tokio::sync::Notify>,
     }
@@ -815,7 +817,7 @@ mod tests {
     #[async_trait::async_trait]
     impl AcpHandler for GatedStartHandler {
         async fn handle_request(&self, request: AcpRequest) -> AcpResponse {
-            if starts_mcp_servers(&request.method) {
+            if request.method != "session/list" {
                 self.release.notified().await;
             }
             AcpResponse::success(request.id, serde_json::json!({}))
@@ -832,7 +834,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn run_on_serves_other_requests_whilst_any_kind_of_session_starts() {
+    async fn run_on_serves_other_requests_whilst_a_session_starts_or_closes() {
         for method in [
             "session/new",
             "new_session",
@@ -842,6 +844,8 @@ mod tests {
             "resume_session",
             "session/fork",
             "fork_session",
+            "session/close",
+            "close_session",
         ] {
             let release = Arc::new(tokio::sync::Notify::new());
             let mut client = client_on(Arc::new(GatedStartHandler {
