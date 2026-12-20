@@ -1,11 +1,53 @@
 //! Focused security regression tests for skill usage and lockfile confinement.
 
+use std::collections::BTreeMap;
 use std::fs;
+use std::path::Path;
 
 use tempfile::tempdir;
 
-use super::hub_installed_names;
-use crate::store::read_regular_file_bounded_no_follow;
+use super::{
+    archive_skill, bump_use, forget, hub_installed_names, load_usage, read_skill_name_from_file,
+    save_usage, usage_file, SkillUsageRecord,
+};
+use crate::store::{read_regular_file_bounded_no_follow, MAX_SKILL_META_BYTES};
+
+fn link_file(target: &Path, link: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).expect("symlink");
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_file(target, link)
+        .expect("a symlink on Windows needs Developer Mode or an elevated shell");
+}
+
+fn two_records() -> String {
+    let usage: BTreeMap<String, SkillUsageRecord> = ["kept-a", "kept-b"]
+        .into_iter()
+        .map(|name| (name.to_string(), SkillUsageRecord::default()))
+        .collect();
+    serde_json::to_string(&usage).expect("encode usage")
+}
+
+#[test]
+fn skill_name_uses_the_directory_when_frontmatter_cannot_name_it() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("SKILL.md");
+    let fallback = "garden-notes";
+    assert_eq!(read_skill_name_from_file(&path, fallback), fallback);
+
+    for raw in [
+        "# Garden notes\n",
+        "---\nname: garden\n",
+        "---\nname: [\n---\n",
+        "---\nname: '  '\n---\n",
+    ] {
+        fs::write(&path, raw).unwrap();
+        assert_eq!(read_skill_name_from_file(&path, fallback), fallback);
+    }
+
+    fs::write(&path, "  ---\nname: '  garden-log  '\n---\n").unwrap();
+    assert_eq!(read_skill_name_from_file(&path, fallback), "garden-log");
+}
 
 #[test]
 fn hub_installed_names_ignores_traversal_and_absolute_install_paths() {
@@ -24,7 +66,7 @@ fn hub_installed_names_ignores_traversal_and_absolute_install_paths() {
         format!(r#"{{"installed":[{{"install_path":"../outside"}},{{"install_path":"{abs}"}}]}}"#);
     fs::write(skills.join(".hub").join("lock.json"), lock_json).expect("write lock.json");
 
-    let names = hub_installed_names(&skills);
+    let names = hub_installed_names(&skills).expect("readable lock.json");
     assert!(!names.contains("outside"));
     assert!(!names.contains("escaped-skill"));
 }
@@ -44,13 +86,105 @@ fn bounded_reader_rejects_oversized_and_directory_paths() {
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn bounded_reader_rejects_symlink() {
     let dir = tempdir().expect("tempdir");
     let target = dir.path().join("target.md");
     let link = dir.path().join("link.md");
     fs::write(&target, b"secret").expect("write target");
-    std::os::unix::fs::symlink(&target, &link).expect("create symlink");
+    link_file(&target, &link);
     assert!(read_regular_file_bounded_no_follow(&link, 64).is_err());
+}
+
+#[test]
+fn updates_refuse_an_unreadable_usage_file_and_keep_its_records() {
+    let oversized = format!("{}{}", two_records(), " ".repeat(MAX_SKILL_META_BYTES));
+    for body in [oversized, format!("{} not json", two_records())] {
+        let dir = tempdir().expect("tempdir");
+        let skills = dir.path();
+        fs::write(usage_file(skills), &body).expect("write usage");
+
+        assert!(bump_use(skills, "new").is_err());
+        assert!(forget(skills, "kept-a").is_err());
+        assert_eq!(fs::read_to_string(usage_file(skills)).expect("read"), body);
+    }
+}
+
+#[test]
+fn usage_link_inside_the_skills_folder_keeps_its_records_and_link() {
+    let dir = tempdir().expect("tempdir");
+    let skills = dir.path();
+    let real = skills.join("dotfiles-usage.json");
+    fs::write(&real, two_records()).expect("write usage");
+    link_file(&real, &usage_file(skills));
+
+    bump_use(skills, "new").expect("bump through an inner link");
+
+    assert!(
+        usage_file(skills).is_symlink(),
+        "the usage link was replaced"
+    );
+    let names: Vec<String> = load_usage(skills).into_keys().collect();
+    assert_eq!(names, ["kept-a", "kept-b", "new"]);
+}
+
+#[test]
+fn usage_link_leaving_the_skills_folder_is_refused_and_left_alone() {
+    let dir = tempdir().expect("tempdir");
+    let skills = dir.path().join("skills");
+    fs::create_dir_all(&skills).expect("create skills");
+    let outside = dir.path().join("usage.json");
+    fs::write(&outside, two_records()).expect("write usage");
+    link_file(&outside, &usage_file(&skills));
+
+    assert!(load_usage(&skills).is_empty());
+    assert!(bump_use(&skills, "new").is_err());
+    assert!(forget(&skills, "kept-a").is_err());
+    assert!(save_usage(&skills, &BTreeMap::new()).is_err());
+    assert_eq!(fs::read_to_string(&outside).expect("read"), two_records());
+
+    let dangling = dir.path().join("missing.json");
+    fs::remove_file(usage_file(&skills)).expect("remove link");
+    link_file(&dangling, &usage_file(&skills));
+    assert!(bump_use(&skills, "new").is_err());
+    assert!(!dangling.exists(), "the update followed a dangling link");
+}
+
+#[test]
+fn unreadable_protection_manifest_blocks_archiving() {
+    let padding = " ".repeat(MAX_SKILL_META_BYTES);
+    for (manifest, body) in [
+        (".bundled_manifest", format!("notes:abc\n{padding}")),
+        (
+            ".hub/lock.json",
+            format!(r#"{{"installed":[{{"name":"notes"}}]}}{padding}"#),
+        ),
+    ] {
+        let dir = tempdir().expect("tempdir");
+        let skills = dir.path();
+        fs::create_dir_all(skills.join(".hub")).expect("create hub dir");
+        fs::write(skills.join(manifest), body).expect("write manifest");
+        assert_notes_cannot_be_archived(skills);
+    }
+}
+
+#[test]
+fn linked_protection_manifest_blocks_archiving() {
+    let dir = tempdir().expect("tempdir");
+    let skills = dir.path();
+    let real = skills.join("lock-real.json");
+    fs::write(&real, r#"{"installed":[{"name":"notes"}]}"#).expect("write lock");
+    fs::create_dir_all(skills.join(".hub")).expect("create hub dir");
+    link_file(&real, &skills.join(".hub").join("lock.json"));
+    assert_notes_cannot_be_archived(skills);
+}
+
+fn assert_notes_cannot_be_archived(skills: &Path) {
+    let skill = skills.join("notes");
+    fs::create_dir_all(&skill).expect("create skill");
+    fs::write(skill.join("SKILL.md"), "---\nname: notes\n---\n# body\n").expect("write");
+
+    let (archived, message) = archive_skill(skills, "notes").expect("archive");
+    assert!(!archived, "{message}");
+    assert!(skill.join("SKILL.md").exists());
 }
