@@ -266,6 +266,9 @@ pub(super) fn find_crossing_link_start(text: &str, pos: usize) -> Option<usize> 
     let para_start = text[..pos].rfind("\n\n").map_or(0, |i| i + 2);
     let para_end = text[pos..].find("\n\n").map_or(text.len(), |i| pos + i);
     let bytes = &text.as_bytes()[para_start..para_end];
+    if !bytes.contains(&b'[') {
+        return None;
+    }
     let mut i = 0;
     while let Some((&byte, after_open)) = bytes.get(i..).and_then(<[u8]>::split_first) {
         let next = if byte == b'[' {
