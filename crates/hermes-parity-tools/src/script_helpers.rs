@@ -464,24 +464,11 @@ fn kill_process_group(pid: u32) -> bool {
         .is_ok_and(|s| s.success())
 }
 
-/// Starts `taskkill /T` on the tree under `pid` and waits for it no longer than
-/// `POST_KILL_DRAIN_TIMEOUT`: on a loaded host `taskkill` can take seconds, and a
-/// timeout must not wait on it. A `taskkill` still running carries on alone.
 #[cfg(windows)]
-fn kill_process_group(pid: u32) -> bool {
-    let Ok(mut taskkill) = Command::new("taskkill")
-        .args(["/F", "/T", "/PID", &pid.to_string()])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-    else {
-        return false;
-    };
-    let deadline = Some(Instant::now() + POST_KILL_DRAIN_TIMEOUT);
-    poll_child(|| taskkill.try_wait(), deadline, "taskkill")
-        .is_ok_and(|status| status.is_some_and(|s| s.success()))
-}
+#[path = "script_helpers_windows.rs"]
+mod windows_kill;
+#[cfg(windows)]
+use windows_kill::kill_process_group;
 
 #[cfg(not(any(unix, windows)))]
 fn kill_process_group(_pid: u32) -> bool {
