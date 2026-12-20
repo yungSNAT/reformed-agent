@@ -373,6 +373,8 @@ fn google_gemini_endpoint_validator_accepts_official_and_rejects_spoofs() {
         "https://bad.region-aiplatform.googleapis.com/v1",
         "https://generativelanguage.googleapis.com./v1",
         "http://aiplatform.googleapis.com/v1",
+        "https://generativelanguage.googleapis.com\\v1beta\\openai",
+        "https://generativelanguage.googleapis.com/v1 beta",
     ] {
         assert!(
             !is_google_gemini_endpoint(Some(invalid)),
