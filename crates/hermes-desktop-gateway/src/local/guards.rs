@@ -55,14 +55,12 @@ pub(super) fn log_tail(path: &Path, offset: u64) -> String {
         .custom_flags(libc::O_NOFOLLOW + libc::O_NONBLOCK)
         .open(path);
     if let Ok(mut file) = file {
-        if let Ok(meta) = file.metadata() {
-            if meta.is_file() {
-                let from = offset.max(meta.len().saturating_sub(MAX_LOG_TAIL_BYTES));
-                if file.seek(SeekFrom::Start(from)).is_ok() {
-                    let mut raw = Vec::new();
-                    let _ = file.take(MAX_LOG_TAIL_BYTES).read_to_end(&mut raw);
-                    text = String::from_utf8_lossy(&raw).into_owned();
-                }
+        if let Some(meta) = file.metadata().ok().filter(std::fs::Metadata::is_file) {
+            let from = offset.max(meta.len().saturating_sub(MAX_LOG_TAIL_BYTES));
+            if file.seek(SeekFrom::Start(from)).is_ok() {
+                let mut raw = Vec::new();
+                let _ = file.take(MAX_LOG_TAIL_BYTES).read_to_end(&mut raw);
+                text = String::from_utf8_lossy(&raw).into_owned();
             }
         }
     }
