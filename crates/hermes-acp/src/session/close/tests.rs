@@ -79,6 +79,8 @@ async fn wait_closed_turn_returns_when_the_turn_ends_or_the_limit_passes() {
     let seq = started(&mgr, &id);
     mgr.close_session(&id).unwrap();
 
+    // First, so a wait that never answers at once fails before any waiting.
+    assert!(mgr.wait_closed_turn("never-open", Duration::ZERO).await);
     assert!(!mgr.wait_closed_turn(&id, Duration::from_millis(20)).await);
     let waiter = tokio::spawn({
         let (mgr, id) = (mgr.clone(), id.clone());
@@ -89,7 +91,6 @@ async fn wait_closed_turn_returns_when_the_turn_ends_or_the_limit_passes() {
     let ended = tokio::time::timeout(LONG, waiter).await;
     assert!(ended.expect("the waiter woke").unwrap());
     assert!(mgr.wait_closed_turn(&id, Duration::ZERO).await);
-    assert!(mgr.wait_closed_turn("never-open", Duration::ZERO).await);
 }
 
 #[tokio::test]

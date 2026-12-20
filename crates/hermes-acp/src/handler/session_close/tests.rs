@@ -153,7 +153,15 @@ fn prompt(session_id: &str) -> AcpRequest {
     )
 }
 
+/// Opens a session. Checks first that the close's wait answers at once with
+/// no turn to wait for, so a broken wait fails each close test here instead
+/// of holding its closes to their 10 s limit.
 async fn new_session(handler: &HermesAcpHandler) -> String {
+    let manager = &handler.session_manager;
+    assert!(
+        manager.wait_closed_turn("never-open", Duration::ZERO).await,
+        "the wait answers at once when no turn runs"
+    );
     let resp = handler
         .handle_request(request("session/new", Some(json!({"cwd": "/tmp"}))))
         .await;
