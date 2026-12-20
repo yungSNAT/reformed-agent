@@ -152,7 +152,7 @@ impl AgentLoop {
         self.emit_status(
             "lifecycle",
             &format!(
-                "Archived {} old tool results ({} chars) before compressing",
+                "Archived {} old tool results ({} chars)",
                 pruned.pruned, pruned.reclaimed_chars
             ),
         );

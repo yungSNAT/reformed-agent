@@ -150,16 +150,19 @@ async fn handle_quorum_command(app: &mut App, args: &[&str]) -> Result<CommandRe
                 .map(|m| m.trim().to_string())
                 .filter(|m| !m.is_empty())
                 .collect();
-            let (default_provider, _) = split_provider_model(&app.current_model);
-            let default_provider = default_provider.trim().to_ascii_lowercase();
+            let configured_providers = provider_slugs_for_config(&app.config);
             let mut models: Vec<String> = Vec::new();
             let mut notes: Vec<String> = Vec::new();
             for raw in parsed {
-                let normalized = if raw.contains(':') {
-                    normalize_provider_model(raw.as_str())?
-                } else {
-                    normalize_provider_model(format!("{}:{}", default_provider, raw).as_str())?
-                };
+                if raw.starts_with(':') {
+                    continue;
+                }
+                let normalized = normalize_model_target_for_providers(
+                    &app.current_model,
+                    raw.as_str(),
+                    &configured_providers,
+                    None,
+                );
                 let (provider, model_id) = split_provider_model(&normalized);
                 let provider = provider.trim().to_ascii_lowercase();
                 let model_id = model_id.trim();
@@ -298,6 +301,6 @@ fn latest_quorum_artifact_path(app: &App) -> Option<PathBuf> {
     best_session.or(best_any).map(|(_, path)| path)
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "quorum_claims_coverage_gen.rs"]
 mod coverage_gen_commands_command_agentic_workflows_quorum_claims;

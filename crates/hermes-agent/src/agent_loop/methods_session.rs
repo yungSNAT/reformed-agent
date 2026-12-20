@@ -273,6 +273,7 @@ impl AgentLoop {
             session_budget_root: None,
             last_turn_meter: Arc::new(Mutex::new(None)),
             skill_index_cache: Arc::new(Mutex::new(hermes_skills::SkillIndexCache::default())),
+            compaction_refill_watch: Mutex::default(),
         }
     }
 
@@ -327,6 +328,7 @@ impl AgentLoop {
             session_budget_root: None,
             last_turn_meter: Arc::new(Mutex::new(None)),
             skill_index_cache: Arc::new(Mutex::new(hermes_skills::SkillIndexCache::default())),
+            compaction_refill_watch: Mutex::default(),
         }
     }
 
@@ -346,6 +348,31 @@ impl AgentLoop {
         // take seconds. `run` and `run_stream` refresh it on the blocking pool.
         let index = CodeIndex::default_for_workspace(workspace_root);
         Some(Arc::new(Mutex::new(index)))
+    }
+
+    /// Takes `kept`, an index an earlier agent filled, in place of this agent's own empty one
+    /// when both cover the same folder with the same settings. Its next run then refreshes it,
+    /// reading only files new or changed since, instead of reading every file. Returns the
+    /// index this agent now uses, to keep for the next agent: its own when `kept` covers
+    /// another folder or settings, or is in use (so this never waits for another agent's
+    /// refresh), and `None` when it keeps no index.
+    pub fn reuse_code_index(
+        &mut self,
+        kept: Option<Arc<Mutex<CodeIndex>>>,
+    ) -> Option<Arc<Mutex<CodeIndex>>> {
+        let own = self.code_index.clone()?;
+        let reusable = kept.filter(|kept| {
+            !Arc::ptr_eq(kept, &own)
+                && match (kept.try_lock(), own.lock()) {
+                    (Ok(mut kept), Ok(own)) if kept.same_scope(&own) => {
+                        kept.expire();
+                        true
+                    }
+                    _ => false,
+                }
+        });
+        self.code_index = Some(reusable.unwrap_or(own));
+        self.code_index.clone()
     }
 
     fn build_lsp_context_config(config: &AgentConfig) -> LspContextConfig {
@@ -591,6 +618,8 @@ impl AgentLoop {
             session_budget_root: self.session_budget_root.clone(),
             last_turn_meter: Arc::new(Mutex::new(None)),
             skill_index_cache: Arc::new(Mutex::new(hermes_skills::SkillIndexCache::default())),
+            // The CLI narrows tools mid-conversation: keep any pause.
+            compaction_refill_watch: Mutex::new(self.refill_watch().clone()),
         }
     }
 }
