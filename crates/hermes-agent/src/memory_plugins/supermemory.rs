@@ -336,7 +336,7 @@ impl SupermemoryMemoryPlugin {
         for path in ["/v3/memories", "/v3/documents", "/v1/memories"] {
             match Self::send_json(config, Method::POST, path, Some(&payload)) {
                 Ok(v) => return Ok(v),
-                Err(e) => last_error = e,
+                Err(e) => last_error = format!("{e} ({path})"),
             }
         }
         Err(last_error)
@@ -373,7 +373,7 @@ impl SupermemoryMemoryPlugin {
                     }
                     return Ok(Vec::new());
                 }
-                Err(e) => last_error = e,
+                Err(e) => last_error = format!("{e} ({path})"),
             }
         }
         Err(last_error)
@@ -400,7 +400,7 @@ impl SupermemoryMemoryPlugin {
             }
             match Self::send_json_with_query(config, Method::GET, path, None, Some(&query_pairs)) {
                 Ok(v) => return Ok(v),
-                Err(e) => last_error = e,
+                Err(e) => last_error = format!("{e} ({path})"),
             }
         }
         Err(last_error)

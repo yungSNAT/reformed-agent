@@ -1258,10 +1258,9 @@ mod tests {
         file.set_len(limit).unwrap();
         prepare_upload_form(&args).unwrap();
         file.set_len(limit + 1).unwrap();
-        let Err(err) = prepare_upload_form(&args) else {
-            panic!("accepted an oversized upload");
-        };
-        assert!(err.contains("exceeded maximum size"), "{err}");
+        assert!(
+            prepare_upload_form(&args).is_err_and(|error| error.contains("exceeded maximum size"))
+        );
     }
 
     #[test]
