@@ -120,6 +120,31 @@ fn verify_replay_connection_rejects_readonly_query_only_and_bad_pragmas() {
     assert!(writable_err.contains("not writable"), "{writable_err}");
 }
 
+#[test]
+fn verify_replay_pragmas_fails_closed_when_backing_file_query_errors() {
+    let conn = Connection::open_in_memory().expect("open in-memory db");
+    conn.execute_batch("CREATE TEMP TABLE pragma_database_list (name TEXT, file TEXT);")
+        .expect("shadow pragma_database_list");
+    let Err(err) = verify_replay_pragmas(&conn) else {
+        panic!("backing file query error must fail closed");
+    };
+    assert!(
+        err.contains("failed to verify replay store backing file"),
+        "{err}"
+    );
+
+    let (_dir, db, store) = temp_replay_store("rollback-journal.db");
+    drop(store);
+    let relaxed = Connection::open(&db).expect("open replay db");
+    relaxed
+        .execute_batch("PRAGMA journal_mode = DELETE;")
+        .expect("leave WAL");
+    let Err(journal_err) = verify_replay_pragmas(&relaxed) else {
+        panic!("non-WAL journal_mode must fail closed");
+    };
+    assert!(journal_err.contains("durable WAL"), "{journal_err}");
+}
+
 fn sqlite_failure(code: std::ffi::c_int) -> rusqlite::Error {
     rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(code), None)
 }
@@ -267,6 +292,47 @@ fn unix_open_enforces_0600_mode_and_refuses_symlinks() {
     let missing = dir.path().join("no-such-dir").join("replay.db");
     assert!(precreate_owner_only(&missing).is_err());
     assert!(restrict_replay_permissions(&missing).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_permission_hardening_fails_closed_on_identity_and_sidecar_errors() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let path = Path::new("replay.db");
+    assert!(ensure_same_file((1, 2), (1, 2), path).is_ok());
+    for opened in [(9, 2), (1, 9)] {
+        let Err(err) = ensure_same_file((1, 2), opened, path) else {
+            panic!("identity mismatch {opened:?} must fail closed");
+        };
+        assert!(err.contains("changed during permission hardening"), "{err}");
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let bare = dir.path().join("no-sidecars.db");
+    fs::write(&bare, b"").expect("create store");
+    restrict_replay_permissions(&bare).expect("missing sidecars are tolerated");
+    let mode = fs::metadata(&bare).expect("metadata").permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600, "store without sidecars should be 0600");
+
+    let dir_host = dir.path().join("dir-sidecar.db");
+    fs::write(&dir_host, b"").expect("create store");
+    fs::create_dir(replay_sidecar_path(&dir_host, "-shm")).expect("create -shm dir");
+    let Err(dir_err) = restrict_replay_permissions(&dir_host) else {
+        panic!("directory sidecar must fail closed");
+    };
+    assert!(dir_err.contains("refuses non-regular file"), "{dir_err}");
+
+    // NAME_MAX is 255 bytes, so the store name fits but its "-wal" sidecar does not.
+    let long_host = dir.path().join(format!("{}.db", "r".repeat(249)));
+    fs::write(&long_host, b"").expect("create long-named store");
+    let Err(long_err) = restrict_replay_permissions(&long_host) else {
+        panic!("uninspectable sidecar must fail closed");
+    };
+    assert!(
+        long_err.contains("failed to inspect replay sidecar"),
+        "{long_err}"
+    );
 }
 
 #[cfg(unix)]

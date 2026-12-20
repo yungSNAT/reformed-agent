@@ -176,9 +176,9 @@ impl WebhookReplayStore {
 
 fn replay_open_flags() -> OpenFlags {
     OpenFlags::SQLITE_OPEN_READ_WRITE
-        | OpenFlags::SQLITE_OPEN_CREATE
-        | OpenFlags::SQLITE_OPEN_NO_MUTEX
-        | OpenFlags::SQLITE_OPEN_NOFOLLOW
+        .union(OpenFlags::SQLITE_OPEN_CREATE)
+        .union(OpenFlags::SQLITE_OPEN_NO_MUTEX)
+        .union(OpenFlags::SQLITE_OPEN_NOFOLLOW)
 }
 
 fn replay_sidecar_path(path: &Path, suffix: &str) -> PathBuf {
@@ -227,6 +227,17 @@ fn precreate_owner_only(path: &Path) -> Result<(), String> {
 }
 
 #[cfg(unix)]
+fn ensure_same_file(linked: (u64, u64), opened: (u64, u64), path: &Path) -> Result<(), String> {
+    if linked != opened {
+        return Err(format!(
+            "replay store file '{}' changed during permission hardening",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
 fn restrict_regular_file_0600(path: &Path) -> Result<(), String> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
@@ -243,12 +254,7 @@ fn restrict_regular_file_0600(path: &Path) -> Result<(), String> {
     let fstat = file
         .metadata()
         .map_err(|e| format!("failed to fstat replay store file: {e}"))?;
-    if (lstat.dev(), lstat.ino()) != (fstat.dev(), fstat.ino()) {
-        return Err(format!(
-            "replay store file '{}' changed during permission hardening",
-            path.display()
-        ));
-    }
+    ensure_same_file((lstat.dev(), lstat.ino()), (fstat.dev(), fstat.ino()), path)?;
     file.set_permissions(fs::Permissions::from_mode(0o600))
         .map_err(|e| format!("failed to set replay store permissions: {e}"))
 }
