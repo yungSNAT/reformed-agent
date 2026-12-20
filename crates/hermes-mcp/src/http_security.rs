@@ -78,7 +78,7 @@ pub(crate) fn authority_has_userinfo(raw: &str, url: &Url) -> bool {
 }
 
 pub(crate) fn is_loopback_host(host: &str) -> bool {
-    if host.eq_ignore_ascii_case("localhost") {
+    if host == "localhost" {
         return true;
     }
     if let Some(bracketed) = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
@@ -87,10 +87,6 @@ pub(crate) fn is_loopback_host(host: &str) -> bool {
             .is_ok_and(|ip| ip.is_loopback());
     }
     host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
-}
-
-fn is_loopback_proxy_bypass_host(host: &str) -> bool {
-    is_loopback_host(host) || host.eq_ignore_ascii_case("localhost.")
 }
 
 /// Validates a trusted administrator-configured HTTP endpoint (transport or OAuth;
@@ -117,10 +113,10 @@ pub(crate) fn validate_configured_http_url(raw: &str, context: &str) -> Result<U
 ///
 /// Both clients disable automatic redirects (`Policy::none()`) and Referer
 /// headers (`.referer(false)`). All `http://` targets and loopback `https://`
-/// targets (`localhost`, `localhost.`, `127/8`, `[::1]`) use `loopback`, which
-/// disables environment proxies (preventing `HTTP_PROXY`/`HTTPS_PROXY` from
+/// targets (`localhost`, `127/8`, `[::1]`) use `loopback`, which disables
+/// environment proxies (preventing `HTTP_PROXY`/`HTTPS_PROXY` from
 /// intercepting loopback bearer tokens or OAuth client secrets) and pins
-/// `"localhost"` / `"localhost."` to loopback (`127.0.0.1`, `::1`).
+/// `"localhost"` to loopback (`127.0.0.1`, `::1`).
 /// Non-loopback `https://` targets use `https`, preserving HTTPS proxy support.
 #[derive(Clone)]
 pub(crate) struct ConfiguredHttpClient {
@@ -145,7 +141,6 @@ impl ConfiguredHttpClient {
             .referer(false)
             .no_proxy()
             .resolve_to_addrs("localhost", &loopback_addrs)
-            .resolve_to_addrs("localhost.", &loopback_addrs)
             .connect_timeout(connect_timeout)
             .build()
             .expect("HTTP client builds as Client::new() does");
@@ -153,7 +148,7 @@ impl ConfiguredHttpClient {
     }
 
     pub(crate) fn for_url(&self, url: &Url) -> &Client {
-        if url.scheme() == "http" || url.host_str().is_some_and(is_loopback_proxy_bypass_host) {
+        if url.scheme() == "http" || url.host_str().is_some_and(is_loopback_host) {
             &self.loopback
         } else {
             &self.https
