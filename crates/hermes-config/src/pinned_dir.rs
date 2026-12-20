@@ -71,6 +71,15 @@ use windows as imp;
 pub use imp::PinnedDir;
 
 impl PinnedDir {
+    pub fn read_regular_file(&self, name: &str) -> io::Result<Vec<u8>> {
+        use std::io::Read;
+
+        let mut bytes = Vec::new();
+        self.open_regular_file(OsStr::new(name))?
+            .read_to_end(&mut bytes)?;
+        Ok(bytes)
+    }
+
     /// Pin each component of the configured home. A no-follow open of the
     /// complete path would still follow a symlink or junction in its ancestors.
     pub fn open_existing_checked(path: &std::path::Path) -> PinnedDirOpen {

@@ -282,6 +282,15 @@ fn parse_preview_never_exposes_a_partial_key() {
 }
 
 #[test]
+fn memory_json_rejects_invalid_utf8_before_decoding() {
+    let bytes = b"{\"content\":\"caf\xff\",\"key\":\"test-key\"}";
+    let error = http_guard::parse_json_body(bytes, "RetainDB", false, Some("test-key"))
+        .expect_err("invalid UTF-8 must not alter stored memory");
+    assert!(error.contains("parse error"), "{error}");
+    assert!(!error.contains("test-key"), "{error}");
+}
+
+#[test]
 fn error_reader_redaction_and_utf8_preview_truncation() {
     let secret = "top-secret-key-42";
     let echoed =

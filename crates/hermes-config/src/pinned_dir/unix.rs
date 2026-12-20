@@ -3,7 +3,7 @@ use super::{
 };
 use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs::{File, OpenOptions};
-use std::io::{self, ErrorKind, Read};
+use std::io::{self, ErrorKind};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::io::{AsRawFd, FromRawFd, RawFd};
@@ -276,14 +276,13 @@ impl PinnedDir {
         }
     }
 
-    pub fn read_regular_file(&self, name: &str) -> io::Result<Vec<u8>> {
+    /// Open one regular file relative to this directory without following links.
+    pub fn open_regular_file(&self, name: &OsStr) -> io::Result<File> {
         let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
-        let mut file = openat_file(self.dir.as_raw_fd(), name, flags)?
+        let file = openat_file_os(self.dir.as_raw_fd(), name, flags)?
             .ok_or_else(|| io::Error::new(ErrorKind::NotFound, "entry disappeared"))?;
         ensure_regular_file(&file)?;
-        let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes)?;
-        Ok(bytes)
+        Ok(file)
     }
 }
 

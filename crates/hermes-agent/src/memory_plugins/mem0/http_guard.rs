@@ -379,11 +379,11 @@ pub(in crate::memory_plugins) fn parse_json_body(
     empty_as_object: bool,
     secret: Option<&str>,
 ) -> Result<Value, String> {
-    let body_text = String::from_utf8_lossy(bytes);
-    if empty_as_object && body_text.trim().is_empty() {
+    if empty_as_object && bytes.trim_ascii().is_empty() {
         return Ok(json!({}));
     }
-    serde_json::from_str::<Value>(&body_text).map_err(|e| {
+    serde_json::from_slice::<Value>(bytes).map_err(|e| {
+        let body_text = String::from_utf8_lossy(bytes);
         let redacted = redact_credentials(&body_text, secret);
         let preview = truncate_utf8_preview(&redacted, MAX_PARSE_ERROR_PREVIEW_BYTES);
         format!("{label} response parse error: {e}; body={preview}")
@@ -432,6 +432,8 @@ fn build_json_request(
 ) -> reqwest::blocking::RequestBuilder {
     let mut req = client
         .request(spec.method.clone(), url)
+        // The client timeout alone resets on each blocking body read.
+        .timeout(spec.timeout)
         .header("Content-Type", "application/json");
     if let Some(key) = spec.api_key {
         req = req
@@ -465,4 +467,25 @@ pub(in crate::memory_plugins) fn send_json_request(
         )
     })?;
     handle_json_response(resp, spec)
+}
+
+#[cfg(test)]
+#[test]
+fn memory_json_request_sets_a_total_deadline() {
+    let spec = JsonRequestSpec {
+        label: "test",
+        base_url: "http://127.0.0.1:9",
+        method: Method::GET,
+        path: "/",
+        timeout: Duration::from_millis(123),
+        api_key: None,
+        extra_headers: &[],
+        query: None,
+        body: None,
+    };
+    let url = Url::parse(spec.base_url).unwrap();
+    let request = build_json_request(&Client::new(), url, &spec)
+        .build()
+        .unwrap();
+    assert_eq!(request.timeout(), Some(&spec.timeout));
 }

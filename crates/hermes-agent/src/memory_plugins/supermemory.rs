@@ -841,7 +841,17 @@ mod tests {
     fn test_supermemory_plugin_name() {
         let plugin = SupermemoryMemoryPlugin::new();
         assert_eq!(plugin.name(), "supermemory");
-        let built = SupermemoryMemoryPlugin::build_url(&SupermemoryConfig::load(""), "/v3/x");
+        let mut config = SupermemoryConfig {
+            api_key: "k".into(),
+            base_url: DEFAULT_BASE_URL.into(),
+            container_tag: "t".into(),
+            auto_recall: false,
+            auto_capture: true,
+            max_recall_results: 3,
+            search_mode: "hybrid".into(),
+            api_timeout: 1.0,
+        };
+        let built = SupermemoryMemoryPlugin::build_url(&config, "/v3/x");
         assert_eq!(built, "https://api.supermemory.ai/v3/x");
         // Cover blank api_key, invalid JSON config, unconfigured initialize, and EnvGuard restore.
         let empty_dir = tempfile::tempdir().unwrap();
@@ -864,16 +874,8 @@ mod tests {
         };
         let p = SupermemoryMemoryPlugin::new();
         *p.active.lock().unwrap() = true;
-        *p.config.lock().unwrap() = Some(SupermemoryConfig {
-            api_key: "k".into(),
-            base_url: format!("http://{dead_addr}"),
-            container_tag: "t".into(),
-            auto_recall: false,
-            auto_capture: true,
-            max_recall_results: 3,
-            search_mode: "hybrid".into(),
-            api_timeout: 1.0,
-        });
+        config.base_url = format!("http://{dead_addr}");
+        *p.config.lock().unwrap() = Some(config);
         p.sync_turn("hello user message here", "assistant reply here", "s1");
         p.on_memory_write("add", "user", "remember this fact");
         p.on_session_end(&[

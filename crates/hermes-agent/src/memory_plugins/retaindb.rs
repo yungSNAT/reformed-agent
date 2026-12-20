@@ -172,16 +172,15 @@ fn bearer_token(raw: &str) -> String {
 }
 
 fn with_retain_headers(req: RequestBuilder, token: &str) -> RequestBuilder {
-    let t = bearer_token(token);
-    req.header("Authorization", format!("Bearer {}", t))
-        .header("X-API-Key", t)
+    with_retain_auth_headers(req, token)
+        .header("X-API-Key", bearer_token(token))
         .header("Content-Type", "application/json")
-        .header("x-sdk-runtime", "hermes-agent-rust")
 }
 
 fn with_retain_auth_headers(req: RequestBuilder, token: &str) -> RequestBuilder {
     let t = bearer_token(token);
-    req.header("Authorization", format!("Bearer {}", t))
+    req.timeout(RETAINDB_TIMEOUT)
+        .header("Authorization", format!("Bearer {}", t))
         .header("x-sdk-runtime", "hermes-agent-rust")
 }
 
@@ -765,18 +764,46 @@ fn build_seed_soul_url(st: &RetainState) -> Result<reqwest::Url, String> {
     http_guard::build_request_url(&validated, &path, "RetainDB")
 }
 
+// Walk the checked destination one handle at a time. A link substituted
+// after the policy check must never redirect the upload.
+fn open_checked_upload(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::io::ErrorKind;
+
+    use hermes_config::pinned_dir::{PinnedDir, PinnedDirOpen};
+
+    let Some((parent, name)) = path.parent().zip(path.file_name()) else {
+        return Err(ErrorKind::InvalidInput.into());
+    };
+    match PinnedDir::open_existing_checked(parent) {
+        PinnedDirOpen::Opened(dir) => dir.open_regular_file(name),
+        PinnedDirOpen::Missing => Err(ErrorKind::NotFound.into()),
+        PinnedDirOpen::Link => Err(ErrorKind::PermissionDenied.into()),
+        PinnedDirOpen::Other(error) => Err(error),
+    }
+}
+
 fn read_retaindb_file(path: &Path) -> Result<Vec<u8>, String> {
-    if let Some(error) = crate::file_safety::read_block_error(path) {
+    let guard = crate::file_safety::ReadSafetyGuard::new();
+    let (denied, chain) = guard.check_read_chain(path);
+    if let Some(error) = denied {
         return Err(error);
     }
-    if !path.exists() {
-        return Err(format!("File not found: {}", path.display()));
+    let checked = chain
+        .last()
+        .filter(|p| !guard.is_resolved_entry_blocked(p, false))
+        .ok_or_else(|| format!("Access denied: {}", path.display()))?;
+    let file = open_checked_upload(checked).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            format!("File not found: {}", path.display())
+        } else {
+            format!("Not a regular file: {} ({error})", path.display())
+        }
+    })?;
+    // Another hard link can give a protected file an innocent name.
+    if !hermes_config::file_identity_from_file(&file).is_some_and(|id| id.links == 1) {
+        return Err("RetainDB upload requires a file with a single link".into());
     }
-    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
-    if !meta.is_file() {
-        return Err(format!("Not a regular file: {}", path.display()));
-    }
-    let file = hermes_core::audit_ledger::open_regular_file_nonblocking(path)?;
+    let meta = file.metadata().map_err(|e| e.to_string())?;
     http_guard::read_bounded_reader(
         file,
         Some(meta.len()),
@@ -1246,6 +1273,66 @@ mod tests {
         let protected = tmp.path().join(".env.test");
         let err = prepare_upload_form(&json!({"local_path": protected})).unwrap_err();
         assert!(err.contains("secret-bearing environment file"), "{err}");
+    }
+
+    #[test]
+    fn retaindb_requests_set_a_total_deadline() {
+        let client = reqwest::blocking::Client::new();
+        for headers in [with_retain_headers, with_retain_auth_headers] {
+            let request = headers(client.get("http://127.0.0.1:9"), "test")
+                .build()
+                .unwrap();
+            assert_eq!(request.timeout(), Some(&RETAINDB_TIMEOUT));
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn retaindb_upload_refuses_redirects_after_the_policy_check() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let parent = base.join("docs");
+        let original = base.join("before");
+        let path = parent.join("upload");
+        std::fs::create_dir(&parent).unwrap();
+        std::fs::write(&path, "regular").unwrap();
+        let (denied, chain) = crate::file_safety::ReadSafetyGuard::new().check_read_chain(&path);
+        assert_eq!(denied, None);
+        let checked = chain.last().unwrap();
+        std::fs::rename(&parent, &original).unwrap();
+        symlink(&original, &parent).unwrap();
+        assert!(open_checked_upload(checked).is_err());
+        std::fs::remove_file(&parent).unwrap();
+        std::fs::create_dir(&parent).unwrap();
+        symlink(original.join("upload"), &path).unwrap();
+        assert!(open_checked_upload(checked).is_err());
+    }
+
+    #[test]
+    fn retaindb_upload_distinguishes_invalid_paths_from_missing_parents() {
+        use std::io::ErrorKind;
+
+        let dir = tempfile::tempdir().unwrap();
+        for (path, kind) in [
+            (PathBuf::new(), ErrorKind::InvalidInput),
+            (dir.path().join("missing/upload"), ErrorKind::NotFound),
+            (dir.path().join("../upload"), ErrorKind::InvalidInput),
+        ] {
+            assert_eq!(open_checked_upload(&path).unwrap_err().kind(), kind);
+        }
+        assert!(!dir.path().join("missing").exists());
+    }
+
+    #[test]
+    fn retaindb_upload_refuses_a_hard_link_to_another_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("original");
+        let alias = dir.path().join("upload");
+        std::fs::write(&original, "local fixture").unwrap();
+        std::fs::hard_link(&original, &alias).unwrap();
+        assert!(read_retaindb_file(&alias).is_err());
     }
 
     #[test]
