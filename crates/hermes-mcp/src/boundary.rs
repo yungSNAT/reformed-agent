@@ -2,7 +2,8 @@
 //! untrusted-server approval gating and model-visible invisible-Unicode
 //! sanitization (defence-in-depth; not a general prompt-injection defence).
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use hermes_core::ToolError;
 use serde_json::{Map, Value};
@@ -177,3 +178,109 @@ pub fn enforce_untrusted_mcp_approval(
         )))
     })
 }
+
+/// A server's per-tool costs and spend limit, with the running total of what
+/// the calls sent to it cost, whether they succeeded or not. A range cost
+/// counts at its maximum.
+#[derive(Debug)]
+pub struct SpendBudget {
+    costs: HashMap<String, f64>,
+    limit: f64,
+    unit: String,
+    spent: Mutex<u128>,
+}
+
+// Count decimal units, never rounded binary additions. Reject amounts that
+// cannot be represented instead of treating a tiny cost as zero.
+const SCALE: u128 = 1_000_000_000_000_000_000;
+
+fn units(amount: f64) -> Option<u128> {
+    if amount == 0.0 {
+        return Some(0);
+    }
+    let text = amount.to_string();
+    let (whole, fraction) = text.split_once('.').unwrap_or((&text, ""));
+    let base = whole.parse::<u128>().ok()?.checked_mul(SCALE)?;
+    if fraction.is_empty() {
+        return Some(base);
+    }
+    let places = 18_u32.checked_sub(u32::try_from(fraction.len()).ok()?)?;
+    base.checked_add(fraction.parse::<u128>().ok()? * 10_u128.pow(places))
+}
+
+impl SpendBudget {
+    /// `costs` maps tool names to the most a call can cost; a `limit` of
+    /// zero means no limit, though the total still counts.
+    pub fn new(costs: HashMap<String, f64>, limit: f64, unit: impl Into<String>) -> Self {
+        Self {
+            costs,
+            limit,
+            unit: unit.into(),
+            spent: Mutex::new(0),
+        }
+    }
+
+    /// What the calls sent so far have cost.
+    pub fn spent(&self) -> f64 {
+        *self.spent.lock().unwrap_or_else(PoisonError::into_inner) as f64 / SCALE as f64
+    }
+
+    /// The cost of calling `tool_name`, or an error when that cost would
+    /// take the total past a non-zero limit.
+    pub fn check(&self, server_name: &str, tool_name: &str) -> Result<f64, ToolError> {
+        let spent = *self.spent.lock().unwrap_or_else(PoisonError::into_inner);
+        self.checked_cost(server_name, tool_name, spent)
+            .map(|(cost, _)| cost)
+    }
+
+    /// Check and count in one critical section, including across client clones.
+    pub(crate) fn reserve(&self, server: &str, tool: &str) -> Result<u128, ToolError> {
+        let mut spent = self.spent.lock().unwrap_or_else(PoisonError::into_inner);
+        let (_, cost) = self.checked_cost(server, tool, *spent)?;
+        *spent += cost;
+        Ok(cost)
+    }
+
+    pub(crate) fn refund_unsent(&self, cost: u128) {
+        *self.spent.lock().unwrap_or_else(PoisonError::into_inner) -= cost;
+    }
+
+    fn checked_cost(
+        &self,
+        server_name: &str,
+        tool_name: &str,
+        spent: u128,
+    ) -> Result<(f64, u128), ToolError> {
+        let cost = self.costs.get(tool_name).copied().unwrap_or(0.0);
+        let unsupported = || {
+            ToolError::ExecutionFailed(
+                "MCP spend amounts must fit in 128 bits at 18 decimal places".into(),
+            )
+        };
+        let amount = units(cost).ok_or_else(unsupported)?;
+        let total = spent.checked_add(amount).ok_or_else(unsupported)?;
+        let ceiling = units(self.limit).ok_or_else(unsupported)?;
+        if ceiling > 0 && total > ceiling {
+            let spent = spent as f64 / SCALE as f64;
+            let unit = &self.unit;
+            let limit = self.limit;
+            return Err(ToolError::ExecutionFailed(sanitize_model_text(&format!(
+                "MCP tool '{tool_name}' on server '{server_name}' refused: it costs {cost} {unit} and {spent} {unit} is already spent, which would pass the spend limit of {limit} {unit}"
+            ))));
+        }
+        Ok((cost, amount))
+    }
+
+    /// Count the cost of a call that was sent.
+    pub fn add(&self, cost: f64) -> Result<(), ToolError> {
+        let mut spent = self.spent.lock().unwrap_or_else(PoisonError::into_inner);
+        *spent = units(cost)
+            .and_then(|amount| spent.checked_add(amount))
+            .ok_or_else(|| ToolError::ExecutionFailed("Invalid MCP spend amount".into()))?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[path = "boundary_spend_tests.rs"]
+mod spend_tests;

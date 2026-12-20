@@ -254,7 +254,7 @@ async fn legacy_tool_call_reports_unsent_only_for_a_failed_stdio_write() {
         });
         client.config = config;
         let (_, sent) = client
-            .call_tool_tracking_send("echo", json!({}))
+            .call_tool_tracking_send("local", "echo", json!({}))
             .await
             .unwrap_err();
         assert_eq!(sent, may_have_run);
