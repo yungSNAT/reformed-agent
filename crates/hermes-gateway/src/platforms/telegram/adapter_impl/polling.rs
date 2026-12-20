@@ -3,9 +3,25 @@ use crate::platforms::telegram::gateway_polling::poll_checkpoint;
 use crate::platforms::telegram::gateway_polling::poll_checkpoint::TelegramPollCheckpointTracker;
 use crate::platforms::telegram::gateway_polling::poll_checkpoint::TelegramPollLoadOutcome;
 
+fn last_update_id(updates: &[Update]) -> Option<i64> {
+    updates
+        .iter()
+        .map(|update| update.update_id)
+        .filter(|id| poll_checkpoint::is_valid_update_id(*id))
+        .max()
+}
+
 impl TelegramAdapter {
     /// Fetch updates from Telegram using long polling.
     pub async fn get_updates(&self) -> Result<Vec<Update>, GatewayError> {
+        let updates = self.fetch_updates().await?;
+        if let Some(id) = last_update_id(&updates) {
+            self.restore_poll_offset_from_last_update_id(id);
+        }
+        Ok(updates)
+    }
+
+    async fn fetch_updates(&self) -> Result<Vec<Update>, GatewayError> {
         let offset = self.poll_offset.load(Ordering::SeqCst);
         let url = format!("{}/getUpdates", self.api_base);
 
@@ -19,20 +35,10 @@ impl TelegramAdapter {
             .post_json_with_request_timeout(&url, &body, Some(self.poll_request_timeout()))
             .await?;
 
-        if let Some(updates) = resp.result {
-            if let Some(next_offset) = updates
-                .iter()
-                .map(|update| update.update_id)
-                .filter(|id| poll_checkpoint::is_valid_update_id(*id))
-                .max()
-                .and_then(|id| id.checked_add(1))
-            {
-                self.poll_offset.fetch_max(next_offset, Ordering::SeqCst);
-            }
-            Ok(updates)
-        } else {
-            Ok(Vec::new())
+        if !resp.ok {
+            return Err(Self::telegram_response_error("getUpdates", &resp));
         }
+        Ok(resp.result.unwrap_or_default())
     }
 
     /// Returns the current Telegram long-polling offset.
@@ -58,48 +64,50 @@ impl TelegramAdapter {
         &self,
         tracker: &mut TelegramPollCheckpointTracker,
         now_ms: i64,
-    ) -> TelegramPollLoadOutcome {
-        let outcome = tracker.load_at(now_ms).await;
+    ) -> std::io::Result<TelegramPollLoadOutcome> {
+        let outcome = tracker.load_at(now_ms).await?;
         if let Some(next_offset) = outcome.checkpoint.next_poll_offset() {
             self.poll_offset.fetch_max(next_offset, Ordering::SeqCst);
         }
         if let Some(ref gap) = outcome.gap {
             poll_checkpoint::log_poll_gap(gap);
         }
-        outcome
+        Ok(outcome)
     }
 
-    /// Polls Telegram with backoff and records throttled checkpoint progress
-    /// after every successful `getUpdates` response, sampling `now_ms` only
-    /// once `getUpdates` has succeeded.
-    pub(in crate::platforms::telegram) async fn poll_with_backoff_and_checkpoint(
+    /// Sample the poll time on receipt, but acknowledge the batch only after
+    /// dispatch. A cancelled handler must leave the previous cursor usable.
+    pub(in crate::platforms::telegram) async fn poll_and_dispatch(
         &self,
         tracker: &mut TelegramPollCheckpointTracker,
         now_ms: impl FnOnce() -> i64,
-    ) -> PollResult {
-        let result = self.poll_with_backoff().await;
-        if let PollResult::Updates(ref updates) = result {
-            let observed_last_id = updates
-                .iter()
-                .map(|update| update.update_id)
-                .filter(|id| poll_checkpoint::is_valid_update_id(*id))
-                .max();
-            let record = tracker
-                .record_successful_poll_at(observed_last_id, now_ms())
-                .await;
-            if let Some(ref gap) = record.gap {
-                poll_checkpoint::log_poll_gap(gap);
-            }
-            if let Some(ref err) = record.persist_error {
-                let checkpoint_path = tracker.path().display();
-                warn!(
-                    path = %checkpoint_path,
-                    error = %err,
-                    "Failed to persist Telegram poll checkpoint"
-                );
-            }
+        dispatch: impl AsyncFnOnce(Vec<Update>),
+    ) -> Result<(), (GatewayError, u64)> {
+        let updates = match self.poll_result(self.fetch_updates().await) {
+            PollResult::Updates(updates) => updates,
+            PollResult::Backoff { error, delay_ms } => return Err((error, delay_ms)),
+        };
+        let received_at = now_ms();
+        let last_id = last_update_id(&updates);
+        dispatch(updates).await;
+        if let Some(id) = last_id {
+            self.restore_poll_offset_from_last_update_id(id);
         }
-        result
+        let record = tracker
+            .record_successful_poll_at(last_id, received_at)
+            .await;
+        if let Some(ref gap) = record.gap {
+            poll_checkpoint::log_poll_gap(gap);
+        }
+        if let Some(ref err) = record.persist_error {
+            let checkpoint_path = tracker.path().display();
+            warn!(
+                path = %checkpoint_path,
+                error = %err,
+                "Failed to persist Telegram poll checkpoint"
+            );
+        }
+        Ok(())
     }
 
     pub async fn delete_webhook(&self, drop_pending_updates: bool) -> Result<(), GatewayError> {
@@ -122,7 +130,11 @@ impl TelegramAdapter {
     /// each time (1 s → 2 s → 4 s … capped at 60 s). The caller can inspect
     /// `PollResult::Backoff` and decide whether to sleep or abort.
     pub async fn poll_with_backoff(&self) -> PollResult {
-        match self.get_updates().await {
+        self.poll_result(self.get_updates().await)
+    }
+
+    fn poll_result(&self, result: Result<Vec<Update>, GatewayError>) -> PollResult {
+        match result {
             Ok(updates) => {
                 self.backoff_ms.store(0, Ordering::SeqCst);
                 self.consecutive_errors.store(0, Ordering::SeqCst);

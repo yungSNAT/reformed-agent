@@ -114,6 +114,18 @@ pub(in crate::platforms::telegram) fn classify_reply_sender_trust(
     reply: &TelegramMessage,
     is_group: bool,
 ) -> TelegramQuoteTrust {
+    // Telegram may supply a compatibility user for posts sent as a chat.
+    // Only the actual sender chat can establish trust in those posts.
+    if let Some(chat) = reply.sender_chat.as_ref() {
+        if chat.id == 0 {
+            return TelegramQuoteTrust::UnknownOrHiddenSender;
+        }
+        return if chat_explicitly_allowlisted(adapter, chat, is_group) {
+            TelegramQuoteTrust::Allowlisted
+        } else {
+            TelegramQuoteTrust::UnverifiedSender
+        };
+    }
     if adapter.is_own_bot_message(reply) {
         return TelegramQuoteTrust::OwnBot;
     }
@@ -122,16 +134,6 @@ pub(in crate::platforms::telegram) fn classify_reply_sender_trust(
             return TelegramQuoteTrust::UnknownOrHiddenSender;
         }
         return if user_explicitly_allowlisted(adapter, user, is_group) {
-            TelegramQuoteTrust::Allowlisted
-        } else {
-            TelegramQuoteTrust::UnverifiedSender
-        };
-    }
-    if let Some(chat) = reply.sender_chat.as_ref() {
-        if chat.id == 0 {
-            return TelegramQuoteTrust::UnknownOrHiddenSender;
-        }
-        return if chat_explicitly_allowlisted(adapter, chat, is_group) {
             TelegramQuoteTrust::Allowlisted
         } else {
             TelegramQuoteTrust::UnverifiedSender
@@ -201,7 +203,11 @@ fn truncate_bounded(text: &str, max_chars: usize) -> String {
 
 #[must_use]
 fn quoted_sender_label(reply: &TelegramMessage) -> String {
-    if let Some(user) = reply.from.as_ref().filter(|user| user.id > 0) {
+    if let Some(user) = reply
+        .from
+        .as_ref()
+        .filter(|user| reply.sender_chat.is_none() && user.id > 0)
+    {
         if let Some(username) = user.username.as_deref().and_then(|raw| {
             sanitize_bounded_text(raw.trim_start_matches('@'), MAX_SENDER_LABEL_CHARS, true)
         }) {

@@ -15,7 +15,6 @@ use wiremock::Respond;
 use wiremock::ResponseTemplate;
 
 use super::*;
-use crate::platforms::telegram::PollResult;
 use crate::platforms::telegram::TelegramAdapter;
 use crate::platforms::telegram::TelegramConfig;
 
@@ -181,7 +180,7 @@ async fn tracker_recovers_cleanly_from_missing_and_corrupt_checkpoints() {
     let file_path = dir.path().join("checkpoint.json");
     let mut tracker = TelegramPollCheckpointTracker::at_path(file_path.clone());
 
-    let missing = tracker.load_at(10_000).await;
+    let missing = tracker.load_at(10_000).await.expect("missing file");
     assert!(!missing.recovered_corrupt);
     assert_eq!(missing.gap, None);
     assert_eq!(missing.checkpoint, TelegramPollCheckpoint::default());
@@ -196,7 +195,7 @@ async fn tracker_recovers_cleanly_from_missing_and_corrupt_checkpoints() {
         tokio::fs::write(&file_path, payload)
             .await
             .expect("write corrupt fixture");
-        let recovered = tracker.load_at(20_000).await;
+        let recovered = tracker.load_at(20_000).await.expect("corrupt file");
         assert!(recovered.recovered_corrupt);
         assert_eq!(recovered.gap, None);
         assert_eq!(recovered.checkpoint, TelegramPollCheckpoint::default());
@@ -207,15 +206,14 @@ async fn tracker_recovers_cleanly_from_missing_and_corrupt_checkpoints() {
         .await
         .expect("create directory collision");
     let mut dir_tracker = TelegramPollCheckpointTracker::at_path(dir_tracker_path);
-    let unreadable = dir_tracker.load_at(20_000).await;
-    assert!(unreadable.recovered_corrupt);
+    assert!(dir_tracker.load_at(20_000).await.is_err());
 
     let saved = tracker.record_successful_poll_at(Some(55), 30_000).await;
     assert!(saved.persisted);
     assert_eq!(saved.persist_error, None);
 
     let mut reloaded = TelegramPollCheckpointTracker::at_path(file_path);
-    let outcome = reloaded.load_at(40_000).await;
+    let outcome = reloaded.load_at(40_000).await.expect("reload");
     assert!(!outcome.recovered_corrupt);
     assert_eq!(outcome.gap, None);
     assert_eq!(outcome.checkpoint.last_update_id, Some(55));
@@ -280,7 +278,7 @@ async fn tracker_detects_over_24h_gaps_without_resetting_last_update_id() {
 
     let resumed_at = 1_000_000 + POLL_BACKLOG_GAP_THRESHOLD_MS + 5_000;
     let mut resumed = TelegramPollCheckpointTracker::at_path(file_path);
-    let loaded = resumed.load_at(resumed_at).await;
+    let loaded = resumed.load_at(resumed_at).await.expect("resume");
     assert_eq!(loaded.checkpoint.last_update_id, Some(500));
     assert_eq!(loaded.checkpoint.next_poll_offset(), Some(501));
     let restart_gap = loaded.gap.expect("restart gap over 24h must be reported");
@@ -313,7 +311,7 @@ async fn tracker_detects_over_24h_gaps_without_resetting_last_update_id() {
         Some(1)
     );
     let mut reloaded_clamped = TelegramPollCheckpointTracker::at_path(resumed.path().to_path_buf());
-    let loaded_clamped = reloaded_clamped.load_at(0).await;
+    let loaded_clamped = reloaded_clamped.load_at(0).await.expect("clamp");
     assert!(!loaded_clamped.recovered_corrupt);
     assert_eq!(loaded_clamped.checkpoint.last_successful_poll_ms, Some(1));
 }
@@ -382,14 +380,23 @@ async fn mount_clock_advancing_updates(
         .await;
 }
 
+async fn seeded_tracker(
+    dir: &tempfile::TempDir,
+    update_id: i64,
+    now: i64,
+) -> TelegramPollCheckpointTracker {
+    let mut tracker = TelegramPollCheckpointTracker::at_path(dir.path().join("checkpoint.json"));
+    let result = tracker
+        .record_successful_poll_at(Some(update_id), now)
+        .await;
+    assert!(result.persisted);
+    tracker
+}
+
 #[tokio::test]
 async fn adapter_preserves_offset_across_24h_gap_and_advances_on_updates() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let file_path = dir.path().join("checkpoint.json");
-    let mut seed = TelegramPollCheckpointTracker::at_path(file_path.clone());
-    let seeded = seed.record_successful_poll_at(Some(500), 1_000_000).await;
-    assert!(seeded.persisted);
-
+    let seed = seeded_tracker(&dir, 500, 1_000_000).await;
     let resumed_at = 1_000_000 + POLL_BACKLOG_GAP_THRESHOLD_MS + 10_000;
     let poll_finished_at = resumed_at + 35_000;
     let clock = Arc::new(AtomicI64::new(resumed_at));
@@ -404,10 +411,11 @@ async fn adapter_preserves_offset_across_24h_gap_and_advances_on_updates() {
     assert_eq!(adapter.restore_poll_offset_from_last_update_id(-1), None);
     assert_eq!(adapter.poll_offset(), 0);
 
-    let mut tracker = TelegramPollCheckpointTracker::at_path(file_path);
+    let mut tracker = TelegramPollCheckpointTracker::at_path(seed.path().to_owned());
     let loaded = adapter
         .initialize_poll_checkpoint(&mut tracker, resumed_at)
-        .await;
+        .await
+        .expect("initialise");
     assert!(loaded.gap.is_some());
     assert_eq!(adapter.poll_offset(), 501);
     assert_eq!(
@@ -415,10 +423,18 @@ async fn adapter_preserves_offset_across_24h_gap_and_advances_on_updates() {
         Some(501)
     );
 
-    let first = adapter
-        .poll_with_backoff_and_checkpoint(&mut tracker, || clock.load(Ordering::SeqCst))
-        .await;
-    assert!(matches!(first, PollResult::Updates(ref u) if u.len() == 3));
+    adapter
+        .poll_and_dispatch(
+            &mut tracker,
+            || clock.load(Ordering::SeqCst),
+            async |updates| {
+                assert_eq!(updates.len(), 3);
+                assert_eq!(adapter.poll_offset(), 501);
+                clock.store(poll_finished_at + 1_000, Ordering::SeqCst);
+            },
+        )
+        .await
+        .expect("dispatch");
     assert_eq!(adapter.poll_offset(), 506);
     assert_eq!(tracker.persisted_checkpoint().last_update_id, Some(505));
     assert_eq!(
@@ -429,14 +445,87 @@ async fn adapter_preserves_offset_across_24h_gap_and_advances_on_updates() {
 }
 
 #[tokio::test]
-async fn adapter_records_in_process_gap_and_skips_checkpoint_on_backoff() {
+async fn interrupted_dispatch_leaves_the_batch_available_after_restart() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut tracker = seeded_tracker(&dir, 7, 1_000).await;
+    let server = MockServer::start().await;
+    let batch = ResponseTemplate::new(200).set_body_json(json!({
+        "ok": true, "result": [{"update_id": 8}, {"update_id": 9}]
+    }));
+    mount_get_updates(&server, 8, batch.clone()).await;
+    let adapter = fixture_adapter(&server.uri());
+    adapter
+        .initialize_poll_checkpoint(&mut tracker, 2_000)
+        .await
+        .expect("initialise");
+    let (started, waiting) = tokio::sync::oneshot::channel();
+    tokio::select! {
+        result = adapter.poll_and_dispatch(&mut tracker, || 3_000, async move |updates| {
+            assert_eq!(updates.len(), 2);
+            started.send(()).expect("dispatch started");
+            std::future::pending::<()>().await;
+        }) => panic!("dispatch finished unexpectedly: {result:?}"),
+        signal = waiting => signal.expect("batch reached the handler"),
+    }
+    assert_eq!(adapter.poll_offset(), 8);
+    assert_eq!(tracker.persisted_checkpoint().last_update_id, Some(7));
+
+    let restarted = fixture_adapter(&server.uri());
+    let mut reloaded = TelegramPollCheckpointTracker::at_path(tracker.path().to_owned());
+    restarted
+        .initialize_poll_checkpoint(&mut reloaded, 4_000)
+        .await
+        .expect("restart");
+    assert_eq!(restarted.poll_offset(), 8);
+    mount_get_updates(&server, 8, batch).await;
+    restarted
+        .poll_and_dispatch(
+            &mut reloaded,
+            || 5_000,
+            async |updates| {
+                assert_eq!(updates.len(), 2);
+            },
+        )
+        .await
+        .expect("redelivery");
+    assert_eq!(restarted.poll_offset(), 10);
+    assert_eq!(reloaded.persisted_checkpoint().last_update_id, Some(9));
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn rejected_poll_cannot_acknowledge_updates_or_refresh_the_checkpoint() {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut tracker = TelegramPollCheckpointTracker::at_path(dir.path().join("checkpoint.json"));
-    let seeded = tracker
-        .record_successful_poll_at(Some(505), 2_000_000)
-        .await;
-    assert!(seeded.persisted);
+    let server = MockServer::start().await;
+    mount_get_updates(
+        &server,
+        0,
+        ResponseTemplate::new(200).set_body_json(json!({
+            "ok": false, "description": "poll refused", "result": [{"update_id": 42}]
+        })),
+    )
+    .await;
+    let adapter = fixture_adapter(&server.uri());
+    let (error, delay) = adapter
+        .poll_and_dispatch(
+            &mut tracker,
+            || panic!("failed poll must not sample the clock"),
+            async |_| panic!("failed poll must not dispatch"),
+        )
+        .await
+        .expect_err("rejected Telegram response");
+    assert!(error.to_string().contains("poll refused"));
+    assert_eq!(delay, 1_000);
+    assert_eq!(adapter.poll_offset(), 0);
+    assert_eq!(tracker.persisted_checkpoint().last_successful_poll_ms, None);
+    server.verify().await;
+}
 
+#[tokio::test]
+async fn adapter_records_in_process_gap_and_skips_checkpoint_on_backoff() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut tracker = seeded_tracker(&dir, 505, 2_000_000).await;
     let server = MockServer::start().await;
     let empty_ok = ResponseTemplate::new(200).set_body_json(json!({"ok": true, "result": []}));
     let outage =
@@ -451,10 +540,14 @@ async fn adapter_records_in_process_gap_and_skips_checkpoint_on_backoff() {
     );
 
     let gap_at = 2_000_000 + POLL_BACKLOG_GAP_THRESHOLD_MS + 5;
-    let empty = adapter
-        .poll_with_backoff_and_checkpoint(&mut tracker, || gap_at)
-        .await;
-    assert!(matches!(empty, PollResult::Updates(ref u) if u.is_empty()));
+    adapter
+        .poll_and_dispatch(
+            &mut tracker,
+            || gap_at,
+            async |updates| assert!(updates.is_empty()),
+        )
+        .await
+        .expect("empty poll");
     assert_eq!(tracker.persisted_checkpoint().last_update_id, Some(505));
     assert_eq!(
         tracker.persisted_checkpoint().last_successful_poll_ms,
@@ -463,12 +556,16 @@ async fn adapter_records_in_process_gap_and_skips_checkpoint_on_backoff() {
 
     let clock_calls = AtomicUsize::new(0);
     let backoff = adapter
-        .poll_with_backoff_and_checkpoint(&mut tracker, || {
-            clock_calls.fetch_add(1, Ordering::SeqCst);
-            gap_at + 100_000
-        })
+        .poll_and_dispatch(
+            &mut tracker,
+            || {
+                clock_calls.fetch_add(1, Ordering::SeqCst);
+                gap_at + 100_000
+            },
+            async |_| panic!("backoff must not dispatch"),
+        )
         .await;
-    assert!(matches!(backoff, PollResult::Backoff { .. }));
+    assert!(backoff.is_err());
     assert_eq!(clock_calls.load(Ordering::SeqCst), 0);
     assert_eq!(
         tracker.persisted_checkpoint().last_successful_poll_ms,
@@ -493,10 +590,14 @@ async fn adapter_logs_and_continues_when_checkpoint_persist_fails() {
 
     let adapter = fixture_adapter(&server.uri());
     let mut bad_tracker = TelegramPollCheckpointTracker::at_path(dir.path().to_path_buf());
-    let outcome = adapter
-        .poll_with_backoff_and_checkpoint(&mut bad_tracker, || 50_000)
-        .await;
-    assert!(matches!(outcome, PollResult::Updates(ref u) if u.is_empty()));
+    adapter
+        .poll_and_dispatch(
+            &mut bad_tracker,
+            || 50_000,
+            async |updates| assert!(updates.is_empty()),
+        )
+        .await
+        .expect("poll continues after failed persist");
     assert_eq!(
         bad_tracker.persisted_checkpoint().last_successful_poll_ms,
         None

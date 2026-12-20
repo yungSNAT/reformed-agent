@@ -253,15 +253,15 @@ async fn read_file_bounded(path: &Path, max_bytes: usize) -> Result<Vec<u8>, io:
     Ok(bytes)
 }
 
-async fn read_checkpoint_file(path: &Path) -> CheckpointRead {
-    match read_file_bounded(path, MAX_CHECKPOINT_BYTES).await {
+async fn read_checkpoint_file(path: &Path) -> io::Result<CheckpointRead> {
+    Ok(match read_file_bounded(path, MAX_CHECKPOINT_BYTES).await {
         Ok(bytes) => match parse_checkpoint_bytes(&bytes) {
             Ok(checkpoint) => CheckpointRead::Valid(checkpoint),
             Err(reason) => CheckpointRead::Corrupt(reason),
         },
         Err(err) if err.kind() == ErrorKind::NotFound => CheckpointRead::Missing,
-        Err(err) => CheckpointRead::Corrupt(format!("failed to read checkpoint: {err}")),
-    }
+        Err(err) => return Err(err),
+    })
 }
 
 fn flatten_blocking_result<E: Display>(
@@ -333,9 +333,9 @@ impl TelegramPollCheckpointTracker {
     /// Loads any existing checkpoint at `now_ms`, recovering cleanly from
     /// missing or corrupt files and detecting >24h backlog gaps without
     /// discarding `last_update_id`.
-    pub async fn load_at(&mut self, now_ms: i64) -> TelegramPollLoadOutcome {
+    pub async fn load_at(&mut self, now_ms: i64) -> io::Result<TelegramPollLoadOutcome> {
         let now_ms = now_ms.max(1);
-        match read_checkpoint_file(&self.path).await {
+        Ok(match read_checkpoint_file(&self.path).await? {
             CheckpointRead::Missing => self.reset_fresh(false),
             CheckpointRead::Corrupt(reason) => {
                 let checkpoint_path = self.path.display();
@@ -357,7 +357,7 @@ impl TelegramPollCheckpointTracker {
                     recovered_corrupt: false,
                 }
             }
-        }
+        })
     }
 
     /// Records a successful `getUpdates` poll at `now_ms`, checking for an

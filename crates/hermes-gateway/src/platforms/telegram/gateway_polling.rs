@@ -5,7 +5,6 @@ use hermes_core::traits::PlatformAdapter;
 
 use super::CallbackQuery;
 use super::IncomingMessage;
-use super::PollResult;
 use super::TelegramAdapter;
 use super::TelegramTextBatcher;
 use super::Update;
@@ -112,10 +111,10 @@ impl TelegramAdapter {
         webhook_cleared: &mut bool,
         checkpoint_ready: &mut bool,
         checkpoint: &mut TelegramPollCheckpointTracker,
-    ) {
+    ) -> std::io::Result<()> {
         if !*checkpoint_ready {
             self.initialize_poll_checkpoint(checkpoint, poll_checkpoint::unix_time_ms())
-                .await;
+                .await?;
             *checkpoint_ready = true;
         }
         if !*webhook_cleared {
@@ -124,6 +123,7 @@ impl TelegramAdapter {
             }
             *webhook_cleared = true;
         }
+        Ok(())
     }
 
     async fn handle_polled_update(
@@ -152,6 +152,23 @@ impl TelegramAdapter {
         }
     }
 
+    async fn dispatch_polled_batch(
+        &self,
+        gateway: &Gateway,
+        updates: Vec<Update>,
+        batch_delay: Duration,
+        text_batcher: &mut TelegramTextBatcher,
+    ) {
+        for update in updates {
+            self.handle_polled_update(gateway, update, batch_delay, text_batcher)
+                .await;
+        }
+        while text_batcher.pending_len() > 0 {
+            tokio::time::sleep(batch_delay).await;
+            route_ready_telegram_messages(gateway, text_batcher).await;
+        }
+    }
+
     async fn handle_poll_backoff(&self, error: GatewayError, delay_ms: u64) {
         let consecutive_errors = self.consecutive_error_count();
         if telegram_polling_should_pause_for_reconnect(consecutive_errors)
@@ -176,12 +193,11 @@ impl TelegramAdapter {
 
     /// Routes updates while the Telegram gateway sidecar is running.
     pub async fn poll_gateway(&self, gateway: &Gateway) {
+        let mut checkpoint = TelegramPollCheckpointTracker::for_token(&self.config().token);
         let batch_delay = Duration::from_millis(self.config().text_batch_delay_ms);
         let mut text_batcher = TelegramTextBatcher::new(batch_delay);
         let mut webhook_cleared = false;
         let mut checkpoint_ready = false;
-        let mut checkpoint = TelegramPollCheckpointTracker::for_token(&self.config().token);
-
         loop {
             if !self.is_running() {
                 webhook_cleared = false;
@@ -194,26 +210,32 @@ impl TelegramAdapter {
                     .await;
                 continue;
             }
-            self.prepare_poll_cycle(&mut webhook_cleared, &mut checkpoint_ready, &mut checkpoint)
-                .await;
-            route_ready_telegram_messages(gateway, &mut text_batcher).await;
-            match self
-                .poll_with_backoff_and_checkpoint(&mut checkpoint, poll_checkpoint::unix_time_ms)
+            if let Err(error) = self
+                .prepare_poll_cycle(&mut webhook_cleared, &mut checkpoint_ready, &mut checkpoint)
                 .await
             {
-                PollResult::Updates(updates) => {
-                    for update in updates {
-                        self.handle_polled_update(gateway, update, batch_delay, &mut text_batcher)
-                            .await;
-                    }
-                    if text_batcher.pending_len() > 0 && !batch_delay.is_zero() {
-                        tokio::time::sleep(batch_delay).await;
-                        route_ready_telegram_messages(gateway, &mut text_batcher).await;
-                    }
-                }
-                PollResult::Backoff { error, delay_ms } => {
-                    self.handle_poll_backoff(error, delay_ms).await;
-                }
+                tracing::warn!(%error, "Cannot read Telegram poll checkpoint, retrying before polling");
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                continue;
+            }
+            route_ready_telegram_messages(gateway, &mut text_batcher).await;
+            let result = self
+                .poll_and_dispatch(
+                    &mut checkpoint,
+                    poll_checkpoint::unix_time_ms,
+                    async |updates| {
+                        self.dispatch_polled_batch(
+                            gateway,
+                            updates,
+                            batch_delay,
+                            &mut text_batcher,
+                        )
+                        .await;
+                    },
+                )
+                .await;
+            if let Err((error, delay_ms)) = result {
+                self.handle_poll_backoff(error, delay_ms).await;
             }
         }
     }

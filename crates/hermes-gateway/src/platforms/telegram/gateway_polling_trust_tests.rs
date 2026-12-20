@@ -63,6 +63,50 @@ async fn setup_gateway_with_capture(
 }
 
 #[tokio::test]
+async fn unreadable_checkpoint_retries_before_an_empty_poll_can_overwrite_it() {
+    let dir = tempfile::tempdir().expect("fixture directory");
+    let path = dir.path().join("checkpoint.json");
+    let saved = dir.path().join("saved.json");
+    let mut seed = TelegramPollCheckpointTracker::at_path(saved.clone());
+    assert!(
+        seed.record_successful_poll_at(Some(41), 1_000)
+            .await
+            .persisted
+    );
+    tokio::fs::create_dir(&path).await.expect("block reads");
+    let server = MockServer::start().await;
+    let (adapter, _, _) = setup_gateway_with_capture(&server.uri()).await;
+    let mut tracker = TelegramPollCheckpointTracker::at_path(path.clone());
+    let mut ready = false;
+    let mut webhook_cleared = true;
+    assert!(adapter
+        .prepare_poll_cycle(&mut webhook_cleared, &mut ready, &mut tracker)
+        .await
+        .is_err());
+    assert!(!ready);
+    assert_eq!(adapter.poll_offset(), 0);
+    tokio::fs::remove_dir(&path).await.expect("unblock reads");
+    tokio::fs::rename(saved, &path)
+        .await
+        .expect("restore checkpoint");
+    adapter
+        .prepare_poll_cycle(&mut webhook_cleared, &mut ready, &mut tracker)
+        .await
+        .expect("retry");
+    assert!(ready);
+    assert_eq!(adapter.poll_offset(), 42);
+    tracker.record_successful_poll_at(None, 90_000).await;
+    let disk = tracker.load_at(100_000).await.expect("read checkpoint");
+    assert_eq!(disk.checkpoint.last_update_id, Some(41));
+    assert_eq!(disk.checkpoint.last_successful_poll_ms, Some(90_000));
+    assert!(server
+        .received_requests()
+        .await
+        .expect("record requests")
+        .is_empty());
+}
+
+#[tokio::test]
 async fn handle_polled_update_routes_unverified_quote_context_to_gateway() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
