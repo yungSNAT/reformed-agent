@@ -441,6 +441,10 @@ fn read_capped_stream_and_formatter_enforce_exact_cap_and_notice() {
     assert_eq!(small.bytes, b"hello");
     assert!(!small.truncated);
 
+    assert_eq!(
+        PROFILE_OUTPUT_CAP_BYTES, 262_144,
+        "the notice promises 256 KiB"
+    );
     let over_buf = vec![b'z'; PROFILE_OUTPUT_CAP_BYTES + 8192];
     let capped = read_capped_stream(io::Cursor::new(over_buf), PROFILE_OUTPUT_CAP_BYTES);
     assert_eq!(capped.bytes.len(), PROFILE_OUTPUT_CAP_BYTES);
