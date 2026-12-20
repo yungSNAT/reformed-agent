@@ -150,6 +150,22 @@ async fn a_fresh_home_serves_on_the_default_home_over_loopback_only() {
 }
 
 #[tokio::test]
+async fn empty_config_dir_never_selects_the_default_home() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut command = unselected(
+        dir.path(),
+        &["--config-dir", "", "serve", "--no-open", "--port", "0"],
+    );
+    let output = timeout(Duration::from_secs(30), command.output())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Choose a profile"));
+    assert!(!dir.path().join(".reformed-agent").exists());
+}
+
+#[tokio::test]
 async fn a_home_beside_the_default_still_needs_a_profile_choice() {
     type Setup = fn(&Path, &mut Command);
     let states: [(&str, Setup, &str); 12] = [

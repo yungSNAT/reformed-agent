@@ -25,6 +25,7 @@ pub fn needs_profile_choice(cli: &Cli) -> bool {
             .is_ok_and(|label| GATEWAY_LAUNCHD_LABELS.contains(&label.as_str()));
     hermes_config::paths::needs_profile_choice()
         && !(serves
+            && cli.config_dir.is_none()
             && cli.oneshot.is_none()
             && !by_service
             && hermes_config::paths::select_sole_default_home(&default_hermes_home()))

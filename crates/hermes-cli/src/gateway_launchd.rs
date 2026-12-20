@@ -8,6 +8,15 @@ pub const GATEWAY_LAUNCHD_LABELS: [&str; 2] = [
     "com.hermes_agent_ultra.gateway",
 ];
 
+fn plist_path(path: &Path) -> String {
+    path.to_string_lossy()
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
 /// The plist that runs `exe gateway run` on `home`. It names `home` in `HERMES_HOME`, so the
 /// service keeps the home it was installed under whatever a later start would choose.
 pub fn gateway_plist(exe: &Path, home: &Path) -> String {
@@ -36,16 +45,24 @@ pub fn gateway_plist(exe: &Path, home: &Path) -> String {
 </plist>
 "#,
         label = GATEWAY_LAUNCHD_LABELS[0],
-        exe = exe.display(),
-        home = home.display(),
-        stdout = logs.join("gateway-service.log").display(),
-        stderr = logs.join("gateway-service.err.log").display(),
+        exe = plist_path(exe),
+        home = plist_path(home),
+        stdout = plist_path(&logs.join("gateway-service.log")),
+        stderr = plist_path(&logs.join("gateway-service.err.log")),
     )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paths_are_xml_text_in_every_plist_field() {
+        let plist = gateway_plist(Path::new("a<'b\">"), Path::new("R&D"));
+        assert!(plist.contains("<string>a&lt;&apos;b&quot;&gt;</string>"));
+        assert_eq!(plist.matches("R&amp;D").count(), 3);
+        assert!(!plist.contains("R&D"));
+    }
 
     #[test]
     fn the_service_runs_on_the_home_it_was_installed_under() {
