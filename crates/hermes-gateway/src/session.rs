@@ -18,8 +18,6 @@ use hermes_core::types::Message;
 pub(crate) use hermes_tools::gateway_approval::SessionGeneration;
 use hermes_tools::session_browsers::{BrowserLease, BrowserReleaseSlot, BrowserRetirer};
 
-pub(crate) mod pii_cache;
-
 // ---------------------------------------------------------------------------
 // Re-export session types from hermes-config for convenience
 // ---------------------------------------------------------------------------
@@ -229,12 +227,39 @@ impl RedactionRule {
 
 /// Common built-in redaction rules.
 pub fn default_redaction_rules() -> Vec<RedactionRule> {
-    pii_cache::default_rules()
+    // Order matters: more specific patterns first to avoid partial matches
+    vec![
+        RedactionRule::new(
+            "email",
+            r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}",
+            "[EMAIL]",
+        ),
+        RedactionRule::new(
+            "credit_card",
+            r"\b\d{4}[\s-]?\d{4}[\s-]?\d{4}[\s-]?\d{4}\b",
+            "[CREDIT_CARD]",
+        ),
+        RedactionRule::new("ssn", r"\b\d{3}-\d{2}-\d{4}\b", "[SSN]"),
+        RedactionRule::new(
+            "ip_address",
+            r"\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b",
+            "[IP_ADDR]",
+        ),
+        RedactionRule::new("phone", r"\+\d[\d\s\-()]{7,}\d", "[PHONE]"),
+    ]
 }
 
 /// Apply redaction rules to a text, returning the redacted version.
 pub fn redact_pii(text: &str, rules: &[RedactionRule]) -> String {
-    pii_cache::redact_pii_with_cache(text, rules)
+    let mut result = text.to_string();
+    for rule in rules {
+        if let Ok(re) = regex::Regex::new(&rule.pattern) {
+            result = re
+                .replace_all(&result, rule.replacement.as_str())
+                .to_string();
+        }
+    }
+    result
 }
 
 // ---------------------------------------------------------------------------

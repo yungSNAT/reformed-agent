@@ -1,4 +1,3 @@
-use super::{DETAILS_BLOCK_RE, DETAILS_MATH_RE, DETAILS_SUMMARY_TAG_RE, TASK_LIST_RE};
 use crate::platforms::telegram::{TelegramAdapter, TelegramConfig, TelegramMessage};
 
 fn adapter_with_mention_patterns(patterns: &[&str]) -> TelegramAdapter {
@@ -20,25 +19,6 @@ fn group_message(text: Option<&str>, caption: Option<&str>) -> TelegramMessage {
         "caption": caption,
     }))
     .expect("valid telegram fixture message")
-}
-
-#[test]
-fn rich_text_lazy_regex_statics_initialize_once_and_reuse_instances() {
-    let details_a = DETAILS_BLOCK_RE.as_ref().expect("details regex") as *const regex::Regex;
-    let details_b = DETAILS_BLOCK_RE.as_ref().expect("details regex") as *const regex::Regex;
-    assert_eq!(details_a, details_b);
-
-    let math_a = DETAILS_MATH_RE.as_ref().expect("math regex") as *const regex::Regex;
-    let math_b = DETAILS_MATH_RE.as_ref().expect("math regex") as *const regex::Regex;
-    assert_eq!(math_a, math_b);
-
-    let task_a = TASK_LIST_RE.as_ref().expect("task list regex") as *const regex::Regex;
-    let task_b = TASK_LIST_RE.as_ref().expect("task list regex") as *const regex::Regex;
-    assert_eq!(task_a, task_b);
-
-    let tag_a = DETAILS_SUMMARY_TAG_RE.as_ref().expect("tag regex") as *const regex::Regex;
-    let tag_b = DETAILS_SUMMARY_TAG_RE.as_ref().expect("tag regex") as *const regex::Regex;
-    assert_eq!(tag_a, tag_b);
 }
 
 #[test]
@@ -92,7 +72,7 @@ fn rich_text_cached_regexes_detect_details_math_tasks_and_tables() {
 }
 
 #[test]
-fn message_routing_mention_patterns_use_bounded_regex_cache_safely() {
+fn message_routing_mention_patterns_skip_invalid_and_match_text_or_caption() {
     let adapter = adapter_with_mention_patterns(&["[invalid-regex", r"(?i)\bhermes\b"]);
 
     let matching_text = group_message(Some("Hey Hermes, check status"), None);

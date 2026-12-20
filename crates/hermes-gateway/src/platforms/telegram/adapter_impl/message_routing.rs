@@ -318,7 +318,9 @@ impl TelegramAdapter {
     fn matches_mention_pattern(&self, msg: &TelegramMessage) -> bool {
         let text = msg.text.as_deref().or(msg.caption.as_deref()).unwrap_or("");
         self.config.mention_patterns.iter().any(|pattern| {
-            crate::session::pii_cache::cached_regex(pattern).is_some_and(|re| re.is_match(text))
+            regex::Regex::new(pattern)
+                .map(|re| re.is_match(text))
+                .unwrap_or(false)
         })
     }
 

@@ -1,39 +1,38 @@
 use super::*;
 use std::sync::LazyLock;
 
-static DETAILS_BLOCK_RE: LazyLock<Option<regex::Regex>> = LazyLock::new(|| {
+static DETAILS_BLOCK_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::RegexBuilder::new(r"<details\b[^>]*>.*?</details>")
         .case_insensitive(true)
         .dot_matches_new_line(true)
         .build()
-        .ok()
+        .expect("valid details regex")
 });
 
-static DETAILS_MATH_RE: LazyLock<Option<regex::Regex>> = LazyLock::new(|| {
+static DETAILS_MATH_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::RegexBuilder::new(
         r"(\$\$.*?\$\$|\\\[.*?\\\]|\\\(.*?\\\)|\\(?:sum|frac|alpha|beta|gamma|delta|theta|lambda|mu|pi|sigma|int|prod|sqrt|lim|infty|begin\{(?:equation|align|matrix|cases)\}))",
     )
     .case_insensitive(true)
     .dot_matches_new_line(true)
     .build()
-    .ok()
+    .expect("valid math regex")
 });
 
-static TASK_LIST_RE: LazyLock<Option<regex::Regex>> =
-    LazyLock::new(|| regex::Regex::new(r"(?m)^\s*[-*]\s+\[[ xX]\]\s+").ok());
+static TASK_LIST_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(r"(?m)^\s*[-*]\s+\[[ xX]\]\s+").expect("valid task list regex")
+});
 
-static DETAILS_SUMMARY_TAG_RE: LazyLock<Option<regex::Regex>> = LazyLock::new(|| {
+static DETAILS_SUMMARY_TAG_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::RegexBuilder::new(r"(?m)^</?details\b|^</?summary\b")
         .case_insensitive(true)
         .build()
-        .ok()
+        .expect("valid details tag regex")
 });
 
 fn has_non_table_rich_construct(content: &str) -> bool {
-    TASK_LIST_RE.as_ref().is_some_and(|re| re.is_match(content))
-        || DETAILS_SUMMARY_TAG_RE
-            .as_ref()
-            .is_some_and(|re| re.is_match(content))
+    TASK_LIST_RE.is_match(content)
+        || DETAILS_SUMMARY_TAG_RE.is_match(content)
         || content.contains("$$")
 }
 
@@ -60,13 +59,8 @@ impl TelegramAdapter {
             return false;
         }
         DETAILS_BLOCK_RE
-            .as_ref()
-            .zip(DETAILS_MATH_RE.as_ref())
-            .is_some_and(|(details, math)| {
-                details
-                    .find_iter(content)
-                    .any(|block| math.is_match(block.as_str()))
-            })
+            .find_iter(content)
+            .any(|block| DETAILS_MATH_RE.is_match(block.as_str()))
     }
 
     pub(in super::super) fn has_telegram_desktop_cjk_rich_garble_shape(content: &str) -> bool {
