@@ -84,6 +84,64 @@ mod unix_bounds {
     }
 
     #[test]
+    fn log_tail_refuses_an_endless_device() {
+        // Seekable and readable without end, unlike a FIFO, which fails the seek anyway.
+        assert_eq!(log_tail(std::path::Path::new("/dev/zero"), 0), "");
+    }
+
+    #[tokio::test]
+    async fn control_connection_without_a_permit_is_dropped_unanswered() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (_web, webapp) = crate::webapp::bind_with(
+            dir.path(),
+            crate::webapp::settings::Settings::default(),
+            None,
+        )
+        .expect("bind webapp");
+        let control = Arc::new(crate::local::Control {
+            home: dir.path().to_path_buf(),
+            instance_id: "i".into(),
+            api_origin: "http://127.0.0.1:1".into(),
+            tickets: Arc::default(),
+            webapp,
+        });
+        let socket = dir.path().join("c");
+        let listener = tokio::net::UnixListener::bind(&socket).expect("bind control");
+        let permits = Arc::new(Semaphore::new(0));
+        for answered in [false, true] {
+            let mut client = tokio::net::UnixStream::connect(&socket)
+                .await
+                .expect("connect");
+            client
+                .write_all(b"{\"verb\":\"identify\"}\n")
+                .await
+                .expect("send request");
+            crate::local::handle_accepted(listener.accept().await, &control, &permits).await;
+            let mut reply = Vec::new();
+            let read = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                client.read_to_end(&mut reply),
+            )
+            .await
+            .expect("connection settled within 5 s");
+            let reset = read
+                .as_ref()
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::ConnectionReset);
+            assert!(read.is_ok() || reset, "unexpected read result: {read:?}");
+            let text = String::from_utf8_lossy(&reply);
+            assert_eq!(
+                text.contains("\"instance_id\":\"i\""),
+                answered,
+                "reply: {text}"
+            );
+            // Freeing a permit lets the next connection through.
+            permits.add_permits(1);
+        }
+    }
+
+    #[test]
     fn control_permit_enforces_upper_bound_and_releases_on_drop() {
         let permits = Arc::new(Semaphore::new(MAX_CONTROL_CONNECTIONS));
         let mut held = Vec::with_capacity(MAX_CONTROL_CONNECTIONS);

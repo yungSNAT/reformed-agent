@@ -628,12 +628,12 @@ struct Control {
 async fn serve_control(listener: tokio::net::UnixListener, control: Arc<Control>) {
     let permits = Arc::new(tokio::sync::Semaphore::new(MAX_CONTROL_CONNECTIONS));
     loop {
-        handle_accepted_bounded(listener.accept().await, &control, &permits).await;
+        handle_accepted(listener.accept().await, &control, &permits).await;
     }
 }
 
 #[cfg(unix)]
-async fn handle_accepted_bounded(
+async fn handle_accepted(
     accepted: std::io::Result<(tokio::net::UnixStream, tokio::net::unix::SocketAddr)>,
     control: &Arc<Control>,
     permits: &Arc<tokio::sync::Semaphore>,
@@ -654,16 +654,6 @@ async fn handle_accepted_bounded(
         // Out of descriptors, say: try again shortly instead of spinning.
         Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
     }
-}
-
-#[cfg(unix)]
-#[cfg(test)]
-async fn handle_accepted(
-    accepted: std::io::Result<(tokio::net::UnixStream, tokio::net::unix::SocketAddr)>,
-    control: &Arc<Control>,
-) {
-    let permits = Arc::new(tokio::sync::Semaphore::new(MAX_CONTROL_CONNECTIONS));
-    handle_accepted_bounded(accepted, control, &permits).await;
 }
 
 #[cfg(unix)]
@@ -1722,7 +1712,8 @@ mod tests {
             tickets: Arc::default(),
             webapp,
         });
-        handle_accepted(Err(std::io::Error::other("emfile")), &control).await;
+        let permits = Arc::new(tokio::sync::Semaphore::new(1));
+        handle_accepted(Err(std::io::Error::other("emfile")), &control, &permits).await;
         let (mut client, server) = tokio::net::UnixStream::pair().unwrap();
         let (write_res, ()) = tokio::time::timeout(Duration::from_secs(5), async {
             tokio::join!(
