@@ -15,8 +15,6 @@ pub(crate) const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 pub(crate) const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
 pub(crate) const MAX_GATEWAY_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 
-const MAX_SECRET_LOOKAHEAD: usize = 4096;
-
 const LOOPBACK_ADDRS: [SocketAddr; 2] = [
     SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
     SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 0),
@@ -54,22 +52,27 @@ fn raw_host_from_http_url(trimmed: &str) -> &str {
     }
 }
 
-fn validate_scheme_and_host(trimmed: &str, url: &Url, context: &str) -> Result<bool, ToolError> {
+fn validate_scheme_and_host(
+    trimmed: &str,
+    url: &Url,
+    context: &str,
+    allow_any_http: bool,
+) -> Result<bool, ToolError> {
     match url.scheme() {
         "https" => Ok(false),
         "http" => {
             let raw_host = raw_host_from_http_url(trimmed);
             let canonical = is_canonical_loopback_host(raw_host)
                 && url.host_str().is_some_and(is_canonical_loopback_host);
-            if !canonical {
+            if !canonical && !allow_any_http {
                 return Err(ToolError::ExecutionFailed(format!(
                     "Invalid {context} URL: HTTP is only allowed for canonical loopback hosts (127.0.0.1, [::1], localhost)"
                 )));
             }
-            Ok(true)
+            Ok(canonical)
         }
         _ => Err(ToolError::ExecutionFailed(format!(
-            "Invalid {context} URL: only https:// or canonical loopback http:// is allowed"
+            "Invalid {context} URL: only https:// or http:// is allowed"
         ))),
     }
 }
@@ -82,6 +85,25 @@ fn validate_scheme_and_host(trimmed: &str, url: &Url, context: &str) -> Result<b
 pub(crate) fn validate_endpoint_url(
     raw: &str,
     context: &str,
+) -> Result<ValidatedEndpoint, ToolError> {
+    validate_endpoint(raw, context, false)
+}
+
+/// Like [`validate_endpoint_url`] for a user-configured self-hosted gateway:
+/// plain `http://` is accepted for any host. Only canonical loopback hosts
+/// are flagged `is_loopback_http`, so every other host keeps normal proxy
+/// and DNS handling. All other refusals still apply.
+pub(crate) fn validate_gateway_endpoint_url(
+    raw: &str,
+    context: &str,
+) -> Result<ValidatedEndpoint, ToolError> {
+    validate_endpoint(raw, context, true)
+}
+
+fn validate_endpoint(
+    raw: &str,
+    context: &str,
+    allow_any_http: bool,
 ) -> Result<ValidatedEndpoint, ToolError> {
     let trimmed = raw.trim();
     if has_disallowed_url_chars(raw, trimmed) {
@@ -101,7 +123,7 @@ pub(crate) fn validate_endpoint_url(
             "Invalid {context} URL: query and fragment components are not allowed"
         )));
     }
-    let is_loopback_http = validate_scheme_and_host(trimmed, &url, context)?;
+    let is_loopback_http = validate_scheme_and_host(trimmed, &url, context, allow_any_http)?;
     Ok(ValidatedEndpoint {
         url,
         is_loopback_http,
@@ -229,7 +251,7 @@ pub(crate) async fn read_bounded_error_text(
     max_bytes: usize,
     secret: Option<&str>,
 ) -> String {
-    let slack = secret.map_or(0, |value| value.len().min(MAX_SECRET_LOOKAHEAD));
+    let slack = secret.map_or(0, str::len);
     let read_limit = max_bytes.saturating_add(slack);
     let mut buf = Vec::new();
     let mut exceeded = false;

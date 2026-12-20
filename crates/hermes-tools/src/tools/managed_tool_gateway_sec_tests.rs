@@ -94,9 +94,6 @@ async fn rejects_insecure_and_malformed_gateway_urls() {
     let _guard = SecEnvGuard::clear_gateway_env();
     let with_creds = format!("{}://{}:{}@gw.example.test", "https", "alice", "tok123");
     let bad_urls = [
-        "http://gw.example.test".to_string(),
-        "http://127.0.0.2:8080".to_string(),
-        "http://127.1:8080".to_string(),
         "ftp://gw.example.test".to_string(),
         "https://gw.example.test#frag".to_string(),
         "https://gw.example.test?x=1".to_string(),
@@ -115,6 +112,27 @@ async fn rejects_insecure_and_malformed_gateway_urls() {
         assert!(
             matches!(err, ToolError::ExecutionFailed(ref msg) if msg.contains("Invalid managed_tool_gateway URL")),
             "unexpected error for {bad:?}: {err}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn plain_http_to_non_loopback_gateway_host_is_not_refused_as_invalid() {
+    let _guard = SecEnvGuard::clear_gateway_env();
+    for url in ["http://127.1:1", "http://127.0.0.1:1"] {
+        std::env::set_var(GATEWAY_URL_ENV, url);
+        let err = timeout(
+            TEST_TIMEOUT,
+            ManagedToolGatewayHandler.execute(json!({"tool": "ping"})),
+        )
+        .await
+        .expect("connect attempt timed out")
+        .expect_err("nothing listens on port 1");
+        let msg = err.to_string();
+        assert!(msg.contains("managed_tool_gateway request"), "{url}: {msg}");
+        assert!(
+            !msg.contains("Invalid"),
+            "{url} refused by URL guard: {msg}"
         );
     }
 }
@@ -190,8 +208,9 @@ async fn caps_oversized_success_and_error_responses() {
     let _ = ok_server.await;
 
     let too_big_err = format!(
-        "HTTP/1.1 502 Bad Gateway\r\nContent-Length: {}\r\n\r\n",
-        MAX_ERROR_BODY_BYTES + 1
+        "HTTP/1.1 502 Bad Gateway\r\nContent-Length: {}\r\n\r\n{}",
+        MAX_ERROR_BODY_BYTES + 6000,
+        "e".repeat(MAX_ERROR_BODY_BYTES + 6000)
     );
     let (err_port, err_server) = spawn_raw_responder(too_big_err.into_bytes()).await;
     std::env::set_var(GATEWAY_URL_ENV, format!("http://127.0.0.1:{err_port}"));
@@ -202,11 +221,13 @@ async fn caps_oversized_success_and_error_responses() {
     )
     .await
     .expect("oversized 502 timed out")
-    .expect_err("oversized 502 must fail");
-    assert!(
-        err_cap.to_string().contains("exceeded limit"),
-        "expected error body limit error, got {err_cap}"
-    );
+    .expect("oversized error body is truncated, not a tool error");
+    let parsed: Value = serde_json::from_str(&err_cap).expect("valid error JSON");
+    assert_eq!(parsed["status"], "upstream_error");
+    assert_eq!(parsed["http_status"], 502);
+    let body = parsed["body"].as_str().expect("error body string");
+    assert_eq!(body.len(), MAX_ERROR_BODY_BYTES + "...[truncated]".len());
+    assert!(body.ends_with("...[truncated]"));
     let _ = err_server.await;
 }
 

@@ -25,8 +25,8 @@ use hermes_core::{tool_schema, JsonSchema, ToolError, ToolHandler, ToolSchema};
 use hermes_config::managed_gateway::{resolve_managed_tool_gateway, ResolveOptions};
 
 use crate::tts_streaming::http_guard::{
-    finish_client_builder, hardened_client_builder, read_bounded_text, redact_secret,
-    validate_endpoint_url, DEFAULT_CONNECT_TIMEOUT, MAX_ERROR_BODY_BYTES,
+    finish_client_builder, hardened_client_builder, read_bounded_error_text, read_bounded_text,
+    validate_gateway_endpoint_url, DEFAULT_CONNECT_TIMEOUT, MAX_ERROR_BODY_BYTES,
     MAX_GATEWAY_RESPONSE_BYTES,
 };
 
@@ -143,13 +143,8 @@ async fn handle_gateway_response(
         )));
     }
     if !status.is_success() {
-        let raw = read_bounded_text(
-            resp,
-            MAX_ERROR_BODY_BYTES,
-            "managed_tool_gateway error body",
-        )
-        .await?;
-        let text = redact_secret(&raw, transport.bearer.as_deref());
+        let text =
+            read_bounded_error_text(resp, MAX_ERROR_BODY_BYTES, transport.bearer.as_deref()).await;
         let err = json!({
             "status": "upstream_error",
             "http_status": status.as_u16(),
@@ -177,7 +172,7 @@ async fn dispatch_gateway_request(
     args: Value,
     transport: ResolvedTransport,
 ) -> Result<String, ToolError> {
-    let endpoint = validate_endpoint_url(&transport.base_url, "managed_tool_gateway")?;
+    let endpoint = validate_gateway_endpoint_url(&transport.base_url, "managed_tool_gateway")?;
     let url = format!("{}/invoke", endpoint.url.as_str().trim_end_matches('/'));
     let body = json!({ "tool": target_tool, "args": args });
     let builder = hardened_client_builder(

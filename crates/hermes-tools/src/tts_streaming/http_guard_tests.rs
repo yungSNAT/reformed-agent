@@ -10,7 +10,8 @@ use tokio::time::timeout;
 use super::{
     build_endpoint_client, cap_and_redact_error_bytes, finish_client_builder, read_bounded_bytes,
     read_bounded_error_text, read_bounded_text, redact_secret, validate_endpoint_url,
-    DEFAULT_CONNECT_TIMEOUT, DEFAULT_REQUEST_TIMEOUT, MAX_ERROR_BODY_BYTES,
+    validate_gateway_endpoint_url, DEFAULT_CONNECT_TIMEOUT, DEFAULT_REQUEST_TIMEOUT,
+    MAX_ERROR_BODY_BYTES,
 };
 use crate::tts_streaming::elevenlabs_stream::{
     ElevenLabsStreamConfig, ElevenLabsStreamingClient, StreamingTtsBackend,
@@ -62,6 +63,50 @@ fn validate_endpoint_url_accepts_https_and_canonical_loopback_http() {
         let validated = validate_endpoint_url(raw, "tts").expect("canonical loopback allowed");
         assert!(validated.is_loopback_http, "expected loopback for {raw}");
     }
+}
+
+#[test]
+fn validate_gateway_endpoint_url_accepts_plain_http_to_any_host() {
+    for raw in [
+        "http://gw.example.test",
+        "http://gw.lan:8080/base",
+        "http://firecrawl-gateway.mylab.internal",
+        "http://127.0.0.2:8080",
+        "http://127.1:8080",
+        "http://sub.localhost:8080",
+    ] {
+        let validated = validate_gateway_endpoint_url(raw, "gw").expect("plain http allowed");
+        assert!(!validated.is_loopback_http, "not canonical loopback: {raw}");
+        assert!(
+            validate_endpoint_url(raw, "tts").is_err(),
+            "strict guard: {raw}"
+        );
+    }
+    let loopback = validate_gateway_endpoint_url("http://localhost:9000", "gw").expect("loopback");
+    assert!(loopback.is_loopback_http);
+
+    let userinfo = format!("{}://{}:{}@gw.lan", "http", "bob", "pw99");
+    for raw in [
+        userinfo.as_str(),
+        "http://gw.lan/#frag",
+        "http://gw.lan/?k=v",
+        "http://gw.lan\\evil",
+        "http://gw.lan/a b",
+        "ftp://gw.lan",
+    ] {
+        let err = validate_gateway_endpoint_url(raw, "gw").expect_err("still refused");
+        assert!(err.to_string().contains("Invalid gw URL"), "{raw}: {err}");
+        assert!(!err.to_string().contains("pw99"), "credential leaked");
+    }
+}
+
+#[test]
+fn cap_and_redact_error_bytes_truncates_only_above_the_cap() {
+    assert_eq!(cap_and_redact_error_bytes(b"abcd", 4, None, false), "abcd");
+    assert_eq!(
+        cap_and_redact_error_bytes(b"abcde", 4, None, false),
+        "abcd...[truncated]"
+    );
 }
 
 #[test]
