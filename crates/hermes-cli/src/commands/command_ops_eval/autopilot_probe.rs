@@ -1,3 +1,15 @@
+/// Calls `shell` on a thread of its own: unlike `spawn_blocking`, a lookup
+/// still blocked when the probe times out does not hold up runtime shutdown.
+async fn lookup_shell_on_own_thread(shell: fn() -> String) -> std::io::Result<String> {
+    let (shell_tx, shell_rx) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .name("shell-lookup".to_string())
+        .spawn(move || shell_tx.send(shell()))?;
+    shell_rx
+        .await
+        .map_err(|_| std::io::Error::other("shell lookup panicked"))
+}
+
 /// Runs `command` under the `bash` that `shell` names. `shell` can stat slow
 /// `PATH` entries, so it runs off the async worker and within `timeout`.
 async fn run_autopilot_probe_with_shell(
@@ -9,7 +21,7 @@ async fn run_autopilot_probe_with_shell(
 ) -> serde_json::Value {
     let started = jiff::Timestamp::now();
     let output = tokio::time::timeout(timeout, async {
-        let shell = tokio::task::spawn_blocking(shell).await?;
+        let shell = lookup_shell_on_own_thread(shell).await?;
         tokio::process::Command::new(shell)
             .arg("-lc")
             .arg(command)

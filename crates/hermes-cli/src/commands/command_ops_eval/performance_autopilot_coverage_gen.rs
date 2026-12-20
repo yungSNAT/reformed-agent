@@ -123,19 +123,32 @@ fn gated_shell_lookup() -> String {
     "bash".to_string()
 }
 
-#[tokio::test]
-async fn probe_deadline_cuts_off_a_blocked_shell_lookup() {
+#[test]
+fn probe_deadline_cuts_off_a_blocked_shell_lookup_and_frees_shutdown() {
     let dir = tempfile::tempdir().unwrap();
-    let gate = SHELL_LOOKUP_GATE.lock().await;
-    let result = run_autopilot_probe_with_shell(
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let gate = SHELL_LOOKUP_GATE.blocking_lock();
+    let result = runtime.block_on(run_autopilot_probe_with_shell(
         "echo hi",
         dir.path(),
         100,
         std::time::Duration::from_millis(20),
         gated_shell_lookup,
-    )
-    .await;
+    ));
+    let (dropped_tx, dropped_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        drop(runtime);
+        dropped_tx.send(()).unwrap();
+    });
+    let shutdown = dropped_rx.recv_timeout(std::time::Duration::from_secs(5));
     drop(gate);
+    assert!(
+        shutdown.is_ok(),
+        "dropping the runtime waited for the still-blocked shell lookup"
+    );
     assert_eq!(result["command"], "echo hi");
     assert_eq!(result["exit_code"], -1);
     assert_eq!(result["ok"], false);
@@ -157,7 +170,7 @@ async fn probe_reports_a_panicked_shell_lookup_as_a_spawn_failure() {
     assert_eq!(result["exit_code"], -1);
     assert_eq!(result["ok"], false);
     assert_eq!(result["stdout_tail"], "");
-    assert_eq!(result["stderr_tail"], "spawn failed: task panicked");
+    assert_eq!(result["stderr_tail"], "spawn failed: shell lookup panicked");
 }
 
 #[test]
