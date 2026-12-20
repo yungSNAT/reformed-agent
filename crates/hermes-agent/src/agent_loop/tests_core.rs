@@ -616,6 +616,35 @@ fn classify_error_404_generic_is_retryable() {
 }
 
 #[test]
+fn classify_error_does_not_treat_subscription_pricing_as_a_missing_model() {
+    assert_eq!(
+        classify_error("HTTP 404: subscription is no longer free"),
+        ErrorClass::Retryable
+    );
+    assert_eq!(
+        classify_error("HTTP 404: model 'demo' is no longer free"),
+        ErrorClass::Fatal
+    );
+}
+
+#[test]
+fn classify_error_uses_the_named_model_and_actual_cap() {
+    for err in [
+        "HTTP 404: model 'unknown-local' not found",
+        "HTTP 413: Response payload too large",
+        "HTTP 413: image dimensions exceed max allowed size: 8000",
+        "HTTP 400: Output token limit of 8192 exceeded",
+        "usage 413 tokens",
+    ] {
+        assert_eq!(classify_error(err), ErrorClass::Fatal, "{err}");
+    }
+    assert_eq!(
+        classify_error("HTTP 404: model response not found"),
+        ErrorClass::Retryable
+    );
+}
+
+#[test]
 fn classify_error_404_model_not_found_is_fatal() {
     assert_eq!(
         classify_error("404 model not found: foo/bar"),

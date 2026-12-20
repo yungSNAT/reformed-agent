@@ -171,7 +171,7 @@ fn classifies_gateway_diagnostics() {
 #[test]
 fn response_size_and_output_limits_do_not_trigger_request_compression() {
     use ErrorCategory::{ContextTooLong, InvalidRequest, PayloadTooLarge, ResponseTooLarge};
-    use RetryStrategy::{NoRetry, ReducePayloadAndRetry, UseFallbackModel};
+    use RetryStrategy::{NoRetry, UseFallbackModel};
 
     let response_only = [
         "Response payload too large",
@@ -199,7 +199,7 @@ fn response_size_and_output_limits_do_not_trigger_request_compression() {
         let with_prompt = format!("{message}; prompt is too long");
         let with_body = format!("{message}; request body too large");
         assert_all(&[&with_prompt], ContextTooLong, UseFallbackModel);
-        assert_all(&[&with_body], PayloadTooLarge, ReducePayloadAndRetry);
+        assert_all(&[&with_body], PayloadTooLarge, NoRetry);
     }
     assert_all(
         &[
@@ -223,7 +223,104 @@ fn request_history_response_caps_remain_payload_too_large() {
             "HTTP 400: request or response size exceeds the limit",
         ],
         ErrorCategory::PayloadTooLarge,
-        RetryStrategy::ReducePayloadAndRetry,
+        RetryStrategy::NoRetry,
+    );
+}
+
+#[test]
+fn explicit_status_labels_are_not_host_ports() {
+    assert_all(
+        &[
+            "status:401",
+            "status_code:401",
+            "code:401",
+            "HTTP:401",
+            "upstream error:401",
+        ],
+        ErrorCategory::AuthFailed,
+        RetryStrategy::NoRetry,
+    );
+    assert_all(
+        &["status:429", "status:429, request req-500-a"],
+        ErrorCategory::RateLimit {
+            retry_after_secs: None,
+        },
+        backoff(3, 5),
+    );
+}
+
+#[test]
+fn embedded_status_does_not_override_authentication() {
+    assert_all(
+        &[
+            "HTTP 401: req-413-abc",
+            "HTTP 401: req-413",
+            "code=401 model-413-test",
+        ],
+        ErrorCategory::AuthFailed,
+        RetryStrategy::NoRetry,
+    );
+    assert_all(
+        &[
+            "host.example:413",
+            "host-status:401",
+            "https://host:429/path",
+            "https://status:401/api",
+            "413-example",
+        ],
+        ErrorCategory::Unknown,
+        RetryStrategy::RetryOnce,
+    );
+}
+
+#[test]
+fn status_tokens_exclude_identifiers_decimal_counts_and_ports() {
+    for invalid in ["", "41", "4xx", "4130"] {
+        assert!(!super::has_http_status("http 4130", invalid));
+    }
+    assert_all(
+        &[
+            "model_413 rejected",
+            "modèle413é rejected",
+            "request req_401abc declined",
+            "validation at [::1]:429",
+            "host.internal:503/v1",
+            "schema 1.413.2 rejected",
+            "found 1,413 items",
+            "version 413.5 unavailable",
+            "usage 413 tokens",
+        ],
+        ErrorCategory::Unknown,
+        RetryStrategy::RetryOnce,
+    );
+    assert_all(
+        &["req_413, HTTP 401", "host:413 reported status=401"],
+        ErrorCategory::AuthFailed,
+        RetryStrategy::NoRetry,
+    );
+}
+
+#[test]
+fn explicit_response_only_caps_override_the_413_default() {
+    assert_all(
+        &[
+            "HTTP 413: Response payload too large",
+            "HTTP 413: Response content-length exceeds 50331648 bytes",
+            "HTTP 413: Output token limit of 8192 exceeded",
+            "HTTP 413: Output token limit: 8192 exceeded",
+        ],
+        ErrorCategory::ResponseTooLarge,
+        RetryStrategy::NoRetry,
+    );
+    assert_all(
+        &["HTTP 413: Response payload too large; prompt is too long"],
+        ErrorCategory::ContextTooLong,
+        RetryStrategy::UseFallbackModel,
+    );
+    assert_all(
+        &["HTTP 413: Response payload too large; request body too large"],
+        ErrorCategory::PayloadTooLarge,
+        RetryStrategy::NoRetry,
     );
 }
 
@@ -240,12 +337,12 @@ fn http_413_routes_payload_byte_caps_and_image_caps() {
             "413 Request Entity Too Large. Please reduce the size and try again in a few minutes.",
         ],
         ErrorCategory::PayloadTooLarge,
-        RetryStrategy::ReducePayloadAndRetry,
+        RetryStrategy::NoRetry,
     );
     assert_all(
         &["HTTP 413: image exceeds 5MB maximum"],
         ErrorCategory::ImageTooLarge,
-        RetryStrategy::ShrinkImagesAndRetry,
+        RetryStrategy::NoRetry,
     );
 }
 
@@ -291,7 +388,7 @@ fn hosted_400_and_statusless_byte_caps_and_image_caps() {
             "HTTP 400: request content-length exceeds 20971520 bytes",
         ],
         ErrorCategory::PayloadTooLarge,
-        RetryStrategy::ReducePayloadAndRetry,
+        RetryStrategy::NoRetry,
     );
     assert_all(
         &[
@@ -302,7 +399,7 @@ fn hosted_400_and_statusless_byte_caps_and_image_caps() {
             "HTTP 400: String value length (28049408) exceeds the maximum allowed (28000000, from StreamReadConstraints.getMaxStringLength())",
         ],
         ErrorCategory::ImageTooLarge,
-        RetryStrategy::ShrinkImagesAndRetry,
+        RetryStrategy::NoRetry,
     );
 }
 

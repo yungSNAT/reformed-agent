@@ -7,10 +7,9 @@ use serde::{Deserialize, Serialize};
 use hermes_core::AgentError;
 
 mod byte_size;
-mod context_limit;
 mod missing_model;
 
-pub use context_limit::parse_context_limit_from_error;
+pub use byte_size::has_http_status;
 pub use missing_model::names_missing_model;
 
 /// SSL/TLS alert substrings treated as transient transport timeouts.
@@ -102,10 +101,6 @@ pub enum RetryStrategy {
     NoRetry,
     /// Switch to a fallback model and retry.
     UseFallbackModel,
-    /// Shrink inline images and compact the request payload, then retry.
-    ReducePayloadAndRetry,
-    /// Shrink oversized inline image parts and retry without compressing history.
-    ShrinkImagesAndRetry,
 }
 
 // ---------------------------------------------------------------------------
@@ -145,12 +140,12 @@ impl ErrorClassifier {
             },
             ErrorCategory::AuthFailed
             | ErrorCategory::InvalidRequest
+            | ErrorCategory::PayloadTooLarge
+            | ErrorCategory::ImageTooLarge
             | ErrorCategory::ResponseTooLarge => RetryStrategy::NoRetry,
             ErrorCategory::ContextTooLong
             | ErrorCategory::ModelOverloaded
             | ErrorCategory::ModelNotFound => RetryStrategy::UseFallbackModel,
-            ErrorCategory::PayloadTooLarge => RetryStrategy::ReducePayloadAndRetry,
-            ErrorCategory::ImageTooLarge => RetryStrategy::ShrinkImagesAndRetry,
             ErrorCategory::ServerError { status_code } => {
                 recommend_server_error_strategy(*status_code)
             }
@@ -189,31 +184,35 @@ fn recommend_server_error_strategy(status_code: u16) -> RetryStrategy {
     }
 }
 
-/// Heuristically classify an LLM API error message string.
-fn classify_llm_api_message(msg: &str) -> ErrorCategory {
+/// Classify the provider's message before the agent chooses a retry path.
+#[must_use]
+pub fn classify_llm_api_message(msg: &str) -> ErrorCategory {
     let lower = msg.to_ascii_lowercase();
-    if byte_size::has_http_status(&lower, "413") {
-        return byte_size::classify_413(&lower);
+    let is_413 = has_http_status(&lower, "413");
+    if !is_413 {
+        if is_rate_limit(&lower) {
+            return ErrorCategory::RateLimit {
+                retry_after_secs: None,
+            };
+        }
+        if is_auth_failed(&lower) {
+            return ErrorCategory::AuthFailed;
+        }
+        if names_missing_model(msg).is_some() {
+            return ErrorCategory::ModelNotFound;
+        }
     }
-    if is_rate_limit(&lower) {
-        return ErrorCategory::RateLimit {
-            retry_after_secs: None,
-        };
-    }
-    if is_auth_failed(&lower) {
-        return ErrorCategory::AuthFailed;
-    }
-    if missing_model::names_missing_model(msg).is_some() {
-        return ErrorCategory::ModelNotFound;
-    }
-    if let Some(category) = classify_size_or_context(&lower) {
+    if let Some(category) = classify_size_or_context(&lower, is_413) {
         return category;
     }
     classify_transport_or_status(&lower)
 }
 
-fn classify_size_or_context(lower: &str) -> Option<ErrorCategory> {
+fn classify_size_or_context(lower: &str, is_413: bool) -> Option<ErrorCategory> {
     let (masked, has_response_cap) = byte_size::mask_response_size_complaints(lower);
+    if is_413 && !has_response_cap {
+        return Some(byte_size::classify_413(lower));
+    }
     if byte_size::is_image_too_large(&masked) {
         return Some(ErrorCategory::ImageTooLarge);
     }

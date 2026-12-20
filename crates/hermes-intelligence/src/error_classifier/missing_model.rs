@@ -28,7 +28,7 @@ const STANDALONE_PHRASES: &[&str] = &[
     "model does not exist",
     "no endpoints found that support tool use",
     "openrouter catalog",
-    "is no longer free",
+    "model is no longer free",
 ];
 
 /// Missing-model suffixes valid after `model <id>`.
@@ -38,6 +38,7 @@ const AFTER_MODEL_SUFFIXES: &[&str] = &[
     "is not found",
     "does not exist",
     "is not a valid model",
+    "is no longer free",
 ];
 
 /// Common English words that must not be extracted as an unquoted model ID.

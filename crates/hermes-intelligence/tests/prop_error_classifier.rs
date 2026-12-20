@@ -5,7 +5,7 @@
 //! recommend_strategy returns a valid RetryStrategy.
 
 use hermes_core::AgentError;
-use hermes_intelligence::error_classifier::{names_missing_model, parse_context_limit_from_error};
+use hermes_intelligence::error_classifier::names_missing_model;
 use hermes_intelligence::{ErrorCategory, ErrorClassifier, RetryStrategy};
 
 fn agent_error_cases() -> Vec<AgentError> {
@@ -90,14 +90,8 @@ fn context_too_long_uses_fallback() {
 fn new_categories_map_to_expected_strategies() {
     let classifier = ErrorClassifier::new();
     let strategy_pairs = [
-        (
-            ErrorCategory::PayloadTooLarge,
-            RetryStrategy::ReducePayloadAndRetry,
-        ),
-        (
-            ErrorCategory::ImageTooLarge,
-            RetryStrategy::ShrinkImagesAndRetry,
-        ),
+        (ErrorCategory::PayloadTooLarge, RetryStrategy::NoRetry),
+        (ErrorCategory::ImageTooLarge, RetryStrategy::NoRetry),
         (ErrorCategory::ResponseTooLarge, RetryStrategy::NoRetry),
         (
             ErrorCategory::ModelNotFound,
@@ -114,7 +108,7 @@ fn new_categories_map_to_expected_strategies() {
 }
 
 #[test]
-fn missing_model_and_context_limit_invariants_hold() {
+fn missing_model_detector_and_classifier_agree() {
     let classifier = ErrorClassifier::new();
     for sample in [
         "HTTP 400: model 'missing-local' not found",
@@ -129,19 +123,5 @@ fn missing_model_and_context_limit_invariants_hold() {
             ErrorCategory::ModelNotFound,
             "classifier should agree with missing model detector for: {sample}"
         );
-    }
-
-    for sample in [
-        "Maximum context length is 128000 tokens",
-        "Request too large on TPM: Limit 6000. Maximum context window: 65536.",
-        "RPM limit 5000 exceeded.",
-        "max_output_tokens limit is 16384",
-    ] {
-        if let Some(limit) = parse_context_limit_from_error(sample) {
-            assert!(
-                (1024..=10_000_000).contains(&limit),
-                "parsed context window {limit} out of bounds for: {sample}"
-            );
-        }
     }
 }

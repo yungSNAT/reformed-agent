@@ -116,24 +116,40 @@ const RATE_LIMIT_PHRASES: &[&str] = &[
     "try again in",
 ];
 
-/// Return `true` when `lower` contains `code` as a standalone HTTP status token.
-pub(crate) fn has_http_status(lower: &str, code: &str) -> bool {
-    let bytes = lower.as_bytes();
-    let mut start = 0;
-    while let Some(rel) = lower.get(start..).and_then(|s| s.find(code)) {
-        let idx = start + rel;
-        let end = idx + code.len();
-        let before_ok = idx
-            .checked_sub(1)
-            .and_then(|prev| bytes.get(prev))
-            .is_none_or(|b| !b.is_ascii_digit());
-        let after_ok = bytes.get(end).is_none_or(|b| !b.is_ascii_digit());
-        if before_ok && after_ok && !starts_with_unit_word(lower, end) {
-            return true;
-        }
-        start = idx + 1;
+/// Match a standalone HTTP status in lowercased provider text. Ignore identifiers,
+/// decimal and grouped numbers, ports and byte or token counts.
+#[must_use]
+pub fn has_http_status(lower: &str, code: &str) -> bool {
+    if code.len() != 3 || !code.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
     }
-    false
+    let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+    lower.match_indices(code).any(|(start, _)| {
+        let end = start + code.len();
+        let mut left = lower[..start].chars().rev();
+        let mut right = lower[end..].chars();
+        let (before, after) = (left.next(), right.next());
+        let (prev, next) = (left.next(), right.next());
+        let in_number = (matches!(before, Some('.' | ','))
+            && prev.is_some_and(|c| c.is_ascii_digit()))
+            || (matches!(after, Some('.' | ',')) && next.is_some_and(|c| c.is_ascii_digit()));
+        let in_id = (before == Some('-') && word(prev)) || (after == Some('-') && word(next));
+        let is_port = before == Some(':')
+            && (word(prev) || prev == Some(']'))
+            && !["status:", "status_code:", "code:", "http:", "error:"]
+                .iter()
+                .any(|label| {
+                    lower[..start].strip_suffix(label).is_some_and(|prefix| {
+                        prefix.is_empty() || prefix.ends_with(char::is_whitespace)
+                    })
+                });
+        !(word(before)
+            || word(after)
+            || in_number
+            || in_id
+            || is_port
+            || starts_with_unit_word(lower, end))
+    })
 }
 
 /// Mask response-size and output-token-limit complaints in `lower`.
