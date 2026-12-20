@@ -178,7 +178,7 @@ fn clean_generated_title(raw_title: &str) -> Option<String> {
 /// Counts Han ideograph scalar values in `text`, covering CJK Unified Ideographs,
 /// Compatibility Ideographs, Compatibility Ideographs Supplement, and Extensions A through J.
 #[must_use]
-pub fn count_han_chars(text: &str) -> usize {
+fn count_han_chars(text: &str) -> usize {
     text.chars().filter(|&ch| is_han_char(ch)).count()
 }
 
