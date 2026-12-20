@@ -97,6 +97,20 @@ fn bounded_reader_rejects_symlink() {
 }
 
 #[test]
+fn bounded_reader_reads_exactly_the_meta_limit_and_refuses_one_byte_more() {
+    let dir = tempdir().expect("tempdir");
+    let path = dir.path().join("SKILL.md");
+    let at_limit = "a".repeat(MAX_SKILL_META_BYTES);
+    fs::write(&path, &at_limit).expect("write file at limit");
+    assert_eq!(
+        read_regular_file_bounded_no_follow(&path, MAX_SKILL_META_BYTES).expect("read at limit"),
+        at_limit
+    );
+    fs::write(&path, format!("{at_limit}a")).expect("write file over limit");
+    assert!(read_regular_file_bounded_no_follow(&path, MAX_SKILL_META_BYTES).is_err());
+}
+
+#[test]
 fn updates_refuse_an_unreadable_usage_file_and_keep_its_records() {
     let oversized = format!("{}{}", two_records(), " ".repeat(MAX_SKILL_META_BYTES));
     for body in [oversized, format!("{} not json", two_records())] {
