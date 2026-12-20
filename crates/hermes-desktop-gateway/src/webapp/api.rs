@@ -74,6 +74,9 @@ impl IntoResponse for ApiError {
     }
 }
 
+/// Kept for downstream callers. Handlers spell out `Result` for mutation testing.
+pub type ApiResult<T = serde_json::Value> = Result<Json<T>, ApiError>;
+
 /// Which admitted callers a group's routes serve.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Audience {

@@ -9,6 +9,9 @@ use std::time::Duration;
 use hermes_core::AgentError;
 use thiserror::Error;
 
+/// Kept for downstream callers. Functions spell out `Result` for mutation testing.
+pub type AuxiliaryResult<T> = std::result::Result<T, AuxiliaryError>;
+
 /// Top-level errors returned by [`crate::auxiliary::AuxiliaryClient`].
 #[derive(Debug, Error)]
 pub enum AuxiliaryError {

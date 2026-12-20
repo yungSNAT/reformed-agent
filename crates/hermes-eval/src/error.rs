@@ -2,6 +2,9 @@
 
 use thiserror::Error;
 
+/// Kept for downstream callers. Functions spell out `Result` for mutation testing.
+pub type EvalResult<T> = std::result::Result<T, EvalError>;
+
 #[derive(Debug, Error)]
 pub enum EvalError {
     #[error("dataset load failed: {0}")]
