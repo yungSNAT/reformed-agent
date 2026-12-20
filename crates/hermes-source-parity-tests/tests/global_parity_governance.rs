@@ -42,6 +42,37 @@ fn manifest_references_require_exact_test_names() {
 }
 
 #[test]
+fn disabled_items_are_skipped_and_explicit_modules_keep_their_directory() {
+    use std::fs;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("lib.rs");
+    fs::write(dir.path().join("Cargo.toml"), "").unwrap();
+    let nested = dir.path().join("nested");
+    fs::create_dir(&nested).unwrap();
+    let suite = nested.join("suite.rs");
+    fs::write(&root, r#"#[path = "nested/suite.rs"] mod suite;"#).unwrap();
+    fs::write(
+        &suite,
+        r#"
+        #[cfg(any())] mod missing;
+        #[cfg(not(all()))] mod also_missing;
+        #[cfg(all(unix, any()))] mod impossible;
+        #[cfg(any())] include!("missing.rs");
+        #[cfg(any())] #[test] fn stale() {}
+        mod cases;
+    "#,
+    )
+    .unwrap();
+    fs::write(nested.join("cases.rs"), "#[cfg(unix)] #[test] fn live() {}").unwrap();
+    let mut tests = RustTests::default();
+    for file in [&suite, &root] {
+        let path = file.to_str().unwrap();
+        assert!(tests.contains(path, "live"));
+        assert!(!tests.contains(path, "stale"));
+    }
+}
+
+#[test]
 fn inline_modules_resolve_children_and_includes_from_distinct_directories() {
     use std::fs;
 

@@ -43,7 +43,9 @@ impl RustTests {
                     || matches!(
                         path.file_name().and_then(|s| s.to_str()),
                         Some("lib.rs" | "main.rs" | "mod.rs")
-                    ) {
+                    )
+                    || declared_with_path(&path)
+                {
                     parent.to_path_buf()
                 } else {
                     path.with_extension("")
@@ -54,6 +56,66 @@ impl RustTests {
             })
             .contains(name)
     }
+}
+
+// An explicit #[path] makes child modules relative to the containing folder.
+fn declared_with_path(path: &Path) -> bool {
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    let boundary = parent
+        .ancestors()
+        .find(|dir| dir.join("Cargo.toml").is_file())
+        .unwrap_or(parent);
+    parent.ancestors().take_while(|dir| dir.starts_with(boundary)).any(|dir| {
+        ["lib.rs", "main.rs", "mod.rs"].iter().any(|root| {
+            let Ok(source) = std::fs::read_to_string(dir.join(root)) else { return false };
+            source.contains(name) && syn::parse_file(&source).is_ok_and(|file| {
+                file.items.iter().any(|item| matches!(item, Item::Mod(module)
+                    if !disabled(&module.attrs) && module.attrs.iter().filter_map(module_path).any(|target| dir.join(target) == path)))
+            })
+        })
+    })
+}
+
+// Keep platform and feature gated tests in the cross-platform index, but
+// never follow an item explicitly compiled out on every platform.
+fn disabled(attrs: &[syn::Attribute]) -> bool {
+    attrs.iter().any(|attr| {
+        attr.path().is_ident("cfg")
+            && attr
+                .parse_args::<Meta>()
+                .ok()
+                .as_ref()
+                .and_then(constant_cfg)
+                == Some(false)
+    })
+}
+
+fn constant_cfg(meta: &Meta) -> Option<bool> {
+    let Meta::List(list) = meta else { return None };
+    let args = list
+        .parse_args_with(syn::punctuated::Punctuated::<Meta, syn::Token![,]>::parse_terminated)
+        .ok()?;
+    if list.path.is_ident("not") && args.len() == 1 {
+        return constant_cfg(args.first()?).map(|value| !value);
+    }
+    let all = list.path.is_ident("all");
+    if !all && !list.path.is_ident("any") {
+        return None;
+    }
+    let mut result = Some(all);
+    for arg in &args {
+        match constant_cfg(arg) {
+            Some(value) if value != all => return Some(value),
+            None => result = None,
+            _ => {}
+        }
+    }
+    result
 }
 
 #[derive(Default)]
@@ -75,21 +137,27 @@ impl SourceTests {
         let file =
             syn::parse_file(&source).unwrap_or_else(|err| panic!("{}: {err}", path.display()));
         let parent = path.parent().expect("source directory");
-        self.visit(parent, directory, parent, file.items);
+        if !disabled(&file.attrs) {
+            self.visit(parent, directory, parent, file.items);
+        }
     }
 
     fn visit(&mut self, parent: &Path, directory: &Path, attribute_dir: &Path, items: Vec<Item>) {
         for item in items {
             match item {
-                Item::Fn(function) if function.attrs.iter().any(is_test) => {
+                Item::Fn(function)
+                    if function.attrs.iter().any(is_test) && !disabled(&function.attrs) =>
+                {
                     self.names.insert(function.sig.ident.unraw().to_string());
                 }
-                Item::Macro(item) if item.mac.path.is_ident("include") => {
+                Item::Macro(item)
+                    if item.mac.path.is_ident("include") && !disabled(&item.attrs) =>
+                {
                     if let Ok(target) = syn::parse2::<LitStr>(item.mac.tokens) {
                         self.read_literal(&parent.join(target.value()));
                     }
                 }
-                Item::Mod(module) => {
+                Item::Mod(module) if !disabled(&module.attrs) => {
                     let name = module.ident.unraw().to_string();
                     let explicit = module.attrs.iter().find_map(module_path);
                     let child = match &explicit {
