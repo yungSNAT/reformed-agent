@@ -444,8 +444,7 @@ fn load_route_health(
             "healthy" => summary.healthy += 1,
             "watch" => summary.watch += 1,
             "degraded" => summary.degraded += 1,
-            "critical" => summary.critical += 1,
-            _ => {}
+            _ => summary.critical += 1,
         }
     }
     if !entries.is_empty() {

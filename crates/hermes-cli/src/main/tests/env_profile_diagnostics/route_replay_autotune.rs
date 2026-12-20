@@ -52,6 +52,32 @@ fn route_health_filters_sorts_and_summarises_the_same_entries() {
 }
 
 #[test]
+fn route_health_orders_tied_scores_by_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("routes.json");
+    let mut state = RouteLearningStateRecord::default();
+    for key in ["k9", "k8", "k7", "k6", "k5", "k4", "k3", "k2", "k1", "k0"] {
+        state.entries.insert(
+            key.into(),
+            RouteLearningStatsRecord {
+                samples: 20,
+                success_rate: 1.0,
+                avg_latency_ms: 0.0,
+                consecutive_failures: 0,
+                updated_at_unix_ms: 0,
+            },
+        );
+    }
+    std::fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+    let (entries, _) = load_route_health(&path).unwrap();
+    let keys: Vec<_> = entries.iter().map(|e| e.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        ["k0", "k1", "k2", "k3", "k4", "k5", "k6", "k7", "k8", "k9"]
+    );
+}
+
+#[test]
 fn route_health_tier_marks_failure_streak_critical() {
     let stats = RouteLearningStatsRecord {
         samples: 8,
