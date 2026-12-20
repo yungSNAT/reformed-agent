@@ -11,8 +11,11 @@ tests/test_shipped_script_hardening.py``.
 from __future__ import annotations
 
 import importlib.util
+import json
+import os
 import sqlite3
 import ssl
+import subprocess
 import sys
 import tempfile
 import types
@@ -380,6 +383,15 @@ class HolographicRetrievalTests(unittest.TestCase):
         self.assertEqual(self.decode.call_count, 3)
         self.assertEqual(sum("JOIN entities" in sql for sql in self.sql), 1)
 
+    def test_dictionary_rows_preserve_entity_matches(self):
+        db = self.retriever.store._conn
+        expected = self.retriever.contradict()
+        self.assertTrue(expected)
+        db.row_factory = lambda cursor, row: {
+            column[0]: value for column, value in zip(cursor.description, row)
+        }
+        self.assertEqual(self.retriever.contradict(), expected)
+
     def test_newest_fact_can_arrive_after_the_first_batch(self):
         db = self.retriever.store._conn
         db.execute("UPDATE facts SET updated_at = '2000-01-01'")
@@ -503,6 +515,41 @@ class MementoTests(unittest.TestCase):
         self.store.mkdir()
         self.invoke("list", ok=False)
 
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "requires a named pipe")
+    def test_input_pipes_do_not_wait_for_a_writer(self):
+        home = self.store.parent
+        deck = home / "skills/productivity/memento-flashcards/data/cards.json"
+        deck.parent.mkdir(parents=True)
+        for path, args in [
+            (home / "input.csv", ["import", "--file", str(home / "input.csv")]),
+            (deck, ["list"]),
+        ]:
+            os.mkfifo(path)
+            with self.subTest(path=path):
+                process = subprocess.run(
+                    [sys.executable, "-B", self.cards.__file__, *args],
+                    env={"HERMES_HOME": str(home)}, capture_output=True, timeout=5, check=False,
+                )
+                self.assertEqual(process.returncode, 1)
+                self.assertIn("regular file", json.loads(process.stdout)["error"])
+                self.assertTrue(path.is_fifo())
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "requires a named pipe")
+    def test_store_replaced_by_a_pipe_after_inspection(self):
+        self.store.write_text('{"cards": []}', encoding="utf-8")
+        real_open = os.open
+
+        def replace_before_open(name, flags):
+            self.assertTrue(flags & os.O_NONBLOCK)
+            self.store.unlink()
+            os.mkfifo(self.store)
+            return real_open(name, flags)
+
+        with mock.patch.object(os, "open", side_effect=replace_before_open):
+            result = self.invoke("list", ok=False)
+        self.assertIn("regular file", result["error"])
+        self.assertTrue(self.store.is_fifo())
+
     def test_export_cannot_replace_the_store(self):
         folded = self.store.with_name(self.store.name.upper())
         self.invoke("export", "--output", str(folded), ok=False)
@@ -551,12 +598,15 @@ class MementoTests(unittest.TestCase):
         modules = _stub_modules({"youtube_transcript_api": {"YouTubeTranscriptApi": client}})
         transcript = client.return_value.fetch.return_value
         for failure in (transcript.to_raw_data, client.return_value.fetch, client):
-            failure.side_effect = ValueError("fixture")
+            failure.side_effect = ValueError("private fixture")
             with mock.patch.dict(sys.modules, modules), self.assertRaises(SystemExit) as result:
                 quiz.cmd_fetch(types.SimpleNamespace(video_id="clip"))
             failure.side_effect = None
             self.assertEqual(result.exception.code, 1)
-            self.assertEqual(quiz._out.call_args.args[0]["error"], "transcript_unavailable")
+            error = quiz._out.call_args.args[0]
+            self.assertEqual(error["error"], "transcript_unavailable")
+            self.assertEqual(error["error_type"], "ValueError")
+            self.assertNotIn("private fixture", error["message"])
             quiz._out.reset_mock()
 
     def test_quiz_is_atomic_and_deduplicated(self):

@@ -332,9 +332,10 @@ class FactRetriever:
                    WHERE fe.fact_id BETWEEN ? AND ?""",
                 (min(facts), max(facts)),
             )
-        for fid, name in links:
+        for link in links:
+            fid = link["fact_id"]
             if fid in entities:
-                entities[fid].add(name.lower())
+                entities[fid].add(link["name"].lower())
 
         @cache
         def vector(fid: int):

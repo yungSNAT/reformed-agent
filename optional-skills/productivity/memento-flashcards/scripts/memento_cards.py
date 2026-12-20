@@ -9,6 +9,7 @@ import argparse
 import csv
 import json
 import os
+import stat
 import sys
 import tempfile
 import uuid
@@ -37,9 +38,24 @@ def _fail(message: str) -> NoReturn:
     raise SystemExit(1)
 
 
+@contextmanager
+def _regular_input(path: Path):
+    if not stat.S_ISREG(path.stat().st_mode):
+        _fail("Choose a regular file as the input.")
+
+    # A named pipe swapped in after stat must not wait for a writer.
+    def opener(name, flags):
+        return os.open(name, flags | getattr(os, "O_NONBLOCK", 0))
+
+    with open(path, encoding="utf-8", newline="", opener=opener) as source:
+        if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+            _fail("Choose a regular file as the input.")
+        yield source
+
+
 def _load() -> dict:
     try:
-        with CARDS_FILE.open(encoding="utf-8") as f:
+        with _regular_input(CARDS_FILE) as f:
             data = json.load(f)
     except FileNotFoundError:
         return {"cards": [], "version": 1}
@@ -245,7 +261,7 @@ def cmd_import(args: argparse.Namespace) -> None:
         _fail(f"File not found: {file_path}")
 
     created = skipped = 0
-    with file_path.open(newline="", encoding="utf-8") as f:
+    with _regular_input(file_path) as f:
         for row in csv.reader(f):
             if len(row) < 2 or not row[0].strip() or not row[1].strip():
                 skipped += 1

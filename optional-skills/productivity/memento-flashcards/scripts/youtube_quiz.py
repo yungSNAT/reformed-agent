@@ -49,7 +49,7 @@ def cmd_fetch(args: argparse.Namespace) -> None:
             "ok": False,
             "error": "transcript_unavailable",
             "error_type": type(exc).__name__,
-            "message": f"Could not fetch transcript for {video_id}: {exc}",
+            "message": "Could not fetch the transcript.",
         })
         raise SystemExit(1) from exc
 
