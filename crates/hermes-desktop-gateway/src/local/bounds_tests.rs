@@ -89,6 +89,9 @@ mod unix_bounds {
         file.flush().expect("flush");
 
         let tail = log_tail(&log_path, 0);
+        // No Unix file offset can represent u64::MAX. Do not fall back to
+        // reading from the start and exposing an earlier run's log.
+        assert_eq!(log_tail(&log_path, u64::MAX), "");
         assert!(tail.ends_with("TAIL_MARKER"), "tail was: {tail}");
         assert!(tail.chars().count() <= crate::local::MAX_DETAIL);
     }
