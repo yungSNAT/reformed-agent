@@ -186,7 +186,8 @@ async fn send_signed_webhook_test_with_client(
     let status = resp.status();
     if status.is_redirection() {
         return Err(AgentError::Io(format!(
-            "webhook test refused redirect ({status}) from {target_url}"
+            "webhook test refused redirect ({status}) from {}",
+            resp.url().origin().ascii_serialization()
         )));
     }
     let text = read_bounded_webhook_test_response(resp, MAX_WEBHOOK_TEST_RESPONSE_BYTES).await?;

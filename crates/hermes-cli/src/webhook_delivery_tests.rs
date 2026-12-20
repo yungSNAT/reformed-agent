@@ -92,16 +92,21 @@ async fn cron_webhook_delivery_refuses_redirects_with_webhook_http_client() {
 async fn signed_webhook_test_refuses_redirects() {
     let (origin, trap) = mount_redirect_trap(302, "/webhooks/redir", Some("sha256=deadbeef")).await;
     let redir_err = send_signed_webhook_test(
-        &format!("{}/webhooks/redir", origin.uri()),
+        &format!("{}/webhooks/redir?token=fixture-query-secret", origin.uri()),
         "sha256=deadbeef",
         r#"{"test":true}"#.to_string(),
     )
     .await
-    .expect_err("redirect must be refused");
+    .expect_err("redirect must be refused")
+    .to_string();
     assert!(
-        redir_err.to_string().contains("refused redirect"),
+        redir_err.ends_with(&format!(
+            "refused redirect (302 Found) from {}",
+            origin.uri()
+        )),
         "{redir_err}"
     );
+    assert!(!redir_err.contains("fixture-query-secret"), "{redir_err}");
     origin.verify().await;
     trap.verify().await;
 }
