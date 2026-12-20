@@ -38,7 +38,11 @@ include!("model_switch/curated_models.rs");
 
 include!("model_switch/catalog_cache.rs");
 
-pub fn normalize_provider_model(input: &str) -> Result<String, AgentError> {
+pub fn normalize_provider_model_for_providers<S: AsRef<str>>(
+    input: &str,
+    configured_providers: &[S],
+    explicit_provider: Option<&str>,
+) -> Result<String, AgentError> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
         return Err(AgentError::Config("Model cannot be empty".to_string()));
@@ -49,8 +53,14 @@ pub fn normalize_provider_model(input: &str) -> Result<String, AgentError> {
                 .to_string(),
         ));
     }
+    let has_provider_prefix = hermes_core::providers::split_qualified_provider_model(
+        trimmed,
+        configured_providers,
+        explicit_provider,
+    )
+    .is_some();
     let canonical_provider = canonical_provider_id(trimmed);
-    if !trimmed.contains(':')
+    if !has_provider_prefix
         && curated_provider_slugs().iter().any(|provider| {
             provider.eq_ignore_ascii_case(trimmed)
                 || provider.eq_ignore_ascii_case(canonical_provider.as_str())
@@ -60,11 +70,15 @@ pub fn normalize_provider_model(input: &str) -> Result<String, AgentError> {
             "`{trimmed}` is a provider, not a model. Use `{canonical_provider}:<model-id>`."
         )));
     }
-    if trimmed.contains(':') {
+    if has_provider_prefix {
         Ok(trimmed.to_string())
     } else {
         Ok(format!("openai:{trimmed}"))
     }
+}
+
+pub fn normalize_provider_model(input: &str) -> Result<String, AgentError> {
+    normalize_provider_model_for_providers(input, &[] as &[&str], None)
 }
 
 pub fn provider_slug_from_provider_model(provider_model: &str) -> &str {
@@ -177,6 +191,10 @@ pub fn provider_picker_description(provider: &str) -> &'static str {
             "deepinfra" => "DeepInfra (100+ open models, pay-per-use)",
             "fireworks" => "Fireworks AI (OpenAI-compatible direct model API)",
             "upstage" => "Upstage Solar (Solar API)",
+            "coreweave" => "CoreWeave Inference (OpenAI-compatible serverless inference)",
+            "together" => "Together AI (Chat models on Together AI)",
+            "reka" => "Reka (OpenAI-compatible API for open-weight models)",
+            "bf16" => "bf16.ai (Uncensored open-weight models, 1M context)",
             "gmi" => "GMI Cloud (Multi-model direct API)",
             "kilocode" => "Kilo Code (Kilo Gateway API)",
             "opencode-zen" => "OpenCode Zen (Curated models, pay-as-you-go)",
@@ -352,8 +370,24 @@ pub fn provider_slugs_for_config(config: &GatewayConfig) -> Vec<String> {
     providers
 }
 
-pub async fn provider_model_ids_for_config(provider: &str, config: &GatewayConfig) -> Vec<String> {
-    let configured = configured_llm_provider(config, provider).map(|(_, cfg)| cfg);
+async fn provider_model_ids_for_config_with_probe<F, Fut>(
+    provider: &str,
+    config: &GatewayConfig,
+    probe: F,
+) -> Vec<String>
+where
+    F: FnOnce(String, String, Option<String>) -> Fut,
+    Fut: std::future::Future<Output = Vec<String>>,
+{
+    let canonical = canonical_provider_id(provider);
+    let catalog_provider = if canonical == "nous-api" {
+        "nous"
+    } else {
+        canonical.as_str()
+    };
+    let configured = configured_llm_provider(config, provider)
+        .or_else(|| configured_llm_provider(config, catalog_provider))
+        .map(|(_, cfg)| cfg);
     if let Some(provider_cfg) = configured {
         let configured_models = dedup_model_ids(provider_cfg.models.clone());
         if !provider_cfg.discover_models && !configured_models.is_empty() {
@@ -367,12 +401,17 @@ pub async fn provider_model_ids_for_config(provider: &str, config: &GatewayConfi
             .filter(|value| !value.is_empty())
         {
             let api_key = resolve_configured_api_key(provider_cfg);
-            let should_probe =
-                provider_cfg.discover_models && (api_key.is_some() || configured_models.is_empty());
+            let should_probe = provider_cfg.discover_models
+                && (api_key.is_some() || configured_models.is_empty())
+                && is_safe_configured_catalog_base_url(catalog_provider, base_url);
             if should_probe {
-                let live = fetch_openai_compatible_live_models(base_url, api_key.as_deref()).await;
+                let live = probe(catalog_provider.to_string(), base_url.to_string(), api_key).await;
                 if !live.is_empty() {
-                    return live;
+                    let curated = provider_curated_models(catalog_provider);
+                    if curated.is_empty() {
+                        return live;
+                    }
+                    return merge_provider_live_models(catalog_provider, live, curated);
                 }
             }
         }
@@ -383,6 +422,18 @@ pub async fn provider_model_ids_for_config(provider: &str, config: &GatewayConfi
     }
 
     provider_model_ids(provider).await
+}
+
+pub async fn provider_model_ids_for_config(provider: &str, config: &GatewayConfig) -> Vec<String> {
+    provider_model_ids_for_config_with_probe(
+        provider,
+        config,
+        |catalog_provider, base_url, api_key| async move {
+            fetch_openai_compatible_live_models(&catalog_provider, &base_url, api_key.as_deref())
+                .await
+        },
+    )
+    .await
 }
 
 pub async fn provider_catalog_entries_for_config(
@@ -419,7 +470,12 @@ pub async fn provider_model_ids_with_client(
         normalized.as_str()
     };
     let curated = provider_curated_models(catalog_provider);
-    if curated.is_empty() {
+    // A provider in the curated table may list no models (CoreWeave bundles
+    // none, so its picker is its live catalogue alone); others have no picker.
+    if !curated_provider_slugs()
+        .iter()
+        .any(|slug| slug.eq_ignore_ascii_case(catalog_provider))
+    {
         return Vec::new();
     }
     if catalog_provider == MOA_PROVIDER {
@@ -500,7 +556,7 @@ pub async fn provider_model_ids_with_client(
         if !huggingface_live_catalog_disabled() {
             let (base_url, token) = resolve_huggingface_catalog_endpoint_and_token();
             let live =
-                fetch_openai_compatible_live_models(base_url.as_str(), token.as_deref()).await;
+                fetch_openai_compatible_live_models("", base_url.as_str(), token.as_deref()).await;
             for model in live.into_iter().take(huggingface_catalog_limit()) {
                 let key = model.to_ascii_lowercase();
                 if seen.insert(key) {
@@ -518,18 +574,16 @@ pub async fn provider_model_ids_with_client(
             }
         }
         merged
-    } else if matches!(
-        catalog_provider,
-        "gmi" | "arcee" | "xiaomi" | "tencent-tokenhub" | "deepinfra" | "upstage"
-    ) {
+    } else if openai_compatible_catalog_endpoint(catalog_provider).is_some() {
         let live = if let Some((base_url, token)) =
             openai_compatible_catalog_credentials(catalog_provider)
         {
-            fetch_openai_compatible_live_models(base_url.as_str(), Some(&token)).await
+            fetch_openai_compatible_live_models(catalog_provider, base_url.as_str(), Some(&token))
+                .await
         } else {
             Vec::new()
         };
-        merge_live_and_curated_models(live, curated)
+        merge_provider_live_models(catalog_provider, live, curated)
     } else if let Some(base_url) = is_local_openai_compatible_provider(catalog_provider)
         .then(|| local_provider_resolved_base_url(catalog_provider))
         .flatten()
@@ -537,6 +591,7 @@ pub async fn provider_model_ids_with_client(
         let mut seen: HashSet<String> = HashSet::new();
         let mut merged: Vec<String> = Vec::new();
         let live = fetch_openai_compatible_live_models(
+            "",
             base_url.as_str(),
             local_provider_api_key(catalog_provider).as_deref(),
         )
@@ -586,6 +641,16 @@ pub async fn provider_catalog_entries(providers: &[&str]) -> Vec<ProviderCatalog
     }
 
     entries
+}
+
+/// Upstream's Reka plugin adopts a good listing as its whole model list, so a
+/// model Reka stops listing is not offered; other providers merge the listing
+/// with their curated models.
+fn merge_provider_live_models(provider: &str, live: Vec<String>, curated: &[&str]) -> Vec<String> {
+    if provider == "reka" && !live.is_empty() {
+        return live;
+    }
+    merge_live_and_curated_models(live, curated)
 }
 
 fn merge_live_and_curated_models(live: Vec<String>, curated: &[&str]) -> Vec<String> {
@@ -745,6 +810,28 @@ mod tests {
         assert_eq!(
             normalize_provider_model("gpt-4o").expect("bare OpenAI model"),
             "openai:gpt-4o"
+        );
+        assert_eq!(
+            normalize_provider_model("bf16/auto:fast").expect("unqualified colon-bearing model"),
+            "openai:bf16/auto:fast"
+        );
+        assert_eq!(
+            normalize_provider_model("bf16:bf16/auto:fast").expect("qualified bf16 router"),
+            "bf16:bf16/auto:fast"
+        );
+        assert_eq!(
+            normalize_provider_model("bf16.ai:bf16/auto:coding")
+                .expect("alias-qualified bf16 router"),
+            "bf16.ai:bf16/auto:coding"
+        );
+        assert_eq!(
+            super::normalize_provider_model_for_providers(
+                "custom-gw:bf16/auto:fast",
+                &["custom-gw"],
+                None,
+            )
+            .expect("configured custom provider"),
+            "custom-gw:bf16/auto:fast"
         );
     }
 
@@ -990,7 +1077,7 @@ mod tests {
     #[test]
     fn openai_compatible_live_model_url_uses_resolved_base_url() {
         assert_eq!(
-            super::openai_compatible_models_url("https://gateway.example.com/custom/v1/"),
+            super::openai_compatible_models_url("", "https://gateway.example.com/custom/v1/"),
             "https://gateway.example.com/custom/v1/models?output_modalities=all"
         );
     }
@@ -1652,6 +1739,109 @@ mod tests {
             &["SHARED-MODEL", "curated-only"],
         );
         assert_eq!(merged, vec!["gmi-live-1", "shared-model", "curated-only"]);
+    }
+
+    #[tokio::test]
+    async fn catalogue_plugin_providers_list_their_bundled_or_cached_models() {
+        let _guard = test_env_lock::lock_async().await;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let _catalog = ScopedCatalogEnv::new(tmp.path());
+        let _keys = test_env_lock::EnvGuard::capture(&[
+            "COREWEAVE_API_KEY",
+            "TOGETHER_API_KEY",
+            "REKA_API_KEY",
+            "BF16_API_KEY",
+        ]);
+        for key in [
+            "COREWEAVE_API_KEY",
+            "TOGETHER_API_KEY",
+            "REKA_API_KEY",
+            "BF16_API_KEY",
+        ] {
+            std::env::remove_var(key);
+        }
+
+        assert_eq!(
+            provider_model_ids("togetherai").await,
+            [
+                "deepseek-ai/DeepSeek-V4.1-Flash",
+                "moonshotai/Kimi-K3",
+                "zai-org/GLM-5.3",
+                "Qwen/Qwen3-Coder-480B-A35B-Instruct-FP8",
+                "openai/gpt-oss-120b",
+            ]
+        );
+        assert_eq!(
+            provider_model_ids("reka-ai").await,
+            [
+                "qwen3.8-27b",
+                "glm5.3-flash",
+                "deepseek41-flash",
+                "qwen3.6-27b"
+            ]
+        );
+        assert_eq!(
+            provider_model_ids("bf16.ai").await,
+            [
+                "deepseek/deepseek-v4.1-flash-uncensored",
+                "deepseek/deepseek-v4.1-flash-uncensored-fast",
+                "qwen/qwen4-35b-a3b-uncensored",
+                "zai-org/glm-5.3-flash-uncensored",
+                "zai-org/glm-5.3-uncensored",
+                "moonshotai/kimi-k3.1-pro-uncensored",
+                "bf16/auto",
+                "bf16/auto:fast",
+                "bf16/auto:coding",
+                "bf16/auto:reasoning",
+            ]
+        );
+        // CoreWeave bundles no models: nothing to offer until a listing succeeds.
+        assert!(provider_curated_models("coreweave").is_empty());
+        assert!(curated_provider_slugs().contains(&"coreweave"));
+        assert!(provider_model_ids("coreweave").await.is_empty());
+        // A saved listing still reaches its picker, unlike a provider unknown
+        // to the curated table.
+        persist_provider_catalog_cache("coreweave", &["cw-listed".to_string()]);
+        persist_provider_catalog_cache("fixture-unlisted", &["fixture".to_string()]);
+        assert_eq!(provider_model_ids("coreweave").await, ["cw-listed"]);
+        assert!(provider_model_ids("fixture-unlisted").await.is_empty());
+
+        // A good Reka listing replaces its bundled models; others merge.
+        let live = || vec!["listed".to_string()];
+        assert_eq!(
+            crate::model_switch::merge_provider_live_models("reka", live(), &["bundled"]),
+            ["listed"]
+        );
+        assert_eq!(
+            crate::model_switch::merge_provider_live_models("reka", Vec::new(), &["bundled"]),
+            ["bundled"]
+        );
+        assert_eq!(
+            crate::model_switch::merge_provider_live_models("together", live(), &["bundled"]),
+            ["listed", "bundled"]
+        );
+        assert_eq!(
+            crate::model_switch::merge_provider_live_models("bf16", live(), &["bundled"]),
+            ["listed", "bundled"]
+        );
+
+        for (provider, description) in [
+            (
+                "coreweave",
+                "CoreWeave Inference (OpenAI-compatible serverless inference)",
+            ),
+            ("together", "Together AI (Chat models on Together AI)"),
+            (
+                "reka",
+                "Reka (OpenAI-compatible API for open-weight models)",
+            ),
+            (
+                "bf16",
+                "bf16.ai (Uncensored open-weight models, 1M context)",
+            ),
+        ] {
+            assert_eq!(provider_picker_description(provider), description);
+        }
     }
 }
 
