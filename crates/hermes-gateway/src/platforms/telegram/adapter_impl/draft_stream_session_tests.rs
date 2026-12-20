@@ -122,6 +122,37 @@ async fn native_session_finish_chunks_long_output_and_closes_session() {
 }
 
 #[tokio::test]
+async fn finish_resumes_after_confirmed_chunks_in_both_modes() {
+    for fallback in [false, true] {
+        let server = MockServer::start().await;
+        let adapter = draft_adapter(server.uri(), false);
+        if fallback {
+            adapter.remember_draft_fallback("777", None);
+        } else {
+            mount_ok_true(&server, "/sendMessageDraft").await;
+        }
+        mount_sent_ids(&server, &[71]).await;
+        mount_status_once(&server, "/sendMessage", 503, "temporary outage").await;
+        mount_sent_ids(&server, &[72]).await;
+        let mut session = adapter.start_draft_stream("777", immediate_config());
+        let first = "x".repeat(MAX_MESSAGE_LENGTH);
+        session.update(&first).await.expect("initial preview");
+        session.update("more").await.expect("continuation");
+        assert!(session.finish().await.is_err());
+        assert!(!session.is_finished());
+        assert!(session.update("late").await.is_err());
+        assert!(session.flush().await.is_err());
+        let outcome = session.finish().await.expect("resume");
+        assert_eq!(outcome.message_ids, [71, 72]);
+        let sends = requests_for(&server, "/sendMessage").await;
+        assert_eq!(sends.len(), 3);
+        assert_eq!(sends[0]["text"], first);
+        assert_eq!(sends[1]["text"], "more");
+        assert_eq!(sends[2], sends[1]);
+    }
+}
+
+#[tokio::test]
 async fn empty_session_and_transient_finish_failure_behave_cleanly() {
     let server = MockServer::start().await;
     let adapter = draft_adapter(server.uri(), false);
@@ -190,6 +221,26 @@ async fn mid_stream_capability_fallback_preserves_content_and_remembers_chat() {
         assert_eq!(edits[1]["text"], "Alpha Beta Gamma Delta");
     })
     .await;
+}
+
+#[tokio::test]
+async fn request_errors_do_not_publish_or_latch_fallback() {
+    let server = MockServer::start().await;
+    let adapter = draft_adapter(server.uri(), false);
+    for (status, message) in [
+        (400, "unsupported parse mode"),
+        (400, "invalid draft_id"),
+        (400, "draft_id is not valid"),
+        (400, "format is not supported"),
+        (404, "proxy route unavailable"),
+    ] {
+        mount_status_once(&server, "/sendMessageDraft", status, message).await;
+        let mut session = adapter.start_draft_stream("123", immediate_config());
+        assert!(session.update("private preview").await.is_err());
+        assert_eq!(session.mode(), TelegramDraftStreamMode::NativeDraft);
+        assert!(!adapter.is_draft_fallback_active("123", None));
+    }
+    assert!(requests_for(&server, "/sendMessage").await.is_empty());
 }
 
 #[tokio::test]

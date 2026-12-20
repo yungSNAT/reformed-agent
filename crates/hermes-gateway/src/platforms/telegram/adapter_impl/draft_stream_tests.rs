@@ -294,6 +294,46 @@ async fn send_message_draft_reports_false_results() {
 }
 
 #[tokio::test]
+async fn send_message_draft_requires_an_explicit_acknowledgement() {
+    let server = MockServer::start().await;
+    let adapter = draft_adapter(server.uri(), false);
+    mount_json_once(
+        &server,
+        "/sendMessageDraft",
+        200,
+        serde_json::json!({"ok": true}),
+    )
+    .await;
+    assert!(adapter
+        .send_message_draft("123", 8, "preview", None, None)
+        .await
+        .is_err());
+
+    mount_status_once(
+        &server,
+        "/sendMessageDraft",
+        400,
+        "Bad Request: message thread not found",
+    )
+    .await;
+    mount_json_once(
+        &server,
+        "/sendMessageDraft",
+        200,
+        serde_json::json!({
+            "ok": false, "description": "retry rejected"
+        }),
+    )
+    .await;
+    let error = adapter
+        .send_message_draft("123", 9, "preview", None, Some(42))
+        .await
+        .expect_err("failed fallback");
+    assert!(error.to_string().contains("retry rejected"));
+    assert_eq!(requests_for(&server, "/sendMessageDraft").await.len(), 3);
+}
+
+#[tokio::test]
 async fn send_message_draft_falls_back_to_plain_on_parse_or_expansion() {
     with_warn_subscriber(async {
         let server = MockServer::start().await;

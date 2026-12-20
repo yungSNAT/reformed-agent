@@ -35,10 +35,10 @@ const DRAFT_UNSUPPORTED_PATTERNS: &[&str] = &[
     "method not found",
     "no such method",
     "unknown method",
-    "not implemented",
-    "not supported",
-    "unsupported",
-    "http 404",
+    "sendmessagedraft is not implemented",
+    "sendmessagedraft is not supported",
+    "sendmessagedraft is unsupported",
+    "unsupported method",
     "draft_peer_invalid",
     "peer_type_invalid",
     "only available in private chat",
@@ -47,8 +47,6 @@ const DRAFT_UNSUPPORTED_PATTERNS: &[&str] = &[
     "not allowed in group",
     "not allowed in supergroup",
     "unknown field draft_id",
-    "invalid draft_id",
-    "draft_id is not",
 ];
 
 /// Active delivery mode for a Telegram draft streaming session.
@@ -335,11 +333,10 @@ impl TelegramAdapter {
         let resp: TelegramResponse<bool> = self
             .send_json_with_thread_fallback("sendMessageDraft", body)
             .await?;
-        if resp.result == Some(false) {
-            return Err(GatewayError::SendFailed(
-                resp.description
-                    .unwrap_or_else(|| "sendMessageDraft returned false".to_string()),
-            ));
+        if !resp.ok || resp.result != Some(true) {
+            return Err(GatewayError::SendFailed(resp.description.unwrap_or_else(
+                || "sendMessageDraft returned false or no acknowledgement".into(),
+            )));
         }
         Ok(())
     }

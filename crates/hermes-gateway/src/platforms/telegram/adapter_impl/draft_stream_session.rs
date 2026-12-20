@@ -15,6 +15,7 @@ pub struct TelegramDraftStreamSession<'a> {
     pub(super) started_at: Instant,
     last_flush_at: Option<Instant>,
     fallback_message_id: Option<i64>,
+    committed_ids: Vec<i64>,
     finished: bool,
 }
 
@@ -47,6 +48,7 @@ impl<'a> TelegramDraftStreamSession<'a> {
             started_at: Instant::now(),
             last_flush_at: None,
             fallback_message_id: None,
+            committed_ids: Vec::new(),
             finished: false,
         }
     }
@@ -91,7 +93,7 @@ impl<'a> TelegramDraftStreamSession<'a> {
 
     /// Deterministic variant of [`Self::update`] accepting an explicit timestamp.
     pub async fn update_at(&mut self, delta: &str, now: Instant) -> Result<bool, GatewayError> {
-        self.ensure_open()?;
+        self.ensure_buffering()?;
         if delta.is_empty() {
             return Ok(false);
         }
@@ -117,7 +119,7 @@ impl<'a> TelegramDraftStreamSession<'a> {
 
     /// Deterministic variant of [`Self::flush`] accepting an explicit timestamp.
     pub async fn flush_at(&mut self, now: Instant) -> Result<bool, GatewayError> {
-        self.ensure_open()?;
+        self.ensure_buffering()?;
         let preview = self.current_preview();
         if preview.trim().is_empty() || preview == self.last_flushed_preview {
             return Ok(false);
@@ -134,7 +136,8 @@ impl<'a> TelegramDraftStreamSession<'a> {
     /// In native draft mode, sends the complete response via `sendMessage`
     /// (chunked safely if long). In edit-fallback mode, performs the final
     /// `editMessageText` (plus continuation chunks if long) or `sendMessage`
-    /// if no preview message was posted yet.
+    /// if no preview message was posted yet. After a partial failure, retry
+    /// `finish` to resume at the first unacknowledged chunk.
     pub async fn finish(&mut self) -> Result<TelegramDraftStreamOutcome, GatewayError> {
         self.ensure_open()?;
         if self.accumulated.trim().is_empty() {
@@ -142,20 +145,20 @@ impl<'a> TelegramDraftStreamSession<'a> {
             return Ok(self.outcome(Vec::new()));
         }
 
-        let parse_mode = self.effective_parse_mode();
-        let message_ids = match self.mode {
-            TelegramDraftStreamMode::NativeDraft => {
-                self.send_final_chunks(
-                    &self.accumulated,
-                    parse_mode,
-                    self.config.reply_to_message_id,
-                )
-                .await?
-            }
-            TelegramDraftStreamMode::EditFallback => self.finish_edit_fallback(parse_mode).await?,
-        };
+        self.send_final_chunks().await?;
+        let message_ids = std::mem::take(&mut self.committed_ids);
         self.finished = true;
         Ok(self.outcome(message_ids))
+    }
+
+    fn ensure_buffering(&self) -> Result<(), GatewayError> {
+        self.ensure_open()?;
+        if !self.committed_ids.is_empty() {
+            return Err(GatewayError::SendFailed(
+                "Telegram draft stream has partially committed. Retry finish.".into(),
+            ));
+        }
+        Ok(())
     }
 
     fn ensure_open(&self) -> Result<(), GatewayError> {
@@ -287,60 +290,31 @@ impl<'a> TelegramDraftStreamSession<'a> {
         Ok(preview)
     }
 
-    async fn finish_edit_fallback(
-        &mut self,
-        parse_mode: Option<&str>,
-    ) -> Result<Vec<i64>, GatewayError> {
-        let Some(message_id) = self.fallback_message_id else {
-            return self
-                .send_final_chunks(
-                    &self.accumulated,
-                    parse_mode,
-                    self.config.reply_to_message_id,
-                )
-                .await;
-        };
-
-        let mut message_ids = vec![message_id];
-        for (idx, chunk) in split_message(&self.accumulated, MAX_MESSAGE_LENGTH)
-            .into_iter()
-            .enumerate()
-        {
-            if idx == 0 {
-                if chunk != self.last_flushed_preview {
-                    self.edit_text_with_parse_fallback(message_id, &chunk, parse_mode)
+    async fn send_final_chunks(&mut self) -> Result<(), GatewayError> {
+        let parse_mode = self.effective_parse_mode();
+        let reply_to = self.config.reply_to_message_id;
+        let chunks = split_message(&self.accumulated, MAX_MESSAGE_LENGTH);
+        // Each pre-split chunk is one permanent Telegram message, including
+        // a preview promoted to the first message by editing it in place.
+        for (idx, chunk) in chunks.iter().enumerate().skip(self.committed_ids.len()) {
+            if let (0, Some(message_id)) = (idx, self.fallback_message_id) {
+                if *chunk != self.last_flushed_preview {
+                    self.edit_text_with_parse_fallback(message_id, chunk, parse_mode)
                         .await?;
                 }
-            } else {
-                let extra_ids = self
-                    .send_chunk_with_parse_fallback(&chunk, parse_mode, None)
-                    .await?;
-                message_ids.extend(extra_ids);
+                self.committed_ids.push(message_id);
+                continue;
             }
-        }
-        Ok(message_ids)
-    }
-
-    async fn send_final_chunks(
-        &self,
-        text: &str,
-        parse_mode: Option<&str>,
-        reply_to: Option<i64>,
-    ) -> Result<Vec<i64>, GatewayError> {
-        let chunks = split_message(text, MAX_MESSAGE_LENGTH);
-        let mut message_ids = Vec::with_capacity(chunks.len());
-        for (idx, chunk) in chunks.iter().enumerate() {
-            let chunk_reply_to = self
-                .adapter
-                .should_thread_reply(reply_to, idx)
-                .then_some(reply_to)
-                .flatten();
+            let chunk_reply_to = reply_to.filter(|_| {
+                self.fallback_message_id.is_none()
+                    && self.adapter.should_thread_reply(reply_to, idx)
+            });
             let ids = self
                 .send_chunk_with_parse_fallback(chunk, parse_mode, chunk_reply_to)
                 .await?;
-            message_ids.extend(ids);
+            self.committed_ids.extend(ids);
         }
-        Ok(message_ids)
+        Ok(())
     }
 
     async fn send_chunk_with_parse_fallback(
