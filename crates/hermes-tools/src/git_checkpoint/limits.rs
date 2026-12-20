@@ -22,7 +22,7 @@ const MAX_STDERR_BYTES: u64 = 64 * 1024;
 pub(crate) const MAX_META_STDOUT_BYTES: u64 = 4 * 1024 * 1024;
 
 /// Minimal parent environment allowlist forwarded to checkpoint subprocesses.
-const ALLOWED_SUBPROCESS_ENV_KEYS: [&str; 11] = [
+const ALLOWED_SUBPROCESS_ENV_KEYS: &[&str] = &[
     "PATH",
     "HOME",
     "USERPROFILE",
@@ -34,6 +34,13 @@ const ALLOWED_SUBPROCESS_ENV_KEYS: [&str; 11] = [
     "TMP",
     "TMPDIR",
     "LANG",
+    "LC_ALL",
+    "LC_COLLATE",
+    "LC_CTYPE",
+    "LC_MESSAGES",
+    "LC_MONETARY",
+    "LC_NUMERIC",
+    "LC_TIME",
 ];
 
 /// Static Git hardening flags passed on every internal checkpoint invocation.
@@ -294,7 +301,6 @@ pub(crate) fn is_allowed_subprocess_env_key(key: &str) -> bool {
     ALLOWED_SUBPROCESS_ENV_KEYS
         .iter()
         .any(|allowed| key.eq_ignore_ascii_case(allowed))
-        || (key.len() > 3 && key.get(..3).is_some_and(|p| p.eq_ignore_ascii_case("LC_")))
 }
 
 /// Filters `vars` down to the minimal non-secret subprocess environment allowlist.

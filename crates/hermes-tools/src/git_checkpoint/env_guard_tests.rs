@@ -18,9 +18,14 @@ use super::super::{
 };
 use crate::test_env::{run_isolated_test, with_env};
 
-const SECRET_KEYS: [&str; 3] = ["OPENAI_API_KEY", "GH_TOKEN", "AWS_SECRET_ACCESS_KEY"];
+const SECRET_KEYS: [&str; 4] = [
+    "OPENAI_API_KEY",
+    "GH_TOKEN",
+    "AWS_SECRET_ACCESS_KEY",
+    "LC_SERVICE_TOKEN",
+];
 
-const MIXED_ENV_FIXTURE: [(&str, &str); 27] = [
+const MIXED_ENV_FIXTURE: [(&str, &str); 28] = [
     ("Path", "/usr/bin"),
     ("HOME", "/tmp/home"),
     ("USERPROFILE", "C:\\Profiles\\demo"),
@@ -35,6 +40,7 @@ const MIXED_ENV_FIXTURE: [(&str, &str); 27] = [
     ("LC_ALL", "C"),
     ("LC_CTYPE", "C.UTF-8"),
     ("lc_messages", "C"),
+    ("LC_SERVICE_TOKEN", "synthetic-marker"),
     ("LC_", "empty-suffix"),
     ("éé", "non-ascii-key"),
     ("OPENAI_API_KEY", "marker-a"),
@@ -237,7 +243,7 @@ fn scrubbed_env_keeps_allowlist_and_strips_parent_secrets() {
         .collect();
 
     assert_eq!(kept.len(), 14, "only allowlisted keys remain");
-    assert!(is_allowed_subprocess_env_key("LC_ALL"), "LC_* allowed");
+    assert!(is_allowed_subprocess_env_key("LC_ALL"));
     assert!(!is_allowed_subprocess_env_key("LC_"), "bare LC_ rejected");
     for secret in SECRET_KEYS {
         assert!(!is_allowed_subprocess_env_key(secret), "secret blocked");
