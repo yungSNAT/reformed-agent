@@ -518,43 +518,63 @@ fn link_scan_fast_path_skips_plain_paragraphs_and_preserves_link_matches() {
 }
 
 #[test]
-fn gfm_table_plain_fast_path_matches_inline_code_scanner_and_preserves_empty_cells() {
-    for (expected, rows) in [
-        (1, &["", "a", "|", "||", "| a |", "| a", "a |"][..]),
-        (2, &["|||", "| a | b |", "| a ||", "|| a |"]),
-        (3, &["| a | | c |", "a | b | c", "  | a | | c |  "]),
+fn gfm_table_cell_count_splits_on_every_unescaped_pipe_as_on_main() {
+    let divider = |cells: usize| format!("|{}", " --- |".repeat(cells));
+    for (row, cells) in [
+        ("|", 1),
+        ("||", 1),
+        ("| a |", 1),
+        ("| a", 1),
+        ("a |", 1),
+        ("|||", 2),
+        ("| a | b |", 2),
+        ("| a ||", 2),
+        ("|| a |", 2),
+        ("| a | | c |", 3),
+        ("a | b | c", 3),
+        ("  | a | | c |  ", 3),
+        ("| `a | b` | c |", 3),
+        ("| `|` |", 2),
+        ("| `a | b` | | c |", 4),
+        ("| ``a `|` b`` | c |", 3),
+        ("| don`t | b |", 2),
+        ("| \\`a | b` |", 2),
+        ("| `a \\| b` | c |", 2),
+        ("| a \\| b |", 1),
+        ("| a \\\\| b |", 2),
+        ("| a | b \\|", 2),
+        ("| a | b \\\\|", 2),
+        ("\\| a | b |", 2),
+        ("| a | b \\", 2),
     ] {
-        for &row in rows {
-            assert_eq!(count_plain_table_cells(row), expected, "plain {row:?}");
-            assert_eq!(count_escaped_table_cells(row), expected, "escaped {row:?}");
-            assert_eq!(gfm_table_cell_count(row), expected, "dispatch {row:?}");
+        assert!(
+            gfm_table_header_matches_divider(row, &divider(cells)),
+            "{row:?} should have {cells} cells"
+        );
+        for other in [cells - 1, cells + 1] {
+            assert!(
+                !gfm_table_header_matches_divider(row, &divider(other)),
+                "{row:?} should not have {other} cells"
+            );
         }
     }
+}
 
-    assert_eq!(gfm_table_cell_count("| `|` |"), 1);
-    assert_eq!(gfm_table_cell_count("| `a | b` | | c |"), 3);
-    for row in [
-        "| `a | b` | c |",
-        "| ``a `|` b`` | c |",
-        "| don`t | b |",
-        "| \\`a | b` |",
-        "| a | b \\|",
-        "| a | b \\\\|",
-        "\\| a | b |",
-        "| a | b \\",
-    ] {
-        assert_eq!(gfm_table_cell_count(row), 2, "special {row:?}");
+#[test]
+fn gfm_table_header_with_backticked_pipe_carries_across_chunks() {
+    let rows = "| 1 | 2 | 3 |\n| 4 | 5 | 6 |\n| 7 | 8 | 9 |\n| 0 | 1 | 2 |";
+    let header = "| `a | b` | c |\n| --- | --- | --- |\n";
+    let chunks = split_markdown(&format!("{header}{rows}"), 64);
+    assert!(chunks.len() >= 2, "chunks={chunks:?}");
+    for chunk in &chunks {
+        assert!(chunk.starts_with(header), "missing header in {chunk:?}");
     }
 
-    assert!(gfm_table_header_matches_divider(
-        "| `a | b` | c |",
-        "| --- | --- |"
-    ));
-    assert!(gfm_table_header_matches_divider(
-        "| a | | c |",
-        "| --- | --- | --- |"
-    ));
-    let table = "| `a | b` | c |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |";
-    let chunks = split_markdown(table, 40);
-    assert!(chunks.len() >= 2 && chunks[1].starts_with("| `a | b` | c |\n| --- | --- |\n"));
+    let not_a_table = "| `a | b` | c |\n| --- | --- |\n";
+    let chunks = split_markdown(&format!("{not_a_table}{rows}"), 64);
+    assert!(chunks.len() >= 2, "chunks={chunks:?}");
+    assert!(
+        chunks[1..].iter().all(|chunk| !chunk.starts_with("| `a")),
+        "header carried for a non-table: {chunks:?}"
+    );
 }
