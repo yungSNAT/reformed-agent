@@ -143,8 +143,8 @@ pub(crate) fn build(builder: ClientBuilder) -> Result<Client, GatewayError> {
 
 fn is_localhost_subdomain(domain: &str) -> bool {
     let bare = domain.strip_suffix('.').unwrap_or(domain);
-    bare.len() > ".localhost".len()
-        && bare.to_ascii_lowercase().ends_with(".localhost")
+    // A bare ".localhost" ends with the suffix but is refused by the leading-dot check.
+    bare.to_ascii_lowercase().ends_with(".localhost")
         && !bare.starts_with('.')
         && !bare.contains("..")
 }
