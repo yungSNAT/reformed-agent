@@ -66,23 +66,17 @@ use account_home as login_home;
 #[cfg(not(all(test, windows)))]
 use dirs::home_dir as account_home;
 
-// Same rule as `hermes_config::paths::user_home_dir`, so sign-in files such as `~/.codex` resolve
-// under the `~/.reformed-agent` home; the Windows profile folder alone ignores HOME and USERPROFILE.
+// The home `hermes_config::paths::env_home_dir` names, which the file-write guard also protects, so
+// sign-in files such as `~/.codex` resolve under the `~/.reformed-agent` home; the Windows profile
+// folder alone ignores HOME and USERPROFILE.
 #[cfg(all(windows, not(test)))]
-const LOGIN_HOME_VARS: [&str; 2] = ["HOME", "USERPROFILE"];
+fn login_home() -> Option<std::path::PathBuf> {
+    hermes_config::paths::env_home_dir().or_else(dirs::home_dir)
+}
+
 // Unix keeps the `dirs::home_dir` rule: HOME, then the account's passwd home.
 #[cfg(not(windows))]
-const LOGIN_HOME_VARS: [&str; 1] = ["HOME"];
-
-#[cfg(not(all(test, windows)))]
-fn login_home() -> Option<std::path::PathBuf> {
-    LOGIN_HOME_VARS
-        .into_iter()
-        .filter_map(std::env::var_os)
-        .find(|home| !home.is_empty())
-        .map(std::path::PathBuf::from)
-        .or_else(dirs::home_dir)
-}
+use dirs::home_dir as login_home;
 
 #[cfg(test)]
 pub(crate) mod test_env_lock;
