@@ -94,6 +94,9 @@ async fn refused_port_classifies_as_connection_failed() {
     dead.bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
         .expect("bind");
     let dead_addr = dead.local_addr().unwrap();
+    // macOS drops, not refuses, a connection to a port that is not listening.
+    #[cfg(target_os = "macos")]
+    drop(dead);
     let err = decoding_key_for_token(&Some("k1".into()), &format!("http://{dead_addr}/jwks"))
         .await
         .unwrap_err()

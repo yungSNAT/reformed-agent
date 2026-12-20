@@ -900,6 +900,9 @@ mod coverage_close_auth_commands {
             .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
             .expect("bind");
         let port = closed.local_addr().unwrap().port();
+        // macOS drops, not refuses, a connection to a port that is not listening.
+        #[cfg(target_os = "macos")]
+        drop(closed);
         creds.base_url = format!("http://127.0.0.1:{port}");
         assert!(verify_nous_runtime_credentials_live(&creds)
             .await

@@ -22,7 +22,12 @@ fn failing_client() -> Client {
         .expect("bind");
     let port = reserved.local_addr().expect("addr").port();
     // Bound but never listening, the socket refuses connections; leaked, it
-    // keeps the port from any other test for the rest of the run.
+    // keeps the port from any other test for the rest of the run. macOS drops
+    // a connection to such a socket instead of refusing it, so there the port
+    // is released.
+    #[cfg(target_os = "macos")]
+    drop(reserved);
+    #[cfg(not(target_os = "macos"))]
     std::mem::forget(reserved);
     Client::builder()
         .proxy(reqwest::Proxy::all(format!("http://127.0.0.1:{port}")).expect("proxy"))
@@ -38,7 +43,12 @@ fn closed_local_url() -> String {
         .expect("bind");
     let port = reserved.local_addr().expect("addr").port();
     // Bound but never listening, the socket refuses connections; leaked, it
-    // keeps the port from any other test for the rest of the run.
+    // keeps the port from any other test for the rest of the run. macOS drops
+    // a connection to such a socket instead of refusing it, so there the port
+    // is released.
+    #[cfg(target_os = "macos")]
+    drop(reserved);
+    #[cfg(not(target_os = "macos"))]
     std::mem::forget(reserved);
     format!("http://127.0.0.1:{port}/pic.png")
 }

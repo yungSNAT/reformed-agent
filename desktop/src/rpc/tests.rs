@@ -287,6 +287,9 @@ async fn handles_refused_port_close_frame_dropped_socket_and_ws_mapping() {
         .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
         .expect("bind");
     let unused_port = reserved.local_addr().expect("addr").port();
+    // macOS drops, not refuses, a connection to a port that is not listening.
+    #[cfg(target_os = "macos")]
+    drop(reserved);
     let dead_tgt =
         resolve_loopback_target(&format!("ws://127.0.0.1:{unused_port}/api/ws")).expect("target");
     assert!(matches!(

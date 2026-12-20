@@ -313,6 +313,9 @@ async fn rpc_delegation_backend_handles_success_and_transport_errors() {
         .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
         .expect("bind");
     let closed_addr = closed.local_addr().unwrap();
+    // macOS drops, not refuses, a connection to a port that is not listening.
+    #[cfg(target_os = "macos")]
+    drop(closed);
     let err = call_rpc(&RpcDelegationBackend::new(format!(
         "http://{closed_addr}/delegate"
     )))

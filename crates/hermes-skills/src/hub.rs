@@ -1157,6 +1157,9 @@ mod tests {
             .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
             .expect("bind");
         let dead_addr = closed.local_addr().unwrap();
+        // macOS drops, not refuses, a connection to a port that is not listening.
+        #[cfg(target_os = "macos")]
+        drop(closed);
         let dead_client = SkillsHubClient::with_base_url(
             format!("http://{dead_addr}"),
             std::process::id().to_string(),

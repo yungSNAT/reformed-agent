@@ -734,6 +734,9 @@ mod tests {
             .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
             .expect("bind");
         let port = reserved.local_addr().unwrap().port();
+        // macOS drops, not refuses, a connection to a port that is not listening.
+        #[cfg(target_os = "macos")]
+        drop(reserved);
         let closed_adapter =
             NtfyAdapter::new(test_config(format!("http://127.0.0.1:{port}"))).unwrap();
         assert!(closed_adapter

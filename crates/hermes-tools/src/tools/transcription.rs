@@ -848,6 +848,9 @@ mod tests {
             .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
             .expect("bind");
         let closed_port = reserved.local_addr().unwrap().port();
+        // macOS drops, not refuses, a connection to a port that is not listening.
+        #[cfg(target_os = "macos")]
+        drop(reserved);
         std::env::set_var("OPENAI_API_KEY", "o-key");
         std::env::set_var(
             "STT_OPENAI_BASE_URL",

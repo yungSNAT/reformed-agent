@@ -877,6 +877,9 @@ mod tests {
             .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
             .expect("bind");
         let port = reserved.local_addr().unwrap().port();
+        // macOS drops, not refuses, a connection to a port that is not listening.
+        #[cfg(target_os = "macos")]
+        drop(reserved);
         let closed = SignalAdapter::new(SignalConfig {
             phone_number: "+15551234567".into(),
             api_url: format!("http://127.0.0.1:{port}"),
@@ -1006,6 +1009,9 @@ mod tests {
             .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
             .expect("bind");
         let port = reserved.local_addr().unwrap().port();
+        // macOS drops, not refuses, a connection to a port that is not listening.
+        #[cfg(target_os = "macos")]
+        drop(reserved);
         let closed = SignalAdapter::new(SignalConfig {
             phone_number: "+15551234567".into(),
             api_url: format!("http://127.0.0.1:{port}"),

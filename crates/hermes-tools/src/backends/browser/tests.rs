@@ -854,6 +854,9 @@ async fn browser_navigate_failure_is_labeled_failed_to_open() {
         .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
         .expect("bind");
     let addr = reserved.local_addr().expect("addr");
+    // macOS drops, not refuses, a connection to a port that is not listening.
+    #[cfg(target_os = "macos")]
+    drop(reserved);
 
     let backend = CdpBrowserBackend::new(format!("http://{addr}"));
     let err = backend
@@ -1108,13 +1111,17 @@ async fn cdp_command_without_page_target_fails() {
 }
 
 /// A loopback address with nothing listening on it. The socket bound to it never listens and
-/// is leaked, so no other test can take the port for the rest of the run.
+/// is leaked, so no other test can take the port for the rest of the run. macOS drops, not
+/// refuses, a connection to such a socket, so there the port is released.
 async fn closed_addr() -> std::net::SocketAddr {
     let reserved = tokio::net::TcpSocket::new_v4().expect("socket");
     reserved
         .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
         .expect("bind");
     let addr = reserved.local_addr().expect("addr");
+    #[cfg(target_os = "macos")]
+    drop(reserved);
+    #[cfg(not(target_os = "macos"))]
     std::mem::forget(reserved);
     addr
 }
@@ -2152,6 +2159,9 @@ async fn browserbase_lost_connection_releases_the_session() {
         .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
         .expect("bind");
     let closed_addr = closed.local_addr().expect("addr");
+    // macOS drops, not refuses, a connection to a port that is not listening.
+    #[cfg(target_os = "macos")]
+    drop(closed);
     let api = vendor_api(
         "/v1/sessions",
         format!("ws://{closed_addr}/devtools/browser/B"),
@@ -2424,6 +2434,9 @@ async fn cloud_fallback_uses_local_when_cloud_connection_fails() {
         .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
         .expect("bind");
     let closed_addr = closed.local_addr().expect("addr");
+    // macOS drops, not refuses, a connection to a port that is not listening.
+    #[cfg(target_os = "macos")]
+    drop(closed);
     let api = vendor_api(
         "/v2/browser",
         format!("ws://{closed_addr}/devtools/browser/B"),

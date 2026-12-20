@@ -345,6 +345,9 @@ async fn browser_probe_success_and_failures() {
         .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
         .expect("bind");
     let port = reserved.local_addr().expect("addr").port();
+    // macOS drops, not refuses, a connection to a port that is not listening.
+    #[cfg(target_os = "macos")]
+    drop(reserved);
     let err = browser_probe(&format!("http://127.0.0.1:{port}"))
         .await
         .unwrap_err();

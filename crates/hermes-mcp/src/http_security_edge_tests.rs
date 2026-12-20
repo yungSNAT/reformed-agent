@@ -379,6 +379,9 @@ async fn http_probe_refused_sse_post_eof_overflow_and_error_body_cap() {
     dead.bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
         .expect("bind");
     let dead_url = format!("http://{}/mcp", dead.local_addr().unwrap());
+    // macOS drops, not refuses, a connection to a port that is not listening.
+    #[cfg(target_os = "macos")]
+    drop(dead);
     let mut t_dead = HttpTransport::new(&dead_url, None);
     assert!(matches!(
         t_dead.start().await,

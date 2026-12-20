@@ -442,6 +442,9 @@ async fn vision_url_validation_provider_fallbacks_and_transport_errors() {
         .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
         .expect("bind");
     let closed_addr = closed.local_addr().unwrap();
+    // macOS drops, not refuses, a connection to a port that is not listening.
+    #[cfg(target_os = "macos")]
+    drop(closed);
     let img_dir = tempfile::tempdir().unwrap();
     let img = img_dir.path().join("x.png");
     tokio::fs::write(&img, b"\x89PNG\r\n\x1a\n").await.unwrap();

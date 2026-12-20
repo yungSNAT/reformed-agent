@@ -150,6 +150,9 @@ fn probe_durable_store_distinguishes_ready_volatile_and_unready() {
         .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
         .expect("bind");
     let closed_port = reserved.local_addr().expect("addr").port();
+    // macOS drops, not refuses, a connection to a port that is not listening.
+    #[cfg(target_os = "macos")]
+    drop(reserved);
     assert_eq!(
         probe_durable_store(dir.path(), closed_port, Duration::from_millis(150)),
         DurableStatus::Unready

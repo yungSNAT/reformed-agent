@@ -103,6 +103,9 @@ async fn x_search_retries_server_errors_and_timeouts_within_the_bound() {
         .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
         .expect("bind");
     let port = reserved.local_addr().unwrap().port();
+    // macOS drops, not refuses, a connection to a port that is not listening.
+    #[cfg(target_os = "macos")]
+    drop(reserved);
     // A refused loopback connection can take more than 2 seconds on Windows.
     let mut refused = settings("x_search: {retries: 1}");
     refused.timeout = Duration::from_secs(5);

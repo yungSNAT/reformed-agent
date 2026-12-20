@@ -415,6 +415,9 @@ mod tests {
             .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
             .expect("bind");
         let closed_port = closed.local_addr().unwrap().port();
+        // macOS drops, not refuses, a connection to a port that is not listening.
+        #[cfg(target_os = "macos")]
+        drop(closed);
         let dead =
             KeenableSearchBackend::new(&format!("http://127.0.0.1:{closed_port}"), None).unwrap();
         assert!(dead.search("query", 1, None).await.is_err());

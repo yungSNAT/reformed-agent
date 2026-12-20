@@ -1291,6 +1291,9 @@ mod tests {
             .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
             .expect("bind");
         let addr = reserved.local_addr().unwrap();
+        // macOS drops, not refuses, a connection to a port that is not listening.
+        #[cfg(target_os = "macos")]
+        drop(reserved);
         let url = format!("http://{addr}/old.bin");
         let req = cache.client.get(&url);
         let err = cache

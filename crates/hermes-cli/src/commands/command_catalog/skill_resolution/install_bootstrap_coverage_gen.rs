@@ -861,6 +861,9 @@ fn install_bootstrap_remaining_branches_and_prompt_io_error() {
         .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
         .expect("bind");
     let proxy_url = format!("http://{}", reserved.local_addr().unwrap());
+    // macOS drops, not refuses, a connection to a port that is not listening.
+    #[cfg(target_os = "macos")]
+    drop(reserved);
     let client = reqwest::Client::builder()
         .proxy(reqwest::Proxy::all(&proxy_url).unwrap())
         .build()

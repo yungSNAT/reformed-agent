@@ -465,6 +465,9 @@ async fn integrations_probe_and_update_command_cover_remaining_branches() {
         .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
         .expect("bind");
     let proxy = format!("http://{}", reserved.local_addr().expect("reserved addr"));
+    // macOS drops, not refuses, a connection to a port that is not listening.
+    #[cfg(target_os = "macos")]
+    drop(reserved);
     std::env::set_var("HTTPS_PROXY", &proxy);
     std::env::remove_var("NO_PROXY");
     assert!(handle_update_command(&mut app, &[]).await.is_err());

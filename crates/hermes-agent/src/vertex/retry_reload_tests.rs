@@ -404,6 +404,9 @@ async fn closed_port_metadata_probe_honors_gce_product_name_fallback() {
         .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
         .expect("bind");
     let closed_addr = reserved.local_addr().unwrap().to_string();
+    // macOS drops, not refuses, a connection to a port that is not listening.
+    #[cfg(target_os = "macos")]
+    drop(reserved);
     let closed_ip = closed_addr.clone();
     let env: EnvLookup = Arc::new(move |k| match k {
         "GCE_METADATA_IP" | "GCE_METADATA_HOST" => Some(closed_ip.clone()),
@@ -442,6 +445,9 @@ async fn closed_port_metadata_get_backoff_is_bounded() {
         .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
         .expect("bind");
     let closed_addr = reserved.local_addr().unwrap().to_string();
+    // macOS drops, not refuses, a connection to a port that is not listening.
+    #[cfg(target_os = "macos")]
+    drop(reserved);
     let closed_ep = validate_metadata_host_authority(&closed_addr, "GCE_METADATA_HOST").unwrap();
     let fast_policy = VertexHttpPolicy {
         backoff_base: Duration::from_millis(5),

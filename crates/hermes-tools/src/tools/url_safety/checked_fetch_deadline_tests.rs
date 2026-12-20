@@ -149,6 +149,9 @@ async fn timeout_overflow_refused_and_blocked_dns_classify_secret_free() {
         .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
         .expect("bind");
     let port = reserved.local_addr().unwrap().port();
+    // macOS drops, not refuses, a connection to a port that is not listening.
+    #[cfg(target_os = "macos")]
+    drop(reserved);
     let client = client_for(SocketAddr::from(([127, 0, 0, 1], port)));
     let url = format!("http://fetch.example.test:{port}/secret?tok=1");
 

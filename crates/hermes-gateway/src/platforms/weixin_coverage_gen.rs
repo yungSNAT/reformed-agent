@@ -751,6 +751,9 @@ async fn weixin_persisted_token_invalid_files_poll_exit_and_cdn_put_error() {
         .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
         .expect("bind");
     let closed_addr = closed.local_addr().unwrap();
+    // macOS drops, not refuses, a connection to a port that is not listening.
+    #[cfg(target_os = "macos")]
+    drop(closed);
     Mock::given(method("POST"))
         .and(path("/ilink/bot/getuploadurl"))
         .respond_with(

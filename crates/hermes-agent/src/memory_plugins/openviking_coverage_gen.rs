@@ -107,7 +107,12 @@ fn unreachable_endpoint() -> String {
         .expect("bind");
     let addr = reserved.local_addr().expect("addr");
     // Bound but never listening, the socket refuses connections; leaked, it
-    // keeps the port from any other test for the rest of the run.
+    // keeps the port from any other test for the rest of the run. macOS drops
+    // a connection to such a socket instead of refusing it, so there the port
+    // is released.
+    #[cfg(target_os = "macos")]
+    drop(reserved);
+    #[cfg(not(target_os = "macos"))]
     std::mem::forget(reserved);
     format!("http://{addr}")
 }

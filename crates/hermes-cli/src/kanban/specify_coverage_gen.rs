@@ -226,6 +226,9 @@ async fn specify_kanban_and_promote_cover_remaining_branches() {
         .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
         .expect("bind");
     let closed_port = reserved.local_addr().unwrap().port();
+    // macOS drops, not refuses, a connection to a port that is not listening.
+    #[cfg(target_os = "macos")]
+    drop(reserved);
     let fail_client = specifier_client(&settings(
         &format!("http://127.0.0.1:{closed_port}/v1"),
         "sk-test",

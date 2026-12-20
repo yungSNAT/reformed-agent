@@ -1301,6 +1301,9 @@ mod tests {
             .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
             .expect("bind");
         let closed_addr = closed.local_addr().unwrap();
+        // macOS drops, not refuses, a connection to a port that is not listening.
+        #[cfg(target_os = "macos")]
+        drop(closed);
         let closed_adapter = WhatsAppAdapter::new(WhatsAppConfig {
             api_base_url: Some(format!("http://{closed_addr}")),
             ..config()

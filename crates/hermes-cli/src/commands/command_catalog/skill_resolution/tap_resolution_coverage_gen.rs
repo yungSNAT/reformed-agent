@@ -748,6 +748,9 @@ async fn tap_resolution_covers_branch_tree_zip_names_and_clawhub_retries() {
         .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
         .expect("bind");
     let closed_base = format!("http://{}", closed.local_addr().unwrap());
+    // macOS drops, not refuses, a connection to a port that is not listening.
+    #[cfg(target_os = "macos")]
+    drop(closed);
     let source = ResolvedSkillSource {
         repo: "org/ok".into(),
         branch: "main".into(),

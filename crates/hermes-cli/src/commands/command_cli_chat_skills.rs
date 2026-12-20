@@ -1140,6 +1140,9 @@ mod cli_chat_skills_extra_tests {
             .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
             .expect("bind");
         let proxy = format!("http://{}", closed.local_addr().unwrap());
+        // macOS drops, not refuses, a connection to a port that is not listening.
+        #[cfg(target_os = "macos")]
+        drop(closed);
         std::env::set_var("HTTPS_PROXY", &proxy);
         std::env::remove_var("NO_PROXY");
         assert!(handle_cli_skills(

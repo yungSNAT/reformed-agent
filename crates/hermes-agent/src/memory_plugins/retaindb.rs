@@ -1368,6 +1368,9 @@ mod tests {
             .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
             .expect("bind");
         let dead_addr = reserved.local_addr().unwrap();
+        // macOS drops, not refuses, a connection to a port that is not listening.
+        #[cfg(target_os = "macos")]
+        drop(reserved);
         let (upload_base, _rx_upload) = retain_server(vec![
             (200, "application/json", r#"{"id":"f1"}"#),
             (200, "application/json", r#"{"status":"ingested"}"#),

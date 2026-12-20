@@ -367,6 +367,9 @@ async fn token_closed_port_and_body_cap_fail_closed() {
         .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
         .expect("bind");
     let closed_port = reserved.local_addr().unwrap().port();
+    // macOS drops, not refuses, a connection to a port that is not listening.
+    #[cfg(target_os = "macos")]
+    drop(reserved);
     let closed_ep =
         validate_oauth_endpoint_url(&format!("http://127.0.0.1:{closed_port}/token")).unwrap();
     assert_eq!(

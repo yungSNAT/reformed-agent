@@ -279,6 +279,9 @@ async fn app_construction_raw_mode_run_loop_pending_notes_and_process_poll() {
         .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
         .expect("bind");
     let closed_port = closed.local_addr().unwrap().port();
+    // macOS drops, not refuses, a connection to a port that is not listening.
+    #[cfg(target_os = "macos")]
+    drop(closed);
     std::fs::write(
         dir.path().join("config.yaml"),
         format!(

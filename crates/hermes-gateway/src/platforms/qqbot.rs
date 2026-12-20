@@ -450,6 +450,9 @@ mod tests {
             .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
             .expect("bind");
         let port = reserved.local_addr().unwrap().port();
+        // macOS drops, not refuses, a connection to a port that is not listening.
+        #[cfg(target_os = "macos")]
+        drop(reserved);
         let closed = make_adapter(format!("http://127.0.0.1:{port}")).await;
         assert!(closed
             .upload_local_image("u1", "/nonexistent/qq.png")

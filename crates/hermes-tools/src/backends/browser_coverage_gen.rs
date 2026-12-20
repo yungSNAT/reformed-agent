@@ -843,6 +843,9 @@ async fn cdp_client_and_browser_edge_paths() {
         .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
         .expect("bind");
     let closed_addr = closed_tcp.local_addr().unwrap();
+    // macOS drops, not refuses, a connection to a port that is not listening.
+    #[cfg(target_os = "macos")]
+    drop(closed_tcp);
     bu_cfg.base_url = format!("http://{closed_addr}");
     fc_cfg.base_url = format!("http://{closed_addr}");
     let bu_closed = BrowserUseBrowserBackend::new(bu_cfg.clone());

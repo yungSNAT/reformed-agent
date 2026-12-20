@@ -78,6 +78,9 @@ async fn generic_default_opt_out_wrappers_and_reconnect_retry_error() {
         .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
         .expect("bind");
     let closed_port = reserved.local_addr().unwrap().port();
+    // macOS drops, not refuses, a connection to a port that is not listening.
+    #[cfg(target_os = "macos")]
+    drop(reserved);
     let dead = GenericProvider::new(format!("http://127.0.0.1:{closed_port}"), KEY, "gpt-4o");
     let retry_err = send_completion(&dead, "hi").await.unwrap_err().to_string();
     assert!(

@@ -1249,6 +1249,9 @@ async fn the_relay_dials_a_saved_name_and_answers_an_unreachable_gateway_or_stor
         .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
         .expect("bind");
     let gone = closed.local_addr().unwrap();
+    // macOS drops, not refuses, a connection to a port that is not listening.
+    #[cfg(target_os = "macos")]
+    drop(closed);
     save_remote(&path, "Gone", &format!("http://{gone}"));
     let get = |uri: &str| Request::builder().uri(uri).body(Body::empty()).unwrap();
     let response = relay(&path, "named", None, get("/api/relay/named/x")).await;

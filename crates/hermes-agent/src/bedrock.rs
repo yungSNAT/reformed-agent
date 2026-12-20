@@ -1082,6 +1082,9 @@ mod coverage_extra {
             .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
             .expect("bind");
         let dead_port = reserved.local_addr().unwrap().port();
+        // macOS drops, not refuses, a connection to a port that is not listening.
+        #[cfg(target_os = "macos")]
+        drop(reserved);
         let send_err = BedrockProvider::new()
             .with_region("us-east-1")
             .with_base_url(format!("http://127.0.0.1:{dead_port}"))

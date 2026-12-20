@@ -338,6 +338,9 @@ async fn wecom_callback_token_bind_transport_and_no_sender_branches() {
         .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
         .expect("bind");
     let closed_addr = closed.local_addr().unwrap();
+    // macOS drops, not refuses, a connection to a port that is not listening.
+    #[cfg(target_os = "macos")]
+    drop(closed);
     adapter.api_base = format!("http://{closed_addr}");
     assert!(adapter
         .send_message("ww_test:u1", "hi", None)

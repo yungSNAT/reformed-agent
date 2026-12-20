@@ -527,6 +527,9 @@ fn honcho_covers_overrides_host_flock_oauth_cache_and_background_errors() {
         .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
         .expect("bind");
     let dead_addr = reserved.local_addr().unwrap();
+    // macOS drops, not refuses, a connection to a port that is not listening.
+    #[cfg(target_os = "macos")]
+    drop(reserved);
     let dead_plugin = HonchoMemoryPlugin::new();
     *dead_plugin.config.lock().unwrap() = Some(test_config(&format!("http://{dead_addr}")));
     dead_plugin.queue_prefetch("hi", "s1");
