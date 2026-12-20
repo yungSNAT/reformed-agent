@@ -1,17 +1,19 @@
 use super::{
-    resolve_editor_command, run_config, run_config_edit, run_config_migrate, write_owner_only_io,
-    Cli, MAX_LEGACY_CONFIG_BYTES,
+    resolve_editor_command, run_config_edit, run_config_migrate, write_owner_only_io,
+    MAX_LEGACY_CONFIG_BYTES,
 };
+use crate::{run_config, Cli};
 use std::path::{Path, PathBuf};
 
 #[cfg(unix)]
-fn create_dangling_link(link: &Path, missing_target: &Path) {
-    std::os::unix::fs::symlink(missing_target, link).expect("create dangling unix symlink");
+fn create_live_link(link: &Path, target: &Path) {
+    std::fs::write(target, "model: linked\n").expect("write link target");
+    std::os::unix::fs::symlink(target, link).expect("create unix symlink");
 }
 
 #[cfg(windows)]
-fn create_dangling_link(link: &Path, target_dir: &Path) {
-    std::fs::create_dir_all(target_dir).expect("create temporary target dir");
+fn create_live_link(link: &Path, target_dir: &Path) {
+    std::fs::create_dir_all(target_dir).expect("create junction target dir");
     let comspec = std::env::var_os("COMSPEC").unwrap_or_else(|| "cmd.exe".into());
     let output = std::process::Command::new(comspec)
         .args(["/C", "mklink", "/J"])
@@ -20,6 +22,16 @@ fn create_dangling_link(link: &Path, target_dir: &Path) {
         .output()
         .expect("create junction");
     assert!(output.status.success(), "mklink /J failed: {output:?}");
+}
+
+#[cfg(unix)]
+fn create_dangling_link(link: &Path, missing_target: &Path) {
+    std::os::unix::fs::symlink(missing_target, link).expect("create dangling unix symlink");
+}
+
+#[cfg(windows)]
+fn create_dangling_link(link: &Path, target_dir: &Path) {
+    create_live_link(link, target_dir);
     std::fs::remove_dir(target_dir).expect("remove target to make junction dangling");
 }
 
@@ -49,7 +61,7 @@ fn parse_cli_with_dir(dir: &Path) -> Cli {
 
 #[test]
 fn resolve_editor_command_trims_and_falls_back_to_vi() {
-    const TEST: &str = "tools_config_sec_tests::resolve_editor_command_trims_and_falls_back_to_vi";
+    const TEST: &str = "config_cmd::tests::resolve_editor_command_trims_and_falls_back_to_vi";
     if !crate::isolated_test_profile::enter(TEST) {
         return;
     }
@@ -68,9 +80,9 @@ fn resolve_editor_command_trims_and_falls_back_to_vi() {
 }
 
 #[test]
-fn config_edit_rejects_symlink_and_handles_editor_exit_paths() {
+fn config_edit_follows_symlinked_config_and_handles_editor_exit_paths() {
     const TEST: &str =
-        "tools_config_sec_tests::config_edit_rejects_symlink_and_handles_editor_exit_paths";
+        "config_cmd::tests::config_edit_follows_symlinked_config_and_handles_editor_exit_paths";
     if !crate::isolated_test_profile::enter(TEST) {
         return;
     }
@@ -93,19 +105,18 @@ fn config_edit_rejects_symlink_and_handles_editor_exit_paths() {
     std::env::set_var("EDITOR", dir.path().join("missing-editor-bin"));
     run_config_edit(dir.path()).expect("missing editor reports launch error cleanly");
 
+    // A config.yaml kept elsewhere (a dotfiles checkout) and linked in is supported.
+    std::env::set_var("EDITOR", &ok_editor);
     let link_dir = tempfile::tempdir().expect("create link tempdir");
-    let dangling_target = link_dir.path().join("never-create");
-    create_dangling_link(&link_dir.path().join("config.yaml"), &dangling_target);
-    let err = run_config_edit(link_dir.path()).expect_err("symlinked config.yaml must be refused");
-    assert!(
-        err.to_string()
-            .contains("Refusing to edit symlinked config path"),
-        "{err}"
+    create_live_link(
+        &link_dir.path().join("config.yaml"),
+        &link_dir.path().join("dotfiles-config"),
     );
+    run_config_edit(link_dir.path()).expect("symlinked config.yaml opens in the editor");
 }
 
 #[test]
-fn config_migrate_refuses_dangling_symlink_and_bounds_legacy_json() {
+fn config_migrate_keeps_live_symlink_refuses_dangling_and_bounds_legacy_json() {
     let dir = tempfile::tempdir().expect("create tempdir");
     let root = dir.path();
     let victim = root.join("victim-target");
@@ -124,6 +135,24 @@ fn config_migrate_refuses_dangling_symlink_and_bounds_legacy_json() {
     assert!(
         !victim.exists(),
         "dangling symlink target must not be created"
+    );
+
+    let live_dir = tempfile::tempdir().expect("create live-link tempdir");
+    let live_target = live_dir.path().join("dotfiles-config");
+    std::fs::write(
+        live_dir.path().join("config.json"),
+        r#"{"model":"openai:gpt-4o"}"#,
+    )
+    .expect("write legacy config.json beside live link");
+    create_live_link(&live_dir.path().join("config.yaml"), &live_target);
+    run_config_migrate(live_dir.path()).expect("linked config.yaml counts as already present");
+    assert!(hermes_cli::fs_bounded::is_leaf_symlink(
+        &live_dir.path().join("config.yaml")
+    ));
+    #[cfg(unix)]
+    assert_eq!(
+        std::fs::read_to_string(&live_target).expect("read link target"),
+        "model: linked\n"
     );
 
     let oversized_dir = tempfile::tempdir().expect("create oversized tempdir");

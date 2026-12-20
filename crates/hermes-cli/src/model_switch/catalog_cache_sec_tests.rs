@@ -1,5 +1,5 @@
 use super::*;
-use crate::pairing_store::sec_tests::make_test_link;
+use crate::fs_bounded::tests::make_test_link;
 use crate::test_env_lock;
 
 const TEST_SIGNING_KEY_HEX: &str =

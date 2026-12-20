@@ -6,17 +6,21 @@ use std::sync::LazyLock;
 
 const MAX_WRANGLER_STDIN_BYTES: usize = 2 * 1024 * 1024;
 
-static LIVE_URL_RE: LazyLock<Option<Regex>> =
-    LazyLock::new(|| Regex::new(r"https://[A-Za-z0-9._-]+\.workers\.dev\S*").ok());
-static CLAIM_URL_RE: LazyLock<Option<Regex>> =
-    LazyLock::new(|| Regex::new(r"(?i)https://\S*claim\S*claimToken=\S*").ok());
-static ACCOUNT_RE: LazyLock<Option<Regex>> = LazyLock::new(|| {
-    Regex::new(r"(?i)Account:\s*(?P<name>.+?)\s*\((?P<state>created|reused)\)").ok()
+static LIVE_URL_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"https://[A-Za-z0-9._-]+\.workers\.dev\S*").expect("valid live URL regex")
 });
-static CLAIM_WITHIN_RE: LazyLock<Option<Regex>> =
-    LazyLock::new(|| Regex::new(r"(?i)Claim within:\s*(?P<minutes>\d+)\s*minutes?").ok());
-static DEPLOYED_RE: LazyLock<Option<Regex>> =
-    LazyLock::new(|| Regex::new(r"(?im)^\s*(Deployed|Uploaded)\b").ok());
+static CLAIM_URL_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)https://\S*claim\S*claimToken=\S*").expect("valid claim URL regex")
+});
+static ACCOUNT_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)Account:\s*(?P<name>.+?)\s*\((?P<state>created|reused)\)")
+        .expect("valid account regex")
+});
+static CLAIM_WITHIN_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)Claim within:\s*(?P<minutes>\d+)\s*minutes?").expect("valid claim regex")
+});
+static DEPLOYED_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?im)^\s*(Deployed|Uploaded)\b").expect("valid deploy regex"));
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TemporaryDeployFacts {
@@ -28,8 +32,8 @@ pub struct TemporaryDeployFacts {
     pub deployed: bool,
 }
 
-fn first_match(pattern: Option<&Regex>, text: &str) -> Option<String> {
-    pattern?.find(text).map(|m| {
+fn first_match(pattern: &Regex, text: &str) -> Option<String> {
+    pattern.find(text).map(|m| {
         m.as_str()
             .trim_end_matches(&['.', ',', ')', ';', ']'][..])
             .to_string()
@@ -37,16 +41,15 @@ fn first_match(pattern: Option<&Regex>, text: &str) -> Option<String> {
 }
 
 pub fn parse_temporary_deploy_output(text: &str) -> TemporaryDeployFacts {
-    let account_match = ACCOUNT_RE.as_ref().and_then(|re| re.captures(text));
+    let account_match = ACCOUNT_RE.captures(text);
     let expires_minutes = CLAIM_WITHIN_RE
-        .as_ref()
-        .and_then(|re| re.captures(text))
+        .captures(text)
         .and_then(|caps| caps.name("minutes"))
         .and_then(|m| m.as_str().parse::<u32>().ok());
 
     TemporaryDeployFacts {
-        live_url: first_match(LIVE_URL_RE.as_ref(), text),
-        claim_url: first_match(CLAIM_URL_RE.as_ref(), text),
+        live_url: first_match(&LIVE_URL_RE, text),
+        claim_url: first_match(&CLAIM_URL_RE, text),
         account: account_match
             .as_ref()
             .and_then(|caps| caps.name("name"))
@@ -56,7 +59,7 @@ pub fn parse_temporary_deploy_output(text: &str) -> TemporaryDeployFacts {
             .and_then(|caps| caps.name("state"))
             .map(|m| m.as_str().to_ascii_lowercase()),
         expires_minutes,
-        deployed: DEPLOYED_RE.as_ref().is_some_and(|re| re.is_match(text)),
+        deployed: DEPLOYED_RE.is_match(text),
     }
 }
 

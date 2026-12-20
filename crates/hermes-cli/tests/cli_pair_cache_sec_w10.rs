@@ -151,16 +151,21 @@ async fn assert_skills_config_rejections() {
         );
     }
 
-    for bad_dir in ["missing-skill", "linked-cfg-skill"] {
-        let err = run_skills_cfg(Some(bad_dir), None)
-            .await
-            .expect_err("missing skill dir or symlinked config.json must fail");
-        assert!(
-            err.to_string()
-                .contains("Invalid or missing skill directory"),
-            "{bad_dir}: {err}"
-        );
-    }
+    let linked_cfg = run_skills_cfg(Some("linked-cfg-skill"), None)
+        .await
+        .expect_err("symlinked config.json must fail");
+    assert!(
+        linked_cfg.to_string().contains("Invalid skill config path"),
+        "{linked_cfg}"
+    );
+
+    let no_dir = run_skills_cfg(Some("missing-skill"), Some("k=v"))
+        .await
+        .expect_err("setting a key for a skill with no folder must fail");
+    assert!(
+        no_dir.to_string().contains("No skill directory"),
+        "{no_dir}"
+    );
 
     let huge_err = run_skills_cfg(Some("huge-skill"), None)
         .await
@@ -177,6 +182,12 @@ async fn assert_skills_config_rejections() {
 }
 
 async fn assert_skills_config_roundtrip() {
+    run_skills_cfg(Some("missing-skill"), None)
+        .await
+        .expect("show for a skill with no folder reports no config");
+    run_skills_cfg(Some("missing-skill"), Some("mode"))
+        .await
+        .expect("get for a skill with no folder reports no config");
     run_skills_cfg(Some("demo-skill"), None)
         .await
         .expect("show absent config succeeds");
@@ -213,4 +224,18 @@ async fn skills_config_confines_paths_bounds_reads_and_writes_owner_only() {
     assert_skills_config_rejections().await;
     assert_skills_config_roundtrip().await;
     verify_demo_config(root);
+
+    let empty = tempfile::tempdir().expect("create home without skills dir");
+    let _empty_env = EnvReset::enter(empty.path());
+    run_skills_cfg(Some("demo-skill"), None)
+        .await
+        .expect("no skills folder reports no config, not an invalid name");
+    let no_skills = run_skills_cfg(Some("demo-skill"), Some("k=v"))
+        .await
+        .expect_err("setting a key with no skills folder must fail");
+    assert!(
+        no_skills.to_string().contains("No skill directory"),
+        "{no_skills}"
+    );
+    assert!(!empty.path().join("skills").exists());
 }

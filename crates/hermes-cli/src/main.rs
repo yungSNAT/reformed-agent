@@ -182,6 +182,8 @@ include!("main/setup_flow.rs");
 include!("main/doctor_routes.rs");
 include!("main/status_debug_profile.rs");
 include!("main/desktop_gateway.rs");
+#[path = "main/config_cmd.rs"]
+mod config_cmd;
 #[cfg(test)]
 mod isolated_test_profile;
 

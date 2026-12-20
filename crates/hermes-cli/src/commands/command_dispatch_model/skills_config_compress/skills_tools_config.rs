@@ -93,70 +93,6 @@ fn parse_skills_slash_invocation(args: &[&str]) -> Result<SkillsSlashInvocation,
     Ok(parsed)
 }
 
-const MAX_SKILLS_CLI_OUTPUT_BYTES: usize = 512 * 1024;
-const SKILLS_CLI_TIMEOUT: Duration = Duration::from_secs(60);
-
-async fn read_capped_stream<R: tokio::io::AsyncRead + Unpin>(
-    stream: Option<R>,
-    max_bytes: usize,
-) -> std::io::Result<Vec<u8>> {
-    use tokio::io::AsyncReadExt;
-    let Some(mut reader) = stream else {
-        return Ok(Vec::new());
-    };
-    let limit = (max_bytes as u64).saturating_add(1);
-    let mut buf = Vec::new();
-    (&mut reader).take(limit).read_to_end(&mut buf).await?;
-    if buf.len() > max_bytes {
-        buf.truncate(max_bytes);
-        let _ = tokio::io::copy(&mut reader, &mut tokio::io::sink()).await;
-        buf.extend_from_slice(b"\n...[output truncated]");
-    }
-    Ok(buf)
-}
-
-async fn run_bounded_skills_command(
-    mut cmd: tokio::process::Command,
-    timeout: Duration,
-    max_bytes: usize,
-) -> Result<String, AgentError> {
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    cmd.suppress_windows_console();
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| AgentError::Io(format!("Failed to execute skills command: {}", e)))?;
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let (status, out_bytes, err_bytes) = match tokio::time::timeout(timeout, async {
-        tokio::try_join!(
-            child.wait(),
-            read_capped_stream(stdout, max_bytes),
-            read_capped_stream(stderr, max_bytes),
-        )
-    })
-    .await
-    {
-        Ok(result) => result?,
-        Err(_) => {
-            let _ = child.kill().await;
-            let _ = child.wait().await;
-            return Err(AgentError::Io(format!(
-                "Skills command timed out after {}ms",
-                timeout.as_millis()
-            )));
-        }
-    };
-    Ok(format_skills_cli_output(
-        status.success(),
-        &status.to_string(),
-        &out_bytes,
-        &err_bytes,
-    ))
-}
-
 async fn run_skills_subcommand_via_cli(
     invocation: &SkillsSlashInvocation,
 ) -> Result<String, AgentError> {
@@ -179,7 +115,7 @@ async fn run_skills_subcommand_via_cli(
             cmd.arg("--extra").arg(extra);
         }
     }
-    run_bounded_skills_command(cmd, SKILLS_CLI_TIMEOUT, MAX_SKILLS_CLI_OUTPUT_BYTES).await
+    skills_cli_runner::run_skills_cli(cmd, invocation.action.as_deref()).await
 }
 
 fn format_skills_cli_output(success: bool, status: &str, stdout: &[u8], stderr: &[u8]) -> String {
