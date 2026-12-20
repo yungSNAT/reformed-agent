@@ -105,13 +105,7 @@ impl ParallelWebBackend {
             .send()
             .await
             .map_err(|e| ToolError::ExecutionFailed(format!("Parallel request failed: {e}")))?;
-        let status = resp.status();
-        if !status.is_success() {
-            return Err(sanitize_search_http_error("Parallel", status));
-        }
-        let text = resp.text().await.map_err(|e| {
-            ToolError::ExecutionFailed(format!("Failed to read Parallel response: {e}"))
-        })?;
+        let text = read_success_body(resp, "Parallel").await?;
         serde_json::from_str(&text).map_err(|e| {
             ToolError::ExecutionFailed(format!("Failed to parse Parallel response: {e}"))
         })
@@ -673,13 +667,7 @@ impl WebSearchBackend for XaiWebSearchBackend {
                 ToolError::ExecutionFailed(format!("xAI web search request failed: {e}"))
             })?;
 
-        let status = resp.status();
-        if !status.is_success() {
-            return Err(sanitize_search_http_error("xAI web search", status));
-        }
-        let text = resp.text().await.map_err(|e| {
-            ToolError::ExecutionFailed(format!("Failed to read xAI web search response: {e}"))
-        })?;
+        let text = read_success_body(resp, "xAI web search").await?;
 
         let data: Value = serde_json::from_str(&text).map_err(|e| {
             ToolError::ExecutionFailed(format!("Failed to parse xAI web search response: {e}"))
@@ -1001,13 +989,7 @@ impl WebSearchBackend for FirecrawlSearchBackend {
         let resp = req.send().await.map_err(|e| {
             ToolError::ExecutionFailed(format!("Firecrawl search request failed: {}", e))
         })?;
-        let status = resp.status();
-        if !status.is_success() {
-            return Err(sanitize_search_http_error("Firecrawl search", status));
-        }
-        let text = resp.text().await.map_err(|e| {
-            ToolError::ExecutionFailed(format!("Failed to read Firecrawl search response: {}", e))
-        })?;
+        let text = read_success_body(resp, "Firecrawl search").await?;
 
         let data: Value = serde_json::from_str(&text).map_err(|e| {
             ToolError::ExecutionFailed(format!("Failed to parse Firecrawl search response: {}", e))
@@ -1142,13 +1124,7 @@ impl WebExtractBackend for FirecrawlExtractBackend {
         .await
         .map_err(|e| ToolError::ExecutionFailed(format!("Firecrawl API request failed: {}", e)))?;
 
-        let status = resp.status();
-        if !status.is_success() {
-            return Err(sanitize_search_http_error("Firecrawl", status));
-        }
-        let text = resp.text().await.map_err(|e| {
-            ToolError::ExecutionFailed(format!("Failed to read Firecrawl response: {}", e))
-        })?;
+        let text = read_success_body(resp, "Firecrawl").await?;
 
         let data: Value = serde_json::from_str(&text).map_err(|e| {
             ToolError::ExecutionFailed(format!("Failed to parse Firecrawl response: {}", e))

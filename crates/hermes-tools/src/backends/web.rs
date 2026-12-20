@@ -17,7 +17,7 @@ use hermes_config::managed_gateway::{
 };
 use hermes_core::ToolError;
 
-use super::web_search_guard::{extract_search_result_objects, sanitize_search_http_error};
+use super::web_search_guard::{extract_search_result_objects, read_success_body};
 
 mod keenable;
 
@@ -716,13 +716,7 @@ impl WebSearchBackend for ExaSearchBackend {
             .await
             .map_err(|e| ToolError::ExecutionFailed(format!("Exa API request failed: {}", e)))?;
 
-        let status = resp.status();
-        if !status.is_success() {
-            return Err(sanitize_search_http_error("Exa", status));
-        }
-        let text = resp.text().await.map_err(|e| {
-            ToolError::ExecutionFailed(format!("Failed to read Exa response: {}", e))
-        })?;
+        let text = read_success_body(resp, "Exa").await?;
 
         // Parse and reformat the response
         let data: Value = serde_json::from_str(&text).map_err(|e| {
@@ -823,13 +817,7 @@ impl WebExtractBackend for ExaExtractBackend {
             .await
             .map_err(|e| ToolError::ExecutionFailed(format!("Exa extract request failed: {e}")))?;
 
-        let status = resp.status();
-        if !status.is_success() {
-            return Err(sanitize_search_http_error("Exa extract", status));
-        }
-        let text = resp.text().await.map_err(|e| {
-            ToolError::ExecutionFailed(format!("Failed to read Exa extract response: {e}"))
-        })?;
+        let text = read_success_body(resp, "Exa extract").await?;
 
         let data: Value = serde_json::from_str(&text).map_err(|e| {
             ToolError::ExecutionFailed(format!("Failed to parse Exa extract response: {e}"))
@@ -990,13 +978,7 @@ impl WebSearchBackend for TavilySearchBackend {
             .await
             .map_err(|e| ToolError::ExecutionFailed(format!("Tavily API request failed: {}", e)))?;
 
-        let status = resp.status();
-        if !status.is_success() {
-            return Err(sanitize_search_http_error("Tavily", status));
-        }
-        let text = resp.text().await.map_err(|e| {
-            ToolError::ExecutionFailed(format!("Failed to read Tavily response: {}", e))
-        })?;
+        let text = read_success_body(resp, "Tavily").await?;
 
         let data: Value = serde_json::from_str(&text).map_err(|e| {
             ToolError::ExecutionFailed(format!("Failed to parse Tavily response: {}", e))
@@ -1110,13 +1092,7 @@ impl WebExtractBackend for TavilyExtractBackend {
                 ToolError::ExecutionFailed(format!("Tavily extract request failed: {}", e))
             })?;
 
-        let status = resp.status();
-        if !status.is_success() {
-            return Err(sanitize_search_http_error("Tavily extract", status));
-        }
-        let text = resp.text().await.map_err(|e| {
-            ToolError::ExecutionFailed(format!("Failed to read Tavily extract response: {}", e))
-        })?;
+        let text = read_success_body(resp, "Tavily extract").await?;
 
         let data: Value = serde_json::from_str(&text).map_err(|e| {
             ToolError::ExecutionFailed(format!("Failed to parse Tavily extract response: {}", e))
@@ -1204,13 +1180,7 @@ impl WebCrawlBackend for TavilyCrawlBackend {
                 ToolError::ExecutionFailed(format!("Tavily crawl request failed: {}", e))
             })?;
 
-        let status = resp.status();
-        if !status.is_success() {
-            return Err(sanitize_search_http_error("Tavily crawl", status));
-        }
-        let text = resp.text().await.map_err(|e| {
-            ToolError::ExecutionFailed(format!("Failed to read Tavily crawl response: {}", e))
-        })?;
+        let text = read_success_body(resp, "Tavily crawl").await?;
 
         let data: Value = serde_json::from_str(&text).map_err(|e| {
             ToolError::ExecutionFailed(format!("Failed to parse Tavily crawl response: {}", e))
@@ -1413,13 +1383,7 @@ impl WebSearchBackend for SearxngSearchBackend {
         let resp = req.send().await.map_err(|e| {
             ToolError::ExecutionFailed(format!("SearXNG API request failed: {}", e))
         })?;
-        let status = resp.status();
-        if !status.is_success() {
-            return Err(sanitize_search_http_error("SearXNG", status));
-        }
-        let text = resp.text().await.map_err(|e| {
-            ToolError::ExecutionFailed(format!("Failed to read SearXNG response: {}", e))
-        })?;
+        let text = read_success_body(resp, "SearXNG").await?;
 
         let data: Value = serde_json::from_str(&text).map_err(|e| {
             ToolError::ExecutionFailed(format!("Failed to parse SearXNG response: {}", e))
@@ -1517,13 +1481,7 @@ impl WebSearchBackend for BraveFreeSearchBackend {
             .send()
             .await
             .map_err(|e| ToolError::ExecutionFailed(format!("Brave Search request failed: {e}")))?;
-        let status = resp.status();
-        if !status.is_success() {
-            return Err(sanitize_search_http_error("Brave Search", status));
-        }
-        let text = resp.text().await.map_err(|e| {
-            ToolError::ExecutionFailed(format!("Failed to read Brave Search response: {e}"))
-        })?;
+        let text = read_success_body(resp, "Brave Search").await?;
         let data: Value = serde_json::from_str(&text).map_err(|e| {
             ToolError::ExecutionFailed(format!("Failed to parse Brave Search response: {e}"))
         })?;
@@ -1637,13 +1595,7 @@ impl WebSearchBackend for DuckDuckGoSearchBackend {
             .map_err(|e| {
                 ToolError::ExecutionFailed(format!("DuckDuckGo search request failed: {e}"))
             })?;
-        let status = resp.status();
-        if !status.is_success() {
-            return Err(sanitize_search_http_error("DuckDuckGo", status));
-        }
-        let text = resp.text().await.map_err(|e| {
-            ToolError::ExecutionFailed(format!("Failed to read DuckDuckGo response: {e}"))
-        })?;
+        let text = read_success_body(resp, "DuckDuckGo").await?;
         let data: Value = serde_json::from_str(&text).map_err(|e| {
             ToolError::ExecutionFailed(format!("Failed to parse DuckDuckGo response: {e}"))
         })?;

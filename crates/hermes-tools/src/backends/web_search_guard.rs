@@ -24,6 +24,23 @@ pub fn sanitize_search_http_error(backend: &str, status: StatusCode) -> ToolErro
     ToolError::ExecutionFailed(format!("{backend} API error (HTTP {code}){hint}"))
 }
 
+/// Check the status of a search-backend response and read its body.
+///
+/// A non-success status yields the sanitised, status-only error from
+/// [`sanitize_search_http_error`]; the upstream body is never read in that case.
+pub(super) async fn read_success_body(
+    resp: reqwest::Response,
+    label: &str,
+) -> Result<String, ToolError> {
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(sanitize_search_http_error(label, status));
+    }
+    resp.text()
+        .await
+        .map_err(|e| ToolError::ExecutionFailed(format!("Failed to read {label} response: {e}")))
+}
+
 /// Return the JSON object entries of the first array found at `pointers`.
 ///
 /// Fails only if `response` is not a JSON object. A reply with no array
@@ -103,5 +120,57 @@ mod tests {
         let rows = extract_search_result_objects("Parallel", &nested_ok, pointers).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["title"], "Hi");
+    }
+
+    async fn serve_once(raw: &'static str) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let url = format!("http://{}/", listener.local_addr().expect("addr"));
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let (mut sock, _) = listener.accept().await.expect("accept");
+            let mut buf = [0u8; 1024];
+            let _ = sock.read(&mut buf).await;
+            sock.write_all(raw.as_bytes()).await.expect("write");
+        });
+        url
+    }
+
+    #[tokio::test]
+    async fn read_success_body_returns_the_body_on_success() {
+        let url =
+            serve_once("HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello")
+                .await;
+        let resp = reqwest::get(&url).await.expect("response");
+        assert_eq!(read_success_body(resp, "X").await.unwrap(), "hello");
+    }
+
+    #[tokio::test]
+    async fn read_success_body_sanitises_a_failure_status() {
+        let url = serve_once(
+            "HTTP/1.1 429 Too Many Requests\r\nContent-Length: 6\r\nConnection: close\r\n\r\nsecret",
+        )
+        .await;
+        let resp = reqwest::get(&url).await.expect("response");
+        let err = read_success_body(resp, "X").await.unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Tool execution failed: X API error (HTTP 429): rate limit or quota reached, retry later"
+        );
+    }
+
+    #[tokio::test]
+    async fn read_success_body_labels_a_truncated_body() {
+        let url =
+            serve_once("HTTP/1.1 200 OK\r\nContent-Length: 50\r\nConnection: close\r\n\r\nshort")
+                .await;
+        let resp = reqwest::get(&url).await.expect("response");
+        let err = read_success_body(resp, "X extract").await.unwrap_err();
+        assert!(
+            err.to_string()
+                .starts_with("Tool execution failed: Failed to read X extract response: "),
+            "{err}"
+        );
     }
 }
