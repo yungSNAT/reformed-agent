@@ -21,19 +21,32 @@ fn accepts_valid_metadata_and_windows_home() {
         "serviceTier": "auto"
     });
     let update = session_meta_from_params(params.as_object().expect("object")).expect("valid");
-    assert_eq!(
-        update.base_url.as_deref(),
-        Some("https://router.example/v1")
-    );
-    assert_eq!(update.profile.as_deref(), Some("team-1.v2"));
-    assert_eq!(update.home.as_deref(), Some("/profiles/work"));
-    assert_eq!(
-        update
-            .config_options
-            .get("service_tier")
-            .map(String::as_str),
-        Some("auto")
-    );
+    let fields = [
+        (update.model.as_deref(), "gpt-4o"),
+        (update.provider.as_deref(), "openrouter"),
+        (update.api_mode.as_deref(), "responses"),
+        (update.base_url.as_deref(), "https://router.example/v1"),
+        (update.profile.as_deref(), "team-1.v2"),
+        (update.home.as_deref(), "/profiles/work"),
+        (update.title.as_deref(), "Workspace"),
+        (
+            update
+                .config_options
+                .get("reasoning_effort")
+                .map(String::as_str),
+            "high",
+        ),
+        (
+            update
+                .config_options
+                .get("service_tier")
+                .map(String::as_str),
+            "auto",
+        ),
+    ];
+    for (got, want) in fields {
+        assert_eq!(got, Some(want));
+    }
     for home in [r"C:\profiles\work", "/profiles/a..b"] {
         assert_eq!(meta("home", home).expect(home).home.as_deref(), Some(home));
     }
