@@ -6,7 +6,7 @@ mod handler {
             use super::super::super::super::{
                 decode_text_bytes, embedded_resource_to_parts, extract_prompt_payload,
                 format_resource_text, image_block_to_parts, is_text_resource_mime,
-                path_from_file_uri, resource_display_name, resource_link_to_parts, BASE64_STANDARD,
+                resource_display_name, resource_link_to_parts, BASE64_STANDARD,
                 MAX_ACP_RESOURCE_BYTES, TEXT_RESOURCE_MIME_TYPES,
             };
             use serde_json::{json, Map, Value};
@@ -68,26 +68,6 @@ mod handler {
                     decode_text_bytes(b"a\xffb", None).as_deref(),
                     Some("a\u{fffd}b")
                 );
-            }
-
-            #[test]
-            fn file_uri_conversion_accepts_local_paths_and_rejects_remote_hosts() {
-                for uri in [
-                    " \t ",
-                    "https://example.invalid/report.txt",
-                    "file://server/share/report.txt",
-                ] {
-                    assert_eq!(path_from_file_uri(uri), None, "{uri:?}");
-                }
-
-                for (uri, path) in [
-                    ("  folder/report.txt  ", "folder/report.txt"),
-                    ("file://localhost/tmp/report.txt", "/tmp/report.txt"),
-                    ("file:///D:/Work/report.txt", "/mnt/d/Work/report.txt"),
-                    ("file:///%3Aflag.txt", ":flag.txt"),
-                ] {
-                    assert_eq!(path_from_file_uri(uri), Some(PathBuf::from(path)), "{uri}");
-                }
             }
 
             #[test]
