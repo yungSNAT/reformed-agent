@@ -81,6 +81,7 @@ pub enum AcpMethod {
     ForkSession,
     ListSessions,
     Cancel,
+    CloseSession,
 
     // -- Prompt (core) --
     Prompt,
@@ -115,6 +116,7 @@ impl From<&str> for AcpMethod {
             "session/fork" | "fork_session" => Self::ForkSession,
             "session/list" | "list_sessions" => Self::ListSessions,
             "session/cancel" | "cancel" => Self::Cancel,
+            "session/close" | "close_session" => Self::CloseSession,
             "session/prompt" | "prompt" => Self::Prompt,
             "session/set_model" | "set_session_model" => Self::SetSessionModel,
             "session/set_mode" | "set_session_mode" => Self::SetSessionMode,
@@ -179,6 +181,8 @@ pub struct PromptCapabilities {
 /// Session-level capabilities.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct SessionCapabilities {
+    #[serde(default)]
+    pub close: bool,
     #[serde(default)]
     pub fork: bool,
     #[serde(default)]
@@ -460,6 +464,8 @@ mod tests {
         assert_eq!(AcpMethod::from("prompt"), AcpMethod::Prompt);
         assert_eq!(AcpMethod::from("session/prompt"), AcpMethod::Prompt);
         assert_eq!(AcpMethod::from("cancel"), AcpMethod::Cancel);
+        assert_eq!(AcpMethod::from("session/close"), AcpMethod::CloseSession);
+        assert_eq!(AcpMethod::from("close_session"), AcpMethod::CloseSession);
         assert_eq!(
             AcpMethod::from("session/set_config_option"),
             AcpMethod::SetConfigOption
@@ -544,6 +550,7 @@ mod tests {
             load_session: true,
             prompt_capabilities: Some(PromptCapabilities { image: true }),
             session_capabilities: Some(SessionCapabilities {
+                close: true,
                 fork: true,
                 list: true,
                 resume: true,
@@ -555,6 +562,7 @@ mod tests {
         assert_eq!(json["loadSession"], true);
         assert_eq!(json["promptCapabilities"]["image"], true);
         assert_eq!(json["sessionCapabilities"]["fork"], true);
+        assert_eq!(json["sessionCapabilities"]["close"], true);
         assert_eq!(json["streaming"], true);
     }
 }

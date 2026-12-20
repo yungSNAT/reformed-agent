@@ -16,6 +16,7 @@ impl AcpHandler for HermesAcpHandler {
                         load_session: true,
                         prompt_capabilities: Some(PromptCapabilities { image: true }),
                         session_capabilities: Some(SessionCapabilities {
+                            close: true,
                             fork: true,
                             list: true,
                             resume: true,
@@ -231,6 +232,8 @@ impl AcpHandler for HermesAcpHandler {
                 tracing::info!("Cancelled session {}", session_id);
                 AcpResponse::success(request.id, json!({"cancelled": true}))
             }
+
+            AcpMethod::CloseSession => self.close_session(request).await,
 
             // -- Prompt (core) ----------------------------------------------
             AcpMethod::Prompt => {

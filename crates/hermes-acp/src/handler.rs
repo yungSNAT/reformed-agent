@@ -107,6 +107,8 @@ include!("handler/hermes_handler_impl.rs");
 include!("handler/session_helpers.rs");
 include!("handler/request_dispatch.rs");
 
+mod session_close;
+
 /// A test's step for one session, run when a prompt for it finds the turn
 /// busy, at the last point before the handler answers: it forces another
 /// task's step into that window.

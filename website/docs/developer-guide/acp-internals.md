@@ -41,7 +41,7 @@ Stdout is reserved for ACP JSON-RPC transport. Human-readable logs go to stderr.
 Responsibilities:
 
 - initialize / authenticate
-- new/load/resume/fork/list/cancel session methods
+- new/load/resume/fork/list/cancel/close session methods
 - prompt execution
 - session model switching
 - wiring sync AIAgent callbacks into ACP async notifications
@@ -132,6 +132,15 @@ prompt(..., session_id)
 - sets the session cancel event
 - calls `agent.interrupt()` when available
 - causes the prompt response to return `stop_reason="cancelled"`
+
+### Closing
+
+`session/close` (advertised as `sessionCapabilities.close`) lets the editor close one session whilst it keeps running:
+
+- removes the session, so a later prompt for it is refused
+- interrupts its running turn as `session/cancel` does; that prompt returns `stop_reason="cancelled"`
+- answers `{}` once the turn has ended, or after 10 seconds if it has not
+- answers `{}` for a session that does not exist or is already closed
 
 ### Forking
 
