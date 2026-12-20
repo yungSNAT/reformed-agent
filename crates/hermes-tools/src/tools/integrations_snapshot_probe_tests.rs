@@ -83,10 +83,15 @@ async fn memory_panel_enforces_timeout_on_stalled_health_probe() {
     let addr = listener.local_addr().expect("addr");
     let _hold = tokio::spawn(async move {
         let (_stream, _) = listener.accept().await.expect("accept");
-        tokio::time::sleep(Duration::from_secs(5)).await;
+        std::future::pending::<()>().await;
     });
 
-    let panel = memory_panel(&format!("http://{addr}"), 100, true).await;
+    let panel = tokio::time::timeout(
+        Duration::from_secs(3),
+        memory_panel(&format!("http://{addr}"), 100, true),
+    )
+    .await
+    .expect("probe must end through its own request timeout");
     assert_eq!(panel["probe"], "WARN");
     assert_eq!(panel["status"], "warn");
     assert!(panel.get("http_status").is_none());
