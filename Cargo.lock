@@ -2932,6 +2932,7 @@ dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",
  "futures",
+ "hermes-agent",
  "hermes-config",
  "hermes-core",
  "hermes-cron",
