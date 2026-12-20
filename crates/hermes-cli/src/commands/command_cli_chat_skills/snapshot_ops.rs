@@ -314,6 +314,8 @@ fn append_skills_tree<W: io::Write>(
 fn write_skills_archive(skills_dir: &Path, tar_gz: &mut File) -> io::Result<usize> {
     let mut tar = tar::Builder::new(GzEncoder::new(tar_gz, Compression::default()));
     tar.follow_symlinks(false);
+    // Import accepts regular files only; tar would otherwise write files with holes as GNU sparse.
+    tar.sparse(false);
     tar.append_dir("skills", skills_dir)?;
     let mut budget = ExportBudget {
         entries: MAX_SNAPSHOT_ENTRIES - 1,
