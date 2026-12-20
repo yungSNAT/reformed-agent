@@ -237,6 +237,10 @@ async fn auto_tier_moves_a_paused_chat_to_one_hour_as_upstream_does() {
     let (mut routed, _provider, _home) = lifecycle_agent("auto-paused", auto);
     routed.config.model = "openrouter:anthropic/claude-test".into();
     assert_eq!(routed.prompt_cache_ttl(), FiveMinutes);
+    routed.config.session_id = Some("auto-routed".into());
+    crate::context::tool_result_prune::record_cache_touch_at("auto-routed", paused);
+    routed.upgrade_auto_cache_tier();
+    assert!(!crate::context::cache_tier::is_upgraded("auto-routed"));
     for pin in [FiveMinutes, OneHour] {
         let pinned = hermes_config::PromptCachingConfig {
             cache_ttl: pin,

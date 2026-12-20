@@ -1715,7 +1715,8 @@ delegation:
   # provider: "openrouter"                  # Override provider (empty = inherit parent)
   # base_url: "http://localhost:1234/v1"    # Direct OpenAI-compatible endpoint (takes precedence over provider)
   # api_key: "local-key"                    # API key for base_url (falls back to OPENAI_API_KEY)
-  # max_iterations: 50                      # Turn cap per child (default 50). 0, -1, null or "unlimited" = no turn cap; the child then runs until it finishes, reaches the 600-second child timeout or the cost cap, or is interrupted.
+  # max_iterations: 50                      # Counted turns per child. Turns using only execute_code are exempt by default.
+                                            # 0, a negative number, null or "unlimited" removes the cap. There is no default cost cap.
   max_concurrent_children: 3                # Parallel children per batch (floor 1, no ceiling). Also via DELEGATION_MAX_CONCURRENT_CHILDREN env var.
   max_spawn_depth: 1                        # Delegation tree depth cap (1-3, clamped). 1 = flat (default): parent spawns leaves that cannot delegate. 2 = orchestrator children can spawn leaf grandchildren. 3 = three levels.
   orchestrator_enabled: true                # Global kill switch. When false, role="orchestrator" is ignored and every child is forced to leaf regardless of max_spawn_depth.

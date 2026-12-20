@@ -163,14 +163,20 @@ Certain toolsets are blocked for subagents regardless of what you specify:
 
 ## Max Iterations
 
-Each subagent stops after **50** turns unless `delegation.max_iterations` sets another cap. Earlier releases of this port capped each child at 12 turns (fewer when the parent's `max_turns` was low); the default is now 50, and the parent's `max_turns` no longer limits its children. **A long delegated task can therefore make more model calls and cost more than before.** A child also stops at the child timeout below, at `agent.max_session_cost_usd` or the parent's remaining budget, or when the parent is interrupted.
+Each child gets **50 counted turns** by default, up from at most 12 in earlier releases. The parent's `max_turns` no longer limits its children. A turn spent only on `execute_code` does not count unless you enable `agent.count_execute_code_turns`. **A child can make more than 50 model calls and cost more than before.**
+
+Set `delegation.max_iterations` in `config.yaml` to change the cap for every child. Passing `max_iterations` to `delegate_task` has no effect.
 
 ```yaml
 delegation:
-  max_iterations: 30   # default 50; null, 0, -1 or "unlimited" = no turn cap
+  max_iterations: 30
 ```
 
-Without a turn cap a child still stops at the child timeout, the cost cap or a parent interrupt. `HERMES_MAX_TURNS_UNLIMITED=1` lifts this cap as it lifts `agent.max_turns`. A value the setting cannot read is logged and the default of 50 applies. The setting applies to every child; a `max_iterations` value passed to `delegate_task` is not used.
+Values of 1 or more round down to whole turns. Invalid values, including positive fractions below 1, floating-point zero (`0.0`) and non-finite numbers, trigger a warning and keep the default of 50.
+
+There is no cost cap by default. If you set `agent.max_session_cost_usd`, the child also respects the parent's remaining budget when known. Missing usage counts as zero, so a budget cannot stop spending the provider does not report. The timeout and parent interrupts are cooperative.
+
+To remove the turn cap, set `max_iterations` to `null`, the integer `0`, a finite negative number or `"unlimited"`. Outside isolated sessions, `HERMES_MAX_TURNS_UNLIMITED=1` removes both parent and child turn caps.
 
 ## Child Timeout
 
@@ -213,12 +219,8 @@ delegate_task(
 
 ## Lifetime and Durability
 
-:::warning delegate_task is synchronous — not durable
-`delegate_task` runs **inside the parent's current turn**. It blocks the parent until every child finishes (or is cancelled). It is **not** a background job queue:
-
-- If the parent is interrupted (user sends a new message, `/stop`, `/new`), all active children are cancelled and return `status="interrupted"`. Their in-progress work is discarded.
-- Children do **not** continue running after the parent turn ends.
-- Cancelled children return a structured result (`status="interrupted"`, `exit_reason="interrupted"`), but because the parent was interrupted too, that result often never makes it into a user-visible reply.
+:::warning Foreground delegation ends with the parent turn
+By default, `delegate_task` waits for the children inside the parent's current turn. Interrupting the parent requests cancellation of active children. A cancelled child returns `status="cancelled"`, but the interrupted parent may never show that result. Cancellation does not undo changes a tool has already made.
 
 For **durable long-running work** that must survive interrupts or outlive the current turn, use:
 
@@ -254,7 +256,7 @@ For **durable long-running work** that must survive interrupts or outlive the cu
 ```yaml
 # In ~/.hermes/config.yaml
 delegation:
-  max_iterations: 50                        # Max turns per child (default: 50)
+  max_iterations: 50                        # Counted turns per child (default 50)
   # max_concurrent_children: 3              # Parallel children per batch (default: 3)
   # max_spawn_depth: 1                      # Tree depth (1-3, default 1 = flat). Raise to 2 to allow orchestrator children to spawn leaves; 3 for three levels.
   # orchestrator_enabled: true              # Disable to force all children to leaf role.

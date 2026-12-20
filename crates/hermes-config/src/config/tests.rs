@@ -729,12 +729,18 @@ prompt_caching:
         assert_eq!(read("\" 9 \""), Some(9));
         assert_eq!(read("\"4.5\""), Some(4));
         assert_eq!(read("99999999999"), Some(u32::MAX));
+        for sub_turn in ["0.5", "0.999", "1e-6", "\"0.01\"", "\" 0.5 \""] {
+            assert_eq!(read(sub_turn), None, "{sub_turn} must keep the default cap");
+        }
         // An explicit opt-out is `Some(0)`: no turn cap.
-        for unlimited in ["null", "0", "-1", "-1.5", "-.inf", "unlimited", "\" Unlimited \""] {
+        for unlimited in ["null", "0", "\"0\"", "-1", "-1.5", "unlimited", "\" Unlimited \""] {
             assert_eq!(read(unlimited), Some(0), "{unlimited}");
         }
         // A typo is unset, so the default cap still holds.
-        for unreadable in ["30x", "\"\"", "true", "[1]", ".nan", "\"NaN\""] {
+        for unreadable in [
+            "1e-999", "\"1e-999\"", "0.0", "\"0.0\"", "-1e999", "\"-1e999\"", "-.inf", "\"-inf\"",
+            "30x", "\"\"", "true", "[1]", ".nan", "\"NaN\"", ".inf", "\"inf\"",
+        ] {
             assert_eq!(read(unreadable), None, "{unreadable}");
         }
         let cfg: GatewayConfig = serde_yaml::from_str("delegation:\n  max_iterations: 5\n").unwrap();

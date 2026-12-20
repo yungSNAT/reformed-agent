@@ -1,13 +1,16 @@
 impl AgentLoop {
     /// The cache tier in force (see [`crate::context::cache_tier::effective`]).
     fn prompt_cache_ttl(&self) -> hermes_config::PromptCacheTtl {
-        let (provider, _) = self.extract_provider_and_model(&self.config.model);
         crate::context::cache_tier::effective(
             self.config.prompt_caching.cache_ttl,
-            provider == "anthropic",
+            self.uses_anthropic_cache(),
             self.human_paced(),
             self.config.session_id.as_deref(),
         )
+    }
+
+    fn uses_anthropic_cache(&self) -> bool {
+        self.extract_provider_and_model(&self.config.model).0 == "anthropic"
     }
 
     fn human_paced(&self) -> bool {
@@ -20,6 +23,9 @@ impl AgentLoop {
     /// Run start under `cache_ttl: auto`: a paused human-paced chat moves to
     /// `1h` (see [`crate::context::cache_tier::upgrade_after_pause`]).
     fn upgrade_auto_cache_tier(&self) {
+        if !self.uses_anthropic_cache() {
+            return;
+        }
         crate::context::cache_tier::upgrade_after_pause(
             self.config.prompt_caching.cache_ttl,
             self.human_paced(),
@@ -168,18 +174,16 @@ impl AgentLoop {
             return;
         }
         let config = self.config.clone();
+        let cache_ttl = self.prompt_cache_ttl();
         crate::context::cache_keep_alive::arm(
             session_id,
             crate::context::cache_keep_alive::KeepAlivePlan {
-                ttl: tool_result_prune::cache_ttl_for_model(
-                    &self.config.model,
-                    self.prompt_cache_ttl(),
-                ),
+                ttl: tool_result_prune::cache_ttl_for_model(&self.config.model, cache_ttl),
                 max_pings: keep_alive.pings(),
                 max_idle: Duration::from_secs(keep_alive.max_idle_seconds()),
                 max_cost_usd: self.config.max_cost_usd,
                 cost: Arc::new(move |usage, model| estimate_usage_cost_usd(usage, model, &config)),
-                write_price_factor: match self.prompt_cache_ttl() {
+                write_price_factor: match cache_ttl {
                     hermes_config::PromptCacheTtl::OneHour => 2.0 / 1.25,
                     _ => 1.0,
                 },

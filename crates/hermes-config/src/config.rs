@@ -304,15 +304,15 @@ pub struct DelegationConfig {
     pub max_iterations: Option<u32>,
 }
 
-/// A turn limit read as upstream reads `agent.max_turns`: a positive number
-/// (or numeric string) is the limit; null, 0, a negative number or
-/// `"unlimited"` is `Some(0)`, no turn cap. Anything else is logged and read
-/// as unset, so a typo keeps the default cap instead of removing it.
+/// A limit of at least one turn rounds down to a whole number. Null, integer
+/// zero, finite negative numbers and `"unlimited"` remove the cap.
 fn deserialize_turn_limit<'de, D>(deserializer: D) -> Result<Option<u32>, D::Error>
 where
     D: Deserializer<'de>,
 {
-    let float = |f: f64| (!f.is_nan()).then_some(f as i64);
+    // YAML has already rounded underflows such as 1e-999 to floating zero.
+    // Only integer zero can unambiguously request an unlimited turn budget.
+    let float = |f: f64| (f.is_finite() && !(0.0..1.0).contains(&f)).then_some(f as i64);
     let raw = serde_yaml::Value::deserialize(deserializer)?;
     let n = match &raw {
         serde_yaml::Value::Null => Some(0),
@@ -325,7 +325,7 @@ where
         _ => None,
     };
     if n.is_none() {
-        tracing::warn!("delegation.max_iterations {raw:?} is not a number or 'unlimited'; using the default cap");
+        tracing::warn!("invalid delegation.max_iterations, using the default cap");
     }
     Ok(n.map(|n| u32::try_from(n.max(0)).unwrap_or(u32::MAX)))
 }

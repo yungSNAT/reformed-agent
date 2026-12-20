@@ -4,8 +4,8 @@
 //! actually spawn a bounded child [`AgentLoop`] rather than just returning a
 //! signal envelope. The orchestrator is responsible for:
 //!
-//! - building a restricted child [`AgentConfig`] (depth+1, half-remaining turn
-//!   budget, isolated session id)
+//! - building a restricted child [`AgentConfig`] with its own turn cap and
+//!   session ID, one level deeper than the parent
 //! - running the child with a wall-clock timeout and cooperative cancellation
 //!   tied to the parent's [`InterruptController`]
 //! - persisting a lineage record per sub-agent under
@@ -441,8 +441,7 @@ impl SubAgentOrchestrator {
         child.prompt_caching.keep_alive.max_pings = 0;
         child.session_id = Some(child_session_id);
         // `delegation.max_iterations` caps each child, 50 turns when unset.
-        // An explicit 0 lifts the turn cap; the wall-clock timeout, cost cap
-        // and parent interrupt still stop the child.
+        // Zero lifts the turn cap. The timeout and cancellation are cooperative.
         child.max_turns = parent
             .delegation_max_iterations
             .unwrap_or(DEFAULT_SUB_AGENT_MAX_TURNS);
@@ -1053,8 +1052,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_child_without_a_turn_cap_still_stops_on_budget_timeout_and_interrupt() {
+        // Stop before the third invalid tool call would end the loop independently.
+        assert!(AgentConfig::default().invalid_tool_call_max_retries > 2);
         let parsed = run_endless_child(
-            Some(3),
+            Some(2),
             endless_provider(Duration::ZERO, None, Arc::default()),
             InterruptController::new(),
             Duration::from_secs(30),
@@ -1062,7 +1063,7 @@ mod tests {
         )
         .await;
         assert_eq!(parsed["status"], "completed", "{parsed}");
-        assert_eq!(parsed["total_turns"], 3, "{parsed}");
+        assert_eq!(parsed["total_turns"], 2, "{parsed}");
         assert_eq!(parsed["finished_naturally"], false, "{parsed}");
 
         // Turn cap opted out: the parent's remaining budget ($0.01) stops it
@@ -1103,7 +1104,9 @@ mod tests {
         let trigger = tokio::spawn({
             let interrupt = interrupt.clone();
             async move {
-                entered.notified().await;
+                tokio::time::timeout(Duration::from_secs(5), entered.notified())
+                    .await
+                    .expect("the child should reach its provider before the timeout");
                 interrupt.interrupt(None);
             }
         });
