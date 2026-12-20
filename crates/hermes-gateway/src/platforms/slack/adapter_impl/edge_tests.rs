@@ -14,21 +14,17 @@ fn test_adapter(api_base: String) -> SlackAdapter {
     adapter
 }
 
-fn closed_local_base() -> String {
+fn closed_local_base() -> (String, Option<tokio::net::TcpSocket>) {
     let reserved = tokio::net::TcpSocket::new_v4().expect("socket");
     reserved
         .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
         .expect("bind");
     let port = reserved.local_addr().expect("addr").port();
-    // Bound but never listening, the socket refuses connections; leaked, it
-    // keeps the port from any other test for the rest of the run. macOS drops
-    // a connection to such a socket instead of refusing it, so there the port
-    // is released.
-    #[cfg(target_os = "macos")]
-    drop(reserved);
-    #[cfg(not(target_os = "macos"))]
-    std::mem::forget(reserved);
-    format!("http://127.0.0.1:{port}")
+    // macOS drops connections to bound idle sockets instead of refusing them.
+    (
+        format!("http://127.0.0.1:{port}"),
+        cfg!(not(target_os = "macos")).then_some(reserved),
+    )
 }
 
 #[test]
@@ -66,7 +62,8 @@ fn slack_config_socket_and_helper_edge_cases() {
 
 #[test]
 fn slack_reactions_enabled_and_poisoned_warning_locks() {
-    let adapter = test_adapter(closed_local_base());
+    let (base, _reserved) = closed_local_base();
+    let adapter = test_adapter(base);
     let _ = adapter.reactions_enabled();
 
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -90,7 +87,8 @@ fn slack_reactions_enabled_and_poisoned_warning_locks() {
 
 #[tokio::test]
 async fn slack_adapter_network_and_json_parse_error_paths() {
-    let closed = test_adapter(closed_local_base());
+    let (base, _reserved) = closed_local_base();
+    let closed = test_adapter(base);
     assert!(closed.get_socket_mode_url().await.is_err());
     assert!(closed.list_user_conversations().await.is_err());
     assert!(closed.get_permalink("C1", "1.0").await.is_err());
@@ -136,7 +134,8 @@ async fn slack_adapter_network_and_json_parse_error_paths() {
 
 #[tokio::test]
 async fn slack_adapter_upload_transport_and_parse_errors() {
-    let closed = test_adapter(closed_local_base());
+    let (base, _reserved) = closed_local_base();
+    let closed = test_adapter(base);
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/files.getUploadURLExternal"))
@@ -158,7 +157,7 @@ async fn slack_adapter_upload_transport_and_parse_errors() {
         .await
         .is_err());
 
-    let closed_upload_base = closed_local_base();
+    let (closed_upload_base, _upload_port) = closed_local_base();
     let upload_server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/files.getUploadURLExternal"))

@@ -100,21 +100,17 @@ fn start_server(status: u16, body: &str) -> MockServer {
     }
 }
 
-fn unreachable_endpoint() -> String {
+fn unreachable_endpoint() -> (String, Option<tokio::net::TcpSocket>) {
     let reserved = tokio::net::TcpSocket::new_v4().expect("socket");
     reserved
         .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
         .expect("bind");
     let addr = reserved.local_addr().expect("addr");
-    // Bound but never listening, the socket refuses connections; leaked, it
-    // keeps the port from any other test for the rest of the run. macOS drops
-    // a connection to such a socket instead of refusing it, so there the port
-    // is released.
-    #[cfg(target_os = "macos")]
-    drop(reserved);
-    #[cfg(not(target_os = "macos"))]
-    std::mem::forget(reserved);
-    format!("http://{addr}")
+    // macOS drops connections to bound idle sockets instead of refusing them.
+    (
+        format!("http://{addr}"),
+        cfg!(not(target_os = "macos")).then_some(reserved),
+    )
 }
 
 fn make_state(endpoint: &str, session_id: &str) -> VikingState {
@@ -240,7 +236,8 @@ fn drain_joins_panicked_writer_and_clears_session() {
 
 #[test]
 fn commit_session_with_blank_id_is_false() {
-    let st = make_state(&unreachable_endpoint(), "   ");
+    let (endpoint, _reserved) = unreachable_endpoint();
+    let st = make_state(&endpoint, "   ");
     assert!(!commit_openviking_session(&st));
 }
 
@@ -304,7 +301,8 @@ fn prefetch_returns_empty_without_state_or_short_query_or_failures() {
     let empty = OpenVikingMemoryPlugin::new();
     assert_eq!(empty.prefetch("what do I like to drink?", "s"), "");
 
-    let plugin = plugin_with_state(make_state(&unreachable_endpoint(), "s"));
+    let (endpoint, _reserved) = unreachable_endpoint();
+    let plugin = plugin_with_state(make_state(&endpoint, "s"));
     assert_eq!(plugin.prefetch("hi", "s"), "");
 
     let server = start_server(500, "{}");
@@ -331,7 +329,8 @@ fn sync_turn_skips_blank_user_and_missing_state() {
     assert!(none.state.lock().unwrap().is_none());
     assert!(none.inflight_writers.lock().unwrap().is_empty());
 
-    let plugin = plugin_with_state(make_state(&unreachable_endpoint(), "s"));
+    let (endpoint, _reserved) = unreachable_endpoint();
+    let plugin = plugin_with_state(make_state(&endpoint, "s"));
     plugin.sync_turn("   ", "reply", "s");
     assert_eq!(turn_count(&plugin), 0);
     assert!(plugin.inflight_writers.lock().unwrap().is_empty());
@@ -339,7 +338,8 @@ fn sync_turn_skips_blank_user_and_missing_state() {
 
 #[test]
 fn sync_turn_skips_when_no_session_id_available() {
-    let plugin = plugin_with_state(make_state(&unreachable_endpoint(), ""));
+    let (endpoint, _reserved) = unreachable_endpoint();
+    let plugin = plugin_with_state(make_state(&endpoint, ""));
     plugin.sync_turn("hello there friend", "reply", "   ");
     assert_eq!(turn_count(&plugin), 0);
     assert!(plugin.inflight_writers.lock().unwrap().is_empty());

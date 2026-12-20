@@ -2,7 +2,7 @@ use super::*;
 
 #[tokio::test]
 async fn expired_tenant_token_triggers_refresh() {
-    let adapter = adapter_without_token();
+    let (adapter, _reserved) = adapter_without_token();
     if let Some(old) = Instant::now().checked_sub(Duration::from_secs(TOKEN_EXPIRY_SECS)) {
         *adapter.tenant_token.write().await = Some(CachedToken {
             value: "old".into(),
@@ -17,7 +17,7 @@ async fn expired_tenant_token_triggers_refresh() {
 
 #[tokio::test]
 async fn messaging_requests_report_transport_errors() {
-    let adapter = adapter_with_token().await;
+    let (adapter, _reserved) = adapter_with_token().await;
     let card = FeishuCard::new()
         .with_header("T", Some("blue"))
         .add_markdown("**x**");
@@ -85,7 +85,7 @@ async fn messaging_requests_report_transport_errors() {
 
 #[tokio::test]
 async fn image_and_audio_uploads_report_errors() {
-    let adapter = adapter_with_token().await;
+    let (adapter, _reserved) = adapter_with_token().await;
     let dir = tempfile::tempdir().expect("tempdir");
 
     assert_send_failed(
@@ -211,7 +211,7 @@ async fn check_api_response_variants() {
 
 #[tokio::test]
 async fn trait_start_stop_and_metadata() {
-    let adapter = adapter_with_token().await;
+    let (adapter, _reserved) = adapter_with_token().await;
     assert_eq!(adapter.platform_name(), "feishu");
     assert!(!adapter.is_running());
 
@@ -225,7 +225,7 @@ async fn trait_start_stop_and_metadata() {
 
 #[tokio::test]
 async fn trait_message_methods_propagate_errors() {
-    let adapter = adapter_with_token().await;
+    let (adapter, _reserved) = adapter_with_token().await;
 
     assert_send_failed(
         adapter
@@ -245,7 +245,7 @@ async fn trait_message_methods_propagate_errors() {
 
 #[tokio::test]
 async fn trait_send_file_paths() {
-    let adapter = adapter_with_token().await;
+    let (adapter, _reserved) = adapter_with_token().await;
     let dir = tempfile::tempdir().expect("tempdir");
 
     let missing = dir.path().join("nope.txt");
@@ -278,8 +278,9 @@ async fn trait_send_file_paths() {
 
 #[tokio::test]
 async fn trait_send_image_url_falls_back_and_errors() {
-    let adapter = adapter_with_token().await;
-    let url = closed_local_url();
+    let (adapter, _reserved) = adapter_with_token().await;
+    let (base, _url_port) = closed_local_url();
+    let url = format!("{base}/pic.png");
     let result = adapter.send_image_url("oc_1", &url, Some("caption")).await;
     assert!(result.is_err());
 }
@@ -310,7 +311,7 @@ async fn send_file_surfaces_message_post_transport_error() {
     let doc = dir.path().join("notes.txt");
     std::fs::write(&doc, "hello").expect("write");
 
-    let mut adapter = adapter_with_token().await;
+    let (mut adapter, _reserved) = adapter_with_token().await;
     adapter.api_base = format!("http://{addr}");
     adapter.client = Client::builder()
         .no_proxy()
