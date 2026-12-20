@@ -37,7 +37,9 @@ pub(crate) fn reject_control_chars(raw: &str) -> Result<&str, String> {
 }
 
 fn raw_authority_has_at(trimmed: &str) -> bool {
-    trimmed.split_once("://").is_some_and(|(_, rest)| {
+    trimmed.split_once(':').is_some_and(|(_, rest)| {
+        // Special URL schemes normalise missing or extra authority slashes.
+        let rest = rest.trim_start_matches(['/', '\\']);
         let end = rest.find(['/', '?', '#', '\\']).unwrap_or(rest.len());
         rest[..end].contains('@')
     })

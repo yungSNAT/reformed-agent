@@ -155,6 +155,9 @@ fn relay_urls_reject_control_characters_and_embedded_userinfo() {
         userinfo_url("wss", "alice", Some("pw"), "relay.example.test/ws"),
         userinfo_url("http", "alice", Some("pw"), "127.0.0.1:8080/token"),
         userinfo_url("ws", "alice", None, "localhost:8080/ws"),
+        "https:///@idp.example.test/token".into(),
+        "https:/@idp.example.test/token".into(),
+        "https:@idp.example.test/token".into(),
     ];
     for raw in &userinfo_cases {
         let err = require_tls_or_loopback_relay_url(raw).expect_err("userinfo must fail");

@@ -134,7 +134,7 @@ async fn telegram_post_json_bounds_error_and_4mib_json_bodies() {
             .post_json::<bool>(&endpoint, &payload)
             .await
             .expect_err(label);
-        assert!(matches!(err, GatewayError::ConnectionFailed(_)));
+        assert!(matches!(err, GatewayError::SendFailed(_)));
         assert_no_token_leak(&err, "4194304");
     }
 

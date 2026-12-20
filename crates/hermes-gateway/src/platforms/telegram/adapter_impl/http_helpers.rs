@@ -118,7 +118,8 @@ impl TelegramAdapter {
             return read_bounded_json(resp, PLATFORM_JSON_MAX_BYTES)
                 .await
                 .map_err(|err| {
-                    GatewayError::ConnectionFailed(format!(
+                    // The POST was accepted. A decode failure is unsafe to retry.
+                    GatewayError::SendFailed(format!(
                         "Failed to parse Telegram API response: {err}"
                     ))
                 });
