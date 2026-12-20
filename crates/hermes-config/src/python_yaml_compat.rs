@@ -183,8 +183,12 @@ fn normalize_model_block(map: &mut Mapping) {
                 (Some(p), Some(d)) => format!("{}:{d}", canonical_custom_provider_name(p)),
                 (None, Some(d)) => d.to_string(),
                 (Some(p), None) => format!("{}:", canonical_custom_provider_name(p)),
+                // `model: {}`, which Python reads as unset, sets nothing; any other
+                // block without a route is kept as written and fails to load.
                 (None, None) => {
-                    map.insert(model_key, Value::Mapping(m));
+                    if m.keys().any(|k| *k != key("persist_switch_by_default")) {
+                        map.insert(model_key, Value::Mapping(m));
+                    }
                     return;
                 }
             };
@@ -383,6 +387,21 @@ fn merge_fallback_provider_metadata(map: &mut Mapping, provider: &str, entry: &M
     map.insert(llm_key, Value::Mapping(llm));
 }
 
+fn configured_yaml_providers(map: &Mapping) -> Vec<String> {
+    map.get(key("llm_providers"))
+        .and_then(Value::as_mapping)
+        .map(|providers| {
+            providers
+                .keys()
+                .filter_map(as_str)
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn push_fallback_spec(spec: String, chain: &mut Vec<Value>, seen: &mut HashSet<String>) {
     let trimmed = spec.trim();
     if trimmed.is_empty() {
@@ -424,13 +443,20 @@ fn collect_fallback_entries(
             };
 
             let spec = match provider {
-                Some(provider) if !model.contains(':') => {
-                    merge_fallback_provider_metadata(map, provider, &entry);
-                    format!("{provider}:{model}")
-                }
                 Some(provider) => {
                     merge_fallback_provider_metadata(map, provider, &entry);
-                    model.to_string()
+                    let configured = configured_yaml_providers(map);
+                    if hermes_core::providers::split_qualified_provider_model(
+                        model,
+                        &configured,
+                        Some(provider),
+                    )
+                    .is_some()
+                    {
+                        model.to_string()
+                    } else {
+                        format!("{provider}:{model}")
+                    }
                 }
                 None => model.to_string(),
             };
@@ -1194,6 +1220,23 @@ platform_toolsets:
     }
 
     #[test]
+    fn a_model_block_choosing_nothing_loads_as_unset() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        for raw in [
+            "model: {}\n",
+            "model: {persist_switch_by_default: true}\nmax_turns: 7\n",
+        ] {
+            std::fs::write(&path, raw).unwrap();
+            let cfg = crate::load_user_config_file(&path).expect(raw);
+            assert_eq!(cfg.model, None, "{raw}");
+        }
+        // A block that sets something without a route is still refused, not dropped.
+        std::fs::write(&path, "model: {base_url: 'https://x.invalid/v1'}\n").unwrap();
+        assert!(crate::load_user_config_file(&path).is_err());
+    }
+
+    #[test]
     fn platform_toolsets_hold_only_the_entries_the_config_sets() {
         assert!(load("model: x\n").platform_toolsets.is_empty());
         assert!(crate::config::GatewayConfig::default()
@@ -1255,6 +1298,7 @@ custom_providers:
   - ignored
   - { base_url: "https://unused.invalid/v1" }
   - { name: fixture, base_url: " https://first.invalid/v1/ " }
+  - { name: secondary, base_url: "https://secondary.invalid/v1/" }
 fallback_models:
   - "primary:stable"
   - "  "
@@ -1335,6 +1379,42 @@ fallback_model:
                 .and_then(|p| p.api_key_env.as_deref()),
             Some("NOUS_API_KEY")
         );
+    }
+
+    #[test]
+    fn fallback_providers_and_legacy_model_preserve_colon_bearing_model_ids() {
+        let raw = r#"
+fallback_providers:
+  - provider: bf16
+    model: bf16/auto:fast
+  - provider: bf16
+    model: bf16/auto:coding
+  - provider: bf16
+    model: bf16:bf16/auto:fast
+  - provider: bf16
+    model: bf16.ai:bf16/auto:coding
+  - provider: custom-gw
+    model: bf16/auto:fast
+  - provider: custom-gw
+    model: custom-gw:bf16/auto:coding
+fallback_model:
+  provider: bf16
+  model: bf16/auto:reasoning
+"#;
+        let cfg = parse_fixture(raw);
+
+        assert_eq!(
+            cfg.fallback_models,
+            vec![
+                "bf16:bf16/auto:fast".to_string(),
+                "bf16:bf16/auto:coding".to_string(),
+                "bf16.ai:bf16/auto:coding".to_string(),
+                "custom-gw:bf16/auto:fast".to_string(),
+                "custom-gw:bf16/auto:coding".to_string(),
+                "bf16:bf16/auto:reasoning".to_string(),
+            ]
+        );
+        assert_eq!(cfg.fallback_model.as_deref(), Some("bf16:bf16/auto:fast"));
     }
 
     #[test]

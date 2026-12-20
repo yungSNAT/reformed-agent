@@ -482,6 +482,39 @@ model:
 For on-prem deployments (DGX Spark, local GPU), set `NVIDIA_BASE_URL=http://localhost:8000/v1`. NIM exposes the same OpenAI-compatible chat completions API as build.nvidia.com, so switching between cloud and local is a one-line env-var change.
 :::
 
+### CoreWeave Inference, Together AI and Reka
+
+These OpenAI-compatible providers are built in. They have not yet been tested against live accounts.
+
+| Provider | `--provider` | Key | Base URL |
+|----------|--------------|-----|----------|
+| CoreWeave Inference | `coreweave` | `COREWEAVE_API_KEY` | `https://api.inference.wandb.ai/v1` |
+| Together AI | `together` (aliases `together-ai`, `togetherai`) | `TOGETHER_API_KEY` | `https://api.together.ai/v1` (override: `TOGETHER_BASE_URL`) |
+| Reka | `reka` (alias `reka-ai`) | `REKA_API_KEY` | `https://api.reka.ai/v1` (override: `REKA_BASE_URL`) |
+
+- **CoreWeave Inference** bundles no model list: `hermes model` shows the models your account lists, or asks for a model ID.
+- **Together AI** lists only chat models.
+- **Reka** lists only models that can run an agent: tool support and at least 64,000 tokens of context. Reasoning effort is sent as a top-level `reasoning_effort`; turning reasoning off sends `none`, and `ultra` sends `max`. A model whose listing declares no reasoning levels is sent no reasoning effort.
+
+### bf16.ai
+
+Uncensored open-weight models and smart routers via [bf16.ai](https://bf16.ai/docs) — OpenAI-compatible API, 1M context windows, tool calling, and API key authentication (`--provider bf16`, aliases `bf16.ai`, `bf16-ai`).
+
+```bash
+# bf16.ai
+hermes chat --provider bf16 --model deepseek/deepseek-v4.1-flash-uncensored
+# Requires: BF16_API_KEY in ~/.hermes/.env
+```
+
+Or set it permanently in `config.yaml`:
+```yaml
+model:
+  provider: "bf16"
+  default: "deepseek/deepseek-v4.1-flash-uncensored"
+```
+
+The base URL can be overridden with `BF16_BASE_URL` (default: `https://api.bf16.ai/v1`). Built-in curated models include `deepseek/deepseek-v4.1-flash-uncensored`, `deepseek/deepseek-v4.1-flash-uncensored-fast`, `qwen/qwen4-35b-a3b-uncensored`, `zai-org/glm-5.3-flash-uncensored`, `zai-org/glm-5.3-uncensored`, `moonshotai/kimi-k3.1-pro-uncensored`, and smart routing aliases (`bf16/auto`, `bf16/auto:fast`, `bf16/auto:coding`, `bf16/auto:reasoning`).
+
 ### GMI Cloud
 
 Open and reasoning models via [GMI Cloud](https://www.gmicloud.ai/) — OpenAI-compatible API, API key authentication.
@@ -1196,39 +1229,11 @@ You can also select named custom providers from the interactive `hermes model` m
 
 ### Cookbook: Together AI, Groq, Perplexity
 
-The cloud providers listed in [Other Compatible Providers](#other-compatible-providers) all speak OpenAI's REST dialect, so they wire up the same way under `custom_providers:`. Three worked recipes follow. Each drops into `~/.hermes/config.yaml` and the matching API key goes in `~/.hermes/.env`.
+The cloud providers listed in [Other Compatible Providers](#other-compatible-providers) all speak OpenAI's REST dialect, so they wire up the same way under `custom_providers:`. Together AI is now built in; worked recipes for the others follow. Each drops into `~/.hermes/config.yaml` and the matching API key goes in `~/.hermes/.env`.
 
 #### Together AI
 
-Hosts open-weight models (Llama, MiniMax, Gemma, DeepSeek, Qwen) at prices significantly below first-party APIs. Good default for multi-model fleets.
-
-```yaml
-# ~/.hermes/config.yaml
-custom_providers:
-  - name: together
-    base_url: https://api.together.xyz/v1
-    key_env: TOGETHER_API_KEY
-    # api_mode: chat_completions  # default — no need to set
-
-model:
-  default: MiniMaxAI/MiniMax-M2.7   # or any model from together.ai/models
-  provider: custom:together
-```
-
-```bash
-# ~/.hermes/.env
-TOGETHER_API_KEY=your-together-key
-```
-
-Switch models mid-session:
-
-```
-/model custom:together:meta-llama/Llama-3.3-70B-Instruct-Turbo
-/model custom:together:google/gemma-4-31b-it
-/model custom:together:deepseek-ai/DeepSeek-V3
-```
-
-Together's `/v1/models` endpoint works, so `hermes model` can auto-discover available models.
+Together AI is a built-in provider: set `TOGETHER_API_KEY` and use `--provider together`. See [CoreWeave Inference, Together AI and Reka](#coreweave-inference-together-ai-and-reka).
 
 #### Groq
 
