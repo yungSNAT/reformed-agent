@@ -143,6 +143,15 @@ static DEFAULT_CONTEXT_LENGTHS: &[(&str, u64)] = &[
     ("glm5.3-flash", 1_048_576),
     ("deepseek41-flash", 1_048_576),
     ("qwen3.6-27b", 262_144),
+    // bf16.ai's uncensored models and smart routers (1M context window).
+    // Full ids, so the shorter `deepseek`, `qwen`, `glm` and `kimi` family rows do not win.
+    ("deepseek/deepseek-v4.1-flash-uncensored", 1_048_576),
+    ("deepseek/deepseek-v4.1-flash-uncensored-fast", 1_048_576),
+    ("qwen/qwen4-35b-a3b-uncensored", 1_048_576),
+    ("zai-org/glm-5.3-flash-uncensored", 1_048_576),
+    ("zai-org/glm-5.3-uncensored", 1_048_576),
+    ("moonshotai/kimi-k3.1-pro-uncensored", 1_048_576),
+    ("bf16/auto", 1_048_576),
 ];
 
 // ---------------------------------------------------------------------------
@@ -164,9 +173,24 @@ pub struct ModelInfo {
     pub output_cost_per_million: Option<f64>,
 }
 
+/// Curated bf16.ai models and their vision capability, aligned with
+/// `GET https://api.bf16.ai/v1/models` (1M context, 131K max output, tools + reasoning).
+const BF16_KNOWN_MODELS: &[(&str, bool)] = &[
+    ("deepseek/deepseek-v4.1-flash-uncensored", true),
+    ("deepseek/deepseek-v4.1-flash-uncensored-fast", true),
+    ("qwen/qwen4-35b-a3b-uncensored", true),
+    ("zai-org/glm-5.3-flash-uncensored", true),
+    ("zai-org/glm-5.3-uncensored", false),
+    ("moonshotai/kimi-k3.1-pro-uncensored", true),
+    ("bf16/auto", true),
+    ("bf16/auto:fast", true),
+    ("bf16/auto:coding", true),
+    ("bf16/auto:reasoning", true),
+];
+
 /// Static database of well-known models.
 pub fn known_models() -> Vec<ModelInfo> {
-    vec![
+    let mut models = vec![
         ModelInfo {
             name: "gpt-4o".into(),
             provider: "openai".into(),
@@ -395,7 +419,24 @@ pub fn known_models() -> Vec<ModelInfo> {
             input_cost_per_million: Some(0.55),
             output_cost_per_million: Some(2.19),
         },
-    ]
+    ];
+    models.extend(
+        BF16_KNOWN_MODELS
+            .iter()
+            .map(|&(name, supports_vision)| ModelInfo {
+                name: name.into(),
+                provider: "bf16".into(),
+                context_window: 1_048_576,
+                max_output_tokens: Some(131_072),
+                supports_vision,
+                supports_tools: true,
+                supports_streaming: true,
+                supports_reasoning: true,
+                input_cost_per_million: None,
+                output_cost_per_million: None,
+            }),
+    );
+    models
 }
 
 // ---------------------------------------------------------------------------
@@ -669,6 +710,7 @@ pub fn infer_provider_from_url(base_url: &str) -> Option<&'static str> {
         ("api.inference.wandb.ai", "coreweave"),
         ("api.together.ai", "together"),
         ("api.reka.ai", "reka"),
+        ("api.bf16.ai", "bf16"),
     ];
 
     for (pattern, provider) in mappings {
@@ -835,6 +877,24 @@ mod tests {
     }
 
     #[test]
+    fn bf16_models_take_their_own_context_lengths() {
+        for model in [
+            "deepseek/deepseek-v4.1-flash-uncensored",
+            "deepseek/deepseek-v4.1-flash-uncensored-fast",
+            "qwen/qwen4-35b-a3b-uncensored",
+            "zai-org/glm-5.3-flash-uncensored",
+            "zai-org/glm-5.3-uncensored",
+            "moonshotai/kimi-k3.1-pro-uncensored",
+            "bf16/auto",
+            "bf16/auto:fast",
+            "bf16/auto:coding",
+            "bf16/auto:reasoning",
+        ] {
+            assert_eq!(get_model_context_length(model), 1_048_576, "{model}");
+        }
+    }
+
+    #[test]
     fn free_nemotron_lightning_has_its_own_context_length() {
         assert_eq!(
             get_model_context_length("nvidia/nemotron-3.5-lightning:free"),
@@ -984,6 +1044,37 @@ mod tests {
     }
 
     #[test]
+    fn bf16_known_models_report_accurate_capabilities() {
+        for (model, expect_vision) in [
+            ("deepseek/deepseek-v4.1-flash-uncensored", true),
+            ("deepseek/deepseek-v4.1-flash-uncensored-fast", true),
+            ("qwen/qwen4-35b-a3b-uncensored", true),
+            ("zai-org/glm-5.3-flash-uncensored", true),
+            ("zai-org/glm-5.3-uncensored", false),
+            ("moonshotai/kimi-k3.1-pro-uncensored", true),
+            ("bf16/auto", true),
+            ("bf16/auto:fast", true),
+            ("bf16/auto:coding", true),
+            ("bf16/auto:reasoning", true),
+        ] {
+            let qualified = format!("bf16:{model}");
+            for lookup in [model, qualified.as_str()] {
+                let info = get_model_info(lookup).expect(lookup);
+                assert_eq!(info.name, model, "{lookup}");
+                assert_eq!(info.provider, "bf16", "{lookup}");
+                assert_eq!(info.context_window, 1_048_576, "{lookup}");
+                assert_eq!(info.max_output_tokens, Some(131_072), "{lookup}");
+                assert_eq!(info.supports_vision, expect_vision, "{lookup}");
+                assert!(info.supports_tools, "{lookup}");
+                assert!(info.supports_streaming, "{lookup}");
+                assert!(info.supports_reasoning, "{lookup}");
+                assert_eq!(supports_vision(lookup), expect_vision, "{lookup}");
+                assert_eq!(max_output_tokens(lookup), Some(131_072), "{lookup}");
+            }
+        }
+    }
+
+    #[test]
     fn metadata_falls_back_for_unlisted_models() {
         assert!(supports_tools("gpt-4o-mini"));
         assert_eq!(max_output_tokens("openai/gpt-4o-mini"), Some(16_384));
@@ -1088,6 +1179,7 @@ mod tests {
             ("https://api.inference.wandb.ai/v1", "coreweave"),
             ("https://api.together.ai/v1", "together"),
             ("https://api.reka.ai/v1", "reka"),
+            ("https://api.bf16.ai/v1", "bf16"),
         ] {
             assert_eq!(infer_provider_from_url(url), Some(provider), "{url}");
         }
