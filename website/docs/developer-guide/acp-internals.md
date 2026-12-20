@@ -135,13 +135,15 @@ prompt(..., session_id)
 
 ### Closing
 
-`session/close` (advertised as `sessionCapabilities.close`) lets the editor close one session whilst it keeps running:
+`session/close` (advertised as `sessionCapabilities.close: {}`) closes one session; the editor and the agent process keep running:
 
-- removes the session, so a later prompt for it is refused
-- interrupts its running turn as `session/cancel` does; that prompt returns `stop_reason="cancelled"`
-- answers `{}` once the turn has ended, or after 10 seconds if it has not
+- removes the session: it leaves `session/list`, a later prompt for it answers `stop_reason="refusal"`, `session/load` with its id answers error -32602, and `session/resume` with its id starts a new session with a different id
+- interrupts its running turn as `session/cancel` does; that prompt returns `stop_reason="cancelled"`, also when the interrupted turn ends in an error
+- answers `{}` once the turn has ended, with the session's updates written before the answer; a second close of the same session waits for the same turn
+- gives up waiting after 10 seconds and answers `{}`; a turn that ignores its interrupt can then still send updates for the closed session after that answer
 - runs off the request reader, as session starts do, so a turn that ignores its interrupt delays only the close's own answer, by at most those 10 seconds
 - answers `{}` for a session that does not exist or is already closed
+- leaves the MCP servers started for the session connected: the MCP manager is shared by every session and keyed by server name
 
 ### Forking
 
