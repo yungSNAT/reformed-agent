@@ -504,6 +504,9 @@ class MementoTests(unittest.TestCase):
         self.invoke("list", ok=False)
 
     def test_export_cannot_replace_the_store(self):
+        folded = self.store.with_name(self.store.name.upper())
+        self.invoke("export", "--output", str(folded), ok=False)
+        self.assertFalse(folded.exists())
         self.invoke("export", "--output", str(self.store), ok=False)
         self.assertFalse(self.store.exists())
         self.invoke("add", "--question", "Q", "--answer", "A")
@@ -513,6 +516,16 @@ class MementoTests(unittest.TestCase):
         self.cards.os.link(self.store, alias)
         self.invoke("export", "--output", str(alias), ok=False)
         self.assertEqual(self.store.read_bytes(), before)
+
+    def test_export_rejects_link_loops(self):
+        loop = self.store.with_name("loop")
+        try:
+            loop.symlink_to(loop.name)
+        except OSError as error:
+            self.skipTest(f"Symlink creation unavailable: {error}")
+        self.invoke("export", "--output", str(loop), ok=False)
+        self.invoke("export", "--output", str(loop / "backup.csv"), ok=False)
+        self.assertTrue(loop.is_symlink())
 
     def test_failed_save_leaves_the_store_and_no_temporary_file(self):
         card = self.invoke("add", "--question", "Q", "--answer", "A")["card"]

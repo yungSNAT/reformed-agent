@@ -220,7 +220,13 @@ def cmd_stats(args: argparse.Namespace) -> None:
 def cmd_export(args: argparse.Namespace) -> None:
     data = _load()
     output_path = Path(args.output).expanduser()
-    if output_path.resolve() == CARDS_FILE.resolve() or (
+    # A missing file has no inode yet. Compare the parent directories as well
+    # as the name, including on case-insensitive volumes mounted on Unix.
+    if (
+        output_path.name.casefold() == CARDS_FILE.name.casefold()
+        and CARDS_FILE.parent.exists()
+        and output_path.parent.samefile(CARDS_FILE.parent)
+    ) or (
         output_path.exists() and CARDS_FILE.exists() and output_path.samefile(CARDS_FILE)
     ):
         _fail("Choose an export file other than cards.json.")
