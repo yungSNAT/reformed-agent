@@ -596,7 +596,10 @@ async fn unrelated_provider_save_does_not_wait_for_a_nous_http_refresh() {
     save_nous_auth_state(&nous_state(server.uri())).unwrap();
 
     let refresh = tokio::spawn(resolve_nous_runtime_credentials(false, true, 0, 0));
-    arrived.await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), arrived)
+        .await
+        .expect("Nous refresh did not reach the Portal stub")
+        .expect("Portal stub dropped the arrival signal");
     // The Portal holds its answer until `release`, so a save that waits on the refresh never
     // finishes; the timeout only turns that deadlock into a failure.
     let save = tokio::task::spawn_blocking(|| {
