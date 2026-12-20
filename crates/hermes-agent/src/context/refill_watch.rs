@@ -95,9 +95,9 @@ impl RefillWatch {
         self.calls = 0;
         self.last_reading = chars;
         self.large_step = false;
-        self.marginal = threshold > 0
-            && (threshold.saturating_sub(chars) as f64)
-                < threshold as f64 * MARGINAL_HEADROOM_FRACTION;
+        // A zero threshold is never marginal: 0 headroom is not under 0.
+        self.marginal = (threshold.saturating_sub(chars) as f64)
+            < threshold as f64 * MARGINAL_HEADROOM_FRACTION;
         if self.marginal {
             self.floor = chars;
         } else {
