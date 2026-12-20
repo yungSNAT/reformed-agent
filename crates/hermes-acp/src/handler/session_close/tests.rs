@@ -71,6 +71,37 @@ impl AcpPromptExecutor for YieldingExecutor {
     }
 }
 
+/// Counts the warnings the close handler logs on this thread.
+struct CloseWarnings(Arc<AtomicUsize>);
+
+impl tracing::Subscriber for CloseWarnings {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        let meta = event.metadata();
+        if *meta.level() == tracing::Level::WARN
+            && meta.module_path() == Some("hermes_acp::handler::session_close")
+        {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// Records the close handler's warnings until the guard drops.
+fn count_close_warnings() -> (Arc<AtomicUsize>, tracing::subscriber::DefaultGuard) {
+    let warnings = Arc::new(AtomicUsize::new(0));
+    let guard = tracing::subscriber::set_default(CloseWarnings(warnings.clone()));
+    (warnings, guard)
+}
+
 fn handler_with(
     manager: Arc<SessionManager>,
     executor: Option<Arc<dyn AcpPromptExecutor>>,
@@ -231,8 +262,10 @@ async fn close_during_a_running_prompt_cancels_it_and_waits_for_it() {
     let running = spawn_prompt(&handler, &id);
     executor.started.notified().await;
 
+    let (warnings, _guard) = count_close_warnings();
     let closed = tokio::time::timeout(LONG, handler.handle_request(close(&id))).await;
     assert_eq!(closed.expect("close answered").result, Some(json!({})));
+    assert_eq!(warnings.load(Ordering::SeqCst), 0, "the turn ended in time");
     // When the close answers, the turn's work is over.
     assert!(executor.exited.load(Ordering::SeqCst));
     assert_eq!(executor.cancels.load(Ordering::SeqCst), 1);
@@ -250,10 +283,12 @@ async fn close_answers_after_its_limit_when_the_turn_ignores_the_cancel() {
     let running = spawn_prompt(&handler, &id);
     executor.started.notified().await;
 
+    let (warnings, _guard) = count_close_warnings();
     let closed = handler
         .close_session_within(close(&id), Duration::from_millis(20))
         .await;
     assert_eq!(closed.result, Some(json!({})));
+    assert_eq!(warnings.load(Ordering::SeqCst), 1, "the busy turn is logged");
     assert!(!executor.exited.load(Ordering::SeqCst));
     assert!(
         manager.cancel_pending(&id),
