@@ -16,8 +16,8 @@ pub mod error_body_reset;
 pub use error_body_reset::{parse_reset_delay_from_error_body, resolve_retry_delay_from_sources};
 
 use error_body_reset::{
-    aggregate_exhausted_reset_at, apply_retry_after_fallback, resolve_exhausted_deadline,
-    ResetCandidate,
+    aggregate_exhausted_reset_at, apply_retry_after_fallback, exhausted_fallback_wait,
+    resolve_exhausted_deadline, ResetCandidate,
 };
 
 /// Default wait when remaining requests reach zero without a reset header.
@@ -315,6 +315,7 @@ fn apply_exhausted_buckets(
     now: Instant,
 ) {
     let mut next_exhausted = BTreeMap::new();
+    let response_wait = exhausted_fallback_wait(buckets, body_wait);
     for (key, info) in buckets.iter().filter(|(_, info)| info.is_exhausted()) {
         let own = ResetCandidate {
             wait: info.reset,
@@ -327,7 +328,7 @@ fn apply_exhausted_buckets(
             .copied()
             .flatten()
             .filter(|&deadline| remaining_wait(Some(deadline), now).is_some());
-        let deadline = resolve_exhausted_deadline(own, sibling, body_wait, prev_active, now);
+        let deadline = resolve_exhausted_deadline(own, sibling, response_wait, prev_active, now);
         next_exhausted.insert(key.clone(), deadline);
     }
     state.remaining = Some(0);

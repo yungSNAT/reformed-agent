@@ -428,5 +428,62 @@ fn test_resolve_retry_delay_from_sources_standalone_body_and_exhausted_none() {
     );
 }
 
+#[test]
+fn test_scientific_values_take_exact_decimal_path() {
+    let (_, sys0, _) = fixed_clock();
+    assert_str_waits(
+        sys0,
+        &[
+            (r#"{"retry_after":"5e-1"}"#, ms(500)),
+            (r#"{"retry_after":"5e-2"}"#, ms(50)),
+            (r#"{"retry_after":"15E-1"}"#, ms(1_500)),
+            (r#"{"retry_after":"1.5e1"}"#, secs(15)),
+            (r#"{"retry_after_ms":"1.5e4"}"#, secs(15)),
+        ],
+    );
+    let sys = UNIX_EPOCH + secs(1_700_000_000) + Duration::from_nanos(210);
+    let expired = r#"{"reset_at":"1700000000.0000002e0","retry_after":5}"#;
+    assert_eq!(
+        parse_reset_delay_from_error_body(expired, sys),
+        Some(secs(5))
+    );
+    assert_eq!(
+        parse_reset_delay_from_error_body(r#"{"reset_at":"17000000000000003e-7"}"#, sys),
+        Some(Duration::from_nanos(90))
+    );
+}
+
+#[test]
+fn test_prose_all_units_overflow_and_bare_number_with_unit() {
+    let (_, sys0, _) = fixed_clock();
+    let all_units = secs(93_784) + ms(5) + Duration::from_micros(6) + Duration::from_nanos(7);
+    assert_str_waits(
+        sys0,
+        &[
+            ("try again in 1d2h3m4s5ms6us7ns", all_units),
+            ("try again in 1m 18446744073709551616s; wait 2s", secs(2)),
+            ("try again in 2m 3 requests", secs(120)),
+            ("Retry after 45 ms/req; wait 2s", secs(2)),
+            ("Retry after 45 /min; wait 2s", secs(2)),
+        ],
+    );
+}
+
+#[test]
+fn test_prose_scan_bounds_each_match_tail() {
+    let (_, sys0, _) = fixed_clock();
+    let date = "Fri, 18 Dec 2026 12:35:00 GMT";
+    let near = format!("reset at {}{date}", " ".repeat(200));
+    let far = format!("reset at {}{date}", " ".repeat(300));
+    let split_char = format!("reset at {}\u{00b5}", " ".repeat(255));
+    let repeated_trigger = "reset at x ".repeat(5_957);
+    let repeated_key = "retry_after=".repeat(5_400);
+    assert_eq!(
+        parse_reset_delay_from_error_body(&near, sys0),
+        Some(secs(60))
+    );
+    assert_body_none(sys0, &[&far, &split_char, &repeated_trigger, &repeated_key]);
+}
+
 #[path = "error_body_reset_tracker_tests.rs"]
 mod tracker;

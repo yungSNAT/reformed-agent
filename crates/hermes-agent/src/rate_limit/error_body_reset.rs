@@ -23,6 +23,8 @@ use super::{
 const MAX_ERROR_BODY_BYTES: usize = 65_536;
 /// Maximum recursion depth for nested serialized JSON error strings.
 const MAX_NESTED_JSON_DEPTH: u8 = 3;
+/// Maximum bytes after each prose trigger or key inspected for its value, keeping scans linear.
+const MAX_HINT_TAIL: usize = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ValueKind {
@@ -105,14 +107,14 @@ pub fn resolve_retry_delay_from_sources(
 pub(super) fn resolve_exhausted_deadline(
     own: ResetCandidate,
     sibling: ResetCandidate,
-    body_wait: Option<Duration>,
+    response_wait: Option<Duration>,
     prev_active: Option<Instant>,
     now: Instant,
 ) -> Option<Instant> {
     if let Some(dur) = positive_wait(own.wait) {
         return now.checked_add(dur).or(prev_active);
     }
-    let fallback = positive_wait(sibling.wait).or_else(|| positive_wait(body_wait));
+    let fallback = positive_wait(sibling.wait).or(response_wait);
     if own.wait.is_some() {
         return fallback.and_then(|d| now.checked_add(d)).or(Some(now));
     }
@@ -143,7 +145,7 @@ pub(super) fn apply_retry_after_fallback(
         state.retry_after = Some(now);
     }
     let active_reset = state.remaining == Some(0) && remaining_wait(state.reset_at, now).is_some();
-    if active_reset || (retry_after.is_none() && body_wait.is_none()) {
+    if active_reset || (!headers.contains_key("retry-after") && body_wait.is_none()) {
         return;
     }
     let fb = standalone_reset_wait(buckets).or_else(|| positive_wait(body_wait));
@@ -186,10 +188,21 @@ fn exhausted_buckets_positive_wait(buckets: &BTreeMap<BucketKey, BucketInfo>) ->
         .max()
 }
 
+/// Response-wide wait for exhausted buckets without their own: standalone resets, then the body.
+///
+/// Applies only when no exhausted bucket or its sibling supplies a positive header wait, so the
+/// tracker follows the same source order as [`resolve_retry_delay_from_sources`].
+pub(super) fn exhausted_fallback_wait(
+    buckets: &BTreeMap<BucketKey, BucketInfo>,
+    body_wait: Option<Duration>,
+) -> Option<Duration> {
+    exhausted_buckets_positive_wait(buckets)
+        .is_none()
+        .then(|| standalone_reset_wait(buckets).or(body_wait))
+        .flatten()
+}
+
 fn standalone_reset_wait(buckets: &BTreeMap<BucketKey, BucketInfo>) -> Option<Duration> {
-    if buckets.values().any(BucketInfo::is_exhausted) {
-        return None;
-    }
     buckets
         .iter()
         .filter(|(k, b)| {
@@ -341,32 +354,22 @@ fn parse_decimal_by_kind(s: &str, kind: ValueKind, now: SystemTime) -> Option<Du
         .flatten()
 }
 
+/// Rewrite `<decimal>e<exponent>` as a plain decimal so it takes the exact integer path.
 fn parse_scientific_by_kind(s: &str, kind: ValueKind, now: SystemTime) -> Option<Duration> {
-    if !s.starts_with(|c: char| c.is_ascii_digit()) || !s.contains(['e', 'E']) {
+    let (mantissa, exp) = s.split_once(['e', 'E'])?;
+    let exp: i8 = exp.parse().ok()?;
+    if !is_plain_decimal(mantissa) {
         return None;
     }
-    let val: f64 = s.parse().ok().filter(|v: &f64| v.is_finite() && *v > 0.0)?;
-    if kind == ValueKind::Millis {
-        return Duration::try_from_secs_f64(val / 1_000.0)
-            .ok()
-            .and_then(clamp_positive);
-    }
-    if val >= EPOCH_SECS_THRESHOLD as f64 {
-        return wait_until_f64_epoch(val, now);
-    }
-    (kind == ValueKind::DelayOrInstant)
-        .then(|| {
-            Duration::try_from_secs_f64(val)
-                .ok()
-                .and_then(clamp_positive)
-        })
-        .flatten()
-}
-
-fn wait_until_f64_epoch(val: f64, now: SystemTime) -> Option<Duration> {
-    let &(_, ns) = EPOCH_SCALES.iter().find(|&&(lim, _)| val < lim as f64)?;
-    let target = Duration::try_from_secs_f64(val * (ns as f64 / NANOS_PER_SEC as f64)).ok()?;
-    wait_until_epoch(target, now)
+    let (int, frac) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let digits = format!("{int}{frac}");
+    let point = int.len() as isize + isize::from(exp);
+    let decimal = match usize::try_from(point) {
+        Ok(p) if p >= digits.len() => format!("{digits}{}", "0".repeat(p - digits.len())),
+        Ok(p) if p > 0 => format!("{}.{}", &digits[..p], &digits[p..]),
+        _ => format!("0.{}{digits}", "0".repeat(point.unsigned_abs())),
+    };
+    parse_decimal_by_kind(&decimal, kind, now)
 }
 
 fn wait_until_epoch(target: Duration, now: SystemTime) -> Option<Duration> {
@@ -416,7 +419,8 @@ where
             if has_preceding_word_byte(lower, start) {
                 continue;
             }
-            if let Some(wait) = on_match(needle, &text[start + needle.len()..]) {
+            let tail = &text[start + needle.len()..];
+            if let Some(wait) = on_match(needle, &tail[..tail.floor_char_boundary(MAX_HINT_TAIL)]) {
                 return Some(wait);
             }
         }
@@ -444,7 +448,10 @@ fn parse_duration_trigger_tail(trigger: &str, rest: &str, now: SystemTime) -> Op
     }
     extract_instant_from_prefix(rest, now).or_else(|| {
         let tok = take_value_token(rest);
-        is_plain_decimal(tok)
+        let unit_follows = rest[tok.len()..]
+            .trim_start_matches([' ', '\t'])
+            .starts_with(|c: char| c.is_alphanumeric() || matches!(c, '/' | '_' | '-'));
+        (is_plain_decimal(tok) && !unit_follows)
             .then(|| parse_decimal_by_kind(tok, ValueKind::DelayOrInstant, now))
             .flatten()
     })
@@ -473,7 +480,7 @@ fn take_value_token(rest: &str) -> &str {
 
 fn parse_prose_duration(input: &str) -> Option<Duration> {
     let (mut rest, mut total, mut seen) = (input, Duration::ZERO, 0u8);
-    for _ in 0..4 {
+    for _ in 0..PROSE_UNIT_GROUPS.len() {
         let Some((part, bit, next)) = parse_prose_segment(rest) else {
             break;
         };
@@ -481,7 +488,7 @@ fn parse_prose_duration(input: &str) -> Option<Duration> {
             return None;
         }
         seen |= bit;
-        total = total.checked_add(part)?;
+        total = part.and_then(|p| total.checked_add(p))?;
         rest = next;
         let Some(after_sep) = advance_prose_separator(rest) else {
             if rest.as_bytes().first().is_some_and(u8::is_ascii_digit) {
@@ -494,7 +501,8 @@ fn parse_prose_duration(input: &str) -> Option<Duration> {
     clamp_positive(total)
 }
 
-fn parse_prose_segment(rest: &str) -> Option<(Duration, u8, &str)> {
+/// Parse one `<number><unit>` segment; the inner `None` marks a value too large for a `Duration`.
+fn parse_prose_segment(rest: &str) -> Option<(Option<Duration>, u8, &str)> {
     let num_end = rest
         .bytes()
         .take_while(|b| b.is_ascii_digit() || *b == b'.')
@@ -508,7 +516,7 @@ fn parse_prose_segment(rest: &str) -> Option<(Duration, u8, &str)> {
     let &(_, bit, ns) = PROSE_UNIT_GROUPS
         .iter()
         .find(|(names, _, _)| names.split(' ').any(|n| n == lower))?;
-    Some((decimal_to_duration(num_str, ns)?, bit, after_unit))
+    Some((decimal_to_duration(num_str, ns), bit, after_unit))
 }
 
 fn split_prose_unit(after_num: &str) -> Option<(&str, &str)> {
