@@ -5,10 +5,23 @@ use tokio::fs;
 
 use super::{FileSkillStore, SkillError, SkillStore};
 
+fn skill(name: &str, content: &str) -> hermes_core::types::Skill {
+    hermes_core::types::Skill {
+        name: name.to_string(),
+        content: content.to_string(),
+        category: None,
+        description: None,
+    }
+}
+
 #[tokio::test]
-async fn oversized_skill_file_fails_load_and_list_cleanly() {
+async fn oversized_skill_file_fails_load_and_is_skipped_by_list() {
     let root = tempdir().expect("tempdir");
     let store = FileSkillStore::new(root.path().to_path_buf());
+    store
+        .save(&skill("small", "fits"))
+        .await
+        .expect("save small");
     let skill_dir = root.path().join("giant");
     fs::create_dir_all(&skill_dir).await.expect("create dir");
     let header = b"---\nname: giant\n---\n";
@@ -23,10 +36,52 @@ async fn oversized_skill_file_fails_load_and_list_cleanly() {
         store.load("giant").await,
         Err(SkillError::Io(msg)) if msg.contains("maximum size")
     ));
+    let names: Vec<String> = store
+        .list()
+        .await
+        .expect("list skips the oversized skill")
+        .into_iter()
+        .map(|meta| meta.name)
+        .collect();
+    assert_eq!(names, ["small"]);
+}
+
+#[tokio::test]
+async fn save_refuses_a_skill_file_that_is_a_directory() {
+    let root = tempdir().expect("tempdir");
+    fs::create_dir_all(root.path().join("folder").join("SKILL.md"))
+        .await
+        .expect("create dir");
+    let store = FileSkillStore::new(root.path().to_path_buf());
     assert!(matches!(
-        store.list().await,
-        Err(SkillError::Io(msg)) if msg.contains("maximum size")
+        store.save(&skill("folder", "body")).await,
+        Err(SkillError::Io(msg)) if msg.contains("not a regular file")
     ));
+}
+
+/// A linked `SKILL.md` is refused even inside the root, as the skill name
+/// reader refuses it, so load and the name reader agree.
+#[cfg(unix)]
+#[tokio::test]
+async fn linked_skill_file_inside_root_is_refused_like_the_name_reader() {
+    let root = tempdir().expect("tempdir");
+    let store = FileSkillStore::new(root.path().to_path_buf());
+    store
+        .save(&skill("notes", "body"))
+        .await
+        .expect("save notes");
+    let alias = root.path().join("alias");
+    fs::create_dir_all(&alias).await.expect("create alias");
+    std::os::unix::fs::symlink(
+        root.path().join("notes").join("SKILL.md"),
+        alias.join("SKILL.md"),
+    )
+    .expect("symlink");
+
+    assert!(store.load("alias").await.expect("load").is_none());
+    assert_eq!(crate::usage::read_skill_name_from_dir(&alias), "alias");
+    let metas = store.list().await.expect("list");
+    assert_eq!(metas.iter().filter(|m| m.name == "notes").count(), 1);
 }
 
 #[tokio::test]
@@ -57,14 +112,8 @@ async fn save_and_contained_check_refuse_windows_junction_skill_file() {
     assert!(status.success(), "mklink /J failed");
 
     let store = FileSkillStore::new(root.path().to_path_buf());
-    let skill = hermes_core::types::Skill {
-        name: "junction-skill".to_string(),
-        content: "should not overwrite".to_string(),
-        category: None,
-        description: None,
-    };
     assert!(matches!(
-        store.save(&skill).await,
+        store.save(&skill("junction-skill", "should not overwrite")).await,
         Err(SkillError::GuardViolation(msg)) if msg.contains("symlink")
     ));
     let canonical_root = fs::canonicalize(root.path()).await.expect("canonical root");
@@ -84,15 +133,8 @@ async fn assert_save_refuses_symlink(target: &std::path::Path, name: &str, conte
     std::os::unix::fs::symlink(target, skill_dir.join("SKILL.md")).expect("symlink");
 
     let store = FileSkillStore::new(root.path().to_path_buf());
-    let skill = hermes_core::types::Skill {
-        name: name.to_string(),
-        content: content.to_string(),
-        category: None,
-        description: None,
-    };
-
     assert!(matches!(
-        store.save(&skill).await,
+        store.save(&skill(name, content)).await,
         Err(SkillError::GuardViolation(msg)) if msg.contains("symlink")
     ));
 }

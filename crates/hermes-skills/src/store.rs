@@ -506,9 +506,8 @@ impl FileSkillStore {
                     let Some(real) = contained_skill_file(&path, &root).await? else {
                         continue;
                     };
-                    let raw = read_skill_file_bounded(&real).await?;
-
-                    match parse_skill_file(&raw) {
+                    let read = read_skill_file_bounded(&real).await;
+                    match read.and_then(|raw| parse_skill_file(&raw)) {
                         Ok((fm, _)) => {
                             // Derive category from the parent path relative to skills
                             // root; a linked skill outside the root takes it from the
@@ -537,7 +536,7 @@ impl FileSkillStore {
                             });
                         }
                         Err(e) => {
-                            tracing::warn!("Failed to parse {}: {}", skill_file.display(), e);
+                            tracing::warn!("Skipping {}: {}", skill_file.display(), e);
                         }
                     }
                 } else if in_root {
@@ -678,7 +677,7 @@ mod tests {
             store.load("garden-plan").await,
             Err(SkillError::Io(_))
         ));
-        assert!(matches!(store.list().await, Err(SkillError::Io(_))));
+        assert!(store.list().await.unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -1132,7 +1131,7 @@ mod tests {
             store.load("bad-encoding").await,
             Err(SkillError::Io(_))
         ));
-        assert!(matches!(store.list().await, Err(SkillError::Io(_))));
+        assert!(store.list().await.unwrap().is_empty());
         assert_eq!(fs::read(&path).await.unwrap(), bytes);
     }
 

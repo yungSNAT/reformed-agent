@@ -11,58 +11,12 @@ use crate::skill::SkillError;
 pub const MAX_SKILL_NAME_LENGTH: usize = 128;
 pub(crate) const MAX_SKILL_META_BYTES: usize = 1024 * 1024;
 
-#[cfg(windows)]
-pub(crate) fn is_reparse_point(meta: &fs::Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-    (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
-}
-
-#[cfg(not(windows))]
-pub(crate) fn is_reparse_point(_meta: &fs::Metadata) -> bool {
-    false
-}
-
-fn ensure_regular_file(
-    path: &Path,
-    meta: &fs::Metadata,
-    reject_symlink: bool,
-) -> Result<(), SkillError> {
-    let bad_link = reject_symlink && meta.file_type().is_symlink();
-    if bad_link || is_reparse_point(meta) || !meta.file_type().is_file() {
-        return Err(SkillError::Io(format!(
-            "refusing to read non-regular or symlink file: {}",
-            path.display()
-        )));
-    }
-    Ok(())
-}
-
-fn open_regular_no_follow(path: &Path) -> Result<fs::File, SkillError> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(path)
-            .map_err(|e| SkillError::Io(e.to_string()))
-    }
-    #[cfg(not(unix))]
-    {
-        fs::File::open(path).map_err(|e| SkillError::Io(e.to_string()))
-    }
-}
-
 pub(crate) fn read_regular_file_bounded_no_follow(
     path: &Path,
     max_bytes: usize,
 ) -> Result<String, SkillError> {
-    let meta = fs::symlink_metadata(path).map_err(|e| SkillError::Io(e.to_string()))?;
-    ensure_regular_file(path, &meta, true)?;
-    let file = open_regular_no_follow(path)?;
-    let opened = file.metadata().map_err(|e| SkillError::Io(e.to_string()))?;
-    ensure_regular_file(path, &opened, false)?;
+    let (file, _) = hermes_config::open_regular_file_no_follow(path, path)
+        .map_err(|e| SkillError::Io(e.to_string()))?;
     let limit = (max_bytes as u64).saturating_add(1);
     let mut buf = Vec::new();
     file.take(limit)
@@ -97,7 +51,7 @@ pub(super) async fn read_skill_file_bounded(path: &Path) -> Result<String, Skill
 
 pub(super) fn write_skill_file_no_follow(path: &Path, bytes: &[u8]) -> Result<(), SkillError> {
     if let Ok(meta) = fs::symlink_metadata(path) {
-        if meta.file_type().is_symlink() || is_reparse_point(&meta) {
+        if meta.file_type().is_symlink() {
             return Err(SkillError::GuardViolation(format!(
                 "refusing to overwrite symlink skill file: {}",
                 path.display()
@@ -117,29 +71,32 @@ pub(super) fn write_skill_file_no_follow(path: &Path, bytes: &[u8]) -> Result<()
 /// The real path of `dir/SKILL.md` when it resolves inside its boundary:
 /// the link target when the skill folder `dir` is itself a symlink or
 /// junction (std reports a junction as a symlink), otherwise the
-/// canonical skills root. `None` when it escapes.
+/// canonical skills root. `None` when it escapes or `SKILL.md` is itself a
+/// link, which the skill name reader refuses too.
 pub(super) async fn contained_skill_file(
     dir: &Path,
     root: &Path,
 ) -> Result<Option<PathBuf>, SkillError> {
-    let is_link = tokio::fs::symlink_metadata(dir)
-        .await
-        .map_err(|e| SkillError::Io(e.to_string()))?
-        .file_type()
-        .is_symlink();
-    let boundary = if is_link {
+    let symlink = |path: PathBuf| async move {
+        tokio::fs::symlink_metadata(path)
+            .await
+            .map(|meta| meta.file_type().is_symlink())
+            .map_err(|e| SkillError::Io(e.to_string()))
+    };
+    let boundary = if symlink(dir.to_path_buf()).await? {
         tokio::fs::canonicalize(dir)
             .await
             .map_err(|e| SkillError::Io(e.to_string()))?
     } else {
         root.to_path_buf()
     };
-    let real = tokio::fs::canonicalize(dir.join("SKILL.md"))
+    let file = dir.join("SKILL.md");
+    let real = tokio::fs::canonicalize(&file)
         .await
         .map_err(|e| SkillError::Io(e.to_string()))?;
-    if !real.starts_with(&boundary) {
+    if symlink(file).await? || !real.starts_with(&boundary) {
         let dir_display = dir.display();
-        tracing::warn!("Skipping skill file outside its boundary: {dir_display}");
+        tracing::warn!("Skipping linked skill file or one outside its boundary: {dir_display}");
         return Ok(None);
     }
     Ok(Some(real))
