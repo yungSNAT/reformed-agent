@@ -889,11 +889,12 @@ jobs:
           cargo test --locked -p hermes-config --lib check_implicit_home
           cargo test --locked -p hermes-cli -p hermes-http -p hermes-eval --test linked_home
           cargo test --locked -p hermes-cli --lib backup_command
-      - name: Reply recovery tests with line coverage
+      - name: Reply recovery and media cache tests with line coverage
         if: ${{ !cancelled() }}
         run: >-
           cargo llvm-cov --locked --remap-path-prefix --lcov --output-path coverage-rust-macos-reply.lcov
           -p hermes-gateway --lib -- reply_recovery
+          media::tests::cache_expired_ttl_falls_through_and_cleanup_skips_dangling_symlink
       - name: Native tests with line coverage
         id: macos_coverage
         if: ${{ !cancelled() }}
