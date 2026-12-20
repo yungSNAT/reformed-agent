@@ -506,10 +506,20 @@ pub(crate) mod test_child {
             .trim()
             .to_string();
         let _cleanup = KillOnDrop(descendant_pid.clone());
-        let alive = Command::new("kill")
+        // A killed orphan can still answer kill -0 until its new parent reaps it.
+        let deadline = Instant::now() + PIPE_DRAIN_GRACE;
+        while Command::new("kill")
             .args(["-0", &descendant_pid])
+            .stderr(Stdio::null())
             .status()
-            .is_ok_and(|s| s.success());
-        assert!(!alive, "descendant pid {descendant_pid} survived cleanup");
+            .expect("probe descendant")
+            .success()
+        {
+            assert!(
+                Instant::now() < deadline,
+                "descendant pid {descendant_pid} survived cleanup"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 }
