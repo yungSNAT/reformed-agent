@@ -143,7 +143,17 @@ async fn one_budget_per_ipv4_address_and_per_ipv6_slash_64() {
 async fn limiter_window_ends_exactly_sixty_seconds_after_a_request() {
     let limiter = RateLimiter::with_max_keys(1, 4);
     let base = Instant::now();
-    assert!(limiter.allow_at("ip-a".to_string(), base).await);
+    assert!(
+        limiter
+            .allow_with_clock("ip-a".to_string(), || {
+                assert!(
+                    limiter.inner.try_lock().is_err(),
+                    "sample time under the lock"
+                );
+                base
+            })
+            .await
+    );
     assert!(
         !limiter
             .allow_at("ip-a".to_string(), base + Duration::from_secs(59))
@@ -179,6 +189,7 @@ async fn full_limiter_admits_unseen_clients_untracked_and_keeps_tracked_limits()
     assert!(!limiter.allow_at("ip-b".to_string(), active).await);
     {
         let state = limiter.inner.lock().await;
+        assert_eq!(state.next_expiry, Some(window_end));
         assert_eq!(state.buckets.len(), 2);
         assert!(state.buckets.contains_key("ip-a"));
         assert!(state.buckets.contains_key("ip-b"));
@@ -394,7 +405,7 @@ fn allowed_ips_from_env_fails_closed_in_isolated_subprocess() {
     if let Ok(case) = std::env::var(ALLOWED_IPS_ENV_CASE) {
         match case.as_str() {
             "unset" | "whitespace" => assert_eq!(parse_allowed_ips_from_env(), None),
-            "invalid" => assert_eq!(parse_allowed_ips_from_env(), Some(Vec::new())),
+            "invalid" | "non_unicode" => assert_eq!(parse_allowed_ips_from_env(), Some(Vec::new())),
             other => panic!("unexpected env test case: {other}"),
         }
         println!("{ALLOWED_IPS_MARKER}");
@@ -408,6 +419,8 @@ fn allowed_ips_from_env_fails_closed_in_isolated_subprocess() {
         ("unset", None),
         ("whitespace", Some("   ")),
         ("invalid", Some("10.0.0.0/8")),
+        #[cfg(unix)]
+        ("non_unicode", None),
     ] {
         let mut cmd = Command::new(&exe);
         cmd.env_remove("HERMES_HTTP_ALLOWED_IPS")
@@ -415,6 +428,14 @@ fn allowed_ips_from_env_fails_closed_in_isolated_subprocess() {
             .args(["--exact", &filter, "--nocapture"]);
         if let Some(raw) = value {
             cmd.env("HERMES_HTTP_ALLOWED_IPS", raw);
+        }
+        #[cfg(unix)]
+        if case == "non_unicode" {
+            use std::os::unix::ffi::OsStrExt;
+            cmd.env(
+                "HERMES_HTTP_ALLOWED_IPS",
+                std::ffi::OsStr::from_bytes(b"127.0.0.1,\xff"),
+            );
         }
         let output = cmd.output().expect("spawn isolated env child");
         let stdout = String::from_utf8_lossy(&output.stdout);

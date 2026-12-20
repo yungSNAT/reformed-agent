@@ -193,8 +193,14 @@ fn parse_allowed_ips_env_value(raw: Option<&str>) -> Option<Vec<IpAddr>> {
 }
 
 fn parse_allowed_ips_from_env() -> Option<Vec<IpAddr>> {
-    let raw = std::env::var("HERMES_HTTP_ALLOWED_IPS").ok();
-    parse_allowed_ips_env_value(raw.as_deref())
+    let raw = std::env::var_os("HERMES_HTTP_ALLOWED_IPS")?;
+    match raw.to_str() {
+        Some(value) => parse_allowed_ips_env_value(Some(value)),
+        None => {
+            tracing::warn!("HERMES_HTTP_ALLOWED_IPS is not Unicode; failing closed");
+            Some(Vec::new())
+        }
+    }
 }
 
 /// Parse a comma-separated IP list (for tests and tooling).
@@ -217,6 +223,8 @@ pub struct RateLimiter {
 #[derive(Default)]
 struct LimiterState {
     buckets: HashMap<String, Vec<Instant>>,
+    /// No bucket can empty before this instant, even if a tracked client returns.
+    next_expiry: Option<Instant>,
     /// New clients admitted untracked since the last full-table warning.
     untracked: u64,
     last_full_warning: Option<Instant>,
@@ -259,14 +267,20 @@ impl RateLimiter {
     }
 
     pub async fn allow(&self, key: String) -> bool {
-        self.allow_at(key, Instant::now()).await
+        self.allow_with_clock(key, Instant::now).await
     }
 
+    #[cfg(test)]
     async fn allow_at(&self, key: String, now: Instant) -> bool {
+        self.allow_with_clock(key, || now).await
+    }
+
+    async fn allow_with_clock(&self, key: String, clock: impl FnOnce() -> Instant) -> bool {
         if self.per_minute == 0 {
             return true;
         }
         let mut g = self.inner.lock().await;
+        let now = clock();
         if let Some(v) = g.buckets.get_mut(&key) {
             v.retain(|t| now.saturating_duration_since(*t) < RATE_LIMIT_WINDOW);
             if v.len() as u32 >= self.per_minute {
@@ -276,7 +290,15 @@ impl RateLimiter {
             return true;
         }
         if g.buckets.len() >= self.max_keys {
-            prune_expired_buckets(&mut g.buckets, now);
+            if g.next_expiry.is_none_or(|expiry| now >= expiry) {
+                prune_expired_buckets(&mut g.buckets, now);
+                g.next_expiry = g
+                    .buckets
+                    .values()
+                    .filter_map(|v| v.last())
+                    .min()
+                    .map(|last| *last + RATE_LIMIT_WINDOW);
+            }
             if g.buckets.len() >= self.max_keys {
                 // Throttling, not authorisation: a full table must not lock new clients out.
                 g.note_untracked(now, self.max_keys);
