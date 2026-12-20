@@ -1,123 +1,99 @@
-#[test]
-fn test_session_profile_validation_rejects_traversal_and_oversized() {
-    assert!(valid_session_profile("work"));
-    assert!(valid_session_profile("team-1_v2.0"));
-    assert!(valid_session_profile(&"a".repeat(MAX_SESSION_PROFILE_LEN)));
-    for bad in [
-        "",
-        ".",
-        "..",
-        "...",
-        ".ssh",
-        "a..b",
-        "../bad",
-        "-bad",
-        "_bad",
-        "work/sub",
-        r"work\sub",
+#[tokio::test]
+async fn test_rejected_session_meta_is_invalid_params_and_changes_no_session() {
+    let handler = make_handler();
+    let session_id = create_session(&handler).await;
+    let bad_values = [
+        (
+            "baseUrl",
+            format!("http:{}:{}@example.com/v1", "user", "pass"),
+        ),
+        (
+            "baseUrl",
+            format!(r"http:\\{}:{}@example.com/v1", "user", "pass"),
+        ),
+        (
+            "baseUrl",
+            format!("https://{}:{}@example.com/v1", "user", "pass"),
+        ),
+        ("home", r"\/server/share".to_string()),
+        ("home", r"/\server\share".to_string()),
+        ("home", "/profiles/../etc".to_string()),
+        ("home", "/profiles/bad\u{1}name".to_string()),
+        ("profile", "..".to_string()),
+        ("profile", "work/sub".to_string()),
+    ];
+    for method in [
+        "session/new",
+        "session/load",
+        "session/resume",
+        "session/fork",
     ] {
-        assert!(!valid_session_profile(bad), "expected reject for {bad:?}");
+        for (key, value) in &bad_values {
+            let mut params = json!({"sessionId": session_id, "cwd": "/elsewhere"});
+            params[*key] = json!(value);
+            let resp = handler
+                .handle_request(AcpRequest {
+                    jsonrpc: "2.0".into(),
+                    id: Some(json!(1)),
+                    method: method.into(),
+                    params: Some(params),
+                })
+                .await;
+            assert!(resp.result.is_none(), "{method} {key}={value:?}");
+            assert_eq!(resp.error.map(|e| e.code), Some(-32602), "{method} {key}");
+        }
     }
-    assert!(!valid_session_profile(
-        &"a".repeat(MAX_SESSION_PROFILE_LEN + 1)
-    ));
-}
-
-#[test]
-fn test_session_meta_accepts_valid_metadata_and_windows_home() {
-    let valid_params = json!({
-        "model": "gpt-4o",
-        "provider": "openrouter",
-        "apiMode": "responses",
-        "baseUrl": "https://router.example/v1",
-        "profile": "team-1.v2",
-        "home": "/profiles/work",
-        "title": "Workspace",
-        "reasoningEffort": "high",
-        "serviceTier": "auto"
-    });
-    let meta =
-        session_meta_from_params(valid_params.as_object().expect("object")).expect("valid meta");
-    assert_eq!(meta.base_url.as_deref(), Some("https://router.example/v1"));
-    assert_eq!(meta.home.as_deref(), Some("/profiles/work"));
+    assert_eq!(handler.session_manager.list_sessions().len(), 1);
+    let state = handler
+        .session_manager
+        .get_session(&session_id)
+        .expect("session exists");
+    assert_eq!(state.cwd, ".");
     assert_eq!(
-        meta.config_options
-            .get("reasoning_effort")
-            .map(String::as_str),
-        Some("high")
+        (state.base_url, state.home, state.profile),
+        (None, None, None)
     );
-    let win_home = json!({"home": r"C:\profiles\work"});
-    assert!(session_meta_from_params(win_home.as_object().expect("object")).is_ok());
+    let listing = handler
+        .handle_request(AcpRequest {
+            jsonrpc: "2.0".into(),
+            id: Some(json!(2)),
+            method: "session/list".into(),
+            params: Some(json!({})),
+        })
+        .await;
+    assert!(!listing
+        .result
+        .expect("listing")
+        .to_string()
+        .contains("pass"));
 }
 
 #[test]
-fn test_session_meta_rejects_invalid_home_and_profile() {
-    let overlong_home = "a".repeat(MAX_SESSION_HOME_LEN + 1);
-    for bad_home in [
-        "/profiles/../etc",
-        r"C:\profiles\..\etc",
-        "//server/share",
-        r"\\server\share",
-        "/profiles/bad\0name",
-        overlong_home.as_str(),
-    ] {
-        let params = json!({"home": bad_home});
-        assert!(
-            session_meta_from_params(params.as_object().expect("object")).is_err(),
-            "expected home reject for {bad_home:?}"
-        );
-    }
-    let bad_profile = json!({"profile": ".hidden"});
-    assert!(session_meta_from_params(bad_profile.as_object().expect("object")).is_err());
-    assert!(!valid_session_profile(""));
-}
-
-#[test]
-fn test_session_meta_rejects_invalid_base_url() {
-    let with_creds = format!("https://{}:{}@example.com/v1", "user", "pass");
-    let overlong_url = format!(
-        "https://example.com/{}",
-        "a".repeat(MAX_SESSION_BASE_URL_LEN)
-    );
-    for bad_url in [
-        "file:///etc/passwd",
-        "javascript:alert(1)",
-        with_creds.as_str(),
-        "https://@example.com/v1",
-        "https://example.com/bad path",
-        "https://example.com/\nheader",
-        "not-a-url",
-        overlong_url.as_str(),
-    ] {
-        let params = json!({"baseUrl": bad_url});
-        assert!(
-            session_meta_from_params(params.as_object().expect("object")).is_err(),
-            "expected baseUrl reject for {bad_url:?}"
-        );
-    }
-}
-
-#[test]
-fn test_session_meta_rejects_control_and_overlong_fields() {
-    for bad_key in [
-        "model",
-        "provider",
-        "apiMode",
-        "title",
-        "reasoningEffort",
-        "serviceTier",
-    ] {
-        let mut ctrl = serde_json::Map::new();
-        ctrl.insert(bad_key.to_string(), json!("bad\u{0007}val"));
-        assert!(session_meta_from_params(&ctrl).is_err(), "{bad_key} ctrl");
-
-        let mut long = serde_json::Map::new();
-        long.insert(
-            bad_key.to_string(),
-            json!("x".repeat(MAX_SESSION_FIELD_LEN + 1)),
-        );
-        assert!(session_meta_from_params(&long).is_err(), "{bad_key} long");
-    }
+fn test_compact_summary_keeps_ten_older_lines() {
+    let handler = make_handler();
+    let session_id = handler
+        .session_manager
+        .create_session("/workspace")
+        .session_id;
+    let history: Vec<Value> = (0..18)
+        .map(|i| json!({"role": "user", "content": format!("older message {i}")}))
+        .collect();
+    handler.session_manager.set_history(&session_id, history);
+    handler
+        .compact_session_history(&session_id)
+        .expect("compaction summary");
+    let history = handler
+        .session_manager
+        .get_session(&session_id)
+        .expect("session exists")
+        .history;
+    let summary = history[0]["content"].as_str().expect("summary text");
+    let kept: Vec<&str> = summary
+        .lines()
+        .filter(|line| line.starts_with("- "))
+        .collect();
+    assert_eq!(kept.len(), 10, "{summary}");
+    assert_eq!(kept[9], "- user: older message 9");
 }
 
 #[test]

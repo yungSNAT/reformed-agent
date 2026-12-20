@@ -31,6 +31,9 @@ use crate::session::{
     QueuedOrFinished, SessionManager, SessionMetaUpdate, SessionPhase, SessionState, TurnStart,
 };
 
+mod session_meta;
+use session_meta::session_meta_from_params;
+
 /// Trait for handling ACP requests.
 #[async_trait::async_trait]
 pub trait AcpHandler: Send + Sync {
