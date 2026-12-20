@@ -1,3 +1,6 @@
+use flate2::write::GzEncoder;
+use flate2::Compression;
+
 use super::*;
 
 fn sized_file(path: &Path, len: u64) {
