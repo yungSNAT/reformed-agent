@@ -39,8 +39,11 @@ fn create_dangling_link(link: &Path, target_dir: &Path) {
 fn write_editor_script(dir: &Path, name: &str, exit_code: i32) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let script = dir.join(name);
-    std::fs::write(&script, format!("#!/bin/sh\nexit {exit_code}\n"))
-        .expect("write shell editor script");
+    std::fs::write(
+        &script,
+        format!("#!/bin/sh\nprintf '%s' \"$1\" > \"$0.arg\"\nexit {exit_code}\n"),
+    )
+    .expect("write shell editor script");
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700))
         .expect("chmod editor script 0o700");
     script
@@ -49,8 +52,11 @@ fn write_editor_script(dir: &Path, name: &str, exit_code: i32) -> PathBuf {
 #[cfg(windows)]
 fn write_editor_script(dir: &Path, name: &str, exit_code: i32) -> PathBuf {
     let script = dir.join(format!("{name}.cmd"));
-    std::fs::write(&script, format!("@exit /b {exit_code}\r\n"))
-        .expect("write batch editor script");
+    std::fs::write(
+        &script,
+        format!("@echo \"%~1\">\"%~dpn0.arg\"\r\n@exit /b {exit_code}\r\n"),
+    )
+    .expect("write batch editor script");
     script
 }
 
@@ -113,6 +119,11 @@ fn config_edit_follows_symlinked_config_and_handles_editor_exit_paths() {
         &link_dir.path().join("dotfiles-config"),
     );
     run_config_edit(link_dir.path()).expect("symlinked config.yaml opens in the editor");
+    let arg = std::fs::read_to_string(ok_editor.with_extension("arg")).expect("editor argument");
+    assert_eq!(
+        Path::new(arg.trim_end().trim_matches('"')),
+        link_dir.path().join("config.yaml")
+    );
 }
 
 #[test]

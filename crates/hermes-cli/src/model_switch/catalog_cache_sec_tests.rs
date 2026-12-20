@@ -20,6 +20,45 @@ fn write_signed_record(provider: &str, record: &ProviderCatalogCacheRecord) {
 }
 
 #[test]
+fn oversized_cache_writes_preserve_both_files() {
+    let dir = tempfile::tempdir().expect("create cache folder");
+    let payload = dir.path().join("cache.json");
+    let signature = dir.path().join("cache.sig.json");
+    // Two bytes per JSON string for the surrounding quotes.
+    let data = "x".repeat(MAX_CATALOG_CACHE_BYTES - 2);
+    let tag = "s".repeat(MAX_CATALOG_SIGNATURE_BYTES - 2);
+    let save = |data: &str, tag: &str| {
+        persist_catalog_cache_record(&payload, &signature, &data, |_| Some(tag.to_owned()))
+    };
+    assert!(save(&data, &tag));
+    let original = std::fs::read(&payload).expect("read payload");
+    let original_tag = std::fs::read(&signature).expect("read sidecar");
+    assert_eq!(original.len(), MAX_CATALOG_CACHE_BYTES);
+    assert_eq!(original_tag.len(), MAX_CATALOG_SIGNATURE_BYTES);
+    assert!(!save(&format!("{data}x"), "new"));
+    assert!(!save("new", &format!("{tag}s")));
+    assert!(std::fs::read(&payload).expect("read previous payload") == original);
+    assert!(std::fs::read(&signature).expect("read previous sidecar") == original_tag);
+}
+
+#[test]
+fn failed_cache_payload_write_keeps_the_previous_sidecar() {
+    let dir = tempfile::tempdir().expect("create cache folder");
+    let signature = dir.path().join("cache.sig.json");
+    std::fs::write(&signature, "previous").expect("write sidecar");
+    assert!(!persist_catalog_cache_record(
+        dir.path(),
+        &signature,
+        &"data",
+        |_| Some("new")
+    ));
+    assert_eq!(
+        std::fs::read(&signature).expect("read sidecar"),
+        b"previous"
+    );
+}
+
+#[test]
 fn verify_cache_payload_rejects_bad_version_algorithm_and_mac_variants() {
     let _guard = test_env_lock::lock();
     let dir = tempfile::tempdir().expect("create tempdir");

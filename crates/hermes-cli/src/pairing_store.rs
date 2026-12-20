@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::fs_bounded::{is_leaf_symlink, read_regular_file_bounded_utf8};
 
-/// Maximum pairing store size accepted when reading from disk (1 MiB).
+/// Maximum pairing store size on disk (1 MiB).
 const MAX_PAIRING_STORE_BYTES: usize = 1024 * 1024;
 
 /// Persistent store backed by `pairing.json`.
@@ -81,11 +81,16 @@ impl PairingStore {
                 self.path.display()
             ));
         }
+        let json = serde_json::to_string_pretty(devices)
+            .map_err(|e| format!("Serialization error: {}", e))?;
+        if json.len() > MAX_PAIRING_STORE_BYTES {
+            return Err(format!(
+                "Pairing store exceeds {MAX_PAIRING_STORE_BYTES} bytes"
+            ));
+        }
         if let Some(parent) = self.path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("Failed to create dir: {}", e))?;
         }
-        let json = serde_json::to_string_pretty(devices)
-            .map_err(|e| format!("Serialization error: {}", e))?;
         hermes_config::atomic_write_owner_only(&self.path, json.as_bytes())
             .map_err(|e| format!("Failed to write {}: {}", self.path.display(), e))
     }
@@ -182,6 +187,26 @@ mod tests {
             last_seen: None,
             shared_secret: shared_secret.map(Into::into),
         }
+    }
+
+    #[test]
+    fn oversized_save_preserves_the_readable_store() {
+        let (_dir, store) = temp_store();
+        let mut device = sample_device("", None, PairingStatus::Pending, None);
+        let overhead = serde_json::to_vec_pretty(&[&device])
+            .expect("serialize device")
+            .len();
+        device.device_id = "x".repeat(MAX_PAIRING_STORE_BYTES - overhead);
+        store
+            .save(std::slice::from_ref(&device))
+            .expect("save at limit");
+        let original = std::fs::read(&store.path).expect("read at limit");
+        assert_eq!(original.len(), MAX_PAIRING_STORE_BYTES);
+
+        device.device_id.push('x');
+        assert!(store.save(&[device]).is_err());
+        assert!(std::fs::read(&store.path).expect("read after failure") == original);
+        assert_eq!(store.load().expect("reload store").len(), 1);
     }
 
     #[test]
