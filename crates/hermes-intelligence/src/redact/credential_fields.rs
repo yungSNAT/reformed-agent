@@ -387,13 +387,15 @@ fn parse_config_assign(body: &str) -> Option<(u8, usize)> {
 }
 
 fn find_closing_single_quote(bytes: &[u8], body_start: usize) -> Option<usize> {
-    let mut idx = body_start;
-    while idx < bytes.len() {
-        match bytes[idx] {
+    let mut iter = bytes.iter().enumerate().skip(body_start);
+    while let Some((idx, &byte)) = iter.next() {
+        match byte {
             b'\n' => return None,
-            b'\'' if bytes.get(idx + 1) == Some(&b'\'') => idx += 2,
+            b'\'' if bytes.get(idx + 1) == Some(&b'\'') => {
+                let _ = iter.next();
+            }
             b'\'' => return Some(idx + 1),
-            _ => idx += 1,
+            _ => {}
         }
     }
     None

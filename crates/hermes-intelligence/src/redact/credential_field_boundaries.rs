@@ -62,6 +62,10 @@ fn escaped_quotes_close_at_the_matching_depth() {
     assert_eq!(find_closing_quote(br#"a\\""#, 0, b'"', 0), Some(4));
     assert_eq!(find_closing_quote(br#"a\\\"b\""#, 0, b'"', 1), Some(8));
     assert_eq!(find_closing_quote(b"abc\n\"", 0, b'"', 0), None);
+    assert_eq!(
+        redact_json_fields(r#"{"api_key":"a""token":"b"}"#),
+        r#"{"api_key":"***""token":"***"}"#
+    );
 }
 
 #[test]

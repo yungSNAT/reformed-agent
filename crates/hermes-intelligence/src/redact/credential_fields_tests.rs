@@ -206,8 +206,8 @@ fn json_bare_numeric_and_scalar_credentials_mask_as_valid_json() {
     let parsed: serde_json::Value =
         serde_json::from_str(&out).expect("numeric redaction must keep valid json");
 
-    for secret in "918273645546372819|987654|98765432|3.14159|123456|1.5e12".split('|') {
-        assert!(!out.contains(secret), "bare number leaked {secret}: {out}");
+    for sample in "918273645546372819|987654|98765432|3.14159|123456|1.5e12".split('|') {
+        assert!(!out.contains(sample), "bare number remained in output");
     }
     for key in "api_key|pin|secret|client_secret|password|signing_key".split('|') {
         assert_eq!(parsed[key], "***", "expected masked {key}");
@@ -327,10 +327,10 @@ fn yaml_and_config_assignments_mask_lowercase_indented_and_numeric_values() {
 
     let leaked = "918273645546372819|alpha_beta|demo_priv_val|demo_tok_val|demo_bot_val|\
         two word secret|demo_enc_val|demo_master_val|98765432|123";
-    for secret in leaked.split('|') {
+    for sample in leaked.split('|') {
         assert!(
-            !out.contains(secret),
-            "yaml secret leaked ({secret}):\n{out}"
+            !out.contains(sample),
+            "yaml credential value remained in output"
         );
     }
     let expected = concat!(
