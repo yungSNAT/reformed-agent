@@ -301,7 +301,8 @@ fn consume_element(input: &str, i: usize, out: &mut String) -> usize {
     }
 }
 
-pub(super) fn strip_html_to_text(input: &str) -> String {
+/// Strip markup, keeping adjacent text together across inline formatting.
+pub fn strip_html_to_text(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut out = String::with_capacity(input.len());
     // Markup before `text_start` has been consumed; iterating over `<`
@@ -315,7 +316,18 @@ pub(super) fn strip_html_to_text(input: &str) -> String {
             continue;
         };
         out.push_str(&input[text_start..i]);
-        out.push(' ');
+        let tag = &bytes[i + 1..];
+        let tag = tag.strip_prefix(b"/").unwrap_or(tag);
+        if ![
+            "a", "abbr", "b", "bdi", "bdo", "big", "cite", "code", "data", "del", "dfn", "em",
+            "font", "i", "ins", "kbd", "label", "mark", "q", "s", "samp", "small", "span",
+            "strike", "strong", "sub", "sup", "time", "tt", "u", "var", "wbr",
+        ]
+        .iter()
+        .any(|inline| matches_tag_prefix(tag, inline.as_bytes()))
+        {
+            out.push(' ');
+        }
         text_start = match kind {
             MarkupKind::Comment => skip_comment(bytes, i),
             MarkupKind::BogusComment => skip_bogus_comment(bytes, i),
@@ -325,7 +337,91 @@ pub(super) fn strip_html_to_text(input: &str) -> String {
     out.push_str(&input[text_start..]);
     out
 }
+/// Strips HTML markup via [`strip_html_to_text`] and collapses runs of
+/// whitespace to single spaces, trimming leading and trailing whitespace.
+pub fn strip_html_to_normalized_text(input: &str) -> String {
+    let stripped = strip_html_to_text(input);
+    let mut normalized = String::with_capacity(stripped.len());
+    for word in stripped.split_whitespace() {
+        if !normalized.is_empty() {
+            normalized.push(' ');
+        }
+        normalized.push_str(word);
+    }
+    normalized
+}
 
 #[cfg(test)]
-#[path = "html_strip_tests.rs"]
-mod tests;
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalized_text_respects_text_element_boundaries() {
+        for (html, expected) in [
+            ("kept<script><!--<script>x</script>", "kept"),
+            ("<title>café <b>🌐</b></title>é", "café <b>🌐</b> é"),
+            ("<TEXTAREA rows=2>1 < 2</TextArea >ok", "1 < 2 ok"),
+            ("<xmp>a</textarea>b</XMP>ok", "a</textarea>b ok"),
+            ("a<plaintext><b>x</b></plaintext>", "a <b>x</b></plaintext>"),
+            ("a<IFRAME>x</iframe >b", "a b"),
+        ] {
+            assert_eq!(strip_html_to_normalized_text(html), expected, "{html}");
+        }
+    }
+
+    #[test]
+    fn inline_markup_preserves_words_and_amounts_across_block_boundaries() {
+        assert_eq!(
+            strip_html_to_normalized_text(
+                "<p>A$<B class='price'>1,200</b>.00</p><p>re<em>form</em>ed<br>café<span>s</span></p>"
+            ),
+            "A$1,200.00 reformed cafés"
+        );
+    }
+
+    #[test]
+    fn strips_tags_scripts_styles_and_collapses_whitespace() {
+        let html =
+            " \n<p>Read <b>the docs</b></p>\t<SCRIPT type='text/javascript'>ignore()</SCRIPT>\
+             <STYLE>.hidden { color: red; }</STYLE>\n <a href='/guide'>café guide</a>  ";
+        assert_eq!(
+            strip_html_to_normalized_text(html),
+            "Read the docs café guide"
+        );
+        assert_eq!(strip_html_to_normalized_text("<style>hidden</style>"), "");
+    }
+
+    #[test]
+    fn handles_comments_bogus_comments_and_attribute_quotes() {
+        assert_eq!(
+            strip_html_to_normalized_text("a<!-->b<!--->c<!-- mid -->d<!-- bang --!>e"),
+            "a b c d e"
+        );
+        assert_eq!(
+            strip_html_to_normalized_text("a<?xml version='1'?>b<!DOCTYPE html>c</1>d"),
+            "a b c d"
+        );
+        assert_eq!(
+            strip_html_to_normalized_text(
+                r#"<div title="a>b" data-x=a='b data-y = 'c>d'>ok</div>"#
+            ),
+            "ok"
+        );
+        assert_eq!(
+            strip_html_to_normalized_text("1 < 2 and 3 > 2"),
+            "1 < 2 and 3 > 2"
+        );
+        assert_eq!(strip_html_to_normalized_text("keep <!-- unclosed"), "keep");
+        assert_eq!(
+            strip_html_to_normalized_text("keep <script>unclosed"),
+            "keep"
+        );
+        assert_eq!(strip_html_to_normalized_text("keep <div unclosed"), "keep");
+        // A `/` after an attribute name ends the name, so a following `=`
+        // starts a new attribute name rather than a quoted value.
+        assert_eq!(
+            strip_html_to_normalized_text(r#"<p a/=">">ok</p>"#),
+            r#"">ok"#
+        );
+    }
+}
