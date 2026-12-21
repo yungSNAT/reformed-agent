@@ -12,7 +12,8 @@ pub(super) const HTTP_REJECTION_BODY_MAX_CHARS: usize = 300;
 /// `Bearer` tokens) and truncates the result to [`HTTP_REJECTION_BODY_MAX_CHARS`].
 pub(super) fn sanitize_http_rejection_body(body: &str) -> String {
     let cleaned = crate::boundary::sanitize_model_text(body);
-    let redacted = hermes_tools::redact_sensitive_text(cleaned);
+    let pre_masked = mask_bare_bearer_tokens(&cleaned);
+    let redacted = hermes_tools::redact_sensitive_text(pre_masked);
     let bearer_masked = mask_bare_bearer_tokens(&redacted);
     truncate_chars(&bearer_masked, HTTP_REJECTION_BODY_MAX_CHARS)
 }
@@ -31,14 +32,19 @@ fn find_bearer_mask_span(rest: &str) -> Option<(usize, usize)> {
         return None;
     }
     let after_keyword = &rest[6..];
-    let after_ws = after_keyword.trim_start_matches([' ', '\t']);
+    let after_ws = after_keyword.trim_start_matches(|ch: char| ch.is_ascii_whitespace());
     if after_ws.len() == after_keyword.len() {
         return None;
     }
-    let token_len = after_ws
-        .bytes()
-        .position(is_bearer_token_terminator)
-        .unwrap_or(after_ws.len());
+    let (base_len, tail) = match after_ws.strip_prefix("[REDACTED]") {
+        Some(after_redacted) => ("[REDACTED]".len(), after_redacted),
+        None => (0, after_ws),
+    };
+    let token_len = base_len
+        + tail
+            .bytes()
+            .position(is_bearer_token_terminator)
+            .unwrap_or(tail.len());
     if token_len == 0 {
         return None;
     }
@@ -112,6 +118,33 @@ mod tests {
         assert_eq!(
             sanitize_http_rejection_body(&format!("Be\u{200B}arer {sneaky}")),
             "Bearer [REDACTED]"
+        );
+    }
+
+    #[test]
+    fn masks_numeric_substring_and_newline_separated_bearer_tokens() {
+        let numeric_bearer = ["ab", "1234567890123", "defghijklm"].join("");
+        assert_eq!(
+            sanitize_http_rejection_body(&format!("Bearer {numeric_bearer}")),
+            "Bearer [REDACTED]"
+        );
+        let sample = ["sample", "tok", "123"].join("-");
+        assert_eq!(
+            sanitize_http_rejection_body(&format!("Bearer\n{sample}")),
+            "Bearer\n[REDACTED]"
+        );
+        assert_eq!(
+            sanitize_http_rejection_body(&format!("Bearer\r\n{sample}")),
+            "Bearer\r\n[REDACTED]"
+        );
+        let spoof_suffix = ["my", "secret", "suffix", "123"].join("");
+        assert_eq!(
+            sanitize_http_rejection_body(&format!("Bearer [REDACTED]{spoof_suffix} done")),
+            "Bearer [REDACTED] done"
+        );
+        assert_eq!(
+            sanitize_http_rejection_body(r#"["Bearer [REDACTED]"]"#),
+            r#"["Bearer [REDACTED]"]"#
         );
     }
 
