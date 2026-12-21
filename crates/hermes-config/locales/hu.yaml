@@ -3709,7 +3709,6 @@ tips:
   t094: "Állítsd be a file_read_max_chars: 200000 értéket, hogy megnöveld a read_file hívásonkénti maximális tartalmat."
   t095: "Állítsd be az approvals.mode: smart értéket, hogy egy LLM automatikusan jóváhagyja a biztonságos parancsokat, és elutasítsa a veszélyeseket."
   t096: "Állítsd be a fallback_model értéket a config.yaml-ben, hogy automatikusan tartalék szolgáltatóra váltson hiba esetén."
-  t097: "Állítsd be a privacy.redact_pii: true értéket, hogy a felhasználói azonosítók és telefonszámok hashelve kerüljenek az LLM-hez."
   t098: "Állítsd be a browser.headed: true értéket, hogy lásd a helyi Chromium-ablakot, miközben az ügynök böngészik."
   t099: "Állítsd be a worktree: true értéket a config.yaml-ben, hogy mindig git worktree jöjjön létre (ugyanaz, mint a hermes -w)."
   t100: "Állítsd be a security.website_blocklist.enabled: true értéket, hogy bizonyos domaineket letilts a webeszközök számára."

@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 
 use clap::Args;
 
-const BRANCH: &str = "parity-reference";
+pub(crate) const BRANCH: &str = "parity-reference";
 const PIN: &str = "docs/parity/upstream-reference.txt";
 
 #[derive(Args, Debug)]

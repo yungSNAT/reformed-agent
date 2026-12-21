@@ -36,21 +36,27 @@ impl Gateway {
         let reply_thread_id = Self::reply_thread_id(incoming);
         let mut notes = Vec::new();
         let response_result = if streaming {
-            // The anchor and stream updates preview the reply. Only the final send commits it.
-            if let Err(e) = self
-                .send_message_with_options(
-                    &incoming.platform,
-                    &incoming.chat_id,
-                    "...",
-                    None,
-                    SendMessageOptions::non_conversational_threaded(reply_thread_id),
-                )
-                .await
-            {
-                self.reply_finish(pending_reply, fence).await;
-                return Err(e);
+            let adapter = self.get_adapter(&incoming.platform).await;
+            let draft = adapter
+                .as_ref()
+                .filter(|_| incoming.is_dm)
+                .and_then(|a| a.direct_reply_draft(&incoming.chat_id, reply_thread_id));
+            if draft.is_none() {
+                if let Err(e) = self
+                    .send_message_with_options(
+                        &incoming.platform,
+                        &incoming.chat_id,
+                        "...",
+                        None,
+                        SendMessageOptions::non_conversational_threaded(reply_thread_id),
+                    )
+                    .await
+                {
+                    self.reply_finish(pending_reply, fence).await;
+                    return Err(e);
+                }
             }
-            self.stream_agent_reply(incoming, messages, runtime_context, &mut notes)
+            self.stream_agent_reply(incoming, messages, runtime_context, &mut notes, draft)
                 .await
         } else {
             let Some(result) = self
@@ -143,7 +149,17 @@ impl Gateway {
         messages: Vec<Message>,
         context: GatewayRuntimeContext,
         notes: &mut Vec<String>,
+        draft: Option<hermes_core::traits::ReplyDraft<'_>>,
     ) -> Result<String, GatewayError> {
+        if let Some(draft) = draft {
+            let reply = self.run_streaming_handler(messages, context, notes, draft.on_chunk);
+            tokio::pin!(reply);
+            return tokio::select! {
+                biased;
+                response = &mut reply => response,
+                () = draft.run => reply.await,
+            };
+        }
         let stream_handle = self
             .stream_manager
             .start_stream(&incoming.platform, &incoming.chat_id)
@@ -178,8 +194,22 @@ impl Gateway {
             });
         });
 
+        let result = self
+            .run_streaming_handler(messages, context, notes, on_chunk)
+            .await;
+        self.stream_manager.finish_stream(&stream_id).await;
+        result
+    }
+
+    async fn run_streaming_handler(
+        &self,
+        messages: Vec<Message>,
+        context: GatewayRuntimeContext,
+        notes: &mut Vec<String>,
+        on_chunk: Arc<dyn Fn(String) + Send + Sync>,
+    ) -> Result<String, GatewayError> {
         let contextual = self.streaming_handler_with_context.read().await.clone();
-        let result = if let Some(handler) = contextual {
+        if let Some(handler) = contextual {
             let input = self
                 .handler_messages(messages, &context, false, notes)
                 .await;
@@ -198,9 +228,7 @@ impl Gateway {
                     "No streaming handler configured".into(),
                 )),
             }
-        };
-        self.stream_manager.finish_stream(&stream_id).await;
-        result
+        }
     }
 
     async fn handler_messages(
@@ -1197,9 +1225,7 @@ impl Gateway {
         expired
     }
 
-    fn collect_idle_expiry_join_result(
-        result: Result<usize, tokio::task::JoinError>,
-    ) -> usize {
+    fn collect_idle_expiry_join_result(result: Result<usize, tokio::task::JoinError>) -> usize {
         match result {
             Ok(count) => count,
             Err(error) => {
