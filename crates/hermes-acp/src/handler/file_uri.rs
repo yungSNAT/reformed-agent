@@ -54,28 +54,26 @@ fn bare_path(raw: &str) -> Option<PathBuf> {
     (!raw.is_empty() && !raw.contains("://") && !share).then(|| PathBuf::from(raw))
 }
 
-#[cfg(windows)]
 fn local_path(parsed: &Url) -> Option<PathBuf> {
-    // A bare drive such as `file:///C:` names no file, and `to_file_path`
-    // asserts in debug builds that the path it returns is absolute.
+    // A bare Windows drive such as file:///C: is not an absolute path.
+    // A debug build of to_file_path would assert on it.
+    #[cfg(windows)]
     parsed.path_segments()?.nth(1)?;
-    parsed.to_file_path().ok()
-}
-
-/// Elsewhere a drive-letter URI from a Windows editor names the drive's WSL
-/// mount (`file:///C:/a.txt` is `/mnt/c/a.txt`), for an agent inside WSL.
-#[cfg(not(windows))]
-fn local_path(parsed: &Url) -> Option<PathBuf> {
     let path = parsed.to_file_path().ok()?;
-    if parsed.path().starts_with("/%3A") {
-        return Some(path.strip_prefix("/").ok()?.to_path_buf());
-    }
-    let mut parts = path.components();
-    let drive = parts.nth(1).map(|part| part.as_os_str().as_encoded_bytes());
-    if let Some([letter, b':']) = drive {
-        if letter.is_ascii_alphabetic() {
-            let drive = char::from(letter.to_ascii_lowercase());
-            return Some(PathBuf::from(format!("/mnt/{drive}")).join(parts.as_path()));
+
+    // A drive-letter URI from a Windows editor can name a WSL mount.
+    #[cfg(not(windows))]
+    {
+        if parsed.path().starts_with("/%3A") {
+            return Some(path.strip_prefix("/").ok()?.to_path_buf());
+        }
+        let mut parts = path.components();
+        let drive = parts.nth(1).map(|part| part.as_os_str().as_encoded_bytes());
+        if let Some([letter, b':']) = drive {
+            if letter.is_ascii_alphabetic() {
+                let drive = char::from(letter.to_ascii_lowercase());
+                return Some(PathBuf::from(format!("/mnt/{drive}")).join(parts.as_path()));
+            }
         }
     }
     Some(path)
@@ -148,6 +146,7 @@ mod tests {
             (r"file://C:\Work\a.txt", Some(r"C:\Work\a.txt")),
             ("file:///C%3A/Work/a.txt", Some(r"C:\Work\a.txt")),
             ("file:///C:", None),
+            ("file:///C%3A", None),
             ("file:///", None),
             ("file:///tmp/a.txt", None),
         ]);
