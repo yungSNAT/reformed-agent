@@ -169,6 +169,11 @@ fn archive_paths_are_normalized_and_routed_to_the_correct_root() {
     let sandbox = tempfile::tempdir().unwrap();
     let home = sandbox.path().join("home");
     let hermes = home.join(".hermes");
+    std::fs::create_dir_all(&hermes).unwrap();
+    let home_resolved = home.canonicalize().unwrap();
+    let hermes_resolved = hermes.canonicalize().unwrap();
+    let roots =
+        ExternalRestoreRoots::from_declared_paths(&home, &hermes, [home.join("provider")]);
 
     assert_eq!(
         safe_relative_archive_path(Path::new("./hermes/settings.toml")),
@@ -183,27 +188,28 @@ fn archive_paths_are_normalized_and_routed_to_the_correct_root() {
     ] {
         assert_eq!(safe_relative_archive_path(Path::new(rejected)), None);
         assert_eq!(
-            restore_archive_entry_target(Path::new(rejected), &hermes, &home),
+            restore_archive_entry_target(Path::new(rejected), &hermes, &roots, false),
             None
         );
     }
     for prefix_only in ["hermes", "external", "legacy"] {
         assert_eq!(
-            restore_archive_entry_target(Path::new(prefix_only), &hermes, &home),
+            restore_archive_entry_target(Path::new(prefix_only), &hermes, &roots, false),
             None
         );
     }
-    for (member, target) in [
-        ("./hermes/config.toml", hermes.join("config.toml")),
+    for (member, target, is_external) in [
+        ("./hermes/config.toml", hermes_resolved.join("config.toml"), false),
         (
             "external/provider/data.json",
-            home.join("provider/data.json"),
+            home_resolved.join("provider/data.json"),
+            true,
         ),
-        ("legacy/notes.txt", hermes.join("legacy/notes.txt")),
+        ("legacy/notes.txt", hermes_resolved.join("legacy/notes.txt"), false),
     ] {
         assert_eq!(
-            restore_archive_entry_target(Path::new(member), &hermes, &home),
-            Some(target)
+            restore_archive_entry_target(Path::new(member), &hermes, &roots, false),
+            Some((target, is_external))
         );
     }
 }
@@ -215,6 +221,9 @@ fn an_import_leaves_the_desktop_prompt_store_out() {
     let sandbox = tempfile::tempdir().unwrap();
     let home = sandbox.path().join("home");
     let hermes = home.join(".hermes");
+    std::fs::create_dir_all(&hermes).unwrap();
+    let hermes_resolved = hermes.canonicalize().unwrap();
+    let roots = ExternalRestoreRoots::from_declared_paths(&home, &hermes, []);
 
     for member in [
         "hermes/desktop_admissions.db",
@@ -223,7 +232,7 @@ fn an_import_leaves_the_desktop_prompt_store_out() {
         "desktop_admissions.db",
     ] {
         assert_eq!(
-            restore_archive_entry_target(Path::new(member), &hermes, &home),
+            restore_archive_entry_target(Path::new(member), &hermes, &roots, false),
             None,
             "{member}"
         );
@@ -231,16 +240,16 @@ fn an_import_leaves_the_desktop_prompt_store_out() {
     for (member, target) in [
         (
             "hermes/notes/desktop_admissions.db",
-            hermes.join("notes/desktop_admissions.db"),
+            hermes_resolved.join("notes/desktop_admissions.db"),
         ),
         (
             "hermes/desktop_admissions.db.bak",
-            hermes.join("desktop_admissions.db.bak"),
+            hermes_resolved.join("desktop_admissions.db.bak"),
         ),
     ] {
         assert_eq!(
-            restore_archive_entry_target(Path::new(member), &hermes, &home),
-            Some(target)
+            restore_archive_entry_target(Path::new(member), &hermes, &roots, false),
+            Some((target, false))
         );
     }
 }
