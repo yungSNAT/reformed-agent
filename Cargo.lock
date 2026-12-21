@@ -2977,6 +2977,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "futures",
+ "getrandom 0.4.3",
  "hermes-agent",
  "hermes-auth",
  "hermes-config",
@@ -2985,6 +2986,7 @@ dependencies = [
  "hermes-provider-runtime",
  "hermes-telemetry",
  "hermes-tools",
+ "hex",
  "hmac 0.12.1",
  "http-body-util",
  "jiff",
@@ -3003,6 +3005,8 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "uuid",
+ "yaml_serde",
+ "zeroize",
 ]
 
 [[package]]
