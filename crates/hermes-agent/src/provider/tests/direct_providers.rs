@@ -370,3 +370,20 @@ fn reka_sends_no_effort_to_a_model_that_declares_no_levels() {
     let deepinfra = direct_provider_body("deepinfra", "fixture-reka-no-levels", Some(&extra));
     assert_eq!(deepinfra["reasoning_effort"], "high");
 }
+
+#[test]
+fn dashscope_profiles_shape_preserve_thinking_request_body() {
+    let qwen_model = "qwen3.7-plus";
+    let qwen = direct_provider_body("dashscope-token-plan", qwen_model, None);
+    assert_eq!(qwen["preserve_thinking"], true);
+    assert!(qwen.get("clear_thinking").is_none());
+
+    let glm_model = "glm-5";
+    let glm = direct_provider_body("alibaba-token-plan-cn", glm_model, None);
+    assert_eq!(glm["clear_thinking"], false);
+    assert!(glm.get("preserve_thinking").is_none());
+
+    let override_extra = serde_json::json!({"preserve_thinking": false});
+    let overridden = direct_provider_body("alibaba-cn", "qwen3.6-plus", Some(&override_extra));
+    assert_eq!(overridden["preserve_thinking"], false);
+}
