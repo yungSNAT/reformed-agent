@@ -510,8 +510,18 @@ pub(crate) mod test_child {
     #[cfg(unix)]
     #[test]
     fn try_run_command_bounded_kills_post_exit_descendant_holding_pipes() {
+        // If an assertion unwinds before the group is killed, dropping the directory
+        // tells this particular descendant to exit on its next check.
+        let lifetime = tempfile::tempdir().unwrap();
         let mut command = Command::new("sh");
-        command.args(["-c", "sleep 30 & pid=$!; printf 'partial:%s\\n' \"$pid\""]);
+        command
+            .args([
+                "-c",
+                r#"(n=0; while [ -d "$1" ] && [ "$n" -lt 30 ]; do sleep 1; n=$((n+1)); done) &
+                    printf 'partial:%s\n' "$!""#,
+                "fixture",
+            ])
+            .arg(lifetime.path());
         let err = try_run_command_bounded(&mut command, "leaked-pipe", Duration::from_millis(120))
             .unwrap_err();
         assert!(err.contains("leaked-pipe timed out after"), "{err}");
