@@ -3,7 +3,7 @@ use super::{
 };
 use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs::{File, OpenOptions};
-use std::io::{self, ErrorKind, Read};
+use std::io::{self, ErrorKind};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::io::{AsRawFd, FromRawFd, RawFd};
@@ -14,6 +14,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 fn directory_flags(mut flags: libc::c_int) -> libc::c_int {
     flags |= libc::O_DIRECTORY;
     flags |= libc::O_NOFOLLOW;
+    flags |= libc::O_CLOEXEC;
+    flags
+}
+
+fn regular_file_flags(mut flags: libc::c_int) -> libc::c_int {
+    flags |= libc::O_NOFOLLOW;
+    flags |= libc::O_NONBLOCK;
     flags |= libc::O_CLOEXEC;
     flags
 }
@@ -83,7 +90,9 @@ fn openat_file(parent: RawFd, name: &str, flags: libc::c_int) -> io::Result<Opti
 }
 
 fn unix_mtime(st: &libc::stat) -> Option<SystemTime> {
-    let secs = Duration::from_secs(st.st_mtime.unsigned_abs());
+    // `time_t` is 32 bits wide on armv7 and i686 musl.
+    #[allow(clippy::useless_conversion)]
+    let secs = Duration::from_secs(u64::from(st.st_mtime.unsigned_abs()));
     let whole = if st.st_mtime.is_negative() {
         UNIX_EPOCH.checked_sub(secs)?
     } else {
@@ -232,7 +241,7 @@ impl PinnedDir {
     }
 
     pub fn lock_existing_regular_file(&self, name: &str) -> io::Result<Option<File>> {
-        let flags = libc::O_RDWR | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
+        let flags = regular_file_flags(libc::O_RDWR);
         let Some(file) = openat_file(self.dir.as_raw_fd(), name, flags)? else {
             return Ok(None);
         };
@@ -274,14 +283,13 @@ impl PinnedDir {
         }
     }
 
-    pub fn read_regular_file(&self, name: &str) -> io::Result<Vec<u8>> {
-        let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
-        let mut file = openat_file(self.dir.as_raw_fd(), name, flags)?
+    /// Open one regular file relative to this directory without following links.
+    pub fn open_regular_file(&self, name: &OsStr) -> io::Result<File> {
+        let flags = regular_file_flags(libc::O_RDONLY);
+        let file = openat_file_os(self.dir.as_raw_fd(), name, flags)?
             .ok_or_else(|| io::Error::new(ErrorKind::NotFound, "entry disappeared"))?;
         ensure_regular_file(&file)?;
-        let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes)?;
-        Ok(bytes)
+        Ok(file)
     }
 }
 
@@ -297,6 +305,16 @@ mod tests {
             libc::O_NONBLOCK | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC
         );
         assert_eq!(directory_flags(flags), flags);
+    }
+
+    #[test]
+    fn regular_file_flags_preserve_the_access_mode() {
+        for mode in [libc::O_RDONLY, libc::O_RDWR] {
+            assert_eq!(
+                regular_file_flags(mode),
+                mode | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC
+            );
+        }
     }
 
     #[test]

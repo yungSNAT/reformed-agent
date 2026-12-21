@@ -1,9 +1,9 @@
-// Keep the coverage filter usable even when graph_backend.rs is included
-// directly in teams_pipeline instead of being declared as a Rust module.
+// graph_backend.rs is a module, so these tests already sit under
+// `teams_pipeline::graph_backend::coverage_gen`; the nested modules repeat that path.
 mod teams_pipeline {
     mod graph_backend {
         mod coverage_gen {
-            use super::super::super::super::*;
+            use super::super::super::super::{meetings::*, *};
 
             fn token_provider(direct_access_token: Option<&str>) -> MicrosoftGraphTokenProvider {
                 MicrosoftGraphTokenProvider {
