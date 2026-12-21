@@ -300,7 +300,11 @@ fn check_mem0_validation(home: &Path) {
     let defaults = MemorySetupCliOptions::yes_only(true);
     assert_config_error(
         setup_memory_provider_target("  Unknown  ", &defaults),
-        "Unsupported memory provider setup target 'unknown'. Supported: byterover, honcho, mem0, openviking, supermemory",
+        if cfg!(feature = "reliquary") {
+            "Unsupported memory provider setup target 'unknown'. Supported: byterover, honcho, mem0, openviking, reliquary, supermemory"
+        } else {
+            "Unsupported memory provider setup target 'unknown'. Supported: byterover, honcho, mem0, openviking, supermemory"
+        },
     );
     assert_config_error(
         setup_mem0_provider(&MemorySetupCliOptions {

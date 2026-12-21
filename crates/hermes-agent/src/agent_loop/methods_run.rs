@@ -66,8 +66,7 @@ impl AgentLoop {
         if let Some(refused) = self.session_cap_refusal(&messages) {
             return Ok(refused);
         }
-        let result =
-            Self::complete_memory_flush(self.run_unified(messages, tools, RunMode::Blocking)).await;
+        let result = self.run_unified(messages, tools, RunMode::Blocking).await;
         self.note_sub_agent_results_delivered(&result);
         if result.is_ok() {
             self.arm_cache_keep_alive();

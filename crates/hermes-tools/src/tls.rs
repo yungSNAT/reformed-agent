@@ -106,7 +106,14 @@ pub fn validate_tls_private_key_file(path: &Path) -> Result<String, String> {
 /// Builds a `rustls::ClientConfig` backed by the OS/platform certificate verifier.
 pub fn platform_tls_client_config() -> Result<rustls::ClientConfig, rustls::Error> {
     use rustls_platform_verifier::BuilderVerifierExt;
-    rustls::ClientConfig::builder()
+
+    // Optional dependencies can enable both rustls providers. Honour an embedding
+    // application's choice, otherwise use the provider selected by this crate.
+    let provider = rustls::crypto::CryptoProvider::get_default()
+        .cloned()
+        .unwrap_or_else(|| Arc::new(rustls::crypto::aws_lc_rs::default_provider()));
+    rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()?
         .with_platform_verifier()
         .map(|builder| builder.with_no_client_auth())
 }

@@ -651,6 +651,10 @@ async fn run_prepared_cli(
             host,
             api_key,
             dry_run,
+            #[cfg(feature = "reliquary")]
+            rel,
+            #[cfg(feature = "reliquary")]
+            phy,
         }) => {
             hermes_cli::commands::handle_cli_memory(
                 action,
@@ -661,6 +665,10 @@ async fn run_prepared_cli(
                     host,
                     api_key,
                     dry_run,
+                    #[cfg(feature = "reliquary")]
+                    rel,
+                    #[cfg(feature = "reliquary")]
+                    phy,
                 },
             )
             .await

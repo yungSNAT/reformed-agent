@@ -5,10 +5,22 @@ impl AgentLoop {
         tools: Option<Vec<ToolSchema>>,
         mode: RunMode,
     ) -> Result<AgentResult, AgentError> {
-        let mut state = self.init_run_state(messages, tools, &mode).await;
-        let result = self.run_unified_loop(&mut state, &mode).await;
-        mode.unmute_if_muted();
-        result
+        #[cfg(feature = "reliquary")]
+        let question = messages
+            .iter()
+            .rfind(|row| row.role == hermes_core::MessageRole::User)
+            .and_then(|row| row.content.clone());
+        let run = Self::complete_memory_flush(async {
+            let mut state = self.init_run_state(messages, tools, &mode).await;
+            let result = self.run_unified_loop(&mut state, &mode).await;
+            mode.unmute_if_muted();
+            result
+        });
+        #[cfg(feature = "reliquary")]
+        // Keep the large loop future off the stack across both memory scopes.
+        return self.run_with_native_memory(question, Box::pin(run)).await;
+        #[cfg(not(feature = "reliquary"))]
+        run.await
     }
 
     async fn run_unified_loop(

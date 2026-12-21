@@ -56,6 +56,10 @@ pub struct MemorySetupCliOptions {
     pub host: Option<String>,
     pub api_key: Option<String>,
     pub dry_run: bool,
+    #[cfg(feature = "reliquary")]
+    pub rel: Option<PathBuf>,
+    #[cfg(feature = "reliquary")]
+    pub phy: Option<PathBuf>,
 }
 
 impl MemorySetupCliOptions {
@@ -834,9 +838,30 @@ fn setup_memory_provider_target(
         "mem0" => setup_mem0_provider(options),
         "supermemory" | "sm" => setup_supermemory_provider(options.yes),
         "honcho" => setup_honcho_provider(options.yes),
+        "reliquary" => {
+            #[cfg(feature = "reliquary")]
+            {
+                let home = hermes_config::hermes_home();
+                if options.rel.is_some() != options.phy.is_some() {
+                    return Err(AgentError::Config("provide both --rel and --phy to attach owners".into()));
+                }
+                let config_path = home.join("reliquary.json");
+                if !options.dry_run {
+                    hermes_agent::native_reliquary::enroll(&home, options.rel.clone(), options.phy.clone())?;
+                    let disabled = home.join(".memory_disabled");
+                    if disabled.exists() {
+                        std::fs::remove_file(disabled)?;
+                    }
+                }
+                Ok(MemorySetupResult { config_path, env_path: None, dry_run: options.dry_run })
+            }
+            #[cfg(not(feature = "reliquary"))]
+            Err(AgentError::Config("this build does not include Reliquary".into()))
+        },
         "openviking" | "ov" => setup_openviking_provider(options.yes),
         other => Err(AgentError::Config(format!(
-            "Unsupported memory provider setup target '{other}'. Supported: byterover, honcho, mem0, openviking, supermemory"
+            "Unsupported memory provider setup target '{other}'. Supported: byterover, honcho, mem0, openviking, {}supermemory",
+            if cfg!(feature = "reliquary") { "reliquary, " } else { "" }
         ))),
     }
 }
@@ -845,6 +870,18 @@ fn setup_memory_provider_target(
 mod mem0_setup_tests {
     use super::*;
     use serde_json::Value;
+
+    #[test]
+    fn memory_setup_reports_only_available_targets() {
+        let options = MemorySetupCliOptions::default();
+        let error = setup_memory_provider_target("unknown", &options).unwrap_err();
+        assert_eq!(error.to_string().contains("reliquary"), cfg!(feature = "reliquary"));
+        #[cfg(not(feature = "reliquary"))]
+        assert!(setup_memory_provider_target("reliquary", &options)
+            .unwrap_err()
+            .to_string()
+            .contains("does not include Reliquary"));
+    }
 
     struct EnvGuard {
         key: &'static str,
@@ -911,11 +948,11 @@ mod mem0_setup_tests {
         let _reachability = EnvGuard::set("HERMES_MEM0_SETUP_REACHABILITY_TIMEOUT_MS", "0");
 
         let result = setup_mem0_provider(&MemorySetupCliOptions {
-            yes: true,
             mode: Some("selfhosted".to_string()),
             host: Some("http://127.0.0.1:24220/".to_string()),
             api_key: Some("local-secret".to_string()),
             dry_run: false,
+            ..MemorySetupCliOptions::yes_only(true)
         })
         .expect("setup mem0");
         let value: Value = serde_json::from_str(
@@ -942,11 +979,11 @@ mod mem0_setup_tests {
         let _base = EnvGuard::remove("MEM0_BASE_URL");
 
         let result = setup_mem0_provider(&MemorySetupCliOptions {
-            yes: true,
             mode: Some("selfhosted".to_string()),
             host: Some("http://127.0.0.1:24220".to_string()),
             api_key: Some("local-secret".to_string()),
             dry_run: true,
+            ..MemorySetupCliOptions::yes_only(true)
         })
         .expect("dry-run mem0 setup");
 

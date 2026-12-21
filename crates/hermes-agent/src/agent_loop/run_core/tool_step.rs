@@ -77,6 +77,7 @@ impl AgentLoop {
                 !state
                     .advertised_tool_names
                     .contains(tc.function.name.as_str())
+                    && !delivered_native_tool(&tc.function.name)
             })
             .map(|tc| tc.function.name.clone())
             .collect();
@@ -122,6 +123,7 @@ impl AgentLoop {
             } else if !state
                 .advertised_tool_names
                 .contains(tc.function.name.as_str())
+                && !delivered_native_tool(&tc.function.name)
             {
                 format!(
                     "Tool '{}' is not enabled in this session. Available tools: {}",
@@ -507,6 +509,7 @@ impl AgentLoop {
             interrupted: false,
             session_cost_usd: Some(state.session_cost_usd),
             session_started_hooks_fired: state.session_started_hooks_fired,
+            native_memory: None,
             compressed_transcripts: state.ctx.take_compressed_transcripts(),
         }
     }

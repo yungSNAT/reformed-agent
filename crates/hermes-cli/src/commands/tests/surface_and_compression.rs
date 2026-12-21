@@ -1214,6 +1214,7 @@
             ],
             finished_naturally: true,
             total_turns: 1,
+            native_memory: None,
             compressed_transcripts: vec![replaced],
             ..Default::default()
         })

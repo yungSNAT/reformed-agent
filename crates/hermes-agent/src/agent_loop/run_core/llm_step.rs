@@ -461,6 +461,7 @@ impl AgentLoop {
             interrupted: false,
             session_cost_usd: Some(total_spent - state.spent_before_run_usd),
             session_started_hooks_fired: state.session_started_hooks_fired,
+            native_memory: None,
             compressed_transcripts: state.ctx.take_compressed_transcripts(),
         })
     }

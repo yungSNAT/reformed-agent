@@ -127,6 +127,7 @@ fn app_tracks_actual_usage_from_agent_results_and_resets() {
         interrupted: false,
         session_cost_usd: Some(0.002),
         session_started_hooks_fired: false,
+        native_memory: None,
         compressed_transcripts: Vec::new(),
     };
     app.count_run_cost(&first_run);
@@ -140,6 +141,7 @@ fn app_tracks_actual_usage_from_agent_results_and_resets() {
         interrupted: false,
         session_cost_usd: None,
         session_started_hooks_fired: false,
+        native_memory: None,
         compressed_transcripts: Vec::new(),
     };
     app.count_run_cost(&second_run);
@@ -533,6 +535,32 @@ fn set_snapshot_limits(max_files: u64, max_total_bytes: u64, min_free_bytes: u64
 /// A one-shot session id, as `save_oneshot_session` assigns.
 fn oneshot_id(n: u32) -> String {
     format!("oneshot-00000000-0000-4000-8000-{n:012}")
+}
+
+#[test]
+fn reliquary_oneshot_save_keeps_the_runtime_session_id() {
+    let _guard = env_test_lock();
+    let _env = EnvSnapshot::capture(&SNAPSHOT_LIMIT_KEYS);
+    set_snapshot_limits(0, 0, 0);
+    let home = tempfile::tempdir().expect("temporary profile");
+    let id = oneshot_id(1);
+    let messages = [
+        hermes_core::Message::user("fixture question"),
+        hermes_core::Message::assistant("fixture answer"),
+    ];
+    let save = |name| save_oneshot_result(home.path(), name, "fixture", None, &messages, &[], None);
+    for invalid in ["interactive", "oneshot-../escape", "../escape"] {
+        assert!(matches!(save(invalid), Err(AgentError::Config(_))));
+    }
+    assert!(!home.path().join("sessions").exists());
+    assert!(save(&id).expect("save the runtime's one-shot session"));
+    let snapshots = home.path().join("sessions");
+    assert_eq!(std::fs::read_dir(&snapshots).expect("snapshots").count(), 1);
+    assert!(snapshots.join(format!("{id}.json")).is_file());
+    let saved = SessionPersistence::new(home.path())
+        .load_session(&id)
+        .expect("read saved session");
+    assert_eq!(saved[1].content.as_deref(), Some("fixture answer"));
 }
 
 /// Write a snapshot for `stem`, a one-shot when it is a one-shot id.

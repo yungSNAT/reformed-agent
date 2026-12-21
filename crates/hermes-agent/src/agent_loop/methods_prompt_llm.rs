@@ -75,38 +75,6 @@ impl AgentLoop {
         }
     }
 
-    fn messages_for_api_call(&self, ctx: &ContextManager) -> Vec<Message> {
-        let mut messages = ctx.get_messages().to_vec();
-        if let Some(ephemeral) = self
-            .config
-            .ephemeral_system_prompt
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            messages.push(Message::system(ephemeral));
-        }
-        messages
-    }
-
-    fn tool_schemas_for_turn(&self, tools: Option<Vec<ToolSchema>>) -> Vec<ToolSchema> {
-        let mut schemas = tools.unwrap_or_else(|| {
-            let mut registered = self.tool_registry.schemas();
-            let (provider, _) = self.extract_provider_and_model(&self.config.model);
-            if self.config.api_mode == ApiMode::AnthropicMessages || provider == "anthropic" {
-                registered.sort_by(|a, b| a.name.cmp(&b.name));
-            }
-            registered
-        });
-        // The kanban tools refuse every call below the top level, so a
-        // delegated child is not offered them, as upstream hides the kanban
-        // toolset from delegated children.
-        if self.delegate_depth > 0 {
-            schemas.retain(|schema| !schema.name.starts_with("kanban_"));
-        }
-        schemas
-    }
-
     /// Build the full system prompt including identity, memory, and plugin context.
     ///
     /// Aligns with Python behavior:
@@ -231,7 +199,11 @@ impl AgentLoop {
             }
         }
 
-        if !self.config.skip_memory {
+        #[cfg(feature = "reliquary")]
+        let include_builtin_memory = !crate::native_reliquary::turn::selected();
+        #[cfg(not(feature = "reliquary"))]
+        let include_builtin_memory = true;
+        if !self.config.skip_memory && include_builtin_memory {
             let (memory_block, user_block) =
                 load_builtin_memory_snapshot(self.config.hermes_home.as_deref());
             if let Some(block) = memory_block {
@@ -307,6 +279,13 @@ impl AgentLoop {
         task_hint: &str,
         tool_schemas: &[ToolSchema],
     ) -> (String, bool) {
+        #[cfg(feature = "reliquary")]
+        if crate::native_reliquary::turn::selected() {
+            return (
+                self.build_system_prompt(task_hint, tool_schemas, &self.config.model),
+                false,
+            );
+        }
         if let Some(ref s) = self.config.stored_system_prompt {
             let t = s.trim();
             if !t.is_empty() {
@@ -557,28 +536,6 @@ impl AgentLoop {
             .map_err(|e| e.to_string())
     }
 
-    fn extra_body_for_api_mode(&self, api_mode: &ApiMode) -> Option<Value> {
-        let mut body = self
-            .config
-            .extra_body
-            .clone()
-            .unwrap_or_else(|| serde_json::json!({}));
-        if !body.is_object() {
-            return self.config.extra_body.clone();
-        }
-        if !matches!(api_mode, ApiMode::CodexResponses)
-            && body.get("strict_tool_calls").is_none()
-            && body.get("strict_api").is_none()
-            && body.get("provider_strict").is_none()
-        {
-            body["strict_api"] = Value::Bool(true);
-        }
-        if self.prompt_cache_ttl() == hermes_config::PromptCacheTtl::OneHour {
-            body[crate::provider::PROMPT_CACHE_TTL_KEY] = Value::String("1h".to_string());
-        }
-        Some(body)
-    }
-
     // -- Retry-aware LLM call ---------------------------------------------
 
     fn call_llm_with_retry<'a>(
@@ -632,7 +589,11 @@ impl AgentLoop {
         let (effective_max_retries, effective_base_delay_ms) =
             (retry.max_retries, retry.base_delay_ms);
         let default_extra_body = self.extra_body_for_api_mode(&self.config.api_mode);
-        let effective_max_tokens = max_tokens_override.or(self.config.max_tokens);
+        let limits = CompletionLimits {
+            max_tokens: max_tokens_override.or(self.config.max_tokens),
+            #[cfg(feature = "reliquary")]
+            context_chars: ctx.max_context_chars(),
+        };
 
         // At most one adoption and one OAuth refresh per call.
         let mut unauthorized_retry = OAuthUnauthorizedRetry::default();
@@ -667,14 +628,14 @@ impl AgentLoop {
             let result = loop {
                 let sent = target.provider.active_credential();
                 let result = self
-                    .metered_completion(target.provider.chat_completion(
+                    .request_completion(
+                        target.provider.as_ref(),
                         &api_messages,
                         tool_schemas,
-                        effective_max_tokens,
-                        self.config.temperature,
-                        Some(&target.wire_model),
+                        limits,
+                        &target.wire_model,
                         target.extra_body.as_ref(),
-                    ))
+                    )
                     .await;
                 if let Err(ref e) = result {
                     if unauthorized_retry.can_attempt() && is_unauthorized_error(&e.to_string()) {
@@ -780,14 +741,14 @@ impl AgentLoop {
                                         };
                                         let fallback_with_tools = match built {
                                             Ok((provider, extra_body_for_call)) => {
-                                                self.metered_completion(provider.chat_completion(
+                                                self.request_completion(
+                                                    provider.as_ref(),
                                                     &api_messages,
                                                     tool_schemas,
-                                                    effective_max_tokens,
-                                                    self.config.temperature,
-                                                    Some(&fallback_model_name),
+                                                    limits,
+                                                    &fallback_model_name,
                                                     extra_body_for_call.as_ref(),
-                                                ))
+                                                )
                                                 .await
                                             }
                                             Err(build_err) => Err(build_err),
@@ -817,14 +778,14 @@ impl AgentLoop {
                                     "LLM rejected tool payload; retrying once without tools"
                                 );
                                 let no_tools_result = self
-                                    .metered_completion(target.provider.chat_completion(
+                                    .request_completion(
+                                        target.provider.as_ref(),
                                         &api_messages,
                                         &[],
-                                        effective_max_tokens,
-                                        self.config.temperature,
-                                        Some(&target.wire_model),
+                                        limits,
+                                        &target.wire_model,
                                         target.extra_body.as_ref(),
-                                    ))
+                                    )
                                     .await;
                                 match no_tools_result {
                                     Ok(resp) => {
@@ -899,14 +860,14 @@ impl AgentLoop {
                                                 fallback_model_name,
                                             );
                                         let fallback_result = self
-                                            .metered_completion(self.llm_provider.chat_completion(
+                                            .request_completion(
+                                                self.llm_provider.as_ref(),
                                                 &api_messages,
                                                 tool_schemas,
-                                                effective_max_tokens,
-                                                self.config.temperature,
-                                                Some(&fallback_wire_model_name),
+                                                limits,
+                                                &fallback_wire_model_name,
                                                 default_extra_body.as_ref(),
-                                            ))
+                                            )
                                             .await;
                                         match fallback_result {
                                             Ok(resp) => {
@@ -1040,9 +1001,29 @@ impl AgentLoop {
             let sent_at = tokio::time::Instant::now();
             let sent = target.provider.active_credential();
             self.begin_budget_request()?;
-            let mut stream = target.provider.chat_completion_stream(
+            #[cfg(feature = "reliquary")]
+            let mut prepared = crate::native_reliquary::turn::project(
                 &api_messages,
                 tool_schemas,
+                self.native_request_budget(
+                    streamed_model,
+                    effective_max_tokens,
+                    ctx.max_context_chars(),
+                ),
+            )
+            .await;
+            #[cfg(feature = "reliquary")]
+            let mut memory_receipt = prepared.as_mut().and_then(|request| request.receipt.take());
+            #[cfg(feature = "reliquary")]
+            let request = prepared
+                .as_ref()
+                .map(|prepared| (prepared.messages.as_slice(), prepared.tools.as_slice()))
+                .unwrap_or((&api_messages, tool_schemas));
+            #[cfg(not(feature = "reliquary"))]
+            let request = (api_messages.as_slice(), tool_schemas);
+            let mut stream = target.provider.chat_completion_stream(
+                request.0,
+                request.1,
                 effective_max_tokens,
                 self.config.temperature,
                 Some(&target.wire_model),
@@ -1060,7 +1041,7 @@ impl AgentLoop {
             let mut chunk_received = false;
             let mut stream_scrubber = StreamingContextScrubber::new();
 
-            loop {
+            let early_outcome = loop {
                 // A cancel ends the wait for the next chunk: a stalled stream
                 // would otherwise hold the turn until it sends again.
                 let next = async {
@@ -1072,13 +1053,13 @@ impl AgentLoop {
                 let waited = match lifetime_deadline {
                     Some((cap, deadline)) => match tokio::time::timeout_at(deadline, next).await {
                         Ok(waited) if tokio::time::Instant::now() < deadline => waited,
-                        _ => return Ok(StreamCollectOutcome::LifetimeExceeded(cap)),
+                        _ => break Some(StreamCollectOutcome::LifetimeExceeded(cap)),
                     },
                     None => next.await,
                 };
                 let chunk_result = match waited {
                     Some(Some(chunk_result)) => Some(chunk_result),
-                    Some(None) => break,
+                    Some(None) => break None,
                     // Interrupted while waiting: handled just below.
                     None => None,
                 };
@@ -1088,7 +1069,7 @@ impl AgentLoop {
                         &reasoning_content,
                         &tool_calls,
                     );
-                    return Ok(StreamCollectOutcome::Interrupted(LlmResponse {
+                    break Some(StreamCollectOutcome::Interrupted(LlmResponse {
                         message,
                         usage: last_usage.clone(),
                         model: streamed_model.to_string(),
@@ -1102,10 +1083,20 @@ impl AgentLoop {
 
                 let chunk = match chunk_result {
                     Ok(chunk) => {
+                        #[cfg(feature = "reliquary")]
+                        if completion::has_stream_output(&chunk) {
+                            if let Some(receipt) = memory_receipt.take() {
+                                receipt.settle(true).await;
+                            }
+                        }
                         chunk_received = true;
                         chunk
                     }
                     Err(err) => {
+                        #[cfg(feature = "reliquary")]
+                        if let Some(receipt) = memory_receipt.take() {
+                            receipt.settle(false).await;
+                        }
                         if !chunk_received {
                             self.settle_rejected_budget(&err)?;
                         }
@@ -1273,6 +1264,14 @@ impl AgentLoop {
                 {
                     on_chunk(emit_chunk);
                 }
+            };
+
+            #[cfg(feature = "reliquary")]
+            if let Some(receipt) = memory_receipt.take() {
+                receipt.settle(false).await;
+            }
+            if let Some(outcome) = early_outcome {
+                return Ok(outcome);
             }
 
             let scrubbed_tail = stream_scrubber.flush();

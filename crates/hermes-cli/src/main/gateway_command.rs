@@ -1,6 +1,81 @@
 type ToolStartCallback = Box<dyn Fn(&str, &serde_json::Value) + Send + Sync>;
 type ToolCompleteCallback = Box<dyn Fn(&str, &str) + Send + Sync>;
 
+#[cfg(feature = "reliquary")]
+fn native_gateway_rewind_handler(
+    default_home: Option<String>,
+) -> hermes_gateway::SessionRewindHandler {
+    Arc::new(move |request| persist_native_gateway_rewind(request, default_home.as_deref()))
+}
+
+#[cfg(feature = "reliquary")]
+fn persist_native_gateway_rewind(
+    request: hermes_gateway::SessionRewindRequest,
+    default_home: Option<&str>,
+) -> Result<bool, String> {
+    let home = request
+        .home
+        .as_deref()
+        .or(default_home)
+        .map(PathBuf::from)
+        .unwrap_or_else(hermes_config::hermes_home);
+    if !hermes_agent::native_reliquary::owns_gateway_session(&home, &request.logical_session_id)
+        .map_err(|error| error.to_string())?
+    {
+        return Ok(true);
+    }
+    SessionPersistence::new(&home)
+        .rewind_active_user_turns_matching_gateway(
+            &request.logical_session_id,
+            request.expected_active_user_turns,
+            request.expected_target_content.as_deref(),
+            request.user_turns_back,
+        )
+        .map(|outcome| outcome.is_some())
+        .map_err(|error| error.to_string())
+}
+
+#[cfg(all(test, feature = "reliquary"))]
+#[test]
+fn native_gateway_rewind_skips_unenrolled_and_checks_enrolled_sessions() {
+    let dir = tempfile::tempdir().unwrap();
+    let request = || hermes_gateway::SessionRewindRequest {
+        home: Some(dir.path().to_string_lossy().into_owned()),
+        logical_session_id: "missing-session".into(),
+        expected_active_user_turns: 1,
+        expected_target_content: Some("fixture".into()),
+        user_turns_back: 1,
+    };
+    assert!(persist_native_gateway_rewind(request(), None).unwrap());
+    assert!(!SessionPersistence::new(dir.path()).db_path().exists());
+    hermes_agent::native_reliquary::enroll(dir.path(), None, None).unwrap();
+    assert!(!persist_native_gateway_rewind(request(), None).unwrap());
+    std::fs::write(dir.path().join(".memory_disabled"), []).unwrap();
+    assert!(!persist_native_gateway_rewind(request(), None).unwrap());
+    std::fs::remove_file(dir.path().join(".memory_disabled")).unwrap();
+    std::fs::write(dir.path().join("reliquary.json"), "not JSON").unwrap();
+    assert!(!persist_native_gateway_rewind(request(), None).unwrap());
+
+    let mut fallback_request = request();
+    fallback_request.home = None;
+    let rewind = native_gateway_rewind_handler(Some(dir.path().to_string_lossy().into_owned()));
+    assert!(!rewind(fallback_request).unwrap());
+    let other = tempfile::tempdir().unwrap();
+    let mut explicit = request();
+    explicit.home = Some(other.path().to_string_lossy().into_owned());
+    assert!(
+        rewind(explicit).unwrap(),
+        "the request home must override the enrolled default"
+    );
+    assert!(!SessionPersistence::new(other.path()).db_path().exists());
+
+    let sessions = SessionPersistence::new(dir.path());
+    std::fs::create_dir(sessions.db_path()).unwrap();
+    assert!(persist_native_gateway_rewind(request(), None).is_err());
+    std::fs::remove_file(dir.path().join("reliquary.json")).unwrap();
+    assert!(persist_native_gateway_rewind(request(), None).is_err());
+}
+
 include!("gateway_command/desktop.rs");
 include!("gateway_command/migrate.rs");
 
@@ -219,6 +294,10 @@ async fn run_gateway(
             );
             gateway
                 .set_platform_access_policies(build_gateway_platform_access_policies(&config))
+                .await;
+            #[cfg(feature = "reliquary")]
+            gateway
+                .set_session_rewind_handler(native_gateway_rewind_handler(config.home_dir.clone()))
                 .await;
             let mut hook_registry = HookRegistry::new();
             hook_registry.register_builtins();
@@ -1400,13 +1479,7 @@ fn build_gateway_message_handlers(
                     .await
                     .map_err(gateway_turn_err)?;
                 ctx.add_session_spent_usd(result.session_cost_usd);
-                persist_gateway_result(
-                    ctx.home.as_deref().or(config.home_dir.as_deref()),
-                    &ctx.session_key,
-                    &result,
-                    &effective_model,
-                    &ctx.platform,
-                );
+                persist_admitted_gateway_result(&ctx, &config, &result, &effective_model);
                 Ok(extract_last_assistant_reply(&result.messages))
             })
         });
@@ -1443,13 +1516,7 @@ fn build_gateway_message_handlers(
                     .await
                     .map_err(gateway_turn_err)?;
                 ctx.add_session_spent_usd(result.session_cost_usd);
-                persist_gateway_result(
-                    ctx.home.as_deref().or(config.home_dir.as_deref()),
-                    &ctx.session_key,
-                    &result,
-                    &effective_model,
-                    &ctx.platform,
-                );
+                persist_admitted_gateway_result(&ctx, &config, &result, &effective_model);
                 Ok(extract_last_assistant_reply(&result.messages))
             })
         });

@@ -41,6 +41,57 @@ fn cli_parse_default() {
 }
 
 #[test]
+fn memory_help_matches_reliquary_support() {
+    let help = Cli::try_parse_from(["hermes", "memory", "--help"]).unwrap_err();
+    assert_eq!(help.kind(), clap::error::ErrorKind::DisplayHelp);
+    let help = help.to_string();
+    for name in ["Reliquary", "--rel ", "--phy ", "archive-tree"] {
+        assert_eq!(help.contains(name), cfg!(feature = "reliquary"), "{help}");
+    }
+}
+
+#[cfg(not(feature = "reliquary"))]
+#[test]
+fn memory_setup_rejects_native_owner_paths_in_stock_builds() {
+    for flag in ["--rel", "--phy"] {
+        let error = Cli::try_parse_from(["hermes", "memory", "setup", "reliquary", flag, "owner"])
+            .unwrap_err();
+        assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument);
+    }
+}
+
+#[cfg(feature = "reliquary")]
+#[test]
+fn reliquary_setup_parses_explicit_rel_and_phy_paths() {
+    let cli = Cli::try_parse_from([
+        "hermes",
+        "memory",
+        "setup",
+        "reliquary",
+        "--rel",
+        "owners/project.rel",
+        "--phy",
+        "owners/personal.phy",
+        "--dry-run",
+    ])
+    .unwrap();
+    let Some(CliCommand::Memory(args)) = cli.command else {
+        panic!("expected memory setup");
+    };
+    assert_eq!(args.action.as_deref(), Some("setup"));
+    assert_eq!(args.target.as_deref(), Some("reliquary"));
+    assert_eq!(
+        args.rel.as_deref(),
+        Some(std::path::Path::new("owners/project.rel"))
+    );
+    assert_eq!(
+        args.phy.as_deref(),
+        Some(std::path::Path::new("owners/personal.phy"))
+    );
+    assert!(args.dry_run);
+}
+
+#[test]
 fn cli_parse_model() {
     let cli = Cli::try_parse_from(vec!["hermes", "model", "openai:gpt-4o"]).unwrap();
     match cli.command {
