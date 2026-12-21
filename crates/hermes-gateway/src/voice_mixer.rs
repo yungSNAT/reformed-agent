@@ -267,7 +267,7 @@ fn add_frame(acc: &mut Option<Vec<f32>>, frame: &[f32]) {
 fn samples_to_bytes(samples: &[f32]) -> Vec<u8> {
     let mut out = Vec::with_capacity(FRAME_SIZE);
     for sample in samples.iter().take(SAMPLES_PER_FRAME * CHANNELS) {
-        let clamped = sample.round().clamp(i16::MIN as f32, i16::MAX as f32) as i16;
+        let clamped = sample.clamp(i16::MIN as f32, i16::MAX as f32) as i16;
         out.extend_from_slice(&clamped.to_le_bytes());
     }
     out.resize(FRAME_SIZE, 0);
@@ -381,6 +381,19 @@ mod tests {
             mixer.read();
         }
         assert!(!mixer.speech_active());
+    }
+
+    #[test]
+    fn mixed_samples_truncate_towards_zero_after_summing() {
+        let mixer = VoiceMixer::default();
+        let speech = [1_i16, -1, 3, -3, 1, -1, i16::MAX, i16::MIN].map(i16::to_le_bytes);
+        let overlay = [0_i16, 0, 0, 0, -1, 1, i16::MAX, i16::MIN].map(i16::to_le_bytes);
+        mixer.play_speech(speech.as_flattened(), Some(0.5), 0);
+        mixer.play_speech(overlay.as_flattened(), None, 0);
+
+        let expected = [0_i16, 0, 1, -1, 0, 0, i16::MAX, i16::MIN].map(i16::to_le_bytes);
+        let pcm = expected.as_flattened();
+        assert_eq!(&mixer.read()[..pcm.len()], pcm);
     }
 
     #[test]
