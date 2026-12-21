@@ -369,11 +369,32 @@ fn register_simple(
 }
 
 #[test]
+fn registration_removes_a_default_prompt_at_exactly_five_minutes() {
+    let store = SlackApprovalCardStore::new();
+    let req = sample_request("first", "first", "echo ok");
+    let card = render_slack_approval_card(&req, &SlackApprovalCardOptions::default());
+    let target = SlackApprovalTarget::new("C1", "U1");
+    store.register(&card, &target, "1.1", &req, 100).unwrap();
+    assert_eq!(store.prune_expired(300_099).unwrap(), 0);
+    assert_eq!(store.pending_count().unwrap(), 1);
+
+    let second = register_simple(&store, "second", "1.2", 100, 300_100);
+    assert_eq!(store.pending_count().unwrap(), 1);
+    assert!(store
+        .lock_entries()
+        .unwrap()
+        .contains_key(&second.prompt_id));
+    assert_eq!(store.prune_expired(300_199).unwrap(), 0);
+    assert_eq!(store.prune_expired(300_200).unwrap(), 1);
+}
+
+#[test]
 fn expiry_eviction_and_pruning_enforce_bounds() {
     let store = SlackApprovalCardStore::with_max_pending(2);
     let _c1 = register_simple(&store, "r1", "1.1", 10, 100);
     let c2 = register_simple(&store, "r2", "1.2", 50, 100);
     let _c3 = register_simple(&store, "r3", "1.3", 100, 100);
+    assert_eq!(store.prune_expired(149).expect("both still live"), 0);
     assert_eq!(store.pending_count().expect("count"), 2);
 
     let sec2 = c2

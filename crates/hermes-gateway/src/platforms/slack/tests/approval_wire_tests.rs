@@ -6,7 +6,9 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 use super::tests::{build_callback_json, sample_request};
 use super::*;
 use crate::adapter::AdapterProxyConfig;
-use crate::platforms::slack::SlackConfig;
+use crate::platforms::slack::{
+    SlackConfig, SocketModeAction, SocketModeEnvelope, SocketModeSession,
+};
 
 fn test_adapter(api_base: String) -> SlackAdapter {
     let mut adapter = SlackAdapter::new(SlackConfig {
@@ -175,6 +177,41 @@ async fn send_handle_and_retire_approval_card_end_to_end() {
         .is_err());
     approval::unregister_gateway_notify(session);
     approval::clear_session(session);
+}
+
+#[test]
+fn interactive_approvals_acknowledge_but_reject_incomplete_button_values() {
+    let store = SlackApprovalCardStore::new();
+    let mut session = SocketModeSession::new();
+    for (id, value) in [("first", ":secret"), ("second", "prompt:")] {
+        let envelope = SocketModeEnvelope {
+            envelope_type: "interactive".into(),
+            envelope_id: Some(id.into()),
+            payload: Some(serde_json::to_value(approval_cb("U_OP", value)).unwrap()),
+        };
+        let SocketModeAction::InteractiveEvent(payload) = session.handle_envelope(&envelope) else {
+            panic!("expected an interactive approval");
+        };
+        assert_eq!(
+            store.verify_interaction(&payload, 0).unwrap(),
+            SlackApprovalVerification::Rejected(SlackApprovalRejection::InvalidPayload),
+        );
+    }
+    assert_eq!(session.envelopes_acked(), 2);
+}
+
+#[test]
+fn malformed_controls_still_receive_one_acknowledgement_each() {
+    let mut session = SocketModeSession::new();
+    for kind in ["interactive", "slash_commands"] {
+        let envelope = SocketModeEnvelope {
+            envelope_type: kind.into(),
+            envelope_id: Some(kind.into()),
+            payload: None,
+        };
+        assert_eq!(session.handle_envelope(&envelope), SocketModeAction::Ack);
+    }
+    assert_eq!(session.envelopes_acked(), 2);
 }
 
 #[tokio::test]

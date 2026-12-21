@@ -230,6 +230,16 @@ fn exact_budget_boundary_switches_from_verbatim_to_deny_only() {
 }
 
 #[test]
+fn deny_preview_reserves_fences_ellipsis_and_the_notice_separator() {
+    let notice = "Only Deny is offered";
+    assert_eq!(build_deny_only_section("xyz", notice, 33), notice);
+    assert_eq!(
+        build_deny_only_section("xyz", notice, 34),
+        "```\nx...\n```\n\nOnly Deny is offered"
+    );
+}
+
+#[test]
 fn tiny_budget_still_bounds_deny_only_notice_and_offers_no_approve() {
     let cmd = "a".repeat(500);
     let card = render_slack_approval_card(

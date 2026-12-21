@@ -125,42 +125,31 @@ impl SocketModeSession {
 
     /// Inspect an envelope and return a typed action the caller should take.
     pub fn handle_envelope(&mut self, envelope: &SocketModeEnvelope) -> SocketModeAction {
-        match envelope.envelope_type.as_str() {
+        let action = match envelope.envelope_type.as_str() {
             "hello" => {
                 self.mark_connected();
-                SocketModeAction::Ignore
+                return SocketModeAction::Ignore;
             }
             "disconnect" => {
                 info!("Socket Mode disconnect requested by server");
                 self.mark_closing();
-                SocketModeAction::Ignore
+                return SocketModeAction::Ignore;
             }
-            "events_api" => self.handle_events_api(envelope),
-            "interactive" => self.handle_interactive(envelope),
-            "slash_commands" => self.handle_slash_command(envelope),
+            "events_api" => {
+                SlackAdapter::parse_event_with_mention_policy(envelope, &self.mention_policy)
+                    .map_or(SocketModeAction::Ack, SocketModeAction::MessageEvent)
+            }
+            "interactive" => InteractivePayload::from_envelope(envelope)
+                .map_or(SocketModeAction::Ack, SocketModeAction::InteractiveEvent),
+            "slash_commands" => SlashCommandPayload::from_envelope(envelope)
+                .map_or(SocketModeAction::Ack, SocketModeAction::SlashCommand),
             other => {
                 debug!(envelope_type = other, "Unhandled Socket Mode envelope type");
-                SocketModeAction::Ignore
+                return SocketModeAction::Ignore;
             }
-        }
-    }
-
-    fn handle_events_api(&mut self, envelope: &SocketModeEnvelope) -> SocketModeAction {
+        };
         self.envelopes_acked += 1;
-        SlackAdapter::parse_event_with_mention_policy(envelope, &self.mention_policy)
-            .map_or(SocketModeAction::Ack, SocketModeAction::MessageEvent)
-    }
-
-    fn handle_interactive(&mut self, envelope: &SocketModeEnvelope) -> SocketModeAction {
-        self.envelopes_acked += 1;
-        InteractivePayload::from_envelope(envelope)
-            .map_or(SocketModeAction::Ack, SocketModeAction::InteractiveEvent)
-    }
-
-    fn handle_slash_command(&mut self, envelope: &SocketModeEnvelope) -> SocketModeAction {
-        self.envelopes_acked += 1;
-        SlashCommandPayload::from_envelope(envelope)
-            .map_or(SocketModeAction::Ack, SocketModeAction::SlashCommand)
+        action
     }
 }
 

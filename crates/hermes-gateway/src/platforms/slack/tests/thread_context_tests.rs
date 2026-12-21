@@ -268,6 +268,30 @@ fn thread_context_sorts_out_of_order_replies_and_deduplicates_timestamps() {
 }
 
 #[test]
+fn oversized_options_still_limit_context_to_three_kib_per_message_and_twelve_total() {
+    let allowlist = SlackSenderAllowlist::from_user_ids(["U_OWNER"]);
+    let raw: Vec<_> = (0..5)
+        .map(|i| {
+            serde_json::json!({
+                "ts":format!("10.00{i}"), "thread_ts":"10.000",
+                "user":"U_OWNER", "text":"a".repeat(4096)
+            })
+        })
+        .collect();
+    let options = SlackThreadContextOptions {
+        max_message_bytes: usize::MAX,
+        max_total_bytes: usize::MAX,
+        ..SlackThreadContextOptions::default()
+    };
+    let ctx = build_slack_thread_context(&raw, "10.000", "10.010", &allowlist, &options).unwrap();
+    assert_eq!(ctx.messages.len(), 4);
+    assert!(ctx
+        .messages
+        .iter()
+        .all(|message| message.text.len() == 3072));
+}
+
+#[test]
 fn thread_context_enforces_checkpoints_message_caps_and_utf8_byte_budgets() {
     let allowlist = SlackSenderAllowlist::from_user_ids(["U_OWNER"]);
     let raw = vec![
@@ -303,6 +327,7 @@ fn thread_context_enforces_checkpoints_message_caps_and_utf8_byte_budgets() {
         .expect("tight budget");
     assert_eq!(tight_ctx.messages.len(), 1);
     assert_eq!(tight_ctx.messages[0].text, "root");
+    assert!(!tight_ctx.has_unverified_content());
 }
 
 #[tokio::test]
@@ -426,6 +451,7 @@ async fn fetch_thread_context_rejects_bad_inputs_malformed_pages_and_transport_e
         .fetch_thread_context("C1", "10.000", "10.005", &allowlist, &bad_after)
         .await
         .is_err());
+    assert!(server.received_requests().await.unwrap().is_empty());
     assert!(adapter
         .fetch_thread_context("C1", "10.000", "10.005", &allowlist, &opts)
         .await

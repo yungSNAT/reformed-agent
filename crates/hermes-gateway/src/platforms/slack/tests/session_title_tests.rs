@@ -272,7 +272,7 @@ async fn slack_responses_require_http_success_and_a_bounded_body() {
     let server = MockServer::start().await;
     let adapter = test_adapter(server.uri());
     let ok = r#"{"ok":true}"#;
-    let limit = MAX_SLACK_API_RESPONSE_BYTES;
+    let limit = 1_048_576;
     for (code, size, error) in [
         (503, ok.len(), Some("HTTP 503")),
         (200, limit, None),
