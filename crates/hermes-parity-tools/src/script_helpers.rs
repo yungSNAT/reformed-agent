@@ -707,6 +707,39 @@ mod tests {
         assert_eq!(result.stdout, "partial");
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn timeout_reaps_the_direct_child_before_returning() {
+        let cwd = tempfile::tempdir().unwrap();
+        let args = ["sh", "-c", "echo $$; exec sleep 6"].map(String::from);
+        let result = run_process(&args, cwd.path(), Some(1)).unwrap();
+        let pid = result.stdout.trim().parse::<u32>().unwrap();
+        assert!(result.timed_out);
+        assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn timeout_bounds_stderr_even_when_stdout_is_closed() {
+        let cwd = tempfile::tempdir().unwrap();
+        fs::write(cwd.path().join("hold"), "").unwrap();
+        // Only stderr outlives the shell. A separate process group keeps that pipe
+        // open past group cleanup. Dropping the tempdir releases the writer.
+        let script = r#"setsid sh -c '
+            printf held >&2
+            n=40
+            while [ -f hold ] && [ "$n" -gt 0 ]; do
+                sleep 0.1
+                n=$((n-1))
+            done
+            printf late >&2
+        ' >/dev/null &"#;
+        let args = ["sh", "-c", script].map(String::from);
+        let result = run_process(&args, cwd.path(), Some(1)).unwrap();
+        assert!(result.timed_out);
+        assert_eq!(result.stderr, "held");
+    }
+
     #[test]
     fn source_surface_includes_sorted_rust_siblings_and_reports_missing_files() {
         let root = tempfile::tempdir().unwrap();
