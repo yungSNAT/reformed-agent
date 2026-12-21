@@ -32,6 +32,51 @@
     }
 
     #[test]
+    fn attached_skill_prompt_respects_hidden_categories() {
+        if run_isolated_agent_test(
+            "agent_loop::tests::attached_skill_prompt_respects_hidden_categories",
+        ) {
+            return;
+        }
+        let fixture = tempfile::tempdir().unwrap();
+        let home = fixture.path().join("active");
+        let attached = fixture.path().join("attached");
+        for (root, category, name) in [
+            (&home, "notes", "local-notes"),
+            (&attached, "notes", "attached-notes"),
+            (&attached, "work", "attached-work"),
+        ] {
+            let dir = root.join("skills").join(category).join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("SKILL.md"),
+                format!("---\nname: {name}\ndescription: A fixture\n---\nBody"),
+            )
+            .unwrap();
+        }
+        let _attach = EnvVarGuard::set(
+            hermes_config::paths::ATTACH_HOME_VAR,
+            attached.to_str().unwrap(),
+        );
+        let _tier = EnvVarGuard::set("HERMES_SKILLS_EXECUTION_TIER", "open");
+        let agent = AgentLoop::new(
+            AgentConfig {
+                hermes_home: Some(home.to_str().unwrap().to_string()),
+                ..AgentConfig::default()
+            },
+            Arc::new(ToolRegistry::new()),
+            Arc::new(DummyProvider),
+        );
+        let tools = HashSet::from(["skills_list"]);
+        let all = agent.skills_system_prompt(&tools, &[]).unwrap();
+        assert!(all.contains("attached-work"), "{all}");
+        let visible = agent.skills_system_prompt(&tools, &["Work"]).unwrap();
+        assert!(visible.contains("local-notes"), "{visible}");
+        assert!(visible.contains("attached-notes"), "{visible}");
+        assert!(!visible.contains("attached-work"), "{visible}");
+    }
+
+    #[test]
     fn context_prompt_reads_workspace_and_profile_files_unless_disabled() {
         if run_isolated_agent_test(
             "agent_loop::tests::context_prompt_reads_workspace_and_profile_files_unless_disabled",

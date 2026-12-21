@@ -122,7 +122,17 @@ fn prepare_cli(cli: &mut Cli) -> Result<(CliCommand, bool), ExitCode> {
         if let Some(config_dir) = cli.config_dir.as_deref() {
             std::env::set_var("HERMES_HOME", config_dir);
         }
+        if let Some(home) = cli.attach_hermes_home.clone() {
+            let home = home.unwrap_or_else(hermes_cli::commands::default_hermes_home);
+            std::env::set_var(hermes_config::paths::ATTACH_HOME_VAR, home);
+        }
         hermes_config::normalize_hermes_home_env();
+        if let Err(reason) =
+            hermes_config::paths::ensure_outside_attached_home(&hermes_config::hermes_home())
+        {
+            eprintln!("Error: {reason}");
+            return Err(ExitCode::FAILURE);
+        }
         // The flag's later readers get the folder the environment now names, so a
         // quoted `~/x` is one folder for the configuration and for the state.
         if let (Some(config_dir), Ok(home)) =
@@ -151,6 +161,13 @@ fn prepare_cli(cli: &mut Cli) -> Result<(CliCommand, bool), ExitCode> {
         if starts_session && hermes_cli::profiles::needs_profile_choice(cli) {
             eprintln!("{}", hermes_config::paths::profile_choice_message());
             std::process::exit(2);
+        }
+        if starts_session || cli.attach_hermes_home.is_some() {
+            if let Some(home) = hermes_config::paths::attached_hermes_home() {
+                for line in hermes_cli::commands::attach_notices(&home) {
+                    eprintln!("{line}");
+                }
+            }
         }
         if cli.ignore_user_config {
             std::env::set_var("HERMES_IGNORE_USER_CONFIG", "1");

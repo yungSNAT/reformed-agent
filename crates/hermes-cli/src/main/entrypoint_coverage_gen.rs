@@ -255,6 +255,36 @@ fn local_list_commands_select_their_own_handlers() {
     }
 }
 
+#[test]
+fn entrypoint_rejects_an_active_home_inside_the_attachment() {
+    let root = tempfile::tempdir().unwrap();
+    let flag = format!("--attach-hermes-home={}", root.path().display());
+    let mut child = entrypoint_command([flag.as_str(), "cron", "list"], root.path());
+    child.env(EXPECT_EXIT_ENV, "1");
+    let output = run_child(child);
+    assert!(String::from_utf8_lossy(&output.stderr)
+        .contains("Choose an active profile outside the attached Hermes home."));
+}
+
+#[test]
+fn the_attach_flag_names_the_home_it_attaches() {
+    let root = tempfile::tempdir().expect("create attach sandbox");
+    let upstream = root.path().join("upstream");
+    std::fs::create_dir(&upstream).expect("create upstream home");
+    let flag = format!("--attach-hermes-home={}", upstream.display());
+    for (args, expected) in [
+        (vec![flag.as_str(), "cron", "list"], "read-only"),
+        (
+            vec!["--attach-hermes-home", "cron", "list"],
+            "is not a folder",
+        ),
+    ] {
+        let output = run_child(entrypoint_command(args, root.path()));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(expected), "{stderr}");
+    }
+}
+
 fn run_child_expect_exit(command: std::process::Command, expect_success: bool) {
     let output = assert_cmd::Command::from_std(command)
         .timeout(std::time::Duration::from_secs(20))

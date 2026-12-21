@@ -215,26 +215,7 @@ impl ToolHandler for SkillViewHandler {
 }
 
 fn default_skill_roots() -> Vec<PathBuf> {
-    let mut roots = vec![hermes_config::skills_dir()];
-    if let Some(home) = user_home_dir() {
-        roots.push(home.join(".hermes").join("skills"));
-    }
-    roots.sort();
-    roots.dedup();
-    roots
-}
-
-fn user_home_dir() -> Option<PathBuf> {
-    std::env::var("HOME")
-        .ok()
-        .filter(|v| !v.trim().is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var("USERPROFILE")
-                .ok()
-                .filter(|v| !v.trim().is_empty())
-                .map(PathBuf::from)
-        })
+    super::skill_commands::default_skill_roots()
 }
 
 fn has_traversal_component(path: &str) -> bool {
@@ -616,6 +597,38 @@ mod tests {
     use hermes_core::{AgentError, Skill, SkillMeta};
     use std::fs;
     use tempfile::tempdir;
+
+    #[test]
+    fn skill_view_defaults_include_attached_and_windows_user_homes() {
+        let temp = tempdir().unwrap();
+        let active = temp.path().join("active");
+        let attached = temp.path().join("attached");
+        let user = temp.path().join("user");
+        crate::test_env::with_env(
+            &[
+                ("HERMES_HOME", Some(&active)),
+                (hermes_config::paths::ATTACH_HOME_VAR, Some(&attached)),
+                ("HOME", None),
+                ("USERPROFILE", Some(&user)),
+            ],
+            || {
+                assert_eq!(
+                    default_skill_roots(),
+                    [active.join("skills"), user.join(".hermes/skills")]
+                );
+                fs::create_dir_all(attached.join("skills")).unwrap();
+                let view = SkillViewHandler::new(Arc::new(MockSkillProvider));
+                assert_eq!(
+                    view.skill_roots,
+                    [
+                        active.join("skills"),
+                        attached.join("skills"),
+                        user.join(".hermes/skills")
+                    ]
+                );
+            },
+        );
+    }
 
     #[test]
     fn find_skill_dir_by_name_skips_hidden_dirs() {

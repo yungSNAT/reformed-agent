@@ -51,6 +51,59 @@ pub fn explicit_home() -> Option<PathBuf> {
     HOME_VARS.into_iter().find_map(env_var_path)
 }
 
+/// Names an upstream Hermes home to attach read-only: its memories, skills
+/// and sessions are read alongside this home's, and nothing in it is written.
+pub const ATTACH_HOME_VAR: &str = "REFORMED_ATTACH_HERMES_HOME";
+
+/// The upstream Hermes home [`ATTACH_HOME_VAR`] attaches, with `~` and `$VAR`
+/// expanded; `None` when it is unset or empty.
+pub fn attached_hermes_home() -> Option<PathBuf> {
+    env_var_path(ATTACH_HOME_VAR)
+}
+
+/// Attached readers use real directories only. Strip a trailing separator
+/// before asking for the metadata of the directory itself.
+pub fn is_attachment_dir(path: &Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path.components().as_path()) else {
+        return false;
+    };
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return false;
+        }
+    }
+    meta.is_dir()
+}
+
+/// The attached home's existing skills directory, when both are real folders.
+pub fn attached_skills_dir(home: &Path) -> Option<PathBuf> {
+    let skills = home.join("skills");
+    (is_attachment_dir(home) && is_attachment_dir(&skills)).then_some(skills)
+}
+
+/// Resolve links and existing ancestors even for a profile yet to be created.
+pub fn ensure_outside_attached_home(path: &Path) -> Result<(), String> {
+    let Some(attached) = attached_hermes_home() else {
+        return Ok(());
+    };
+    let mut budget = crate::file_safety::ReadChainBudget::default();
+    let resolve_error = |_| "Could not verify separation from the attached Hermes home.";
+    let root = budget
+        .local_profile_path(&attached)
+        .map_err(resolve_error)?;
+    let target = budget.local_profile_path(path).map_err(resolve_error)?;
+    if target.starts_with(&root) {
+        return Err("Choose an active profile outside the attached Hermes home.".into());
+    }
+    if root.starts_with(&target) {
+        return Err("Choose an attachment outside the active profile.".into());
+    }
+    Ok(())
+}
+
 /// Upstream's `PROFILE_ID_RE`, `^[a-z0-9][a-z0-9_-]{0,63}$`: a named profile's
 /// folder under `<root>/profiles/`, so one path component with no separator,
 /// dot or capital letter.
@@ -64,7 +117,7 @@ pub fn is_profile_name(name: &str) -> bool {
 
 /// The variables that select a home, in precedence order. The last one named
 /// this fork's home before the rename and is still honoured.
-const HOME_VARS: [&str; 3] = [
+pub(crate) const HOME_VARS: [&str; 3] = [
     "HERMES_HOME",
     "REFORMED_AGENT_HOME",
     "HERMES_AGENT_ULTRA_HOME",
@@ -355,13 +408,13 @@ fn expand_env_vars(input: &str) -> String {
     output
 }
 
-/// Rewrite `HERMES_HOME`, `REFORMED_AGENT_HOME` and `HERMES_AGENT_ULTRA_HOME` with `~` and `$VAR`
-/// expanded. Call once at process entry.
+/// Expand `~` and `$VAR` in the active and attached homes at process entry,
+/// before dotenv assignments can change the variables they reference.
 ///
 /// Many callers read these variables directly; without this each would resolve
 /// a literal `~` against the working directory whilst [`hermes_home`] expands it.
 pub fn normalize_hermes_home_env() {
-    for var in HOME_VARS {
+    for var in HOME_VARS.into_iter().chain([ATTACH_HOME_VAR]) {
         let Ok(raw) = std::env::var(var) else {
             continue;
         };
