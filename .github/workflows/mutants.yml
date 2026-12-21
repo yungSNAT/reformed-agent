@@ -101,8 +101,8 @@ jobs:
       # A draft is often marked ready once a manual run of this workflow has passed
       # on it, and the pull request run would then repeat hours of shards. A manual
       # run counts only if it passed for the same head, from the same merge base
-      # (where a three-dot diff starts) and with the same workflow file, so it
-      # tested the same mutants in the same way. It succeeds only when every shard
+      # (where a three-dot diff starts) with the same workflow
+      # and build installer. It succeeds only when every shard
       # exited 0, so none stopped at the soft limit. Any doubt, or a failure to
       # look, runs the shards as before.
       - name: Reuse a passing manual run of this diff
@@ -116,16 +116,25 @@ jobs:
           # Several merge bases would leave the diff's start in doubt.
           merge_base=$(git merge-base --all "$BASE_SHA" "$HEAD_SHA") || exit 0
           [[ $merge_base =~ ^[0-9a-f]{40}$ ]] || exit 0
+          # Match the shard's installer selection on this PR checkout. Manual
+          # runs use the installer from the revision that supplied the workflow.
+          installer=scripts/ci-install-build-deps.sh
+          installer_rev="$HEAD_SHA"
+          if [[ ! -f "$installer" ]]; then installer_rev="$BASE_SHA"; fi
+          installer_blob=$(git rev-parse --verify "$installer_rev:$installer" 2>/dev/null) || exit 0
+          [[ $(git cat-file -t "$installer_blob") == blob ]] || exit 0
           workflow="repos/$GITHUB_REPOSITORY/contents/.github/workflows/mutants.yml"
           blob=$(gh api "$workflow?ref=$GITHUB_WORKFLOW_SHA" --jq .sha) || exit 0
           [[ $blob =~ ^[0-9a-f]{40}$ ]] || exit 0
           runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/mutants.yml/runs?event=workflow_dispatch&status=success&per_page=100") || exit 0
           while read -r base run_sha url; do
             [[ $(git merge-base --all "$base" "$HEAD_SHA" 2>/dev/null) == "$merge_base" ]] || continue
+            [[ $run_sha =~ ^[0-9a-f]{40}$ ]] || continue
+            [[ $(git rev-parse --verify "$run_sha:$installer" 2>/dev/null) == "$installer_blob" ]] || continue
             # A manual run uses the workflow file at the commit it was started on.
             [[ $(gh api "$workflow?ref=$run_sha" --jq .sha) == "$blob" ]] || continue
             echo "url=$url" >> "$GITHUB_OUTPUT"
-            echo "Reused $url, which passed for head $HEAD_SHA from merge base $merge_base with this workflow file, so no shards run here." >> "$GITHUB_STEP_SUMMARY"
+            echo "Reused $url, which passed for head $HEAD_SHA from merge base $merge_base with this workflow and installer, so no shards run here." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           done < <(jq -r --arg head "$HEAD_SHA" '.workflow_runs[]
             | select(.status == "completed" and .conclusion == "success")
