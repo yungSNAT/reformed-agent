@@ -374,6 +374,7 @@ jobs:
                 'chat::pty',
                 'attach::tests::',
                 'chat::host::tests::',
+                'chat::relay::tests::',
                 'chat::slash::tests::',
                 'lib_edge_cases_serve_origin_revoke_attach_ids_and_binary_frames',
                 'webapp::routes::store::tests::'
