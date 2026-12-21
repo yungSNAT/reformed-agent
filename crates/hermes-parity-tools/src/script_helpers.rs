@@ -467,8 +467,6 @@ fn kill_process_group(pid: u32) -> bool {
 #[cfg(windows)]
 #[path = "script_helpers_windows.rs"]
 mod windows_kill;
-#[cfg(windows)]
-use windows_kill::kill_process_group;
 
 #[cfg(not(any(unix, windows)))]
 fn kill_process_group(_pid: u32) -> bool {
@@ -556,26 +554,28 @@ fn run_command_bounded(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("failed to run {program}: {e}"))?;
-    let pid = child.id();
-
     let out_reader = PipeReader::spawn(child.stdout.take().expect("stdout piped"));
     let err_reader = PipeReader::spawn(child.stderr.take().expect("stderr piped"));
 
     let wait_res = poll_child(|| child.try_wait(), deadline, program);
-    if !matches!(wait_res, Ok(Some(_))) {
-        let _killed = kill_process_group(pid);
-        let _ = child.kill();
-        let _ = child.wait();
-    }
-
-    let timed_out_draining = matches!(wait_res, Ok(Some(_)))
+    let exited = matches!(wait_res, Ok(Some(_)));
+    let timed_out_draining = exited
         && deadline
             .is_some_and(|limit| !(out_reader.wait_until(limit) && err_reader.wait_until(limit)));
-    if timed_out_draining {
-        let _killed = kill_process_group(pid);
+    if !exited || timed_out_draining {
+        #[cfg(windows)]
+        windows_kill::stop_tree(child);
+        #[cfg(not(windows))]
+        {
+            let _killed = kill_process_group(child.id());
+            if !exited {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
     }
 
-    let drain_grace = if deadline.is_none() && matches!(wait_res, Ok(Some(_))) {
+    let drain_grace = if deadline.is_none() && exited {
         None
     } else {
         Some(POST_KILL_DRAIN_TIMEOUT)
