@@ -1,6 +1,6 @@
 {
-  "generated_at_utc": "2026-12-07T07:48:22+11:00",
-  "head_sha": "6308a77b0a25b66bbc9a7bc09708a339d3dc190c",
+  "generated_at_utc": "2026-12-21T18:13:24+11:00",
+  "head_sha": "3d77abad870217fd10051f72fe9ea01ba34ab97e",
   "states": {
     "complete": 2,
     "in_progress": 5
@@ -53,12 +53,12 @@
       "evidence": [
         "Rust CLI/TUI runtime validated through e2e_cli and gateway e2e smoke tests.",
         "Web/UI upstream trees classified as intentional divergence in Rust-first mode.",
-        "158 rows are deferred or not rechecked, so not yet shown to match in Rust (docs/parity/shared-diff-backlog.md and the coverage manifests)."
+        "160 rows are deferred or not rechecked, so not yet shown to match in Rust (docs/parity/shared-diff-backlog.md and the coverage manifests)."
       ],
       "metrics": {
         "divergence_documented": true,
-        "e2e_cli_tests": 23,
-        "rows_not_shown_matching": 158
+        "e2e_cli_tests": 24,
+        "rows_not_shown_matching": 160
       },
       "state": "in_progress",
       "title": "UX parity",
@@ -66,13 +66,13 @@
     },
     {
       "evidence": [
-        "CI workflow enforces format, clippy gate, placeholder gate, workspace tests, parity fixture tests.",
-        "275 rows are deferred or not rechecked, so not yet shown to match in Rust (docs/parity/shared-diff-backlog.md and the coverage manifests)."
+        "No separate parity fixture command was detected. Workspace tests can include the fixtures.",
+        "308 rows are deferred or not rechecked, so not yet shown to match in Rust (docs/parity/shared-diff-backlog.md and the coverage manifests)."
       ],
       "metrics": {
-        "ci_jobs": 0,
-        "parity_gate_present": true,
-        "rows_not_shown_matching": 275
+        "ci_jobs": 3,
+        "parity_gate_present": false,
+        "rows_not_shown_matching": 308
       },
       "state": "in_progress",
       "title": "Tests and CI parity",

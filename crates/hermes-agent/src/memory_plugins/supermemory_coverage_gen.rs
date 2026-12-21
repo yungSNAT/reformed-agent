@@ -334,8 +334,16 @@ fn get_profile_post_then_get_fallback() {
     assert_eq!(reqs[1].path, "/v3/profile?container_tag=tg&q=abc");
 
     let fail = MockServer::start(|_m, _p| (500, "x".to_string()));
-    let err = SupermemoryMemoryPlugin::get_profile(&cfg(&fail.base_url), None, None).unwrap_err();
+    let err = SupermemoryMemoryPlugin::get_profile(
+        &cfg(&format!("{}/private-base", fail.base_url)),
+        Some("private-query"),
+        None,
+    )
+    .unwrap_err();
     assert!(err.contains("/v1/profile"));
+    assert!(!err.contains("private-base"));
+    assert!(!err.contains("private-query"));
+    assert!(!err.contains(&fail.base_url));
     assert_eq!(fail.reqs().len(), 4);
 }
 

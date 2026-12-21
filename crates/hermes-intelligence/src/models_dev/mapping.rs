@@ -11,6 +11,7 @@ use std::sync::OnceLock;
 const PAIRS: &[(&str, &str)] = &[
     ("openrouter", "openrouter"),
     ("anthropic", "anthropic"),
+    ("openai", "openai"),
     ("zai", "zai"),
     ("kimi-coding", "kimi-for-coding"),
     ("minimax", "minimax"),
@@ -88,6 +89,8 @@ mod tests {
     #[test]
     fn forward_map_resolves_known_providers() {
         assert_eq!(to_models_dev("anthropic"), Some("anthropic"));
+        assert_eq!(to_models_dev("openai"), Some("openai"));
+        assert_eq!(to_hermes("openai"), Some("openai"));
         assert_eq!(to_models_dev("kimi-coding"), Some("kimi-for-coding"));
         assert_eq!(to_models_dev("gemini"), Some("google"));
         assert_eq!(to_models_dev("xiaomi"), Some("xiaomi"));

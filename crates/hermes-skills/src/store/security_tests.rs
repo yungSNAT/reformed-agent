@@ -119,16 +119,7 @@ async fn save_and_contained_check_refuse_windows_junction_skill_file() {
     let skill_dir = root.path().join("junction-skill");
     fs::create_dir_all(&skill_dir).await.expect("create dir");
     let link = skill_dir.join("SKILL.md");
-    let status = std::process::Command::new("cmd")
-        .arg("/C")
-        .arg("mklink")
-        .arg("/J")
-        .arg(&link)
-        .arg(outside.path())
-        .stdout(std::process::Stdio::null())
-        .status()
-        .expect("mklink /J");
-    assert!(status.success(), "mklink /J failed");
+    junction(&link, outside.path());
 
     let store = FileSkillStore::new(root.path().to_path_buf());
     assert!(matches!(
@@ -180,4 +171,49 @@ async fn save_refuses_dangling_symlink_skill_file_without_creating_target() {
 
     assert_save_refuses_symlink(&target, "dangling", "should not create").await;
     assert!(!target.exists());
+}
+
+#[cfg(windows)]
+fn junction(link: &std::path::Path, target: &std::path::Path) {
+    let status = std::process::Command::new("cmd")
+        .arg("/C")
+        .arg("mklink")
+        .arg("/J")
+        .arg(link)
+        .arg(target)
+        .stdout(std::process::Stdio::null())
+        .status()
+        .expect("mklink /J");
+    assert!(status.success(), "mklink /J failed");
+}
+
+/// Makes `link` a directory link (a junction on Windows) whose target is gone.
+async fn make_dangling_dir_link(link: &std::path::Path, target: &std::path::Path) {
+    fs::create_dir_all(target)
+        .await
+        .expect("create link target");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).expect("symlink");
+    #[cfg(windows)]
+    junction(link, target);
+    fs::remove_dir(target).await.expect("remove link target");
+}
+
+#[tokio::test]
+async fn a_dangling_link_hides_no_other_skill() {
+    let root = tempdir().expect("root tempdir");
+    let outside = tempdir().expect("outside tempdir");
+    let store = FileSkillStore::new(root.path().to_path_buf());
+    store.save(&skill("valid", "Body")).await.expect("save");
+    make_dangling_dir_link(&root.path().join("broken"), &outside.path().join("gone")).await;
+
+    let names: Vec<String> = store
+        .list()
+        .await
+        .expect("list")
+        .into_iter()
+        .map(|meta| meta.name)
+        .collect();
+    assert_eq!(names, ["valid"]);
+    assert!(store.load("valid").await.expect("load").is_some());
 }
