@@ -279,13 +279,12 @@ To continue without logging in, rerun this command with `--temporary`.
             }
         }
 
-        let exact = [b'a'; 64];
-        let parsed = read_bounded_wrangler_input(&exact[..], 64)
+        let input = |size| std::io::repeat(b'a').take(size);
+        let parsed = read_bounded_wrangler_input(input(2_097_152), MAX_WRANGLER_STDIN_BYTES)
             .expect("exact-limit UTF-8 input should succeed");
-        assert_eq!(parsed.len(), 64);
+        assert_eq!(parsed.len(), 2_097_152);
 
-        let over = [b'a'; 65];
-        let over_err = read_bounded_wrangler_input(&over[..], 64)
+        let over_err = read_bounded_wrangler_input(input(2_097_153), MAX_WRANGLER_STDIN_BYTES)
             .expect_err("input exceeding cap should be rejected");
         assert!(
             over_err.to_string().contains("exceeds maximum size"),

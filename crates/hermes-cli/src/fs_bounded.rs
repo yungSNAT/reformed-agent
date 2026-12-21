@@ -7,32 +7,47 @@ pub fn is_leaf_symlink(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
 }
 
+#[cfg(unix)]
+fn no_follow(flags: i32) -> i32 {
+    flags | libc::O_NOFOLLOW
+}
+
+#[cfg(any(windows, test))]
+fn open_reparse_point(flags: u32) -> u32 {
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    flags | FILE_FLAG_OPEN_REPARSE_POINT
+}
+
+#[cfg(any(windows, test))]
+fn is_reparse_point(attributes: u32) -> bool {
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
 fn open_regular_file_no_follow(path: &Path) -> std::io::Result<std::fs::File> {
     let mut opts = std::fs::OpenOptions::new();
     opts.read(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        opts.custom_flags(no_follow(libc::O_NONBLOCK));
     }
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
-        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-        opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS);
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
+        opts.custom_flags(open_reparse_point(FILE_FLAG_BACKUP_SEMANTICS));
     }
     let file = opts.open(path)?;
     let meta = file.metadata()?;
     #[cfg(windows)]
-    let rejected = {
+    let reparse = {
         use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
-        (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 || !meta.file_type().is_file()
+        is_reparse_point(meta.file_attributes())
     };
     #[cfg(not(windows))]
-    let rejected = !meta.file_type().is_file();
-    if rejected {
+    let reparse = false;
+    if reparse || !meta.is_file() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             format!("refusing non-regular file or symlink: {}", path.display()),

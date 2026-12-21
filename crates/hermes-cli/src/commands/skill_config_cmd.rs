@@ -100,6 +100,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn invalid_skills_root_is_not_a_missing_config() {
+        let result = run_skill_config(Path::new("bad\0root"), Some("demo".into()), None);
+        assert!(matches!(result, Err(AgentError::Config(_))));
+    }
+
+    #[test]
     fn invalid_config_updates_preserve_the_original_bytes() {
         let dir = tempfile::tempdir().expect("create skills folder");
         let skill = dir.path().join("demo");
@@ -131,7 +137,7 @@ mod tests {
         };
         set(&value).expect("save at limit");
         let original = std::fs::read(&path).expect("read at limit");
-        assert_eq!(original.len(), MAX_SKILL_CONFIG_BYTES);
+        assert_eq!(original.len(), 262_144);
         assert!(matches!(
             set(&format!("{value}x")),
             Err(AgentError::Config(_))

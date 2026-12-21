@@ -201,7 +201,7 @@ mod tests {
             .save(std::slice::from_ref(&device))
             .expect("save at limit");
         let original = std::fs::read(&store.path).expect("read at limit");
-        assert_eq!(original.len(), MAX_PAIRING_STORE_BYTES);
+        assert_eq!(original.len(), 1_048_576);
 
         device.device_id.push('x');
         assert!(store.save(&[device]).is_err());

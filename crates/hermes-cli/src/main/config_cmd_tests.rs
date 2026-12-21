@@ -1,6 +1,6 @@
 use super::{
-    resolve_editor_command, run_config_edit, run_config_migrate, write_owner_only_io,
-    MAX_LEGACY_CONFIG_BYTES,
+    create_migrated_config, ensure_migration_target_absent, resolve_editor_command,
+    run_config_edit, run_config_migrate,
 };
 use crate::{run_config, Cli};
 use std::path::{Path, PathBuf};
@@ -95,7 +95,10 @@ fn config_edit_follows_symlinked_config_and_handles_editor_exit_paths() {
 
     let dir = tempfile::tempdir().expect("create tempdir");
     let ok_editor = write_editor_script(dir.path(), "ok-editor", 0);
+    // Never launch an installed editor if command resolution falls back to vi.
+    std::env::set_var("PATH", dir.path());
     std::env::set_var("EDITOR", &ok_editor);
+    assert_eq!(resolve_editor_command(), ok_editor.to_string_lossy());
     run_config(
         parse_cli_with_dir(dir.path()),
         Some("edit".into()),
@@ -167,11 +170,10 @@ fn config_migrate_keeps_live_symlink_refuses_dangling_and_bounds_legacy_json() {
     );
 
     let oversized_dir = tempfile::tempdir().expect("create oversized tempdir");
-    std::fs::write(
-        oversized_dir.path().join("config.json"),
-        vec![b' '; MAX_LEGACY_CONFIG_BYTES + 1],
-    )
-    .expect("write oversized config.json");
+    let mut oversized = b"{}".to_vec();
+    oversized.resize(1_048_577, b' ');
+    std::fs::write(oversized_dir.path().join("config.json"), oversized)
+        .expect("write oversized config.json");
     run_config_migrate(oversized_dir.path()).expect("oversized config.json reports error cleanly");
     assert!(!oversized_dir.path().join("config.yaml").exists());
 
@@ -182,9 +184,22 @@ fn config_migrate_keeps_live_symlink_refuses_dangling_and_bounds_legacy_json() {
         "{inspect_err}"
     );
 
-    let write_err =
-        write_owner_only_io(Path::new("/"), b"x").expect_err("parentless root write must fail");
+    let write_err = create_migrated_config(Path::new(""), "x".into())
+        .expect_err("a path without a file name must fail");
     assert!(!write_err.to_string().is_empty());
+}
+
+#[test]
+fn config_migrate_preserves_a_file_created_after_inspection() {
+    let dir = tempfile::tempdir().expect("create tempdir");
+    let path = dir.path().join("config.yaml");
+    assert!(ensure_migration_target_absent(&path).expect("inspect target"));
+    std::fs::write(&path, "model: current\n").expect("write concurrent config");
+    create_migrated_config(&path, "model: legacy\n".into()).expect_err("refuse to replace config");
+    assert_eq!(
+        std::fs::read_to_string(path).expect("read concurrent config"),
+        "model: current\n"
+    );
 }
 
 #[test]
@@ -200,8 +215,9 @@ fn config_migrate_round_trips_regular_json_and_handles_missing_and_invalid() {
     run_config_migrate(root).expect("invalid json prints message and returns ok");
     assert!(!root.join("config.yaml").exists());
 
-    std::fs::write(root.join("config.json"), r#"{"model":"openai:gpt-4o"}"#)
-        .expect("write valid legacy json");
+    let mut legacy = br#"{"model":"openai:gpt-4o"}"#.to_vec();
+    legacy.resize(1_048_576, b' ');
+    std::fs::write(root.join("config.json"), legacy).expect("write valid legacy json at limit");
     run_config_migrate(root).expect("valid migration succeeds");
     let yaml_path = root.join("config.yaml");
     let yaml = std::fs::read_to_string(&yaml_path).expect("read migrated config.yaml");

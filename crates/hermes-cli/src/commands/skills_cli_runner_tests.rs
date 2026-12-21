@@ -122,19 +122,16 @@ async fn bounded_skills_command_kills_on_timeout_and_drains_large_output() {
     // 1 MiB per stream overflows any pipe buffer, so this only finishes if the
     // reader keeps draining past the cap.
     let started = Instant::now();
-    let output = run_bounded_skills_command(
-        child_command(test, "flood"),
-        Some(Duration::from_secs(30)),
-        64,
-    )
-    .await
-    .expect("flood child should succeed with truncated streams");
-    assert!(output.contains("...[output truncated]"), "{output}");
-    assert!(output.contains("stderr:\n"), "{output}");
-    assert!(
-        output.len() < 1024,
-        "both streams must be capped: {}",
-        output.len()
+    let output = run_skills_cli(child_command(test, "flood"), Some("list"))
+        .await
+        .expect("flood child should succeed with truncated streams");
+    let (stdout, stderr) = output.split_once("\n\nstderr:\n").expect("both streams");
+    let marker = "\n...[output truncated]";
+    assert!(stdout.ends_with(marker));
+    assert!(stdout.len() <= 524_288 + marker.len());
+    assert_eq!(
+        stderr.strip_suffix(marker).expect("stderr capped").len(),
+        524_288
     );
     assert!(
         started.elapsed() < Duration::from_secs(20),

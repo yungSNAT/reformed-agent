@@ -14,8 +14,10 @@ fn resolve_editor_command() -> String {
         .unwrap_or_else(|| "vi".to_string())
 }
 
-fn write_owner_only_io(path: &Path, bytes: &[u8]) -> Result<(), AgentError> {
-    hermes_config::atomic_write_owner_only(path, bytes).map_err(|e| AgentError::Io(e.to_string()))
+fn create_migrated_config(path: &Path, yaml: String) -> Result<(), AgentError> {
+    hermes_config::loader::create_new_owner_only_text(path, yaml)
+        .map(drop)
+        .map_err(|e| AgentError::Io(e.to_string()))
 }
 
 /// Whether `config.yaml` is still to be written. Any existing entry, including a
@@ -86,7 +88,7 @@ pub(crate) fn run_config_migrate(base: &Path) -> Result<(), AgentError> {
         println!("Could not parse config.json as JSON.");
         return Ok(());
     };
-    write_owner_only_io(&new_yaml, yaml.as_bytes())?;
+    create_migrated_config(&new_yaml, yaml)?;
     println!("Migrated config.json -> config.yaml");
     println!("The old config.json was preserved.");
     Ok(())
