@@ -20,11 +20,21 @@ pub(super) fn sanitize_tool_calls(api_msg: &mut Value, keep_signature: bool) {
     }
 }
 
+fn non_blank_id(value: Option<&Value>) -> Option<Value> {
+    let v = value?;
+    if let Some(s) = v.as_str() {
+        let trimmed = s.trim();
+        return (!trimmed.is_empty()).then(|| Value::String(trimmed.to_string()));
+    }
+    (!v.is_null()).then(|| v.clone())
+}
+
 /// Rebuilds a stored tool call from `id`, `type` and `function` only, which drops Codex
-/// Responses fields such as `call_id` and `response_item_id`. A non-null `extra_content`
-/// is kept when `keep_signature` is set.
+/// Responses fields such as `call_id` and `response_item_id` (falling back to `call_id`
+/// when `id` is absent or blank). A non-null `extra_content` is kept when `keep_signature`
+/// is set.
 pub(super) fn sanitize(obj: &Map<String, Value>, keep_signature: bool) -> Map<String, Value> {
-    let id = obj.get("id").cloned();
+    let id = non_blank_id(obj.get("id")).or_else(|| non_blank_id(obj.get("call_id")));
     let function = obj.get("function").cloned().or_else(|| {
         let name = obj.get("name").and_then(|v| v.as_str())?.to_string();
         let args_raw = obj
@@ -206,6 +216,33 @@ mod tests {
             "function": {"name": "skills_list", "arguments": "{}"},
         });
         assert_eq!(Value::Object(sanitize(stored, true)), expected);
+    }
+
+    #[test]
+    fn sanitize_falls_back_to_call_id_when_id_missing_or_blank() {
+        let missing_id = json!({
+            "call_id": "  call_resp_1  ",
+            "name": "read_file",
+            "arguments": {"path": "a.rs"}
+        });
+        let got = sanitize(missing_id.as_object().expect("object"), false);
+        assert_eq!(got.get("id"), Some(&json!("call_resp_1")));
+        assert!(!got.contains_key("call_id"));
+
+        let blank_id = json!({
+            "id": "   ",
+            "call_id": "call_resp_2",
+            "function": {"name": "terminal", "arguments": "{}"}
+        });
+        let got = sanitize(blank_id.as_object().expect("object"), false);
+        assert_eq!(got.get("id"), Some(&json!("call_resp_2")));
+
+        let numeric_id = json!({
+            "id": 42,
+            "function": {"name": "terminal", "arguments": "{}"}
+        });
+        let got = sanitize(numeric_id.as_object().expect("object"), false);
+        assert_eq!(got.get("id"), Some(&json!(42)));
     }
 
     #[test]
