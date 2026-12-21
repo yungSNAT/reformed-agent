@@ -21,6 +21,10 @@ fn main() -> ExitCode {
         print!("{version}");
         return ExitCode::SUCCESS;
     }
+    if let Some(help) = fast_help::output(&raw_args) {
+        let _ = std::io::stdout().write_all(help.as_bytes());
+        return ExitCode::SUCCESS;
+    }
     let runtime_thread = std::thread::Builder::new()
         .name("hermes-main".to_string())
         .stack_size(MAIN_RUNTIME_STACK_BYTES)
