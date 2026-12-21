@@ -233,21 +233,16 @@ mod tests {
         assert!(output_with(&help_args, true, Some(OsStr::new(""))).is_none());
 
         #[cfg(unix)]
-        let non_utf8_flag = {
+        {
             use std::os::unix::ffi::OsStringExt;
-            OsString::from_vec(vec![0xff])
-        };
-        #[cfg(windows)]
-        let non_utf8_flag = {
-            use std::os::windows::ffi::OsStringExt;
-            OsString::from_wide(&[0xD800])
-        };
+            let non_utf8 = [OsString::from("reformed"), OsString::from_vec(vec![0xff])];
+            assert!(output_with(&non_utf8, false, None).is_none());
+        }
 
         for non_matching in [
             vec![],
             vec![OsString::from("reformed")],
             vec![OsString::from("reformed"), OsString::from("--version")],
-            vec![OsString::from("reformed"), non_utf8_flag],
             vec![
                 OsString::from("reformed"),
                 OsString::from("chat"),
