@@ -48,7 +48,11 @@ pub(super) fn mask_token(value: &str) -> String {
 }
 
 fn mask_scalar(value: &str) -> String {
-    if is_numeric_literal(value) || value.as_bytes().iter().any(u8::is_ascii_whitespace) {
+    // Retaining only part of an escape can invalidate an enclosing JSON string.
+    if value.contains('\\')
+        || is_numeric_literal(value)
+        || value.as_bytes().iter().any(u8::is_ascii_whitespace)
+    {
         "***".to_string()
     } else {
         mask_token(value)
@@ -338,9 +342,15 @@ fn scan_env_value(bytes: &[u8], val_start: usize) -> Option<(usize, usize, usize
     } else {
         val_start
     };
-    let end = take_while_end(bytes, start, |b| {
-        !b.is_ascii_whitespace() && !b"\"'".contains(b)
-    });
+    let mut escaped = false;
+    let end = bytes[start..]
+        .iter()
+        .position(|&b| {
+            let delimiter = b.is_ascii_whitespace() || (!escaped && b"\"'".contains(&b));
+            escaped = !escaped && b == b'\\';
+            delimiter
+        })
+        .map_or(bytes.len(), |offset| start + offset);
     (end > start).then_some((start, end, end))
 }
 
@@ -411,8 +421,7 @@ fn match_password_assign(text: &str, start: usize) -> Option<(usize, usize, Stri
         .strip_suffix('-')
         .unwrap_or(prefix)
         .trim_end_matches([' ', '\t']);
-    let (inner_s, inner_e, total_e) = if sep == b':'
-        && !b"\"'#".contains(bytes.get(val_start)?)
+    let (inner_s, inner_e, total_e) = if !b"\"'#".contains(bytes.get(val_start)?)
         && (prefix.is_empty() || prefix.ends_with(['\n', '\r']))
     {
         let line = text[val_start..].split(['\n', '\r']).next()?;
@@ -428,9 +437,7 @@ fn match_password_assign(text: &str, start: usize) -> Option<(usize, usize, Stri
     {
         return None;
     }
-    let extra =
-        usize::from(total_e == inner_e && bytes.get(total_e).is_some_and(|b| b"\"'".contains(b)));
-    Some((start, total_e + extra, "[REDACTED_PASSWORD]".to_string()))
+    Some((start, total_e, "[REDACTED_PASSWORD]".to_string()))
 }
 
 /// Masks `password`/`passwd`/`pwd` assignments with `[REDACTED_PASSWORD]`.
@@ -470,7 +477,8 @@ fn parse_config_key(body: &str, start: usize) -> Option<(&str, usize, bool)> {
 fn parse_config_assign(body: &str) -> Option<(u8, usize)> {
     let (key, after_key, quoted) = parse_config_key(body, strip_config_prefix(body)?)?;
     let (sep, val_start) = parse_assign_sep(body, after_key)?;
-    let skip = (quoted && sep != b'=') || (sep == b'=' && is_uppercase_env_key(key));
+    let block = body[val_start..].starts_with(['|', '>']);
+    let skip = (quoted && sep != b'=' && !block) || (sep == b'=' && is_uppercase_env_key(key));
     (!skip && is_credential_key(key)).then_some((sep, val_start))
 }
 
@@ -491,14 +499,30 @@ fn plain_scalar(rest: &str) -> &str {
 
 fn config_unquoted_span(body: &str, val_start: usize, sep: u8) -> Option<(usize, usize)> {
     let val = plain_scalar(&body[val_start..]);
-    let ok = !val.is_empty() && !val.as_bytes().iter().any(u8::is_ascii_whitespace);
+    let ok =
+        !val.is_empty() && (sep == b'=' || !val.as_bytes().iter().any(u8::is_ascii_whitespace));
     (ok && !is_code_expression(val, sep)).then_some((val_start, val_start + val.len()))
 }
 
-fn redact_config_line(line: &str) -> Option<String> {
+fn redact_config_line(line: &str, block: &mut Option<usize>) -> Option<String> {
     let body = line.trim_end_matches(['\r', '\n']);
+    if let Some(indent) = *block {
+        let content = body.trim_start_matches([' ', '\t']);
+        if content.is_empty() {
+            return None;
+        }
+        let depth = body.len() - content.len();
+        if depth > indent {
+            return Some(format!("{}***{}", &body[..depth], &line[body.len()..]));
+        }
+        *block = None;
+    }
     let (sep, val_start) = parse_config_assign(body)?;
     let &first = body.as_bytes().get(val_start)?;
+    if sep == b':' && matches!(first, b'|' | b'>') {
+        *block = strip_config_prefix(body);
+        return None;
+    }
     let (s, e) = if b"#{[|>".contains(&first) {
         return None;
     } else if b"\"'".contains(&first) {
@@ -520,8 +544,9 @@ pub(super) fn redact_config_assignments(text: &str) -> String {
     if !text.contains([':', '=']) {
         return text.to_string();
     }
+    let mut block = None;
     text.split_inclusive('\n')
-        .map(|line| redact_config_line(line).unwrap_or_else(|| line.to_string()))
+        .map(|line| redact_config_line(line, &mut block).unwrap_or_else(|| line.to_string()))
         .collect()
 }
 

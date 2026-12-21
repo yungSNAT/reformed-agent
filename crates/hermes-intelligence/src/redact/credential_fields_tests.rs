@@ -45,6 +45,68 @@ fn multiline_json_and_yaml_passwords_mask_the_whole_value() {
 }
 
 #[test]
+fn long_json_credentials_never_leave_partial_escape_sequences() {
+    for json in [
+        r#"{"token":"abcde\"abcdefghijklmnop","ok":1}"#,
+        r#"{"token":"abcdefghijklmnop\u1234","ok":1}"#,
+    ] {
+        let out = redact_sensitive_text(json);
+        let value: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(value["token"], "***");
+        assert_eq!(value["ok"], 1);
+    }
+}
+
+#[test]
+fn password_in_a_json_message_keeps_the_enclosing_quotes() {
+    for json in [
+        r#"{"message":"password=demo_pass","ok":1}"#,
+        r#"{"message":"password=demo\"remaining","ok":1}"#,
+    ] {
+        assert_eq!(
+            redact_sensitive_text(json),
+            r#"{"message":"[REDACTED_PASSWORD]","ok":1}"#
+        );
+    }
+}
+
+#[test]
+fn a_trailing_backslash_cannot_consume_the_next_assignment() {
+    for newline in ["\n", "\r\n"] {
+        let text = format!("API_KEY=demo\\{newline}OTHER=visible");
+        assert_eq!(
+            redact_env_assignments(&text),
+            format!("API_KEY=***{newline}OTHER=visible")
+        );
+    }
+}
+
+#[test]
+fn unquoted_password_assignments_mask_the_whole_line_value() {
+    let input = "password=demo remaining words # keep\r\nother=visible";
+    assert_eq!(
+        redact_sensitive_text(input),
+        "[REDACTED_PASSWORD] # keep\r\nother=visible"
+    );
+}
+
+#[test]
+fn block_credentials_mask_indented_lines_until_the_next_key() {
+    let input = "password: |\n  demo remaining words\n  second\nother: visible\n";
+    let expected = "password: |\n  ***\n  ***\nother: visible\n";
+    assert_eq!(redact_sensitive_text(input), expected);
+    assert_eq!(
+        redact_sensitive_text("\"password\": |\n  demo remaining words\nother: ok"),
+        "\"password\": |\n  ***\nother: ok"
+    );
+    let folded = "- private_key: >- # note\r\n    first\r\n\r\n    second\r\n  name: ok";
+    assert_eq!(
+        redact_sensitive_text(folded),
+        "- private_key: >- # note\r\n    ***\r\n\r\n    ***\r\n  name: ok"
+    );
+}
+
+#[test]
 fn test_redact_json_value_with_escaped_quote() {
     let out = redact_sensitive_text(r#"{"api_key": "abc\"canaryEscQzx"}"#);
     assert_eq!(out, r#"{"api_key": "***"}"#);
