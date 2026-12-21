@@ -99,6 +99,28 @@ async fn search_empty_query_prints_usage() {
 }
 
 #[tokio::test]
+async fn legacy_hub_setup_failure_is_reported_only_when_results_are_missing() {
+    for displayed in [false, true] {
+        let client = reqwest::Client::builder().user_agent("\n").build();
+        assert!(client.is_err());
+        let mut notices = Vec::new();
+        let mut state = SearchState {
+            searched: Vec::new(),
+            displayed,
+            display: |line: std::fmt::Arguments<'_>| notices.push(line.to_string()),
+        };
+        search_legacy_hub_stage(client, "http://127.0.0.1:1/hub", "report", &mut state).await;
+        assert!(state.searched.is_empty());
+        assert_eq!(state.displayed, displayed);
+        if displayed {
+            assert!(notices.is_empty());
+        } else {
+            assert_eq!(notices, ["Could not initialise the Skills Hub client."]);
+        }
+    }
+}
+
+#[tokio::test]
 async fn legacy_hub_fast_fails_on_oversized_content_length() {
     let oversized = MAX_LEGACY_HUB_JSON_BYTES + 1;
     let (hub_url, server) = spawn_raw_http_once(move |mut stream| {

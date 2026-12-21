@@ -154,11 +154,15 @@ async fn handle_legacy_hub_response<F: FnMut(std::fmt::Arguments<'_>)>(
 }
 
 async fn search_legacy_hub_stage<F: FnMut(std::fmt::Arguments<'_>)>(
-    client: &reqwest::Client,
+    client: Result<reqwest::Client, reqwest::Error>,
     hub_url: &str,
     query: &str,
     state: &mut SearchState<F>,
 ) {
+    let Ok(client) = client else {
+        state.note(format_args!("Could not initialise the Skills Hub client."));
+        return;
+    };
     match client
         .get(hub_url)
         .query(&[("q", query)])
@@ -247,9 +251,8 @@ pub(super) async fn search<T: SkillTapSource>(
     state.show(format_args!("Searching registries for: \"{query}\"..."));
     let client = create_client();
     search_index_stage(&client, index_url, query, &mut state).await;
-    if let Ok(hub_client) = build_legacy_hub_client(hub_url) {
-        search_legacy_hub_stage(&hub_client, hub_url, query, &mut state).await;
-    }
+    let hub_client = build_legacy_hub_client(hub_url);
+    search_legacy_hub_stage(hub_client, hub_url, query, &mut state).await;
     if !state.displayed {
         search_skills_sh_stage(&client, skills_sh_url, query, &mut state).await;
     }
