@@ -46,3 +46,50 @@ async fn bootstrap_exec_runs_backslash_paths_in_the_skill_dir_and_keeps_4_kib_ou
         "{msg}"
     );
 }
+
+struct FailingAsyncReader;
+
+impl tokio::io::AsyncRead for FailingAsyncReader {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+        _buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::task::Poll::Ready(Err(std::io::Error::other("pipe read failed")))
+    }
+}
+
+#[tokio::test]
+async fn read_bounded_output_pair_collects_streams_and_propagates_read_errors() {
+    let (out, err) = read_bounded_output_pair(
+        Some(&b"stdout-ok"[..]),
+        Some(&b"stderr-ok"[..]),
+        64,
+        StreamCaptureMode::Head,
+    )
+    .await
+    .expect("both streams");
+    assert_eq!(out.bytes, b"stdout-ok");
+    assert_eq!(err.bytes, b"stderr-ok");
+    assert!(!out.truncated && !err.truncated);
+
+    let err_out = read_bounded_output_pair(
+        Some(FailingAsyncReader),
+        Some(&b"ok"[..]),
+        64,
+        StreamCaptureMode::Head,
+    )
+    .await
+    .expect_err("stdout error");
+    assert!(err_out.to_string().contains("pipe read failed"));
+
+    let err_err = read_bounded_output_pair(
+        Some(&b"ok"[..]),
+        Some(FailingAsyncReader),
+        64,
+        StreamCaptureMode::Head,
+    )
+    .await
+    .expect_err("stderr error");
+    assert!(err_err.to_string().contains("pipe read failed"));
+}
