@@ -537,9 +537,9 @@ fn assert_deferred_row_is_explained(source: &str, row: &Value) {
 /// governance change reviewers see in this file.
 const DEFERRED_SHARED_DIFF: u64 = 5;
 const DEFERRED_MANIFEST_ROWS: [(&str, u64); 3] = [
-    ("python-test-suite-coverage.json", 26),
+    ("python-test-suite-coverage.json", 72),
     ("hermes-cli-test-coverage.json", 33),
-    ("ui-tui-source-coverage.json", 62),
+    ("ui-tui-source-coverage.json", 64),
 ];
 
 #[test]
