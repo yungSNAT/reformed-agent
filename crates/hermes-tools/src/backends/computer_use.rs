@@ -21,6 +21,8 @@ const MANIFEST_TIMEOUT_SECS: u64 = 6;
 const STDERR_DRAIN_TIMEOUT: Duration = Duration::from_millis(200);
 const MAX_STDERR_BYTES: usize = 64 * 1024;
 const MAX_MANIFEST_STDOUT_BYTES: u64 = 64 * 1024;
+// Allow screenshot payloads up to the relaxed MCP limit, including the newline.
+const MAX_MCP_LINE_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct CuaDriverBackend {
@@ -80,7 +82,7 @@ impl CuaDriverBackend {
         let mut child = self.spawn_mcp_child().await?;
         let mut stdin = env_guard::take_piped(child.stdin.take(), "stdin")?;
         let stdout = env_guard::take_piped(child.stdout.take(), "stdout")?;
-        let mut stdout = BufReader::new(stdout).lines();
+        let mut stdout = BufReader::new(stdout);
         let stderr_pipe = env_guard::take_piped(child.stderr.take(), "stderr")?;
         let mut stderr_task = spawn_stderr_reader(stderr_pipe);
 
@@ -90,8 +92,7 @@ impl CuaDriverBackend {
             drop(stdin);
             // Discard later notifications so a full stdout pipe cannot block exit.
             let mut sink = tokio::io::sink();
-            let (status, _) =
-                tokio::join!(child.wait(), tokio::io::copy(stdout.get_mut(), &mut sink));
+            let (status, _) = tokio::join!(child.wait(), tokio::io::copy(&mut stdout, &mut sink));
             let stderr = (&mut stderr_task).await.unwrap_or_default();
             finalize_mcp_response(tool, response?, status.ok(), &stderr)
         };
@@ -130,7 +131,7 @@ fn spawn_stderr_reader(
 
 async fn exchange_mcp_messages(
     stdin: &mut tokio::process::ChildStdin,
-    stdout: &mut tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
+    stdout: &mut BufReader<tokio::process::ChildStdout>,
     tool: &str,
     arguments: Value,
 ) -> Result<Value, ToolError> {
@@ -276,21 +277,36 @@ async fn write_json_line(
 }
 
 async fn read_json_response(
-    stdout: &mut tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
+    stdout: &mut (impl tokio::io::AsyncBufRead + Unpin),
     id: i64,
 ) -> Result<Value, ToolError> {
-    while let Some(line) = stdout
-        .next_line()
-        .await
-        .map_err(|err| ToolError::ExecutionFailed(format!("read MCP response: {err}")))?
-    {
+    let read_error = |err| ToolError::ExecutionFailed(format!("read MCP response: {err}"));
+    let mut line = String::new();
+    loop {
+        line.clear();
+        let n = (&mut *stdout)
+            .take(MAX_MCP_LINE_BYTES as u64)
+            .read_line(&mut line)
+            .await
+            .map_err(read_error)?;
+        if n == 0 {
+            break;
+        }
+        if n == MAX_MCP_LINE_BYTES
+            && !line.ends_with('\n')
+            && !stdout.fill_buf().await.map_err(read_error)?.is_empty()
+        {
+            return Err(ToolError::ExecutionFailed(format!(
+                "cua-driver MCP line exceeds {MAX_MCP_LINE_BYTES} bytes"
+            )));
+        }
         if line.trim().is_empty() {
             continue;
         }
         let value: Value = serde_json::from_str(&line).map_err(|err| {
             ToolError::ExecutionFailed(format!(
-                "cua-driver emitted non-JSON MCP line: {err}; raw={}",
-                line.chars().take(200).collect::<String>()
+                "cua-driver emitted non-JSON MCP line at column {}",
+                err.column()
             ))
         })?;
         if value.get("id").and_then(Value::as_i64) == Some(id) {
@@ -343,7 +359,6 @@ mod tests {
         assert_eq!(value, Value::Null);
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn mcp_response_reports_malformed_output_and_missing_ids() {
         for (output, expected) in [
@@ -353,28 +368,56 @@ mod tests {
                 "closed stdout before MCP response id 2",
             ),
         ] {
-            let mut child = Command::new("/bin/sh")
-                .args(["-c", "printf '%s\\n' \"$1\"", "fixture", output])
-                .env_clear()
-                .stdout(Stdio::piped())
-                .kill_on_drop(true)
-                .spawn()
-                .unwrap();
-            let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
-            let error =
-                tokio::time::timeout(Duration::from_secs(5), read_json_response(&mut lines, 2))
-                    .await
-                    .unwrap()
-                    .unwrap_err();
-            assert!(
-                matches!(error, ToolError::ExecutionFailed(message) if message.contains(expected))
-            );
-            let status = tokio::time::timeout(Duration::from_secs(5), child.wait())
-                .await
-                .unwrap()
-                .unwrap();
-            assert!(status.success());
+            let mut input = output.as_bytes();
+            let error = read_json_response(&mut input, 2).await.unwrap_err();
+            assert!(matches!(
+                error,
+                ToolError::ExecutionFailed(message)
+                    if message.contains(expected) && !message.contains("starting fixture")
+            ));
         }
+        let mut invalid_utf8 = &b"\xff\n"[..];
+        assert!(matches!(
+            read_json_response(&mut invalid_utf8, 2).await,
+            Err(ToolError::ExecutionFailed(message)) if message.contains("read MCP response")
+        ));
+    }
+
+    #[tokio::test]
+    async fn mcp_response_limits_each_line_including_its_terminator() {
+        let limit = 8 * 1024 * 1024;
+        let prefix = b"\n{\"id\":1}\r\n";
+        let mut wire = prefix.to_vec();
+        wire.extend_from_slice(br#"{"id":2}"#);
+        wire.resize(prefix.len() + limit - 2, b' ');
+        wire.extend_from_slice(b"\r\n{\"id\":3}\n");
+        let mut input = wire.as_slice();
+        assert_eq!(
+            read_json_response(&mut input, 2).await.unwrap(),
+            json!({"id": 2})
+        );
+        assert_eq!(
+            read_json_response(&mut input, 3).await.unwrap(),
+            json!({"id": 3})
+        );
+
+        // Accept a final line at the limit even without a newline.
+        wire.truncate(prefix.len() + limit - 2);
+        wire.extend_from_slice(b"  ");
+        let mut input = wire.as_slice();
+        assert_eq!(
+            read_json_response(&mut input, 2).await.unwrap(),
+            json!({"id": 2})
+        );
+
+        // Peek at the next byte without growing the line or consuming the excess.
+        wire.push(b' ');
+        let mut input = wire.as_slice();
+        let error = read_json_response(&mut input, 2).await.unwrap_err();
+        assert!(
+            matches!(error, ToolError::ExecutionFailed(message) if message.contains("exceeds"))
+        );
+        assert_eq!(input.len(), 1);
     }
 
     /// Writes an executable script through a child `sh`, so this process never
