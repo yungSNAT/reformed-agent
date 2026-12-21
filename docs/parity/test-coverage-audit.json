@@ -21,7 +21,7 @@
       "message": "docs/parity/hermes-cli-test-coverage.json has rows whose upstream file changed after their Rust tests were cited, so they do not count as covered"
     },
     {
-      "count": 82,
+      "count": 64,
       "kind": "coverage_manifest_deferred",
       "message": "docs/parity/ui-tui-source-coverage.json has rows deferred without Rust test coverage"
     },
@@ -46,7 +46,7 @@
       "kind": "nonzero_tree_drift",
       "message": "max_files_only_upstream remains nonzero in parity matrix",
       "metric": "max_files_only_upstream",
-      "value": 27082.0
+      "value": 27047.0
     }
   ],
   "audit_gate": {
@@ -427,37 +427,27 @@
     },
     {
       "deferred_entries": [
-        "ui-tui/packages/hermes-ink/src/ink/colorize.ts",
-        "ui-tui/packages/hermes-ink/src/ink/components/AlternateScreen.tsx",
-        "ui-tui/packages/hermes-ink/src/ink/components/Link.tsx",
         "ui-tui/packages/hermes-ink/src/ink/components/Text.tsx",
-        "ui-tui/packages/hermes-ink/src/ink/constants.ts",
         "ui-tui/packages/hermes-ink/src/ink/dom.ts",
         "ui-tui/packages/hermes-ink/src/ink/events/cmd-shortcuts.test.ts",
-        "ui-tui/packages/hermes-ink/src/ink/hit-test.ts",
         "ui-tui/packages/hermes-ink/src/ink/hooks/use-terminal-title.ts",
         "ui-tui/packages/hermes-ink/src/ink/output.ts",
         "ui-tui/packages/hermes-ink/src/ink/reconciler.ts",
         "ui-tui/packages/hermes-ink/src/ink/render-border.ts",
-        "ui-tui/packages/hermes-ink/src/ink/root.ts",
         "ui-tui/packages/hermes-ink/src/ink/screen.ts",
         "ui-tui/packages/hermes-ink/src/ink/selection.ts",
         "ui-tui/packages/hermes-ink/src/ink/squash-text-nodes.ts",
         "ui-tui/packages/hermes-ink/src/ink/terminal.test.ts",
         "ui-tui/packages/hermes-ink/src/ink/terminal.ts",
-        "ui-tui/packages/hermes-ink/src/ink/termio/dec.ts",
         "ui-tui/packages/hermes-ink/src/ink/termio/parser.ts",
         "ui-tui/packages/hermes-ink/src/ink/termio/types.ts",
         "ui-tui/packages/hermes-ink/src/native-ts/yoga-layout/index.ts",
-        "ui-tui/packages/hermes-ink/src/utils/env.ts",
         "ui-tui/src/__tests__/details.test.ts",
         "ui-tui/src/__tests__/emoji.test.ts",
-        "ui-tui/src/__tests__/externalLink.test.ts",
-        "ui-tui/src/__tests__/forceTruecolor.test.ts",
         "ui-tui/src/__tests__/messages.test.ts",
         "ui-tui/src/__tests__/osc52.test.ts",
-        "ui-tui/src/__tests__/reasoning.test.ts",
         "ui-tui/src/__tests__/scroll.test.ts",
+        "ui-tui/src/__tests__/stateIsolation.test.ts",
         "ui-tui/src/__tests__/streamingMarkdown.test.ts",
         "ui-tui/src/__tests__/terminalParity.test.ts",
         "ui-tui/src/__tests__/textInputLineNav.test.ts",
@@ -476,7 +466,6 @@
         "ui-tui/src/app/slash/commands/debug.ts",
         "ui-tui/src/app/slash/commands/setup.ts",
         "ui-tui/src/app/slash/types.ts",
-        "ui-tui/src/banner.ts",
         "ui-tui/src/components/maskedPrompt.tsx",
         "ui-tui/src/components/queuedMessages.tsx",
         "ui-tui/src/components/skillsHub.tsx",
@@ -492,17 +481,10 @@
         "ui-tui/src/hooks/useInputHistory.ts",
         "ui-tui/src/hooks/useQueue.ts",
         "ui-tui/src/lib/editor.test.ts",
-        "ui-tui/src/lib/editor.ts",
-        "ui-tui/src/lib/externalCli.ts",
-        "ui-tui/src/lib/forceTruecolor.ts",
-        "ui-tui/src/lib/gracefulExit.ts",
         "ui-tui/src/lib/liveProgress.test.ts",
         "ui-tui/src/lib/liveProgress.ts",
-        "ui-tui/src/lib/mathUnicode.ts",
-        "ui-tui/src/lib/memory.ts",
-        "ui-tui/src/lib/memoryMonitor.ts",
         "ui-tui/src/lib/messages.ts",
-        "ui-tui/src/lib/reasoning.ts",
+        "ui-tui/src/lib/perfPane.tsx",
         "ui-tui/src/lib/syntax.ts",
         "ui-tui/src/lib/terminalParity.ts",
         "ui-tui/src/lib/terminalSetup.ts",
@@ -510,7 +492,7 @@
         "ui-tui/src/lib/todo.ts",
         "ui-tui/src/lib/viewportStore.ts"
       ],
-      "entries": 181,
+      "entries": 183,
       "missing_rust_test_refs": [],
       "missing_rust_tests_entries": [],
       "not_rechecked_entries": [
@@ -612,13 +594,13 @@
         "ui-tui/src/types/hermes-ink.d.ts"
       ],
       "path": "docs/parity/ui-tui-source-coverage.json",
-      "referenced_rust_tests": 63,
+      "referenced_rust_tests": 71,
       "status_counts": {
-        "covered_by_rust_primary_tui_contracts": 3,
-        "deferred_not_covered": 82,
+        "covered_by_rust_primary_tui_contracts": 23,
+        "deferred_not_covered": 64,
         "not_rechecked_since_upstream_changed": 96
       },
-      "valid_entries_with_rust_tests": 3
+      "valid_entries_with_rust_tests": 23
     }
   ],
   "critical_gaps": [],
@@ -727,11 +709,11 @@
     "upstream_missing_queue": "docs/parity/upstream-missing-queue.json"
   },
   "summary": {
-    "coverage_manifest_deferred_entries": 187,
-    "coverage_manifest_entries": 489,
-    "coverage_manifest_entries_with_valid_rust_tests": 3,
+    "coverage_manifest_deferred_entries": 169,
+    "coverage_manifest_entries": 491,
+    "coverage_manifest_entries_with_valid_rust_tests": 23,
     "coverage_manifest_not_rechecked_entries": 299,
-    "covered_behavior_rows": 13,
+    "covered_behavior_rows": 33,
     "divergence_errors": 0,
     "divergence_review_overdue": 0,
     "divergence_unowned": 0,
@@ -741,7 +723,7 @@
     "test_intent_mapping_ratio": 1.0,
     "test_intents_mapped": 10,
     "test_intents_total": 10,
-    "tracked_behavior_coverage_ratio": 0.0261,
-    "tracked_behavior_rows": 499
+    "tracked_behavior_coverage_ratio": 0.0659,
+    "tracked_behavior_rows": 501
   }
 }
