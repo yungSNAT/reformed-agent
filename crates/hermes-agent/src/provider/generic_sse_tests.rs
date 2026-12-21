@@ -459,3 +459,36 @@ async fn generic_sse_stream_propagates_request_status_and_midstream_errors() {
         "{cut_err}"
     );
 }
+
+#[test]
+fn typed_sse_tool_call_delta_coalesces_call_id_and_drops_blank_ids() {
+    let raw_call_id = concat!(
+        r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"  ","#,
+        r#""call_id":" call_typed_1 ","function":{"name":"read_file","arguments":"{}"}}]}}]}"#,
+    );
+    let chunk_with_call_id = parse_openai_sse_chunk(raw_call_id)
+        .expect("valid json")
+        .expect("chunk");
+    let calls = chunk_with_call_id
+        .delta
+        .expect("delta")
+        .tool_calls
+        .expect("tool_calls");
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].id.as_deref(), Some("call_typed_1"));
+
+    let raw_blank = concat!(
+        r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"   ","#,
+        r#""call_id":"\t","function":{"arguments":"{\"a\":1}"}}]}}]}"#,
+    );
+    let chunk_blank_only = parse_openai_sse_chunk(raw_blank)
+        .expect("valid json")
+        .expect("chunk");
+    let calls = chunk_blank_only
+        .delta
+        .expect("delta")
+        .tool_calls
+        .expect("tool_calls");
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].id, None);
+}
