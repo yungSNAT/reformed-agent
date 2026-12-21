@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::sync::MutexGuard;
+use std::sync::{MutexGuard, PoisonError};
 
 use super::*;
 use crate::test_env::lock_env;
@@ -96,7 +96,7 @@ impl CleanTerminalEnv {
         let _env = lock_env();
         let _url_env = crate::tools::url_safety::ENV_TEST_LOCK
             .lock()
-            .unwrap_or_else(|e| e.into_inner());
+            .unwrap_or_else(PoisonError::into_inner);
         let _guards = clear_terminal_env();
         Self {
             _guards,
@@ -107,28 +107,14 @@ impl CleanTerminalEnv {
     }
 }
 
-const CLEAR_ENV_KEYS: &[&str] = &[
-    "TERMINAL_ENV",
-    "TERMINAL_BACKEND",
-    "TERMINAL_MODAL_MODE",
-    "TERMINAL_SSH_HOST",
-    "TERMINAL_SSH_USER",
-    "DAYTONA_API_KEY",
-    "MODAL_TOKEN_ID",
-    "MODAL_TOKEN_SECRET",
-    "HOME",
-    "USERPROFILE",
-    "HERMES_ENABLE_NOUS_MANAGED_TOOLS",
-    "TOOL_GATEWAY_USER_TOKEN",
-    "TOOL_GATEWAY_DOMAIN",
-    "TOOL_GATEWAY_SCHEME",
-    "MODAL_GATEWAY_URL",
-];
+const CLEAR_ENV_KEYS: &str = "TERMINAL_ENV TERMINAL_BACKEND TERMINAL_MODAL_MODE \
+    TERMINAL_SSH_HOST TERMINAL_SSH_USER DAYTONA_API_KEY MODAL_TOKEN_ID MODAL_TOKEN_SECRET \
+    HOME USERPROFILE HERMES_ENABLE_NOUS_MANAGED_TOOLS TOOL_GATEWAY_USER_TOKEN \
+    TOOL_GATEWAY_DOMAIN TOOL_GATEWAY_SCHEME MODAL_GATEWAY_URL";
 
 fn clear_terminal_env() -> Vec<EnvGuard> {
     CLEAR_ENV_KEYS
-        .iter()
-        .copied()
+        .split_ascii_whitespace()
         .map(EnvGuard::remove)
         .collect()
 }
