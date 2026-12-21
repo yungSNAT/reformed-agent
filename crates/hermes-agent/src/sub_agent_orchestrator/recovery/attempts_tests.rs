@@ -92,6 +92,20 @@ fn busy_recovery_lock_leaves_the_attempt_available() {
     let path = seed_custom_marker(home.path(), "busy", "done", b"{}");
     let dir = pending_dir(home.path(), "busy");
     let held = super::attempts::lock_recovery(&dir).unwrap();
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+
+        let info =
+            std::fs::read_to_string(format!("/proc/self/fdinfo/{}", held.as_raw_fd())).unwrap();
+        let flags = info
+            .lines()
+            .find_map(|line| line.strip_prefix("flags:"))
+            .unwrap();
+        let flags = i32::from_str_radix(flags.trim(), 8).unwrap();
+        assert_ne!(flags & libc::O_NONBLOCK, 0);
+        assert_ne!(flags & libc::O_NOFOLLOW, 0);
+    }
     assert!(recover(home.path(), "busy", DEFAULT_LIMIT).is_none());
     assert_marker(&path, 0, MarkerStatus::Pending);
     drop(held);

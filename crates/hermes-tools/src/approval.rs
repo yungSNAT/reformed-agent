@@ -951,6 +951,12 @@ fn hardline_text_reason(
     if HARDLINE_REDIRECT_BLOCK_DEVICE.is_match(&normalized) {
         return Some("shell redirection to a block device");
     }
+    if COLON_DEVICE_REDIRECT
+        .captures_iter(&normalized)
+        .any(|m| !matches!(&m[1], "/dev/null" | "/dev/stderr" | "/dev/stdout"))
+    {
+        return Some("shell redirection to an unrecognised device");
+    }
     if is_fork_bomb(&normalized) {
         return Some("fork bomb");
     }
@@ -1577,8 +1583,9 @@ impl ApprovalManager {
             || pipe_shell::pipes_remote_content_to_shell(command)
             || pipe_shell::sources_remote_process_substitution(command)
             || pipe_shell::runs_downloaded_script(command)
-            || pipe_shell::command_lines::command_lines(command)
-                .is_ok_and(|read| read.ask.is_some())
+            || pipe_shell::command_lines::command_lines(command).is_ok_and(|read| {
+                read.ask.is_some() || read.lines.iter().any(|line| FORMAT_DISK.is_match(line))
+            })
         {
             return ApprovalDecision::RequiresConfirmation;
         }

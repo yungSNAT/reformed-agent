@@ -115,6 +115,16 @@ fn a_failed_or_impossible_saved_rewind_changes_nothing_and_keeps_the_edit() {
     refuse(&mut app, &mut state);
     let stored: Vec<_> = before[..5].iter().map(|c| (c.clone(), true)).collect();
     assert_eq!(backtrack_stored_rows(&app), stored);
+    // All prompts were saved, but the last assistant reply was not.
+    let incomplete = tempfile::tempdir().unwrap();
+    app.state_root = incomplete.path().into();
+    backtrack_persist(&app, &app.messages[..6]);
+    let rows = backtrack_stored_rows(&app);
+    refuse(&mut app, &mut state);
+    assert!(state
+        .status_message
+        .contains("the saved conversation changed"));
+    assert_eq!(backtrack_stored_rows(&app), rows);
     verify_rewind_refusals(&mut app, &mut state, refuse);
 }
 
@@ -166,8 +176,29 @@ fn verify_rewind_refusals(
     refuse(app, state);
     assert!(!snapshot.exists());
     assert_eq!(backtrack_stored_rows(app), rows);
+    // A component longer than NAME_MAX fails metadata lookup, even before a write.
+    #[cfg(target_os = "linux")]
+    {
+        let root = tempfile::tempdir().unwrap();
+        app.state_root = root.path().into();
+        app.session_id = "x".repeat(256);
+        backtrack_persist(app, &app.messages);
+        let saved = backtrack_stored_rows(app);
+        refuse(app, state);
+        assert!(state.status_message.contains("cannot inspect saved snapshot"));
+        assert_eq!(backtrack_stored_rows(app), saved);
+    }
     app.session_id = "../outside".into();
     refuse(app, state);
+    // An absent snapshot is recoverable when the active rows still match.
+    let root = tempfile::tempdir().unwrap();
+    app.state_root = root.path().into();
+    app.session_id = "missing-snapshot".into();
+    backtrack_persist(app, &app.messages);
+    state.backtrack_begin_edit(app, &backtrack_value(app, 3));
+    state.input = "edited".into();
+    assert!(state.backtrack_settle_submit(app));
+    assert!(app.state_root.join("sessions/missing-snapshot.json").is_file());
 }
 
 #[test]

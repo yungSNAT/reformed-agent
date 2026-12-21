@@ -125,7 +125,11 @@ impl BacktrackEdit {
                             .map_err(|e| AgentError::Io(e.to_string()))?,
                     ),
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-                    Err(e) => return Err(e.into()),
+                    Err(e) => {
+                        return Err(AgentError::Io(format!(
+                            "cannot inspect saved snapshot: {e}"
+                        )));
+                    }
                 };
                 let previous = existing
                     .as_mut()

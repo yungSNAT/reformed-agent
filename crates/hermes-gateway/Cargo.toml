@@ -28,12 +28,13 @@ sms = []
 homeassistant = []
 ntfy = []
 api-server = []
-webhook = ["dep:rusqlite"]
+webhook = ["dep:rusqlite", "dep:nix"]
 # Exposes `platforms::webhook::fuzz_request` to the fuzz target in `fuzz/`.
 fuzzing = ["webhook"]
 
 [dependencies]
 hermes-core = { workspace = true }
+hermes-environments = { workspace = true }
 hermes-config = { workspace = true }
 hermes-intelligence = { workspace = true }
 hermes-tools = { workspace = true }
@@ -64,11 +65,18 @@ aes = { version = "0.8", optional = true }
 rand = { version = "0.10.1", optional = true }
 rusqlite = { workspace = true, optional = true }
 
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.31", features = ["fs"], optional = true }
+
 [target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+
+[target.'cfg(unix)'.dev-dependencies]
 libc = "0.2"
 
 [dev-dependencies]
 aws-lc-rs = "1"
+hermes-agent = { workspace = true }
 jsonwebtoken = { workspace = true }
 tempfile = "3"
 tokio = { workspace = true, features = ["test-util"] }

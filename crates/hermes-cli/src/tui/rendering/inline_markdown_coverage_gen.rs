@@ -160,7 +160,7 @@ fn strict_language_setting_accepts_trimmed_case_insensitive_opt_outs() {
     let executable = std::env::current_exe().expect("locate the current test binary"); // nosemgrep: rust.lang.security.current-exe.current-exe
 
     for (raw, expected) in [
-        (None, true),
+        (None, false),
         (Some(" 0 "), false),
         (Some(" FaLsE\t"), false),
         (Some(" NO "), false),

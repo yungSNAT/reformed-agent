@@ -95,17 +95,6 @@ fn is_safe_existing_dir(dir: &Path) -> bool {
     fs::symlink_metadata(dir).is_ok_and(|meta| !is_symlink_or_reparse(&meta) && meta.is_dir())
 }
 
-fn open_regular_no_follow(path: &Path) -> io::Result<File> {
-    let mut options = OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    options.open(path)
-}
-
 /// Read a regular non-symlink file, failing cleanly if it exceeds `max_bytes`.
 pub(super) fn read_bounded_regular_file(path: &Path, max_bytes: usize) -> io::Result<Vec<u8>> {
     let pre = fs::symlink_metadata(path)?;
@@ -115,7 +104,9 @@ pub(super) fn read_bounded_regular_file(path: &Path, max_bytes: usize) -> io::Re
             "refusing symlink or non-regular file",
         ));
     }
-    let file = open_regular_no_follow(path)?;
+    // A marker can be swapped after inspection. Check the opened handle too.
+    let (file, _) =
+        hermes_config::open_regular_file_no_follow(path, path).map_err(io::Error::other)?;
     let mut bytes = Vec::new();
     file.take((max_bytes as u64).saturating_add(1))
         .read_to_end(&mut bytes)?;
@@ -172,33 +163,34 @@ fn ensure_safe_dir(dir: &Path) -> io::Result<()> {
     hermes_config::create_dir_owner_only(dir)
 }
 
-fn ensure_safe_regular_or_absent(path: &Path) -> io::Result<()> {
-    if let Ok(meta) = fs::symlink_metadata(path) {
-        if is_symlink_or_reparse(&meta) || !meta.is_file() {
-            return Err(io::Error::new(
-                ErrorKind::InvalidInput,
-                "refusing non-regular or symlinked recovery marker",
-            ));
-        }
+fn regular_file_exists_no_follow(path: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err),
+        Ok(meta) if is_symlink_or_reparse(&meta) || !meta.is_file() => Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "refusing non-regular or symlinked recovery marker",
+        )),
+        Ok(_) => Ok(true),
     }
-    Ok(())
 }
 
 /// The marker itself is atomically replaced, so lock a stable sibling instead.
 /// A contending parent skips this pass and can retry on its next turn.
 pub(super) fn lock_recovery(dir: &Path) -> io::Result<File> {
     let path = dir.join(".recovery.lock");
-    ensure_safe_regular_or_absent(&path)?;
-    let mut options = OpenOptions::new();
-    options.read(true).write(true).create(true).truncate(false);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    if !regular_file_exists_no_follow(&path)? {
+        let mut options = OpenOptions::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        // If another parent creates it first, retry recovery on the next turn.
+        options.write(true).create_new(true).open(&path)?;
     }
-    let file = options.open(path)?;
+    let (file, _) = hermes_config::loader::open_regular_file_no_follow_as(&path, &path, true)
+        .map_err(io::Error::other)?;
     file.try_lock()?;
     Ok(file)
 }
@@ -215,7 +207,7 @@ pub(super) fn write_marker(path: &Path, marker: &PendingMarker) -> io::Result<()
         ensure_safe_dir(pending_root)?;
     }
     ensure_safe_dir(parent)?;
-    ensure_safe_regular_or_absent(path)?;
+    regular_file_exists_no_follow(path)?;
     let body = serde_json::to_vec(marker).map_err(io::Error::other)?;
     hermes_config::atomic_write_owner_only(path, &body).map_err(io::Error::other)
 }
@@ -237,6 +229,20 @@ mod tests {
     use super::is_safe_existing_dir;
 
     #[test]
+    fn only_missing_recovery_files_can_be_created() {
+        use super::regular_file_exists_no_follow;
+
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join("marker");
+        assert!(!regular_file_exists_no_follow(&file).unwrap());
+        fs::write(&file, b"marker").unwrap();
+        assert!(regular_file_exists_no_follow(&file).unwrap());
+        assert!(regular_file_exists_no_follow(home.path()).is_err());
+        #[cfg(unix)]
+        assert!(regular_file_exists_no_follow(&file.join("child")).is_err());
+    }
+
+    #[test]
     fn only_an_existing_real_directory_is_safe() {
         let home = tempfile::tempdir().expect("create tempdir");
         let file = home.path().join("file");
@@ -249,7 +255,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_symlink_is_detected_and_never_opened() {
-        use super::{is_symlink_or_reparse, open_regular_no_follow};
+        use super::{is_symlink_or_reparse, lock_recovery, read_bounded_regular_file};
 
         let home = tempfile::tempdir().expect("create tempdir");
         let target = home.path().join("target");
@@ -260,8 +266,10 @@ mod tests {
         let target_meta = fs::symlink_metadata(&target).expect("stat target");
         assert!(is_symlink_or_reparse(&link_meta));
         assert!(!is_symlink_or_reparse(&target_meta));
-        // O_NOFOLLOW makes opening the link itself fail.
-        assert!(open_regular_no_follow(&link).is_err());
-        assert!(open_regular_no_follow(&target).is_ok());
+        assert!(read_bounded_regular_file(&link, 6).is_err());
+        assert_eq!(read_bounded_regular_file(&target, 6).unwrap(), b"secret");
+        std::os::unix::fs::symlink(&target, home.path().join(".recovery.lock")).unwrap();
+        assert!(lock_recovery(home.path()).is_err());
+        assert_eq!(fs::read(target).unwrap(), b"secret");
     }
 }
