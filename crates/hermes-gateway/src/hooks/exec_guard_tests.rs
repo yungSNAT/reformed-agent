@@ -286,11 +286,14 @@ async fn assert_probe_released(mode: &str, timeout: bool) {
             _ = tokio::time::sleep(Duration::from_millis(25)) => {}
         }
     }
-    let probe = std::fs::File::options()
+    let probe = tokio::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .open(lock_path)
-        .unwrap();
+        .await
+        .unwrap()
+        .into_std()
+        .await;
     assert!(matches!(
         probe.try_lock(),
         Err(std::fs::TryLockError::WouldBlock)
