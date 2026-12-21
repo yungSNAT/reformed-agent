@@ -26,11 +26,40 @@ pub fn truncate_result(content: &str, max_chars: usize) -> String {
     format!("{truncated}{TRUNCATION_MARKER}{removed} characters ...]")
 }
 
+/// Elide the middle of `content` so the returned UTF-8 string never exceeds `max_bytes`.
+///
+/// Preserves both the start (context/headers) and end (failure summaries, exit codes,
+/// final stack frames) of tool output. Falls back to a safe prefix when `max_bytes`
+/// is too small to hold the truncation marker itself.
+#[must_use]
+pub fn elide_middle(content: &str, max_bytes: usize) -> String {
+    if content.len() <= max_bytes {
+        return content.to_string();
+    }
+    let total_chars = content.chars().count();
+    let max_marker = format!("{TRUNCATION_MARKER}{total_chars} characters ...]\n\n");
+    if max_bytes < max_marker.len() {
+        return content[..content.floor_char_boundary(max_bytes)].to_string();
+    }
+    let avail = max_bytes - max_marker.len();
+    let head_budget = (avail / 5) * 3 + ((avail % 5) * 3) / 5;
+    let tail_budget = avail - head_budget;
+    let head_end = content.floor_char_boundary(head_budget);
+    let tail_raw = content.len().saturating_sub(tail_budget).max(head_end);
+    let tail_start = content.ceil_char_boundary(tail_raw);
+    let removed = content[head_end..tail_start].chars().count();
+    let head = &content[..head_end];
+    let tail = &content[tail_start..];
+    format!("{head}{TRUNCATION_MARKER}{removed} characters ...]\n\n{tail}")
+}
+
 /// Enforce budget on a batch of tool results.
 ///
 /// - Each result is individually truncated to `budget.max_result_size_chars`.
-/// - If the aggregate size exceeds `budget.max_aggregate_chars`, results are
-///   further truncated proportionally until the total fits.
+/// - If the aggregate size exceeds `budget.max_aggregate_chars`, non-exempt
+///   results are fitted by water-filling share allocation with UTF-8-safe
+///   middle elision so short siblings stay intact and oversized siblings keep
+///   both start and tail summaries within budget.
 ///
 /// Each result is then handed to the file tools as the model of session
 /// `session_id` will see it, so a file read counts only if it survived these
@@ -100,22 +129,36 @@ fn cut_to_budget(results: &mut [ToolResult], budget: &BudgetConfig, exempt: &[bo
         result.content = truncate_result(&result.content, budget.max_result_size_chars);
     }
 
-    // Step 2: Aggregate truncation across non-exempt results only
-    let total_chars: usize = results
+    // Step 2: Water-filling aggregate fitting across non-exempt results only.
+    // Short siblings stay intact and donate their unused share to oversized
+    // siblings; oversized siblings use middle-elision so head and tail survive
+    // whilst total non-exempt bytes strictly fit `budget.max_aggregate_chars`.
+    let mut active: Vec<usize> = results
         .iter()
+        .enumerate()
         .zip(exempt)
         .filter(|(_, e)| !**e)
-        .map(|(r, _)| r.content.len())
-        .sum();
+        .map(|((idx, _), _)| idx)
+        .collect();
+    let total_chars: usize = active.iter().map(|&idx| results[idx].content.len()).sum();
     if total_chars <= budget.max_aggregate_chars {
         return;
     }
 
-    let ratio = budget.max_aggregate_chars as f64 / total_chars as f64;
-
-    for (result, _) in results.iter_mut().zip(exempt).filter(|(_, e)| !**e) {
-        let target_len = ((result.content.len() as f64) * ratio) as usize;
-        result.content = truncate_result(&result.content, target_len.max(200));
+    active.sort_by_key(|&idx| (results[idx].content.len(), idx));
+    let mut remaining_budget = budget.max_aggregate_chars;
+    for (pos, &idx) in active.iter().enumerate() {
+        let left = active.len() - pos;
+        let fair_share = remaining_budget / left;
+        let len = results[idx].content.len();
+        if len <= fair_share {
+            remaining_budget = remaining_budget.saturating_sub(len);
+        } else {
+            let bonus = usize::from(!remaining_budget.is_multiple_of(left));
+            let share = fair_share + bonus;
+            results[idx].content = elide_middle(&results[idx].content, share);
+            remaining_budget = remaining_budget.saturating_sub(results[idx].content.len());
+        }
     }
 }
 
@@ -379,5 +422,83 @@ mod tests {
                 "{args}"
             );
         }
+    }
+
+    #[test]
+    fn elide_middle_preserves_head_tail_utf8_and_strict_byte_cap() {
+        assert_eq!(elide_middle("short", 100), "short");
+
+        let content = format!("HEAD_MARKER {} TAIL_ERROR_EXIT_1", "é日本".repeat(200));
+        let cut = elide_middle(&content, 160);
+        assert!(cut.len() <= 160, "cut len {} exceeded 160", cut.len());
+        assert!(cut.starts_with("HEAD_MARKER"), "{cut}");
+        assert!(cut.contains("[... truncated "), "{cut}");
+        assert!(cut.ends_with("TAIL_ERROR_EXIT_1"), "{cut}");
+
+        // Tiny budgets smaller than the marker itself stay within max_bytes and UTF-8 safe.
+        assert_eq!(elide_middle("ééééé", 0), "");
+        let tiny = elide_middle("ééééé", 5);
+        assert_eq!(tiny, "éé");
+        assert!(tiny.len() <= 5);
+    }
+
+    #[test]
+    fn parallel_round_fits_strict_aggregate_budget_and_keeps_tails_and_short_siblings() {
+        let mut results: Vec<ToolResult> = (0..20)
+            .map(|i| {
+                let text = if i < 2 {
+                    format!("short-{i}")
+                } else {
+                    format!(
+                        "START_{i:02} {} FAILED_SUMMARY_{i:02}",
+                        "log line payload ".repeat(80)
+                    )
+                };
+                ToolResult::ok(format!("call_{i}"), text)
+            })
+            .collect();
+        let budget = BudgetConfig {
+            max_result_size_chars: 10_000,
+            max_aggregate_chars: 2_400,
+        };
+        enforce_budget(&mut results, &budget, None);
+
+        let total_bytes: usize = results.iter().map(|r| r.content.len()).sum();
+        assert!(
+            check_aggregate_budget(&results, budget.max_aggregate_chars),
+            "aggregate {total_bytes} exceeded {}",
+            budget.max_aggregate_chars
+        );
+        // Short siblings stay completely intact.
+        assert_eq!(results[0].content, "short-0");
+        assert_eq!(results[1].content, "short-1");
+        // Oversized siblings keep both head and tail summaries.
+        for (i, res) in results.iter().enumerate().skip(2) {
+            assert!(
+                res.content.starts_with(&format!("START_{i:02}")),
+                "{}",
+                res.content
+            );
+            assert!(res.content.contains("[... truncated "), "{}", res.content);
+            assert!(
+                res.content.ends_with(&format!("FAILED_SUMMARY_{i:02}")),
+                "{}",
+                res.content
+            );
+        }
+    }
+
+    #[test]
+    fn wide_parallel_round_with_ultra_tight_budget_never_overflows() {
+        let mut results: Vec<ToolResult> = (0..50)
+            .map(|i| ToolResult::ok(format!("c{i}"), "x".repeat(500)))
+            .collect();
+        let budget = BudgetConfig {
+            max_result_size_chars: 500,
+            max_aggregate_chars: 500,
+        };
+        enforce_budget(&mut results, &budget, None);
+        let total: usize = results.iter().map(|r| r.content.len()).sum();
+        assert!(total <= budget.max_aggregate_chars, "total={total}");
     }
 }
