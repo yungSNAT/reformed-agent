@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 
 use hermes_core::{subprocess::CommandNoWindowExt, ToolError};
@@ -19,7 +19,7 @@ const DEFAULT_MCP_ARG: &str = "mcp";
 const DEFAULT_MCP_TIMEOUT_SECS: u64 = 20;
 const MANIFEST_TIMEOUT_SECS: u64 = 6;
 const STDERR_DRAIN_TIMEOUT: Duration = Duration::from_millis(200);
-const MAX_STDERR_BYTES: u64 = 64 * 1024;
+const MAX_STDERR_BYTES: usize = 64 * 1024;
 const MAX_MANIFEST_STDOUT_BYTES: u64 = 64 * 1024;
 
 #[derive(Debug, Clone)]
@@ -84,34 +84,47 @@ impl CuaDriverBackend {
         let stderr_pipe = env_guard::take_piped(child.stderr.take(), "stderr")?;
         let mut stderr_task = spawn_stderr_reader(stderr_pipe);
 
-        let run = exchange_mcp_messages(&mut stdin, &mut stdout, tool, arguments);
-        let response = match tokio::time::timeout(self.timeout, run).await {
+        let run = async {
+            let response = exchange_mcp_messages(&mut stdin, &mut stdout, tool, arguments).await;
+            // A driver may wait for EOF after sending its response.
+            drop(stdin);
+            // Discard later notifications so a full stdout pipe cannot block exit.
+            let mut sink = tokio::io::sink();
+            let (status, _) =
+                tokio::join!(child.wait(), tokio::io::copy(stdout.get_mut(), &mut sink));
+            let stderr = (&mut stderr_task).await.unwrap_or_default();
+            finalize_mcp_response(tool, response?, status.ok(), &stderr)
+        };
+        match tokio::time::timeout(self.timeout, run).await {
             Ok(result) => result,
             Err(_) => {
                 let _ = child.kill().await;
                 let _ = tokio::time::timeout(STDERR_DRAIN_TIMEOUT, &mut stderr_task).await;
                 stderr_task.abort();
-                return Err(ToolError::Timeout(format!(
+                Err(ToolError::Timeout(format!(
                     "cua-driver MCP call '{tool}' timed out after {}s",
                     self.timeout.as_secs()
-                )));
+                )))
             }
-        };
-        let _ = stdin.shutdown().await;
-        let status = child.wait().await.ok();
-        let stderr = stderr_task.await.unwrap_or_default();
-        finalize_mcp_response(tool, response?, status, &stderr)
+        }
     }
 }
 
 fn spawn_stderr_reader(
-    stderr_pipe: tokio::process::ChildStderr,
+    mut stderr_pipe: tokio::process::ChildStderr,
 ) -> tokio::task::JoinHandle<String> {
     tokio::spawn(async move {
-        let mut limited = tokio::io::AsyncReadExt::take(stderr_pipe, MAX_STDERR_BYTES);
-        let mut buf = Vec::new();
-        let _ = tokio::io::AsyncReadExt::read_to_end(&mut limited, &mut buf).await;
-        String::from_utf8_lossy(&buf).into_owned()
+        let mut tail = std::collections::VecDeque::new();
+        let mut chunk = [0_u8; 4096];
+        while let Ok(n) = stderr_pipe.read(&mut chunk).await {
+            if n == 0 {
+                break;
+            }
+            let excess = (tail.len() + n).saturating_sub(MAX_STDERR_BYTES);
+            tail.drain(..excess);
+            tail.extend(&chunk[..n]);
+        }
+        String::from_utf8_lossy(tail.make_contiguous()).into_owned()
     })
 }
 
@@ -410,6 +423,10 @@ if [ "$1" = "serve-stdio" ]; then
         ;;
       *'"tools/call"'*)
         printf '%s\n' '{{"jsonrpc":"2.0","id":2,"result":{{"structuredContent":{{"ok":true,"called":true}},"content":[{{"type":"text","text":"done"}}]}}}}'
+        # Stay open until the caller closes stdin.
+        if IFS= read -r extra; then exit 65; fi
+        # A driver can flush more than a pipeful of notifications on exit.
+        head -c 2097152 /dev/zero || exit 66
         exit 0
         ;;
     esac
@@ -425,7 +442,8 @@ exit 64
         assert_eq!(std::path::PathBuf::from(&command), script);
         assert_eq!(args, vec!["serve-stdio".to_string()]);
 
-        let backend = CuaDriverBackend::new(command, args);
+        let mut backend = CuaDriverBackend::new(command, args);
+        backend.timeout = Duration::from_secs(2);
         let result = backend
             .call_tool("type_text", json!({"text": "hello"}))
             .await

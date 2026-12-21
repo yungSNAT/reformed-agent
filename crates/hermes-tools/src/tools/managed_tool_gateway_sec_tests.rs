@@ -3,7 +3,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::time::timeout;
 
@@ -11,7 +10,9 @@ use hermes_config::managed_gateway::test_lock;
 use hermes_core::{ToolError, ToolHandler};
 
 use super::{ManagedToolGatewayHandler, GATEWAY_TOKEN_ENV, GATEWAY_URL_ENV};
-use crate::tts_streaming::http_guard::{MAX_ERROR_BODY_BYTES, MAX_GATEWAY_RESPONSE_BYTES};
+use crate::tts_streaming::http_guard::{
+    spawn_raw_http_once, MAX_ERROR_BODY_BYTES, MAX_GATEWAY_RESPONSE_BYTES,
+};
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(5);
 const VENDOR_URL_ENV: &str = "FIRECRAWL_GATEWAY_URL";
@@ -56,37 +57,6 @@ impl Drop for SecEnvGuard {
             }
         }
     }
-}
-
-async fn read_http_head(sock: &mut tokio::net::TcpStream) -> String {
-    let mut buf = Vec::new();
-    let mut chunk = [0u8; 1024];
-    loop {
-        let n = sock.read(&mut chunk).await.expect("read request bytes");
-        if n == 0 {
-            break;
-        }
-        buf.extend_from_slice(&chunk[..n]);
-        if buf.windows(4).any(|w| w == b"\r\n\r\n") {
-            break;
-        }
-    }
-    String::from_utf8_lossy(&buf).into_owned()
-}
-
-async fn spawn_raw_responder(response: Vec<u8>) -> (u16, tokio::task::JoinHandle<String>) {
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind loopback responder");
-    let port = listener.local_addr().expect("responder local_addr").port();
-    let handle = tokio::spawn(async move {
-        let (mut sock, _) = listener.accept().await.expect("accept connection");
-        let req = read_http_head(&mut sock).await;
-        let _ = sock.write_all(&response).await;
-        let _ = sock.shutdown().await;
-        req
-    });
-    (port, handle)
 }
 
 #[tokio::test]
@@ -155,7 +125,7 @@ async fn blocks_redirects_without_forwarding_bearer_token() {
     let redirect = format!(
         "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{trap_port}/steal\r\nContent-Length: 0\r\n\r\n"
     );
-    let (port, server) = spawn_raw_responder(redirect.into_bytes()).await;
+    let (port, server) = spawn_raw_http_once(redirect.into_bytes()).await;
     std::env::set_var(GATEWAY_URL_ENV, format!("http://127.0.0.1:{port}"));
     std::env::set_var(GATEWAY_TOKEN_ENV, "gw-bearer-secret");
 
@@ -171,7 +141,7 @@ async fn blocks_redirects_without_forwarding_bearer_token() {
         matches!(err, ToolError::ExecutionFailed(ref msg) if msg.contains("refused redirect HTTP 302")),
         "expected redirect refusal, got {err}"
     );
-    let req = server.await.expect("server join");
+    let req = server.await;
     assert!(
         req.contains("authorization: Bearer gw-bearer-secret")
             || req.contains("Authorization: Bearer gw-bearer-secret")
@@ -185,7 +155,7 @@ async fn blocks_redirects_without_forwarding_bearer_token() {
 }
 
 async fn execute_against_raw_response(response: String) -> Result<String, ToolError> {
-    let (port, server) = spawn_raw_responder(response.into_bytes()).await;
+    let (port, server) = spawn_raw_http_once(response.into_bytes()).await;
     std::env::set_var(GATEWAY_URL_ENV, format!("http://127.0.0.1:{port}"));
     let result = timeout(
         TEST_TIMEOUT,
@@ -247,7 +217,7 @@ async fn delegated_json_with_vendor_includes_vendor_field() {
         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{ok_body}",
         ok_body.len()
     );
-    let (ok_port, ok_server) = spawn_raw_responder(ok_resp.into_bytes()).await;
+    let (ok_port, ok_server) = spawn_raw_http_once(ok_resp.into_bytes()).await;
     std::env::set_var(ENABLE_NOUS_ENV, "1");
     std::env::set_var(VENDOR_TOKEN_ENV, "gw-vendor-secret");
     std::env::set_var(VENDOR_URL_ENV, format!("http://127.0.0.1:{ok_port}"));
@@ -277,7 +247,7 @@ async fn vendor_upstream_error_redacts_echoed_bearer() {
         "HTTP/1.1 401 Unauthorized\r\nContent-Length: {}\r\n\r\n{err_body}",
         err_body.len()
     );
-    let (err_port, err_server) = spawn_raw_responder(err_resp.into_bytes()).await;
+    let (err_port, err_server) = spawn_raw_http_once(err_resp.into_bytes()).await;
     std::env::set_var(VENDOR_URL_ENV, format!("http://127.0.0.1:{err_port}"));
 
     let upstream = timeout(
@@ -311,7 +281,7 @@ async fn delegated_plain_text_without_vendor_preserves_body() {
         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{raw_body}",
         raw_body.len()
     );
-    let (port, server) = spawn_raw_responder(resp.into_bytes()).await;
+    let (port, server) = spawn_raw_http_once(resp.into_bytes()).await;
     std::env::set_var(GATEWAY_URL_ENV, format!("http://localhost:{port}"));
 
     let out = timeout(

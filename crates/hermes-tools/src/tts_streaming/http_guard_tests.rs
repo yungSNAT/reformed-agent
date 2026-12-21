@@ -20,7 +20,9 @@ use hermes_core::ToolError;
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(5);
 
-async fn spawn_raw_http_once(response: Vec<u8>) -> (u16, tokio::task::JoinHandle<String>) {
+pub(crate) async fn spawn_raw_http_once(
+    response: Vec<u8>,
+) -> (u16, impl std::future::Future<Output = String>) {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind loopback http server");
@@ -43,7 +45,13 @@ async fn spawn_raw_http_once(response: Vec<u8>) -> (u16, tokio::task::JoinHandle
         let _ = sock.shutdown().await;
         String::from_utf8_lossy(&req_buf).into_owned()
     });
-    (port, handle)
+    let join = async move {
+        timeout(TEST_TIMEOUT, handle)
+            .await
+            .expect("mock server received no complete request")
+            .expect("mock server failed")
+    };
+    (port, join)
 }
 
 #[test]
@@ -271,7 +279,33 @@ async fn read_bounded_error_text_caps_endless_stream_and_redacts_secrets() {
         text.ends_with("...[truncated]"),
         "expected truncation: {text}"
     );
-    let _ = server.await;
+    timeout(TEST_TIMEOUT, server)
+        .await
+        .expect("streaming server received no request")
+        .expect("streaming server failed");
+}
+
+#[tokio::test]
+async fn incomplete_errors_never_return_a_partial_credential() {
+    for (length, limit, expected) in [
+        (90, 64, "[incomplete response]"),
+        (10, 9, "[REDACTED]...[truncated]"),
+    ] {
+        let wire =
+            format!("HTTP/1.1 400 Bad Request\r\nContent-Length: {length}\r\n\r\necho demo-");
+        let (port, server) = spawn_raw_http_once(wire.into_bytes()).await;
+        let endpoint =
+            validate_endpoint_url(&format!("http://127.0.0.1:{port}"), "err").expect("ep");
+        let client = build_endpoint_client(&endpoint, TEST_TIMEOUT, TEST_TIMEOUT).expect("client");
+        let response = client
+            .get(endpoint.url.as_str())
+            .send()
+            .await
+            .expect("response headers");
+        let detail = read_bounded_error_text(response, limit, Some("demo-private")).await;
+        assert_eq!(detail, expected);
+        server.await;
+    }
 }
 
 #[tokio::test]
@@ -336,7 +370,7 @@ async fn elevenlabs_rejects_invalid_urls_and_voice_traversal() {
 
 #[tokio::test]
 async fn elevenlabs_blocks_redirects_without_forwarding_api_key() {
-    let client = ElevenLabsStreamingClient::with_api_key(Some("el-secret-key".into()));
+    let client = ElevenLabsStreamingClient::with_client(reqwest::Client::new(), "el-secret-key");
     let trap_hits = Arc::new(AtomicUsize::new(0));
     let trap = TcpListener::bind("127.0.0.1:0").await.expect("bind trap");
     let trap_port = trap.local_addr().expect("trap addr").port();

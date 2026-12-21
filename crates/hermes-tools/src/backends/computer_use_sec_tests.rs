@@ -323,8 +323,8 @@ async fn stderr_reader_caps_at_64kib_and_call_tool_handles_missing_and_timeout()
     let noisy = write_cross_platform_script(
         dir.path(),
         "noisy-stderr",
-        "#!/bin/sh\ns='bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'\ns=\"$s$s$s$s$s$s$s$s\"\ni=0\nwhile [ \"$i\" -lt 160 ]; do printf '%s\\n' \"$s\" >&2; i=$((i+1)); done\n",
-        "@echo off\r\nset \"s=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"\r\nset \"s=%s%%s%%s%%s%%s%%s%%s%%s%\"\r\nfor /L %%i in (1,1,160) do echo %s% 1>&2\r\n",
+        "#!/bin/sh\ns='bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'\ns=\"$s$s$s$s$s$s$s$s\"\ni=0\nwhile [ \"$i\" -lt 160 ]; do printf '%s\\n' \"$s\" >&2; i=$((i+1)); done\necho last-diagnostic >&2\n",
+        "@echo off\r\nset \"s=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"\r\nset \"s=%s%%s%%s%%s%%s%%s%%s%%s%\"\r\nfor /L %%i in (1,1,160) do echo %s% 1>&2\r\necho last-diagnostic 1>&2\r\n",
     )
     .await;
     let mut child = Command::new(&noisy)
@@ -337,8 +337,12 @@ async fn stderr_reader_caps_at_64kib_and_call_tool_handles_missing_and_timeout()
         .expect("spawn noisy stderr child");
     let stderr_pipe = child.stderr.take().expect("noisy stderr pipe");
     let stderr = spawn_stderr_reader(stderr_pipe).await.expect("stderr task");
-    let _ = child.wait().await;
+    assert!(
+        child.wait().await.expect("wait for noisy child").success(),
+        "the driver must be able to write past the capture limit"
+    );
     assert_eq!(stderr.len(), 65_536);
+    assert!(stderr.trim_end().ends_with("last-diagnostic"));
 
     let missing = CuaDriverBackend::new("nonexistent-cua-driver-xyz-999", vec![]);
     let err = missing

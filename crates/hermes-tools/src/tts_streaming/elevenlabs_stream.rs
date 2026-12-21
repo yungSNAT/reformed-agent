@@ -103,7 +103,6 @@ pub trait StreamingTtsBackend: Send + Sync {
 // ---------------------------------------------------------------------------
 
 pub struct ElevenLabsStreamingClient {
-    custom_client: Option<Client>,
     https_client: OnceLock<Client>,
     loopback_client: OnceLock<Client>,
     api_key: Option<String>,
@@ -111,27 +110,18 @@ pub struct ElevenLabsStreamingClient {
 
 impl ElevenLabsStreamingClient {
     pub fn from_env() -> Self {
-        Self {
-            custom_client: None,
-            https_client: OnceLock::new(),
-            loopback_client: OnceLock::new(),
-            api_key: std::env::var("ELEVENLABS_API_KEY").ok(),
-        }
+        Self::with_api_key(std::env::var("ELEVENLABS_API_KEY").ok())
     }
 
-    pub fn with_client(client: Client, api_key: impl Into<String>) -> Self {
-        Self {
-            custom_client: Some(client),
-            https_client: OnceLock::new(),
-            loopback_client: OnceLock::new(),
-            api_key: Some(api_key.into()),
-        }
+    /// Kept for source compatibility. A built client cannot have redirects
+    /// disabled, so the supplied client is ignored. Use [`Self::with_api_key`].
+    pub fn with_client(_client: Client, api_key: impl Into<String>) -> Self {
+        Self::with_api_key(Some(api_key.into()))
     }
 
-    #[cfg(test)]
-    pub(crate) fn with_api_key(api_key: Option<String>) -> Self {
+    /// Uses a client that never forwards the API key through a redirect.
+    pub fn with_api_key(api_key: Option<String>) -> Self {
         Self {
-            custom_client: None,
             https_client: OnceLock::new(),
             loopback_client: OnceLock::new(),
             api_key,
@@ -142,9 +132,6 @@ impl ElevenLabsStreamingClient {
         &self,
         endpoint: &ValidatedEndpoint,
     ) -> Result<&Client, ToolError> {
-        if let Some(custom) = &self.custom_client {
-            return Ok(custom);
-        }
         let slot = if endpoint.is_loopback_http {
             &self.loopback_client
         } else {

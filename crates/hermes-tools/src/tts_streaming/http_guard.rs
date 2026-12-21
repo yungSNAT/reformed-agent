@@ -243,29 +243,34 @@ pub(crate) fn cap_and_redact_error_bytes(
     text
 }
 
-/// Reads at most `max_bytes` of a non-2xx HTTP error response body via
-/// `chunk().await`, masking any echoed `secret` and appending `...[truncated]`
-/// when the upstream response exceeded the cap.
+/// Keeps a bounded diagnostic for a non-2xx response. An incomplete body can
+/// end halfway through an echoed credential, before exact redaction can match.
 pub(crate) async fn read_bounded_error_text(
     mut response: Response,
     max_bytes: usize,
     secret: Option<&str>,
 ) -> String {
-    let slack = secret.map_or(0, str::len);
-    let read_limit = max_bytes.saturating_add(slack);
     let mut buf = Vec::new();
-    let mut exceeded = false;
-    while let Ok(Some(chunk)) = response.chunk().await {
-        let remaining = read_limit.saturating_sub(buf.len());
+    loop {
+        let chunk = match response.chunk().await {
+            Ok(Some(chunk)) => chunk,
+            Ok(None) => return cap_and_redact_error_bytes(&buf, max_bytes, secret, false),
+            Err(_) => return "[incomplete response]".to_owned(),
+        };
+        let remaining = max_bytes - buf.len();
         if chunk.len() > remaining {
+            if secret.is_some_and(|value| !value.is_empty()) {
+                return "[REDACTED]...[truncated]".to_owned();
+            }
             buf.extend_from_slice(&chunk[..remaining]);
-            exceeded = true;
-            break;
+            return cap_and_redact_error_bytes(&buf, max_bytes, None, true);
         }
         buf.extend_from_slice(&chunk);
     }
-    cap_and_redact_error_bytes(&buf, max_bytes, secret, exceeded)
 }
+
+#[cfg(test)]
+pub(crate) use tests::spawn_raw_http_once;
 
 #[cfg(test)]
 #[path = "http_guard_tests.rs"]
