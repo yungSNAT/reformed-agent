@@ -4,8 +4,8 @@
 //! actually spawn a bounded child [`AgentLoop`] rather than just returning a
 //! signal envelope. The orchestrator is responsible for:
 //!
-//! - building a restricted child [`AgentConfig`] (depth+1, half-remaining turn
-//!   budget, isolated session id)
+//! - building a restricted child [`AgentConfig`] with its own turn cap and
+//!   session ID, one level deeper than the parent
 //! - running the child with a wall-clock timeout and cooperative cancellation
 //!   tied to the parent's [`InterruptController`]
 //! - persisting a lineage record per sub-agent under
@@ -49,10 +49,8 @@ pub type BackgroundDelegationCallback = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// Default wall-clock cap for a single child agent turn-chain.
 pub const DEFAULT_SUB_AGENT_TIMEOUT_SECS: u64 = 600;
-/// Floor on child max_turns regardless of parent budget.
-pub const SUB_AGENT_MIN_TURNS: u32 = 2;
-/// Ceiling on child max_turns to keep sub-tasks bounded.
-pub const SUB_AGENT_MAX_TURNS_CAP: u32 = 12;
+/// Each child's turn cap when `delegation.max_iterations` is unset.
+pub const DEFAULT_SUB_AGENT_MAX_TURNS: u32 = 50;
 
 /// Lineage record persisted to disk for each spawned sub-agent.
 ///
@@ -433,13 +431,6 @@ impl SubAgentOrchestrator {
     fn build_child_config(&self, req: &SubAgentRequest, sub_agent_id: &str) -> AgentConfig {
         let parent = &self.cfg.parent_config;
 
-        let remaining_parent_turns = parent
-            .max_turns
-            .saturating_sub(req.child_depth.saturating_mul(2));
-        let child_turns = remaining_parent_turns
-            .saturating_div(2)
-            .clamp(SUB_AGENT_MIN_TURNS, SUB_AGENT_MAX_TURNS_CAP);
-
         let child_session_id = match parent.session_id.as_deref() {
             Some(s) if !s.is_empty() => format!("{}::{}", s, sub_agent_id),
             _ => sub_agent_id.to_string(),
@@ -449,7 +440,11 @@ impl SubAgentOrchestrator {
         // A child runs to the end unattended: nothing waits on its cache.
         child.prompt_caching.keep_alive.max_pings = 0;
         child.session_id = Some(child_session_id);
-        child.max_turns = child_turns;
+        // `delegation.max_iterations` caps each child, 50 turns when unset.
+        // Zero lifts the turn cap. The timeout and cancellation are cooperative.
+        child.max_turns = parent
+            .delegation_max_iterations
+            .unwrap_or(DEFAULT_SUB_AGENT_MAX_TURNS);
         child.stream = false;
         // Keep child sessions silent/contained (Python child quiet_mode semantics).
         child.background_review_enabled = false;
@@ -979,6 +974,153 @@ mod tests {
         assert!(record.is_file(), "{}", record.display());
     }
 
+    /// A provider whose every reply, after `delay`, asks for another call of a
+    /// missing tool, so the child never finishes on its own. `entered` is
+    /// notified as each request arrives.
+    fn endless_provider(
+        delay: Duration,
+        usage: Option<UsageStats>,
+        entered: Arc<tokio::sync::Notify>,
+    ) -> Arc<dyn LlmProvider> {
+        let turn = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        Arc::new(TestProvider(move |_: &[Message], _: &[ToolSchema]| {
+            let n = turn.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            entered.notify_one();
+            let usage = usage.clone();
+            async move {
+                tokio::time::sleep(delay).await;
+                Ok(LlmResponse {
+                    message: Message::assistant_with_tool_calls(
+                        None,
+                        vec![hermes_core::ToolCall {
+                            id: format!("call-{n}"),
+                            function: hermes_core::FunctionCall {
+                                name: "missing_tool".into(),
+                                arguments: format!(r#"{{"turn":{n}}}"#),
+                            },
+                            extra_content: None,
+                        }],
+                    ),
+                    usage,
+                    model: "claude-haiku-5-5".into(),
+                    finish_reason: Some("tool_calls".into()),
+                })
+            }
+        }))
+    }
+
+    /// Run one child of `provider` with the given turn cap, interrupt,
+    /// timeout and parent budget; returns the parsed result.
+    async fn run_endless_child(
+        max_iterations: Option<u32>,
+        provider: Arc<dyn LlmProvider>,
+        interrupt: InterruptController,
+        timeout: Duration,
+        budget: Option<f64>,
+    ) -> serde_json::Value {
+        let tmp = tempfile::tempdir().unwrap();
+        let orchestrator = Arc::new(SubAgentOrchestrator::new(SubAgentOrchestratorConfig {
+            parent_config: AgentConfig {
+                model: "anthropic:claude-haiku-5-5".into(),
+                hermes_home: Some(tmp.path().display().to_string()),
+                skip_memory: true,
+                skip_context_files: true,
+                delegation_max_iterations: max_iterations,
+                ..AgentConfig::default()
+            },
+            tool_registry: Arc::new(ToolRegistry::new()),
+            llm_provider: provider,
+            parent_credential_pool: None,
+            parent_interrupt: interrupt,
+            hermes_home: tmp.path().to_path_buf(),
+            parent_session_id: Some("parent".into()),
+            timeout,
+            background_delegation_callback: None,
+            code_index: None,
+        }));
+        let out = orchestrator
+            .execute(SubAgentRequest {
+                task: "loop".into(),
+                child_depth: 1,
+                max_depth: 4,
+                parent_budget_remaining_usd: budget,
+                ..Default::default()
+            })
+            .await;
+        serde_json::from_str(&out).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_child_without_a_turn_cap_still_stops_on_budget_timeout_and_interrupt() {
+        // Stop before the third invalid tool call would end the loop independently.
+        assert!(AgentConfig::default().invalid_tool_call_max_retries > 2);
+        let parsed = run_endless_child(
+            Some(2),
+            endless_provider(Duration::ZERO, None, Arc::default()),
+            InterruptController::new(),
+            Duration::from_secs(30),
+            None,
+        )
+        .await;
+        assert_eq!(parsed["status"], "completed", "{parsed}");
+        assert_eq!(parsed["total_turns"], 2, "{parsed}");
+        assert_eq!(parsed["finished_naturally"], false, "{parsed}");
+
+        // Turn cap opted out: the parent's remaining budget ($0.01) stops it
+        // at the second turn, each priced at $0.006 (60,000 Haiku prompt tokens).
+        let priced = UsageStats {
+            prompt_tokens: 60_000, // nosemgrep: codacy.yaml.security.hard-coded-tokens
+            total_tokens: 60_000,  // nosemgrep: codacy.yaml.security.hard-coded-tokens
+            ..UsageStats::default()
+        };
+        let parsed = run_endless_child(
+            Some(0),
+            endless_provider(Duration::ZERO, Some(priced), Arc::default()),
+            InterruptController::new(),
+            Duration::from_secs(30),
+            Some(0.01),
+        )
+        .await;
+        assert_eq!(parsed["total_turns"], 2, "{parsed}");
+        assert_eq!(parsed["finished_naturally"], false, "{parsed}");
+
+        // No turn cap and no budget: the wall-clock timeout stops it.
+        let slow = endless_provider(Duration::from_millis(20), None, Arc::default());
+        let parsed = run_endless_child(
+            Some(0),
+            slow,
+            InterruptController::new(),
+            Duration::from_millis(45),
+            None,
+        )
+        .await;
+        assert_eq!(parsed["status"], "timeout", "{parsed}");
+
+        // No turn cap and no budget: a parent interrupt cancels it mid-flight,
+        // well before a 5 s timeout.
+        let interrupt = InterruptController::new();
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let live = endless_provider(Duration::from_millis(150), None, entered.clone());
+        let trigger = tokio::spawn({
+            let interrupt = interrupt.clone();
+            async move {
+                tokio::time::timeout(Duration::from_secs(5), entered.notified())
+                    .await
+                    .expect("the child should reach its provider before the timeout");
+                interrupt.interrupt(None);
+            }
+        });
+        let started = std::time::Instant::now();
+        let parsed =
+            run_endless_child(Some(0), live, interrupt, Duration::from_secs(5), None).await;
+        trigger.await.unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "must stop before 5s timeout"
+        );
+        assert_eq!(parsed["status"], "cancelled", "{parsed}");
+    }
+
     #[tokio::test]
     async fn background_request_dispatches_handle_and_emits_completion_callback() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1066,7 +1208,7 @@ mod tests {
     }
 
     #[test]
-    fn build_child_config_clamps_turns() {
+    fn build_child_config_caps_turns_at_the_default_unless_configured() {
         let parent = AgentConfig {
             max_turns: 20,
             model: "m".into(),
@@ -1074,7 +1216,7 @@ mod tests {
             ..AgentConfig::default()
         };
         let tmp = tempfile::tempdir().unwrap();
-        let orch = SubAgentOrchestrator::new(SubAgentOrchestratorConfig {
+        let mut orch = SubAgentOrchestrator::new(SubAgentOrchestratorConfig {
             parent_config: parent,
             tool_registry: Arc::new(ToolRegistry::new()),
             llm_provider: noop_provider(),
@@ -1086,18 +1228,20 @@ mod tests {
             background_delegation_callback: None,
             code_index: None,
         });
-        let child = orch.build_child_config(
-            &SubAgentRequest {
-                task: "t".into(),
-                child_depth: 1,
-                max_depth: 4,
-                parent_budget_remaining_usd: Some(1.25),
-                ..Default::default()
-            },
-            "subagent-test",
-        );
-        assert!(child.max_turns >= SUB_AGENT_MIN_TURNS);
-        assert!(child.max_turns <= SUB_AGENT_MAX_TURNS_CAP);
+        let request = SubAgentRequest {
+            task: "t".into(),
+            child_depth: 1,
+            max_depth: 4,
+            parent_budget_remaining_usd: Some(1.25),
+            ..Default::default()
+        };
+        let child = orch.build_child_config(&request, "subagent-test");
+        assert_eq!(child.max_turns, 50, "the default cap");
+        for (configured, turns) in [(Some(7), 7), (Some(0), 0)] {
+            orch.cfg.parent_config.delegation_max_iterations = configured;
+            let child = orch.build_child_config(&request, "subagent-test");
+            assert_eq!(child.max_turns, turns, "{configured:?}");
+        }
         assert_eq!(child.session_id.as_deref(), Some("root::subagent-test"));
         assert_eq!(child.max_cost_usd, Some(1.25));
         assert!(child.skip_memory);

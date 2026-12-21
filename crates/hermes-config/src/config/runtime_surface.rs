@@ -606,6 +606,12 @@ pub struct McpServerEntry {
     /// Optional HTTP/SSE session keepalive cadence in seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keepalive_interval: Option<u64>,
+    /// Omit to inherit the stored allowlist. An explicit empty list exposes no tools.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_tools: Option<Vec<String>>,
+    /// Optional denylist of MCP tool names blocked from this server (deny wins).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub denied_tools: Vec<String>,
 }
 
 /// Header values can hold API keys: `Debug` names the headers only.
@@ -623,6 +629,8 @@ impl std::fmt::Debug for McpServerEntry {
                 &self.supports_parallel_tool_calls,
             )
             .field("keepalive_interval", &self.keepalive_interval)
+            .field("allowed_tools", &self.allowed_tools)
+            .field("denied_tools", &self.denied_tools)
             .finish()
     }
 }

@@ -96,11 +96,23 @@ Built-in safety and resource bounds protect workstations against oversized or ma
 
 ### Practical BAS and `2026-27` document workflows
 
-Place exported source files in a matter directory using non-sensitive filenames (for example `sample-trial-balance-2026-27.xlsx`, `sample-gst-summary.pdf` and `sample-engagement-notes.docx`), then run repeatable checks via a prompt file so matter details stay off the process command line:
+To try a BAS precheck without client files, start in an empty folder. Create a `prompts` subfolder and save this prompt as `./prompts/bas-precheck.txt` in UTF-8.
+
+```text
+Use only these fictional invoices. Do not open any files.
+For the July to September 2026 BAS, flag any invoice dated outside the quarter.
+INV-01: 15 September 2026, $110 including GST
+INV-02: 2 October 2026, $220 including GST
+Return the invoice number, date and reason for each exception.
+```
+
+Run this command from the folder that contains `prompts`.
 
 ```bash
 reformed --profile fy2026-27 chat --query-file ./prompts/bas-precheck.txt --max-turns 20
 ```
+
+Only `INV-02` falls outside the quarter. For your own reviews, use non-sensitive filenames for exports in the matter directory and keep matter details in the prompt file so they stay off the command line.
 
 `--query-file` reads a UTF-8 prompt of up to 4 MiB (or `-` for standard input). Exit code `0` marks completion, whilst exit code `3` indicates that `--max-turns` or `--max-cost` stopped the run and printed the reply so far.
 

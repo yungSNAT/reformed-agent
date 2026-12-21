@@ -75,6 +75,7 @@ use crate::tool_call_args::{repair_tool_call_arguments, ToolArgumentRepair};
 mod compaction_gate;
 mod delegation_origin;
 mod otel_genai;
+mod repo_report_intent;
 
 // Keep these includes in original item order. This split preserves the public
 // `agent_loop` module namespace while separating config, runtime state, loop
@@ -127,6 +128,10 @@ mod read_file_focus;
 #[cfg(test)]
 #[path = "agent_loop/tests/unified_run_parity.rs"]
 mod unified_run_parity_tests;
+
+#[cfg(test)]
+#[path = "agent_loop/tests/repo_report_intent.rs"]
+mod repo_report_intent_tests;
 
 #[cfg(test)]
 mod delegation_origin_tests;
