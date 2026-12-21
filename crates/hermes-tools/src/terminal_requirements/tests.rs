@@ -85,6 +85,7 @@ impl Drop for EnvGuard {
 
 struct CleanTerminalEnv {
     _guards: Vec<EnvGuard>,
+    _url_env: MutexGuard<'static, ()>,
     _env: MutexGuard<'static, ()>,
     _gw: MutexGuard<'static, ()>,
 }
@@ -93,8 +94,16 @@ impl CleanTerminalEnv {
     fn acquire() -> Self {
         let _gw = hermes_config::managed_gateway::test_lock::lock();
         let _env = lock_env();
+        let _url_env = crate::tools::url_safety::ENV_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let _guards = clear_terminal_env();
-        Self { _guards, _env, _gw }
+        Self {
+            _guards,
+            _url_env,
+            _env,
+            _gw,
+        }
     }
 }
 
