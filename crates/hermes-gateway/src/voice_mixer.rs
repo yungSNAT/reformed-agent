@@ -409,8 +409,8 @@ mod tests {
             .iter()
             .map(|bytes| i16::from_le_bytes(*bytes))
             .collect();
-        assert_eq!(samples.iter().copied().max(), Some(i16::MAX));
-        assert!(samples.iter().all(|s| *s >= 0));
+        assert_eq!(samples.len(), SAMPLES_PER_FRAME * CHANNELS);
+        assert!(samples.iter().all(|s| *s == i16::MAX));
     }
 
     #[test]
