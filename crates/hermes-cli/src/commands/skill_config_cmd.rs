@@ -92,7 +92,8 @@ fn write_skill_config(
             "Skill config exceeds {MAX_SKILL_CONFIG_BYTES} bytes"
         )));
     }
-    hermes_config::atomic_write_owner_only(path, &json).map_err(|e| AgentError::Io(e.to_string()))
+    hermes_config::atomic_write_owner_only_in_existing_dir(path, &json)
+        .map_err(|e| AgentError::Io(e.to_string()))
 }
 
 #[cfg(test)]
@@ -143,5 +144,15 @@ mod tests {
             Err(AgentError::Config(_))
         ));
         assert!(std::fs::read(&path).expect("read after failure") == original);
+    }
+
+    #[test]
+    fn write_skill_config_does_not_recreate_removed_skill_dir() {
+        let dir = tempfile::tempdir().expect("create skills folder");
+        let removed_skill = dir.path().join("removed-skill");
+        let path = removed_skill.join("config.json");
+        let result = write_skill_config(&path, None, "k", "v");
+        assert!(matches!(result, Err(AgentError::Io(_))));
+        assert!(!removed_skill.exists());
     }
 }
