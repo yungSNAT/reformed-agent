@@ -1,7 +1,7 @@
 {
   "advisory_gaps": [
     {
-      "count": 26,
+      "count": 72,
       "kind": "coverage_manifest_deferred",
       "message": "docs/parity/python-test-suite-coverage.json has rows deferred without Rust test coverage"
     },
@@ -21,7 +21,7 @@
       "message": "docs/parity/hermes-cli-test-coverage.json has rows whose upstream file changed after their Rust tests were cited, so they do not count as covered"
     },
     {
-      "count": 62,
+      "count": 84,
       "kind": "coverage_manifest_deferred",
       "message": "docs/parity/ui-tui-source-coverage.json has rows deferred without Rust test coverage"
     },
@@ -46,7 +46,7 @@
       "kind": "nonzero_tree_drift",
       "message": "max_files_only_upstream remains nonzero in parity matrix",
       "metric": "max_files_only_upstream",
-      "value": 26785.0
+      "value": 27047.0
     }
   ],
   "audit_gate": {
@@ -89,6 +89,8 @@
       "deferred_entries": [
         "tests/acp_adapter/test_acp_commands.py",
         "tests/acp_adapter/test_acp_images.py",
+        "tests/agent/subagents/test_delegate_subagent_timeout_diagnostic.py",
+        "tests/agent/subagents/test_delegate_toolset_scope.py",
         "tests/agent/test_auxiliary_client_anthropic_custom.py",
         "tests/agent/test_bedrock_adapter.py",
         "tests/agent/test_credential_pool_routing.py",
@@ -102,19 +104,63 @@
         "tests/agent/test_openrouter_response_cache.py",
         "tests/agent/test_proxy_and_url_validation.py",
         "tests/agent/test_subagent_stop_hook.py",
+        "tests/approval/test_slash_confirm.py",
+        "tests/browser/test_browser_cdp_override.py",
+        "tests/browser/test_browser_cleanup.py",
+        "tests/browser/test_browser_cloud_provider_cache.py",
+        "tests/browser/test_browser_lightpanda.py",
+        "tests/browser/test_browser_supervisor_healthcheck.py",
         "tests/e2e/test_platform_commands.py",
         "tests/run_interrupt_test.py",
         "tests/skills/test_fetch_transcript.py",
+        "tests/terminal_backends/test_daytona_environment.py",
+        "tests/terminal_backends/test_docker_environment.py",
+        "tests/terminal_backends/test_docker_find.py",
+        "tests/terminal_backends/test_file_sync.py",
+        "tests/terminal_backends/test_file_sync_back.py",
+        "tests/terminal_backends/test_init_session_cwd_respect.py",
+        "tests/terminal_backends/test_local_env_cwd_recovery.py",
+        "tests/terminal_backends/test_managed_modal_environment.py",
+        "tests/terminal_backends/test_modal_bulk_upload.py",
+        "tests/terminal_backends/test_modal_snapshot_isolation.py",
+        "tests/terminal_backends/test_ssh_bulk_upload.py",
+        "tests/terminal_backends/test_ssh_environment.py",
+        "tests/terminal_backends/test_sync_back_backends.py",
+        "tests/terminal_backends/test_terminal_timeout_output.py",
+        "tests/terminal_backends/test_threaded_process_handle.py",
+        "tests/terminal_backends/test_vercel_sandbox_environment.py",
         "tests/test_hermes_home_profile_warning.py",
+        "tests/tools/mcp/test_mcp_cancelled_error_propagation.py",
+        "tests/tools/mcp/test_mcp_circuit_breaker.py",
+        "tests/tools/mcp/test_mcp_dynamic_discovery.py",
+        "tests/tools/mcp/test_mcp_empty_error_message.py",
+        "tests/tools/mcp/test_mcp_image_content.py",
+        "tests/tools/mcp/test_mcp_oauth.py",
+        "tests/tools/mcp/test_mcp_oauth_bidirectional.py",
+        "tests/tools/mcp/test_mcp_oauth_cold_load_expiry.py",
+        "tests/tools/mcp/test_mcp_oauth_metadata.py",
+        "tests/tools/mcp/test_mcp_probe.py",
+        "tests/tools/mcp/test_mcp_reconnect_signal.py",
+        "tests/tools/mcp/test_mcp_sse_transport.py",
+        "tests/tools/mcp/test_mcp_stability.py",
+        "tests/tools/mcp/test_mcp_structured_content.py",
+        "tests/tools/mcp/test_mcp_tool.py",
+        "tests/tools/mcp/test_mcp_tool_401_handling.py",
+        "tests/tools/mcp/test_mcp_tool_issue_948.py",
+        "tests/tools/mcp/test_mcp_tool_session_expired.py",
+        "tests/tools/mcp/test_mcp_utility_capability_gating.py",
+        "tests/tools/mcp/test_osv_check.py",
+        "tests/tools/test_async_bridge.py",
         "tests/tools/test_debug_helpers.py",
         "tests/tools/test_file_state_registry.py",
         "tests/tools/test_parse_env_var.py",
         "tests/tools/test_terminal_exit_semantics.py",
         "tests/tools/test_terminal_none_command_guard.py",
         "tests/tools/test_terminal_tool_pty_fallback.py",
+        "tests/utils/test_ansi_strip.py",
         "tests/website/test_generate_skill_docs.py"
       ],
-      "entries": 118,
+      "entries": 164,
       "missing_rust_test_refs": [],
       "missing_rust_tests_entries": [],
       "not_rechecked_entries": [
@@ -214,7 +260,7 @@
       "path": "docs/parity/python-test-suite-coverage.json",
       "referenced_rust_tests": 86,
       "status_counts": {
-        "deferred_not_covered": 26,
+        "deferred_not_covered": 72,
         "not_rechecked_since_upstream_changed": 92
       },
       "valid_entries_with_rust_tests": 0
@@ -381,26 +427,38 @@
     },
     {
       "deferred_entries": [
+        "ui-tui/packages/hermes-ink/src/ink/colorize.ts",
+        "ui-tui/packages/hermes-ink/src/ink/components/AlternateScreen.tsx",
+        "ui-tui/packages/hermes-ink/src/ink/components/Link.tsx",
         "ui-tui/packages/hermes-ink/src/ink/components/Text.tsx",
+        "ui-tui/packages/hermes-ink/src/ink/constants.ts",
         "ui-tui/packages/hermes-ink/src/ink/dom.ts",
         "ui-tui/packages/hermes-ink/src/ink/events/cmd-shortcuts.test.ts",
+        "ui-tui/packages/hermes-ink/src/ink/hit-test.ts",
         "ui-tui/packages/hermes-ink/src/ink/hooks/use-terminal-title.ts",
         "ui-tui/packages/hermes-ink/src/ink/output.ts",
         "ui-tui/packages/hermes-ink/src/ink/reconciler.ts",
         "ui-tui/packages/hermes-ink/src/ink/render-border.ts",
+        "ui-tui/packages/hermes-ink/src/ink/root.ts",
         "ui-tui/packages/hermes-ink/src/ink/screen.ts",
         "ui-tui/packages/hermes-ink/src/ink/selection.ts",
         "ui-tui/packages/hermes-ink/src/ink/squash-text-nodes.ts",
         "ui-tui/packages/hermes-ink/src/ink/terminal.test.ts",
         "ui-tui/packages/hermes-ink/src/ink/terminal.ts",
+        "ui-tui/packages/hermes-ink/src/ink/termio/dec.ts",
         "ui-tui/packages/hermes-ink/src/ink/termio/parser.ts",
         "ui-tui/packages/hermes-ink/src/ink/termio/types.ts",
         "ui-tui/packages/hermes-ink/src/native-ts/yoga-layout/index.ts",
+        "ui-tui/packages/hermes-ink/src/utils/env.ts",
         "ui-tui/src/__tests__/details.test.ts",
         "ui-tui/src/__tests__/emoji.test.ts",
+        "ui-tui/src/__tests__/externalLink.test.ts",
+        "ui-tui/src/__tests__/forceTruecolor.test.ts",
         "ui-tui/src/__tests__/messages.test.ts",
         "ui-tui/src/__tests__/osc52.test.ts",
+        "ui-tui/src/__tests__/reasoning.test.ts",
         "ui-tui/src/__tests__/scroll.test.ts",
+        "ui-tui/src/__tests__/stateIsolation.test.ts",
         "ui-tui/src/__tests__/streamingMarkdown.test.ts",
         "ui-tui/src/__tests__/terminalParity.test.ts",
         "ui-tui/src/__tests__/textInputLineNav.test.ts",
@@ -419,6 +477,7 @@
         "ui-tui/src/app/slash/commands/debug.ts",
         "ui-tui/src/app/slash/commands/setup.ts",
         "ui-tui/src/app/slash/types.ts",
+        "ui-tui/src/banner.ts",
         "ui-tui/src/components/maskedPrompt.tsx",
         "ui-tui/src/components/queuedMessages.tsx",
         "ui-tui/src/components/skillsHub.tsx",
@@ -434,9 +493,18 @@
         "ui-tui/src/hooks/useInputHistory.ts",
         "ui-tui/src/hooks/useQueue.ts",
         "ui-tui/src/lib/editor.test.ts",
+        "ui-tui/src/lib/editor.ts",
+        "ui-tui/src/lib/externalCli.ts",
+        "ui-tui/src/lib/forceTruecolor.ts",
+        "ui-tui/src/lib/gracefulExit.ts",
         "ui-tui/src/lib/liveProgress.test.ts",
         "ui-tui/src/lib/liveProgress.ts",
+        "ui-tui/src/lib/mathUnicode.ts",
+        "ui-tui/src/lib/memory.ts",
+        "ui-tui/src/lib/memoryMonitor.ts",
         "ui-tui/src/lib/messages.ts",
+        "ui-tui/src/lib/perfPane.tsx",
+        "ui-tui/src/lib/reasoning.ts",
         "ui-tui/src/lib/syntax.ts",
         "ui-tui/src/lib/terminalParity.ts",
         "ui-tui/src/lib/terminalSetup.ts",
@@ -444,7 +512,7 @@
         "ui-tui/src/lib/todo.ts",
         "ui-tui/src/lib/viewportStore.ts"
       ],
-      "entries": 181,
+      "entries": 183,
       "missing_rust_test_refs": [],
       "missing_rust_tests_entries": [],
       "not_rechecked_entries": [
@@ -546,13 +614,13 @@
         "ui-tui/src/types/hermes-ink.d.ts"
       ],
       "path": "docs/parity/ui-tui-source-coverage.json",
-      "referenced_rust_tests": 71,
+      "referenced_rust_tests": 63,
       "status_counts": {
-        "covered_by_rust_primary_tui_contracts": 23,
-        "deferred_not_covered": 62,
+        "covered_by_rust_primary_tui_contracts": 3,
+        "deferred_not_covered": 84,
         "not_rechecked_since_upstream_changed": 96
       },
-      "valid_entries_with_rust_tests": 23
+      "valid_entries_with_rust_tests": 3
     }
   ],
   "critical_gaps": [],
@@ -661,11 +729,11 @@
     "upstream_missing_queue": "docs/parity/upstream-missing-queue.json"
   },
   "summary": {
-    "coverage_manifest_deferred_entries": 121,
-    "coverage_manifest_entries": 443,
-    "coverage_manifest_entries_with_valid_rust_tests": 23,
+    "coverage_manifest_deferred_entries": 189,
+    "coverage_manifest_entries": 491,
+    "coverage_manifest_entries_with_valid_rust_tests": 3,
     "coverage_manifest_not_rechecked_entries": 299,
-    "covered_behavior_rows": 33,
+    "covered_behavior_rows": 13,
     "divergence_errors": 0,
     "divergence_review_overdue": 0,
     "divergence_unowned": 0,
@@ -675,7 +743,7 @@
     "test_intent_mapping_ratio": 1.0,
     "test_intents_mapped": 10,
     "test_intents_total": 10,
-    "tracked_behavior_coverage_ratio": 0.0728,
-    "tracked_behavior_rows": 453
+    "tracked_behavior_coverage_ratio": 0.0259,
+    "tracked_behavior_rows": 501
   }
 }

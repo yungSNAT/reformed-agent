@@ -142,7 +142,8 @@ jobs:
             echo "macos_desktop=$macos_desktop"
           } >> "$GITHUB_OUTPUT"
 
-  # The workspace tests once more under instrumentation, for Codecov.
+  # The workspace tests once more under instrumentation, for Codecov, unless
+  # Sonar PR coverage has already measured this exact tree (see the reuse step).
   # On docs/metadata-only ready PRs (rust_changed == 'false'), this job is
   # skipped while macos-test -> codecov-macos still uploads flags: macos so
   # Codecov receives a commit upload, carries forward flags: core (per
@@ -156,6 +157,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
+      actions: read
       contents: read
     env:
       CARGO_INCREMENTAL: 0
@@ -167,25 +169,66 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # A draft is marked ready once Sonar PR coverage has passed, and its measure
+      # job runs the same instrumented suite as below on the head. When this merge
+      # has the head's own tree, take that report rather than run it again. Reader records
+      # (.github/sonar) are not Codecov's, so such a report is measured afresh, as
+      # is any failure to find, fetch or check one.
+      - name: Reuse Sonar PR coverage of this exact tree
+        id: reuse
+        # Only a run of this same pull request counts: a head SHA alone can also
+        # belong to another pull request against another base, or to a fork.
+        if: >-
+          github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          [[ $HEAD_SHA =~ ^[0-9a-f]{40}$ && $PR_NUMBER =~ ^[0-9]+$ ]] || exit 0
+          tree=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$HEAD_SHA" --jq .tree.sha) || exit 0
+          if [[ $tree != "$(git rev-parse 'HEAD^{tree}')" ]]; then
+            echo "The base has moved on from this head, so the suite runs here." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          for run in $(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/sonar-pr.yml/runs?head_sha=$HEAD_SHA&event=pull_request&status=success&per_page=100" --jq ".workflow_runs[] | select(any(.pull_requests[]; .number == $PR_NUMBER)) | .id"); do
+            dir="$RUNNER_TEMP/sonar-pr-$run"
+            gh run download "$run" --repo "$GITHUB_REPOSITORY" --name coverage-rust --dir "$dir" || continue
+            report="$dir/coverage-rust.lcov"
+            # A whole report ends with end_of_record; a cut-off one is measured afresh.
+            if grep -q '^SF:' "$report" && ! grep -q '^SF:\.github/sonar/' "$report" &&
+              [[ $(tail -n 1 "$report") == end_of_record ]]; then
+              mv "$report" coverage-rust.lcov
+              echo 'reused=true' >> "$GITHUB_OUTPUT"
+              echo "Reused the report of Sonar PR coverage run $run for $HEAD_SHA." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          done
       - name: Fetch upstream parity reference
+        if: steps.reuse.outputs.reused != 'true'
         run: |
           git remote add upstream https://github.com/NousResearch/hermes-agent.git || true
           git fetch --no-tags --depth=1 upstream \
             "+$(tr -d '[:space:]' < docs/parity/upstream-reference.txt):refs/remotes/upstream/parity-reference"
       - name: Install the pinned Rust toolchain
+        if: steps.reuse.outputs.reused != 'true'
         run: |
           rustup toolchain install
           rustup component add llvm-tools
       - name: Install cargo-llvm-cov and cargo-nextest
+        if: steps.reuse.outputs.reused != 'true'
         uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: cargo-llvm-cov@0.9.1,cargo-nextest@0.9.150
           fallback: none
       - name: Cache cargo
+        if: steps.reuse.outputs.reused != 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install a virtual display and mold linker
+        if: steps.reuse.outputs.reused != 'true'
         run: &install_xvfb |
           retry_apt() {
             local attempt
@@ -204,6 +247,7 @@ jobs:
           echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
       - name: Run the tests with line coverage
         id: measure_coverage
+        if: steps.reuse.outputs.reused != 'true'
         shell: bash
         env:
           REFORMED_TEST_REQUIRE_DISPLAY: '1'
@@ -307,8 +351,9 @@ jobs:
         run: |
           cargo llvm-cov clean --workspace
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # gateway_windows builds the matching CLI for the real desktop close and reopen tests.
           $env:REFORMED_TEST_REQUIRE_ENSURE_PROFILE = '1'
-          cargo llvm-cov nextest --locked --no-report -p hermes-cli --test gateway_windows --test cli_offline_dispatch
+          cargo llvm-cov nextest --locked --no-fail-fast --no-report -p hermes-cli --test '*'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:REFORMED_TEST_REQUIRE_ENGINE = '1'
           cargo llvm-cov nextest --locked --no-fail-fast --no-report --features hermes-environments/docker `
@@ -316,6 +361,10 @@ jobs:
             -p hermes-skills -p hermes-app-runtime -p reformed-desktop
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           foreach ($suite in @(
+            @{
+              pkg = 'hermes-acp'
+              filters = @('handler::file_uri::tests::')
+            },
             @{
               pkg = 'hermes-desktop-gateway'
               filters = @(
@@ -378,7 +427,14 @@ jobs:
                 'try_run_command_bounded_kills_hung_child',
                 'configured_home_keeps_the_channel_cache_and_provider_discovery_local',
                 'a_start_takes_over_only_records_that_stopped_processes_left',
-                'windows_reaps_a_running_bridge_child'
+                'windows_reaps_a_running_bridge_child',
+                'stop_child_kills_descendant_process_tree',
+                'stop_child_kills_descendant_after_graceful_exit',
+                'hooks::exec_guard_tests::collect_and_timeout_resolution_cover_wait_and_timeout_cleanup',
+                'hooks::exec_guard_tests::run_bounded_command_captures_stdin_stdout_and_stderr',
+                'hooks::exec_guard_tests::run_bounded_command_kills_child_on_timeout_and_on_spawn_error',
+                'hooks::exec_guard_tests::run_bounded_command_returns_when_leader_exits_with_detached_background_descendant',
+                'hooks::exec_guard_tests::run_bounded_command_kills_child_when_future_is_dropped'
               )
             },
             @{
@@ -387,6 +443,7 @@ jobs:
               filters = @(
                 'gateway_pid_repair_tests',
                 'gateway_service_cov_tests',
+                'gateway_supervise_tests',
                 'absent_streams_are_skipped_and_an_unusable_one_is_reported',
                 'windows_local_mode_off_',
                 'isolated_test_profile',
@@ -403,6 +460,7 @@ jobs:
                 'read_provider_auth_state_falls_back_to_global_store_when_primary_missing_provider',
                 'read_valid_nous_auth_state_ignores_malformed_fallback_store',
                 'cli_backup_import_round_trips_openviking_external_state',
+                'backup_external_restore::',
                 'windows_profiles_reject_invalid_names_and_existing_destinations',
                 'windows_migration_resolves_local_app_data_and_fallback',
                 'windows_prompt_uses_notepad_without_editor_overrides',
@@ -467,7 +525,8 @@ jobs:
                 'memory_plugins::honcho::coverage_gen::persist_oauth_replaces_non_object_hosts',
                 'memory_plugins::honcho::coverage_gen::config_refresh_lock_acquires_and_fails_gracefully',
                 'memory_plugins::honcho::config_refresh_lock_handles_parentless_invalid_path',
-                'memory_plugins::tests::'
+                'memory_plugins::tests::',
+                'sub_agent_orchestrator::recovery::attempts::tests::'
               )
             }
           )) {
@@ -519,7 +578,7 @@ jobs:
             --ignore-filename-regex '(^|[/\\])tests[/\\]|[/\\](tests\.rs|[0-9a-zA-Z_-]+[_-]tests\.rs)$' `
             -p hermes-config -p hermes-core -p hermes-environments -p hermes-mcp -p hermes-parity-tools -p hermes-py `
             -p hermes-skills -p hermes-app-runtime -p hermes-auth -p hermes-desktop-gateway -p hermes-tools -p hermes-agent `
-            -p hermes-cron -p hermes-gateway -p hermes-cli -p reformed-desktop
+            -p hermes-cron -p hermes-gateway -p hermes-cli -p hermes-acp -p reformed-desktop
           exit $LASTEXITCODE
       - name: Native documentation tests
         if: ${{ !cancelled() && env.RUN_RUST == 'true' && (steps.windows_coverage.outcome == 'success' || steps.windows_coverage.outcome == 'failure') }}
@@ -686,6 +745,7 @@ jobs:
     env:
       CARGO_INCREMENTAL: 0
     strategy:
+      fail-fast: false
       matrix:
         target:
           - x86_64-unknown-linux-gnu
@@ -708,6 +768,33 @@ jobs:
           if ! command -v cross >/dev/null 2>&1; then
             cargo install cross --locked --git https://github.com/cross-rs/cross --rev a9301e91f72bba3850460512685f6b16062015ff
           fi
+      - name: Pull pinned cross container image with retry
+        run: |
+          image=$(awk -v section="[target.${{ matrix.target }}]" '
+            $0 == section { in_target = 1; next }
+            /^\[/ { in_target = 0 }
+            in_target && $1 == "image" {
+              gsub(/^[^"]*"|"[^"]*$/, "")
+              print
+              exit
+            }
+          ' Cross.toml)
+          if [ -z "$image" ]; then
+            echo "Missing image pin for ${{ matrix.target }} in Cross.toml" >&2
+            exit 1
+          fi
+          for attempt in 1 2 3; do
+            if docker pull "$image"; then
+              exit 0
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "Failed to pull $image after 3 attempts" >&2
+              exit 1
+            fi
+            delay=$((attempt * 10))
+            echo "Transient pull failure on attempt $attempt; retrying in ${delay}s..." >&2
+            sleep "$delay"
+          done
       - name: Cross build hermes
         env:
           FULL_LTO: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.release_sensitive == 'true' }}
@@ -820,7 +907,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: >-
           cargo llvm-cov --locked --remap-path-prefix --lcov --output-path coverage-rust-macos-reply.lcov
-          -p hermes-gateway --lib -- reply_recovery
+          -p hermes-gateway --lib -- reply_recovery a_separate_tool_group_ends_on_
       - name: Native tests with line coverage
         id: macos_coverage
         if: ${{ !cancelled() }}

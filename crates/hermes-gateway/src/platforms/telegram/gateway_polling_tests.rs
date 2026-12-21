@@ -232,6 +232,36 @@ fn telegram_polling_pause_threshold_matches_reconnect_policy() {
     ));
 }
 
+// Called in the isolated child, which owns a fresh, temporary home.
+async fn assert_unreadable_checkpoint_blocks_polling(
+    adapter: &TelegramAdapter,
+    gateway: &Gateway,
+    server: &wiremock::MockServer,
+) {
+    let tracker = TelegramPollCheckpointTracker::for_token(&adapter.config().token);
+    let path = tracker.path();
+    assert!(!path.exists());
+    tokio::fs::create_dir_all(path)
+        .await
+        .expect("block checkpoint reads");
+    assert!(adapter.is_running() && adapter.config().polling);
+    tokio::time::pause();
+    let polling = adapter.poll_gateway(gateway);
+    assert!(tokio::time::timeout(Duration::from_secs(11), polling)
+        .await
+        .is_err());
+    tokio::time::resume();
+    assert_eq!(adapter.poll_offset(), 0);
+    assert!(server
+        .received_requests()
+        .await
+        .expect("requests")
+        .is_empty());
+    tokio::fs::remove_dir(path)
+        .await
+        .expect("unblock checkpoint reads");
+}
+
 #[tokio::test]
 async fn gateway_polling_batches_updates_and_pauses_after_repeated_failures() {
     use std::sync::Arc;
@@ -420,6 +450,7 @@ async fn gateway_polling_batches_updates_and_pauses_after_repeated_failures() {
         .is_empty());
 
     adapter.config.polling = true;
+    assert_unreadable_checkpoint_blocks_polling(&adapter, &gateway, &server).await;
     let adapter = Arc::new(adapter);
     gateway.register_adapter("telegram", adapter.clone()).await;
     gateway
