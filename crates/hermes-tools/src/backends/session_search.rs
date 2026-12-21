@@ -72,13 +72,100 @@ impl SqliteSessionSearchBackend {
         })
     }
 
+    const CORE_SCHEMA_SQL: &'static str = "CREATE TABLE IF NOT EXISTS sessions (
+            id TEXT PRIMARY KEY,
+            model TEXT,
+            platform TEXT DEFAULT 'cli',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            title TEXT,
+            message_count INTEGER DEFAULT 0,
+            parent_session_id TEXT,
+            model_config TEXT,
+            end_reason TEXT,
+            ended_at TEXT,
+            rewind_count INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS messages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id TEXT NOT NULL,
+            role TEXT NOT NULL,
+            content TEXT,
+            tool_call_id TEXT,
+            tool_calls TEXT,
+            created_at TEXT NOT NULL,
+            active INTEGER NOT NULL DEFAULT 1,
+            FOREIGN KEY (session_id) REFERENCES sessions(id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id);";
+
+    const FTS_SCHEMA_SQL: &'static str =
+        "CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+            content,
+            session_id UNINDEXED,
+            role UNINDEXED,
+            content='messages',
+            content_rowid='id'
+        );
+        CREATE TRIGGER IF NOT EXISTS messages_ai AFTER INSERT ON messages BEGIN
+            INSERT INTO messages_fts(rowid, content, session_id, role)
+            VALUES (new.id, new.content, new.session_id, new.role);
+        END;
+        CREATE TRIGGER IF NOT EXISTS messages_ad AFTER DELETE ON messages BEGIN
+            INSERT INTO messages_fts(messages_fts, rowid, content, session_id, role)
+            VALUES ('delete', old.id, old.content, old.session_id, old.role);
+        END;
+        CREATE TRIGGER IF NOT EXISTS messages_au AFTER UPDATE ON messages BEGIN
+            INSERT INTO messages_fts(messages_fts, rowid, content, session_id, role)
+            VALUES ('delete', old.id, old.content, old.session_id, old.role);
+            INSERT INTO messages_fts(rowid, content, session_id, role)
+            VALUES (new.id, new.content, new.session_id, new.role);
+        END;";
+
+    fn schema_err(err: rusqlite::Error) -> ToolError {
+        ToolError::ExecutionFailed(format!("Failed to ensure session schema: {err}"))
+    }
+
+    fn has_columns(conn: &Connection, table: &str, required: &[&str]) -> rusqlite::Result<bool> {
+        let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+        let cols: Vec<String> = stmt
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(required.iter().all(|req| cols.iter().any(|c| c == req)))
+    }
+
+    fn schema_ready(conn: &Connection) -> rusqlite::Result<bool> {
+        let objects: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE \
+             (type = 'table' AND name IN ('sessions', 'messages', 'messages_fts')) \
+             OR (type = 'index' AND name IN ('idx_messages_session', 'idx_messages_session_active')) \
+             OR (type = 'trigger' AND name IN ('messages_ai', 'messages_ad', 'messages_au'))",
+            [],
+            |row| row.get(0),
+        )?;
+        if objects != 8 {
+            return Ok(false);
+        }
+        Ok(Self::has_columns(
+            conn,
+            "sessions",
+            &[
+                "parent_session_id",
+                "model_config",
+                "end_reason",
+                "ended_at",
+                "rewind_count",
+            ],
+        )? && Self::has_columns(conn, "messages", &["active"])?)
+    }
+
     /// The triggers match hermes-agent's session store, which also replaces the older delete and
     /// update triggers that damaged the index; search only reads, so it leaves that repair there.
     /// Messages saved before the index existed, or whilst its insert trigger was missing, are not
     /// in it, so the transaction that adds either also rebuilds the index from `messages`.
-    fn ensure_fts_schema(conn: &Connection, db_path: &str) -> Result<bool, ToolError> {
+    fn ensure_fts_in_tx(tx: &Connection, db_path: &str) -> Result<bool, ToolError> {
         // A store that cannot be inspected takes the rebuild, which reports its own failure.
-        let index_incomplete = conn
+        let index_incomplete = tx
             .query_row(
                 "SELECT COUNT(*) < 2 FROM sqlite_master
                  WHERE (type = 'table' AND name = 'messages_fts')
@@ -87,41 +174,45 @@ impl SqliteSessionSearchBackend {
                 |row| row.get::<_, bool>(0),
             )
             .unwrap_or(true);
-        let schema = "CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
-                content,
-                session_id UNINDEXED,
-                role UNINDEXED,
-                content='messages',
-                content_rowid='id'
-            );
-            CREATE TRIGGER IF NOT EXISTS messages_ai AFTER INSERT ON messages BEGIN
-                INSERT INTO messages_fts(rowid, content, session_id, role)
-                VALUES (new.id, new.content, new.session_id, new.role);
-            END;
-            CREATE TRIGGER IF NOT EXISTS messages_ad AFTER DELETE ON messages BEGIN
-                INSERT INTO messages_fts(messages_fts, rowid, content, session_id, role)
-                VALUES ('delete', old.id, old.content, old.session_id, old.role);
-            END;
-            CREATE TRIGGER IF NOT EXISTS messages_au AFTER UPDATE ON messages BEGIN
-                INSERT INTO messages_fts(messages_fts, rowid, content, session_id, role)
-                VALUES ('delete', old.id, old.content, old.session_id, old.role);
-                INSERT INTO messages_fts(rowid, content, session_id, role)
-                VALUES (new.id, new.content, new.session_id, new.role);
-            END;";
-        let created = if index_incomplete {
-            rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
-                .and_then(|tx| {
-                    tx.execute_batch(schema)?;
-                    tx.execute(
-                        "INSERT INTO messages_fts(messages_fts) VALUES('rebuild')",
-                        [],
-                    )?;
-                    tx.commit()
-                })
-        } else {
-            conn.execute_batch(schema)
-        };
+        let created = tx.execute_batch(Self::FTS_SCHEMA_SQL).and_then(|()| {
+            if index_incomplete {
+                tx.execute(
+                    "INSERT INTO messages_fts(messages_fts) VALUES('rebuild')",
+                    [],
+                )
+                .map(|_| ())
+            } else {
+                Ok(())
+            }
+        });
         Self::classify_fts_schema_result(created, db_path)
+    }
+
+    #[cfg(test)]
+    fn fts_schema_err(err: rusqlite::Error) -> ToolError {
+        ToolError::ExecutionFailed(format!("Failed to ensure session FTS schema: {err}"))
+    }
+
+    #[cfg(test)]
+    fn ensure_fts_schema(conn: &Connection, db_path: &str) -> Result<bool, ToolError> {
+        let tx =
+            rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+                .map_err(Self::fts_schema_err)?;
+        let enabled = Self::ensure_fts_in_tx(&tx, db_path)?;
+        tx.commit().map_err(Self::fts_schema_err)?;
+        Ok(enabled)
+    }
+
+    fn init_schema_in_tx(conn: &Connection, db_path: &str) -> Result<bool, ToolError> {
+        let tx =
+            rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+                .map_err(Self::schema_err)?;
+        tx.execute_batch(Self::CORE_SCHEMA_SQL)
+            .map_err(Self::schema_err)?;
+        Self::ensure_session_compat_columns(&tx)?;
+        let fts_enabled = Self::ensure_fts_in_tx(&tx, db_path)?;
+        tx.commit().map_err(Self::schema_err)?;
+        Ok(fts_enabled)
     }
 
     fn classify_fts_schema_result(
@@ -1025,40 +1116,11 @@ impl SqliteSessionSearchBackend {
             })?;
 
         // Align with session persistence schema used by the agent loop.
-        conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS sessions (
-                id TEXT PRIMARY KEY,
-                model TEXT,
-                platform TEXT DEFAULT 'cli',
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                title TEXT,
-                message_count INTEGER DEFAULT 0,
-                parent_session_id TEXT,
-                model_config TEXT,
-                end_reason TEXT,
-                ended_at TEXT,
-                rewind_count INTEGER NOT NULL DEFAULT 0
-            );
-            CREATE TABLE IF NOT EXISTS messages (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                session_id TEXT NOT NULL,
-                role TEXT NOT NULL,
-                content TEXT,
-                tool_call_id TEXT,
-                tool_calls TEXT,
-                created_at TEXT NOT NULL,
-                active INTEGER NOT NULL DEFAULT 1,
-                FOREIGN KEY (session_id) REFERENCES sessions(id)
-            );
-            CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id);",
-        )
-        .map_err(|e| {
-            ToolError::ExecutionFailed(format!("Failed to ensure session schema: {}", e))
-        })?;
-
-        Self::ensure_session_compat_columns(&conn)?;
-        let fts_enabled = Self::ensure_fts_schema(&conn, db_path)?;
+        let fts_enabled = if Self::schema_ready(&conn).map_err(Self::schema_err)? {
+            true
+        } else {
+            Self::init_schema_in_tx(&conn, db_path)?
+        };
 
         Ok(Self {
             conn: Mutex::new(conn),
