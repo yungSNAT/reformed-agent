@@ -184,6 +184,46 @@ fn create_owner_only(path: &Path) -> std::io::Result<()> {
     created.map(drop)
 }
 
+fn schema_ready(db: &Connection) -> rusqlite::Result<bool> {
+    let objects: i64 = db.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE \
+         (type = 'table' AND name IN \
+          ('desktop_admissions', 'desktop_session_policy', 'desktop_session_defaults')) \
+         OR (type = 'index' AND name = 'desktop_admissions_input')",
+        [],
+        |row| row.get(0),
+    )?;
+    if objects != 4 {
+        return Ok(false);
+    }
+    let mut stmt = db.prepare("PRAGMA table_info(desktop_admissions)")?;
+    let cols = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(cols.iter().any(|c| c == "reasoning_effort")
+        && cols.iter().any(|c| c == "settings_revision"))
+}
+
+fn ensure_schema(db: &Connection) -> rusqlite::Result<()> {
+    if schema_ready(db)? {
+        return Ok(());
+    }
+    let tx = rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)?;
+    tx.execute_batch(SCHEMA)?;
+    // Upgrade pre-M1 databases idempotently; ignore only duplicate-column errors.
+    for ddl in [
+        "ALTER TABLE desktop_admissions ADD COLUMN reasoning_effort TEXT",
+        "ALTER TABLE desktop_admissions ADD COLUMN settings_revision INTEGER NOT NULL DEFAULT 0",
+    ] {
+        if let Err(err) = tx.execute(ddl, []) {
+            if !err.to_string().contains("duplicate column name") {
+                return Err(err);
+            }
+        }
+    }
+    tx.commit()
+}
+
 /// The store at `db`, each commit synced, its journal's removal included, and removed content
 /// overwritten.
 fn open(db: &Path, flags: OpenFlags) -> rusqlite::Result<Connection> {
@@ -264,18 +304,7 @@ impl Admissions {
     ) -> Result<T, String> {
         open(&self.db, OpenFlags::default())
             .and_then(|db| {
-                db.execute_batch(SCHEMA)?;
-                // Upgrade pre-M1 databases idempotently; ignore only duplicate-column errors.
-                for ddl in [
-                    "ALTER TABLE desktop_admissions ADD COLUMN reasoning_effort TEXT",
-                    "ALTER TABLE desktop_admissions ADD COLUMN settings_revision INTEGER NOT NULL DEFAULT 0",
-                ] {
-                    if let Err(err) = db.execute(ddl, []) {
-                        if !err.to_string().contains("duplicate column name") {
-                            return Err(err);
-                        }
-                    }
-                }
+                ensure_schema(&db)?;
                 Ok(db)
             })
             .and_then(|db| work(&db))
@@ -639,5 +668,53 @@ mod tests {
         drop(conn);
         let err = store.with(noop).unwrap_err();
         assert!(err.contains("too many columns"), "{err}");
+    }
+
+    #[test]
+    fn schema_ready_requires_all_tables_index_and_migration_columns() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Admissions::claim(home.path()).unwrap();
+        let conn = Connection::open(&store.db).unwrap();
+        assert!(!schema_ready(&conn).unwrap());
+        conn.execute_batch(SCHEMA).unwrap();
+        // Missing the deduplication unique index must fail readiness even when all columns exist.
+        conn.execute("DROP INDEX desktop_admissions_input", [])
+            .unwrap();
+        assert!(!schema_ready(&conn).unwrap());
+        // Recreate desktop_admissions missing settings_revision (with index present).
+        conn.execute_batch(
+            "DROP TABLE desktop_admissions;
+             CREATE TABLE desktop_admissions (
+                 admission_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, input_id TEXT,
+                 reasoning_effort TEXT
+             );
+             CREATE UNIQUE INDEX desktop_admissions_input
+                 ON desktop_admissions (session_id, input_id) WHERE input_id IS NOT NULL;",
+        )
+        .unwrap();
+        assert!(!schema_ready(&conn).unwrap());
+        // Recreate desktop_admissions missing reasoning_effort (with settings_revision & index).
+        conn.execute_batch(
+            "DROP TABLE desktop_admissions;
+             CREATE TABLE desktop_admissions (
+                 admission_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, input_id TEXT,
+                 settings_revision INTEGER NOT NULL DEFAULT 0
+             );
+             CREATE UNIQUE INDEX desktop_admissions_input
+                 ON desktop_admissions (session_id, input_id) WHERE input_id IS NOT NULL;",
+        )
+        .unwrap();
+        assert!(!schema_ready(&conn).unwrap());
+        conn.execute("DROP TABLE desktop_admissions", []).unwrap();
+        drop(conn);
+
+        store
+            .with(|db| {
+                assert!(schema_ready(db)?);
+                db.execute_batch("PRAGMA query_only = ON;")?;
+                ensure_schema(db)?;
+                Ok(())
+            })
+            .unwrap();
     }
 }
