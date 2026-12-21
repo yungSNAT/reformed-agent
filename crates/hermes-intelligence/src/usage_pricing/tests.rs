@@ -199,12 +199,12 @@ fn gemini_4_and_3x_models_resolve_exact_and_longest_substring_rates() {
     for (model, expected_in, expected_out, expected_cache) in [
         ("gemini-4-neon", 3.00, 15.0, 0.15),
         ("gemini-4-hydrogen", 1.50, 7.50, 0.075),
-        ("gemini-4-carbon", 2.00, 10.0, 0.10),
-        ("gemini-4-argon", 2.00, 10.0, 0.10),
+        ("gemini-4-carbon", 4.00, 20.0, 0.20),
+        ("gemini-4-argon", 4.00, 20.0, 0.20),
         ("gemini-3.8-flash", 0.75, 3.75, 0.075),
         ("gemini-3.7-flash", 0.75, 3.75, 0.075),
-        ("gemini-3.6-flash", 1.50, 7.50, 0.15),
-        ("gemini-3.5-flash", 1.50, 9.0, 0.15),
+        ("gemini-3.6-flash", 0.75, 3.75, 0.075),
+        ("gemini-3.5-flash", 0.75, 3.75, 0.075),
         ("gemini-3.5-flash-lite", 0.30, 2.50, 0.03),
         ("gemini-3.1-pro", 2.00, 12.0, 0.20),
         ("gemini-3.1-pro-preview", 2.00, 12.0, 0.20),
@@ -235,6 +235,31 @@ fn gemini_4_and_3x_models_resolve_exact_and_longest_substring_rates() {
     );
     assert_eq!(spoof_route.billing_mode, BillingMode::Unknown);
     assert_eq!(spoof_route.provider, "unknown");
+}
+
+#[test]
+fn gemini_standard_text_cost_counts_cached_input_once() {
+    let usage = normalize_usage(
+        &serde_json::json!({
+            "prompt_tokens": 1_000_000,
+            "prompt_tokens_details": {"cached_tokens": 800_000},
+            "completion_tokens": 100_000
+        }),
+        Some("google"),
+        Some("chat_completions"),
+    );
+    for (model, usd) in [
+        ("google/gemini-4-neon", 2.22),
+        ("google/gemini-helium", 1.11),
+        ("google/gemini-4-carbon", 2.96),
+        ("google/gemini-4-argon", 2.96),
+        ("google/gemini-3.6-flash", 0.585),
+        ("google/gemini-3.5-flash", 0.585),
+    ] {
+        let result = calculate_cost(model, &usage, None, None);
+        assert_eq!(result.status, CostStatus::Estimated, "{model}");
+        assert!((result.amount_usd.unwrap() - usd).abs() < 1e-9, "{model}");
+    }
 }
 
 #[test]

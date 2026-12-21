@@ -18,8 +18,9 @@ type SnapshotRateRow = (
 ///
 /// Sources:
 /// - OpenAI: <https://openai.com/api/pricing/>
-/// - Google Gemini (including #172640 Gemini Helium):
-///   <https://ai.google.dev/gemini-api/docs/pricing>
+/// - Google Gemini standard text and redirects (21 December 2026):
+///   <https://aistudio.google.com/docs/pricing>
+///   <https://aistudio.google.com/docs/deprecations>
 /// - DeepSeek: <https://api-docs.deepseek.com/quick_start/pricing>
 const OFFICIAL_PRICING_ROWS: &[SnapshotRateRow] = &[
     // OpenAI
@@ -30,18 +31,19 @@ const OFFICIAL_PRICING_ROWS: &[SnapshotRateRow] = &[
     ("openai", "gpt-4.1-nano", 0.10, 0.40, Some(0.025), None),
     ("openai", "o3", 10.0, 40.0, Some(2.50), None),
     ("openai", "o3-mini", 1.10, 4.40, Some(0.55), None),
-    // Google Gemini 4 (official docs snapshot, including Gemini Helium #172640)
+    // Gemini 4. Existing Argon projects now route to Carbon at Carbon rates.
     ("google", "gemini-helium", 1.50, 7.50, Some(0.075), None),
     ("google", "gemini-4-helium", 1.50, 7.50, Some(0.075), None),
     ("google", "gemini-4-neon", 3.00, 15.0, Some(0.15), None),
     ("google", "gemini-4-hydrogen", 1.50, 7.50, Some(0.075), None),
-    ("google", "gemini-4-carbon", 2.00, 10.0, Some(0.10), None),
-    ("google", "gemini-4-argon", 2.00, 10.0, Some(0.10), None),
-    // Google Gemini 3.x (official docs snapshot)
+    ("google", "gemini-4-carbon", 4.00, 20.0, Some(0.20), None),
+    ("google", "gemini-4-argon", 4.00, 20.0, Some(0.20), None),
+    // Flash 3.7 routes to 3.8 and 3.5 to 3.6. These four snapshot rates
+    // apply through 31 December 2026, then double. Flash-Lite is separate.
     ("google", "gemini-3.8-flash", 0.75, 3.75, Some(0.075), None),
     ("google", "gemini-3.7-flash", 0.75, 3.75, Some(0.075), None),
-    ("google", "gemini-3.6-flash", 1.50, 7.50, Some(0.15), None),
-    ("google", "gemini-3.5-flash", 1.50, 9.0, Some(0.15), None),
+    ("google", "gemini-3.6-flash", 0.75, 3.75, Some(0.075), None),
+    ("google", "gemini-3.5-flash", 0.75, 3.75, Some(0.075), None),
     (
         "google",
         "gemini-3.5-flash-lite",
