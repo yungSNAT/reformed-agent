@@ -287,12 +287,24 @@ async fn read_bounded_error_text_caps_endless_stream_and_redacts_secrets() {
 
 #[tokio::test]
 async fn incomplete_errors_never_return_a_partial_credential() {
-    for (length, limit, expected) in [
-        (90, 64, "[incomplete response]"),
-        (10, 9, "[REDACTED]...[truncated]"),
+    for (body, limit, expected) in [
+        (
+            "Content-Length: 90\r\n\r\necho demo-",
+            64,
+            "[incomplete response]",
+        ),
+        (
+            "Content-Length: 10\r\n\r\necho demo-",
+            9,
+            "[REDACTED]...[truncated]",
+        ),
+        (
+            "Transfer-Encoding: chunked\r\n\r\n5\r\necho \r\n5\r\ndemo-\r\n0\r\n\r\n",
+            9,
+            "[REDACTED]...[truncated]",
+        ),
     ] {
-        let wire =
-            format!("HTTP/1.1 400 Bad Request\r\nContent-Length: {length}\r\n\r\necho demo-");
+        let wire = format!("HTTP/1.1 400 Bad Request\r\n{body}");
         let (port, server) = spawn_raw_http_once(wire.into_bytes()).await;
         let endpoint =
             validate_endpoint_url(&format!("http://127.0.0.1:{port}"), "err").expect("ep");
