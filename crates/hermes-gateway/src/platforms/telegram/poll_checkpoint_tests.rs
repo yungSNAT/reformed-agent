@@ -60,7 +60,6 @@ fn checkpoint_path_hashes_token_without_leaking_secret() {
     assert!(hex_part
         .chars()
         .all(|ch| ch.is_ascii_digit() || ('a'..='f').contains(&ch)));
-    assert!(unix_time_ms() >= 1);
     assert!(TelegramPollCheckpointTracker::for_token(token_a)
         .path()
         .ends_with(file_name));
@@ -85,8 +84,10 @@ fn checkpoint_validation_and_next_offset_enforce_bounds() {
 
     let mut exact_limit =
         br#"{"version":1,"last_update_id":1,"last_successful_poll_ms":1}"#.to_vec();
-    exact_limit.resize(MAX_CHECKPOINT_BYTES, b' ');
+    exact_limit.resize(16_384, b' ');
     assert!(parse_checkpoint_bytes(&exact_limit).is_ok());
+    exact_limit.push(b' ');
+    assert!(parse_checkpoint_bytes(&exact_limit).is_err());
 }
 
 #[test]
@@ -148,16 +149,10 @@ fn gap_detection_enforces_strict_24h_boundary_and_preserves_offset() {
         last_successful_poll_ms: Some(1_000_000),
     };
     assert_eq!(checkpoint.detect_gap(999_999), None);
-    assert_eq!(
-        checkpoint.detect_gap(1_000_000 + POLL_BACKLOG_GAP_THRESHOLD_MS - 1),
-        None
-    );
-    assert_eq!(
-        checkpoint.detect_gap(1_000_000 + POLL_BACKLOG_GAP_THRESHOLD_MS),
-        None
-    );
+    assert_eq!(checkpoint.detect_gap(1_000_000 + 86_399_999), None);
+    assert_eq!(checkpoint.detect_gap(1_000_000 + 86_400_000), None);
 
-    let resumed_at = 1_000_000 + POLL_BACKLOG_GAP_THRESHOLD_MS + 1;
+    let resumed_at = 1_000_000 + 86_400_001;
     let gap = checkpoint
         .detect_gap(resumed_at)
         .expect("gap strictly over 24h must be detected");
@@ -166,7 +161,7 @@ fn gap_detection_enforces_strict_24h_boundary_and_preserves_offset() {
         TelegramPollGap {
             last_successful_poll_ms: 1_000_000,
             resumed_at_ms: resumed_at,
-            elapsed_ms: POLL_BACKLOG_GAP_THRESHOLD_MS + 1,
+            elapsed_ms: 86_400_001,
             preserved_last_update_id: Some(777),
         }
     );

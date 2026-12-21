@@ -32,10 +32,6 @@ const CHECKPOINT_VERSION: u32 = 1;
 /// Upper bound on checkpoint file bytes read into memory.
 const MAX_CHECKPOINT_BYTES: usize = 16 * 1024;
 
-const fn checkpoint_version() -> u32 {
-    CHECKPOINT_VERSION
-}
-
 /// Returns whether a Telegram `update_id` is in the valid non-negative range
 /// that can safely advance `next_offset = update_id + 1`.
 #[must_use]
@@ -57,12 +53,10 @@ pub(in crate::platforms::telegram) fn unix_time_ms() -> i64 {
 /// Persisted Telegram polling state with separate update-offset and poll-time
 /// tracking.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default)]
 pub(in crate::platforms::telegram) struct TelegramPollCheckpoint {
-    #[serde(default = "checkpoint_version")]
     pub version: u32,
-    #[serde(default)]
     pub last_update_id: Option<i64>,
-    #[serde(default)]
     pub last_successful_poll_ms: Option<i64>,
 }
 

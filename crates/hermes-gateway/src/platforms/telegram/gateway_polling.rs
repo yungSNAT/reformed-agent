@@ -171,9 +171,7 @@ impl TelegramAdapter {
 
     async fn handle_poll_backoff(&self, error: GatewayError, delay_ms: u64) {
         let consecutive_errors = self.consecutive_error_count();
-        if telegram_polling_should_pause_for_reconnect(consecutive_errors)
-            && self.polling_reconnect_threshold_reached(TELEGRAM_POLLING_RECONNECT_ERROR_THRESHOLD)
-        {
+        if telegram_polling_should_pause_for_reconnect(consecutive_errors) {
             tracing::warn!(
                 consecutive_errors,
                 error = %error,

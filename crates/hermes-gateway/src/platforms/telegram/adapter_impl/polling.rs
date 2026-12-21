@@ -103,8 +103,9 @@ impl TelegramAdapter {
             return Ok(());
         }
         // An empty response confirms the requested cursor, even if a different
-        // tracker advanced it during an earlier dispatch.
-        let checkpoint_id = last_id.or_else(|| (offset > 0).then_some(offset - 1));
+        // tracker advanced it during an earlier dispatch. Offset zero has no
+        // preceding non-negative update ID.
+        let checkpoint_id = last_id.or_else(|| (0..offset).next_back());
         let record = tracker
             .record_successful_poll_at(checkpoint_id, received_at)
             .await;

@@ -107,6 +107,41 @@ async fn unreadable_checkpoint_retries_before_an_empty_poll_can_overwrite_it() {
 }
 
 #[tokio::test]
+async fn dispatch_drains_the_text_batch_before_returning_for_acknowledgement() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/sendMessage"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"ok":true,"result":{"message_id":99}})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let (adapter, gateway, captured) = setup_gateway_with_capture(&server.uri()).await;
+    let updates = [(1, "first"), (2, "second")]
+        .into_iter()
+        .map(|(id, text)| {
+            serde_json::from_value(json!({"update_id":id, "message":{
+                "message_id":id, "chat":{"id":42, "type":"private"},
+                "from":{"id":42, "is_bot":false}, "text":text
+            }}))
+            .expect("text fixture")
+        })
+        .collect();
+    let delay = Duration::from_millis(5);
+    let mut batcher = TelegramTextBatcher::new(delay);
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        adapter.dispatch_polled_batch(&gateway, updates, delay, &mut batcher),
+    )
+    .await
+    .expect("dispatch must finish after draining the queue");
+    assert_eq!(batcher.pending_len(), 0);
+    assert_eq!(*captured.lock().expect("capture lock"), ["first\nsecond"]);
+    server.verify().await;
+}
+
+#[tokio::test]
 async fn handle_polled_update_routes_unverified_quote_context_to_gateway() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
