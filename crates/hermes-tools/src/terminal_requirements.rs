@@ -50,6 +50,12 @@ const SAFE_PROBE_ENV_KEYS: &[&str] = &[
     "DOCKER_CONTEXT",
     "CONTAINER_HOST",
     "SSH_AUTH_SOCK",
+    "HTTP_PROXY",
+    "http_proxy",
+    "HTTPS_PROXY",
+    "https_proxy",
+    "NO_PROXY",
+    "no_proxy",
 ];
 
 #[derive(Debug, Clone)]
@@ -171,6 +177,12 @@ fn requirement_fingerprint() -> String {
         "DOCKER_TLS_VERIFY",
         "DOCKER_CERT_PATH",
         "DOCKER_CONFIG",
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "NO_PROXY",
+        "no_proxy",
     ]
     .into_iter()
     .map(|key| format!("{key}={}", env::var(key).unwrap_or_default()))

@@ -34,6 +34,13 @@ const SAMPLE_PROBE_ENV: &[(&str, &str)] = &[
     ("DOCKER_CONTEXT", "default"),
     ("CONTAINER_HOST", "unix:///run/podman.sock"),
     ("SSH_AUTH_SOCK", "/tmp/ssh-agent.sock"),
+    ("HTTP_PROXY", "http://127.0.0.1:8080"),
+    ("http_proxy", "http://127.0.0.1:8081"),
+    ("HTTPS_PROXY", "http://127.0.0.1:8443"),
+    ("https_proxy", "http://127.0.0.1:8444"),
+    ("NO_PROXY", "localhost,127.0.0.1"),
+    ("no_proxy", "localhost,127.0.0.1"),
+    ("Http_Proxy", "http://127.0.0.1:8082"),
     ("SystemRoot", "C:\\Windows"),
     ("Path", "C:\\Windows\\System32"),
     ("lc_messages", "C"),
@@ -132,17 +139,42 @@ fn filtered_sample_map(case_insensitive: bool) -> BTreeMap<String, String> {
         .collect()
 }
 
-fn acquire_secret_probe_env(docker_host: &str) -> (CleanTerminalEnv, [EnvGuard; 5]) {
-    let clean = CleanTerminalEnv::acquire();
-    let guards = [
+struct SecretProbeEnv {
+    // Restore probe variables before `_clean` releases the shared env locks.
+    _guards: Vec<EnvGuard>,
+    _clean: CleanTerminalEnv,
+}
+
+fn acquire_secret_probe_env(docker_host: &str) -> SecretProbeEnv {
+    let _clean = CleanTerminalEnv::acquire();
+    let _guards = vec![
         EnvGuard::set("OPENAI_API_KEY", "synthetic-openai-probe"),
         EnvGuard::set("GH_TOKEN", "synthetic-gh-probe"),
         EnvGuard::set("DOCKER_HOST", docker_host),
         EnvGuard::set("DOCKER_CONTEXT", "probe-ctx"),
         EnvGuard::set("LC_ALL", "C.UTF-8"),
+        EnvGuard::set("HTTP_PROXY", "http://127.0.0.1:8080"),
+        EnvGuard::set("HTTPS_PROXY", "http://127.0.0.1:8443"),
+        EnvGuard::set("NO_PROXY", "localhost,127.0.0.1"),
+        #[cfg(unix)]
+        EnvGuard::set("http_proxy", "http://127.0.0.1:8081"),
     ];
-    (clean, guards)
+    SecretProbeEnv { _guards, _clean }
 }
+
+#[cfg(unix)]
+const EXPECTED_PROXY_VARS: &[&str] = &[
+    "HTTP_PROXY=http://127.0.0.1:8080",
+    "http_proxy=http://127.0.0.1:8081",
+    "HTTPS_PROXY=http://127.0.0.1:8443",
+    "NO_PROXY=localhost,127.0.0.1",
+];
+#[cfg(windows)]
+const EXPECTED_PROXY_VARS: &[&str] = &[
+    "HTTP_PROXY=HTTP://127.0.0.1:8080",
+    "HTTPS_PROXY=HTTP://127.0.0.1:8443",
+    "NO_PROXY=LOCALHOST,127.0.0.1",
+];
 
 fn assert_probe_env_scrubbed(captured: &str, docker_host: &str) {
     let upper = captured.to_ascii_uppercase();
@@ -156,6 +188,14 @@ fn assert_probe_env_scrubbed(captured: &str, docker_host: &str) {
     );
     assert!(captured.contains("DOCKER_CONTEXT=probe-ctx"), "{captured}");
     assert!(captured.contains("LC_ALL=C.UTF-8"), "{captured}");
+    let proxy_hay = if cfg!(windows) {
+        upper.as_str()
+    } else {
+        captured
+    };
+    for needle in EXPECTED_PROXY_VARS {
+        assert!(proxy_hay.contains(needle), "missing {needle}: {captured}");
+    }
 }
 
 fn assert_reason_contains(report: &TerminalRequirementReport, needle: &str) {
@@ -206,10 +246,11 @@ fn filter_probe_env_keeps_only_minimal_allowlist_and_strips_secrets() {
     }
     assert!(unix_env.contains_key("LC_ALL"));
     assert!(unix_env.contains_key("LC_CTYPE"));
-    assert!(!unix_env.contains_key("LC_"));
-    assert!(!unix_env.contains_key("LC_PRIVATE_TOKEN"));
-    assert!(!unix_env.contains_key("SystemRoot"));
     for blocked in [
+        "LC_",
+        "LC_PRIVATE_TOKEN",
+        "SystemRoot",
+        "Http_Proxy",
         "OPENAI_API_KEY",
         "GH_TOKEN",
         "ANTHROPIC_API_KEY",
@@ -223,13 +264,12 @@ fn filter_probe_env_keeps_only_minimal_allowlist_and_strips_secrets() {
     }
 
     let win_env = filtered_sample_map(true);
-    assert!(win_env.contains_key("SystemRoot"));
-    assert!(win_env.contains_key("Path"));
-    assert!(win_env.contains_key("lc_messages"));
-    assert!(!win_env.contains_key("LC_"));
-    assert!(!win_env.contains_key("LC_PRIVATE_TOKEN"));
-    assert!(!win_env.contains_key("OPENAI_API_KEY"));
-    assert!(!win_env.contains_key("GH_TOKEN"));
+    for kept in ["SystemRoot", "Path", "lc_messages", "Http_Proxy"] {
+        assert!(win_env.contains_key(kept), "missing {kept}");
+    }
+    for blocked in ["LC_", "LC_PRIVATE_TOKEN", "OPENAI_API_KEY", "GH_TOKEN"] {
+        assert!(!win_env.contains_key(blocked), "leaked {blocked}");
+    }
 }
 
 #[cfg(unix)]
@@ -467,6 +507,9 @@ fn covers_docker_singularity_daytona_and_executable_lookup() {
 
     {
         let _term = EnvGuard::set("TERMINAL_ENV", "docker");
+        let before = requirement_fingerprint();
+        let _proxy = EnvGuard::set("HTTP_PROXY", "http://127.0.0.1:18080");
+        assert_ne!(requirement_fingerprint(), before);
         assert_eq!(terminal_requirements_report().backend, "docker");
     }
     {
