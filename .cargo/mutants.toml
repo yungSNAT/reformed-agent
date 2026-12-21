@@ -17,6 +17,8 @@ exclude_globs = [
 # Equivalent mutant: no input can tell it apart from the original.
 # - positive_duration_until: at target == now the duration is zero, which
 #   clamp_positive rejects.
+# - `|` to `^` in sqlite_guard's open_or_create_lock and open_guarded: the
+#   flags combined there are distinct bits, so both give the same value.
 # Hanging mutants: the mutated code never finishes, so cargo-mutants times out.
 # - retry_sqlite_busy: an unconditional guard retries permanent errors forever.
 # - SseEvents::next returning a constant event keeps every
@@ -25,7 +27,16 @@ exclude_globs = [
 # - `+` to `*` in SseBuffer::push leaves the separator at the front of `rest`,
 #   so the loop finds it again for ever. The `+` to `-` mutant stays in the gate.
 exclude_re = [
+    # Equivalent: forget, the only caller, also maps a "no such table" error to Ok(()).
+    "admissions\\.rs:.*replace match guard err\\.to_string\\(\\)\\.starts_with\\(.no such table.\\) with false in delete_session_rows$",
     "error_body_reset\\.rs:.*replace > with >= in positive_duration_until",
+    # Equivalent: create_new (O_CREAT | O_EXCL) already refuses an existing link or FIFO.
+    "sqlite_guard\\.rs:.*replace \\| with [&^] in create_new_owner_only$",
+    # Not compiled on Linux: the non-unix open_or_create_lock (File has no Default on unix).
+    "sqlite_guard\\.rs:.*replace open_or_create_lock -> io::Result<File> with Ok\\(Default::default\\(\\)\\)$",
+    # Equivalent: the lstat check before this open refuses links and FIFOs; only a race differs.
+    "sqlite_guard\\.rs:.*replace \\| with [&^] in verify_and_tighten_unix_path$",
+    "sqlite_guard\\.rs:.*replace \\| with \\^ in (open_or_create_lock|open_guarded)$",
     "webhook_replay\\.rs:.*replace match guard .* with true in retry_sqlite_busy",
     "sse_buffer\\.rs:.*replace SseEvents::next -> .* with Some\\(Ok\\(",
     "sse_buffer\\.rs:.*replace \\+ with \\* in SseBuffer::push$",
