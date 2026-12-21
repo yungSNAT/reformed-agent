@@ -393,7 +393,7 @@ fn redact_web_content(input: &str) -> String {
 
 /// A web extraction backend that fetches HTML via reqwest with no external API dependency.
 pub struct SimpleExtractBackend {
-    client: Client,
+    client: OnceLock<Client>,
 }
 
 /// Extract backend for search-only providers selected via legacy `web.backend`.
@@ -428,15 +428,21 @@ impl WebExtractBackend for SearchOnlyExtractBackend {
 impl SimpleExtractBackend {
     pub fn new() -> Self {
         Self {
-            client: Client::builder()
+            client: OnceLock::new(),
+        }
+    }
+
+    fn http_client(&self) -> &Client {
+        self.client.get_or_init(|| {
+            Client::builder()
                 .timeout(std::time::Duration::from_secs(30))
                 .user_agent("hermes-agent/1.0")
                 // Redirects are followed by `get_with_checked_redirects`, which
                 // checks every hop before connecting to it.
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
-                .expect("default reqwest client"),
-        }
+                .expect("default reqwest client")
+        })
     }
 }
 
@@ -509,10 +515,11 @@ impl WebExtractBackend for SimpleExtractBackend {
     async fn extract(&self, url: &str, _include_links: bool) -> Result<String, ToolError> {
         validate_url_does_not_exfiltrate_secret(url)?;
         let deadline = tokio::time::Instant::now() + EXTRACT_TIMEOUT;
-        let resp = get_with_checked_redirects(&self.client, url, deadline, |hop| async move {
-            crate::tools::url_safety::ensure_url_fetch_allowed(&hop).await
-        })
-        .await?;
+        let resp =
+            get_with_checked_redirects(self.http_client(), url, deadline, |hop| async move {
+                crate::tools::url_safety::ensure_url_fetch_allowed(&hop).await
+            })
+            .await?;
 
         read_extract_response(resp, url, deadline).await
     }
@@ -1643,13 +1650,15 @@ mod redirect_tests {
             .mount(&server)
             .await;
         let backend = SimpleExtractBackend::new();
+        assert!(backend.client.get().is_none());
         let resp = backend
-            .client
+            .http_client()
             .get(format!("{}/start", server.uri()))
             .send()
             .await
             .unwrap();
         assert_eq!(resp.status().as_u16(), 302);
+        assert!(backend.client.get().is_some());
     }
 
     #[tokio::test]
@@ -1670,7 +1679,7 @@ mod redirect_tests {
             .expect(0)
             .mount(&server)
             .await;
-        let client = SimpleExtractBackend::new().client;
+        let client = SimpleExtractBackend::new().http_client().clone();
         let err = get_with_checked_redirects(
             &client,
             &format!("{}/start", server.uri()),
@@ -1697,7 +1706,7 @@ mod redirect_tests {
             .expect(1)
             .mount(&server)
             .await;
-        let client = SimpleExtractBackend::new().client;
+        let client = SimpleExtractBackend::new().http_client().clone();
         let seen = std::sync::Mutex::new(Vec::new());
         let resp = get_with_checked_redirects(
             &client,
@@ -1724,7 +1733,7 @@ mod redirect_tests {
             .respond_with(ResponseTemplate::new(302).insert_header("location", "/loop"))
             .mount(&server)
             .await;
-        let client = SimpleExtractBackend::new().client;
+        let client = SimpleExtractBackend::new().http_client().clone();
         let err = get_with_checked_redirects(
             &client,
             &format!("{}/loop", server.uri()),
@@ -1751,7 +1760,7 @@ mod redirect_tests {
             .expect(1)
             .mount(&server)
             .await;
-        let client = SimpleExtractBackend::new().client;
+        let client = SimpleExtractBackend::new().http_client().clone();
         let resp = get_with_checked_redirects(
             &client,
             &format!("{}/start", server.uri()),
@@ -1779,7 +1788,7 @@ mod redirect_tests {
             .expect(0)
             .mount(&server)
             .await;
-        let client = SimpleExtractBackend::new().client;
+        let client = SimpleExtractBackend::new().http_client().clone();
         for status in [300, 304] {
             let resp = get_with_checked_redirects(
                 &client,
@@ -1805,7 +1814,7 @@ mod redirect_tests {
             )
             .mount(&server)
             .await;
-        let client = SimpleExtractBackend::new().client;
+        let client = SimpleExtractBackend::new().http_client().clone();
         let deadline = tokio::time::Instant::now() + Duration::from_millis(400);
         let err = get_with_checked_redirects(
             &client,
