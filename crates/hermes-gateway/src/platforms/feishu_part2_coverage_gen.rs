@@ -287,21 +287,40 @@ async fn trait_send_image_url_falls_back_and_errors() {
 
 #[tokio::test]
 async fn send_file_surfaces_message_post_transport_error() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let srv = tokio::spawn(async move {
         let (mut s1, _) = listener.accept().await.unwrap();
-        let mut buf = [0u8; 4096];
-        let _ = s1.read(&mut buf).await;
+        // Closing a socket with an unread upload can reset it before the client sees the reply.
+        let mut upload = BufReader::new((&mut s1).take(16 * 1024));
+        let mut headers = String::new();
+        while !headers.ends_with("\r\n\r\n") {
+            assert_ne!(upload.read_line(&mut headers).await.unwrap(), 0);
+        }
+        assert!(headers.starts_with("POST /im/v1/files "));
+        let length = headers
+            .lines()
+            .filter_map(|line| line.split_once(':'))
+            .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+            .expect("multipart upload length")
+            .1
+            .trim()
+            .parse::<u64>()
+            .unwrap();
+        assert!(length > 8192);
+        let received = tokio::io::copy(&mut upload.take(length), &mut tokio::io::sink())
+            .await
+            .unwrap();
+        assert_eq!(received, length);
         let body = r#"{"code":0,"data":{"file_key":"fk_1"}}"#;
         let resp = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
             body.len(),
             body
         );
-        let _ = s1.write_all(resp.as_bytes()).await;
+        s1.write_all(resp.as_bytes()).await.unwrap();
         drop(s1);
         let (s2, _) = listener.accept().await.unwrap();
         drop(s2);
@@ -309,7 +328,8 @@ async fn send_file_surfaces_message_post_transport_error() {
 
     let dir = tempfile::tempdir().expect("tempdir");
     let doc = dir.path().join("notes.txt");
-    std::fs::write(&doc, "hello").expect("write");
+    // Force the upload to span more than the fixture's old single 4 KiB read.
+    std::fs::write(&doc, [b'x'; 8192]).expect("write");
 
     let (mut adapter, _reserved) = adapter_with_token().await;
     adapter.api_base = format!("http://{addr}");
