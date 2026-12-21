@@ -71,6 +71,7 @@ pub fn run_cli(args: clap::error::Result<Args>, proc_root: &Path) -> Result<Valu
             args.config.display()
         )));
     }
+    let config_sha256 = hermes_core::audit_ledger::sha256_hex(template.as_bytes());
     let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
     listener.set_nonblocking(true)?;
     let address = listener.local_addr()?;
@@ -141,12 +142,20 @@ pub fn run_cli(args: clap::error::Result<Args>, proc_root: &Path) -> Result<Valu
         })
         .collect::<Result<Vec<Command>, Failure>>()?;
     let runtime = tokio::runtime::Runtime::new()?;
-    Ok(runtime.block_on(run(&args, proc_root, listener, version, sessions))?)
+    Ok(runtime.block_on(run(
+        &args,
+        proc_root,
+        &config_sha256,
+        listener,
+        version,
+        sessions,
+    ))?)
 }
 
 async fn run(
     args: &Args,
     proc_root: &Path,
+    config_sha256: &str,
     listener: std::net::TcpListener,
     mut version: Command,
     sessions: Vec<Command>,
@@ -237,6 +246,7 @@ async fn run(
             }
         }
         children = running;
+        let live_leaders: HashSet<u32> = children.iter().filter_map(Child::id).collect();
         let found = members(&procs, &live, &carried);
         if live.is_empty() && !found.keys().any(|pid| ids.contains(&procs[pid].pgrp)) {
             break;
@@ -255,13 +265,17 @@ async fn run(
         pss.push(sample.pss);
         pss_unreadable += sample.pss_unreadable;
         peak_processes = peak_processes.max(found.len());
-        // A session counts only when its chat request was in flight both before `/proc` was
-        // read and after the sizes were, and this sample added the sizes of a process found
-        // for it whilst it was unreaped.
+        // A session counts only when its leader is still live, its chat request was in flight
+        // both before `/proc` was read and after the sizes were, and this sample added the sizes
+        // of a process found for it whilst it was unreaped.
         let measured = mock
             .requests()
             .busy()
-            .filter(|index| busy.contains(index) && owners.contains(&ids[*index]))
+            .filter(|index| {
+                busy.contains(index)
+                    && live_leaders.contains(&ids[*index])
+                    && owners.contains(&ids[*index])
+            })
             .count();
         peak_sessions = peak_sessions.max(measured);
         carried = found
@@ -320,6 +334,7 @@ async fn run(
         "valid": invalid.is_empty(),
         "invalid": invalid,
         "command": args.command.iter().map(|part| part.to_string_lossy()).collect::<Vec<_>>(),
+        "config_sha256": config_sha256,
         "version": version_line.lines().next().unwrap_or("").trim(),
         "sessions": args.sessions,
         "delay_ms": args.delay_ms,

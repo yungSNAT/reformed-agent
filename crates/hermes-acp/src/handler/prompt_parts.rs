@@ -90,41 +90,6 @@ fn format_resource_text(
     }
 }
 
-fn path_from_file_uri(uri: &str) -> Option<PathBuf> {
-    let raw = uri.trim();
-    if raw.is_empty() {
-        return None;
-    }
-    if !raw.contains("://") {
-        return Some(PathBuf::from(raw));
-    }
-    let parsed = Url::parse(raw).ok()?;
-    if parsed.scheme() != "file" {
-        return None;
-    }
-    if parsed
-        .host_str()
-        .is_some_and(|host| host != "localhost" && !host.is_empty())
-    {
-        return None;
-    }
-    let mut path_text = parsed.path().to_string();
-    if path_text.starts_with("/%3A") {
-        path_text = path_text.replacen("/%3A", ":", 1);
-    }
-    if path_text.len() >= 3 {
-        let bytes = path_text.as_bytes();
-        if bytes[0] == b'/' && bytes[2] == b':' && bytes[1].is_ascii_alphabetic() {
-            let drive = (bytes[1] as char).to_ascii_lowercase();
-            let rest = path_text[3..]
-                .trim_start_matches(['/', '\\'])
-                .replace('\\', "/");
-            return Some(PathBuf::from(format!("/mnt/{drive}/{rest}")));
-        }
-    }
-    Some(PathBuf::from(path_text))
-}
-
 fn build_image_data_url(mime: &str, bytes: &[u8]) -> String {
     format!("data:{mime};base64,{}", BASE64_STANDARD.encode(bytes))
 }

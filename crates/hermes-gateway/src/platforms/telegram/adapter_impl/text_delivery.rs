@@ -55,6 +55,26 @@ impl TelegramAdapter {
             }
         }
 
+        self.send_text_chunks(
+            chat_id,
+            text,
+            parse_mode,
+            reply_to_message_id,
+            keyboard,
+            message_thread_id,
+        )
+        .await
+    }
+
+    pub(super) async fn send_text_chunks(
+        &self,
+        chat_id: &str,
+        text: &str,
+        parse_mode: Option<&str>,
+        reply_to_message_id: Option<i64>,
+        keyboard: Option<InlineKeyboardMarkup>,
+        message_thread_id: Option<i64>,
+    ) -> Result<Vec<i64>, GatewayError> {
         let chunks = split_message(text, MAX_MESSAGE_LENGTH);
         let mut message_ids = Vec::new();
 
@@ -177,6 +197,18 @@ impl TelegramAdapter {
             }
         }
 
+        self.edit_text_message(chat_id, message_id, text, parse_mode, message_thread_id)
+            .await
+    }
+
+    pub(super) async fn edit_text_message(
+        &self,
+        chat_id: &str,
+        message_id: &str,
+        text: &str,
+        parse_mode: Option<&str>,
+        message_thread_id: Option<i64>,
+    ) -> Result<(), GatewayError> {
         let rendered_text = self.outgoing_text_for_parse_mode(text, parse_mode);
         let rendered_text = truncate_chars(&rendered_text, MAX_MESSAGE_LENGTH);
 
