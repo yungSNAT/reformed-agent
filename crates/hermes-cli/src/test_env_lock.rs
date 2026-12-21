@@ -23,10 +23,10 @@ pub(crate) async fn proxy_test_in_child(name: &str) -> bool {
         .expect("proxy test timed out")
         .expect("run proxy test");
     let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         output.status.success() && stdout.contains("test result: ok. 1 passed;"),
-        "{name}: {stdout}{}",
-        String::from_utf8_lossy(&output.stderr)
+        "{name}: {stdout}{stderr}"
     );
     false
 }

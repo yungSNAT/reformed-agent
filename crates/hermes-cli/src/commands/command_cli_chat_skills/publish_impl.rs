@@ -135,12 +135,10 @@ async fn upload_skill_to_endpoint(
     {
         Ok(resp) => write_publish_response(resp, meta, out),
         Err(err) => {
-            let msg = err.without_url().to_string();
-            let safe = if hub_token.is_empty() {
-                msg
-            } else {
-                msg.replace(hub_token, "[REDACTED]")
-            };
+            let safe = err
+                .without_url()
+                .to_string()
+                .replace(hub_token, "[REDACTED]");
             let _ = writeln!(out, "  ✗ Could not reach Skills Hub: {safe}");
         }
     }
