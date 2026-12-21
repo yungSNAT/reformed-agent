@@ -1,10 +1,8 @@
 //! Manifest digest, size and SQLite header verification for snapshot backup/restore.
 
 use std::collections::BTreeMap;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{self, Read, Write};
-#[cfg(unix)]
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use sha2::{Digest, Sha256};
@@ -40,31 +38,10 @@ fn encode_sha256_hex(bytes: &[u8; 32]) -> String {
 
 /// Opens `path` read-only without following symlinks and verifies it is a regular file.
 pub(super) fn open_regular_no_follow(path: &Path) -> io::Result<OpenedRegularFile> {
-    #[cfg(not(unix))]
-    {
-        if fs::symlink_metadata(path)?.file_type().is_symlink() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "path is a symbolic link",
-            ));
-        }
-    }
-    let mut opts = OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
-    opts.custom_flags(libc::O_NOFOLLOW);
-    let file = opts.open(path)?;
-    let meta = file.metadata()?;
-    if !meta.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "path is not a regular file",
-        ));
-    }
-    Ok(OpenedRegularFile {
-        file,
-        size: meta.len(),
-    })
+    let (file, _) = hermes_config::open_regular_file_no_follow(path, path)
+        .map_err(|err| io::Error::other(err.to_string()))?;
+    let size = file.metadata()?.len();
+    Ok(OpenedRegularFile { file, size })
 }
 
 /// Returns `true` when `digest` is a 64-character lowercase ASCII hexadecimal SHA-256 string.
