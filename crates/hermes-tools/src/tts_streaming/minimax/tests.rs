@@ -442,6 +442,12 @@ async fn synthesize_without_api_key_and_default_or_unwritable_output_paths() {
 
 #[test]
 fn from_env_defers_client_setup_for_empty_proxy_and_propagates_builder_errors() {
+    if crate::test_env::run_isolated_test(
+        module_path!(),
+        "from_env_defers_client_setup_for_empty_proxy_and_propagates_builder_errors",
+    ) {
+        return;
+    }
     let cleared = [
         (
             "MINIMAX_BASE_URL",
