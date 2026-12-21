@@ -1,4 +1,4 @@
-//! Real web tool backends: Exa/Tavily/Firecrawl/xAI/SearXNG/Brave/DDG/Keenable search,
+//! Real web tool backends: Exa/Tavily/Firecrawl/xAI/SearXNG/Brave/DDG/Keenable/Perplexity search,
 //! Firecrawl/Tavily extract, Tavily crawl, and local fallbacks.
 
 use async_trait::async_trait;
@@ -20,8 +20,10 @@ use hermes_core::ToolError;
 use super::web_search_guard::{extract_search_result_objects, read_success_body};
 
 mod keenable;
+mod perplexity;
 
 use self::keenable::KeenableSearchBackend;
+use self::perplexity::PerplexitySearchBackend;
 
 // ---------------------------------------------------------------------------
 // FallbackSearchBackend (no API key needed)
@@ -63,6 +65,7 @@ impl WebSearchBackend for FallbackSearchBackend {
                  - SEARXNG_BASE_URL or SEARXNG_URL (https://docs.searxng.org/dev/search_api.html)\n\
                  - BRAVE_SEARCH_API_KEY with HERMES_WEB_SEARCH_BACKEND=brave-free\n\
                  - HERMES_WEB_SEARCH_BACKEND=keenable with optional KEENABLE_API_KEY\n\
+                 - HERMES_WEB_SEARCH_BACKEND=perplexity with PERPLEXITY_API_KEY\n\
                  - HERMES_WEB_SEARCH_BACKEND=ddgs for keyless DuckDuckGo Instant Answer search\n\n\
                  Query was: {}", query
             ),
