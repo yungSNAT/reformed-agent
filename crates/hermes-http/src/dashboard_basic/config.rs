@@ -19,7 +19,7 @@ pub const MIN_TTL_SECONDS: i64 = 60;
 /// Minimum token-signing secret length in bytes.
 pub const MIN_SECRET_BYTES: usize = 16;
 
-const UNEXPANDED_SHELL_MARKERS: [&str; 3] = ["$(", "`", "openssl rand"];
+const UNEXPANDED_SHELL_MARKERS: [&str; 4] = ["${", "$(", "`", "openssl rand"];
 
 const ENV_USERNAME: &str = "HERMES_DASHBOARD_BASIC_AUTH_USERNAME";
 const ENV_PASSWORD_HASH: &str = "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH";
@@ -73,9 +73,24 @@ pub struct BasicAuthYamlSection {
     pub session_ttl_seconds: Option<String>,
 }
 
-/// Returns whether the basic-auth username env var is non-empty.
-pub(crate) fn env_username_present() -> bool {
+/// Returns whether basic-auth username is configured via env or `<hermes_home>/config.yaml`.
+pub(crate) fn basic_username_configured() -> bool {
     env_trim(ENV_USERNAME).is_some()
+        || load_config_section(&hermes_config::paths::hermes_home())
+            .username
+            .is_some()
+}
+
+fn has_unresolved_env_ref(value: &str) -> bool {
+    value.split("${").skip(1).any(|after| {
+        after.find('}').is_some_and(|end| {
+            let name = &after[..end];
+            !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+        })
+    })
 }
 
 fn env_trim(key: &str) -> Option<String> {
@@ -107,9 +122,10 @@ pub(super) fn load_config_section(hermes_home: &Path) -> BasicAuthYamlSection {
     let Ok(raw) = std::fs::read_to_string(&path) else {
         return BasicAuthYamlSection::default();
     };
-    let Ok(root) = serde_yaml::from_str::<serde_yaml::Value>(&raw) else {
+    let Ok(mut root) = serde_yaml::from_str::<serde_yaml::Value>(&raw) else {
         return BasicAuthYamlSection::default();
     };
+    hermes_config::loader::expand_env_vars_in_yaml(&mut root);
     let Some(section) = root
         .get("dashboard")
         .and_then(|dash| dash.get("basic_auth"))
@@ -220,6 +236,18 @@ pub fn resolve_settings(
     env: &BasicAuthEnvOverrides,
     cfg: &BasicAuthYamlSection,
 ) -> Result<ResolvedBasicAuthSettings, String> {
+    for (name, val) in [
+        ("username", &cfg.username),
+        ("password", &cfg.password),
+        ("password_hash", &cfg.password_hash),
+        ("secret", &cfg.secret),
+    ] {
+        if val.as_deref().is_some_and(has_unresolved_env_ref) {
+            return Err(format!(
+                "dashboard.basic_auth.{name} contains an unresolved ${{VAR}} placeholder"
+            ));
+        }
+    }
     let Some(username) = env_or_cfg(env.username.as_deref(), cfg.username.as_deref()) else {
         return Err(format!(
             "dashboard.basic_auth.username is not set (and {ENV_USERNAME} is empty)"

@@ -2234,7 +2234,7 @@ fn collect_provider_api_key_env_sources(
         .collect()
 }
 
-pub(crate) fn expand_env_vars_in_yaml(value: &mut serde_yaml::Value) {
+pub fn expand_env_vars_in_yaml(value: &mut serde_yaml::Value) {
     match value {
         serde_yaml::Value::String(s) => {
             *s = expand_env_refs_in_str(s);

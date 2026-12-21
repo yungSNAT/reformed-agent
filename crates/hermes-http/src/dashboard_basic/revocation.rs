@@ -40,19 +40,59 @@ impl RevocationStore {
         guard.get(sid).copied().unwrap_or(0) > now_unix
     }
 
-    /// Records `sid` as revoked until `expires_at` and persists best-effort atomically.
+    /// Records `sid` as revoked until at least `expires_at` and persists atomically
+    /// under a cross-process advisory file lock.
     pub(super) fn revoke(&self, sid: &str, expires_at: i64, now_unix: i64) {
         if sid.is_empty() {
             return;
         }
         let mut guard = self.entries.lock_or_recover();
+        let _file_lock = match lock_revocation_file(&self.path) {
+            Ok(lock) => Some(lock),
+            Err(err) => {
+                tracing::warn!(error = %err, "dashboard-auth-basic: failed to lock revocation store");
+                None
+            }
+        };
         merge_disk_entries(&self.path, &mut guard);
         guard.retain(|_, exp| *exp > now_unix);
-        guard.insert(sid.to_string(), expires_at);
+        guard
+            .entry(sid.to_string())
+            .and_modify(|existing| *existing = (*existing).max(expires_at))
+            .or_insert(expires_at);
         if let Err(err) = write_revoked_atomically(&self.path, &guard) {
             tracing::warn!(error = %err, "dashboard-auth-basic: failed to persist revoked session");
         }
     }
+}
+
+fn revocation_parent(path: &Path) -> io::Result<&Path> {
+    path.parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "revocation path has no parent directory",
+            )
+        })
+}
+
+fn lock_revocation_file(path: &Path) -> io::Result<std::fs::File> {
+    let parent = revocation_parent(path)?;
+    create_dir_owner_only(parent)?;
+    let mut lock_name = path.file_name().unwrap_or_default().to_os_string();
+    lock_name.push(".lock");
+    let lock_path = parent.join(lock_name);
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true).write(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let file = opts.open(&lock_path)?;
+    file.lock()?;
+    Ok(file)
 }
 
 fn merge_disk_entries(path: &Path, entries: &mut BTreeMap<String, i64>) {
@@ -76,15 +116,7 @@ fn write_revoked_atomically(
     path: &Path,
     entries: &BTreeMap<String, i64>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let parent = path
-        .parent()
-        .filter(|dir| !dir.as_os_str().is_empty())
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "revocation path has no parent directory",
-            )
-        })?;
+    let parent = revocation_parent(path)?;
     create_dir_owner_only(parent)?;
     let bytes = serde_json::to_vec(entries).expect("revocation map is serializable");
     atomic_write_owner_only(path, &bytes)?;

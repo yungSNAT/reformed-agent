@@ -174,6 +174,52 @@ fn settings_resolution_reports_missing_and_malformed_inputs() {
     assert!(!dbg.contains("cfg-plain-pass") && !dbg.contains(&ok.password_hash));
 }
 
+#[test]
+fn settings_resolution_rejects_unresolved_yaml_env_placeholders() {
+    let empty_env = BasicAuthEnvOverrides::default();
+    let cfg_plain = BasicAuthYamlSection {
+        username: Some("alice".to_string()),
+        password: Some("cfg-plain-pass".to_string()),
+        ..BasicAuthYamlSection::default()
+    };
+    for bad_ref in ["${A}", "${1}", "${_}", "prefix-${DASH_PW_1}"] {
+        let mut cfg = cfg_plain.clone();
+        cfg.password = Some(bad_ref.to_string());
+        assert!(resolve_settings(&empty_env, &cfg).is_err(), "{bad_ref}");
+    }
+    for bad_field_cfg in [
+        BasicAuthYamlSection {
+            username: Some("${UNSET_USER}".to_string()),
+            password: Some("pw".to_string()),
+            ..BasicAuthYamlSection::default()
+        },
+        BasicAuthYamlSection {
+            username: Some("alice".to_string()),
+            password_hash: Some("${UNSET_HASH}".to_string()),
+            ..BasicAuthYamlSection::default()
+        },
+        BasicAuthYamlSection {
+            username: Some("alice".to_string()),
+            password: Some("pw".to_string()),
+            secret: Some("${UNSET_SECRET}".to_string()),
+            ..BasicAuthYamlSection::default()
+        },
+    ] {
+        assert!(resolve_settings(&empty_env, &bad_field_cfg)
+            .err()
+            .unwrap()
+            .contains("unresolved"));
+    }
+    for literal in ["${}", "${lower}", "${BAD-VAR}", "${unclosed"] {
+        let mut cfg = cfg_plain.clone();
+        cfg.password = Some(literal.to_string());
+        assert!(resolve_settings(&empty_env, &cfg).is_ok(), "{literal}");
+    }
+    let fallback_ref = resolve_secret_bytes(Some("${UNSET_SECRET}"));
+    assert_eq!(fallback_ref.len(), 32);
+    assert_ne!(&fallback_ref[..], b"${UNSET_SECRET}");
+}
+
 fn run_env_child_case(case: &str) {
     let auth = DashboardAuthConfig::from_env();
     match case {
@@ -208,6 +254,34 @@ fn run_env_child_case(case: &str) {
             let dir = TempDir::new().unwrap();
             assert!(resolve_settings_from_env_in(dir.path()).is_err());
         }
+        other => run_yaml_env_child_case(other, auth),
+    }
+}
+
+fn run_yaml_env_child_case(case: &str, auth: DashboardAuthConfig) {
+    match case {
+        "yaml_auto_basic_env_expanded" => {
+            assert_eq!(auth.mode, DashboardAuthMode::Basic);
+            let provider = auth.basic.expect("yaml basic provider");
+            assert!(auth.config_error.is_none());
+            assert!(provider
+                .complete_password_login_at("yaml-alice", "expanded-pw-42", 1_000)
+                .is_ok());
+            assert!(provider
+                .complete_password_login_at("yaml-alice", "${TEST_DASH_YAML_PASS}", 1_000)
+                .is_err());
+        }
+        "yaml_auto_basic_bad_pw" => {
+            assert_eq!(auth.mode, DashboardAuthMode::Basic);
+            assert!(auth.basic.is_none());
+            assert!(auth
+                .config_error
+                .as_deref()
+                .unwrap_or("")
+                .contains("unresolved"));
+        }
+        "yaml_oidc_precedence" => assert_eq!(auth.mode, DashboardAuthMode::Oidc),
+        "yaml_explicit_bearer" => assert_eq!(auth.mode, DashboardAuthMode::Bearer),
         other => panic!("unexpected case {other}"),
     }
 }
@@ -312,4 +386,46 @@ fn dashboard_auth_config_from_env_handles_basic_mode_subprocesses() {
     for (case, envs) in basic_env_cases(&home, &hash) {
         invoke_env_subprocess(&test_name, case, &envs);
     }
+    run_yaml_env_subprocess_cases(&test_name);
+}
+
+fn run_yaml_env_subprocess_cases(test_name: &str) {
+    let ok_dir = TempDir::new().expect("yaml ok dir");
+    std::fs::write(
+        ok_dir.path().join("config.yaml"),
+        "dashboard:\n  basic_auth:\n    username: yaml-alice\n    password: \"${TEST_DASH_YAML_PASS}\"\n    secret: \"${TEST_DASH_YAML_SECRET}\"\n",
+    )
+    .unwrap();
+    let ok_home = ok_dir.path().to_string_lossy().to_string();
+    let yaml_secret = "s".repeat(32);
+    invoke_env_subprocess(
+        test_name,
+        "yaml_auto_basic_env_expanded",
+        &[
+            ("HERMES_HOME", &ok_home),
+            ("TEST_DASH_YAML_PASS", "expanded-pw-42"),
+            ("TEST_DASH_YAML_SECRET", &yaml_secret),
+        ],
+    );
+    invoke_env_subprocess(
+        test_name,
+        "yaml_auto_basic_bad_pw",
+        &[("HERMES_HOME", &ok_home)],
+    );
+    invoke_env_subprocess(
+        test_name,
+        "yaml_oidc_precedence",
+        &[
+            ("HERMES_HOME", &ok_home),
+            ("HERMES_DASHBOARD_OIDC_CLIENT_ID", "cid-yaml"),
+        ],
+    );
+    invoke_env_subprocess(
+        test_name,
+        "yaml_explicit_bearer",
+        &[
+            ("HERMES_HOME", &ok_home),
+            ("HERMES_DASHBOARD_AUTH_PROVIDER", "bearer"),
+        ],
+    );
 }

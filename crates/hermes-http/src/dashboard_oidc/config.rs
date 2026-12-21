@@ -357,7 +357,7 @@ fn detect_default_auth_provider() -> String {
         || env_trim("HERMES_DASHBOARD_OIDC_CLIENT_ID").is_some()
     {
         "oidc".to_string()
-    } else if dashboard_basic::env_username_present() {
+    } else if dashboard_basic::basic_username_configured() {
         "basic".to_string()
     } else {
         "bearer".to_string()

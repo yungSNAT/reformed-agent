@@ -301,13 +301,20 @@ fn revocation_ends_chain_across_processes_and_preserves_other_logins() {
     assert!(p2.verify_session_at(&login_b.access_token, 1_101).is_some());
     p2.revoke_access_session_at(&login_b.access_token, 1_150);
     assert!(p1.verify_session_at(&login_b.access_token, 1_151).is_none());
+    assert!(p1
+        .refresh_session_at(&login_b.refresh_token, 1_500)
+        .is_err());
 
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let meta = std::fs::metadata(dir.path().join("dashboard_auth/revoked.json")).unwrap();
         assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        let lock_meta =
+            std::fs::metadata(dir.path().join("dashboard_auth/revoked.json.lock")).unwrap();
+        assert_eq!(lock_meta.permissions().mode() & 0o777, 0o600);
     }
+    assert!(dir.path().join("dashboard_auth/revoked.json.lock").exists());
 }
 
 #[test]
@@ -356,21 +363,60 @@ fn revocation_store_prunes_merges_and_survives_io_errors() {
 }
 
 #[test]
+fn revocation_retains_long_token_expiry_across_ttl_reduction_and_re_revocation() {
+    let dir = TempDir::new().expect("tempdir");
+    let sixty_days = 60 * 24 * 60 * 60;
+    let thirty_five_days = 35 * 24 * 60 * 60;
+    let p_long = make_provider(&dir, "alice", "alpha-pass", sixty_days);
+    let p_short = make_provider(&dir, "alice", "alpha-pass", 600);
+
+    let session_a = p_long
+        .complete_password_login_at("alice", "alpha-pass", 1_000)
+        .expect("login a");
+    p_short.revoke_access_session_at(&session_a.access_token, 1_100);
+    assert!(p_long
+        .verify_session_at(&session_a.access_token, 1_000 + thirty_five_days)
+        .is_none());
+
+    let session_b = p_long
+        .complete_password_login_at("alice", "alpha-pass", 1_000)
+        .expect("login b");
+    p_long.revoke_access_session_at(&session_b.access_token, 1_100);
+    p_short.revoke_session_at(&session_b.refresh_token, 1_200);
+    assert!(p_long
+        .verify_session_at(&session_b.access_token, 1_000 + thirty_five_days)
+        .is_none());
+
+    let store = RevocationStore::new(dir.path().join("dashboard_auth/direct.json"));
+    store.revoke("keep-max", 9_000, 1_000);
+    store.revoke("keep-max", 3_000, 1_000);
+    assert!(store.is_revoked("keep-max", 8_999));
+    store.revoke("keep-max", 12_000, 1_000);
+    assert!(store.is_revoked("keep-max", 11_999));
+}
+
+#[test]
 fn concurrent_revocations_preserve_every_session_on_disk() {
     let dir = TempDir::new().expect("tempdir");
     let path = dir.path().join("dashboard_auth/revoked.json");
-    let store = std::sync::Arc::new(RevocationStore::new(path.clone()));
     let handles: Vec<_> = (0..4)
-        .map(|idx| {
-            let shared = std::sync::Arc::clone(&store);
-            std::thread::spawn(move || shared.revoke(&format!("sid-{idx}"), 9000, 1000))
+        .map(|worker| {
+            let worker_path = path.clone();
+            std::thread::spawn(move || {
+                let independent = RevocationStore::new(worker_path);
+                for step in 0..6 {
+                    independent.revoke(&format!("sid-{worker}-{step}"), 9_000, 1_000);
+                }
+            })
         })
         .collect();
     for handle in handles {
         handle.join().expect("revoke thread");
     }
     let fresh = RevocationStore::new(path);
-    for idx in 0..4 {
-        assert!(fresh.is_revoked(&format!("sid-{idx}"), 1001));
+    for worker in 0..4 {
+        for step in 0..6 {
+            assert!(fresh.is_revoked(&format!("sid-{worker}-{step}"), 1_001));
+        }
     }
 }

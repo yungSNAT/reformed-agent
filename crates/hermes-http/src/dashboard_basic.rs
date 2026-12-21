@@ -45,7 +45,7 @@ pub use self::scrypt::{
     DEFAULT_SCRYPT_P, DEFAULT_SCRYPT_R, SCRYPT_SALT_BYTES,
 };
 
-pub(crate) use self::config::env_username_present;
+pub(crate) use self::config::basic_username_configured;
 
 /// Session cookie carrying the short-lived basic-auth access token.
 pub const SESSION_COOKIE: &str = "hermes_dashboard_session";
@@ -328,7 +328,7 @@ impl BasicAuthProvider {
         if let Some(payload) =
             unsign_token(refresh_token, &self.session_key, TOKEN_KIND_REFRESH, now)
         {
-            self.revoke_sid(&payload.sid, now);
+            self.revoke_sid(&payload.sid, payload.exp, now);
         }
     }
 
@@ -340,7 +340,7 @@ impl BasicAuthProvider {
     pub(crate) fn revoke_access_session_at(&self, access_token: &str, now: i64) {
         if let Some(payload) = unsign_token(access_token, &self.session_key, TOKEN_KIND_ACCESS, now)
         {
-            self.revoke_sid(&payload.sid, now);
+            self.revoke_sid(&payload.sid, payload.exp, now);
         }
     }
 
@@ -356,8 +356,9 @@ impl BasicAuthProvider {
         })
     }
 
-    fn revoke_sid(&self, sid: &str, now: i64) {
-        let expires_at = now.saturating_add(self.ttl_seconds.max(REFRESH_TTL_SECONDS));
+    fn revoke_sid(&self, sid: &str, token_exp: i64, now: i64) {
+        let horizon = now.saturating_add(self.ttl_seconds.max(REFRESH_TTL_SECONDS));
+        let expires_at = horizon.max(token_exp);
         self.revocations.revoke(sid, expires_at, now);
     }
 
