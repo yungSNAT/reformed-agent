@@ -124,7 +124,7 @@ fn ssrf_host_and_ip_rules_block_variants_on_image_and_provider_urls() {
     assert!(build_vision_http_client("https://api.openai.com/v1").is_ok());
     let bad_ctrl =
         OpenAiVisionBackend::new("k".into(), "https://api.openai.com/v1\n".into(), "m".into());
-    assert!(bad_ctrl.client.is_err());
+    assert!(bad_ctrl.http_client().is_err());
 }
 
 #[test]

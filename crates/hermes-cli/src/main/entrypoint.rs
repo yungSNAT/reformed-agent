@@ -169,14 +169,10 @@ async fn run_prepared_cli(
     let global_model_override = cli.model.clone();
     let global_provider_override = cli.provider.clone();
     let global_allow_tools_override = cli.allow_tools;
+    let mut preloaded_gateway_config = None;
     if !runs_before_oneshot {
         let run_limits = cli.run_limits;
         run_limits.install();
-        let oneshot_auth_model_hint = global_model_override.clone().or_else(|| {
-            load_config(cli.config_dir.as_deref())
-                .ok()
-                .and_then(|config| config.model)
-        });
 
         // Initialize tracing
         init_tracing(
@@ -189,8 +185,16 @@ async fn run_prepared_cli(
         if let Err(err) = hydrate_provider_env_from_vault_for_cli(&cli).await {
             tracing::warn!("Secret-vault hydration skipped: {}", err);
         }
-        if let Ok(cfg) = load_config(cli.config_dir.as_deref()) {
-            let applied = hydrate_env_from_config(&cfg);
+        let loaded_config = load_config(cli.config_dir.as_deref()).ok();
+        let oneshot_auth_model_hint = if cli.oneshot.is_some() {
+            global_model_override
+                .clone()
+                .or_else(|| loaded_config.as_ref().and_then(|cfg| cfg.model.clone()))
+        } else {
+            None
+        };
+        if let Some(cfg) = loaded_config.as_ref() {
+            let applied = hydrate_env_from_config(cfg);
             tracing::debug!(
                 applied_env_vars = applied,
                 "Hydrated environment from config.yaml"
@@ -203,8 +207,13 @@ async fn run_prepared_cli(
                 "Hydrated environment from route-autotune overrides"
             );
         }
+        let had_nous_api_key = std::env::var_os("NOUS_API_KEY").is_some();
         if let Err(err) = scrub_unusable_nous_api_key_for_oauth_state() {
             tracing::warn!("Nous API-key scrub skipped: {}", err);
+        }
+        let nous_key_scrubbed = had_nous_api_key && std::env::var_os("NOUS_API_KEY").is_none();
+        if route_autotune_applied.is_empty() && !nous_key_scrubbed {
+            preloaded_gateway_config = loaded_config;
         }
 
         tracing::debug!("Hermes Agent starting");
@@ -465,7 +474,7 @@ async fn run_prepared_cli(
             timeout: _,
             quiet: _,
         }) => {
-            run_gateway(
+            run_gateway_with_config(
                 cli,
                 action,
                 platform,
@@ -477,6 +486,7 @@ async fn run_prepared_cli(
                 dry_run,
                 yes,
                 deep,
+                preloaded_gateway_config,
             )
             .await
         }

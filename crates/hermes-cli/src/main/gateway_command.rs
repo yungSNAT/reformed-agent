@@ -67,6 +67,37 @@ async fn gateway_task<Interval, Output>(
 async fn run_gateway(
     cli: Cli,
     action: Option<String>,
+    platform: Option<String>,
+    system: bool,
+    all: bool,
+    force: bool,
+    run_as_user: Option<String>,
+    replace: bool,
+    dry_run: bool,
+    yes: bool,
+    deep: bool,
+) -> Result<(), AgentError> {
+    run_gateway_with_config(
+        cli,
+        action,
+        platform,
+        system,
+        all,
+        force,
+        run_as_user,
+        replace,
+        dry_run,
+        yes,
+        deep,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_gateway_with_config(
+    cli: Cli,
+    action: Option<String>,
     _platform: Option<String>,
     _system: bool,
     all: bool,
@@ -76,9 +107,14 @@ async fn run_gateway(
     dry_run: bool,
     yes: bool,
     _deep: bool,
+    preloaded_config: Option<GatewayConfig>,
 ) -> Result<(), AgentError> {
-    let config =
-        load_config(cli.config_dir.as_deref()).map_err(|e| AgentError::Config(e.to_string()))?;
+    let config = match preloaded_config {
+        Some(config) => config,
+        None => {
+            load_config(cli.config_dir.as_deref()).map_err(|e| AgentError::Config(e.to_string()))?
+        }
+    };
 
     match action.as_deref() {
         Some("install") => {
@@ -1840,4 +1876,49 @@ mod gateway_command_cov_tests {
         assert!(claim_desktop_runtime(&file).is_err());
     }
 
+    #[tokio::test]
+    async fn run_gateway_with_config_reuses_preloaded_config_without_reloading() {
+        let dir = tempfile::tempdir().unwrap();
+        // `max_turns: 0` fails `validate_config`, so reloading from disk errors
+        // whilst reusing the preloaded config succeeds.
+        std::fs::write(dir.path().join("config.yaml"), "max_turns: 0\n").unwrap();
+        let err = run_gateway_with_config(
+            cli_with_dir(dir.path()),
+            Some("unknown-action".to_string()),
+            None,
+            false,
+            false,
+            false,
+            None,
+            false,
+            false,
+            false,
+            false,
+            None,
+        )
+        .await
+        .expect_err("reloading invalid config.yaml should fail");
+        assert!(matches!(err, AgentError::Config(_)), "{err:?}");
+
+        let preloaded = GatewayConfig {
+            home_dir: Some(dir.path().to_string_lossy().to_string()),
+            ..Default::default()
+        };
+        run_gateway_with_config(
+            cli_with_dir(dir.path()),
+            Some("unknown-action".to_string()),
+            None,
+            false,
+            false,
+            false,
+            None,
+            false,
+            false,
+            false,
+            false,
+            Some(preloaded),
+        )
+        .await
+        .expect("preloaded config should bypass redundant load_config");
+    }
 }
