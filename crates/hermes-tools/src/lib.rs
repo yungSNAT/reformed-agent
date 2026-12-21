@@ -64,9 +64,10 @@ pub use dispatch::{dispatch_single, dispatch_tools, DispatchedResult};
 // Re-export approval types
 pub use approval::{check_approval, ApprovalDecision, ApprovalManager};
 
-// Re-export credential guard
+// Re-export credential guard and secret redaction
 pub mod credential_guard;
 pub use credential_guard::CredentialGuard;
+pub use hermes_intelligence::redact_sensitive_text;
 
 // Re-export all tool handler implementations and their backend traits
 pub use tools::alpha_snapshot::{MissionSnapshotHandler, ObjectiveSnapshotHandler};
