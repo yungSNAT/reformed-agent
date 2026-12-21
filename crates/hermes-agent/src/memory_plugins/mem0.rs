@@ -23,6 +23,8 @@ use serde_json::{json, Value};
 use crate::memory_manager::MemoryProviderPlugin;
 use crate::memory_plugins::config_io;
 
+pub(super) mod http_guard;
+
 const BREAKER_THRESHOLD: u32 = 5;
 const BREAKER_COOLDOWN_SECS: u64 = 120;
 const MEM0_CLOUD_BASE_URL: &str = "https://api.mem0.ai/v1";
@@ -310,26 +312,11 @@ impl Mem0MemoryPlugin {
         }
     }
 
-    fn client(config: &Mem0Config) -> Result<reqwest::blocking::Client, String> {
-        reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs_f64(config.api_timeout_secs))
-            .build()
-            .map_err(|e| format!("Mem0 HTTP client build failed: {e}"))
-    }
-
     fn config_snapshot(&self) -> Result<Mem0Config, String> {
         self.config
             .lock_or_recover()
             .clone()
             .ok_or_else(|| "Mem0 plugin is not initialized".to_string())
-    }
-
-    fn build_url(config: &Mem0Config, path: &str) -> String {
-        format!(
-            "{}/{}",
-            config.base_url.trim_end_matches('/'),
-            path.trim_start_matches('/')
-        )
     }
 
     fn send_json(
@@ -339,38 +326,19 @@ impl Mem0MemoryPlugin {
         body: Option<&Value>,
         query: Option<&[(&str, String)]>,
     ) -> Result<Value, String> {
-        let client = Self::client(config)?;
-        let url = Self::build_url(config, path);
-        let mut req = client
-            .request(method.clone(), &url)
-            .header("Content-Type", "application/json");
-        if !config.api_key.trim().is_empty() {
-            req = req
-                .header("Authorization", format!("Bearer {}", config.api_key))
-                .header("X-API-Key", &config.api_key);
-        }
-        if let Some(items) = query {
-            req = req.query(items);
-        }
-        if let Some(json_body) = body {
-            req = req.json(json_body);
-        }
-        let resp = req
-            .send()
-            .map_err(|e| format!("Mem0 request {} {} failed: {e}", method, url))?;
-        let status = resp.status();
-        let body_text = resp.text().unwrap_or_default();
-        if !status.is_success() {
-            return Err(format!(
-                "Mem0 request {} {} returned {}: {}",
-                method, url, status, body_text
-            ));
-        }
-        if body_text.trim().is_empty() {
-            return Ok(json!({}));
-        }
-        serde_json::from_str::<Value>(&body_text)
-            .map_err(|e| format!("Mem0 response parse error: {e}; body={body_text}"))
+        let api_key = config.api_key.trim();
+        let spec = http_guard::JsonRequestSpec {
+            label: "Mem0",
+            base_url: &config.base_url,
+            method,
+            path,
+            timeout: http_guard::sanitize_timeout_secs(config.api_timeout_secs),
+            api_key: (!api_key.is_empty()).then_some(api_key),
+            extra_headers: &[],
+            query,
+            body,
+        };
+        http_guard::send_json_request(&spec)
     }
 
     fn unwrap_results(response: Value) -> Vec<Value> {
@@ -1142,6 +1110,15 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod http_guard_tests;
+
+#[cfg(test)]
+mod plugin_http_tests;
+
+#[cfg(test)]
+mod plugin_bounds_tests;
 
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "mem0_coverage_gen.rs"]

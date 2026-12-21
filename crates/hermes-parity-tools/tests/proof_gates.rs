@@ -320,7 +320,21 @@ fn workstream_report_counts_source_evidence_and_marks_deferred_work() {
     );
     write(
         ".github/workflows/ci.yml",
-        "tests:\r\n  runs-on: fixture\r\n  steps:\r\n    - cargo test --workspace\r\n    - cargo test -p hermes-parity-tests\r\n    - check-runtime-placeholders.sh\r\n    - clippy-warning-gate.sh\r\n",
+        &r"jobs:
+  changes:
+    uses: ./checks.yml
+  tests:
+    needs: changes
+    runs-on: fixture
+    steps:
+      - run: cargo fmt --all --check
+      - run: |
+          cargo test --workspace
+          cargo test -p hermes-parity-tests
+      - run: bash scripts/check-runtime-placeholders.sh
+      - run: bash scripts/clippy-warning-gate.sh --check
+"
+        .replace('\n', "\r\n"),
     );
     for name in [
         "upstream_webhook_sync.py",
@@ -391,7 +405,10 @@ fn workstream_report_counts_source_evidence_and_marks_deferred_work() {
         })
     );
     assert_eq!(get("WS5")["metrics"]["e2e_cli_tests"], 2);
-    assert_eq!(get("WS6")["metrics"]["ci_jobs"], 1);
+    assert_eq!(
+        get("WS6")["metrics"],
+        json!({"ci_jobs": 2, "parity_gate_present": true})
+    );
     let markdown = fs::read_to_string(root.join("docs/parity/workstream-status.md")).unwrap();
     assert!(markdown.contains(&format!("- Local HEAD: `{local}`")));
     assert!(markdown.contains(&format!("- Upstream: `HEAD^` (`{upstream}`)")));
