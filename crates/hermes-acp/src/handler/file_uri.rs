@@ -178,6 +178,7 @@ mod tests {
             ("file:///C:/Users/x/a.txt", Some("/mnt/c/Users/x/a.txt")),
             ("file:///C%3A/Work/a%20b.txt", Some("/mnt/c/Work/a b.txt")),
             ("file:///D:/Work/report.txt", Some("/mnt/d/Work/report.txt")),
+            ("file:///1:/Work/report.txt", Some("/1:/Work/report.txt")),
             ("file://localhost/tmp/report.txt", Some("/tmp/report.txt")),
             ("file:///", Some("/")),
             ("file:///%3Aflag.txt", Some(":flag.txt")),
